@@ -121,7 +121,7 @@ deployment's own content:
 | Kept whole | What the release needs in it | Mechanism |
 |---|---|---|
 | `.claude/settings.json` | the dispatcher slots, the hooks the registry runs out of the file, the required hooks on the other events with their timeout floors | `deployment_migrate.py`, step `settings` (`hook-dispatcher.md`, "Moving a deployment onto the dispatcher layout") |
-| the Gate D corpus's home, `GATE_D_CORPUS_PATH` | the corpus in `<world>/config`, copied and checked by sha256, then the variable dropped when it named the old file | `deployment_migrate.py`, step `gate-d` |
+| the Gate D corpus's home, `GATE_D_CORPUS_PATH` | the corpus in `<world>/config`, copied and checked by sha256, then the variable dropped when it named a file of the same name and the same bytes; a skipped or refused `settings` step keeps the variable and the core/config copy it names | `deployment_migrate.py`, step `gate-d` |
 | the root `.gitattributes` | the release's merge routes, and the readings routes of a world kept inside the repository | a marked block in `.git/info/attributes`, written by `git_attributes_block.py` from `core/config/git-attributes-release.txt`; `install-git-hooks.sh` runs it at every session start and `deployment_migrate.py` runs it as step `attributes` |
 | `pytest.ini` | the markers and the `tmp_path` retention the release's tests use | none to run: the release declares them in `core/conftest.py`, which the install carries, so the deployment's own `pytest.ini` stays whole |
 | the `env` block of `.claude/settings.json` | nothing | the deployment's own: the release writes no key into it |

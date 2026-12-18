@@ -104,7 +104,7 @@ def _run_copy(copier, monkeypatch, src_objs, dst_state, mode):
     monkeypatch.setattr(copier, "_build_backend", lambda *a, **k: next(built))
     args = types.SimpleNamespace(
         bucket="b", dest_bucket="b", source_endpoint="http://src:9000",
-        dest_endpoint="", region="us-east-2", prefix="ayoai-mind/transcripts/",
+        dest_endpoint="", region="us-east-2", prefix="acme-mind/transcripts/",
         limit=0, dry_run=False, workers=2, progress_every=0,
         multipart_compare=mode,
         # The parser always supplies --dest-prefix (default None: no remap).
@@ -119,9 +119,9 @@ def _run_copy(copier, monkeypatch, src_objs, dst_state, mode):
 # --- the disagreeing input (guard-3292) ---------------------------------------
 
 MULTIPART_SAME_SIZE_SRC_NEWER = (
-    [{"Key": "ayoai-mind/transcripts/cc-13/a.jsonl", "Size": 100,
+    [{"Key": "acme-mind/transcripts/cc-13/a.jsonl", "Size": 100,
       "ETag": '"aaaa-3"', "LastModified": NEW}],
-    {"ayoai-mind/transcripts/cc-13/a.jsonl":
+    {"acme-mind/transcripts/cc-13/a.jsonl":
      {"ContentLength": 100, "ETag": '"bbbb-2"', "LastModified": OLD}},
 )
 
@@ -133,7 +133,7 @@ def test_timestamp_mode_recopies_the_migrated_multipart_object(copier, monkeypat
     src, dst = MULTIPART_SAME_SIZE_SRC_NEWER
     _rc, rep, dst_s3 = _run_copy(copier, monkeypatch, src, dict(dst), "timestamp")
     assert rep["copied"] == 1 and rep["skipped_already_present"] == 0
-    assert dst_s3.uploads == ["ayoai-mind/transcripts/cc-13/a.jsonl"]
+    assert dst_s3.uploads == ["acme-mind/transcripts/cc-13/a.jsonl"]
 
 
 def test_size_mode_skips_the_same_object(copier, monkeypatch):
@@ -201,8 +201,8 @@ def dr():
 
 
 def test_prefix_is_built_from_the_same_expression_the_copier_uses(dr):
-    assert dr._prefix_for("ayoai-mind", "") == "ayoai-mind/transcripts/"
-    assert dr._prefix_for("ayoai-mind", "acme/") == "acme/ayoai-mind/transcripts/"
+    assert dr._prefix_for("acme-mind", "") == "acme-mind/transcripts/"
+    assert dr._prefix_for("acme-mind", "acme/") == "acme/acme-mind/transcripts/"
 
 
 # Every target carries the keys `resolve_cold_target` always sets in its `base`
@@ -244,7 +244,7 @@ def test_pinned_run_pins_the_size_mode_and_the_regional_dest(dr, monkeypatch):
     # run() takes --source-endpoint from this process's environment, not from the
     # resolved target, so pin the variable instead of inheriting the box's value.
     monkeypatch.setenv("STORAGE_S3_ENDPOINT_URL", "http://100.64.0.8:9000")
-    monkeypatch.setattr(dr, "_resolve_prefix", lambda: "ayoai-mind/transcripts/")
+    monkeypatch.setattr(dr, "_resolve_prefix", lambda: "acme-mind/transcripts/")
     seen = {}
 
     def _fake_run(argv, **_kw):
@@ -253,7 +253,7 @@ def test_pinned_run_pins_the_size_mode_and_the_regional_dest(dr, monkeypatch):
             returncode=0, stderr="",
             stdout=json.dumps({"copied": 3, "skipped_already_present": 9,
                                "failed": 0, "scanned": 12, "copied_gib": 0.1,
-                               "elapsed_s": 1.0, "prefix": "ayoai-mind/transcripts/"}))
+                               "elapsed_s": 1.0, "prefix": "acme-mind/transcripts/"}))
     monkeypatch.setattr(subprocess, "run", _fake_run)
 
     out = dr.run(False, 4, 60)
@@ -263,7 +263,7 @@ def test_pinned_run_pins_the_size_mode_and_the_regional_dest(dr, monkeypatch):
     assert argv[argv.index("--dest-endpoint") + 1] == ""
     assert argv[argv.index("--source-endpoint") + 1] == "http://100.64.0.8:9000"
     assert argv[argv.index("--dest-bucket") + 1] == "dr-bucket"
-    assert argv[argv.index("--prefix") + 1] == "ayoai-mind/transcripts/"
+    assert argv[argv.index("--prefix") + 1] == "acme-mind/transcripts/"
 
 
 _PINNED = {**_BASE, "mode": "pinned", "endpoint": "aws-regional", "bucket": "dr-bucket",

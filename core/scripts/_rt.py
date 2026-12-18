@@ -343,12 +343,21 @@ def wm_read(slot=None, as_json=True):
     return rt_call("GET", "/v1/wm/read", query="&".join(parts) or None)
 
 
-def store_increment(store, rec_id, field):
+def store_increment(store, rec_id, field, expect_key=None):
     """POST /v1/store/increment. Contract copied verbatim from
     reasoning-bank-increment.sh / guardrails-increment.sh
-    (store=<key>&id=<id>&field=<dotted>). `field` is the full dotted path,
-    e.g. 'utilization.times_helpful'. Returns the parsed daemon response."""
+    (store=<key>&id=<id>&field=<dotted>[&expect_key=<16 hex>]). field is the full
+    dotted path, e.g. 'utilization.times_helpful'. Returns the parsed daemon response.
+
+    expect_key (g-306-747) is the content key of the record the caller means, for an id
+    that a cross-box merge re-identified another record off (daemon: g-115-15964). Leave it
+    None unless the daemon refused the plain call as displaced_id_unasserted: an asserted
+    increment leaves the counter spool lane and writes the record's embedded counter block
+    (guard-7991). A caller that sends one must require the answer's precondition echo,
+    because a daemon that predates the parameter ignores it and answers 200 (guard-5505)."""
     query = "store=%s&id=%s&field=%s" % (_q(store), _q(rec_id), _q(field))
+    if expect_key is not None:
+        query += "&expect_key=%s" % _q(expect_key)
     return json.loads(rt_call("POST", "/v1/store/increment", query=query))
 
 

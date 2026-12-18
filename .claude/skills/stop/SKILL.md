@@ -229,14 +229,15 @@ Body. No step below writes an agent-wide session file.
    disarm step 9, because the stop-hook resolves this SID's agent from
    `sessions/<SID>/binding.yaml` first.
 
-7.5. Tidy this box (g-378-18892).
+7.5. Tidy this box, in rounds (g-378-18892).
    Bash, with a 600000 ms timeout: `bash core/scripts/stop-closeout.sh --agent <agent-name> --path worker || true`
-   From a worker Body it never commits, never pushes and never deletes on the remote: it
-   prunes gone refs, deletes merged idle local branches, removes finished worktrees and
-   starts the housekeeping pass. Run steps 8 and 9 next with no text between them, then put
-   its block in front of step 10's output line. If the call was cut off or printed no block,
-   put this line there instead: "NEEDED BY USER BEFORE STOPPING: 1. The tidy-up did not
-   finish on this box." Ask nothing, offer nothing, start nothing.
+   A worker Body cleans up after itself: gone refs, its own branches and worktrees here and
+   in the other repos it worked in, and on the remote only the branches it pushed itself. It
+   never commits and never pushes the shared branch. WHILE ITS LAST LINE IS `RUN AGAIN` the
+   stop is not finished: do every lettered item it lists, ask the user nothing, and make the
+   same call again; it ends the rounds itself. Then run steps 8 and 9 with no text between
+   them, and put its block in front of step 10's output line. If the call was cut off or
+   printed no block, put this line there instead: "NEEDED BY USER BEFORE STOPPING: 1. The tidy-up did not finish on this box." Ask nothing, offer nothing, start nothing.
 
 8. Load the rules of the mode this session lands in.
    Read: `core/config/modes/<target_mode>.md`
@@ -446,6 +447,13 @@ the in-turn chain is interrupted, but the normal path no longer depends on it â€
 
 ### IDLE (assistant or reader mode)
 1. Check current mode: Bash: `session-mode-get.sh`
+1.2. **Give back the goals this session holds** (guard-8062; owner, 2026-12-17). IF the step-1
+   mode is `assistant`: a chat session writes no heartbeat, so a goal it claimed stays out of
+   every other agent's queue until another agent's abandoned-claim lane frees it. For each held
+   goal, first append the hand-off to its progress_note (state, what is decided, what is open,
+   the next step as commands with their expected output), then release and read back zero:
+   Bash: `py -3 core/scripts/body-claims-release.py --agent <agent-name> --sid "$MIND_SID" || true`
+   (`--dry-run` lists what it would release.) Name each goal that went back in step 3's output.
 1.4. **Decide the save yourself** (g-378-18892: a stop asks the user nothing the agent can
    answer). IF NOT `save_first` AND the step-1 mode is `assistant`:
    Bash: `bash core/scripts/stop-closeout.sh --agent <agent-name> --encode-check`
@@ -532,11 +540,12 @@ printf '%s\n' "$XJ" | bash core/scripts/experience-add.sh; grep -c "$XI" agents/
    Bash: `_B="$(bash core/scripts/session-binding-read.sh "$MIND_SID" --field agent 2>/dev/null | tr -d '\r\n')"; { [ -n "$_B" ] && [ "$_B" != "<agent-name>" ]; } || TSID="$MIND_SID" TAGENT="$MIND_AGENT" TMODE="<target_mode>" $(command -v py >/dev/null && echo "py -3" || echo python3) -c 'import os,sys; sys.path.insert(0,"core/scripts"); from _session_telemetry import write_close; write_close(sid=os.environ["TSID"], agent=os.environ["TAGENT"], status="completed", ended_reason="user-stop", mode_at_end=(os.environ.get("TMODE") or None))' >/dev/null 2>&1 || true`
 3.6. **Tidy up, by yourself** (g-378-18892, owner directive 2026-12-16).
    Bash, with a 600000 ms timeout: `bash core/scripts/stop-closeout.sh --agent <agent-name> --path chat || true`
-   It commits and pushes this session's work, prunes refs whose branch is gone, deletes
-   merged idle branches here and on the remote (a mirror of the remote first), removes
-   finished worktrees and starts the housekeeping pass. It proves each deletion first and
-   logs it with its restore line. It also says when `<agent-name>`'s loop is still running
-   on another machine, which this branch cannot stop. Run step 4, then end your reply with
+   It commits and pushes this session's work, deletes what it can prove is spent (gone refs,
+   merged branches here and on the remote, finished worktrees, each logged with its restore
+   line) and starts the housekeeping pass. WHILE ITS LAST LINE IS `RUN AGAIN` the stop is not
+   finished: do every lettered item it lists, ask the user nothing, and make the same call
+   again; it ends the rounds itself (`--reader`: add `--final`, a read-only session finishes
+   nothing). Then run step 4 and end your reply with
    its block and nothing after it. If the call was cut off or printed no block, end your
    reply with this instead: "NEEDED BY USER BEFORE STOPPING: 1. The stop's save and tidy-up
    did not finish; uncommitted work may still be on disk." Ask nothing, offer nothing, start nothing: the user typed `/stop` to be done. A
@@ -578,6 +587,8 @@ Output: "Agent has not been started yet. Type `/start <name>` to begin."
 - Calls (IDLE branch, `--save` only, step 1.5): `core/scripts/journal-append.sh`, then
   `core/scripts/experience-add.sh`, then `Skill: encode-session` with args
   `--quick --at-stop`, all three before the mode change.
+- Calls (IDLE branch, assistant mode, step 1.2): `core/scripts/body-claims-release.py`, before
+  the save and the mode change.
 - Calls (worker path): `core/scripts/body-claims-release.py`, then `Skill: encode-session`
   with args `--relay`, and last `core/scripts/session-binding-write.sh`, which lands the
   session in `target_mode`.

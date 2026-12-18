@@ -47,8 +47,18 @@ import time
 # bound (CB_STALE_AFTER_S=1800) measures sensor age against the REAL clock, so a
 # 2-year-old start_ms made every fixture sensor look stale. `now - 10 min` keeps
 # the sensor-vs-start relationship identical while putting the fixture inside the bound.
-_START_S = time.time() - 600.0
-START_MS = int(_START_S * 1000)
+# "now" is read per TEST, never at import (guard-566, guard-4364): read at import, the sensor (start + 600 s)
+# crossed the 1800 s bound once a test ran 1800 s after collection, and five tests here went red in long
+# suite runs and green alone (measured 2026-12-16 with the import clock shifted back 3900 s).
+_START_S = None
+START_MS = None
+
+
+@pytest.fixture(autouse=True)
+def _anchor_at_execution(monkeypatch):
+    start_s = time.time() - 600.0
+    monkeypatch.setattr(sys.modules[__name__], "_START_S", start_s)
+    monkeypatch.setattr(sys.modules[__name__], "START_MS", int(start_s * 1000))
 
 
 def _meter(agent_dir, *args):

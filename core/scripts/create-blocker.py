@@ -54,6 +54,7 @@ import _rt  # canonical Python -> daemon client (post-cutover; see _rt.py)
 # startup, not deep inside main() after partial I/O.
 # DO NOT reintroduce local copies of either constant.
 from gates.blocker_ref import BLOCKER_REF_TYPES, BLOCKER_REF_TTL_HOURS  # type: ignore
+from gates.goal_title import compose_title  # type: ignore  (goal-title standard)
 
 
 # ---------------------------------------------------------------------------
@@ -159,6 +160,18 @@ def _find_existing(blockers, failure_skill):
         if failure_skill in skills:
             return b
     return None
+
+
+def _unblock_title(failure_reason, failure_skill):
+    """The Unblock goal's title: "Unblock: " and the failure reason, fitted to
+    the goal-title standard by compose_title (cut on a word boundary before
+    any id, path or timestamp the reason carries; no "..." added). Until
+    2026-12-11 the reason was cut at 47 characters with "..." appended. A
+    reason that leaves nothing usable names the failing skill instead; the
+    full reason is in the description either way."""
+    skill = " ".join(str(failure_skill or "").split())
+    fallback = f"Unblock: clear the {skill} failure" if skill else "Unblock: clear the blocker"
+    return compose_title("Unblock:", failure_reason, sep=" ", fallback=fallback)
 
 
 def main():
@@ -376,10 +389,6 @@ def main():
         sys.exit(2)
 
     # -------- Step 3: create Unblock goal --------------------------------
-    title_reason = args.failure_reason
-    if len(title_reason) > 50:
-        title_reason = title_reason[:47] + "..."
-
     participants_list = {
         "agent": ["agent"],
         "user": ["user"],
@@ -387,7 +396,7 @@ def main():
     }[args.intended_participants]
 
     goal_payload = {
-        "title": f"Unblock: {title_reason}",
+        "title": _unblock_title(args.failure_reason, args.failure_skill),
         "description": (
             f"Blocker from skill '{args.failure_skill}' while executing {args.goal_id}.\n"
             f"Failure reason: {args.failure_reason}.\n"

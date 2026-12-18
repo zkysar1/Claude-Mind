@@ -1501,13 +1501,15 @@ def test_a_top_the_wrapper_refuses_for_role_is_passed_by_as_self_abstention(
 
 
 @pytest.mark.parametrize("code, rc", [("no_claim", 1), ("cross_lane_refused", 2),
-                                      ("lane_pin_refused", 2)])
+                                      ("lane_pin_refused", 2), ("independent_read_refused", 1)])
 def test_a_top_this_box_or_lane_may_not_claim_is_passed_by_as_self_abstention(
         tmp_path, monkeypatch, capsys, code, rc):
     # : a row routed to another agent (cross_lane_refused), outside the lane pinned
     # for this one (lane_pin_refused) or in an agent queue whose runner claim is on another box
     # (no_claim) is not this Body's to claim, but the row below it is. claim-top claims that row
-    # instead of ending NO-CLAIM with it untried.
+    # instead of ending NO-CLAIM with it untried. independent_read_refused: the daemon's
+    # independent-read gate () refuses alpha on a goal tagged independent-read; the walk
+    # keeps such a goal, so alpha stopped on it with every row below untried (Dec 13 research desk).
     got_rc, out, _, claims = _claim_top(tmp_path, monkeypatch, capsys, _kept(1, 2),
                                         answers={"g-900-01": _refused(code, rc=rc)})
     assert got_rc == 0

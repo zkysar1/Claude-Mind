@@ -252,3 +252,125 @@ def test_no_body_start_fails_open(repo_no_delivery, tmp_path):
     assert ev.get("checked") is True or ev.get("falsified") is False
     joined = "\n".join(ev.get("evidence", []))
     assert "NOT checked" in joined or "fail-open" in joined
+
+
+# ---------------------------------------------------------------------------
+# What the refusal says when the edit records name no writer (2026-12-17)
+# ---------------------------------------------------------------------------
+# Measured on a checkout several sessions shared: three files other sessions had
+# written each carried a newest edit record with no session (two sessions of the
+# closing agent had a shell call in flight, so the shell-call recorder listed both
+# under `candidates`). The refusal read "it is this Body's work" and told the closer
+# to commit the files or revert them. The close is still refused; these tests pin
+# what the refusal and its audit row say.
+
+def _run_with_row(repo, tmp_path, row, override="the dirty file belongs to another session"):
+    """One dirty file changed after the Body started, with `row` as its newest edit
+    record (None: no record at all)."""
+    dirty = repo / DIRTY_REL
+    body_start = datetime(2026, 12, 14, 12, 16, 16, tzinfo=timezone.utc)
+    file_mtime = datetime(2026, 12, 17, 14, 17, 43, tzinfo=timezone.utc)
+    _set_mtime(dirty, file_mtime)
+    rows = []
+    if row is not None:
+        rows = [dict({"file": DIRTY_REL, "mtime": file_mtime.timestamp(),
+                      "edit_ts": _iso(file_mtime), "goal_id": ""}, **row)]
+    return _run(repo, tmp_path, override=override, started_at=body_start, ledger_rows=rows)
+
+
+def test_a_record_that_lists_candidates_is_unattributed_and_still_refused(
+        repo_no_delivery, tmp_path, capsys):
+    """The newest record names no writer and lists two sessions with a shell call in
+    flight, the closing one among them: REFUSED as before, read as UNATTRIBUTED, and
+    never called this Body's work."""
+    repo = _make_repo(tmp_path)
+    res = _run_with_row(repo, tmp_path, {"sid": "", "candidates": [OTHER_SID, CLOSING_SID]})
+
+    assert res["would_block"] is True, "no record names another writer: the claim stays refused"
+    assert res.get("override_refused") is True
+    assert res["override_applied"] is None
+    ev = res.get("override_evidence") or {}
+    assert ev.get("unattributed") == [DIRTY_REL]
+    assert ev.get("falsified") is False, "the records name no writer, so nothing is falsified"
+    assert ev.get("dirty_files") == res["dirty_framework_files"] == [DIRTY_REL]
+    joined = "\n".join(ev.get("evidence", []))
+    assert "UNATTRIBUTED " + DIRTY_REL in joined
+    assert "FALSIFIED" not in joined and "this Body's work" not in joined
+    assert OTHER_SID[:8] in joined and CLOSING_SID[:8] in joined
+    assert "the closing session is one of them" in joined
+    err = capsys.readouterr().err
+    assert "is not shown by the evidence on this box" in err
+    assert "so they are this unit's work" not in err
+    assert "Never commit or revert a file this unit did not write" in err
+
+
+def test_a_record_that_names_no_session_is_unattributed(repo_no_delivery, tmp_path):
+    """A newest record with no session and no candidates is UNATTRIBUTED too, and the
+    close stays refused."""
+    repo = _make_repo(tmp_path)
+    res = _run_with_row(repo, tmp_path, {"sid": ""})
+
+    assert res["would_block"] is True and res.get("override_refused") is True
+    ev = res.get("override_evidence") or {}
+    assert ev.get("unattributed") == [DIRTY_REL] and ev.get("falsified") is False
+    joined = "\n".join(ev.get("evidence", []))
+    assert "names no session" in joined and "this Body's work" not in joined
+
+
+def test_a_record_that_names_the_closing_session_is_falsified(
+        repo_no_delivery, tmp_path, capsys):
+    """The newest record names the closing session: the file IS this Body's work, the
+    claim is FALSIFIED, and the remedy to commit it stands."""
+    repo = _make_repo(tmp_path)
+    res = _run_with_row(repo, tmp_path, {"sid": CLOSING_SID})
+
+    assert res["would_block"] is True and res.get("override_refused") is True
+    ev = res.get("override_evidence") or {}
+    assert ev.get("falsified") is True and ev.get("unattributed") == []
+    assert "FALSIFIED " + DIRTY_REL in "\n".join(ev.get("evidence", []))
+    err = capsys.readouterr().err
+    assert "is falsified by the evidence on this box" in err
+    assert "so they are this unit's work" in err
+    assert "Never commit or revert a file this unit did not write" in err
+
+
+def test_the_audit_row_names_an_unattributed_refusal():
+    """The audit row says which refusal it was and carries the files the claim was
+    about, so a count of falsified claims leaves out one the records could not test."""
+    unattributed = uw._override_refusal_record(
+        "g-test-1", {"falsified": False, "unattributed": [DIRTY_REL],
+                     "dirty_files": [DIRTY_REL], "evidence": ["UNATTRIBUTED x"]},
+        "another session")
+    assert unattributed["verdict"] == "refused-unattributed-override"
+    assert unattributed["dirty_files"] == [DIRTY_REL]
+    assert unattributed["unattributed_files"] == [DIRTY_REL]
+
+    falsified = uw._override_refusal_record(
+        "g-test-1", {"falsified": True, "unattributed": [], "dirty_files": [DIRTY_REL],
+                     "evidence": ["FALSIFIED x"]}, "another session")
+    assert falsified["verdict"] == "refused-falsified-override"
+
+    mixed = uw._override_refusal_record(
+        "g-test-1", {"falsified": True, "unattributed": ["b.py"],
+                     "dirty_files": [DIRTY_REL, "b.py"], "evidence": []}, "another session")
+    assert mixed["verdict"] == "refused-falsified-override", "one own file makes the claim false"
+    assert mixed["unattributed_files"] == ["b.py"]
+
+    legacy = uw._override_refusal_record("g-test-1", {"falsified": True, "evidence": ["e"]}, "x")
+    assert legacy["verdict"] == "refused-falsified-override" and legacy["dirty_files"] == []
+
+
+def test_the_gate_firing_label_follows_the_verdict(monkeypatch):
+    """Both refusals are logged as a block (the close is refused either way); the
+    trigger says which one it was."""
+    import _gate_log
+    seen = []
+    monkeypatch.setattr(_gate_log, "log", lambda *a, **k: seen.append((a, k)))
+
+    uw._gate_block_log("g-test-1", {"falsified": False, "unattributed": [DIRTY_REL],
+                                    "evidence": []}, "another session")
+    uw._gate_block_log("g-test-1", {"falsified": True, "evidence": []}, "another session")
+
+    assert [k["trigger_matched"] for _, k in seen] == ["unattributed-override",
+                                                      "falsified-override"]
+    assert all(a[:2] == ("uncommitted-work-gate", "block") for a, _ in seen)

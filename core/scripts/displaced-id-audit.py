@@ -39,6 +39,7 @@ import pathlib
 import re
 import sys
 from collections import Counter
+from datetime import datetime
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
@@ -143,7 +144,8 @@ def _created(rec: dict):
 # line's, and `pre` still reads C, so a mention appended LATER to a record created
 # before L can read pre: a limit older than D that no field closes, because
 # nothing records when a mention was written. A D earlier than L is impossible,
-# so it is ignored.
+# so it is ignored. So is a D equal to L: since  the merge writes the
+# moved record's own created as D, which is L, and dates nothing (_hinge).
 # Older events have no D and split on L alone, so they never read post: the
 # tempting proxy, the earliest dated record citing the NEW id, is UNSOUND for
 # the same mutability reason, and forcing such citations into `post` would
@@ -265,6 +267,17 @@ def _classify(cite_stamp, lower, moment, text_stamp):
     return "ambiguous"
 
 
+def _is_calendar_time(key: str) -> bool:
+    """Whether a _stamp_key value names a real time (month 1-12, a day that
+    month has, hour below 24): the merge's no-creation fallback writes digits
+    shaped like a stamp, such as 4268-30-91 37:87:08."""
+    try:
+        datetime.strptime(key[:19], "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return False
+    return True
+
+
 def _hinge(r, occ_meta):
     """(lower, source, moment) for one displacement event.
 
@@ -272,7 +285,13 @@ def _hinge(r, occ_meta):
     created) -- both had to exist before the collision could resolve, so the
     displacement is no earlier than this. moment = the moved record's own
     displaced_at, or None: events from before g-374-665 carry none, and a stamp
-    earlier than lower is not believed. With neither creation stamp nor moment,
+    is believed only when it is a real time LATER than lower. A stamp at lower
+    is what the merge writes since g-378-18641 (the moved record's own created,
+    and the moved record is the later-created one), so it says nothing about
+    when the move happened: believed, it read every citation written between
+    the moved record's creation and the merge as post, a stale citation passed
+    as correct. A stamp that is no calendar time is the merge's fallback for a
+    record with no creation field. With neither creation stamp nor moment,
     every dated citation reads ambiguous.
     """
     cand = []
@@ -286,7 +305,8 @@ def _hinge(r, occ_meta):
         cand.append(nc)
     lower = max(cand) if cand else None
     moment = _stamp_key(r.get("new_displaced_at"))
-    if moment is not None and (lower is None or moment >= lower):
+    if moment is not None and _is_calendar_time(moment) \
+            and (lower is None or moment > lower):
         return (lower, "displaced_at", moment)
     return (lower, "lower-bound" if lower else "none: no creation stamps", None)
 

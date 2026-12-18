@@ -25,7 +25,7 @@ source "$CORE_ROOT/scripts/_argv_strict.sh"
 
 # The flag surface, in ONE place. The usage heredoc below interpolates this and
 # the -*) arm passes it to the refusal, so the two can never drift apart.
-_ACCEPTED_FLAGS="--source <world|agent> | --key-finding <text>"
+_ACCEPTED_FLAGS="--source <world|agent> | --key-finding <text> | --override-uncommitted <who lands it>"
 
 # --- Usage (early exit: BEFORE the normalizer, the arg loop and any rt_call) --
 # guard-3872: a usage probe against an arg-tolerant WRITE wrapper can BE the
@@ -42,6 +42,14 @@ _ACCEPTED_FLAGS="--source <world|agent> | --key-finding <text>"
 # that latent asymmetry into a LIVE regression, which is exactly what
 # test_help_works_after_an_accepted_flag caught on aspirations-add-goal.sh. So
 # normalize a help flag found anywhere to $1 first, using that wrapper's shape.
+# A header-bound value is refused BEFORE help wins, so a line break in it is
+# never hidden behind usage text (test_unknown_flag_refusal.py, ).
+_prev=""
+for _a in "$@"; do
+    [ "$_prev" = "--override-uncommitted" ] && \
+        argv_strict_refuse_multiline_value "$(basename "$0")" "$_prev" "$_a"
+    _prev="$_a"
+done
 for _a in "$@"; do
     case "$_a" in -h|--help) set -- "--help"; break;; esac
 done
@@ -58,6 +66,9 @@ Usage: aspirations-complete-by.sh <goal-id> [agent-name] [flags]
   Accepted flags: ${_ACCEPTED_FLAGS}
     --source        queue to write to (default: world)
     --key-finding   one-line finding persisted on the goal record
+    --override-uncommitted
+                    for a ONE-SHOT goal whose own commit has not reached its branch:
+                    "carried-by: <goal id>" or "never-lands: <why>" (g-306-718)
 
   Any other argument is positional: first goal-id, then agent-name.
 USAGE
@@ -74,6 +85,7 @@ GOAL_NORMALIZE_TARGET=positional source "$CORE_ROOT/scripts/_goal-arg-normalize.
 # --- Parse args -----------------------------------------------------------
 SOURCE_VAL="world"
 KEY_FINDING=""
+OVERRIDE_UNCOMMITTED=""
 declare -a POSITIONAL=()
 declare -a PASSTHROUGH_SOURCE=()
 
@@ -85,6 +97,11 @@ while [[ $# -gt 0 ]]; do
             shift $(( $# >= 2 ? 2 : 1 ));;
         --key-finding)
             KEY_FINDING="${2-}"
+            shift $(( $# >= 2 ? 2 : 1 ));;
+        --override-uncommitted)
+            # : a one-shot close here owes the same landing answer as update-goal.
+            argv_strict_refuse_multiline_value "$(basename "$0")" "$1" "${2-}"
+            OVERRIDE_UNCOMMITTED="${2-}"
             shift $(( $# >= 2 ? 2 : 1 ));;
         -*)
             # Was swallowed by the *) arm below into POSITIONAL, where the next
@@ -126,9 +143,11 @@ fi
 # record sets BODY_ROLE=character on this one call (core/config/conventions/character-loop.md, section 4). Nothing
 # on complete-by refuses on the role. A LITERAL, as aspirations-release.sh sends its own: BODY_ROLE=worker, which
 # bash-agent-inject.py exports on a worker Body, sends nothing here, so every other caller's close is observed
-# exactly as before, and no caller's value is interpolated into a header (test_unknown_flag_refusal.py).
+# exactly as before. The one caller value sent as a header is --override-uncommitted, refused above when it holds a
+# line break (test_unknown_flag_refusal.py).
 declare -a HEADER_ARGS=()
 [ "${BODY_ROLE:-}" = "character" ] && HEADER_ARGS+=(--header "X-Mind-Body-Role: character")
+[ -n "$OVERRIDE_UNCOMMITTED" ] && HEADER_ARGS+=(--header "X-Mind-Override-Uncommitted: $OVERRIDE_UNCOMMITTED")
 
 rc=0
 RESPONSE="$(rt_call POST /v1/aspirations/complete-by \

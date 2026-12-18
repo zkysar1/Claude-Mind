@@ -93,7 +93,7 @@
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/bash-agent-inject.sh",
             "timeout": 30,
             "in_process": "bash-agent-inject",
-            "answers_on": []
+            "answers_on": ["windows"]
           },
           {
             "type": "command",

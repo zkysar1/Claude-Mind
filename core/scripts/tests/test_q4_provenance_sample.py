@@ -1263,3 +1263,64 @@ def test_the_wrapper_finds_its_script_under_a_parent_that_turned_path_conversion
     ran = subprocess.run(bash_cmd(SCRIPTS / "q4-provenance-sample.sh", "--help"), capture_output=True, text=True,
                          timeout=120, env={**os.environ, "MSYS_NO_PATHCONV": "1"})
     assert ran.returncode == 0 and "--artifact" in ran.stdout, ran.stderr[-300:]
+
+
+# ---------------------------------------------------------------------------
+# --credit-source: a caller that read a source itself vouches for ONE exact token
+# (the PR verdict gate credits the kept test-run logs it hashed; the provenance
+# recorder never sees such a log, so every measured line read as uncited)
+# ---------------------------------------------------------------------------
+
+_CREDIT_TOK = "q4-kept-log/0123456789abcdef.txt"
+_CREDIT_LINE = ("The Test 1 run on the head tree is GREEN and the mutant run is RED "
+                "[sources: %s]\n")
+
+
+def test_credit_source_clears_the_credited_token_and_nothing_else(tmp_path, monkeypatch):
+    monkeypatch.setattr("q4_provenance_sample.retrieved_predicate", lambda sid: None)
+    art = _write(tmp_path, "art.md", _CREDIT_LINE % _CREDIT_TOK)
+    credited = run("g-1", [str(art)], n=5, session_id="x", credited=[_CREDIT_TOK])
+    assert credited["findings"] == [] and credited["verdict"] == "pass", credited
+    other = run("g-1", [str(art)], n=5, session_id="x",
+                credited=["q4-kept-log/ffffffffffffffff.txt"])
+    assert other["verdict"] == "fail", "a different credited token must not excuse this citation"
+    assert [f["kind"] for f in other["findings"]] == ["decorative-citation"]
+
+
+def test_credit_source_absent_leaves_the_empty_manifest_a_skip(tmp_path, monkeypatch):
+    """No credit, no change: the empty-manifest SKIPPED answer is byte for byte what it was."""
+    monkeypatch.setattr("q4_provenance_sample.retrieved_predicate", lambda sid: None)
+    art = _write(tmp_path, "art.md", _CREDIT_LINE % _CREDIT_TOK)
+    for credited in (None, [], [""]):
+        result = run("g-1", [str(art)], n=5, session_id="x", credited=credited)
+        assert result["verdict"] == "skipped", result
+
+
+def test_credit_source_does_not_hide_an_uncited_line_or_another_citation(tmp_path, monkeypatch):
+    monkeypatch.setattr("q4_provenance_sample.retrieved_predicate", lambda sid: None)
+    uncited = _write(tmp_path, "uncited.md", "The Test 1 run on the head tree is GREEN and the mutant run is RED.\n")
+    r = run("g-1", [str(uncited)], n=5, session_id="x", credited=[_CREDIT_TOK])
+    assert [f["kind"] for f in r["findings"]] == ["missing-citation"] and r["verdict"] == "fail"
+    other = _write(tmp_path, "other.md", "The Test 1 run on the head tree is GREEN and the mutant run is RED, per https://example.com/run-report.\n")
+    r = run("g-1", [str(other)], n=5, session_id="x", credited=[_CREDIT_TOK])
+    assert [f["kind"] for f in r["findings"]] == ["decorative-citation"] and r["verdict"] == "fail"
+
+
+def test_credit_source_composes_with_a_manifest_that_has_other_reads(tmp_path, monkeypatch):
+    monkeypatch.setattr("q4_provenance_sample.retrieved_predicate",
+                        lambda sid: (lambda k, v: "run-report" in str(v)))
+    art = _write(tmp_path, "art.md", _CREDIT_LINE % _CREDIT_TOK + "\n"
+                 "The Test 2 run on the head tree is GREEN and the mutant run is RED, per https://example.com/run-report.\n")
+    r = run("g-1", [str(art)], n=5, session_id="x", credited=[_CREDIT_TOK])
+    assert r["findings"] == [] and r["verdict"] == "pass", r
+
+
+def test_credit_source_through_the_cli(tmp_path):
+    art = _write(tmp_path, "art.md", _CREDIT_LINE % _CREDIT_TOK)
+    base = [sys.executable, str(SAMPLER_CLI), "--goal", "g-1", "--artifact", str(art),
+            "--session-id", "no-such-session", "--json"]
+    ok = subprocess.run(base + ["--credit-source", _CREDIT_TOK], capture_output=True, text=True)
+    assert ok.returncode == 0 and json.loads(ok.stdout)["verdict"] == "pass", ok.stdout + ok.stderr
+    no = subprocess.run(base + ["--credit-source", "q4-kept-log/ffffffffffffffff.txt"],
+                        capture_output=True, text=True)
+    assert no.returncode == 1, no.stdout + no.stderr

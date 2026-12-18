@@ -148,6 +148,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 from _dt import parse_naive_iso  # noqa: E402  (shared tzinfo-stripping naive-ISO parse, )
 from _deferred_until import has_future_deferred_until  # noqa: E402  ( SSOT shared with goal-selector.py and defer-recheck.py)
+from gates import stored_waits as _wait_hygiene  # noqa: E402  (: UNMET_AT_STORE mark, SSOT)
 import _rt  # canonical Python -> daemon client (post-cutover; see _rt.py)
 
 # Canonical path + fileop primitives (same SSOT as defer-recheck.py).
@@ -371,6 +372,14 @@ def _age_hours(ts):
 # live worker Bodies from being handed a burst of probe processes it cannot run.
 DEFAULT_WORKERS = 4
 
+# The short floor for goals whose every structured wait was unmet at store time
+# (). The writer stamps unmet_at_store on a wait that was a real gate when
+# stored; when such a gate opens minutes later the sweep may look early instead of
+# holding the satisfied wait up to --max-age-hours. Minutes, not hours: the goal's
+# own defer clock still applies, and the short floor only decides how soon the sweep
+# is ALLOWED to recheck, never that it must.
+SHORT_FLOOR_HOURS = 10.0 / 60.0  # 10 minutes
+
 
 def _recheck_candidate(g, max_age_hours):
     """(age_h, pcs_raw, struct_pcs) when the sweep rechecks goal `g`, else None.
@@ -393,11 +402,25 @@ def _recheck_candidate(g, max_age_hours):
     age_h = _age_hours(g.get("defer_reason_set_at")
                        or g.get("started")
                        or g.get("created_at"))
-    if age_h is None or age_h < max_age_hours:
-        return None
     pcs_raw = (g.get("verification") or {}).get("preconditions") or []
     struct_pcs = [p for p in pcs_raw
                   if isinstance(p, dict) and "type" in p]
+    # : the age floor is a MINIMUM for goals whose every structured wait was
+    # UNMET at store time (the writer stamped unmet_at_store) — a real gate that may open
+    # minutes after the release, so the sweep may look early instead of holding the
+    # satisfied wait up to max_age_hours. Every other goal (unstamped, filed, or already
+    # passing at store) keeps the full floor: for it the floor is the only protection, and
+    # the history shows a blanket-shortened floor speeds up clear-bouncing (67 of 347
+    # same-goal successive clears came under 3 h apart). An empty struct list keeps the
+    # full floor too — a free-form defer never reaches the clear path anyway.
+    # The short floor CAPS the floor, it never raises it: a caller who asked for a
+    # floor below SHORT_FLOOR_HOURS (--max-age-hours 0) gets that floor for a marked
+    # goal too, never a longer wait than an unmarked goal gets (fixed 2026-12-17).
+    floor_h = max_age_hours
+    if struct_pcs and all(_wait_hygiene.UNMET_AT_STORE in p for p in struct_pcs):
+        floor_h = min(max_age_hours, SHORT_FLOOR_HOURS)
+    if age_h is None or age_h < floor_h:
+        return None
     return age_h, pcs_raw, struct_pcs
 
 
@@ -689,7 +712,9 @@ def main():
                      "explicit empty-list skip. Sibling: defer-recheck.py."),
     )
     ap.add_argument("--max-age-hours", type=float, default=2.0,
-                    help="Minimum defer age before recheck (default 2h).")
+                    help="Minimum defer age before recheck (default 2h). A goal whose "
+                         "every structured wait was unmet at store time gets a 10-minute "
+                         "floor instead (g-378-18900); this flag is the floor for the rest.")
     ap.add_argument("--apply", action="store_true",
                     help="Actually clear defer_reason + defer_reason_set_at "
                          "(default: dry-run, reports would_clear list).")

@@ -18,6 +18,15 @@ Per goal (each phase = one parent turn that just spawns sub-agent(s), then ends 
 State: driver-state.json {"goals":[{"id","topic"}], "n":3, "cursor":0, "pending":null, "retries":0,
 "encoded":[]}.  pending in {null,"execute","synthesize","verify"} = which phase's sub-agents are
 in-flight. Same Stop-hook contract on Claude Code and Zak Code.
+
+On Zak Code the critic and the judge need no sub-agent. They read files and write a file, and
+use no tool, so when a Zak Code server serves this workspace (a fresh `.served` marker naming its
+address) the driver sends their text to the server's `POST /complete` itself, with a JSON schema,
+writes findings.json / verdict.json from the answer, and goes straight on to the next step in the
+same hook call. That drops two parent turns and two sub-agents per attempt. With no marker, a
+failed call, or too little hook time left, it asks the parent to spawn, as before. Optional
+`critic_model` / `judge_model` in driver-state.json name the model for each call, so the judge's
+call can later point at a scorer of our own without touching the critic.
 """
 
 from __future__ import annotations
@@ -26,9 +35,32 @@ import json
 import os
 import pathlib
 import sys
+import time
+import urllib.request
 
 PASS_THRESHOLD = 4
 MAX_RETRIES = 1
+
+# The Stop hook that runs this driver has a 60 s timeout (.claude/settings.json), and a hook killed
+# by its timeout lets the turn end, which ends the loop. So the /complete calls share a budget well
+# inside it, and a call starts only with enough of that budget left.
+COMPLETE_BUDGET_S = 25.0
+COMPLETE_MIN_S = 8.0
+SERVED_STALE_S = 120.0  # Zak Code's BUSY_STALE_SECONDS: a marker older than this names a dead server
+
+CRITIC_SCHEMA = {
+    "type": "object",
+    "properties": {"topic": {"type": "string"},
+                   "facts": {"type": "array", "items": {"type": "string"}, "minItems": 1}},
+    "required": ["facts"],
+}
+JUDGE_SCHEMA = {
+    "type": "object",
+    "properties": {"score": {"type": "integer", "minimum": 1, "maximum": 5},
+                   "pass": {"type": "boolean"},
+                   "issues": {"type": "array", "items": {"type": "string"}}},
+    "required": ["score"],
+}
 
 
 def emit(decision: dict) -> None:
@@ -153,21 +185,78 @@ def _write_judge_prompt(ws: pathlib.Path, goal: dict) -> None:
     )
 
 
-def main() -> int:
-    agent_dir = pathlib.Path(os.environ["HOOK_AGENT_DIR"])
-    agent = os.environ.get("HOOK_AGENT", "")
-    session = agent_dir / "session"
-    ws = agent_dir.parent.parent
+def _served_url(ws: pathlib.Path) -> str | None:
+    """The address of a Zak Code server serving this workspace, from its fresh `.served` marker."""
+    marker = ws / ".served"  # Zak Code writes it at the root of the workspace it serves
+    try:
+        if time.time() - marker.stat().st_mtime >= SERVED_STALE_S:
+            return None
+        url = json.loads(marker.read_text(encoding="utf-8")).get("url")
+    except Exception:
+        return None
+    return url.rstrip("/") if isinstance(url, str) and url.startswith(("http://", "https://")) else None
 
-    state_path = session / "driver-state.json"
-    state = json.loads(state_path.read_text(encoding="utf-8"))
-    goals = state["goals"]
-    n = int(state.get("n", 3))
-    cursor = int(state.get("cursor", 0))
-    pending = state.get("pending")  # None | execute | synthesize | verify
-    retries = int(state.get("retries", 0))
 
-    # ── Handle the phase whose sub-agents just finished; pick the next phase. ──
+def _complete(url: str, prompt: str, schema: dict, model: str | None, timeout: float) -> dict | None:
+    """One schema-checked completion from the server; None on any failure (the caller spawns)."""
+    body = {"prompt": prompt, "schema": schema}
+    if model:
+        body["model"] = model
+    headers = {"Content-Type": "application/json"}
+    token = os.environ.get("ZAKCODE_AUTH_TOKEN")
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(f"{url}/complete", data=json.dumps(body).encode("utf-8"),
+                                 headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8")).get("data")
+    except Exception:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _complete_step(phase: str, ws: pathlib.Path, goal: dict, n: int, state: dict, deadline: float) -> bool:
+    """Run the critic (synthesize) or the judge (verify) as one /complete call and write its output
+    file, as the sub-agent would have. False when it can't, so the caller asks for the spawn."""
+    left = deadline - time.monotonic()
+    url = _served_url(ws)
+    if url is None or left < COMPLETE_MIN_S:
+        return False
+    if phase == "synthesize":
+        attempts = {f"findings_{k}.json": _read_json(ws / f"findings_{k}.json") for k in range(1, n + 1)}
+        prompt = (
+            f"You are synthesizing research on: {goal['topic']}\n\n"
+            f"Below are {n} independent attempts, each {{topic, facts:[...]}}. Produce the SINGLE BEST set "
+            f"of 4-6 facts: merge the strongest, most accurate facts across all of them, drop errors and "
+            f"duplicates, prefer specific verifiable claims. Answer as JSON: "
+            f'{{"topic": "{goal["topic"]}", "facts": ["...", ...]}}.\n\n'
+            + json.dumps(attempts, indent=2, ensure_ascii=False)
+        )
+        out = _complete(url, prompt, CRITIC_SCHEMA, state.get("critic_model"), left)
+        if out is None:
+            return False
+        out.setdefault("topic", goal["topic"])
+        (ws / "findings.json").write_text(json.dumps(out, indent=2, ensure_ascii=False), encoding="utf-8")
+        return True
+    prompt = (
+        f"You are a STRICT research QA reviewer. Below are facts on: {goal['topic']}. Score them 1-5 "
+        f"(5=excellent) on accuracy, specificity, grounding, and on-topic relevance -- be strict. "
+        f'Answer as JSON: {{"score": <integer 1-5>, "pass": <true if score>=4 else false>, '
+        f'"issues": ["..."]}}.\n\n'
+        + json.dumps(_read_json(ws / "findings.json"), indent=2, ensure_ascii=False)
+    )
+    out = _complete(url, prompt, JUDGE_SCHEMA, state.get("judge_model"), left)
+    if out is None:
+        return False
+    out["_via"] = "complete"  # the journal keeps this verdict apart from a sub-agent judge's
+    (ws / "verdict.json").write_text(json.dumps(out, indent=2, ensure_ascii=False), encoding="utf-8")
+    return True
+
+
+def _advance(state: dict, ws: pathlib.Path, session: pathlib.Path, goals: list, n: int,
+             pending, cursor: int, retries: int) -> tuple:
+    """Handle the phase whose output just landed; return (next_phase, pending, cursor, retries)."""
     next_phase = "execute"  # default for the first turn (pending is None) and after encode/redo
     if pending == "execute":
         next_phase = "synthesize"  # research done (findings_k.json staged) -> synthesize
@@ -201,6 +290,31 @@ def main() -> int:
             retries += 1  # redo this goal
         _clean(ws, n)
         next_phase = "execute"
+    return next_phase, None, cursor, retries
+
+
+def main() -> int:
+    agent_dir = pathlib.Path(os.environ["HOOK_AGENT_DIR"])
+    agent = os.environ.get("HOOK_AGENT", "")
+    session = agent_dir / "session"
+    ws = agent_dir.parent.parent
+
+    state_path = session / "driver-state.json"
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    goals = state["goals"]
+    n = int(state.get("n", 3))
+    cursor = int(state.get("cursor", 0))
+    pending = state.get("pending")  # None | execute | synthesize | verify
+    retries = int(state.get("retries", 0))
+
+    deadline = time.monotonic() + COMPLETE_BUDGET_S
+    while True:
+        next_phase, pending, cursor, retries = _advance(state, ws, session, goals, n, pending, cursor, retries)
+        if cursor < len(goals) and next_phase in ("synthesize", "verify") and _complete_step(
+                next_phase, ws, goals[cursor], n, state, deadline):
+            pending = next_phase  # its output file is written, as if its sub-agent had run
+            continue
+        break
 
     # ── Loop complete? ──
     if cursor >= len(goals):

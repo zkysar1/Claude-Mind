@@ -31,7 +31,9 @@ control see it.
 from __future__ import annotations
 
 import importlib.util
+import os
 import sys
+import tempfile
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -86,3 +88,20 @@ def corpus_lines() -> list[str]:
 def corpus_source() -> str:
     """'registry' or 'skill_md' — report it when a count looks suspicious."""
     return _resolve()[1]
+
+
+def corpus_text_from_registry(data: bytes) -> str:
+    """The corpus rebuilt from registry bytes that are not the worktree file: the
+    index, or a git revision.
+
+    Raises when the bytes do not parse. A caller that asked for one revision must
+    never be handed another source, so there is no fallback here.
+    """
+    eng = _load_engine()
+    fd, tmp = tempfile.mkstemp(suffix=".jsonl")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        return eng.regenerate(eng.load_registry(Path(tmp)))
+    finally:
+        os.unlink(tmp)

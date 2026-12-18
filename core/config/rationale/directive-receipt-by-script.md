@@ -33,6 +33,9 @@ board in the 96 h to 2026-12-10, 150 carried a holder tag, 48 an agent or anothe
 resolves the holder from the goal record's `claimed_by`, by agent and not by session, because the receipt is keyed
 on the agent. A directive with no `requires_action_by:` tag is acked as before: board-post.sh stamps the author's
 own name into every post's tags, so a bare name says nothing about the addressee (g-115-8827).
+Any other name is read as `apply_goal_done.addressees_of` reads it: case is ignored, a session alias such as
+`alpha-reducer` is its agent, and a role such as `review-seat` or `independent-reviewer`, which this script cannot
+resolve to one agent, gets the ack. Whether `<name>-seat` is a seat or a role depends on the roster.
 
 ## Why what it cannot read gets the ack
 Two errors are possible. Acking someone else's directive is the defect this fixes. Declining one that was this

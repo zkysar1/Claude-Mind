@@ -349,11 +349,11 @@ def test_live_worktree_and_git_ref_agree(tmp_path):
     Uses a THROWAWAY git repo rather than the live corpus. It used to compare
     worktree-vs-HEAD on verify-learning/SKILL.md, and g-115-6689 made that
     subject uniquely unfit: the worktree read of THAT path is redirected to the
-    check registry while a git-ref read still returns the file, so the two
-    disagree by design and the check name is not in HEAD's copy at all. A temp
+    check registry while a git-ref read returned the file until 2026-12-17, so the
+    two disagreed by design and the check name was not in HEAD's copy at all. A temp
     repo restores what the test was actually for — real `git show` plumbing,
     against bytes that are identical on both sides — and removes the coupling
-    to a file whose two read paths are deliberately different.
+    to a file whose reads are redirected to the registry.
     """
     import pytest
     repo = tmp_path / "repo"
@@ -375,6 +375,97 @@ def test_live_worktree_and_git_ref_agree(tmp_path):
     assert wt["body"] == head["body"], "git-ref read diverged from the worktree read"
     assert head["source"] == "HEAD"
     assert head["continuation_lines"] == 3, "the git path must capture continuations too"
+
+
+def _git(repo, *cmd):
+    return subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t"] + list(cmd),
+                          cwd=str(repo), capture_output=True, text=True)
+
+
+def _registry_jsonl(text):
+    """A registry whose regeneration is `text`: every line an `outside` record."""
+    return "".join(json.dumps({"k": "outside", "raw": ln}) + "\n"
+                   for ln in text.splitlines(keepends=True))
+
+
+def test_revision_reads_of_the_check_corpus_use_the_registry_of_that_revision(tmp_path):
+    """`--from staged` and `--from <ref>` must find a check that lives in the registry.
+
+    The corpus left verify-learning/SKILL.md for core/config/verify-learning-checks.jsonl
+    on 2026-08-18 (g-115-6689). The worktree read was redirected to the registry then; a
+    revision read kept returning the thin SKILL.md until 2026-12-17, so every registry
+    check answered `check not found` from the index and from any ref after the move, the
+    documented authoring-time call (`--from staged --run`) included.
+
+    Three revisions pin it: one older than the move (corpus inline, no registry file),
+    HEAD (registry) and the index (a check that is staged and not committed).
+    """
+    import pytest
+    repo = tmp_path / "repo"
+    skill = repo / ".claude" / "skills" / "verify-learning" / "SKILL.md"
+    registry = repo / "core" / "config" / "verify-learning-checks.jsonl"
+    skill.parent.mkdir(parents=True)
+    registry.parent.mkdir(parents=True)
+    if _git(repo, "init", "-q").returncode != 0:
+        pytest.skip("git unavailable for the plumbing fixture")
+
+    skill.write_text(HOST, encoding="utf-8")                           # before the move
+    assert _git(repo, "add", "-A").returncode == 0
+    assert _git(repo, "commit", "-q", "-m", "inline corpus").returncode == 0
+    skill.write_text("# thin skill, no checks\n", encoding="utf-8")    # after the move
+    registry.write_text(_registry_jsonl(HOST), encoding="utf-8")
+    assert _git(repo, "add", "-A").returncode == 0
+    assert _git(repo, "commit", "-q", "-m", "registry").returncode == 0
+    staged = HOST + '   Bash (staged-only): echo "PASS: staged"\n'
+    registry.write_text(_registry_jsonl(staged), encoding="utf-8")
+    assert _git(repo, "add", "-A").returncode == 0
+
+    def names(source):
+        rc, payload, err = run(["--list", "--from", source], cwd=repo)
+        assert rc == 0, err
+        return [c["name"] for c in payload["checks"]]
+
+    assert "multi-line" in names("HEAD~1"), "a revision older than the move reads the inline corpus"
+    at_head = names("HEAD")
+    assert "multi-line" in at_head, "a revision after the move must read its registry"
+    assert "staged-only" not in at_head
+    assert "staged-only" in names("staged"), "the index must read the staged registry"
+
+    rc, payload, err = run(["--name", "staged-only", "--from", "staged", "--run"], cwd=repo)
+    assert rc == 0 and payload["verdict"] == "PASS", err
+
+
+def test_a_revision_registry_that_does_not_parse_is_an_error_not_the_file(tmp_path):
+    """A registry that cannot be rebuilt at a revision exits ERROR (2) and names itself.
+
+    Two silent ways to get this wrong: the parse error escapes as a traceback and exits 1,
+    this tool's FAIL code, or the read falls through to the file and answers from a corpus
+    that is not the one of that revision. The fixture's file DOES hold the check, so a
+    fall-through would read PASS here (g-378-19080).
+    """
+    import pytest
+    repo = tmp_path / "repo"
+    skill = repo / ".claude" / "skills" / "verify-learning" / "SKILL.md"
+    registry = repo / "core" / "config" / "verify-learning-checks.jsonl"
+    skill.parent.mkdir(parents=True)
+    registry.parent.mkdir(parents=True)
+    if _git(repo, "init", "-q").returncode != 0:
+        pytest.skip("git unavailable for the plumbing fixture")
+    skill.write_text(HOST, encoding="utf-8")
+    call = ["--name", "emits-pass", "--run", "--from"]
+    assert _git(repo, "add", "-A").returncode == 0
+    assert _git(repo, "commit", "-q", "-m", "inline corpus").returncode == 0
+    rc, payload, err = run(call + ["HEAD"], cwd=repo)
+    assert rc == 0 and payload["verdict"] == "PASS", "control: the file answers when no registry exists: " + err
+
+    registry.write_text('{"k": "outside", "raw"\n', encoding="utf-8")
+    assert _git(repo, "add", "-A").returncode == 0
+    assert _git(repo, "commit", "-q", "-m", "broken registry").returncode == 0
+    for source in ("HEAD", "staged"):
+        rc, payload, err = run(call + [source], cwd=repo)
+        assert rc == 2, "a broken registry at %s must exit ERROR(2), got %d" % (source, rc)
+        assert "cannot rebuild the check corpus from" in err and "verify-learning-checks.jsonl" in err
+        assert not payload.get("verdict"), "no verdict may come from another source"
 
 
 # ------------------------------------------------- extraction-failure rc ----

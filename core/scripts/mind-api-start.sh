@@ -64,6 +64,10 @@ source "$SCRIPT_DIR/_daemon_host_hold.sh"
 # force-kill. One definition, two callers (this file and _runtime.sh rt_daemon_kill).
 # shellcheck source=/dev/null
 source "$SCRIPT_DIR/_daemon_drain_wait.sh"
+# : the protected-workspace vessel exemption. One definition, two callers
+# (this file and _runtime.sh rt_spawn): the _protected_root_gate.sh header.
+# shellcheck source=/dev/null
+source "$SCRIPT_DIR/_protected_root_gate.sh"
 
 # B16: RUNTIME_DIR override isolates the daemon's runtime files so a
 # daemon-integration test can spawn a daemon without hijacking the live one's
@@ -612,6 +616,31 @@ if [ -n "${PYTEST_CURRENT_TEST:-}" ] \
         echo "[daemon-start] genuinely requires the shared runtime. (g-115-3329)"
     } >&2
     exit 1
+fi
+
+# ─── Protected-workspace spawn gate (, ) ───────────────
+# Sibling of the gate in _runtime.sh rt_spawn: when PROJECT_ROOT sits inside a
+# protected workspace (RT_PROTECTED_ROOT), refuse to spawn a daemon there. This
+# launcher is also reached by wrapper auto-spawn, so it must fail closed the same
+# way. RT_NO_AUTOSPAWN=1 is the deliberate override. Domain-free: the var is
+# generic, no product term. The vessel exemption lives in the shared predicate
+# (_protected_root_gate.sh, sourced at the top with the other siblings): a box
+# that proves it IS the workspace's own environment vessel is exempt; every other
+# box inside the root is still refused.
+if [ -n "${RT_PROTECTED_ROOT:-}" ] && [ -n "${PROJECT_ROOT:-}" ] \
+   && [ "${RT_NO_AUTOSPAWN:-0}" != "1" ]; then
+    protected_root_gate
+    if [ "$_prg_state" = "refuse" ]; then
+        _log "REFUSED protected-workspace spawn (PROJECT_ROOT inside $RT_PROTECTED_ROOT)"
+        {
+            echo "[daemon-start] REFUSED: PROJECT_ROOT ($PROJECT_ROOT) sits inside"
+            echo "[daemon-start]   protected workspace $RT_PROTECTED_ROOT; refusing to"
+            echo "[daemon-start]   auto-spawn a daemon there."
+            echo "[daemon-start] Fix: inspect read-only (cat/ls/stat), or set"
+            echo "[daemon-start]   RT_NO_AUTOSPAWN=1 to allow an explicit spawn. (g-378-18952)"
+        } >&2
+        exit 1
+    fi
 fi
 
 # _await_concurrent_spawn — another launcher owns this spawn: wait for its daemon to publish

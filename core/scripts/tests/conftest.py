@@ -185,6 +185,17 @@ os.environ["MIND_EMBEDDING_INDEX_DIR"] = str(
     Path(__file__).resolve().parent / "_no_such_embedding_index"
 )
 
+# The daemon stale-code check (), mirrored from mind_api/tests/conftest.py.
+# rt_check_staleness compares the sha a daemon reports with HEAD on disk, and a test
+# daemon reports the sha it started from, so a commit that touches daemon code and lands
+# during a run reads as stale code: the wrapper call prints a warning and restarts the
+# test's daemon mid-call. mind_api/tests has pinned the "already warned" sentinel since
+# ; this tree had it only when mind_api/tests was collected in the same process
+# (test_conftest_pin_parity.py). The four tests that exercise the check unset it in their
+# own subprocess env, as that pin already made them do. REACH: pytest-collected files only;
+# run-invisible-suites.sh carries the mirror export (guard-4269).
+os.environ["RT_STALENESS_WARNED"] = "1"
+
 # : CLEAR the world/meta path vars for the whole pytest session, so a
 # run cannot inherit them from whatever shell launched it. Unlike the three pins
 # above, this is a pop and not an assignment -- the choice is measured, not
@@ -283,6 +294,11 @@ _BOOTSTRAP_MIND_WORLD = os.environ.get("MIND_WORLD", _UNSET)
 _BOOTSTRAP_MIND_META = os.environ.get("MIND_META", _UNSET)
 _BOOTSTRAP_MIND_BACKEND = os.environ.get("STORAGE_BACKEND", _UNSET)
 _BOOTSTRAP_ALLOW_TMP_PUT = os.environ.get("MIND_ALLOW_TMP_OWNCLOUD_PUT", _UNSET)
+# The names that route a daemon client to a test's own daemon. Measured 2026-12-16: a
+# fixture that pinned RT_DIR and never put it back (an __enter__ that raised, and a
+# monkeypatch undo that ran after the fixture's own restore) left every later test in
+# the process routed at a deleted runtime dir. Restored per test like the names above.
+_BOOTSTRAP_RT_ENV = {k: os.environ.get(k, _UNSET) for k in ("RT_DIR", "RT_PORT_FILE", "RUNTIME_DIR")}
 
 
 @pytest.fixture(autouse=True)
@@ -325,6 +341,19 @@ def _pin_intended_agent_roster(monkeypatch):
     monkeypatch.setattr(
         _aspirations, "_valid_intended_agents",
         lambda: set(_fixture_roster) | {"either"})
+    # : mirror of the mind_api/tests/conftest.py pin ():
+    # aspiration_write's OWN _valid_intended_agents() is the daemon-side
+    # vocabulary seam (routes_away_from / claim guards); the two pins above do
+    # not reach it. Fresh plants resolve {alpha} alone and cross-lane names
+    # fall outside the vocabulary, silencing the guard.
+    try:
+        from mind_api.src.endpoints import aspirations_write as _aw
+    except ImportError:
+        _aw = None
+    if _aw is not None:
+        monkeypatch.setattr(
+            _aw, "_valid_intended_agents",
+            lambda: set(_fixture_roster) | {"either"})
     yield
 
 
@@ -372,6 +401,11 @@ def _restore_env_per_test():
         os.environ.pop("MIND_ALLOW_TMP_OWNCLOUD_PUT", None)
     else:
         os.environ["MIND_ALLOW_TMP_OWNCLOUD_PUT"] = _BOOTSTRAP_ALLOW_TMP_PUT
+    for _name, _value in _BOOTSTRAP_RT_ENV.items():
+        if _value is _UNSET:
+            os.environ.pop(_name, None)
+        else:
+            os.environ[_name] = _value
     # : restore the DERIVED backend, not just the INPUT env var above.
     # get_backend() memoizes _ACTIVE_BACKEND process-wide AND freezes the
     # governed-root map INTO that instance, so restoring STORAGE_BACKEND=local
@@ -448,6 +482,33 @@ def _scrub_daemon_client_env():
     helper would need a third importable home for three lines of pops.
     """
     for _var in ("MIND_API_TOKEN", "MIND_API_BIND", "MIND_API_PORT"):
+        os.environ.pop(_var, None)
+    yield
+
+
+@pytest.fixture(autouse=True)
+def _scrub_body_identity_env():
+    """Hold the forked-Body identity scrub one-way for every test ().
+
+    The module-level pop above runs once, when this conftest is imported. This
+    fixture pops MIND_SID / BODY_WM_PATH / BODY_ROLE / MIND_CHECKPOINT_PATH
+    again before each test, so a raw os.environ write in one test cannot reach
+    the tests after it. Measured 2026-12-16: test_tree_lock.py's
+    TestCliContract._run set MIND_SID and never put it back, which left a
+    fixture session id in the environment for every later test in the process
+    (and in every subprocess env built from os.environ). Until then this tree
+    had only the module-level pop, although the copy of this fixture in
+    mind_api/tests/conftest.py said it was duplicated here.
+
+    One-way (no restore), for the same reason as _scrub_daemon_client_env
+    above: these are per-session identity values a test process must never
+    hold. A test that needs one sets it itself (monkeypatch.setenv / env=),
+    which runs after this fixture and stands. Pinned by
+    test_conftest_body_identity_scrub.py; its twin in mind_api/tests pins the
+    copy there.
+    """
+    for _var in ("MIND_SID", "BODY_WM_PATH", "BODY_ROLE",
+                 "MIND_CHECKPOINT_PATH"):
         os.environ.pop(_var, None)
     yield
 

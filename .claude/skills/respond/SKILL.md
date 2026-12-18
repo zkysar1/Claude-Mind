@@ -972,6 +972,7 @@ If any artifacts were **created** (not just strengthened) → archive the intera
    ---
    type: user_interaction
    date: {today}
+   category: {relevant category}
    agent_state: {RUNNING|IDLE}
    ---
    # User Interaction: {brief topic}
@@ -986,7 +987,8 @@ If any artifacts were **created** (not just strengthened) → archive the intera
    {list: rb-NNN, guard-NNN, hypothesis ID, or "strengthened existing {id}"}
    ```
 
-2. Index: `echo '<JSON>' | bash core/scripts/experience-add.sh`
+2. Index: `echo '<JSON>' | bash core/scripts/experience-add.sh`; on `no_claim` do no more: the claim
+   holder registers it (`experience.md`, "Registering a Relayed Record")
    ```json
    {
        "id": "exp-interaction-{date}-{slug}",
@@ -999,9 +1001,6 @@ If any artifacts were **created** (not just strengthened) → archive the intera
        "verbatim_anchors": [{"key": "user-statement", "content": "{user's key statement}"}]
    }
    ```
-
-Skip archival for interactions that only strengthened existing artifacts — that's
-routine, not notable enough for a full experience record.
 
 ### Sub-step 7.5d: Journal Entry
 

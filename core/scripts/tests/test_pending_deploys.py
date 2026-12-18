@@ -138,8 +138,9 @@ def _setup_mind_repo(tmp: Path, agent="zeta") -> Path:
     # _executing_goal.py + _team_state.py () are the same kind: the goal id
     # resolver imports them inside a try/except, so omitting them reads as an EMPTY
     # goal_id, which is also the correct answer for a session with no claim row.
+    # _yaml_load.py is _team_state.py's own import (), so its absence reads the same.
     for fname in ("deploy-detect-hook.sh", "pending-deploys.py", "_paths.sh",
-                  "_repo_slug.sh", "_executing_goal.py", "_team_state.py"):
+                  "_repo_slug.sh", "_executing_goal.py", "_team_state.py", "_yaml_load.py"):
         dst = core_scripts / fname
         dst.write_bytes((CORE_SCRIPTS / fname).read_bytes())
         dst.chmod(0o755)

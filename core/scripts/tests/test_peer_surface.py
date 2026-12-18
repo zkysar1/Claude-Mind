@@ -315,7 +315,10 @@ def test_untracked_board_files_are_not_checkable_rather_than_clean(tmp_path):
     assert _copy_report(world)["status"] == "not-tracked"
 
 
-def test_a_plain_directory_is_not_checkable(tmp_path):
+def test_a_plain_directory_is_not_checkable(tmp_path, monkeypatch):
+    # tmp_path can sit inside a git checkout (a --basetemp under the repo): stop git's
+    # upward search at its parent, or the enclosing repo answers for the plain dir.
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
     world = tmp_path / "plain"
     (world / "board").mkdir(parents=True)
     assert _copy_report(world)["status"] == "not-a-git-checkout"

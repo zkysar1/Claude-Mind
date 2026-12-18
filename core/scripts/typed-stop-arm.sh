@@ -37,11 +37,14 @@ rt_python_launcher_into PYLAUNCH || PYLAUNCH=python3
 
 # One JSON line, or nothing: nothing means the event was not a typed /stop, or the decision could not be made.
 # The payload on this script's stdin reaches the decision unread.
-VERDICT_JSON="$($PYLAUNCH "$SCRIPTS/typed_stop_arm.py" 2>/dev/null)" || exit 0
+# Git Bash only: the ending line ("/stop <agent>") would reach a native python rewritten as a file path, so it is
+# excluded from that rewrite; and print() ends its lines in CR there (guard-5779), so FIELDS drops them below.
+VERDICT_JSON="$(MSYS2_ENV_CONV_EXCL=ZAKCODE_RUN_STOP_MESSAGE $PYLAUNCH "$SCRIPTS/typed_stop_arm.py" 2>/dev/null)" || exit 0
 [ -n "$VERDICT_JSON" ] || exit 0
 
 # verdict, reason, agent, sid, session_dir: one per line, so an empty field cannot shift the ones after it.
 FIELDS="$(printf '%s' "$VERDICT_JSON" | $PYLAUNCH -c "import json,sys;d=json.load(sys.stdin);print(*(str(d.get(k) or '') for k in ('verdict','reason','agent','sid','session_dir')),sep=chr(10))" 2>/dev/null)" || exit 0
+FIELDS="${FIELDS//$'\r'/}"
 { IFS= read -r verdict; IFS= read -r reason; IFS= read -r agent; IFS= read -r sid; IFS= read -r sdir; } <<< "$FIELDS"
 
 _log() {   # $1 = what happened, $2 = why. Best effort: a log that cannot be written changes nothing.

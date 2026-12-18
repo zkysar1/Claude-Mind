@@ -298,6 +298,66 @@ def test_a_goal_that_cannot_land_it_is_refused_with_the_reason(
     assert _rows(world) == []
 
 
+@pytest.mark.parametrize("names", [
+    f"{GOAL}8",                  # a longer id that starts with this one ( for )
+    f"{GOAL}-a",                 # a suffix id is another goal
+    f"x{GOAL}",
+], ids=["longer-id", "suffix-id", "prefixed"])
+def test_a_carrier_that_names_only_a_longer_id_does_not_carry_it(
+        tmp_path, framework_repo, names):
+    """The record must name this goal, not a different id that contains it (research PR 738)."""
+    clone = _origin_and_clone(tmp_path, "product")
+    _own_commit_on_a_branch(clone)
+    world = _world(tmp_path, [clone])
+    _queue(world, {"id": CARRIER, "status": "pending", "progress_note": f"merge the PR of {names}"})
+    res = _close(framework_repo, world, f"carried-by: {CARRIER}")
+    assert res["would_block"] is True, res["landing_answer"]
+    assert "names neither" in res["landing_answer"]["problem"]
+    _queue(world, {"id": CARRIER, "status": "pending",
+                   "progress_note": f"merge the PR of {names} and of {GOAL}."})
+    assert _close(framework_repo, world, f"carried-by: {CARRIER}")["would_block"] is False
+
+
+@pytest.mark.parametrize("note", [f"merge this:\n{GOAL} lands with it", f"next:\t{GOAL}",
+                                  "land it:\n{sha7}"], ids=["id-starts-a-line", "id-after-tab",
+                                                             "commit-starts-a-line"])
+def test_a_carrier_that_names_it_at_the_start_of_a_line_carries_it(tmp_path, framework_repo, note):
+    """The record is read as written: as JSON a line break reads as the letter n, so an id
+    or a commit that started a line used to count as part of a longer word (PR 64 review)."""
+    clone = _origin_and_clone(tmp_path, "product")
+    sha = _own_commit_on_a_branch(clone)
+    world = _world(tmp_path, [clone])
+    _queue(world, {"id": CARRIER, "status": "pending", "progress_note": note.format(sha7=sha[:7])})
+    res = _close(framework_repo, world, f"carried-by: {CARRIER}")
+    assert res["would_block"] is False, res["landing_answer"]
+
+
+def test_a_carrier_must_name_the_commit_not_a_hex_run_that_contains_it(tmp_path, framework_repo):
+    clone = _origin_and_clone(tmp_path, "product")
+    sha = _own_commit_on_a_branch(clone)
+    world = _world(tmp_path, [clone])
+    other = "0" * 33 + sha[:7]      # another 40-hex sha whose tail holds this one's prefix
+    _queue(world, {"id": CARRIER, "status": "pending", "description": f"land {other}"})
+    assert _close(framework_repo, world, f"carried-by: {CARRIER}")["would_block"] is True
+    _queue(world, {"id": CARRIER, "status": "pending", "description": f"land {sha[:7].upper()}"})
+    assert _close(framework_repo, world, f"carried-by: {CARRIER}")["would_block"] is False
+
+
+def test_a_torn_line_does_not_hide_the_carriers_readable_record(tmp_path, framework_repo):
+    """A torn line naming the carrier used to end the read, so the close passed unchecked
+    even when the carrier's own record, further on, refuses it."""
+    clone = _origin_and_clone(tmp_path, "product")
+    _own_commit_on_a_branch(clone)
+    world = _world(tmp_path, [clone])
+    good = json.dumps({"id": "asp-999", "goals": [
+        {"id": CARRIER, "status": "completed", "description": GOAL}]})
+    (world / "aspirations.jsonl").write_text(
+        '{"torn": ["' + CARRIER + '"\n' + good + "\n", encoding="utf-8")
+    res = _close(framework_repo, world, f"carried-by: {CARRIER}")
+    assert res["would_block"] is True, res["landing_answer"]
+    assert f"{CARRIER} is completed" in res["landing_answer"]["problem"]
+
+
 def test_another_goal_cannot_carry_a_commit_that_is_only_on_this_disk(tmp_path, framework_repo):
     """Whoever takes the carrier works on another box, where an unpushed commit does not exist."""
     clone = _origin_and_clone(tmp_path, "product")
@@ -371,6 +431,26 @@ def test_an_override_still_passes_dirty_framework_files(tmp_path, framework_repo
     assert res["override_not_accepted"] is None and res["landing_answer"] is None
     row = _rows(world)[-1]
     assert row["would_block_halves"]["dirty"] is True and "own_commits" not in row
+
+
+@pytest.mark.parametrize("carried", [True, False], ids=["valid-carrier", "no-carrier"])
+def test_a_falsified_claim_still_says_whether_the_commits_were_answered(
+        tmp_path, framework_repo, monkeypatch, carried):
+    """complete-by reads only own_stranded_repos. The refusal for a falsified claim about
+    the dirty files used to return before working that out, so complete-by closed the goal
+    with its carrier never checked (fleet review of PR 64)."""
+    _dirty_framework_file(framework_repo)
+    clone = _origin_and_clone(tmp_path, "product")
+    sha = _own_commit_on_a_branch(clone)
+    world = _world(tmp_path, [clone])
+    _queue(world, *([{"id": CARRIER, "status": "pending", "progress_note": f"lands {GOAL}"}]
+                    if carried else []))
+    monkeypatch.setattr(gate_mod, "_check_override_evidence",
+                        lambda *a, **k: {"falsified": True, "checked": True, "evidence": ["e"]})
+    res = _close(framework_repo, world,
+                 f"carried-by: {CARRIER}; the dirty files are another session's")
+    assert res["override_refused"] is True and res["would_block"] is True   # the premise
+    assert _own_shas(res) == ([] if carried else [sha])
 
 
 def test_an_override_still_waives_a_stranded_commit_this_goal_does_not_own(

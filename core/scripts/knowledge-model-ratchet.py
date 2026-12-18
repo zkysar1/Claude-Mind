@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """knowledge-model-ratchet.py — baseline ratchet for the code sites the knowledge-model plan retires
-(g-395-01). Run by hand, by the goal that expects a count to move; no loop phase calls it.
+(g-395-01). Run by the verify-learning check that names it, and by hand by the goal that expects a
+count to move.
 
 WHAT IT COUNTS, one audit-baselines key per count, both read by knowledge_model_census.py:
   knowledge_model_fuzzy_category_sites      lines of skill and script files that pass the fuzzy node
@@ -20,7 +21,10 @@ RECORDS ONLY WHAT LANDED: both counts are read from this checkout, so a reading 
 not to a box. While a file under the scanned directories differs from origin/main, or an untracked file
 sits in one, the verdict is UNLANDED: the reading is printed and nothing is written. A box that records
 from a tree its peers do not carry sinks the shared floor and pins them at REGRESSED (guard-6633). The
-comparison is with origin/main as this box last fetched it.
+comparison is with origin/main as this box last fetched it. Writing nothing is no leave to rise: a count
+above the stored floor reads REGRESSED on an unlanded tree too, and a floor that is there and cannot be
+read is exit 2, never "no floor". A key with no floor yet has nothing to rise above; the first landed run
+seeds it.
 
 AN UNCHANGED READING WRITES NOTHING: a row is appended only when this box has no earlier row for the
 key or its newest row holds another count. Each row names the origin/main commit it describes.
@@ -141,15 +145,16 @@ def _unlanded(root=None) -> list:
     return reasons
 
 
-def _stored() -> dict:
-    """The baseline file as it stands, or {} when there is none or it cannot be read (reporting only)."""
+def _stored():
+    """The baseline file as it stands: {} when there is none, None when it is there and cannot be read.
+    A dry run reports either way; an unlanded run compares with it, so it cannot take None for no floor."""
     try:
         import yaml  # type: ignore
         if BASELINES_PATH.is_file():
             data = yaml.safe_load(BASELINES_PATH.read_text(encoding="utf-8"))
             return data if isinstance(data, dict) else {}
     except Exception:  # noqa: BLE001
-        pass
+        return None
     return {}
 
 
@@ -227,18 +232,35 @@ def main(argv=None) -> int:
     unlanded = [] if args.dry_run else _unlanded()
     if args.dry_run or unlanded:
         stored = _stored()
+        if stored is None and not args.dry_run:
+            print(f"ERROR: the baseline file {BASELINES_PATH} is there and could not be read, so this tree "
+                  "cannot be compared with its floor (an unread floor is not a missing one)", file=sys.stderr)
+            return 2
+        stored = stored or {}
         overall = "dry-run" if args.dry_run else "unlanded"
+        above = []
         for key in RATCHETS:
             entry = stored.get(key) or {}
             cur, prior = current["counts"][key], entry.get("baseline")
+            # Writing nothing is no leave to rise: an unlanded tree above the stored floor reads regressed.
+            # A dry run only reports, and a key with no floor yet has nothing to rise above.
+            risen = not args.dry_run and prior is not None and cur > prior
+            if risen:
+                above.append(key)
             captured["keys"][key] = {
-                "verdict": overall, "baseline": prior, "current": cur, "recorded": False,
-                "message": f"current={cur} prior_baseline={prior} (no write)",
+                "verdict": "regressed" if risen else overall, "baseline": prior, "current": cur,
+                "recorded": False,
+                "message": (_message(key, "regressed", prior, cur) + " Nothing was written." if risen
+                            else f"current={cur} prior_baseline={prior} (no write)"),
                 "since_last_reading": since_last_reading(entry.get("history") or [], cur, host, now_iso)}
         message = ("nothing was written (dry run)" if args.dry_run else
                    "nothing recorded because " + "; ".join(unlanded) + ". A box that records from a tree its "
                    "peers do not carry sinks the shared floor and pins them at REGRESSED; run again once this "
                    "tree is the one at origin/main.")
+        if above:
+            overall = "regressed"
+            message = (f"{len(above)} of {len(RATCHETS)} count(s) sit above the stored floor on this tree "
+                       f"({', '.join(above)}); " + message)
     else:
         try:
             locked_modify_yaml(BASELINES_PATH, _modify, initial={}, skip_if_unchanged=True)

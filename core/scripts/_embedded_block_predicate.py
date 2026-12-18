@@ -81,6 +81,15 @@ _LINE_RANGE_SLICE = (
     re.compile(r"\bhead\b[^|;&\n]*-n[^|;&\n]*\|[^|;&\n]*\btail\b"),
 )
 
+# Both forms need a slice, and every slice alternative above opens on one of
+# these command words, so a text that holds none of them as a whole word cannot
+# match. detect() asks this first. The corpus audit calls detect() once per line
+# of the repo, and sending every one of those windows through the heredoc strip,
+# the pipeline scan and the regexes took the audit's own test 449 s on a Windows
+# desktop, against the suite's limit of 600 s per test ().
+# test_embedded_block_predicate.py holds this list to the alternatives.
+_SLICE_COMMAND_WORD = re.compile(r"\b(?:sed|awk|head)\b")
+
 # --- form B tail: the slice is handed to an interpreter or syntax check --------
 _INTERPRETS = re.compile(
     r"\|\s*(?:python3?|py\s+-3|bash\s+-n|sh\s+-n)\b"
@@ -228,6 +237,8 @@ def detect(text):
     never as "inconclusive, warn anyway" (guard-2655).
     """
     if not text or not isinstance(text, str):
+        return None
+    if not _SLICE_COMMAND_WORD.search(text):
         return None
     text = _strip_heredoc_bodies(text)
     if _USES_HELPER.search(text):

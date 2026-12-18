@@ -1167,7 +1167,11 @@ _CONDITION_REPORT_TITLES = re.compile("|".join((
     # older template files the first shape, so the row keeps both.
     r"Investigate: Body \S+ (?:has held \S+ for \d+ h|holds \d+ goal\(s\) past the \S+ h cap) with a live carrier",
     # completed-not-committed-sweep tier 2.  2026-11-27T10:55:  + .
+    # Since 2026-12-11 (goal-title standard) its title is "Investigate: <flagged goal's title>"
+    # + STRANDED_TITLE_TAIL, or STRANDED_TITLE_BARE; goals filed before then carry the first
+    # shape, so the row keeps both.
     r"Investigate: g-[\w-]+ closed completed but its commit is stranded on an unmerged branch",
+    r"Investigate: (?:.+ — stranded, PR unmerged|stranded commit, unmerged PR)$",
 )))
 
 

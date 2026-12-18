@@ -199,7 +199,7 @@ Four things keep it from stalling or hiding:
   only other copy is on the machine itself (guard-8018@ayoai-mind). Archives that older code wrote
   to `temp/scratch-archive-<run>/` are retired by housekeeping lane X once they pass
   `scratch_archive_retire_age_days` (30): each folder moves to
-  `core/logs/scratch-graveyard/scratch-retire-<agent>-<stamp>/` behind a `RECEIPT.md`
+  `core/logs/scratch-graveyard/scratch-retire-<agent>-<folder>-<stamp>/` behind a `RECEIPT.md`
   outside `temp/` (g-378-18297). This file once called them synced and so unsafe to
   delete (guard-7748@ayoai-mind); a listing of the shared store's `agents/<agent>/temp/`
   prefix for five agents on 2026-12-14 held no `scratch-archive-*` key, so the folders sit
@@ -247,8 +247,8 @@ What moves: top-level `temp/` items the review lists as pending (the same
 `temp_decisions.build_pending` gate — a decision in force keeps the item), untouched for
 >= 7 days (newest mtime, matching the review's own freshness gate), and not held by a
 running process. STAY PUT on top of that: cited items, git-tracked files, dotfiles,
-drained/ and scratch/ (managed dirs), receipted folders, folders with unpushed or dirty
-git work, anything with a decision in force, anything held by a live process, anything
+drained/ and scratch/ (managed dirs), receipted folders, folders holding git work anywhere
+inside (unpushed or dirty, untracked files, a stash, a commit on a detached HEAD), anything with a decision in force, anything held by a live process, anything
 younger than the age gate. WHERE: `core/logs/temp-archive/agents/<agent>/temp-archive-<stamp>/`
 — box-local, outside every synced tree, so it is never synced, reviewed or purged. One
 folder per agent per run. `RECEIPT.md` is written FIRST (the temp purge never deletes a

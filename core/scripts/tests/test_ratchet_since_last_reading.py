@@ -261,6 +261,24 @@ def test_stalled_goal_lane_tells_the_story(tmp_path, monkeypatch, capsys):
     _story(run, path, mod.METRIC_KEY, 1, 3, monkeypatch)
 
 
+def test_displaced_id_lane_tells_the_story(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("DISPLACED_ID_CACHE_DIR", str(tmp_path))
+    mod = _load("displaced_id_ratchet_since", "displaced-id-ratchet.py")
+    path = tmp_path / "audit-baselines.yaml"
+    monkeypatch.setattr(mod, "BASELINES_PATH", path)
+    monkeypatch.setattr(mod, "start_refresh", lambda *a, **k: False)
+    monkeypatch.setattr(sys, "argv", ["displaced-id-ratchet.py"])
+
+    def run(count):
+        mod.CACHE.write_text(json.dumps({
+            "control_hits": 7, "events": [{"cls": "UNRELATED", "old": "guard-9"}],
+            "citations_by_cls": {"UNRELATED": count}}))
+        assert mod.main() == 0
+        return capsys.readouterr().out
+
+    _story(run, path, mod.KEY, 1133, 1141, monkeypatch)
+
+
 def test_the_stalled_lane_keeps_stdout_json_when_asked_for_json(tmp_path, monkeypatch, capsys):
     """Under --json the summary goes to stderr so stdout stays parseable; the new line
     must follow it there and not break the flag."""

@@ -35,7 +35,7 @@ BUCKET = "zds-data"
 LOCKS = "example-lock-table"
 SESSIONS = "example-sessions-table"
 REGION = "us-east-2"
-ENV_ID = "ayoai-mind"
+ENV_ID = "acme-mind"
 
 
 @pytest.fixture(autouse=True)
@@ -947,9 +947,9 @@ def _multiroot(cloud, world, meta, agents):
 def test_multi_root_maps_each_root_to_its_prefix(cloud, tmp_path):
     world, meta, agents = tmp_path / "w", tmp_path / "m", tmp_path / "a"
     b = _multiroot(cloud, world, meta, agents)
-    assert b._s3_key(world / "reasoning-bank.jsonl") == "ayoai-mind/world/reasoning-bank.jsonl"
-    assert b._s3_key(meta / "spark-questions.jsonl") == "ayoai-mind/meta/spark-questions.jsonl"
-    assert b._s3_key(agents / "alpha" / "aspirations.jsonl") == "ayoai-mind/agents/alpha/aspirations.jsonl"
+    assert b._s3_key(world / "reasoning-bank.jsonl") == "acme-mind/world/reasoning-bank.jsonl"
+    assert b._s3_key(meta / "spark-questions.jsonl") == "acme-mind/meta/spark-questions.jsonl"
+    assert b._s3_key(agents / "alpha" / "aspirations.jsonl") == "acme-mind/agents/alpha/aspirations.jsonl"
 
 
 def test_rel_raises_on_unmapped_path(cloud, tmp_path):
@@ -1094,8 +1094,8 @@ def test_same_filename_different_roots_get_distinct_lock_keys(cloud, tmp_path):
     b = _multiroot(cloud, world, meta, agents)
     k1 = b._lock_key(world / "aspirations.lock")
     k2 = b._lock_key(agents / "alpha" / "aspirations.lock")
-    assert k1 == "ayoai-mind/world/aspirations.lock"
-    assert k2 == "ayoai-mind/agents/alpha/aspirations.lock"
+    assert k1 == "acme-mind/world/aspirations.lock"
+    assert k2 == "acme-mind/agents/alpha/aspirations.lock"
     assert k1 != k2
 
 
@@ -1119,7 +1119,7 @@ def test_from_env_builds_three_root_map(cloud, tmp_path, monkeypatch):
     b = OwnCloudBackend.from_env()                           # builds its own  clients (moto-mocked)
     prefixes = {prefix: root for root, prefix in b._roots}
     assert prefixes["world"] == world and prefixes["meta"] == meta and prefixes["agents"] == agents
-    assert b._s3_key(world / "x.jsonl") == "ayoai-mind/world/x.jsonl"
+    assert b._s3_key(world / "x.jsonl") == "acme-mind/world/x.jsonl"
 
 
 def test_from_env_routes_scoped_creds_to_session(monkeypatch, tmp_path):

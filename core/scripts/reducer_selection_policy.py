@@ -55,6 +55,7 @@ from typing import Optional
 
 from _dt import parse_naive_iso  # shared tzinfo-stripping naive-ISO parse ()
 from pull_signal_producer import live_age_hours  # the ONE liveness rule for a pull_signal ()
+import _reopen_stamp  # the ONE reader of a goal's reopen stamp, shared with coordination_merge ()
 
 #: Roles this module distinguishes. UNKNOWN is a first-class answer, not an
 #: error: an observer session is genuinely neither, and saying so is what keeps
@@ -505,7 +506,8 @@ def wait_anchors(preconditions) -> list:
 def latest_not_due_release_at(release_negatives, now: datetime.datetime,
                               window_hours: float = NOT_DUE_RELEASE_WINDOW_HOURS, *,
                               recurring: bool = False, deferred_until=None, preconditions=None,
-                              pull_signal_set_at: Optional[datetime.datetime] = None
+                              pull_signal_set_at: Optional[datetime.datetime] = None,
+                              reopened_at: Optional[datetime.datetime] = None
                               ) -> Optional[str]:
     """The `at` of the newest `kind: not-due` release inside the window, else None.
 
@@ -549,6 +551,13 @@ def latest_not_due_release_at(release_negatives, now: datetime.datetime,
     One false wake costs one claim, since the next not-due release is newer than the anchor; an
     exemption with no such bound was reverted on 2026-11-30 (rb-102269).
 
+    Not when the goal was reopened at or after the release (`reopened_at`, its reopen stamp as a
+    time). The release judged the goal before it closed, and a reopen out of a terminal status (the
+    rework a close review's REJECT asks for) starts a new epoch. The hold used to outlive it:
+    g-391-254 was released not-due at 13:12 on 2026-12-16, reopened by its REJECT at 18:46, and
+    offered to no walk until a Body took it by hand at 21:55. A not-due release written after the
+    reopen is newer than the stamp and holds the goal again, so a reopen costs at most one claim.
+
     Only `kind` exactly `not-due` counts. An entry whose `at` does not parse is
     skipped, never counted. guard-487 asks a suppression gate to fail closed, but a
     window cannot be bounded without its date: holding the goal on an undated entry
@@ -579,6 +588,8 @@ def latest_not_due_release_at(release_negatives, now: datetime.datetime,
     if any(anchor >= newest_ts for anchor in wait_anchors(preconditions)):
         return None
     if recurring and pull_signal_set_at >= newest_ts:
+        return None
+    if reopened_at is not None and reopened_at >= newest_ts:
         return None
     return newest_at
 
@@ -613,7 +624,8 @@ def goal_not_due_release_at(goal, now: datetime.datetime, *, pull_enabled: bool 
         recurring=bool(goal.get("recurring")),
         deferred_until=goal.get("deferred_until"),
         preconditions=verification.get("preconditions") if isinstance(verification, dict) else None,
-        pull_signal_set_at=pull_set_at)
+        pull_signal_set_at=pull_set_at,
+        reopened_at=_parse_ts(_reopen_stamp.read(goal)))
 
 
 #: How long a box's own `other` release keeps that goal out of the SAME box's walk, in

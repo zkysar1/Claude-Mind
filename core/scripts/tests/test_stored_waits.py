@@ -43,6 +43,8 @@ from pathlib import Path
 
 import pytest
 
+from mind_api.src.endpoints import aspirations_write as aw  # noqa: E402  (: the daemon layer under test)
+
 SCRIPT_DIR = Path(__file__).resolve().parent
 CORE_SCRIPTS = SCRIPT_DIR.parent
 for _p in (CORE_SCRIPTS, SCRIPT_DIR):
@@ -807,6 +809,113 @@ def test_update_goal_lets_a_verification_write_through_when_the_cap_check_cannot
     assert len(g["verification"]["preconditions"]) == cap + 1
 
 
+# ── Layer 0g: update-goal refuses a verification write that introduces a net inside its backoff () ──
+# A whole-object verification write bypasses goal-precondition-set.py, so the daemon runs the same
+# check: an introduced entry (not already stored as given) whose earliest clock is inside the goal's
+# net backoff is refused. Introduced-only, the rule of Layer 0f: a goal that already carries the entry
+# can still have its outcomes edited. A recurring goal's interval IS its gate, so it is exempt.
+# Override: X-Mind-Override-Net-Backoff "<why this clock IS the real gate>".
+
+NB_NET = {"type": "command_succeeds", "id": "pc-net", "timeout_seconds": 120,
+          "command": "bash probe.sh --safety-after 2026-12-11T01:00:00"}
+# The backoff minimum is (newest release T0-12 h) + 24 h = T0+12 h; one minute past it.
+NB_NET_OK = dict(NB_NET, command="bash probe.sh --safety-after "
+                   + (T0 + timedelta(hours=12, minutes=1)).strftime("%Y-%m-%dT%H:%M:%S"))
+
+
+def _nb_world_kw(n_neg, *, recurring=False, negatives=None):
+    """release_negatives rows for a goal handed back not-due n_neg times, newest at T0 - 12 h."""
+    rows = [{"kind": "not-due", "at": (T0 - timedelta(hours=12)).strftime("%Y-%m-%dT%H:%M:%S")}]
+    for i in range(n_neg - 1):
+        rows.append({"kind": "not-due",
+                     "at": (T0 - timedelta(hours=12 + 24 * (i + 1))).strftime("%Y-%m-%dT%H:%M:%S")})
+    if negatives is not None:
+        rows = negatives
+    return {"release_negatives": rows, "recurring": recurring}
+
+
+def test_update_goal_refuses_a_verification_write_that_introduces_a_net_inside_the_backoff():
+    # one hand-back -> 24 h; newest release T0-12 h, so a 2026-12-11T01:00:00 net is inside it.
+    stored = ver(*pcs_of(2))
+    incoming = ver(*pcs_of(2), NB_NET)
+    code, resp, g = write_verification(stored, incoming, **_nb_world_kw(1))
+    assert code == 400, resp
+    assert resp["error"] == "net_backoff" and resp["gate"] == "precondition-net-backoff"
+    out = resp["gate_output"]
+    assert out["refuse"] is True and out["decision_path"] == "inside-backoff"
+    assert out["required_hours"] == 24.0 and out["count"] == 1
+    assert "NOTHING WAS WRITTEN" in out["message"] and GOAL_ID in out["message"]
+    assert g["verification"] == stored, "a refused write changes nothing"
+
+
+def test_update_goal_allows_a_net_at_the_backoff_minimum():
+    stored = ver(*pcs_of(2))
+    code, resp, g = write_verification(stored, ver(*pcs_of(2), NB_NET_OK), **_nb_world_kw(1))
+    assert code == 200, resp
+    assert len(g["verification"]["preconditions"]) == 3
+
+
+def test_update_goal_lets_an_already_stored_net_survive_an_outcomes_edit():
+    """Introduced-only: the goal ALREADY carries the net, so editing its outcomes introduces
+    nothing new and the backoff gate sees no new clock."""
+    stored = ver(NB_NET, *pcs_of(1))
+    edited = ver(dict(NB_NET), *pcs_of(1), outcomes=["o1", "an extra outcome"])
+    code, resp, g = write_verification(stored, edited, **_nb_world_kw(1))
+    assert code == 200, resp
+    assert g["verification"]["outcomes"] == ["o1", "an extra outcome"]
+
+
+def test_update_goal_a_recurring_goal_is_exempt():
+    stored = ver(*pcs_of(2))
+    code, resp, g = write_verification(stored, ver(*pcs_of(2), NB_NET),
+                                       **_nb_world_kw(5, recurring=True))
+    assert code == 200, resp
+    assert len(g["verification"]["preconditions"]) == 3
+
+
+def test_update_goal_no_hand_back_history_means_no_bound():
+    stored = ver(*pcs_of(2))
+    code, resp, g = write_verification(stored, ver(*pcs_of(2), NB_NET),
+                                       **_nb_world_kw(1, negatives=[]))
+    assert code == 200, resp
+    assert len(g["verification"]["preconditions"]) == 3
+
+
+def test_update_goal_lets_a_verification_write_through_when_the_net_check_cannot_run(monkeypatch):
+    """Fail-open (guard-142): a gate that cannot run must not block the write."""
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("the net check cannot run")
+
+    monkeypatch.setattr(aw._net_backoff, "evaluate_net_backoff", boom)
+    stored = ver(*pcs_of(2))
+    code, resp, g = write_verification(stored, ver(*pcs_of(2), NB_NET), **_nb_world_kw(1))
+    assert code == 200, resp
+    assert len(g["verification"]["preconditions"]) == 3
+
+
+def test_update_goal_an_override_header_lets_a_net_inside_the_backoff_through():
+    """The override is the caller's one line saying why this clock IS the real gate."""
+    stored = ver(*pcs_of(2))
+    with tempfile.TemporaryDirectory() as tmpd:
+        world = make_world(Path(tmpd), verification=stored, **_nb_world_kw(1))
+        with DaemonFixture(world, agent="alpha") as df:
+            req = urllib.request.Request(
+                "http://127.0.0.1:%d/v1/aspirations/update-goal?%s"
+                % (df.port, urllib.parse.urlencode(
+                    {"id": GOAL_ID, "field": "verification", "source": "world", "sid": SID})),
+                data=json.dumps(ver(*pcs_of(2), NB_NET)).encode("utf-8"), method="POST")
+            req.add_header("X-Mind-Agent", "alpha")
+            req.add_header("X-Mind-Override-All", "test-fixture")
+            req.add_header("X-Mind-Body-Role", "worker")
+            req.add_header("Content-Type", "application/json")
+            req.add_header("X-Mind-Override-Net-Backoff", "the clock is the deploy window")
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                code = resp.status
+                body = json.loads(resp.read().decode("utf-8"))
+                assert len(stored_goal(world)["verification"]["preconditions"]) == 3
+    assert code == 200, body
+
+
 # ── 4. the writer, end to end: the real wrapper, a real daemon and the record on disk ──
 
 def _wrapper(df, *args, entry=None):
@@ -833,7 +942,10 @@ def test_the_wrapper_stamps_a_stored_wait_and_refuses_the_one_past_the_cap_throu
             assert res["action"] == "added" and res["written"] is True and res["confirm_read"] == "agreed"
             held = stored_goal(world)["verification"]
             assert held["preconditions"][:-1] == seeded["preconditions"], "every other wait is as it was"
-            assert held["preconditions"][-1] == {"type": "host_is", "id": "pc-e2e", "host": "box-a", "stored_at": res["stored_at"]}
+            # : a wait stored while it was UNMET carries the writer's
+            # unmet_at_store mark, so the sweep gives the goal a short recheck floor.
+            assert held["preconditions"][-1] == {"type": "host_is", "id": "pc-e2e", "host": "box-a",
+                                                 "stored_at": res["stored_at"], "unmet_at_store": True}
             assert held["outcomes"] == seeded["outcomes"] and held["checks"] == seeded["checks"]
             rc, _, err = _wrapper(df, "--entry-stdin", entry={"type": "host_is", "id": "pc-e2e-2", "host": "box-a"})
             assert rc == 8 and "stored_wait_cap" in err, (rc, err)
@@ -871,7 +983,7 @@ def test_the_wrapper_lets_a_wait_in_a_pile_over_the_cap_be_replaced_but_not_adde
             assert res["action"] == "replaced" and res["written"] is True
             held = stored_goal(world)["verification"]
             expected = list(seeded["preconditions"])
-            expected[3] = dict(edited, stored_at=res["stored_at"])
+            expected[3] = dict(edited, stored_at=res["stored_at"], unmet_at_store=True)
             assert held["preconditions"] == expected, "one wait changed in place and the pile is the size it was"
             rc, _, err = _wrapper(df, "--entry-stdin", entry={"type": "host_is", "id": "pc-e2e-new", "host": "box-a"})
             assert rc == 8 and "stored_wait_cap" in err, (rc, err)

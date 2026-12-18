@@ -247,7 +247,18 @@ def _rotation_check(pre, post, gid, field):
             / ("%s.%s.md" % (gid, field))
     except Exception as e:                    # pragma: no cover - env-dependent
         return False, "rotation notice present but WORLD_DIR unresolvable (%s)" % e
-    if str(sink) not in post[:4000]:
+    # THE NOTICE NAMES THE SINK IN TWO SPELLINGS. rotate_oversize writes it
+    # world-relative since 7b4eac3bfb (the writing box's absolute path resolves on no
+    # other box); a notice written before that carries the absolute path. Both name
+    # THIS goal's own sink, and neither can borrow another goal's, because the goal and
+    # field are in the file name. The relative spelling must stand alone (no longer root
+    # in front of it), so the exempter still fails toward CLOBBERED (guard-4015).
+    # Measured when only the absolute spelling matched:  progress_note
+    # 45480 -> 2964 at 2026-12-17T12:03:22 read CLOBBERED, the archive on disk and
+    # holding the moved text verbatim (guard-3251, guard-6715).
+    head = post[:4000]
+    shown = "world/" + sink.relative_to(pathlib.Path(WORLD_DIR)).as_posix()
+    if str(sink) not in head and not re.search(r"(?<![\w./-])" + re.escape(shown), head):
         return False, "rotation notice does not name this goal's archive sink"
     if not sink.exists():
         return False, "rotation notice names a MISSING archive: %s" % sink

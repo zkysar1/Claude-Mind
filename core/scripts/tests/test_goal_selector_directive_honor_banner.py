@@ -245,9 +245,9 @@ def _qualified_directive(target_tag):
 
 def test_qualified_self_env_tag_directs(tmp_path, monkeypatch):
     """`requires_action_by:zeta@<self-env>` IS this agent — the defect."""
-    monkeypatch.setattr(gs, "ENVIRONMENT_ID", "ayoai-mind")
+    monkeypatch.setattr(gs, "ENVIRONMENT_ID", "acme-mind")
     bp = _board(tmp_path, [_qualified_directive(
-        "requires_action_by:zeta@ayoai-mind")])
+        "requires_action_by:zeta@acme-mind")])
     warns = gs.emit_directive_honor_banner(
         _scored("g-315-390"), "zeta", board_path=bp)
     assert [w["goal_id"] for w in warns] == ["g-315-390"]
@@ -257,7 +257,7 @@ def test_qualified_peer_env_tag_does_not_direct(tmp_path, monkeypatch):
     """`zeta@<peer-env>` is a PEER deployment's zeta, not ours. This is the
     pin that a `split("@")[0]` shortcut would break — it is why the predicate
     compares (agent, env) component-wise instead of matching a pattern."""
-    monkeypatch.setattr(gs, "ENVIRONMENT_ID", "ayoai-mind")
+    monkeypatch.setattr(gs, "ENVIRONMENT_ID", "acme-mind")
     bp = _board(tmp_path, [_qualified_directive(
         "requires_action_by:zeta@zds-mind")])
     assert gs.emit_directive_honor_banner(
@@ -266,24 +266,24 @@ def test_qualified_peer_env_tag_does_not_direct(tmp_path, monkeypatch):
 
 def test_qualified_prefix_sibling_agent_does_not_direct(tmp_path, monkeypatch):
     """`zetax@<self-env>` is a different agent that merely shares a prefix."""
-    monkeypatch.setattr(gs, "ENVIRONMENT_ID", "ayoai-mind")
+    monkeypatch.setattr(gs, "ENVIRONMENT_ID", "acme-mind")
     bp = _board(tmp_path, [_qualified_directive(
-        "requires_action_by:zetax@ayoai-mind")])
+        "requires_action_by:zetax@acme-mind")])
     assert gs.emit_directive_honor_banner(
         _scored("g-315-390"), "zeta", board_path=bp) == []
 
 
 def test_bare_qualified_tag_does_not_reopen_prose_fallback(tmp_path, monkeypatch):
-    """A qualified tag with NO `requires_action_by:` prefix (`alpha@ayoai-mind`)
+    """A qualified tag with NO `requires_action_by:` prefix (`alpha@acme-mind`)
     must still count as an explicit routing tag, so the prose fallback stays
     suppressed. Otherwise has_routing_tag goes False and the g-115-2870
     false-flag reopens: the tag routes to alpha, the prose names zeta."""
-    monkeypatch.setattr(gs, "ENVIRONMENT_ID", "ayoai-mind")
+    monkeypatch.setattr(gs, "ENVIRONMENT_ID", "acme-mind")
     directive = {
         "id": "msg-qual-2", "author": "alpha", "type": "directive",
         "channel": "coordination",
         "tags": ["directive", "target:g-315-390", "weight:+2.0",
-                 "alpha@ayoai-mind"],
+                 "alpha@acme-mind"],
         "text": "alpha please claim g-315-390; zeta cannot do it.",
     }
     bp = _board(tmp_path, [directive])

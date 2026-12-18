@@ -181,6 +181,26 @@ def cmd_post(args):
                 print(f"[board-post] WARN: {untyped_ask_message(_ask)}", file=sys.stderr)
         except Exception:
             pass
+        # : WARN (do NOT block) on a review ask posted under another --type, which
+        # board triage does not read as one. Fail-open. Twin: board_write.py.
+        try:
+            from peer_surface import mistyped_review_ask
+            _mistyped = mistyped_review_ask(msg_type, text)
+            if _mistyped:
+                print(f"[board-post] WARN: {_mistyped}", file=sys.stderr)
+        except Exception:
+            pass
+        # : WARN (do NOT block) on an ask that names NO carrier goal — a post alone
+        # reaches no queue, so the work is unaccounted for until a sweep notices it. Narrow
+        # predicate (measured ~0.25% fire rate, not the broad 11.5% is_ask set). Fail-open.
+        # Twin: board_write.py daemon post handler.
+        try:
+            from peer_surface import carrier_goal_advisory
+            _carrier = carrier_goal_advisory(msg_type, text, args.tags.split(",") if args.tags else [])
+            if _carrier:
+                print(f"[board-post] WARN: {_carrier}", file=sys.stderr)
+        except Exception:
+            pass
         return {
             "id": generate_message_id(channel, author, items=items),
             "author": author,

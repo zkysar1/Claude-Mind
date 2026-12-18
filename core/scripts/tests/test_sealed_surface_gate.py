@@ -32,7 +32,7 @@ WC = r"wc\s+-l\s*<\s*[^\s|;&<>$\x60()]+"
 TREE = {
     "id": "vault-tree", "guard": "guard-test", "needles": ["sealed-tree"],
     "path_regexes": [r"sealed-tree/(?:inner|deep)(?![A-Za-z0-9_-])",
-                     r"sealed-tree\b[^\n]*[/\s](?:inner|deep)(?![A-Za-z0-9_-])"],
+                     r"sealed-tree\b[^\n]{0,256}[/\s](?:inner|deep)(?![A-Za-z0-9_-])"],   # span bounded: the unbounded [^\n]* reads 1.1 CPU-s at the length cap on a fast core, 2.2 loaded, against the audit's 3.0 s bound ()
     "redactor_markers": [MARK], "redactor_hint": "sed -E 's/x/y/' # " + MARK,
     "safe_forms": [WC],
     "deny_always_regexes": [r"\bcd\s+[^\n;&|]*sealed-tree/inner/[^\s;&|]+"],
@@ -805,11 +805,22 @@ def test_audit_names_a_needle_pattern_that_does_not_compile(env, tmp_path, monke
 def test_audit_names_a_path_regex_that_costs_too_much_on_a_long_line(env, tmp_path, monkeypatch):
     cfg, _cache, _e = env
     mod = _load_audit()
-    assert not any(f.startswith("regex_slow") for f in mod.audit(str(cfg), str(_registry(tmp_path)))["findings"])      # control: the fixture regexes are cheap
+    assert not any(f.startswith("regex_slow") for f in mod.audit(str(cfg), str(_registry(tmp_path)))["findings"])      # control: the fixture regexes are cheap (worst probe 0.009 CPU-s against the 3.0 bound, 300x of room)
     monkeypatch.setattr(mod, "SLOW_REGEX_S", -1.0)                               # every probe now counts as slow: the finding's plumbing, with no timing in it
     res = mod.audit(str(cfg), str(_registry(tmp_path)))
     slow = [f for f in res["findings"] if f.startswith("regex_slow")]
     assert any("vault-tree" in f and "path_regexes[" in f for f in slow) and any("plain-file" in f for f in slow)
+
+
+def test_audit_flags_a_quadratic_path_regex_by_its_measured_cpu_time_and_not_the_cheap_ones(env, tmp_path, monkeypatch):
+    cfg, _cache, _e = env
+    mod = _load_audit()
+    quad = dict(TREE, id="slow-quad", path_regexes=[r"sealed-tree\b[^\n]*[/\s](?:inner|deep)(?![A-Za-z0-9_-])"])   # an unbounded span: quadratic on a long line of its own needle
+    _write_cfg(tmp_path, _cfg(surfaces=[quad, PLAIN]))
+    monkeypatch.setattr(mod, "SLOW_REGEX_S", 0.05)                               # the quadratic reads 1.1 CPU-s on a fast core and 2.2 loaded, the cheap ones 0.001: load moves a reading 2x, and this bound sits 20x from both
+    found = mod._slow_regexes(str(cfg))
+    assert any("slow-quad" in f and "path_regexes[0]" in f for f in found)       # positive control: a truly slow pattern is caught by its measured seconds
+    assert not any("plain-file" in f or "deny_always_regexes" in f or "safe_forms" in f for f in found)    # negative control: the cheap regexes of the same run are not
 
 
 def test_audit_bounds_a_path_regex_that_never_returns(env, tmp_path, monkeypatch):

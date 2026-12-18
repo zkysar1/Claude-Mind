@@ -134,3 +134,27 @@ def test_due_recurring_goal_claims():
             code, body = _claim(df.port)
             assert code == 200, f"{code}: {body}"
             assert _goal(world).get("claimed_by") == "alpha"
+
+
+def test_a_due_check_that_raises_lets_the_claim_through(monkeypatch, capsys):
+    """A broken due check fails open: the claim goes through and a warning is printed.
+
+    claim() once imported `sys` locally further down, which made `sys` local to the
+    whole function, so this warning's `file=sys.stderr` raised UnboundLocalError and
+    the claim returned 500 instead of failing open. The goal here is NOT due, so a
+    200 proves the check was skipped rather than passed.
+    """
+    import importlib
+    with tempfile.TemporaryDirectory() as tmpd:
+        world = _make_world(Path(tmpd), **_recurring())
+        with DaemonFixture(world, agent="alpha") as df:
+            aw = importlib.import_module("mind_api.src.endpoints.aspirations_write")
+
+            def _broken_due_check(goal):
+                raise RuntimeError("due check broke")
+
+            monkeypatch.setattr(aw, "_recurring_not_due", _broken_due_check)
+            code, body = _claim(df.port)
+            assert code == 200, f"{code}: {body}"
+            assert _goal(world).get("claimed_by") == "alpha"
+    assert "recurring due check failed open" in capsys.readouterr().err

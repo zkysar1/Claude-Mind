@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -272,8 +273,14 @@ def test_pass_path_runs_pytest_for_real_and_returns_zero():
     assert r.returncode == 0, r.stdout + r.stderr
     assert "VERDICT: PASS" in r.stdout
     # a PASS must never be reachable on an empty selection — the tri-state's
-    # whole point; assert the selection was non-empty in the same breath
-    assert "0 test file(s) selected" not in r.stdout
+    # whole point; assert the selection was non-empty in the same breath.
+    # The empty-selection verdict never prints "0 test file(s) selected" (it
+    # prints "selection is EMPTY"), so this guard fires only on a MISREAD:
+    # the bare substring "0 test file(s) selected" is CONTAINED in "10 test
+    # file(s) selected", so the old guard read a green 10-file selection as an
+    # empty one (, measured 2026-12-17). The digit lookbehind kills
+    # the contained match while keeping a genuine standalone "0 ..." failing.
+    assert not re.search(r"(?<!\d)0 test file\(s\) selected", r.stdout), r.stdout
 
 
 # ──  F3: the filter's removals are REPORTED, not silent ──────────────

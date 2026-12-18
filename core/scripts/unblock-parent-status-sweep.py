@@ -4,7 +4,9 @@ r"""Unblock-Parent-Status Sweep (g-250-76, rb-908).
 
 Layer D of the capability-routing-enforcement pattern fires
 `capability-gate.py --suggest-unblock` synchronously at defer-time, filing
-an `Unblock: <verb> for <parent-id>` goal via cmd_update_goal. When the
+an `Unblock: <verb> — <parent title>` goal with origin_signal
+`unblock:<parent-id>` (titles before 2026-12-11 read
+`Unblock: <verb> for <parent-id>`) via cmd_update_goal. When the
 parent goal subsequently lands in a terminal non-execution state — skipped
 (WRONG LAYER finding), completed (resolved without the Unblock), superseded
 (sibling decomposition closed the intent), or archived — the Layer D Unblock
@@ -35,8 +37,8 @@ Heuristic (conservative for v1 — title-anchored):
         - parent_id parseable from one of three signals (priority order):
             1. origin_signal == "unblock:<g-id>"  (Layer D capability-gate
                emits this exact form via _build_suggestion in capability-gate.py)
-            2. title regex r"\bfor\s+(g-\d+-\d+)\b"  (Layer D title shape:
-               "Unblock: <verb> for <parent-id>")
+            2. title regex r"\bfor\s+(g-\d+-\d+)\b"  (legacy Layer D title
+               shape before 2026-12-11: "Unblock: <verb> for <parent-id>")
             3. discovered_by field == "<g-id>"  (legacy/manual unblock) —
                ADDITIONALLY guarded by _provenance_fp_guard (rb-3887,
                g-115-2534): sweeps ONLY when the Unblock's created_at
@@ -144,7 +146,7 @@ UNBLOCK_TITLE_PATTERN = re.compile(r"^\s*Unblock\s*:", re.IGNORECASE)
 # rather than guessing, so the suffix question routes to the anchored rules.
 # origin_signal: exact form emitted by capability-gate._build_suggestion
 ORIGIN_SIGNAL_PATTERN = re.compile(r"^unblock:(g-\d+-\d+(?:-[a-z])?)\s*$")
-# Title pattern: "Unblock: <verb> for <parent-id>"
+# Legacy title pattern (Layer D titles before 2026-12-11): "Unblock: <verb> for <parent-id>"
 TITLE_FOR_PATTERN = re.compile(r"\bfor\s+(g-\d+-\d+(?:-[a-z])?)\b")
 # Bare goal-id check
 GOAL_ID_PATTERN = re.compile(r"^g-\d+-\d+(?:-[a-z])?$")
@@ -417,7 +419,7 @@ def _parse_parent_id(g):
 
     Priority order (matches Layer D capability-gate emission):
       1. origin_signal "unblock:<g-id>" — exact form
-      2. Title "Unblock: <verb> for <g-id>" — Layer D canonical title
+      2. Title "Unblock: <verb> for <g-id>" — legacy Layer D title (before 2026-12-11)
       3. discovered_by "<g-id>" — legacy/manual unblock. NOTE: the main
          loop additionally applies _provenance_fp_guard to priority-3
          links (rb-3887) — this parser stays permissive by design.

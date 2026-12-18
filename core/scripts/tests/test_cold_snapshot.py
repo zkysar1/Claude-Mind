@@ -464,14 +464,16 @@ def test_main_uploads_the_archive_multipart_not_as_one_put(tmp_path, monkeypatch
         "mode": "pinned", "endpoint": cs.AWS_REGIONAL, "bucket": "cold-bkt",
         "live_bucket": "live-bkt", "live_endpoint": "", "backend": "own-cloud",
         "reason": "test"})
-    calls = {"upload": [], "put": []}
+    calls = {"upload": [], "put": [], "order": []}
 
     class _S3:
         def upload_fileobj(self, body, bucket, key):
             calls["upload"].append((bucket, key, len(body.read())))
+            calls["order"].append(key.rsplit("/", 1)[-1])
 
         def put_object(self, Bucket, Key, Body):
             calls["put"].append(Key)
+            calls["order"].append(Key.rsplit("/", 1)[-1])
 
         def head_object(self, Bucket, Key):
             return {"ContentLength": calls["upload"][0][2]}
@@ -491,6 +493,13 @@ def test_main_uploads_the_archive_multipart_not_as_one_put(tmp_path, monkeypatch
     assert rc == 0
     assert json.loads(out)["verdict"] == "ok"
     assert [k.rsplit("/", 1)[-1] for _, k, _ in calls["upload"]] == ["world-meta.tar.gz"]
-    assert [k.rsplit("/", 1)[-1] for k in calls["put"]] == ["receipt.json"]
+    # the small files stay single puts; started.json goes first and verified.json last,
+    # so a run that dies between them leaves a stamp the prune can tell is not a backup
+    assert [k.rsplit("/", 1)[-1] for k in calls["put"]] == [
+        "started.json", "receipt.json", "verified.json"]
+    # started.json must land before the archive: a run that dies after the archive
+    # but before any marker would leave a stamp the prune counts as good
+    assert calls["order"] == [
+        "started.json", "world-meta.tar.gz", "receipt.json", "verified.json"]
     assert "[cold-snapshot] built 1 entries" in err
     assert "[cold-snapshot] uploaded" in err

@@ -1123,7 +1123,8 @@ def _layer_d_gate_stub(suggested: bool = True):
     }
     if suggested:
         base["unblock_suggested"] = True
-        base["unblock_title"] = "Unblock: notify for {goal_id}"
+        # The gate's shape: an action, no goal id (goal-titles.md rule 3).
+        base["unblock_title"] = "Unblock: notify"
         base["unblock_description"] = (
             "Defer-gate refused defer_reason — capability-routing matched "
             "an agent-provisionable action.")
@@ -1141,13 +1142,16 @@ def test_layer_d_files_unblock_inline(running_daemon, aspirations_write_module,
     (original goal stays pending).
     """
     project_root, port = running_daemon
-    g = _seed_goal(port)
+    # The seed title's suffix must read as an id to goal_title's _HEX_ID, which
+    # needs at least one letter AND one digit. A bare uuid4().hex[:8] is all
+    # digits or all letters about 2.4% of the time, the suffix then stays in
+    # the Unblock title, and the title assertion below failed at random. A
+    # fixed "a1" start keeps the suffix unique and always id-shaped.
+    import uuid
+    g = _seed_goal(port, title=f"Seed goal for cascade test a1{uuid.uuid4().hex[:6]}")
 
     def _stub_cap(value, **kw):
-        gid = kw.get("for_goal_id") or "<unknown>"
-        result = _layer_d_gate_stub(suggested=True)
-        result["unblock_title"] = f"Unblock: notify for {gid}"
-        return result
+        return _layer_d_gate_stub(suggested=True)
 
     monkeypatch.setattr(aspirations_write_module, "_capability_eval", _stub_cap)
 
@@ -1173,7 +1177,13 @@ def test_layer_d_files_unblock_inline(running_daemon, aspirations_write_module,
     assert filed_goal is not None
     assert filed_goal["origin_signal"] == f"unblock:{g['id']}"
     assert filed_goal["status"] == "pending"
-    assert filed_goal["title"].startswith("Unblock:")
+    # Named by the blocked goal's title; its id is only the origin_signal
+    # (goal-titles.md rule 3). The seed title's random hex suffix is an
+    # id-shaped token, so goal_title.compose_title quotes the words before it.
+    seed_words, seed_hex = g["title"].rsplit(" ", 1)
+    assert filed_goal["title"] == f"Unblock: notify — {seed_words}"
+    assert g["id"] not in filed_goal["title"]
+    assert seed_hex not in filed_goal["title"]
     assert "defer-gate-routed" in filed_goal.get("tags", [])
 
 
@@ -1186,10 +1196,7 @@ def test_layer_d_dedup_skips_when_existing_unblock(running_daemon,
     g = _seed_goal(port)
 
     def _stub_cap(value, **kw):
-        gid = kw.get("for_goal_id") or "<unknown>"
-        result = _layer_d_gate_stub(suggested=True)
-        result["unblock_title"] = f"Unblock: notify for {gid}"
-        return result
+        return _layer_d_gate_stub(suggested=True)
 
     monkeypatch.setattr(aspirations_write_module, "_capability_eval", _stub_cap)
 
@@ -1207,6 +1214,25 @@ def test_layer_d_dedup_skips_when_existing_unblock(running_daemon,
     err = json.loads(body2)
     assert err["filed_unblock_id"] is None
     assert "idempotent skip" in err["unblock_filing_status"]
+
+
+def test_layer_d_dedup_reads_no_title_on_a_keyed_goal(aspirations_write_module):
+    """A goal keyed by origin_signal unblock:<goal-id> is not matched by its
+    title: its title quotes the blocked goal's title, which can carry a legacy
+    "for <goal-id>" naming a third goal (goal-titles.md). The same goal with no
+    key IS matched by title (legacy route) — the positive control."""
+    keyed = {"id": "g-001-78", "status": "pending",
+             "title": "Unblock: merge — Write the notes for g-115-149",
+             "description": "unrelated", "origin_signal": "unblock:g-115-300"}
+
+    def _items(goal):
+        return [{"id": "asp-001", "status": "active", "goals": [goal]}]
+
+    find = aspirations_write_module._find_existing_unblock_for
+    assert find(_items(dict(keyed)), "g-115-149", verb=None, agent_dir=None) is None
+    unkeyed = dict(keyed, origin_signal="unblock:merge-write-the-notes")
+    hit = find(_items(unkeyed), "g-115-149", verb=None, agent_dir=None)
+    assert hit is not None and hit["_match_strategy"] == "title_regex"
 
 
 def test_layer_d_no_suggestion_no_unblock_filed(running_daemon,
@@ -1251,10 +1277,7 @@ def test_layer_d_emits_gate_firing_telemetry(running_daemon,
     g = _seed_goal(port)
 
     def _stub_cap(value, **kw):
-        gid = kw.get("for_goal_id") or "<unknown>"
-        result = _layer_d_gate_stub(suggested=True)
-        result["unblock_title"] = f"Unblock: notify for {gid}"
-        return result
+        return _layer_d_gate_stub(suggested=True)
 
     monkeypatch.setattr(aspirations_write_module, "_capability_eval", _stub_cap)
 

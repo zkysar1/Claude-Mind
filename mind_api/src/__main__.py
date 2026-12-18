@@ -1315,7 +1315,21 @@ def main(argv=None) -> int:
                     except (ValueError, OSError):
                         pass
 
-            server_thread = threading.Thread(target=server.start, daemon=True)
+            # : capture the exception that ends server.start() (e.g.
+            # a bind OSError). server.start() re-raises on failure; a bare thread
+            # target would let Python swallow it, leaving only the generic message
+            # below with no cause. The readiness loop breaks on is_alive() False,
+            # so the captured exception is always set by the time we read it.
+            server_thread_error: list[BaseException] = []
+
+            def _serve() -> None:
+                try:
+                    server.start()
+                except BaseException as e:  # noqa: BLE001 — re-raised for the caller
+                    server_thread_error.append(e)
+                    raise
+
+            server_thread = threading.Thread(target=_serve, daemon=True)
             server_thread.start()
 
             # Wait for the daemon to be FULLY published — both bind succeeded
@@ -1334,7 +1348,11 @@ def main(argv=None) -> int:
                 time.sleep(0.01)
 
             if not lifecycle.is_daemon_alive(project_root):
-                print("[runtime] failed to bind (server thread exited)", file=sys.stderr)
+                if server_thread_error:
+                    print(f"[runtime] failed to bind: {server_thread_error[0]!r}",
+                          file=sys.stderr)
+                else:
+                    print("[runtime] failed to bind (server thread exited)", file=sys.stderr)
                 return 1
     except RuntimeError as e:
         print(f"[runtime] {e}", file=sys.stderr)

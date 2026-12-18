@@ -61,6 +61,11 @@ def build_parser() -> argparse.ArgumentParser:
                          "wrote to it (a fold's byte-verified pre-fold copy). Text "
                          "BASELINE already holds is carried, not authored, and is not "
                          "graded; an edited line counts as authored.")
+    ap.add_argument("--credit-source", action="append", default=[], metavar="TOKEN",
+                    help="a source token (repeatable) the CALLER has itself read and "
+                         "verified, which then counts as retrieved. Exact match only; "
+                         "every other citation is judged as before. The PR verdict gate "
+                         "passes the kept test-run logs it hashed (pr_verdict_post.py).")
     ap.add_argument("--json", action="store_true",
                     help="emit the full result as JSON instead of the summary")
     return ap
@@ -130,7 +135,8 @@ def main(argv=None) -> int:
 
     result = run(args.goal, args.artifact, n=args.sample_n,
                  session_id=session_id, source_text=source_text,
-                 authored_ranges=authored_ranges)
+                 authored_ranges=authored_ranges,
+                 credited=args.credit_source)
 
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))

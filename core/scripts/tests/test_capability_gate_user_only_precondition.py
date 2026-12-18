@@ -227,7 +227,7 @@ def main() -> int:
         # Check unblock_title verb (regression for the exempted-keyword
         # misattribution bug). Only enforced when the case sets
         # expected_unblock_title_verb — title format is
-        # "Unblock: <verb>[ <rest>] for <goal-id>" and we assert the verb
+        # "Unblock: <verb>[ <rest>]" (no goal id) and we assert the verb
         # word that follows "Unblock: ". Pre-fix this would be the
         # exempted matched_keyword (e.g. "studio"); post-fix it must be
         # the session-req canonical verb ("start").

@@ -10,9 +10,16 @@ pushed and sits hundreds of commits ahead of origin runs the session-close push.
 was `iteration-push.sh --min-commits 1`, which pushes the whole branch. Post-fix the route is
 chosen by the ahead count against the stranded-depth alarm depth:
 
-  * below it  -> iteration-push.sh --min-commits 1, exactly as before;
+  * below it, every unpublished commit named -> iteration-push.sh --min-commits 1, as before;
   * at/above  -> ONLY the commit(s) named with --commit reach origin, built onto origin's tip
-                 inside the object store, local main/index/worktree untouched.
+                 inside the object store, local main/index/worktree untouched;
+  * a commit HEAD holds that the caller did not name (another session's, g-378-18892) takes the
+    at/above route at any depth; --whole-branch keeps the depth as the only test;
+  * so does a tracked file outside the agent dirs with uncommitted changes (somebody's work in
+    progress: origin is not merged into the tree under it), and a commit whose change origin
+    already holds is not counted as unnamed;
+  * a normal route whose merge does not land publishes the named commit the at/above way;
+  * a repo with no origin remote publishes nothing and exits 0.
 """
 from __future__ import annotations
 
@@ -168,11 +175,12 @@ def test_bulk_box_publishes_only_the_session_commit(tmp_path):
 @needs_merge_base
 @pytest.mark.parametrize("unrelated,route", [(23, "normal"), (24, "only-session")])
 def test_the_route_changes_at_the_alarm_depth(tmp_path, unrelated, route):
-    """ahead counts the session commit too: 24 ahead is below the depth of 25, 25 is at it."""
+    """ahead counts the session commit too: 24 ahead is below the depth of 25, 25 is at it.
+    --whole-branch leaves the depth as the only test (the unrelated commits are not named)."""
     origin, a, _b = _box(tmp_path, unrelated=unrelated)
     session = _session_commit(a)
 
-    r = _run(a, "--commit", session, "--strict")
+    r = _run(a, "--commit", session, "--strict", "--whole-branch")
 
     assert r.returncode == 0, r.stdout + r.stderr
     assert f"ROUTE {route} ahead={unrelated + 1} bulk_alarm=25" in r.stdout
@@ -189,7 +197,8 @@ def test_the_depth_is_the_iteration_push_alarm_knob(tmp_path):
     origin, a, _b = _box(tmp_path, unrelated=2)
     session = _session_commit(a)
 
-    r = _run(a, "--commit", session, "--strict", env={"ITERATION_PUSH_BULK_ALARM": "3"})
+    r = _run(a, "--commit", session, "--strict", "--whole-branch",
+             env={"ITERATION_PUSH_BULK_ALARM": "3"})
 
     assert "ROUTE only-session ahead=3 bulk_alarm=3" in r.stdout
     assert _origin_files(origin) == {"base.txt", "docs/session-note.md"}
@@ -357,9 +366,200 @@ def test_an_unreadable_ahead_count_takes_the_session_only_route_never_the_branch
     assert not any(f.startswith("local/") for f in _origin_files(origin))
 
 
+@needs_merge_base
+@pytest.mark.skipif(sys.platform == "win32", reason="the git shim is a POSIX shell script")
+def test_an_unreadable_commit_list_takes_the_session_only_route_never_the_branch_push(tmp_path):
+    """The same for whose commits they are: a shim fails `rev-list <tip>..HEAD` without --count,
+    so the unpublished commits cannot be listed. That must never read as 'none unnamed'."""
+    origin, a, _b = _box(tmp_path, unrelated=0)
+    session = _session_commit(a)
+    shim_dir = tmp_path / "shim"
+    shim_dir.mkdir()
+    shim = shim_dir / "git"
+    shim.write_text(
+        "#!/usr/bin/env bash\n"
+        'c=0; h=0; r=0\n'
+        'for x in "$@"; do case "$x" in --count) c=1;; rev-list) r=1;; *..HEAD) h=1;; esac; done\n'
+        '[ "$r" = 1 ] && [ "$h" = 1 ] && [ "$c" = 0 ] && exit 1\n'
+        f'exec {shutil.which("git")} "$@"\n',
+        encoding="utf-8",
+    )
+    shim.chmod(0o755)
+
+    r = _run(a, "--commit", session, "--strict", env={"PATH": f"{shim_dir}{os.pathsep}{os.environ['PATH']}"})
+
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "ROUTE only-session ahead=1 bulk_alarm=25 unnamed=unknown" in r.stdout, r.stdout
+    assert "status=shipped" in r.stdout
+
+
 # --------------------------------------------------------------------------- #
 # outcome 1: the skill's Final.5 calls the route selector, not the bare branch push
 # --------------------------------------------------------------------------- #
+# --------------------------------------------------------------------------- #
+# a commit the caller did not name is another session's: it never goes out with this one
+# (alpha's field reading of , 2026-12-16)
+# --------------------------------------------------------------------------- #
+@needs_merge_base
+def test_a_commit_another_session_left_unpublished_is_never_published(tmp_path):
+    """The measured shape: ahead=2 (a sibling session's unpublished commit and the session's own)
+    on a shared checkout origin has moved past. The depth alone picked the normal route, which
+    merges origin into the shared tree and pushes the sibling's commit with the session's."""
+    origin, a, b = _box(tmp_path, unrelated=0)
+    _commit_file(a, "sibling/wip.txt", "a sibling session's work\n", "wip: a sibling session")
+    session = _session_commit(a)
+    _commit_file(b, "elsewhere.txt", "from another machine\n", "elsewhere")
+    _must(b, "push", "-q", "origin", "main")
+    old_tip, local_head = _tip(origin, "main"), _tip(a)
+
+    r = _run(a, "--commit", session, "--strict")
+
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "ROUTE only-session ahead=2 bulk_alarm=25" in r.stdout
+    assert "status=shipped" in r.stdout, r.stdout
+    new_tip = _tip(origin, "main")
+    assert _must(origin, "rev-list", "--count", f"{old_tip}..{new_tip}") == "1"
+    assert _origin_files(origin) == {"base.txt", "docs/session-note.md", "elsewhere.txt"}
+    # the shared tree is untouched: nothing merged in, the sibling's commit still local only
+    assert _tip(a) == local_head
+    assert _must(a, "status", "--porcelain") == ""
+    assert not (a / "elsewhere.txt").exists()
+
+
+def test_with_no_commit_named_a_sibling_commit_is_not_published(tmp_path):
+    origin, a, _b = _box(tmp_path, unrelated=1)
+    old_tip, local_head = _tip(origin, "main"), _tip(a)
+
+    r = _run(a, "--strict")
+
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "ROUTE only-session ahead=1 bulk_alarm=25" in r.stdout
+    assert "status=nothing-to-ship" in r.stdout
+    assert _tip(origin, "main") == old_tip and _tip(a) == local_head
+
+
+def test_when_every_unpublished_commit_is_named_the_normal_route_runs(tmp_path):
+    origin, a, _b = _box(tmp_path, unrelated=0)
+    first = _session_commit(a)
+    _commit_file(a, "docs/second.md", "second\n", "second commit of the session")
+    second = _tip(a)
+
+    r = _run(a, "--commit", first, "--commit", second[:12], "--strict")
+
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "ROUTE normal ahead=2 bulk_alarm=25" in r.stdout
+    assert _tip(origin, "main") == _tip(a)
+
+
+# --------------------------------------------------------------------------- #
+# , 2026-12-17: no remote, work in progress in the tree, a merge that does not land
+# --------------------------------------------------------------------------- #
+def test_a_repo_with_no_remote_publishes_nothing_and_is_not_a_failure(tmp_path):
+    """A Mind may live on one box and on no host: its commit is the whole save."""
+    repo = tmp_path / "solo"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], capture_output=True, text=True, check=True)
+    _must(repo, "config", "user.name", "solo")
+    _must(repo, "config", "user.email", "solo@test.local")
+    _commit_file(repo, "base.txt", BASE, "base commit")
+    session = _session_commit(repo)
+
+    r = _run(repo, "--commit", session, "--strict")
+
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "ROUTE no-remote" in r.stdout and "status=local-only" in r.stdout
+    assert _tip(repo) == session and _must(repo, "status", "--porcelain") == ""
+    # The loop's own push says the same thing, and tells nobody to push by hand.
+    p = subprocess.run([BASH, str(PUSH_SH), "--repo", str(repo), "--min-commits", "1"],
+                       capture_output=True, text=True)
+    assert p.returncode == 0 and "no origin remote" in p.stdout + p.stderr, p.stdout + p.stderr
+    assert "manually" not in p.stdout + p.stderr
+
+
+@needs_merge_base
+def test_work_in_progress_in_the_tree_is_never_merged_under(tmp_path):
+    """Every unpublished commit is the session's own, so the depth and the naming test both pick
+    the normal route. A tracked file somebody is still editing makes it only-session: origin is
+    not merged into the tree under that work, and the session's commit still reaches origin."""
+    origin, a, b = _box(tmp_path, unrelated=0)
+    _commit_file(a, "core/tool.py", "v1\n", "a tool")
+    _must(a, "push", "-q", "origin", "main")
+    _must(b, "pull", "-q", "origin", "main")
+    _commit_file(b, "elsewhere.txt", "from another machine\n", "elsewhere")
+    _must(b, "push", "-q", "origin", "main")
+    session = _session_commit(a)
+    (a / "core" / "tool.py").write_text("v2, half written by another session\n", encoding="utf-8", newline="\n")
+    local_head = _tip(a)
+
+    r = _run(a, "--commit", session, "--strict")
+
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "ROUTE only-session ahead=1 bulk_alarm=25 unnamed=0 inflight=1" in r.stdout
+    assert "status=shipped" in r.stdout, r.stdout
+    assert {"docs/session-note.md", "elsewhere.txt"} <= _origin_files(origin)
+    # the tree somebody is working in was not moved: no merge, the edit as it was
+    assert _tip(a) == local_head and not (a / "elsewhere.txt").exists()
+    assert (a / "core" / "tool.py").read_text("utf-8") == "v2, half written by another session\n"
+    assert _must(origin, "show", "main:core/tool.py") == "v1"
+
+
+def test_churn_in_the_agent_dirs_is_not_work_in_progress(tmp_path):
+    """The agent dirs change under every session (journals, logs); that is the box's own
+    bookkeeping, and the normal route settles it by itself."""
+    origin, a, _b = _box(tmp_path, unrelated=0)
+    _commit_file(a, "agents/zed/journal.jsonl", "row 1\n", "an agent file")
+    _must(a, "push", "-q", "origin", "main")
+    session = _session_commit(a)
+    (a / "agents" / "zed" / "journal.jsonl").write_text("row 1\nrow 2\n", encoding="utf-8", newline="\n")
+
+    r = _run(a, "--commit", session, "--strict")
+
+    assert "ROUTE normal ahead=1 bulk_alarm=25 unnamed=0 inflight=0" in r.stdout, r.stdout + r.stderr
+    assert "docs/session-note.md" in _origin_files(origin)
+
+
+@needs_merge_base
+def test_a_commit_origin_already_holds_by_another_id_does_not_block_the_normal_route(tmp_path):
+    """An only-session ship leaves the local commit beside its shipped copy: two commits, one
+    change. Counted as another session's unpublished work it would pin the checkout to the
+    only-session route, and it would never pull again."""
+    origin, a, _b = _box(tmp_path, unrelated=0)
+    first = _session_commit(a)
+    r1 = _run(a, "--commit", first, "--strict", env={"ITERATION_PUSH_BULK_ALARM": "1"})
+    assert "status=shipped" in r1.stdout, r1.stdout + r1.stderr
+    assert _tip(origin, "main") != first                    # shipped as another commit
+    _commit_file(a, "docs/second.md", "second\n", "a later session's commit")
+    second = _tip(a)
+
+    r2 = _run(a, "--commit", second, "--strict")
+
+    assert r2.returncode == 0, r2.stdout + r2.stderr
+    assert "ROUTE normal ahead=2 bulk_alarm=25 unnamed=0 inflight=0" in r2.stdout, r2.stdout
+    assert _must(origin, "merge-base", "--is-ancestor", second, "main") == ""
+    assert "docs/second.md" in _origin_files(origin)
+
+
+@needs_merge_base
+def test_when_the_normal_routes_merge_does_not_land_the_commit_is_still_published(tmp_path):
+    """The normal route merges origin in before it pushes, and declines a merge that would
+    write over a file in the way. Its push then has nothing it can send. The session's commit
+    is published the other way, which needs no merge, and the tree stays as it was."""
+    origin, a, b = _box(tmp_path, unrelated=0)
+    _commit_file(b, "elsewhere.txt", "from another machine\n", "elsewhere")
+    _must(b, "push", "-q", "origin", "main")
+    session = _session_commit(a)
+    (a / "elsewhere.txt").write_text("an untracked local file of the same name\n", encoding="utf-8", newline="\n")
+    local_head = _tip(a)
+
+    r = _run(a, "--commit", session, "--strict")
+
+    assert "ROUTE normal ahead=1" in r.stdout, r.stdout + r.stderr
+    assert "ROUTE only-session" in r.stdout and "fell_back=1" in r.stdout, r.stdout + r.stderr
+    assert "status=shipped" in r.stdout and r.returncode == 0, r.stdout + r.stderr
+    assert {"docs/session-note.md", "elsewhere.txt"} <= _origin_files(origin)
+    assert _tip(a) == local_head
+    assert (a / "elsewhere.txt").read_text("utf-8") == "an untracked local file of the same name\n"
+
+
 def _final5_block() -> str:
     text = SKILL.read_text("utf-8")
     start = text.index("### Phase Final.5")

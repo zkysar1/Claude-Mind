@@ -101,6 +101,7 @@ import _rt  # canonical Python -> daemon client (post-cutover; see _rt.py)
 # : the per-member open-audit coverage rule, shared with the
 # defer-drift lane (same naming-surface semantics, one implementation).
 from audit_open_coverage import OPEN_STATUSES, uncovered_ids  # noqa: E402
+from gates.goal_title import compose_title  # noqa: E402  (goal-title standard)
 
 # : never hardcode the escalation aspiration —  is the UPSTREAM
 # deployment's queue and does not exist elsewhere, so a literal files nothing.
@@ -193,7 +194,12 @@ def _find_open_audit(all_goals):
 
 
 def _build_investigate(entries):
-    """Build the audit Investigate record listing the reason-less-blocked goals."""
+    """Build the audit Investigate record listing the reason-less-blocked goals.
+
+    The title says how many blocked goals name no blocker and quotes the first
+    one's title through compose_title (goal-title standard, 2026-12-11: the
+    old template ran past 80 characters on field names). The ids live in the
+    description listing, the surface the per-member dedup reads."""
     lines = []
     for e in entries:
         lines.append(
@@ -217,9 +223,10 @@ def _build_investigate(entries):
         f"appropriating them. Detected by reason-less-blocked-check.py "
         f"(aspirations-precheck Phase 0.5b.11)."
     )
+    head = ("Investigate: blocked goal names no blocker" if len(entries) == 1
+            else f"Investigate: {len(entries)} blocked goals name no blocker")
     return {
-        "title": (f"Investigate: reconcile {len(entries)} reason-less-blocked "
-                  f"goal(s) (empty blocker_ref + blocked_by + defer_reason)"),
+        "title": compose_title(head, entries[0]["title"] if entries else ""),
         "description": description,
         "priority": "MEDIUM",
         "participants": ["agent"],

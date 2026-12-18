@@ -669,9 +669,32 @@ def _code_scope_note(result: dict) -> str:
                         for d in result["code_scoped"]))
 
 
+def with_credit(base: Optional[Callable], credited) -> Optional[Callable]:
+    """Wrap a retrieved-predicate so each token in `credited` reads as retrieved.
+
+    The caller names the tokens, and only a caller that has itself read the
+    source behind each one may (the PR verdict gate credits a kept test-run log
+    it just hashed). Exact-token match only: a credited token never excuses a
+    different citation. With nothing credited the predicate is returned
+    untouched, so every existing call keeps its behaviour byte for byte. A
+    None base (manifest unreadable or empty) stays None unless something is
+    credited: then the decorative test runs, and everything not credited is
+    judged against an empty manifest.
+    """
+    toks = [str(c).strip() for c in (credited or ()) if str(c).strip()]
+    if not toks:
+        return base
+
+    def _retrieved(kind, value):
+        if str(value).rstrip("/.,);") in toks:
+            return True
+        return base(kind, value) if base is not None else False
+    return _retrieved
+
+
 def run(goal_id: str, artifacts, n: int = DEFAULT_SAMPLE_N,
         session_id: Optional[str] = None, source_text: Optional[str] = None,
-        authored_ranges: Optional[dict] = None) -> dict:
+        authored_ranges: Optional[dict] = None, credited=None) -> dict:
     """Sample each artifact and resolve the sampled clusters' citations.
 
     Verdicts:
@@ -683,7 +706,7 @@ def run(goal_id: str, artifacts, n: int = DEFAULT_SAMPLE_N,
                 "skipped" and "pass" are the two answers most easily confused
                 and only one of them is evidence.
     """
-    retrieved = retrieved_predicate(session_id)
+    retrieved = with_credit(retrieved_predicate(session_id), credited)
     expressible = expressible_predicate(session_id)
     result = {
         "goal_id": goal_id,

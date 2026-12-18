@@ -50,6 +50,15 @@ from typing import Any, Dict, List, Optional, Tuple
 #: The key the writer sets on every wait it stores.
 STAMP = "stored_at"
 
+#: The key goal-precondition-set.py sets when the wait it stores was UNMET at store time
+#: (). A wait that already passed when stored is not a gate: it withholds nothing
+#: and the sweep's age floor is the only thing holding the goal, so a satisfied wait sits
+#: up to --max-age-hours before the sweep may look. The writer stamps this key ONLY on the
+#: unmet-at-store case, and precondition-defer-recheck.py reads it to give those goals a
+#: short floor instead. It is a writer mark, never caller content, so every equality rule
+#: that compares what a caller gave ignores it (stored_at and held_since do the same).
+UNMET_AT_STORE = "unmet_at_store"
+
 #: Where the cap lives in core/config/aspirations.yaml.
 CONFIG_SECTION = "stored_waits"
 CONFIG_KEY = "max_per_goal"

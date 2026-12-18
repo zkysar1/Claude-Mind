@@ -41,7 +41,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import notification_outreach as no  # noqa: E402
 import notify_dispatch as nd  # noqa: E402
-from _bash_helpers import BASH  # noqa: E402
 from test_notify_dispatch import world, _ledger, _run, _sent  # noqa: E402,F401  (the harness is shared)
 
 NOW_EPOCH = 1_793_000_000.0
@@ -65,7 +64,12 @@ def guard():
     sh, engine_py = scripts / "billing-accuracy-guard.sh", scripts / "billing_accuracy_guard.py"
     if not (sh.is_file() and engine_py.is_file()):
         pytest.skip("the billing guard's world files are not present on this box")
-    cp = subprocess.run([BASH, (CORE_SCRIPTS / "extract-embedded-block.sh").as_posix(), "--grammar", "shell",
+    # sys.executable and the .py, not bash and the .sh wrapper: started from a native
+    # Windows python, Git bash re-parses the command line and strips the single quotes of
+    # an argument that has no whitespace, so "<<'PYEOF'" arrived as <<PYEOF and the marker
+    # was never found (rb-225; guard-5633 is the double-quote sibling). The wrapper only
+    # picks a python and execs this file with the same arguments.
+    cp = subprocess.run([sys.executable, str(CORE_SCRIPTS / "extract-embedded-block.py"), "--grammar", "shell",
                          "--file", sh.as_posix(), "--open-marker", "<<'PYEOF'", "--close-line", "PYEOF"],
                         capture_output=True, text=True, timeout=60)
     assert cp.returncode == 0 and cp.stdout.strip(), "builder extraction failed: %s" % cp.stderr

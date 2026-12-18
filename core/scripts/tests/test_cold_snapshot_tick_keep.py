@@ -292,3 +292,73 @@ def test_month_keepers_survive_every_later_run():
                    if k[len(BASE):][:4] in ("2026", "2027")})
     assert left == ["2026-12-01T12-00-00", "2026-12-14T12-00-00", "2026-12-15T12-00-00",
                     "2027-01-01T00-30-00"]
+
+
+# ---- a failed run is not a backup (research desk 2026-12-12) ----------------------
+# cold_snapshot.py writes started.json before the archive and verified.json only once
+# the run's verdict is ok, so the listing alone tells a failed (or died) run from a
+# good one. A stamp with neither marker predates them and counts as good, as before.
+
+def _good(objs, stamp, when, **kw):
+    _snap(objs, stamp, when, **kw)
+    base = kw.get("base", BASE)
+    objs[f"{base}{stamp}/started.json"] = when
+    objs[f"{base}{stamp}/verified.json"] = when
+
+
+def _failed(objs, stamp, when, **kw):
+    _snap(objs, stamp, when, **kw)
+    objs[f"{kw.get('base', BASE)}{stamp}/started.json"] = when
+
+
+def _desk_case():
+    """The desk's rerun: failed Nov 1, good Nov 2, good Dec 1 to 3, failed Dec 4 and 5, good Dec 6."""
+    objs = {}
+    _failed(objs, "2026-11-01T12-00-00", _t(1, month=11))
+    _good(objs, "2026-11-02T12-00-00", _t(2, month=11))
+    for d in (1, 2, 3):
+        _good(objs, f"2026-12-{d:02d}T12-00-00", _t(d))
+    for d in (4, 5):
+        _failed(objs, f"2026-12-{d:02d}T12-00-00", _t(d))
+    _good(objs, "2026-12-06T12-00-00", _t(6))
+    return objs
+
+
+def test_failed_runs_do_not_count_toward_the_newest_kept():
+    s3 = _FakeS3(_desk_case())
+    out = TICK.prune_old_snapshots(_Backend(s3), "cold-snapshots", "fleet",
+                                   _new("2026-12-06T12-00-00"), 3)
+    assert out["skipped"] is None
+    assert out["kept"] == ["2026-12-02T12-00-00", "2026-12-03T12-00-00", "2026-12-06T12-00-00"]
+    for stamp in ("2026-12-02T12-00-00", "2026-12-03T12-00-00", "2026-12-06T12-00-00"):
+        assert BASE + stamp + "/world-meta.tar.gz" in s3.objects
+
+
+def test_a_months_keeper_is_its_first_good_run_not_a_failed_one():
+    s3 = _FakeS3(_desk_case())
+    out = TICK.prune_old_snapshots(_Backend(s3), "cold-snapshots", "fleet",
+                                   _new("2026-12-06T12-00-00"), 3)
+    assert out["monthly"] == {"2026-11": "2026-11-02T12-00-00", "2026-12": "2026-12-01T12-00-00"}
+    assert BASE + "2026-11-02T12-00-00/world-meta.tar.gz" in s3.objects
+
+
+def test_a_failed_run_goes_only_once_keep_good_runs_landed_after_it():
+    s3 = _FakeS3(_desk_case())
+    out = TICK.prune_old_snapshots(_Backend(s3), "cold-snapshots", "fleet",
+                                   _new("2026-12-06T12-00-00"), 3)
+    # Nov 1 has five good runs after it; Dec 4 and 5 only one, so they wait
+    assert out["pruned"] == ["2026-11-01T12-00-00"]
+    assert out["unverified"] == ["2026-11-01T12-00-00", "2026-12-04T12-00-00", "2026-12-05T12-00-00"]
+    assert sorted(s3.deleted) == sorted(BASE + "2026-11-01T12-00-00/" + n
+                                        for n in ("world-meta.tar.gz", "receipt.json", "started.json"))
+
+
+def test_a_pruned_good_run_takes_its_markers_with_it():
+    objs = {}
+    for d in (1, 8, 9, 10, 11, 12):
+        _good(objs, f"2026-12-{d:02d}T12-00-00", _t(d))
+    s3 = _FakeS3(objs)
+    out = TICK.prune_old_snapshots(_Backend(s3), "cold-snapshots", "fleet",
+                                   _new("2026-12-12T12-00-00"), 3)
+    assert out["pruned"] == ["2026-12-08T12-00-00", "2026-12-09T12-00-00"]
+    assert out["left"] == [] and out["deleted_keys"] == 8

@@ -330,11 +330,11 @@ def load_runner_capabilities(aspirations_yaml=None, conf=None):
         if aspirations_yaml is None:
             from _paths import CONFIG_DIR
             aspirations_yaml = Path(CONFIG_DIR) / "aspirations.yaml"
-        import yaml
+        from _yaml_load import safe_load as _safe_load  # noqa: PLC0415
         path = Path(aspirations_yaml)
         if path.exists():
             with open(path, "r", encoding="utf-8") as fh:
-                rc = (yaml.safe_load(fh) or {}).get("runner_capabilities")
+                rc = (_safe_load(fh) or {}).get("runner_capabilities")
             if isinstance(rc, dict):
                 fleet_cfg = rc
     except Exception:

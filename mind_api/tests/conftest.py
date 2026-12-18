@@ -92,6 +92,12 @@ os.environ["MIND_API_DESIGNATED_MINTER"] = ""
 os.environ["MIND_EMBEDDING_INDEX_DIR"] = str(
     Path(__file__).resolve().parent / "_no_such_embedding_index"
 )
+# And the own-cloud lock lease (), the same pin for the same reason as
+# core/scripts/tests/conftest.py: a lock taken on an own-cloud backend starts a renewal
+# thread that can outlive its test and touch a later test's row. This tree had the pin
+# only when core/scripts/tests was collected in the same process
+# (test_conftest_pin_parity.py). The lease tests opt in with monkeypatch.setenv.
+os.environ["MIND_LOCK_LEASE_RENEW"] = "0"
 
 
 # Suppress the daemon stale-code check for the whole pytest session
@@ -243,9 +249,12 @@ _BOOTSTRAP_ENV = {
     # os.environ.copy() carried it into the real claim wrapper and the live
     # checkpoint anchor fired. The one-way _scrub_body_identity_env fixture
     # below replaces it.
+    # RT_DIR / RT_PORT_FILE / RUNTIME_DIR route a daemon client to a test's own
+    # daemon; measured 2026-12-16, a fixture that never put RT_DIR back left every
+    # later test routed at a deleted runtime dir (core/scripts/tests/conftest.py).
     for key in ("STORAGE_BACKEND", "MIND_WORLD", "MIND_META",
                 "MIND_AGENT", "RT_STALENESS_WARNED",
-                "BODY_WM_PATH")
+                "BODY_WM_PATH", "RT_DIR", "RT_PORT_FILE", "RUNTIME_DIR")
 }
 
 
@@ -306,6 +315,95 @@ def _pin_intended_agent_roster(monkeypatch):
     monkeypatch.setattr(
         _aspirations, "_valid_intended_agents",
         lambda: set(_fixture_roster) | {"either"})
+    # : the daemon-side mirror of routes_away_from (the claim/update
+    # guard) resolves its vocabulary through aspiration_write's OWN
+    # _valid_intended_agents() -> gates.capability_route._active_agents() ->
+    # _agents.get_active_agents(), a chain the two pins above do NOT reach.
+    # _agents derives its roster from the CHECKOUT's world (repo-root conf),
+    # env-independently, so a fresh plant -- where init-mind left no
+    # team-state.yaml -- resolves {alpha} alone and `bravo` falls outside the
+    # vocabulary: routes_away_from goes conservative-False and the cross-lane
+    # guard goes SILENT (measured: red-ids test_claim_cross_lane_refused,
+    # test_takeover_matrix[], test_wrapper_lets_the_holder... at the
+    # v2.12.140 plant, green here). Pin the daemon module's function too, so
+    # vocabulary verdicts are deployment-independent on BOTH entry points.
+    try:
+        from mind_api.src.endpoints import aspirations_write as _aw
+    except ImportError:
+        _aw = None
+    if _aw is not None:
+        monkeypatch.setattr(
+            _aw, "_valid_intended_agents",
+            lambda: set(_fixture_roster) | {"either"})
+    yield
+
+
+# : fixed routing tables + scaffolded prefixes, world-independent.
+# capability_route resolves TITLE_PREFIX_ROUTES at IMPORT time from whichever
+# world _world_config reaches (MIND_WORLD popped by this conftest -> the
+# checkout's local-paths.conf conf). On a fresh plant that world carries EMPTY
+# overlays (init-world seeds title_prefix_routes: [] and
+# product_category_prefixes: [] -- "Empty = classifier returns either for every
+# goal"), so every daemon-POSTing test that asserts a routed stamp failed
+# 'either' == 'alpha' there and passed on a populated dev box (measured: the 6
+# pipeline + 2 wrapper reds of  item 8). Same pattern as
+# core/scripts/tests/test_capability_route.py::_setup: pin FIXED tables on the
+# module object the in-process daemon imported. evaluate() reads the module
+# globals at CALL time, so monkeypatch reaches the daemon.
+_FIXTURE_TITLE_PREFIX_ROUTES = {
+    "investigate:": ("either", 0.40, "fixture: work-type prefix, no domain owner"),
+    "build:": ("alpha", 0.85, "fixture: build -> alpha"),
+    "fix:": ("alpha", 0.82, "fixture: fix -> alpha"),
+    "implement:": ("alpha", 0.88, "fixture: implement -> alpha"),
+    "apply:": ("alpha", 0.80, "fixture: apply -> alpha"),
+    "audit:": ("bravo", 0.80, "fixture: audit -> bravo"),
+}
+_FIXTURE_PRODUCT_PREFIXES = ("npc-", "ayoai-", "processor-", "intelligence-")
+# : capability_route.evaluate()'s X-Mind-Route-To bypass is
+# ROSTER-GATED (line ~356: `if route_to in _active_agents() or route_to ==
+# "either"`). On a fresh plant the checkout roster is {alpha} alone, so a
+# route_to=bravo header is IGNORED and the goal falls through to the
+# classifier -- red: test_recurring_route_to_header_still_wins ('either' ==
+# 'bravo', measured at the plant). Pin the roster accessor too. Tier-2/3
+# never consult it with the empty category/heuristic tables pinned above;
+# only the route_to bypass and the no-route warning read it.
+_FIXTURE_AGENT_ROSTER = ("alpha", "bravo", "charlie", "delta", "echo",
+                         "foxtrot", "omni", "zeta")
+
+
+@pytest.fixture(autouse=True)
+def _pin_routing_gates(monkeypatch):
+    """Pin capability-route tables, roster and the scaffolded-exploration
+    prefixes to fixed fixture values for every test in this tree (g-360-44).
+
+    Fail-open on ImportError: a stripped-down context that cannot import the
+    gate packages skips the pin rather than erroring every test (same posture
+    as _pin_intended_agent_roster above).
+    """
+    try:
+        import gates.capability_route as _cr
+        import gates.scaffolded_exploration as _se
+        from mind_api.src.endpoints import aspirations_write as _aw
+    except ImportError:
+        yield
+        return
+    monkeypatch.setattr(
+        _cr, "TITLE_PREFIX_ROUTES", dict(_FIXTURE_TITLE_PREFIX_ROUTES))
+    monkeypatch.setattr(_cr, "CATEGORY_ROUTES", {})
+    monkeypatch.setattr(_cr, "DESCRIPTION_HEURISTICS", [])
+    monkeypatch.setattr(
+        _cr, "_active_agents", lambda: _FIXTURE_AGENT_ROSTER)
+    # scaffolded_exploration.evaluate binds DEFAULT_PRODUCT_PREFIXES as a
+    # DEF-TIME default arg, so patching the module constant is inert for the
+    # daemon's `_scaff_eval(goal, override_no_investigate=...)` call. Wrap the
+    # function the daemon imported instead, injecting the fixture prefixes.
+    _orig_eval = _se.evaluate
+
+    def _pinned_eval(goal, **kw):
+        kw.setdefault("product_category_prefixes", _FIXTURE_PRODUCT_PREFIXES)
+        return _orig_eval(goal, **kw)
+
+    monkeypatch.setattr(_aw, "_scaff_eval", _pinned_eval)
     yield
 
 

@@ -116,6 +116,77 @@ def test_decide(tags, holders, env, expect):
     assert why
 
 
+@pytest.mark.parametrize("tag,env,expect", [
+    # The desk's three spellings of alpha (Dec 13): each declined and was marked HANDLED, so alpha posted no
+    # receipt while apply_goal_done.addressees_of reads all three as agent alpha.
+    ("requires_action_by:Alpha", None, True),
+    ("requires_action_by:ALPHA", None, True),
+    ("requires_action_by:alpha-reducer", None, True),
+    ("requires_action_by:alpha-65bae53a", None, True),
+    ("requires_action_by:alpha-desktop-seat", None, True),
+    ("requires_action_by:alpha-seat", None, True),
+    ("requires_action_by: alpha ", None, True),
+    ("requires_action_by:Alpha@this-env", "this-env", True),
+    # still component-wise: another agent's session, a peer deployment, a longer name are not alpha
+    ("requires_action_by:bravo-reducer", None, False),
+    ("requires_action_by:Bravo", None, False),
+    ("requires_action_by:Alpha@peer-env", "this-env", False),
+    ("requires_action_by:alpha-reducer@peer-env", "this-env", False),
+    ("requires_action_by:alphabet-reducer", None, False),
+    ("requires_action_by:alpha-notahexid", None, False),
+])
+def test_an_alias_or_case_of_this_agent_is_this_agent(tag, env, expect):
+    ack, why = bad.decide([tag], ME, env, _holders({}))
+    assert ack is expect, why
+
+
+@pytest.mark.parametrize("tag", [
+    "requires_action_by:review-seat",
+    "requires_action_by:independent-reviewer",
+    "requires_action_by:Review-Seat",
+])
+def test_a_role_no_one_resolves_is_acked_not_marked_handled(board, tag):
+    """A role-shaped addressee (apply_goal_done.ROLE_SHAPE_RE) that is no goal's holder names no agent this
+    script can resolve. Declining it made EVERY agent mark it HANDLED with no receipt, and those rows count as
+    dispositions in apply_goal_done.disposition_verdict, so it read as handled while nobody saw it. It fails
+    OPEN to the ack, like every other addressee this script cannot resolve."""
+    d = {"id": "msg-role", "tags": [tag, "bravo"]}
+    board["directives"][d["id"]] = d
+    code, line = bad.run(d["id"], ME, None)
+    assert code == 0 and line == "ack-posted msg-ack-msg-role"
+    assert board["posted"] == [(d["id"], ME)] and board["handled"] == []
+
+
+def test_a_role_beside_a_named_other_agent_still_declines():
+    """Only a role ALONE fails open: when another addressee is a concrete agent, that agent is the one asked."""
+    ack, _ = bad.decide(["requires_action_by:review-seat", "requires_action_by:zeta"], ME, None, _holders({}))
+    assert ack is False
+
+
+def test_another_agent_s_seat_is_that_agent_not_a_role():
+    """bravo-seat is bravo's session when bravo is on the roster (apply_goal_done.addressees_of), so it declines."""
+    assert bad.decide(["requires_action_by:bravo-seat"], ME, None, _holders({}), roster={"alpha", "bravo"})[0] is False
+    assert bad.decide(["requires_action_by:review-seat"], ME, None, _holders({}), roster={"alpha", "bravo"})[0] is True
+
+
+@pytest.mark.parametrize("tag", ["requires_action_by:", "requires_action_by:@this-env"])
+def test_an_empty_addressee_fails_open_to_the_ack(tag):
+    """An empty name names no one; it is acked like any addressee not read, never a crash (PR 54 review)."""
+    ack, why = bad.decide([tag], ME, "this-env", _holders({}), roster={"alpha", "bravo"})
+    assert ack is True and "could not be resolved" in why
+
+
+def test_the_alias_and_role_reading_is_apply_goal_done_s(monkeypatch):
+    """One reading of an addressee: the ack and the goal-done checker must agree on who a tag names."""
+    import apply_goal_done
+    assert bad.SESSION_ALIAS_RE is apply_goal_done.SESSION_ALIAS_RE
+    seen = []
+    real = apply_goal_done.addressees_of
+    monkeypatch.setattr(apply_goal_done, "addressees_of", lambda post, roster: seen.append(post) or real(post, roster))
+    bad.decide(["requires_action_by:review-seat"], ME, None, _holders({}), roster={"alpha"})
+    assert seen == [{"tags": ["requires_action_by:review-seat"]}]
+
+
 def test_decide_asks_the_canonical_predicate(monkeypatch):
     seen = []
     monkeypatch.setattr(peer_surface, "routing_tag_targets_agent",

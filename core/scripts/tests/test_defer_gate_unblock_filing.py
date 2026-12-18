@@ -74,14 +74,14 @@ def _make_synthetic_items() -> list:
     ]
 
 
-def _gate_result_with_unblock(verb: str = "deploy",
-                              for_goal: str = "g-115-149") -> dict:
+def _gate_result_with_unblock(verb: str = "deploy") -> dict:
     """Synthetic gate_result mirroring capability-gate.py output when
-    --suggest-unblock + --for-goal-id are passed and would_block=true."""
+    --suggest-unblock + --for-goal-id are passed and would_block=true.
+    The gate's title carries no goal id (goal-titles.md rule 3)."""
     return {
         "would_block": True,
         "unblock_suggested": True,
-        "unblock_title": f"Unblock: {verb} for {for_goal}",
+        "unblock_title": f"Unblock: {verb}",
         "unblock_description": (
             f"Capability gate matched 'sample' against forged-skills.yaml: "
             f"some-skill. Action required: '{verb}'. "
@@ -115,7 +115,7 @@ def main() -> int:
     cases_run += 1
     items = _make_synthetic_items()
     pre_count = len(items[0]["goals"])  # asp-001 has 2 goals initially
-    gate = _gate_result_with_unblock("deploy", "g-115-149")
+    gate = _gate_result_with_unblock("deploy")
     filed_id, status = helper(items, "g-115-149", gate)
     post_count = len(items[0]["goals"])
     if filed_id is None:
@@ -134,9 +134,12 @@ def main() -> int:
             f"case1: origin_signal should be 'unblock:g-115-149', got "
             f"{new_goal.get('origin_signal')!r}"
         )
-    if "deploy" not in (new_goal.get("title") or ""):
+    # The title names the blocked goal by its TITLE; its id lives only in
+    # origin_signal (goal-titles.md rule 3).
+    if new_goal.get("title") != "Unblock: deploy — Some original goal":
         failures.append(
-            f"case1: filed title should contain 'deploy', got {new_goal.get('title')!r}"
+            f"case1: filed title should be 'Unblock: deploy — Some original "
+            f"goal', got {new_goal.get('title')!r}"
         )
     if new_goal.get("priority") != "HIGH":
         failures.append(f"case1: priority should be HIGH, got {new_goal.get('priority')!r}")
@@ -245,10 +248,18 @@ def main() -> int:
         )
     else:
         new5 = items5[0]["goals"][-1]
-        if "g-115-200" not in (new5.get("title") or ""):
+        # The fallback title stays plain: the original goal's id is the
+        # origin_signal, never the title.
+        if (not (new5.get("title") or "").startswith("Unblock:")
+                or "g-115-200" in (new5.get("title") or "")):
             failures.append(
-                f"case5: fallback title should mention original goal, got "
-                f"{new5.get('title')!r}"
+                f"case5: fallback title should start 'Unblock:' and not carry "
+                f"the goal id, got {new5.get('title')!r}"
+            )
+        if new5.get("origin_signal") != "unblock:g-115-200":
+            failures.append(
+                f"case5: origin_signal should carry the original goal, got "
+                f"{new5.get('origin_signal')!r}"
             )
     print(f"  [{'PASS' if filed_id5 else 'FAIL'}] fallback-title: filed={filed_id5}")
 
@@ -268,7 +279,7 @@ def main() -> int:
     items_strat_b = [fresh_items[1]]  # only asp-115 — fresh, no mutations
     parent_asp = items_strat_b[0]
     pre_count6 = len(parent_asp["goals"])
-    gate6 = _gate_result_with_unblock("deploy", "g-115-300")
+    gate6 = _gate_result_with_unblock("deploy")
     filed_id6, status6 = helper(items_strat_b, "g-115-300", gate6,
                                 original_asp=parent_asp)
     post_count6 = len(parent_asp["goals"])

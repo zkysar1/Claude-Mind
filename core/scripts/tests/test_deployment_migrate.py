@@ -454,6 +454,77 @@ def test_a_variable_naming_another_corpus_is_left_alone(tmp_path):
     assert load(root / dm.SETTINGS)["env"][dm.GATE_D_ENV] == "/srv/deployment/gate-d-corpus-own.jsonl"
 
 
+@needs_git
+def test_a_skipped_settings_step_keeps_the_corpus_the_variable_still_names(tmp_path):
+    """The release's hook files cannot be read, so the settings step is skipped and the variable stays:
+    the file it names must stay too, and the report must not say either was dropped or removed."""
+    root, world = gate_d_deployment(tmp_path, variable=(dm.CORPUS_DIR / NAME).as_posix())
+    (root / dm.REGISTRY).write_text("{ not json", encoding="utf-8")
+    rows = dm.migrate(root, world, apply=True)
+    gate = step(rows, "gate-d")
+    assert step(rows, "settings")["status"] == "skipped"
+    assert load(root / dm.SETTINGS)["env"][dm.GATE_D_ENV] == (dm.CORPUS_DIR / NAME).as_posix()
+    assert (root / dm.CORPUS_DIR / NAME).read_bytes() == CORPUS  # what Gate D still reads
+    assert gate["files"] == [] and "dropped" not in gate["detail"] and "removed" not in gate["detail"]
+    assert (world / "config" / NAME).read_bytes() == CORPUS
+    shutil.copy(REPO / dm.REGISTRY, root / dm.REGISTRY)  # the next install reads them: the move finishes
+    rows = dm.migrate(root, world, apply=True)
+    assert step(rows, "gate-d")["files"] == [(dm.CORPUS_DIR / NAME).as_posix()]
+    assert not (root / dm.CORPUS_DIR / NAME).exists() and dm.GATE_D_ENV not in load(root / dm.SETTINGS)["env"]
+
+
+@needs_git
+def test_a_corpus_already_in_the_world_keeps_the_variable_when_the_settings_step_is_skipped(tmp_path):
+    root, world = gate_d_deployment(tmp_path, committed=False)
+    (root / dm.CORPUS_DIR / NAME).unlink()
+    (world / "config").mkdir(parents=True)
+    (world / "config" / NAME).write_bytes(CORPUS)
+    (root / dm.REGISTRY).write_text("{ not json", encoding="utf-8")
+    rows = dm.migrate(root, world, apply=True)
+    gate = step(rows, "gate-d")
+    assert gate["status"] != "changed" and "dropped" not in gate["detail"]
+    assert dm.GATE_D_ENV in load(root / dm.SETTINGS)["env"]
+
+
+@needs_git
+def test_a_variable_naming_a_different_file_of_the_same_name_is_left_alone(tmp_path):
+    """Only the file name used to be compared, so the deployment's own corpus B was swapped for core/config's A."""
+    own = tmp_path / "own" / NAME
+    own.parent.mkdir()
+    own.write_bytes(b'{"corpus": "B-the-deployments-own"}\n')
+    root, world = gate_d_deployment(tmp_path, variable=str(own))
+    rows = dm.migrate(root, world, apply=True)
+    assert load(root / dm.SETTINGS)["env"][dm.GATE_D_ENV] == str(own)
+    assert "dropped" not in step(rows, "gate-d")["detail"]
+    assert own.read_bytes() == b'{"corpus": "B-the-deployments-own"}\n'
+
+
+@needs_git
+def test_a_corpus_already_in_the_world_leaves_a_variable_naming_other_bytes_alone(tmp_path):
+    """The core/config copy is gone, so the step compares the variable's file with the world's copy."""
+    own = tmp_path / "own" / NAME
+    own.parent.mkdir()
+    own.write_bytes(b'{"corpus": "B-the-deployments-own"}\n')
+    root, world = gate_d_deployment(tmp_path, variable=str(own), committed=False)
+    (root / dm.CORPUS_DIR / NAME).unlink()
+    (world / "config").mkdir(parents=True)
+    (world / "config" / NAME).write_bytes(CORPUS)
+    rows = dm.migrate(root, world, apply=True)
+    assert step(rows, "gate-d")["status"] == "current"
+    assert load(root / dm.SETTINGS)["env"][dm.GATE_D_ENV] == str(own)
+
+
+@needs_git
+def test_a_variable_naming_a_same_named_copy_with_the_same_bytes_is_dropped(tmp_path):
+    own = tmp_path / "own" / NAME
+    own.parent.mkdir()
+    own.write_bytes(CORPUS)
+    root, world = gate_d_deployment(tmp_path, variable=str(own))
+    dm.migrate(root, world, apply=True)
+    assert dm.GATE_D_ENV not in load(root / dm.SETTINGS)["env"]
+    assert (world / "config" / NAME).read_bytes() == CORPUS
+
+
 def test_without_a_world_dir_the_gate_d_step_is_skipped(tmp_path):
     root = make_deployment(tmp_path, per_slot())
     assert step(dm.migrate(root, None, apply=True), "gate-d")["status"] == "skipped"

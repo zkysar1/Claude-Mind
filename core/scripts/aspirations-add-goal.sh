@@ -58,6 +58,11 @@ Required:
                                participants. Optional: description, category,
                                skill, origin_signal, etc.
 
+Title: one line, at most 80 characters, starting with the action (a verb) or
+an allowed label (Idea:, Recurring:, Residual:). No goal ids, PR numbers,
+hashes, dates or file paths: put those in the description or a field. Checked
+at every write (warnings on stderr): core/config/conventions/goal-titles.md.
+
 Options:
   --help, -h                       Show this help.
   --aspiration <id>                Alias for positional <asp_id>.
@@ -70,6 +75,9 @@ Options:
                                    resolves_by/expires_at/deadline/due_date).
   --override-offload <reason>      Bypass operator-offload gate (recurring
                                    goals must otherwise carry offload_decision).
+  --override-title <reason>        Bypass goal-title gate (needed only for a rule
+                                   listed in refuse_rules; warn-only rules never
+                                   block: core/config/conventions/goal-titles.md).
   --override-all <reason>          Bulk-override all gates (audited).
   --allow-new-field <reason>       Register-later escape for the unknown-field
                                    allowlist (g-115-6573 item 3): lets the goal
@@ -118,6 +126,7 @@ OVERRIDE_DUPLICATION=""
 OVERRIDE_NO_INVESTIGATE=""
 OVERRIDE_OFFLOAD=""
 OVERRIDE_DEADLINE=""
+OVERRIDE_TITLE=""
 OVERRIDE_ALL=""
 ALLOW_NEW_FIELD=""
 SCHEMA=0
@@ -174,6 +183,11 @@ while [[ $# -gt 0 ]]; do
             OVERRIDE_OFFLOAD="${2-}"
             PASSTHROUGH+=("$1" "${2-}")
             shift $(( $# >= 2 ? 2 : 1 ));;
+        --override-title)
+            argv_strict_refuse_multiline_value "$(basename "$0")" "$1" "${2-}"
+            OVERRIDE_TITLE="${2-}"
+            PASSTHROUGH+=("$1" "${2-}")
+            shift $(( $# >= 2 ? 2 : 1 ));;
         --override-all)
             argv_strict_refuse_multiline_value "$(basename "$0")" "$1" "${2-}"
             OVERRIDE_ALL="${2-}"
@@ -193,7 +207,7 @@ while [[ $# -gt 0 ]]; do
             # reader in this script, so the flag never reached the daemon either. Correct
             # diagnosis, wrong conclusion: describing a silent drop is a reason to refuse,
             # not a reason to keep passing it through.
-            argv_strict_refuse_unknown "$(basename "$0")" "$1" "--help --aspiration --source --override-signal --override-duplication --override-no-investigate --override-offload --override-deadline --override-all --allow-new-field";;
+            argv_strict_refuse_unknown "$(basename "$0")" "$1" "--help --aspiration --source --override-signal --override-duplication --override-no-investigate --override-offload --override-deadline --override-title --override-all --allow-new-field";;
         *)
             # Positional asp_id (first non-flag wins)
             [ -z "$ASP_ID" ] && ASP_ID="$1"
@@ -212,7 +226,7 @@ if [ "$SCHEMA" = "1" ]; then
   "writer": "aspirations-add-goal.sh",
   "input": "JSON goal object on stdin; <asp_id> as positional arg or --aspiration <id>",
   "required": {
-    "title": "string - goal title (often prefixed Investigate:/Idea:/Apply:/Unblock:)",
+    "title": "string - one line, <=80 chars, verb first (or Idea:/Recurring:/Residual:); no ids, PR numbers, dates or paths (core/config/conventions/goal-titles.md)",
     "priority": "string - HIGH | MEDIUM | LOW",
     "participants": "string[] - [agent], [agent,user], or [user]",
     "origin_signal": "string - upstream cause; prefixes: user_directive, board_post:<id>, pending_question:<id>, failing_test:<id>, resolved_hypothesis:<id>, low_confidence_node:<path>, recurring_cadence:<id>, investigate:<...>, idea:<...>, parent_aspiration:<id>"
@@ -289,6 +303,7 @@ declare -a HEADER_ARGS=()
 [ -n "$OVERRIDE_NO_INVESTIGATE" ] && HEADER_ARGS+=(--header "X-Mind-Override-No-Investigate: $OVERRIDE_NO_INVESTIGATE")
 [ -n "$OVERRIDE_OFFLOAD" ] && HEADER_ARGS+=(--header "X-Mind-Override-Offload: $OVERRIDE_OFFLOAD")
 [ -n "$OVERRIDE_DEADLINE" ] && HEADER_ARGS+=(--header "X-Mind-Override-Deadline: $OVERRIDE_DEADLINE")
+[ -n "$OVERRIDE_TITLE" ] && HEADER_ARGS+=(--header "X-Mind-Override-Title: $OVERRIDE_TITLE")
 [ -n "$OVERRIDE_ALL" ] && HEADER_ARGS+=(--header "X-Mind-Override-All: $OVERRIDE_ALL")
 [ -n "$ALLOW_NEW_FIELD" ] && HEADER_ARGS+=(--header "X-Mind-Allow-New-Field: $ALLOW_NEW_FIELD")
 

@@ -7,6 +7,7 @@ shape, not an invented one; the incident id is named in the case.
 """
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -15,6 +16,7 @@ import pytest
 SCRIPTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, SCRIPTS)
 
+import _embedded_block_predicate as pred  # noqa: E402
 from _embedded_block_predicate import advisory_text, detect  # noqa: E402
 from _runtime_bash import bash_cmd  # noqa: E402  (guard-580: never bare "bash")
 
@@ -134,6 +136,47 @@ def test_partial_match_skips_rather_than_swallows():
     A slice with neither a derive nor an interpreter is an ordinary file read."""
     assert detect("sed -n '1,50p' host.sh") is None
     assert detect("grep -n MARKER host.sh") is None
+
+
+# --- the fast exit: no slice command word, no full predicate ------------------
+@pytest.mark.parametrize("cmd", [
+    "grep -n M h.sh; sed -n '12,40p' h.sh",
+    "n=$(grep -n M h.sh | cut -d: -f1); awk -v s=\"$n\" 'NR>s' h.sh",
+    "grep -n M h.sh; head -n 40 h.sh | tail -n 12",
+])
+def test_each_slice_command_word_still_reaches_the_full_predicate(cmd):
+    """One planted positive per slice alternative, each holding only its own
+    command word: a fast exit that forgot a word would read as a clean corpus."""
+    f = detect(cmd)
+    assert f is not None and f["form"] == "derive+slice"
+
+
+def test_the_fast_exit_names_the_opening_word_of_every_slice_alternative():
+    """detect() returns at once for a text that holds no slice command word. That
+    is sound only while every slice alternative opens on a word the fast exit
+    names, so a new alternative fails here until its word is added."""
+    words = []
+    for p in pred._LINE_RANGE_SLICE:
+        m = re.match(r"\\b(\w+)\\b", p.pattern)
+        assert m, "a slice alternative that does not open on a command word: " + p.pattern
+        words.append(m.group(1))
+    assert pred._SLICE_COMMAND_WORD.pattern == r"\b(?:%s)\b" % "|".join(words)
+
+
+def test_a_text_with_no_slice_command_word_skips_the_full_predicate(monkeypatch):
+    """The corpus audit calls detect() once per line of the repo. Until 2026-12-17
+    every one of those windows went through the heredoc strip, the pipeline scan
+    and the regexes: the audit's test below took 449 s alone on a Windows desktop
+    and ran past the suite's limit of 600 s per test when the box was busy."""
+    reached = []
+    real = pred._strip_heredoc_bodies
+    monkeypatch.setattr(pred, "_strip_heredoc_bodies",
+                        lambda text: reached.append(text) or real(text))
+    # parsed, used, header and ahead hold sed and head inside a longer word.
+    assert detect("n=$(grep -n MARK host.sh)\necho parsed used header ahead | python3\n") is None
+    assert reached == []
+    assert detect(FOXTROT) is not None  # CONTROL: a slice word goes all the way
+    assert len(reached) == 1
 
 
 def test_advisory_names_the_helper_and_the_guardrail():

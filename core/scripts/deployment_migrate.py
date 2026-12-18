@@ -197,6 +197,18 @@ def _copy_verified(src, dest, digest):
             os.unlink(tmp)
 
 
+def _names_corpus(value, name, root, digest):
+    """True when GATE_D_CORPUS_PATH names this corpus: the same file name, and Gate D reads the same bytes there
+    (or nothing: a path that is not a file on this box, such as another OS's literal). A same-named file holding
+    other bytes is the deployment's own choice, and dropping the variable would swap it for this one."""
+    if not isinstance(value, str) or re.split(r"[\\/]", value)[-1] != name:
+        return False
+    path = Path(value)
+    if not path.is_absolute():
+        path = Path(root) / path  # the hooks run from the deployment's root
+    return not path.is_file() or _sha256(path) == digest
+
+
 def _gate_d(root, world, settings, apply):
     """(row, drop_env, leftover): the corpus into the world's config dir. leftover is the core/config file to remove
     once the settings no longer name it, or None."""
@@ -207,13 +219,13 @@ def _gate_d(root, world, settings, apply):
         return _row("gate-d", "skipped", "no world dir resolved"), False, None
     src, dest = Path(root) / CORPUS_DIR / name, Path(world) / "config" / name
     value = ((settings or {}).get("env") or {}).get(GATE_D_ENV)
-    names_it = isinstance(value, str) and re.split(r"[\\/]", value)[-1] == name
     if not src.is_file():
-        if names_it and dest.is_file():
+        if dest.is_file() and _names_corpus(value, name, root, _sha256(dest)):
             return _row("gate-d", "changed" if apply else "pending",
-                        "%s is already in %s: %s dropped, the world default finds it" % (name, dest.parent, GATE_D_ENV)), True, None
+                        "%s is already in %s; %s dropped, the world default finds it" % (name, dest.parent, GATE_D_ENV)), True, None
         return _row("gate-d", "current", "no corpus in core/config"), False, None
     digest = _sha256(src)
+    names_it = _names_corpus(value, name, root, digest)
     if dest.is_file() and _sha256(dest) != digest:
         return _row("gate-d", "refused", "%s already holds a DIFFERENT %s: keep one of the two, then run this again" % (dest.parent, name)), False, None
     if apply and not dest.is_file():
@@ -252,6 +264,14 @@ def migrate(root, world=None, apply=False):
         return rows
     settings_row = _settings(root, path, raw, settings, drop_env, apply)
     rows.append(settings_row)
+    if drop_env and settings_row["status"] not in ("changed", "pending"):
+        # The variable stays, so the file it names stays too: Gate D reads that path before the world's.
+        head = gate_row["detail"].split("; ")[0]
+        gate_row["detail"] = "%s; %s kept, and any copy in core/config left in place: the settings step was %s" % (
+            head, GATE_D_ENV, settings_row["status"])
+        if " is already in " in head:  # nothing was copied either
+            gate_row["status"] = "skipped"
+        return rows
     if apply and leftover is not None and settings_row["status"] != "refused":
         leftover.unlink()
         gate_row["files"].append((CORPUS_DIR / leftover.name).as_posix())

@@ -222,6 +222,84 @@ def test_a_counter_only_difference_is_drift_and_does_not_block():
     assert rep2["samples"]["overwrote"] == ["r1[retrieval_stats,status]"]
 
 
+# ---------------------------------------------------------- stale-copy ()
+def test_a_tip_that_only_drops_a_key_is_a_stale_copy_not_delivered():
+    """: a Body's stale snapshot predates a field main added. The tip's copy
+    is a strict key subset of the base, every shared value equal. Against the base, the
+    tip only REMOVES the key — it is not an edit, and must not read as delivered."""
+    base = jl(rec(1, v=0, spark_answers={"q": "a"}))
+    pre = jl(rec(1, v=0, spark_answers={"q": "a"}))  # main untouched since base
+    # The tip is the base MINUS spark_answers (the Body's snapshot predates the field).
+    tip = merged = jl(rec(1, v=0))
+    rep = run_audit(pre, tip, merged, base)
+    assert rep["verdict"] == "NOT CLEARED", rep
+    assert rep["changed"]["content"] == {"stale_copy": 1}, rep
+    assert rep["changed"]["delivered"] == 0, rep
+    assert rep["samples"]["stale_copy"] == ["r1[spark_answers]"], rep
+    text = cma.render(rep)
+    assert "stale-copy" in "\n".join(text), text
+    assert "spark_answers" in "\n".join(text), text
+
+
+def test_a_tip_that_nulls_a_key_is_a_stale_copy():
+    """Same shape as a drop: the tip sets the key to null instead of removing it."""
+    base = jl(rec(1, v=0, spark_answers={"q": "a"}))
+    pre = jl(rec(1, v=0, spark_answers={"q": "a"}))
+    tip = merged = jl(rec(1, v=0, spark_answers=None))
+    rep = run_audit(pre, tip, merged, base)
+    assert rep["verdict"] == "NOT CLEARED", rep
+    assert rep["changed"]["content"] == {"stale_copy": 1}, rep
+    assert rep["samples"]["stale_copy"] == ["r1[spark_answers]"], rep
+
+
+def test_a_tip_that_adds_a_key_is_delivered_not_stale_copy():
+    """CONTROL: a tip that ADDS a key main lacks is a normal edit (delivered), not a
+    stale copy. The stale-copy class only fires when the tip has FEWER keys than the base."""
+    base = jl(rec(1, v=0))
+    pre = jl(rec(1, v=0))  # main untouched since base
+    tip = merged = jl(rec(1, v=0, spark_answers={"q": "a"}))
+    rep = run_audit(pre, tip, merged, base)
+    assert rep["verdict"] == "CLEARS", rep
+    assert rep["changed"]["delivered"] == 1, rep
+    assert "stale_copy" not in rep["changed"].get("content", {}), rep
+
+
+def test_a_tip_that_changes_a_value_is_delivered_not_stale_copy():
+    """CONTROL: a tip that changes a value is a normal edit (delivered), not a stale
+    copy. The stale-copy class only fires when ALL shared values are equal."""
+    base = jl(rec(1, v=0, spark_answers={"q": "a"}))
+    pre = jl(rec(1, v=0, spark_answers={"q": "a"}))
+    tip = merged = jl(rec(1, v=1, spark_answers={"q": "a"}))  # v changed
+    rep = run_audit(pre, tip, merged, base)
+    assert rep["verdict"] == "CLEARS", rep
+    assert rep["changed"]["delivered"] == 1, rep
+    assert "stale_copy" not in rep["changed"].get("content", {}), rep
+
+
+def test_stale_copy_does_not_fire_without_the_base():
+    """CONTROL: without the base, a stale copy cannot be told from a Body edit.
+    The classification falls through to took_tip (no base to compare against)."""
+    pre = jl(rec(1, v=0, spark_answers={"q": "a"}))
+    tip = merged = jl(rec(1, v=0))
+    rep = run_audit(pre, tip, merged)  # no base
+    assert rep["verdict"] == "NOT CLEARED", rep
+    assert rep["changed"]["content"] == {"took_tip": 1}, rep
+    assert "stale_copy" not in rep["changed"].get("content", {}), rep
+
+
+def test_multiple_stale_copies_are_all_named_and_capped():
+    """Several records that only drop keys are all stale_copy, all named."""
+    base = jl(rec(1, v=0, fa={"a": 1}), rec(2, v=0, fb={"b": 2}), rec(3, v=0, fc={"c": 3}))
+    pre = jl(rec(1, v=0, fa={"a": 1}), rec(2, v=0, fb={"b": 2}), rec(3, v=0, fc={"c": 3}))
+    tip = merged = jl(rec(1, v=0), rec(2, v=0), rec(3, v=0))
+    rep = run_audit(pre, tip, merged, base)
+    assert rep["verdict"] == "NOT CLEARED", rep
+    assert rep["changed"]["content"] == {"stale_copy": 3}, rep
+    samples = rep["samples"]["stale_copy"]
+    assert len(samples) == 3  # SAMPLE_N=5, so all 3 fit
+    assert "r1[fa]" in samples and "r2[fb]" in samples and "r3[fc]" in samples, samples
+
+
 # ---------------------------------------------------------------------- keying
 def test_records_without_an_id_are_keyed_by_canonical_json():
     """A re-serialised record is the same record; an edited one is a died + invented."""

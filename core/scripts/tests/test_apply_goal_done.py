@@ -96,6 +96,9 @@ def test_kind_and_source_id_parse():
     # the title head is the first token after "Apply:", whatever follows it
     assert agd.apply_kind("Apply: supply/confirm - x") == "supply/confirm"
     assert agd.apply_kind("Idea: not an apply goal") is None
+    # the sweep's titles since 2026-12-11 carry no provenance tail (goal-title standard)
+    assert agd.apply_kind("Apply: implement") == "implement"
+    assert agd.apply_kind("Apply: review-verdict — Retire the widget cache") == "review-verdict"
 
 
 def test_goals_that_are_not_the_sweeps_are_out_of_scope():

@@ -30,7 +30,8 @@ The anomaly log describes the first ROWS of every commit-failed, mismatch and fa
 them: nothing would end the rows. On Windows two calls that end in one moment can add one byte between them.
 A call made by a test run (PYTEST_CURRENT_TEST in its environment) is answered and compared like any other and counted nowhere: the tally
 is read as evidence about real calls, and a suite that drives the real dispatcher would fill it with its own.
-The version is the answerer's: raise it when what the answerer decides changes, and the tally starts again.
+The version is the answerer's: raise it when what the answerer decides or leaves on disk changes, or when what its launcher leaves changes,
+and the tally starts again.
 
 test_hook_inprocess.py holds each answerer against its real launcher, and the registry against ANSWERERS.
 """
@@ -56,7 +57,7 @@ def _bash_agent_inject(payload, project_dir, env):
 
 # name -> (the one command it answers for, the answerer, its version)
 ANSWERERS = {
-    "bash-agent-inject": (_SCRIPTS + "bash-agent-inject.sh", _bash_agent_inject, 1),
+    "bash-agent-inject": (_SCRIPTS + "bash-agent-inject.sh", _bash_agent_inject, 2),
 }
 
 

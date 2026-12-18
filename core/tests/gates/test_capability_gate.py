@@ -377,8 +377,9 @@ def test_suggest_unblock_keyword_block_payload():
     mod = _call_module(fr, suggest_unblock=True, for_goal_id="g-test-001")
     assert cli == mod
     assert cli["unblock_suggested"] is True
-    # action_verb wins over matched_keyword.
-    assert cli["unblock_title"] == f"Unblock: {verb} for g-test-001"
+    # action_verb wins over matched_keyword. No goal id in the title
+    # (goal-titles.md rule 3): the filer keys on origin_signal.
+    assert cli["unblock_title"] == f"Unblock: {verb}"
     assert "Capability gate matched" in cli["unblock_description"]
     assert cli["matched_capability"]["matched_keyword"] == "felt-sense-checkin"
     # The pin has force only while the two differ (rb-574). If a future edit
@@ -420,7 +421,7 @@ def test_suggest_unblock_cure_block_payload():
     assert cli["unblock_suggested"] is True
     # Title uses cure_action verbatim (overrides action_verb scan).
     assert "RUN-mode" in cli["unblock_title"]
-    assert "g-test-002" in cli["unblock_title"]
+    assert "g-test-002" not in cli["unblock_title"]
 
 
 def test_suggest_unblock_no_block_returns_false():
@@ -449,6 +450,71 @@ def test_suggest_unblock_unset_omits_payload():
     assert cli == mod
     assert "unblock_suggested" not in cli
     assert "unblock_title" not in cli
+
+
+# ---------------------------------------------------------------------------
+# unblock_goal_title — the title both Layer-D filers give the Unblock they mint
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("suggested,blocked,expected", [
+    # The blocked goal is named by its title, after the gate's action.
+    ("Unblock: merge", "Fix the nightly export job",
+     "Unblock: merge — Fix the nightly export job"),
+    # Whitespace collapsed to one line.
+    ("Unblock: review", "  Rebuild the  widget\nimporter  ",
+     "Unblock: review — Rebuild the widget importer"),
+    # A long blocked title is cut on a word boundary to fit 80 characters, and
+    # the cut drops the words it leaves hanging ("and the"); the origin signal
+    # names the goal exactly (goal_title.compose_title).
+    ("Unblock: merge", "Keep the header row when the exporter reloads a file and "
+     "the importer retries the upload twice in a row",
+     "Unblock: merge — Keep the header row when the exporter reloads a file"),
+    # A goal id inside the blocked title stays out: cut before it.
+    ("Unblock: merge", "Fix the export retry for g-115-149 in the importer",
+     "Unblock: merge — Fix the export retry"),
+    # Blocked goal not found: the gate's suggestion alone.
+    ("Unblock: deploy", None, "Unblock: deploy"),
+    ("Unblock: deploy", "   ", "Unblock: deploy"),
+    # No suggestion: a plain fallback, still naming the blocked goal.
+    (None, "Fix the nightly export job",
+     "Unblock: do the deferred work — Fix the nightly export job"),
+    ("", None, "Unblock: do the deferred work"),
+])
+def test_unblock_goal_title(suggested, blocked, expected):
+    from gates.capability import unblock_goal_title
+    assert unblock_goal_title(suggested, blocked) == expected
+
+
+def test_unblock_goal_title_meets_the_goal_id_rule():
+    """The composed title of a real gate suggestion carries no goal id, so the
+    goal-title check's goal-id rule finds nothing (goal-titles.md rule 3)."""
+    from gates.capability import unblock_goal_title
+    from gates.goal_title import check as title_check
+    rc, cli, _ = _run_cli(_KEYWORD_BLOCK_FR, suggest_unblock=True,
+                          for_goal_id="g-123-45")
+    title = unblock_goal_title(cli["unblock_title"], "Fix the nightly export job")
+    assert "g-123-45" not in title
+    assert "goal-id" not in {f["rule"] for f in title_check(title)}
+    # Positive control: the old shape is what the rule exists to catch.
+    old = f"{cli['unblock_title']} for g-123-45"
+    assert "goal-id" in {f["rule"] for f in title_check(old)}
+
+
+@pytest.mark.parametrize("signal,expected", [
+    ("unblock:g-115-149", "g-115-149"),
+    ("unblock:g-115-149-a", "g-115-149-a"),
+    ("  unblock: g-115-149 ", "g-115-149"),
+    ("unblock:g-xw-20261201T101500-03", "g-xw-20261201T101500-03"),
+    # A slug is not a key, even with a goal id inside it.
+    ("unblock:fix-deploy-for-g-115-149", None),
+    ("unblock:stall-warning-abc", None),
+    ("investigate:g-115-149", None),
+    ("", None),
+    (None, None),
+])
+def test_unblock_target(signal, expected):
+    from gates.capability import unblock_target
+    assert unblock_target({"origin_signal": signal}) == expected
 
 
 # ---------------------------------------------------------------------------

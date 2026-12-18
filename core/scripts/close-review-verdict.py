@@ -858,7 +858,16 @@ def main(argv=None) -> int:
     # The real payload is passed now instead of the probe, so the scope
     # question is asked of the verdict that will actually be written.
     if args.closer and _gate().releases_close(payload["verdict"]):
-        defect = _gate().independence_defect(payload, args.closer)
+        # The goal's own exclusions count too (): the gate's check C refuses
+        # an approval by an agent the goal excludes from reading it, so writing one here
+        # would only add a doomed record (guard-1532). A record that cannot be loaded
+        # excludes nobody; the close still asks the gate.
+        try:
+            from gates import independent_read
+            excluded = independent_read.excluded_readers(_gate().load_goal(args.goal, "world"))
+        except Exception:
+            excluded = ()
+        defect = _gate().independence_defect(payload, args.closer, excluded)
         if defect:
             print(f"close-review-verdict: REFUSING to write — reviewer "
                   f"{args.reviewer!r} vs closer {args.closer!r} is '{defect}'. "

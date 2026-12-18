@@ -475,8 +475,10 @@ Type `/start --mode assistant` for user-directed edits, or `/start` to resume au
 EOF
 fi && echo "" && echo "═══ Stop verified ═══════════════════════════════" && echo "  state=$_STATE  |  mode=$_MODE  |  residual session files=$_RESID" && if [ "$_RESID" -gt 0 ]; then echo "  (residuals from D6 deny — /start's defensive sweep cleans on next session entry)"; fi && echo "═══════════════════════════════════════════════════"
 # D7.02 (g-378-18892): the stop tidies up by itself and asks nothing; its block says
-# what to write. No block (call cut off)? Write in front of D7.05: "NEEDED BY USER BEFORE
-# STOPPING: 1. The stop's tidy-up did not finish."
+# what to write. While its last line is RUN AGAIN, do the lettered items it lists and make
+# the call again; it ends the rounds itself (target mode reader: add --final). No block
+# (call cut off)? Write in front of D7.05: "NEEDED BY USER BEFORE STOPPING: 1. The stop's
+# tidy-up did not finish."
 # Rationale (WHY a stop tidies and how): core/config/rationale/stop-closeout.md
 Bash, with a 600000 ms timeout: MIND_AGENT=<agent> bash core/scripts/stop-closeout.sh --agent <agent> --path runner || true
 # D7.05: stand the deadman net down. The loop's sentinel wake-up outlives the

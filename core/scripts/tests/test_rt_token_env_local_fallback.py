@@ -17,7 +17,6 @@ re-implementing its sed in the test.
 """
 from __future__ import annotations
 
-import importlib
 import os
 import pathlib
 import subprocess
@@ -59,7 +58,10 @@ def _write_env_local(tmp_path, content):
 def test_python_client_resolves_token(tmp_path, monkeypatch, desc, content, envval, expected):
     _write_env_local(tmp_path, content)
     import _rt
-    importlib.reload(_rt)  # drop the module-global file cache between cases
+    # Drop the module-global file cache between cases; teardown puts the old value
+    # back. Never importlib.reload(_rt): it makes a new RtError class while modules
+    # that imported the old one keep it (test_no_inplace_module_reload.py).
+    monkeypatch.setattr(_rt, "_ENV_LOCAL_TOKEN", _rt._ENV_LOCAL_TOKEN_UNRESOLVED)
     monkeypatch.setattr(_rt, "_PROJECT_ROOT", tmp_path)
     if envval:
         monkeypatch.setenv("MIND_API_TOKEN", envval)
@@ -97,7 +99,7 @@ def test_python_caches_the_negative_result(tmp_path, monkeypatch):
     path of the entire framework.
     """
     import _rt
-    importlib.reload(_rt)
+    monkeypatch.setattr(_rt, "_ENV_LOCAL_TOKEN", _rt._ENV_LOCAL_TOKEN_UNRESOLVED)
     monkeypatch.setattr(_rt, "_PROJECT_ROOT", tmp_path)
     monkeypatch.delenv("MIND_API_TOKEN", raising=False)
     assert _rt._api_token() == ""

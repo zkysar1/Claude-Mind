@@ -304,6 +304,26 @@ def post(ctx) -> "Response":  # type: ignore[name-defined]
                     reply_warnings.append(untyped_ask_message(_ask))
             except Exception:
                 pass
+            # : WARN (do NOT block) on a review ask posted under another --type,
+            # which board triage does not read as one. Fail-open. Twin: board.py.
+            try:
+                from peer_surface import mistyped_review_ask
+                _mistyped = mistyped_review_ask(msg_type, text)
+                if _mistyped:
+                    reply_warnings.append(_mistyped)
+            except Exception:
+                pass
+            # : WARN (do NOT block) on an ask that names NO carrier goal — a post
+            # alone reaches no queue, so the work is unaccounted for until a sweep notices it.
+            # Narrow predicate (measured ~0.25% fire rate, not the broad 11.5% is_ask set).
+            # Fail-open. Twin: board.py cmd_post.
+            try:
+                from peer_surface import carrier_goal_advisory
+                _carrier = carrier_goal_advisory(msg_type, text, tags)
+                if _carrier:
+                    reply_warnings.append(_carrier)
+            except Exception:
+                pass
             # Key order MUST match board.py:128-142 for byte-compat.
             msg = {
                 "id": _generate_message_id(author, items),

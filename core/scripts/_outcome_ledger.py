@@ -254,11 +254,32 @@ def gating(outcomes, asp_id: str, only_open: bool = True) -> List[Dict[str, Any]
     return [o for o in outcomes if asp_id in o["gates"] and (o["open"] or not only_open)]
 
 
-def lane_maps(outcomes) -> Dict[str, Dict[str, List[str]]]:
-    """{"prove": {asp: [oc ids]}, "gate": {asp: [oc ids]}} over OPEN outcomes only."""
+def queue_of_source(source) -> str:
+    """The ledger queue a selector candidate's `source` reads lanes in.
+
+    "world" and "agent" are themselves; "cross-agent:<owner>" (a sibling's goal
+    routed to this runner) is "agent", as aspirations-select Phase 2.95 maps it;
+    anything else is "world", as the close gate (gates/outcome_proof.py) treats
+    an unknown source. Case and surrounding spaces are ignored."""
+    s = str(source or "").strip().lower()
+    if s.startswith("cross-agent:"):
+        return "agent"
+    return s if s in VALID_QUEUES else DEFAULT_QUEUE
+
+
+def lane_maps(outcomes, queue: str) -> Dict[str, Dict[str, List[str]]]:
+    """{"prove": {asp: [oc ids]}, "gate": {asp: [oc ids]}} over OPEN outcomes only,
+    for the entries in `queue` (world|agent), which the caller must name. As in
+    the close gate (gates/outcome_proof.py, g-391-25), an entry with no stated
+    queue is a world entry and one with an invalid queue is in no queue. Case
+    and surrounding spaces are ignored on both sides, so a hand-built entry
+    that skipped normalize() still lands in its queue."""
+    queue = str(queue or "").strip().lower()
     prove: Dict[str, List[str]] = {}
     gate: Dict[str, List[str]] = {}
     for o in open_outcomes(outcomes):
+        if str(o.get("queue") or DEFAULT_QUEUE).strip().lower() != queue:
+            continue
         for a in o["proven_by"]:
             prove.setdefault(a, []).append(o["id"])
         for a in o["gates"]:

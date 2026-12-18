@@ -266,6 +266,14 @@ GOAL_KNOWN_FIELDS = frozenset({
     # _post_id_twin_verdict. The add endpoint refuses an unregistered field before
     # the duplication gate runs, so without this line the escape could not be used.
     'names_task',                        # 0 — see above
+    # . The agents an independent read must NOT come from: a JSON list of
+    # agent names, null to clear. WRITERS: add-goal and update-goal (shape refused by
+    # gates/independent_read.not_by_problem in both). READERS: the claim gate
+    # gates/independent_read.evaluate (refuses a named agent) and goal-selector.py
+    # (drops the goal from that agent's candidates, collect_blocked branch 9 the
+    # inverse). 0 at introduction BY CONSTRUCTION -- registered in the change that
+    # ships its writer (rule (a)).
+    'not_by',                            # 0 (new)
     'notes',                             # 4
     'offload_decision',                  # 30
     'ohs_axis',                          # 10
@@ -637,8 +645,8 @@ def unknown_field_error(field: str) -> str:
 # A text field is deliberately absent: a note may open with "[appended:...]".
 GOAL_STRUCTURED_FIELDS = frozenset({
     'amended_fields', 'blocked_by', 'blocker_ref', 'closure_stands',
-    'deferred_outcomes', 'depends_on', 'fire_when', 'owner_approval', 'participants',
-    'preconditions', 'pull_signal', 'release_negatives',
+    'deferred_outcomes', 'depends_on', 'fire_when', 'not_by', 'owner_approval',
+    'participants', 'preconditions', 'pull_signal', 'release_negatives',
     'requires_capability', 'tags', 'verification', 'verify_verdict',
 })
 
@@ -691,3 +699,32 @@ def malformed_structured_error(field, value):
         f"an object, and the value given would be stored as text ({why}). Nothing "
         f"was written. Pass valid JSON. (g-115-16401)"
     )
+
+
+def goals_rewrite_structured_error(queue_goals, new_goals):
+    """Refusal text when a whole-aspiration 'goals' rewrite stores a string in a
+    list/object goal field, else None.
+
+    The goals rewrite (POST /v1/aspirations/update and its CLI twin
+    aspirations.py update-asp-field ... goals) writes whole goal records, so it is
+    a third door beside add-goal and update-goal, which already refuse these
+    values (RSI desk 2026-12-17, finding 3: the rewrite stored
+    blocked_by='g-374-16985 waiting on X' and answered 200). A value equal to the
+    one already stored on that goal passes, so a goal that carries an old bad
+    value is not wedged against every later edit of its aspiration. Both twins
+    call it inside the lock, before routing a new goal.
+    """
+    stored = {g.get("id"): g for g in queue_goals or []
+              if isinstance(g, dict) and g.get("id")}
+    for g in new_goals or []:
+        if not isinstance(g, dict):
+            continue
+        prev = stored.get(g.get("id")) or {}
+        for field in sorted(GOAL_STRUCTURED_FIELDS & set(g)):
+            value = g[field]
+            if field in prev and prev[field] == value:
+                continue
+            why = malformed_structured_error(field, value)
+            if why:
+                return f"{g.get('id')}: {why}"
+    return None

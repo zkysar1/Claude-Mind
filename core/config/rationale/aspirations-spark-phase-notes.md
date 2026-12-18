@@ -27,3 +27,23 @@ would serialize that as Python's `True` (capital T) while --json emits
 lowercase `true`. Comparing to the string "true" ONLY works in JSON mode.
 wm-read.sh prints `null` + exit 0 on missing slot — no fallback needed;
 `"null" != "true"` is the intended pass-through when the probe hasn't fired.
+
+## Why spark answers go on the experience record, and how the floor is read [record spark answers]
+
+One labelled row per goal: the increment call above has no goal, so its
+counters cannot say which goal a question fired on. Spark runs only on
+productive goals, and Phase 4.25 has already written that goal's experience
+record, so the answers ride on that record (PR 23).
+
+The floor. `experience-read.sh --goal` also returns a recurring goal's
+earlier runs, so the newest record can belong to a past iteration. The floor
+keeps only a record stamped in this iteration. Two sources, by path:
+- the sentinel path (`pending_phase_6_spark`, written by recurring-close.sh
+  and iteration-close.sh) carries `occurrence_started_at`, a naive-UTC ISO
+  claim time, the same form as the record's `created`, so both parse with `datetime.fromisoformat` and compare directly (an empty value falls to the next source);
+- the normal path has only `phase_4_started_at`, which aspirations-execute
+  writes with `date +%s` (epoch seconds), so `created` is converted first:
+  `date -u -d "<created>" +%s` (TZ=UTC; `created` is stamped by `_stamp_now`
+  in experience.py).
+With neither, no record is trusted: the answers are logged as not kept rather
+than written onto a past run's record. Fixes two notes from PR 23's review.

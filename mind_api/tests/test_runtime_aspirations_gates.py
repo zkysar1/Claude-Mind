@@ -481,7 +481,7 @@ def test_capability_blocks_when_gate_says_block(running_daemon,
         "matched_capability": {"keyword": "deploy", "skill": "deploy-runtime"},
         "reason": "deploy is agent-provisionable",
         "unblock_suggested": True,
-        "unblock_title": "Unblock: deploy for g-001-50",
+        "unblock_title": "Unblock: deploy",
     }
     monkeypatch.setattr(aspirations_write_module,
                         "_capability_eval", lambda *a, **kw: fake)

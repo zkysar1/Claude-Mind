@@ -16,6 +16,7 @@ import contextlib
 import ctypes
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -342,6 +343,7 @@ SCENARIOS = [s for s in corpus.SCENARIOS if not s.args]
 OVER_THE_WINDOWS_ARGV = ("a command of 200 KB",)
 OWN_LOGS = ("core/logs/hook-soak/", "core/logs/hook-launches/", "core/logs/hook-dispatcher-python")
 MEMO = "core/logs/bash-inject-resolved/" + corpus.SID_A
+SID8 = corpus.SID_A[:8]  # as the memo's word names the session
 STAMP = "core/logs/heartbeat-hook/" + corpus.SID_A
 INTERVAL = corpus.fast.SHARED_HEARTBEAT_INTERVAL_S
 
@@ -467,10 +469,21 @@ def _stamped(seconds):
     return change
 
 
+def _memo_of(text, seconds):
+    """A memo of this text, last written so many seconds ago."""
+    def change(st):
+        corpus.put_text(st.root / MEMO, text)
+        at = time.time() - seconds
+        os.utime(st.root / MEMO, (at, at))
+    return change
+
+
 @pytest.mark.parametrize("label,prepare,change,named", [
     ("nothing is unlike", corpus._worker, lambda st: None, ""),
-    ("no memo", corpus._worker, lambda st: (st.root / MEMO).unlink(), "memo"),
-    ("the memo of another agent", corpus._worker, lambda st: corpus.put_text(st.root / MEMO, "bravo"), "memo"),
+    ("no memo", corpus._worker, lambda st: (st.root / MEMO).unlink(), r"memo\(missing,-,%s\)" % SID8),
+    ("an empty memo", corpus._worker, lambda st: corpus.put_text(st.root / MEMO, ""), r"memo\(empty,\d+\.\d\ds,%s\)" % SID8),
+    ("the memo of another agent", corpus._worker, _memo_of("bravo", 1000), r"memo\(other:5B,1\d\d\d\.\d\ds,%s\)" % SID8),
+    ("a memo that cannot be opened", corpus._worker, lambda st: ((st.root / MEMO).unlink(), (st.root / MEMO).mkdir()), r"memo\(unreadable:\w+:\d+,\d+\.\d\ds,%s\)" % SID8),
     ("no window", corpus._worker, lambda st: _only_window(st).unlink(), "window"),
     ("the window of an earlier call", corpus._worker, _moved(start=-60, expires=-60), "window"),
     ("a window of another length", corpus._worker, _moved(expires=60), "window"),
@@ -478,10 +491,11 @@ def _stamped(seconds):
     ("a tick that came due meanwhile", corpus._worker, _stamped(INTERVAL), ""),
     ("a tick of a session that never ticks", _no_carrier, lambda st: st.put(st.root / STAMP), "tick"),
     ("the old stamp of a session that never ticks", lambda st: (st.fork_wm(), st.stamp(corpus.SID_A, 60)), lambda st: None, ""),
-    ("neither file", corpus._worker, lambda st: ((st.root / MEMO).unlink(), _only_window(st).unlink()), "memo window"),
+    ("neither file", corpus._worker, lambda st: ((st.root / MEMO).unlink(), _only_window(st).unlink()), r"memo\(missing,-,%s\) window" % SID8),
 ])
 def test_a_file_the_launcher_would_have_left_otherwise_is_named(stage, monkeypatch, label, prepare, change, named):
-    """What makes the empty word of the test above worth something: one change each to the files the answerer itself leaves."""
+    """What makes the empty word of the test above worth something: one change each to the files the answerer itself leaves. Each word
+    is a pattern: the memo's also says what the memo held, how long before the read it was written and whose it is."""
     monkeypatch.setattr(hi, "DEADLINE_S", 60)
 
     def act(payload, project, env):
@@ -491,7 +505,8 @@ def test_a_file_the_launcher_would_have_left_otherwise_is_named(stage, monkeypat
         return unlike()
 
     with _zone(monkeypatch, "UTC"):
-        assert _observe(stage, corpus.Scn(label, prepare=prepare), act)[0] == named
+        said = _observe(stage, corpus.Scn(label, prepare=prepare), act)[0]
+    assert re.fullmatch(named, said), said
 
 
 @pytest.mark.skipif(os.name != "nt", reason="only a Windows checkout has the folder")

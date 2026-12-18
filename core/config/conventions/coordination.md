@@ -143,7 +143,11 @@ execution — that's the episode chain protocol in `aspirations-execute`).
 
 After completing a world goal that involves code changes:
 
-1. Executing agent posts `review-request` to coordination channel with goal ID
+1. Executing agent posts `review-request` to coordination channel with goal ID. Use that
+   type: a review ask reaches every other agent's board triage unless a bare tag names
+   another agent, and a GOAL disposition that files it names the asker in `not_by`
+   (g-378-18961). Under another type a goal-id or topic tag narrows it to nobody, and
+   `board-post.sh` warns (`board.md` § Board Triage, Known limit 1)
 2. Executing agent sets `review_requested` timestamp on the goal
 3. Reviewing agent scans for `review-request` during idle time. Step 2's field is the
    durable queue: `close-review-queue.py list` offers every request no verdict answers
@@ -273,6 +277,19 @@ manufacture false records in the ledger that measures whether to enable at all
 (rb-4452@ayoai-mind: ship a dep-blocked gate's invariant BEFORE the dependency so it constrains
 that dependency's design).
 
+**Check C, independent read (g-378-18974).** `.independent_read_enabled` is ON. A goal that
+excludes readers (a `not_by` list, or the `independent-read` tag, which excludes the author
+lane) is refused a close by one of those agents unless the verdict artifact holds a
+releasing verdict whose reviewer is neither the closer nor excluded, at any tier. A close
+by any other agent passes: it is an eligible reader, and its read lives on a PR or the
+board far more often than at the artifact path (11 of the 12 completed goals that carried
+an exclusion on 2026-12-17 had no verdict there). Where team-state lists no eligible
+reader (solo, or a `not_by` naming every mind) the close passes with a warning, since
+nobody could write the verdict. A goal that excludes nobody but whose verification
+outcomes ask for an independent read in prose gets an advisory only (3.2% of non-read
+goals match, 14.9% of those are narration). There is no override flag; the remedy is a
+release or an eligible reader's verdict.
+
 ### Independence Is At The MIND Level, Not The Session Level
 
 **The reviewing identity MUST differ from the executing identity by MIND KEY —
@@ -302,6 +319,36 @@ Concretely:
 The session id remains the right discriminator for *contention* questions (who
 holds a claim, which Body wrote a record). It is the wrong discriminator for
 *independence* questions. Do not reuse one for the other.
+
+### A Read Goal Names Who It Must Not Come From (`not_by`, g-378-18924)
+
+When an independent read is filed as its own goal (a `Review:` goal, an
+"independent read" of another agent's work), put the agents the read must not come
+from in the goal's `not_by` field, a JSON list of agent names. Text alone is not
+enough: an `either`-routed read whose description asked for a reader other than its
+author was claimed by that author (g-378-18924), and a gate cannot tell
+"a non-agent-a read" from a sentence that only mentions agent-a, so prose only ever
+warns.
+
+- **Claim**: a named agent is refused (HTTP 400 `independent_read_refused`) and
+  nothing is written.
+- **Selection**: the goal is left out of a named agent's candidates and shown to it
+  as blocked (`not_my_lane`, blocker ref `independent-read:<goal-id>`), so the agent
+  sees why it cannot take it (guard-1698@ayoai-mind).
+- **Filing**: a `not_by` naming the goal's own `intended_agent`, or every active
+  agent, is refused, because no one could claim the goal. The router never routes a
+  goal to an agent its `not_by` names; it falls back to `either`.
+- **Prose**: a read whose text names an agent as excluded while `not_by` is absent
+  gets an advisory when filed and a warning in the claim response. `not_by: []`
+  says nobody is excluded and silences both.
+
+The older marker still works: a tag `independent-read`, or one ending
+`-independent-read`, refuses the gate's default author (`AUTHOR` in
+`core/scripts/gates/independent_read.py`). Write the field when filing
+(`"not_by": ["agent-a"]`) or later with
+`aspirations-update-goal.sh --source world <goal-id> not_by '["agent-a"]'`; `null`
+clears it. Schema and every writer's refusals: `goal-schemas.md` § Independent-Read
+Exclusion Field.
 
 ### Deep Review Protocol (Hypothesis-Driven Review)
 

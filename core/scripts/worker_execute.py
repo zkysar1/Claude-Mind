@@ -2991,7 +2991,11 @@ _CLAIM_ROLE_CODES = ("role_reducer_only",)  # the wrapper's role pre-check: stam
 # outside the lane pinned for this one, and only an override claims past either, which claim-top
 # never passes. Stopping on them ended the walk with claimable rows untried below it (measured
 # 2026-11-22, ; and 2026-11-25, a worker box whose walk led with four agent rows).
-_CLAIM_NOT_MINE_CODES = ("no_claim", "cross_lane_refused", "lane_pin_refused")
+# independent_read_refused: the daemon's independent-read gate () refuses alpha on a goal
+# tagged independent-read, and the walk keeps such a goal, so alpha stopped on it with its workers
+# idle and every row below untried (research desk, 2026-12-13). Another lane claims it.
+_CLAIM_NOT_MINE_CODES = ("no_claim", "cross_lane_refused", "lane_pin_refused",
+                         "independent_read_refused")
 # A claim refused with write_failed because the world store's write lock was not acquired in time
 # wrote nothing (the claim endpoint takes that lock before it reads or writes, and a same agent+sid
 # re-claim is idempotent): it is load, not a verdict, so the same row is tried again. Measured

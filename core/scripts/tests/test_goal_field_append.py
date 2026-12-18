@@ -1239,7 +1239,7 @@ def test_hold_block_survives_a_progress_note_rotation(monkeypatch, tmp_path):
         "READ BEFORE proceeding: the PR 1403 promotion hold is still active — "
         "do not merge until the sequencer names it", marker="hold-pr1403")
     # SIX notes of 100 chars, not three: the cut (5 x ~165 B) must exceed the
-    # rotation NOTICE itself (~500 B, it embeds the full sink path), so `out`
+    # rotation NOTICE itself (a few hundred bytes, archive path included), so `out`
     # came out LARGER than `pre` with a small fixture — the fix cut, but the
     # field grew. That is what the size assertion below is really checking.
     notes = [_desc_block("NOTE (%s) — an ordinary progress note, %s" % (c, "x" * 100),
@@ -1284,6 +1284,54 @@ def test_hold_marker_spelling_is_case_insensitive(monkeypatch, tmp_path):
     assert "READ BEFORE: directive block, uppercase" in out
     assert "Read before: directive block, mixed case" in out
     assert "read before: directive block, lowercase" in out
+
+
+def test_rotation_notice_names_the_archive_world_relative(monkeypatch, tmp_path):
+    """The notice lands in a goal record every box reads, so it names the archive
+    as world/audit-reports/goal-note-archive/<goal>.<field>.md. The writing box's
+    absolute path resolves on no other box (a rotated note's pointer was seen
+    naming a home directory on another box)."""
+    notes = [_desc_block("NOTE (%s) — an ordinary progress note, %s" % (c, "x" * 100),
+                         marker="note-%s" % c) for c in "UVWXYZ"]
+    pre = "\n\n".join(notes)
+    _bounds(monkeypatch, tmp_path, at=500, keep=350)
+    store, state = _progress_note_rotation_store(monkeypatch, pre=pre)
+    out = GFA.rotate_oversize("g-1", "progress_note", "world", pre)
+    assert len(state["writes"]) == 1 and out == store["value"] and out != pre
+    notice = out.split("\n\n", 1)[0]
+    assert notice.startswith(GFA.ROTATE_NOTICE_HEAD)
+    assert "were moved to world/audit-reports/goal-note-archive/g-1.progress_note.md " in notice
+    assert str(tmp_path) not in notice, "the notice must not carry this box's absolute path"
+    assert (tmp_path / "audit-reports" / "goal-note-archive" / "g-1.progress_note.md").exists()
+
+
+def _load_audit():
+    # narrative-clobber-audit.py is hyphenated too — load it for its predicate.
+    spec = importlib.util.spec_from_file_location(
+        "narrative_clobber_audit_seam", CORE_SCRIPTS / "narrative-clobber-audit.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_the_audit_accepts_the_notice_this_producer_writes(monkeypatch, tmp_path):
+    """Cross-suite seam (guard-3251). narrative-clobber-audit matches the archive
+    path INSIDE the notice, so the notice's wording is a contract with the audit.
+    7b4eac3bfb changed it to world-relative while its message said no reader
+    parses the path; the audit then read the next rotation as a clobber (g-374-2116
+    progress_note, 45480 -> 2964 at 2026-12-17T12:03:22). Run the REAL producer, then
+    the REAL audit predicate on what it wrote: a wording change on either side
+    now fails here instead of in the loop-entry precheck."""
+    notes = [_desc_block("NOTE (%s) — an ordinary progress note, %s" % (c, "x" * 100),
+                         marker="note-%s" % c) for c in "UVWXYZ"]
+    pre = "\n\n".join(notes)
+    _bounds(monkeypatch, tmp_path, at=500, keep=350)
+    store, state = _progress_note_rotation_store(monkeypatch, pre=pre)
+    out = GFA.rotate_oversize("g-1", "progress_note", "world", pre)
+    assert out != pre and (tmp_path / "audit-reports" / "goal-note-archive"
+                           / "g-1.progress_note.md").exists()
+    verdict, why = _load_audit()._classify(pre, out, {}, gid="g-1", field="progress_note")
+    assert verdict == "rotated", why
 
 
 def test_named_hold_marker_pins_progress_note_block(monkeypatch, tmp_path):

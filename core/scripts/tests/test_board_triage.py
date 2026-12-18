@@ -738,6 +738,87 @@ class TestScan:
 
 
 # ---------------------------------------------------------------------------
+# Test: a review ask tagged only with its goal id has an owner ()
+# ---------------------------------------------------------------------------
+
+class TestScanReviewRequest:
+    """A review-request's goal-id and topic tags are not addresses: it reaches
+    every agent but its author unless a tag names another agent."""
+
+    def _reach(self, posts, roster):
+        return {me: [(p["id"], why) for p, why in
+                     board_triage.scan(posts, me, roster=roster)]
+                for me in sorted(roster | {"echo"})}
+
+    def test_goal_and_topic_tags_reach_every_agent_but_the_author(
+            self, local_roster):
+        post = _make_post("msg-180", "alpha", ptype="review-request",
+                          text="Independent read of use-transcript-build.py",
+                          tags=["g-391-247", "use-proof"])
+        reach = self._reach([post], local_roster)
+        assert reach["alpha"] == []
+        for me in ("bravo", "zeta", "echo"):
+            assert reach[me] == [("msg-180", "everyone-no-tag")], me
+
+    def test_a_tag_naming_another_agent_still_narrows(self, local_roster):
+        post = _make_post("msg-181", "alpha", ptype="review-request",
+                          tags=["g-391-247", "zeta"])
+        reach = self._reach([post], local_roster)
+        assert reach["zeta"] == [("msg-181", "bare-agent-tag")]
+        assert reach["bravo"] == [] and reach["echo"] == []
+
+    def test_the_authors_own_name_tag_does_not_narrow(self, local_roster):
+        post = _make_post("msg-182", "alpha", ptype="review-request",
+                          tags=["alpha", "g-391-247"])
+        reach = self._reach([post], local_roster)
+        assert reach["bravo"] == [("msg-182", "everyone-no-tag")]
+        assert reach["zeta"] == [("msg-182", "everyone-no-tag")]
+
+    def test_an_author_on_the_board_counts_as_an_agent_with_no_roster(self):
+        seen = _make_post("msg-183", "omni@peer-env", ptype="status")
+        to_omni = _make_post("msg-184", "alpha", ptype="review-request",
+                             tags=["omni"])
+        topic = _make_post("msg-185", "alpha", ptype="review-request",
+                           tags=["g-1-1"])
+        got = board_triage.scan([seen, to_omni, topic], "bravo", roster=set())
+        assert [(p["id"], why) for p, why in got] == [
+            ("msg-185", "everyone-no-tag")]
+
+    def test_a_name_known_nowhere_reads_as_a_topic(self):
+        """The safe direction: an ask nobody can be shown to own goes to all."""
+        post = _make_post("msg-186", "alpha", ptype="review-request",
+                          tags=["zeta"])
+        got = board_triage.scan([post], "bravo", roster=set())
+        assert [(p["id"], why) for p, why in got] == [
+            ("msg-186", "everyone-no-tag")]
+
+    @pytest.mark.parametrize("ptype", ["directive", "request", "escalation"])
+    def test_other_types_keep_the_old_rule(self, ptype, local_roster):
+        post = _make_post("msg-187", "alpha", ptype=ptype, tags=["g-391-247"])
+        assert board_triage.scan([post], "bravo", roster=local_roster) == []
+
+    def test_the_default_roster_is_read_once_and_only_when_needed(
+            self, monkeypatch):
+        calls = []
+
+        def roster():
+            calls.append(1)
+            return {"alpha", "bravo", "zeta"}
+
+        monkeypatch.setattr(board_triage, "_get_local_roster", roster)
+        untagged = _make_post("msg-188", "alpha", ptype="review-request")
+        assert board_triage.scan([untagged], "bravo") != []
+        assert calls == []
+        posts = [_make_post("msg-189", "alpha", ptype="review-request",
+                            tags=["zeta"]),
+                 _make_post("msg-190", "alpha", ptype="review-request",
+                            tags=["g-1-1"])]
+        got = board_triage.scan(posts, "bravo")
+        assert [p["id"] for p, _ in got] == ["msg-190"]
+        assert calls == [1]
+
+
+# ---------------------------------------------------------------------------
 # Test: a reply to a post this agent authored ()
 # ---------------------------------------------------------------------------
 
@@ -1155,6 +1236,138 @@ class TestPlantedBoard:
             ["--disposition", "GOAL", "--title", "Review g-1-1",
              "--description-file", str(desc), "--aspiration", "asp-1"]) == 0
         assert rec.goals_filed[0]["origin_signal"] == "review_request:msg-rr1"
+
+    def test_a_review_ask_goal_names_its_asker_in_not_by(
+            self, planted_board, tmp_path, monkeypatch):
+        """: the asker asked the others, so the claim gate keeps it off."""
+        desc = tmp_path / "d.txt"
+        desc.write_text("Review the close of g-1-1.")
+        post = _make_post("msg-rr2", "alpha", ptype="review-request",
+                          tags=["g-1-1"])
+        rec = IORecorder()
+        assert _run_dispose(
+            monkeypatch, planted_board, rec, post,
+            ["--disposition", "GOAL", "--title", "Review g-1-1",
+             "--description-file", str(desc), "--aspiration", "asp-1"]) == 0
+        assert rec.goals_filed[0]["not_by"] == ["alpha"]
+
+    def test_a_peer_deployments_review_ask_bars_no_local_agent(
+            self, planted_board, tmp_path, monkeypatch):
+        """alpha@acme-mind is not this world's alpha: its review ask must not
+        put 'alpha' in not_by, or the claim gate refuses the local alpha."""
+        from gates.independent_read import evaluate
+        desc = tmp_path / "d.txt"
+        desc.write_text("Review the close of g-1-1.")
+        post = _make_post("msg-rr7", "alpha@acme-mind", ptype="review-request",
+                          tags=["g-1-1"])
+        rec = IORecorder()
+        assert _run_dispose(
+            monkeypatch, planted_board, rec, post,
+            ["--disposition", "GOAL", "--title", "Review g-1-1",
+             "--description-file", str(desc), "--aspiration", "asp-1"]) == 0
+        body = rec.goals_filed[0]
+        assert "alpha" not in (body.get("not_by") or [])
+        assert evaluate("alpha", body, telemetry=False)["would_block"] is False
+
+    def test_a_peer_review_ask_keeps_a_not_by_given_in_the_body(
+            self, planted_board, tmp_path, monkeypatch):
+        goal = tmp_path / "g.json"
+        goal.write_text(json.dumps({
+            "title": "Review g-1-1", "description": "Read it.",
+            "aspiration": "asp-1", "not_by": ["echo"]}))
+        post = _make_post("msg-rr8", "alpha@acme-mind", ptype="review-request")
+        rec = IORecorder()
+        assert _run_dispose(monkeypatch, planted_board, rec, post,
+                            ["--disposition", "GOAL", "--file-goal",
+                             str(goal)]) == 0
+        assert rec.goals_filed[0]["not_by"] == ["echo"]
+
+    def test_a_local_asker_qualified_with_this_worlds_env_is_still_barred(
+            self, planted_board, tmp_path, monkeypatch):
+        desc = tmp_path / "d.txt"
+        desc.write_text("Review the close of g-1-1.")
+        post = _make_post("msg-rr9", "alpha@local-env", ptype="review-request",
+                          tags=["g-1-1"])
+        rec = IORecorder()
+        assert _run_dispose(
+            monkeypatch, planted_board, rec, post,
+            ["--disposition", "GOAL", "--title", "Review g-1-1",
+             "--description-file", str(desc), "--aspiration", "asp-1"]) == 0
+        assert rec.goals_filed[0]["not_by"] == ["alpha"]
+
+    def test_a_not_by_in_the_body_is_widened_not_replaced(
+            self, planted_board, tmp_path, monkeypatch):
+        goal = tmp_path / "g.json"
+        goal.write_text(json.dumps({
+            "title": "Review g-1-1", "description": "Read it.",
+            "aspiration": "asp-1", "not_by": ["Echo"]}))
+        post = _make_post("msg-rr3", "alpha", ptype="review-request")
+        rec = IORecorder()
+        assert _run_dispose(monkeypatch, planted_board, rec, post,
+                            ["--disposition", "GOAL", "--file-goal",
+                             str(goal)]) == 0
+        assert rec.goals_filed[0]["not_by"] == ["alpha", "echo"]
+
+    def test_a_not_by_that_is_not_a_list_is_left_for_the_add_path_to_refuse(
+            self, planted_board, tmp_path, monkeypatch):
+        # Widening a string would spell it into one-letter names; the add path
+        # refuses a non-list not_by with its own message.
+        goal = tmp_path / "g.json"
+        goal.write_text(json.dumps({
+            "title": "Review g-1-1", "description": "Read it.",
+            "aspiration": "asp-1", "not_by": "echo"}))
+        post = _make_post("msg-rr5", "alpha", ptype="review-request")
+        rec = IORecorder()
+        assert _run_dispose(monkeypatch, planted_board, rec, post,
+                            ["--disposition", "GOAL", "--file-goal",
+                             str(goal)]) == 0
+        assert rec.goals_filed[0]["not_by"] == "echo"
+
+    def test_a_review_goal_routed_to_its_asker_is_filed_as_given_with_a_warning(
+            self, planted_board, tmp_path, monkeypatch, capsys):
+        # not_by [alpha] beside intended_agent alpha would be refused at the add
+        # path, and the post left unhandled: keep the body, say why.
+        goal = tmp_path / "g.json"
+        goal.write_text(json.dumps({
+            "title": "Review g-1-1", "description": "Read it.",
+            "aspiration": "asp-1", "intended_agent": "alpha"}))
+        post = _make_post("msg-rr4", "alpha", ptype="review-request")
+        rec = IORecorder()
+        assert _run_dispose(monkeypatch, planted_board, rec, post,
+                            ["--disposition", "GOAL", "--file-goal",
+                             str(goal)]) == 0
+        assert "not_by" not in rec.goals_filed[0]
+        assert "filed without its asker in not_by" in capsys.readouterr().err
+
+    def test_a_widened_not_by_naming_every_agent_is_filed_as_given_with_a_warning(
+            self, planted_board, tmp_path, monkeypatch, capsys):
+        # bravo and zeta plus the asker is the whole roster (alpha, bravo, zeta
+        # here), a list the add path refuses: keep the body, say why.
+        goal = tmp_path / "g.json"
+        goal.write_text(json.dumps({
+            "title": "Review g-1-1", "description": "Read it.",
+            "aspiration": "asp-1", "not_by": ["bravo", "zeta"]}))
+        post = _make_post("msg-rr6", "alpha", ptype="review-request")
+        rec = IORecorder()
+        assert _run_dispose(monkeypatch, planted_board, rec, post,
+                            ["--disposition", "GOAL", "--file-goal",
+                             str(goal)]) == 0
+        assert rec.goals_filed[0]["not_by"] == ["bravo", "zeta"]
+        assert "filed without its asker in not_by" in capsys.readouterr().err
+
+    def test_a_goal_from_any_other_post_type_gets_no_not_by(
+            self, planted_board, tmp_path, monkeypatch):
+        desc = tmp_path / "d.txt"
+        desc.write_text("Do it.")
+        for n, ptype in enumerate(("request", "directive", "status")):
+            post = _make_post("msg-nb%d" % n, "alpha", ptype=ptype,
+                              tags=["requires_action_by:zeta"])
+            rec = IORecorder()
+            assert _run_dispose(
+                monkeypatch, planted_board, rec, post,
+                ["--disposition", "GOAL", "--title", "T",
+                 "--description-file", str(desc), "--aspiration", "asp-1"]) == 0
+            assert "not_by" not in rec.goals_filed[0], ptype
 
     def test_peer_work_ask_is_never_do_now_fyi_or_noted(
             self, planted_board, budget_dir, monkeypatch):

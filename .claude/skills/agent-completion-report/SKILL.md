@@ -671,10 +671,12 @@ Since: {since_timestamp} ({hours}h {min}m ago)
     {For each delta["notes"]:} Note: {line}
     {IF divergence is true:}
       ⚠ Process-vs-outcome divergence: {goals_completed_count} goals
-      completed this window but no observed outcome signal moved. Either
-      the work did not move a measurable outcome, or the
-      outcome-observation hook is not reading the right sources.
-      Investigate before declaring progress.
+      completed this window but no observed outcome signal moved. Each
+      source's summary above carries its own Scope: clause (what its probes
+      read, and what a flat reading is NOT) — read that clause before
+      concluding the work did not land. Either the work did not move a
+      measurable outcome, or the outcome-observation hook is not reading
+      the right sources. Investigate before declaring progress.
 
   If outcome_delta_available is false AND this is a fresh world: omit
   the divergence warning but keep the "no outcome signal configured"

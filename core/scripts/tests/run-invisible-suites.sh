@@ -92,6 +92,12 @@ export STORAGE_BACKEND=local
 # Unset it here for the whole invisible half; a suite that exercises the
 # segment lane sets it explicitly for itself.
 unset GATE_FIRINGS_SEGMENTED
+# The same unset for the two other per-box flags settings.json sets fleet-wide,
+# TREE_RETRIEVAL_SPOOLED () and RETRIEVAL_TRACE_SEGMENTED (): every
+# pytest conftest pops them (test_conftest_pin_parity.py). The three files in this half
+# that reach retrieval passed with them set and unset (measured 2026-12-16); the unset
+# keeps a later one from depending on the box.
+unset TREE_RETRIEVAL_SPOOLED RETRIEVAL_TRACE_SEGMENTED
 # Same class, third flag (): the pytest conftest pins the own-cloud lock
 # lease off so a test that walks away from a lock leaves no renewal thread behind to
 # touch the next test's row. No file in this half reaches an own-cloud backend today
@@ -116,6 +122,11 @@ export MIND_API_DESIGNATED_MINTER=""
 # like the conftest pins: a suite that needs an index builds its own and sets the variable
 # for itself.
 export MIND_EMBEDDING_INDEX_DIR="$TESTS_DIR/_no_such_embedding_index"
+# Same class, seventh pin (2026-12-16): the daemon stale-code check (). Every
+# pytest conftest sets RT_STALENESS_WARNED=1 so a commit landing during a run cannot make
+# a wrapper call restart a test's daemon mid-call (core/scripts/tests/conftest.py). No
+# file in this half names the check; a suite that exercises it unsets it for itself.
+export RT_STALENESS_WARNED=1
 
 PER_FILE_TIMEOUT="${PER_FILE_TIMEOUT:-300}"
 

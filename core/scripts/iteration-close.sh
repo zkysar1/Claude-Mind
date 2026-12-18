@@ -2295,12 +2295,17 @@ do_verify() {
     fi
 
     # ── Close-review gate () ─────────────────────────────────────────
-    # Definition of Done. Two independent checks; A ships off, B is on since 2026-10-06:
+    # Definition of Done. Three independent checks; A ships off, C ships on (), B is on since 2026-10-06:
     #   A. a tier-2 goal refuses to close without an APPROVE close-review verdict
     #      artifact  (core/config/aspirations.yaml close_review_gate.enabled)
     #   B. a goal whose OWN outcome_note/progress_note carries a HIGH-confidence
     #      not-done marker refuses, printing the match
     #      (close_review_gate.note_marker_enabled)
+    #   C. a goal that excludes readers (a not_by list, or the independent-read tag)
+    #      refuses to close by one of those agents without a releasing verdict by an
+    #      outside reader; any other closer passes, and a goal that excludes nobody
+    #      gets an advisory when its outcomes ask for an independent read
+    #      (close_review_gate.independent_read_enabled)
     # Placed BEFORE the status write for the same reasons as the domain-suite gate
     # above: a refusal leaves the goal OPEN and the EXIT trap's verify branch
     # prints the retry line carrying the override flags; and both roles close

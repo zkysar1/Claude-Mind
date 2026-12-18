@@ -41,7 +41,12 @@
 #                    --summary citations. Empty / unset → no line emitted.
 #
 # Behavior:
-#   - Appends a stable-format `## HH:MM — Goal: ...` block to today's .md
+#   - Appends a stable-format `## HH:MM — Goal: ...` block to today's .md,
+#     only once its index entry below has landed (guard-422: a narrative row
+#     with no index entry is an orphan; ). When the index refuses
+#     both the merge and the add, nothing is written and a WARN names both
+#     refusals (on a box without the agent's runner claim the merge is refused
+#     no_claim, and the add's duplicate_id only follows from that)
 #   - Citation scan: rb-NNN / guard-NNN mentions in --summary increment
 #     utilization.times_cited on the matching reasoning-bank / guardrail
 #   - Journal index: tries journal-merge.sh first; on failure falls back to
@@ -134,28 +139,8 @@ timestamp="$(date +%H:%M)"
 # `unclassified` framing). Fail-open: any helper error -> empty -> no Value line.
 VALUE_FRAMING="$(python3 "$CORE_ROOT/scripts/_value_framing.py" "$OUTCOME" "$WORK_CLASS" 2>/dev/null || true)"
 
-# Stable-format markdown append. Section headers MUST stay in this order
-# (## title, Outcome:, Summary:) — /verify-learning Section BE checks the
-# shape, and downstream readers (boot, consolidation) parse it. The Value:
-# line is APPENDED after the existing optional lines (same position class as
-# Retrieval influence) so the Section BE order check is unaffected.
-{
-    echo ""
-    echo "## $timestamp — Goal: ${SUMMARY:-$GOAL_ID} ($GOAL_ID)"
-    echo "Outcome: $OUTCOME"
-    [[ -n "$SUMMARY" ]] && echo "Summary: $SUMMARY"
-    [[ -n "$RETRIEVAL_INFLUENCE" ]] && echo "Retrieval influence: $RETRIEVAL_INFLUENCE"
-    [[ -n "$VALUE_FRAMING" ]] && echo "Value: $VALUE_FRAMING"
-} >> "$journal_file"
-
-# : a host that shows the journal names a plain view file in
-# JOURNAL_VIEW_FILE (relative to the project root); rewrite it, newest entry
-# first. Unset (the default) writes nothing, and the helper never overwrites a
-# file it did not generate (conventions/journal.md). Fail-open.
-if [[ -n "${JOURNAL_VIEW_FILE:-}" ]]; then
-    python3 "$CORE_ROOT/scripts/_journal_view.py" --root "$PROJECT_ROOT" \
-        --journal-dir "$AGENT_DIR/journal" --target "$JOURNAL_VIEW_FILE" || true
-fi
+# The narrative row and the journal view are written after the index update
+# at the end of this script, once the index entry has landed (guard-422).
 
 # Citation scan (/): grep SUMMARY for rb-NNN / guard-NNN
 # and increment utilization.times_cited on each unique hit. Tracks passive
@@ -272,17 +257,58 @@ fi
 
 # Journal index update (merge into today's session or create new entry).
 # Try merge first; if no entry exists, add a new one. A failed add is REPORTED on
-# stderr but the iteration MUST continue — fail-open is mandatory.
+# stderr but the iteration MUST continue — fail-open is mandatory. The merge's
+# own error is kept for that report (): on a box without the agent's
+# runner claim the merge is refused no_claim, and the add then meets the
+# session's existing id as duplicate_id, which alone names the wrong cause.
 _ja_merged=0
-if [[ -n "$SESSION_NUM" ]] && echo "{\"goals_completed\":[\"$GOAL_ID\"]}" | bash "$CORE_ROOT/scripts/journal-merge.sh" "$SESSION_NUM" >/dev/null 2>&1; then
+_ja_merge_err=""
+if [[ -n "$SESSION_NUM" ]] && _ja_merge_err="$(echo "{\"goals_completed\":[\"$GOAL_ID\"]}" | bash "$CORE_ROOT/scripts/journal-merge.sh" "$SESSION_NUM" 2>&1 >/dev/null)"; then
     _ja_merged=1
 fi
+_ja_indexed="$_ja_merged"
 if [[ "$_ja_merged" != 1 ]]; then
     _ja_sess_field=""
     [[ -n "$SESSION_NUM" ]] && _ja_sess_field="\"session\":$SESSION_NUM,"
-    _ja_add_err="$(echo "{${_ja_sess_field}\"date\":\"$day\",\"goals_completed\":[\"$GOAL_ID\"],\"journal_file\":\"$AGENT_NAME/journal/$year/$month/$day.md\"}" | \
-        bash "$CORE_ROOT/scripts/journal-add.sh" 2>&1 >/dev/null)" || \
-        echo "[journal-append] WARN: journal index add failed for session ${SESSION_NUM:-<auto>}: $(printf '%s' "$_ja_add_err" | head -c 300)" >&2
+    if _ja_add_err="$(echo "{${_ja_sess_field}\"date\":\"$day\",\"goals_completed\":[\"$GOAL_ID\"],\"journal_file\":\"$AGENT_NAME/journal/$year/$month/$day.md\"}" | \
+        bash "$CORE_ROOT/scripts/journal-add.sh" 2>&1 >/dev/null)"; then
+        _ja_indexed=1
+    else
+        _ja_why="${_ja_add_err:0:300}"
+        [[ -n "$_ja_merge_err" ]] && _ja_why="$_ja_why; the merge into session $SESSION_NUM before it: ${_ja_merge_err:0:300}"
+        echo "[journal-append] WARN: journal index add failed for session ${SESSION_NUM:-<auto>}: ${_ja_why//$'\n'/ }" >&2
+    fi
+fi
+
+# guard-422: a narrative row with no index entry is an orphan, so the row is
+# written only once its index entry has landed. Fail-open: exit 0 either way.
+if [[ "$_ja_indexed" != 1 ]]; then
+    echo "[journal-append] WARN: no journal row written for $GOAL_ID: its index entry did not land, and a narrative row without one is the guard-422 orphan" >&2
+    echo "[journal-append] skipped: goal=$GOAL_ID outcome=$OUTCOME session=$SESSION_NUM file=$AGENT_NAME/journal/$year/$month/$day.md"
+    exit 0
+fi
+
+# Stable-format markdown append. Section headers MUST stay in this order
+# (## title, Outcome:, Summary:) — /verify-learning Section BE checks the
+# shape, and downstream readers (boot, consolidation) parse it. The Value:
+# line is APPENDED after the existing optional lines (same position class as
+# Retrieval influence) so the Section BE order check is unaffected.
+{
+    echo ""
+    echo "## $timestamp — Goal: ${SUMMARY:-$GOAL_ID} ($GOAL_ID)"
+    echo "Outcome: $OUTCOME"
+    [[ -n "$SUMMARY" ]] && echo "Summary: $SUMMARY"
+    [[ -n "$RETRIEVAL_INFLUENCE" ]] && echo "Retrieval influence: $RETRIEVAL_INFLUENCE"
+    [[ -n "$VALUE_FRAMING" ]] && echo "Value: $VALUE_FRAMING"
+} >> "$journal_file"
+
+# : a host that shows the journal names a plain view file in
+# JOURNAL_VIEW_FILE (relative to the project root); rewrite it, newest entry
+# first. Unset (the default) writes nothing, and the helper never overwrites a
+# file it did not generate (conventions/journal.md). Fail-open.
+if [[ -n "${JOURNAL_VIEW_FILE:-}" ]]; then
+    python3 "$CORE_ROOT/scripts/_journal_view.py" --root "$PROJECT_ROOT" \
+        --journal-dir "$AGENT_DIR/journal" --target "$JOURNAL_VIEW_FILE" || true
 fi
 
 echo "[journal-append] ok: goal=$GOAL_ID outcome=$OUTCOME session=$SESSION_NUM file=$AGENT_NAME/journal/$year/$month/$day.md"

@@ -25,7 +25,10 @@ fleet's /boot + /prime + aspirations loop. Six commands, each reached through a 
                                                at most GOALS_MAX_LINES goals, in queue order).
                                                Plus "sent": [{"id", "source", "phrase", "at"}, ...]
                                                when an aspire waits for its proof (sends_in_flight):
-                                               every goal that names no skill waits behind it
+                                               every goal but an urgent survival goal waits behind it
+                                               Plus "parked": <iso> while the body has been down
+                                               PARK_AFTER_DOWN_MINUTES (the park): no goal, line to keep or
+                                               lesson is handed out until it comes back
             {"next": "stop"}                   a stop signal is raised: run the graceful stop
             {"next": "idle"}                   agent-state is not RUNNING (a Mind that was stopped, or
                                                never started, and was re-entered by a wake-up still held):
@@ -66,6 +69,7 @@ harness) is core/config/conventions/character-loop.md. Why the code looks this w
 core/config/rationale/character-loop.md. Change all three together.
 """
 import argparse
+import contextlib
 import json
 import math
 import os
@@ -132,6 +136,14 @@ PENDING_PROOF_MINUTES = 30
 # A goal entry stamped this much before the send it is cited for still counts: the body's clock and the Mind's
 # are two machines' clocks. An entry older than that is an earlier aspire's.
 PROOF_SKEW_S = 60
+# While an aspire waits for its proof, every other goal is held to the end of that wait except an urgent survival
+# goal, such as a threat or the body going down (the owner, 2026-12-14): the only goal worth superseding the aspire
+# that waits. The vessel's birth seed plants a goal of kind survival with the tag `survival` and priority HIGH
+# (engine ops/mind-sidecar/scripts/birth_seed.py, compose_aspiration and PRIORITY_BY_KIND), so both mark one. A goal
+# that names a skill gets no pass of its own: the seeded check-up, whose skill can aspire, waits its turn
+# (rationale: "Why only an urgent survival goal goes through").
+SURVIVAL_TAG = "survival"
+URGENT_PRIORITY = "HIGH"
 # The body verb, as the Mind types it from the workspace root (body-log-read.py VERB), and its answer's shape
 # (body-log/v0; the same three patterns as body-log-read.py, which a test pins).
 BODY_VERB = "../bin/body.sh"
@@ -181,6 +193,22 @@ TITLE_MAX_CHARS = 100
 # and only when the Mind's diary shows it recorded or did something since it was last asked.
 LEARN_FIRST_MINUTES = 10
 LEARN_EVERY_MINUTES = 20
+# The park (the owner's pick on 2026-12-15, "Both": a Mind whose body is dead stops itself, and the engine's pause,
+# Ayoai-Environment-Server PR 1440, backs it up). Once the body has been down this long, next hands out no goal, no
+# line to keep and no lessons, only a wait row that carries `parked`, until the body comes back (rationale: "Why a
+# Mind parks while its body is dead"). Under the engine's 5 minutes, so the Mind parks itself before the engine
+# refuses its turns. Parking holds nothing that a quick respawn would have to rebuild.
+PARK_AFTER_DOWN_MINUTES = 2
+# In the agent's session directory: {"run": when this run began, "down_since": when the body went down, or null}.
+# Read only when the body log answers that no body exists (its log ended more than 120 s ago), so a body that ended
+# stays parked. Another run's file reads as none, so a new run that starts before its new body attaches is not parked
+# for the old body.
+PARK_STATE = "character-park.json"
+# The body log's kinds the park reads: `health` carries `event: down` and `event: back`, and a filtered read always
+# carries `end`. At most this many pages of the route's 200 entries are read per call.
+PARK_KINDS = ("health",)
+PARK_MAX_PAGES = 5
+PARK_PAGE_MAX = 200
 # In the agent's session directory: {"run": when this run began, "offered_at": when learn was last handed out,
 # "journal_session": the journal record its kept lines go under, "recall_push": the value last written to the diary
 # (RECALL_PUSH_KEY)}. Another run's file keeps only its offered_at ( M10).
@@ -312,8 +340,13 @@ QUOTED_MARKS = "\"'“”‘’»«"
 #: told" are not mistaken for a name. What it cannot see is stated in learn()'s docstring.
 _PLAYER_SPEECH_RE = re.compile(
     r"\b([A-Z][a-z]{1,31})\s+(?:told|said|asked|instructed|replied|answered|reminded|whispered)\b")
-_PLAYER_WORDS = frozenset({"i", "he", "she", "it", "we", "they", "you", "someone", "somebody",
-                           "person", "member", "owner", "operator", "user", "one", "everyone"})
+#: The words that are never a player, so a capitalised word before a reporting verb that matches one is not a
+#: name: the pronouns and stand-in nouns, plus the stand-ins the close review of  found refusing
+#: ordinary lessons ( F2) — nobody/everybody (the counterparts of somebody/someone/everyone) and the
+#: loop's own tool or document names (pytest, journal, docs, git). "Bob told me ..." is still a player.
+_PLAYER_WORDS = frozenset({"i", "he", "she", "it", "we", "they", "you", "someone", "somebody", "nobody",
+                           "person", "member", "owner", "operator", "user", "one", "everyone", "everybody",
+                           "pytest", "journal", "docs", "git", "the", "a"})
 #: A line that names the whisper it came from ( F1): a whisper is private (perception-
 #: reaction rule 7), so a kept line that says it came from one repeats the member's words. The
 #: word alone marks it; an unmarked whisper's text carries no marker and stays with the rule.
@@ -647,6 +680,28 @@ def _rank(goal, due):
     return (PRIORITY_RANK.get(str(goal.get("priority") or "").upper(), 1), due, str(goal.get("id") or ""))
 
 
+def _urgent_survival(goal):
+    """True for a goal tagged SURVIVAL_TAG (tags: a list, or one tag as text; case and spaces aside) whose
+    priority is URGENT_PRIORITY: the one goal let through while an aspire waits for its proof."""
+    tags = goal.get("tags")
+    tags = [tags] if isinstance(tags, str) else tags if isinstance(tags, list) else []
+    tagged = any(isinstance(t, str) and t.strip().lower() == SURVIVAL_TAG for t in tags)
+    return tagged and str(goal.get("priority") or "").strip().upper() == URGENT_PRIORITY
+
+
+def _send_hold(pairs, now):
+    """When the latest wait of an aspire still waiting for its proof ends (sends_in_flight), or None."""
+    return max((_proof_window_end(f[2]) for f in sends_in_flight(pairs, now)), default=None)
+
+
+def _held_for_send(goal, due, hold):
+    """The goal's due time under a waiting aspire's hold: no earlier than `hold`, unless it is an urgent survival
+    goal (_urgent_survival), which goes through. A goal that names a skill is held like any other."""
+    if hold is not None and due < hold and not _urgent_survival(goal):
+        return hold
+    return due
+
+
 def pick(pairs, now):
     """(ready, next_due, held): the goal to run now as (source, goal), or None; the earliest due
     time among the goals not yet due, or None when no other goal will come due by itself; and
@@ -655,12 +710,13 @@ def pick(pairs, now):
     A goal waiting on one that never finishes (a cycle, a prerequisite only someone else can run)
     waits for ever, as on the fleet, whose selector holds it too and whose precheck only reports
     it (dependency-cycle-check.py); this profile runs no precheck, so the wait line reports it.
-    While an aspire waits for its proof (sends_in_flight), every goal that names no skill is due no earlier than
-    the end of that wait: the engine keeps one Mind aspire, a newer one replaces it, and the body log writes no
-    entry for the one replaced. A goal that names a skill is still offered (the check-up reads the body log).
+    While an aspire waits for its proof (sends_in_flight), every goal but an urgent survival goal
+    (_urgent_survival) is due no earlier than the end of that wait: the engine keeps one Mind aspire, a newer one
+    replaces it, and the body log writes no entry for the one replaced. A goal that names a skill is held too: the
+    seeded check-up's skill can aspire, so it waits its turn (the owner, 2026-12-14).
     Order among due goals: HIGH before MEDIUM before LOW, then the oldest due, then the id."""
     live = _live_ids(pairs)
-    hold = max((_proof_window_end(f[2]) for f in sends_in_flight(pairs, now)), default=None)
+    hold = _send_hold(pairs, now)
     ready, future, held = [], [], {}
     for source, goal in pairs:
         due = due_at(goal, now, live, source)
@@ -668,8 +724,7 @@ def pick(pairs, now):
             if len(held) < GOALS_MAX_LINES and due_at(goal, now, frozenset(), source) is not None:
                 held[goal["id"]] = sorted({dep for dep in _blocked_by(goal) if dep in live})
             continue
-        if hold is not None and not goal.get("skill") and due < hold:
-            due = hold
+        due = _held_for_send(goal, due, hold)
         if due <= now:
             ready.append((_rank(goal, due), source, goal))
         else:
@@ -899,6 +954,124 @@ def _session_file(name):
     return Path(AGENT_DIR) / "session" / name
 
 
+# --- the park: a Mind whose body is dead ---------------------------------------------------
+
+_BODY_GONE = "gone"
+
+
+def _body_down_read():
+    """When the body went down, read from the body log: a datetime while it is down (its newest `health` entry with
+    `event: down`, or its `end`, has no `event: back` after it), None while it is up, _BODY_GONE when the route says
+    no body exists, and False when the log could not be read. Pages through at most PARK_MAX_PAGES."""
+    if not (Path(PROJECT_ROOT) / BODY_VERB).is_file():
+        return None  # not on a vessel: no body to park for
+    down, since, log_id = None, None, None
+    for _ in range(PARK_MAX_PAGES):
+        args = ["log", "--max", PARK_PAGE_MAX]
+        for kind in PARK_KINDS:
+            args += ["--kind", kind]
+        if since is not None:
+            args += ["--since", since, "--log-id", log_id]
+        try:
+            code, out = _run(bash_cmd(BODY_VERB, *args), BODY_LOG_TIMEOUT_S, cwd=str(PROJECT_ROOT))
+        except (OSError, ValueError):
+            return False
+        if code == 2 and re.search(r"^refused: no_body\b", out, re.M):
+            return _BODY_GONE
+        if code != 0:
+            return False
+        lines = [ln.rstrip("\r") for ln in out.split("\n")]
+        start = next((i for i, ln in enumerate(lines) if BODY_LOG_HEADER_RE.match(ln)), None)
+        if start is None:
+            return False
+        count = int(BODY_LOG_HEADER_RE.match(lines[start]).group(1))
+        trailer = next((BODY_LOG_LAST_RE.match(ln) for ln in lines[start + 1 + count:] if BODY_LOG_LAST_RE.match(ln)),
+                       None)
+        if trailer is None or (log_id is not None and trailer.group(2) != log_id):
+            return False
+        for line in lines[start + 1:start + 1 + count]:
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                return False
+            if not isinstance(entry, dict):
+                continue
+            if entry.get("kind") == "end" or (entry.get("kind") == "health" and entry.get("event") == "down"):
+                down = _when(entry.get("t")) or _now()
+            elif entry.get("kind") == "health" and entry.get("event") == "back":
+                down = None
+        if trailer.group(3) != "true":
+            return down
+        since, log_id = trailer.group(1), trailer.group(2)
+        if not since.isdigit() or not LOG_ID_RE.match(log_id):
+            return False
+    return False  # more pages than the park reads: unknown, so the Mind runs as it would
+
+
+def _park_run():
+    """This run's key for the park's file, or None when the run's start cannot be read."""
+    try:
+        return _iso(_run_started())
+    except (OSError, ValueError, OverflowError):
+        return None
+
+
+def _park_state():
+    """This run's park file; a file that is missing, unreadable, odd or another run's reads as {}."""
+    try:
+        state = json.loads(_session_file(PARK_STATE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(state, dict):
+        return {}
+    run = _park_run()
+    return state if run is not None and state.get("run") == run else {}
+
+
+def _body_down_since(peek):
+    """When the body went down, if it is down now, else None. A log that cannot be read leaves the Mind running, as it
+    did before the park (fail-open). A route that says no body exists keeps what the last read saw: a body whose log
+    ended stays down, and a Mind whose body never went down is not parked for it."""
+    seen = _body_down_read()
+    if seen is False:
+        return None
+    if seen == _BODY_GONE:
+        return _when(_park_state().get("down_since"))
+    if not peek and _park_state().get("down_since") != _iso(seen):
+        try:
+            _session_file(PARK_STATE).write_text(json.dumps({"run": _park_run(), "down_since": _iso(seen)}),
+                                                 encoding="utf-8")
+        except OSError as exc:
+            print(f"character-loop: {PARK_STATE} could not be written ({type(exc).__name__}: {exc})", file=sys.stderr)
+    return seen
+
+
+def _parked(now, peek):
+    """The park's decision for this call, or None when the Mind runs as usual: while the body has been down for
+    PARK_AFTER_DOWN_MINUTES, a wait row with `parked` (when the body went down). The wait is the usual one, so a wake
+    (the body's `life` entry on a respawn is urgent) or a stop breaks it."""
+    down = _body_down_since(peek)
+    if down is None or now - down < timedelta(minutes=PARK_AFTER_DOWN_MINUTES):
+        return None
+    if peek:
+        return emit({"next": "wait", "seconds": MAX_WAIT_S, "until": None, "held": {}, "parked": _iso(down)})
+    rc = wait(MAX_WAIT_S)
+    if stop_raised():
+        return emit({"next": "stop"})
+    if not agent_running():
+        return emit({"next": "idle"})
+    if rc == 2:
+        row = {"next": "woke"}
+        recall, facts = _recall_point()
+        if recall:
+            row["recall"] = recall
+        _note_point(peek, "wake", None, facts, row)
+        return emit(row)
+    if rc != 0:
+        return error(f"interruptible-sleep.sh exited {rc}")
+    return emit({"next": "wait", "until": None, "held": {}, "parked": _iso(down)})
+
+
 def _run_started():
     """When this run began: /start writes agent-state as it begins one, and nothing writes it again before the end."""
     return datetime.fromtimestamp(int(_session_file("agent-state").stat().st_mtime))
@@ -964,8 +1137,11 @@ def _ask_to_keep(now, peek):
         run = _run_started()
         state = _learn_state(run)
         last = _when(state.get("offered_at"))
-        since, minutes = (run, LEARN_FIRST_MINUTES) if last is None else (last, LEARN_EVERY_MINUTES)
-        if now < since + timedelta(minutes=minutes) or not _did_something(since):
+        first = run + timedelta(minutes=LEARN_FIRST_MINUTES)
+        # An ask carried from before this run began (_learn_state) still says what counts, but never brings the
+        # run's first ask forward: a new run looks like a mid-run rewrite from here, and is not asked at once.
+        since, due = (run, first) if last is None else (last, max(last + timedelta(minutes=LEARN_EVERY_MINUTES), first))
+        if now < due or not _did_something(since):
             return None
         problem = _daemon_problem()
     except Exception as exc:
@@ -1008,6 +1184,9 @@ def _decide(peek):
         return error(problem, peek)
     _note_recall_push(peek)  # before any row of the run: the line is its evidence of what the rows carry
     now = _now()
+    parked = _parked(now, peek)  # before the keep step and the goals: a dead body's Mind spends nothing on them
+    if parked is not None:
+        return parked
     asked = _ask_to_keep(now, peek)
     if asked is not None:
         return asked
@@ -1123,11 +1302,15 @@ def _recall_line(profile):
 
 
 def _goal_lines(pairs, now):
+    """The first context's goal list, due first, each goal's due time read as pick() reads it (a waiting aspire's
+    hold included), so a restart inside the wait never lists a held goal as due."""
     live = _live_ids(pairs)
+    hold = _send_hold(pairs, now)
     rows = []
     for source, goal in pairs:
         due = due_at(goal, now, live, source)
         if due is not None:
+            due = _held_for_send(goal, due, hold)
             rows.append((due > now, _rank(goal, due), source, goal))
     rows.sort(key=lambda r: (r[0], r[1]))
     lines = []
@@ -1518,16 +1701,17 @@ def _note_point(peek, kind, goal_id, facts, row):
             raise ValueError("the goal has no id")
         without = {k: v for k, v in row.items() if k != "recall"}
         notes, unread = list(facts["notes"]), False
-        try:
-            calls = _recall_calls(state["run"])
-        except ValueError:  # a state that cannot be read as calls is neither a none nor a count: the row says so
-            calls, unread = [], True
-            notes.append(CALLS_UNREADABLE)
-        # Read the count of calls lost to a previous run change ( M13).
-        try:
-            lost_n = _lost_n(state["run"])
-        except ValueError:
-            lost_n = 0
+        with _recall_calls_lock():  # the calls and the lost count are read in one step
+            try:
+                calls = _recall_calls(state["run"])
+            except ValueError:  # a state that cannot be read as calls is neither a none nor a count: the row says so
+                calls, unread = [], True
+                notes.append(CALLS_UNREADABLE)
+            # Read the count of calls lost to a previous run change ( M13).
+            try:
+                lost_n = _lost_n(state["run"])
+            except ValueError:
+                lost_n = 0
         point = {
             "v": POINT_ROW_VERSION, "kind": kind, "turn": state["turn"], "goal_id": goal_id if kind == "goal" else None,
             "push_on": facts["push_on"], "pushed": facts["pushed"],
@@ -1547,7 +1731,8 @@ def _note_point(peek, kind, goal_id, facts, row):
         elif calls or unread or lost_n:  # listed, so out of the state; an unreadable state starts over
             _forget_recall_calls(state["run"], len(calls))
             if lost_n:  # clear the lost count now that the row has named it (M13)
-                _save_recall_calls(state["run"], _recall_calls(state["run"]) if not unread else [])
+                with _recall_calls_lock():
+                    _save_recall_calls(state["run"], _recall_calls(state["run"]) if not unread else [])
     except Exception as exc:
         print(f"character-loop: the decision-point diary row was not written ({type(exc).__name__}: {exc})",
               file=sys.stderr)
@@ -1621,14 +1806,48 @@ def _lost_n(run):
     return stored
 
 
+
+@contextlib.contextmanager
+def _recall_calls_lock():
+    """Hold the one lock every read and write of the calls' state takes, so two recall calls made at once (two tool
+    calls in one turn) never read the same list and each write the other's call away (found by the research desk on
+    Dec 12, 2026). An OS lock on a sidecar file, as _evolution_spool takes: the OS drops it when its holder dies, so a
+    killed call blocks nobody, and the file is never unlinked, which would let two processes lock two inodes. Reads
+    take it too: on Windows a reader's open handle makes the writer's os.replace fail."""
+    fd = os.open(str(_session_file(RECALL_CALLS_STATE + ".lock")), os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(fd, msvcrt.LK_LOCK, 1)  # retries for about 10 s, then raises OSError
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            if os.name == "nt":
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+    finally:
+        os.close(fd)  # on POSIX this is the unlock
+
+
 def _save_recall_calls(run, calls, lost_n=0):
-    """True when the calls landed on disk; else it is said on stderr."""
+    """True when the calls landed on disk; else it is said on stderr. The file is written beside itself and moved into
+    place, so a reader never meets half of it. The caller holds _recall_calls_lock."""
+    path, tmp = _session_file(RECALL_CALLS_STATE), None
     try:
         obj = {"run": run, "calls": calls}
         if lost_n:
             obj[CALLS_LOST_N_KEY] = lost_n
-        _session_file(RECALL_CALLS_STATE).write_text(json.dumps(obj), encoding="utf-8")
+        fd, tmp = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(obj))
+        os.replace(tmp, str(path))
     except OSError as exc:
+        if tmp:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
         print(f"character-loop: {RECALL_CALLS_STATE} could not be written ({type(exc).__name__}: {exc})",
               file=sys.stderr)
         return False
@@ -1637,12 +1856,14 @@ def _save_recall_calls(run, calls, lost_n=0):
 
 def _forget_recall_calls(run, listed):
     """Take the first `listed` calls out of the state: the row that listed them has landed. A state that cannot be read
-    as calls starts over empty, so the one row that said `unknown` is the last to."""
-    try:
-        rest = _recall_calls(run)[listed:]
-    except ValueError:
-        rest = []
-    _save_recall_calls(run, rest)
+    as calls starts over empty, so the one row that said `unknown` is the last to. One locked step, so a call kept
+    after the row read the list stays."""
+    with _recall_calls_lock():
+        try:
+            rest = _recall_calls(run)[listed:]
+        except ValueError:
+            rest = []
+        _save_recall_calls(run, rest)
 
 
 def _keep_recall_call(call):
@@ -1655,18 +1876,19 @@ def _keep_recall_call(call):
     try:
         began = _run_started()
         run = _iso(began)
-        # Detect orphaned calls from another run and carry the count forward (M13).
-        try:
-            lost_n = _lost_n(run)
-        except ValueError as exc:
-            print(f"character-loop: this recall call was not kept: {exc}", file=sys.stderr)
-            return
-        try:
-            calls = _recall_calls(run)
-        except ValueError:
-            # Already handled above; but _recall_calls re-reads, so use the same logic.
-            calls = []
-        _save_recall_calls(run, [*calls, {**call, "turn": _count_compactions(began, _turn_state(began))["turn"]}], lost_n)
+        turn = _count_compactions(began, _turn_state(began))["turn"]
+        with _recall_calls_lock():  # read, count, add and write as one step: a call made at the same moment is not lost
+            # Detect orphaned calls from another run and carry the count forward (M13).
+            try:
+                lost_n = _lost_n(run)
+            except ValueError as exc:
+                print(f"character-loop: this recall call was not kept: {exc}", file=sys.stderr)
+                return
+            try:
+                calls = _recall_calls(run)
+            except ValueError:
+                calls = []
+            _save_recall_calls(run, [*calls, {**call, "turn": turn}], lost_n)
     except Exception as exc:
         print(f"character-loop: this recall call was not kept ({type(exc).__name__}: {exc})", file=sys.stderr)
 
@@ -1973,16 +2195,44 @@ def promote(ids):
     return emit({**row, "diary": True})
 
 
+def _waiting_lines(flights, urgent):
+    """The first context's NOW lines when a restart comes inside a waiting aspire's wait (rationale: "Why a restart
+    keeps the hold"): no new aspire, which would replace the one that waits and leave its goal with no proof, unless
+    `urgent` is (source, goal) of an urgent survival goal due now, the one goal that goes through."""
+    lines = ["NOW: an aspire you sent before this restart still waits for your body's proof:"]
+    for source, goal, send in flights:
+        lines.append(f"- {goal.get('id')} (source {source}): \"{send[0][:TITLE_MAX_CHARS]}\", sent {_iso(send[1])}, "
+                     f"waits until {_iso(_proof_window_end(send))}")
+    lines.append("A new aspire would replace it, and its goal could never close with proof. Answer anything urgent "
+                 "first. If your body log already shows its goal entry, record it done --body-entry <logId>:<seq>.")
+    if urgent:
+        lines.append(f"{urgent[1].get('id')} (source {urgent[0]}) is an urgent survival goal and goes through: send "
+                     f"exactly one aspire for it, as YOUR BODY says, then record it:  bash core/scripts/"
+                     f"character-record.sh --source {urgent[0]} {urgent[1].get('id')} sent \"<the goal phrase>\"")
+    else:
+        lines.append("Do NOT aspire now: the loop holds your other goals until the wait ends.")
+    return lines
+
+
 def first_context():
     now = _now()
+    flights, urgent = [], None
     try:
         storage = _storage_problem()  # the picker refuses a non-local backend, so this list says so too
-        goals = [f"({storage})"] if storage else _goal_lines(load_goals(), now)
+        if storage:
+            goals = [f"({storage})"]
+        else:
+            pairs = load_goals()
+            goals = _goal_lines(pairs, now)
+            flights = sends_in_flight(pairs, now)
+            urgent = pick(pairs, now)[0] if flights else None  # under a hold only an urgent survival goal is due
     except Exception as exc:
         goals = [f"(your goals could not be read: {type(exc).__name__}: {exc})"]
     profile, problem = _profile()
     lines = [
-        "FIRST CONTEXT (game-character loop, iteration 1). Read it, send ONE aspire, record it, then run the loop.",
+        ("FIRST CONTEXT (game-character loop, iteration 1). Read it; an aspire still waits for its proof (NOW, "
+         "below), then run the loop." if flights else
+         "FIRST CONTEXT (game-character loop, iteration 1). Read it, send ONE aspire, record it, then run the loop."),
         "",
         "WHO YOU ARE:",
         _self_excerpt(),
@@ -1998,15 +2248,13 @@ def first_context():
     ]
     if problem:
         lines.append(f"(profile: {problem})")
-    lines += [
-        "",
+    lines += [""] + (_waiting_lines(flights, urgent) if flights else [
         "NOW: choose what your character does first. With the Bash tool, send exactly one aspire, as YOUR BODY says.",
         "The aspire's target is a key from your body's own units list, never a queue name (world or agent).",
         "Then record the goal it served, with the goal phrase your aspire sent:  "
         "bash core/scripts/character-record.sh --source <its source> <goal-id> sent \"<the goal phrase>\"  "
         "(--source is that goal's queue and belongs to this call, not the aspire)",
-        "Then run the loop, with a 600000 ms Bash timeout:  bash core/scripts/character-next.sh",
-    ]
+    ]) + ["Then run the loop, with a 600000 ms Bash timeout:  bash core/scripts/character-next.sh"]
     _tick()  # the first context is a delivery row: it takes a turn
     print(_printable("\n".join(lines)))
     return 0
@@ -2036,14 +2284,16 @@ def _quoted(line):
     delimits a quoted span — an opening one at a line start or after a non-word character, and a closing one
     at a line end or before a non-word character, a later closing after an earlier opening. An apostrophe
     inside a word (didn't, it's, member's, river's) delimits no span, so a contraction or a possessive is
-    kept with a reaction cited (g-391-263 F2)."""
+    kept with a reaction cited (g-391-263 F2). The curly single mark opens a span too (g-391-267 F1): the
+    parent refused a paired U+2018 ... U+2019 span, so it is an opener here; only a lone U+2019 (a contraction
+    or a possessive) is kept."""
     for mark in ("\"", "\u201c", "\u201d", "\u00bb", "\u00ab"):
         if mark in line:
             return True
     size = len(line)
     opened = -1
     for i, ch in enumerate(line):
-        if ch not in ("'", "\u2019"):
+        if ch not in ("'", "\u2019", "\u2018"):
             continue
         before = line[i - 1] if i else ""
         after = line[i + 1] if i + 1 < size else ""
@@ -2058,10 +2308,11 @@ def _quoted(line):
 
 def _player_speech(line):
     """True when the line reports what a named person said or told the Mind ( F1): a
-    capitalised word that is not a pronoun or stand-in noun, followed by a reporting verb. That
-    names a player and repeats the member's words, so it is not the Mind's own. What it cannot
-    see is stated in learn()'s docstring: an unmarked whisper's text, and a name it never
-    capitalises, stay with the skill's rule and the convention."""
+    capitalised word that is not a stand-in or the loop's own tool/document name, followed by a
+    reporting verb. That names a player and repeats the member's words, so it is not the Mind's
+    own. Narrowed in g-391-267 F2: a capitalised stand-in (nobody, everybody) or the loop's own
+    tool or document name (pytest, journal, docs, git) before a reporting verb is not a name, so
+    those ordinary lessons are kept; what it cannot see is stated in learn()'s docstring."""
     for match in _PLAYER_SPEECH_RE.finditer(line):
         if match.group(1).lower() not in _PLAYER_WORDS:
             return True
@@ -2510,7 +2761,11 @@ def learn(line, body_entry=None, not_an_act=False, reaction=None):
     What this can and cannot recognise: the player and whisper checks read the line's own words, not the cited entry
     (the entry carries no sender field), so they see a capitalised name before a reporting verb and the word "whisper"
     in the line. They cannot see an unmarked whisper's text (the key is under the third stone), a name the Mind never
-    capitalises, or a player's identity behind a pronoun; those stay with the skill's rule and the convention.
+    capitalises, or a player's identity behind a pronoun; those stay with the skill's rule and the convention. The
+    player check is narrow (g-391-267 F2): a capitalised stand-in — nobody, everybody, or the loop's own tool or
+    document name (pytest, journal, docs, git) — before a reporting verb is not a name, so those ordinary lessons are
+    kept; the false-positive class it cannot close (any other capitalised non-player word before a reporting verb)
+    stays with the skill's rule.
 
     NOTHING REPLACES a kept line. The one bank writer is reasoning-bank-add.sh, and it refuses a line whose title is
     0.75 or more similar to ANY active record, not only to the Mind's own copy. _bank_wrote reads that refusal against

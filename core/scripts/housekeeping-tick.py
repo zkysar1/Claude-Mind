@@ -1832,7 +1832,7 @@ def run_lane_x(cfg: dict, state_path: Path | None = None,
     ever retired them (g-378-18201 landed the retiring step, g-378-18297 wires it here). The
     owner's directive of 2026-12-12: "no scratch files left behind unswept". A folder older
     than scratch_archive_retire_age_days (default 30) moves into
-    core/logs/scratch-graveyard/scratch-retire-<agent>-<stamp>/ behind a tombstone receipt
+    core/logs/scratch-graveyard/scratch-retire-<agent>-<folder>-<stamp>/ behind a tombstone receipt
     OUTSIDE temp/, verified by SHA256SUMS first, cited folders refused (fail closed). A
     move-aside, never a hard delete.
 

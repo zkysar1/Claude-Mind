@@ -25,7 +25,13 @@ _hp_ok=0
 if source "${BASH_SOURCE[0]%/*}/_hook_payload.sh" 2>/dev/null && hook_payload_try partial_sid_fp; then
     _hp_ok=1
 fi
-source "$(cd "$(dirname "$0")" && pwd)/_paths.sh"
+# _paths.sh is loaded before this hook knows whose session it is, as in context-reads-gate.sh: MIND_AGENT is not injected in Read
+# hooks, and the binding is read a few lines down. With two or more agents on the box _paths.sh then takes the first agent's conf
+# and warns of a hook miss on stderr. No miss has happened, and the warning went out on every Read: the dispatcher passes on what an
+# exit-0 child says on stderr (: 171 bytes a call, measured 2026-12-16). What _paths.sh says is dropped here. A session
+# no agent is bound to is still told: context-reads.py is then started with no agent, and its own loader warns of the same thing.
+# The dispatcher can speak for this hook only while a start of it says nothing on stderr (core/scripts/hook_inprocess.py).
+source "$(cd "$(dirname "$0")" && pwd)/_paths.sh" 2>/dev/null
 
 # Extract file_path, session_id, and detect partial read parameters
 if [ "$_hp_ok" = 1 ]; then

@@ -105,8 +105,11 @@ def _assert_rejection_is_explained(res, work, origin, foreign, shape):
         f"git's own reason ('[rejected] ... {shape}') is missing from the failure lines.\n{err}")
     assert foreign[:12] in err, (
         f"the commit origin's carrier holds ({foreign[:12]}) is not named.\n{err}")
-    assert "Do not force over it" in err and "git merge FETCH_HEAD" in err, (
+    assert "Do not force over it" in err and "worker-own-merge.sh start" in err, (
         f"the failure lines carry no remedy.\n{err}")
+    # : the remedy is the script's fold, never a hand merge of the slot's commit.
+    assert "git merge FETCH_HEAD" not in err, (
+        f"the failure lines still send the Body to a hand merge.\n{err}")
     log = _persisted_log(work)
     assert shape in log and foreign[:12] in log, (
         f"the reason reached stderr but not the persisted log, the copy a later reader has.\n{log}")

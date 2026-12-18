@@ -30,7 +30,7 @@ If a wake-up or a stop-hook refusal brought you here rather than /start, skip It
 1. Bash: `bash core/scripts/character-next.sh --first` (if it prints `{"next": "idle"}`, do the `idle`
    row of the table below and go no further; if it prints an `error` row instead of the context, go
    to the loop)
-2. Do what it says: exactly ONE aspire with the Bash tool, then
+2. Do what it says: ONE aspire with the Bash tool (none if one waits), then
    `bash core/scripts/character-record.sh --source <source> <goal-id> sent "<the phrase you aspired to>"`,
    with the source its goal line names and the phrase as your aspire sent it.
 3. Go to the loop. Read nothing else first: depth comes later, when something fails.
@@ -47,7 +47,7 @@ one JSON line:
 | `learn` | Keep one line from what you did since `since` (Keep it light, below), or nothing if nothing is worth keeping. Then run character-next.sh again. |
 | `woke` | Something was delivered: answer it first (Urgent first, below), then run character-next.sh again. |
 | `consolidate` | Nothing is due: do what its `do` says, then run character-next.sh again. |
-| `wait` | Nothing came due: run character-next.sh again. Its `held` names any goal waiting on another goal that has not finished (its `blocked_by`), with the goals it waits on. With `until` null and `held` not empty, nothing can come due by itself: those goals wait on goals that cannot finish here. Keep running character-next.sh (a message wakes you; a new goal is read at the next call); never edit a goal's `blocked_by` to free it. `sent` names an aspire awaiting your body's proof; goals with no skill wait behind it. If your body log shows its entry, record it `done` (below). |
+| `wait` | Nothing came due: run character-next.sh again. Its `held` names any goal waiting on another goal that has not finished (its `blocked_by`), with the goals it waits on. With `until` null and `held` not empty, nothing can come due by itself: those goals wait on goals that cannot finish here. Keep running character-next.sh (a message wakes you; a new goal is read at the next call); never edit a goal's `blocked_by` to free it. `sent` names an aspire awaiting your body's proof; only an urgent survival goal goes first. If your body log shows its entry, record it `done` (below). `parked`: your body is dead; keep waiting. |
 | `stop` | Invoke `Skill(aspirations-graceful-stop)`. |
 | `idle` | You are not running: the agent was stopped, or never started, and a wake-up still held on this session brought you back. Do nothing: no goal, no aspire, no record. Call `ScheduleWakeup` with `stop: true` and no other field, which cancels that wake-up, then end the turn on that call. |
 | `error` | Run character-next.sh again: it has already paused a minute and written the diary line. |

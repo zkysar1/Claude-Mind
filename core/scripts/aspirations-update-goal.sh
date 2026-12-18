@@ -80,7 +80,7 @@ source "$CORE_ROOT/scripts/_argv_strict.sh"
 # fresh-eyes F-002). These were two copies until the review: the helper's own
 # comment asserted they came from one, which was simply false, and two strings
 # that must agree are the drift surface the refusal exists to remove.
-_ACCEPTED_FLAGS="--source --force-defer --override-agent-match --override-uncommitted --cross-lane --override-missing-artifact --override-residual --override-shrink --blocker-ref --force-unstructured-defer --override-blocker-gate --allow-new-field --value-stdin --override-narrative-replace --outcome-note --outcome-note-file --ledger-evidence --ledger-verdict --commit-sha --expect-sha256"
+_ACCEPTED_FLAGS="--source --force-defer --override-agent-match --override-uncommitted --cross-lane --override-missing-artifact --override-residual --override-shrink --override-title --override-net-backoff --blocker-ref --force-unstructured-defer --override-blocker-gate --allow-new-field --value-stdin --override-narrative-replace --outcome-note --outcome-note-file --ledger-evidence --ledger-verdict --commit-sha --expect-sha256"
 
 # --- Parse args -----------------------------------------------------------
 SOURCE_VAL="world"
@@ -89,6 +89,8 @@ OVERRIDE_UNCOMMITTED=""
 OVERRIDE_MISSING_ARTIFACT=""
 OVERRIDE_RESIDUAL=""
 OVERRIDE_SHRINK=""
+OVERRIDE_TITLE=""
+OVERRIDE_NET_BACKOFF=""
 BLOCKER_REF=""
 FORCE_UNSTRUCTURED_DEFER=""
 OVERRIDE_BLOCKER_GATE=""
@@ -155,12 +157,29 @@ while [[ $# -gt 0 ]]; do
             OVERRIDE_RESIDUAL="${2-}"
             PASSTHROUGH+=("$1" "${2-}")
             shift $(( $# >= 2 ? 2 : 1 ));;
+        --override-title)
+            # Write a title that breaks a REFUSING rule of the goal-title
+            # standard (core/config/conventions/goal-titles.md). Rules that
+            # only warn never refuse, so this is needed only for a rule listed
+            # in refuse_rules of core/config/goal-titles.yaml.
+            argv_strict_refuse_multiline_value "$(basename "$0")" "$1" "${2-}"
+            OVERRIDE_TITLE="${2-}"
+            PASSTHROUGH+=("$1" "${2-}")
+            shift $(( $# >= 2 ? 2 : 1 ));;
         --override-shrink)
             # : bypass the field-shrink guard (a description /
             # outcome_note write dropping to under 25% of its current length,
             # when that length exceeds 2000 chars). Deliberate condense only.
             argv_strict_refuse_multiline_value "$(basename "$0")" "$1" "${2-}"
             OVERRIDE_SHRINK="${2-}"
+            PASSTHROUGH+=("$1" "${2-}")
+            shift $(( $# >= 2 ? 2 : 1 ));;
+        --override-net-backoff)
+            # Lifts the daemon's net-backoff gate (Layer 0g, gates/net_backoff.py)
+            # for one write; goal-precondition-set.py passes it with its own
+            # --override-net-backoff so the client and daemon gates agree.
+            argv_strict_refuse_multiline_value "$(basename "$0")" "$1" "${2-}"
+            OVERRIDE_NET_BACKOFF="${2-}"
             PASSTHROUGH+=("$1" "${2-}")
             shift $(( $# >= 2 ? 2 : 1 ));;
         --outcome-note)
@@ -672,6 +691,8 @@ declare -a HEADER_ARGS=()
 [ -n "$OVERRIDE_MISSING_ARTIFACT" ] && HEADER_ARGS+=(--header "X-Mind-Override-Missing-Artifact: $OVERRIDE_MISSING_ARTIFACT")
 [ -n "$OVERRIDE_RESIDUAL" ] && HEADER_ARGS+=(--header "X-Mind-Override-Residual: $OVERRIDE_RESIDUAL")
 [ -n "$OVERRIDE_SHRINK" ] && HEADER_ARGS+=(--header "X-Mind-Override-Shrink: $OVERRIDE_SHRINK")
+[ -n "$OVERRIDE_TITLE" ] && HEADER_ARGS+=(--header "X-Mind-Override-Title: $OVERRIDE_TITLE")
+[ -n "$OVERRIDE_NET_BACKOFF" ] && HEADER_ARGS+=(--header "X-Mind-Override-Net-Backoff: $OVERRIDE_NET_BACKOFF")
 [ -n "$BLOCKER_REF" ] && HEADER_ARGS+=(--header "X-Mind-Blocker-Ref: $BLOCKER_REF")
 [ -n "$FORCE_UNSTRUCTURED_DEFER" ] && HEADER_ARGS+=(--header "X-Mind-Force-Unstructured-Defer: $FORCE_UNSTRUCTURED_DEFER")
 [ -n "$OVERRIDE_BLOCKER_GATE" ] && HEADER_ARGS+=(--header "X-Mind-Override-Blocker-Gate: $OVERRIDE_BLOCKER_GATE")

@@ -199,6 +199,7 @@ except Exception:
 # if it NAMES it. The fold (any open class-keyed audit suppresses every
 # fresh filing) was the 55-day latch behind .
 from audit_open_coverage import open_audits, uncovered_ids  # noqa: E402
+from gates.goal_title import compose_title  # noqa: E402  (goal-title standard)
 
 # The stable filing key. MUST keep the "investigate:" prefix: the
 # origin-signal-gate ALLOWED_PREFIXES has no bare "defer-drift-audit" form,
@@ -498,9 +499,15 @@ def _append_metric(path, record):
 def _build_investigate(entries):
     """Build the re-gate audit Investigate naming EXACTLY the uncovered
     drifted goals (the ids no open audit covers — the per-member dedup,
-    g-115-11720). Every affected goal id lands in the title AND the
-    description (the naming-surface audit_open_coverage reads back next
-    run), so the per-id coverage rule can see this audit's own members."""
+    g-115-11720). Every affected goal id lands in the description's member
+    listing (the naming surface audit_open_coverage reads back next run), so
+    the per-id coverage rule can see this audit's own members.
+
+    The title names no goal id (goal-title standard rule 3, 2026-12-11): it
+    says how many defer dates passed and quotes the most overdue goal's title,
+    through compose_title, which cuts before any id that title carries. Audits
+    filed before then also list their ids in the title; _audit_members still
+    reads those."""
     lines = []
     for e in entries:
         lines.append(
@@ -509,7 +516,9 @@ def _build_investigate(entries):
             f"{e['hours_past']}h past | {e['defer_prefix']} | "
             f"pc={e['precondition_status']} | {e['title']}")
     listing = "\n".join(lines)
-    ids = " ".join(e["goal_id"] for e in entries)
+    head = ("Investigate: defer date passed" if len(entries) == 1
+            else f"Investigate: {len(entries)} defer dates passed")
+    title = compose_title(head, entries[0]["title"] if entries else "")
     # NOTE: no goal ids as PROSE in this text — the title+description IS the
     # naming surface the per-member dedup reads back (audit_open_coverage),
     # so an incidental id mention would accidentally "cover" that id on the
@@ -538,8 +547,7 @@ def _build_investigate(entries):
         f"agent's vertical rather than appropriating them."
     )
     return {
-        "title": (f"Investigate: re-gate {len(entries)} drifted defer(s) "
-                  f"{ids}"),
+        "title": title,
         "description": description,
         "priority": "MEDIUM",
         "participants": ["agent"],

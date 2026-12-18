@@ -150,6 +150,22 @@ _HYPHEN_ROUTING_RE = re.compile(
     r"^(?:relay|forward|fwd|to|cc|fyi|route)-to-(?P<name>[a-z0-9][a-z0-9._-]*)$"
 )
 
+# A near-miss of the canonical prefix itself (2026-12-17). Measured on one read
+# of 36,450 posts / 121,085 tags (21 days of findings, decisions, coordination):
+# 7 tag instances on 6 posts by 3 authors, every one an address that reached
+# nobody with no warning. `requires-action-alpha` parses to the bare name
+# `requires-action-alpha` and so counted as ROUTED; `requires_action:bravo`
+# carries no address verb; `"requires_action_by:bravo"` (a JSON array handed to
+# --tags, split on its commas) keeps its quote, so the prefix no longer starts
+# the tag. It is matched against the PARSED agent, so none of the 5,662
+# canonical instances reaches it, and quotes and brackets are stripped first.
+# `(?!by$)`: a nameless `requires_action_by` names nobody, not an agent `by`.
+_REQUIRES_NEAR_MISS_RE = re.compile(
+    r"^requires?[-_ ]?action(?:[-_ ]?by)?[-_: ]+"
+    r"(?P<name>(?!by$)[a-z0-9][a-z0-9._-]*)$",
+    re.IGNORECASE,
+)
+
 
 def suspected_routing_tags(tags):
     """Tags that LOOK like an address but route to NOBODY -> [(tag, agent)].
@@ -199,6 +215,10 @@ def suspected_routing_tags(tags):
     for tag in tag_list:
         agent, _env = parse_routing_tag(tag)
         agent = agent or ""
+        near = _REQUIRES_NEAR_MISS_RE.match(agent.strip(" \t\"'[]"))
+        if near:
+            suspects.append((tag, near.group("name")))
+            continue
         if ":" in agent:
             if agent.split(":", 1)[0].strip().lower() not in _ADDRESS_VERBS:
                 # Structured metadata (severity:, affects:, target:, from:, ...).
@@ -263,6 +283,163 @@ def untyped_ask_message(target):
             f"insight-trigger-sweep will NOT turn it into a goal for them. Add "
             f"'action_type:<what-you-need>' to the tags if you expect it to be acted on. "
             f"Posting anyway; not blocking.")
+
+
+# . Board triage reads a post as a review ask only when its type is
+# `review-request`: scan() then reaches every other agent when no tag names one, and
+# goal_origin() labels a goal filed from it `review_request:`, the one origin that keeps
+# the asker off the review (not_by). Typed anything else, a filed goal is a plain
+# `board_post:` the asker may take, and under a type triage does not act on (status,
+# ready, finding ...) the post reaches no agent unless a tag or its first line names one.
+# Measured over 7 days of coordination posts (11,442, 88 typed review-request): 63 more
+# opened with one of these phrases under another type, all 63 review asks by hand
+# classing. A trigger on the `review-request` TAG was rejected: 9 of the 30 posts it adds
+# beyond these are TAKING replies, verdicts or tracking statuses, and the remedy below
+# (re-post as review-request) would turn each of them into a false ask. READY for (delta)
+# re-read was added after a delta re-read ask typed `ready`, with no tag and no reply-to,
+# reached no agent on 2026-12-16; over 11,469 posts it matches that ask alone, and none of
+# the 360 merge-queue READY posts.
+_REVIEW_ASK_TYPE = "review-request"
+_REVIEW_ASK_RE = re.compile(
+    r"(?:REVIEW[- ]REQUEST|REVIEW ASK|RE-READ ASK|READ[- ]REQUEST"
+    r"|INDEPENDENT (?:PR )?(?:RE-?)?READ REQUEST|READY for review|READ OWED"
+    r"|READER READ REQUESTED|RE-?READ REQUEST(?:ED)?|DELTA READ REQUEST"
+    r"|RE-?REVIEW[- ]REQUEST|REVIEW RE-?READ REQUEST(?:ED)?"
+    r"|READY for (?:delta )?re-?read)", re.I)
+# The "<name>[ (<seat>)], HH:MMZ <dash> " opener many posts carry before the ask itself.
+_POST_OPENER_RE = re.compile(
+    r"^[a-z][a-z0-9_-]{0,31}(?: \([^)]{0,200}\))?,? \d{1,2}:\d{2}Z[,.]?\s*(?:—|-|:)?\s*",
+    re.I)
+
+
+def mistyped_review_ask(msg_type, text):
+    """The advisory line both post paths print for a review ask under another --type, else None.
+
+    Fires when the type, stripped and lowered as goal_origin compares it, is not
+    `review-request` and the first line of the text opens with a review-ask phrase, at its
+    start or after the opener. Pinned against board_triage.goal_origin by
+    test_board_mistyped_review_ask.py."""
+    shown = str(msg_type or "").strip()
+    if shown.lower() == _REVIEW_ASK_TYPE:
+        return None
+    line = str(text or "").lstrip().split("\n", 1)[0]
+    if not _REVIEW_ASK_RE.match(line):
+        opener = _POST_OPENER_RE.match(line)
+        if not (opener and _REVIEW_ASK_RE.match(line[opener.end():])):
+            return None
+    return (f"post reads as a review ask but is typed '{shown}'. Board triage reads only "
+            f"--type review-request as a review ask: it reaches every other agent when no "
+            f"tag names one, and a goal filed from it keeps the asker off the review "
+            f"(not_by). Re-post the ask on coordination with --type review-request, and "
+            f"keep this post too when another reader keys on its type. Posting anyway; "
+            f"not blocking.")
+
+
+# . A board POST alone reaches no queue. An ask whose author never files a
+# carrier goal (one whose origin_signal names this post) is work nobody is accountable
+# for: it ages on the board until a sweep notices it, if ever. This is the POST-TIME half
+# of the carrier-goal advisory; the DETECTIVE half (board_carrier_scan) lists the aged
+# asks the post-time gate could not catch (cross-box lag, a goal filed under a different
+# post). Both halves share _carrier_advisory_predicate below, the single source of truth.
+#
+# MEASURED posture ( outcome 1, coordination board 96h, corpus 5561):
+#   asks (board_triage.is_ask) 750; no-carrier 641 = 11.5% of corpus. Of the 260
+#   still-no-carrier (no pending goal named in text), 246 (94.6%) are MECHANICAL false
+#   positives — the fleet's own post families (status 113, directive 52, ready 38,
+#   request 14, reply 10, complete 8, escalation 3, review-request 2, finding 2,
+#   heads-up/handoff/update/turn-started 1 each) and posts whose requires_action_by names
+#   a goal-holder / role-seat / cross-world peer (a merge/turn/seat op, NOT "file a goal").
+#   GENUINE ask-to-file true positives: 14 (0.25%). The advisory therefore fires on the
+#   NARROW predicate below (~0.25% fire rate), NOT the broad is_ask set (11.5% — it would
+#   bury its own true positives in mechanical noise, the rb-8030 class).
+#
+# CARRIER, POST TIME: a carrier goal is filed AFTER the post, and its origin_signal names
+# THIS POST's msg-id — which does not exist yet at post time. So at post time the only
+# carrier evidence available is a routing tag that POINTS AT a goal: `target:<goal>` or
+# `requires_action_by:<goal>-holder`. A goal id merely MENTIONED in the text is NOT carrier
+# evidence — a genuine ask routinely names the goal it concerns (" outcome 1 still
+# needs a decision") without carrying it. The text goal-id is therefore left to the DETECTIVE
+# half (board_carrier_scan), which checks the real store for the msg-id. See board_carrier_scan.
+_CARRIER_ASK_TYPES = frozenset({
+    "request", "question", "directive", "escalation", "review-request",
+    "decision-needed", "blocker",
+})
+# Types that look like asks to is_ask but are mechanical board artifacts.
+_CARRIER_MECHANICAL_TYPES = frozenset({
+    "ready", "status", "complete", "finding", "heads-up", "update",
+    "turn-started", "handoff", "reply",
+})
+# Text families the fleet posts mechanically; an ask wrapped in one is not a
+# "file a goal" ask. Matched as substrings of the post text.
+_CARRIER_MECHANICAL_TEXT = (
+    "MERGE WINDOW CLOSED", "TURN:", "TURN STARTED", "BUILD RESULT",
+    "BATCH MERGED RECORD", "KIT BUILT", "KIT WITHDRAWN", "VERDICT:",
+    "insight-trigger", "author-notice", "merge-wedge", "merge-integration",
+    "HAND-OFF",
+)
+_GOAL_ID_RE = re.compile(r"\bg-\d+-\d+(?:-[a-z])?\b")
+_TARGET_TAG_PREFIX = "target:"
+
+
+def _carrier_target_shape(tag):
+    """Classify a requires_action_by:<x> target: 'agent' | 'goal-holder' | 'role-seat' | 'cross-world' | 'other'."""
+    v = tag.split(":", 1)[1] if ":" in tag else ""
+    if v.endswith("-holder"):
+        return "goal-holder"
+    if "@" in v:
+        return "cross-world"
+    if v == "dev-sequencer-seat":
+        return "role-seat"
+    if re.fullmatch(r"[a-z][a-z0-9_-]*", v):
+        return "agent"
+    return "other"
+
+
+def _carrier_advisory_predicate(msg_type, text, tags):
+    """True when this post is a genuine ask-to-file with no carrier — the narrow predicate.
+
+    Pure function of the post's own fields; no store read, so it is safe at POST time and
+    identical on both post paths. Returns True only for an actionable ask type, no
+    mechanical type/text, and no target tag pointing at a goal (goal-holder / role-seat /
+    cross-world / target:<goal>). A goal id MENTIONED in the text is NOT suppressed here:
+    a genuine ask routinely names the goal it concerns without carrying it, and at post
+    time the carrier's origin_signal names this post's not-yet-existing msg-id, so the text
+    id cannot prove carrier. That case is the detective half's (board_carrier_scan), which
+    checks the real store. See the MEASURED posture above for why each exclusion is
+    load-bearing."""
+    t = str(msg_type or "").strip().lower()
+    if t in _CARRIER_MECHANICAL_TYPES:
+        return False
+    if t not in _CARRIER_ASK_TYPES:
+        return False
+    text = str(text or "")
+    for marker in _CARRIER_MECHANICAL_TEXT:
+        if marker in text:
+            return False
+    tag_list = [str(x) for x in (tags or [])]
+    for tag in tag_list:
+        low = tag.lower()
+        if low.startswith("requires_action_by:"):
+            if _carrier_target_shape(tag) != "agent":
+                return False
+        elif low.startswith(_TARGET_TAG_PREFIX):
+            # target:<goal> is a carrier signal — the post routes work to a goal.
+            return False
+    return True
+
+
+def carrier_goal_advisory(msg_type, text, tags):
+    """The one advisory line both post paths print for an ask with no carrier, else None.
+
+    Fail-open at the CALL SITE (both paths wrap this in try/except); this function itself
+    is pure and raises nothing on well-formed input. Mirrors mistyped_review_ask /
+    untyped_ask_message so the two post lanes cannot drift."""
+    if not _carrier_advisory_predicate(msg_type, text, tags):
+        return None
+    return (f"post is an ask but names NO carrier goal: a board post alone reaches no "
+            f"queue, so this work is unaccounted for until a sweep notices it. File a goal "
+            f"addressed to one agent (or add a 'target:<goal>' / 'requires_action_by:"
+            f"<agent>' tag if a goal already carries this). Posting anyway; not blocking.")
 
 
 def routing_tag_targets_agent(tag, agent_name, self_env):

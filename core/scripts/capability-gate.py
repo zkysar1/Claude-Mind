@@ -121,8 +121,10 @@ def main(argv=None) -> int:
                           "unblock_suggested, unblock_title, "
                           "unblock_description, matched_capability."))
     ap.add_argument("--for-goal-id",
-                    help=("Optional goal-id to interpolate into unblock_title "
-                          "when --suggest-unblock is set."))
+                    help=("Optional id of the goal whose defer is checked, "
+                          "for grant citations. Not put in unblock_title: "
+                          "the filer keys the Unblock on origin_signal "
+                          "unblock:<goal-id>."))
     ap.add_argument("--world-dir",
                     help=("Test seam (same posture as weakness-signals.py "
                           "--world-dir): override the world dir whose "

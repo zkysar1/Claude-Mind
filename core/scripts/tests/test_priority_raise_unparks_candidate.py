@@ -361,14 +361,24 @@ def test_git_drift_probe_raise_unparks_its_candidate_goal(monkeypatch):
         world = _make_world(tmp, goal)
         agent_dir = tmp / "agent"
         agent_dir.mkdir()
-        monkeypatch.setattr(_paths, "WORLD_DIR", str(world))
         monkeypatch.setattr(WD, "_box_id", lambda: "cc-test")
         probe = WD.GitDriftProbe(_Ctx(agent_dir))
         assert probe._origin_signal() == PROBE_SIGNAL, (
             "the fixture goal must carry the origin_signal the probe itself derives")
-        with DaemonFixture(world, agent=AGENT) as df:
+        # mp, not monkeypatch: its undo must run BEFORE DaemonFixture.__exit__
+        # restores the env. The function-scoped monkeypatch undoes at teardown,
+        # after the fixture has exited, and re-set RT_DIR to the fixture's
+        # deleted runtime dir for every later test in the process: three rt
+        # transport tests then read an empty daemon port (measured 2026-12-16).
+        with DaemonFixture(world, agent=AGENT) as df, monkeypatch.context() as mp:
+            # Patched only once the fixture is up: starting the daemon imports
+            # every endpoint module, and retrieve.py computes WORLD_DIR / "..."
+            # at import, so a str patch already in place raised TypeError
+            # whenever this test was the first in its process to load them
+            # (red solo, green in a long run; measured 2026-12-16).
+            monkeypatch.setattr(_paths, "WORLD_DIR", str(world))
             for k, v in _env(world, df).items():
-                monkeypatch.setenv(k, v)   # the probe's subprocess inherits os.environ
+                mp.setenv(k, v)   # the probe's subprocess inherits os.environ
             payload = {"breaches": ["behind=150 (>50)"], "consecutive_breach": 2,
                        "branch": "main", "ahead": 0, "behind": 150, "disk_used_pct": 40,
                        "fetched_this_tick": True, "carrier_refs": [], "priority": "HIGH"}

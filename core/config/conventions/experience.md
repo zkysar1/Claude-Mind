@@ -22,7 +22,7 @@ field they must not supply — corrected 2026-07-21, g-115-2847.)
 `content_path` must point to a file that EXISTS ON DISK at add time
 (`experience.py:212-214`) — write the `.md` before calling the script.
 
-Optional `spark_answers`: `{"asked": [question ids], "fired": [question ids]}`, set by the spark step after its increment call, so each productive goal's spark answers are one labelled row.
+Optional `spark_answers`: `{"asked": [question ids], "fired": [question ids]}`, set by the spark step after its increment call, so each productive goal's spark answers are one labelled row. A record without it means not recorded, never that nothing fired: in-place field edits on this store have been lost to peer sync (g-115-7072).
 
 Default: `goal_id` (null), `hypothesis_id` (null), `tree_nodes_related` ([]), `verbatim_anchors` ([]), `retrieval_stats` (zeros), `archived` (false), `archived_date` (null)
 Set only by `experience-retire.sh`: `retired_reason` (the caller's reason; see "Retiring a Record")
@@ -84,6 +84,17 @@ A Body that does not hold an agent's live runner claim cannot append to that age
 `experience.jsonl` (`no_claim`: the write fence refuses it), so the record it writes reaches the
 claim-holder as an `.md` file through git and has no index row until something makes one.
 `experience-reconcile.py --post-merge` is that step, run by the integrate path rather than by a goal.
+
+**What the writing Body does.** It writes the `.md`, gets `no_claim` from `experience-add.sh`, and does no
+more than let the file travel with its commit: no relay goal and no add from another box, because the
+holder registers the file when that commit arrives. The front matter must carry `type` and `category`:
+the lane builds the row from them, examines an arrival once, and defers for good a file whose category it
+cannot recover (gate 3). Without a `category` line the lane takes the category of the goal a `goal_id:`
+line names, when it finds that goal in a queue; add that line too when the record served a goal. The
+`/respond` sub-step 7.5c template carries `category` for this reason, and
+`core/scripts/tests/test_experience_reconcile_respond_template.py` runs that template through the lane.
+`/respond` archives only an interaction that created an artifact: one that only strengthened existing
+artifacts is routine and gets no record. Read the row back later with `experience-read.sh --id <id>`.
 
 **Trigger.** `iteration-push.sh` runs `experience-reconcile.py --post-merge --apply --repo <repo>
 --watermark <GITDIR>/iteration-push-experience-reconcile-watermark` right after the store-regression

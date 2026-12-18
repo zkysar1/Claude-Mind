@@ -16,6 +16,8 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+import pytest
+
 
 def _post(port: int, path: str, query: dict, body: bytes,
           *, agent: str = "alpha"):
@@ -134,6 +136,50 @@ def _clear_agents_cache():
         _sys.path.insert(0, str(scripts_dir))
     import _agents as agents_mod  # type: ignore
     agents_mod.clear_cache()
+
+
+@pytest.fixture(autouse=True)
+def _pin_audit_roster(monkeypatch):
+    """: pin the roster the audit scores against to the fixture seed,
+    AND pin the escalation-target resolver so routing-mismatch Investigate
+    goals always file into asp-115.
+
+    The audit's _active_agents() does `from _agents import get_active_agents`
+    and hits sys.modules — the REAL repo's _agents — whose _project_root()
+    ignores both the tmp project_root AND MIND_WORLD. On a fresh plant that
+    resolves {alpha} alone, so the seeded 6-agent team-state.yaml (alpha+echo
+    Self.md scoring) never reaches the audit and the mismatch never fires.
+    Pin the sys.modules attribute so the in-process daemon's audit call reads
+    the fixture roster. _clear_agents_cache() still runs first in each test.
+
+    Escalation-target: _escalation_target.resolve() reads _paths constants
+    (AGENT_DIR, CORE_ROOT, WORLD_DIR) which resolve to the plant checkout's
+    local-paths.conf / MIND_WORLD env. On a fresh plant the world has only
+    asp-001..004; asp-115 is ABSENT, so resolve() falls through to the next
+    candidate (asp-001) and the mismatch goal files into asp-001 instead of
+    asp-115 — the exact red the test asserts against. The test fixture seeds
+    asp-115 into the tmp world AFTER daemon start, so resolve() has already
+    run and cached asp-001. Pin resolve() to return the fixture candidate
+    directly (asp-115, 'fixture'), making the audit deployment-independent.
+    """
+    import sys as _sys
+    scripts_dir = str(Path(__file__).resolve().parents[2] / "core" / "scripts")
+    if scripts_dir not in _sys.path:
+        _sys.path.insert(0, scripts_dir)
+    import _agents as agents_mod  # type: ignore
+    monkeypatch.setattr(
+        agents_mod, "get_active_agents",
+        lambda: ("alpha", "bravo", "charlie", "delta", "echo", "zeta"))
+
+    # Pin the escalation-target resolver so the audit's mismatch filing always
+    # reaches asp-115 regardless of what the plant world has seeded. The audit
+    # does `from _escalation_target import resolve` at call time (function-
+    # local import), so the sys.modules attribute patch reaches it.
+    import _escalation_target as _et_mod  # type: ignore
+    monkeypatch.setattr(
+        _et_mod, "resolve",
+        lambda *args, **kwargs: ("asp-115", "fixture"))
+    yield
 
 
 # ---------------------------------------------------------------------------

@@ -150,11 +150,11 @@ def test_selector_lift_still_keys_on_membership(tmp_path):
     os.environ.setdefault("MIND_AGENT", "alpha")
     try:
         gs = importlib.import_module("goal-selector")
-        # state is a plain lane map (test_outcome_ledger.py:248 pattern), NOT a
-        # disk read. Membership decides the lift, not serves_outcome: both goals
+        # state is a plain lane map, keyed by queue (test_outcome_ledger.py
+        # pattern), NOT a disk read. Membership decides the lift, not serves_outcome: both goals
         # sit in lane asp-901 and both are lifted by +5.0, even the one the
         # advisory would warn about. The advisory warns; the selector still lifts.
-        st = {"prove": {"asp-901": ["oc-001"]}, "gate": {}}
+        st = {"lanes": {"world": {"prove": {"asp-901": ["oc-001"]}, "gate": {}}}}
         cfg = {"enabled": True, "prove_weight": 5.0, "gate_penalty": 1.5}
         v_with, reason = gs.outcome_alignment_raw(_goal("g-901-a"), "asp-901",
                                                   state=st, config=cfg)

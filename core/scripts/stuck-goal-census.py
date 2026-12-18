@@ -32,6 +32,12 @@ HIGH candidate older than PARKED_HIGH_H hours. Each kind prints at most ALARM_CA
 It refuses to print a table from an empty read (exit 2): a live queue is never empty, so
 zero rows means the read failed, and a clean-looking table would hide that.
 
+The world queue and the agent queue are read together, and their ids repeat: an agent
+goal can carry a world goal's id, and an agent aspiration a world aspiration's. So a goal
+is known by its queue and its id (the `source` key every query row carries; a row with
+none is a world row), and a goal's aspiration status is read from its own queue's summary.
+An agent goal is shown as `<id>@agent`.
+
 Usage (through the wrapper, which resolves the world paths):
   bash core/scripts/stuck-goal-census.sh [--json] [--post] [--top N]
   bash core/scripts/stuck-goal-census.sh --from F [--from F ...] [--asp-summary F ...]
@@ -39,7 +45,8 @@ Usage (through the wrapper, which resolves the world paths):
   --post         post the table to the board after a complete read (channel findings;
                  type finding when an ALARM line exists, else status) and print the id
   --from         read goal lists (aspirations-query.sh --full output) from files
-  --asp-summary  read aspirations-read.sh --summary text from files
+  --asp-summary  read aspirations-read.sh --summary text from files: `agent=F` for the agent
+                 queue's summary, `world=F` or a bare F for the world queue's
 Exit: 0 table printed (and posted); 2 empty read; 3 a query or the post failed.
 """
 from __future__ import annotations
@@ -100,6 +107,17 @@ def parse_summary(text: str) -> dict:
     return out
 
 
+def queue(goal: dict) -> str:
+    """The queue a row came from: `world` or `agent` (a row with no `source` is a world row)."""
+    return str(goal.get("source") or "world")
+
+
+def label(goal: dict) -> str:
+    """The id as shown: a world goal by its id, an agent goal as `<id>@agent`."""
+    gid = goal.get("id") or goal.get("goal_id")
+    return f"{gid}@{queue(goal)}" if queue(goal) != "world" else str(gid)
+
+
 def releases(goal: dict) -> list:
     return [e for e in (goal.get("release_negatives") or []) if isinstance(e, dict)]
 
@@ -115,7 +133,9 @@ def stored_waits(goal: dict) -> list:
 
 
 def classify(goal: dict, now: datetime, asp_status: dict | None = None):
-    """(cause, last hand-back or {}) for one open goal; the first cause that holds wins."""
+    """(cause, last hand-back or {}) for one open goal; the first cause that holds wins.
+
+    `asp_status` is {asp-id: STATUS} for the goal's OWN queue."""
     rel = releases(goal)
     last = rel[-1] if rel else {}
     status = goal.get("status")
@@ -148,7 +168,7 @@ def classify(goal: dict, now: datetime, asp_status: dict | None = None):
 
 def alarms(goal: dict, cause: str, now: datetime) -> list:
     """(kind, line) pairs for one goal."""
-    gid = goal.get("id") or goal.get("goal_id")
+    gid = label(goal)
     pr = str(goal.get("priority") or "").upper()
     title = str(goal.get("title") or "").replace("\n", " ")[:100]
     out = []
@@ -170,7 +190,9 @@ def alarms(goal: dict, cause: str, now: datetime) -> list:
 
 
 def census(goals: list, now: datetime, asp_status: dict | None = None) -> dict:
-    """The whole report as data. Recurring goals and duplicate ids are skipped."""
+    """The whole report as data. Recurring goals and rows read twice are skipped.
+
+    `asp_status` is {queue: {asp-id: STATUS}}, one summary per queue."""
     table = {c: {p: 0 for p in PRIORITIES} for c in CAUSES}
     by_cause = {c: [] for c in CAUSES}
     found = []
@@ -180,10 +202,11 @@ def census(goals: list, now: datetime, asp_status: dict | None = None) -> dict:
     week = now - timedelta(days=7)
     for g in goals:
         gid = g.get("id") or g.get("goal_id")
-        if not gid or gid in seen or g.get("recurring"):
+        key = (queue(g), gid)
+        if not gid or key in seen or g.get("recurring"):
             continue
-        seen.add(gid)
-        cause, last = classify(g, now, asp_status)
+        seen.add(key)
+        cause, last = classify(g, now, (asp_status or {}).get(queue(g)))
         pr = str(g.get("priority") or "MEDIUM").upper()
         table[cause][pr if pr in PRIORITIES else "MEDIUM"] += 1
         rel = releases(g)
@@ -199,8 +222,8 @@ def census(goals: list, now: datetime, asp_status: dict | None = None) -> dict:
         for e in rel:
             kinds[str(e.get("kind"))] = kinds.get(str(e.get("kind")), 0) + 1
         by_cause[cause].append({
-            "id": gid, "priority": pr, "title": str(g.get("title") or "")[:120],
-            "asp_id": g.get("asp_id"),
+            "id": gid, "source": queue(g), "priority": pr,
+            "title": str(g.get("title") or "")[:120], "asp_id": g.get("asp_id"),
             "age_h": round((now - created).total_seconds() / 3600) if created else None,
             "handbacks": kinds,
             "last": str(last.get("reason") or "").replace("\n", " ")[:120]})
@@ -243,7 +266,7 @@ def render(report: dict, read: dict, top: int = 5) -> str:
         lines.append(f"-- {c} (HIGH first, oldest first)")
         for r in items:
             hb = " ".join(f"{k}={v}" for k, v in sorted(r["handbacks"].items()))
-            lines.append(f"  {r['id']} {r['priority']} {r['age_h']}h {hb} {r['title']}")
+            lines.append(f"  {label(r)} {r['priority']} {r['age_h']}h {hb} {r['title']}")
     return "\n".join(lines)
 
 
@@ -283,7 +306,12 @@ def main(argv=None) -> int:
             rows = _rows(raw)
             read[Path(f).name] = {"rows": len(rows), "bytes": len(raw)}
             goals.extend(rows)
-        summary = "\n".join(Path(f).read_text(encoding="utf-8") for f in a.asp_summary)
+        summary = {}
+        for spec in a.asp_summary:
+            src, sep, f = spec.partition("=")
+            if not sep or src not in ("world", "agent"):
+                src, f = "world", spec
+            summary.setdefault(src, {}).update(parse_summary(Path(f).read_text(encoding="utf-8")))
     else:
         for st in OPEN_STATUSES:
             rc, out, err = _call(["core/scripts/aspirations-query.sh", "--goal-status", st, "--full"])
@@ -294,21 +322,20 @@ def main(argv=None) -> int:
             rows = _rows(out)
             read[st] = {"rows": len(rows), "bytes": len(out)}
             goals.extend(rows)
-        parts = []
+        summary = {}
         for src in ("world", "agent"):
             rc, out, err = _call(["core/scripts/aspirations-read.sh", "--summary", "--source", src])
             if rc != 0:
                 print(f"stuck-goal-census: aspiration summary ({src}) failed rc={rc}: "
                       f"{err.strip()[:300]}", file=sys.stderr)
                 return 3
-            parts.append(out)
-        summary = "\n".join(parts)
+            summary[src] = parse_summary(out)
     if not goals:
         print(f"stuck-goal-census: REFUSED, the read returned no goals ({read}); a live "
               f"queue is never empty, so this is a failed read, not a clean queue",
               file=sys.stderr)
         return 2
-    report = census(goals, now, parse_summary(summary))
+    report = census(goals, now, summary)
     report["read"] = read
     text = render(report, read, top=a.top)
     print(json.dumps(report, indent=1) if a.json else text)

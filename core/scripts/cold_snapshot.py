@@ -600,6 +600,11 @@ RUN_HERE_DAYS_ENV = "COLD_SNAPSHOT_RUN_HERE_DAYS"
 DEFAULT_RUN_HERE_DAYS = 14.0
 LOCAL_LANE_DIR = "local"                 # <prefix>/local/<box>/<stamp>/, the tick's per-box marker beside it
 LOCAL_ARCHIVE_NAME = "machine-local.tar.gz"
+# A run puts STARTED_MARKER beside its archive before the upload and VERIFIED_MARKER only
+# once its verdict is ok, so the snapshot prune can tell a failed run from a backup
+# (cold-snapshot-tick.py prune_old_snapshots; research desk finding, 2026-12-12).
+STARTED_MARKER = "started.json"
+VERIFIED_MARKER = "verified.json"
 
 
 def box_name() -> str:
@@ -981,8 +986,9 @@ def main() -> int:
         ),
         "retention": (
             "Kept while it is one of the newest COLD_SNAPSHOT_KEEP (default 3) "
-            "snapshots of its lane, and for good if it is the first snapshot of its "
-            "calendar month: once a newer snapshot lands and verifies, "
+            "verified snapshots of its lane, and for good if it is the first verified "
+            "snapshot of its calendar month (verified.json marks one; a run without it "
+            "never counts): once a newer snapshot lands and verifies, "
             "cold-snapshot-tick.py deletes the others (owner rule 2026-12-12, "
             "g-353-13713). No lifecycle rule expires current versions."
         ),
@@ -1037,6 +1043,10 @@ def main() -> int:
 
     # Managed (multipart) upload: a single PutObject is capped at 5 GiB, and the
     # 2026-11-27 archive was already 4,335,499,967 bytes ().
+    backend.s3.put_object(
+        Bucket=backend.bucket, Key=archive_key.rsplit("/", 1)[0] + "/" + STARTED_MARKER,
+        Body=json.dumps({"created_at": receipt["created_at"]}).encode("utf-8"),
+    )
     started = time.monotonic()
     backend.s3.upload_fileobj(io.BytesIO(blob), backend.bucket, archive_key)
     print(f"[cold-snapshot] uploaded {len(blob)} bytes in "
@@ -1067,6 +1077,11 @@ def main() -> int:
         # non-ok verdict makes the tick file an Investigate that says which to remove.
         result["verdict"] = "degraded-unlisted-dirs"
 
+    if result["verdict"] == "ok":
+        backend.s3.put_object(
+            Bucket=backend.bucket, Key=archive_key.rsplit("/", 1)[0] + "/" + VERIFIED_MARKER,
+            Body=json.dumps({"remote_bytes": remote_bytes}).encode("utf-8"),
+        )
     _emit(result, args.output, entries)
     return 0 if result["verdict"] == "ok" else 1
 

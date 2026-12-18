@@ -97,7 +97,10 @@ Four invariants govern the auto-conversion:
    never committed either way.
 2. **Idempotent across retries.** Three OR-ed dedup strategies prevent a
    defer re-attempt from filing duplicate Unblocks:
-   `origin_signal` exact match, title-regex `Unblock:.*for {G}`, and
+   `origin_signal` exact match (`unblock:{G}`, the key every new Unblock
+   carries), title-regex `Unblock:.*for {G}` (only on goals without that
+   key: titles filed before 2026-12-11 named the goal; a keyed title can
+   quote another goal's title), and
    description-proximity (verb + goal-id within 80 chars). Cross-queue
    scan covers world + agent. Resolved/skipped Unblocks do NOT block
    re-filing.

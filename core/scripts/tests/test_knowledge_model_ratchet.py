@@ -335,6 +335,42 @@ def test_an_unlanded_tree_cannot_move_a_stored_baseline(monkeypatch, capsys):
     assert ratchet.BASELINES_PATH.read_bytes() == before
 
 
+def test_an_unlanded_tree_above_the_stored_floor_reads_regressed_and_records_nothing(monkeypatch, capsys):
+    _run(monkeypatch, capsys, 10, 1)
+    before = ratchet.BASELINES_PATH.read_bytes()
+    why = "1 file(s) under the scanned directories differ from origin/main (first: core/scripts/x.py)"
+    monkeypatch.setattr(ratchet, "_unlanded", lambda root=None: [why])
+    rc, out = _run(monkeypatch, capsys, 12, 1)
+    assert rc == 0 and out["verdict"] == "regressed" and out["unlanded"] == [why]
+    assert out["message"].startswith("1 of 2 count(s) sit above the stored floor on this tree "
+                                     "(knowledge_model_fuzzy_category_sites); nothing recorded because " + why)
+    got = out["keys"][FUZZY]
+    assert (got["verdict"], got["baseline"], got["current"], got["recorded"]) == ("regressed", 10, 12, False)
+    assert got["message"].startswith("WARN: grew from baseline 10 to 12 (+2)")
+    assert got["message"].endswith(" Nothing was written.")
+    assert out["keys"][AS_ZERO]["verdict"] == "unlanded"  # at its floor: no failure, and no write
+    assert ratchet.main([]) == 0
+    assert capsys.readouterr().out.startswith("[knowledge-model-ratchet] REGRESSED: 1 of 2 count(s) sit above")
+    monkeypatch.setenv("VERIFY_LEARNING_DRIFT_HARD_GATE", "1")
+    assert _run(monkeypatch, capsys, 12, 1)[0] == 1
+    rc, out = _run(monkeypatch, capsys, 12, 1, "--dry-run")  # a dry run only reports
+    assert rc == 0 and out["verdict"] == "dry-run" and out["keys"][FUZZY]["verdict"] == "dry-run"
+    assert ratchet.BASELINES_PATH.read_bytes() == before
+
+
+def test_an_unlanded_tree_that_cannot_read_its_floor_exits_2_and_a_dry_run_still_reports(monkeypatch, capsys):
+    ratchet.BASELINES_PATH.write_text("knowledge_model_fuzzy_category_sites: [10\n", encoding="utf-8")
+    before = ratchet.BASELINES_PATH.read_bytes()
+    monkeypatch.setattr(ratchet, "_unlanded", lambda root=None: ["1 untracked file(s) sit in the scanned directories"])
+    monkeypatch.setattr(ratchet, "_measure", lambda root=None: _reading(12, 1))
+    assert ratchet.main(["--json"]) == 2
+    printed = capsys.readouterr()
+    assert printed.out == "" and "could not be read" in printed.err
+    rc, out = _run(monkeypatch, capsys, 12, 1, "--dry-run")
+    assert rc == 0 and out["keys"][FUZZY]["baseline"] is None
+    assert ratchet.BASELINES_PATH.read_bytes() == before
+
+
 def test_unlanded_is_empty_for_the_tree_at_origin_main_whatever_changes_outside_the_scan(tmp_path):
     root = _repo(tmp_path)
     assert _REAL_UNLANDED(root) == []

@@ -104,10 +104,10 @@ def test_other_agents_are_not_local_agent(tag):
 
 def test_live_corpus_shape_still_refused():
     """All 7 qualified tags on the live board (2026-08-06) read
-    `omni@zds-mind`. This pins that the change is behaviour-PRESERVING on the
+    `omni@acme-mind`. This pins that the change is behaviour-PRESERVING on the
     real corpus: the newly-admitted set on today's data is empty."""
     assert ps.routing_tag_targets_agent(
-        "requires_action_by:omni@zds-mind", "zeta", "ayoai-mind") is False
+        "requires_action_by:omni@acme-mind", "zeta", "ayoai-mind") is False
 
 
 @pytest.mark.parametrize("tag", [
@@ -214,7 +214,7 @@ def test_gate_still_skips_findings_with_no_routing_tag(gate):
 #
 # MEASURED POPULATION (2026-08-11, four agents over ten days): six board posts
 # carried a tag that LOOKS like an address and routes to NOBODY --
-# `relay-to-omni` x3, `forward-to:omni@zds-mind` x2, `forward-to:omni` x1. Two
+# `relay-to-omni` x3, `forward-to:omni@acme-mind` x2, `forward-to:omni` x1. Two
 # of them were time-critical user relays to a peer deployment. Board tags are
 # free-form, so the poster got no feedback of any kind.
 #
@@ -230,8 +230,8 @@ def test_stranded_hyphen_form_is_flagged():
 
 def test_stranded_prefix_form_is_flagged():
     """A colon SURVIVING parse_routing_tag is proof of an unrecognised prefix."""
-    assert ps.suspected_routing_tags(['forward-to:omni@zds-mind']) == [
-        ('forward-to:omni@zds-mind', 'omni')]
+    assert ps.suspected_routing_tags(['forward-to:omni@acme-mind']) == [
+        ('forward-to:omni@acme-mind', 'omni')]
     assert ps.suspected_routing_tags(['forward-to:omni']) == [
         ('forward-to:omni', 'omni')]
 
@@ -240,12 +240,12 @@ def test_a_rescuing_tag_on_the_same_post_suppresses_the_warning():
     """THE false-positive guard, and the reason this is not a per-tag check.
 
     VERBATIM from msg-20260814-163801-bravo-5214 — a live post answering a
-    peer's URGENT outage question. It carries the broken `to:omni@zds-mind`
+    peer's URGENT outage question. It carries the broken `to:omni@acme-mind`
     AND a bare `omni`. Consumers test tags with any(), so it routed and was
     delivered; warning here would raise a false alarm on a working message.
     """
-    tags = ['omni', 'zds-mind', 'lodestar-outage', 'aws-account', 'urgent',
-            'to:omni@zds-mind']
+    tags = ['omni', 'acme-mind', 'lodestar-outage', 'aws-account', 'urgent',
+            'to:omni@acme-mind']
     assert ps.routing_tag_targets_agent('omni', 'omni', 'ayoai-mind') is True
     assert ps.suspected_routing_tags(tags) == []
 
@@ -253,8 +253,8 @@ def test_a_rescuing_tag_on_the_same_post_suppresses_the_warning():
 def test_same_broken_tag_alone_is_flagged():
     """Discriminator for the test above: it is the RESCUING tag that suppresses,
     not the broken tag being tolerated."""
-    assert ps.suspected_routing_tags(['to:omni@zds-mind', 'urgent']) == [
-        ('to:omni@zds-mind', 'omni')]
+    assert ps.suspected_routing_tags(['to:omni@acme-mind', 'urgent']) == [
+        ('to:omni@acme-mind', 'omni')]
 
 
 def test_rescue_suppression_is_case_insensitive_on_both_sides():
@@ -295,12 +295,12 @@ def test_provenance_prefix_is_not_an_addressing_attempt():
     guaranteed false positive on all peer traffic, which is how an advisory
     earns being ignored."""
     assert ps.suspected_routing_tags(
-        ['brand-and-domains', 'freshness', 'from:omni@zds-mind']) == []
+        ['brand-and-domains', 'freshness', 'from:omni@acme-mind']) == []
 
 
 def test_correct_forms_and_ordinary_tags_are_silent():
     assert ps.suspected_routing_tags(
-        ['requires_action_by:omni@zds-mind', 'relay', 'time-critical']) == []
+        ['requires_action_by:omni@acme-mind', 'relay', 'time-critical']) == []
     assert ps.suspected_routing_tags(['requires_action_by:zeta']) == []
     assert ps.suspected_routing_tags(['claim', 'g-335-1233', 'echo']) == []
     assert ps.suspected_routing_tags([]) == []
@@ -370,8 +370,8 @@ def test_for_prefix_is_the_largest_real_mis_address():
     biggest real defect while looking like a cleanup.
     """
     assert ps.suspected_routing_tags(['for:bravo']) == [('for:bravo', 'bravo')]
-    assert ps.suspected_routing_tags(['for:omni@zds-mind']) == [
-        ('for:omni@zds-mind', 'omni')]
+    assert ps.suspected_routing_tags(['for:omni@acme-mind']) == [
+        ('for:omni@acme-mind', 'omni')]
     assert ps.suspected_routing_tags(['notify:zeta']) == [('notify:zeta', 'zeta')]
 
 
@@ -379,10 +379,10 @@ def test_broadcast_and_mixed_case_addresses_still_flag():
     """VERBATIM live tags. `all@<env>` is a real broadcast address form, and one
     poster wrote `Omni` capitalised — both are addressing attempts that route to
     nobody, so neither may be lost to the prefix gate."""
-    assert ps.suspected_routing_tags(['forward-to:all@zds-mind']) == [
-        ('forward-to:all@zds-mind', 'all')]
-    assert ps.suspected_routing_tags(['forward-to:Omni@zds-mind']) == [
-        ('forward-to:Omni@zds-mind', 'Omni')]
+    assert ps.suspected_routing_tags(['forward-to:all@acme-mind']) == [
+        ('forward-to:all@acme-mind', 'all')]
+    assert ps.suspected_routing_tags(['forward-to:Omni@acme-mind']) == [
+        ('forward-to:Omni@acme-mind', 'Omni')]
 
 
 def test_routed_flags_but_attributive_agent_nouns_stay_silent():
@@ -417,3 +417,83 @@ def test_routed_flags_but_attributive_agent_nouns_stay_silent():
     # emitted status post: silent as a unit, not merely tag-by-tag.
     assert ps.suspected_routing_tags(
         ['blocked-signal-routed', 'g-335-1158', 'lane:alpha']) == []
+
+
+# ── near-misses of the canonical prefix (2026-12-17) ────────────────────────
+#
+# MEASURED POPULATION (36,450 posts / 121,085 tags, 21 days of findings,
+# decisions and coordination): 7 tag instances on 6 posts by 3 authors spelled
+# the canonical prefix wrong, and all 7 reached nobody with no warning.
+# `requires-action-<agent>` parses to a bare name and so counted as ROUTED,
+# `requires_action:` is no address verb, and a quoted `"requires_action_by:..."`
+# (a JSON array handed to --tags) keeps its quote. None fired on the 5,662
+# canonical instances. Tag lists are VERBATIM unless a test says "shape".
+
+def test_hyphen_spelling_of_the_canonical_prefix_is_flagged():
+    """bravo's three asks of 2026-12-16 19:22-19:44Z. The read ask to zeta
+    (msg-20261216-192421-bravo-1038) reached nobody until it was re-sent."""
+    assert ps.suspected_routing_tags(
+        ['g-391-254', 'g-391-69', 'requires-action-alpha']) == [
+        ('requires-action-alpha', 'alpha')]
+    assert ps.suspected_routing_tags(
+        ['g-370-12374', 'g-391-165', 'requires-action-zeta']) == [
+        ('requires-action-zeta', 'zeta')]
+    assert ps.suspected_routing_tags(
+        ['g-391-266', 'g-391-260', 'g-391-247', 'close-review',
+         'requires-action-echo']) == [('requires-action-echo', 'echo')]
+
+
+def test_prefix_without_by_is_flagged():
+    """msg-20261208-164844-alpha-2142 (decisions)."""
+    assert ps.suspected_routing_tags(
+        ['requires_action:bravo', 'independent-read', 'g-374-17024']) == [
+        ('requires_action:bravo', 'bravo')]
+
+
+def test_quoted_canonical_tag_from_a_json_array_is_flagged():
+    """msg-20261127-133245-omni-874 and msg-20261127-151528-omni-999: a JSON
+    array passed to --tags splits on its commas, so every tag keeps its quotes
+    (the first and last keep a bracket too) and none starts with the prefix."""
+    assert ps.suspected_routing_tags(
+        ['["capacity"', '"pool-disk"', '"requires_action_by:bravo"',
+         '"from:omni@acme-mind"]', 'from:omni@acme-mind']) == [
+        ('"requires_action_by:bravo"', 'bravo')]
+    assert ps.suspected_routing_tags(
+        ['["privacy"', '"terms"', '"date-push"', '"requires_action_by:alpha"',
+         '"requires_action_by:bravo"', '"from:omni@acme-mind"]',
+         'from:omni@acme-mind']) == [
+        ('"requires_action_by:alpha"', 'alpha'),
+        ('"requires_action_by:bravo"', 'bravo')]
+    # Shape: the same mistake with the routing tag first keeps the bracket.
+    assert ps.suspected_routing_tags(['["requires_action_by:bravo"', '"x"]']) == [
+        ('["requires_action_by:bravo"', 'bravo')]
+
+
+def test_near_miss_shapes_name_the_agent():
+    """Shapes, not live posts: the spellings the pattern admits."""
+    for tag, who in (('REQUIRES_ACTION_BY:alpha', 'alpha'),
+                     ('requires-action-by-echo', 'echo'),
+                     ('requires_action_by_alpha', 'alpha'),
+                     ('require-action-alpha', 'alpha'),
+                     ('requires-action-byte', 'byte'),
+                     ('requires-action-alpha@acme-mind', 'alpha')):
+        assert ps.suspected_routing_tags([tag]) == [(tag, who)], tag
+
+
+def test_a_nameless_near_miss_names_no_agent():
+    """msg-20261209-174939-alpha-1245 and msg-20261214-003035-alpha-040 carry
+    the prefix with no name. Neither may be read as an agent called `by`."""
+    assert ps.suspected_routing_tags(
+        ['requires_action_by', 'action_type:land-write', 'severity']) == []
+    assert ps.suspected_routing_tags(
+        ['merge-wedge', 'g-306-315', 'requires_action']) == []
+    for tag in ('requires-action', 'requires-action-by', 'requires_action_by:'):
+        assert ps.suspected_routing_tags([tag]) == [], tag
+
+
+def test_a_rescuing_canonical_tag_suppresses_the_near_miss():
+    """Shape: bravo-1036's tags as they should have gone out. One good tag
+    routes the post, so the near-miss beside it must not warn."""
+    assert ps.suspected_routing_tags(
+        ['g-391-254', 'g-391-69', 'requires-action-alpha',
+         'requires_action_by:alpha']) == []

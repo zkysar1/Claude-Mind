@@ -151,7 +151,13 @@ def test_build_investigate_shape():
     assert rec["origin_signal"] == mod.AUDIT_ORIGIN_SIGNAL
     assert rec["participants"] == ["agent"]
     assert rec["category"] == "framework-maintenance"
-    assert "2 reason-less-blocked" in rec["title"]
+    # Goal-title standard (2026-12-11): a count and the first goal's title, no
+    # field names and no goal ids, within 80 characters.
+    assert rec["title"] == \
+        "Investigate: 2 blocked goals name no blocker — Feature 3 (Tools)"
+    one = mod._build_investigate(entries[1:])
+    assert one["title"] == \
+        "Investigate: blocked goal names no blocker — Feature 1 completion"
     # every affected goal id is named in the description (routing surface)
     assert "g-350-04" in rec["description"]
     assert "g-350-10" in rec["description"]
@@ -346,14 +352,15 @@ def test_main_apply_no_retry_on_non_duplication_error(monkeypatch, capsys):
 # fresh filing per run.
 
 def _named_audit(goal_id, named_ids, status="pending"):
-    """An open reconcile audit whose naming surface lists exactly named_ids."""
+    """An open reconcile audit whose naming surface lists exactly named_ids, in
+    the shape _build_investigate writes: the ids only in the listing."""
     listing = "\n".join(f"  - {i}" for i in named_ids)
     return {
         "id": goal_id,
         "status": status,
         "origin_signal": mod.AUDIT_ORIGIN_SIGNAL,
-        "title": (f"Investigate: reconcile {len(named_ids)} reason-less-blocked "
-                  f"goal(s) {' '.join(named_ids)}"),
+        "title": ("Investigate: blocked goal names no blocker" if len(named_ids) == 1
+                  else f"Investigate: {len(named_ids)} blocked goals name no blocker"),
         "description": f"Reason-less-blocked goals:\n{listing}\n",
     }
 

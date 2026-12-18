@@ -53,8 +53,8 @@ SID = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa"
 HOOK = ("tree-sync-check", "PostToolUse")
 SILENT = ('{"ok": true, "hook_id": "tree-sync-check", "event": "PostToolUse", '
           '"decision": "pass", "exit_code": 0, "stdout": "", "stderr": ""}')
-WRAPPER_FILES = ("tree-sync-check.sh", "uncommitted-edits-record.sh", "_executing_goal.py", "_team_state.py", "_hook_eval.sh", "_paths.sh",
-                 "_platform.sh", "_python_launcher.sh", "_hook_stdin.sh")
+WRAPPER_FILES = ("tree-sync-check.sh", "uncommitted-edits-record.sh", "_executing_goal.py", "_team_state.py", "_yaml_load.py", "_hook_eval.sh",
+                 "_paths.sh", "_platform.sh", "_python_launcher.sh", "_hook_stdin.sh")
 LOG = Path("agents") / AGENT / "session" / "uncommitted-edits.jsonl"
 FRACTIONAL_MTIME = 1_700_000_000.9
 TS = re.compile(rb'"edit_ts":"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)"')

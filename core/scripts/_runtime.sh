@@ -418,6 +418,27 @@ rt_spawn() {
         return 0
     fi
 
+    # ─── Protected-workspace autospawn gate (, ) ───────
+    # A wrapper on one box reached a Mind workspace (an agent's home) as its
+    # PROJECT_ROOT and auto-spawned a daemon THERE. The refusal is generic and
+    # domain-free: RT_PROTECTED_ROOT names the workspace a box must never claim
+    # a daemon into. When PROJECT_ROOT sits inside it, refuse instead of spawning
+    # — UNLESS this box proved it IS the workspace's own vessel (the exemption
+    # predicate in _protected_root_gate.sh, decided from box-known env signals
+    # only, never a host name). RT_NO_AUTOSPAWN=1 is the deliberate override
+    # (also honored by rt_ensure_running).
+    # Returns 0, not 1, per the rt_spawn contract above: not spawning is sufficient.
+    if [ -n "${RT_PROTECTED_ROOT:-}" ] && [ -n "${PROJECT_ROOT:-}" ] \
+       && [ "${RT_NO_AUTOSPAWN:-0}" != "1" ]; then
+        # shellcheck disable=SC1091
+        source "${BASH_SOURCE[0]%/*}/_protected_root_gate.sh"
+        protected_root_gate
+        if [ "$_prg_state" = "refuse" ]; then
+            echo "[$stamp] rt_spawn — REFUSED: PROJECT_ROOT ($PROJECT_ROOT) sits inside protected workspace $RT_PROTECTED_ROOT; refusing to auto-spawn a daemon there. Inspect read-only (cat/ls/stat), or set RT_NO_AUTOSPAWN=1 to allow an explicit spawn. (g-378-18952)" >> "$RT_SPAWN_LOG"
+            return 0
+        fi
+    fi
+
     # ─── Foreign-host hold gate () ──────────────────────────────────
     # Sibling of the gate in mind-api-start.sh: ONE predicate (_daemon_host_hold.sh),
     # two callers. The pid in RT_PID_FILE can belong to a daemon on ANOTHER host that

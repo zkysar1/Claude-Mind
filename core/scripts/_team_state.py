@@ -43,6 +43,7 @@ from datetime import datetime
 from pathlib import Path
 
 import yaml
+from _yaml_load import safe_load as _safe_load
 
 # Path segments of the rows directory under WORLD_DIR. Inlined copies exist
 # in import-cycle-proof modules (core/scripts/_agents.py) — keep in sync.
@@ -125,7 +126,7 @@ def _backend_rows(world_dir) -> dict:
             if not name.endswith(".yaml"):
                 continue
             try:
-                doc = yaml.safe_load(b.read_text(d / name, force_fresh=True))
+                doc = _safe_load(b.read_text(d / name, force_fresh=True))
             except Exception as e:  # noqa: BLE001 — one bad row must not break compose
                 print(f"[_team_state] WARN: unreadable backend row {name}: {e}",
                       file=sys.stderr)
@@ -157,7 +158,7 @@ def load_rows(world_dir) -> dict:
             continue
         try:
             with open(p, "r", encoding="utf-8") as f:
-                doc = yaml.safe_load(f)
+                doc = _safe_load(f)
         except Exception as e:  # noqa: BLE001 — one bad row must not break compose
             print(f"[_team_state] WARN: unreadable row {p.name}: {e}", file=sys.stderr)
             continue
@@ -321,7 +322,7 @@ def load_rows_authoritative_with_provenance(world_dir):
     for name in sorted(names):
         fresh = None
         try:
-            doc = yaml.safe_load(be.read_text(str(d / f"{name}.yaml"),
+            doc = _safe_load(be.read_text(str(d / f"{name}.yaml"),
                                               force_fresh=True))
             if isinstance(doc, dict) and doc:
                 fresh = doc
@@ -402,7 +403,7 @@ def read_shard_authoritative_with_provenance(world_dir, agent):
     def _local():
         try:
             with open(p, "r", encoding="utf-8") as fh:
-                doc = yaml.safe_load(fh)
+                doc = _safe_load(fh)
             return doc if isinstance(doc, dict) and doc else None
         except Exception:  # noqa: BLE001 — absent/unreadable shard
             return None
@@ -417,7 +418,7 @@ def read_shard_authoritative_with_provenance(world_dir, agent):
             sys.path.insert(0, here)
         from owncloud_backend import OwnCloudBackend
         be = OwnCloudBackend.from_env()
-        doc = yaml.safe_load(be.read_text(str(p), force_fresh=True))
+        doc = _safe_load(be.read_text(str(p), force_fresh=True))
         if isinstance(doc, dict) and doc:
             return (doc, PROV_AUTHORITATIVE)
     except Exception as e:  # noqa: BLE001 — fail-open to the local mirror
@@ -1079,7 +1080,7 @@ def core_residual(core_path, agent: str) -> dict:
     that triggered seeding immediately overwrites the fields it targets)."""
     try:
         with open(core_path, "r", encoding="utf-8") as f:
-            doc = yaml.safe_load(f) or {}
+            doc = _safe_load(f) or {}
         entry = (doc.get("agent_status") or {}).get(agent)
         return dict(entry) if isinstance(entry, dict) else {}
     except Exception:  # noqa: BLE001 — missing/corrupt core just means empty seed
@@ -1098,7 +1099,7 @@ def read_agent_row(world_dir, agent: str, core_path=None) -> dict:
         return {}
     try:
         with open(p, "r", encoding="utf-8") as f:
-            doc = yaml.safe_load(f)
+            doc = _safe_load(f)
         if isinstance(doc, dict):
             row_entry = doc
     except Exception:  # noqa: BLE001 — absent/corrupt row falls back to core
@@ -1143,7 +1144,7 @@ def enumerate_retire(world_dir, core_path, agent: str) -> dict:
     if row_exists:
         try:
             with open(rp, "r", encoding="utf-8") as f:
-                doc = yaml.safe_load(f)
+                doc = _safe_load(f)
             if isinstance(doc, dict):
                 row_content = doc
         except Exception:  # noqa: BLE001 — corrupt row still archived as None
@@ -1182,7 +1183,7 @@ def enumerate_belief_sweep(world_dir, core_path, retiree: str) -> dict:
     if core_path is not None:
         try:
             with open(core_path, "r", encoding="utf-8") as f:
-                doc = yaml.safe_load(f)
+                doc = _safe_load(f)
             ast = (doc or {}).get("agent_status") or {}
             for holder, row in ast.items():
                 if holder == name or not isinstance(row, dict):
@@ -1202,7 +1203,7 @@ def enumerate_belief_sweep(world_dir, core_path, retiree: str) -> dict:
                 continue
             try:
                 with open(shard, "r", encoding="utf-8") as f:
-                    doc = yaml.safe_load(f)
+                    doc = _safe_load(f)
             except Exception:  # noqa: BLE001 — corrupt shard skipped
                 continue
             if not isinstance(doc, dict):
@@ -1305,7 +1306,7 @@ def retire_agent(world_dir, core_path, agent, author, now, *,
 
     # --- VERIFY the archive (re-read, field-compare) -----------------------
     with open(archive_path, "r", encoding="utf-8") as f:
-        verify = yaml.safe_load(f)
+        verify = _safe_load(f)
     if (not isinstance(verify, dict)
             or verify.get("agent") != name
             or verify.get("core_residual") != plan["core_residual"]

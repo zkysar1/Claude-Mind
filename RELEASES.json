@@ -1,5 +1,16 @@
 [
   {
+    "version": "2.12.141",
+    "previous_version": "2.12.140",
+    "date": "2026-12-18",
+    "breaking": false,
+    "cross_world": false,
+    "summary": "297 framework files in 1089 commits past v2.12.140 (git diff over the 12 framework paths; the commit count includes merges). Cut at 927229806b = the tested ref d94bee3f2b (288 framework files in 1085 commits) plus four fix commits touching 17 files: two comment lines in board_triage.py and a module-level skip guard in test_handoff_watch_cause.py; neutral sample values in ten test files so the plant clears the purity gate; two test repairs (a patched roster name the conftest pin shadows, and the ledger input an extracted-block test lacked); three test fixtures that lacked the yaml loader the framework now imports (20 tests). Deployment-shaped census of the tested ref (factors agents, gitignore, world, meta; control 4 of 4 seeded probes red) over core/scripts/tests, core/tests/gates and mind_api/tests: 60493 tests, 388 skipped, 239 red in 2500 files (classes agent-conf 179, meta-key 1, other 59); the v2.12.140 census read 59022 tests, 842 skipped, 222 red. The 58 red files run alone at v2.12.140 (57 exist there) and at the cut line (control 4 of 4 at each): 209 red of 1001 tests at the tag, 208 red of 1029 at the cut line, and no red id at the cut line is green at the tag. By red id the 239 census reds are 208 red alone at both refs, 20 green at the tag and red at the tested ref (fixed by the fourth commit), 2 cured by the earlier fix commits, and 9 red only inside the full run (green alone at the cut line: order or load dependent, not cleared). Invisible-suite leg at c0cdb09799, which differs from the cut line by three pytest files: 87 files, 82 pass, 4 red (the same 4 files red at v2.12.140), 1 skipped. Touched files at c0cdb09799: 500 tests, 1 red (test_bare_qualified_tag_does_not_reopen_prose_fallback, red at v2.12.140 too). Plant rehearsal at the cut line, before the release commit: 4970 files planted, confidentiality scan clean over 4974 files, purity gate pass, seed-verify 0 fails and 1 warn, domain-leak clean. The 136 test files that plant adds or changes at c0cdb09799 (44 new, 92 changed), run on a copy of the planted tree in a fresh world: 5981 tests, 26 skipped, 1 red (the same standing one). Origin was 322 commits past the cut; 62 framework files differ between the cut and origin, none in this tag.",
+    "upgrade_recipe": null,
+    "rollback_recipe": null,
+    "min_source": null
+  },
+  {
     "version": "2.12.140",
     "previous_version": "2.12.139",
     "date": "2026-12-16",

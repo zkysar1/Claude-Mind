@@ -233,8 +233,10 @@ no earlier reading from this box (<host>) among the 50 recorded; 50 earlier row(
 
 Wired into the lanes of the precheck deferrable tier that keep a baseline (no spelled-out
 count: it goes stale the moment the next lane lands): unchecked-write, goal-field-census,
-stalled-goal, domain-term, domain-leak-marker and domain-leak-hostname. A lane with no
-baseline has no history to compare and prints no such line.
+stalled-goal, domain-term, domain-leak-marker, domain-leak-hostname and displaced-id. A lane
+with no baseline has no history to compare and prints no such line. The displaced-id lane also
+records `reading_age_h` in each row, the age in hours of the cached audit reading the row rests
+on, because its audit is cached and never run inside the lane.
 
 Rollout is order-independent. `hostname` sits inside a history row, which the merge unions by
 content, and a box still on the old code writes rows without it: the lookup skips them and the
@@ -242,6 +244,18 @@ first run after an upgrade prints the "no earlier reading" form until that box h
 row of its own. Nothing here changes a matcher, a predicate or a count, so the
 land-fleet-wide-first rule for a change that lowers a MIN-merged metric (guard-6633@ayoai-mind) does not
 apply.
+
+The displaced-id lane counts only citations in files every box holds, under its own key,
+`displaced_id_portable_citations`. Its audit reads the checkout and mirrors of the box that runs it,
+and two kinds of file exist on some boxes only: a board date segment (a box keeps as many as its
+retention allows) and a `_tmp_*` directory a test left behind. The floor is MIN-merged, so a count
+that included them put the floor at the lowest box and read REGRESSED on every other box with
+nothing regressed (guard-6519@ayoai-mind). The lane prints them as `box-local citations not
+counted` and records them in the row as `box_local_citations`. This changes the count, so it has a
+fresh key: a MIN merge cannot raise the earlier floor (`displaced_id_stale_citations`, which sits
+below the corrected count), and a box on the old code keeps reading and recording that key while a
+box on the new code uses this one, so the land-fleet-wide-first rule (guard-6633@ayoai-mind) has
+nothing to order. The earlier key stays in the file as history and current code no longer writes it.
 
 ## Localising a regression
 

@@ -32,6 +32,10 @@ from gates.aspiration_plan import (  # noqa: E402
     DEFAULT_CONFIG, LINE_PREFIX, entries, evaluate, evaluate_children,
 )
 from gates.aspiration_supply import read_jsonl  # noqa: E402
+# : risk_list moved into _risk_lines so the daemon's add endpoint and this
+# pre-flight share ONE reader. Re-exported here: tests import the CLI module and call
+# cli.risk_list, and the module's stands() wording is what the shared reader uses.
+from _risk_lines import risk_list  # noqa: E402  (re-export; do not redefine)
 
 TAG = "[aspiration-plan-check]"
 WOULD_BLOCK = 3  # the one verdict code (see the exit codes above)
@@ -49,24 +53,6 @@ def _config() -> dict:
     except Exception as exc:  # fail-open to defaults, but say so
         print("%s WARN: config read failed (%s); using defaults" % (TAG, exc), file=sys.stderr)
         return dict(DEFAULT_CONFIG)
-
-
-def risk_list(world_dir, now: datetime):
-    """(ids of the active lines, {line id: where it stands} for the lines in trouble).
-    The ids are None when this world has no list or it could not be read."""
-    try:
-        import _risk_lines as rl
-        led, rows, _program = rl.read_world(world_dir, now)
-        lines = rl.active(led["lines"])
-        if not lines:
-            return None, {}
-        states = [rl.state_of(ln, rows, now) for ln in lines]
-        bad = set(rl.lanes(led, states)["trouble"])
-        return ([ln["id"] for ln in lines],
-                {s["id"]: "%s: %s" % (s["state"], rl.stands(s)) for s in states if s["id"] in bad})
-    except Exception as exc:  # a world whose list cannot be read is checked without it
-        print("%s WARN: the risk list could not be read (%s: %s)" % (TAG, type(exc).__name__, exc), file=sys.stderr)
-        return None, {}
 
 
 def leans(world_dir, now: datetime) -> dict:

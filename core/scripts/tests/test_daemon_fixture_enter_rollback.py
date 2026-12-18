@@ -1,0 +1,52 @@
+"""DaemonFixture rolls back the env it pinned when its daemon fails to start.
+
+__exit__ never runs when __enter__ raises, so the fixture must undo its own
+pins before it re-raises. Measured 2026-12-16: a daemon start that raised (a
+pytest.skip included) left RT_DIR on the fixture's deleted runtime dir for
+every later test in the process.
+"""
+from __future__ import annotations
+
+import os
+
+import pytest
+
+import _daemon_fixture
+from _daemon_fixture import DaemonFixture
+
+# The names DaemonFixture.__enter__ writes before it starts the daemon.
+PINNED = ("RT_DIR", "MIND_AGENT", "STORAGE_BACKEND", "MIND_WORLD", "MIND_META")
+
+
+@pytest.mark.parametrize("prior", ["set", "unset"])
+@pytest.mark.parametrize("exc_type", [RuntimeError, pytest.skip.Exception],
+                         ids=["error", "skip"])
+def test_env_rolled_back_when_daemon_start_raises(tmp_path, monkeypatch, prior, exc_type):
+    world = tmp_path / "world"
+    world.mkdir()
+    before = {k: (f"before-{k}" if prior == "set" else None) for k in PINNED}
+    for k, v in before.items():
+        if v is None:
+            monkeypatch.delenv(k, raising=False)
+        else:
+            monkeypatch.setenv(k, v)
+
+    seen = {}
+
+    def start_that_raises(project_root):
+        seen.update({k: os.environ.get(k) for k in PINNED})
+        seen["runtime_dir"] = str(project_root / "mind_api" / "state")
+        raise exc_type("daemon did not start")
+
+    monkeypatch.setattr(_daemon_fixture, "_start_daemon", start_that_raises)
+
+    with pytest.raises(exc_type):
+        with DaemonFixture(world, agent="fixture-agent"):
+            pytest.fail("the body ran although the daemon never started")
+
+    # Control: the fixture HAD pinned the env when the start failed, so the last
+    # assertion measures a rollback, not a fixture that never pinned anything.
+    assert seen["RT_DIR"] == seen["runtime_dir"]
+    assert seen["MIND_WORLD"] == str(world)
+    assert seen["MIND_AGENT"] == "fixture-agent"
+    assert {k: os.environ.get(k) for k in PINNED} == before

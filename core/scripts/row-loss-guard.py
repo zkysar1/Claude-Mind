@@ -34,13 +34,13 @@ sys.path.insert(0, HERE)
 from worker_ref_drain_hold import _blob, parse_rows, _canon  # noqa: E402
 
 # The append-only agent ledgers .gitattributes routes through a merge driver.
-# merge=union: skill-invocations, health/*.jsonl. merge=ayoai-ledger: the RMW ledgers
+# merge=union: skill-invocations, skill-reloads, health/*.jsonl. merge=ayoai-ledger: the RMW ledgers
 # that are append-only in the incident's sense (experience, changelog, journal,
 # aspirations, and their archives/meta). A path outside this set is not counted.
 APPEND_ONLY_RE = re.compile(
     r"^agents/[^/]+/(?:aspirations\.jsonl|aspirations-meta\.json|experience\.jsonl"
     r"|experience-archive\.jsonl|experience-meta\.json|changelog\.jsonl|journal\.jsonl"
-    r"|skill-invocations\.jsonl|health/[^/]+\.jsonl)$")
+    r"|skill-invocations\.jsonl|skill-reloads\.jsonl|health/[^/]+\.jsonl)$")
 
 
 def _git(repo, *args):

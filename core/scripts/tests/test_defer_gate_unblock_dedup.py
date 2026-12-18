@@ -17,6 +17,8 @@ Verification outcomes covered (g-257-04):
   7. Resolved/skipped/expired Unblocks do NOT block re-filing
   8. No verb → strategy (c) skipped (avoids false positives on goal-id
      mentions)
+  9. A goal keyed by origin_signal unblock:<goal-id> is not matched by its
+     title: strategy (b) reads only unkeyed (legacy) goals
 
 Pattern: same importlib + sys.path shape as sibling defer-gate tests.
 """
@@ -237,6 +239,37 @@ def main() -> int:
         )
     print(f"  [{'PASS' if hit is None else 'FAIL'}] no-Unblock-prefix: "
           f"hit={hit.get('id') if hit else None}")
+
+    # Case 8: a goal KEYED to another goal (origin_signal unblock:<other-id>)
+    # is not read by title. Its title quotes the blocked goal's title
+    # (unblock_goal_title), which can carry a legacy "for <goal-id>" phrase
+    # naming some third goal; matching it would suppress a needed Unblock.
+    cases_run += 1
+    keyed = {"id": "g-001-78",
+             "title": "Unblock: merge — Write the notes for g-115-149",
+             "description": "Some unrelated description",
+             "status": "pending", "origin_signal": "unblock:g-115-300",
+             "type": "idea"}
+    items = [{"id": "asp-001", "title": "x", "status": "active",
+              "goals": [dict(keyed)]}]
+    hit = finder(items, "g-115-149", verb=None, also_scan_agent=False)
+    # Positive control: the same goal with no key IS matched by its title
+    # (the legacy route), so the miss above is the key's doing.
+    unkeyed = dict(keyed, origin_signal="unblock:merge-write-the-notes")
+    items_ctl = [{"id": "asp-001", "title": "x", "status": "active",
+                  "goals": [unkeyed]}]
+    hit_ctl = finder(items_ctl, "g-115-149", verb=None, also_scan_agent=False)
+    ok8 = (hit is None and hit_ctl is not None
+           and hit_ctl.get("_match_strategy") == "title_regex")
+    if not ok8:
+        failures.append(
+            f"case8 keyed-goal-title: keyed should NOT match, got "
+            f"{hit.get('id') if hit else None}; unkeyed control should match by "
+            f"title_regex, got {hit_ctl.get('_match_strategy') if hit_ctl else None}"
+        )
+    print(f"  [{'PASS' if ok8 else 'FAIL'}] keyed-goal-title-not-read: "
+          f"hit={hit.get('id') if hit else None} "
+          f"control={hit_ctl.get('id') if hit_ctl else None}")
 
     if failures:
         print(f"\n{len(failures)} failure(s):")

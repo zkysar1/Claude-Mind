@@ -102,6 +102,21 @@ def test_one_bad_section_does_not_hide_its_neighbours():
     assert {p["where"] for p in led["problems"]} == {"rl-broken", "rl-pile", "rl Bad Name"}
 
 
+@pytest.mark.parametrize("head", ["rl-pile_two: The pile", "rl-pile.two: The pile", "rl-pile-: The pile", "rl-pile,two: The pile"])
+def test_a_stray_character_in_a_heading_id_is_a_problem_and_never_a_shorter_id(head):
+    led = rl.parse(node((head, PILE)))
+    assert led["lines"] == [], "the id must not be cut at the stray character"
+    assert any("a line's heading is" in p["what"] for p in led["problems"]), led["problems"]
+
+
+@pytest.mark.parametrize("head, ident, title", [
+    ("rl-pile: The pile", "rl-pile", "The pile"), ("rl-pile-two: The pile", "rl-pile-two", "The pile"),
+    ("rl-pile The pile", "rl-pile", "The pile"), ("rl-pile", "rl-pile", "")])
+def test_a_well_formed_heading_still_gives_its_id_and_its_title(head, ident, title):
+    m = rl.LINE_HEAD_RE.match("## " + head)
+    assert m and (m.group(1), m.group(2)) == (ident, title)
+
+
 def test_a_missing_or_undecodable_list_never_raises(tmp_path):
     assert rl.load(tmp_path / "none.md")["present"] is False
     (tmp_path / "bad.md").write_bytes(b"\xff\xfe\x00## rl-x")
@@ -210,6 +225,24 @@ def test_the_verdict():
     settled = calm + [{"_at": NOW, "kind": "missed", "miss": "ms-1"}, {"_at": NOW, "kind": "miss_settled", "miss": "ms-1"}]
     assert rl.verdict(led, settled, PROGRAM, NOW)["verdict"] == "hold"
     assert rl.verdict(rl.load(Path("/nowhere/x.md")), [], PROGRAM, NOW)["verdict"] == "look"
+
+
+def test_an_unreadable_program_reads_look_and_an_absent_one_reads_hold(world):
+    """The Program present but unreadable cannot vouch for the plan: the verdict must
+    say so, not read "hold" off an empty Program. A world with no Program at all keeps
+    reading "hold" when every line holds."""
+    calm = readings((25, 4), (1, 5))
+    (world / "program.md").write_bytes(b"\xff\xfe\x00\x01 not utf-8")
+    led2, rows, program = rl.read_world(world, NOW)
+    assert program == rl.UNREADABLE_PROGRAM
+    v = rl.verdict(led2, rows, program, NOW)
+    assert v["verdict"] == "look" and any("cannot be read" in r and "no line can vouch" in r for r in v["look"])
+    assert v["coverage"] is None
+    (world / "program.md").unlink()
+    led3, rows2, program2 = rl.read_world(world, NOW)
+    assert program2 == ""
+    v2 = rl.verdict(led3, calm, program2, NOW)
+    assert v2["verdict"] == "hold" and v2["look"] == []
 
 
 def test_what_the_selector_is_told_is_about_lines_in_trouble_only():

@@ -413,14 +413,42 @@ def _stop_pending(agent_dir, worker, mode):
 # the effects (each fail-open, as in the unchanged hook)
 # ---------------------------------------------------------------------------------------------------------------------------------
 
+def _memo_word(path, memo, sid):
+    """A memo that does not name the agent, as the anomaly log tells it: what it held (never its text), how many seconds before this read it
+    was last written, and the first characters of the session. The row of one call then says which way of differing it met: a memo that was
+    empty a moment after a write, one that is not there, one that cannot be opened, or one that holds something else."""
+    try:
+        if isinstance(memo, bytes):
+            held = "other:%dB" % len(memo) if memo else "empty"
+        elif isinstance(memo, FileNotFoundError):
+            held = "missing"
+        else:
+            held = "unreadable:%s:%s" % (type(memo).__name__, getattr(memo, "errno", None))
+        try:
+            age = "%.2fs" % max(0.0, time.time() - os.stat(path).st_mtime)
+        except OSError:
+            age = "-"
+        return "memo(%s,%s,%s)" % (held, age, sid[:8])
+    except Exception:             # the file's name alone, never an error in its place
+        return "memo"
+
+
 def _write_memo(root, sid, agent):
-    """_mark_binding_resolved: the agent this session resolved to, rewritten on every call."""
+    """_mark_binding_resolved: the agent this session resolved to, rewritten on every call. A memo that already names the agent is written over in
+    place and never emptied on the way: calls of one session run side by side, and one that reads the memo empty has no agent to fall back on when
+    its own binding read fails (g-378-18700). Only a memo that holds something else is emptied first."""
     try:
         d = root + "/core/logs/bash-inject-resolved"
         os.makedirs(d, exist_ok=True)
-        fd = os.open(d + "/" + sid, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o666)
+        data = agent.encode("utf-8")
+        # Opened to read as well, and in binary: the read is what tells a memo that needs no emptying, and what it compares is what is on disk.
+        fd = os.open(d + "/" + sid, os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o666)
         try:
-            os.write(fd, agent.encode("utf-8"))
+            # One byte more than the name is asked for, so that a longer memo that starts with the name is not taken for it.
+            if os.read(fd, len(data) + 1) not in (b"", data):
+                os.ftruncate(fd, 0)
+            os.lseek(fd, 0, 0)
+            os.write(fd, data)
         finally:
             os.close(fd)
     except Exception:
@@ -612,12 +640,13 @@ def decide(data, script, env):
     def unlike():
         # Spelled out here once more, not shared with commit(): a path or a key that is wrong in one of the two then shows on the first call.
         off = []
+        memo_path = root + "/core/logs/bash-inject-resolved/" + sid
         try:
-            memo = _read_bytes(root + "/core/logs/bash-inject-resolved/" + sid)
-        except OSError:
-            memo = None
+            memo = _read_bytes(memo_path)
+        except OSError as exc:
+            memo = exc
         if memo != agent.encode("utf-8"):
-            off.append("memo")
+            off.append(_memo_word(memo_path, memo, sid))
         window = _read_window("%s/%s/%s" % (sdir, INFLIGHT_DIRNAME, _sha1(new_command.encode("utf-8", "surrogatepass")).hexdigest()[:20]), env)
         lasts = _timeout_s(tool_input.get("timeout"), env) + INFLIGHT_SLACK_S
         if window is None or window[0] < began or abs(window[1] - window[0] - lasts) > 1:

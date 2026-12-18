@@ -919,6 +919,8 @@ def test_the_one_output_that_changes_is_the_first_agent_warning(tmp_path):
     every refused read opened with a warning about a hook miss that had not happened. The gate drops what _paths.sh says, with
     the payload front-end and without it. A session no agent is bound to still reaches context-reads.py with no agent named, and
     that script's own loader prints the notice (test_paths_fallthrough_parity.py pins that the two loaders warn alike). The
+    read recorder is the same case from the other side (g-378-18700): it exits 0, the dispatcher passes its stderr on, and it too
+    reads the agent from the binding after _paths.sh, so the warning went out on every Read on a box with two agents. The
     invalidate rows are the control: same stage, same two confs, and there the warning is printed."""
     old = Stage(tmp_path, "old2", with_helper=False)
     new = Stage(tmp_path, "new2", with_helper=True)
@@ -929,21 +931,23 @@ def test_the_one_output_that_changes_is_the_first_agent_warning(tmp_path):
     warn = "[_paths] WARN: MIND_AGENT unset"
     for hook, tool, rel, leaves_early in (("context-reads-gate.sh", "Read", "core/scripts/s.sh", True),
                                           ("context-reads-gate.sh", "Read", "core/config/c.md", False),
+                                          ("context-reads-record.sh", "Read", "core/scripts/s.sh", False),
                                           ("context-reads-invalidate.sh", "Edit", "core/scripts/s.sh", True),
                                           ("context-reads-invalidate.sh", "Edit", "w/knowledge/tree/area/node.md", False)):
         build = _read if tool == "Read" else _edit
         o = old.run(hook, build(rel)(str(old.root)))
         n = new.run(hook, build(rel)(str(new.root)))
         assert (o.rc, o.out) == (n.rc, n.out), f"{hook} {rel}: exit code or stdout changed"
-        if hook == "context-reads-gate.sh":
-            assert warn not in o.err + n.err, f"{hook} {rel}: the read gate prints the first-agent warning"
+        if hook in ("context-reads-gate.sh", "context-reads-record.sh"):
+            assert warn not in o.err + n.err, f"{hook} {rel}: a Read hook prints the first-agent warning"
         else:
             assert warn in o.err, f"{hook} {rel}: the old hook no longer prints the warning, so this test has nothing to pin"
         if leaves_early:
             assert n.err == "" and n.launches == 0, f"{hook} {rel}: expected a silent early exit, got {n.err!r}"
         else:
             assert n.err == o.err, f"{hook} {rel}: stderr changed on a path that goes on"
-    # A session no agent is bound to: the gate names no agent to context-reads.py, whose own loader then prints the notice.
+    # A session no agent is bound to: neither Read hook names an agent to context-reads.py, whose own loader then prints its notice.
     unbound = dump(envelope("Read", {"file_path": f"{new.root}/core/config/c.md"}, sid="0f8fad5b-d9cb-469f-a165-70867728950e"))
-    calls = new.run("context-reads-gate.sh", unbound).calls
-    assert len(calls) == 1 and calls[0].endswith(" AGENT="), f"an unbound session was handed an agent: {calls!r}"
+    for hook in ("context-reads-gate.sh", "context-reads-record.sh"):
+        calls = new.run(hook, unbound).calls
+        assert len(calls) == 1 and calls[0].endswith(" AGENT="), f"{hook}: an unbound session was handed an agent: {calls!r}"

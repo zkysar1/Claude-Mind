@@ -491,8 +491,9 @@ def test_main_local_lane_lands_under_a_key_that_names_the_box(box, monkeypatch, 
     (archive_key,) = cold.uploads
     assert re.fullmatch(r"cust/env/cold-snapshots/local/box-a/\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d/machine-local\.tar\.gz",
                         archive_key), archive_key
-    (receipt_key,) = cold.puts
-    assert receipt_key == archive_key.rsplit("/", 1)[0] + "/receipt.json"
+    stamp_dir = archive_key.rsplit("/", 1)[0]
+    assert set(cold.puts) == {stamp_dir + "/" + n for n in ("started.json", "receipt.json", "verified.json")}
+    receipt_key = stamp_dir + "/receipt.json"
     assert result["archive_key"] == archive_key and result["receipt_key"] == receipt_key
     members = _members(cold.uploads[archive_key])
     assert set(members) == ML_ALPHA
@@ -509,6 +510,20 @@ def test_main_local_lane_lands_under_a_key_that_names_the_box(box, monkeypatch, 
         "the restore note says the file belongs to the named box and the named agents")
     assert "world-meta" not in json.dumps(receipt["restore"])
     assert "machine-local" in receipt["why"]
+
+
+def test_a_run_whose_archive_does_not_verify_leaves_no_verified_marker(box, monkeypatch, capsys):
+    """Research desk, 2026-12-12: the prune kept failed snapshots and deleted good ones,
+    because nothing in the listing told them apart. A run that does not verify must
+    leave started.json and no verified.json."""
+    class _Short(_Cold):
+        def head_object(self, Bucket, Key):
+            return {"ContentLength": len(self.uploads[Key]) - 1}
+    cold = _Short()
+    rc, result, err = _run_main(monkeypatch, capsys, "--local-only", cold=cold)
+    assert rc == 1 and result["verdict"] == "size-mismatch"
+    names = {k.rsplit("/", 1)[-1] for k in cold.puts}
+    assert names == {"started.json", "receipt.json"}
 
 
 def test_main_local_lane_on_a_box_that_runs_nothing_uploads_nothing(box, monkeypatch, capsys):

@@ -23,6 +23,9 @@ read as "safe" has to be shown able to fire):
        dropping the arrival.
   6. A worker Body never runs it; a held lock skips it; a stale lock does not.
   7. The batch is ONE backend write; the goal index is read only when needed.
+  8. A row to defer is logged on a box whose backend refuses paths outside its roots
+       (own-cloud), and the pass completes.
+        control: in the same pass the index append still goes through that backend.
 """
 from __future__ import annotations
 
@@ -304,6 +307,39 @@ def test_an_unrecoverable_arrival_is_deferred_and_named_not_dropped_silently(env
     assert any("deferred 1" in ln for ln in lines), lines
     assert any("exp-chat-no-front-matter" in ln and "unrecoverable" in ln for ln in lines), lines
     assert (env.repo / "core/logs/experience-reconcile-defer-alpha.jsonl").is_file()
+
+
+def test_a_row_to_defer_is_logged_where_the_backend_refuses_paths_outside_its_roots(env, monkeypatch):
+    """core/logs is box-local. The own-cloud backend raises for a lock or a write under no
+    configured root (OwnCloudBackend._rel), and until 2026-12-17 the defer row went through
+    it: every pass with a row to defer ended rc 2 with the watermark standing still, on
+    every claim holder (g-115-16008)."""
+    import _fileops
+    from storage_backend import LocalBackend
+
+    class RefusesOutsideItsRoots(LocalBackend):
+        def _governed(self, path):
+            if (env.repo / "agents") not in Path(path).parents:
+                raise ValueError(f"{path} is not under any configured root")
+
+        def acquire_lock(self, lock_path, *args, **kwargs):
+            self._governed(lock_path)
+            return super().acquire_lock(lock_path, *args, **kwargs)
+
+        def append_jsonl_record(self, path, record):
+            self._governed(path)
+            return super().append_jsonl_record(path, record)
+
+    backend = RefusesOutsideItsRoots()
+    monkeypatch.setattr(_fileops, "get_backend", lambda: backend)
+    env.seed()
+    env.md("alpha", "exp-chat-no-front-matter", front=False)
+    env.arrive("alpha", "exp-g-999-01-relayed")   # CONTROL: the index append goes through that backend
+    rc, lines = env.run()
+    assert rc == 0, lines
+    assert env.ids("alpha") == ["exp-g-999-01-relayed"] and env.wmval() == env.head()
+    logged = _rows(env.repo / "core/logs/experience-reconcile-defer-alpha.jsonl")
+    assert [r["id"] for r in logged] == ["exp-chat-no-front-matter"], logged
 
 
 # --------------------------------------------------------------------------

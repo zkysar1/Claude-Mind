@@ -258,37 +258,47 @@ def test_receipted_dir_stays(tmp_path, monkeypatch):
     assert "receipted" not in [c["name"] for c in cands]
 
 
+# Both record sets readable, so a stub reaches the per-item guards instead of the refusal for an
+# unreadable set. Each stubbed test also lists an old, free control item that must stay a candidate,
+# so its assertion fails if the guard it is named for is removed.
+LOOKUPS_OK = {"cited_lookup": "ok", "tracked_lookup": "ok"}
+FREE_FILE = {"name": "free.txt", "kind": "file", "cited": False, "why_pending": "undecided"}
+
+
 def test_cited_item_stays(tmp_path, monkeypatch):
     # build_pending marks cited items; select_candidates skips cited.
     env = Env(tmp_path, monkeypatch)
     env.make_file("cited.txt", days_old=10)
+    env.make_file("free.txt", days_old=10)
     monkeypatch.setattr(TOA.temp_decisions, "build_pending",
                         lambda *a, **k: ([{"name": "cited.txt", "kind": "file", "cited": True,
-                                           "why_pending": "undecided"}], {}))
+                                           "why_pending": "undecided"}, FREE_FILE], LOOKUPS_OK))
     cands, _ = TOA.select_candidates(env.adir, now=NOW, min_age_days=7.0)
-    assert [c["name"] for c in cands] == []
+    assert [c["name"] for c in cands] == ["free.txt"]
 
 
 def test_dirty_git_dir_stays(tmp_path, monkeypatch):
     env = Env(tmp_path, monkeypatch)
     env.make_dir("gitdir", days_old=10)
+    env.make_file("free.txt", days_old=10)
     monkeypatch.setattr(TOA.temp_decisions, "build_pending",
                         lambda *a, **k: ([{"name": "gitdir", "kind": "dir", "cited": False,
                                            "git": {"unpushed": False, "dirty": True},
-                                           "why_pending": "undecided"}], {}))
+                                           "why_pending": "undecided"}, FREE_FILE], LOOKUPS_OK))
     cands, _ = TOA.select_candidates(env.adir, now=NOW, min_age_days=7.0)
-    assert [c["name"] for c in cands] == []
+    assert [c["name"] for c in cands] == ["free.txt"]
 
 
 def test_unpushed_git_dir_stays(tmp_path, monkeypatch):
     env = Env(tmp_path, monkeypatch)
     env.make_dir("gitdir", days_old=10)
+    env.make_file("free.txt", days_old=10)
     monkeypatch.setattr(TOA.temp_decisions, "build_pending",
                         lambda *a, **k: ([{"name": "gitdir", "kind": "dir", "cited": False,
                                            "git": {"unpushed": True, "dirty": False},
-                                           "why_pending": "undecided"}], {}))
+                                           "why_pending": "undecided"}, FREE_FILE], LOOKUPS_OK))
     cands, _ = TOA.select_candidates(env.adir, now=NOW, min_age_days=7.0)
-    assert [c["name"] for c in cands] == []
+    assert [c["name"] for c in cands] == ["free.txt"]
 
 
 def test_held_item_stays(tmp_path, monkeypatch):
@@ -453,3 +463,80 @@ def test_take_lock_mutual_exclusion(tmp_path):
     assert held is not None and held["held_for_s"] is not None   # second is refused
     lock.unlink()                                    # release
     assert TOA.take_lock(lock, 60) is None          # taken again after release
+
+# -- regressions: a dry run writes nothing; unknown records and git work stay ----
+
+def test_dry_run_writes_no_archive_folder(tmp_path, monkeypatch):
+    # The docstring promises a dry run changes nothing: no archive folder, no
+    # receipt, no copies of the candidates.
+    env = Env(tmp_path, monkeypatch)
+    env.make_file("old.txt", days_old=10)
+    env.make_dir("olddir", days_old=10, files=("a.txt", "b.txt"))
+    _force_orphan(monkeypatch)
+    rec = TOA.run_agent("alpha", env.adir, apply=False, min_age_days=7.0, cap_gib=2.0,
+                        now=NOW, deadline=None, clock=time.monotonic, archive_root=env.archive)
+    assert sorted(m["name"] for m in rec["moved"]) == ["old.txt", "olddir"]
+    assert all(m["outcome"] == "would-move" for m in rec["moved"])
+    assert not env.archive.exists()
+    assert (env.temp / "old.txt").exists() and (env.temp / "olddir" / "a.txt").exists()
+
+
+def test_unknown_cited_set_moves_nothing(tmp_path, monkeypatch):
+    # cited_index() returns None when the citation scan fails: then no item can
+    # be shown uncited, so nothing is a candidate (lane R refuses the same way).
+    import temp_decisions as td
+    env = Env(tmp_path, monkeypatch)
+    env.make_file("old.txt", days_old=10)
+    monkeypatch.setattr(td, "cited_index", lambda: None)
+    cands, summary = TOA.select_candidates(env.adir, now=NOW, min_age_days=7.0)
+    assert cands == [] and "cited" in summary.get("skipped", "")
+
+
+def test_unreadable_tracked_set_moves_nothing(tmp_path, monkeypatch):
+    # tracked_names() returns None when git cannot say which files it tracks: a
+    # git-tracked file would then read as pending, so nothing is a candidate.
+    import temp_decisions as td
+    env = Env(tmp_path, monkeypatch)
+    env.make_file("old.txt", days_old=10)
+    monkeypatch.setattr(td, "tracked_names", lambda temp_dir: None)
+    cands, summary = TOA.select_candidates(env.adir, now=NOW, min_age_days=7.0)
+    assert cands == [] and "tracked" in summary.get("skipped", "")
+
+
+GITC = ["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false"]
+
+
+def _git(cwd, *args):
+    import subprocess
+    subprocess.run(["git", *GITC, *args], cwd=str(cwd), check=True, capture_output=True, text=True)
+
+
+def _pushed_clone(origin, dest, name):
+    """A clone of `origin` at `dest` whose one commit is pushed: clean, nothing to lose."""
+    _git(dest.parent, "clone", str(origin), dest.name)
+    (dest / "f.txt").write_text(name, encoding="utf-8")
+    _git(dest, "add", "f.txt")
+    _git(dest, "commit", "-m", name)
+    _git(dest, "push", "origin", "HEAD")
+
+
+@pytest.mark.skipif(__import__("shutil").which("git") is None, reason="git is not installed")
+def test_untracked_stashed_detached_and_nested_git_work_stays(tmp_path, monkeypatch):
+    env = Env(tmp_path, monkeypatch)
+    origin = tmp_path / "origin.git"
+    _git(tmp_path, "init", "--bare", str(origin))
+    for name in ("pushed", "untracked", "stashed", "detached"):
+        _pushed_clone(origin, env.temp / name, name)
+    (env.temp / "untracked" / "new-notes.md").write_text("never added", encoding="utf-8")
+    (env.temp / "stashed" / "f.txt").write_text("work in progress", encoding="utf-8")
+    _git(env.temp / "stashed", "stash")
+    _git(env.temp / "detached", "checkout", "--detach")
+    (env.temp / "detached" / "f.txt").write_text("on no branch", encoding="utf-8")
+    _git(env.temp / "detached", "commit", "-am", "detached work")
+    (env.temp / "nested").mkdir()
+    _pushed_clone(origin, env.temp / "nested" / "repo", "nested")
+    (env.temp / "nested" / "repo" / "new-notes.md").write_text("never added", encoding="utf-8")
+    for name in ("pushed", "untracked", "stashed", "detached", "nested"):
+        set_age(env.temp / name, 10)
+    cands, _ = TOA.select_candidates(env.adir, now=NOW, min_age_days=7.0)
+    assert [c["name"] for c in cands] == ["pushed"]

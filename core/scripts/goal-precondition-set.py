@@ -99,6 +99,7 @@ sys.path.insert(0, str(SCRIPTS))
 from _runtime_bash import bash_cmd  # noqa: E402  (guard-580/581: never bare "bash")
 import predicate as _predicate  # noqa: E402  (owns the predicate types and the evaluator)
 from gates import stored_waits as _wait_hygiene  # noqa: E402  (: the stamp, the retire rule, the cap)
+from gates import net_backoff as _net_backoff  # noqa: E402  (: the time-net backoff ladder)
 from _dt import parse_naive_iso  # noqa: E402
 
 
@@ -123,6 +124,7 @@ RC_WRITE_FAILED = 6
 RC_VERIFY_FAILED = 7
 RC_CAP = 8
 RC_CONCURRENT_MODIFICATION = 9
+RC_NET_BACKOFF = 10
 
 # Where a goal that holds no verification (null or absent) starts from ().
 NO_VERIFICATION = {"outcomes": [], "checks": [], "preconditions": []}
@@ -169,13 +171,15 @@ def stamp_hold_start(row: dict, verification: dict, entry: dict, now: str) -> di
 
 
 def same_wait(stored: dict, given: dict) -> bool:
-    """Is `given` the stored wait, apart from the stamps it does not restate?
+    """Is `given` the stored wait, apart from the marks it does not restate?
 
-    Two stamps are the writer's marks, never content: `stored_at` (g-353-13715), which a
-    caller never supplies, and `held_since` (g-115-15099), which a caller may."""
+    Three marks are the writer's, never content: `stored_at` (g-353-13715) and
+    `unmet_at_store` (g-378-18900), which a caller never supplies, and `held_since`
+    (g-115-15099), which a caller may."""
     key = _sgr.WAIT_STAMP_FIELD
-    return (_without_stamp({k: v for k, v in stored.items() if k != key})
-            == _without_stamp({k: v for k, v in given.items() if k != key})
+    unmet_key = _wait_hygiene.UNMET_AT_STORE
+    return (_without_stamp({k: v for k, v in stored.items() if k not in (key, unmet_key)})
+            == _without_stamp({k: v for k, v in given.items() if k not in (key, unmet_key)})
             and given.get(key) in (None, stored.get(key)))
 
 
@@ -225,14 +229,19 @@ def verify_post(pre: dict, post, entry: dict) -> "list[str]":
 # --- stored waits: the stamp, the refresh and the retire () ---------------
 
 def _without_stamp(entry: dict) -> dict:
-    """The entry as a caller gave it: stored_at is this writer's own mark, never the caller's."""
-    return {k: v for k, v in entry.items() if k != _wait_hygiene.STAMP}
+    """The entry as a caller gave it: the writer's own marks, never the caller's.
+
+    stored_at (g-353-13715) and unmet_at_store (g-378-18900) are both writer marks."""
+    return {k: v for k, v in entry.items()
+            if k not in (_wait_hygiene.STAMP, _wait_hygiene.UNMET_AT_STORE)}
 
 
 def plan_store(verification: dict, entry: dict, now: str, claimed_at=None) -> "tuple[dict, str]":
     """merge_entry for a STORE: the new verification and the action taken.
 
-    The entry goes in stamped stored_at=now, the mark gates/stored_waits.py retires by. Actions:
+    The entry goes in stamped stored_at=now, the mark gates/stored_waits.py retires by. The
+    writer's `unmet_at_store` mark (g-378-18900) rides along on the stored entry: it is
+    stripped for the content comparison (`given`) but never from what is stored. Actions:
     added; replaced (same id, different content); unchanged (stored as given: nothing is
     written, and an entry with no stamp, one stored before the stamp existed or filed with the
     goal, stays exactly as it is); refreshed (stored as given but stamped before the goal's
@@ -246,9 +255,9 @@ def plan_store(verification: dict, entry: dict, now: str, claimed_at=None) -> "t
             same = _without_stamp(cur) == given
             if same and not _wait_hygiene.is_spent(cur, claimed_at):
                 return copy.deepcopy(verification), "unchanged"
-            new, _ = merge_entry(verification, _wait_hygiene.stamp(given, now))
+            new, _ = merge_entry(verification, _wait_hygiene.stamp(entry, now))
             return new, ("refreshed" if same else "replaced")
-    new, _ = merge_entry(verification, _wait_hygiene.stamp(given, now))
+    new, _ = merge_entry(verification, _wait_hygiene.stamp(entry, now))
     return new, "added"
 
 
@@ -303,8 +312,13 @@ def _verification_of(goal_id: str, source: str):
     return _goal_state(goal_id, source)[0]
 
 
-def _write(goal_id: str, source: str, verification: dict, force_defer: "str | None" = None):
+def _write(goal_id: str, source: str, verification: dict, force_defer: "str | None" = None,
+           net_backoff: "str | None" = None):
     override = ["--force-defer", force_defer] if force_defer else []
+    if net_backoff:
+        # The daemon runs the same net-backoff gate (Layer 0g) and lifts it only on its
+        # own header, so the override has to ride the write as well.
+        override += ["--override-net-backoff", net_backoff]
     return _gfa._run(bash_cmd(SCRIPTS / "aspirations-update-goal.sh", "--source", source, *override,
                               goal_id, "verification", "--value-stdin"),
                      input=json.dumps(verification, ensure_ascii=False))
@@ -510,12 +524,18 @@ def main(argv=None) -> int:
                          "and why no Body of this goal has to run the merge")
     ap.add_argument("--override-undefined-tag", metavar="WHY",
                     help="override the board-tag refusal: one line saying why a post will carry the tag")
+    ap.add_argument("--override-net-backoff", metavar="WHY",
+                    help="override the time-net backoff refusal (g-378-18928): one line saying "
+                         "why this clock IS the real gate for this goal")
     a = ap.parse_args(argv)
     if a.force_defer is not None and (not a.force_defer.strip() or "\n" in a.force_defer):
         _die(RC_USAGE, "--force-defer needs one line saying who lands the pull request and why")
     if a.override_undefined_tag is not None and (not a.override_undefined_tag.strip()
                                                  or "\n" in a.override_undefined_tag):
         _die(RC_USAGE, "--override-undefined-tag needs one line saying why a post will carry the tag")
+    if a.override_net_backoff is not None and (not a.override_net_backoff.strip()
+                                               or "\n" in a.override_net_backoff):
+        _die(RC_USAGE, "--override-net-backoff needs one line saying why this clock is the real gate")
     if a.retire_id:
         return _retire(a)
 
@@ -560,11 +580,31 @@ def main(argv=None) -> int:
     waits = base.get("preconditions")
     held = next((w for w in (waits if isinstance(waits, list) else [])
                  if isinstance(w, dict) and w.get("id") == entry["id"]), None)
+    stale_mark = False
     if held is not None and same_wait(held, entry):
         entry = held
+        if ev["passed"] and _wait_hygiene.UNMET_AT_STORE in held:
+            # The held wait was UNMET when it was first stored and passes now: the old
+            # mark would keep giving the goal the short recheck floor though the wait is
+            # no longer a gate. Drop it, as a first store of a passing wait never sets it.
+            entry = {k: v for k, v in held.items() if k != _wait_hygiene.UNMET_AT_STORE}
+            stale_mark = True
     else:
         entry = stamp_hold_start(row, base, entry, now)
+        if not ev["passed"]:
+            # : this wait was UNMET at store time — a real gate. Mark it so
+            # the recheck sweep gives the goal a short floor instead of --max-age-hours
+            # when the gate opens minutes later. A wait that already passes is NOT
+            # marked: it is not a gate, and only the age floor holds the goal, so it
+            # must keep the full floor.
+            entry = dict(entry)
+            entry[_wait_hygiene.UNMET_AT_STORE] = True
     new, action = plan_store(base, entry, now, claimed_at)
+    if stale_mark and action == "unchanged":
+        # plan_store compares without the writer's marks, so a mark-only change reads
+        # as unchanged and would never be written. Store it as a refresh.
+        new, _ = merge_entry(base, _wait_hygiene.stamp(entry, now))
+        action = "refreshed"
     stored = _wait_hygiene.stamp(entry, now)
     if action != "unchanged" and a.force_defer is None:
         why = own_pr_wait_refusal(a.goal_id, a.source, entry)
@@ -583,6 +623,38 @@ def main(argv=None) -> int:
             print(cap["message"], file=sys.stderr)
             _die(RC_CAP, f"{a.goal_id}: the goal is at its stored-wait cap. NOTHING WAS WRITTEN.",
                  live=cap["live_old"], cap=cap["cap"])
+    # : a time safety net may not re-offer a goal inside its backoff. A goal handed
+    # back not-due repeatedly, with a stored wait that opens on a CLOCK (--safety-after inside a
+    # command, or an after_time with no event behind it), re-offers on the clock, not on the
+    # event; the selector's 12 h hold does not bound it because wait_anchors reads after_time.
+    # anchor and --after, not --safety-after, so any anchor at or after the release LIFTS the
+    # hold. gates/net_backoff.py bounds the net itself: the newest not-due hand-back + a ladder
+    # (24/48/96 h by hand-back count since the last progress entry). A recurring goal's interval
+    # IS its gate, so it is exempt. An override names why the clock IS the real gate.
+    if action != "unchanged":
+        verdict = _net_backoff.evaluate_net_backoff(
+            entry, row.get("release_negatives"),
+            recurring=bool(row.get("recurring")), goal_id=a.goal_id)
+        if verdict["refuse"]:
+            decision = "override" if a.override_net_backoff is not None else "block"
+            try:  # the same gate-firings row a board-tag refusal leaves ()
+                import _gate_log
+                _gate_log.log("precondition-net-backoff", decision, caller="goal-precondition-set",
+                              payload=entry, trigger_matched=verdict["earliest_net_label"],
+                              override_reason=a.override_net_backoff if decision == "override" else None,
+                              extra={"goal_id": a.goal_id, "layer": "client"})
+            except Exception:
+                pass
+            if decision == "override":
+                print(f"NOTE: net backoff overridden ({a.override_net_backoff}); storing the "
+                      f"wait whose earliest clock {verdict['earliest_net']} is inside the "
+                      f"{verdict['required_hours']:g} h backoff.", file=sys.stderr)
+            else:
+                print(verdict["message"], file=sys.stderr)
+                _die(RC_NET_BACKOFF, f"{a.goal_id}: the stored wait opens inside the goal's "
+                                     "net backoff. NOTHING WAS WRITTEN.",
+                     required_hours=verdict["required_hours"],
+                     minimum_net=verdict["minimum_net"])
     if action != "unchanged":
         decision, detail = board_tag_verdict(entry)
         if decision == "block" and a.override_undefined_tag is not None:
@@ -616,7 +688,7 @@ def main(argv=None) -> int:
     if _verification_of(a.goal_id, a.source) != pre:
         _die(RC_CONCURRENT_MODIFICATION, f"verification on {a.goal_id} changed since it was read. "
                                          "NOTHING WAS WRITTEN; re-run to rebuild from the new value.")
-    res = _write(a.goal_id, a.source, new, a.force_defer)
+    res = _write(a.goal_id, a.source, new, a.force_defer, a.override_net_backoff)
     if res.returncode != 0:
         _die(RC_WRITE_FAILED, f"aspirations-update-goal.sh rc={res.returncode}: "
                               f"{(res.stderr or res.stdout or '').strip()[:600]}")

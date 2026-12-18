@@ -86,6 +86,42 @@ def test_undeclared_origin_is_refused_and_the_url_is_never_printed(tmp_path):
     assert "example.com" not in msg and "acme/mind" not in msg
 
 
+
+# --- git pushes to the push URL, so the push URL is what is checked -------------
+# A remote with remote.origin.pushurl set fetches from one store and pushes to
+# another. Reproduced 2026-12-13 (RSI research desk): reading the fetch URL passed a
+# box that pushes to a mirror, and refused one that pushes to the primary.
+
+def _split_origin(tmp_path, fetch, pushes):
+    repo = _repo_with_origin(tmp_path, fetch)
+    for url in pushes:
+        _git(repo, "config", "--add", "remote.origin.pushurl", url)
+    return repo
+
+
+def test_push_to_a_mirror_is_refused_even_when_fetch_reads_the_primary(tmp_path):
+    reg = _registry(tmp_path, [PRIMARY])
+    repo = _split_origin(tmp_path, PRIMARY, ["mirror:/srv/bulk/mind.git"])
+    rc, msg = gpr.check(repo, "test-env", reg)
+    assert rc == 1, msg
+
+
+def test_push_to_the_primary_passes_even_when_fetch_reads_a_mirror(tmp_path):
+    reg = _registry(tmp_path, [PRIMARY])
+    repo = _split_origin(tmp_path, "mirror:/srv/bulk/mind.git", [PRIMARY])
+    rc, msg = gpr.check(repo, "test-env", reg)
+    assert rc == 0, msg
+
+
+def test_one_push_url_reaching_the_primary_is_enough(tmp_path):
+    """git pushes to every pushurl in turn, so the primary gets the ref when any one is it."""
+    reg = _registry(tmp_path, [PRIMARY])
+    repo = _split_origin(tmp_path, "mirror:/srv/bulk/mind.git",
+                         ["mirror:/srv/bulk/mind.git", "ssh://acme-store/srv/bulk/mind"])
+    rc, msg = gpr.check(repo, "test-env", reg)
+    assert rc == 0, msg
+
+
 @pytest.mark.parametrize("env_id, urls, origin", [
     ("", [PRIMARY], PRIMARY),          # no ENVIRONMENT_ID on the box
     ("other-env", [PRIMARY], PRIMARY),  # no registry entry for it

@@ -161,7 +161,8 @@ def _binding_resolved_dir(project_root: Path) -> Path:
 def _mark_binding_resolved(sid: str, project_root: Path, agent: str = "") -> None:
     """Record that this SID resolved to an agent at least once this session.
 
-    A zero-byte memo at `core/logs/bash-inject-resolved/<sid>`. Its presence
+    A memo at `core/logs/bash-inject-resolved/<sid>` that holds the agent's
+    name (a zero-byte file before g-115-1146). Its presence
     lets a SUBSEQUENT miss distinguish "binding was never there"
     (first Bash before /start — expected, low-signal) from
     "binding-yaml-mid-session-disappeared" (the canonical g-115-1146 bug:
@@ -175,7 +176,23 @@ def _mark_binding_resolved(sid: str, project_root: Path, agent: str = "") -> Non
         # Store the resolved agent NAME (was a zero-byte touch) so a later
         # transient resolve failure can fail SAFE -- reuse this SID's bound agent
         # instead of fail-open to the first agent ( cross-agent hazard).
-        (d / sid).write_text(agent or "", encoding="utf-8")
+        # A memo that already holds this name is written over in place, never
+        # emptied first: calls of one session run side by side, and a sibling
+        # that reads the memo empty at that moment has no name for exactly
+        # that fail-safe (). Only another name is emptied first.
+        # Opened to read as well, and in binary: the read is what tells a memo
+        # that needs no emptying, and what it compares is what is on disk. One
+        # byte more than the name is read, so that a longer memo that starts
+        # with the name is not taken for it.
+        data = (agent or "").encode("utf-8")
+        fd = os.open(str(d / sid), os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o666)
+        try:
+            if os.read(fd, len(data) + 1) not in (b"", data):
+                os.ftruncate(fd, 0)
+            os.lseek(fd, 0, 0)
+            os.write(fd, data)
+        finally:
+            os.close(fd)
     except Exception:
         pass
 

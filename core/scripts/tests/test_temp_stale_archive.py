@@ -664,3 +664,56 @@ def test_the_decision_log_treats_a_move_as_the_item_leaving():
     assert TD.current_decisions(rows) == {}
     rows.append({"item": "x.md", "decision": "discard"})
     assert TD.current_decisions(rows)["x.md"]["decision"] == "discard"
+
+
+@pytest.mark.skipif(not HAS_GIT, reason="git is not installed")
+def test_untracked_stashed_and_detached_git_work_stays(box, capsys, tmp_path):
+    # A rename loses no git data, but the review's rule is that git work stays where its owner left
+    # it. Work that is not a changed tracked file or a branch commit counts too: a new file never
+    # added, a stash, and a commit on a detached HEAD.
+    t = box.temp()
+    origin = tmp_path / "origin.git"
+    _git(tmp_path, "init", "--bare", str(origin))
+    for name in ("pushed", "untracked", "stashed", "detached"):
+        (t / name).mkdir()
+        _git(t / name, "clone", str(origin), "repo")
+        repo = t / name / "repo"
+        (repo / "f.txt").write_text(name, encoding="utf-8")
+        _git(repo, "add", "f.txt")
+        _git(repo, "commit", "-m", name)
+        _git(repo, "push", "origin", "HEAD")
+    (t / "untracked" / "repo" / "new-notes.md").write_text("never added", encoding="utf-8")
+    (t / "stashed" / "repo" / "f.txt").write_text("work in progress", encoding="utf-8")
+    _git(t / "stashed" / "repo", "stash")
+    _git(t / "detached" / "repo", "checkout", "--detach")
+    (t / "detached" / "repo" / "f.txt").write_text("on no branch", encoding="utf-8")
+    _git(t / "detached" / "repo", "commit", "-am", "detached work")
+    for n in ("pushed", "untracked", "stashed", "detached"):
+        _age(t / n)
+    rc, doc = _run(box, capsys, "--apply")
+    assert rc == 0
+    assert _verdicts(doc) == {"pushed": "move", "untracked": "keep-git", "stashed": "keep-git",
+                              "detached": "keep-git"}
+    assert all((t / n / "repo" / "f.txt").is_file() for n in ("untracked", "stashed", "detached"))
+
+
+def test_git_hold_subtracts_commits_the_project_holds(tmp_path):
+    # A commit on no remote-tracking branch is git work, unless the project itself holds it
+    # (main() passes primary_refs() as `held`): then losing the clone loses nothing.
+    origin = tmp_path / "origin.git"
+    _git(tmp_path, "init", "--bare", str(origin))
+    item = tmp_path / "item"
+    item.mkdir()
+    _git(item, "clone", str(origin), "repo")
+    repo = item / "repo"
+    (repo / "f.txt").write_text("x", encoding="utf-8")
+    _git(repo, "add", "f.txt")
+    _git(repo, "commit", "-m", "x")
+    _git(repo, "push", "origin", "HEAD")
+    _git(repo, "checkout", "--detach")
+    (repo / "f.txt").write_text("on no branch", encoding="utf-8")
+    _git(repo, "commit", "-am", "detached work")
+    sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(repo), check=True,
+                         capture_output=True, text=True).stdout.strip()
+    assert TSA.git_hold(str(item), ["repo"]) is not None
+    assert TSA.git_hold(str(item), ["repo"], held=[sha]) is None

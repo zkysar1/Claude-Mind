@@ -171,7 +171,11 @@ if [[ ! -d "$REPO" ]]; then
   exit 1
 fi
 
-if [[ ! -d "$REPO/.git" ]]; then
+# -e, not -d: a linked git WORKTREE has a .git FILE (gitdir pointer). With -d a
+# chat stop in a worktree skipped its commit here and exited 0, which
+# stop-closeout.py read as "nothing left to commit" while the edits sat
+# uncommitted (RSI desk, 2026-12-16; same shape as seed-verify.sh check 4).
+if [[ ! -e "$REPO/.git" ]]; then
   # Soft-skip when the repo isn't a git work tree (Phase 2.2 packaging
   # cleanup, 2026-05-17). The framework is designed to function without
   # git — only the iteration audit trail, pre-commit gates, post-commit

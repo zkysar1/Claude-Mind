@@ -327,7 +327,7 @@ def test_what_the_open_projects_lean_on_is_listed(cli, world, monkeypatch, capsy
 def test_the_settings_are_read_from_the_shipped_file_and_can_be_changed(cli, monkeypatch):
     with open(SCRIPTS.parent / "config" / "aspirations.yaml", encoding="utf-8") as fh:
         shipped = safe_load(fh)["plan_check"]
-    assert shipped == {"enabled": True, "scopes": ["project", "initiative"], "min_shared_words": 2, "min_share": 0.34}
+    assert shipped == {"enabled": True, "enforce": False, "scopes": ["project", "initiative"], "min_shared_words": 2, "min_share": 0.34}
     import _config_overlay
     monkeypatch.setattr(_config_overlay, "merged_config", lambda name: {"plan_check": {"scopes": ["initiative"], "min_share": None}})
     got = cli._config()

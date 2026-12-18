@@ -49,6 +49,22 @@ to one already run in the same turn with a pointer to the earlier result, and th
 keeps the turn, so goal 2 onward would never spawn. Pinned by
 `core/scripts/tests/test_aspirations_driver_distinct_batches.py`.
 
+### On Zak Code: the critic and the judge run in the hook
+
+The critic and the judge read files and write one file; they call no tool. So when a Zak Code server
+serves the workspace (a `.served` marker at its root, touched within the last 120 s, naming the
+server's `url`), the driver does not ask the parent to spawn them. It sends each one's text, with
+the files inlined, to the server's `POST /complete` with a JSON schema (critic: `{topic, facts}`;
+judge: `{score 1-5, pass, issues}`), writes `findings.json` / `verdict.json` from the answer (the
+verdict tagged `"_via": "complete"`, so the journal tells the two judges apart), and goes straight on
+in the same hook call. The parent's turns per attempt drop from three to one: it spawns only the
+research. The calls share a 25 s budget inside the Stop hook's 60 s timeout, and a call starts only
+with 8 s of it left. No marker, a stale one, a failed call or too little time left: the driver asks
+for the spawn exactly as before. `ZAKCODE_AUTH_TOKEN`, when set, goes as the bearer token; optional
+`critic_model` / `judge_model` in `driver-state.json` pick each call's model, so the judge's call can
+later point at a scorer of our own without touching the critic. Pinned by
+`core/scripts/tests/test_aspirations_driver_complete.py`.
+
 ## The boundary (claude-code ↔ the Mind framework)
 
 - **Substrate (the harness):** emits the hook/tool/lifecycle **contracts** (the seams). It records and

@@ -1025,8 +1025,8 @@ def _apply_registry_defaults(root: Path) -> None:
             _warn_registry_unresolved(
                 env_id, reg_file, "the registry file does not exist")
             return
-        import yaml  # lazy — mirrors the daemon's local import
-        data = yaml.safe_load(reg_file.read_text(encoding="utf-8")) or {}
+        from _yaml_load import safe_load as _safe_load  # lazy — libyaml first, pure-Python on refusal
+        data = _safe_load(reg_file.read_text(encoding="utf-8")) or {}
     except Exception as e:
         # Absent/unreadable/malformed registry: the daemon raises here, we must
         # not. Guarded INSIDE the function rather than relying on the caller's

@@ -204,14 +204,14 @@ def test_as_of_dt_or_raise_rejects_malformed():
 
 def _seed_rb_falsification(tmp_path):
     """OLD (closed, retired) + NEW (open, active) version of a logical lesson,
-    plus an unrelated current record. category match: 'npc-intelligence'."""
+    plus an unrelated current record. category match: 'widget-intelligence'."""
     p = tmp_path / "reasoning-bank.jsonl"
     _seed_jsonl(p, [
-        _rb("rb-old", "npc-intelligence", status="retired",
+        _rb("rb-old", "widget-intelligence", status="retired",
             valid_from="2026-06-01T00:00:00", valid_to=_TCUT, created="2026-06-01T00:00:00"),
-        _rb("rb-new", "npc-intelligence", status="active",
+        _rb("rb-new", "widget-intelligence", status="active",
             valid_from=_TCUT, valid_to=None, created=_TCUT),
-        _rb("rb-other", "npc-intelligence", status="active",
+        _rb("rb-other", "widget-intelligence", status="active",
             valid_from=None, valid_to=None, created="2026-05-01T00:00:00"),
     ])
     _retrieve.RB_PATH = p
@@ -220,7 +220,7 @@ def _seed_rb_falsification(tmp_path):
 
 def test_rb_as_of_t1_returns_old_closed_version(tmp_path):
     _seed_rb_falsification(tmp_path)
-    domain, _ = _retrieve.load_reasoning_bank(["npc-intelligence"], read_only=True, as_of=_T1)
+    domain, _ = _retrieve.load_reasoning_bank(["widget-intelligence"], read_only=True, as_of=_T1)
     ids = {r["id"] for r in domain}
     # OLD version (retired but valid at T1) surfaces; NEW (not yet valid) does not.
     assert "rb-old" in ids, ids
@@ -231,7 +231,7 @@ def test_rb_as_of_t1_returns_old_closed_version(tmp_path):
 
 def test_rb_as_of_t3_returns_new_open_version(tmp_path):
     _seed_rb_falsification(tmp_path)
-    domain, _ = _retrieve.load_reasoning_bank(["npc-intelligence"], read_only=True, as_of=_T3)
+    domain, _ = _retrieve.load_reasoning_bank(["widget-intelligence"], read_only=True, as_of=_T3)
     ids = {r["id"] for r in domain}
     assert "rb-new" in ids, ids
     assert "rb-old" not in ids, ids   # closed at 06-15, excluded at 06-20
@@ -241,7 +241,7 @@ def test_rb_as_of_status_agnostic(tmp_path):
     """A since-retired version that was valid at T MUST surface (the status
     filter is dropped on the as_of path — that is the whole point)."""
     _seed_rb_falsification(tmp_path)
-    domain, _ = _retrieve.load_reasoning_bank(["npc-intelligence"], read_only=True, as_of=_T1)
+    domain, _ = _retrieve.load_reasoning_bank(["widget-intelligence"], read_only=True, as_of=_T1)
     old = next(r for r in domain if r["id"] == "rb-old")
     assert old["status"] == "retired"   # retired, yet returned for as-of T1
 
@@ -249,7 +249,7 @@ def test_rb_as_of_status_agnostic(tmp_path):
 def test_rb_as_of_none_is_current_active_only(tmp_path):
     """Byte-compat: as_of=None returns only status==active (rb-old retired)."""
     _seed_rb_falsification(tmp_path)
-    domain, _ = _retrieve.load_reasoning_bank(["npc-intelligence"], read_only=True)
+    domain, _ = _retrieve.load_reasoning_bank(["widget-intelligence"], read_only=True)
     ids = {r["id"] for r in domain}
     assert ids == {"rb-new", "rb-other"}, ids   # rb-old excluded (retired)
 
@@ -262,7 +262,7 @@ def test_rb_as_of_never_bumps_counters(tmp_path, monkeypatch):
     monkeypatch.setattr(_retrieve, "_locked_bump_jsonl",
                         lambda *a, **k: calls.append(a))
     # as_of read with read_only=False: must NOT bump (historical/observational).
-    _retrieve.load_reasoning_bank(["npc-intelligence"], read_only=False, as_of=_T1)
+    _retrieve.load_reasoning_bank(["widget-intelligence"], read_only=False, as_of=_T1)
     assert calls == [], "as_of read bumped retrieval counters"
 
 
@@ -273,14 +273,14 @@ def test_rb_current_read_does_bump(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(_retrieve, "_locked_bump_jsonl",
                         lambda *a, **k: calls.append(a))
-    _retrieve.load_reasoning_bank(["npc-intelligence"], read_only=False)
+    _retrieve.load_reasoning_bank(["widget-intelligence"], read_only=False)
     assert len(calls) == 1, "current-version read should bump once"
 
 
 def test_rb_as_of_malformed_raises(tmp_path):
     _seed_rb_falsification(tmp_path)
     with pytest.raises(ValueError):
-        _retrieve.load_reasoning_bank(["npc-intelligence"], read_only=True, as_of="not-a-date")
+        _retrieve.load_reasoning_bank(["widget-intelligence"], read_only=True, as_of="not-a-date")
 
 
 # --- load_guardrails as_of parity -------------------------------------------

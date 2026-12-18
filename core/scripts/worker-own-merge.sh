@@ -15,6 +15,12 @@
 # the reducer's merge drivers handle. Framework code (core/**, .claude/**) is
 # the resolution target.
 #
+# The slot can also hold a commit this checkout lacks (another seat pushed onto it, or HEAD
+# was moved back). The slot only ever advances, so HEAD can never be pushed over it: start
+# first merges the slot's own tip into HEAD (a FOLD), then merges origin/main. A fold that
+# conflicts stops at RESOLVE like any other; continue commits it and goes on to origin/main
+# in the same call, so continue can itself exit 2 ().
+#
 # Usage:
 #   bash core/scripts/worker-own-merge.sh start     # fetch, merge --no-commit origin/main
 #   bash core/scripts/worker-own-merge.sh continue   # after manual resolution, test + commit + push
@@ -36,7 +42,8 @@
 # Exit codes:
 #   0  success (CLEAN, DONE, or ABORT)
 #   1  error or refusal
-#   2  merge conflicts need resolution (RESOLVE)
+#   2  merge conflicts need resolution (RESOLVE). continue returns it too, when the fold
+#      is committed and origin/main then conflicts
 #   3  tests failed after resolution (TESTS-FAILED)
 #
 # Contract:
@@ -97,6 +104,9 @@ esac
 # for scoped marker check and scoped tests (avoids scanning hundreds of files
 # from a 400+ commit merge-base).
 OWN_MERGE_PATHS_FILE="$GITDIR/OWN_MERGE_PATHS"
+# Stage file: written beside it when the merge left open is a FOLD of the slot's own tip
+# ("fold <sha>"), so continue knows origin/main is still to come. Absent = the origin/main merge.
+OWN_MERGE_STAGE_FILE="$GITDIR/OWN_MERGE_STAGE"
 
 _merge_in_progress() {
   [ -f "$GITDIR/MERGE_HEAD" ]
@@ -140,7 +150,7 @@ _read_conflict_paths() {
 }
 
 _remove_conflict_paths_file() {
-  rm -f "$OWN_MERGE_PATHS_FILE" 2>/dev/null || true
+  rm -f "$OWN_MERGE_PATHS_FILE" "$OWN_MERGE_STAGE_FILE" 2>/dev/null || true
 }
 
 # --- Tree-lock gate () --------------------------------------------
@@ -181,6 +191,38 @@ _require_worker_context() {
     log "  own-merge requires both MIND_AGENT and MIND_SID."
     exit 1
   fi
+}
+
+# --- Row count before a fold () --------------------------------
+# The count iteration-push takes before its own merges (row-loss-guard.py, ;
+# guard-6539), taken before a fold: append-only ledger rows that are in HEAD, absent from the
+# merge result and absent from the common base. merge-tree is a dry run (no worktree, no
+# index) and prints the result tree even when the merge conflicts. Exits 1 on a counted loss;
+# a merge that cannot be counted is not stopped.
+_refuse_fold_on_row_loss() {  # $1 = the slot's tip
+  [ -f "$SCRIPT_DIR/row-loss-guard.py" ] || return 0
+  local head base tree out rc
+  head="$(git -C "$REPO" rev-parse HEAD 2>/dev/null)" || return 0
+  base="$(git -C "$REPO" merge-base "$head" "$1" 2>/dev/null)" || base=""
+  [ -n "$base" ] || return 0
+  tree="$(git -C "$REPO" merge-tree --write-tree --name-only "$head" "$1" 2>/dev/null | head -n 1)" || true
+  if [ -z "$tree" ] || [ "$(git -C "$REPO" rev-parse --verify -q "${tree}^{tree}" 2>/dev/null || true)" != "$tree" ]; then
+    log "row count skipped: merge-tree printed no tree id for the fold"
+    return 0
+  fi
+  out="$(python3 "$SCRIPT_DIR/row-loss-guard.py" --repo "$REPO" --head "$head" \
+          --merged-tree "$tree" --base "$base" 2>&1)" && rc=0 || rc=$?
+  if [ "$rc" -eq 3 ]; then
+    log "REFUSED — folding ${1:0:12} in would drop append-only ledger rows this checkout holds:"
+    printf '%s\n' "$out" | head -20 | while IFS= read -r line; do log "  $line"; done
+    log "  Nothing was merged. Post the merge-wedge escalation: the reducer lands the slot (g-378-18698)."
+    _treelock_release
+    exit 1
+  fi
+  if [ "$rc" -eq 4 ]; then
+    log "row-loss-guard: could not count (unreadable) — proceeding (g-378-18698)"
+  fi
+  return 0
 }
 
 # --- Network-bounded push (reusing iteration-push.sh's timeout pattern) -----
@@ -235,7 +277,7 @@ _do_start() {
 
   # Resolve carrier ref on origin to a SHA (guard-5768: the label is a name,
   # not a revision — resolve via ls-remote).
-  local wref carrier_sha head_sha
+  local wref carrier_sha head_sha fold_sha=""
   wref="$(_carrier_ref)"
   if ! carrier_sha="$(git -C "$REPO" ls-remote origin "$wref" 2>/dev/null | awk '{print $1}')"; then
     log "ls-remote failed for $wref — network or auth issue"
@@ -251,29 +293,75 @@ _do_start() {
     elif git -C "$REPO" merge-base --is-ancestor "$carrier_sha" "$head_sha" 2>/dev/null; then
       log "carrier $wref ($carrier_sha) is ancestor of HEAD — proceeding"
     else
-      log "REFUSED — carrier ref $wref on origin ($carrier_sha) is NOT an ancestor of HEAD ($head_sha)."
-      log "  This means someone else has pushed to this carrier, or HEAD was reset."
-      _treelock_release
-      exit 1
+      # The slot holds a commit this checkout lacks: another seat pushed onto it, or HEAD was
+      # moved back. The slot only ever advances, so HEAD can never be pushed over it, and
+      # refusing here left the Body with no way out (). Merge the slot's tip in
+      # first (a fold); origin/main follows on the next pass.
+      if [ "${_FOLDED:-0}" = 1 ]; then
+        log "REFUSED — carrier $wref moved again ($carrier_sha) while this call was folding it in."
+        log "  Another session is pushing to this slot. Run start again; if it repeats, escalate."
+        _treelock_release
+        exit 1
+      fi
+      log "carrier $wref on origin ($carrier_sha) is NOT an ancestor of HEAD ($head_sha) — folding it in first"
+      # --refmap= : only FETCH_HEAD moves, whatever fetch refspec the remote carries (rb-12329).
+      if ! GIT_TERMINAL_PROMPT=0 git -C "$REPO" fetch --refmap= origin "$wref" 2>&1; then
+        log "fetch failed for $wref — network or auth issue"
+        _treelock_release
+        exit 1
+      fi
+      fold_sha="$(git -C "$REPO" rev-parse --verify -q 'FETCH_HEAD^{commit}' 2>/dev/null || true)"
+      if [ -z "$fold_sha" ]; then
+        log "REFUSED — $wref was fetched but does not resolve to a commit."
+        _treelock_release
+        exit 1
+      fi
+      log "  the slot's commit(s) HEAD lacks ($(git -C "$REPO" rev-list --count "HEAD..$fold_sha" 2>/dev/null || echo '?')):"
+      { git -C "$REPO" log --format='%h %an: %s' -n 5 "HEAD..$fold_sha" 2>/dev/null \
+          | while IFS= read -r line; do log "    $line"; done; } || true
+      _refuse_fold_on_row_loss "$fold_sha"
     fi
   else
     log "carrier $wref not found on origin — first push, proceeding"
   fi
 
-  # Merge origin/main --no-commit --no-ff.
-  log "merging origin/main --no-commit --no-ff..."
+  # One merge per pass: the slot's own tip when HEAD lacks it (a fold), else origin/main.
+  local target="origin/main" what="origin/main"
+  local commit_msg="Merge origin/main into worker carrier (own-merge, g-115-7446)"
+  if [ -n "$fold_sha" ]; then
+    target="$fold_sha"
+    what="the carrier tip ${fold_sha:0:12}"
+    commit_msg="Fold carrier tip ${fold_sha:0:12} into the worker checkout (own-merge, g-378-18853)"
+  elif git -C "$REPO" merge-base --is-ancestor origin/main HEAD 2>/dev/null; then
+    # Nothing to merge: the usual state right after a fold whose commit had merged origin/main.
+    # Merging anyway makes no merge commit, and the commit below then fails as "nothing to commit".
+    log "origin/main is already merged into HEAD — nothing to merge"
+    log "OWN-MERGE CLEAN"
+    _push_carrier && push_rc=0 || push_rc=$?
+    _treelock_release
+    exit $push_rc
+  fi
+  log "merging $what --no-commit --no-ff..."
   local merge_out merge_rc
-  merge_out="$(git -C "$REPO" merge --no-commit --no-ff origin/main 2>&1)" && merge_rc=0 || merge_rc=$?
+  merge_out="$(git -C "$REPO" merge --no-commit --no-ff "$target" 2>&1)" && merge_rc=0 || merge_rc=$?
 
   if [ "$merge_rc" -eq 0 ]; then
     # Clean merge — commit and push.
     log "merge is clean — committing..."
-    if ! git -C "$REPO" commit -m "Merge origin/main into worker carrier (own-merge, g-115-7446)" 2>&1; then
+    if ! git -C "$REPO" commit -m "$commit_msg" 2>&1; then
       log "commit failed (hook refusal?) — aborting merge"
       git -C "$REPO" merge --abort 2>/dev/null || true
       _remove_conflict_paths_file
       _treelock_release
       exit 1
+    fi
+    if [ -n "$fold_sha" ]; then
+      # The slot's tip is now part of HEAD. Start over: the next pass finds it an ancestor and
+      # merges origin/main. _FOLDED holds the call to one fold.
+      log "OWN-MERGE FOLDED ${fold_sha:0:12} — going on to origin/main"
+      _treelock_release
+      _FOLDED=1
+      _do_start
     fi
     log "OWN-MERGE CLEAN"
     _push_carrier && push_rc=0 || push_rc=$?
@@ -292,7 +380,7 @@ _do_start() {
     local blocking
     blocking="$(printf '%s\n' "$merge_out" | awk '/would be overwritten by merge/{f=1;next} f&&/^[ \t]/{sub(/^[ \t]+/,"");print;next} f{f=0}')"
     if [ -n "$blocking" ]; then
-      log "REFUSED — uncommitted local changes overlap files origin/main changed (a dirty-tree overlap, not a content conflict):"
+      log "REFUSED — uncommitted local changes overlap files $what changed (a dirty-tree overlap, not a content conflict):"
       printf '%s\n' "$blocking" | while IFS= read -r line; do log "  $line"; done
       log "  Remedy: commit exactly those paths, then run start again:"
       log "    git add -- <the paths above> && git commit -m '<message>' -- <the paths above>"
@@ -318,6 +406,10 @@ _do_start() {
     log "OWN-MERGE REFUSED shared-store ${shared_paths[*]}"
     log "  Shared-store conflicts (agents/**, .mind-data/**) require reducer merge"
     log "  drivers — a worker Body must not resolve them."
+    if [ -n "$fold_sha" ]; then
+      log "  This one is with the slot's own commit ${fold_sha:0:12}, so no push from this checkout can"
+      log "  land until the reducer lands the slot: post the merge-wedge escalation."
+    fi
     git -C "$REPO" merge --abort 2>&1
     _treelock_release
     exit 1
@@ -325,9 +417,18 @@ _do_start() {
 
   # Record the conflicted paths for continue's scoped checks.
   printf '%s\n' "${framework_paths[@]}" > "$OWN_MERGE_PATHS_FILE"
+  if [ -n "$fold_sha" ]; then
+    printf 'fold %s\n' "$fold_sha" > "$OWN_MERGE_STAGE_FILE"
+  else
+    rm -f "$OWN_MERGE_STAGE_FILE" 2>/dev/null || true
+  fi
 
   # Only framework conflicts remain — leave merge in progress for resolution.
   log "OWN-MERGE RESOLVE ${framework_paths[*]}"
+  if [ -n "$fold_sha" ]; then
+    log "This merge is with the slot's OWN commit ${fold_sha:0:12} (a fold), not with origin/main:"
+    log "MERGE_HEAD is that commit. continue commits it and goes on to origin/main in the same call."
+  fi
   log "--- resolution guidance ---"
   log "For each conflicted path, read both sides from the merge-base (guard-3739):"
   log "  git diff \$(git merge-base HEAD MERGE_HEAD) HEAD -- <path>"
@@ -352,7 +453,14 @@ _do_continue() {
   local merge_head om
   merge_head="$(cat "$GITDIR/MERGE_HEAD" 2>/dev/null | head -1)"
   om="$(git -C "$REPO" rev-parse "origin/main" 2>/dev/null || true)"
-  if [ -n "$om" ] && [ -n "$merge_head" ] && [ "$merge_head" != "$om" ]; then
+  # Which merge is open: the fold of the slot's own tip (start left OWN_MERGE_STAGE), or origin/main?
+  local stage="main" commit_msg="Merge origin/main into worker carrier (own-merge, g-115-7446)"
+  if [ -n "$merge_head" ] && [ "$(cat "$OWN_MERGE_STAGE_FILE" 2>/dev/null || true)" = "fold $merge_head" ]; then
+    stage="fold"
+    commit_msg="Fold carrier tip ${merge_head:0:12} into the worker checkout (own-merge, g-378-18853)"
+    log "the open merge is the fold of carrier tip ${merge_head:0:12}; origin/main follows it"
+  fi
+  if [ "$stage" = "main" ] && [ -n "$om" ] && [ -n "$merge_head" ] && [ "$merge_head" != "$om" ]; then
     log "WARNING: MERGE_HEAD ($merge_head) does not match origin/main ($om)."
     log "  This may be stale — a fetch since 'start' moved origin/main."
     # Proceed anyway — the merge was started against a specific commit.
@@ -453,13 +561,21 @@ _do_continue() {
 
   # Commit the merge.
   log "committing merge resolution..."
-  if ! git -C "$REPO" commit -m "Merge origin/main into worker carrier (own-merge, g-115-7446)" 2>&1; then
+  if ! git -C "$REPO" commit -m "$commit_msg" 2>&1; then
     log "commit failed (hook refusal?) — merge still in progress"
     _treelock_release
     exit 1
   fi
 
   # Push the carrier ref.
+  if [ "$stage" = "fold" ]; then
+    # The slot's tip is now part of HEAD and origin/main is still to merge: start does that pass
+    # and the push (it finds the slot an ancestor now).
+    log "OWN-MERGE FOLDED ${merge_head:0:12} — going on to origin/main"
+    _remove_conflict_paths_file
+    _treelock_release
+    _do_start
+  fi
   log "OWN-MERGE DONE"
   _remove_conflict_paths_file
   _push_carrier && push_rc=0 || push_rc=$?

@@ -228,6 +228,39 @@ def _check_id(record):
     return str(x) if _scalar_id(x) else None
 
 
+def _stale_copy_dropped_keys(tip_record, base_record):
+    """Return the list of top-level keys the tip's copy drops (or nulls) vs the base,
+    or None if the tip is not a stale copy. A stale copy is a tip record that, against
+    the base record, only removes top-level keys or sets them to null, and changes no
+    other value. All shared keys must have equal values. This is the shape a Body's
+    stale snapshot takes when it predates a field main added (rb-12157 class)."""
+    try:
+        tip_obj = json.loads(tip_record[0])
+        base_obj = json.loads(base_record[0])
+    except (ValueError, IndexError):
+        return None
+    if not isinstance(tip_obj, dict) or not isinstance(base_obj, dict):
+        return None
+    # All base keys must be either missing or null in tip, or present with equal value.
+    dropped = []
+    for k in base_obj:
+        if k not in tip_obj:
+            dropped.append(k)
+        elif tip_obj[k] is None and base_obj[k] is not None:
+            dropped.append(k)
+    # No tip-only keys allowed (that would be an addition, not a stale copy).
+    for k in tip_obj:
+        if k not in base_obj:
+            return None
+    # All shared non-dropped keys must have equal values.
+    for k in tip_obj:
+        if k in dropped:
+            continue
+        if tip_obj[k] != base_obj[k]:
+            return None
+    return sorted(dropped) if dropped else None
+
+
 def _sample(indexes, keys, with_fields=None):
     out = []
     for k in keys[:SAMPLE_N]:
@@ -290,7 +323,7 @@ def audit(pre, tip, merged, base=UNKNOWN, path=""):
              if len(rm) > max(len(P.recs.get(k, ())), len(T.recs.get(k, ())))]
 
     delivered = drift = 0
-    content = {"overwrote": [], "reverted": [], "blended": [], "took_tip": []}
+    content = {"overwrote": [], "reverted": [], "blended": [], "took_tip": [], "stale_copy": []}
     field_map = {}
     for k, rm in M.recs.items():
         rp = P.recs.get(k)
@@ -304,7 +337,12 @@ def audit(pre, tip, merged, base=UNKNOWN, path=""):
         else:
             rb = B.recs.get(k)
             if rb is not None and _same(rp, rb):
-                cls = "delivered"
+                # Main untouched since base. Check if tip is a stale copy (only drops/nulls keys).
+                dropped = _stale_copy_dropped_keys(rt, rb)
+                if dropped:
+                    cls = "stale_copy"
+                else:
+                    cls = "delivered"
             elif rb is not None and _same(rt, rb):
                 cls = "reverted"
             else:
@@ -409,7 +447,8 @@ def render(rep):
              "overwrote": "changed, overwrote (both sides edited, the Body's copy won)",
              "reverted": "changed, reverted (main edited, the merge restored the old copy)",
              "blended": "changed, blended (a third version)",
-             "took_tip": "changed, took the tip's copy (no base to classify)"}
+             "took_tip": "changed, took the tip's copy (no base to classify)",
+             "stale_copy": "changed, stale-copy (the tip's snapshot only drops keys main added)"}
     counts = {"main_lost": d["main_lost"], "tip_deleted": d["tip_deleted"], "tip_only": d["tip_only"],
               "invented": rep["invented"], "twins": rep["twins"], **ch["content"]}
     for name, text in notes.items():

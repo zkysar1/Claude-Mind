@@ -6,6 +6,9 @@ import pathlib
 import sys
 import time
 
+import pytest
+import yaml
+
 _SCRIPT = pathlib.Path(__file__).resolve().parents[1] / "displaced-id-ratchet.py"
 
 
@@ -93,3 +96,158 @@ def test_live_lock_blocks_a_second_refresh(tmp_path, monkeypatch):
     m = _load(tmp_path, monkeypatch)
     m.LOCK.write_text("1")
     assert m.start_refresh(m.CACHE, m.LOCK) is False
+
+
+def _prime(m, monkeypatch, total, age_h=0.0, host="box-a"):
+    """Put a cached reading of `total` (aged `age_h` hours) in place, point the lane at a tmp
+    baselines file and make `host` this box. Nothing here touches the real baselines file."""
+    monkeypatch.setenv("HOSTNAME", host)
+    monkeypatch.setattr(m, "BASELINES_PATH", m.CACHE.parent / "audit-baselines.yaml")
+    monkeypatch.setattr(m, "start_refresh", lambda *a, **k: False)
+    m.CACHE.write_text(json.dumps(_reading(total)))
+    if age_h:
+        then = time.time() - age_h * 3600
+        os.utime(m.CACHE, (then, then))
+
+
+def test_a_row_names_the_box_and_the_age_of_the_reading_it_rests_on(tmp_path, monkeypatch, capsys):
+    m = _load(tmp_path, monkeypatch)
+    _prime(m, monkeypatch, 1133, age_h=3.0)
+    monkeypatch.setattr(sys, "argv", ["x"])
+    assert m.main() == 0
+    capsys.readouterr()
+    entry = yaml.safe_load(m.BASELINES_PATH.read_text(encoding="utf-8"))[m.KEY]
+    row = entry["history"][-1]
+    assert row["hostname"] == "box-a"
+    assert row["reading_age_h"] == pytest.approx(3.0, abs=0.05)
+    assert row["drift_total"] == 1133 and row["breakdown"]["unrelated_citations"] == 1133
+    # both new fields sit inside the row: nothing was added beside `baseline`
+    assert set(entry) == {"baseline", "last_recorded", "last_verdict", "history"}
+
+
+def test_dry_run_compares_with_this_boxs_own_last_row_and_writes_nothing(tmp_path, monkeypatch, capsys):
+    m = _load(tmp_path, monkeypatch)
+    _prime(m, monkeypatch, 1135)
+    rows = [{"recorded_at": "2026-12-15T20:00:00", "drift_total": 1133, "verdict": "regressed",
+             "hostname": "box-a"},
+            {"recorded_at": "2026-12-15T21:00:00", "drift_total": 1141, "verdict": "regressed",
+             "hostname": "box-b"}]
+    m.BASELINES_PATH.write_text(yaml.safe_dump({m.KEY: {"baseline": 1129, "history": rows}}),
+                                encoding="utf-8")
+    before = m.BASELINES_PATH.read_bytes()
+    monkeypatch.setattr(sys, "argv", ["x", "--dry-run", "--json"])
+    assert m.main() == 0
+    since = json.loads(capsys.readouterr().out)["since_last_reading"]
+    # the newer 1141 belongs to another box's population, so it is not a reading of this one
+    assert (since["state"], since["previous"], since["delta"]) == ("worsened", 1133, 2)
+    assert m.BASELINES_PATH.read_bytes() == before
+
+
+def test_the_text_output_says_how_this_box_moved(tmp_path, monkeypatch, capsys):
+    m = _load(tmp_path, monkeypatch)
+    _prime(m, monkeypatch, 1133)
+    monkeypatch.setattr(sys, "argv", ["x"])
+    assert m.main() == 0
+    assert "no earlier reading from this box (box-a)" in capsys.readouterr().out
+    assert m.main() == 0
+    assert "unchanged since" in capsys.readouterr().out
+
+
+_SHARED = [("tree:a/node.md", 5), ("records:guardrails.jsonl", 2), ("records:coordination.jsonl", 1),
+           ("scripts:tests/test_x.py", 3), ("experience:zeta:exp.md", 4)]
+_LOCAL = [("records:coordination-2026-11-15.jsonl", 8), ("records:findings-2026-12-01.jsonl", 3),
+          ("scripts:tests/_tmp_gate_test/tmpab12/repo/core/scripts/_paths.sh", 1)]
+
+
+def _cited_in(cells):
+    """An audit reading whose one UNRELATED event is cited at `cells`, as (label:rel, n) pairs."""
+    n = sum(c for _, c in cells)
+    return {"control_hits": 7, "citations_by_cls": {"UNRELATED": n},
+            "events": [{"cls": "UNRELATED", "old": "guard-9", "citations": n,
+                        "where": ["%s(%d)" % cell for cell in cells]}]}
+
+
+def test_citations_in_files_only_some_boxes_hold_are_left_out_of_the_floor(tmp_path, monkeypatch):
+    m = _load(tmp_path, monkeypatch)
+    cur = m.measure(_cited_in(_SHARED + _LOCAL))
+    # a record store, the live board file, a tracked file and an experience file count; a board date
+    # segment and a leftover _tmp_ directory do not
+    assert cur["total"] == 15
+    assert cur["breakdown"]["unrelated_citations"] == 15
+    assert cur["breakdown"]["box_local_citations"] == 12
+
+
+def _audit_reading(base, monkeypatch, capsys, retained):
+    """What the audit itself reads from a hermetic world (guard-1220: the producer main(), never a
+    hand-typed sample). `retained` adds what only some boxes hold: two board date segments and a
+    leftover _tmp_ directory, each citing the one displaced id once."""
+    spec = importlib.util.spec_from_file_location("dia_for_ratchet_%d" % id(base),
+                                                  _SCRIPT.with_name("displaced-id-audit.py"))
+    audit = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(audit)
+    world, meta, repo, agents = (base / n for n in ("world", "meta", "repo", "agents"))
+    for d in (world / "knowledge", world / "board", meta, repo, agents):
+        d.mkdir(parents=True)
+    (world / "guardrails.jsonl").write_text(
+        json.dumps({"id": "g-a", "rule": "the old apple rule", "created": "2026-01-01T00:00:00"}) + "\n"
+        + json.dumps({"id": "g-b", "rule": "moved zebra migration note", "displaced_from": "g-a",
+                      "created": "2026-01-02T00:00:00"}) + "\n", encoding="utf-8")
+    (world / "knowledge" / "node.md").write_text("guard-321 is the control; g-a is cited here\n",
+                                                 encoding="utf-8")
+    post = json.dumps({"timestamp": "2026-12-01T00:00:00", "content": "see g-a"}) + "\n"
+    (world / "board" / "coordination.jsonl").write_text(post, encoding="utf-8")
+    if retained:
+        (world / "board" / "coordination-2026-11-15.jsonl").write_text(post, encoding="utf-8")
+        (world / "board" / "findings-2026-11-16.jsonl").write_text(post, encoding="utf-8")
+        stray = repo / "core" / "scripts" / "tests" / "_tmp_gate_test" / "tmp1" / "repo" / "core" / "scripts"
+        stray.mkdir(parents=True)
+        (stray / "_paths.sh").write_text("# g-a\n", encoding="utf-8")
+    monkeypatch.setattr(audit, "_roots", lambda: (world, meta, repo, agents))
+    monkeypatch.setattr(sys, "argv", ["displaced-id-audit.py", "--json"])
+    audit.main()
+    return json.loads(capsys.readouterr().out)
+
+
+def test_two_boxes_that_differ_only_in_what_they_retain_read_the_same_floor(tmp_path, monkeypatch, capsys):
+    m = _load(tmp_path, monkeypatch)
+    pruned = _audit_reading(tmp_path / "pruned", monkeypatch, capsys, retained=False)
+    kept = _audit_reading(tmp_path / "kept", monkeypatch, capsys, retained=True)
+    # the audit itself sees the three extra citations (the positive control: the difference is real) ...
+    assert kept["citations_by_cls"]["UNRELATED"] - pruned["citations_by_cls"]["UNRELATED"] == 3
+    # ... and the floor does not
+    a, b = m.measure(pruned), m.measure(kept)
+    assert a["total"] == b["total"]
+    assert (a["breakdown"]["box_local_citations"], b["breakdown"]["box_local_citations"]) == (0, 3)
+
+
+def test_a_reading_whose_box_local_part_exceeds_its_total_is_unusable(tmp_path, monkeypatch, capsys):
+    m = _load(tmp_path, monkeypatch)
+    _prime(m, monkeypatch, 0)
+    broken = _cited_in([("records:coordination-2026-11-15.jsonl", 8)])
+    broken["citations_by_cls"]["UNRELATED"] = 5      # the where cells no longer sum to the total
+    m.CACHE.write_text(json.dumps(broken))
+    monkeypatch.setattr(sys, "argv", ["x", "--dry-run"])
+    assert m.main() == 2
+    assert "ERROR" in capsys.readouterr().out
+
+
+def test_the_earlier_keys_floor_does_not_make_the_corrected_count_regress(tmp_path, monkeypatch, capsys):
+    m = _load(tmp_path, monkeypatch)
+    _prime(m, monkeypatch, 1133)
+    m.BASELINES_PATH.write_text(yaml.safe_dump(
+        {"displaced_id_stale_citations": {"baseline": 1129, "history": []}}), encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["x"])
+    assert m.main() == 0
+    assert "SEEDED" in capsys.readouterr().out
+    doc = yaml.safe_load(m.BASELINES_PATH.read_text(encoding="utf-8"))
+    assert doc["displaced_id_stale_citations"]["baseline"] == 1129     # left as it was
+    assert doc[m.KEY]["baseline"] == 1133
+
+
+def test_the_text_line_says_how_many_box_local_citations_were_left_out(tmp_path, monkeypatch, capsys):
+    m = _load(tmp_path, monkeypatch)
+    _prime(m, monkeypatch, 0)
+    m.CACHE.write_text(json.dumps(_cited_in(_SHARED + _LOCAL)))
+    monkeypatch.setattr(sys, "argv", ["x", "--dry-run"])
+    assert m.main() == 0
+    assert "12 box-local citations not counted" in capsys.readouterr().out

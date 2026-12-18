@@ -151,6 +151,46 @@ def test_an_entry_without_a_head_names_none(monkeypatch):
     assert "PR head sha" not in body["description"]
 
 
+# ── the head recorded in the outcome note, not the description () ──
+
+def test_a_head_named_in_the_outcome_note_holds_the_lease(monkeypatch):
+    """The description is written once at filing and names the head as first seen;
+    a Body that examined a refreshed head records THAT head in its outcome note.
+    The lease must hold on the outcome note too, or a completed verdict re-files a
+    twin. g-378-18980: g-378-18479 filed naming 22f1adf2, completed naming
+    refreshed head 51217dbe in its outcome note, the sweep filed twin g-378-18578."""
+    done = _as_goal(_filed_body(_entry(), monkeypatch), "completed")
+    # The outcome note names a DIFFERENT head than the description does.
+    done["outcome_note"] = (f"Examined refreshed head {MOVED_HEAD}; "
+                            f"verdict: draft by design, hold.")
+    # The pull request now sits at the head named in the outcome note.
+    assert cnc._completed_investigate_for_held_head(
+        _entry(head=MOVED_HEAD), [done]) == "g-115-9001"
+
+
+def test_a_head_named_in_neither_the_description_nor_the_outcome_note_files_again(monkeypatch):
+    """The moved-head release survives: a head in neither field is not the head
+    the verdict was reached against, so it falls through to a fresh filing."""
+    done = _as_goal(_filed_body(_entry(), monkeypatch), "completed")
+    done["outcome_note"] = "Examined an unrelated head; verdict: draft by design."
+    assert cnc._completed_investigate_for_held_head(
+        _entry(head=MOVED_HEAD), [done]) is None
+
+
+def test_an_outcome_note_mentioning_draft_does_not_flip_the_draft_check(monkeypatch):
+    """The draft-state check reads the filing description only. An outcome note
+    that happens to contain the 'is still OPEN as a DRAFT' words must not flip
+    the comparison: a filed-for-draft verdict judged against a non-draft pull
+    request still falls through."""
+    done = _as_goal(_filed_body(_entry(), monkeypatch), "completed")
+    done["outcome_note"] = (f"Examined head {HEAD}. Note: the pull request "
+                            f"is still OPEN as a DRAFT by the author's request.")
+    # description says DRAFT (filed as draft); pull request is NOT a draft ->
+    # draft check on desc alone says mismatch -> file.
+    assert cnc._completed_investigate_for_held_head(
+        _entry(draft=False, head=HEAD), [done]) is None
+
+
 # ── every condition that releases the lease ─────────────────────────────────
 
 def test_a_pull_request_that_left_draft_is_not_suppressed(monkeypatch):

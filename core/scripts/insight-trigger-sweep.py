@@ -91,6 +91,8 @@ from _fileops import acquire_lock, release_lock  # noqa: E402
 # : the board channel path seam. Reading a channel means enumerating
 # its FILES, and after segmentation that is no longer one filename.
 from _board_paths import channel_paths, read_paths, is_segment  # noqa: E402
+# The goal-title standard's composer for script-filed titles (goal-titles.md).
+from gates.goal_title import compose_title  # noqa: E402
 
 BOARD_DIR = WORLD_DIR / "board"
 WORLD_ASPS = WORLD_DIR / "aspirations.jsonl"
@@ -1336,9 +1338,9 @@ def load_converted_ids():
 # Goal filing
 # ---------------------------------------------------------------------------
 
-# Longest subject this sweep will splice into a goal title. Titles here already
-# carry a verb plus a msg-id, so the subject is what makes the line readable in
-# the selector's ranked output rather than what fills it.
+# Longest headline this sweep takes from a post for a goal title. Titles here
+# carry a verb, so the subject is what makes the line readable in the selector's
+# ranked output; compose_title then fits it to the title limit.
 TITLE_SUBJECT_MAX = 100
 
 
@@ -1416,14 +1418,18 @@ def _build_goal_payload(trigger):
         floored = raised != priority
         priority = raised
     # . Splice the finding's headline in so the title names an OBJECT
-    # (guard-6141); fall back to the bare verb form when the post has no usable
-    # first line, so behaviour is never worse than before.
-    _provenance = f"(from {trigger['author']} insight_trigger {trigger['msg_id']})"
-    _subject = _title_subject(trigger.get("text", ""))
-    if _subject:
-        title = f"Apply: {trigger['action']} — {_subject} {_provenance}"
-    else:
-        title = f"Apply: {trigger['action']} {_provenance}"
+    # (guard-6141). compose_title fits it to the goal-title standard: cut before
+    # any id it carries and on a word boundary to fit, never with "..." added.
+    # The "(from <author> insight_trigger <msg-id>)" provenance left the title on
+    # 2026-12-11 (goal-titles.md rules 3 and 5): origin_signal keeps the msg id,
+    # the description the author and the board pointer. A headline that leaves
+    # nothing usable (a bare "VERDICT:" line) names the goal the post affects;
+    # with neither, the title is the bare "Apply: <verb>" (apply_goal_done.py
+    # reads the verb).
+    _head = f"Apply: {trigger['action']}"
+    title = compose_title(_head, _title_subject(trigger.get("text", "")))
+    if title == _head and target_record and target_record.get("title"):
+        title = compose_title(_head, target_record["title"])
     # intended_agent vocabulary normalization (selection-stack review
     # 2026-08-21). resolve_addressing() settles WHICH DEPLOYMENT a target
     # belongs to but never checks roster MEMBERSHIP, so loose board tags

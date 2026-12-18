@@ -99,40 +99,14 @@ if [ -n "$session_id" ]; then
     sid_arg="--session-id $session_id"
 fi
 
-# Use gate subcommand — it exits 0 (allow) for untracked AND out-of-scope paths,
-# exits 2 (block) only for tracked paths. The &&/|| idiom captures exit codes
-# safely under set -e (commands in &&/|| chains are exempt from errexit).
-MIND_AGENT="${AGENT_NAME:-}" python3 "$CORE_ROOT/scripts/context-reads.py" gate $sid_arg "$skill_path" >/dev/null 2>&1 && gate_rc=0 || gate_rc=$?
-
-if [ "$gate_rc" -eq 2 ]; then
-    if [ "$orchestrator_exempt" -eq 1 ]; then
-        # Orchestrator skill already tracked — allow the re-invocation (loop
-        # heartbeat) and exit WITHOUT re-recording: the path is already in the
-        # tracker, and append_tracker does not dedup, so re-recording every
-        # iteration would bloat the tracker with one duplicate line per cycle.
-        exit 0
-    fi
-    if [ "$skill_name" = "respond" ]; then
-        # The per-turn mandate ("every user turn MUST route through /respond")
-        # collides with this dedup — re-injection is refused to save the
-        # per-turn SKILL.md token cost, but the refusal must not train the
-        # model out of the PROTOCOL. Make the block message carry the mandate
-        # (2026-08-21, owner-directed assistant-retrieval drive).
-        echo "Skill /respond instructions already in context — do NOT re-invoke; APPLY them to THIS message now. Step 4 retrieval escalation is MANDATORY before answering domain questions (tree → codebase → peer worlds → web). The [auto-retrieval pre-pass] block, when present above, is a starting index — expand relevant hits, then answer." >&2
-        exit 2
-    fi
-    echo "Skill /$skill_name instructions already in context — follow them from earlier in this conversation. Do NOT re-invoke." >&2
-    exit 2
-fi
-
-# First invocation — record and allow
-MIND_AGENT="${AGENT_NAME:-}" python3 "$CORE_ROOT/scripts/context-reads.py" record $sid_arg "$skill_path" 2>/dev/null || true
-
-# Long-term invocation telemetry — append to per-agent JSONL ledger.
+# Long-term invocation telemetry — append one row to a per-agent JSONL ledger,
+# named by $1: skill-invocations.jsonl for a first load, skill-reloads.jsonl for
+# a loop skill re-admitted below. Same row and same worker rail for both.
 # Fail-open: any failure here must NOT block the skill from running.
 # Knowledge tree: world/knowledge/tree/system/system-constraints-loop/measurement-and-signal-semantics/skill-telemetry-signal-master-plan.md
-if [ -n "${AGENT_DIR:-}" ] && [ -n "$skill_name" ]; then
-    AGENT_DIR="$AGENT_DIR" AGENT_NAME="${AGENT_NAME:-}" SKILL_NAME="$skill_name" SESSION_ID="$session_id" \
+_append_skill_row() {
+  if [ -n "${AGENT_DIR:-}" ] && [ -n "$skill_name" ]; then
+    LEDGER="$1" AGENT_DIR="$AGENT_DIR" AGENT_NAME="${AGENT_NAME:-}" SKILL_NAME="$skill_name" SESSION_ID="$session_id" \
         SCRIPTS_DIR="$CORE_ROOT/scripts" \
         python3 - <<'PY' 2>/dev/null || true
 import sys, json, datetime, os
@@ -188,12 +162,50 @@ if agent_dir and skill:
     # Fail-open is the contract here (guard-141): the enclosing
     # `2>/dev/null || true` keeps exit 0 regardless of what happens below.
     try:
-        with open(os.path.join(agent_dir, 'skill-invocations.jsonl'),
+        with open(os.path.join(agent_dir, os.environ['LEDGER']),
                   'a', encoding='utf-8') as fh:
             fh.write(json.dumps(row) + '\n')
     except Exception:
         pass
 PY
+  fi
+}
+
+# Use gate subcommand — it exits 0 (allow) for untracked AND out-of-scope paths,
+# exits 2 (block) only for tracked paths. The &&/|| idiom captures exit codes
+# safely under set -e (commands in &&/|| chains are exempt from errexit).
+MIND_AGENT="${AGENT_NAME:-}" python3 "$CORE_ROOT/scripts/context-reads.py" gate $sid_arg "$skill_path" >/dev/null 2>&1 && gate_rc=0 || gate_rc=$?
+
+if [ "$gate_rc" -eq 2 ]; then
+    if [ "$orchestrator_exempt" -eq 1 ]; then
+        # Orchestrator skill already tracked — allow the re-invocation (loop
+        # heartbeat) and exit WITHOUT re-recording: the path is already in the
+        # tracker, and append_tracker does not dedup, so re-recording every
+        # iteration would bloat the tracker with one duplicate line per cycle.
+        # It does write a row to its own ledger, skill-reloads.jsonl, so every
+        # load of a loop skill is counted, not only the first in a window. Kept
+        # apart from skill-invocations.jsonl because skill-analytics,
+        # skill-coinvocation-discovery and skill-latency-report read every row
+        # there as a first load; a re-load row would change what they report.
+        _append_skill_row skill-reloads.jsonl
+        exit 0
+    fi
+    if [ "$skill_name" = "respond" ]; then
+        # The per-turn mandate ("every user turn MUST route through /respond")
+        # collides with this dedup — re-injection is refused to save the
+        # per-turn SKILL.md token cost, but the refusal must not train the
+        # model out of the PROTOCOL. Make the block message carry the mandate
+        # (2026-08-21, owner-directed assistant-retrieval drive).
+        echo "Skill /respond instructions already in context — do NOT re-invoke; APPLY them to THIS message now. Step 4 retrieval escalation is MANDATORY before answering domain questions (tree → codebase → peer worlds → web). The [auto-retrieval pre-pass] block, when present above, is a starting index — expand relevant hits, then answer." >&2
+        exit 2
+    fi
+    echo "Skill /$skill_name instructions already in context — follow them from earlier in this conversation. Do NOT re-invoke." >&2
+    exit 2
 fi
+
+# First invocation — record and allow
+MIND_AGENT="${AGENT_NAME:-}" python3 "$CORE_ROOT/scripts/context-reads.py" record $sid_arg "$skill_path" 2>/dev/null || true
+
+_append_skill_row skill-invocations.jsonl
 
 exit 0

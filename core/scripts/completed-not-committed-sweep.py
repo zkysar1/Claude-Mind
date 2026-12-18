@@ -176,6 +176,7 @@ from _dt import parse_naive_iso  # noqa: E402  (shared tzinfo-stripping naive-IS
 from _split_repo import split_repo_names as _shared_split_repo_names  # noqa: E402  (: one registry parse, shared with gates/uncommitted_work.py)
 from _owner_qualified_signal import (  # noqa: E402  (guard-2107, )
     qualified_signal, signal_candidates)
+from gates.goal_title import compose_title  # noqa: E402  (goal-title standard)
 import worker_ref_carries as _wrc  # noqa: E402  (tip-keyed CARRY ledger, )
 import _rt  # canonical Python -> daemon client (post-cutover; see _rt.py)
 
@@ -2499,6 +2500,20 @@ def build_goalid_status(goals, candidate_repos, now,
 
 STRANDED_SIGNAL_PREFIX = "investigate:stranded-unmerged-"
 
+# The two Investigate titles (goal-title standard, 2026-12-11): "Investigate:",
+# the flagged goal's title, then the fixed tail; the bare form when that title
+# leaves too little to quote. The goal id and the PR number left the title for the
+# description and the origin signal. The flagged title comes FIRST because this
+# sweep keeps many Investigates open at once, and titles that share their first
+# 40 characters read as one goal (standard rule 6). "stranded" and "PR unmerged"
+# keep the words a forged skill's triggers match on. precheck-eval's
+# _CONDITION_REPORT_TITLES matches the stranded shapes, and
+# test_precheck_cycles_filter pins its row to these constants.
+STRANDED_TITLE_TAIL = " — stranded, PR unmerged"
+STRANDED_TITLE_BARE = "Investigate: stranded commit, unmerged PR"
+UNPUSHED_TITLE_TAIL = " — commit not pushed"
+UNPUSHED_TITLE_BARE = "Investigate: unpushed commit"
+
 # Days a COMPLETED stranded-unmerged Investigate keeps an open, unmoved pull
 # request out of the queue (). A lease without a release path disables
 # the detector for good (guard-3419): the evidence releases it when the head
@@ -2567,7 +2582,9 @@ def _completed_investigate_for_held_head(entry, all_goals, now=None):
     status instead would silence the detector for that goal for good (guard-3419),
     so this is a lease keyed to the evidence the verdict was reached against: it
     holds only while the pull request is OPEN, its CURRENT head sha is named in the
-    completed Investigate's description, the pull request is in the draft state
+    completed Investigate's description OR its outcome note (the outcome note is
+    where the Body records the head it actually examined — g-378-18980), the pull
+    request is in the draft state
     that Investigate was filed against (the remedy forks on it), and the verdict is
     younger than HELD_HEAD_LEASE_DAYS. A moved head, a pull request that closed,
     merged, entered or left draft, a verdict past the bound or with no readable
@@ -2590,8 +2607,15 @@ def _completed_investigate_for_held_head(entry, all_goals, now=None):
                              entry.get("source") or "world")
     for g in all_goals:
         desc = g.get("description") or ""
+        # : the head may be recorded in the outcome note, not the
+        # description. The description is written once at filing and never
+        # revised; a Body that examined a refreshed head records that head in its
+        # outcome note. Match either, so a completed verdict still holds its lease.
+        # The draft check below stays on `desc` alone: the "is still OPEN as a
+        # DRAFT" mark is written by the filing text, never by the outcome note.
+        text = desc + " " + (g.get("outcome_note") or "")
         if not (g.get("origin_signal") in keys and g.get("status") == "completed"
-                and head in desc):
+                and head in text):
             continue
         # The filing text is the only record of the draft state the verdict was
         # reached against: _file_investigate writes "is still OPEN as a DRAFT" for
@@ -2671,6 +2695,46 @@ def classify_filing_failure(exc):
     }
 
 
+def _title_only_collision(exc, own_signals):
+    """The ids of the open goals a refused add collided with on the TITLE alone,
+    or [] when it was any other refusal: a goal_duplication_blocked whose every
+    failing check matched only by title_exact, on goals that each carry an id and
+    an origin_signal (a goal with none, such as a hand-filed one, is not known to
+    be another flagged goal's Investigate) and are keyed to none of this flagged
+    goal's own origin_signal forms
+    (`own_signals`, from signal_candidates: the qualified key and the legacy one).
+
+    The Investigate titles carry no goal id (goal-title standard), so two flagged
+    goals whose titles differ only after compose_title's cut, or that both fall
+    back to the bare title, get one title, and the gate's exact-title strategy
+    refuses the second. That is not a duplicate: this sweep dedups each flagged
+    goal on its own origin_signal before it files (_existing_investigate). Any
+    other refusal, or a match on either form of this goal's own origin_signal,
+    stays a refusal.
+
+    The caller names the returned ids in its override, so the gate clears only
+    those goals: a twin Investigate filed for this same flagged goal between the
+    refusal and the retry is a new, unnamed match and still blocks."""
+    try:
+        parsed = json.loads((getattr(exc, "body", None) or "").strip() or "{}")
+    except ValueError:
+        return []
+    if not isinstance(parsed, dict) or parsed.get("error") != "goal_duplication_blocked":
+        return []
+    gate = parsed.get("gate_output")
+    failing = [c for c in (gate.get("checks") or [] if isinstance(gate, dict) else [])
+               if isinstance(c, dict) and not c.get("passed", True)]
+    matches = [m for c in failing for m in (c.get("matches") or [])]
+    if not failing or not matches or any(not c.get("matches") for c in failing):
+        return []
+    if not all(isinstance(m, dict) and m.get("match_strategy") == "title_exact"
+               and isinstance(m.get("goal_id"), str) and m["goal_id"]
+               and isinstance(m.get("origin_signal"), str) and m["origin_signal"]
+               and m["origin_signal"] not in own_signals for m in matches):
+        return []
+    return sorted({m["goal_id"] for m in matches})
+
+
 def _record_filing_failure(failure, body, record):
     """Fill the caller's out-parameter with `record` and the filing's
     origin_signal (the key a read-back looks the goal up by). A no-op when the
@@ -2733,6 +2797,9 @@ def _file_investigate(entry, failure=None):
     # into WORLD where every agent's dedup reads them. World-source ids are
     # already globally unique and are left byte-identical.
     gsource = entry.get("source") or "world"
+    signal_prefix = (STRANDED_SIGNAL_PREFIX
+                     if entry.get("reason") == "stranded_open_pr"
+                     else "investigate:completed-not-committed-")
     if entry.get("reason") == "stranded_open_pr":
         pr = entry.get("pull_request") or {}
         # A DRAFT pull request is the author's deliberate "not ready" signal, so
@@ -2903,12 +2970,13 @@ def _file_investigate(entry, failure=None):
                 "is confirmed, merge it; if the work was abandoned instead, "
                 "close the pull request and re-open the goal.")
         body = {
-            "title": (f"Investigate: {gid} closed completed but its commit is "
-                      f"stranded on an unmerged branch (PR #{pr.get('number')})"),
+            "title": compose_title("Investigate:", entry["title"], sep=" ",
+                                   tail=STRANDED_TITLE_TAIL,
+                                   fallback=STRANDED_TITLE_BARE),
             "priority": "HIGH",
             "participants": ["agent"],
             "category": "framework-architecture",
-            "origin_signal": qualified_signal(STRANDED_SIGNAL_PREFIX, gid, gsource),
+            "origin_signal": qualified_signal(signal_prefix, gid, gsource),
             "description": (
                 f"completed-not-committed-sweep tier 2 flagged {gid} "
                 f"('{entry['title']}', source={entry['source']}, "
@@ -2940,12 +3008,13 @@ def _file_investigate(entry, failure=None):
         }
     else:
         body = {
-            "title": f"Investigate: {gid} closed completed but commit absent from origin",
+            "title": compose_title("Investigate:", entry["title"], sep=" ",
+                                   tail=UNPUSHED_TITLE_TAIL,
+                                   fallback=UNPUSHED_TITLE_BARE),
             "priority": "HIGH",
             "participants": ["agent"],
             "category": "framework-architecture",
-            "origin_signal": qualified_signal(
-                "investigate:completed-not-committed-", gid, gsource),
+            "origin_signal": qualified_signal(signal_prefix, gid, gsource),
             "description": (
                 f"completed-not-committed-sweep flagged {gid} "
                 f"('{entry['title']}', source={entry['source']}, "
@@ -2966,7 +3035,28 @@ def _file_investigate(entry, failure=None):
     try:
         # aspirations_add_goal(asp_id, record, source=...) — record is the dict
         # itself; the daemon returns the parsed created-goal record (a dict).
-        out = _rt.aspirations_add_goal(ESCALATION_ASP, body, source=ESCALATION_SOURCE)
+        try:
+            out = _rt.aspirations_add_goal(ESCALATION_ASP, body, source=ESCALATION_SOURCE)
+        except Exception as e:
+            collided = _title_only_collision(
+                e, signal_candidates(signal_prefix, gid, gsource))
+            if not collided:
+                raise
+            # Retry ONCE with an audited override (the automated-filer Decision
+            # Rule: machine-key dedup is upstream). Without it a second flagged
+            # goal whose Investigate title matches an open one goes unflagged
+            # until that one closes (Ayoai-Research-Analyst PR 553 finding 1).
+            # The override names the goals it clears, so the gate scopes it to
+            # them and any other match, such as a twin filed meanwhile, still
+            # blocks (Ayoai-Research-Analyst PR 567).
+            out = _rt.aspirations_add_goal(
+                ESCALATION_ASP, body, source=ESCALATION_SOURCE,
+                overrides={"Duplication": (
+                    "completed-not-committed-sweep: title-only match on "
+                    + ", ".join(collided) + "; this flagged goal's own "
+                    "origin_signal has no open Investigate (deduped upstream), "
+                    "and Investigate titles carry no goal id, so distinct "
+                    "flagged goals can share one title")})
     except Exception as e:
         info = classify_filing_failure(e)
         _why = info["class"]

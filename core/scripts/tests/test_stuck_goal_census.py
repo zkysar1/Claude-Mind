@@ -131,6 +131,35 @@ def test_recurring_goals_and_duplicate_ids_are_skipped():
     assert rep["goals"] == 1
 
 
+def test_a_world_goal_and_an_agent_goal_with_one_id_are_two_goals():
+    """World and agent ids repeat: an agent goal is not a duplicate of the world goal."""
+    rows = [_goal("g-1", source="world"), _goal("g-1", source="agent"),
+            _goal("g-1", source="agent")]
+    rep = SGC.census(rows, NOW)
+    assert rep["goals"] == 2, "one goal per queue; the repeat inside a queue is still skipped"
+    assert sorted(r["source"] for r in rep["by_cause"]["MOVING"]) == ["agent", "world"]
+
+
+def test_each_goal_reads_its_own_queues_aspiration_status():
+    """An agent aspiration that shares a world aspiration's id must not decide the world goal."""
+    rows = [_goal("g-w", source="world"), _goal("g-a", source="agent")]
+    paused_agent = {"world": {"asp-1": "ACTIVE"}, "agent": {"asp-1": "PAUSED"}}
+    rep = SGC.census(rows, NOW, paused_agent)
+    assert [r["id"] for r in rep["by_cause"]["PAUSED"]] == ["g-a"]
+    assert [r["id"] for r in rep["by_cause"]["MOVING"]] == ["g-w"]
+    paused_world = {"world": {"asp-1": "PAUSED"}, "agent": {"asp-1": "ACTIVE"}}
+    rep = SGC.census(rows, NOW, paused_world)
+    assert [r["id"] for r in rep["by_cause"]["PAUSED"]] == ["g-w"], "control: the other way round"
+    assert [r["id"] for r in rep["by_cause"]["MOVING"]] == ["g-a"]
+
+
+def test_an_agent_goal_is_named_with_its_queue_in_alarms():
+    g = _goal("g-orph", source="agent", pre=[PIN], rel=[_rel("role", box="box-a")])
+    assert SGC.alarms(g, "ORPHANED", NOW)[0][1].startswith("g-orph@agent ")
+    w = _goal("g-orph", source="world", pre=[PIN], rel=[_rel("role", box="box-a")])
+    assert SGC.alarms(w, "ORPHANED", NOW)[0][1].startswith("g-orph "), "control: a world goal"
+
+
 def _write(tmp_path, name, obj):
     p = tmp_path / name
     p.write_text(obj if isinstance(obj, str) else json.dumps(obj), encoding="utf-8")
@@ -159,3 +188,16 @@ def test_main_prints_the_table_and_alarms_from_files(tmp_path, capsys):
     assert SGC.main(["--from", f, "--asp-summary", s, "--json"]) == 0
     rep = json.loads(capsys.readouterr().out)
     assert rep["table"]["ORPHANED"]["HIGH"] == 1 and rep["read"]["pending.json"]["rows"] == 3
+
+
+def test_main_reads_each_queues_summary_from_its_own_file(tmp_path, capsys):
+    rows = [_goal("g-1", source="world", age_h=1), _goal("g-1", source="agent", age_h=1)]
+    f = _write(tmp_path, "pending.json", rows)
+    w = _write(tmp_path, "world.txt", "asp-1: World work [ACTIVE] (1 pending)\n")
+    ag = _write(tmp_path, "agent.txt", "asp-1: Agent work [PAUSED] (1 pending)\n")
+    assert SGC.main(["--from", f, "--asp-summary", w, "--asp-summary", f"agent={ag}",
+                     "--json"]) == 0
+    rep = json.loads(capsys.readouterr().out)
+    assert rep["goals"] == 2
+    assert [(r["id"], r["source"]) for r in rep["by_cause"]["PAUSED"]] == [("g-1", "agent")]
+    assert [(r["id"], r["source"]) for r in rep["by_cause"]["MOVING"]] == [("g-1", "world")]

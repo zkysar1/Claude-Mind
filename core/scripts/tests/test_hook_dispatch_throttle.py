@@ -10,6 +10,8 @@ one day (2026-12-13). It is a recorder: it answers nothing, so leaving a start o
   * THE DISPATCHER. Under both harness semantics a throttled child is left out of the next call and its siblings still run, and a
     gate that declares needles is judged on every call even with a window.
   * THE REGISTRY. presence-tick carries the window on both of its blocks, and every window in the registry is one the dispatcher applies.
+  * THE LIVENESS TICK. A call left out at PreToolUse (a long call's start, g-375-80) starts with a worker's carrier under
+    SHARED_HEARTBEAT_INTERVAL_S plus the window old (660 s), because the call that started the window already ran the same tick decision.
 """
 import json
 import os
@@ -201,3 +203,66 @@ def test_every_window_in_the_registry_is_one_the_dispatcher_applies():
 def test_select_children_carries_the_window():
     rows = [r for r in hr.select_children(REGISTRY, "PostToolUse", "Bash") if r["command"].endswith("/presence-tick.sh")]
     assert [r.get("min_interval_s") for r in rows] == [60]
+
+
+# --------------------------------------------------------------------------- the liveness tick behind the window
+
+
+def _presence_pre_spec():
+    rows = [h for event, _, h in _all_hooks() if event == "PreToolUse" and h["command"].endswith("/presence-tick.sh")]
+    assert len(rows) == 1
+    return rows[0]
+
+
+def _carrier_ages_at_call_starts(project, monkeypatch, gaps, carrier_age, windowed=True):
+    """The carrier age each call STARTS with, for a worker Body whose PreToolUse calls come `gaps` seconds apart.
+
+    The real throttle decides whether presence-tick starts; the real _shared_tick.maybe_tick decides whether it ticks.
+    The tick's spawn is a no-op, and its stamp is moved onto the simulated clock, since touch() reads the real one."""
+    import _shared_tick as st
+
+    agent_session = project / "agents" / "worker" / "session"
+    agent_session.mkdir(parents=True)
+    (agent_session / f"body-heartbeat-{SID}.json").write_text("{}", encoding="utf-8")
+    stamp = project / "core" / "logs" / "heartbeat-hook" / SID
+    stamp.parent.mkdir(parents=True)
+    stamp.touch()
+    monkeypatch.setattr(st, "pytest_suppressed", lambda: False)
+    monkeypatch.setattr(st, "spawn_detached", lambda *a, **k: None)
+    clock = [T0]
+    monkeypatch.setattr(st.time, "time", lambda: clock[0])
+    os.utime(stamp, (T0 - carrier_age, T0 - carrier_age))
+    spec = _presence_pre_spec() if windowed else {k: v for k, v in _presence_pre_spec().items() if k != "min_interval_s"}
+    ages = []
+    for gap in [0.0] + list(gaps):
+        clock[0] += gap
+        if not hd.throttled(spec, "PreToolUse", {"session_id": SID}, str(project), now=clock[0]):
+            before = stamp.stat().st_mtime
+            st.maybe_tick("worker", SID, agent_session, project, SCRIPTS, full_allowed=False, via="pre-tool")
+            if stamp.stat().st_mtime != before:
+                os.utime(stamp, (clock[0], clock[0]))
+        ages.append(clock[0] - stamp.stat().st_mtime)
+    return ages
+
+
+def test_a_long_call_started_inside_the_window_starts_at_most_one_window_staler(project, monkeypatch):
+    """Research desk, 2026-12-13: a long call (Agent, deep_think, an MCP tool) that starts within 60 s of another call gets no
+    start tick, and the start tick exists for exactly such a call (g-375-80). Pinned: the call before it already ran the same
+    600 s decision, so the long call starts with a carrier under 600 s + the window old. Desk's own case: 590 s at t=0, 640 at +50."""
+    import _shared_tick as st
+
+    window = _presence_pre_spec()["min_interval_s"]
+    assert _carrier_ages_at_call_starts(project, monkeypatch, [50], 590) == [590, 640]
+    assert window <= 60 and st.SHARED_HEARTBEAT_INTERVAL_S + window <= 660
+
+
+@pytest.mark.parametrize("carrier_age", [0, 300, 540, 590, 599, 600, 601, 1200])
+@pytest.mark.parametrize("gap", [1, 30, 59, 59.9, 60, 61, 120, 599, 601])
+def test_no_call_starts_with_a_carrier_older_than_the_interval_plus_the_window(project, monkeypatch, carrier_age, gap):
+    import _shared_tick as st
+
+    bound = st.SHARED_HEARTBEAT_INTERVAL_S + _presence_pre_spec()["min_interval_s"]
+    gaps = [gap, 50, 9, 600 - gap % 600, gap, 1, 58]
+    ages = _carrier_ages_at_call_starts(project, monkeypatch, gaps, carrier_age)
+    assert ages[0] < st.SHARED_HEARTBEAT_INTERVAL_S  # the first call is never throttled and ticks when due
+    assert max(ages) < bound, ages

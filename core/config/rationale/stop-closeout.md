@@ -34,6 +34,101 @@ lane therefore deletes only what it can prove, and writes the line that restores
 
 An answer that could not be read skips its lane. It is never read as "nothing there".
 
+## Why what the stopping session made is judged differently
+
+Owner directive, 2026-12-16 (second message that day): a stop may take as long as it needs,
+up to an hour or two, and no branch should be left behind. The agent cleans it up, commits
+it, or opens a pull request for it before the stop ends. The idle periods above exist
+because a stop cannot know whether someone will come back to a branch. For a branch or
+worktree the stopping session made itself that question has an answer: the one who would
+come back is the one leaving. So for its own things the idle wait and the open-goal hold do
+not apply, and work that is already on the default branch by another commit (a squash, a
+rebase) counts as merged: `git merge-tree` shows that merging the branch would change no
+file there.
+
+"Made" needs three facts that do not depend on each other. One of the session's own
+commands made the thing (`switch -c`, `checkout -b`, `git branch`, a `-b` or `--branch`
+flag, `worktree add`). This box's reflog shows it created here after the session began.
+And origin's branch of that name, if there is one, was first written on this box by a push,
+not by a fetch. Each fact closes a case the second review of 2026-12-16 found open:
+
+| Without it | What read as this session's own |
+|---|---|
+| a making command | a sibling session's new branch whose name this session only typed (`git log fix`, the word "fix" in a commit message) |
+| the reflog time | a branch this session re-created by name that is older than it |
+| the push check | a local copy of somebody else's branch made from `FETCH_HEAD` or a sha, and with it origin's branch of the same name |
+
+The stop's own fetch stores every branch new to this box, so "the tracking ref is new since
+the session began" proves nothing; only the reflog's "update by push" does. Every test
+errs the same way: a thing this session did make but whose making it cannot show (a script
+built the name from a variable) is treated as somebody else's and follows the ordinary
+rules. It is kept with its reason, never deleted early. With the record unreadable nothing
+is called the session's own. All agents share one git identity on a shared checkout, so an
+author name proves nothing here.
+
+One limit stays. A session forked from another carries its parent's commands in its own
+record, so a branch the parent made reads as the fork's. The fork's stop then lists it to
+finish, and `--retire` would accept it. The archive and the decisions-board post are what
+make that recoverable.
+
+Nobody else's unfinished work is listed for the stopping agent, and none of it is deleted:
+its maker's stop lists it.
+
+## Why the stop comes back in rounds
+
+What the session made and did not merge cannot be settled by a script: landing it, opening
+a pull request or deciding it is not wanted are the agent's calls. So the block lists those
+things under `YOURS TO FINISH BEFORE THE STOP ENDS` and its last line reads `RUN AGAIN`. The
+agent does them and makes the same call again. Each real run writes its verdict to the
+ledger, and the next run counts the `RUN AGAIN` rows this session has just written in a row.
+After `max_rounds` the run is the last one: whatever is still open goes under the user's
+heading and the stop ends. The owner's first directive still holds: a stop must not seem to
+go on forever, and the user is asked nothing the agent can answer.
+
+A dry run is no round. A worker Body's rounds are their own section below. A stop that lands
+in reader mode passes `--final`, because a read-only session can finish nothing. A run with
+no session id is the last one, and so is one whose ledger row could not be written: the
+rounds are counted from those rows, and a count that cannot be kept would ask for ever. Lanes that ran
+out of time or hit a per-run cap say so as "not reached", never as "kept", and that alone
+is a reason for another round.
+
+## Why retiring archives on origin before it deletes
+
+A branch whose work is not wanted still holds commits nothing else holds, so deleting it is
+a delete in the sense of `.claude/rules/archive-before-delete.md`. `--retire` pushes the tip
+to `refs/retired/<date>/<name>` on origin, reads that ref back from origin, writes the
+restore line to the ledger, and only then deletes the branch on the mirror, on origin and
+here. It is a move-aside inside the store the branch already lived in, not a second backup
+copy. Before the delete it also posts the decision, with the commit and the reason, to the
+decisions board. A deleted branch whose commit a goal cites would otherwise read as work
+that never landed, and the next agent could land again what was dropped on purpose
+(guard-6043@ayoai-mind); the ledger is one box's file, the board is shared. No post, no
+delete. The archive ref is deleted `retired_keep_days` whole days after the day in its
+name, the owner's period for a deliberately deleted thing (guard-8026@ayoai-mind). Only the
+branch's maker may retire it, and never the default branch, a protected name, a branch in
+use, one an open pull request uses, or a branch on origin that this box did not push: a
+same-named branch somebody else pushed is theirs. When this box and origin hold different
+tips both are archived and the restore line names both.
+
+## Why a chat stop asks for one review
+
+Inside the loop a gate sends deep code changes to a fresh-eyes review. A chat session has no
+such gate, so its code reached the shared remote at its stop with no second look. A full
+review of the session would make every stop long for little gain, so the stop asks for one
+bounded part of it: the code files this session's own commits changed whose text, as it now
+stands, no fresh-eyes record covers. The session's commits are the ones its commands
+reported plus every commit whose message carries a session line the session wrote. A
+reported commit older than the session is one it only read about (a log it printed) and is
+left out. A file reviewed after the stop first asked counts as done even when the review's
+fixes changed it again, or the ask would never end. "After" is read on the review records'
+own clock: the stop keeps the newest record time it saw when it first asked, so no box's
+time zone enters the comparison. Each agent has one review record and the next review
+replaces it, so the ledger row of each round also keeps the files that round saw reviewed;
+without that, the first batch of a long list would come back as unreviewed once the second
+batch was done. A review still owed after the last round is said in one
+plain `Review:` line. It is not put under the user's heading: the user can do nothing
+about it at a stop.
+
 ## Why a mirror loses a branch first
 
 Where a second remote mirrors origin and syncs back to it, a branch deleted only on
@@ -60,6 +155,8 @@ it. What did not fit waits for the next stop.
   that list word for word as the text in front of the last two calls of the stop
   sequence; otherwise write no text. Add a line there only for a real problem, idea or
   worry the agent itself could not settle.
+- While the block's last line is `RUN AGAIN` (any path): do every lettered item it lists
+  without asking the user, then make the same call again.
 - Chat stop: end the reply with the block and nothing after it.
 - Worker stop: finish the remaining stop steps, then put the block in front of the
   final output line.
@@ -78,11 +175,79 @@ another box listed that loop under the heading, which would have repeated at eve
 that box. Only the session's own binding decides. The agent name in the environment does not,
 because the stop skills pass it as a prefix.
 
+## Why a worker Body's stop goes round too
+
+A worker Body used to run the close-out once and leave what it found. The owner's ruling of
+2026-12-16 is that a worker cleans up after itself as a reducer does, within reason: its
+branches, its worktrees and what it pushed are not left for somebody else. Three things differ
+from a reducer, and each follows from how a worker's work travels.
+
+- **Finished means "in this Body's checkout".** A worker never merges into the shared branch;
+  its carrier ref takes its checkout to the reducer. So a branch or worktree of its own is
+  finished once HEAD holds its commits, and the block tells the agent to merge it there.
+- **On the remote it deletes only what it pushed itself, and only while origin's carrier ref
+  holds its checkout.** Before that, the pushed branch can be the only copy of the work on
+  origin. Every other merged remote branch is left to a reducer's or a chat session's stop.
+- **A checkout that is not on its carrier ref is the first thing to finish.** The reducer
+  deletes a carrier ref it has merged, so a missing ref alone proves nothing: the push leaves a
+  marker naming the commit and the session, and that marker tells a drained ref from one never
+  written.
+
+The rounds run before the stop's last two steps, because closing the Body cannot be undone.
+
+## Why the other repos are read only for what this session made
+
+An agent's work is not only in this repo: it branches, commits and leaves files in the other
+repos it may write to. Those repos belong to several sessions and often to people, so the stop
+reads them more narrowly than its own. It opens only the repos this session's own record
+names, and only their main checkouts. Inside one it judges nothing but what the session made:
+its branches and worktrees by the same three facts as here, its commits that reached no
+remote, and loose files its record shows it edited. Nobody else's branch is listed there, no
+gone worktree record is pruned there, and origin is asked only when there is something of the
+session's to judge. A repo not reached in time is named as not read, never as clean. Retiring
+a branch there archives on that repo's origin; the notice is posted from this one.
+
+## Why a Mind with no remote is tidied against its own branch
+
+Nobody has to keep a Mind on a host. Until 2026-12-17 a repo with no `origin` remote read as
+"the remote could not be read": no branch or worktree was judged, the first run was the last,
+so the session's own unfinished things went straight to the user, and a chat stop told the
+user its push had FAILED and to run `git push origin main`. None of that was a problem the
+user had. Now "merged" is judged against the repo's own `main` or `master` (`judge_ref`):
+the commit is the whole save, a branch or worktree is finished once its work is on that
+branch, the stop goes round like any other, and nothing about the missing remote is listed.
+Retiring keeps the archive as `refs/retired/<date>/<name>` in the same repo, created only
+(an archive of that name from the same day is never written over), read back, restored with
+`git branch <name> <ref>`, and expired after the same keep period. It is the same move-aside
+inside the store the branch already lived in. A repo with no remote and neither branch name
+is left alone and says so. A host that gives a stop a short reserve can set
+`stop_closeout.max_rounds` to 1.
+
+A remote that is configured and does not answer is still "could not be read": the lanes
+stand down, as before. The two are told apart by the config, never by a failed fetch.
+
+## Why a chat stop names every commit of its own
+
+`session-close-push.sh` publishes what it is told is this session's and takes any other
+unpublished commit for another session's. The stop used to name only the commit it had just
+made, so a chat session that committed along the way had its earlier commits counted as a
+sibling's: the route went only-session, they stayed on the box, and the block said they
+were not this session's. The stop now reads the session's own record first and names every
+commit its commands reported or signed with its `Claude-Session:` trailer since it began
+that HEAD holds and origin's branch does not, oldest first, with the stop's own last. A sha
+the session only read about is older than the session and is not named.
+
+When the push went onto origin's tip because somebody's uncommitted work was in the tree,
+the block says in one note that origin was not merged into this checkout and how many files
+held it off. That is a fact for the next session, not something for the user to do.
+
 ## Cross-references
 
+- `core/config/rationale/session-close-push.md`: how the route is picked
 - `core/scripts/stop-closeout.py`: the proofs, in code and in its docstring
 - `core/config/aspirations.yaml` `stop_closeout:`: the switches, idle periods and caps
 - `.claude/rules/archive-before-delete.md`: a merged branch and a clean merged worktree
   hold nothing that is not already on the default branch; the ledger is the receipt
 - `core/scripts/repo-hygiene-sweep.py`: the classifier this reuses for "merged"; a
-  squash-merged branch stays with that sweep
+  squash-merged branch the stopping session did not make stays with that sweep
+- `.claude/skills/fresh-eyes-code/SKILL.md` Phase 5b: the review record the stop reads

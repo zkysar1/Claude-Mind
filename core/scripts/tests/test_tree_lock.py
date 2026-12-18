@@ -227,8 +227,17 @@ class TestAcquireRelease:
 
 class TestCliContract:
     def _run(self, capsys, argv, sid):
+        # Put MIND_SID back afterwards: a bare set left this fixture sid in the
+        # environment of every later test in the process (measured 2026-12-16).
+        before = os.environ.get("MIND_SID")
         os.environ["MIND_SID"] = sid
-        rc = tl.main(argv)
+        try:
+            rc = tl.main(argv)
+        finally:
+            if before is None:
+                os.environ.pop("MIND_SID", None)
+            else:
+                os.environ["MIND_SID"] = before
         capsys.readouterr()
         return rc
 

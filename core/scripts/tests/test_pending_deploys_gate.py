@@ -261,7 +261,11 @@ def test_gate_files_unblock_on_failed():
         # filed goal is a HIGH Unblock with a deploy origin_signal
         body = json.loads([l for l in filed.read_text().splitlines() if l.strip()][0])
         assert body["priority"] == "HIGH", body
-        assert body["title"].startswith("Unblock:"), body
+        # Goal-title standard (2026-12-11): no sha and no goal id in the title;
+        # both are in the description, and the sha in the origin signal.
+        assert body["title"] == "Unblock: fix the prod deploy", body
+        assert "owner/prod at " + "b" * 40 in body["description"], body
+        assert "g-115-2688-b" in body["description"], body
         assert body["origin_signal"] == "unblock:pending-deploy-" + ("b" * 40)[:7], body
         assert body["participants"] == ["agent"], body
 

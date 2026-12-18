@@ -17,6 +17,16 @@ What these tests pin, each on real throwaway repos (a bare origin and clones in 
     merge that changes a store path, and a merge git itself refuses (a staged change, a commit-msg
     hook), whose open merge is aborted;
   - a failure that is not a rejection (origin unreachable) never reaches the heal at all.
+
+g-378-19060 -- the carrier tip can also be this clone's own earlier HEAD, left behind when the session
+rewrote what it had published (measured 2026-12-17 on another fleet Body: a pull --rebase, its rebased
+commits already on main, its stale tip one older store row away from HEAD). These tests pin:
+  - the fold: one merge -s ours commit, parents (old HEAD, the pre-rewrite tip), HEAD's tree unchanged,
+    the carrier ends on it, both when a real merge would bring back a store row HEAD has since dropped
+    and when the store rows conflict;
+  - a rewritten tip that still differs outside the store paths (a reset that dropped a code commit,
+    a code file both sides changed) is refused with the path named, nothing moved;
+  - the close-time worker publish never folds, and the unit-end push on the same fixture does.
 """
 
 from __future__ import annotations
@@ -222,7 +232,7 @@ def test_a_tip_no_local_branch_holds_is_not_merged(tmp_path):
     r = _push_ref(a)
 
     _assert_untouched(origin, a, side, main_tip, r)
-    assert f"heal skipped: no local branch holds {side[:12]}" in r.stderr, _out(r)
+    assert f"heal skipped: no local branch holds {side[:12]} and HEAD was never there" in r.stderr, _out(r)
 
 
 def test_a_git_operation_in_progress_is_never_merged_over(tmp_path):
@@ -319,3 +329,127 @@ def test_a_failure_that_is_not_a_rejection_never_reaches_the_heal(tmp_path):
     assert _tip(a) == main_tip, _out(r)
     assert "push FAILED for " + REF in r.stderr, _out(r)
     assert HEAL not in r.stderr, _out(r)
+
+
+# --------------------------------------------------------------------------------------------------
+# : the carrier holds this clone's own earlier HEAD, rewritten since (rebase or reset)
+# --------------------------------------------------------------------------------------------------
+
+STORE = f"agents/{AGENT}/notes.jsonl"   # a neutral store file: experience.jsonl has a reconcile of its own
+ROWS = '{"id": "r1"}\n{"id": "r2"}\n'
+
+
+def _rewritten_carrier(tmp_path, rewrite):
+    """This session publishes a unit and a store churn commit to its own carrier, then rewrites them.
+    rewrite="rebase": another writer lands on main and the session runs git pull --rebase (the
+    measured shape). rewrite="reset": the session drops both commits with git reset --hard.
+    Returns (origin, a, old): old is the carrier's tip, an earlier HEAD of a that no branch holds."""
+    origin, a, b = _pair(tmp_path)
+    _commit_file(a, STORE, ROWS, "a store file on main")
+    _must(a, "push", "-q", "origin", "main")
+    _commit_file(a, "core/unit.txt", "the unit\n", "this session's unit")
+    _commit_file(a, STORE, ROWS + '{"id": "r3", "v": "old"}\n', "store churn")
+    old = _tip(a)
+    _must(a, "push", "-q", "origin", f"HEAD:{REF}")
+    if rewrite == "rebase":
+        _must(b, "pull", "-q", "origin", "main")
+        _commit_file(b, "core/other.txt", "another writer\n", "another writer lands on main")
+        _must(b, "push", "-q", "origin", "main")
+        _must(a, "pull", "-q", "--rebase", "origin", "main")
+    else:
+        _must(a, "reset", "-q", "--hard", "HEAD~2")
+    assert _git(a, "merge-base", "--is-ancestor", old, "HEAD").returncode == 1, "setup: the rewrite kept the old tip"
+    assert not _must(a, "for-each-ref", "--contains", old, "refs/heads/"), "setup: a branch still holds the old tip"
+    assert old in _must(a, "reflog", "show", "--format=%H", "HEAD").split(), "setup: HEAD was never at the old tip"
+    assert _carrier(origin) == old
+    return origin, a, old
+
+
+def _fold_line(old):
+    return (f"heal: folded origin's {REF} tip {old[:12]} (this clone's own earlier HEAD, rewritten since)"
+            " into main with merge -s ours")
+
+
+def _assert_folded(origin, a, old, head, r):
+    assert r.returncode == 0, _out(r)
+    assert _carrier(origin) == _tip(a), "the carrier does not hold the folded HEAD\n" + _out(r)
+    parents = _must(a, "rev-list", "--parents", "-n", "1", "HEAD").split()[1:]
+    assert parents == [head, old], f"the fold is not one merge of (old HEAD, the pre-rewrite tip): {parents}"
+    assert _tip(a, "HEAD^{tree}") == _tip(a, f"{head}^{{tree}}"), "the fold changed HEAD's tree\n" + _out(r)
+    assert r.stderr.count(_fold_line(old)) == 1, "the fold line is missing or the fold ran twice\n" + r.stderr
+    assert _fold_line(old) in _persisted_log(a), "the fold line never reached the persisted log"
+    # The next unit's push is an ordinary fast-forward again.
+    _commit_file(a, "core/next.txt", "next unit\n", "next unit")
+    r2 = _push_ref(a)
+    assert r2.returncode == 0 and _carrier(origin) == _tip(a), _out(r2)
+    assert HEAL not in r2.stderr, _out(r2)
+
+
+def test_own_pre_rebase_tip_is_folded_without_bringing_back_a_dropped_store_row(tmp_path):
+    origin, a, old = _rewritten_carrier(tmp_path, "rebase")
+    _commit_file(a, STORE, ROWS, "store churn: r3 has left this store")   # a real merge would put r3 back
+    head = _tip(a)
+    assert _git(a, "merge-tree", "--write-tree", "HEAD", old).returncode == 0, "setup: this case merges clean"
+
+    r = _push_ref(a)
+
+    _assert_folded(origin, a, old, head, r)
+    assert (a / STORE).read_text(encoding="utf-8") == ROWS, "the fold put an older store row back"
+    assert (a / "core" / "other.txt").exists() and (a / "core" / "unit.txt").exists()
+
+
+def test_own_pre_rebase_tip_whose_store_rows_conflict_is_folded(tmp_path):
+    origin, a, old = _rewritten_carrier(tmp_path, "rebase")
+    newer = ROWS + '{"id": "r3", "v": "new"}\n'
+    _commit_file(a, STORE, newer, "store churn: r3 rewritten")
+    head = _tip(a)
+    assert _git(a, "merge-tree", "--write-tree", "HEAD", old).returncode == 1, "setup: this case conflicts"
+
+    r = _push_ref(a)
+
+    _assert_folded(origin, a, old, head, r)
+    assert (a / STORE).read_text(encoding="utf-8") == newer, "the fold did not keep HEAD's store rows"
+
+
+def test_a_reset_that_dropped_a_code_commit_is_not_folded(tmp_path):
+    origin, a, old = _rewritten_carrier(tmp_path, "reset")
+    _commit_file(a, "core/next.txt", "a different unit\n", "a different unit after the reset")
+    head = _tip(a)
+
+    r = _push_ref(a)
+
+    _assert_untouched(origin, a, old, head, r)
+    assert "heal: folded" not in r.stderr, _out(r)
+    assert (f"heal skipped: origin's tip {old[:12]} is this clone's own earlier HEAD, rewritten since, and merging"
+            " it would still change 1 path(s), such as core/unit.txt, outside the store paths") in r.stderr, _out(r)
+    assert "worker-own-merge.sh start merges it for real" in r.stderr, _out(r)
+    assert not (a / "core" / "unit.txt").exists(), "the dropped unit came back"
+
+
+def test_a_rewritten_tip_whose_code_conflicts_is_not_folded(tmp_path):
+    origin, a, old = _rewritten_carrier(tmp_path, "reset")
+    _commit_file(a, "core/unit.txt", "the unit, written again\n", "the unit written again after the reset")
+    head = _tip(a)
+    assert _git(a, "merge-tree", "--write-tree", "HEAD", old).returncode == 1, "setup: this case conflicts"
+
+    r = _push_ref(a)
+
+    _assert_untouched(origin, a, old, head, r)
+    assert "heal: folded" not in r.stderr, _out(r)
+    assert "such as core/unit.txt, outside the store paths" in r.stderr, _out(r)
+    assert (a / "core" / "unit.txt").read_text(encoding="utf-8") == "the unit, written again\n"
+
+
+def test_a_close_time_worker_publish_never_folds(tmp_path):
+    origin, a, old = _rewritten_carrier(tmp_path, "rebase")
+    _commit_file(a, STORE, ROWS, "store churn: r3 has left this store")
+    head = _tip(a)
+
+    r = _run(a, "--publish-worker")
+
+    _assert_untouched(origin, a, old, head, r)
+    assert "heal: folded" not in r.stderr, _out(r)
+    assert (f"heal not attempted: origin's tip {old[:12]} is this clone's own earlier HEAD, which main has"
+            " rewritten since (a rebase or a reset)") in r.stderr, _out(r)
+    assert "WORKER-PUBLISH-FAILED" in r.stdout, _out(r)
+    _assert_folded(origin, a, old, head, _push_ref(a))

@@ -396,3 +396,56 @@ def test_the_json_doc_carries_what_lane_x_reads(agent_tree, capsys):
     doc = json.loads(capsys.readouterr().out)
     assert doc["retired"] == 0 and doc["refused"] == 1
     assert [r["verdict"] for r in doc["results"]] == ["refuse-young"]
+
+
+# ---- research desk, 2026-12-12: every retired folder keeps its own receipt ----
+
+def _second_archive(temp_dir, stamp="20260102T000000"):
+    """A second sealed scratch-archive-* folder beside the fixture's."""
+    adir = temp_dir / ("scratch-archive-" + stamp)
+    payload = adir / "sessions" / "s2" / "entry.txt"
+    payload.parent.mkdir(parents=True)
+    payload.write_text("second\n", encoding="utf-8")
+    (adir / "SHA256SUMS").write_text(
+        "%s  sessions/s2/entry.txt\n" % hashlib.sha256(payload.read_bytes()).hexdigest(),
+        encoding="utf-8")
+    return adir
+
+
+def test_two_folders_retired_in_one_run_each_keep_their_own_receipt(agent_tree):
+    """Retiring two folders in the same second used to share one tomb base, so the
+    second RECEIPT.md overwrote the first and one folder lost its record."""
+    agent_dir, temp_dir, first, retire, sweep = agent_tree
+    second = _second_archive(temp_dir)
+    now = time.time()
+    results = [retire.retire_folder(a, "testagent", now, sweep, apply=True) for a in (first, second)]
+    assert [r["verdict"] for r in results] == ["retire", "retire"]
+    bases = [Path(r["tomb"]).parent for r in results]
+    assert bases[0] != bases[1]
+    for base, name in zip(bases, (first.name, second.name)):
+        assert sweep.RETIRE_TOMB_RE.match(base.name)       # the sweep still expires it
+        assert "retired: %s" % name in (base / "RECEIPT.md").read_text(encoding="utf-8")
+
+
+def test_the_receipt_carries_the_real_sha256sums_hash(agent_tree):
+    """The hash was taken after the move, when the folder was gone, so every receipt said n/a."""
+    agent_dir, temp_dir, archive_dir, retire, sweep = agent_tree
+    expected = hashlib.sha256((archive_dir / "SHA256SUMS").read_bytes()).hexdigest()
+    result = retire.retire_folder(archive_dir, "testagent", time.time(), sweep, apply=True)
+    text = (Path(result["tomb"]).parent / "RECEIPT.md").read_text(encoding="utf-8")
+    assert "sha256sums_hash: %s" % expected in text
+
+
+@pytest.mark.parametrize("name", ["../escaped", "..", "scratch-archive-20260101T000000/sessions",
+                                  "notes"])
+def test_a_named_folder_must_be_a_scratch_archive_directly_in_temp(agent_tree, capsys, name):
+    """A folder named on the command line was joined to temp/ unchecked, so ../x retired a
+    folder outside temp/. Only a temp/scratch-archive-<stamp> name is accepted."""
+    agent_dir, temp_dir, archive_dir, retire, sweep = agent_tree
+    outside = agent_dir / "escaped"
+    outside.mkdir()
+    (temp_dir / "notes").mkdir()
+    (archive_dir / "sessions").mkdir(exist_ok=True)
+    assert retire.main(["--agent", "testagent", "--apply", name]) == 3
+    assert outside.exists() and archive_dir.exists() and (temp_dir / "notes").exists()
+    assert "scratch-archive-" in capsys.readouterr().err

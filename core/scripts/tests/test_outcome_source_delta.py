@@ -283,6 +283,61 @@ def test_the_cli_exits_2_on_a_non_mapping_source_value_and_never_a_traceback(tmp
     assert "Traceback" not in p.stderr and "sources.git" in p.stderr
 
 
+# --- a source's coverage block: what a flat reading is NOT () -----------------------------------------
+
+COV = {"counts": "repo presence and layout only; NO refs, commits, PRs or merge counts",
+       "excludes": "merge volume into product sub-repos",
+       "flat_means": "no change in repo presence or layout on the box that last ran this collector",
+       "flat_does_not_mean": "nothing merged",
+       "merge_authority": "none in this file"}
+
+
+def test_a_flat_source_with_coverage_carries_its_scope_clause():
+    now = doc(git={**BASE["git"], "coverage": COV})
+    r = delta(doc(git={"mind_repo": "/srv/box-a/checkout"}), now)
+    git = r["sources"]["git"]
+    assert git["moved"] is False and git["changed"] == []
+    assert "NOT 'nothing merged'" in git["delta_summary"]
+    assert "Merge authority: none in this file" in git["delta_summary"]
+    assert r["any_outcome_moved"] is False
+
+
+def test_coverage_is_never_a_measured_field_even_when_it_changes():
+    """coverage is stripped before the walk: a leg that starts or stops declaring it cannot read as movement."""
+    prior = doc(git=BASE["git"])
+    now = doc(git={**BASE["git"], "coverage": COV})
+    r = delta(prior, now)
+    git = r["sources"]["git"]
+    assert git["moved"] is False and git["changed"] == [] and git["ignored"] == []
+    assert "NOT 'nothing merged'" in git["delta_summary"]
+
+
+def test_a_source_that_moves_is_not_given_a_scope_clause():
+    """The clause is for flat readings; a moved source's summary keeps its evidence and gains no caveat.
+
+    (The positive case — a flat source WITH coverage carries the clause — is proven by
+    test_a_flat_source_with_coverage_carries_its_scope_clause; this test asserts only the negative.)"""
+    r = delta(doc(git={**BASE["git"], "coverage": COV}), doc(ci={"pass_rate": 0.5}))
+    ci = r["sources"]["ci"]
+    assert ci["moved"] is True
+    assert "Scope:" not in ci["delta_summary"]
+    assert "NOT 'nothing merged'" not in ci["delta_summary"]
+
+
+def test_coverage_without_a_counts_key_renders_nothing():
+    now = doc(git={**BASE["git"], "coverage": {"excludes": "merge volume"}})
+    r = delta(doc(git=BASE["git"]), now)
+    assert "Scope:" not in r["sources"]["git"]["delta_summary"]
+    assert r["sources"]["git"]["moved"] is False
+
+
+@pytest.mark.parametrize("bad", ["presence-only", 5, ["a"], True])
+def test_a_malformed_coverage_block_is_ignored_not_fatal(bad):
+    now = doc(git={**BASE["git"], "coverage": bad})
+    r = delta(doc(git=BASE["git"]), now)
+    assert r["sources"]["git"]["moved"] is False and "Scope:" not in r["sources"]["git"]["delta_summary"]
+
+
 # --- the seam with the skill: the helper the skill calls must exist (rb-1976) -------------------------------------
 
 def test_the_skill_calls_this_script_and_no_phantom_helper_remains():

@@ -805,10 +805,35 @@ def test_file_investigate_body_names_the_pull_request():
     assert captured["asp_id"] == mod.ESCALATION_ASP
     assert captured["asp_id"]
     body = captured["body"]
-    assert "#53" in body["title"]
+    # Goal-title standard (2026-12-11): the PR number and goal id left the title
+    # for the description; the title quotes the flagged goal's own title.
+    assert body["title"] == ("Investigate: Live watch validation for PEARL"
+                             " — stranded, PR unmerged")
+    assert "#53" not in body["title"] and "#53" in body["description"]
     assert body["origin_signal"] == f"{mod.STRANDED_SIGNAL_PREFIX}g-335-190"
     assert "pull/53" in body["description"]
     assert "default branch" in body["description"]
+
+
+def test_file_investigate_unpushed_title_quotes_the_goal():
+    """Tier 1 (commit on no remote branch): the same title shape as tier 2,
+    with its own tail; the id stays in the origin signal and the description."""
+    mod = _import()
+    captured = {}
+    orig = mod._rt.aspirations_add_goal
+    mod._rt.aspirations_add_goal = (
+        lambda asp_id, body, source=None: captured.update(body=body) or {"id": "g-115-9002"})
+    try:
+        entry = {"goal_id": "g-335-191", "source": "world", "age_hours": 30,
+                 "title": "Fix: unit-tree root-field dual-read",
+                 "reason": "commit_absent_from_origin", "shas_absent_local_only": ["abc1234"]}
+        assert mod._file_investigate(entry) == "g-115-9002"
+    finally:
+        mod._rt.aspirations_add_goal = orig
+    body = captured["body"]
+    assert body["title"] == "Investigate: Fix: unit-tree root-field dual-read — commit not pushed"
+    assert "g-335-191" in body["description"]
+    assert body["origin_signal"].endswith("g-335-191")
 
 
 def test_probe_sha_on_default_error_is_undeterminable_not_a_flag():

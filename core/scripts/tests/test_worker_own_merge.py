@@ -11,11 +11,19 @@ Scenarios:
   5. Continue with conflict markers still present → exit 1 REFUSED
   6. Missing worker context → exit 1 REFUSED
   7. Start while merge in progress → exit 1 REFUSED
-  8. Carrier not ancestor of HEAD → exit 1 REFUSED
+  8. Carrier ahead of HEAD (HEAD moved back) → folded in, then origin/main, exit 0
   9. Continue ignores markdown "=======" in non-conflict file
  10. OWN_MERGE_PATHS written at RESOLVE and removed after DONE/abort
  11. Scoped tests INCONCLUSIVE → continue logs the runner's counts and commits
  12. origin/main unchanged after every operation
+ 13. A commit another seat pushed onto the slot → folded in, origin/main merged, carrier pushed
+ 14. That commit already merged origin/main (the measured shape) → folded, nothing left to merge
+ 15. A fold that conflicts → exit 2 naming the file; continue commits it AND merges origin/main
+ 16. abort on a conflicting fold → checkout as it was; start reaches the same RESOLVE again
+ 17. A fold that conflicts on a shared store → exit 1 REFUSED, merge aborted
+ 18. origin/main already merged → exit 0, carrier pushed (no "nothing to commit" failure)
+ 19. The slot moves again during the fold → exit 1 naming the next step; the next start lands it
+ 20. A fold that would drop append-only ledger rows → exit 1 before anything is merged
 
 Guards exercised:
   - guard-1023: merge, never rebase (verified: no 'rebase' in any test stdout/stderr)
@@ -162,6 +170,64 @@ def _advance_main_on_origin(origin: Path, tmp_path: Path, file_rel: str,
     _must(scratch, "config", "user.email", "main@test.local")
     _commit_file(scratch, file_rel, content, msg)
     _must(scratch, "push", "-q", "origin", "main")
+
+
+def _carrier_sha(origin: Path, agent: str = "test-agent", sid: str = "sid-001") -> str:
+    """Return the SHA the worker's carrier ref (its slot) holds on the bare origin."""
+    r = subprocess.run(
+        ["git", "-C", str(origin), "rev-parse", f"refs/workers/{agent}/{sid}"],
+        capture_output=True, text=True, timeout=10,
+    )
+    assert r.returncode == 0, f"could not resolve the carrier ref: {r.stderr}"
+    return r.stdout.strip()
+
+
+def _is_ancestor(repo: Path, older: str, newer: str) -> bool:
+    return _git(repo, "merge-base", "--is-ancestor", older, newer).returncode == 0
+
+
+def _other_seat_at_carrier(origin: Path, tmp_path: Path, agent: str = "test-agent",
+                           sid: str = "sid-001") -> Path:
+    """A second clone (another seat) checked out, detached, at the worker's slot."""
+    import tempfile
+    seat = Path(tempfile.mkdtemp(prefix="other-seat-", dir=tmp_path))
+    subprocess.run(
+        ["git", "clone", "-q", str(origin), str(seat)],
+        capture_output=True, text=True, check=True,
+    )
+    _must(seat, "config", "user.name", "other-seat")
+    _must(seat, "config", "user.email", "seat@test.local")
+    _must(seat, "fetch", "-q", "origin", f"refs/workers/{agent}/{sid}")
+    _must(seat, "checkout", "-q", "--detach", "FETCH_HEAD")
+    return seat
+
+
+def _other_seat_pushes_onto_carrier(origin: Path, tmp_path: Path, file_rel: str | None,
+                                    content: str, msg: str) -> str:
+    """Another seat adds one commit to the worker's slot and pushes it back (a fast-forward, so
+    no force): the worker's checkout now LACKS a commit its own slot holds. file_rel=None makes
+    that commit a merge of origin/main, the shape measured on two boxes (g-378-18853).
+    Returns the slot's new tip."""
+    seat = _other_seat_at_carrier(origin, tmp_path)
+    if file_rel is None:
+        _must(seat, "merge", "-q", "--no-ff", "-m", msg, "origin/main")
+    else:
+        _commit_file(seat, file_rel, content, msg)
+    _must(seat, "push", "-q", "origin", "HEAD:refs/workers/test-agent/sid-001")
+    return _tip(seat)
+
+
+def _worker_with_a_foreign_commit_on_its_slot(tmp_path, foreign_rel, foreign_content,
+                                              local_rel, local_content):
+    """The worker pushes its slot, another seat pushes one commit onto it, and the worker
+    commits on, unaware. Returns (origin, worker, the slot's tip)."""
+    origin, worker = _setup_repos(tmp_path)
+    _commit_file(worker, "core/scripts/w1.sh", "#!/bin/bash\necho w1\n", "worker: w1.sh")
+    _push_carrier(worker, origin)
+    foreign = _other_seat_pushes_onto_carrier(origin, tmp_path, foreign_rel, foreign_content,
+                                              "other seat: a commit on the worker's slot")
+    _commit_file(worker, local_rel, local_content, "worker: a local commit the slot lacks")
+    return origin, worker, foreign
 
 
 # --------------------------------------------------------------------------- #
@@ -425,31 +491,33 @@ def test_start_while_merge_in_progress_refused(tmp_path):
 
 
 # --------------------------------------------------------------------------- #
-# 8. Carrier not ancestor of HEAD → exit 1 REFUSED
+# 8. Carrier ahead of HEAD (HEAD moved back) → folded in, then origin/main
 # --------------------------------------------------------------------------- #
-def test_carrier_not_ancestor_refused(tmp_path):
+def test_carrier_ahead_of_head_is_folded_in(tmp_path):
+    """HEAD moved back behind the slot. The slot only advances, so the one way forward is to
+    merge its tip back in: start does that, then merges origin/main (g-378-18853; this case
+    was a refusal with no next step)."""
     origin, worker = _setup_repos(tmp_path)
-
-    # Worker commits a framework file.
     _commit_file(worker, "core/scripts/c.sh", "#!/bin/bash\necho v1\n",
                  "worker: c.sh")
     _push_carrier(worker, origin)
+    slot_before = _carrier_sha(origin)
 
-    # Now RESET the worker HEAD back BEHIND the carrier ref.
+    # HEAD goes back BEHIND the carrier ref.
     _must(worker, "reset", "--hard", "HEAD~1")
 
-    # Advance origin/main so there's something to merge.
     _advance_main_on_origin(origin, tmp_path, "core/scripts/d.sh",
                             "#!/bin/bash\necho main\n", "main: d.sh")
-
     main_before = _origin_main_sha(origin)
 
-    # Start should refuse because carrier is NOT an ancestor of HEAD.
     r = _run_own_merge(worker, "start")
-    assert r.returncode == 1, f"expected REFUSED (rc=1), got rc={r.returncode}\nstderr: {r.stderr}"
-    assert "not an ancestor" in r.stderr.lower()
-
-    # origin/main unchanged.
+    assert r.returncode == 0, f"expected fold + clean merge (rc=0), got rc={r.returncode}\nstderr: {r.stderr}"
+    assert "OWN-MERGE FOLDED" in r.stderr and "OWN-MERGE CLEAN" in r.stderr
+    # The slot's commit and origin/main are both in HEAD, and the slot advanced to HEAD.
+    assert (worker / "core/scripts/c.sh").exists() and (worker / "core/scripts/d.sh").exists()
+    assert _is_ancestor(worker, slot_before, "HEAD")
+    assert _carrier_sha(origin) == _tip(worker)
+    assert "rebase" not in r.stderr.lower()
     assert _origin_main_sha(origin) == main_before
 
 
@@ -746,3 +814,189 @@ def test_clear_leftovers_refuses_outside_a_worker_or_during_a_merge(tmp_path):
     assert r.returncode == 1 and "merge or rebase is in progress" in r.stderr
     assert (worker / "base.txt").read_text(encoding="utf-8") == "dirty again\n"
     assert _archives(tmp_path / "agent-temp-2") == []
+
+
+# --------------------------------------------------------------------------- #
+# 13-19. The slot holds a commit this checkout lacks ()
+# --------------------------------------------------------------------------- #
+
+def test_foreign_commit_on_carrier_is_folded_then_main_merged(tmp_path):
+    origin, worker, foreign = _worker_with_a_foreign_commit_on_its_slot(
+        tmp_path, "core/scripts/x.sh", "#!/bin/bash\necho x\n",
+        "core/scripts/w2.sh", "#!/bin/bash\necho w2\n")
+    _advance_main_on_origin(origin, tmp_path, "core/scripts/m.sh",
+                            "#!/bin/bash\necho main\n", "main: m.sh")
+    main_before = _origin_main_sha(origin)
+    # Control: the push this Body would make is refused, because HEAD lacks the slot's tip.
+    assert _git(worker, "push", str(origin), "HEAD:refs/workers/test-agent/sid-001").returncode != 0
+
+    r = _run_own_merge(worker, "start")
+    assert r.returncode == 0, f"expected fold + clean merge (rc=0), got rc={r.returncode}\nstderr: {r.stderr}"
+    assert "OWN-MERGE FOLDED" in r.stderr and "OWN-MERGE CLEAN" in r.stderr
+    # The log names what was folded, so the Body can see whose commit it took.
+    assert "other seat: a commit on the worker's slot" in r.stderr
+    for rel in ("w1.sh", "w2.sh", "x.sh", "m.sh"):
+        assert (worker / "core/scripts" / rel).exists(), rel
+    assert _is_ancestor(worker, foreign, "HEAD")
+    assert _carrier_sha(origin) == _tip(worker)
+    assert "rebase" not in r.stderr.lower()
+    assert _origin_main_sha(origin) == main_before
+
+
+def test_fold_whose_commit_already_merged_main(tmp_path):
+    """The measured shape: the commit pushed onto the slot IS a merge of origin/main. After the
+    fold nothing is left to merge, and that must end in a push, not in 'nothing to commit'."""
+    origin, worker = _setup_repos(tmp_path)
+    _commit_file(worker, "core/scripts/w1.sh", "#!/bin/bash\necho w1\n", "worker: w1.sh")
+    _push_carrier(worker, origin)
+    _advance_main_on_origin(origin, tmp_path, "core/scripts/m.sh",
+                            "#!/bin/bash\necho main\n", "main: m.sh")
+    foreign = _other_seat_pushes_onto_carrier(origin, tmp_path, None, "",
+                                              "other seat: merge origin/main into the slot")
+    _commit_file(worker, "core/scripts/w2.sh", "#!/bin/bash\necho w2\n", "worker: w2.sh")
+    main_before = _origin_main_sha(origin)
+
+    r = _run_own_merge(worker, "start")
+    assert r.returncode == 0, f"expected rc=0, got rc={r.returncode}\nstderr: {r.stderr}"
+    assert "OWN-MERGE FOLDED" in r.stderr
+    assert "already merged" in r.stderr and "commit failed" not in r.stderr
+    for rel in ("w1.sh", "w2.sh", "m.sh"):
+        assert (worker / "core/scripts" / rel).exists(), rel
+    assert _is_ancestor(worker, foreign, "HEAD")
+    assert _carrier_sha(origin) == _tip(worker)
+    assert _origin_main_sha(origin) == main_before
+
+
+def test_conflicting_fold_names_the_file_and_continue_finishes_both(tmp_path):
+    origin, worker, foreign = _worker_with_a_foreign_commit_on_its_slot(
+        tmp_path, "core/scripts/shared.sh", "#!/bin/bash\necho seat-version\n",
+        "core/scripts/shared.sh", "#!/bin/bash\necho worker-version\n")
+    _advance_main_on_origin(origin, tmp_path, "core/scripts/m.sh",
+                            "#!/bin/bash\necho main\n", "main: m.sh")
+    main_before = _origin_main_sha(origin)
+    head_before = _tip(worker)
+
+    r = _run_own_merge(worker, "start")
+    assert r.returncode == 2, f"expected RESOLVE (rc=2), got rc={r.returncode}\nstderr: {r.stderr}"
+    assert "OWN-MERGE RESOLVE" in r.stderr and "core/scripts/shared.sh" in r.stderr
+    assert "(a fold)" in r.stderr
+    gd = _gitdir(worker)
+    # The open merge is with the slot's own commit, and nothing is lost: HEAD has not moved.
+    assert (gd / "MERGE_HEAD").read_text(encoding="utf-8").strip() == foreign
+    assert (gd / "OWN_MERGE_STAGE").read_text(encoding="utf-8").strip() == f"fold {foreign}"
+    assert _tip(worker) == head_before
+
+    (worker / "core/scripts/shared.sh").write_text("#!/bin/bash\necho both-versions\n",
+                                                   encoding="utf-8", newline="\n")
+    _must(worker, "add", "core/scripts/shared.sh")
+    r2 = _run_own_merge(worker, "continue")
+    assert r2.returncode == 0, f"expected rc=0, got rc={r2.returncode}\nstderr: {r2.stderr}"
+    # continue committed the fold AND merged origin/main in the same call.
+    assert "OWN-MERGE FOLDED" in r2.stderr and "OWN-MERGE CLEAN" in r2.stderr
+    assert (worker / "core/scripts/m.sh").exists()
+    assert not (gd / "MERGE_HEAD").exists()
+    assert not (gd / "OWN_MERGE_STAGE").exists() and not (gd / "OWN_MERGE_PATHS").exists()
+    assert _is_ancestor(worker, foreign, "HEAD") and _is_ancestor(worker, head_before, "HEAD")
+    assert _carrier_sha(origin) == _tip(worker)
+    assert _origin_main_sha(origin) == main_before
+
+
+def test_conflicting_fold_abort_leaves_the_checkout_as_it_was(tmp_path):
+    origin, worker, foreign = _worker_with_a_foreign_commit_on_its_slot(
+        tmp_path, "core/scripts/shared.sh", "#!/bin/bash\necho seat-version\n",
+        "core/scripts/shared.sh", "#!/bin/bash\necho worker-version\n")
+    head_before = _tip(worker)
+    assert _run_own_merge(worker, "start").returncode == 2
+
+    r = _run_own_merge(worker, "abort")
+    assert r.returncode == 0, r.stderr
+    gd = _gitdir(worker)
+    assert not (gd / "MERGE_HEAD").exists() and not (gd / "OWN_MERGE_STAGE").exists()
+    assert _tip(worker) == head_before
+    assert _must(worker, "status", "--porcelain") == ""
+    # Still recoverable: start reaches the same RESOLVE again.
+    r2 = _run_own_merge(worker, "start")
+    assert r2.returncode == 2 and "core/scripts/shared.sh" in r2.stderr, r2.stderr
+
+
+def test_fold_conflict_on_a_shared_store_is_refused(tmp_path):
+    origin, worker, foreign = _worker_with_a_foreign_commit_on_its_slot(
+        tmp_path, "agents/test-agent/state.yaml", "owner: seat\n",
+        "agents/test-agent/state.yaml", "owner: worker\n")
+    head_before = _tip(worker)
+
+    r = _run_own_merge(worker, "start")
+    assert r.returncode == 1, f"expected REFUSED (rc=1), got rc={r.returncode}\nstderr: {r.stderr}"
+    assert "OWN-MERGE REFUSED shared-store" in r.stderr
+    # The refusal names the next step: only the reducer can land the slot.
+    assert "merge-wedge" in r.stderr
+    assert not (_gitdir(worker) / "MERGE_HEAD").exists()
+    assert _tip(worker) == head_before
+
+
+def test_start_with_main_already_merged_pushes_the_carrier(tmp_path):
+    origin, worker = _setup_repos(tmp_path)
+    _commit_file(worker, "core/scripts/w1.sh", "#!/bin/bash\necho w1\n", "worker: w1.sh")
+
+    r = _run_own_merge(worker, "start")
+    assert r.returncode == 0, f"expected rc=0, got rc={r.returncode}\nstderr: {r.stderr}"
+    assert "already merged" in r.stderr and "commit failed" not in r.stderr
+    assert _carrier_sha(origin) == _tip(worker)
+
+
+def test_slot_moving_again_during_the_fold_is_refused_with_next_step(tmp_path):
+    origin, worker, foreign = _worker_with_a_foreign_commit_on_its_slot(
+        tmp_path, "core/scripts/x.sh", "#!/bin/bash\necho x\n",
+        "core/scripts/w2.sh", "#!/bin/bash\necho w2\n")
+    # A seat holds ONE more commit for the slot and pushes it the moment the fold is committed
+    # (the worker's post-commit hook stands in for that seat's timing; it fires once).
+    seat = _other_seat_at_carrier(origin, tmp_path)
+    _commit_file(seat, "core/scripts/y.sh", "#!/bin/bash\necho y\n", "other seat: again")
+    flag = tmp_path / "pushed-once"
+    hook = _gitdir(worker) / "hooks" / "post-commit"
+    hook.parent.mkdir(parents=True, exist_ok=True)
+    hook.write_text(
+        "#!/bin/sh\n"
+        f'[ -e "{flag.as_posix()}" ] && exit 0\n'
+        f': > "{flag.as_posix()}"\n'
+        "unset $(git rev-parse --local-env-vars)\n"
+        f'git -C "{seat.as_posix()}" push -q origin HEAD:refs/workers/test-agent/sid-001\n',
+        encoding="utf-8", newline="\n")
+    hook.chmod(0o755)
+
+    r = _run_own_merge(worker, "start")
+    assert r.returncode == 1, f"expected REFUSED (rc=1), got rc={r.returncode}\nstderr: {r.stderr}"
+    assert "OWN-MERGE FOLDED" in r.stderr and "moved again" in r.stderr
+    assert "Run start again" in r.stderr
+    # Nothing was forced and nothing is lost: the next start folds the new tip too.
+    r2 = _run_own_merge(worker, "start")
+    assert r2.returncode == 0, f"expected rc=0, got rc={r2.returncode}\nstderr: {r2.stderr}"
+    for rel in ("w1.sh", "w2.sh", "x.sh", "y.sh"):
+        assert (worker / "core/scripts" / rel).exists(), rel
+    assert _carrier_sha(origin) == _tip(worker)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the stand-in runs through bare python3, a stub on Windows")
+def test_fold_that_would_drop_ledger_rows_is_refused_before_merging(tmp_path):
+    """The fold takes the row count iteration-push takes before its own merges
+    (row-loss-guard.py, g-378-18698). The count has its own tests; this pins the wiring with
+    a stand-in that always reports a loss: refused, the path named, and nothing merged."""
+    import shutil
+    origin, worker, foreign = _worker_with_a_foreign_commit_on_its_slot(
+        tmp_path, "core/scripts/x.sh", "#!/bin/bash\necho x\n",
+        "core/scripts/w2.sh", "#!/bin/bash\necho w2\n")
+    sdir = tmp_path / "scripts-with-stand-in"
+    sdir.mkdir()
+    shutil.copy(OWN_MERGE_SH, sdir / "worker-own-merge.sh")
+    (sdir / "row-loss-guard.py").write_text(
+        "import sys\nprint('agents/test-agent/journal.jsonl: 3 row(s) would be dropped')\nsys.exit(3)\n",
+        encoding="utf-8", newline="\n")
+    head_before = _tip(worker)
+
+    r = _run_own_merge(worker, "start", script=sdir / "worker-own-merge.sh")
+    assert r.returncode == 1, f"expected REFUSED (rc=1), got rc={r.returncode}\nstderr: {r.stderr}"
+    assert "would drop append-only ledger rows" in r.stderr
+    assert "agents/test-agent/journal.jsonl: 3 row(s)" in r.stderr
+    assert "OWN-MERGE FOLDED" not in r.stderr
+    assert not (_gitdir(worker) / "MERGE_HEAD").exists()
+    assert _tip(worker) == head_before and _carrier_sha(origin) == foreign

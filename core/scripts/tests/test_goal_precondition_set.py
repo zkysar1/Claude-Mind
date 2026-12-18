@@ -685,7 +685,125 @@ def test_restating_a_stamped_wait_writes_nothing(monkeypatch, capsys):
     assert json.loads(out)["action"] == "unchanged" and store.writes == []
 
 
-# ── 10. both stamps on one entry: stored_at () and held_since () ─────
+# ── 10. the time-net backoff () ───────────────────────────────────
+# A stored wait that opens on a TIME (--safety-after inside a command_succeeds, or an
+# after_time that is nothing but a clock) re-offers its goal on the clock, not on the
+# event, and the selector's 12 h not-due hold does not bound it: wait_anchors reads
+# after_time.anchor and --after, NOT --safety-after. gates/net_backoff.py bounds the net
+# itself: the newest not-due hand-back + a ladder (24/48/96 h by hand-back count since the
+# last progress entry). This writer refuses a store whose earliest clock is inside the
+# backoff (rc 10), honours --override-net-backoff, and leaves a recurring goal alone (its
+# interval IS its gate). The module's own branches are pinned in test_net_backoff.py; what
+# is pinned here is that main() consults it on a real store row and refuses what it refuses.
+
+NET = {"type": "command_succeeds", "id": "pc-net", "timeout_seconds": 120,
+       "command": "bash probe.sh --safety-after 2026-12-11T01:00:00"}
+NET_OK = dict(NET, command="bash probe.sh --safety-after 2026-12-11T12:00:00")
+NET_CLOCK = {"type": "after_time", "id": "pc-clock", "anchor": "2026-12-11T01:00:00", "delay_seconds": 0}
+
+
+def _net_store(n_neg, *, recurring=False, negatives=None):
+    """A claimed goal with n_neg not-due hand-back rows, the newest at 2026-12-10T12:00:00."""
+    store = _Store()
+    store.goal["claimed_at"] = "2026-12-10T13:00:00"
+    store.goal["recurring"] = recurring
+    rows = [{"kind": "not-due", "at": "2026-12-10T12:00:00"}]
+    for i in range(n_neg - 1):
+        rows.append({"kind": "not-due", "at": "2026-12-0%dT12:00:00" % (9 - min(i, 3))})
+    if negatives is not None:
+        rows = negatives
+    store.goal["release_negatives"] = rows
+    return store
+
+
+def test_main_refuses_a_net_inside_the_backoff_and_writes_nothing(monkeypatch, capsys):
+    # one hand-back -> 24 h minimum; the newest release is 2026-12-10T12:00:00, so a
+    # 2026-12-11T01:00:00 net is 13 h in, inside the 24 h backoff.
+    store = _net_store(1)
+    rc, out, err = _main(monkeypatch, capsys, store, NET)
+    assert rc == PCS.RC_NET_BACKOFF == 10, err
+    assert "net backoff" in err and "NOTHING WAS WRITTEN" in err
+    assert "2026-12-11T12:00:00" in err, "the refusal names the minimum net time"
+    assert "--override-net-backoff" in err
+    assert store.writes == [] and out == ""
+
+
+def test_main_allows_a_net_at_the_backoff_minimum(monkeypatch, capsys):
+    store = _net_store(1)
+    rc, out, err = _main(monkeypatch, capsys, store, NET_OK)
+    assert rc == 0, err
+    assert len(store.writes) == 1, "a net at or after the minimum is stored"
+
+
+def test_main_allows_a_wait_with_no_clock_on_a_backed_goal(monkeypatch, capsys):
+    # A PR-merge gate or a script probe has nothing to bound, so a goal with a hand-back
+    # history can still take one.
+    store = _net_store(1)
+    rc, out, err = _main(monkeypatch, capsys, store, OTHER)
+    assert rc == 0, err and len(store.writes) == 1
+
+
+def test_main_refuses_an_after_time_clock_like_a_safety_after(monkeypatch, capsys):
+    store = _net_store(1)
+    rc, _, err = _main(monkeypatch, capsys, store, NET_CLOCK)
+    assert rc == PCS.RC_NET_BACKOFF, err
+    assert "available_at" in err and store.writes == []
+
+
+def test_main_overrides_the_backoff_when_a_reason_is_given(monkeypatch, capsys):
+    store = _net_store(1)
+    rc, out, err = _main(monkeypatch, capsys, store, NET, "--override-net-backoff",
+                         "the 01:00Z clock is the deploy window, not a re-offer clock")
+    assert rc == 0, err
+    assert len(store.writes) == 1, "an override stores the wait"
+    assert "net backoff overridden" in err
+
+
+def test_main_refuses_a_blank_or_multiline_override(monkeypatch, capsys):
+    store = _net_store(1)
+    for bad in ("", "   ", "line one\nline two"):
+        rc, _, err = _main(monkeypatch, capsys, store, NET, "--override-net-backoff", bad)
+        assert rc == PCS.RC_USAGE, (bad, err)
+        assert store.writes == []
+
+
+def test_main_refuses_a_net_inside_a_harder_ladder(monkeypatch, capsys):
+    # five hand-backs -> 96 h; the newest is 2026-12-10T12:00:00, minimum 2026-12-14T12:00:00.
+    store = _net_store(5)
+    rc, _, err = _main(monkeypatch, capsys, store, NET_OK)
+    assert rc == PCS.RC_NET_BACKOFF, err
+    assert "96 h" in err and store.writes == []
+
+
+def test_main_a_recurring_goal_is_exempt(monkeypatch, capsys):
+    store = _net_store(5, recurring=True)
+    rc, out, err = _main(monkeypatch, capsys, store, NET)
+    assert rc == 0, err
+    assert len(store.writes) == 1, "a recurring goal's interval is its gate; no net bound"
+
+
+def test_main_no_hand_back_history_means_no_bound(monkeypatch, capsys):
+    store = _Store()  # no release_negatives, not recurring
+    rc, out, err = _main(monkeypatch, capsys, store, NET)
+    assert rc == 0, err and len(store.writes) == 1
+
+
+def test_main_dry_run_refuses_the_net_inside_the_backoff_too(monkeypatch, capsys):
+    store = _net_store(1)
+    rc, _, err = _main(monkeypatch, capsys, store, NET, "--dry-run")
+    assert rc == PCS.RC_NET_BACKOFF and store.writes == []
+
+
+def test_main_an_unchanged_entry_is_never_refused(monkeypatch, capsys):
+    # Re-storing a wait the goal ALREADY carries is not a new net: nothing is introduced.
+    store = _net_store(1)
+    store.goal["verification"]["preconditions"] = [copy.deepcopy(NET)]
+    rc, out, err = _main(monkeypatch, capsys, store, NET)
+    assert rc == 0, err
+    assert store.writes == [], "an identical entry is 'unchanged'; the backoff gate sees nothing new"
+
+
+# ── 11. both stamps on one entry: stored_at () and held_since () ─────
 # Each is the writer's mark, so a wait restated as given IS the stored wait whichever stamps it
 # carries: a restatement writes nothing, a refresh renews stored_at, and neither may drop the date
 # the hold began (reading stored_at as content did exactly that when the two stamps first met).

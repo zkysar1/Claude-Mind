@@ -15,8 +15,10 @@ It reads the world's conventions/sealed-surfaces.md and, for the config as it st
      so the wrapper's cheap leave cannot skip it;
   4. the registry wires the gate on every tool a surface covers (Bash, Read, Grep and Glob by default): a
      command with a word whose basename is sealed-surface-gate.sh, not a substring;
-  5. no path regex costs more than 3 CPU-seconds on a long line made of its own needle (CPU time, so a loaded box does not
-     read as a slow regex; timed in a child process with a hard bound: an exponential pattern would otherwise hang the check).
+  5. no path regex costs more than 3 CPU-seconds on a long line made of its own needle (CPU time drops the wait for a core,
+     not the rate: one probe read 1.1 s on a fast core, 1.9 on a slow one and 2.2 with every other core busy, so a fixture
+     stays two orders under the bound; timed in a child process with a hard bound: an exponential pattern would otherwise
+     hang the check).
 
 A world with no config FILE prints "no_config" and exits 0: the gate is an existence-gated slot, not a duty. A run that
 cannot even resolve a world to look in exits 2 and says nothing was checked, so an unreachable config is never read as clean.
@@ -66,7 +68,7 @@ def _run_gate(payload, cfg_path, cache_path, token_log=None):
 
 
 KNOWN_TOOLS = frozenset(P.DEFAULT_TOOLS)
-SLOW_REGEX_S = 3.0     # CPU seconds one path regex may cost over one long line built from its own needle (CPU, not wall-clock: a loaded box must not read as a slow regex)
+SLOW_REGEX_S = 3.0     # CPU seconds one path regex may cost over one long line built from its own needle. CPU time drops the wait for a core, not the rate: the same probe read 1.1 s on a fast core, 1.9 on a slow one, 2.2 with every other core busy ()
 SLOW_TOTAL_S = 60      # the hard bound on the whole regex-cost child process
 _PROBE_BYTES = P.MAX_INSPECT_CHARS   # the longest text decide() runs a regex over: the worst case the hook can see
 

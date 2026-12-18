@@ -17,7 +17,10 @@ echo "extracted $(wc -l < "$TMP/block.py") lines of REAL block"
 grep -q "g-306-125" "$TMP/block.py" || { echo "FAIL: rail not in extracted block"; exit 1; }
 
 run_block () {
-    AGENT_DIR="$AG" AGENT_NAME=zeta SKILL_NAME=some-skill SESSION_ID="$1" \
+    # LEDGER is part of the production env shape (guard-920): _append_skill_row passes the ledger
+    # name and the block reads os.environ['LEDGER'], so a run without it appends nothing -- the
+    # KeyError is swallowed by the block's fail-open except.
+    LEDGER=skill-invocations.jsonl AGENT_DIR="$AG" AGENT_NAME=zeta SKILL_NAME=some-skill SESSION_ID="$1" \
         SCRIPTS_DIR="$PWD/core/scripts" python3 "$TMP/block.py" 2>/dev/null || true
 }
 

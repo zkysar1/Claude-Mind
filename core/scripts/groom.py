@@ -268,9 +268,11 @@ DEMOTE_FROM = "pending"
 #: promote_window_hours has its own default and no fallback to touch_stale_hours:
 #: a fallback would let a change to the re-entry timer move the budget ().
 #: closing_tail_max_open is the holding lane's knob (), not a §8 value.
+#: steal_after_hours is the work-stealing window (): 0 leaves the tier off, so a caller that
+#: builds its own cfg is unchanged; core/config/aspirations.yaml turns it on.
 SPEC_DEFAULTS = {"groom_bite": 20, "promote_cap_per_firing": 3,
                  "touch_stale_hours": 20, "promote_window_hours": 20,
-                 "closing_tail_max_open": 80}
+                 "closing_tail_max_open": 80, "steal_after_hours": 0}
 CONFIG_PATH = SCRIPT_DIR.parent / "config" / "aspirations.yaml"
 #: the selector's own owned-redetection knobs (aspirations.yaml owned_redetection): what counts
 #: as a repeat-detection is decided once. test_goal_selector_owned_redetection pins this equal
@@ -304,7 +306,10 @@ LEDGER_DEFAULT_LIMIT = 50
 #: of the probe's _origin_signal, the title is what a groomer reads.
 BOX_LOCAL_SNAPSHOT_SIGNAL = "investigate:git-drift-detected-"
 BOX_LOCAL_SNAPSHOT_TITLE = "git/capacity drift"
-TIER_NAMES = {0: "intended_agent", 1: "role_top_class", 2: "hash_partition"}
+#: Tier 3 is not an affinity. It is the work-stealing tier (steal_after_hours, ): the label of
+#: an unread candidate that has waited past the window and that no lane of this agent owns.
+STEAL_TIER = 3
+TIER_NAMES = {0: "intended_agent", 1: "role_top_class", 2: "hash_partition", STEAL_TIER: "steal"}
 #: update-goal refusals that mean "the goal moved under you", not a fault
 STALE_REFUSALS = ("candidate_transition_forbidden", "invalid_status_transition",
                   "field_shrink_blocked")
@@ -789,13 +794,19 @@ def build_bite(asps, agent, roster, mults, cfg, now, relief=None, focus=(), scop
     of that and its legacy groom_touched_at field. `closing` is closing_tail_knobs() (None: the
     holding lane's closing-tail kind is off; its waits-on kind needs no knob). `shelved` is
     {goal id: shelve stamp} (ledger_shelved): a goal shelved at or after its newest touch is tier 3
-    and is offered after every unread and kept candidate, the focus lane's included."""
+    and is offered after every unread and kept candidate, the focus lane's included.
+    A candidate no lane of this agent owns (affinity_tier is None) is offered as the "steal" tier when it
+    is unread (no touch stamp) and has waited cfg["steal_after_hours"] (0: off): after every owned unread
+    row, before every kept one, in a per-agent hash order, so a silent lane, a lane over its capacity and
+    a pin to an agent outside the roster each reach a reader without a liveness input (g-353-13691)."""
     stale_before = now - datetime.timedelta(hours=cfg["touch_stale_hours"])
+    steal_hours = cfg.get("steal_after_hours") or 0  # 0, or a cfg that predates the knob: tier off
+    steal_before = now - datetime.timedelta(hours=steal_hours) if steal_hours else None
     focus = set(focus)
 
     def in_focus(asp, goal):  # a scoped lane (asp-NNN[tag:x]) leads with its covered goals only
         return _focus_scope.covers(asp.get("id"), goal.get("tags"), focus, scope)
-    picked, total, visible, touched, in_flight = [], 0, 0, 0, 0
+    picked, total, visible, touched, in_flight, stealable = [], 0, 0, 0, 0, 0
     touch_of = {}  # goal id -> its touch stamp: the holding lane brings kept rows back oldest first
     for asp in asps:
         for goal in asp.get("goals") or []:
@@ -803,13 +814,20 @@ def build_bite(asps, agent, roster, mults, cfg, now, relief=None, focus=(), scop
                 continue
             total += 1
             tier = affinity_tier(goal, agent, mults, roster)
-            if tier is None:
+            born = parse_naive_iso(_age(goal)) if tier is None and steal_before is not None else None
+            if tier is None and (born is None or born > steal_before):
                 continue
-            visible += 1
+            stolen = tier is None  # no lane of this agent owns it, and it has waited the steal window
+            if stolen:
+                tier = STEAL_TIER
+            else:
+                visible += 1
             touched_at = parse_naive_iso(goal.get("groom_touched_at"))  # legacy goal-field stamp
             led = (touches or {}).get(goal.get("id"))
             if led is not None and (touched_at is None or led > touched_at):
                 touched_at = led
+            if stolen and touched_at is not None:
+                continue  # only an unread row is stolen: a kept or shelved one returns by its own lane's timer
             if touched_at is not None and touched_at > stale_before:
                 touched += 1  # another groomer (or this one) holds it this firing
                 continue
@@ -819,12 +837,17 @@ def build_bite(asps, agent, roster, mults, cfg, now, relief=None, focus=(), scop
             # "~" sorts after every digit: an undated candidate is never "oldest". A stamp that
             # outlived the fence marks a kept goal, and False sorts first, so unread leads. A goal
             # shelved at or after its newest touch is tier 3: rank 2 puts it after every other row.
-            repeat = repeat_detection(goal, now, lift) if lift else None
+            repeat = repeat_detection(goal, now, lift) if lift and not stolen else None
             touch_of[str(goal.get("id"))] = touched_at
             shelved_at = (shelved or {}).get(goal.get("id"))
             on_shelf = shelved_at is not None and (touched_at is None or shelved_at >= touched_at)
+            # a stolen row sorts by a per-agent hash, not by age: peers that steal in the same window
+            # would otherwise all take the same oldest rows and groom each of them once per peer
+            order = (hashlib.sha1(f"{agent}:{goal.get('id')}".encode("utf-8")).hexdigest() if stolen
+                     else str(_age(goal) or "~"))
+            stealable += stolen
             picked.append((2 if on_shelf else int(not in_focus(asp, goal)), touched_at is not None, tier,
-                           str(_age(goal) or "~"), str(goal.get("id")), asp, goal, repeat))
+                           order, str(goal.get("id")), asp, goal, repeat))
     # focus lane first, then unread before kept (above tier: below it the key would only break
     # ties inside one tier), then tier, age, id; a shelved candidate after all of them
     picked.sort(key=itemgetter(0, 1, 2, 3, 4))
@@ -849,7 +872,7 @@ def build_bite(asps, agent, roster, mults, cfg, now, relief=None, focus=(), scop
         kind = 0 if "waited_on_by" in why else 1
         return (kind, touch_of.get(p[4]) or datetime.datetime.min,
                 why["closing_tail"]["open_goals"] if kind else 0, p[2], p[3], p[4])
-    holding = sorted((p for p in picked if p[4] in holds and p[4] not in lifted),
+    holding = sorted((p for p in picked if p[4] in holds and p[4] not in lifted and p[2] != STEAL_TIER),
                      key=hold_key)[:room]
     leading = leading + holding
     led = {p[4] for p in leading}
@@ -900,7 +923,7 @@ def build_bite(asps, agent, roster, mults, cfg, now, relief=None, focus=(), scop
     ready = [r for r in rows if not has_future_deferred_until(r, now)]
     promote_order = ([r["goal_id"] for r in ready if r["product_outcome"]]
                      + [r["goal_id"] for r in ready if not r["product_outcome"]])
-    qualified = [p[4] for p in picked if p[4] in holds]
+    qualified = [p[4] for p in picked if p[4] in holds and p[2] != STEAL_TIER]
     shown = [p[4] for p in holding]
 
     def counts(kind):  # a row may hold both ways and then counts in both
@@ -912,7 +935,7 @@ def build_bite(asps, agent, roster, mults, cfg, now, relief=None, focus=(), scop
                  else {"enabled": False, "why": (closing or {}).get("why", "not asked")})
     return {"bite": rows, "promote_order": promote_order, "candidates_total": total,
             "visible_to_agent": visible, "skipped_fresh_touch": touched,
-            "skipped_in_flight": in_flight,
+            "skipped_in_flight": in_flight, "stealable": stealable,
             "holding_lane": {"room": room, "waits_on": counts("waited_on_by"),
                              "closing_tail": tail_lane}}
 

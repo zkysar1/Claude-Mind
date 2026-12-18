@@ -390,3 +390,35 @@ def test_park_and_graceful_stop_run_the_board_leg_as_written(rel, monkeypatch):
     seen = _stub_release_all(monkeypatch)
     assert bcr.main(argv) == 0, f"{rel}: the call as written is refused: {argv}"
     assert seen == {"agent": AGENT, "sid": SID, "dry_run": False, "standing_only": True}
+
+
+def _section(text, start, end):
+    a = text.index(start)
+    return text[a:text.index(end, a)]
+
+
+def test_chat_stop_gives_back_this_sessions_claims_before_the_tidy_up(monkeypatch):
+    """guard-8062: /stop's IDLE branch (an assistant chat session) releases what the session
+    holds. Until 2026-12-17 only the worker path did, so a chat seat kept its claim through a
+    stop and the goal stayed out of every queue."""
+    text = (REPO / ".claude/skills/stop/SKILL.md").read_text(encoding="utf-8")
+    idle = _section(text, "### IDLE (assistant or reader mode)", "### UNINITIALIZED")
+    lines = [ln for ln in idle.splitlines()
+             if "body-claims-release.py" in ln and "--sid" in ln]
+    assert lines, "the IDLE branch of /stop no longer runs body-claims-release.py"
+    tidy = idle.index("stop-closeout.sh --agent <agent-name> --path chat")
+    assert idle.index(lines[0]) < tidy, "the release must come before the tidy-up, which ends the reply"
+    cmd = lines[0][lines[0].index("py -3"):].split("||")[0]
+    argv = shlex.split(cmd)[3:]                  # drop `py -3 <script>`
+    argv = [{"$MIND_SID": SID, "<agent-name>": AGENT}.get(a, a) for a in argv]
+    seen = _stub_release_all(monkeypatch)
+    assert bcr.main(argv) == 0, f"the call as written is refused: {argv}"
+    assert seen == {"agent": AGENT, "sid": SID, "dry_run": False, "standing_only": False}
+
+
+def test_assistant_contract_names_the_release():
+    """The contract a chat session is handed again after every compaction carries the rule."""
+    text = (REPO / "core/config/modes/assistant.md").read_text(encoding="utf-8")
+    rules = text[text.index("## Interaction Rules"):]
+    assert "body-claims-release.py" in rules and "BEFORE the reply" in rules
+

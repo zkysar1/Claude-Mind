@@ -1734,7 +1734,7 @@ def _displaced_id_audit_stdout(tmp_path, monkeypatch, capsys, unexplained):
     ratchet.CACHE.parent.mkdir(parents=True, exist_ok=True)
     ratchet.CACHE.write_text(reading, encoding="utf-8")
     base = tmp_path / "audit-baselines.yaml"
-    base.write_text("displaced_id_stale_citations:\n  baseline: 0\n", encoding="utf-8")
+    base.write_text("%s:\n  baseline: 0\n" % ratchet.KEY, encoding="utf-8")
     monkeypatch.setattr(ratchet, "BASELINES_PATH", base)
     monkeypatch.setattr(ratchet, "start_refresh", lambda *a, **k: False)
     monkeypatch.setattr(sys, "argv", ["displaced-id-ratchet.py"])

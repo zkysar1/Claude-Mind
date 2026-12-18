@@ -438,3 +438,50 @@ def test_the_measured_shape_end_to_end_record_to_walk():
     kept, census = we.worker_view(gs._brief_rows([_score(held), _score(other)], 2), 10, box="box-c")
     assert [r["goal_id"] for r in kept] == ["g-374-90001", "g-374-90002"]
     assert census["not_due_released_skipped"] == []
+
+
+# ─── 4. a reopen ends the hold ('s shape) ─────────────────────────
+
+def test_a_reopen_after_the_release_lifts_the_hold():
+    """Released not-due, then claimed, closed, rejected by its close review and reopened:
+    the release judged the goal before its close, and the reopen starts a new epoch."""
+    goal = {"release_negatives": [_neg("not-due", 9)], "reopened_at": _ts(3.5)}
+    assert R.goal_not_due_release_at(goal, NOW) is None
+    assert R.latest_not_due_release_at([_neg("not-due", 9)], NOW,
+                                       reopened_at=NOW - datetime.timedelta(hours=3.5)) is None
+
+
+def test_without_a_reopen_the_same_release_still_holds():
+    assert R.goal_not_due_release_at({"release_negatives": [_neg("not-due", 9)]}, NOW) == _ts(9)
+
+
+def test_a_release_written_after_the_reopen_holds_again():
+    """The next Body that finds the reworked goal not due holds it again: a reopen costs one claim."""
+    goal = {"release_negatives": [_neg("not-due", 2)], "reopened_at": _ts(5)}
+    assert R.goal_not_due_release_at(goal, NOW) == _ts(2)
+
+
+def test_a_reopen_at_the_release_instant_lifts_it():
+    goal = {"release_negatives": [_neg("not-due", 4)], "reopened_at": _ts(4)}
+    assert R.goal_not_due_release_at(goal, NOW) is None
+
+
+def test_a_malformed_reopen_stamp_keeps_the_hold():
+    """_reopen_stamp.read is the one reader of the stamp: what it refuses lifts nothing."""
+    for bad in ("yesterday", _ts(3.5) + ".123456", 17, None):
+        goal = {"release_negatives": [_neg("not-due", 9)], "reopened_at": bad}
+        assert R.goal_not_due_release_at(goal, NOW) == _ts(9), bad
+
+
+def test_the_reopened_goal_reaches_the_walk_end_to_end():
+    """Record to walk: the same held record is offered once its reopen is newer than the release."""
+    now = datetime.datetime.now()
+    held = {"id": "g-374-90003", "title": "t", "priority": "HIGH",
+            "release_negatives": [_neg("not-due", 9, now=now)]}
+    other = {"id": "g-374-90004", "title": "u", "priority": "MEDIUM"}
+    kept, census = we.worker_view(gs._brief_rows([_score(held), _score(other)], 2), 10, box="box-c")
+    assert census["not_due_released_skipped"] == ["g-374-90003"]
+    held["reopened_at"] = _ts(3.5, now)
+    kept, census = we.worker_view(gs._brief_rows([_score(held), _score(other)], 2), 10, box="box-c")
+    assert [r["goal_id"] for r in kept] == ["g-374-90003", "g-374-90004"]
+    assert census["not_due_released_skipped"] == []

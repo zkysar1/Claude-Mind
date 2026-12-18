@@ -129,8 +129,8 @@ def probe_one(spec):
         result = "ok"
     elif concl in FAIL_CONCLUSIONS:
         result = "failed"
-    elif concl is None and rstatus in RUNNING_STATUS:
-        result = "ok"  # in-flight run is not a failure
+    elif not concl and rstatus in RUNNING_STATUS:
+        result = "ok"  # in-flight run is not a failure; gh prints its conclusion as ""
     else:
         result = "unverified"
     entry.update(result=result, run_status=rstatus, conclusion=concl,

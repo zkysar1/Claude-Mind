@@ -157,7 +157,12 @@ def test_draft_is_still_flagged_high_with_the_same_signal(monkeypatch):
     body = rt.bodies[0]
     assert body["priority"] == "HIGH"
     assert body["origin_signal"].startswith(cnc.STRANDED_SIGNAL_PREFIX)
-    assert "g-335-1142" in body["title"]
+    # Goal-title standard (2026-12-11): the flagged goal's title, then the fixed
+    # tail; its id is in the origin signal and the description, not the title.
+    assert body["title"] == ("Investigate: Add API key rotation and expiry management"
+                             " — stranded, PR unmerged")
+    assert "g-335-1142" not in body["title"]
+    assert "g-335-1142" in body["description"]
 
 
 # ── the record shape carries the field everywhere ───────────────────────────

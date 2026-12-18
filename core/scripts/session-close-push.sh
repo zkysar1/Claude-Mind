@@ -9,11 +9,23 @@
 # published every one of them, which guard-1145 forbids without a store check and an owner
 # notice. The measurements and the decisions: core/config/rationale/session-close-push.md.
 #
-# One git-derived number picks the route: AHEAD = commits HEAD holds that origin's branch
-# tip does not.
-#   AHEAD <  ITERATION_PUSH_BULK_ALARM (default 25, the alarm's own depth) -> "normal":
-#       exec iteration-push.sh --min-commits 1, exactly what Final.5 ran before.
-#   AHEAD >= that depth, or unreadable -> "only-session": publish ONLY the commit(s) named with --commit.
+# A repo with no origin remote has nowhere to publish to: route "no-remote", exit 0. A Mind may
+# live on one box and on no host, and its commit is then the whole save.
+#
+# Otherwise three git-derived facts pick the route: AHEAD = commits HEAD holds that origin's
+# branch tip does not; UNNAMED = how many of those the caller did not name with --commit and
+# whose change origin does not already hold; INFLIGHT = tracked files outside the agent dirs
+# that hold uncommitted changes (the caller committed its own work first, so this is somebody's
+# work in progress in this tree).
+#   AHEAD <  ITERATION_PUSH_BULK_ALARM (default 25, the alarm's own depth), UNNAMED = 0 and
+#       INFLIGHT = 0 -> "normal": iteration-push.sh --min-commits 1, what Final.5 ran before.
+#       When its merge does not land in this checkout and a named commit is still off origin,
+#       that commit is published the only-session way, which needs no merge.
+#   AHEAD >= that depth or unreadable, a commit not named (another session's, in a checkout
+#       several sessions share), or work in progress in the tree (the normal route would merge
+#       origin into it) -> "only-session": publish ONLY the commit(s) named with --commit.
+#   --whole-branch leaves the depth as the only test: a runner's stop re-pushing its own loop's
+#       commits.
 #       Each is cherry-picked onto origin's tip inside the object store
 #       (git merge-tree --write-tree --merge-base=<commit>^, then git commit-tree), checked,
 #       pushed as a fast-forward, and read back. Local main, the index and the worktree are
@@ -33,9 +45,11 @@ REPO="${ITERATION_PUSH_REPO:-}"
 REMOTE="origin"
 DRY_RUN=0
 STRICT=0
+WHOLE_BRANCH=0
 COMMITS=()
 SHIP=()
 ROUTE="unknown"
+FELL_BACK=0
 AHEAD="?"
 BULK_ALARM="?"
 GITDIR=""
@@ -46,6 +60,7 @@ N=0
 usage() {
   cat <<'EOF'
 Usage: session-close-push.sh [--commit <sha>]... [--repo <path>] [--dry-run] [--strict]
+                             [--whole-branch]
 
 Publish this session's commit(s) at session close.
   --commit <sha>  A commit this session made (the commit_sha iteration-commit.sh printed).
@@ -55,6 +70,11 @@ Publish this session's commit(s) at session close.
   --dry-run       Build and check everything, push nothing (normal route: iteration-push.sh
                   --dry-run).
   --strict        Exit non-zero on a refusal (3) or a failure (1). Default: always 0.
+  --whole-branch  Below the depth, push the whole branch even when HEAD holds commits not
+                  named with --commit (a runner's own loop commits). Without it such a
+                  commit makes the route only-session: another session's work is never sent,
+                  and so does uncommitted work in the tree: origin is not merged into it.
+A repo with no origin remote publishes nothing and exits 0 (ROUTE no-remote).
 Env: ITERATION_PUSH_BULK_ALARM (default 25) is the AHEAD depth at which the route changes;
 ITERATION_PUSH_TIMEOUT_S bounds every network call (default 120).
 EOF
@@ -67,6 +87,7 @@ while [ $# -gt 0 ]; do
     --repo)    REPO="${2:-}"; shift $(( $# >= 2 ? 2 : 1 ));;
     --dry-run) DRY_RUN=1; shift;;
     --strict)  STRICT=1; shift;;
+    --whole-branch) WHOLE_BRANCH=1; shift;;
     -h|--help) usage; exit 0;;
     # An unknown flag is refused, not skipped: a typo'd --commit would otherwise run the
     # route with nothing to ship and read as a success.
@@ -114,6 +135,14 @@ case "$GITDIR" in
   /*|[A-Za-z]:*) ;;
   *) GITDIR="$REPO/$GITDIR";;
 esac
+# No remote: nothing to publish to, and that is the owner's setup, never a failure. Read from
+# the config, so a remote that is only unreachable right now is not mistaken for none.
+if ! git -C "$REPO" remote get-url "$REMOTE" >/dev/null 2>&1; then
+  ROUTE="no-remote"
+  echo "ROUTE no-remote — this repo has no '$REMOTE' remote: the commit is the save, nothing is published"
+  log "no '$REMOTE' remote in $REPO: nothing to publish"
+  finish local-only 0 "detail=no-remote"
+fi
 BRANCH="$(git -C "$REPO" symbolic-ref --quiet --short HEAD 2>/dev/null || true)"
 if [ -z "$BRANCH" ]; then
   log "detached HEAD: no branch to publish — nothing published"
@@ -122,6 +151,9 @@ fi
 
 BULK_ALARM="${ITERATION_PUSH_BULK_ALARM:-25}"
 case "$BULK_ALARM" in ''|*[!0-9]*) BULK_ALARM=25;; esac
+# The folder the agent dirs live in, as a path inside the repo (CLAUDE.md, Agent-dir Resolution).
+AGENTS_DIR="${AGENTS_PARENT_DIR:-agents}"
+case "$AGENTS_DIR" in ''|/*|[A-Za-z]:*|*..*) AGENTS_DIR="agents";; esac
 
 # Network bounds, the same two iteration-push.sh sets (): timeout(1) against every
 # stall, ssh keepalive against a dead peer. A caller's own GIT_SSH_COMMAND is never clobbered.
@@ -155,18 +187,96 @@ AHEAD="$(git -C "$REPO" rev-list --count "$TIP..HEAD" 2>/dev/null)" || AHEAD=""
 # An unreadable count is "unknown", never 0: 0 would pick the route that pushes the whole branch.
 case "$AHEAD" in ''|*[!0-9]*) AHEAD="unknown";; esac
 
-if [ "$AHEAD" != "unknown" ] && [ "$AHEAD" -lt "$BULK_ALARM" ]; then
+# origin_holds <oid>: applying the commit's own change to origin's tip changes nothing there, so
+# its work is already published by another commit (an earlier only-session ship leaves exactly
+# this behind: the local commit and the shipped one are two commits with one change).
+TIP_TREE="$(git -C "$REPO" rev-parse --verify --quiet "$TIP^{tree}" 2>/dev/null || true)"
+origin_holds() {
+  local p out
+  is_oid "$TIP_TREE" || return 1
+  p="$(git -C "$REPO" rev-list --parents -n 1 "$1" 2>/dev/null)" || return 1
+  [ "$(printf '%s' "$p" | wc -w | tr -d ' ')" = 2 ] || return 1
+  out="$(git -C "$REPO" merge-tree --write-tree --merge-base="${p##* }" "$TIP" "$1" 2>/dev/null)" || return 1
+  [ "${out%%$'\n'*}" = "$TIP_TREE" ]
+}
+
+# A commit HEAD holds that origin lacks and the caller did not name is another session's work in a
+# checkout several sessions share: the normal route would publish it and merge origin into that
+# shared tree (alpha's field reading of ). One whose change origin already holds is
+# nobody's unpublished work and is not counted, or a checkout that shipped the only-session way
+# once could never take the normal route, and so never pull, again. A list that cannot be read
+# stays "unknown".
+UNNAMED="unknown"
+if [ "$WHOLE_BRANCH" = 1 ]; then
+  UNNAMED="not-counted"
+elif AHEAD_LIST="$(git -C "$REPO" rev-list "$TIP..HEAD" 2>/dev/null)"; then
+  NAMED=" "
+  for c in ${COMMITS[@]+"${COMMITS[@]}"}; do
+    NAMED="$NAMED$(git -C "$REPO" rev-parse --verify --quiet "$c^{commit}" 2>/dev/null) "
+  done
+  UNNAMED=0
+  for oid in $AHEAD_LIST; do
+    case "$NAMED" in *" $oid "*) continue;; esac
+    # Past the depth the route is settled already: no need to ask about each commit.
+    if [ "$AHEAD" != "unknown" ] && [ "$AHEAD" -lt "$BULK_ALARM" ] && origin_holds "$oid"; then continue; fi
+    UNNAMED=$((UNNAMED + 1))
+  done
+fi
+
+# Uncommitted changes to tracked files outside the agent dirs are work in progress in this tree:
+# the caller committed its own first, so they are another session's (or a person's). The normal
+# route merges origin into the tree under that work, at a moment its owner did not choose, or is
+# refused by it and publishes nothing. The agent dirs are left out: their churn is the box's own
+# bookkeeping, which iteration-push.sh settles by itself. A state that cannot be read stays
+# "unknown" and takes the route that touches no tree.
+INFLIGHT="unknown"
+if [ "$WHOLE_BRANCH" = 1 ]; then
+  INFLIGHT="not-counted"
+elif DIRTY="$(git -C "$REPO" --no-optional-locks status --porcelain --untracked-files=no -- . ":(exclude)$AGENTS_DIR" 2>/dev/null)"; then
+  INFLIGHT="$(printf '%s\n' "$DIRTY" | grep -c . || true)"
+fi
+
+if [ "$AHEAD" != "unknown" ] && [ "$AHEAD" -lt "$BULK_ALARM" ] \
+   && { [ "$WHOLE_BRANCH" = 1 ] || { [ "$UNNAMED" = 0 ] && [ "$INFLIGHT" = 0 ]; }; }; then
   ROUTE="normal"
-  echo "ROUTE normal ahead=$AHEAD bulk_alarm=$BULK_ALARM — below the alarm depth: iteration-push.sh --min-commits 1 (session-end pull + push, unchanged)"
+  echo "ROUTE normal ahead=$AHEAD bulk_alarm=$BULK_ALARM unnamed=$UNNAMED inflight=$INFLIGHT — below the alarm depth: iteration-push.sh --min-commits 1 (session-end pull + push, unchanged)"
   args=(--repo "$REPO" --min-commits 1)
   [ "$DRY_RUN" = 1 ] && args+=(--dry-run)
   [ "$STRICT" = 1 ] && args+=(--strict)
-  exec bash "$HERE/iteration-push.sh" "${args[@]}"
+  bash "$HERE/iteration-push.sh" "${args[@]}"; iprc=$?
+  # The normal route can decline without failing: its merge defers on a tree it may not move,
+  # and its push then has nothing it can send. A named commit still off origin while origin's
+  # tip is not in this checkout is published the other way, which needs no merge. When the
+  # merge did land, whatever stopped the push (a gate, the network) stops this too.
+  if [ "$DRY_RUN" = 1 ] || [ "${#COMMITS[@]}" -eq 0 ]; then exit "$iprc"; fi
+  TIP="$(remote_tip)"
+  if ! is_oid "$TIP" || ! have_tip "$TIP"; then exit "$iprc"; fi
+  missing=0
+  for c in "${COMMITS[@]}"; do
+    full="$(git -C "$REPO" rev-parse --verify --quiet "${c}^{commit}" 2>/dev/null || true)"
+    [ -n "$full" ] || continue
+    git -C "$REPO" merge-base --is-ancestor "$full" "$TIP" 2>/dev/null || missing=$((missing + 1))
+  done
+  if [ "$missing" -eq 0 ] || git -C "$REPO" merge-base --is-ancestor "$TIP" HEAD 2>/dev/null; then
+    exit "$iprc"
+  fi
+  FELL_BACK=1
+  AHEAD="$(git -C "$REPO" rev-list --count "$TIP..HEAD" 2>/dev/null)" || AHEAD=""
+  case "$AHEAD" in ''|*[!0-9]*) AHEAD="unknown";; esac
 fi
 
 ROUTE="only-session"
-echo "ROUTE only-session ahead=$AHEAD bulk_alarm=$BULK_ALARM"
-log "ahead=$AHEAD, bulk alarm depth $BULK_ALARM: a branch push would publish every unpushed commit (guard-1145, guard-3423); publishing only the commit(s) named with --commit"
+echo "ROUTE only-session ahead=$AHEAD bulk_alarm=$BULK_ALARM unnamed=$UNNAMED inflight=$INFLIGHT fell_back=$FELL_BACK"
+if [ "$FELL_BACK" = 1 ]; then
+  WHY="the normal route's merge did not land in this checkout (rc=$iprc) and $missing named commit(s) are still off origin"
+elif [ "$AHEAD" = "unknown" ] || [ "$AHEAD" -ge "$BULK_ALARM" ]; then
+  WHY="ahead=$AHEAD is at or past the bulk alarm depth $BULK_ALARM: a branch push would publish every unpushed commit (guard-1145, guard-3423)"
+elif [ "$UNNAMED" != 0 ]; then
+  WHY="$UNNAMED of the $AHEAD unpublished commit(s) were not named with --commit: a branch push would publish another session's work (guard-7751)"
+else
+  WHY="$INFLIGHT tracked file(s) outside $AGENTS_DIR/ hold uncommitted work: the normal route would merge origin into a tree somebody is working in"
+fi
+log "$WHY; publishing only the commit(s) named with --commit, and leaving HEAD, the index and the worktree as they are"
 if [ "${#COMMITS[@]}" -eq 0 ]; then
   log "no --commit given: this session made no commit, so there is nothing to publish"
   finish nothing-to-ship 0 "detail=no-commit-given"
@@ -297,5 +407,5 @@ if [ "$GOT" != "$NEW" ]; then
     finish failed 1 "detail=read-back-mismatch"
   fi
 fi
-log "published $N commit(s), $paths path(s): origin/$BRANCH was ${TIP} now includes ${NEW}; $AHEAD local commit(s) stay unpublished by design (bulk alarm depth $BULK_ALARM)"
+log "published $N commit(s), $paths path(s): origin/$BRANCH was ${TIP} now includes ${NEW}; the local branch is left as it is ($AHEAD commit(s) ahead by id)"
 finish shipped 0 "shipped=$NEW commits=$N paths=$paths onto=$TIP"

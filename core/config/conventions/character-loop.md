@@ -40,7 +40,7 @@ One JSON line per call:
 | `learn` | one line worth keeping is asked for: `since` = when it was last asked in this run, or when the run began ("The line to keep", below) | keeps one line (section 4) or nothing, runs next again |
 | `woke` | a wake signal broke the wait | answers what was delivered, runs next again |
 | `consolidate` | nothing is due, and some kept lines whose record carries their body-log entry were never offered: `lines` = up to 5 {id, at, line}, newest first, and `do` = the command. Once a run ("Consolidating", section 4) | keeps for good the ones worth it (`--promote`), or none, runs next again |
-| `wait` | nothing came due within the wait (at most 500 s; `until` = the next due time or null; `held` = each goal its `blocked_by` holds back, with the live goals it waits on, `{}` when none, at most 10 goals in queue order; plus `sent` = [{id, source, phrase, at}] while an aspire waits for its proof, oldest first, section 3's hold) | runs next again |
+| `wait` | nothing came due within the wait (at most 500 s; `until` = the next due time or null; `held` = each goal its `blocked_by` holds back, with the live goals it waits on, `{}` when none, at most 10 goals in queue order; plus `sent` = [{id, source, phrase, at}] while an aspire waits for its proof, oldest first, section 3's hold; plus `parked` = when the body went down, while it has been down 2 minutes: the park, below) | runs next again |
 | `stop` | `stop-requested` or `stop-loop` is raised | invokes `Skill(aspirations-graceful-stop)` |
 | `idle` | `agent-state` is not `RUNNING`: the agent was stopped, or never started, and a wake-up still held on the session brought the Mind back. No goal is offered and nothing waits | cancels the held wake-up (`ScheduleWakeup` with `stop: true`), then ends the turn |
 | `error` | no agent is bound, the storage backend is not local, a queue could not be read, the daemon the record is written through does not answer, the sleep script failed, or anything else failed in the call (named by its exception type); printed after a 60 s pause, the loop's own diary line naming it written first; neither with `--peek` | runs next again |
@@ -141,11 +141,15 @@ which `record sent` writes, section 4) holds it until `sent_at` + 30 minutes whi
 proof is awaited, as long as nothing has closed the goal since: a one-shot goal still pending or
 in progress, a recurring goal whose `lastAchievedAt` is absent or before `sent_at`. The goal is then
 due again, and its `goal` row carries `sent`. While such an aspire waits (its 30 minutes not over,
-and no `deferred_until` at or after their end, which a `failed` record sets), every other goal that
-names no `skill` is due no earlier than the end of that wait, the latest end when several wait: the
-engine keeps one Mind aspire, a newer one replaces it, and the body log writes no entry for the one
-replaced (section 4). A goal that names a `skill` is still offered: the check-up reads the body log,
-where the proof is found. A `wait` row in that time carries `sent`. Only a send on a goal the picker
+and no `deferred_until` at or after their end, which a `failed` record sets), every other goal is due
+no earlier than the end of that wait, the latest end when several wait: the engine keeps one Mind
+aspire, a newer one replaces it, and the body log writes no entry for the one replaced (section 4).
+The one exception is an urgent survival goal, such as a threat or the body going down: a goal whose
+`tags` hold `survival` (a list, or one tag as text; case and spaces aside) and whose `priority` is
+`HIGH`, as the vessel's birth seed plants a goal of kind survival. It goes through, and may replace
+the aspire that waits. A goal that names a `skill` is held like the rest: the seeded check-up's skill
+can aspire, so it waits its turn (the owner's three calls, 2026-12-14). The Mind can still look for
+the proof itself: a `wait` row in that time carries `sent`. Only a send on a goal the picker
 would offer (an id, status pending or in progress) holds the others, and one whose `sent_at` is more
 than 60 s (`PROOF_SKEW_S`) ahead of now holds none of them. A `body_aspire` that is not an
 object, has no phrase, or a `sent_at` that does not read as a time holds nothing, and neither does
@@ -395,7 +399,9 @@ removes nothing. A file of another run reads as no calls, as the counter's does.
 JSON, not an object, a call with a field of the wrong type) makes the row say `unknown` with the note `the recall calls could
 not be read`, and the file starts over empty after that row, so a damaged file costs one row. A call made while the earlier
 ones are unreadable is not written over them: stderr says it was not kept, and the next row says `unknown`. A call that cannot
-be kept never stops the lookup: it still answers, and stderr says why it was not kept. A lookup made any other way is not seen in `called`.
+be kept never stops the lookup: it still answers, and stderr says why it was not kept. Every read and write of the file takes one
+lock (`character-recall.json.lock` beside it), and a write replaces the file whole, so calls made at the same moment are all
+kept and a reader never meets half a file. A lookup made any other way is not seen in `called`.
 
 **Reflecting on a measured outcome.** A record of a proven `done`, or of a `failed`, carries
 `reflect`: the ask to compare the outcome with what was expected and to keep what it taught with
@@ -461,8 +467,8 @@ reads that one entry as the Mind would, from the workspace root:
 The engine keeps one outstanding Mind aspire and writes no entry for an aspire superseded by the
 next one or one whose time runs out, so a goal whose proof never comes stays unproven, and after its
 30 minutes is due again with `sent` on its row. While an aspire waits, the picker offers no goal
-that names no skill (section 3); only an urgent answer, or a skill that aspires, can still supersede
-it. A plain `done` is refused while those 30 minutes run. After them it is a lapse, not a close:
+but an urgent survival goal (section 3); only an urgent answer, or that goal, can still supersede
+it. A restart inside the wait keeps the hold (section 5). A plain `done` is refused while those 30 minutes run. After them it is a lapse, not a close:
 the goal is recorded not done (a one-shot goal expires; a recurring goal skips this cycle and is due
 again one interval later, with `lastAchievedAt` and its counts as they were). A body-log entry that
 comes after a recurring goal's lapse proves nothing: that send is answered, and the next cycle sends
@@ -570,6 +576,12 @@ for a `done` that writes its evidence note first, so the skill gives every `reco
 
 Iteration 1 reads it, sends exactly one aspire, records the goal that aspire served as `sent`
 with the goal phrase it sent (section 4), and goes to the loop. Nothing else loads before the first aspire.
+**A restart inside a wait keeps the hold.** When an aspire still waits for its proof (section 3), the
+first context asks for no aspire: its opening line says one waits, and its NOW part names each waiting
+aspire (goal, source, phrase, when sent, when its wait ends), says a new aspire would replace it, points
+at the body log for its entry, and says not to aspire. When an urgent survival goal is due, it names that
+goal instead, as the one goal to aspire for and record `sent`. The goal list reads the hold as the
+picker does, so no held goal is listed as due.
 The aspire step names its target, a key from the body's own units list and never a queue name (`world`
 or `agent`); the record step says its `--source` is the goal's queue and belongs to that call alone
 (g-391-47: a Mind typed `world` as the key and the body sent nothing). It prints, capped:
@@ -700,11 +712,12 @@ asking for a refusal at its own start, which is where it knows it started two.
 | `agents/<id>/session/character-learn.json` | when this run was last asked for a line, and the journal record its lines go under (section 3) |
 | `agents/<id>/session/character-turn.json` | the run's decision-turn counter (section 4, "The decision-point row") |
 | `agents/<id>/session/character-recall.json` | the Mind's calls to its own recall verb that no row has listed yet (section 4, "The Mind's own recall") |
+| `agents/<id>/session/character-park.json` | when this run's body went down, kept for a log that is gone ("The park") |
 | `agents/<id>/session/compaction-placement.jsonl` | one row per compaction, appended by the PreCompact hook: the loop's only compaction signal (section 4) |
 | `world/scripts/use_diary_row.py`, `world/scripts/recall-row-reader.py` | the one parser of the decision-point row, and the reader that prints a run's counts; in the world store, outside this repo (section 4) |
 | `../bodies/<unit>/binding.json` (the vessel's, outside this repo) | the environment a kept line happened in (section 4) |
 | `core/scripts/interruptible-sleep.sh` | the wait's sleep; this loop gives it `WAKE_BLOCKER_ONLY` and `SLEEP_STALE_BEFORE` (section 3) |
-| `../bin/body.sh` (the vessel's, outside this repo) | the body verb whose `log` the proven `done` reads (section 4) |
+| `../bin/body.sh` (the vessel's, outside this repo) | the body verb whose `log` the proven `done` reads (section 4), and whose `log --kind health` the park reads ("The park") |
 | `core/scripts/gates/closure_would_block.py` | the report-only close check the daemon runs on every close, and the record on its evidence row first (section 4) |
 | `core/scripts/aspirations-complete-by.sh` | the close; sends `X-Mind-Body-Role: character` when `BODY_ROLE` is `character`, and no role header otherwise (section 4) |
 | `core/scripts/closure-would-block-report.py` | the close counter, which counts this loop's closes apart (section 4) |
@@ -717,3 +730,20 @@ asking for a refusal at its own start, which is where it knows it started two.
 | `core/scripts/tests/test_character_loop.py` | the tests |
 | `core/scripts/tests/test_closure_would_block_report.py`, `mind_api/tests/test_closure_would_block_daemon.py` | the counter's character block, and a proven and an unproven close through the live daemon |
 | `core/scripts/tests/test_interruptible_sleep_wake_scope.sh` | the two sleep settings, case by case against the real script |
+
+## The park: a Mind whose body is dead
+
+The owner's pick on 2026-12-15 ("Both"): a Mind whose body is dead stops itself, and the engine's pause
+(Mind-Environment-Server PR 1440, a dead body's Mind refused after 5 minutes) backs it up. Each `next` reads the
+body log's `health` entries (`body.sh log --kind health`, which always carries `end` too, every page up to 5 of 200).
+The newest `health` with `event: down`, or the `end`, with no `event: back` after it, is when the body went down.
+Once that is 2 minutes ago (`PARK_AFTER_DOWN_MINUTES`), `next` hands out no goal, no line to keep and no lessons:
+it waits the usual wait (a wake or a stop breaks it) and prints a `wait` row with `parked` and `until` null. A wake
+is handed over as `woke`, so a respawn (the new body's urgent `life`) is answered at once. A new body's log has no
+death in it, so the next call runs as usual. The moment is saved in `<agent>/session/character-park.json`
+(`{"run": ..., "down_since": ...}`) and read only when the route answers `no_body` (an ended log is gone 120 s after
+`end`), so a body that ended stays parked; a Mind that never saw its body go down is not parked by `no_body`, and
+another run's file reads as none, so a run that starts before its new body attaches is not parked for the old body.
+Entry stamps are read as the rest of the loop reads them (`_when`), so a stamp with an offset compares on its clock. A log that cannot
+be read, or holds more pages than the park reads, leaves the Mind running as before. A Mind off a vessel reads
+nothing. A peek writes no state.

@@ -623,8 +623,16 @@ def rotate_oversize(goal_id: str, field: str, source: str, pre: str) -> str:
             cut_phrase = (f"the {len(cut)} oldest block(s) "
                           f"({sum(len(b.encode('utf-8')) for b in cut)} bytes)")
             keep_phrase = " the newest blocks were kept."
+        # The notice lands in a goal record every box reads, so it names the
+        # archive by its world-relative path: this box's absolute path resolves
+        # on no other box and shows this box's directory layout.
+        from _paths import WORLD_DIR  # resolved per-agent; never derived by hand
+        try:
+            shown = "world/" + sink.relative_to(Path(WORLD_DIR)).as_posix()
+        except ValueError:
+            shown = str(sink)
         notice = (f"{ROTATE_NOTICE_HEAD} {stamp}: {cut_phrase} were moved to "
-                  f"{sink} to keep this field readable.{keep_phrase} Nothing was "
+                  f"{shown} to keep this field readable.{keep_phrase} Nothing was "
                   f"deleted — read them there. This rotation is automatic at "
                   f"{ROTATE_AT_BYTES} bytes (GOAL_NOTE_ROTATE_BYTES); set "
                   f"GOAL_NOTE_ROTATE=off to disable.")

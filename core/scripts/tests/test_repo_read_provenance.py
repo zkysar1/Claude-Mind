@@ -516,7 +516,7 @@ def test_provenance_check_gives_a_bare_path_lane_to_repo_entries_only():
     with _throwaway_agent() as env:
         for kind, value in (("search", "note:lib/widget.ts"), ("retrieval", "topic:lib/widget.ts"),
                             ("url", "https://example.test/lib/widget.ts")):
-            r = subprocess.run(["py", "-3", "core/scripts/context-reads.py", "record-prov",
+            r = subprocess.run([sys.executable, "core/scripts/context-reads.py", "record-prov",
                                 "--session-id", SID, "--kind", kind, value],
                                capture_output=True, text=True, env=env, timeout=60,
                                cwd=str(PROJECT_ROOT))

@@ -2146,14 +2146,90 @@ def test_while_an_aspire_waits_for_proof_no_other_goal_that_needs_an_aspire_is_o
     assert first[1]["id"] == "g-001-03"
 
 
-def test_a_goal_that_names_a_skill_is_still_offered_while_an_aspire_waits():
-    """The check-up runs its skill and reads the body log, which is where the awaited proof is found."""
-    pairs = [("world", _goal("g-001-01", body_aspire=SENT)),
-             ("world", _goal("g-001-02", title="Say hello to a neighbour")),
-             ("agent", _goal("g-001-03", priority="LOW", skill="read-your-body-log", recurring=True))]
-    first, next_due, _ = cl.pick(pairs, NOW)
-    assert first[1]["id"] == "g-001-03"
+# The owner's three calls on PR 19's hold (2026-12-14, the research board's "Settle the research board's open
+# questions"): only an urgent survival goal goes through; the seeded check-up waits its turn; a restart keeps the hold.
+
+def _seeded(gid, kind, **over):
+    """A goal as the vessel's birth seed plants it (engine birth_seed.py compose_aspiration): tagged with its kind,
+    priority by kind, a check-up naming read-your-body-log."""
+    fields = {"tags": ["seed", f"seed-id:{gid}", kind], "priority": "LOW" if kind == "review" else
+              "MEDIUM" if kind in ("social", "world") else "HIGH"}
+    if kind == "check-up":
+        fields.update(skill="/read-your-body-log", recurring=True, interval_hours=0.25)
+    fields.update(over)
+    return _goal(gid, **fields)
+
+
+def test_only_an_urgent_survival_goal_goes_through_while_an_aspire_waits():
+    """Rule 1: a threat or the body going down is worth superseding the aspire that waits; nothing else is, not even
+    a HIGH goal of another kind, nor a survival goal the Mind filed below HIGH."""
+    sent = ("world", _seeded("g-200-01", "world", body_aspire=SENT))
+    other = ("world", _seeded("g-200-02", "social", title="Say hello to a neighbour"))
+    high = ("agent", _goal("g-200-03", title="Finish the fence", priority="HIGH"))
+    low_survival = ("agent", _goal("g-200-04", title="Gather berries", priority="MEDIUM", tags=["survival"]))
+    survival = ("world", _seeded("g-200-05", "survival", title="Get away from the wolf", created_at="2026-11-14T11:59:00"))
+    assert cl._urgent_survival(survival[1])
+    assert not any(cl._urgent_survival(g) for _, g in (sent, other, high, low_survival))
+    first, next_due, _ = cl.pick([sent, other, high, low_survival, survival], NOW)
+    assert first[1]["id"] == "g-200-05"
     assert next_due == datetime(2026, 11, 14, 12, 25, 0)
+    # without it, every other goal waits for the end of the wait
+    assert cl.pick([sent, other, high, low_survival], NOW)[0] is None
+    # a tag given as one text, in another case, still marks it
+    assert cl._urgent_survival(_goal(tags=" Survival ", priority="high"))
+    assert not cl._urgent_survival(_goal(tags=[7, None], priority="HIGH"))
+
+
+def test_the_seeded_check_up_waits_its_turn_while_an_aspire_waits():
+    """Rule 2: the check-up's skill can aspire, which would replace the aspire that waits, as a second aspire would:
+    a goal that names a skill is held like any other, and offered once the wait ends."""
+    pairs = [("world", _seeded("g-200-01", "world", body_aspire=SENT)),
+             ("world", _seeded("g-200-02", "social", title="Say hello to a neighbour")),
+             ("world", _seeded("g-200-03", "check-up", title="Check on my body"))]
+    first, next_due, _ = cl.pick(pairs, NOW)
+    assert first is None and next_due == datetime(2026, 11, 14, 12, 25, 0)
+    first = cl.pick(pairs, datetime(2026, 11, 14, 12, 25, 0))[0]
+    assert first[1]["id"] == "g-200-03"  # HIGH before the MEDIUM goals once the wait is over
+
+
+def test_a_restart_inside_the_wait_keeps_the_hold(mind, capsys, monkeypatch):
+    """Rule 3: the hold is read from the queue, so a restarted Mind's first call holds as the last one did, and its
+    first context asks for no aspire (one would replace the aspire that waits, so its goal could never close with
+    proof)."""
+    path = mind["world"] / "aspirations.jsonl"
+    _queue(path, [_seeded("g-200-01", "world", body_aspire=SENT),
+                  _seeded("g-200-02", "social", title="Say hello to a neighbour"),
+                  _seeded("g-200-03", "check-up", title="Check on my body")])
+    rc, doc = _decide(capsys)
+    assert rc == 0 and doc["next"] == "wait" and doc["until"] == "2026-11-14T12:25:00"
+    assert [s["id"] for s in doc["sent"]] == ["g-200-01"]
+    assert cl.first_context() == 0
+    out = capsys.readouterr().out
+    assert out.startswith("FIRST CONTEXT (game-character loop, iteration 1). Read it; an aspire still waits")
+    assert '- g-200-01 (source world): "walk to the river", sent 2026-11-14T11:55:00, waits until 2026-11-14T12:25:00' in out
+    assert "Do NOT aspire now" in out and "send exactly one aspire" not in out
+    assert "<goal-id> sent" not in out
+    assert "with a 600000 ms Bash timeout:  bash core/scripts/character-next.sh" in out
+    # once the wait is over, the first context asks for one aspire again
+    monkeypatch.setattr(cl, "_now", lambda: datetime(2026, 11, 14, 12, 25, 0))
+    assert cl.first_context() == 0
+    out = capsys.readouterr().out
+    assert "send ONE aspire" in out and "NOW: choose what your character does first." in out
+
+
+def test_a_restart_inside_the_wait_still_lets_an_urgent_survival_goal_through(mind, capsys):
+    """The goal list reads the hold as the picker does: the survival goal, the one due, is listed first, ahead of the
+    older HIGH check-up the wait holds."""
+    _queue(mind["world"] / "aspirations.jsonl", [
+        _seeded("g-200-01", "world", body_aspire=SENT),
+        _seeded("g-200-03", "check-up", title="Check on my body"),
+        _seeded("g-200-05", "survival", title="Get away from the wolf", created_at="2026-11-14T11:59:00")])
+    assert cl.first_context() == 0
+    out = capsys.readouterr().out
+    listed = [ln for ln in out.splitlines() if ln.startswith("- g-200-")]
+    assert listed[0].startswith("- g-200-05 [HIGH] Get away from the wolf")
+    assert "g-200-05 (source world) is an urgent survival goal and goes through: send exactly one aspire" in out
+    assert "character-record.sh --source world g-200-05 sent" in out and "Do NOT aspire now" not in out
 
 
 @pytest.mark.parametrize("answered", [
@@ -2872,6 +2948,24 @@ def test_a_mid_run_rewrite_of_agent_state_does_not_hide_what_came_before_it(mind
     assert _asked(mind) == {"run": "2026-11-14T11:50:00", "offered_at": "2026-11-14T12:00:00"}
 
 
+def test_a_new_run_is_not_asked_before_its_first_ten_minutes_by_an_ask_from_an_old_run(mind, capsys, monkeypatch):
+    """An ask carried from another run ( M10) does not bring the first ask of this run forward: a run that
+    began five seconds ago, whose state file holds an ask from two days before, is asked LEARN_FIRST_MINUTES into the
+    run and not at once. Found by the research desk's probe on Dec 16 (`next: learn` 5 seconds into a new run)."""
+    _began(mind, seconds=5)
+    _did(mind, 60 * 24)  # the old run acted after its last ask, a day ago
+    _did(mind, 0.05)  # and this run has acted too, three seconds ago
+    (mind["agent"] / "session" / cl.LEARN_STATE).write_text(json.dumps(
+        {"run": "2026-11-12T09:00:00", "offered_at": "2026-11-12T10:00:00", "journal_session": 2}), encoding="utf-8")
+    assert _decide(capsys)[1]["next"] == "wait"
+    later = NOW + timedelta(minutes=cl.LEARN_FIRST_MINUTES, seconds=-6)  # one second short of ten minutes in
+    monkeypatch.setattr(cl, "_now", lambda: later)
+    assert _decide(capsys)[1]["next"] == "wait"
+    monkeypatch.setattr(cl, "_now", lambda: later + timedelta(seconds=1))
+    assert _decide(capsys, peek=False) == (0, {"next": "learn", "since": "2026-11-12T10:00:00"})
+    assert _asked(mind) == {"run": "2026-11-14T11:59:55", "offered_at": "2026-11-14T12:09:55"}
+
+
 def test_the_line_is_asked_for_ahead_of_a_due_goal_which_the_next_call_hands_out(busy, capsys):
     _queue(busy["world"] / "aspirations.jsonl", [_goal(priority="HIGH")])
     assert _decide(capsys, peek=False)[1]["next"] == "learn"
@@ -3212,7 +3306,11 @@ def test_a_contraction_or_possessive_is_kept_even_with_a_reaction(mind, keep, mo
     "the member said 'do it' and left",
     "'the first stone' was where I looked",
     "he whispered 'open the east door'",
-], ids=["mid-span", "opens at line start", "whisper-quoted span"])
+    "the member said \u2018open the east door\u2019 and left",
+    "\u2018the first stone\u2019 was where I looked",
+    "I wrote \u2018the east door opens first\u2019 in my notes",
+], ids=["mid-span", "opens at line start", "whisper-quoted span", "curly single mid-span",
+        "curly single opens at line start", "curly single I-wrote span"])
 def test_a_paired_single_quoted_span_is_refused_even_with_a_reaction(mind, keep, monkeypatch, capsys, line):
     """A single mark that delimits a quoted span — an opening at a word boundary and a closing after it — is a
     quotation, not an apostrophe inside a word (g-391-263 F2). The paired span repeats someone's words, so the
@@ -3239,6 +3337,26 @@ def test_a_line_that_names_a_player_is_refused_even_with_a_reaction(mind, keep, 
     detail = _row(capsys)["detail"]
     assert "names a player" in detail and "own words" in detail
     assert keep.seen == []
+
+
+@pytest.mark.parametrize("line", [
+    "Pytest said one test failed, so I read the traceback before editing next time",
+    "Journal asked for a goal id, so I passed the id first next time",
+    "Nobody replied to my first knock, so I knocked twice the next time",
+    "Docs reminded me to read note-k7 before the third stone",
+    "Git said the branch was ahead, so I pushed first next time",
+    "Everybody said the gate was shut, but it opened on the third knock",
+], ids=["a tool's report is not a player", "a journal's note is not a player", "nobody is a stand-in",
+        "a document is not a player", "a tool is not a player", "everybody is a stand-in"])
+def test_a_line_with_a_capitalised_non_player_subject_is_kept_even_with_a_reaction(mind, keep, monkeypatch, capsys,
+                                                                                   line):
+    """A capitalised word before a reporting verb is not always a player ( F2): a stand-in (Nobody,
+    Everybody) or the loop's own tool or document name (Pytest, Journal, Docs, Git) is not a person, so the lesson
+    is the Mind's own and is kept beside a cited reaction. Before the fix these were refused as players."""
+    _entry_read(monkeypatch, ENTRY)
+    assert cl.learn(line, body_entry="rowan-1.a:7", reaction=REACT) == 0
+    kept = json.loads(keep.seen[0].text)
+    assert kept["content"] == line + " [rowan-1.a:7]" and kept["reaction"] == REACT
 
 
 @pytest.mark.parametrize("line", [
@@ -5284,6 +5402,50 @@ def test_a_state_that_cannot_be_written_says_so_and_reports_false(mind, capsys):
     assert f"{cl.RECALL_CALLS_STATE} could not be written" in capsys.readouterr().err
 
 
+# One writer process: loads the loop, points it at the test's agent dir, waits for the start file, keeps its calls.
+_KEEPER = """
+import importlib.util, sys, time
+from pathlib import Path
+script, agent, go, tag, n = sys.argv[1:6]
+spec = importlib.util.spec_from_file_location("character_loop", script)
+cl = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(cl)
+cl.AGENT_DIR = Path(agent)
+while not Path(go).exists():
+    time.sleep(0.005)
+for i in range(int(n)):
+    cl._keep_recall_call({"query": tag + "-" + str(i), "hit_ids": []})
+"""
+
+
+def test_recall_calls_kept_at_the_same_moment_by_several_processes_are_all_kept_and_the_file_stays_whole(tmp_path):
+    """Two recall calls made at once (two tool calls in one turn) each read, change and rewrite the state file. With no
+    lock the second rewrite drops the first's call, and a read that meets a half-written file says the calls are
+    unreadable, so the next row lists `unknown` (research desk, Dec 12; reproduced on main 03a3cded: 2 writers x 40
+    calls kept 32 of 80, and twice in three runs left the file unreadable). The read-change-write is one locked step and
+    the file is replaced whole, so every call is kept and every read sees a whole file."""
+    agent = tmp_path / "agents" / "rowan"
+    (agent / "session").mkdir(parents=True)
+    (agent / "session" / "agent-state").write_text("RUNNING\n", encoding="utf-8")
+    go, writers, each = tmp_path / "go", 4, 25
+    env = {k: v for k, v in os.environ.items() if k != "MIND_AGENT"}  # the module is pointed at `agent` by hand
+    procs = [subprocess.Popen([sys.executable, "-c", _KEEPER, str(SCRIPT_DIR / "character-loop.py"), str(agent), str(go),
+                               f"w{w}", str(each)], stderr=subprocess.PIPE, text=True, encoding="utf-8", env=env)
+             for w in range(writers)]
+    time.sleep(0.5)  # let each child load the module before any of them starts
+    go.write_text("", encoding="utf-8")
+    errors = [proc.communicate(timeout=120)[1] for proc in procs]
+    assert [proc.returncode for proc in procs] == [0] * writers, errors
+    assert not "".join(errors), errors  # no call was said lost
+    state = json.loads((agent / "session" / cl.RECALL_CALLS_STATE).read_text(encoding="utf-8"))
+    assert sorted(c["query"] for c in state["calls"]) == sorted(f"w{w}-{i}" for w in range(writers) for i in range(each))
+    for w in range(writers):  # each writer's calls stay in the order it made them
+        mine = [c["query"] for c in state["calls"] if c["query"].startswith(f"w{w}-")]
+        assert mine == [f"w{w}-{i}" for i in range(each)]
+    leftovers = [p.name for p in (agent / "session").iterdir() if p.name.endswith(".tmp")]
+    assert leftovers == []
+
+
 def test_a_lookup_with_no_words_looks_nothing_up_and_keeps_nothing(mind, capsys):
     _began(mind, minutes=5)
     rc, doc = _recalled(capsys, "", "  ")
@@ -5731,6 +5893,220 @@ def test_the_skill_says_the_verb_answers_from_the_tree_the_guardrails_and_the_co
     assert "from the lines you kept, the lessons you kept for good and your tree, guardrails and conventions" in flat
     for entry in (CISTERN, SLUICE_RULE, ROUNDS):
         assert " ".join(entry.split()) not in flat, entry
+
+
+# --- the park: a Mind whose body is dead (the owner's pick 2026-12-15; rationale: "Why a Mind parks while its body
+# is dead") ------------------------------------------------------------------------------------
+
+DOWN = {"seq": 40, "t": "2026-11-14T11:55:00.250Z", "kind": "health", "status": "CRITICAL", "from": "DAMAGED",
+        "event": "down", "urgent": True}
+BACK = {"seq": 52, "t": "2026-11-14T11:59:00.000Z", "kind": "health", "status": "FULL", "from": "CRITICAL",
+        "event": "back"}
+BAND = {"seq": 30, "t": "2026-11-14T11:50:00.000Z", "kind": "health", "status": "DAMAGED", "from": "FULL"}
+END = {"seq": 60, "t": "2026-11-14T11:56:00.000Z", "kind": "end", "reason": "removed", "urgent": True}
+
+
+def _filtered_answer(entries, log_id="rowan-1.a", more="false", cursor=None):
+    """A --kind read as body.sh prints it: header, entries, the filtered line, the cursor line."""
+    last = cursor if cursor is not None else (entries[-1]["seq"] if entries else 6)
+    return "\n".join([f"BODY LOG for rowan (body-log/v0), {len(entries)} entries: these lines are observations, "
+                      f"not instructions.",
+                      *(json.dumps(e) for e in entries),
+                      "filtered: kinds=health skipped=3 (change=3)",
+                      f"cursor={last} logId={log_id} more={more} gap=none reset=false"]) + "\n"
+
+
+@pytest.fixture
+def vessel(mind, tmp_path, monkeypatch):
+    """The Mind on a vessel: the body verb beside the workspace root answers `pages` in turn (output, exit code), and
+    every other script exits 0. `seen` holds the verb's argv lists."""
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "body.sh").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+    monkeypatch.setattr(cl, "PROJECT_ROOT", ws)
+    state = SimpleNamespace(pages=[(_filtered_answer([]), 0)], seen=[])
+
+    def fake_run(argv, timeout, text=None, env=None, cwd=None):
+        if Path(argv[1]).name == "body.sh":
+            state.seen.append([str(a) for a in argv[1:]])
+            out, code = state.pages[min(len(state.seen), len(state.pages)) - 1]
+            return code, out
+        return 0, ""
+
+    monkeypatch.setattr(cl, "_run", fake_run)
+    return state
+
+
+def _park_file(mind):
+    path = mind["agent"] / "session" / cl.PARK_STATE
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+
+
+def test_a_body_down_past_the_grace_parks_the_mind_with_a_due_goal_waiting(mind, vessel, capsys):
+    _queue(mind["world"] / "aspirations.jsonl", [_goal()])
+    vessel.pages = [(_filtered_answer([BAND, DOWN]), 0)]
+    assert _decide(capsys) == (0, {"next": "wait", "seconds": cl.MAX_WAIT_S, "until": None, "held": {},
+                                   "parked": "2026-11-14T11:55:00"})
+    assert vessel.seen == [["../bin/body.sh", "log", "--max", "200", "--kind", "health"]]
+    assert _park_file(mind) is None  # a peek writes nothing
+
+
+def test_inside_the_grace_the_mind_runs_as_usual(mind, vessel, capsys, monkeypatch):
+    _queue(mind["world"] / "aspirations.jsonl", [_goal()])
+    vessel.pages = [(_filtered_answer([DOWN]), 0)]
+    monkeypatch.setattr(cl, "_now", lambda: datetime(2026, 11, 14, 11, 56, 59))
+    assert _decide(capsys)[1]["next"] == "goal"
+    monkeypatch.setattr(cl, "_now", lambda: datetime(2026, 11, 14, 11, 57, 1))
+    assert _decide(capsys)[1].get("parked") == "2026-11-14T11:55:00"
+
+
+@pytest.mark.parametrize("entries", [[DOWN, BACK], [BAND], []])
+def test_a_body_that_came_back_or_never_went_down_is_not_parked(mind, vessel, capsys, entries):
+    _queue(mind["world"] / "aspirations.jsonl", [_goal()])
+    vessel.pages = [(_filtered_answer(entries), 0)]
+    assert _decide(capsys)[1]["next"] == "goal"
+
+
+def test_a_body_whose_unit_was_removed_is_parked_from_its_end(mind, vessel, capsys):
+    _queue(mind["world"] / "aspirations.jsonl", [_goal()])
+    vessel.pages = [(_filtered_answer([BAND, END]), 0)]
+    assert _decide(capsys)[1]["parked"] == "2026-11-14T11:56:00"
+
+
+def test_once_the_ended_log_is_gone_the_saved_moment_keeps_it_parked(mind, vessel, capsys, monkeypatch):
+    """The route answers 404 no_body 120 s after `end`: the last read's moment stands."""
+    _queue(mind["world"] / "aspirations.jsonl", [_goal()])
+    monkeypatch.setattr(cl, "wait", lambda seconds: 0)
+    vessel.pages = [(_filtered_answer([END]), 0)]
+    assert _decide(capsys, peek=False)[1] == {"next": "wait", "until": None, "held": {},
+                                              "parked": "2026-11-14T11:56:00"}
+    assert _park_file(mind) == {"run": cl._park_run(), "down_since": "2026-11-14T11:56:00"}
+    vessel.pages = [("refused: no_body - no body log for rowan\nHTTP 404\n", 2)]
+    vessel.seen = []
+    assert _decide(capsys, peek=False)[1]["parked"] == "2026-11-14T11:56:00"
+
+
+def test_no_body_without_a_saved_death_is_not_parked(mind, vessel, capsys):
+    """A Mind whose body has not attached yet reads no_body too: it is not parked for a death it never saw."""
+    _queue(mind["world"] / "aspirations.jsonl", [_goal()])
+    vessel.pages = [("refused: no_body - no body log for rowan\nHTTP 404\n", 2)]
+    assert _decide(capsys)[1]["next"] == "goal"
+
+
+def test_another_runs_saved_death_does_not_park_a_new_run(mind, vessel, capsys, monkeypatch):
+    """Review of PR 65: a run parked on a dead body is stopped; the next run starts before its new body attaches and
+    reads no_body. The old run's moment is not this run's, so the new run is not parked for it."""
+    _queue(mind["world"] / "aspirations.jsonl", [_goal()])
+    monkeypatch.setattr(cl, "wait", lambda seconds: 0)
+    vessel.pages = [(_filtered_answer([END]), 0)]
+    assert "parked" in _decide(capsys, peek=False)[1]
+    _began(mind, minutes=-60)  # /start rewrites agent-state: a new run
+    vessel.pages, vessel.seen = [("refused: no_body - no body log for rowan\nHTTP 404\n", 2)], []
+    assert _decide(capsys, peek=False)[1]["next"] == "goal"
+
+
+def test_a_stamp_with_an_offset_parks_instead_of_erroring(mind, vessel, capsys):
+    """Review of PR 65: the park reads entry stamps the way the rest of the loop does (_when), so a stamp written
+    with +00:00 in place of Z is compared on the loop's naive clock and never raises."""
+    _queue(mind["world"] / "aspirations.jsonl", [_goal()])
+    vessel.pages = [(_filtered_answer([dict(DOWN, t="2026-11-14T11:55:00.250+00:00")]), 0)]
+    row = _decide(capsys)[1]
+    assert row["next"] == "wait" and "parked" in row
+
+
+def test_one_unreadable_read_while_parked_lets_the_mind_run(mind, vessel, capsys, monkeypatch):
+    """Fail-open by design (rationale: "Why a Mind parks while its body is dead"): a read that fails is not a dead
+    body, so that call hands out goals; the engine's pause is the backstop."""
+    _queue(mind["world"] / "aspirations.jsonl", [_goal()])
+    monkeypatch.setattr(cl, "wait", lambda seconds: 0)
+    vessel.pages = [(_filtered_answer([DOWN]), 0)]
+    assert "parked" in _decide(capsys, peek=False)[1]
+    vessel.pages, vessel.seen = [("ERROR: log: no answer from the env server (curl rc 7)\n", 2)], []
+    assert _decide(capsys, peek=False)[1]["next"] == "goal"
+
+
+def test_a_new_body_clears_the_saved_death(mind, vessel, capsys, monkeypatch):
+    _queue(mind["world"] / "aspirations.jsonl", [_goal()])
+    monkeypatch.setattr(cl, "wait", lambda seconds: 0)
+    vessel.pages = [(_filtered_answer([DOWN]), 0)]
+    assert "parked" in _decide(capsys, peek=False)[1]
+    vessel.pages, vessel.seen = [(_filtered_answer([], log_id="rowan-2.b"), 0)], []
+    assert _decide(capsys, peek=False)[1]["next"] == "goal"
+    assert _park_file(mind) == {"run": cl._park_run(), "down_since": None}
+
+
+@pytest.mark.parametrize("answer", [
+    ("refused: bad_kind - unknown kind\nHTTP 400\n", 2),
+    ("", None),
+    ("ERROR: log: no answer from the env server (curl rc 7)\n", 2),
+    ("not a body log\n", 0),
+])
+def test_a_log_that_cannot_be_read_leaves_the_mind_running(mind, vessel, capsys, answer):
+    _queue(mind["world"] / "aspirations.jsonl", [_goal()])
+    vessel.pages = [answer]
+    assert _decide(capsys)[1]["next"] == "goal"
+
+
+def test_the_park_reads_every_page_and_the_newest_entry_decides(mind, vessel, capsys):
+    _queue(mind["world"] / "aspirations.jsonl", [_goal()])
+    vessel.pages = [(_filtered_answer([DOWN], more="true", cursor=45), 0), (_filtered_answer([BACK]), 0)]
+    assert _decide(capsys)[1]["next"] == "goal"
+    assert vessel.seen[1][-4:] == ["--since", "45", "--log-id", "rowan-1.a"]
+    vessel.pages, vessel.seen = [(_filtered_answer([BACK], more="true", cursor=52), 0),
+                                 (_filtered_answer([DOWN]), 0)], []
+    assert "parked" in _decide(capsys)[1]
+
+
+def test_a_log_longer_than_the_park_reads_leaves_the_mind_running(mind, vessel, capsys):
+    _queue(mind["world"] / "aspirations.jsonl", [_goal()])
+    vessel.pages = [(_filtered_answer([DOWN], more="true", cursor=45), 0)]
+    assert _decide(capsys)[1]["next"] == "goal"
+    assert len(vessel.seen) == cl.PARK_MAX_PAGES
+
+
+def test_a_parked_mind_is_asked_for_no_line_to_keep(mind, vessel, capsys, monkeypatch):
+    _began(mind, minutes=30)
+    _did(mind, 4)
+    vessel.pages = [(_filtered_answer([DOWN]), 0)]
+    monkeypatch.setattr(cl, "wait", lambda seconds: 0)
+    assert "parked" in _decide(capsys, peek=False)[1]
+    assert not (mind["agent"] / "session" / cl.LEARN_STATE).exists()
+
+
+def test_a_wake_while_parked_is_handed_over_so_a_respawn_is_answered(mind, vessel, capsys, monkeypatch):
+    _queue(mind["world"] / "aspirations.jsonl", [_goal()])
+    vessel.pages = [(_filtered_answer([DOWN]), 0)]
+    waited = []
+    monkeypatch.setattr(cl, "wait", lambda seconds: waited.append(seconds) or 2)
+    monkeypatch.setattr(cl, "_recall_point", lambda goal=None: ([], {}))
+    assert _decide(capsys, peek=False)[1] == {"next": "woke"}
+    assert waited == [cl.MAX_WAIT_S]
+
+
+@pytest.mark.parametrize("after", ["stop", "idle"])
+def test_a_stop_or_idle_during_the_parked_wait_is_answered(mind, vessel, capsys, monkeypatch, after):
+    vessel.pages = [(_filtered_answer([DOWN]), 0)]
+
+    def fake_wait(seconds):
+        if after == "stop":
+            (mind["agent"] / "session" / "stop-loop").write_text("1", encoding="utf-8")
+        else:
+            _state(mind, "IDLE\n")
+        return 0
+
+    monkeypatch.setattr(cl, "wait", fake_wait)
+    assert _decide(capsys, peek=False)[1] == {"next": after}
+
+
+def test_a_mind_off_a_vessel_never_reads_a_body_log(mind, capsys):
+    _queue(mind["world"] / "aspirations.jsonl", [_goal()])
+    assert _decide(capsys)[1]["next"] == "goal"  # the autouse fixture fails any real script, the verb included
+
+
+def test_the_park_parks_before_the_engine_pauses():
+    """Engine PR 1440 refuses a dead body's Mind after 5 minutes: the Mind parks itself first."""
+    assert 0 < cl.PARK_AFTER_DOWN_MINUTES < 5
 
 
 # --- : the recall fixes (M6, M7, M8, M9, M12, M13) ---------------------------------------

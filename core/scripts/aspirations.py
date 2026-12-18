@@ -29,6 +29,7 @@ from _goal_census import all_evicted_ids as _all_evicted_ids  #  mint-site tombs
 import _decomposed_dependents  #  — shared with the daemon's update_goal
 import _reopen_stamp  #  - shared with the daemon's update_goal and coordination_merge
 from _goal_fields import skip_kind_problem  #  - shared with the daemon writer
+from _goal_fields import goals_rewrite_structured_error as _goals_rewrite_structured_error  # shared with the daemon rewrite
 import _goal_field_stamp  #  - shared with the daemon's update_goal, _decomposed_dependents and coordination_merge
 import reducer_selection_policy  #  - the selector's own not-due hold reader, shared with the daemon's update_goal
 import goal_id_patterns  # : single source for the goal-id grammar (ONE SEQUENCE fragment, guard-1161)
@@ -317,6 +318,7 @@ from gates.deferred_outcomes import (  # noqa: E402  ()
 from gates.intake_route import apply as _intake_route_apply, load_config as _intake_route_config  # noqa: E402
 from gates.closure_evidence import owed_deferral_pairs as _owed_deferral_pairs  # noqa: E402  ()
 from gates.outcome_proof import evaluate_close as _outcome_proof_close_eval  # noqa: E402  (outcome ledger close gate)
+from gates.independent_read import not_by_problem as _not_by_problem  # noqa: E402  ()
 
 
 def _warn_missing_user_leg_scope(goal_id, participants, user_leg_scope):
@@ -643,6 +645,12 @@ def validate_goal(goal):
     kind_problem = skip_kind_problem(goal.get("skip_kind"))
     if kind_problem:
         raise ValueError(f"Goal {goal['id']}: {kind_problem}")
+    # not_by (): CLI twin of the daemon add path's Phase D.7. The
+    # every-agent roster check stays daemon-side, where the roster is at hand.
+    nb_problem = _not_by_problem(goal.get("not_by"),
+                                 intended_agent=goal.get("intended_agent"))
+    if nb_problem:
+        raise ValueError(f"Goal {goal['id']}: {nb_problem}")
     # Validate deferred goal fields if present
     if "deferred_until" in goal:
         val = goal["deferred_until"]
@@ -1303,8 +1311,10 @@ def _find_existing_unblock_for(items: list, original_goal_id: str,
     in world while alpha files in agent (or vice versa).
 
     Three OR-ed strategies:
-      (a) origin_signal == 'unblock:{original_goal_id}' — exact framework match
-      (b) title matches 'Unblock:.*for {original_goal_id}\\b' — standard human convention
+      (a) origin_signal == 'unblock:{original_goal_id}' — exact framework match,
+          and the one place new Unblocks carry the key (goal-titles.md rule 3)
+      (b) title matches 'Unblock:.*for {original_goal_id}\\b' — legacy: titles
+          filed before 2026-12-11 carried the goal id
       (c) description references both `verb` AND `original_goal_id` within
           80 chars of each other (proximity match) — only when verb provided
 
@@ -1323,6 +1333,7 @@ def _find_existing_unblock_for(items: list, original_goal_id: str,
     that scan (return-as-if-not-found) — matches the contract of
     _goal_in_agent_queue helper elsewhere in this file.
     """
+    from gates.capability import unblock_target  # noqa: PLC0415
     expected_origin = f"unblock:{original_goal_id}"
     title_re = re.compile(
         r"Unblock:.*\bfor\s+" + re.escape(original_goal_id) + r"\b",
@@ -1339,8 +1350,10 @@ def _find_existing_unblock_for(items: list, original_goal_id: str,
                 if g.get("origin_signal") == expected_origin:
                     return {**g, "_aspiration_id": asp_id,
                             "_source": source_label, "_match_strategy": "origin_signal"}
-                # Strategy (b): title regex
-                if title_re.search(g.get("title", "") or ""):
+                # Strategy (b): title regex, only for goals with no key: a
+                # keyed goal's title can quote another goal's title.
+                if (unblock_target(g) is None
+                        and title_re.search(g.get("title", "") or "")):
                     return {**g, "_aspiration_id": asp_id,
                             "_source": source_label, "_match_strategy": "title_regex"}
                 # Strategy (c): description proximity (verb + goal-id within 80 chars)
@@ -1636,14 +1649,11 @@ def _file_unblock_under_existing_lock(items: list, original_goal_id: str,
     expected_origin = f"unblock:{original_goal_id}"
 
     # Extract verb from gate_result.unblock_title for proximity strategy (c).
-    # Title format is "Unblock: <verb>" or "Unblock: <verb> for <goal-id>".
+    # The gate suggests "Unblock: <action>", with no goal id (gates.capability).
     verb_for_dedup = None
     title_str = gate_result.get("unblock_title") or ""
     if title_str.startswith("Unblock:"):
         rest = title_str[len("Unblock:"):].strip()
-        # Strip the optional " for <goal-id>" suffix
-        if " for " in rest:
-            rest = rest.split(" for ", 1)[0].strip()
         if rest:
             verb_for_dedup = rest
 
@@ -1676,7 +1686,13 @@ def _file_unblock_under_existing_lock(items: list, original_goal_id: str,
     if resolved_unblocks >= _UNBLOCK_CIRCUIT_BREAKER_THRESHOLD:
         _escalate_standing_blocker(items, original_goal_id, resolved_unblocks)
 
-    unblock_title = gate_result.get("unblock_title") or f"Unblock: capability-routed for {original_goal_id}"
+    # The title names the blocked goal by its title, never its id: the id is the
+    # origin_signal below, the key the dedup and the parent sweep read.
+    from gates.capability import unblock_goal_title  # noqa: PLC0415
+    _found = find_goal_in_aspirations(items, original_goal_id)
+    _blocked = _found[2]["goals"][_found[1]] if _found else {}
+    unblock_title = unblock_goal_title(gate_result.get("unblock_title"),
+                                       _blocked.get("title"))
     unblock_description = gate_result.get("unblock_description") or (
         "Defer-gate refused defer_reason — capability-routing matched an "
         f"agent-provisionable action. See capability-gate output for {original_goal_id}."
@@ -1861,6 +1877,12 @@ def cmd_update_asp_field(args):
             if owner_refusal:
                 print(f"REFUSED: {owner_refusal}", file=sys.stderr)
                 sys.exit(1)
+            # Twin of the daemon rewrite's structured-field check, same helper.
+            shape_refusal = _goals_rewrite_structured_error(
+                [g for a in items for g in (a.get("goals") or [])], value)
+            if shape_refusal:
+                print(f"REFUSED: {shape_refusal}", file=sys.stderr)
+                sys.exit(1)
         asp[field] = value
         items[idx] = asp
         _write_live_under_lock(items, f"update-asp-field {asp_id} {field}")
@@ -2003,6 +2025,14 @@ def cmd_update_goal(args):
     # failure evidence, so a value outside the closed set must never be stored.
     if field == "skip_kind":
         problem = skip_kind_problem(value)
+        if problem:
+            print(f"REFUSED: {problem}", file=sys.stderr)
+            sys.exit(1)
+
+    # not_by SHAPE REFUSAL (). CLI twin of the daemon's refusal in
+    # _run_update_goal_gates, which carries the rationale: the incoming value only.
+    if field == "not_by":
+        problem = _not_by_problem(value)
         if problem:
             print(f"REFUSED: {problem}", file=sys.stderr)
             sys.exit(1)
@@ -3876,9 +3906,10 @@ def _load_intent_satisfaction_config():
     lacking the intent_satisfaction block. No hidden defaults.
     """
     import yaml
+    from _yaml_load import safe_load as _safe_load  # noqa: PLC0415
     cfg_path = CONFIG_DIR / "aspirations.yaml"
     with open(cfg_path, "r", encoding="utf-8") as f:
-        cfg = yaml.safe_load(f) or {}
+        cfg = _safe_load(f) or {}
     return cfg["intent_satisfaction"]
 
 def _motivation_tokens(text):

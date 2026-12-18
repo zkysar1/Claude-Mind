@@ -467,6 +467,65 @@ def test_rotation_naming_another_goals_archive_does_not_exempt(tmp_path, monkeyp
     assert "does not name this goal" in why
 
 
+def _rotated_pair_world_relative(gid, field, root="world"):
+    """(pre, post) for a rotation written by the producer since 7b4eac3bfb: the
+    notice names the archive WORLD-RELATIVE, not by the writing box's absolute path."""
+    pre = "OLDEST BLOCK\n\n[appended:a]\n\nNEWEST BLOCK\n\n[appended:b]"
+    post = ("%s 2026-12-17T12:03:20: the 1 oldest block(s) (99 bytes) were moved to "
+            "%s/audit-reports/goal-note-archive/%s.%s.md to keep this field readable. "
+            "Nothing was deleted — read them there.\n\nNEWEST BLOCK\n\n[appended:b]"
+            % (nca.ROTATE_NOTICE_HEAD, root, gid, field))
+    return pre, post
+
+
+def test_world_relative_rotation_notice_is_reclassified(tmp_path, monkeypatch):
+    """Positive control for the notice the producer writes TODAY. The audit matched
+    only the absolute path, so every rotation after 7b4eac3bfb read as a clobber:
+    measured g-374-2116 progress_note 45480 -> 2964 at 2026-12-17T12:03:22, the
+    archive on disk and holding the moved text verbatim (guard-3251)."""
+    monkeypatch.setattr(_paths_mod, "WORLD_DIR", str(tmp_path))
+    s = _sink(tmp_path, "g-1-1", "progress_note")
+    s.write_text("archived blocks", encoding="utf-8")
+    pre, post = _rotated_pair_world_relative("g-1-1", "progress_note")
+    v, why = nca._classify(pre, post, {}, gid="g-1-1", field="progress_note")
+    assert v == "rotated", why
+    assert "archive verified" in why
+
+
+def test_world_relative_rotation_with_missing_archive_stays_clobbered(tmp_path, monkeypatch):
+    """A notice ASSERTING an archive is a claim, not evidence (guard-6715): the
+    world-relative form must not weaken the existence conjunct."""
+    monkeypatch.setattr(_paths_mod, "WORLD_DIR", str(tmp_path))
+    _sink(tmp_path, "g-1-1", "progress_note")          # path derived, file NOT written
+    pre, post = _rotated_pair_world_relative("g-1-1", "progress_note")
+    v, why = nca._classify(pre, post, {}, gid="g-1-1", field="progress_note")
+    assert v == "CLOBBERED"
+    assert "MISSING archive" in why
+
+
+def test_world_relative_rotation_naming_another_goals_archive_does_not_exempt(tmp_path, monkeypatch):
+    """The goal and field are in the archive's file name, so a header copied from
+    another goal's note cannot borrow that goal's archive in the new form either."""
+    monkeypatch.setattr(_paths_mod, "WORLD_DIR", str(tmp_path))
+    _sink(tmp_path, "g-1-1", "progress_note").write_text("mine", encoding="utf-8")
+    _sink(tmp_path, "g-9-9", "progress_note").write_text("theirs", encoding="utf-8")
+    pre, post = _rotated_pair_world_relative("g-9-9", "progress_note")
+    v, why = nca._classify(pre, post, {}, gid="g-1-1", field="progress_note")
+    assert v == "CLOBBERED"
+    assert "does not name this goal" in why
+
+
+def test_rotation_naming_the_archive_under_a_longer_root_does_not_exempt(tmp_path, monkeypatch):
+    """guard-4015: the exempter fails toward CLOBBERED. The world-relative path must
+    stand alone, so the same tail under another root (here "myworld/") is not it."""
+    monkeypatch.setattr(_paths_mod, "WORLD_DIR", str(tmp_path))
+    _sink(tmp_path, "g-1-1", "progress_note").write_text("mine", encoding="utf-8")
+    pre, post = _rotated_pair_world_relative("g-1-1", "progress_note", root="myworld")
+    v, why = nca._classify(pre, post, {}, gid="g-1-1", field="progress_note")
+    assert v == "CLOBBERED"
+    assert "does not name this goal" in why
+
+
 def test_rotation_without_gid_or_field_stays_clobbered(tmp_path, monkeypatch):
     """The default-argument path: an unidentified row cannot be verified, so it
     must fail to the loud side rather than exempt on the header alone."""

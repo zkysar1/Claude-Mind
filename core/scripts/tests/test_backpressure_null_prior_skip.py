@@ -154,6 +154,9 @@ def test_load_weights_drops_non_numeric(tmp_path, monkeypatch, capsys):
     fn_end = src.index("WEIGHTS = load_weights()")
     exec(compile(src[fn_start:fn_end], str(gs_path), "exec"), {
         "yaml": _yaml,
+        # load_weights reads its file through the module's shared reader (); the slice
+        # carries only the names it was handed, so a name the function gains is named here too.
+        "_yaml_safe_load": _yaml.safe_load,
         "sys": sys,
         "META_GOAL_SELECTION": strategy,
         "KNOWN_CRITERIA": {"priority", "opportunity_boost"},

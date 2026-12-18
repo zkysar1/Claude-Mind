@@ -838,30 +838,33 @@ _TERMINATOR = {
     "aspirations-add-goal.sh": "--schema",
     "aspirations-add.sh": "--schema",
     "aspirations-complete.sh": "--help",
+    "aspirations-complete-by.sh": "--help",
     "aspirations-complete-intent.sh": "--help",
     "aspirations-update-goal.sh": "--help",
 }
 HEADER_BOUND = [
     ("aspirations-add-goal.sh", f) for f in (
         "--override-signal", "--override-duplication", "--override-no-investigate",
-        "--override-offload", "--override-deadline", "--override-all",
+        "--override-offload", "--override-deadline", "--override-title", "--override-all",
         "--allow-new-field")
 ] + [
     ("aspirations-add.sh", f) for f in (
         "--override-signal", "--override-duplication", "--override-supply",
-        "--override-all")
+        "--override-title", "--override-all")
 ] + [
     ("aspirations-complete.sh", f)
     for f in ("--override-supply-close", "--override-outcome-proof", "--confirm-active",
               "--override-all")
+] + [
+    ("aspirations-complete-by.sh", "--override-uncommitted"),
 ] + [
     ("aspirations-complete-intent.sh", f) for f in ("--override-outcome-proof", "--override-all")
 ] + [
     ("aspirations-update-goal.sh", f) for f in (
         "--force-defer", "--override-uncommitted", "--cross-lane",
         "--override-missing-artifact", "--override-residual", "--override-shrink",
-        "--expect-sha256", "--blocker-ref", "--force-unstructured-defer",
-        "--override-blocker-gate", "--allow-new-field")
+        "--override-title", "--expect-sha256", "--blocker-ref", "--force-unstructured-defer",
+        "--override-blocker-gate", "--override-net-backoff", "--allow-new-field")
 ]
 _HB_IDS = [f"{w[:-3]}{f}" for w, f in HEADER_BOUND]
 

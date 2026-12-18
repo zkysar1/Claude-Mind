@@ -61,7 +61,7 @@ import sys
 import threading
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -99,6 +99,7 @@ from _goal_fields import (  # noqa: E402
     is_known as _is_known_goal_field,
     unknown_field_error as _unknown_goal_field_error,
     skip_kind_problem as _skip_kind_problem,  # 
+    goals_rewrite_structured_error as _goals_rewrite_structured_error,
 )
 # : claim()'s terminal-status refusal. REUSED, not redefined —
 # _goal_census.TERMINAL_STATUSES is drift-tested against
@@ -115,6 +116,10 @@ import _goal_field_stamp  # noqa: E402  #  - shared with the CLI's cmd_update_go
 import reducer_selection_policy  # noqa: E402  #  - the selector's own not-due hold reader, shared with the CLI's cmd_update_goal
 from turn_open import goal_has_open_turn as _goal_open_turn  # noqa: E402  #  - open-merge-TURN recogniser SSOT, shared with goal-selector._open_turn_goal_ids and worker_execute._open_turn_allow_early_reason
 from gates.origin_signal import evaluate as _origin_signal_eval  # noqa: E402
+# Aspiration plan check (): the same evaluate() the pre-flight CLI runs, so a
+# project filed without a plan is flagged at the write, report-only until enforce flips.
+from gates.aspiration_plan import evaluate as _aspiration_plan_eval  # noqa: E402
+from gates.aspiration_plan import DEFAULT_CONFIG as _PLAN_DEFAULT_CONFIG  # noqa: E402
 from gates.intake_route import apply as _intake_route_apply, load_config as _intake_route_config  # noqa: E402  # 
 # The config readers below each parse the whole 214 KB core/config/aspirations.yaml per
 # call: 0.564 s pure-Python against 0.038 s through libyaml, identical objects (measured
@@ -139,6 +144,8 @@ from gates.operator_offload import evaluate as _operator_offload_eval  # noqa: E
 from gates.uncommitted_work import evaluate as _uncommitted_work_eval  # noqa: E402
 from gates.uncommitted_work import refusal_body as _uncommitted_work_refusal  # noqa: E402
 from gates.capability import evaluate as _capability_eval  # noqa: E402
+from gates.capability import unblock_goal_title as _unblock_goal_title  # noqa: E402
+from gates.capability import unblock_target as _unblock_target  # noqa: E402
 from gates.completion_artifact import evaluate as _completion_artifact_eval  # noqa: E402
 from gates.residual_work import (  # noqa: E402
     evaluate as _residual_work_eval,
@@ -170,8 +177,15 @@ from gates.closure_would_block import (  # noqa: E402  (, report-only)
     PATH_UPDATE_GOAL as _CWB_PATH_UPDATE_GOAL,
     evaluate as _cwb_eval,
 )
+from gates.constraint_satisfiable import evaluate as _constraint_satisfiable_eval  # noqa: E402  ()
 from gates.lane_pin import evaluate as _lane_pin_eval  # noqa: E402
 from gates.independent_read import evaluate as _independent_read_eval  # noqa: E402  # 
+from gates.independent_read import (  # noqa: E402  # 
+    is_read_goal as _ir_is_read_goal,
+    not_by_list as _ir_not_by_list,
+    not_by_problem as _ir_not_by_problem,
+    text_exclusions as _ir_text_exclusions,
+)
 from gates.reallocation_exempt import (  # noqa: E402  ( SSOT)
     evaluate as _realloc_exempt_eval,
     idle_agents as _realloc_idle_agents,
@@ -185,6 +199,11 @@ from gates.intended_agent_vocab import evaluate as _intended_agent_vocab_eval  #
 from gates.capability_vocab import evaluate as _capability_vocab_eval  # noqa: E402  # 
 from gates.capability_vocab import LOCUS_ROUTING_HINT as _CAP_LOCUS_HINT  # noqa: E402  # 
 from gates.approval_reference import evaluate as _approval_ref_eval  # noqa: E402
+from gates.goal_title import (  # noqa: E402  (goal-title standard, owner directive 2026-12-10)
+    evaluate as _goal_title_eval,
+    load_config as _goal_title_config,
+    open_sibling_titles as _goal_title_open_siblings,
+)
 from gates.prose_verification import evaluate as _prose_verification_eval  # noqa: E402
 from gates.verification_outcomes import evaluate as _verification_outcomes_eval  # noqa: E402
 from gates.proving_lane_serves import evaluate as _proving_lane_serves_eval  # noqa: E402  # 
@@ -192,6 +211,7 @@ from gates.check_schema import evaluate as _check_schema_eval  # noqa: E402
 from gates.paid_probe import evaluate as _paid_probe_eval  # noqa: E402  #  / guard-7798
 from gates.paid_probe import introduced as _paid_probe_introduced  # noqa: E402
 from gates import stored_waits as _wait_hygiene  # noqa: E402  # : retire spent stored waits, cap the live ones
+from gates import net_backoff as _net_backoff  # noqa: E402  # : a time safety net may not re-offer a goal inside its backoff
 from gates.user_leg_scope import (  # noqa: E402
     evaluate as _user_leg_scope_eval,
     VALID_USER_LEG_SCOPES as _VALID_USER_LEG_SCOPES,
@@ -1560,8 +1580,10 @@ def _find_existing_unblock_for(items: List[Dict[str, Any]],
     `original_goal_id`. Mirror of aspirations.py::_find_existing_unblock_for.
 
     Three OR-ed matching strategies (g-257-04):
-      (a) origin_signal == 'unblock:{original_goal_id}' — exact framework match
-      (b) title matches 'Unblock:.*for {original_goal_id}\\b' — human convention
+      (a) origin_signal == 'unblock:{original_goal_id}' — exact framework match,
+          and the one place new Unblocks carry the key (goal-titles.md rule 3)
+      (b) title matches 'Unblock:.*for {original_goal_id}\\b' — legacy: titles
+          filed before 2026-12-11 carried the goal id
       (c) description references both `verb` AND `original_goal_id` within
           80 chars of each other (proximity match) — only when verb provided
 
@@ -1587,7 +1609,10 @@ def _find_existing_unblock_for(items: List[Dict[str, Any]],
                     return {**g, "_aspiration_id": asp_id,
                             "_source": source_label,
                             "_match_strategy": "origin_signal"}
-                if title_re.search(g.get("title", "") or ""):
+                # Title regex only for goals with no key: a keyed goal's
+                # title can quote another goal's title.
+                if (_unblock_target(g) is None
+                        and title_re.search(g.get("title", "") or "")):
                     return {**g, "_aspiration_id": asp_id,
                             "_source": source_label,
                             "_match_strategy": "title_regex"}
@@ -1696,12 +1721,11 @@ def _file_unblock_inline(items: List[Dict[str, Any]],
     target_asp_id = target_asp.get("id")
 
     # Extract verb from gate_result.unblock_title for proximity dedup.
+    # The gate suggests "Unblock: <action>", with no goal id (gates.capability).
     verb_for_dedup = None
     title_str = gate_result.get("unblock_title") or ""
     if title_str.startswith("Unblock:"):
         rest = title_str[len("Unblock:"):].strip()
-        if " for " in rest:
-            rest = rest.split(" for ", 1)[0].strip()
         if rest:
             verb_for_dedup = rest
 
@@ -1717,8 +1741,12 @@ def _file_unblock_inline(items: List[Dict[str, Any]],
                       f"{existing_asp} ({existing_src} queue, "
                       f"strategy={match_strategy}) — idempotent skip"), None
 
-    unblock_title = (gate_result.get("unblock_title")
-                     or f"Unblock: capability-routed for {original_goal_id}")
+    # The title names the blocked goal by its title, never its id: the id is the
+    # origin_signal below, the key the dedup and the parent sweep read.
+    _found = _find_goal(items, original_goal_id)
+    _blocked = _found[2]["goals"][_found[1]] if _found else {}
+    unblock_title = _unblock_goal_title(gate_result.get("unblock_title"),
+                                        _blocked.get("title"))
     unblock_description = gate_result.get("unblock_description") or (
         "Defer-gate refused defer_reason — capability-routing matched an "
         f"agent-provisionable action. See capability-gate output for "
@@ -2246,6 +2274,64 @@ def _ensure_forge_curriculum_precondition(goal: Dict[str, Any]) -> bool:
     return True
 
 
+def _goal_title_check(ctx, title: Any, *, source: str, site: str,
+                      goal_id: Optional[str] = None,
+                      exclude_id: Optional[str] = None,
+                      origin_signal: Any = None,
+                      override: Optional[str] = None,
+                      extra_siblings: Tuple[str, ...] = ()) -> Dict[str, Any]:
+    """The goal-title standard (core/config/conventions/goal-titles.md) on one title.
+
+    Called once per title write: add-goal, each seed goal of a new aspiration,
+    and update-goal with field=title. Rule 6 (look-alike) compares the title with
+    the OPEN goals of the store being written (the shared cache, read only) plus
+    `extra_siblings`; an update passes exclude_id so a goal never matches itself.
+    Never raises: the gate fails open on its own errors and this wrapper on the
+    rest, so a broken check never blocks a goal write.
+    """
+    try:
+        if source in ("world", "agent"):
+            items = _jsonl_cache().get(_resolve_paths(ctx, source)[0])
+        else:
+            # _resolve_paths has no error arm and would read this value as the WORLD
+            # queue (). The handlers answer 400 before this runs; here the
+            # store is not read, so rule 6 compares only extra_siblings.
+            print(f"[daemon {site}] WARN: invalid_source {source!r}: goal-title check "
+                  f"skips the open-goal comparison", file=sys.stderr)
+            items = []
+        siblings = _goal_title_open_siblings(items, exclude_id=exclude_id)
+        siblings.extend(t for t in extra_siblings if isinstance(t, str))
+        return _goal_title_eval(
+            title, sibling_titles=siblings,
+            config=_goal_title_config(ctx.paths.project_root),
+            override=override, site=site, source=source,
+            origin_signal=origin_signal, goal_id=goal_id, meta_dir=ctx.paths.meta)
+    except Exception as exc:  # noqa: BLE001 - an advisory must never break a durable write
+        print(f"[daemon {site}] WARN: goal-title check raised, write proceeds "
+              f"unchecked: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return {"decision": "fail_open", "refuse": False, "message": None}
+
+
+def _goal_title_refusal(result: Dict[str, Any],
+                        blocked_goal: Optional[str] = None) -> "Response":  # type: ignore[name-defined]
+    """The 400 for a title that breaks a rule listed in refuse_rules."""
+    from ..server import Response
+    body: Dict[str, Any] = {
+        "error": "goal_title_blocked",
+        "gate": "goal-title",
+        "gate_output": {
+            "would_block": True,
+            "refusing_rules": result.get("refusing_rules") or [],
+            "findings": result.get("findings") or [],
+            "suggestion": result.get("suggestion"),
+            "message": result.get("message"),
+        },
+    }
+    if blocked_goal is not None:
+        body["blocked_goal"] = blocked_goal
+    return Response.json(body, status=400)
+
+
 def _run_add_goal_pipeline(ctx, goal: Dict[str, Any], source: str,
                            asp_id: Optional[str] = None
                            ) -> Tuple[Optional["Response"], List[str], Optional[Tuple[str, List[str]]]]:  # type: ignore[name-defined]
@@ -2276,6 +2362,7 @@ def _run_add_goal_pipeline(ctx, goal: Dict[str, Any], source: str,
     raw_ni = _header_override(ctx, "X-Mind-Override-No-Investigate")
     raw_off = _header_override(ctx, "X-Mind-Override-Offload")
     raw_dl = _header_override(ctx, "X-Mind-Override-Deadline")
+    raw_title = _header_override(ctx, "X-Mind-Override-Title")
     bulk_slots_filled: List[str] = []
     if bulk_override:
         if raw_sig is None:
@@ -2288,11 +2375,14 @@ def _run_add_goal_pipeline(ctx, goal: Dict[str, Any], source: str,
             bulk_slots_filled.append("override_offload")
         if raw_dl is None:
             bulk_slots_filled.append("override_deadline")
+        if raw_title is None:
+            bulk_slots_filled.append("override_title")
     eff_sig = raw_sig or bulk_override
     eff_dup = raw_dup or bulk_override
     eff_ni = raw_ni or bulk_override
     eff_off = raw_off or bulk_override
     eff_dl = raw_dl or bulk_override
+    eff_title = raw_title or bulk_override
     bulk_audit: Optional[Tuple[str, List[str]]] = (
         (bulk_override, bulk_slots_filled)
         if (bulk_override and bulk_slots_filled) else None
@@ -2357,6 +2447,28 @@ def _run_add_goal_pipeline(ctx, goal: Dict[str, Any], source: str,
     )
     if pls_result["warned"]:
         warnings.append(pls_result["message"])
+
+    # 2e. independent-read exclusion advisory (). A read goal whose
+    # text excludes an agent ("not alpha", "a non-alpha read") but carries no
+    # not_by is open to that agent: the claim gate refuses only on not_by, and
+    # text never refuses because a phrase can be conditional ("a non-alpha read
+    # where the diff is risk class"). WARN-only. not_by [] says "nobody is
+    # excluded" and silences it. Fail-open, like every advisory here.
+    try:
+        if _ir_not_by_list(goal) is None and _ir_is_read_goal(goal):
+            _ir_hits = _ir_text_exclusions(goal, sorted(_valid_intended_agents()))
+            if _ir_hits:
+                _ir_names = [a for a, _ in _ir_hits]
+                warnings.append(
+                    f"independent-read-gate: this read's text excludes "
+                    f"{', '.join(_ir_names)} (\"...{_ir_hits[0][1]}...\") but it "
+                    f"has no not_by, so nothing stops an excluded agent from "
+                    f"claiming it. If the exclusion always applies, set not_by "
+                    f"{json.dumps(_ir_names)}; if it is conditional, set not_by [] "
+                    f"(g-378-18924).")
+    except Exception as _ir_adv_err:
+        print(f"[daemon add-goal] WARN: independent-read advisory raised: "
+              f"{type(_ir_adv_err).__name__}: {_ir_adv_err}", file=sys.stderr)
 
     # === Phase B: mutators (run BEFORE blockers that read these fields) ===
 
@@ -2496,6 +2608,16 @@ def _run_add_goal_pipeline(ctx, goal: Dict[str, Any], source: str,
                 lane_veto=_lane_veto,
             )
             ia = route_result.get("intended_agent")
+            # : routing never hands a goal to an agent its own not_by
+            # refuses, since nobody could then claim it. A router pick falls
+            # back to 'either'; an explicit X-Mind-Route-To is the caller's
+            # choice and is left for Phase D.7 to refuse.
+            if ia and ia != route_to and ia in (_ir_not_by_list(goal) or ()):
+                warnings.append(
+                    f"independent-read-gate: routing chose '{ia}', which this "
+                    f"goal's not_by excludes, so intended_agent is 'either' "
+                    f"(g-378-18924).")
+                ia = "either"
             if ia in _valid_intended_agents():
                 goal["intended_agent"] = ia
 
@@ -2539,6 +2661,24 @@ def _run_add_goal_pipeline(ctx, goal: Dict[str, Any], source: str,
                 "intended_agent": goal.get("intended_agent"),
                 "message": aqr_message,
             },
+        }, status=400), warnings, None
+
+    # === Phase D.7: not_by refusal () ===
+    # not_by names the agents an independent read must NOT come from, and the
+    # claim gate refuses them. Refuse a malformed value, and one that leaves no
+    # agent able to claim the goal: its intended_agent is in it, or every
+    # active agent is. After Phase D for Phase D.6's reason: it reads
+    # intended_agent, which the router may have just set.
+    nb_problem = _ir_not_by_problem(
+        goal.get("not_by"),
+        intended_agent=goal.get("intended_agent"),
+        active_agents=_valid_intended_agents(),
+    )
+    if nb_problem:
+        return Response.json({
+            "error": "not_by_invalid",
+            "gate": "independent-read-gate",
+            "detail": nb_problem,
         }, status=400), warnings, None
 
     # === Phase E: goal-duplication blocker ===
@@ -2608,6 +2748,39 @@ def _run_add_goal_pipeline(ctx, goal: Dict[str, Any], source: str,
             "gate": "deadline-date-gate",
             "gate_output": dl_result,
         }, status=400), warnings, None
+
+    # === Phase I: goal-title standard (owner directive 2026-12-10) ===
+    # LAST, after every blocker: the first gate to return hides the ones behind
+    # it (guard-4238). Warn-only until core/config/goal-titles.yaml lists a rule
+    # in refuse_rules; a refusing rule then yields to X-Mind-Override-Title, or
+    # to the bulk X-Mind-Override-All (fanned into the override_title slot above).
+    gt_result = _goal_title_check(
+        ctx, goal.get("title"), source=source, site="add-goal",
+        goal_id=goal.get("id"), origin_signal=goal.get("origin_signal"),
+        override=eff_title)
+    if gt_result.get("refuse"):
+        return _goal_title_refusal(gt_result), warnings, None
+    if gt_result.get("message"):
+        warnings.append(gt_result["message"])
+    # === Phase I: constraint-satisfiable blocker () ===
+    # Refuses goals no actor could ever finish: host_is on a non-reducer box
+    # + executable_by_role: reducer (contradiction), or two host_is pins
+    # naming different hosts (impossible). Advisory for undeclared
+    # requires_capability (belt-and-suspenders over capability_vocab).
+    cs_result = _constraint_satisfiable_eval(
+        goal,
+        agent_name=ctx.paths.agent_name,
+        meta_dir=ctx.paths.meta,
+        agent_dir=ctx.paths.agent,
+    )
+    if cs_result.get("would_block"):
+        return Response.json({
+            "error": "constraint_satisfiable_blocked",
+            "gate": "constraint-satisfiable-gate",
+            "gate_output": cs_result,
+        }, status=400), warnings, None
+    if cs_result.get("decision") == "warn":
+        warnings.append(cs_result["message"])
 
     return None, warnings, bulk_audit
 
@@ -2915,6 +3088,23 @@ def _run_update_goal_gates(ctx, goal_id: str, field: str, value
                 "received_preview": repr(value)[:200],
             }, status=400), None, None
 
+    # not_by SHAPE REFUSAL (). The exclusion list the independent-read
+    # claim gate reads: null clears it, otherwise a JSON list of agent names. Like
+    # skip_kind, only the INCOMING VALUE is checked. The add path also refuses a
+    # not_by that names the goal's own intended_agent or every agent; this
+    # one-field write does not read the stored record, so a later update can
+    # still pair them, and the goal then shows blocked to every agent with a
+    # reason. CLI twin in cmd_update_goal (guard-742).
+    if field == "not_by":
+        problem = _ir_not_by_problem(value)
+        if problem:
+            return Response.json({
+                "error": "not_by_invalid",
+                "gate": "independent-read-gate",
+                "detail": problem,
+                "received_preview": repr(value)[:200],
+            }, status=400), None, None
+
     if field == "status" and value == "completed":
         unc_result = _uncommitted_work_eval(
             goal_id=goal_id,
@@ -3198,6 +3388,58 @@ def _run_update_goal_gates(ctx, goal_id: str, field: str, value
                 "error": "stored_wait_cap",
                 "gate": "stored-wait-cap",
                 "gate_output": _wait_cap_verdict,
+            }, status=400), None, None
+
+    # Layer 0g: net backoff (). A stored wait that opens on a TIME (--safety-after
+    # inside a command_succeeds, or an after_time with no event behind it) re-offers its goal on
+    # the clock, not on the event, and the selector's 12 h not-due hold does not bound it:
+    # wait_anchors reads after_time.anchor and --after, NOT --safety-after, so any anchor at or
+    # after the release LIFTS the hold. gates/net_backoff.py bounds the net itself: the newest
+    # not-due hand-back + a ladder (24/48/96 h by hand-back count since the last progress entry).
+    # A whole-object verification write bypasses goal-precondition-set.py, so the same check runs
+    # here: every introduced entry (not already stored as given) whose earliest clock is inside
+    # the goal's backoff is refused. A recurring goal's interval IS its gate, so it is exempt.
+    # Introduced-only, the rule of the structured-check schema gate: a goal that already carries
+    # the entry can still have its outcomes edited. Override: X-Mind-Override-Net-Backoff
+    # "<why this clock IS the real gate>" — one line, like every other override. A goal the
+    # cache cannot read is let through (the in-lock 404 below is authoritative), and so is any
+    # error: a gate that cannot run must not block (guard-142).
+    if field == "verification" and isinstance(value, dict):
+        _net_verdicts: List[Dict[str, Any]] = []
+        try:
+            _nb_pcs = value.get("preconditions")
+            if isinstance(_nb_pcs, list) and _nb_pcs:
+                _nb_own = None
+                try:
+                    _nb_src = (ctx.query.get("source") or "world").lower()
+                    _nb_found = _find_goal(
+                        _jsonl_cache().get(_resolve_paths(ctx, _nb_src)[0]), goal_id)
+                    if _nb_found is not None:
+                        _nb_own = _nb_found[2]["goals"][_nb_found[1]]
+                except Exception:
+                    _nb_own = None
+                if _nb_own is not None:
+                    _nb_stored = ((_nb_own.get("verification") or {}).get("preconditions")
+                                  if isinstance(_nb_own.get("verification"), dict) else [])
+                    _nb_stored = _nb_stored if isinstance(_nb_stored, list) else []
+                    _nb_recurring = bool(_nb_own.get("recurring"))
+                    _nb_history = _nb_own.get("release_negatives")
+                    for _w in _nb_pcs:
+                        if not isinstance(_w, dict) or _w in _nb_stored:
+                            continue  # already stored as given: this write introduces nothing
+                        _nb_v = _net_backoff.evaluate_net_backoff(
+                            _w, _nb_history, recurring=_nb_recurring, goal_id=goal_id)
+                        if _nb_v.get("refuse"):
+                            _net_verdicts.append(_nb_v)
+        except Exception:
+            _net_verdicts = []  # fail OPEN
+        if _net_verdicts and not _header_override(ctx, "X-Mind-Override-Net-Backoff"):
+            _log_gate_verdict(ctx, "precondition-net-backoff", _net_verdicts[0], goal_id,
+                              _net_verdicts[0].get("earliest_net_label"))
+            return Response.json({
+                "error": "net_backoff",
+                "gate": "precondition-net-backoff",
+                "gate_output": _net_verdicts[0],
             }, status=400), None, None
 
     # Capability gate fires ONLY on NARRATIVE defer_reason writes. Structured
@@ -4494,6 +4736,19 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
     # wrappers can re-emit to stderr (matches add_goal). Pure-logic advisories
     # only here; gates that block live in _run_update_goal_gates above.
     warnings: List[str] = []
+
+    # Goal-title standard (owner directive 2026-12-10), on a TITLE write only: a
+    # rule added after the fact must not wedge pre-existing records out of
+    # unrelated writes (guard-2475). Pre-lock, as every refusal here; warn-only
+    # until core/config/goal-titles.yaml lists a rule in refuse_rules.
+    if field == "title":
+        _gt = _goal_title_check(
+            ctx, value, source=source, site="update-goal", goal_id=goal_id,
+            exclude_id=goal_id, override=_header_override(ctx, "X-Mind-Override-Title"))
+        if _gt.get("refuse"):
+            return _goal_title_refusal(_gt)
+        if _gt.get("message"):
+            warnings.append(_gt["message"])
 
     # Capability-absence advisory (). MIRROR of the CLI-side advisory
     # in core/scripts/aspirations.py cmd_update_goal — guard-742: this logic
@@ -6393,6 +6648,25 @@ def _load_idle_supply_config(project_root: Path) -> Dict[str, Any]:
     return cfg
 
 
+def _load_plan_check_config(project_root: Path) -> Dict[str, Any]:
+    """`plan_check` block of core/config/aspirations.yaml over the gate's
+    defaults, plus `enforce` (the write-side switch; g-306-731). Tolerates a
+    missing block or file (older checkouts) — the check then runs on
+    DEFAULT_CONFIG rather than silently disabling itself; `enforce` defaults
+    to False, so a record is never blocked until it is set true on purpose."""
+    cfg: Dict[str, Any] = dict(_PLAN_DEFAULT_CONFIG)
+    cfg.setdefault("enforce", False)
+    try:
+        cfg_path = project_root / "core" / "config" / "aspirations.yaml"
+        with open(cfg_path, "r", encoding="utf-8") as f:
+            block = (_yaml_safe_load(f) or {}).get("plan_check") or {}
+        if isinstance(block, dict):
+            cfg.update({k: v for k, v in block.items() if v is not None})
+    except (OSError, Exception):
+        pass
+    return cfg
+
+
 def _load_intent_satisfaction_config(project_root: Path) -> Dict[str, Any]:
     """Load intent_satisfaction config from core/config/aspirations.yaml."""
     cfg_path = project_root / "core" / "config" / "aspirations.yaml"
@@ -7512,6 +7786,42 @@ def complete_by(ctx):
     now = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
     warnings: List[str] = []
 
+    # : a one-shot close here is a close like update_goal's, so it owes the
+    # same landing answer: a commit naming this goal that has not reached its branch
+    # refuses the close unless the override says who lands it (carried-by: / never-lands:).
+    # Only that half of the uncommitted-work gate runs. Dirty framework files and other
+    # goals' commits stay off this path, as for the recurring branch (), and a
+    # one-shot call on a goal already completed is the reducer's attribution re-call,
+    # not a close. Read outside the lock: the gate runs git.
+    try:
+        _pre = _find_goal(_read_jsonl(live_path), goal_id)
+    except OSError:
+        _pre = None   # the in-lock read below reports it
+    if _pre is not None:
+        _pre_goal = _pre[2]["goals"][_pre[1]]
+        if not _pre_goal.get("recurring") and _pre_goal.get("status") != "completed":
+            unc_result = _uncommitted_work_eval(
+                goal_id=goal_id,
+                override=_header_override(ctx, "X-Mind-Override-Uncommitted"),
+                repo_path=ctx.paths.project_root,
+                world_dir=ctx.paths.world,
+                agent_name=ctx.paths.agent_name,
+                body_role=(ctx.headers.get("x-mind-body-role") or "").strip() or None,
+                sid=_request_sid(ctx),
+            ) or {}
+            own = unc_result.get("own_stranded_repos") or []
+            if own:
+                scoped = dict(unc_result, stranded_repos=own, dirty_framework_files=[],
+                              delivery_would_block=False, undelivered_framework_files=[])
+                try:
+                    body = _uncommitted_work_refusal(goal_id, scoped)
+                except Exception as exc:  # noqa: BLE001 — never an approval (guard-3803)
+                    body = {"error": "uncommitted_work_blocked",
+                            "gate": "uncommitted-work-gate",
+                            "gate_output": scoped,
+                            "summary_error": f"{type(exc).__name__}: {exc}"[:200]}
+                return Response.json(body, status=400)
+
     _cwb_obs = None   # : set in-lock on a real close, recorded post-write
     try:
         with file_locks.locked(live_path):
@@ -8145,6 +8455,17 @@ def release(ctx) -> "Response":  # type: ignore[name-defined]
                     (ctx.headers.get("x-mind-body-role") or "").strip().lower()
                     or "unknown")
 
+                # : a role release from a worker stamps
+                # executable_by_role: reducer on an unstamped goal so the
+                # reducer floor takes it durably (the 24 h role-release key
+                # alone would leave the goal orphaned). Does not strip a
+                # host_is pin; fails open per guard-1977.
+                goal, stamp_note = _role_release_stamp(
+                    entry_kind, goal, releaser_role)
+                if stamp_note:
+                    budget_retype_note = (budget_retype_note + "; " + stamp_note
+                                          if budget_retype_note else stamp_note)
+
                 negatives.append({
                     "box": box,
                     "agent": agent,
@@ -8646,6 +8967,68 @@ def _self_budget_release_kind(entry_kind, reason):
         "starts with a fresh window. This box skips the goal for 1 h; every other box may "
         "take it now. Use --reason-kind other for a release like this; not-due is for a "
         "gate in the world, named without the budget premise.")
+
+
+def _role_release_stamp(entry_kind, goal, releaser_role):
+    """: on kind=role from a worker, stamp executable_by_role: reducer
+    when the field is unset, so the reducer floor takes the goal durably.
+
+    A role release (worker-loop Phase 2.9) records the worker's decline as a
+    derived key that ages out in 24 h (reducer_selection_policy.latest_role_release_at).
+    The goal then sits unclaimed: on its own box the worker walk drops it
+    (worker_execute._walk_drop reads the role-release key), and on another box
+    a host_is pin prevents it from reaching the reducer floor. MEASURED 2026-12-16:
+    55 goals handed back role in 7 days, only 2 carry executable_by_role.
+
+    The stamp makes the decline durable: executable_by_role=reducer is read by
+    the selector's score_goal (reducer_selection_policy clause 1), which hoists
+    the goal to the reducer floor regardless of the 24 h window.
+
+    DOES NOT STAMP a goal that carries a host_is pin, and never strips the pin:
+    one Body's word must not widen a goal across the fleet, and the releasing
+    box cannot tell whether the pin names the reducer's box. Stamping a goal
+    pinned to another box would make the contradiction the filing gate
+    (gates/constraint_satisfiable.py) refuses, and that gate runs only at
+    add-goal, so nothing would catch it later (fixed 2026-12-17).
+
+    Only stamps when the releaser's role is NOT reducer (a reducer's decline says
+    nothing about worker eligibility, g-378-17388). Keeps the stamp clearable:
+    a later substantive edit or an explicit update-goal can remove it.
+
+    Returns (goal, stamp_note | None). Fail open (guard-1977): any error keeps
+    the goal unchanged and returns None."""
+    if entry_kind != "role":
+        return goal, None
+    # A reducer's role decline says nothing about worker eligibility and must
+    # not stamp. "unknown" is worker-equivalent (: a headerless
+    # release must not silently drop its hold), so it stamps.
+    if (releaser_role or "").strip().lower() == "reducer":
+        return goal, None
+    try:
+        existing = str(goal.get("executable_by_role") or "").strip().lower()
+        if existing:
+            return goal, None  # already stamped, do not overwrite
+        gid = goal.get("id") or goal.get("goal_id") or "<unassigned>"
+        _ver = goal.get("verification")
+        _pcs = _ver.get("preconditions") if isinstance(_ver, dict) else None
+        if isinstance(_pcs, list) and any(
+                isinstance(p, dict) and p.get("type") == "host_is" for p in _pcs):
+            return goal, (
+                f"Role release of {gid} did NOT stamp executable_by_role=reducer: "
+                f"the goal carries a host_is pin, and a reducer role on a goal "
+                f"pinned to another box is a goal no actor can claim. Remove the "
+                f"pin, or name the role that runs on the pinned box.")
+        goal["executable_by_role"] = "reducer"
+        return goal, (
+            f"Role release of {gid} stamped executable_by_role=reducer: the "
+            f"worker declined on role grounds and the goal had no role declaration, "
+            f"so the reducer floor now takes it durably (24 h role-release key "
+            f"would have aged out). A host_is pin was NOT stripped. The stamp is "
+            f"clearable: a substantive edit or explicit update-goal can remove it.")
+    except Exception as err:
+        print(f"[daemon release] WARN: role-release stamp raised, goal unchanged: "
+              f"{type(err).__name__}: {err}", file=sys.stderr)
+        return goal, None
 
 
 def _audit_lane_pin_override_inline(ctx, *, goal_id: str, agent_claiming: str,
@@ -10087,6 +10470,9 @@ def claim(ctx) -> "Response":  # type: ignore[name-defined]
     # (remaining outcomes of ). Optional: callers that do not send it
     # behave exactly as before.
     claim_sid = (ctx.query.get("sid") or "").strip() or None
+    # Advisories returned with a successful claim (): the
+    # independent-read gate's text flag rides back here, never as a refusal.
+    claim_warnings: List[str] = []
 
     # START (, Unit 3): the unit-start status write rides the claim.
     # A start used to be two whole-store rewrites -- this claim, then a separate
@@ -10424,7 +10810,6 @@ def claim(ctx) -> "Response":  # type: ignore[name-defined]
                     meta_dir=getattr(ctx.paths, "meta", None),
                 )
             except Exception as _lp_err:
-                import sys
                 print(f"[daemon claim] WARN: lane-pin gate raised, allowing "
                       f"claim of {goal_id} by {agent_name}: "
                       f"{type(_lp_err).__name__}: {_lp_err}", file=sys.stderr)
@@ -10442,20 +10827,20 @@ def claim(ctx) -> "Response":  # type: ignore[name-defined]
                     justification=lane_pin_result["override"],
                     category=goal.get("category"), title=goal.get("title"))
 
-            # INDEPENDENT-READ GATE () — refuses an ALPHA claim on a
-            # goal tagged 'independent-read'. A tagged goal is an independent,
-            # NON-AUTHOR read; the author lane claiming its own read is not
-            # independent, so the claim is refused HERE, at claim time, keyed on
-            # the marker (the tag) and the one identity the rule names (alpha).
-            # This is deliberately NOT the generic intended_agent refusal below:
-            # _routes_away_from returns False for an unset / 'either' / self /
-            # off-roster intended_agent, so it cannot catch an independent-read
-            # goal left open to every agent. The gate reads the TAG, not title
-            # wording (title wording is a strict subset of the tagged set).
+            # INDEPENDENT-READ GATE (, widened ) — refuses
+            # an agent named in the goal's not_by, and ALPHA on a goal tagged
+            # 'independent-read' or with a tag ending '-independent-read'. A read
+            # goal whose TEXT names the agent as excluded is only FLAGGED: the
+            # claim goes ahead and the flag rides back in the response's
+            # "warnings", because a phrase can be conditional (see the gate's
+            # docstring). This is deliberately NOT the generic intended_agent
+            # refusal below: _routes_away_from returns False for an unset /
+            # 'either' / self / off-roster intended_agent, so it cannot catch a
+            # read goal left open to every agent.
             #
-            # FAIL-OPEN at every path inside the gate (guard-142): non-alpha
-            # agent, untagged goal, missing tags field, non-dict goal, or any
-            # exception all allow. It refuses ONLY on alpha + the tag.
+            # FAIL-OPEN at every path inside the gate (guard-142): a malformed
+            # not_by, a non-dict goal, or any exception all allow. It refuses
+            # ONLY on a not_by naming the agent, or alpha plus the marker tag.
             # THE CALL SITE FAILS OPEN TOO, not just evaluate()'s body — the
             # same reasoning the lane-pin gate above records (guard-142):
             # arguments are built BEFORE the gate is entered, so anything raised
@@ -10468,11 +10853,12 @@ def claim(ctx) -> "Response":  # type: ignore[name-defined]
                     meta_dir=getattr(ctx.paths, "meta", None),
                 )
             except Exception as _ir_err:
-                import sys
                 print(f"[daemon claim] WARN: independent-read gate raised, "
                       f"allowing claim of {goal_id} by {agent_name}: "
                       f"{type(_ir_err).__name__}: {_ir_err}", file=sys.stderr)
                 independent_read_result = {}
+            if independent_read_result.get("flag"):
+                claim_warnings.append(independent_read_result["flag"])
             if independent_read_result.get("would_block"):
                 return Response.error(400, "independent_read_refused",
                                       independent_read_result.get("reason")
@@ -10521,7 +10907,6 @@ def claim(ctx) -> "Response":  # type: ignore[name-defined]
                                 world_dir=ctx.paths.world)),
                         cadence_threshold=_ct)
                 except Exception as _re_err:
-                    import sys
                     print(f"[daemon claim] WARN: reallocation-exempt gate "
                           f"raised, falling back to the cross_lane refusal for "
                           f"{goal_id} by {agent_name}: "
@@ -10937,7 +11322,6 @@ def claim(ctx) -> "Response":  # type: ignore[name-defined]
             {"claimed_by": agent_name, "status": "in-progress",
              **({"claimed_by_sid": claim_sid} if claim_sid else {})})
         if not _persisted:
-            import sys
             _detail = _format_transition_mismatches(_mismatches)
             print(f"[daemon claim] WRITE-LOSS DETECTED: claim+start of "
                   f"{goal_id} by {agent_name} returned success-shaped but the "
@@ -10950,7 +11334,6 @@ def claim(ctx) -> "Response":  # type: ignore[name-defined]
                 f"retry the claim [{_detail}]")
     elif not _verify_claim_persisted(live_path, claimed_asp_id, goal_id,
                                      agent_name, claim_sid):
-        import sys
         print(f"[daemon claim] WRITE-LOSS DETECTED: claim of {goal_id} by "
               f"{agent_name} returned success-shaped but claimed_by is absent "
               f"from the authoritative store after write (own-cloud silent "
@@ -10968,6 +11351,8 @@ def claim(ctx) -> "Response":  # type: ignore[name-defined]
     _claim_resp = {"ok": True, "goal": goal}
     if start_result is not None:
         _claim_resp["start"] = start_result
+    if claim_warnings:
+        _claim_resp["warnings"] = claim_warnings
     return Response.json(_claim_resp)
 
 
@@ -11646,6 +12031,25 @@ def _validate_aspiration(asp: Dict[str, Any], *, auto_id: bool = False) -> None:
         _assert_depends_on_consistency(goal)  # , same ADD-path parity
         _assert_intended_agent_vocab(goal)  # selection-stack review 2026-08-21, same ADD-path parity
         _assert_capability_vocab(goal)  # , same ADD-path parity
+        _nb_problem = _ir_not_by_problem(  # , same ADD-path parity as Phase D.7
+            goal.get("not_by"), intended_agent=goal.get("intended_agent"),
+            active_agents=_valid_intended_agents())
+        if _nb_problem:
+            raise ValueError(_nb_problem)
+        # Structured-field shape check, same ADD-path parity (). The
+        # single-goal add (_add_goal_once) and the CLI validate_aspiration refuse
+        # a string for a list/object field; this bulk path was left out, so a
+        # goal born inside a new aspiration could still store
+        # blocked_by=" waiting on X" verbatim (RSI desk, 2026-12-13).
+        # Here and not in _validate_goal, which also validates update candidates
+        # and would wedge status changes on goals already stored that way.
+        from _goal_fields import GOAL_STRUCTURED_FIELDS as _structured_fields, \
+            malformed_structured_error as _structured_shape_error
+        for _sf in sorted(_structured_fields):
+            if _sf in goal:
+                _sf_err = _structured_shape_error(_sf, goal[_sf])
+                if _sf_err:
+                    raise ValueError(_sf_err)
 
 
 # ---------------------------------------------------------------------------
@@ -11824,6 +12228,7 @@ def add(ctx) -> "Response":  # type: ignore[name-defined]
     raw_override_dup = _header_override(ctx, "X-Mind-Override-Duplication")
     raw_override_off = _header_override(ctx, "X-Mind-Override-Offload")
     raw_override_supply = _header_override(ctx, "X-Mind-Override-Supply")
+    raw_override_title = _header_override(ctx, "X-Mind-Override-Title")
     bulk_slots_filled: List[str] = []
     if bulk_override:
         if raw_override_signal is None:
@@ -11834,6 +12239,8 @@ def add(ctx) -> "Response":  # type: ignore[name-defined]
             bulk_slots_filled.append("override_offload")
         if raw_override_supply is None:
             bulk_slots_filled.append("override_supply")
+        if raw_override_title is None:
+            bulk_slots_filled.append("override_title")
     override_signal = raw_override_signal or bulk_override
     override_dup = raw_override_dup or bulk_override
     override_off = raw_override_off or bulk_override
@@ -11871,6 +12278,60 @@ def add(ctx) -> "Response":  # type: ignore[name-defined]
             "aspiration-supply-gate: refusal overridden "
             f"({supply_result['override_applied']}) — failures: "
             + ", ".join(f["check"] for f in supply_result.get("failures", []))
+        )
+
+    # Aspiration plan check () — a project (scope project/initiative) filed
+    # without a plan is flagged at the write. Report-only until plan_check.enforce is
+    # true: the warning and the telemetry row say what the check WOULD block on; the
+    # record is written anyway. Records with no scope are never checked (the daemon
+    # reads a missing scope as project — the check must not inherit that reading).
+    try:
+        from _risk_lines import risk_list as _plan_risk_list
+        from _fileops import locked_append_jsonl as _plan_locked_append
+        plan_cfg = _load_plan_check_config(ctx.paths.project_root)
+        scope = str(asp.get("scope") or "").strip().lower()
+        if scope and scope in {str(s).lower() for s in plan_cfg.get("scopes", [])}:
+            now = datetime.now(timezone.utc).replace(tzinfo=None)
+            active_lines, in_trouble = _plan_risk_list(ctx.paths.world, now)
+            plan_result = _aspiration_plan_eval(
+                asp,
+                active_lines=active_lines,
+                in_trouble=in_trouble,
+                config=plan_cfg,
+            )
+            if plan_result.get("gated") and plan_result.get("would_block"):
+                checks = [f["check"] for f in plan_result.get("failures", [])]
+                warnings.append(
+                    "aspiration-plan-check: a %s is filed with a plan, and this record "
+                    "has none — %s" % (scope, ", ".join(checks))
+                )
+                try:
+                    tele_path = ctx.paths.world / "telemetry" / (
+                        "plan-check-blocked-%s.jsonl" % now.strftime("%Y-%m-%d"))
+                    _plan_locked_append(str(tele_path), {
+                        "ts": now.isoformat(timespec="seconds"),
+                        "goal_id": None,  # the id is minted further down; the row is
+                        # about the filing, not the record
+                        "asp_id": asp.get("id"),
+                        "scope": scope,
+                        "source": source,
+                        "checks": checks,
+                        "enforce": bool(plan_cfg.get("enforce", False)),
+                    })
+                except Exception as exc:  # telemetry is a report, never a write failure
+                    warnings.append(
+                        "aspiration-plan-check: telemetry row failed (%s: %s)"
+                        % (type(exc).__name__, exc)
+                    )
+                if plan_cfg.get("enforce", False):
+                    return Response.json({
+                        "error": "aspiration_plan_blocked",
+                        "gate": "aspiration-plan-check",
+                        "gate_output": plan_result,
+                    }, status=400)
+    except Exception as exc:  # the check must never break the write
+        warnings.append(
+            "aspiration-plan-check: check did not run (%s: %s)" % (type(exc).__name__, exc)
         )
 
     # Origin-signal gate per goal (batch — any block rejects the whole asp)
@@ -11971,6 +12432,26 @@ def add(ctx) -> "Response":  # type: ignore[name-defined]
                 "blocked_goal": g.get("id"),
                 "gate_output": dl_result,
             }, status=400)
+
+    # Goal-title standard per goal (owner directive 2026-12-10) — LAST, after
+    # every per-goal blocker (guard-4238), as in _run_add_goal_pipeline. Each seed
+    # goal is compared with the store's open goals AND the seeds before it (rule
+    # 6). Warn-only until core/config/goal-titles.yaml lists a rule in
+    # refuse_rules; a refusal then rejects the whole aspiration, like the other
+    # per-goal blockers, unless X-Mind-Override-Title (or the bulk) says why.
+    override_title = raw_override_title or bulk_override
+    seed_titles: List[str] = []
+    for g in asp.get("goals", []):
+        gt_result = _goal_title_check(
+            ctx, g.get("title"), source=source, site="add-aspiration",
+            goal_id=g.get("id"), origin_signal=g.get("origin_signal"),
+            override=override_title, extra_siblings=tuple(seed_titles))
+        if gt_result.get("refuse"):
+            return _goal_title_refusal(gt_result, blocked_goal=g.get("id"))
+        if gt_result.get("message"):
+            warnings.append(gt_result["message"])
+        if isinstance(g.get("title"), str):
+            seed_titles.append(g["title"])
 
     # --- Lock: archive-check + dup-check + recompute + write ---
     try:
@@ -12366,6 +12847,12 @@ def update_aspiration(ctx) -> "Response":  # type: ignore[name-defined]
                     body["goals"], _request_session_mode(ctx))
                 if owner_refusal:
                     return Response.error(400, "owner_ask_field_refused", owner_refusal)
+                # A string in a list/object goal field: refused here as add-goal
+                # and update-goal refuse it (RSI desk 2026-12-17, finding 3).
+                shape_refusal = _goals_rewrite_structured_error(
+                    [g for a in items for g in (a.get("goals") or [])], body["goals"])
+                if shape_refusal:
+                    return Response.error(400, "malformed_structured_value", shape_refusal)
                 for g in body["goals"]:
                     if g.get("id") not in on_queue:
                         _route_new_goal(ctx, g, source)

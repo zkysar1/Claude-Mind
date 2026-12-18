@@ -11,6 +11,7 @@ mind_api/tests/test_rehome_goal_endpoint.py.
 import ast
 import copy
 import datetime
+import hashlib
 import importlib.util
 import json
 import os
@@ -2949,3 +2950,84 @@ def test_the_tier_census_counts_each_tier_by_its_newest_groom_row(daemon, capsys
 def test_the_tier_census_refuses_an_empty_store_read(daemon):
     daemon([])
     assert groom.main(["tiers"]) == groom.RC_ERROR
+
+
+# --- the work-stealing tier () ------------------------------------
+
+def _steal_world():
+    """agent-a's bite over a pool whose lanes it does not all own. NOW is 2026-10-01T12:00:00 and the
+    window is 24 h. g-gone-old (a pin to an agent outside the roster), g-peer-old (another lane's pin)
+    and the hash row (a peer's hash slice) are 30 days old and unread: stolen. g-gone-young is 3 h old,
+    inside the window; g-gone-kept was kept 30 h ago and returns by its own lane's timer; g-gone-claimed
+    is claimed, which the verdict door refuses."""
+    roster = ROSTER.split(",")
+    hashed = next(f"g-hash-{i}" for i in range(200)
+                  if groom.partition_owner(f"g-hash-{i}", roster) != AGENT)
+    old = _stamp_at(24 * 30)
+    goals = [
+        _goal("g-own-new", created=_stamp_at(48), intended_agent=AGENT),
+        _goal("g-own-kept", created=old, intended_agent=AGENT),
+        _goal("g-gone-old", created=old, intended_agent="agent-z"),
+        _goal("g-peer-old", created=old, intended_agent="agent-b"),
+        _goal(hashed, created=old),
+        _goal("g-gone-young", created=_stamp_at(3), intended_agent="agent-z"),
+        _goal("g-gone-kept", created=old, intended_agent="agent-z"),
+        _goal("g-gone-claimed", created=old, intended_agent="agent-z",
+              claimed_by="agent-z", claimed_by_sid="sid-z")]
+    touches = {"g-own-kept": NOW - datetime.timedelta(hours=30),
+               "g-gone-kept": NOW - datetime.timedelta(hours=30)}
+    return [{"id": "asp-900", "status": "active", "goals": goals}], touches, roster, hashed
+
+
+def _steal_bite(agent=AGENT, steal_after_hours=24):
+    asps, touches, roster, hashed = _steal_world()
+    cfg = dict(groom.SPEC_DEFAULTS, groom_bite=20, steal_after_hours=steal_after_hours)
+    return groom.build_bite(asps, agent, roster, {}, cfg, NOW, touches=touches), hashed
+
+
+def _hash_order(agent, ids):
+    return sorted(ids, key=lambda g: hashlib.sha1(f"{agent}:{g}".encode("utf-8")).hexdigest())
+
+
+def test_an_unread_candidate_no_lane_owns_is_stolen_after_the_window():
+    out, hashed = _steal_bite()
+    rows = {r["goal_id"]: r for r in out["bite"]}
+    stolen = [r["goal_id"] for r in out["bite"] if r["tier"] == "steal"]
+    assert set(stolen) == {"g-gone-old", "g-peer-old", hashed}
+    assert stolen == _hash_order(AGENT, stolen)            # a per-agent order, not the age order
+    # after the owned unread row, before the owned kept row
+    assert [r["goal_id"] for r in out["bite"]] == ["g-own-new"] + stolen + ["g-own-kept"]
+    assert rows["g-own-new"]["tier"] == rows["g-own-kept"]["tier"] == "intended_agent"
+    assert out["stealable"] == 3 and out["visible_to_agent"] == 2    # visible counts the owned rows only
+    assert out["skipped_in_flight"] == 1                   # g-gone-claimed: the door refuses it
+    assert not {"g-gone-young", "g-gone-kept", "g-gone-claimed"} & set(rows)
+
+
+def test_the_steal_tier_is_off_at_zero_and_in_a_cfg_that_predates_it():
+    off, _ = _steal_bite(steal_after_hours=0)
+    assert [r["goal_id"] for r in off["bite"]] == ["g-own-new", "g-own-kept"] and off["stealable"] == 0
+    asps, touches, roster, _hashed = _steal_world()
+    legacy = {k: v for k, v in groom.SPEC_DEFAULTS.items() if k != "steal_after_hours"}
+    bite = groom.build_bite(asps, AGENT, roster, {}, legacy, NOW, touches=touches)
+    assert [r["goal_id"] for r in bite["bite"]] == ["g-own-new", "g-own-kept"]
+
+
+def test_peers_that_steal_in_one_window_start_on_different_rows():
+    old = _stamp_at(24 * 30)
+    asps = [{"id": "asp-900", "status": "active",
+             "goals": [_goal(f"g-gone-{i}", created=old, intended_agent="agent-z") for i in range(8)]}]
+    cfg = dict(groom.SPEC_DEFAULTS, groom_bite=20, steal_after_hours=24)
+    order = {}
+    for agent in ("agent-a", "agent-c"):
+        out = groom.build_bite(asps, agent, ROSTER.split(","), {}, cfg, NOW)
+        order[agent] = [r["goal_id"] for r in out["bite"]]
+        assert out["stealable"] == 8 and order[agent] == _hash_order(agent, order[agent])
+    assert sorted(order["agent-a"]) == sorted(order["agent-c"])      # the same eight rows...
+    assert order["agent-a"] != order["agent-c"]                       # ...in a different order
+    assert order["agent-a"][0] != order["agent-c"][0]                 # so the peers start on different rows
+
+
+def test_the_shipped_config_sets_the_steal_window_at_three_cadences():
+    cfg, source = groom.load_config()
+    assert source == "core/config/aspirations.yaml"
+    assert cfg["steal_after_hours"] == 24      # three 8-hour sweeps; 0 would turn the tier off

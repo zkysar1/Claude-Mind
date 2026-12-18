@@ -315,7 +315,10 @@ def test_landed_entry_is_still_filed_high_with_the_same_signal(monkeypatch):
     body = rt.bodies[0]
     assert body["priority"] == "HIGH"
     assert body["origin_signal"].startswith(cnc.STRANDED_SIGNAL_PREFIX)
-    assert "g-335-1212" in body["title"]
+    # Goal-title standard (2026-12-11): the id is in the origin signal and the
+    # description; a flagged title too short to quote ("t") leaves the head.
+    assert body["title"] == "Investigate: stranded commit, unmerged PR"
+    assert "g-335-1212" in body["description"]
 
 
 # ── the window cap is a measurement boundary, not a finding ─────────────────

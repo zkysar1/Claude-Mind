@@ -857,6 +857,11 @@ _BODY_HELD_TITLE = "Investigate: Body 8913fdff has held g-115-13484 for 49 h wit
 # Rendered from its template with the gate's 48 h cap; no goal of this shape was in the store on 2026-12-09.
 _BODY_HOLDS_TITLE = "Investigate: Body 65bae53a holds 2 goal(s) past the 48 h cap with a live carrier (oldest held 49 h)"
 _STRANDED_TITLE = "Investigate: g-115-16023 closed completed but its commit is stranded on an unmerged branch (PR #138)"
+# The sweep's tier-2 titles since 2026-12-11 (goal-title standard): the flagged goal's title first, then
+# STRANDED_TITLE_TAIL; STRANDED_TITLE_BARE when that title leaves too little. Rendered from the
+# constants; no goal of these shapes was in the store on 2026-12-11.
+_STRANDED_TITLE_NEW = "Investigate: Retire the widget cache — stranded, PR unmerged"
+_STRANDED_TITLE_BARE = "Investigate: stranded commit, unmerged PR"
 
 
 def _condition_report_compact(closed_titles):
@@ -898,6 +903,7 @@ def test_condition_report_skips_no_cycle():
         "body-held pair": [_BODY_HELD_TITLE, _BODY_HELD_TITLE.replace("8913fdff", "65bae53a")],
         "body-holds pair": [_BODY_HOLDS_TITLE, _BODY_HOLDS_TITLE.replace("65bae53a", "8913fdff")],
         "stranded-commit pair": [_STRANDED_TITLE, _STRANDED_TITLE.replace("16023", "16257")],
+        "stranded-commit pair, 2026-12-11 titles": [_STRANDED_TITLE_NEW, _STRANDED_TITLE_BARE],
         "one of each": [_DRIFT_TITLE, _STRANDED_TITLE],
     }
     saved = pe._CONDITION_REPORT_TITLES
@@ -921,6 +927,9 @@ def test_condition_report_exclusion_is_narrow():
         "Apply: clear the Investigate: git/capacity drift on backlog",
         "Investigate: Body review of the hold policy",
         "Investigate: g-115-1 closed completed and its commit landed",
+        "Investigate: stranded commit, unmerged PRs across the fleet",
+        "Investigate: stranded commit review",
+        "Investigate: why some PRs end stranded, PR unmerged — and how often",
     ):
         compact = _condition_report_compact([title, title + " again"])
         assert _failure_flagged(compact), f"a near-miss title must not be excluded: {title!r}"
@@ -962,9 +971,14 @@ def test_condition_report_titles_name_their_producers():
     assert "Investigate: git/capacity drift on " in watchdog, "GitDriftProbe title template moved"
     assert ("Investigate: Body %s holds %d goal(s) past the %s h cap with a " in watchdog
             and "live carrier (oldest held %.0f h)" in watchdog), "Body-hold probe title template moved"
-    assert "closed completed but its commit is " in sweep and "stranded on an unmerged branch (PR #" in sweep, (
+    assert ('STRANDED_TITLE_TAIL = " — stranded, PR unmerged"' in sweep
+            and 'STRANDED_TITLE_BARE = "Investigate: stranded commit, unmerged PR"' in sweep), (
         "completed-not-committed-sweep tier 2 title template moved")
-    for title in (_DRIFT_TITLE, _BODY_HELD_TITLE, _BODY_HOLDS_TITLE, _STRANDED_TITLE):
+    assert ("tail=STRANDED_TITLE_TAIL" in sweep and "fallback=STRANDED_TITLE_BARE" in sweep), (
+        "completed-not-committed-sweep tier 2 title no longer built from its constants")
+    # _STRANDED_TITLE is the template before 2026-12-11; open goals of that shape remain.
+    for title in (_DRIFT_TITLE, _BODY_HELD_TITLE, _BODY_HOLDS_TITLE, _STRANDED_TITLE,
+                  _STRANDED_TITLE_NEW, _STRANDED_TITLE_BARE):
         assert pe._CONDITION_REPORT_TITLES.match(title), f"table row lost its real title: {title!r}"
     print("PASS: every condition-report row is pinned to its producer's title template (g-115-14131)")
 

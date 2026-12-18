@@ -33,9 +33,12 @@ discard, decided-not-executed - keeps the item; fresh items never move),
 untouched for >= --min-age-days (newest mtime or ctime; a folder by its
 newest entry), and not held by a running process. STAY PUT on top of that:
 cited items, git-tracked files, dotfiles, drained/ and scratch/ (managed
-dirs), receipted folders, folders with unpushed or dirty git work, anything
-with a decision in force, anything held by a live process, anything younger
-than the age gate.
+dirs), receipted folders, folders holding git work (lane R's git hold: a
+changed or untracked file, a stash or a commit on no remote-tracking branch,
+in any checkout in the folder's first levels), anything with a decision in
+force, anything held by a live process, anything younger than the age gate.
+When the review cannot read the cited set or the git-tracked set, nothing
+moves: an item could not be shown uncited or untracked.
 
 WHERE: core/logs/temp-archive/<agent>/temp-archive-<stamp>/ - box-local,
 outside every synced tree (core/logs/ is not a sync root), so it is never
@@ -63,6 +66,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 import socket
@@ -76,6 +80,18 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import temp_decisions  # the review's own gate: pending list, fingerprints, stay-put classes
+
+
+def _load_stale_archive():
+    """temp-stale-archive.py (lane R), for its git hold: one reading of git work for both lanes."""
+    spec = importlib.util.spec_from_file_location("temp_orphan_archive_lane_r",
+                                                  SCRIPT_DIR / "temp-stale-archive.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+TSA = _load_stale_archive()
 
 DEFAULT_MIN_AGE_DAYS = 7.0
 DEFAULT_ARCHIVE_CAP_GIB = 2.0    # per agent and run: bounds the copy, which holds bytes twice
@@ -232,11 +248,12 @@ def held_by_process(name: str, temp_dir: Path) -> list[int]:
 # -- candidate selection -------------------------------------------------------
 
 def select_candidates(agent_dir: Path, *, now: float, min_age_days: float,
-                      live_holds: dict | None = None) -> tuple[list[dict], dict]:
+                      live_holds: dict | None = None, held=()) -> tuple[list[dict], dict]:
     """The items this lane would move, oldest first. Built on the review's OWN
     pending gate (temp_decisions.build_pending) so every stay-put class the
     review enforces is enforced here by construction; then the lane's extra
-    guards: age >= min_age_days, not held by a process."""
+    guards: age >= min_age_days, not held by a process, no git work in a folder
+    (lane R's git_hold; `held` is its primary_refs())."""
     temp_dir = agent_dir / "temp"
     if not _real_dir(temp_dir):
         return [], {"skipped": "no temp/ dir"}
@@ -246,6 +263,10 @@ def select_candidates(agent_dir: Path, *, now: float, min_age_days: float,
                                                       include_fresh=False)
     except Exception as exc:  # noqa: BLE001 - a broken review gate must not move anything
         return [], {"skipped": "pending scan failed (%s: %s)" % (type(exc).__name__, str(exc)[:120])}
+    if summary.get("cited_lookup") != "ok":         # a cited item would read as uncited
+        return [], dict(summary, skipped="the cited set could not be read: no item can be shown uncited")
+    if summary.get("tracked_lookup") != "ok":       # a git-tracked file would read as pending
+        return [], dict(summary, skipped="the git-tracked set could not be read: no file can be shown untracked")
     live_holds = live_holds or {}
     out: list[dict] = []
     for it in items:
@@ -257,6 +278,12 @@ def select_candidates(agent_dir: Path, *, now: float, min_age_days: float,
             g = it.get("git") or {}
             if g.get("unpushed") or g.get("dirty") or g.get("unreadable"):
                 continue                               # unpushed or dirty git work (or unprovable)
+            try:
+                w = TSA.SW.walk_entry(path)
+            except OSError:
+                continue                               # unreadable: its git work cannot be ruled out
+            if w["unreadable"] or (w["git_roots"] and TSA.git_hold(path, w["git_roots"], held)):
+                continue                               # git work anywhere inside (or unprovable)
         newest = newest_mtime(path)
         if newest > cutoff:
             continue                                   # younger than the age gate
@@ -451,10 +478,53 @@ def _receipt_header(agent: str, now: float, status: str) -> list[str]:
     ]
 
 
+def _fit(c: dict, adir: Path, spent: int, cap: int, cap_gib: float) -> tuple[int, str | None]:
+    """(bytes, None) when the item fits this run's cap and its archive path is
+    free, else (bytes, why it is left). The same checks for a dry run and --apply."""
+    try:
+        size = c["bytes"] if c["kind"] == "file" else _tree_bytes(c["path"])
+    except OSError:
+        return 0, "left: unreadable"
+    if spent + size > cap:
+        return size, "left: does not fit this run's archive cap (%.1f GiB)" % cap_gib
+    if os.path.lexists(str(adir / c["name"])):
+        return size, "left: archive path already exists (never overwrite)"
+    return size, None
+
+
+def _plan(rec: dict, candidates: list[dict], adir: Path, *, cap_gib: float,
+          deadline: float | None, clock) -> dict:
+    """A dry run: what --apply would move, and nothing written: no archive
+    folder, no receipt, no copy."""
+    results: list[dict] = []
+    cap = int(cap_gib * GIB)
+    spent = 0
+    deferred = 0
+    for i, c in enumerate(candidates):
+        if deadline is not None and clock() > deadline:
+            deferred = len(candidates) - i
+            break
+        row = dict(c)
+        size, left = _fit(c, adir, spent, cap, cap_gib)
+        if left:
+            row["outcome"] = left
+        else:
+            spent += size
+            row["outcome"] = "would-move"
+            row["would_archive_to"] = str(adir / c["name"])
+        results.append(row)
+    rec["moved"] = [r for r in results if r["outcome"] == "would-move"]
+    rec["left"] = [r for r in results if r["outcome"] != "would-move"]
+    rec["deferred"] = deferred
+    rec["would_archive_dir"] = str(adir)
+    return rec
+
+
 def run_agent(agent: str, agent_dir: Path, *, apply: bool, min_age_days: float,
               cap_gib: float, now: float, deadline: float | None,
-              clock, archive_root: Path) -> dict:
-    """One agent's lane run. Never raises. Returns the per-agent record."""
+              clock, archive_root: Path, held=()) -> dict:
+    """One agent's lane run. Never raises. Returns the per-agent record. A dry
+    run (apply=False) lists and writes nothing. `held`: TSA.primary_refs()."""
     rec: dict = {"agent": agent, "acted": False, "moved": [], "left": [], "error": None}
     # The claim guard FIRST: a wrong verdict here would move the main box's files.
     try:
@@ -485,13 +555,16 @@ def run_agent(agent: str, agent_dir: Path, *, apply: bool, min_age_days: float,
     if not may_act:
         return rec
     rec["acted"] = True
-    candidates, summary = select_candidates(agent_dir, now=now, min_age_days=min_age_days)
-    rec["pending_summary"] = {k: summary.get(k) for k in ("pending", "fresh", "kept")}
+    candidates, summary = select_candidates(agent_dir, now=now, min_age_days=min_age_days,
+                                            held=held)
+    rec["pending_summary"] = {k: summary.get(k) for k in ("pending", "fresh", "kept", "skipped")}
     if not candidates:
         return rec
     # Archive folder: box-local, outside every synced tree. RECEIPT.md FIRST.
     stamp = time.strftime("%Y%m%dT%H%M%S", time.gmtime(now))
     adir = archive_root / agent / ("temp-archive-" + stamp)
+    if not apply:
+        return _plan(rec, candidates, adir, cap_gib=cap_gib, deadline=deadline, clock=clock)
     os.makedirs(adir, exist_ok=True)
     write_text(adir / "RECEIPT.md",
                _receipt_header(agent, now, "IN-PROGRESS")
@@ -510,21 +583,12 @@ def run_agent(agent: str, agent_dir: Path, *, apply: bool, min_age_days: float,
                 deferred = len(candidates) - i
                 break
             row = dict(c)
-            try:
-                size = c["bytes"] if c["kind"] == "file" else _tree_bytes(c["path"])
-            except OSError:
-                row["outcome"] = "left: unreadable"
-                results.append(row)
-                continue
-            if spent + size > cap:
-                row["outcome"] = "left: does not fit this run's archive cap (%.1f GiB)" % cap_gib
+            size, left = _fit(c, adir, spent, cap, cap_gib)
+            if left:
+                row["outcome"] = left
                 results.append(row)
                 continue
             dst = adir / c["name"]
-            if os.path.lexists(str(dst)):
-                row["outcome"] = "left: archive path already exists (never overwrite)"
-                results.append(row)
-                continue
             try:
                 rec_copy = copy_item(c["path"], str(dst))
             except Exception as exc:  # noqa: BLE001
@@ -541,47 +605,42 @@ def run_agent(agent: str, agent_dir: Path, *, apply: bool, min_age_days: float,
                 row["verify"] = ver
                 results.append(row)
                 continue
-            if apply:
-                errs = remove_original(c["path"])
-                if errs:
-                    row["outcome"] = ("left: original removal failed (%s); archive copy kept, "
-                                      "item NOT removed from temp/" % errs[0][:120])
-                    results.append(row)
-                    continue
-                spent += size
-                for relp, (sha, _) in sorted(rec_copy["files"].items()):
-                    rel = "/".join([c["name"]] + ([relp] if relp else []))
-                    sums.write("%s  %s\n" % (sha, rel))
-                sums.flush()
-                os.fsync(sums.fileno())
-                row["outcome"] = "moved"
-                row["archived_to"] = str(dst)
-                row["verified"] = {"files": ver["files"], "bytes": ver["bytes"]}
-            else:
-                row["outcome"] = "would-move"
-                row["would_archive_to"] = str(dst)
+            errs = remove_original(c["path"])
+            if errs:
+                row["outcome"] = ("left: original removal failed (%s); archive copy kept, "
+                                  "item NOT removed from temp/" % errs[0][:120])
+                results.append(row)
+                continue
+            spent += size
+            for relp, (sha, _) in sorted(rec_copy["files"].items()):
+                rel = "/".join([c["name"]] + ([relp] if relp else []))
+                sums.write("%s  %s\n" % (sha, rel))
+            sums.flush()
+            os.fsync(sums.fileno())
+            row["outcome"] = "moved"
+            row["archived_to"] = str(dst)
+            row["verified"] = {"files": ver["files"], "bytes": ver["bytes"]}
             results.append(row)
             rf.write(json.dumps(row, ensure_ascii=True) + "\n")
             rf.flush()
     sums.close()
-    moved = [r for r in results if r["outcome"] in ("moved", "would-move")]
+    moved = [r for r in results if r["outcome"] == "moved"]
     rec["moved"] = moved
-    rec["left"] = [r for r in results if r["outcome"] not in ("moved", "would-move")]
+    rec["left"] = [r for r in results if r["outcome"] != "moved"]
     rec["deferred"] = deferred
     rec["archive_dir"] = str(adir)
-    if apply:
-        _log_moves(agent, agent_dir, moved, adir)
-        write_text(adir / "RECEIPT.md",
-                   _receipt_header(agent, now, "PARTIAL" if deferred else "COMPLETE")
-                   + ["moved: %d items, %d files, %.2f MiB" % (
-                         len(moved),
-                         sum(r.get("verified", {}).get("files", 0) for r in moved),
-                         sum(r["bytes"] for r in moved) / MIB),
-                      "left: %d (see results.jsonl)" % len(rec["left"]),
-                      "files: results.jsonl (per item), SHA256SUMS (verify: cd this dir "
-                      "&& sha256sum -c SHA256SUMS)", "",
-                      "KEEP: this folder is never synced, reviewed or purged, and never expires.",
-                      "RESTORE: copy <item> back into agents/%s/temp/ and check SHA256SUMS." % agent, ""])
+    _log_moves(agent, agent_dir, moved, adir)
+    write_text(adir / "RECEIPT.md",
+               _receipt_header(agent, now, "PARTIAL" if deferred else "COMPLETE")
+               + ["moved: %d items, %d files, %.2f MiB" % (
+                     len(moved),
+                     sum(r.get("verified", {}).get("files", 0) for r in moved),
+                     sum(r["bytes"] for r in moved) / MIB),
+                  "left: %d (see results.jsonl)" % len(rec["left"]),
+                  "files: results.jsonl (per item), SHA256SUMS (verify: cd this dir "
+                  "&& sha256sum -c SHA256SUMS)", "",
+                  "KEEP: this folder is never synced, reviewed or purged, and never expires.",
+                  "RESTORE: copy <item> back into agents/%s/temp/ and check SHA256SUMS." % agent, ""])
     return rec
 
 
@@ -685,6 +744,7 @@ def main(argv: list[str] | None = None, *, now: float | None = None,
     # One run of this box at a time when applying (a dry run changes nothing, so
     # it needs no lock). A lock older than the time budget belongs to a killed run.
     lock = archive_root.parent / "temp-archive.lock"
+    held = TSA.primary_refs(PROJECT_ROOT)   # lane R's git hold: a commit the project holds is not lost
     if args.apply:
         try:
             holder = take_lock(lock, args.time_budget_s or MIN_APPLY_S)
@@ -709,7 +769,7 @@ def main(argv: list[str] | None = None, *, now: float | None = None,
                 continue
             rec = run_agent(name, adir, apply=args.apply, min_age_days=args.min_age_days,
                             cap_gib=args.archive_cap_gib, now=now, deadline=deadline,
-                            clock=clock, archive_root=archive_root)
+                            clock=clock, archive_root=archive_root, held=held)
             doc["agents"][name] = rec
             total_moved += len(rec.get("moved", []))
             total_left += len(rec.get("left", []))

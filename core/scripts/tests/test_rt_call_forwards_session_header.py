@@ -13,7 +13,6 @@ the headers off the urllib Request the client really builds, so they pin the wir
 """
 from __future__ import annotations
 
-import importlib
 import pathlib
 import sys
 import urllib.request
@@ -41,7 +40,6 @@ class _Resp:
 def client(monkeypatch):
     """_rt with the transport replaced by a recorder: no daemon, no port file, no token read."""
     import _rt
-    importlib.reload(_rt)
     sent = []
 
     def fake_urlopen(req, timeout=None):

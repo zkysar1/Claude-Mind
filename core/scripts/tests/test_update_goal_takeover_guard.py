@@ -251,6 +251,20 @@ def world(tmp_path):
     }
     (wd / "aspirations.jsonl").write_text(
         json.dumps(asp) + "\n", encoding="utf-8")
+    # : seed the roster the lane axis reads. routes_away_from is
+    # conservative on an unreadable roster, and _agents resolves the roster
+    # from MIND_WORLD (precedence 0 since ) -> THIS tmp world. A
+    # fresh plant's checkout resolves {alpha} alone (no team-state.yaml), so
+    # "bravo" fell outside the vocabulary and the lane axis went silent --
+    # red here, green on a populated dev box. Seeding alpha+bravo makes the
+    # lane verdicts deployment-independent (same fixture-roster posture as
+    # _pin_intended_agent_roster in conftest).
+    (wd / "team-state.yaml").write_text(
+        "last_updated: '2026-08-06T00:00:00'\n"
+        "agent_status:\n"
+        "  alpha: {last_active: '2026-08-06T00:00:00', current_focus: ''}\n"
+        "  bravo: {last_active: '2026-08-06T00:00:00', current_focus: ''}\n",
+        encoding="utf-8")
     return wd
 
 

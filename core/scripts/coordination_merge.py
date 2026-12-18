@@ -334,7 +334,11 @@ def _displacement_stamp(rec: dict) -> str:
 
     Fallback when the record carries no creation field: a deterministic content
     hash (the record's canonical JSON, truncated), still an input-derived value.
-    Naive UTC ``YYYY-MM-DDTHH:MM:SS`` form is preserved for the creation path."""
+    Naive UTC ``YYYY-MM-DDTHH:MM:SS`` form is preserved for the creation path.
+
+    Neither value is the moment of the move, so displaced-id-audit does not date
+    a citation by it: a stamp at the pair's lower bound, or one that is no
+    calendar time, splits on the lower bound alone (_hinge)."""
     for field in ("created", "created_at"):
         val = rec.get(field)
         if isinstance(val, str) and val:
@@ -5515,6 +5519,10 @@ _HANDLERS: Dict[str, Callable[[bytes, bytes], bytes]] = {
     # CONCLUSION survives -- these are the append-only ones -- but re-probe rather
     # than inherit the number (guard-2364).
     "skill-invocations.jsonl": merge_append_only_jsonl,
+    # Its sibling: one row per loop-skill re-load, written by the same hook from
+    # the same row builder (context-reads-skill-gate.sh). Append-only for the
+    # same reason: the only writer is a bare O_APPEND and nothing prunes it.
+    "skill-reloads.jsonl": merge_append_only_jsonl,
     # agents/<a>/session/desync-warnings.jsonl (, 2026-08-09, alpha
     # worker Body, uname -r 6.8.0-136-generic). Certified
     # append-only by reading ALL THREE writers, not by the name (rb-245):

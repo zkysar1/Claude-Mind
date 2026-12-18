@@ -59,7 +59,9 @@ AUTHORING-TIME READS. `--from` reads the host file from the working tree
 (default), the git index, or any ref. The working-tree default is load-bearing:
 the motivating consumer (g-115-3960) needs to run a check body BEFORE it is
 committed, and a design that only reads HEAD satisfies the two post-hoc audit
-consumers while being unusable for that one.
+consumers while being unusable for that one. For the verify-learning check
+corpus each of the three reads the check registry instead: the working file,
+or the registry in that index or ref (read_host).
 """
 import argparse
 import json
@@ -117,6 +119,16 @@ def die(msg):
     raise SystemExit(2)
 
 
+def _is_check_corpus_file(path):
+    """True when `path` names the verify-learning check file."""
+    # Compare RESOLVED paths. Callers pass both forms — the default is
+    # relative, the test harness passes an absolute path — and a normpath
+    # comparison of the two never matches, silently reading the thin file.
+    _repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    _want = os.path.realpath(os.path.join(_repo, DEFAULT_CHECK_FILE))
+    return os.path.realpath(os.path.join(_repo, path)) == _want
+
+
 def read_host(path, source):
     """Return host-file text from the worktree, the index, or a git ref.
 
@@ -126,15 +138,9 @@ def read_host(path, source):
     if source in (None, "worktree"):
         # The verify-learning check corpus moved to a registry on 2026-08-18
         # (); reading the thin SKILL.md takes --list from 371 named
-        # blocks to 0. Worktree reads only — an explicit `staged` or git-ref
-        # read is asking for a specific REVISION of the file and must still get
-        # the file.
-        # Compare RESOLVED paths. Callers pass both forms — the default is
-        # relative, the test harness passes an absolute path — and a normpath
-        # comparison of the two never matches, silently reading the thin file.
-        _repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-        _want = os.path.realpath(os.path.join(_repo, DEFAULT_CHECK_FILE))
-        if os.path.realpath(os.path.join(_repo, path)) == _want:
+        # blocks to 0. A revision read is redirected too, further down: to the
+        # registry of THAT revision.
+        if _is_check_corpus_file(path):
             import _verify_corpus
             return _verify_corpus.corpus_text()
         # die(), not a bare open(): an unreadable host file is the CALLER being
@@ -147,7 +153,25 @@ def read_host(path, source):
                 return fh.read()
         except OSError as exc:
             die("cannot read host file %s: %s" % (path, exc))
-    spec = ":" + path if source == "staged" else source + ":" + path
+    prefix = ":" if source == "staged" else source + ":"
+    if _is_check_corpus_file(path):
+        # A revision read of the check corpus gets the registry AS OF THAT
+        # REVISION (the index for `staged`). Until 2026-12-17 it got the file,
+        # which has held no check since the move, so every registry check read
+        # "check not found" from the index and from any ref after the move.
+        import _verify_corpus
+        reg_rel = _verify_corpus.REGISTRY.relative_to(_verify_corpus.PROJECT_ROOT).as_posix()
+        # Bytes, not text: the registry engine does its own decoding.
+        reg = subprocess.run(["git", "show", prefix + reg_rel], capture_output=True)
+        if reg.returncode == 0:
+            try:
+                return _verify_corpus.corpus_text_from_registry(reg.stdout)
+            except Exception as exc:  # noqa: BLE001 -- ERROR(2), never another source
+                die("cannot rebuild the check corpus from %s%s: %s: %s"
+                    % (prefix, reg_rel, exc.__class__.__name__, exc))
+        # No registry at this revision: it is older than the move and the file
+        # itself still holds the corpus, so read the file.
+    spec = prefix + path
     # argv list, never a shell string: a bare "bash"/shell hop here would
     # reintroduce the argv[0] resolution hazard (guard-580).
     proc = subprocess.run(["git", "show", spec], capture_output=True, text=True)

@@ -47,7 +47,9 @@ core/config/domain-term-blocklist.txt text eol=lf
 # driver reading %O and dropping a record the BASE holds that one side no longer
 # does — which is why this routing is safe now and was not before.
 agents/*/skill-invocations.jsonl merge=union
+agents/*/skill-reloads.jsonl merge=union
 agents/*/health/*.jsonl merge=union
+agents/*/logs/standing-release.log merge=union
 
 # Record-level cross-machine merge for the RMW agent ledgers that merge=union
 # CANNOT safely handle (id-keyed records, counter rollups, pruned/archived

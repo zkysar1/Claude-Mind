@@ -19,8 +19,12 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import sys
+import threading
 from pathlib import Path
+
+import pytest
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 CORE_SCRIPTS = SCRIPT_DIR.parent
@@ -28,6 +32,7 @@ CORE_SCRIPTS = SCRIPT_DIR.parent
 if str(CORE_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(CORE_SCRIPTS))
 
+import _bash_inject_fast  # noqa: E402
 from _session_binding import resolve_binding_with_diagnostics  # noqa: E402
 
 
@@ -227,3 +232,72 @@ def test_last_resolved_agent_rejects_injection(tmp_path):
     assert INJECT._last_resolved_agent(sid, tmp_path) == ""
     # Traversal SID is rejected outright (never reads outside the resolved dir).
     assert INJECT._last_resolved_agent("../escape", tmp_path) == ""
+
+
+# ── Surface 4: a memo that already names the agent is never emptied () ──
+#
+# Every Bash call of a session rewrites its memo, and calls of one session run
+# side by side. A writer that empties the file before it writes lets a sibling
+# call read it empty: _last_resolved_agent then has no name to give, and a
+# sibling whose own binding read failed at that moment falls through to the
+# first agent. Both writers are held to it: the unchanged hook's, and the fast
+# file's, which the in-process answerer commits with.
+
+MEMO_SID = "dddddddd-dddd-dddd-dddd-dddddddddddd"
+MEMO_WRITERS = [
+    pytest.param(lambda root, agent: INJECT._mark_binding_resolved(MEMO_SID, root, agent), id="the unchanged hook"),
+    pytest.param(lambda root, agent: _bash_inject_fast._write_memo(root.as_posix(), MEMO_SID, agent), id="the fast file"),
+]
+
+
+def _memo(root: Path) -> Path:
+    return root / "core" / "logs" / "bash-inject-resolved" / MEMO_SID
+
+
+@pytest.mark.parametrize("write", MEMO_WRITERS)
+def test_a_memo_that_names_the_agent_is_never_read_empty_while_it_is_rewritten(tmp_path, write):
+    write(tmp_path, "alpha")
+    memo, seen, reads, done = _memo(tmp_path), set(), [0], threading.Event()
+
+    def read():
+        while not done.is_set():
+            try:
+                seen.add(memo.read_bytes())
+            except OSError as e:  # a reader that cannot open the memo has no name either
+                seen.add(type(e).__name__)
+            reads[0] += 1
+
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    try:
+        writes = 0
+        while (writes < 300 or reads[0] < 300) and writes < 200000:
+            write(tmp_path, "alpha")
+            writes += 1
+    finally:
+        done.set()
+        reader.join(30)
+    assert seen == {b"alpha"} and reads[0] >= 300
+
+
+@pytest.mark.parametrize("write", MEMO_WRITERS)
+def test_a_rewrite_of_the_same_agent_still_moves_the_memos_time(tmp_path, write):
+    """Rewritten on every call: the memo's time says when the session last resolved."""
+    write(tmp_path, "alpha")
+    memo = _memo(tmp_path)
+    os.utime(memo, (1_000_000_000, 1_000_000_000))
+    write(tmp_path, "alpha")
+    assert memo.read_bytes() == b"alpha" and memo.stat().st_mtime > 1_000_000_100
+
+
+@pytest.mark.parametrize("write", MEMO_WRITERS)
+@pytest.mark.parametrize("held", [None, "", "foxtrot", "echo", "alphabet", "alph", "bravo", "alpha\x1abc"],
+                         ids=["no memo", "an empty memo", "foxtrot", "echo", "alphabet", "alph", "bravo", "alpha, an end-of-file mark and more"])
+def test_whatever_the_memo_held_it_names_the_agent_after(tmp_path, write, held):
+    """The last one is the name, the byte at which a text-mode read on Windows stops, and more: only a binary read sees that it is not the name."""
+    memo = _memo(tmp_path)
+    if held is not None:
+        memo.parent.mkdir(parents=True)
+        memo.write_bytes(held.encode("utf-8"))
+    write(tmp_path, "alpha")
+    assert memo.read_bytes() == b"alpha"

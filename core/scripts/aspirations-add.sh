@@ -23,7 +23,7 @@ source "$CORE_ROOT/scripts/_argv_strict.sh"
 
 # ONE literal, shared by the help text and the refusal message — never two
 # copies (see argv_strict_refuse_unknown's header in _argv_strict.sh).
-_ACCEPTED_FLAGS="--source <world|agent> | --schema | --override-signal <why> | --override-duplication <why> | --override-supply <why> | --override-all <why>"
+_ACCEPTED_FLAGS="--source <world|agent> | --schema | --override-signal <why> | --override-duplication <why> | --override-supply <why> | --override-title <why> | --override-all <why>"
 
 SOURCE_VAL=""
 # PASSTHROUGH IS PARTIALLY LIVE — do NOT delete it. The loop below reads it for
@@ -60,6 +60,13 @@ while [[ $# -gt 0 ]]; do
             # to world/aspiration-supply-overrides.jsonl by the gate.
             argv_strict_refuse_multiline_value "$(basename "$0")" "$1" "${2-}"
             HEADERS+=(--header "X-Mind-Override-Supply: ${2-}")
+            PASSTHROUGH+=("$1" "${2-}"); shift $(( $# >= 2 ? 2 : 1 ));;
+        --override-title)
+            # Goal-title standard bypass: a seed goal whose title breaks a
+            # REFUSING rule (one listed in refuse_rules of
+            # core/config/goal-titles.yaml; warn-only rules never refuse).
+            argv_strict_refuse_multiline_value "$(basename "$0")" "$1" "${2-}"
+            HEADERS+=(--header "X-Mind-Override-Title: ${2-}")
             PASSTHROUGH+=("$1" "${2-}"); shift $(( $# >= 2 ? 2 : 1 ));;
         --override-all)
             # Send a single bulk header; the daemon fans this into any

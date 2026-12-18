@@ -246,7 +246,15 @@ class DaemonFixture:
                 pass  # best-effort seed; the guard-652 pin below still applies
         os.environ["MIND_META"] = str(meta_dir)
 
-        self._httpd, self._port = _start_daemon(self._pr)
+        try:
+            self._httpd, self._port = _start_daemon(self._pr)
+        except BaseException:
+            # __exit__ never runs when __enter__ raises (pytest.skip included),
+            # so the env pinned above would outlive the fixture: measured
+            # 2026-12-16, a daemon start that raised left RT_DIR on this
+            # fixture's deleted runtime dir for every later test in the process.
+            self.__exit__(None, None, None)
+            raise
         return self
 
     def __exit__(self, *exc):

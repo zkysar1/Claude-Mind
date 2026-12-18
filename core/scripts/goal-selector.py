@@ -120,6 +120,7 @@ from gates.body_hold import evaluate as _body_hold_eval  # noqa: E402  ( SSOT)
 from gates.lane_pin import (  # noqa: E402  ( ranking-time lane pin; the claim gate's SSOT)
     evaluate as _lane_pin_eval, parse_pins as _lane_pin_parse,
     REGISTRY_RELPATH as _LANE_PIN_REGISTRY)
+from gates.independent_read import evaluate as _independent_read_eval  # noqa: E402  (; the claim gate's SSOT)
 from _goal_census import effective_counts  # noqa: E402  (B9-deep census-augmented counts)
 from _iaus_scorer import iaus_score  # noqa: E402  ( flagged utility scorer)
 from _runner_capabilities import (  # noqa: E402  ( per-runner capability filter)
@@ -327,6 +328,23 @@ def _lane_pin_check():
             _LANE_IN.add(goal.get("id"))
         return verdict if verdict.get("would_block") else None
     return check
+
+
+def _independent_read_excluded(goal):
+    """The independent-read claim gate's REFUSAL for the calling agent, or None
+    (g-378-18924).
+
+    Asks gates.independent_read.evaluate, the claim gate's SSOT, the claim's own
+    question at ranking time, so a goal the claim would refuse (an agent named in
+    its not_by, or alpha on a read carrying the marker tag) is never ranked for
+    this agent. Only `would_block` drops a goal: the gate's text FLAG is not a
+    refusal, so a read whose prose merely names the agent stays a candidate, as
+    the claim lets it through. telemetry=False for _lane_pin_check's reason. The
+    gate fails open, so a malformed field never hides a goal.
+    """
+    verdict = _independent_read_eval(AGENT_NAME, goal, caller="goal-selector",
+                                     telemetry=False)
+    return verdict if verdict.get("would_block") else None
 
 
 # : the one structured prefix that NEVER auto-clears. collect_eligible
@@ -890,7 +908,7 @@ def _newest_application_age_s(strategy_path):
     """
     try:
         with open(strategy_path, encoding="utf-8") as f:
-            data = yaml.safe_load(f)
+            data = _yaml_safe_load(f)
         log = data.get("applications_log") if isinstance(data, dict) else None
         if not isinstance(log, list):
             return None
@@ -1136,7 +1154,7 @@ def load_weights():
             sys.exit(EXIT_META_NOT_READY)
         raise not_ready
     with open(META_GOAL_SELECTION, encoding="utf-8") as f:
-        meta = yaml.safe_load(f)
+        meta = _yaml_safe_load(f)
     raw = meta["weights"]
     unknown = sorted(set(raw) - KNOWN_CRITERIA)
     if unknown:
@@ -1904,7 +1922,7 @@ def load_user_signal_snapshot():
         if not snap_path.exists():
             return {}
         with open(snap_path, encoding="utf-8") as f:
-            data = yaml.safe_load(f) or {}
+            data = _yaml_safe_load(f) or {}
         return data if isinstance(data, dict) else {}
     except Exception:
         return {}
@@ -1971,7 +1989,7 @@ def load_agent_role_multipliers():
     """
     try:
         with open(META_GOAL_SELECTION, encoding="utf-8") as f:
-            meta = yaml.safe_load(f) or {}
+            meta = _yaml_safe_load(f) or {}
         v = meta.get("agent_role_multipliers", {})
         if not isinstance(v, dict):
             return {}
@@ -2226,16 +2244,18 @@ _OUTCOME_LEDGER_STATE = None
 def load_outcome_ledger_state():
     """The OPEN outcomes' lane maps, read once per run from WORLD_DIR/knowledge/outcomes.yaml.
 
-    Returns {"present", "error", "prove": {asp: [oc ids]}, "gate": {asp: [oc ids]},
-    "open": [outcomes]}. The authoritative copy is pulled first (best-effort; under
-    own-cloud the local tree is a read-through cache). Fail-open: an unreadable
+    Returns {"present", "error", "lanes": {queue: {"prove": {asp: [oc ids]},
+    "gate": {asp: [oc ids]}}}, "open": [outcomes]}, the lanes keyed by queue
+    (world|agent) as the close gate matches them (g-391-25). The authoritative
+    copy is pulled first (best-effort; under own-cloud the local tree is a
+    read-through cache). Fail-open: an unreadable
     ledger yields empty maps plus its error, which emit_outcome_alignment_banner
     reports in one line; nothing here raises into score_goal.
     """
     global _OUTCOME_LEDGER_STATE
     if _OUTCOME_LEDGER_STATE is not None:
         return _OUTCOME_LEDGER_STATE
-    state = {"present": False, "error": None, "prove": {}, "gate": {}, "open": [],
+    state = {"present": False, "error": None, "lanes": {}, "open": [],
              "outcomes": [], "empty_advisory": None}
     if WORLD_DIR is not None:
         path = _outcome_ledger.ledger_path(WORLD_DIR)
@@ -2251,7 +2271,8 @@ def load_outcome_ledger_state():
         state["present"] = led["present"]
         state["error"] = led["error"]
         if not led["error"]:
-            state.update(_outcome_ledger.lane_maps(led["outcomes"]))
+            state["lanes"] = {q: _outcome_ledger.lane_maps(led["outcomes"], q)
+                              for q in _outcome_ledger.VALID_QUEUES}
             state["outcomes"] = led["outcomes"]
             state["open"] = _outcome_ledger.open_outcomes(led["outcomes"])
             # : a present ledger with zero outcomes is advisory, not silence.
@@ -2288,14 +2309,16 @@ def _fmt_wait(h):
     return f"{h['id']} (level {h.get('level') or 'unset'} < {want})"
 
 
-def outcome_alignment_raw(goal, asp_id, state=None, config=None):
+def outcome_alignment_raw(goal, asp_id, state=None, config=None, source="world"):
     """(raw value, reason) of outcome_alignment for one goal; pure given state.
 
     +prove_weight when the goal's aspiration is in proven_by of an OPEN outcome;
     -gate_penalty when it is in gates of one, unless the goal is recurring or
     titled "Unblock:" (upkeep and unblocking are not premature polish). Both
     apply when an aspiration sits in lanes of two different outcomes. The reason
-    names the outcome ids, e.g. "proves oc-001 (+5)".
+    names the outcome ids, e.g. "proves oc-001 (+5)". Only lanes in the goal's
+    own queue count, as in the close gate (g-391-25); `source` maps to that
+    queue by _outcome_ledger.queue_of_source ("cross-agent:<owner>" is agent).
     """
     cfg = config if config is not None else OUTCOME_ALIGNMENT_CONFIG
     if not cfg.get("enabled") or not asp_id:
@@ -2303,11 +2326,12 @@ def outcome_alignment_raw(goal, asp_id, state=None, config=None):
     st = state if state is not None else load_outcome_ledger_state()
     value = 0.0
     parts = []
-    prove = st.get("prove", {}).get(asp_id)
+    lanes = st.get("lanes", {}).get(_outcome_ledger.queue_of_source(source)) or {}
+    prove = lanes.get("prove", {}).get(asp_id)
     if prove:
         value += cfg["prove_weight"]
         parts.append(f"proves {', '.join(prove)} (+{cfg['prove_weight']:g})")
-    gated = st.get("gate", {}).get(asp_id)
+    gated = lanes.get("gate", {}).get(asp_id)
     if (gated and not goal.get("recurring")
             and not str(goal.get("title") or "").startswith("Unblock:")):
         value -= cfg["gate_penalty"]
@@ -2321,7 +2345,8 @@ def outcome_alignment_active():
     return bool(OUTCOME_ALIGNMENT_CONFIG.get("enabled")) and WEIGHTS.get("outcome_alignment", 0.0) > 0
 
 
-def emit_outcome_alignment_banner(aspirations, floor_status=None, scored_rows=None):
+def emit_outcome_alignment_banner(aspirations, floor_status=None, scored_rows=None,
+                                  agent_aspirations=None):
     """Outcome-ledger advisories, one stderr line each; returns them for the
     scorer-verdict sidecar. Fail-open by construction (reads the run cache).
 
@@ -2338,6 +2363,11 @@ def emit_outcome_alignment_banner(aspirations, floor_status=None, scored_rows=No
         scorer's output: a caller that has not scored passes None and gets no
         (3b) line, so an unscored run never reports a lane as starved (g-391-24);
     (4) the strategic-focus floor yielded to a proving pick.
+
+    `aspirations` is the world queue and `agent_aspirations` this runner's own
+    queue. Lines (3) and (3b) count each outcome only in its own queue, as the
+    close gate does (g-391-25): an agent-queue goal sharing a world lane's id
+    neither keeps the world outcome off the ORPHANED line nor off STARVED.
     """
     st = load_outcome_ledger_state()
     lines = []
@@ -2353,19 +2383,24 @@ def emit_outcome_alignment_banner(aspirations, floor_status=None, scored_rows=No
                          f"enabled, or no positive outcome_alignment weight in the meta "
                          f"goal-selection-strategy; absent = off) -- {len(st['open'])} open "
                          f"outcome(s) are not steering selection.")
-        live = {}
-        for a in aspirations or []:
-            if isinstance(a, dict) and a.get("id"):
-                live[a["id"]] = live.get(a["id"], 0) + _outcome_ledger.live_goal_count(a)
+        live = {"world": {}, "agent": {}}
+        for q, asps in (("world", aspirations), ("agent", agent_aspirations)):
+            for a in asps or []:
+                if isinstance(a, dict) and a.get("id"):
+                    live[q][a["id"]] = live[q].get(a["id"], 0) + _outcome_ledger.live_goal_count(a)
         for o in st["open"]:
-            n_live = sum(live.get(a, 0) for a in o["proven_by"])
+            # An invalid queue is in no queue, as in lane_maps and the close gate.
+            oq = str(o.get("queue") or _outcome_ledger.DEFAULT_QUEUE).strip().lower()
+            n_live = sum(live.get(oq, {}).get(a, 0) for a in o["proven_by"])
             lanes = ", ".join(o["proven_by"]) or "no proven_by lane"
             if n_live == 0:
                 lines.append(f"OUTCOME-ALIGNMENT: {o['id']} is OPEN with ZERO live goals in its "
                              f"proving lane(s) ({lanes}) in the queues this run loaded -- "
                              f"nothing selectable can prove it.")
             elif (scored_rows is not None
-                  and not any(r.get("aspiration_id") in o["proven_by"] for r in scored_rows)):
+                  and not any(r.get("aspiration_id") in o["proven_by"]
+                              and _outcome_ledger.queue_of_source(r.get("source")) == oq
+                              for r in scored_rows)):
                 lines.append(f"OUTCOME-ALIGNMENT: {o['id']} is OPEN with {n_live} live goal(s) in "
                              f"its proving lane(s) ({lanes}) but 0 selectable for {AGENT_NAME} "
                              f"this run (blocked, deferred, not yet due, claimed elsewhere or "
@@ -2428,7 +2463,7 @@ def _load_team_state_cached():
     for attempt in range(_TEAM_STATE_READ_RETRIES):
         try:
             with open(path, "r", encoding="utf-8") as f:
-                _TEAM_STATE_CACHE = _compose_rows(yaml.safe_load(f) or {})
+                _TEAM_STATE_CACHE = _compose_rows(_yaml_safe_load(f) or {})
             return _TEAM_STATE_CACHE
         except (OSError, yaml.YAMLError) as e:
             last_err = e
@@ -2735,12 +2770,12 @@ def refresh_aspiration_caches(paths=None):
 
 
 def read_yaml_file(path):
-    """Read a YAML file via PyYAML."""
+    """Read a YAML file via PyYAML (routed through shared safe_load, )."""
     p = Path(path)
     if not p.exists():
         return {}
     with open(p, "r", encoding="utf-8") as f:
-        return yaml.safe_load(f) or {}
+        return _yaml_safe_load(f) or {}
 
 
 def _anomalies_path():
@@ -4093,6 +4128,12 @@ def collect_candidates(aspirations, known_blockers=None, source="world",
         if lane_pin_check is not None and lane_pin_check(goal) is not None:
             _LANE_PINNED_OUT.add(goal.get("id"))
             continue
+        # Independent-read skip (): drop a goal the CLAIM-TIME
+        # independent-read gate would refuse for this agent, so an excluded
+        # reader is never offered the read. LAST filter; collect_blocked branch
+        # 9 is its inverse, so the goal is visible in one direction (guard-1698).
+        if _independent_read_excluded(goal) is not None:
+            continue
         results.append({"goal": goal, "aspiration": asp, "source": source})
 
     return results
@@ -4950,6 +4991,26 @@ def collect_blocked(aspirations, known_blockers=None, global_done_ids=None,
                             "lane-pin", lane_pin_verdict.get("pin_id"))
                     blocked.append(entry)
                     continue
+
+            # 9. Independent-read excluded (): the INVERSE of
+            #    collect_candidates' independent-read skip -- the same predicate
+            #    in the same last position, so a goal is a candidate XOR blocked
+            #    (guard-1698). not_my_lane for branch 8's reason: the read stays
+            #    executable by the rest of the fleet, just not by this agent.
+            ir_verdict = _independent_read_excluded(goal)
+            if ir_verdict is not None:
+                entry["block_reason"] = "not_my_lane"
+                entry["block_detail"] = (
+                    "Independent read: agent '{a}' may not take this read "
+                    "({v}: {e}); executable by the rest of the fleet".format(
+                        a=AGENT_NAME, v=ir_verdict.get("verdict"),
+                        e=", ".join(str(x) for x in
+                                    ir_verdict.get("evidence", [])[:3])))
+                if not isinstance(entry.get("blocker_ref"), dict):
+                    entry["blocker_ref"] = _synth_block_ref(
+                        "independent-read", goal.get("id"))
+                blocked.append(entry)
+                continue
 
             # Recurring cooldown is NOT a block — goal is just "not yet due"
 
@@ -6706,7 +6767,7 @@ def score_goal(cand, wm, resolved, session_completions, epsilon=0.85, noise_scal
     # outcome's proving lane is raised and its gated lane lowered (recurring and
     # "Unblock:" goals exempt). Sizing against strategic_focus: aspirations.yaml
     # outcome_alignment. 0.0 for every goal without a ledger.
-    _oa_value, _oa_reason = outcome_alignment_raw(goal, asp.get("id", ""))
+    _oa_value, _oa_reason = outcome_alignment_raw(goal, asp.get("id", ""), source=source)
     raw["outcome_alignment"] = _oa_value
     if WEIGHTS.get("outcome_alignment", 0.0) <= 0:
         _oa_reason = None  # weight absent = criterion off (rb-215): no reason to show
@@ -8705,7 +8766,10 @@ def apply_strategic_focus_floor(scored, agent_name, drain_lane_fired=False,
     # that makes a proving goal outrank a focus-boosted one (aspirations.yaml
     # outcome_alignment). Only while the criterion is active.
     if (mine and outcome_alignment_active()
-            and mine[0].get("aspiration_id") in load_outcome_ledger_state().get("prove", {})):
+            and mine[0].get("aspiration_id") in (
+                load_outcome_ledger_state().get("lanes", {})
+                .get(_outcome_ledger.queue_of_source(mine[0].get("source")), {})
+                .get("prove", {}))):
         status["yielded_to_outcome_proof"] = True
         status["outcome_proof_goal"] = mine[0].get("goal_id")
         return None, status
@@ -9577,6 +9641,9 @@ def cmd_select(args):
     # Without this, blocked_by references to goals in other aspirations are silently ignored.
     # (Mirrors the global goal_map approach already used by collect_blocked/trace_root_bottleneck.)
     all_aspirations = world_aspirations + agent_aspirations
+    # The OUTCOME-ALIGNMENT banner counts each queue apart; the retry below
+    # swaps these alongside all_aspirations.
+    _banner_world_asps, _banner_agent_asps = world_aspirations, agent_aspirations
     global_done_ids, global_live_ids = global_goal_id_sets(all_aspirations)
     # Supersession-aware done-ness (). Additive union; see the
     # function docstring for why this is the ONE expansion point.
@@ -9716,6 +9783,7 @@ def cmd_select(args):
                 world_aspirations, world_retry, len(retry_candidates))
             candidates = retry_candidates
             all_aspirations = all_aspirations_retry
+            _banner_world_asps, _banner_agent_asps = world_retry, agent_retry
             global_done_ids = global_done_ids_retry
             global_live_ids = global_live_ids_retry
         else:
@@ -10145,7 +10213,8 @@ def cmd_select(args):
     # to proof work.
     try:
         banners["outcome_alignment"] = emit_outcome_alignment_banner(
-            all_aspirations, _sf_floor_status, scored_rows=scored) or []
+            _banner_world_asps, _sf_floor_status, scored_rows=scored,
+            agent_aspirations=_banner_agent_asps) or []
     except Exception as e:  # pragma: no cover - defensive; banner must never block
         banners["errors"].append(f"outcome_alignment: {type(e).__name__}: {e}")
         print(f"[goal-selector] outcome-alignment banner error "

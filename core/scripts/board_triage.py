@@ -70,6 +70,15 @@ reply can arrive in the gap before its next pass, so a goal claim lists the
 unhandled replies to the asks the goal's own record names (aspirations-claim.sh
 prints it on stderr). A reply the record already names is read and is not listed.
 
+Review asks (g-378-18961): a ``review-request`` asks the other agents for a read,
+and one asked only on the board had no owner. ``scan`` lists it to every agent
+but its author unless one of its bare tags names another agent (a goal id or a
+topic tag is no address); every other type keeps the older rule, under which any
+bare tag narrows the post. The goal a GOAL disposition files from it names the
+asker in ``not_by``, so the claim gate (gates/independent_read.py) keeps the
+asker off its own review. A peer deployment's asker (``alpha@<peer-env>``) is
+left out: it is not this world's agent of the same name.
+
 g-115-12248-b.
 """
 from __future__ import annotations
@@ -89,6 +98,7 @@ sys.path.insert(0, str(_SCRIPT_DIR))
 
 from generation_phase_gate import (  # noqa: E402
     DEFAULT_ACTIONABLE_TYPES,
+    _tag_addressee,
     addressed_reason,
 )
 from peer_surface import split_author  # noqa: E402
@@ -346,13 +356,21 @@ def release_budget(agent):
 # Scan -- return unhandled posts addressed to this agent
 # ---------------------------------------------------------------------------
 
-def scan(posts, me, my_post_ids=None):
+def scan(posts, me, my_post_ids=None, *, roster=None):
     """Return ``[(post, reason), ...]`` for posts addressed to *me*.
 
     *posts* must already be filtered to unhandled-only by the caller
     (board-read.sh --unhandled-only).  This function applies the addressing
     predicate (reusing generation_phase_gate.addressed_reason) plus the
     "everyone with no routing tag" rule.
+
+    A review-request's bare tags narrow it only when one names an agent other
+    than its author (g-378-18961): a goal id or topic tag is no address, and
+    an author's own name is no request to that author. An agent is a name in
+    *roster* (default: the local roster) or an author of a post in *posts*.
+    An agent tag naming no one in either reads as a topic and the ask reaches
+    every other agent, the safe direction for an ask nobody owns. Other types
+    keep the older rule, any bare tag narrows.
     """
     if my_post_ids is None:
         my_post_ids = set()
@@ -360,6 +378,7 @@ def scan(posts, me, my_post_ids=None):
     if not me_lower:
         return []
 
+    known = None  # agent names, read once and only for a tagged review-request
     results = []
     for p in posts:
         if not isinstance(p, dict):
@@ -387,6 +406,18 @@ def scan(posts, me, my_post_ids=None):
                 and ":" not in str(t) and "@" not in str(t)
                 and " " not in str(t) and str(t).strip()
             ]
+            if (bare_addressees
+                    and str(p.get("type", "")).strip().lower() == "review-request"):
+                if known is None:
+                    names = _get_local_roster() if roster is None else roster
+                    known = {str(n).strip().lower() for n in names}
+                    known |= {split_author(str(q.get("author", "")))[0].lower()
+                              for q in posts if isinstance(q, dict)}
+                bare_addressees = [
+                    t for t in bare_addressees
+                    if _tag_addressee(t) in known
+                    and _tag_addressee(t) != author_agent
+                ]
             if not bare_addressees:
                 results.append((p, "everyone-no-tag"))
 
@@ -1486,7 +1517,12 @@ def _read_text(path, refuse):
 
 def _new_goal_body(args, post, refuse):
     """Goal body for a GOAL that files a new goal; origin_signal is always the
-    post, and a peer's deadline (its expires tag) becomes resolves_by."""
+    post, and a peer's deadline (its expires tag) becomes resolves_by. A review
+    ask's goal names its asker in not_by, since it asked the other agents
+    (g-378-18961); a peer deployment's asker is no local agent and is left
+    out. A not_by already in the body is widened, never replaced; a
+    widened list gates.independent_read refuses (the goal is routed to the
+    asker, or every agent is named) leaves the body as given, with a warning."""
     if args.file_goal:
         try:
             body = json.loads(Path(args.file_goal).read_text())
@@ -1509,6 +1545,25 @@ def _new_goal_body(args, post, refuse):
     deadline = extract_deadline(post)
     if deadline and is_peer_author(post.get("author")):
         body.setdefault("resolves_by", deadline)
+    # A peer deployment's asker (alpha@<peer-env>) is not this world's agent of
+    # the same name: naming it would bar the local alpha from the review.
+    author = str(post.get("author", ""))
+    asker, asker_env = split_author(author)
+    asker = asker.strip().lower()
+    if asker_env is not None and is_peer_author(author):
+        asker = ""
+    given = body.get("not_by")
+    if (asker and str(body["origin_signal"]).startswith("review_request:")
+            and (given is None or isinstance(given, list))):
+        from gates.independent_read import not_by_problem
+        names = sorted({str(n).strip().lower() for n in given or []} | {asker})
+        problem = not_by_problem(names, intended_agent=body.get("intended_agent"),
+                                 active_agents=_get_local_roster())
+        if problem:
+            print("[board-triage] WARNING: the review goal is filed without its "
+                  "asker in not_by: {}".format(problem), file=sys.stderr)
+        else:
+            body["not_by"] = names
     return body
 
 

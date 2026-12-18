@@ -21,6 +21,14 @@ the dedup read from returning it on every pass. An addressee resolves to this ag
   * peer_surface.routing_tag_targets_agent says so -- the predicate goal-selector's honor banner
     calls, never a re-derived one; or
   * the tag is <goal-id>-holder and that goal's claimed_by is this agent.
+Before that predicate is asked, a name is read the way apply_goal_done.addressees_of reads it: case is
+dropped and a session alias (<agent>-reducer, <agent>-<8 hex>, <agent>-desktop-seat ...) is its agent, so
+`Alpha` and `alpha-reducer` are alpha here as they are to the goal-done checker (the desk's Dec 13 probe:
+each was declined and marked HANDLED, so alpha posted no receipt for a directive that was its own).
+A role-shaped addressee (apply_goal_done.addressees_of's "role": review-seat, independent-reviewer) that
+is no goal's holder names no agent this script can resolve, so when no other agent is named it fails OPEN to
+the ack below; a decline made every agent mark it HANDLED with no receipt, which the goal-done checker
+counts as handled.
 A directive with no requires_action_by: tag has no addressee to defer to and is acked as before.
 What this cannot read (the directive, a holder's goal, an env-qualified holder) fails OPEN to the
 ack, the old behaviour: a skipped receipt on a directive that WAS this agent's is the worse error.
@@ -42,6 +50,8 @@ if str(SCRIPT_DIR) not in sys.path:
 
 import board_triage  # noqa: E402
 import peer_surface  # noqa: E402
+import apply_goal_done  # noqa: E402  (one reading of an addressee: the goal-done checker's)
+from apply_goal_done import SESSION_ALIAS_RE  # noqa: E402
 from _paths import ENVIRONMENT_ID  # noqa: E402
 from _runtime_bash import bash_cmd  # noqa: E402
 
@@ -63,21 +73,40 @@ def _tag_list(tags):
     return [str(t).strip() for t in (tags or []) if str(t).strip()]
 
 
-def decide(tags, agent, self_env, holders_of):
+def decide(tags, agent, self_env, holders_of, roster=None):
     """(ack, why). ack False: every explicit addressee is someone else, so no receipt is posted.
 
-    holders_of(goal-id) -> set of claimed_by names on that goal's records, or None when it cannot be read."""
+    holders_of(goal-id) -> set of claimed_by names on that goal's records, or None when it cannot be read.
+    roster: the agent names apply_goal_done.addressees_of tells a role from an agent's seat by; None reads
+    apply_goal_done.default_roster(), only when a tag needs it."""
     asks = [t for t in _tag_list(tags) if t.startswith(ADDRESSEE_PREFIX)]
     if not asks:
         return True, "no explicit addressee"
     unresolved = False
+    roles, others = [], []
     for tag in asks:
         if peer_surface.routing_tag_targets_agent(tag, agent, self_env):
             return True, "addressed to " + agent
         name, env = peer_surface.parse_routing_tag(tag)
+        name = name.strip().lower()
+        alias = SESSION_ALIAS_RE.match(name)
+        base = alias.group(1) if alias else name
+        if base != name or tag != ADDRESSEE_PREFIX + name + ("@" + env if env else ""):
+            # Alpha, alpha-reducer: asked again in the canonical form, so the env stays component-wise
+            if peer_surface.routing_tag_targets_agent(
+                    ADDRESSEE_PREFIX + base + ("@" + env if env else ""), agent, self_env):
+                return True, "addressed to %s (as %s)" % (agent, tag[len(ADDRESSEE_PREFIX):])
         goal = name[:-len(HOLDER_SUFFIX)] if name.endswith(HOLDER_SUFFIX) else ""
         if not goal.startswith("g-"):
+            if roster is None:
+                roster = apply_goal_done.default_roster()
+            read = apply_goal_done.addressees_of({"tags": [ADDRESSEE_PREFIX + name]}, roster)
+            if not read:  # an empty name names no one: fail open, as for any addressee not read
+                unresolved = True
+                continue
+            (roles if read[0]["kind"] == "role" else others).append(name)
             continue
+        others.append(name)
         holders = None if env else holders_of(goal)
         if holders is None:
             unresolved = True
@@ -85,6 +114,8 @@ def decide(tags, agent, self_env, holders_of):
             return True, "holder of " + goal
     if unresolved:
         return True, "an addressee could not be resolved"
+    if roles and not others:
+        return True, "a role no one here resolves: " + ", ".join(roles)
     return False, "addressed to " + ", ".join(t[len(ADDRESSEE_PREFIX):] for t in asks)
 
 

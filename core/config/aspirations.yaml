@@ -392,21 +392,26 @@ housekeeping_tick:
 # Source: core/scripts/stop-closeout.py
 stop_closeout:
   enabled: true
-  time_budget_s: 240            # the tidy lanes; the commit and push keep their own clock
+  time_budget_s: 420            # the tidy lanes of ONE round; the commit and push keep their own clock
+  max_rounds: 4                 # how often in a row a stop may say RUN AGAIN before what is open goes to the user
   delete_local_merged: true
-  local_branch_idle_hours: 24   # by the branch's own reflog; no reflog = it stays
-  max_local_branches: 50
-  delete_remote_merged: true    # never from a worker Body
+  local_branch_idle_hours: 24   # by the branch's own reflog; no reflog = it stays. No wait for a branch the stopping session made
+  max_local_branches: 200
+  delete_remote_merged: true    # a worker Body deletes on the remote only the branches it pushed itself
   remote_branch_idle_days: 7    # tip commit age AND time this box has seen the ref unmoved
-  max_remote_branches: 20
+  max_remote_branches: 100
   # Remotes that mirror origin and sync back to it. A branch is deleted there FIRST, or the
   # next sync re-creates on origin what was deleted only there. A name this clone has no
   # remote for is skipped.
   mirror_remotes: ["github"]
   remove_worktrees: true
-  worktree_idle_hours: 72
-  max_worktrees: 5
+  worktree_idle_hours: 72       # no wait for a worktree the stopping session made
+  max_worktrees: 20
+  retired_keep_days: 30         # a retired branch's archive ref on origin (refs/retired/<date>/), then deleted
+  review_at_stop: true          # a chat stop names its own unreviewed code files for one fresh-eyes pass
+  review_max_files: 12
   fire_housekeeping: true
+  sibling_repos: true           # also read the other repos this agent may write to, for this session's own leftovers only
   protected_prefixes: ["release/", "recover/", "promote/", "backup/"]
 
 # --- STALE-SENTINEL CANARY () ---
@@ -619,8 +624,31 @@ close_review_gate:
   # no HIGH marker is found, so a quiet window reads as ran-and-passed, not as silence.
   # It covers do_verify closes only; the drain's complete-by closes skip it ().
   note_marker_enabled: true
+  # Check C (): a goal that EXCLUDES readers (a not_by list, or the
+  # independent-read tag, which excludes the author lane) refuses a close by one of
+  # those agents unless world/audit-reports/close-reviews/<goal-id>.json holds a
+  # releasing verdict by a reviewer who is neither the closer nor excluded. It does not
+  # read the tier: a goal at tier none, 0 or 1 is refused the same way. The incident was
+  # , a tier-none goal whose outcomes named an independent read and which closed
+  # on a reading that was not one; check A reads tier 2 only, so it never saw that close.
+  # SHAPE CHOSEN FROM A MEASUREMENT (guard-5051). The filing proposed refusing any close
+  # of such a goal without an outsider verdict. Over the live queue on 2026-12-17, 12
+  # completed goals carry an exclusion and 11 of them have no verdict at that path,
+  # because the independent read lives on a PR or the board: that shape refuses 11 of 12
+  # legitimate closes. This shape refuses a close BY an excluded agent only, and refuses
+  # 0 of those 12. Two of the 12 name every mind in not_by; with no eligible reader on
+  # team-state the close passes with a warning, since nobody could write the verdict
+  # (guard-1532). Otherwise the remedy is reachable: release the goal, or get an
+  # eligible reader's verdict. There is no override flag.
+  # The PROSE trigger (outcomes that ask for an independent read, on a goal that excludes
+  # nobody) ADVISES only. 87 of 2713 non-read goals match (3.2%), 13 of the 87 are
+  # narration (14.9%), and 28 of the 32 completed goals it rightly fires on have no
+  # verdict artifact, so a refusal keyed on the artifact would be wrong on 28 of 32.
+  # Promote it only after a re-measurement of those numbers.
+  independent_read_enabled: true
   # Env overrides for tests / a deliberate one-run enable:
   #   CLOSE_REVIEW_GATE_ENABLED=1  CLOSE_REVIEW_NOTE_MARKER_ENABLED=1
+  #   CLOSE_REVIEW_INDEPENDENT_READ_ENABLED=1
   # They can only switch a flag ON. The off-ramp is this file.
   # POST-HOC lane (, 2026-09-24): closures by these CLOSER ROLES are reviewed
   # AFTER the close by an independent mind through /fresh-eyes-close — check A above
@@ -2366,10 +2394,16 @@ dry_idle_backoff:
 # block: when it is done, who sees that, and which lines of the program risk
 # list it leans on. Checked by core/scripts/gates/aspiration_plan.py through
 # core/scripts/aspiration-plan-check.sh (create-aspiration Step 5.8, decompose
-# Step 5.7). The skills run it; the daemon does not enforce it at write time.
+# Step 5.7) AND at write time inside the daemon's add endpoint ():
+# report-only while enforce is false — the record is flagged with a warning and
+# a telemetry row, never refused; enforce true refuses it with 400. Records
+# with no scope are never checked (the daemon reads a missing scope as project).
 # Detail: core/config/conventions/aspirations.md "Project plan".
 plan_check:
   enabled: true
+  # Write-side switch (): false = report-only (warning + telemetry row,
+  # the record is written anyway); true = the daemon refuses the record with 400.
+  enforce: false
   # Scopes that need a plan. A sprint is checked by its goals alone.
   scopes: [project, initiative]
   # A goal outcome says a sentence when it shares this many distinctive words
@@ -3460,6 +3494,11 @@ candidate_tier:
   promote_cap_per_firing: 10  # the FLOOR: groom.py flow_cap raises it to the fleet's completions over the window less other agents' promotes (owner 2026-12-09 in chat: base the limit on the goal flow and the active agents). Before that, owner 2026-11-22 in chat, "we need to increase this promotion limit": raised from 5 (lowered from 10 on 2026-11-13, "make it harder to move things from candidates into goals"; raised from 3 on 2026-11-07 to promote faster); a non-HIGH promote still names a necessity class (groom.py)
   promote_window_hours: 20  # one firing's span for the cap; keep it below the sweep interval (g-353-199)
   touch_stale_hours: 20     # cross-agent bite-collision guard
+  # Work-stealing (): an UNREAD candidate that no lane of the groomer owns (a silent lane, a
+  # lane over its capacity, a pin to an agent outside the roster, an agent-queue candidate hashed to a
+  # peer) is offered after the groomer's own unread rows once it has waited this many hours: three
+  # 8-hour sweeps. A kept or shelved candidate is never stolen. 0 turns the tier off.
+  steal_after_hours: 24
   # Three tiers (owner in chat 2026-12-09): tier 1 the committed work, harshly selected, does not
   # grow; tier 2 the candidates a groomer kept, "higher, but it's stable"; tier 3 the shelved ones,
   # unbounded and "easy to recreate". groom-tiers.sh reads this budget, and sprint planning's L7

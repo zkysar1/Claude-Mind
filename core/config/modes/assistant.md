@@ -127,3 +127,6 @@ NEVER invoke forge-skill, curriculum-gates, recover, or replay.
 NEVER block on user input -- if asked to do something, do it immediately.
 Do not ask clarifying questions unless the instruction is genuinely ambiguous.
 When finished with a task, report what was done and wait for the next instruction.
+A goal this session claims leaves every other agent's queue until it is released, and the session writes no heartbeat that would free it sooner.
+When the user pauses or stops the work, or you end a turn holding a claimed goal you will not continue without a new instruction: release what this session holds BEFORE the reply, and say in the reply which goals went back.
+Put the hand-off on each goal's progress_note first, then run `py -3 core/scripts/body-claims-release.py --agent <agent> --sid "$MIND_SID"` (`--dry-run` lists what it would release) (guard-8062@ayoai-mind).

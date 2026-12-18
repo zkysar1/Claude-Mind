@@ -181,13 +181,36 @@ For that bound to hold, a send stamped more than a minute ahead of the clock (a 
 host's clock) holds no other goal, nor does a send on a goal the picker would never offer (one set
 aside after its send): no record the loop writes could release either, and one bad record never
 stops the queue (review, 2026-12-02).
-A goal that names a skill is still offered, because the check-up reads the body log, where the proof
-is found. The wait line carries `sent` so the Mind knows what holds the queue and can look for its
-entry. Two things stay open: a goal of higher priority could be let through and replace a lower one
-(nothing does that yet; a HIGH goal waits up to 30 minutes behind a MEDIUM one), and a skill that
-itself aspires would still replace the aspire that waits. The seeded check-up is such a skill: it
-aspires on what it reads in the body log, and its `goal` row does not show another goal's waiting
-aspire, so it is told neither what to look for nor that an aspire now would replace one.
+A goal that named a skill was at first still offered, because the check-up reads the body log, where
+the proof is found. The wait line carries `sent` so the Mind knows what holds the queue and can look for
+its entry. That left three calls open, which the owner made on 2026-12-14 (the research board's "Settle
+the research board's open questions"); the next three paragraphs give them.
+
+**Why only an urgent survival goal goes through.** A goal of higher priority could have been let through
+to replace a lower one, so that a HIGH goal no longer waits up to 30 minutes behind a MEDIUM one. The owner
+chose a narrower pass: only an urgent survival goal, such as a threat or the body going down, is worth
+losing the proof of the aspire that waits. Everything else, a HIGH goal of any other kind included, waits.
+The picker knows such a goal by two marks together, the `survival` tag and HIGH priority, because that is
+how the vessel's birth seed plants a goal of kind survival (engine `ops/mind-sidecar/scripts/birth_seed.py`,
+`compose_aspiration`: the kind goes into `tags`, and `PRIORITY_BY_KIND` gives survival HIGH). The tag alone
+would let a goal the Mind filed for itself at MEDIUM supersede the wait; priority alone is the pass the
+owner turned down. The urgent channel is not this pass: an urgent wake is answered before any goal, as
+before, and may already supersede the aspire.
+
+**Why the check-up waits its turn.** The check-up's skill aspires on what it reads in the body log, and
+its `goal` row does not show another goal's waiting aspire, so it was told neither what to look for nor
+that an aspire now would replace one. A second aspire from the check-up is the same loss as a second aspire
+from any goal, so the owner held it like any other: every goal that names a skill now waits behind the
+aspire too. Nothing is lost for the proof: the `wait` row names the aspire that waits, and the skill tells
+the Mind to cite its entry when the body log shows it.
+
+**Why a restart keeps the hold.** The hold has always been read from the queue (`body_aspire` on the goal),
+so a restarted Mind's picker holds as the last one did. The gap was the first context, which told every
+Mind at iteration 1 to send one aspire. A restart inside the wait therefore sent a new aspire that replaced
+the one waiting, and that goal could only lapse, never close with proof. The first context now reads the
+same waiting sends: while one waits it asks for no aspire, names the aspire that waits and when its wait
+ends, and points at the body log; an urgent survival goal that is due is named as the one goal to aspire
+for. Its goal list reads the hold as the picker does, so no held goal is listed as due.
 
 **Why each check on the entry.** Each closes a way a wrong entry could pass for the right one: the
 kind, outcome and origin (a failed or stuck goal is `failed`, an event or the vessel's own goal is not
@@ -636,7 +659,10 @@ run it again, and a start stamped there would keep putting the first ask off. `/
 that wrote it mid-run moves the run start. That once restarted the clock and emptied the keep state, so what
 the Mind did before the write was never asked about (g-391-214, finding M10). `_learn_state` now carries
 `offered_at` across a moved run start (g-391-218), so the 20 minutes run from the last ask and the acts since
-it still count; the journal record of the old run is dropped, because a new run starts a new one.
+it still count; the journal record of the old run is dropped, because a new run starts a new one. A moved run
+start and a new run look the same from here, so a carried ask never brings the first ask forward: it comes no
+sooner than ten minutes into the run, whenever the last ask was (a new run was asked five seconds in, research
+desk finding of 2026-12-16).
 
 **Why two stores.** The reasoning bank is where a later visit finds the line, by tag for the first
 context and by its words for a retrieval. The journal is the record of the day, and the only thing a
@@ -1196,6 +1222,34 @@ a hook that did not run, a wake-up armed after the last exit). Only the three st
 still running and a cancel there would take the net from a live loop. Only a game-character profile
 cancels: a fleet Mind's exits print nothing, as they did, and extending the cancel to them is a
 separate change.
+
+## Why a Mind parks while its body is dead
+
+A dead body's Mind spent about what it spends alive: body-down was one urgent wake, and then the goals kept coming
+due (an aspire's proof wait ends after 30 minutes and the goal is due again), the line to keep was asked every 20
+minutes and the lessons once a run, for as long as the corpse was kept. Nothing it did reached a body. The owner
+chose on 2026-12-15 that the Mind stops itself and starts again when the body comes back, with the engine's pause
+(PR 1440) kept as the backstop for a Mind that does not.
+
+The park is a wait, not a stop. A stopped Mind needs something outside it to start it again and loses the thought it
+had in flight, and its restart costs a first turn that rereads its state. A parked Mind holds everything, costs one
+small wait row per 500 s, and its next wake (the respawn's urgent `life`) is answered at once. That is also why the
+grace is short: parking loses nothing that a quick respawn would rebuild, and 2 minutes leave the Mind time to answer
+its urgent `body-down` before it parks. The 2 minutes sit under the engine's 5, so the Mind parks itself before the
+engine refuses its turns.
+
+The body log, not the urgent queue, says whether the body is dead: the queue is consumed by the harness and a reader
+that missed an entry would keep a dead body's Mind running. `health` is read, not `body-down`, because a stuck body
+raises `body-down` too and a stuck body is alive. The read fails open: a log that cannot be read leaves the Mind
+running, as it ran before the park, because parking a live Mind is the worse error. The saved moment is read only on
+`no_body`, so a body that ended and whose log is gone stays parked, and a Mind that boots before its body attaches is
+not parked for a death it never saw. The file is keyed by run like its siblings, so a new run does not inherit the
+last run's death. One failed read while parked hands out goals for that call: that is the fail-open choice, and the
+engine's pause is the backstop.
+
+Known limits: a body revived in place writes a plain `health` `event: back`, not an urgent entry, so the park ends at
+the next call, up to 500 s later. A body that ends while alive, and whose log is gone before the next call reads its
+`end`, is not parked. A wake for anything else while parked (a line heard by the corpse) is handed over as usual.
 
 ## What the fleet loop does that this loop does not
 

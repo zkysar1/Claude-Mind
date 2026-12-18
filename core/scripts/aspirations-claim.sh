@@ -1061,6 +1061,10 @@ if os.environ.get('CLAIM_START_REQUESTED') == '1':
     if _start not in ('applied', 'already-in-progress'):
         _why = str(_start) if _start else 'the daemon sent no start answer, so it predates --start'
         print('[aspirations-claim] ADVISORY: --start was not applied (' + _why + '); the claim stands and the goal keeps its status.', file=sys.stderr)
+# : advisories the daemon returned with a claim that landed, such as the
+# independent-read gate's text flag. Said on stderr; stdout stays the goal JSON.
+for _w in resp.get('warnings') or ():
+    print('[aspirations-claim] ADVISORY: ' + str(_w), file=sys.stderr)
 " || json_rc=$?
     if [ -n "$2" ]; then
         printf '%s\n' "$2" >&2 || true

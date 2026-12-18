@@ -99,15 +99,17 @@ def main() -> int:
     print(f"  [{'PASS' if 'deploy' in title and d.get('unblock_suggested') else 'FAIL'}] "
           f"canonical: rc={rc} title={title!r} matched_kw={mc.get('matched_keyword')!r}")
 
-    # Case 2: --for-goal-id is interpolated into the title.
+    # Case 2: --for-goal-id stays OUT of the title (goal-titles.md rule 3):
+    # the filer keys the Unblock on origin_signal unblock:<goal-id>.
     cases_run += 1
     rc, d = _run_gate("deploy blocked until npc behavior analysis completes", suggest_unblock=True, for_goal_id="g-115-149")
     title2 = d.get("unblock_title") or ""
-    if "deploy" not in title2 or "g-115-149" not in title2:
+    ok2 = "deploy" in title2 and "g-115-149" not in title2
+    if not ok2:
         failures.append(
-            f"case2: title expected to contain both 'deploy' and 'g-115-149', got {title2!r}"
+            f"case2: title expected to contain 'deploy' and not 'g-115-149', got {title2!r}"
         )
-    print(f"  [{'PASS' if 'deploy' in title2 and 'g-115-149' in title2 else 'FAIL'}] "
+    print(f"  [{'PASS' if ok2 else 'FAIL'}] "
           f"for-goal-id: title={title2!r}")
 
     # Case 3: backwards-compat — without --suggest-unblock, none of the four

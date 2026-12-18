@@ -114,12 +114,17 @@ def test_apply_below_the_bar_refuses_and_writes_nothing(stores, monkeypatch, cap
 
 def test_apply_at_the_bar_retires_only_what_nothing_blocks(stores, monkeypatch, capsys):
     rb, guard = stores
+    # The tool stamps the date it runs on, so read the clock around the run, not at import:
+    # TODAY is read at collection, and a suite that crossed midnight before reaching this test
+    # read '<today>' == '<yesterday>' (measured 2026-12-16 with the import clock shifted back).
+    run_dates = {date.today().isoformat()}
     rc, out, _err = _run(monkeypatch, capsys, *BAR, "--apply", "--reason", "g8553-test")
+    run_dates.add(date.today().isoformat())
     assert rc == 0
     rb_by_id = {r["id"]: r for r in _read_store(rb)}
     assert rb_by_id["rb-9001"]["status"] == "retired"
     assert rb_by_id["rb-9001"]["retirement_reason"] == "g8553-test"
-    assert rb_by_id["rb-9001"]["retirement_date"] == TODAY.isoformat()
+    assert rb_by_id["rb-9001"]["retirement_date"] in run_dates
     assert rb_by_id["rb-9002"]["status"] == "active"   # a live file cites it
     assert rb_by_id["rb-9003"]["status"] == "active"   # a curator kept it, window open
     assert rb_by_id["rb-9004"]["status"] == "active"   # below the bar

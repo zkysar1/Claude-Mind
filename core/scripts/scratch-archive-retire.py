@@ -29,7 +29,7 @@ temp/scratch-archive-* folder when none is named, gets one verdict:
 
 The graveyard move is a move-aside, never a hard delete (archive-before-delete
 step 5). The folder's bytes land in
-core/logs/scratch-graveyard/scratch-retire-<agent>-<stamp>/<folder-name>/ and
+core/logs/scratch-graveyard/scratch-retire-<agent>-<folder-name>-<stamp>/<folder-name>/ and
 a RECEIPT.md is written beside them, outside temp/, naming the folder, its
 bytes, the SHA256SUMS hash, when, by whom, and the restore steps. The retirement
 is also recorded in agents/<agent>/temp/.temp-decisions.jsonl (event deleted,
@@ -296,8 +296,11 @@ def retire_folder(adir: Path, agent: str, now: float, sweep, *, apply: bool,
     from _paths import PROJECT_ROOT, agent_dir
     graveyard = Path(PROJECT_ROOT) / "core" / "logs" / "scratch-graveyard"
     stamp = time.strftime("%Y%m%dT%H%M%S", time.gmtime(now))
-    tomb_base = graveyard / ("scratch-retire-%s-%s" % (agent, stamp))
+    # one tomb base per folder, so two folders retired in the same second each keep
+    # their own RECEIPT.md; the run stamp stays last for the sweep's RETIRE_TOMB_RE
+    tomb_base = graveyard / ("scratch-retire-%s-%s-%s" % (agent, adir.name, stamp))
     tomb_path = tomb_base / adir.name
+    sums_hash = sha256sums_hash(adir)       # before the move: afterwards the folder is gone
     try:
         tomb_base.mkdir(parents=True, exist_ok=True)
         shutil.move(str(adir), str(tomb_path))
@@ -305,7 +308,7 @@ def retire_folder(adir: Path, agent: str, now: float, sweep, *, apply: bool,
         result["verdict"] = "refuse-move"
         result["reason"] = "move failed: %s" % e
         return result
-    write_tombstone_receipt(tomb_base, adir, stats, sha256sums_hash(adir), agent, now, is_cited)
+    write_tombstone_receipt(tomb_base, adir, stats, sums_hash, agent, now, is_cited)
     temp_dir = agent_dir(agent) / "temp"
     log_retirement(temp_dir, adir.name, stats, tomb_path, agent, now)
     result["tomb"] = str(tomb_path)
@@ -354,6 +357,12 @@ def main(argv: list[str] | None = None, *, now: float | None = None) -> int:
         _NAMED_FOLDERS.update(args.folders)
         targets = []
         for name in args.folders:
+            if not ARCHIVE_RE.match(name):
+                # a bare temp/scratch-archive-<stamp> name only: no path, no "..", so a
+                # named folder can never reach outside temp/
+                print("scratch-archive-retire: %s is not a scratch-archive-<stamp> folder name "
+                      "directly under %s" % (name, temp_dir), file=sys.stderr)
+                return 3
             p = temp_dir / name
             if not p.is_dir():
                 print("scratch-archive-retire: %s is not a directory under %s" % (name, temp_dir),

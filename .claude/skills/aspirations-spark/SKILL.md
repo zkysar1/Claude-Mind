@@ -802,12 +802,12 @@ For each question in result:
         Execute the spark action (add source, create article, log gap, etc.)
 Bash: spark-questions-increment.sh <all pairs>  # ONE write; recomputes yield_rate
 
-# Keep this goal's answers as one labelled row (the counters above have no goal).
-# Phase 4.25 wrote this goal's experience record (spark runs only on productive goals).
+# Keep this goal's answers on the experience record Phase 4.25 wrote (why: rationale).
 asked = [ids paired with times_asked]; fired = [ids paired with sparks_generated]
 Bash: experience-read.sh --goal {goal.id}  → exp = the record with the latest `created`
-# A recurring goal's earlier run matches too: keep exp only if its `created` is at or
-# after this iteration's phase_4_started_at; otherwise exp = none.
+# A recurring goal's earlier run matches too: keep exp only if `created` >= floor.
+# floor = sentinel's occurrence_started_at, else phase_4_started_at (epoch seconds:
+# convert created with `date -d`); no floor on the path: exp = none.
 IF exp: Bash: experience-update-field.sh {exp.id} spark_answers '{"asked": [...], "fired": [...]}'
 IF no exp, or the write is refused (fail-open, spark carries on):
     Log: "▸ Spark: answers not kept for {goal.id} ({no current record | write refused})"

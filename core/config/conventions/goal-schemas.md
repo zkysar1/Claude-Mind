@@ -269,6 +269,17 @@ never grew, so no check at its close could see them, and no check counted them.
 
 ---
 
+# Goal Title
+
+One line, at most 80 characters, starting with the action (a verb) or an allowed label
+(`Idea:`, `Recurring:`, `Residual:`); no ids, PR numbers, hashes, dates or paths, which
+belong in the description or a field. Checked on every title write by
+`core/scripts/gates/goal_title.py` (warn-first; a rule refuses once listed in
+`core/config/goal-titles.yaml`). The standard, the rule ids and the rollout:
+`core/config/conventions/goal-titles.md`.
+
+---
+
 # Origin Signal (MANDATORY)
 
 Every goal MUST carry an `origin_signal` field citing the upstream cause that
@@ -1912,6 +1923,91 @@ the field (`_COMPACT_GOAL_KEEP`); without that the reader would never see it.
 
 Tests: `core/scripts/tests/test_skip_kind_writers.py`,
 `core/scripts/tests/test_precheck_cycles_skip_kind.py`.
+
+# Independent-Read Exclusion Field (`not_by`, g-378-18924)
+
+```json
+{
+  "goal_id": "g-200-14",
+  "title": "Review: the close of g-200-09",
+  "intended_agent": "either",
+  "not_by": ["agent-a"]
+}
+```
+
+`not_by` names the agents that may not take a goal. It exists for independent reads,
+which are worth exactly their independence: the agent whose work is read must not be
+the reader. Optional, and absent on almost every goal.
+
+## Three states
+
+| value | meaning |
+|---|---|
+| absent or `null` | says nothing about who may take the goal |
+| `[]` | nobody is excluded; also silences the text advisory and warning below |
+| `["agent-a", ...]` | the named agents may not claim the goal |
+
+## Why it exists
+
+An `either`-routed read whose description asked for a reader other than its author was
+claimed by its author (g-378-18924). Until then the only refusal was a tag tied to one
+agent: `independent-read` refused the gate's default author (`AUTHOR` in
+`core/scripts/gates/independent_read.py`), so a read excluding anyone else, or filed
+without the tag, had no structural guard. rb-102662@ayoai-mind records the earlier
+workaround, routing the read to a named non-author agent; this field replaces it.
+
+## Readers
+
+- **Claim** (`aspirations-claim.sh`, daemon `claim`): a named agent is refused with
+  HTTP 400 `independent_read_refused` and nothing is written. A tag `independent-read`,
+  or one ending `-independent-read`, still refuses the default author.
+- **Selector** (`goal-selector.py`): the goal is dropped from a named agent's candidates
+  and listed in its blocked set with `block_reason: not_my_lane` and `blocker_ref`
+  `independent-read:<goal-id>`, so that agent sees it as blocked with a reason, never as
+  neither (guard-1698@ayoai-mind). Ranking runs the gate with telemetry off. The selector
+  reads full records, so the compact projection does not carry the field.
+- **Text warning**: a read goal (title opening `Review:` or `independent read`) with no
+  `not_by`, whose title or description names an agent as excluded ("non-agent-a",
+  "not by agent-a", "other than agent-a", "neither agent-a"), claims normally. The claim
+  response carries the match in `warnings`, and the wrapper prints it on stderr as
+  `[aspirations-claim] ADVISORY:`, keeping stdout the goal JSON. Text never refuses: a
+  phrase can be conditional ("a non-agent-a read if the diff touches credentials"), and
+  a match cannot be told from a mention.
+
+## Writing and clearing
+
+```bash
+bash core/scripts/aspirations-update-goal.sh --source world <goal-id> not_by '["agent-a"]'
+bash core/scripts/aspirations-update-goal.sh --source world <goal-id> not_by null
+```
+
+- Every writer refuses a value that is not a JSON list, an entry that is not an agent
+  name (lowercase letters, digits, `-` or `_`), and `either`, which is a routing value.
+  The daemon answers 400 `not_by_invalid`; `aspirations.py` prints `REFUSED:` and exits 1.
+  On the add path a bare string is refused earlier, as `malformed_structured_value`.
+- The daemon's add paths (add-goal, and aspiration add with goals) also refuse a
+  `not_by` naming the goal's own `intended_agent` or every active agent, since no agent
+  could claim the goal. `aspirations.py`'s goal validation checks the `intended_agent`
+  case only. Roster membership is not checked (rb-1700@ayoai-mind): a name this box does
+  not know is kept.
+- When `intended_agent` is unset and the router would pick an agent that `not_by`
+  names, the goal is routed `either` and the add response says so in `warnings`.
+- A read goal whose text names an excluded agent while `not_by` is absent gets an
+  add-response advisory naming the `not_by` value to set, or `[]` if the exclusion is
+  conditional.
+- The claim gate and the add checks run inside the daemon, so a daemon started before
+  this change does not apply them: recycle it after pulling.
+
+Known residual: the update path checks the value's shape only, not the goal's other
+fields, so an update can set a `not_by` that names the goal's `intended_agent`. The
+agent it is routed to is then refused, and every other agent sees it routed away
+(`routed_to_agent`), so it can sit unclaimed. Change one of the two fields.
+
+Tests: `core/scripts/tests/test_independent_read_gate.py`,
+`core/scripts/tests/test_goal_selector_independent_read_filter.py`,
+`core/scripts/tests/test_not_by_writers.py`,
+`core/scripts/tests/test_claim_independent_read_advisory.py`,
+`mind_api/tests/test_independent_read_claim.py`.
 
 # Supersession Pointer Field (g-115-7893, 2026-08-27)
 

@@ -106,6 +106,25 @@ if sweeps:
 sys.exit(rc)
 """
 
+# : a driver that forces a real bind failure — main() is handed an
+# explicit --port the process cannot bind (held by the parent's socket), so
+# Server.start() raises OSError and the wrapper must name it on stderr.
+BIND_DRIVER = """
+import pathlib, sys
+sys.path.insert(0, __REPO__)
+from mind_api.src import __main__ as m
+
+root = pathlib.Path(sys.argv[1])
+m._project_root = lambda: root
+for _name in ("_load_env_local", "_apply_environment_registry", "_ensure_owncloud_roots"):
+    setattr(m, _name, lambda *a, **k: None)
+m._live_sweep_owner_refusal = lambda *a, **k: None
+m._start_owncloud_sync_thread = lambda *a, **k: None
+held_port = int(sys.argv[3])
+rc = m.main(["--port", str(held_port)])
+sys.exit(rc)
+"""
+
 
 def _refused(port):
     """True once a new caller gets ECONNREFUSED. A connect that merely TIMES OUT is the accept backlog of a
@@ -235,6 +254,56 @@ def test_a_daemon_process_exits_and_stops_its_sweep_thread_when_its_server_threa
     assert (marks / "sweep-started").exists()
     assert (marks / "main-returned").read_text() == "0"
     assert (marks / "sweep-ended").exists(), "the sweep thread was still running after main() returned"
+
+
+def test_a_bind_failure_names_the_exception_on_stderr(project_root, tmp_path):
+    """: when the server thread cannot bind, stderr must name the exception.
+
+    Server.start() re-raises a bind OSError; a bare thread target lets Python
+    swallow it, so main() printed only the generic "failed to bind (server thread
+    exited)" with no cause. The fix captures the thread exception in a wrapper and
+    prints it. This test forces a real bind failure (the port is already held by a
+    socket in this process) and asserts stderr names it.
+    """
+    blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    blocker.bind(("127.0.0.1", 0))
+    blocker.listen(1)
+    held_port = blocker.getsockname()[1]
+
+    marks = tmp_path / "marks"
+    marks.mkdir()
+    driver = tmp_path / "driver.py"
+    driver.write_text(BIND_DRIVER.replace("__REPO__", repr(str(REPO))), encoding="utf-8")
+    err = tmp_path / "child.err"
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("RUNTIME_DIR", "MIND_API_PORT", "MIND_API_BIND")}
+    env["STORAGE_BACKEND"] = "local"
+    env["RUNTIME_DIR"] = str(tmp_path / "runtime")
+    try:
+        with err.open("wb") as ef:
+            proc = subprocess.Popen(
+                [sys.executable, str(driver), str(project_root), str(marks), str(held_port)],
+                cwd=str(project_root), env=env, stdout=subprocess.DEVNULL, stderr=ef)
+            try:
+                rc = proc.wait(timeout=EXIT_BOUND_S)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(10)
+                raise AssertionError(
+                    f"bind-failure child did not exit within {EXIT_BOUND_S}s; "
+                    f"stderr tail: {err.read_text(errors='replace')[-1500:]}")
+    finally:
+        blocker.close()
+
+    text = err.read_text(encoding="utf-8", errors="replace")
+    assert rc == 1, f"bind failure should exit 1, got {rc}. stderr tail: {text[-1500:]}"
+    assert "failed to bind" in text, f"no bind-failure message. stderr tail: {text[-1500:]}"
+    # The named cause: the captured exception must be on stderr, not only the generic line.
+    assert "server thread exited" not in text, (
+        "stderr still carried only the generic message — the exception was not named. "
+        f"stderr tail: {text[-1500:]}")
+    assert "OSError" in text or "Errno" in text or "Address already in use" in text, (
+        f"the bind exception was not named on stderr. stderr tail: {text[-1500:]}")
 
 
 def test_stop_still_ends_the_serve_loop_of_a_server_that_is_serving(project_root):

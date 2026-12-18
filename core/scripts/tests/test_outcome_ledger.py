@@ -97,7 +97,7 @@ def test_parse_normalizes_levels_and_open_state(tmp_path):
     assert led["present"] and led["error"] is None
     (o,) = led["outcomes"]
     assert (o["level_rank"], o["required_rank"], o["open"]) == (2, 3, True)
-    assert ol.lane_maps(led["outcomes"]) == {"prove": {"asp-901": ["oc-001"]}, "gate": {}}
+    assert ol.lane_maps(led["outcomes"], "world") == {"prove": {"asp-901": ["oc-001"]}, "gate": {}}
     _write_ledger(tmp_path, _ledger(level="organic"))
     assert ol.open_outcomes(ol.load(ol.ledger_path(tmp_path))["outcomes"]) == []
 
@@ -161,9 +161,10 @@ def _two_lanes():
 
 
 def _select(monkeypatch, tmp_path, capsys, world, *, config=None, asps=None,
-            reducer_workers=0, focus=True):
+            reducer_workers=0, focus=True, agent_asps=None):
     """Run the REAL cmd_select over fixture queues. `asps` replaces the two default
-    lanes; `reducer_workers` makes the run the reducer with that many live worker
+    lanes; `agent_asps` fills the runner's own queue (empty by default);
+    `reducer_workers` makes the run the reducer with that many live worker
     Bodies (the reducer-only floor's condition); `focus=False` drops the standing
     directive."""
     asps = _two_lanes() if asps is None else asps
@@ -172,7 +173,9 @@ def _select(monkeypatch, tmp_path, capsys, world, *, config=None, asps=None,
     (agent_dir / "local-paths.conf").write_text("placeholder\n")   # sidecar writers need it
     monkeypatch.setattr(gs, "WORLD_DIR", world)
     monkeypatch.setattr(gs, "AGENT_DIR", agent_dir)
-    monkeypatch.setattr(gs, "read_jsonl", lambda p: asps if p == gs.WORLD_ASP_PATH else [])
+    monkeypatch.setattr(gs, "AGENT_ASP_PATH", agent_dir / "aspirations.jsonl")
+    monkeypatch.setattr(gs, "read_jsonl", lambda p: asps if p == gs.WORLD_ASP_PATH else (
+        (agent_asps or []) if p == gs.AGENT_ASP_PATH else []))
     monkeypatch.setattr(gs, "refresh_aspiration_caches", lambda paths=None: True)
     monkeypatch.setattr(gs, "read_wm", lambda: {"slots": {}})
     monkeypatch.setattr(gs, "load_recent_class_completions", lambda window_size=20: [])
@@ -244,8 +247,120 @@ def test_disabling_the_criterion_hands_the_top_to_the_polish_lane(monkeypatch, t
     assert "strategic-focus floor yielded" not in err
 
 
+def test_an_agent_queue_lane_does_not_raise_the_world_aspiration_sharing_its_id(
+        monkeypatch, tmp_path, capsys):
+    # The close gate matches a lane only in its own queue (); the selector's
+    # lane maps must too (finding 2026-12-09, "the outcome-ledger queue fix missed
+    # two readers", item 2). A `queue: agent` lane naming asp-901 says nothing about
+    # the WORLD asp-901: no +5, and the strategic-focus floor does not yield to it.
+    world = tmp_path / "world"
+    world.mkdir()
+    _write_ledger(world, _ledger(queue="agent"))
+    assert not outcome_proof.evaluate_close("asp-901", world_dir=world, source="world")["gated"]
+    by_id, top, err = _select(monkeypatch, tmp_path, capsys, world)
+    assert by_id["g-901-01"]["breakdown"]["outcome_alignment"] == 0.0
+    assert "outcome_alignment_reason" not in by_id["g-901-01"]
+    assert top == "g-902-01", err
+    assert "strategic-focus floor yielded" not in err
+    # The agent queue's own asp-901 is the one that lane raises.
+    monkeypatch.setattr(gs, "_OUTCOME_LEDGER_STATE", None)
+    cand = {"goal": _goal("g-901-01"), "aspiration": {"id": "asp-901"}, "source": "agent"}
+    assert gs.score_goal(cand, {}, [], [], epsilon=0.0)["raw"]["outcome_alignment"] == 5.0
+    cand["source"] = "world"
+    assert gs.score_goal(cand, {}, [], [], epsilon=0.0)["raw"]["outcome_alignment"] == 0.0
+    # An invalid queue value is counted in no queue, as the close gate counts it.
+    _write_ledger(world, _ledger(queue="agnet"))
+    assert ol.lane_maps(ol.load(ol.ledger_path(world))["outcomes"], "world") == {
+        "prove": {}, "gate": {}}
+    assert ol.lane_maps(ol.load(ol.ledger_path(world))["outcomes"], "agent") == {
+        "prove": {}, "gate": {}}
+
+
+def test_a_cross_agent_goal_reads_the_agent_queue_lanes(monkeypatch, tmp_path):
+    # Review of PR 49: a sibling's goal routed to this runner carries source
+    # "cross-agent:<owner>"; it is an agent-queue goal (aspirations-select Phase
+    # 2.95 maps it to agent), so an agent lane raises it and a world lane does not.
+    assert [ol.queue_of_source(s) for s in (
+        "world", "agent", " Agent ", "cross-agent:bravo", "CROSS-AGENT:bravo", None, "", "x")] == [
+        "world", "agent", "agent", "agent", "agent", "world", "world", "world"]
+    _write_ledger(tmp_path, _ledger(queue="agent"))
+    monkeypatch.setattr(gs, "WORLD_DIR", tmp_path)
+    monkeypatch.setattr(gs, "_OUTCOME_LEDGER_STATE", None)
+    monkeypatch.setattr(gs, "_ACTIVE_DIRECTIVES", [])
+    cand = {"goal": _goal("g-901-01"), "aspiration": {"id": "asp-901"},
+            "source": "cross-agent:bravo"}
+    assert gs.score_goal(cand, {}, [], [], epsilon=0.0)["raw"]["outcome_alignment"] == 5.0
+    _write_ledger(tmp_path, _ledger())   # control: a world lane does not raise it
+    monkeypatch.setattr(gs, "_OUTCOME_LEDGER_STATE", None)
+    assert gs.score_goal(cand, {}, [], [], epsilon=0.0)["raw"]["outcome_alignment"] == 0.0
+
+
+def test_the_focus_floor_yields_to_an_agent_queue_proving_pick(monkeypatch, tmp_path, capsys):
+    # Review of PR 49: the floor's yield reads the top row's own queue. An agent
+    # lane proving the runner's own asp-901 puts it on top and the floor yields.
+    world = tmp_path / "world"
+    world.mkdir()
+    _write_ledger(world, _ledger(queue="agent"))
+    world_asps = [{"id": "asp-902", "title": "Polish lane", "status": "active",
+                   "goals": [_goal("g-902-01")]}]
+    agent_asps = [{"id": "asp-901", "title": "Proof lane", "status": "active",
+                   "goals": [_goal("g-901-01")]}]
+    by_id, top, err = _select(monkeypatch, tmp_path, capsys, world, asps=world_asps,
+                              agent_asps=agent_asps)
+    assert by_id["g-901-01"]["source"] == "agent", err
+    assert by_id["g-901-01"]["breakdown"]["outcome_alignment"] == pytest.approx(5.0)
+    assert top == "g-901-01", err
+    assert "strategic-focus floor yielded" in err
+    # Control: the same lane in the world queue does not raise the agent asp-901.
+    _write_ledger(world, _ledger())
+    by_id, top, err = _select(monkeypatch, tmp_path, capsys, world, asps=world_asps,
+                              agent_asps=agent_asps)
+    assert by_id["g-901-01"]["breakdown"]["outcome_alignment"] == 0.0
+    assert top == "g-902-01", err
+    assert "strategic-focus floor yielded" not in err
+
+
+def test_lane_maps_needs_a_queue_and_ignores_its_case():
+    # A hand-built entry whose queue skipped normalize() still lands in its queue.
+    raw = dict(ol.normalize(_ledger()["outcomes"][0]), queue=" Agent ")
+    assert ol.lane_maps([raw], "agent") == {"prove": {"asp-901": ["oc-001"]}, "gate": {}}
+    assert ol.lane_maps([raw], "AGENT") == {"prove": {"asp-901": ["oc-001"]}, "gate": {}}
+    assert ol.lane_maps([raw], "world") == {"prove": {}, "gate": {}}
+    with pytest.raises(TypeError):
+        ol.lane_maps([raw])
+
+
+def test_banner_counts_each_outcome_only_in_its_own_queue(monkeypatch, tmp_path):
+    # Review of PR 49: live goals and scored rows of the other queue neither keep
+    # an outcome off the ORPHANED line nor off the STARVED line.
+    monkeypatch.setattr(gs, "WORLD_DIR", tmp_path)
+    monkeypatch.setattr(gs, "WEIGHTS", {**gs.WEIGHTS, "outcome_alignment": 1.0})
+    agent_asps = [{"id": "asp-901", "goals": [_goal("g-901-01")]}]
+    # A world outcome: the agent queue's live asp-901 goal does not prove it.
+    _write_ledger(tmp_path, _ledger())
+    monkeypatch.setattr(gs, "_OUTCOME_LEDGER_STATE", None)
+    assert any("oc-001 is OPEN with ZERO live goals" in l
+               for l in gs.emit_outcome_alignment_banner([], agent_aspirations=agent_asps))
+    # An agent outcome: the agent queue's goal is its live goal.
+    _write_ledger(tmp_path, _ledger(queue="agent"))
+    monkeypatch.setattr(gs, "_OUTCOME_LEDGER_STATE", None)
+
+    def lines(rows):
+        return gs.emit_outcome_alignment_banner([], scored_rows=rows,
+                                                agent_aspirations=agent_asps)
+
+    assert not any("ZERO live" in l for l in lines([]))
+    assert any("0 selectable" in l for l in lines([]))
+    # A world row of asp-901 is not the agent lane's goal; an agent or cross-agent row is.
+    assert any("0 selectable" in l for l in lines(
+        [{"goal_id": "g-901-09", "aspiration_id": "asp-901", "source": "world"}]))
+    for src in ("agent", "cross-agent:bravo"):
+        assert not any("0 selectable" in l for l in lines(
+            [{"goal_id": "g-901-01", "aspiration_id": "asp-901", "source": src}]))
+
+
 def test_gated_lane_penalty_and_its_exemptions():
-    st = {"prove": {"asp-901": ["oc-001"]}, "gate": {"asp-902": ["oc-001"]}}
+    st = {"lanes": {"world": {"prove": {"asp-901": ["oc-001"]}, "gate": {"asp-902": ["oc-001"]}}}}
     cfg = {"enabled": True, "prove_weight": 5.0, "gate_penalty": 1.5}
     assert gs.outcome_alignment_raw({"title": "polish"}, "asp-902", st, cfg) == (
         -1.5, "gated by oc-001 (-1.5)")

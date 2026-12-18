@@ -46,13 +46,18 @@ from __future__ import annotations
 import datetime
 import json
 import os
-from dataclasses import dataclass, field
 from pathlib import Path
-from typing import List, Optional, Sequence, Set, Tuple
+
+# The annotations in this file are never evaluated (the __future__ import above), so the names they use are imported for a
+# type checker only. Every context-reads child imports this module, two of them on each Read, and `dataclasses` (which
+# imports `inspect`) and `typing` were most of what that import cost (). Scope below is therefore a plain class.
+TYPE_CHECKING = False
+if TYPE_CHECKING:
+    from typing import List, Optional, Sequence, Set, Tuple
 
 # Result shape: (exit_code, stdout, stderr). Matches hooks_eval.py's
 # `Result = Tuple[int, str, str]` and its `PASS = (0, "", "")`.
-Result = Tuple[int, str, str]
+Result = tuple
 PASS: Result = (0, "", "")
 
 SESSION_HEADER_PREFIX = "#session:"
@@ -91,7 +96,6 @@ PULSE_ADVISORY = (
 # Scope — the per-call path context
 # ---------------------------------------------------------------------------
 
-@dataclass
 class Scope:
     """The path context one context-reads call runs against.
 
@@ -121,24 +125,22 @@ class Scope:
     so freezing is behaviour-identical.
     """
 
-    project_root: Path
-    world_dir: Optional[Path] = None
-    agent_dir: Optional[Path] = None
-    agent_name: Optional[str] = None
-    agent_write_roots: Tuple[str, ...] = ()
+    # A plain class with the constructor, the equality and the repr the dataclass gave it (see the note at the imports).
+    # _FIELDS is every attribute in the order the dataclass declared them: the five arguments, then the derived state.
+    _FIELDS = ("project_root", "world_dir", "agent_dir", "agent_name", "agent_write_roots",
+               "config_dir", "conventions_dir", "domain_conventions_dir", "session_dir", "sessions_root",
+               "tracked_prefixes", "tracked_files", "advisory_extra_prefixes")
 
-    # --- derived state (computed once; the CLI aliases these) ---
+    def __init__(self, project_root: Path, world_dir: Optional[Path] = None, agent_dir: Optional[Path] = None,
+                 agent_name: Optional[str] = None, agent_write_roots: Tuple[str, ...] = ()) -> None:
+        self.project_root = project_root
+        self.world_dir = world_dir
+        self.agent_dir = agent_dir
+        self.agent_name = agent_name
+        self.agent_write_roots = agent_write_roots
 
-    config_dir: Path = field(init=False)
-    conventions_dir: Path = field(init=False)
-    domain_conventions_dir: Optional[Path] = field(init=False)
-    session_dir: Optional[Path] = field(init=False)
-    sessions_root: Optional[Path] = field(init=False)
-    tracked_prefixes: List[str] = field(init=False)
-    tracked_files: List[str] = field(init=False)
-    advisory_extra_prefixes: List[str] = field(init=False)
+        # --- derived state (computed once; the CLI aliases these) ---
 
-    def __post_init__(self) -> None:
         self.config_dir = self.project_root / "core" / "config"
         self.conventions_dir = self.config_dir / "conventions"
         self.domain_conventions_dir = (
@@ -176,6 +178,14 @@ class Scope:
         self.advisory_extra_prefixes = [
             str(self.project_root / "core" / "scripts"),
         ]
+
+    def __repr__(self) -> str:
+        return "%s(%s)" % (self.__class__.__qualname__, ", ".join("%s=%r" % (k, getattr(self, k)) for k in self._FIELDS))
+
+    def __eq__(self, other):
+        if other.__class__ is not self.__class__:
+            return NotImplemented
+        return all(getattr(self, k) == getattr(other, k) for k in self._FIELDS)
 
     @property
     def tree_prefix(self) -> Optional[str]:
@@ -370,19 +380,85 @@ def read_tracker(scope: Scope, session_id=None) -> Set[str]:
     return read_tracker_split(scope, session_id)[0]
 
 
-def _append_line(tp: Path, entry: str, session_id) -> None:
-    """Append one already-composed line, creating the header on a new tracker.
+TRACKER_LOCK_WAIT_S = 0.5      # how long a writer waits for the one before it, and then goes ahead without the lock
+_TRACKER_LOCK_AT = 0x7FFFFFF0  # the byte a Windows writer holds: far past the end of any tracker, so no read or write of the text meets it
 
-    APPEND-CHEAP BY CONTRACT (guard-875): the steady-state path is a single
-    open(..., "a") + write — never a read of the whole file.
+
+class _TrackerWriter:
+    """One writer at a time on one tracker file, across processes (, rb-101380).
+
+    Every Read starts its own recorder process, and a message of parallel Reads starts them together. Two that both found no
+    tracker each wrote a whole new one, and a writer dropping a stale entry wrote back only the lines IT had read: either way
+    another process's entry was gone. Writers now take turns. The lock is on the tracker file itself, so there is no second
+    file to list or clean up: one byte far past its end on Windows, where a lock covers a range of bytes and other handles
+    cannot touch that range, and flock elsewhere. A reader takes no lock: no writer here empties the file on the way or
+    leaves a piece of a line in it. A writer that waits keeps the file closed, because Windows removes no file that is open.
+    A lock another writer keeps past TRACKER_LOCK_WAIT_S is done without (a holder keeps it for milliseconds, and one record
+    can wait twice inside its hook's five seconds), and at once one the file system does not offer: a hook must never hang,
+    and without the lock a writer is where every writer was before. (_fileops has locks, and importing it costs more than
+    the whole record.)
     """
-    if not tp.exists() or tp.stat().st_size == 0:
-        # New tracker — write session header + first entry
-        header = f"{SESSION_HEADER_PREFIX}{session_id}\n" if session_id else ""
-        tp.write_text(header + entry + "\n", encoding="utf-8")
-    else:
+
+    def __init__(self, tp) -> None:
+        self.tp, self.fd, self.held = tp, None, False
+
+    def _lock(self, take: bool) -> None:
+        if os.name == "nt":
+            import msvcrt
+            os.lseek(self.fd, _TRACKER_LOCK_AT, os.SEEK_SET)
+            msvcrt.locking(self.fd, msvcrt.LK_NBLCK if take else msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(self.fd, (fcntl.LOCK_EX | fcntl.LOCK_NB) if take else fcntl.LOCK_UN)
+
+    def _close(self) -> None:
+        if self.fd is not None:
+            try:
+                os.close(self.fd)
+            except OSError:
+                pass
+            self.fd = None
+
+    def __enter__(self):
+        import time
+        give_up = time.monotonic() + TRACKER_LOCK_WAIT_S
+        try:
+            while True:
+                self.fd = os.open(str(self.tp), os.O_RDWR | os.O_CREAT, 0o666)
+                try:
+                    self._lock(True)
+                    self.held = True
+                    break
+                except (BlockingIOError, PermissionError):      # another writer holds it
+                    self._close()                               # not kept open while waiting
+                if time.monotonic() >= give_up:
+                    break
+                time.sleep(0.003)
+        except OSError:
+            self._close()
+        return self
+
+    def __exit__(self, *exc) -> bool:
+        try:
+            if self.held:
+                self._lock(False)
+        except OSError:
+            pass
+        self._close()
+        return False
+
+
+def _append_line(tp: Path, entry: str, session_id) -> None:
+    """Append one already-composed line, with the session header before it on a tracker that holds nothing yet.
+
+    APPEND-CHEAP BY CONTRACT (guard-875): one open(..., "a") + one write, never a read of the whole file. Never an open
+    for writing from the start either: that empties the file first, and a recorder starting at that moment lost its entry.
+    """
+    with _TrackerWriter(tp):
         with open(tp, "a", encoding="utf-8") as f:
-            f.write(entry + "\n")
+            header = f"{SESSION_HEADER_PREFIX}{session_id}\n" if session_id and os.fstat(f.fileno()).st_size == 0 else ""
+            f.write(header + entry + "\n")
+
 
 
 def append_tracker(scope: Scope, normalized: str, session_id=None,
@@ -449,21 +525,29 @@ def remove_from_tracker(scope: Scope, normalized: str, session_id=None) -> None:
     tp = tracker_path(scope, session_id)
     if tp is None or not tp.exists():
         return
-    lines = tp.read_text(encoding="utf-8").strip().splitlines()
-    # Preserve session header, filter path lines
-    header_lines = [l for l in lines if l.startswith(SESSION_HEADER_PREFIX)]
-    path_lines = [l for l in lines if not l.startswith(SESSION_HEADER_PREFIX)]
-    # BOTH forms must go. Clearing only the full entry would leave a partial one
-    # behind, and the advisory would then stay silent for a file that has since
-    # been modified — a false all-clear, which is the strictly worse direction
-    # than the false alarm this whole change exists to remove.
-    stale = (normalized, PARTIAL_PREFIX + normalized)
-    remaining = [line for line in path_lines if line.strip() not in stale]
-    if len(remaining) == len(path_lines):
-        return  # Not found, nothing to do
-    all_lines = header_lines + remaining
-    content = ("\n".join(all_lines) + "\n") if all_lines else ""
-    tp.write_text(content, encoding="utf-8")
+    with _TrackerWriter(tp):
+        lines = tp.read_text(encoding="utf-8").strip().splitlines()
+        # Preserve session header, filter path lines
+        header_lines = [l for l in lines if l.startswith(SESSION_HEADER_PREFIX)]
+        path_lines = [l for l in lines if not l.startswith(SESSION_HEADER_PREFIX)]
+        # BOTH forms must go. Clearing only the full entry would leave a partial one
+        # behind, and the advisory would then stay silent for a file that has since
+        # been modified — a false all-clear, which is the strictly worse direction
+        # than the false alarm this whole change exists to remove.
+        stale = (normalized, PARTIAL_PREFIX + normalized)
+        remaining = [line for line in path_lines if line.strip() not in stale]
+        if len(remaining) == len(path_lines):
+            return  # Not found, nothing to do
+        all_lines = header_lines + remaining
+        content = ("\n".join(all_lines) + "\n") if all_lines else ""
+        # Written over the whole of the old text in one piece and then cut off where the new text ends. The file is never empty
+        # on the way and never holds a piece of a line: until the cut, a reader that takes no lock finds the new lines and then
+        # empty ones, and a recorder starting now does not take the file for new. The bytes are those a text-mode write makes.
+        data = content.replace("\n", os.linesep).encode("utf-8")
+        with open(tp, "r+b") as f:
+            f.write(data + b"\n" * (os.fstat(f.fileno()).st_size - len(data)))
+            f.truncate(len(data))
+
 
 
 def count_deliberate_retrievals(scope: Scope, session_id=None) -> int:

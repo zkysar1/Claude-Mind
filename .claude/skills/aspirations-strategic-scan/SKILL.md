@@ -45,7 +45,7 @@ answer (16 ledger rows on 2026-10-25, 14 on 10-26). ONE call replaces those anal
 Bash: bash core/scripts/strategic-scan-world.sh ensure     # do not pipe it
 IF rc == 0:   # REUSED or COMPUTED; its controls already ran
     S2a, S2b, S3, S4a, S4b are DONE: do NOT re-run their bodies. Add its `signals`; write the
-    `portfolio_health_signal` slot if its S3c line says WRITE. COMPUTED ("LEDGER OWNER: yes")
+    `portfolio_health_signal` slot, with that line's figures, if its S3c line says WRITE. COMPUTED ("LEDGER OWNER: yes")
     appends its LEDGER BLOCK and runs the S2a attach/stop-condition; REUSED appends the LEDGER LINE.
 ELSE:         # rc 2 = a control failed or an input was unreadable (nothing published); rc 3 = setup
     Read core/config/strategic-scan-world-fallback.md and run those phase bodies by hand; say in
@@ -235,7 +235,9 @@ FOR EACH rg in recurring_goals (cap at 10 most-recently-achieved, shelve stamps 
 
 > Axes 1/1b/2 and S3c's figures come from Step 0.5. Their by-hand bodies are in
 > `core/config/strategic-scan-world-fallback.md`, read only when `ensure` fails. S3b stays
-> yours every scan, and S3c's write runs when Step 0.5's S3c line says WRITE.
+> yours every scan, and S3c's write runs when Step 0.5's S3c line says WRITE, taking `high_pct`
+> and `completed_unarchived` from that line. The S3c body below is the by-hand path: its
+> `active_asps` is defined only in the fallback file's axes body.
 
 ```
 # S3b: Self priority coverage

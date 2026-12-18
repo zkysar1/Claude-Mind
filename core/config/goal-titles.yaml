@@ -1,0 +1,14 @@
+# Goal-title standard: the check's settings (read by core/scripts/gates/goal_title.py
+# at every goal write; the standard itself is core/config/conventions/goal-titles.md).
+#
+# WARN-FIRST. An empty refuse_rules means every rule only warns. To make a rule
+# refuse, first count its false alarms over at least a week:
+#     bash core/scripts/goal-title-check.sh report --days 7
+# then add its id below. Rule ids: too-long, cut-off, verb-first, goal-id,
+# pr-number, hex-id, date-time, file-path, code-name, pasted-text, look-alike.
+# A daemon picks a change up at its next goal write (the file is read per call).
+
+enabled: true          # false turns the check off; nothing is checked or logged
+max_chars: 80          # rule 1: one line, at most this many characters
+lookalike_chars: 40    # rule 6: how many leading characters must differ from an open goal
+refuse_rules: []       # rule ids that refuse instead of warn (override: --override-title)

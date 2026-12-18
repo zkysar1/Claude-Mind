@@ -355,15 +355,24 @@ for this call. Where `answers_on` names the kind of box the call is on, that ans
   for `bash-agent-inject` the resolved-agent memo, the command's in-flight window and the stamp of the heartbeat tick. On Linux
   the child is that same `decide()` on every common call, so a `match` there is a reading of the environment the dispatcher
   hands over, not of the rules; `test_hook_inprocess.py` holds the rules against the unchanged hook.
+  Calls of one session run side by side, so a file that every call rewrites is read while a sibling call may be writing it: a
+  memo that already names the agent is written over in place and never emptied on the way. The two `mismatch` rows of the
+  first Windows count (2026-12-15 and 2026-12-16, 2 in 5,844 compared calls, both `files unlike: memo` beside an identical
+  answer) are read as readers in that gap. That is a reading, not a measurement: the rows recorded neither the session nor
+  what the memo held, and at that rate a later count with no mismatch does not by itself confirm it. The same gap could leave
+  a sibling call with no agent to fall back on, which is why the writers changed.
 - The tally. An asked call adds one byte to `core/logs/hook-soak/<name>.v<version>.<kind>.<verdict>`, so
   `ls -l core/logs/hook-soak` reads it: `answered`, `declined` and `failed`; `commit-failed` beside an `answered`; and for a
   compared call `match`, `mismatch` or `unpaired` (the child gave no verdict to compare with). An entry nothing answers for is
   a `failed` of the name `unknown`. The anomaly log describes the first 200 calls of each `failed`, `commit-failed` and
   `mismatch` tally, and none where the tally cannot be written. A mismatch says both lengths, the byte where the two part and
-  which file is unlike, never the text, because a command can hold a secret. Two calls that end in one moment can add one byte
-  between them on Windows. A call made by a test run (`PYTEST_CURRENT_TEST` in its environment) is counted nowhere, so a suite
-  that drives the live dispatcher adds nothing to the evidence. Version is the answerer's number in `ANSWERERS`: raise it when
-  what the answerer decides changes, and the tally starts again.
+  which file is unlike, never the text, because a command can hold a secret. For the memo it adds in brackets what the memo
+  held (`empty`, `missing`, `unreadable` with the error, or `other` with its length), how many seconds before the read it was
+  last written, and the first eight characters of the session id: enough for the row to say which way of differing it met.
+  Two calls that end in one moment can add one byte between them on Windows. A call made by a test run
+  (`PYTEST_CURRENT_TEST` in its environment) is counted nowhere, so a suite that drives the live dispatcher adds nothing to
+  the evidence. Version is the answerer's number in `ANSWERERS`: raise it when what the answerer decides or leaves on disk
+  changes, or when what its launcher leaves changes, and the tally starts again.
 - When a kind of box goes on the list. A new answerer goes in with `"answers_on": []`. A kind is added once 5,000 real calls
   on a box of that kind read `match` and none reads `mismatch`. A mismatch is explained and fixed first, never averaged away.
 - Going back is one edit: take the kind off the list. The next call starts the child again.
@@ -883,7 +892,10 @@ release. Each step is idempotent and reports one row: `current`, `changed`, `pen
   it equal to the release's own settings, so edit both together.
 - **The `env` block is the deployment's.** The migration adds no key to it, so `MALLOC_ARENA_MAX`
   and `OWNCLOUD_COMPOSITE_GC` stay wherever the deployment sets them. The one key it removes is
-  `GATE_D_CORPUS_PATH`, and only when the Gate D step has just moved the corpus file it named.
+  `GATE_D_CORPUS_PATH`, and only when the Gate D step has just moved the corpus file it named: the
+  same name and the same bytes (or a path that is no file on this box). A same-named file with other
+  bytes is the deployment's own corpus and keeps the variable. Until this step writes the dropped
+  variable, the core/config copy it names stays: a skipped or refused settings step leaves both.
 - **Nothing is lost.** The commands the settings run, read through the registry, are compared before
   and after, and the result must pass the structural validator; otherwise the file is left as it was
   and the row reads `refused`.

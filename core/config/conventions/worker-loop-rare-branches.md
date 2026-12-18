@@ -118,12 +118,17 @@ At entry: the output you branched on. Do not re-run `iteration-push.sh` here, ex
         # then worker-own-merge.sh continue (opened by hand = no recorded paths, so it tests
         # every staged path: run it in the background). abort REFUSES while a path the merge
         # staged has new unstaged rows (a store write since): finishing is then the only exit.
-    ELSE IF headline "g-306-315", or shape=conflict-abort (content CONFLICT):
+    ELSE IF headline "g-306-315", or shape=conflict-abort (content CONFLICT), or the carrier push was
+            refused "(fetch first)" / "(non-fast-forward)" (the slot holds a commit this checkout lacks):
         Bash: bash core/scripts/worker-own-merge.sh start
         # rc=0 CLEAN → continue. rc=1 REFUSED: "tree-lock" = another session holds the tree, so
         # retry on the next cycle, never git-merge by hand; any other refusal posts (below).
         # rc=2 RESOLVE → follow its output, git add, then
         # worker-own-merge.sh continue (rc=0 DONE; rc=3 fix+retry once; rc=1 resolve+retry).
+        # A refused push: start counts the append-only rows, FOLDS the slot's tip into HEAD, then
+        # merges origin/main and pushes (g-378-18853). A fold that conflicts is the same rc=2 round;
+        # its continue goes on to origin/main and can exit 2 once more: follow that output the same
+        # way. Never force the slot and never git-merge it by hand.
         IF own-merge not fully resolved:
             Bash: bash core/scripts/worker-own-merge.sh abort
     IF headline "g-115-16944" (UNTRACK-AHEAD RESTORE FAILED; the merge LANDED, so own-merge does not apply):

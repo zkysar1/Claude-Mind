@@ -101,14 +101,40 @@ def test_payload_title_names_an_object():
     """The  shape: the verb alone named no work."""
     p = its._build_goal_payload(_trigger(REAL_HEADLINE + "\n\nbody"))
     assert p["title"].startswith("Apply: implement — THE vin_ KEY IS CONSUMED")
-    assert "insight_trigger msg-test-1" in p["title"]
+
+
+def test_payload_title_carries_no_provenance():
+    """Goal-title standard rules 3 and 5 (core/config/conventions/goal-titles.md,
+    2026-12-11): the "(from <author> insight_trigger <msg-id>)" tail left the
+    title. The msg id is in origin_signal (the dedup key) and the board pointer;
+    the author is in the description."""
+    p = its._build_goal_payload(_trigger(REAL_HEADLINE + "\n\nbody"))
+    assert "msg-test-1" not in p["title"]
+    assert "insight_trigger" not in p["title"]
+    assert "(from" not in p["title"]
+    assert len(p["title"]) <= 80
+    assert "(msg-test-1)" in p["description"]
+    assert p["description"].startswith("Insight trigger from echo @ ")
 
 
 def test_payload_falls_back_to_the_bare_verb_when_there_is_no_headline():
-    """Behaviour must never be worse than before the fix."""
+    """No usable first line and no affected goal: the verb is all there is.
+    apply_goal_done.py reads it, so it stays first."""
     p = its._build_goal_payload(_trigger("body"))
-    assert p["title"] == \
-        "Apply: implement (from echo insight_trigger msg-test-1)"
+    assert p["title"] == "Apply: implement"
+
+
+def test_payload_falls_back_to_the_affected_goal_title():
+    """A headline that leaves nothing usable (a bare verdict line) names the goal
+    the post affects, read from the record the filing loop stashed."""
+    t = _trigger("VERDICT: yes\nbody")
+    t["_target_record"] = {"id": "g-373-27", "priority": "MEDIUM",
+                           "title": "Retire the widget cache before the export reload"}
+    assert its._build_goal_payload(t)["title"] == \
+        "Apply: implement — Retire the widget cache before the export reload"
+    # A post that has a headline keeps it; the target is only the fallback.
+    t["text"] = REAL_HEADLINE
+    assert "vin_" in its._build_goal_payload(t)["title"]
 
 
 def test_the_two_title_shapes_do_not_collapse():

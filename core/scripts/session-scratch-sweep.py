@@ -74,7 +74,7 @@ the move is also the open-file check: Windows refuses to move a directory while
 any file under it is open or is a process's cwd (measured 2026-11-09), and a
 refused move keeps the entry.
 
-A scratch-retire-<agent>-<stamp> run is the tomb of scratch-archive-retire.py (housekeeping lane X, g-378-18297): a
+A scratch-retire-<agent>-<folder>-<stamp> run is the tomb of scratch-archive-retire.py (housekeeping lane X, g-378-18297): a
 legacy temp/scratch-archive-* folder moved aside. --retire-tomb-days N deletes one N days after the time in its
 name; 0, the default and what lane S ships, leaves every tomb alone, and the graveyard report counts the waiting
 ones (guard-1301: the deletion is armed after a restore positive control on a real tomb).

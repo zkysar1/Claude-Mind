@@ -1389,6 +1389,28 @@ def test_dirty_tracked_files_are_attributed_by_writer(tmp_path, framework_repo):
     assert "own_file.py" in finding2.get("peer_dirty_tracked", []), finding2
 
 
+@pytest.mark.parametrize("spelling", [
+    "C:\\work\\product\\{}", "C:/work/product/{}", "/c/work/product/{}"])
+def test_a_windows_edit_row_names_its_writer_in_every_spelling(tmp_path, spelling):
+    """One file has three spellings on a Windows host: what Python prints, what an editing tool
+    sends, and the Git Bash form uncommitted-edits-record.sh writes. A row in any of them must
+    name the writer; compared as text, a peer's file read as the closer's own and blocked the
+    close. PureWindowsPath holds the case on every OS."""
+    import json
+    from pathlib import PureWindowsPath
+
+    from gates.uncommitted_work import _attribute_dirty_files
+
+    edit_log = tmp_path / "edit-log.jsonl"
+    edit_log.write_text("".join(
+        json.dumps({"file": spelling.format(name), "mtime": 1000.0, "sid": sid}) + "\n"
+        for name, sid in (("own.py", "sid-own"), ("peer.py", "sid-peer"))))
+
+    assert _attribute_dirty_files(
+        PureWindowsPath("C:/work/product"), ["own.py", "peer.py"],
+        {"sid-own"}, edit_log, 1000.0) == (["own.py"], ["peer.py"])
+
+
 def test_dirty_tracked_blocks_when_no_attribution_data_provided(tmp_path, framework_repo):
     """ fail-open: when no attribution data is provided, all dirty files block.
 

@@ -6,7 +6,8 @@
 # Prints JSON: the <= groom_bite candidates this agent owns by affinity
 # (intended_agent match -> role top-class match -> hash partition), minus any
 # touched within touch_stale_hours and any a verdict would refuse as in flight,
-# focus-lane candidates first, then unread before kept, then the oldest; the
+# focus-lane candidates first, then unread before kept, then the oldest (an unread candidate no lane
+# here owns follows the owned unread ones once it has waited steal_after_hours: tier "steal"); the
 # promote budget left in this firing; and where the config came from. A row carries deferred_until when its
 # goal does, and one still in the future is left out of promote_order. Spec: goal-intake-management.md §5 (BINDING).
 # Engine, exit codes and rationale: groom.py.

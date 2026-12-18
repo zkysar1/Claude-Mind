@@ -1035,11 +1035,13 @@ Bash: source core/scripts/_paths.sh && bash core/scripts/iteration-commit.sh \
         --type chore --repo "$PROJECT_ROOT" --session-sid "$MIND_SID"
 
 # 2. Publish THIS session's commit, never the box's whole branch (g-115-15166):
-#    the script reads the ahead count first. Below the alarm depth (25) it runs
-#    iteration-push.sh --min-commits 1 as before (also the session-END pull). At
-#    or above it (a worker box never pushes main, guard-3423) it ships ONLY
-#    step 1's commit_sha, built onto origin's tip; local main/index/worktree
-#    untouched, a conflict refuses. Omit --commit when step 1 skipped. Fail-soft:
+#    the script reads the ahead count first. Below the alarm depth (25), with no
+#    unpublished commit but step 1's, it runs iteration-push.sh --min-commits 1 as
+#    before (also the session-END pull). At or above it (a worker box never pushes
+#    main, guard-3423), or when HEAD holds a commit another session made (a shared
+#    checkout, g-378-18892), it ships ONLY step 1's commit_sha, built onto origin's
+#    tip; local main/index/worktree untouched, a conflict refuses. Omit --commit
+#    when step 1 skipped: nothing unpublished goes out then. Fail-soft:
 #    a push failure never blocks the terminal call. Session-START pull is
 #    assistant.md's: no second pull path here. WHY: core/config/rationale/session-close-push.md
 Bash: bash core/scripts/session-close-push.sh --commit <commit_sha from step 1>  # g-115-13012

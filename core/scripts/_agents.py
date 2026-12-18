@@ -154,7 +154,23 @@ def _rows_token(rows_dir: Path):
 
 def _resolve_world_team_state(project_root: Path) -> Path | None:
     """Find team-state.yaml — at PROJECT_ROOT/world/ or at the configured
-    external WORLD_PATH inside an agent's local-paths.conf."""
+    external WORLD_PATH inside an agent's local-paths.conf.
+
+    g-360-44: MIND_WORLD, when set AND a directory, is precedence 0 — it
+    mirrors _world_config._resolve_world_dir's priority 1 and _paths.sh's
+    resolution, and it is what makes a pinned-world consumer (the in-process
+    daemon fixture, the CLI-subprocess fixtures that export MIND_WORLD to a
+    tmp world) see THAT world's roster instead of the checkout's. Unset or
+    non-directory falls through to the historical resolution, so prod (where
+    _paths.sh exports the same world either way) is unchanged.
+    """
+    env = os.environ.get("MIND_WORLD", "").strip()
+    if env:
+        p = Path(env)
+        if p.is_dir():
+            ts = p / "team-state.yaml"
+            if ts.is_file():
+                return ts
     local = project_root / "world" / "team-state.yaml"
     if local.is_file():
         return local
@@ -223,9 +239,9 @@ def _from_team_state(project_root: Path) -> Tuple[str, ...] | None:
     core_status: dict = {}
     rows: dict = {}
     try:
-        import yaml  # noqa: PLC0415
+        from _yaml_load import safe_load as _safe_load  # noqa: PLC0415
         with open(ts, "r", encoding="utf-8") as f:
-            data = yaml.safe_load(f) or {}
+            data = _safe_load(f) or {}
         cs = data.get("agent_status")
         if isinstance(cs, dict):
             core_status = {k: v for k, v in cs.items()
@@ -233,13 +249,13 @@ def _from_team_state(project_root: Path) -> Tuple[str, ...] | None:
     except Exception:
         pass
     try:
-        import yaml  # noqa: PLC0415
+        from _yaml_load import safe_load as _safe_load  # noqa: PLC0415
         for p in sorted(_rows_dir_for(ts).iterdir()):
             if not (p.suffix == ".yaml" and p.is_file() and p.stem):
                 continue
             try:
                 with open(p, "r", encoding="utf-8") as f:
-                    rows[p.stem] = yaml.safe_load(f) or {}
+                    rows[p.stem] = _safe_load(f) or {}
             except Exception:
                 # Unreadable/corrupt shard reads as NOT retired — an empty
                 # mapping carries no tombstone. Same fail-open direction as

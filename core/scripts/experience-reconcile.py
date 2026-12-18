@@ -100,7 +100,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS_DIR))
 
 from _paths import PROJECT_ROOT, agent_dir as _agent_dir, agent_session_dir, enumerate_agent_confs  # noqa: E402
-from _fileops import locked_append_jsonl, locked_append_jsonl_many  # noqa: E402
+from _fileops import locked_append_jsonl_many  # noqa: E402
 
 # SSOT: the experience TYPE enum is OWNED by the write side (experience.py:35).
 # This audit used to carry its own copy of the set, and the two drifted the day
@@ -624,15 +624,27 @@ def reconcile_agent(agent: str, apply: bool, *, orphans_only: bool = False,
                 except OSError:
                     pass
             ts = stamp_now()
-            for d in deferred:
-                key = (d.get("id", ""), d.get("kind", ""),
-                       d.get("reason", ""))
-                if key in existing_keys:
-                    continue
-                d2 = dict(d)
-                d2["logged_at"] = ts
-                locked_append_jsonl(defer_log, d2)
-                existing_keys.add(key)
+            # core/logs is box-local and never synced, so these rows go through the LOCAL
+            # backend under a box-local lock, whatever backend the box runs. Until
+            # 2026-12-17 they went through the governed append, whose lock the own-cloud
+            # backend refuses outside its configured roots: every pass with a row to defer
+            # raised here, on every claim holder, and --post-merge never advanced its
+            # watermark ().
+            from storage_backend import LocalBackend
+            local, defer_lock = LocalBackend(), defer_log.with_suffix(".lock")
+            local.acquire_lock(defer_lock)
+            try:
+                for d in deferred:
+                    key = (d.get("id", ""), d.get("kind", ""),
+                           d.get("reason", ""))
+                    if key in existing_keys:
+                        continue
+                    d2 = dict(d)
+                    d2["logged_at"] = ts
+                    local.append_jsonl_record(defer_log, d2)
+                    existing_keys.add(key)
+            finally:
+                local.release_lock(defer_lock)
 
     # None, never 0, for what orphans_only did not evaluate: a run that skipped a
     # branch must not print the same shape as one that found it clean (guard-1760).

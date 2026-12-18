@@ -746,6 +746,58 @@ def test_a_moment_before_the_lower_bound_is_ignored(tmp_path, monkeypatch,
     assert s["post"] == 0
 
 
+def test_a_moment_at_the_lower_bound_is_ignored(tmp_path, monkeypatch, capsys):
+    """Since  the merge stamps D from the moved record's own created,
+    and the moved record is the later-created one, so D == L. Such a D says
+    nothing about when the move happened; believed, it read every citation
+    written in [L, merge) as post, a stale citation passed as correct. It is
+    not believed, and the event splits on L alone, never post."""
+    mod = _stamped_world(tmp_path, monkeypatch,
+                         displaced_at="2026-01-02T00:00:00")
+    s = _events_by_old(mod, monkeypatch, capsys)["g-1"]["split"]
+    assert s["hinge"] == {"lower": "2026-01-02 00:00:00",
+                          "source": "lower-bound"}
+    assert s["post"] == 0
+    assert _buckets(s) == (2, 0, 4, 3)
+
+
+def test_the_merge_stamp_never_dates_a_citation_written_before_the_merge():
+    """End to end through the real merge: a guardrail created 12-01 09:00 that
+    loses its id to an older one gets the merge's stamp. A citation written
+    12-01 10:00, before any merge, names the moved record by its old id: it
+    must not read post."""
+    mod = _load()
+    import coordination_merge as cm
+    a = (json.dumps({"id": "guard-7", "rule": "quiet harbor lantern rule",
+                     "created": "2026-12-01T08:00:00"}) + "\n").encode()
+    b = (json.dumps({"id": "guard-7", "rule": "zebra migration copper rule",
+                     "created": "2026-12-01T09:00:00"}) + "\n").encode()
+    recs = [json.loads(l) for l in cm.merge_guardrails(a, b).decode().splitlines()]
+    moved = next(r for r in recs if r.get("displaced_from") == "guard-7")
+    lower, source, moment = mod._hinge(
+        {"old": "guard-7", "new_created": moved["created"],
+         "new_displaced_at": moved.get("displaced_at")},
+        {"guard-7": {"created": "2026-12-01T08:00:00"}})
+    assert (source, moment) == ("lower-bound", None)
+    cite = mod._stamp_key("2026-12-01T10:00:00")
+    assert mod._classify(cite, lower, moment, cite) == "ambiguous"
+
+
+@pytest.mark.parametrize("stamp", ["4268-30-91T37:87:08", "0042-13-45T25:61:00"])
+@pytest.mark.parametrize("occupant_created", [None, "2026-01-01T00:00:00"])
+def test_a_moment_that_is_not_a_calendar_time_is_ignored(stamp, occupant_created):
+    """The merge's fallback for a record with no creation field turns a hash
+    into digits shaped like a stamp. It is no time at all; believed with no
+    lower bound, an early one would read every dated citation post."""
+    mod = _load()
+    occ = {"g-1": {"created": occupant_created}} if occupant_created else {}
+    lower, source, moment = mod._hinge(
+        {"old": "g-1", "new_created": None, "new_displaced_at": stamp}, occ)
+    assert moment is None and source != "displaced_at"
+    cite = mod._stamp_key("2026-03-01T00:00:00")
+    assert mod._classify(cite, lower, moment, cite) == "ambiguous"
+
+
 def test_text_rows_name_the_stamped_moment(tmp_path, monkeypatch, capsys):
     mod = _stamped_world(tmp_path, monkeypatch)
     monkeypatch.setattr(sys, "argv", ["displaced-id-audit.py"])

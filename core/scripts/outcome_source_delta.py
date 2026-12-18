@@ -24,6 +24,12 @@ mapping, written by the domain's collector beside `window_hours`:
 A field named in neither list is OBSERVABLE, and a change in it is movement. With no `field_roles` every field is
 observable, the behaviour this replaces, and the output says so rather than passing it off as a measurement.
 
+A source may also carry a `coverage` block beside its fields (g-378-18112): the producer's own statement of what its
+probes touch and what a FLAT reading is not. It is never a measured field — it is stripped before the walk — and on a
+flat summary its clause is appended, so a leg that never observes the event a window holds (a git leg reading repo
+presence only, on a window that holds merged PRs) no longer reads as "nothing happened". The clause names no source
+and no key beyond `coverage` and its documented keys.
+
 Scope: this decides `moved` and nothing else. `substantive` (is a move a real event or a collection artifact:
 guard-2306, guard-3461) stays the report's judgement over the bullets in Phase 2 step 12, and only a source that
 `moved` can be substantive. Domain-free: the code consults no field name; the two cases above are the measured ones.
@@ -63,6 +69,33 @@ def _role_fields(roles: dict, role: str) -> set:
     return set(fields)
 
 
+def _coverage_clause(cov) -> str:
+    """A source's `coverage` block rendered as one clause that says what a FLAT reading is not ().
+
+    A leg whose fields are all identity-classified (or that simply never observes the event a window holds) reads
+    flat on a window that genuinely moved. "flat" then reads as "nothing happened" — the misreading this clause
+    exists to prevent. The producer's own statement of what its probes touch is carried in the yaml's `coverage`
+    mapping; this function names no source and no key beyond `coverage` and its documented keys, so a leg that
+    declares none renders nothing and a leg that declares one cannot drift from the code that wrote it."""
+    if not isinstance(cov, dict):
+        return ""
+    counts = cov.get("counts")
+    if not counts:
+        return ""
+    clause = f"Scope: {counts}"
+    excludes = cov.get("excludes")
+    if excludes:
+        clause += f"; excludes {excludes}"
+    flat_not = cov.get("flat_does_not_mean")
+    if flat_not:
+        flat_means = cov.get("flat_means") or "no observable change"
+        clause += f". A flat reading means {flat_means} — NOT '{flat_not}'"
+    authority = cov.get("merge_authority")
+    if authority:
+        clause += f". Merge authority: {authority}"
+    return clause
+
+
 def compute_source_delta(prior: dict, now: dict, roles: dict | None = None) -> dict:
     """One source's delta: available, moved, delta_summary, and `changed` / `ignored` as the evidence behind them.
 
@@ -80,6 +113,12 @@ def compute_source_delta(prior: dict, now: dict, roles: dict | None = None) -> d
     if not prior:
         return {"available": True, "moved": False, "delta_summary": "initial reading (no prior reading of this source)",
                 "changed": [], "ignored": []}
+    # `coverage` describes what the leg's probes touch, not a measured field: it is stripped from BOTH sides before
+    # the walk so its change can never set moved or appear as an ignored row, and rendered on a FLAT summary so the
+    # flat reading carries its own caveat (). The clause comes from `now` (the live declaration); if a leg
+    # stopped declaring it, that stop is not movement either.
+    cov = now.pop("coverage", None)
+    prior.pop("coverage", None)
     changed, ignored = [], []
     for field in dict.fromkeys([*now, *prior]):
         before, after = prior.get(field, ABSENT), now.get(field, ABSENT)
@@ -94,6 +133,10 @@ def compute_source_delta(prior: dict, now: dict, roles: dict | None = None) -> d
     if ignored:
         skipped = "; ".join(f"{i['role']} {i['field']} {_fmt(i['prior'])} -> {_fmt(i['now'])}" for i in ignored)
         summary += f" (ignored, not movement: {skipped})"
+    if not changed:
+        clause = _coverage_clause(cov)
+        if clause:
+            summary = f"{summary} [{clause}]"
     return {"available": True, "moved": bool(changed), "delta_summary": summary, "changed": changed,
             "ignored": ignored}
 

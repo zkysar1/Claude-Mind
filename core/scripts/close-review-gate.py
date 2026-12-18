@@ -8,7 +8,7 @@ against count-based criteria (g-357-39). SDLC principle: the author must not app
 their own close. Complements g-357-32 (filing-time criteria lint = Definition of Ready);
 this gate is Definition of Done.
 
-TWO INDEPENDENT CHECKS, TWO FLAGS. A ships OFF; B is ON since 2026-10-06:
+THREE INDEPENDENT CHECKS, THREE FLAGS. A ships OFF; C ships ON (g-378-18974); B is ON since 2026-10-06:
 
   A. tier-2 close review   — close_review_gate.enabled
      A tier-2 goal (goal_close_risk_tier.classify) REFUSES to close unless an APPROVE
@@ -36,6 +36,27 @@ TWO INDEPENDENT CHECKS, TWO FLAGS. A ships OFF; B is ON since 2026-10-06:
      marker (REVERTED / REVIEWED-NOT-CLOSED / do-not-close / reopen) REFUSES, printing
      the matched context. Reuses closed_against_own_note — the SAME detector precheck
      0.5b.22 already ships — rather than a second copy that could drift.
+  C. independent read      — close_review_gate.independent_read_enabled (g-378-18974)
+     A goal that excludes readers (a not_by list, or the independent-read tag, which
+     excludes the author lane) REFUSES a close by one of the agents it excludes unless
+     world/audit-reports/close-reviews/<goal-id>.json holds a releasing verdict whose
+     reviewer is neither the closer nor excluded. It does not look at the tier: a goal
+     at tier 0, 1 or none is refused the same way. A close by an agent the goal does
+     NOT exclude passes untouched, because that agent is an eligible reader and its
+     read usually lives on a PR or the board, not at that path: of the 12 completed
+     goals that carried an exclusion, 11 had no verdict there, so "any close needs an
+     outside verdict" would have refused 11 legitimate closes. Where team-state lists
+     no eligible reader (a solo deployment, or a not_by naming every mind) the close
+     passes and says so, since nobody could write the verdict (guard-1532). The
+     exclusion set is independent_read.excluded_readers, the one the claim-time gate
+     applies; independence_defect takes it as excluded.
+     Prose only ADVISES: a goal that excludes nobody but whose verification outcomes
+     ask for an independent read (independent_read.outcome_names_independent_read)
+     prints an ADVISORY when no releasing verdict by another reader is on file.
+     Measured 2026-12-17: that phrase test fires on 3.2% of goals with 14.9% narration,
+     and 28 of the 32 completed goals it rightly fires on keep their read on a PR or
+     the board, so a refusal keyed on the artifact would have been wrong on 28 of 32
+     (guard-5051).
 
 WHY A SHIPPED OFF, AND WHY THAT IS NOT TIMIDITY (guard-1532). A gate whose printed
 remedy is unreachable does not merely annoy: the caller is forced onto whatever exit
@@ -158,12 +179,14 @@ def _post_hoc_roles(section) -> frozenset:
 
 
 def _flags() -> dict:
-    """Read close_review_gate.{enabled,note_marker_enabled} and the post-hoc role lists
+    """Read close_review_gate.{enabled,note_marker_enabled,independent_read_enabled} and the
+    post-hoc role lists
     from aspirations.yaml.
 
     A MISSING key, an unreadable file, or no yaml module all read FALSE — fail-safe
     to dormant. This is the single off-ramp; it must never raise."""
-    out = {"enabled": False, "note_marker_enabled": False, "post_hoc_roles": frozenset()}
+    out = {"enabled": False, "note_marker_enabled": False,
+           "independent_read_enabled": False, "post_hoc_roles": frozenset()}
     try:
         import yaml  # noqa: WPS433
         cfg_path = Path(PROJECT_ROOT) / "core" / "config" / "aspirations.yaml"
@@ -172,6 +195,7 @@ def _flags() -> dict:
         if isinstance(section, dict):
             out["enabled"] = section.get("enabled") is True
             out["note_marker_enabled"] = section.get("note_marker_enabled") is True
+            out["independent_read_enabled"] = section.get("independent_read_enabled") is True
             out["post_hoc_roles"] = _post_hoc_roles(section)
     except Exception:
         pass
@@ -180,6 +204,8 @@ def _flags() -> dict:
         out["enabled"] = True
     if os.environ.get("CLOSE_REVIEW_NOTE_MARKER_ENABLED", "").strip().lower() in ("1", "true"):
         out["note_marker_enabled"] = True
+    if os.environ.get("CLOSE_REVIEW_INDEPENDENT_READ_ENABLED", "").strip().lower() in ("1", "true"):
+        out["independent_read_enabled"] = True
     return out
 
 
@@ -248,7 +274,8 @@ def verdict_path(goal_id: str) -> Path | None:
         return None
 
 
-def independence_defect(verdict: dict | None, closer: str) -> str | None:
+def independence_defect(verdict: dict | None, closer: str,
+                        excluded=()) -> str | None:
     """Why this APPROVE verdict is not an INDEPENDENT review, or None if it is.
 
     The module docstring has carried "the author must not approve their own
@@ -256,13 +283,17 @@ def independence_defect(verdict: dict | None, closer: str) -> str | None:
     POSSIBLE while the artifact lived in the closer's own agent dir, since every
     verdict there was self-written by construction. A goal-keyed world path is
     what makes reviewer identity comparable to closer identity, so the principle
-    becomes checkable. Two defects, both meaning "nobody independent signed
+    becomes checkable. Three defects, each meaning "nobody independent signed
     this":
       self-review   — reviewer IS the closing agent.
       unattributed  — no reviewer named. An approval nobody is accountable for
                       cannot be shown to be independent, and this gate's own
                       fail-direction rule says absence of review is a refusal,
                       never a fail-open (guard-142).
+      excluded-reviewer — the reviewer is one the goal excludes from reading it
+                      (independent_read.excluded_readers). Asked only when the
+                      caller passes excluded: check A passes none, and check C
+                      and the verdict producer pass the goal's set (g-378-18974).
     Compared case-insensitively on the trimmed name: `reviewer` is written by
     the producer and `closer` comes from argv/env — two different hands, and a
     casing difference is not independence."""
@@ -271,6 +302,8 @@ def independence_defect(verdict: dict | None, closer: str) -> str | None:
         return "unattributed"
     if r.lower() == str(closer or "").strip().lower():
         return "self-review"
+    if r.lower() in {str(e).strip().lower() for e in (excluded or ())}:
+        return "excluded-reviewer"
     return None
 
 
@@ -426,6 +459,116 @@ def other_minds(agent: str, roster_json: str | None = None) -> list[str] | None:
     return sorted(str(name) for name in data if str(name).strip().lower() != me)
 
 
+# ─── check C: independent read () ───────────────────────────────
+
+def _independent_read():
+    """gates.independent_read, the one definition of who a goal excludes from
+    reading it. Imported when first needed, so a fault there fails check C open
+    and never this module's import."""
+    from gates import independent_read
+    return independent_read
+
+
+def check_independent_read(goal: dict, goal_id: str, agent: str, source: str = "world",
+                           roster_json: str | None = None) -> int:
+    """Check C: returns 1 to refuse the close, else 0. Every path emits one record
+    under its own check label (guard-502).
+
+    REFUSES a close by an agent the goal excludes from reading it (its not_by list,
+    or the independent-read tag, which excludes the author lane) unless a releasing
+    verdict by a reader who is neither the closer nor excluded is on file. A close
+    by any other agent passes: that agent is an eligible reader, and the read it
+    just did lives on a PR or the board far more often than at the verdict path.
+
+    ADVISES and never refuses on a goal that excludes nobody but whose verification
+    outcomes ask for an independent read in prose, when no releasing verdict by a
+    reader other than the closer is on file.
+
+    Fails open on its own faults, and where no reader could write the verdict (a
+    solo roster, or an exclusion naming every mind): a refusal there has no
+    reachable remedy (guard-1532, guard-4349)."""
+    try:
+        ir = _independent_read()
+        closer = str(agent or "").strip().lower()
+        excluded = ir.excluded_readers(goal)
+        path = verdict_path(goal_id)
+        # The newest verdict wins, as in check A: REJECT, rework, then APPROVE must close.
+        verdict = read_verdict(path)
+        has_verdict = isinstance(verdict, dict)
+        released = (has_verdict and releases_close(verdict.get("verdict"))
+                    and independence_defect(verdict, closer, excluded) is None)
+
+        if not excluded:
+            phrase = None if released else ir.outcome_names_independent_read(goal)
+            if not phrase:
+                _emit("noop", goal_id, "independent-read-not-triggered")
+                return 0
+            print(f"close-review-gate: ADVISORY — {goal_id}'s verification outcomes ask for "
+                  f"an independent read ({phrase!r}), and no releasing verdict by a reader "
+                  f"other than the closer is on file at {path}.", file=sys.stderr)
+            print("  This close does not check where that read lives. Before counting a read "
+                  "as independent, name who did it and where it is, and confirm that reader "
+                  "wrote neither the work nor the text it was read against (g-378-18974: a "
+                  "stored run's reading was counted as the independent read of g-391-254).",
+                  file=sys.stderr)
+            _emit("pass", goal_id, "independent-read-outcome-text", advisory=True, phrase=phrase)
+            return 0
+
+        if closer not in excluded:
+            _emit("pass", goal_id, "independent-read-closer-eligible",
+                  excluded=sorted(excluded))
+            return 0
+
+        if released:
+            _emit("pass", goal_id, "independent-read-verdict",
+                  reviewer=verdict.get("reviewer"), excluded=sorted(excluded))
+            return 0
+
+        others = other_minds(closer, roster_json)
+        if others is None:
+            _emit("error", goal_id, "independent-read-roster-unreadable",
+                  reason="team-state roster unreadable, so whether an eligible reader exists "
+                         "is unknown — fail-open")
+            return 0
+        eligible = [m for m in others if m.strip().lower() not in excluded]
+        if not eligible:
+            print(f"close-review-gate: WARN — {goal_id} excludes {', '.join(sorted(excluded))} "
+                  f"and team-state lists no other mind, so no independent verdict can be "
+                  f"written; check C passed this close without one.", file=sys.stderr)
+            _emit("pass", goal_id, "independent-read-no-eligible-reader",
+                  excluded=sorted(excluded), roster=others)
+            return 0
+
+        defect = (independence_defect(verdict, closer, excluded)
+                  if has_verdict and releases_close(verdict.get("verdict")) else None)
+        print(f"close-review-gate: REFUSED — {goal_id} excludes {', '.join(sorted(excluded))} "
+              f"from reading it (its not_by list or independent-read tag), and {closer!r} is "
+              f"closing it.", file=sys.stderr)
+        if defect:
+            print(f"  The newest verdict on file is {verdict.get('verdict')} by "
+                  f"{verdict.get('reviewer')!r}, which does not count: {defect}.",
+                  file=sys.stderr)
+        elif has_verdict:
+            print(f"  The newest verdict on file is {verdict.get('verdict')}, which does not "
+                  f"release a close.", file=sys.stderr)
+        print(f"  Expected verdict artifact: {path}", file=sys.stderr)
+        print("  A close by an excluded agent needs an APPROVE or APPROVE_WITH_NOTES there "
+              "whose reviewer is neither the closer nor excluded. Either:", file=sys.stderr)
+        print(f"    1. release the goal so a reader outside that set takes it: bash "
+              f"core/scripts/aspirations-release.sh {goal_id} --source {source} --reason "
+              f"\"<why>\" --reason-kind other", file=sys.stderr)
+        print(f"    2. have an eligible reader ({', '.join(eligible)}) run the fresh-eyes close "
+              f"reviewer (/fresh-eyes-close), then re-run this close.", file=sys.stderr)
+        _emit("block", goal_id, "independent-read", excluded=sorted(excluded),
+              eligible=eligible, defect=defect,
+              verdict=verdict.get("verdict") if has_verdict else None)
+        return 1
+    except Exception as e:  # our own fault -> fail open, never a refusal (guard-142)
+        _emit("error", goal_id, "independent-read-fault",
+              reason=f"{type(e).__name__}: {e} — fail-open")
+        return 0
+
+
 # ─── ledger + telemetry ────────────────────────────────────────────────────
 
 def _log_override(payload: dict) -> None:
@@ -518,8 +661,9 @@ def main(argv=None) -> int:
     if args.pre_pass and (not flags["note_marker_enabled"] or args.override_note_marker):
         return 0  # nothing here could refuse
 
-    if not flags["enabled"] and not flags["note_marker_enabled"]:
-        _emit("noop", args.goal, "both", reason="both flags dormant")
+    if not (flags["enabled"] or flags["note_marker_enabled"]
+            or flags["independent_read_enabled"]):
+        _emit("noop", args.goal, "all", reason="all flags dormant")
         return 0
 
     # Load the goal. Absence is OUR error, not the goal's fault -> fail open.
@@ -532,7 +676,7 @@ def main(argv=None) -> int:
         goal = load_goal(args.goal, args.source)
     if not goal:
         if not args.pre_pass:
-            _emit("error", args.goal, "both", reason="goal record unavailable — fail-open")
+            _emit("error", args.goal, "all", reason="goal record unavailable — fail-open")
         return 0
 
     # ── check B: note marker (runs first; cheapest, and independent of tier) ──
@@ -572,6 +716,11 @@ def main(argv=None) -> int:
                 _emit("error", args.goal, "note-marker", reason=f"detector fault: {e}")
     if args.pre_pass:
         return 0
+
+    # ── check C: independent read (; its own flag, no tier test) ──
+    if flags["independent_read_enabled"]:
+        if check_independent_read(goal, args.goal, agent, args.source, args.roster_json):
+            return 1
 
     # ── check A: tier-2 close review ──
     if flags["enabled"]:

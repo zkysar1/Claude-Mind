@@ -69,7 +69,8 @@ Usage (from iteration-close.sh do_verify, worker + completed + deep + not draine
       [--dry-run] [--json]
 
 Exit codes: 0 = landed or noop; 1 = verdict refusal (reason on stdout + file);
-2 = usage error; 3 = gate fault (caller fails open with a WARN).
+2 = usage error; 3 = gate fault (caller fails open with a WARN), an exception nothing else
+caught included: Python's own exit status for one is 1, the refusal code (g-378-18850).
 """
 
 from __future__ import annotations
@@ -83,6 +84,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 from datetime import datetime
 from pathlib import Path
 
@@ -577,4 +579,15 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # Python exits 1 on an exception nothing caught, and 1 is this gate's REFUSAL code: left alone,
+    # a bug or a transient fault here would refuse a worker's close with no verdict behind it.
+    # Map it to the gate-fault code (guard-5430). SystemExit is not an Exception, so a usage
+    # error still exits 2.
+    try:
+        _code = main()
+    except Exception as exc:  # noqa: BLE001 - any fault here is a gate fault, never a verdict
+        traceback.print_exc()
+        print(json.dumps({"verdict": INCONCLUSIVE,
+                          "reason": f"unexpected {type(exc).__name__}: {exc}"[:400]}))
+        _code = 3
+    sys.exit(_code)

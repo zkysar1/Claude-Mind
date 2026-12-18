@@ -155,3 +155,55 @@ def test_aspirations_exemption_unregressed():
         "the reducer's own loop re-entry regressed — this is the g-304-20 "
         f"loop-death shape. stderr={second.stderr[:300]}"
     )
+
+
+def _rows(env, ledger):
+    """Rows of a ledger in the throwaway agent's dir ([] if absent)."""
+    p = PROJECT_ROOT / "agents" / THROWAWAY / ledger
+    if not p.is_file():
+        return []
+    return [json.loads(l) for l in p.read_text(encoding="utf-8").splitlines() if l.strip()]
+
+
+def test_loop_skill_reload_is_counted_in_its_own_ledger():
+    """A re-admitted loop skill writes one row to skill-reloads.jsonl.
+
+    The first load still goes to skill-invocations.jsonl only, so that ledger's
+    readers (one row = one first load) report exactly what they did before.
+    """
+    with _agent() as env:
+        _invoke(env, "aspirations")
+        _invoke(env, "aspirations")
+        _invoke(env, "aspirations")
+        first = _rows(env, "skill-invocations.jsonl")
+        reloads = _rows(env, "skill-reloads.jsonl")
+    assert [r["skill"] for r in first] == ["aspirations"], first
+    assert [r["skill"] for r in reloads] == ["aspirations", "aspirations"], reloads
+    assert all(r["sid"] == SID and r["agent"] == THROWAWAY for r in reloads), reloads
+    assert set(reloads[0]) == set(first[0]), "a re-load row must carry the first-load row's fields"
+
+
+def test_a_blocked_reload_writes_no_row():
+    """An ordinary skill's refused re-invocation is not a load: nothing written."""
+    if not _skill_exists("respond"):
+        pytest.skip("no non-orchestrator skill available to use as control")
+    with _agent() as env:
+        _invoke(env, "respond")
+        _invoke(env, "respond")
+        assert _rows(env, "skill-reloads.jsonl") == []
+        assert [r["skill"] for r in _rows(env, "skill-invocations.jsonl")] == ["respond"]
+
+
+def test_a_worker_body_writes_no_reload_row():
+    """The worker rail covers the re-load ledger too ().
+
+    A per-session body working memory marks a worker Body, which shares the
+    agent dir with a reducer on another machine and must not append to it.
+    """
+    with _agent() as env:
+        wm = PROJECT_ROOT / "agents" / THROWAWAY / "sessions" / SID / "working-memory.yaml"
+        wm.write_text("slots: {}\n", encoding="utf-8")
+        _invoke(env, "aspirations")
+        _invoke(env, "aspirations")
+        assert _rows(env, "skill-reloads.jsonl") == []
+        assert _rows(env, "skill-invocations.jsonl") == []

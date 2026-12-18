@@ -245,6 +245,30 @@ def test_investigate_text_cites_guard_3208_and_resolves_by_branch():
     assert "resolves_by" in desc
 
 
+def test_investigate_title_counts_the_dates_and_quotes_the_most_overdue_goal():
+    """Goal-title standard rule 3 (2026-12-11): no goal id in the title. It
+    counts the defer dates that passed and quotes the most overdue goal's title,
+    cut before any reference that title carries. Every id stays in the
+    description's member listing, the surface the per-member dedup reads."""
+    mod = _import()
+    a = mod._classify_drift(_goal(
+        title="Retire the widget cache before the export reload for g-115-149"), NOW)
+    b = mod._classify_drift(_drifted_b(), NOW)
+    one = mod._build_investigate([a])
+    assert one["title"] == \
+        "Investigate: defer date passed — Retire the widget cache before the export"
+    two = mod._build_investigate([a, b])
+    assert two["title"] == \
+        "Investigate: 2 defer dates passed — Retire the widget cache before the export"
+    for rec in (one, two):
+        assert "g-" not in rec["title"]
+        assert "  - g-304-11 [asp-304]" in rec["description"]
+    assert "  - g-304-15 [asp-304]" in two["description"]
+    # A title that is all reference leaves the count alone.
+    bare = mod._build_investigate([mod._classify_drift(_goal(), NOW)])
+    assert bare["title"] == "Investigate: defer date passed"
+
+
 # ── on-schedule-expiry discrimination () ─────────────────────────
 
 def test_on_schedule_expiry_classified_and_suppressed():
@@ -426,8 +450,10 @@ def test_main_apply_outcome2_open_audit_names_A_new_drift_B(monkeypatch, capsys)
     assert res["investigate_filed"] == "g-115-audit-new"
     assert len(calls) == 1  # exactly ONE new audit
     rec = calls[0]["record"]
-    assert "g-304-15" in rec["title"]
+    # B is named in the description listing; since 2026-12-11 the title names
+    # no goal id at all (goal-title standard rule 3).
     assert "g-304-15" in rec["description"]
+    assert "g-304-15" not in rec["title"]
     # A (covered by the older audit) is NOT re-named in the fresh filing:
     assert "g-304-11" not in rec["title"]
     assert "g-304-11" not in rec["description"]
@@ -596,9 +622,10 @@ AUDIT_SIGNAL = "investigate:defer-drift-audit"
 
 def _listing_audit(goal_id, members, created_at="2026-10-01T00:00:00",
                    prose="", **kw):
-    """An audit in the shape _build_investigate writes."""
-    title = (f"Investigate: re-gate {len(members)} drifted defer(s) "
-             + " ".join(members))
+    """An audit in the shape _build_investigate writes: since 2026-12-11 no
+    goal id in the title, so its members are only the listing lines."""
+    title = ("Investigate: defer date passed" if len(members) == 1
+             else f"Investigate: {len(members)} defer dates passed")
     desc = ("Drifted goals (most-overdue first):\n"
             + "".join(f"  - {m} [asp-304] (world): deferred_until=x\n"
                       for m in members) + prose)

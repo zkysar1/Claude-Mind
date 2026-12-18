@@ -24,6 +24,27 @@ SCRIPTS_DIR = REPO_ROOT / "core" / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+# The same session pins as core/scripts/tests/conftest.py and mind_api/tests/conftest.py,
+# whose comments give each one's reason. A conftest's module-level pins hold for the whole
+# pytest process, and the full-suite runner collects this tree beside the others in some
+# chunks and alone in others (as a targeted run does), so a pin missing here let a gate
+# test see the box's live setting in one run and the pinned value in the next.
+# test_conftest_pin_parity.py holds the three conftests and the invisible runner to one
+# set; MIND_ALLOW_TMP_OWNCLOUD_PUT is left unset here on purpose (its EXCEPTIONS say why).
+os.environ["STORAGE_BACKEND"] = "local"
+os.environ.pop("GATE_FIRINGS_SEGMENTED", None)
+os.environ.pop("TREE_RETRIEVAL_SPOOLED", None)
+os.environ.pop("RETRIEVAL_TRACE_SEGMENTED", None)
+os.environ["MIND_LOCK_LEASE_RENEW"] = "0"
+os.environ["MIND_API_DESIGNATED_MINTER"] = ""
+os.environ["MIND_EMBEDDING_INDEX_DIR"] = str(
+    Path(__file__).resolve().parent / "_no_such_embedding_index"
+)
+os.environ["RT_STALENESS_WARNED"] = "1"
+for _leaky in ("MIND_WORLD", "MIND_META", "MIND_SID", "BODY_WM_PATH", "BODY_ROLE",
+               "MIND_CHECKPOINT_PATH"):
+    os.environ.pop(_leaky, None)
+
 
 def _git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
     """Run git with the repo as CWD. Helper to set up tmp repos."""

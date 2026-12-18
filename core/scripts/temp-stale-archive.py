@@ -28,9 +28,9 @@ since their decision, or a keep that expired) that also are
   - not held by a running process this user can see (its cwd or an argv path inside it, and on Linux
     an open file; lane S's scan). On Windows the rename stands in for an open-file scan: Windows
     refuses it while a file under the item is open
-  - free of git work: every checkout found in the item's first 5 levels has no changed tracked file
-    and nothing unpushed, and none is a linked worktree or submodule (a .git FILE), which a move
-    would cut from its main checkout
+  - free of git work: every checkout found in the item's first 5 levels has no changed or untracked
+    file and no commit off every remote-tracking branch (a stash and a detached HEAD count), and none
+    is a linked worktree or submodule (a .git FILE), which a move would cut from its main checkout
   - readable in full, not a link, and on Windows every moved path stays within 259 characters
 build_pending already leaves out dotfiles, drained/, scratch/, receipted folders, git-tracked files,
 items whose decision is in force and items in flight (touched within 120 minutes).
@@ -72,6 +72,7 @@ import importlib.util
 import json
 import os
 import stat
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -217,20 +218,34 @@ def inventory(path, hashes: bool = True) -> dict:
     return inv
 
 
-def git_hold(item_path, git_roots: list[str]) -> str | None:
+def primary_refs(project_root) -> list[str]:
+    """The object names of every ref of the primary checkout, as lane S's main() reads them for
+    SW.git_risk's `held`: a temp clone's commit that the project itself holds (a release tag) is not
+    lost by a move. Unreadable: [], and git_risk keeps its remote-tracking check alone."""
+    try:
+        fr = subprocess.run(["git", "-C", str(project_root), "for-each-ref", "--format=%(objectname)"],
+                            capture_output=True, text=True, timeout=60,
+                            env=dict(os.environ, GIT_OPTIONAL_LOCKS="0"))
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    return fr.stdout.split() if fr.returncode == 0 else []
+
+
+def git_hold(item_path, git_roots: list[str], held=()) -> str | None:
     """Why a folder holding git checkouts stays where it is, or None. A rename loses no git data, but
-    the review's rule holds here too (unpushed or dirty work stays where its owner left it), and a
-    linked worktree or submodule (.git is a FILE) would be cut from its main checkout."""
+    the review's rule holds here too (git work stays where its owner left it), and a linked worktree
+    or submodule (.git is a FILE) would be cut from its main checkout. Git work is lane S's reading
+    (SW.git_risk): any status line, untracked files included, and any commit on no remote-tracking
+    branch, a stash and a detached HEAD included. `held`: primary_refs()."""
     if len(git_roots) >= SW.GIT_ROOT_CAP:
         return "holds %d or more git checkouts, more than this run examines" % SW.GIT_ROOT_CAP
     for rel in git_roots:
         root = os.path.normpath(os.path.join(os.fspath(item_path), rel))
         if os.path.isfile(_x(os.path.join(root, ".git"))):
             return "git checkout '%s' is a linked worktree or submodule (.git is a file)" % rel
-        g = TD.git_state(root)
-        if g and (g.get("unreadable") or g.get("unpushed") or g.get("dirty")):
-            return "git checkout '%s' has %s work" % (
-                rel, " and ".join(k for k in ("unpushed", "dirty", "unreadable") if g.get(k)))
+        why = SW.git_risk(_x(root), held=held)
+        if why:
+            return "git checkout '%s' has git work (%s)" % (rel, why)
     return None
 
 
@@ -291,10 +306,10 @@ def census(agent: str, temp: Path, view: dict, now: float, cutoff: float) -> dic
     return c
 
 
-def _final(agent: str, e: dict, planned: dict) -> tuple[str, str]:
+def _final(agent: str, e: dict, planned: dict, held=()) -> tuple[str, str]:
     """The verdict of an old, uncited, unheld item: git work, path length, else move."""
     if e["git_roots"]:
-        why = git_hold(e["path"], e["git_roots"])
+        why = git_hold(e["path"], e["git_roots"], held)
         if why:
             return "keep-git", why
     try:
@@ -307,7 +322,7 @@ def _final(agent: str, e: dict, planned: dict) -> tuple[str, str]:
     return "move", "untouched %.1f days, no decision in force (%s)" % (e["age_days"], e["why_pending"])
 
 
-def judge(ctxs: list[dict], *, cited, holders: dict, live_ok: bool, planned: dict) -> None:
+def judge(ctxs: list[dict], *, cited, holders: dict, live_ok: bool, planned: dict, held=()) -> None:
     """The verdict of every old item, from the shared scans: the first reason to keep it, else move."""
     for c in ctxs:
         for e in c["items"]:
@@ -325,7 +340,7 @@ def judge(ctxs: list[dict], *, cited, holders: dict, live_ok: bool, planned: dic
             elif pids:
                 e["verdict"], e["reason"] = "keep-live", "held by pid %s" % pids
             else:
-                e["verdict"], e["reason"] = _final(c["agent"], e, planned)
+                e["verdict"], e["reason"] = _final(c["agent"], e, planned, held)
 
 
 # -- the move ------------------------------------------------------------------------------------
@@ -676,7 +691,10 @@ def main(argv: list[str] | None = None, *, now: float | None = None, clock=time.
     else:
         cited, holders, lstats = {}, {}, {"available": True, "skipped": True}
     planned = {c["agent"]: os.path.join(str(archive_root), c["agent"], stamp) for c in ctxs}
-    judge(ctxs, cited=cited, holders=holders, live_ok=bool(lstats.get("available")), planned=planned)
+    held = primary_refs(project_root) if any(e["git_roots"] and e["verdict"] is None
+                                             for c in ctxs for e in c["items"]) else []
+    judge(ctxs, cited=cited, holders=holders, live_ok=bool(lstats.get("available")), planned=planned,
+          held=held)
     doc["meta"]["cited"] = {"ok": cited is not None, "skipped": not old}
     doc["meta"]["live"] = {k: lstats[k] for k in ("available", "scanned", "unreadable", "source", "skipped")
                            if k in lstats}

@@ -43,7 +43,9 @@ Return shape (matches the legacy CLI's `result` dict verbatim):
       "reason": str,
       # When suggest_unblock=True and would_block=True:
       "unblock_suggested": True,
-      "unblock_title": str,
+      "unblock_title": str,          # "Unblock: <action>", never a goal id
+                                     # (filers add the blocked goal's title:
+                                     # unblock_goal_title below)
       "unblock_description": str,
       "matched_capability": {...},
       # When suggest_unblock=True and would_block=False:
@@ -84,6 +86,8 @@ from typing import Optional
 from _fileops import locked_append_jsonl  # type: ignore
 from _gate_log import log as _gate_log  # type: ignore
 from _skill_md import parse_front_matter  # type: ignore
+import goal_id_patterns  # type: ignore
+from gates import goal_title as _goal_title  # type: ignore
 # libyaml-speed reads that never refuse what the pure loader read: forged-skills.yaml
 # (212 KB) is parsed on goal filings that route work (g-115-13511).
 from _yaml_load import safe_load as _yaml_safe_load  # type: ignore
@@ -1688,6 +1692,44 @@ def _receipt_grant_citations(justification, failure_reason, for_goal_id,
         return
 
 
+# Used when the gate result carries no unblock_title (defensive: evaluate()
+# always sets one beside unblock_suggested=True).
+_UNBLOCK_TITLE_FALLBACK = "Unblock: do the deferred work"
+
+
+def unblock_goal_title(suggested_title: Optional[str],
+                       blocked_title: Optional[str]) -> str:
+    """The title a Layer-D filer gives the Unblock goal it mints:
+    "Unblock: <action> — <title of the goal it unblocks>".
+
+    The blocked goal's id is never in the title (goal-titles.md rule 3); the
+    filer stores it in origin_signal "unblock:<goal-id>", the key the duplicate
+    check and unblock-parent-status-sweep read. The blocked title is quoted
+    through goal_title.compose_title: cut before any id it carries and on a
+    word boundary to fit max_chars, so a long or id-laden blocked title cannot
+    make this one break the standard; the origin signal names the blocked goal
+    exactly. Shared by both filers (aspirations.py and the daemon's
+    aspirations_write.py) so they cannot drift apart.
+    """
+    base = (suggested_title or "").strip() or _UNBLOCK_TITLE_FALLBACK
+    return _goal_title.compose_title(base, blocked_title)
+
+
+def unblock_target(goal: dict) -> Optional[str]:
+    """The goal id an Unblock goal is keyed to, read from origin_signal
+    "unblock:<goal-id>"; None when the signal carries no goal id.
+
+    The duplicate checks read a title ("Unblock: ... for <goal-id>") only for
+    goals without this key: a keyed goal's title can quote the blocked goal's
+    title, and an id inside it names some other goal.
+    """
+    sig = str(goal.get("origin_signal") or "").strip()
+    if not sig.startswith("unblock:"):
+        return None
+    gid = sig[len("unblock:"):].strip()
+    return gid if goal_id_patterns.GOAL_ID_ANCHORED.match(gid) else None
+
+
 def evaluate(failure_reason: str, *,
              diagnostic_text: str = "",
              intended_participants: str = "user",
@@ -1713,7 +1755,9 @@ def evaluate(failure_reason: str, *,
         override_agent_match: free-text override justification, or None.
         evidence_raw: structured evidence JSON string, or None.
         suggest_unblock: when True AND would_block, emit unblock_payload.
-        for_goal_id: goal-id to interpolate into unblock_title.
+        for_goal_id: the goal whose defer is being checked (grant
+            citations). Never put in unblock_title: the filer keys the
+            Unblock on origin_signal "unblock:<goal-id>".
         agent_name: MIND_AGENT value for audit-log "agent" field.
         caller_context: which enforcement path invoked the gate —
             "create-blocker" (default, legacy behaviour) or "defer".
@@ -1914,7 +1958,9 @@ def evaluate(failure_reason: str, *,
     unblock_payload = {}
     if suggest_unblock:
         if would_block:
-            title_suffix = f" for {for_goal_id}" if for_goal_id else ""
+            # No " for <goal-id>" suffix (goal-titles.md rule 3): the filer
+            # keys the Unblock on origin_signal and names the blocked goal
+            # by its title (unblock_goal_title).
             action_verb = None
             for m in _TOKEN_RE.finditer(failure_reason or ""):
                 tok = m.group(0).lower()
@@ -1959,7 +2005,7 @@ def evaluate(failure_reason: str, *,
                 title_action = cure_action
                 unblock_payload = {
                     "unblock_suggested": True,
-                    "unblock_title": f"Unblock: {title_action}{title_suffix}",
+                    "unblock_title": f"Unblock: {title_action}",
                     "unblock_description": (
                         f"Failure reason: {(failure_reason or '')[:160]}. "
                         f"Capability gate detected user-only precondition "
@@ -2033,7 +2079,7 @@ def evaluate(failure_reason: str, *,
                     title_action = action_verb
                     unblock_payload = {
                         "unblock_suggested": True,
-                        "unblock_title": f"Unblock: {title_action}{title_suffix}",
+                        "unblock_title": f"Unblock: {title_action}",
                         "unblock_description": (
                             f"Failure reason: {(failure_reason or '')[:160]}. "
                             f"Capability gate matched '{top_kw}' against "
@@ -2064,7 +2110,7 @@ def evaluate(failure_reason: str, *,
                 title_action = action_verb
                 unblock_payload = {
                     "unblock_suggested": True,
-                    "unblock_title": f"Unblock: {title_action}{title_suffix}",
+                    "unblock_title": f"Unblock: {title_action}",
                     "unblock_description": (
                         f"Failure reason: {(failure_reason or '')[:160]}. "
                         f"Capability gate matched '{top_kw}' against "

@@ -384,6 +384,7 @@ _SNAPSHOT_BLACKLIST = {
         # was a bare append or did not exist, so none of the three stores ever
         # had one — verified at each addition, not assumed.
         "skill-invocations.jsonl",  # one append per skill fire (2 hook writers)
+        "skill-reloads.jsonl",      # one append per loop-skill re-load (the same hook)
         "health/",                  # per-date self-health ledger, one append per iteration
         # . The strongest form of the no-restore-value argument, and
         # worth stating because this sink is itself a RECOVERY layer: it is

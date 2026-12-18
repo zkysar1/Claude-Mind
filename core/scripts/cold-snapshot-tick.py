@@ -783,8 +783,12 @@ def _transcripts_leg() -> dict:
 # by boxes on different local clocks still sort right.
 # A run that did not verify never prunes, so a broken job keeps the last good copies
 # rather than deleting them; a snapshot newer than this run's (another box ran since)
-# makes the prune refuse. Only the files a snapshot writes (its archive and
-# receipt.json) are deleted; anything else under an old stamp is reported and left.
+# makes the prune refuse. Only snapshots that are backups count toward the newest N
+# and the month's first: a stamp with verified.json, or with neither marker (written
+# before the markers existed). A stamp with started.json and no verified.json is a
+# run that never verified; it is held while fewer than N good stamps are newer, then
+# deleted. Only the files a snapshot writes (its archive, receipt.json and the two
+# markers) are deleted; anything else under an old stamp is reported and left.
 # The deletes leave delete markers (the pinned principal may not delete versions,
 # measured 2026-12-12) and the bucket's noncurrent expiry removes the bytes. Listing
 # was measured ALLOWED for the pinned principal on 2026-12-12; a failed listing skips
@@ -806,7 +810,7 @@ def prune_old_snapshots(backend, prefix: str, lane: str, new_archive_key, keep: 
     store error: the result says what was kept, pruned, left and why it skipped."""
     import cold_snapshot as cs
     out = {"keep": keep, "kept": [], "monthly": {}, "pruned": [], "deleted_keys": 0,
-           "left": [], "skipped": None}
+           "left": [], "unverified": [], "skipped": None}
     if keep < 1:
         out["skipped"] = "disabled (COLD_SNAPSHOT_KEEP below 1)"
         return out
@@ -842,13 +846,25 @@ def prune_old_snapshots(backend, prefix: str, lane: str, new_archive_key, keep: 
     if order[-1] != new_stamp:
         out["skipped"] = f"a snapshot newer than this run's exists ({order[-1]}); nothing pruned"
         return out
-    out["kept"] = order[-keep:]
-    for stamp in order:                     # the first to land in its month, for good
+    # A run that wrote started.json but never verified.json failed or died: it is not a
+    # backup, so it neither counts toward the newest `keep` nor stands for its month. A
+    # stamp with neither marker predates them and counts as good, as it always did.
+    names = {s: {n for _, n in snaps[s]["keys"]} for s in order}
+    good = [s for s in order
+            if cs.VERIFIED_MARKER in names[s] or cs.STARTED_MARKER not in names[s]]
+    out["unverified"] = [s for s in order if s not in set(good)]
+    out["kept"] = good[-keep:]
+    for stamp in good:                      # the first good one in its month, for good
         out["monthly"].setdefault(stamp[:7], stamp)
     keepers = set(out["kept"]) | set(out["monthly"].values())
-    expected = {"receipt.json", "world-meta.tar.gz", cs.LOCAL_ARCHIVE_NAME}
+    # a failed run waits until `keep` good runs have landed after it, so a reader can
+    # still see what went wrong while the newest backups are failing
+    held = {s for s in out["unverified"]
+            if sum(1 for g in good if order.index(g) > order.index(s)) < keep}
+    expected = {"receipt.json", "world-meta.tar.gz", cs.LOCAL_ARCHIVE_NAME,
+                cs.STARTED_MARKER, cs.VERIFIED_MARKER}
     for stamp in order:
-        if stamp in keepers:
+        if stamp in keepers or stamp in held:
             continue
         for key, name in snaps[stamp]["keys"]:
             if name not in expected:

@@ -17,7 +17,12 @@ Callers: iteration-push.sh `_ip_push_worker_ref` (every carrier push: worker-loo
 Phase 3.8 and the publish at every worker close) and worker_execute.py
 git_ref_delivery (check-outputs --verify-delivery).
 
-CLI exit: 0 origin is a declared primary | 1 origin is NOT | 3 cannot check (no
+What is checked is where origin PUSHES: `git remote get-url --push --all`, which is
+remote.origin.pushurl when one is set and the fetch URL otherwise. A box whose fetch
+URL names the primary but whose pushurl names a mirror delivers nothing; the reverse
+delivers fine (reproduced 2026-12-13). With several push URLs, one primary is enough.
+
+CLI exit: 0 origin pushes to a declared primary | 1 origin does NOT | 3 cannot check (no
 ENVIRONMENT_ID, no registry entry, nothing declared, or origin unreadable), with the
 reason on stdout. A URL is never printed (it can name an account or repository): a
 12-character digest of its normalized form stands in for it.
@@ -85,15 +90,19 @@ def check(repo, environment_id=None, registry_dir=None):
     if urls is None:
         return 3, why
     try:
-        p = subprocess.run(["git", "-C", str(repo), "remote", "get-url", "origin"],
+        # --push: git pushes to remote.origin.pushurl when one is set, not to the URL it
+        # fetches from. --all: every push URL (git pushes to each in turn).
+        p = subprocess.run(["git", "-C", str(repo), "remote", "get-url", "--push", "--all", "origin"],
                            capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.SubprocessError) as exc:
         return 3, f"origin unreadable ({type(exc).__name__})"
-    if p.returncode != 0 or not p.stdout.strip():
-        return 3, "origin unreadable (git remote get-url origin failed)"
-    if normalize(p.stdout) in urls:
-        return 0, f"origin (digest {digest(p.stdout)}) is a declared primary"
-    return 1, (f"origin (digest {digest(p.stdout)}) is not a primary this deployment declares "
+    pushes = [ln.strip() for ln in p.stdout.splitlines() if ln.strip()]
+    if p.returncode != 0 or not pushes:
+        return 3, "origin unreadable (git remote get-url --push origin failed)"
+    hit = next((u for u in pushes if normalize(u) in urls), None)
+    if hit is not None:
+        return 0, f"origin push URL (digest {digest(hit)}) is a declared primary"
+    return 1, (f"origin push URL (digest {', '.join(digest(u) for u in pushes)}) is not a primary this deployment declares "
                f"({REGISTRY_KEY} in its environment registry entry, {len(urls)} declared): "
                f"the reducer reads carriers from the primary only")
 

@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 import yaml
+from _yaml_load import safe_load as _safe_load
 
 NODE_KEY = "program-risks"
 # A fixed path, on purpose: a permanent spot every world has, read by plain code.
@@ -39,7 +40,8 @@ READINGS_PREFIX = "telemetry/risk-line-readings-"
 EVERY_PROGRAM = "every program"          # "protects" of a line no Program passage is quoted for
 MAX_LINES = 15                           # past this the list is a catalogue, and nobody owns it
 
-LINE_HEAD_RE = re.compile(r"^##\s+(rl-[a-z0-9]+(?:-[a-z0-9]+)*)\s*:?\s*(.*?)\s*$")
+# The id ends at a space, a colon or the end of the heading: "## rl-pile_two: x" is a malformed heading, never the id "rl-pile".
+LINE_HEAD_RE = re.compile(r"^##\s+(rl-[a-z0-9]+(?:-[a-z0-9]+)*)(?=\s|:|$)\s*:?\s*(.*?)\s*$")
 NO_LINE_HEAD_RE = re.compile(r"^##\s+parts of the program that need no line\b", re.IGNORECASE)
 FENCE = "\x60\x60\x60"
 LINE_KEYS = frozenset({
@@ -155,7 +157,7 @@ def _yaml_block(body: List[str]) -> Tuple[Any, Optional[str]]:
     if len(blocks) != 1:
         return None, "it needs exactly one yaml block (it has %d)" % len(blocks)
     try:
-        return yaml.safe_load(blocks[0]), None
+        return _safe_load(blocks[0]), None
     except yaml.YAMLError as e:
         return None, "its yaml does not parse: " + " ".join(str(e).split())[:160]
 
@@ -323,8 +325,10 @@ def read_world(world_dir, now: datetime, refresh: Callable[[Path], Any] = lambda
             pass
     try:
         text = program.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        text = ""
+    except UnicodeDecodeError:
+        text = UNREADABLE_PROGRAM  # it is there but cannot be decoded: not an absence
+    except OSError:
+        text = UNREADABLE_PROGRAM if program.exists() else ""  # present-but-unreadable vs absent
     return load(node_path(world_dir)), load_readings(world_dir, now), text
 
 
@@ -546,7 +550,10 @@ def _in_trouble(line: Dict[str, Any], s: Dict[str, Any]) -> str:
                                     " The date is %s." % line["by"].date().isoformat() if line["by"] else "")
 
 
-def verdict(led: Dict[str, Any], rows: List[Dict[str, Any]], program_text: str,
+UNREADABLE_PROGRAM = "__unreadable__"  # read_world's marker: program.md is present but cannot be read
+
+
+def verdict(led: Dict[str, Any], rows: List[Dict[str, Any]], program_text: Optional[str],
             now: datetime) -> Dict[str, Any]:
     """The reviews' second answer, "are we working on the right problems?":
       refocus  something the Program depends on is in trouble: its answer comes first
@@ -579,15 +586,20 @@ def verdict(led: Dict[str, Any], rows: List[Dict[str, Any]], program_text: str,
         look.append("Seen first outside the fleet and answered by no line (%s, by %s): %s" % (
             m.get("miss"), m.get("seen_by") or "someone", m.get("what")))
     cov = None
-    if led["present"] and not led["error"] and program_parts(program_text):
-        cov = coverage(led, program_text, rows)
-        if cov["derived_at"] is None:
-            look.append("No line has been derived from this world's Program yet.")
+    unreadable = program_text == UNREADABLE_PROGRAM
+    if led["present"] and not led["error"] and (program_parts(program_text) or unreadable):
+        if unreadable:
+            look.append("The Program cannot be read (program.md is present but unreadable), "
+                        "so no line can vouch for the plan.")
         else:
-            look.extend("No one has asked what could go wrong with this part of the Program: %s." % p for p in cov["uncovered"])
-            look.extend("This part of the Program changed since the list was checked against it: %s." % p
-                        for p in cov["changed"] if p not in cov["uncovered"])
-        look.extend("%s quotes a passage the Program no longer holds." % i for i in cov["gone"])
+            cov = coverage(led, program_text, rows)
+            if cov["derived_at"] is None:
+                look.append("No line has been derived from this world's Program yet.")
+            else:
+                look.extend("No one has asked what could go wrong with this part of the Program: %s." % p for p in cov["uncovered"])
+                look.extend("This part of the Program changed since the list was checked against it: %s." % p
+                            for p in cov["changed"] if p not in cov["uncovered"])
+            look.extend("%s quotes a passage the Program no longer holds." % i for i in cov["gone"])
     return {"verdict": "refocus" if trouble else "look" if look else "hold",
             "trouble": trouble, "look": look, "states": states, "coverage": cov}
 
@@ -628,6 +640,26 @@ def lanes(led: Dict[str, Any], states: Iterable[Dict[str, Any]]) -> Dict[str, An
             for i in ln["adds_to_it"]:
                 out["adds"].setdefault(i, []).append(ln["id"])
     return out
+
+
+def risk_list(world_dir, now: datetime):
+    """(ids of the active lines, {line id: where it stands} for the lines in trouble).
+    The ids are None when this world has no list or it could not be read. Moved here
+    from core/scripts/aspiration-plan-check.py (g-306-731) so the daemon's add endpoint
+    and the CLI pre-flight share ONE reader; per the module contract this never prints
+    or raises — a world whose list cannot be read returns (None, {}) and the caller
+    decides what to say."""
+    try:
+        led, rows, _program = read_world(world_dir, now)
+        lines = active(led["lines"])
+        if not lines:
+            return None, {}
+        states = [state_of(ln, rows, now) for ln in lines]
+        bad = set(lanes(led, states)["trouble"])
+        return ([ln["id"] for ln in lines],
+                {s["id"]: "%s: %s" % (s["state"], stands(s)) for s in states if s["id"] in bad})
+    except Exception:  # a world whose list cannot be read is checked without it
+        return None, {}
 
 
 ORIGIN = "detector:risk-line:"           # detector: is a sanctioned origin_signal prefix

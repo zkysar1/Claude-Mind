@@ -365,6 +365,79 @@ def _increment_experience_stat_fallback(item_id, field):
               file=sys.stderr)
 
 
+# : the tally of this close's reasoning-bank and guardrail increments that did not land
+# the first time, and of the displaced ids that landed after the one asserted retry.
+# report_increment_outcomes() prints it as ONE stderr line per close instead of one line per id.
+def _new_increment_outcomes():
+    return {"attempted": 0, "retried_landed": 0, "not_landed": {}, "examples": {}}
+
+
+_INCREMENT_OUTCOMES = _new_increment_outcomes()
+
+# The content key of the record that HOLDS an id, as the daemon words it in a
+# displaced_id_unasserted refusal (mind_api store.py _identity_refusal:
+# "... it holds <id> (key <16 hex>, created <ts>), and a ..."). Pinned against the real daemon by
+# mind_api/tests/test_utilization_feedback_displaced_daemon.py.
+_HOLDER_KEY_RE = re.compile(r"\bit holds \S+ \(key ([0-9a-f]{16}),")
+
+
+def _daemon_refusal(exc):
+    """(error code, detail) from an RtError's JSON body, or (None, "") when the body is not the
+    daemon's {"error": code, "detail": text} shape."""
+    try:
+        body = json.loads(exc.body or "")
+    except (TypeError, ValueError):
+        return None, ""
+    if not isinstance(body, dict):
+        return None, ""
+    code, detail = body.get("error"), body.get("detail")
+    return (code if isinstance(code, str) else None,
+            detail if isinstance(detail, str) else "")
+
+
+def _holder_key_of_refusal(exc):
+    """The content key of the record that HOLDS the id, read from the daemon's own refusal; None
+    unless exc is a 409 displaced_id_unasserted that names it."""
+    if not isinstance(exc, _rt.RtError) or exc.status != 409:
+        return None
+    code, detail = _daemon_refusal(exc)
+    found = _HOLDER_KEY_RE.search(detail) if code == "displaced_id_unasserted" else None
+    return found.group(1) if found else None
+
+
+def _failure_kind(exc):
+    """What to call a failed increment in the tally: the daemon's error code, else http_<status>,
+    unreachable, or the exception's type."""
+    if isinstance(exc, _rt.RtError):
+        return (_daemon_refusal(exc)[0]
+                or ("http_%s" % exc.status if exc.status else "unreachable"))
+    return type(exc).__name__
+
+
+def _count_not_landed(kind, item_id, path):
+    outcomes = _INCREMENT_OUTCOMES
+    outcomes["not_landed"][kind] = outcomes["not_landed"].get(kind, 0) + 1
+    outcomes["examples"].setdefault(kind, f"{item_id} {path}")
+
+
+def report_increment_outcomes():
+    """Print the close's increment tally as ONE stderr line, then clear it. Silent when every
+    increment landed the first time, which is the ordinary close."""
+    global _INCREMENT_OUTCOMES
+    outcomes, _INCREMENT_OUTCOMES = _INCREMENT_OUTCOMES, _new_increment_outcomes()
+    not_landed = sum(outcomes["not_landed"].values())
+    parts = []
+    if not_landed:
+        kinds = ", ".join(f"{kind} {n} (e.g. {outcomes['examples'][kind]})"
+                          for kind, n in sorted(outcomes["not_landed"].items()))
+        parts.append(f"{not_landed} of {outcomes['attempted']} increment(s) did not land: {kinds}")
+    if outcomes["retried_landed"]:
+        parts.append(f"{outcomes['retried_landed']} displaced id(s) landed "
+                     "after one asserted retry")
+    if parts:
+        print("[utilization-feedback] " + "; ".join(parts), file=sys.stderr)
+
+
 def increment_supplementary(item_id, item_type, field):
     """Increment a utilization counter via the daemon store endpoint.
 
@@ -372,10 +445,19 @@ def increment_supplementary(item_id, item_type, field):
     `increment` CLI subcommand was removed; this calls POST
     /v1/store/increment through _rt.py (the canonical Python->daemon
     client — a Python child cannot reach the daemon-aware .sh wrapper on
-    Windows, rb-225/rb-247). Fail-soft: a daemon error logs to stderr
-    (visible signal — same reason the old path treated non-zero rc as
-    visible: silent swallow is how `times_inferred_helpful` dropped on the
-    floor for two sessions) but does not break the feedback flow.
+    Windows, rb-225/rb-247). Fail-soft: a daemon error is tallied, then logged
+    to stderr once per close by report_increment_outcomes (visible signal —
+    same reason the old path treated non-zero rc as visible: silent swallow is
+    how `times_inferred_helpful` dropped on the floor for two sessions) but
+    does not break the feedback flow.
+
+    DISPLACED IDS (g-306-747): when the daemon refuses the plain call as displaced_id_unasserted
+    (the id names more than one record since a cross-box merge re-id'd another record off it), the
+    refusal names the record that HOLDS the id and its content key. This caller's ids come from a
+    retrieval that read the store, so the holder is the record meant, and the call is repeated ONCE
+    with expect_key=<that key>. Never asserted first (guard-7991): an asserted call leaves the
+    counter spool lane and writes an embedded counter block that no reader consults, and on a
+    spool box the plain call is spooled and never refused, so the retry is never reached there.
     """
     if item_type == "reasoning_bank":
         store = "reasoning-bank"
@@ -389,14 +471,31 @@ def increment_supplementary(item_id, item_type, field):
     else:
         return  # pattern_signatures don't have utilization increment paths
 
+    path = f"utilization.{field}"
+    _INCREMENT_OUTCOMES["attempted"] += 1
     try:
-        _rt.store_increment(store, item_id, f"utilization.{field}")
-    except _rt.RtError as e:
-        print(f"[utilization-feedback] Increment failed for {item_id} "
-              f"({store} utilization.{field}): {e}", file=sys.stderr)
+        _rt.store_increment(store, item_id, path)
+        return
     except Exception as e:
-        print(f"[utilization-feedback] Warning: increment failed for {item_id}: {e}",
-              file=sys.stderr)
+        refused = e
+    holder_key = _holder_key_of_refusal(refused)
+    if holder_key is None:
+        _count_not_landed(_failure_kind(refused), item_id, path)
+        return
+    # The daemon refused the plain call as displaced_id_unasserted and named the record that holds
+    # the id. This caller's ids come from a retrieval that read the store, so that holder is the
+    # record meant: say so, once. The answer must echo that the compare ran (guard-5505).
+    try:
+        answer = _rt.store_increment(store, item_id, path, expect_key=holder_key)
+    except Exception as e:
+        _count_not_landed(_failure_kind(e), item_id, path)
+        return
+    echo = answer.get("precondition") if isinstance(answer, dict) else None
+    if (isinstance(echo, dict) and echo.get("checked") is True
+            and echo.get("expect_key") == holder_key):
+        _INCREMENT_OUTCOMES["retried_landed"] += 1
+    else:
+        _count_not_landed("unconfirmed", item_id, path)
 
 
 def set_supplementary_field(item_id, item_type, field, value):
@@ -1227,6 +1326,11 @@ def main():
     # M-6 (per-module health in module-health.yaml) was retired here by : nothing read the
     # file, its grouping had collapsed to one row per tree node, and the per-node counters above are the
     # single source. Archive: agents/alpha/experience/exp--module-health-archive/.
+
+    # : one line for this close's increments that did not land (and for the displaced
+    # ids that landed only after the asserted retry), not one line per id. Silent when every
+    # increment landed.
+    report_increment_outcomes()
 
     # Mark as processed (atomic write) — persist method + inference stats for audit
     session["utilization_pending"] = False

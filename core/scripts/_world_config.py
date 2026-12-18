@@ -184,9 +184,9 @@ def load_world_config(name: str, default: Optional[Dict[str, Any]] = None) -> Di
             result = dict(default)
         else:
             try:
-                import yaml  # noqa: PLC0415
+                from _yaml_load import safe_load as _safe_load  # noqa: PLC0415
                 with open(path, "r", encoding="utf-8") as f:
-                    data = yaml.safe_load(f)
+                    data = _safe_load(f)
                 if not isinstance(data, dict):
                     # Empty file or top-level non-mapping (e.g. list). Treat
                     # as missing — silently use defaults. Common when overlay
