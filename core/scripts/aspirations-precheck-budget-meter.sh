@@ -180,7 +180,7 @@ sweep_tier() {
             echo "always-run" ;;
         aspirations-recover-recurring|monitor-stale-check|precheck-eval|blocker-recheck|defer-recheck|defer-citation-parity-check|defer-scope-coverage|precondition-defer-recheck|recurring-starvation-check)
             echo "medium" ;;
-        recurring-precondition-sweep|parent-supersession-sweep|unblock-parent-status-sweep|routing-audit-target-status-sweep|detector-audit-resolution-sweep|credential-defer-recheck|defer-drift-check|reason-less-blocked-check|blocked-signal-resolution-check|dependency-cycle-check|hypothesis-terminal-goal-check|locus-sweep|reclaim-defer-audit|reclaim-user-participant-audit|human-blocked-defer-join|self-blocked-defer-sweep|phantom-goal-audit|hardcoded-scope-audit|closed-against-own-note-check|fresh-eyes-cadence|fresh-eyes-program-cadence|fresh-eyes-tree-cadence|strategic-scan-cadence|felt-sense-cadence|l1-skew-cadence|scar-tissue-cadence|completed-not-closed-cadence|health-regression-cadence|curriculum-cadence|evolution-cadence|stalled-goal-ratchet|abandoned-claim-check|check-stderr-json-merge|check-uncommitted-edits-log-freshness|role-multiplier-coverage-audit|verify-rb-type-parity|hand-command-audit|check-agents-parent-dir-sync|fromisoformat-idiom-guard|hook-slot-contract-check|narrative-clobber-audit|guardrail-pair-audit|dropped-field-audit|unchecked-write-ratchet|tree-last-updated-drift-check|goal-field-census-ratchet|check-tests-no-live-agent-wm|embedded-python-audit|tree-adjudication-scan|displaced-id-audit|repo-hygiene-sweep|domain-term-ratchet|domain-leak-marker-ratchet|domain-leak-hostname-ratchet)
+        recurring-precondition-sweep|parent-supersession-sweep|unblock-parent-status-sweep|routing-audit-target-status-sweep|detector-audit-resolution-sweep|credential-defer-recheck|defer-drift-check|reason-less-blocked-check|blocked-signal-resolution-check|dependency-cycle-check|hypothesis-terminal-goal-check|locus-sweep|reclaim-defer-audit|reclaim-user-participant-audit|human-blocked-defer-join|self-blocked-defer-sweep|phantom-goal-audit|hardcoded-scope-audit|closed-against-own-note-check|fresh-eyes-cadence|fresh-eyes-program-cadence|fresh-eyes-tree-cadence|strategic-scan-cadence|felt-sense-cadence|l1-skew-cadence|scar-tissue-cadence|completed-not-closed-cadence|health-regression-cadence|curriculum-cadence|evolution-cadence|stalled-goal-ratchet|abandoned-claim-check|check-stderr-json-merge|check-uncommitted-edits-log-freshness|role-multiplier-coverage-audit|verify-rb-type-parity|hand-command-audit|check-agents-parent-dir-sync|fromisoformat-idiom-guard|hook-slot-contract-check|narrative-clobber-audit|guardrail-pair-audit|dropped-field-audit|unchecked-write-ratchet|tree-last-updated-drift-check|goal-field-census-ratchet|check-tests-no-live-agent-wm|embedded-python-audit|tree-adjudication-scan|displaced-id-audit|repo-hygiene-sweep|domain-term-ratchet|domain-leak-marker-ratchet|domain-leak-hostname-ratchet|override-text-goal-id-check)
             echo "deferrable" ;;
         *)
             # Unknown sweep name — surface to stderr so a missing registration
@@ -237,23 +237,22 @@ except Exception:
 PYEOF
 }
 
-# Read current zone from context-budget.json
+# Read current zone from this session's context-budget reading (:
+# prefer the per-session copy, refuse another session's stamped agent-wide reading).
 read_zone() {
-    local cb="$AGENT_DIR/session/context-budget.json"
-    if [[ ! -f "$cb" ]]; then
-        echo "fresh"
-        return 0
-    fi
     # Use env-var pattern (not shell substitution) so paths with apostrophes
     # or special chars don't break the python source. Found by bravo fresh-
     # eyes-code review msg-20260510-045339.
-    CB_E="$cb" $PYLAUNCH - <<'PYEOF' 2>/dev/null || echo "fresh"
-import os, json
+    CB_AGENT_DIR="$AGENT_DIR" CB_SCRIPT_DIR="$SCRIPT_DIR" CB_SID="${MIND_SID:-}" \
+    "$PYLAUNCH" - <<'PYEOF' 2>/dev/null || echo "fresh"
+import os, sys
+sys.path.insert(0, os.environ.get('CB_SCRIPT_DIR', ''))
 try:
-    d = json.load(open(os.environ['CB_E']))
-    print(d.get('zone', 'fresh'))
+    from _context_budget_read import read_zone as _rz
 except Exception:
-    print('fresh')
+    print('fresh'); sys.exit(0)
+z = _rz(os.environ.get('CB_AGENT_DIR', ''), os.environ.get('CB_SID', ''))
+print(z if z else 'fresh')
 PYEOF
 }
 
@@ -393,9 +392,14 @@ PYEOF
         # Decision logic in Python for atomic state update
         STATE_FILE_E="$STATE_FILE" DROP_LOG_E="$DROP_LOG" SWEEP_E="$SWEEP_NAME" TIER_E="$tier" CUR_E="$cur_ms" \
         SCRIPT_DIR_E="$SCRIPT_DIR" TRACKER_FILE_E="$AGENT_DIR/session/precheck-retrospection-tracker.json" \
-        CB_FILE_E="$AGENT_DIR/session/context-budget.json" ZONE_EXEMPT_E="$ZONE_EXEMPT" \
+        CB_AGENT_DIR_E="$AGENT_DIR" CB_SID_E="${MIND_SID:-}" ZONE_EXEMPT_E="$ZONE_EXEMPT" \
         $PYLAUNCH - <<'PYEOF' 2>/dev/null || echo "run"
 import os, json, sys
+sys.path.insert(0, os.environ.get('SCRIPT_DIR_E', ''))
+try:
+    from _context_budget_read import resolve_budget_path as _cb_resolve
+except Exception:
+    _cb_resolve = None
 state_file = os.environ['STATE_FILE_E']
 drop_log = os.environ['DROP_LOG_E']
 sweep = os.environ['SWEEP_E']
@@ -465,7 +469,15 @@ zone = state.get('zone', 'fresh')
 # 7075: a genuinely tight zone still starves by correct policy; guard-6440: a
 # run verdict is still not proof the ritual fits — that check stays downstream).
 CB_STALE_AFTER_S = 1800
-_cb = os.environ.get('CB_FILE_E', '')
+# : resolve THIS session's own budget reading (per-session copy when
+# it has one), not the agent-wide file's last-writer reading.
+_cb = ''
+if _cb_resolve is not None:
+    try:
+        _p = _cb_resolve(os.environ.get('CB_AGENT_DIR_E', ''), os.environ.get('CB_SID_E', ''))
+        _cb = str(_p) if _p else ''
+    except Exception:
+        _cb = ''
 if _cb:
     try:
         _cb_mtime_ms = int(os.path.getmtime(_cb) * 1000)
@@ -682,7 +694,7 @@ PYEOF
         #
         # WHY THE SPLIT: iteration-open opens the window at :671 and used to
         # close it 63 lines later, before ANY of the 23 deferrable `meter
-        # check` calls in aspirations-precheck-digest.md execute -- so every
+        # check` calls in aspirations-precheck-digest*.md execute -- so every
         # one hit the no-state-file fail-open and NOTHING was ever droppable
         # (guard-2832 measured zone=fresh on 92/92 precheck-end records).
         # Deleting that close outright is the obvious fix and is WRONG:

@@ -18,8 +18,8 @@ WHAT THIS SUITE PINS:
        candidate -> in-progress FORBIDDEN, refusal names the rule
        candidate -> completed   FORBIDDEN, refusal names the rule
   2. The §5 LEDGER: one row per allowed candidate transition, shaped
-     {ts, agent, goal_id, verdict, evidence}, in world/
-     candidate-grooming-ledger.jsonl, appended ONLY after the store write
+     {ts, agent, goal_id, verdict, evidence}, in a day segment under
+     world/telemetry/ (g-374-17228), appended ONLY after the store write
      commits (a refusal leaves the file absent — no row for a write that
      never happened).
   3. THE CARVE-OUT, NOT A LOOSENING: the pre-existing blanket
@@ -87,7 +87,6 @@ CLI_PATH = CORE_SCRIPTS / "aspirations.py"
 DAEMON_PATH = (PROJECT_ROOT / "mind_api" / "src" / "endpoints"
                / "aspirations_write.py")
 UPDATE_WRAPPER = CORE_SCRIPTS / "aspirations-update-goal.sh"
-LEDGER_NAME = "candidate-grooming-ledger.jsonl"
 
 sys.path.insert(0, str(SCRIPT_DIR))
 sys.path.insert(0, str(CORE_SCRIPTS))
@@ -169,12 +168,9 @@ def _goal_in(world: Path, goal_id: str) -> dict | None:
 
 
 def _ledger_rows(world: Path, goal_id: str) -> list:
-    path = world / LEDGER_NAME
-    if not path.exists():
-        return []
-    return [json.loads(x) for x in
-            path.read_text(encoding="utf-8").splitlines() if x.strip()
-            and goal_id in x]
+    return [json.loads(x) for path in ct.ledger_paths(world)
+            for x in path.read_text(encoding="utf-8").splitlines()
+            if x.strip() and goal_id in x]
 
 
 # ---------------------------------------------------------------------------
@@ -610,8 +606,8 @@ def test_pure_ledger_row_shape_and_fail_open(tmp_path):
     ok = ct.append_ledger(tmp_path, goal_id="g-995-09", new_status="pending",
                           agent=AGENT)
     assert ok is True
-    lines = (tmp_path / LEDGER_NAME).read_text(
-        encoding="utf-8").splitlines()
+    (path,) = ct.ledger_paths(tmp_path)
+    lines = path.read_text(encoding="utf-8").splitlines()
     assert len(lines) == 1
     row = json.loads(lines[0])
     # §5: {ts, agent, goal_id, verdict, evidence} — the exact key set.
@@ -641,7 +637,7 @@ def test_pytest_suppression_waives_ledger_writes(tmp_path, monkeypatch):
         "this test only makes sense under pytest")
     assert ct.append_ledger(tmp_path, goal_id="g-995-10",
                             new_status="pending") is True
-    assert not (tmp_path / LEDGER_NAME).exists(), (
+    assert ct.ledger_paths(tmp_path) == [], (
         "suppression must waive the write, not merely fail it")
 
 
@@ -654,6 +650,9 @@ def test_pytest_suppression_waives_ledger_writes(tmp_path, monkeypatch):
 # its promote row through it, and groom's rb-route names its verdict through it.
 
 STARVATION = {"promoted_by": "starvation-failsafe"}
+#: the companion the fail-safe writes on a non-HIGH promote (precheck-eval.py
+#: _promote_candidate): its lane line, then the reason it measured ()
+STARVE_NOTE = "STARVATION fleet-wide: 0 executable < 3\nNECESSITY blocker cites g-995-99"
 
 
 def _body(new_status: str, evidence=None, verdict=None) -> dict:
@@ -663,6 +662,11 @@ def _body(new_status: str, evidence=None, verdict=None) -> dict:
     if verdict is not None:
         body["ledger_verdict"] = verdict
     return body
+
+
+def _starve(note=STARVE_NOTE) -> dict:
+    """The fail-safe's own status write: the stamp and its reason companion."""
+    return dict(_body("pending", STARVATION), progress_note=note)
 
 
 def test_pure_channel_accepts_the_stamp_and_the_named_verdict():
@@ -709,7 +713,7 @@ def test_pure_channel_evidence_cannot_displace_the_tables_own_keys():
 def test_cli_starvation_stamp_lands_on_the_one_promote_row():
     with tempfile.TemporaryDirectory() as tmpd:
         world = _make_world(Path(tmpd), _goal("g-995-20"))
-        res = _cli_update(world, "g-995-20", json.dumps(_body("pending", STARVATION)))
+        res = _cli_update(world, "g-995-20", json.dumps(_starve()))
         assert res.returncode == 0, res.stderr
         assert _goal_in(world, "g-995-20")["status"] == "pending"
         rows = _ledger_rows(world, "g-995-20")
@@ -717,8 +721,20 @@ def test_cli_starvation_stamp_lands_on_the_one_promote_row():
         row = rows[0]
         assert row["verdict"] == "promote"
         assert row["evidence"]["promoted_by"] == "starvation-failsafe"
+        assert row["evidence"]["progress_note"] == STARVE_NOTE, "the reason rides the row"
         assert (row["evidence"]["from"], row["evidence"]["to"]) == ("candidate", "pending")
         assert row["evidence"]["rule"], "the stamp must not displace the table's keys"
+
+
+def test_cli_a_starvation_promote_that_names_no_reason_is_refused_and_writes_nothing():
+    """: the 301 fail-safe promotes of 2026-12-18 carried the stamp and
+    no reason. A non-HIGH one is refused now, at the store's own write path."""
+    with tempfile.TemporaryDirectory() as tmpd:
+        world = _make_world(Path(tmpd), _goal("g-995-34"))
+        res = _cli_update(world, "g-995-34", json.dumps(_body("pending", STARVATION)))
+        assert res.returncode != 0 and "g-353-13767" in res.stderr, (res.returncode, res.stderr)
+        assert _goal_in(world, "g-995-34")["status"] == "candidate"
+        assert _ledger_rows(world, "g-995-34") == []
 
 
 @pytest.mark.parametrize("priority", ["MEDIUM", "HIGH"])
@@ -768,7 +784,7 @@ def test_daemon_starvation_stamp_and_rb_route_verdict_land_on_their_rows():
     with tempfile.TemporaryDirectory() as tmpd:
         world = _make_world(Path(tmpd), [_goal("g-995-24"), _goal("g-995-25")])
         with DaemonFixture(world, agent=AGENT) as df:
-            code, body = _daemon_update(df.port, "g-995-24", _body("pending", STARVATION))
+            code, body = _daemon_update(df.port, "g-995-24", _starve())
             assert code == 200, (code, body)
             code, body = _daemon_update(df.port, "g-995-25",
                                         _body("skipped", None, "rb-route"))
@@ -823,12 +839,28 @@ def test_wrapper_flags_reach_the_ledger_row_through_the_daemon():
     """The production door (guard-920): the flags ride the wrapper's body to the
     live daemon, which stamps the row."""
     with tempfile.TemporaryDirectory() as tmpd:
-        world = _make_world(Path(tmpd), [_goal("g-995-28"), _goal("g-995-29"),
-                                         _goal("g-995-30"), _owner_ask("g-995-30")])
+        world = _make_world(Path(tmpd), [_goal("g-995-28", priority="HIGH"), _goal("g-995-29"),
+                                         _goal("g-995-30"), _owner_ask("g-995-30"),
+                                         _goal("g-995-32"), _goal("g-995-33")])
         with DaemonFixture(world, agent=AGENT) as df:
+            # a HIGH candidate needs no reason (), so the bare flag lands
             res = _wrapper(df, world, "--source", "world", "g-995-28", "status", "pending",
                            "--ledger-evidence", json.dumps(STARVATION))
             assert res.returncode == 0, (res.stderr, res.stdout[-300:])
+            # a non-HIGH one is refused without its reason, and lands with it in the
+            # exact call shape precheck-eval.py sends (a JSON body as the value)
+            res = _wrapper(df, world, "--source", "world", "g-995-32", "status", "pending",
+                           "--ledger-evidence", json.dumps(STARVATION))
+            assert res.returncode == 1 and "candidate_promote_refused" in res.stderr, (
+                res.returncode, res.stderr)
+            assert _goal_in(world, "g-995-32")["status"] == "candidate"
+            assert _ledger_rows(world, "g-995-32") == []
+            res = _wrapper(df, world, "--source", "world", "g-995-33", "status",
+                           json.dumps(_starve()))
+            assert res.returncode == 0, (res.stderr, res.stdout[-300:])
+            (reasoned,) = _ledger_rows(world, "g-995-33")
+            assert reasoned["evidence"]["promoted_by"] == "starvation-failsafe"
+            assert reasoned["evidence"]["progress_note"] == STARVE_NOTE
             res = _wrapper(df, world, "g-995-29", "status", "skipped",
                            "--ledger-verdict", "rb-route")
             assert res.returncode == 0, (res.stderr, res.stdout[-300:])
@@ -1097,9 +1129,12 @@ def test_both_status_update_paths_wire_the_progress_companion_through_the_shared
 # promote_check() runs inside the lock of both write paths, after the caller
 # channel, on a candidate -> pending status write only. Recognised: the groomer
 # (its GROOM block, carrying the NECESSITY line unless the goal is HIGH), the
-# starvation-failsafe and kill-switch-drain stamps, and the owner (its own
-# context, stamped by the gate, or an agent's stamp it proves: an interactive
-# session, or a cite naming an owner goal that names the promoted goal).
+# starvation-failsafe stamp (with a blocker or closing NECESSITY line, a supply
+# line citing a parked worker's own park post (), or the intake lane's
+# opener, unless the goal is HIGH: ), the
+# kill-switch-drain stamp, and the owner (its own context, stamped by the gate,
+# or an agent's stamp it proves: an interactive session, or a cite naming an
+# owner goal that names the promoted goal).
 
 MEDIUM_GOAL = {"id": "g-995-60", "priority": "MEDIUM"}
 HIGH_GOAL = {"id": "g-995-60", "priority": "HIGH"}
@@ -1109,7 +1144,12 @@ PROVEN = lambda goal, cites: True  # noqa: E731 - the caller's owner_proof, sati
 @pytest.mark.parametrize("goal,evidence,progress,owner,stamped", [
     (MEDIUM_GOAL, {}, BLOCK, False, None),                     # the groomer
     (HIGH_GOAL, {}, HIGH_BLOCK, False, None),                  # a HIGH groom names no class
-    (MEDIUM_GOAL, STARVATION, None, False, "starvation-failsafe"),
+    (MEDIUM_GOAL, STARVATION, STARVE_NOTE, False, "starvation-failsafe"),
+    (MEDIUM_GOAL, STARVATION, "STARVATION worker-census: worker-census, agent: alpha\n"
+                              "NECESSITY closing cites asp-995", False, "starvation-failsafe"),
+    (MEDIUM_GOAL, STARVATION, "INTAKE candidate-intake: grooming declined, batch 5", False,
+     "starvation-failsafe"),                                   # the intake lane's opener
+    (HIGH_GOAL, STARVATION, None, False, "starvation-failsafe"),   # a HIGH one names no reason
     (MEDIUM_GOAL, {"promoted_by": "kill-switch-drain"}, None, False, "kill-switch-drain"),
     (MEDIUM_GOAL, OWNER_RELAY, None, False, "owner"),          # an agent proves the owner's ask
     (MEDIUM_GOAL, {}, None, True, "owner"),                    # the owner's own context
@@ -1139,6 +1179,17 @@ def test_pure_promote_check_admits_each_recognised_promoter(goal, evidence, prog
     (MEDIUM_GOAL, {"promoted_by": "owner", "cites": "g-995-60"}, None,
      "cites the goal it promotes"),
     (MEDIUM_GOAL, {"promoted_by": "owner", "cites": "the chat"}, None, "not goal, aspiration"),
+    # : the fail-safe's stamp is not its reason
+    (MEDIUM_GOAL, STARVATION, None, "carries no progress_note companion"),
+    (MEDIUM_GOAL, STARVATION, "STARVATION fleet-wide: 0 executable < 3",     # the 301 rows
+     "names no NECESSITY class"),
+    (MEDIUM_GOAL, STARVATION, STARVE_NOTE.replace("blocker", "defect"),     # the groomer's call
+     "the fail-safe measures only blocker, closing and supply"),
+    (MEDIUM_GOAL, STARVATION, STARVE_NOTE.replace("g-995-99", "g-995-60"),
+     "cites the goal it promotes"),
+    (MEDIUM_GOAL, STARVATION, STARVE_NOTE.replace("g-995-99", "PR-12"), "not goal, aspiration"),
+    (MEDIUM_GOAL, STARVATION, "STARVATION fleet-wide: 0 executable < 3\n"   # opener, not a mention
+                              "INTAKE candidate-intake: grooming declined", "names no NECESSITY"),
 ])
 def test_pure_promote_check_refuses_every_other_promote(goal, evidence, progress, fragment):
     got, err = ct.promote_check(goal, dict(evidence), progress, False)
@@ -1235,6 +1286,67 @@ def test_every_production_promoter_stamp_is_recognised():
     found = re.search(r'^STARVATION_PROMOTED_BY = "([^"]+)"', text, re.M)
     assert found and found.group(1) in ct.STATUS_PROMOTERS, found
     assert ct.PRIORITY_PROMOTER not in ct.STATUS_PROMOTERS
+
+
+def test_the_fail_safes_reason_classes_are_the_ones_the_gate_admits():
+    """: precheck-eval.py writes the reason line and promote_check reads
+    it. Every class the writer can name must pass, and the gate admits no class the
+    writer cannot measure (a starvation promote skips the groomer's cap)."""
+    text = (CORE_SCRIPTS / "precheck-eval.py").read_text(encoding="utf-8")
+    written = set(re.findall(r'"NECESSITY ([a-z]+) cites', text)) | set(
+        re.findall(r'f"NECESSITY ([a-z]+) cites', text))
+    assert written == set(ct.STARVATION_CLASSES), written
+    assert set(ct.STARVATION_CLASSES) <= set(ct.NECESSITY_CLASSES)
+
+
+def _park_post_id(agent="alpha", hours_ago=1.0):
+    """A board message id stamped `hours_ago` before now (naive UTC), as a park post's is."""
+    import datetime as _dt
+    at = _dt.datetime.now(_dt.timezone.utc).replace(tzinfo=None) - _dt.timedelta(hours=hours_ago)
+    return f"msg-{at:%Y%m%d-%H%M%S}-{agent}-001"
+
+
+SUPPLY_LEAD = "STARVATION worker-census: worker-census, agent: alpha\n"
+TAKEABLE = {"id": "g-995-60", "priority": "MEDIUM", "intended_agent": "either",
+            "executable_by_role": "worker"}
+
+
+@pytest.mark.parametrize("goal", [
+    TAKEABLE,
+    dict(TAKEABLE, intended_agent="alpha"),      # routed to the parked agent itself
+    dict(TAKEABLE, intended_agent=""),
+    MEDIUM_GOAL,                                  # no routing fields at all
+])
+def test_pure_a_parked_workers_supply_promote_citing_its_own_park_post_is_admitted(goal):
+    """ (owner 2026-12-18): a parked worker with no reasoned candidate
+    pulls one, citing its own park post."""
+    note = f"{SUPPLY_LEAD}NECESSITY supply cites {_park_post_id()}"
+    got, err = ct.promote_check(goal, dict(STARVATION), note, False)
+    assert err is None, err
+    assert got == {"promoted_by": "starvation-failsafe"}, got
+
+
+@pytest.mark.parametrize("goal,cites,fragment", [
+    (TAKEABLE, _park_post_id(hours_ago=7), "cites no board message from the last 6 h"),
+    (TAKEABLE, _park_post_id(hours_ago=-1), "cites no board message from the last 6 h"),
+    (TAKEABLE, "g-995-99", "cites no board message from the last 6 h"),   # no park post
+    (dict(TAKEABLE, executable_by_role="reducer"), _park_post_id(), "only the reducer may"),
+    (dict(TAKEABLE, intended_agent="bravo"), _park_post_id(), "routed to bravo, and no cited"),
+])
+def test_pure_a_supply_promote_without_its_workers_fresh_park_post_is_refused(goal, cites,
+                                                                             fragment):
+    note = f"{SUPPLY_LEAD}NECESSITY supply cites {cites}"
+    got, err = ct.promote_check(goal, dict(STARVATION), note, False)
+    assert got is None and err and err.startswith("BLOCKED") and fragment in err, err
+    assert "NECESSITY supply cites <its park post from the last 6 h>" in err, err
+
+
+def test_the_gates_supply_window_is_the_groomers():
+    """The gate's supply test is a COPY of groom.py check_necessity's (the daemon does
+    not import the groomer's script): the window and the id shape are pinned equal."""
+    import groom
+    assert groom.SUPPLY_PARK_MAX_AGE_HOURS == ct.SUPPLY_PARK_MAX_AGE_HOURS
+    assert groom._MSG_AT_RE.pattern == ct._MSG_AT_RE.pattern
 
 
 def test_cli_a_promote_that_names_no_promoter_is_refused_and_writes_nothing():

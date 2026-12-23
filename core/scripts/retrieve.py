@@ -120,7 +120,6 @@ TREE_PATH = WORLD_DIR / "knowledge" / "tree" / "_tree.yaml" if WORLD_DIR else No
 RB_PATH = WORLD_DIR / "reasoning-bank.jsonl" if WORLD_DIR else None
 GUARD_PATH = WORLD_DIR / "guardrails.jsonl" if WORLD_DIR else None
 SIGS_PATH = WORLD_DIR / "pattern-signatures.jsonl" if WORLD_DIR else None
-BELIEFS_PATH = WORLD_DIR / "knowledge" / "beliefs.yaml" if WORLD_DIR else None
 
 # Per-agent stores (agent directory)
 #
@@ -763,9 +762,9 @@ def load_tree_nodes(categories, depth, read_only=False):
     Returns list of index entries (key, file, summary, scores, match metadata —
     no inline body content; LLM reads node .md via Read tool after triage).
     """
-    if not TREE_PATH.exists():
-        return [], set()
-
+    # No TREE_PATH.exists() check: read_yaml pulls the index through the backend
+    # and returns {} for one that is missing everywhere, while a check in front of
+    # it reads a mirror that has not pulled the file yet as an empty tree ().
     tree = read_yaml(TREE_PATH)
     nodes = tree.get("nodes", {})
     if not nodes:
@@ -918,6 +917,13 @@ def load_tree_nodes(categories, depth, read_only=False):
     matched_keys_to_bump = []
     retrieval_channels_used = set()
 
+    # : the registry answer for the whole result set — a node whose
+    # accuracy figures no category feeds any more reads unattributed. None
+    # when the registry cannot be read (level_basis then labels from the
+    # stored figures alone, the pre- surface).
+    from tree_match import registry_fed_nodes
+    fed = registry_fed_nodes(WORLD_DIR, nodes)
+
     for key, node, effective_score, channel, base_score, util_weight in scored:
         entry = {
             "key": key,
@@ -931,7 +937,21 @@ def load_tree_nodes(categories, depth, read_only=False):
             # ().
             "confidence": node.get("confidence"),
             "capability_level": node.get("capability_level", ""),
-            "level_basis": level_basis(node),
+            # : fed= is the registry answer; a node whose accuracy
+            # figures no category feeds any more reads unattributed.
+            "level_basis": level_basis(node, key=key, fed=fed),
+            # , outcome 2: every accuracy prints its n. accuracy and
+            # sample_size sit beside level_basis so a reader sees the evidence
+            # (or its absence) without a second lookup.
+            "accuracy": node.get("accuracy"),
+            "sample_size": node.get("sample_size"),
+            # The index's day-granular date. The drift checks (respond Step
+            # 5.5, aspirations-execute Phase 4.05) compare it across two
+            # retrievals; without it they read every node as untouched.
+            # str(): an unquoted YAML date loads as a datetime.date, which
+            # the endpoint's plain json.dumps cannot write.
+            "last_updated": (str(node["last_updated"])
+                             if node.get("last_updated") else None),
             "match_channel": channel,
             "match_score": round(base_score, 2),
             "utility_weight": round(util_weight, 3),
@@ -1051,8 +1071,6 @@ _E12_MIN_TOKEN_LEN = 5
 
 def _detect_coverage_gap(categories):
     """Return coverage-gap dict or None. See module-level comment above."""
-    if not TREE_PATH.exists():
-        return None
     tree = read_yaml(TREE_PATH)
     nodes = (tree or {}).get("nodes", {})
     if not nodes:
@@ -2749,31 +2767,6 @@ def load_experiences(categories, depth, read_only=False, goal_match=None):
 
     return selected
 
-def load_beliefs(categories, as_of=None):
-    """Load active/weakened beliefs. Returns list of belief dicts.
-
-    as_of (g-306-36): when non-null, return the belief VERSIONS valid at the
-    instant T (`_valid_at`, status-agnostic) instead of the current
-    active/weakened set — "what did I believe at T". Beliefs carry valid_from /
-    valid_to (g-306-35 stamping) with last_observed as the legacy floor. None =
-    current view (byte-identical path).
-    """
-    beliefs_data = read_yaml(BELIEFS_PATH)
-    if not beliefs_data:
-        return []
-
-    beliefs_list = beliefs_data.get("beliefs", [])
-    if not isinstance(beliefs_list, list):
-        return []
-
-    as_of_dt = _as_of_dt_or_raise(as_of)
-    if as_of_dt is None:
-        return [
-            b for b in beliefs_list
-            if b.get("status") in ("active", "weakened")
-        ]
-    return [b for b in beliefs_list if _valid_at(b, as_of_dt)]
-
 def load_experiential_index(categories):
     """Load experiential index entries for categories."""
     if not EI_PATH:
@@ -3756,9 +3749,9 @@ def _log_retrieval_trace(category, depth, read_only, items_returned,
             "n_guardrails": items_returned.get("guardrails", 0),
             "n_pattern_signatures": items_returned.get("pattern_signatures", 0),
             "n_experiences": items_returned.get("experiences", 0),
-            # The four lanes below were never carried, so the  check
+            # The three lanes below were never carried, so the  check
             # fired its "dropped" WARN on ordinary retrievals ().
-            "n_beliefs": items_returned.get("beliefs", 0),
+            # (n_beliefs retired with the beliefs.yaml stub, .)
             "n_forged_skills": items_returned.get("forged_skills", 0),
             "n_meta_lessons": items_returned.get("meta_lessons", 0),
             "n_framework_rules": items_returned.get("framework_rules", 0),

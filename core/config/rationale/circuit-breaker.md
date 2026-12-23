@@ -20,6 +20,15 @@ would be vaporware without this increment — it was checking a counter that
 nothing in the loop updated. The fix pairs this INCREMENT with the RESET in
 Phase 4.1 Block B (on productive completion), closing the lifecycle.
 
+## Who writes the pair
+
+`core/scripts/goal-failure-counter.py` (`goal-failure-counter.sh record` at
+Phase 5.3, `reset` at Phase 5.5) applies the branches above, and the Block B
+reset, to `loop_state.signals` under the WM lock and prints `trip`. Before it,
+the model did this arithmetic in its context and the learning gate overlaid the
+pair at LOOP_CONTINUE; the Block B reset had no writer at all once Phase 4.1
+became bash-owned, because neither streak writer carried it.
+
 ## Why "same goal repeated" vs. "new goal" branching
 
 The counter is supposed to catch a goal stuck in a verify-fail loop. If a

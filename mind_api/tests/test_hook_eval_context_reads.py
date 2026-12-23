@@ -330,8 +330,8 @@ def test_the_daemon_leaves_the_tracker_exactly_as_the_cli_does(world, build):
 # --- the seam: the scope each side builds ----------------------------------------------------------------------
 
 SCOPE_FIELDS = ("project_root", "world_dir", "agent_dir", "agent_name", "config_dir", "tracked_prefixes",
-                "tracked_files", "advisory_extra_prefixes", "agent_write_roots", "session_dir", "sessions_root",
-                "tree_prefix")
+                "tracked_files", "advisory_extra_prefixes", "identity_files", "agent_write_roots", "session_dir",
+                "sessions_root", "tree_prefix")
 
 # The probe runs the CLI's own import and prints its module-level Scope; the daemon side is fields_of() below.
 _SCOPE_PROBE = r'''

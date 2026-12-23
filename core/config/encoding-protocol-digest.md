@@ -52,29 +52,15 @@ Score components (0-1 each, scaled to threshold):
 ## Section B — Curator Quality Gate
 
 After the encoding score passes, the curator gate filters by quality.
-Formula SHAPE:
-
-```
-curator_score = (coverage      * w_coverage)
-              + (specificity   * w_specificity)
-              + (actionability * w_actionability)
-```
-
-Investigation-aware reweighting applies when goal title starts with
-Investigate/Research/Audit/Analyze/Diagnose/Trace/Review, OR
-goal.category is in {"analysis", "diagnosis", "research"} — the
-investigation weight set replaces the standard set.
-
-All weights AND the pass_threshold live in
-`core/config/memory-pipeline.yaml::curator_gate`. Read at call time.
-
-Failure (curator_score < pass_threshold): APPEND the candidate to
-`agents/<agent>/session/overflow-queue.yaml` via
-`py -3 core/scripts/overflow-queue-append.py` — the store
-/aspirations-consolidate's Step 0.1 triage + Overflow Queue Management
-re-considers at the next consolidation (g-115-11580: the former
-`curator_overflow` WM slot had no reader, was replaced on a second
-write, and was age-evicted after 120 min).
+The model scores coverage, specificity and actionability (0-1);
+`core/scripts/curator-gate.sh` does the rest: the weighted sum (the
+investigation set when the goal title starts with Investigate/Research/
+Audit/Analyze/Diagnose/Trace/Review or its category is analysis,
+diagnosis or research), the pass_threshold and both weight sets read from
+`core/config/memory-pipeline.yaml::curator_gate`, and on a fail the
+APPEND to `agents/<agent>/session/overflow-queue.yaml` through
+`overflow-queue-append.py`, which consolidation re-considers
+(g-115-11580: the former `curator_overflow` WM slot had no reader).
 
 ## Section C — Tree Write Steps
 
@@ -84,8 +70,7 @@ write, and was age-evicted after 120 min).
    threshold, formula, constant, reference, measurement, config_value.
    Schema + heuristics: core/config/conventions/precision-encoding.md.
 
-2. PRECISION compose — render manifest into Verified Values entries:
-       - **{label}**: `{value}` {unit} — {context}
+2. PRECISION compose — keep the manifest as JSON (step 5 renders it).
 
 3. NARRATIVE compose — single paragraph of Key Insight from the encoded
    content. Avoid LLM-self-congratulation; describe WHAT the agent now
@@ -94,9 +79,8 @@ write, and was age-evicted after 120 min).
 4. CURATOR gate (Section B) — score the candidate. Below threshold,
    demote to overflow; do NOT proceed to step 5.
 
-5. PRECISION audit — re-read the destination node. Verify each manifest
-   item appears in Verified Values (no silent omissions during the
-   compose step).
+5. PRECISION audit — manifest on stdin to `precision-values-append.sh
+   --node-path <node>`: appends to Verified Values, re-reads; exit 1 = missing.
 
 6. TREE write — Edit the node file. Update front matter, with the trigger in
    BLOCK form (the key on its own line, `type:` indented under it):
@@ -146,8 +130,8 @@ write, and was age-evicted after 120 min).
 
 8. CAPABILITY recalc — if the node's capability_level may have changed
    (new threshold crossed), run propagation:
-       bash core/scripts/tree-propagate.sh <node.key>
-   Emit a CAPABILITY UNLOCK log line when the level rises.
+       bash core/scripts/capability-propagate.sh <node.key>
+   (runs tree-propagate.sh; logs each rise.)
 ```
 
 ## Section C2 — Tree Freshness Sweep (read-side)
@@ -168,13 +152,16 @@ session ran a MAJOR OPERATION (promotion, seed plant, migration, incident,
 measurement campaign) — probe `tree-find-node.sh --text "<subsystem>"
 --top 3` for those.
 
-For each such node, four checks:
+Pre-scan them in one read-only call:
+`tree-freshness-scan.sh --node <key> [--node ...] [--subsystem "<text>"]`. Per
+node it lists the standing-claim lines, lines citing a goal that has since gone
+terminal (the shape of every measured stale claim, g-115-3300), whether the node
+keeps dated addenda, and figures in the `_tree.yaml` summary the body no longer
+carries. Then, for each node, four checks:
 
 ```
-1. CLAIM RECONCILIATION — scan for standing claims: "Open", "unfiled",
-   "pending", "not yet", "TODO", "CONTESTED", "no X exists", "nothing
-   does Y", dated as-of assertions. Did this session's work COMPLETE or
-   OVERTAKE one? → rewrite the claim IN PLACE ("RESOLVED (g-NNN): ...",
+1. CLAIM RECONCILIATION — for each standing claim the scan lists, did this
+   session's work COMPLETE or OVERTAKE it? → rewrite IN PLACE ("RESOLVED (g-NNN): ...",
    keeping enough of the original that the history reads). Never retire
    on age alone — evidence only.
 2. CONTRADICTION CHECK — does session EVIDENCE (a measurement, probe
@@ -195,17 +182,11 @@ For each such node, four checks:
    lens (encode-session Lane 4.2), not a node edit.
 ```
 
-**A corrected claim has TWO surfaces (guard-3886).** Checks 1 and 2 edit
-the node BODY, but retrieval serves the node's `_tree.yaml` summary, and
-nothing regenerates that summary from the body. After any body correction,
-grep the summary for the same figure, count, status or date. If it still
-asserts the old claim, PREPEND a dated correction and keep the original
-text as history (guard-3886 steps 7-8). `tree-update.sh --set` writes
-`_tree.yaml` only, so then run `load-tree-summary.sh` and confirm the new
-text through `retrieve.sh`; `tree-read --node` reads `_tree.yaml` directly
-and hides a stale cache (guard-740). Measured 2026-09-26: an encode pass
-corrected a count in a node body, the summary kept the old count, and only
-a fresh-eyes review the next day caught it.
+**A corrected claim has TWO surfaces (guard-3886).** After a body fix in check 1
+or 2, the scan's `summary_drift` shows what the summary still says: PREPEND a
+dated correction there (keep the original as history), run
+`load-tree-summary.sh`, and confirm through `retrieve.sh` (guard-740). The
+script's docstring carries the reasons.
 
 Every edit follows write step 6 (front matter + T21) and Section D
 coordination. Report counts per pass: claims reconciled / contradictions
@@ -217,12 +198,10 @@ Before writing to a tree node, check for in-flight encoding by another
 agent:
 
 ```
-Bash: board-read.sh --channel coordination --type encoding --since 30m --json
-IF any message has tag matching node.key AND author != current agent:
+Bash: encoding-claim.sh --node <node.key>   # reads 30m of encoding posts
+IF verdict == "defer":   # another agent's intent is tagged with the key
     DEFER — queue to WM encoding_queue, skip the immediate write
-ELSE:
-    Bash: echo "Encoding: <node.key>" | board-post.sh --channel coordination \
-        --type encoding --tags <node.key>
+ELSE:                    # "write": the script posted our intent
     PROCEED with steps 6-9 above
 ```
 
@@ -242,6 +221,9 @@ Algorithm (SSOT — consumers carry the invocation and this pointer, never a
 re-statement. Reconciled 2026-08-21: this section said `>= 5` while the
 operational lane said `>= 2` and the null-key lane below existed only in
 the skill — the exact drift this digest exists to prevent):
+`knowledge-debt-sweep.sh` runs steps 0, 2, 3's ageing, 4, 5 and 6: `plan` gives
+each entry a key and a lane, and `apply --resolved <keys>` takes the keys you
+resolved in steps 1 and 3. Change a rule here and in its .py together.
 
 ```
 0. NORMALIZE ON READ (g-115-4021). An element may be a BARE STRING, not an

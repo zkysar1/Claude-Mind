@@ -70,8 +70,11 @@ WHAT IT PRINTS (stdout, before any verdict exists)
               commit not on the target, whether git cherry finds a patch-equivalent commit
               there. A "no" is not "absent": a squash of several commits, or a carry that
               adjusted a hunk, matches no single commit (guard-4009), so look for the added
-              lines on the target as /fresh-eyes-close check 1 says. A merge or a root
-              commit reads "unknown", since neither has a patch of its own to compare.
+              lines on the target, which this does too: content-on-target is present, absent
+              or partial:k/n over the commit's non-blank added lines, and on-closer-head says
+              whether this clone's HEAD has the commit, which the close's own push phase sends.
+              A merge or a root commit reads "unknown" for both checks, since neither has a
+              patch of its own to compare.
               A commit that is not a deliverable says why after its verdict.
   CITES       one per distinct subject among the commits that name the goal only in the
               body, with how many there are and the newest sha.
@@ -270,13 +273,60 @@ def patch_equivalent_on_target(repo: str, sha: str, target: str) -> str:
     return "unknown"
 
 
+def content_on_target(repo: str, sha: str, target: str) -> str:
+    """Whether the lines this commit added are on the target by content, the check
+    /fresh-eyes-close ran by hand after a cherry "no": a carry may merge or adjust hunks, so
+    no single commit on the target carries the same patch (guard-3541, guard-4009).
+    'present' when every non-blank added line, stripped, appears in the target's copy of its
+    file; 'partial k/n' when only some do; 'absent' when none do; 'unknown' for a merge, a
+    root commit, a commit that adds no line, or when git cannot say. Files under the
+    agent-state directory are skipped, as in the artifact."""
+    rc, parents = _git(repo, "rev-list", "--parents", "-n", "1", sha)
+    if rc != 0 or len(parents.split()) != 2:
+        return "unknown"
+    rc, out = _git(repo, "show", "--format=", "--no-renames", "-U0", sha)
+    if rc != 0:
+        return "unknown"
+    prefix = f"{AGENTS_PARENT_DIR}/" if AGENTS_PARENT_DIR else None
+    added: dict[str, list[str]] = {}
+    path = None
+    for ln in out.splitlines():
+        if ln.startswith("+++ "):
+            name = ln[4:]
+            path = name[2:] if name.startswith("b/") else None
+            if path and prefix and path.startswith(prefix):
+                path = None
+        elif ln.startswith("+") and path and ln[1:].strip():
+            added.setdefault(path, []).append(ln[1:].strip())
+    total = sum(len(v) for v in added.values())
+    if not total:
+        return "unknown"
+    found = 0
+    for path, lines in added.items():
+        rc, text = _git(repo, "show", f"{target}:{path}")
+        have = {t.strip() for t in text.splitlines()} if rc == 0 else set()
+        found += sum(1 for t in lines if t in have)
+    return "present" if found == total else "absent" if found == 0 else f"partial {found}/{total}"
+
+
+def on_closer_head(repo: str, sha: str) -> str:
+    """'yes' when the commit is in this clone's HEAD, which the close's own push phase sends
+    (a close-time review runs before that phase, guard-3541); 'no' or 'unknown'."""
+    rc, _ = _git(repo, "merge-base", "--is-ancestor", sha, "HEAD")
+    return "yes" if rc == 0 else "no" if rc == 1 else "unknown"
+
+
 def delivery(repo: str, sha: str, target: str) -> dict:
-    """The reachability verdict for one sha, plus the patch-equivalence check when not LANDED."""
+    """The reachability verdict for one sha. When not LANDED: the patch-equivalence check,
+    and when that finds no equivalent, the content check and whether the closer's HEAD has it."""
     reach = _reach()
     t = reach.triage(repo=repo, sha=sha, target_ref=target, do_fetch=False)
     row = {"verdict": t.get("verdict"), "landing_path": t.get("landing_path") or ""}
     if row["verdict"] != reach.LANDED:
         row["patch_equivalent_on_target"] = patch_equivalent_on_target(repo, sha, target)
+        if row["patch_equivalent_on_target"] != "yes":
+            row["content_on_target"] = content_on_target(repo, sha, target)
+            row["on_closer_head"] = on_closer_head(repo, sha)
     return row
 
 
@@ -464,6 +514,9 @@ def main(argv=None) -> int:
         d = delivery(args.repo, c["sha"], args.target_ref)
         extra = (f" patch-equivalent-on-target={d['patch_equivalent_on_target']}"
                  if "patch_equivalent_on_target" in d else "")
+        if "content_on_target" in d:
+            extra += (f" content-on-target={d['content_on_target'].replace(' ', ':')}"
+                      f" on-closer-head={d['on_closer_head']}")
         split = agent_state_split(args.repo, c["sha"])
         c["state_files"] = len(split[0]) if split else 0
         if split is not None and not split[1]:  # no path outside the agent-state directory
@@ -472,6 +525,8 @@ def main(argv=None) -> int:
         else:
             deliverable.append(c)
         print(f"COMMIT {c['sha'][:12]} {d['verdict']}{extra} | {c['subject'][:100]}")
+        if "content_on_target" in d and d["landing_path"]:
+            print(f"  landing path: {d['landing_path']}")
     # One line per distinct subject: a recurring goal that cites this one in every cycle's
     # commit body would otherwise print a line per cycle (44 for  on 2026-10-04).
     by_subject: dict[str, list[str]] = {}

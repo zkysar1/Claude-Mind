@@ -642,7 +642,9 @@ def test_the_close_stamp_comes_after_the_status_write_and_before_the_checkpoint_
     tail's last act stays the checkpoint. MUTATION (move the block above the status write): order fails."""
     lines, i = _close_stamp_lines()
     status = next(n for n, ln in enumerate(lines) if STATUS_WRITE in ln)
-    refresh = next(n for n, ln in enumerate(lines) if "_checkpoint_refresh verify" in ln)
+    # A comment that names the refresh is not the call: skip comment lines, as the stamp search does ().
+    refresh = next(n for n, ln in enumerate(lines)
+                   if "_checkpoint_refresh verify" in ln and not ln.strip().startswith("#"))
     assert status < i < refresh, (status, i, refresh)
 
 

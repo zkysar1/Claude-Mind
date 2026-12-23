@@ -92,15 +92,4 @@ slower (e.g., a daily-cadence reviewer agent).
 
 ## Cross-references
 
-- `core/config/conventions/partner-liveness.md` — verdict semantics and
-  provenance, the guard-3604@ayoai-mind narrative, the two-branch protocol with code,
-  the 2026-07-14 incident (g-115-2181), code consumers (goal-selector
-  `_liveness_confirms_dormant`, g-115-2315)
-- `guard-321@ayoai-mind` — the active guardrail enforcing this rule at execution time;
-  `guard-3604@ayoai-mind` — rule 5's known false-positive generator
-- `rb-350@ayoai-mind` — the 2026-04-19 incident trace (rb-245@ayoai-mind + rb-258@ayoai-mind "trust the
-  signal you already have" lineage); `rb-3150@ayoai-mind` — the pull-wedge mechanism
-  behind rule 6 Branch 1
-- `core/scripts/liveness-check.sh` + `liveness_check.py`; `core/scripts/team-state-read.sh`
-- `core/config/conventions/coordination.md` → "Team State Protocol",
-  `agent_status.<agent>.last_active`
+Moved to `core/config/rule-cross-references.md` § `check-team-state-before-silent.md` (loaded on demand).

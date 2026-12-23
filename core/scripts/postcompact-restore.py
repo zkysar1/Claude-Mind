@@ -202,6 +202,71 @@ def _truncate(s, maxlen=500):
     return s[:maxlen] + "..." if len(s) > maxlen else s
 
 
+REFUSED_CALLS_MAX = 8
+# A long session's transcript can run to gigabytes (rb-101653), so only its tail is read.
+REFUSED_SCAN_BYTES = 256 * 1024 * 1024
+
+
+def _refused_calls_block(path_str, scan_bytes=REFUSED_SCAN_BYTES):
+    """Calls the harness refused on permission grounds, read from this session's transcript.
+
+    A compaction drops the memory of a refusal, and the call can then be run again
+    in another path form and land (g-378-19629). Claude Code records a refusal on
+    the tool result as ``permissionDecision.decision == "reject"``, and a deny rule
+    on a file write fires no hook at all (measured on 2.1.354, g-378-19629), so the
+    transcript is read instead of a hook feed. Hook refusals (``source == "hook"``)
+    ask for a corrected retry and are left out. Empty string when there is nothing
+    to say, and when the transcript cannot be read.
+    """
+    if not path_str:
+        return ""
+    calls, refused = {}, {}
+    try:
+        with open(path_str, "rb") as fh:
+            size = os.fstat(fh.fileno()).st_size
+            if size > scan_bytes:
+                fh.seek(size - scan_bytes)
+                fh.readline()  # drop the partial first line
+            for raw in fh:
+                if b'"tool_use"' not in raw and b'"permissionDecision"' not in raw:
+                    continue
+                try:
+                    rec = json.loads(raw)
+                    decision = rec.get("permissionDecision") or {}
+                    for block in rec["message"]["content"]:
+                        if not isinstance(block, dict):
+                            continue
+                        if block.get("type") == "tool_use":
+                            args = block.get("input") or {}
+                            shape = args.get("command") or args.get("file_path") or args.get("url") or ""
+                            calls[block.get("id")] = (block.get("name"), " ".join(str(shape).split())[:160])
+                        elif (block.get("type") == "tool_result" and decision.get("decision") == "reject"
+                              and decision.get("source") != "hook"):
+                            name, shape = calls.get(block.get("tool_use_id"), ("?", ""))
+                            why = decision.get("reasonCode") or decision.get("reasonType")
+                            entry = f"  - {name}: {shape}  [{why}]"
+                            refused.pop(entry, None)  # a repeat moves to the newest end
+                            refused[entry] = True
+                except Exception:
+                    continue  # one unreadable record costs that record, not the list
+    except OSError as e:
+        log(f"refused calls: transcript unreadable ({e})")
+        return ""
+    if not refused:
+        return ""
+    entries = list(refused)
+    lines = [
+        "═══ REFUSED CALLS earlier in this session (read from its transcript) ═══",
+        "The harness refused these on permission grounds. Do not run one again, and do not",
+        "reach the same target with another command, path form or tool (guard-100008).",
+    ]
+    if len(entries) > REFUSED_CALLS_MAX:
+        lines.append(f"  ({len(entries) - REFUSED_CALLS_MAX} older ones not shown)")
+    lines += entries[-REFUSED_CALLS_MAX:]
+    lines.append("═" * 47)
+    return "\n".join(lines)
+
+
 def _format_slot_value(value):
     """Format a single slot value for the restore message."""
     if value is None:
@@ -272,7 +337,7 @@ def _read_iteration_checkpoint():
 # because this module runs inside a SessionStart hook, where an import failure
 # would take out the ENTIRE context restore, not just this check. Pinned equal
 # by test_postcompact_restore_terminal_anchor.py.
-_TERMINAL_STATUSES = ("completed", "skipped", "expired")
+_TERMINAL_STATUSES = ("completed", "skipped", "expired", "decomposed", "superseded")
 
 
 def _goal_live_status(goal_id, source):
@@ -311,7 +376,8 @@ def _goal_live_status(goal_id, source):
     """
     result = {"status": None, "checked": False, "ambiguous": False, "note": "",
               "defer_reason": None, "last_modified": None, "claimed_by_sid": None,
-              "claimed_at": None, "content_fp": None, "last_achieved_at": None}
+              "claimed_at": None, "content_fp": None, "last_achieved_at": None,
+              "executed_by_sid": None}
     if not goal_id or goal_id == "?":
         result["note"] = "no goal_id on the checkpoint"
         return result
@@ -391,6 +457,7 @@ def _goal_live_status(goal_id, source):
         except Exception:
             result["content_fp"] = None
         result["last_achieved_at"] = primary_goal.get("lastAchievedAt")
+        result["executed_by_sid"] = primary_goal.get("executed_by_sid")
     if world_status and agent_status:
         result["ambiguous"] = True
         result["note"] = (f"id exists in BOTH queues "
@@ -522,9 +589,24 @@ def _format_iteration_ckpt_block(iter_ckpt, reselect="/aspirations precheck + se
     # not evidence of an event. defer_reason IS positive evidence, and the
     # released case does not need a read-side predicate anyway — release is a
     # chokepoint and now clears the anchor itself.
+    # : a live own claim with a leftover defer_reason is NOT stale.
+    # The claim does not clear defer_reason (aspirations-claim.sh does not touch
+    # it), so a record can carry both a live own claim and the old predicate
+    # defer. Following the banner literally sends the Body to SELECT, which does
+    # not offer a deferred goal with no rank, stranding the claim and the unit.
+    # The stale_reason predicate must exclude the case where the claim belongs
+    # to the resuming session (executed_by_sid == own sid).
+    own_sid = None
+    if BODY_DIR is not None:
+        own_sid = BODY_DIR.name  # a per-session dir is named by its SID
+    elif (os.environ.get("MIND_SID") or "").strip():
+        own_sid = os.environ.get("MIND_SID").strip()
+    is_own_live_claim = (own_sid and live.get("executed_by_sid") == own_sid
+                         and live["status"] in ("pending", "in-progress", "blocked"))
+
     stale_reason = None
     if (live["checked"] and not is_terminal and not live["ambiguous"]
-            and live["defer_reason"]):
+            and live["defer_reason"] and not is_own_live_claim):
         stale_reason = (f"it is DEFERRED (status '{live['status']}', "
                         f"defer_reason: {live['defer_reason']})")
 
@@ -576,7 +658,8 @@ def _format_iteration_ckpt_block(iter_ckpt, reselect="/aspirations precheck + se
             "partner's uncommitted edit into your commit (rb-1906, guard-2638). rc 1 "
             "means none is alive and the owed phases are yours. Then run "
             "bash core/scripts/orchestrator-entry-battery.sh. A "
-            "'pending_phase_6_spark' ENTRY line means the spark is owed, and a missing "
+            "'pending_phase_6_spark' ENTRY line carries its decision (fire means the "
+            "spark is owed), and a missing "
             "line does NOT mean it is not (guard-4245: read spark_fired_session for "
             f"{goal_id}). Then finish the owed close in order (the spark when the "
             "outcome was deep, then state-update, learning-gate, productivity-check), "
@@ -903,6 +986,12 @@ def _resident_action(checkpoint):
 
 
 def main():
+    # Ahead of every branch: what was refused holds whatever banner follows, and it
+    # names no loop, so it is safe in a delegate's context too ().
+    refused = _refused_calls_block(os.environ.get("MIND_TRANSCRIPT_PATH", ""))
+    if refused:
+        print(refused)
+
     # The delegate check comes FIRST (): a subagent's compaction
     # runs this whole chain under the parent's session id, so EVERY branch
     # below -- the worker banner, the game-character banner, the resident and
@@ -1206,28 +1295,86 @@ def main():
         lines.append("")
 
     # --- Reasoning snapshot ---
+    # : accept both nested (current_reasoning: {...}) and flat
+    # (goal, approach, next_step at top level) shapes. The graceful-stop
+    # payload writes flat; older code wrote nested. Coerce strings to
+    # one-item lists for key_decisions_this_session and emerging_patterns.
+    # Label stale snapshots (older than this session's start) so a 30h-old
+    # stop-time synthesis is not presented as fresh pre-compaction state.
     snapshot = _read_reasoning_snapshot()
     if snapshot and isinstance(snapshot, dict):
-        lines.append("REASONING SNAPSHOT (pre-compaction synthesis):")
+        # Age check: compare snapshot_at to this session's start, read from its binding.
+        snapshot_at_str = snapshot.get("snapshot_at")
+        # The SID is the one the hook was handed (the wrapper exports MIND_SID). The
+        # checkpoint copy comes from working memory and can be null ().
+        sid = (os.environ.get("MIND_SID") or "").strip() or str(checkpoint.get("session_id") or "")
+        binding_start = None
+        try:
+            binding_path = AGENT_DIR / "sessions" / sid / "binding.yaml"
+            if sid and binding_path.exists():
+                binding_data = yaml.safe_load(binding_path.read_text(encoding="utf-8")) or {}
+                binding_start = binding_data.get("started_at")
+        except Exception:
+            pass
+        
+        is_stale = False
+        age_label = ""
+        if snapshot_at_str and binding_start:
+            try:
+                # Parse both as naive UTC (framework convention)
+                snap_dt = datetime.strptime(str(snapshot_at_str), "%Y-%m-%dT%H:%M:%S")
+                start_dt = datetime.strptime(str(binding_start), "%Y-%m-%dT%H:%M:%S")
+                if snap_dt < start_dt:
+                    age_hours = (start_dt - snap_dt).total_seconds() / 3600
+                    is_stale = True
+                    age_label = f" [STALE: written {age_hours:.0f}h before this session started]"
+            except Exception:
+                pass  # unparseable timestamps: no age claim
+        
+        lines.append(f"REASONING SNAPSHOT (pre-compaction synthesis){age_label}:")
+        
+        # Read goal block: prefer nested, fall back to flat
         current = snapshot.get("current_reasoning") or {}
+        if not current:
+            # Flat shape: goal, approach, current_theory, next_step at top level
+            # Map flat keys to the nested structure for rendering
+            current = {
+                "goal": snapshot.get("current_goal") or snapshot.get("goal"),
+                "approach": snapshot.get("approach"),
+                "current_theory": snapshot.get("current_theory"),
+                "next_step": snapshot.get("next_step"),
+                "tried_and_failed": snapshot.get("tried_and_failed"),
+            }
+            # Only use flat if at least one field is present
+            if not any(v is not None for v in current.values()):
+                current = {}
+        
         if current:
             if current.get("goal"):
                 lines.append(f"  Goal: {current['goal']}")
             if current.get("approach"):
                 lines.append(f"  Approach: {_truncate(str(current['approach']), 200)}")
             tried = current.get("tried_and_failed") or []
+            if isinstance(tried, str):
+                tried = [tried]  # coerce string to one-item list
             for t in tried[:5]:
                 lines.append(f"  TRIED & FAILED: {_truncate(str(t), 150)}")
             if current.get("current_theory"):
                 lines.append(f"  Theory: {_truncate(str(current['current_theory']), 200)}")
             if current.get("next_step"):
                 lines.append(f"  Next step: {_truncate(str(current['next_step']), 200)}")
+        
         decisions = snapshot.get("key_decisions_this_session") or []
+        if isinstance(decisions, str):
+            decisions = [decisions]  # coerce string to one-item list
         if decisions:
             lines.append("  Key decisions:")
             for d in decisions[:5]:
                 lines.append(f"    - {_truncate(str(d), 150)}")
+        
         patterns = snapshot.get("emerging_patterns") or []
+        if isinstance(patterns, str):
+            patterns = [patterns]  # coerce string to one-item list
         if patterns:
             lines.append("  Emerging patterns:")
             for p in patterns[:5]:

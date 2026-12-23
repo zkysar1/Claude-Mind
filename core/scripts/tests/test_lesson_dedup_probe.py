@@ -28,8 +28,9 @@ ldp = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(ldp)
 
 
-def _reply(rb=(), guards=()):
-    return json.dumps({"meta": {}, "reasoning_bank": list(rb), "guardrails": list(guards)})
+def _reply(rb=(), guards=(), meta=()):
+    return json.dumps({"meta": {}, "reasoning_bank": list(rb), "guardrails": list(guards),
+                       "meta_lessons": list(meta)})
 
 
 RB_HITS = [{"id": f"rb-{i}", "title": f"lesson title {i}"} for i in range(1, 6)]
@@ -51,6 +52,9 @@ def test_unreadable_replies_are_malfunction():
         (0, "[]", None),                                   # not an object
         (0, json.dumps({"meta": {}}), None),               # object without the hit lists
         (0, json.dumps({"reasoning_bank": [], "guardrails": None}), None),
+        # the universal lane missing or mistyped is shape drift, never a silently blind lane
+        (0, json.dumps({"reasoning_bank": [], "guardrails": []}), None),
+        (0, json.dumps({"reasoning_bank": [], "guardrails": [], "meta_lessons": None}), None),
         (1, _reply(RB_HITS, GUARD_HITS), None),            # non-zero exit, even with a body
         (None, "", "TimeoutExpired: took too long"),       # could not run
     ]
@@ -60,15 +64,21 @@ def test_unreadable_replies_are_malfunction():
 
 def test_well_shaped_empty_reply_is_no_hits():
     out = ldp.parse_retrieve(0, _reply(), None, 3)
-    assert out == {"status": "ok", "rb": [], "guardrails": []}
+    assert out == {"status": "ok", "rb": [], "guardrails": [], "meta_lessons": []}
 
 
 def test_top_n_cut_and_text_extraction():
-    out = ldp.parse_retrieve(0, _reply(RB_HITS, GUARD_HITS), None, 2)
-    assert [h["id"] for h in out["rb"]] == ["rb-1", "rb-2"]
+    rb = [{"id": f"rb-{i}", "title": f"lesson title {i}"} for i in range(1, 9)]
+    meta = [{"id": f"rb-u{i}", "title": f"universal {i}"} for i in range(1, 6)]
+    out = ldp.parse_retrieve(0, _reply(rb, GUARD_HITS, meta), None, 2)
+    # --top cuts guardrails; reasoning_bank keeps its floor and meta_lessons is whole
+    assert [h["id"] for h in out["rb"]] == ["rb-1", "rb-2", "rb-3", "rb-4", "rb-5"]
     assert [h["id"] for h in out["guardrails"]] == ["guard-1", "guard-2"]
+    assert [h["id"] for h in out["meta_lessons"]] == ["rb-u1", "rb-u2", "rb-u3", "rb-u4", "rb-u5"]
     assert out["rb"][0]["text"] == "lesson title 1"
     assert out["guardrails"][1]["text"] == "RULE 2"
+    # --top above the floor still widens the reasoning_bank list
+    assert len(ldp.parse_retrieve(0, _reply(rb), None, 7)["rb"]) == 7
 
 
 # ---------------------------------------------------------------- load_lessons
@@ -199,6 +209,27 @@ def test_main_two_retrieves_per_lesson_and_mechanism_only(tmp_path, capsys):
     assert "every query answered" in out
 
 
+def test_lesson_found_only_at_meta_lessons_index_3_is_named_at_defaults(capsys):
+    meta = [{"id": f"rb-u{i}", "title": f"universal {i}"} for i in range(5)]
+    meta[3] = {"id": "rb-target", "title": "the lesson itself"}
+    reply = (0, _reply(RB_HITS, GUARD_HITS, meta), None)
+    rc = ldp.main(["--subject", "s", "--mechanism", "m"], runner=FakeRunner([reply, reply]))
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "[meta_lessons] rb-target  the lesson itself" in out
+
+
+def test_lesson_at_reasoning_bank_rank_4_is_named_at_defaults(capsys):
+    rb = [{"id": f"rb-{i}", "title": f"other {i}"} for i in range(1, 6)]
+    rb[3] = {"id": "rb-target", "title": "the lesson itself"}
+    reply = (0, _reply(rb), None)
+    rc = ldp.main(["--subject", "s", "--mechanism", "m"], runner=FakeRunner([reply, reply]))
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "[reasoning_bank] rb-target  the lesson itself" in out
+    assert "[guardrails] (none)" in out and "[meta_lessons] (none)" in out
+
+
 def test_main_exits_3_and_says_malfunction_when_a_query_fails(tmp_path, capsys):
     path = _lessons_file(tmp_path, {"k": ["s", "m"]})
     runner = FakeRunner([(0, _reply(RB_HITS, GUARD_HITS), None), (0, "", None)])
@@ -227,3 +258,32 @@ def test_main_exits_2_on_unreadable_lessons_file(tmp_path, capsys):
                   runner=FakeRunner([]))
     assert rc == 2
     assert "cannot read lessons file" in capsys.readouterr().err
+
+
+# ------------------------------------------------------- single-lesson mode
+
+def test_single_lesson_mode_runs_both_axes(capsys):
+    runner = FakeRunner([(0, _reply(RB_HITS[:1]), None), (0, _reply((), GUARD_HITS[:1]), None)])
+    rc = ldp.main(["--subject", "retry storm after compaction", "--mechanism", "counter reset on resume",
+                   "--json"], runner=runner)
+    report = json.loads(capsys.readouterr().out)
+    assert rc == 0
+    (row,) = report["lessons"]
+    assert row["subject"] == "retry storm after compaction" and row["mechanism"] == "counter reset on resume"
+    assert row["provenance"]["status"] == "skipped" and row["mechanism_only"] == ["guard-1"]
+    assert [c[0] for c in runner.calls].count("retrieve.sh") == 2
+
+
+def test_single_lesson_mode_joins_provenance_with_goal(capsys):
+    rb_store = (0, json.dumps([{"id": "rb-p", "title": "t", "source_goal": "g-9-1",
+                                "created": "2026-09-27T00:00:00"}]), None)
+    runner = FakeRunner([(0, _reply(), None), (0, _reply(), None)], rb_store=rb_store)
+    rc = ldp.main(["--subject", "s", "--mechanism", "m", "--goal", "g-9-1", "--json"], runner=runner)
+    (row,) = json.loads(capsys.readouterr().out)["lessons"]
+    assert rc == 0 and row["provenance"]["status"] == "ok"
+    assert [h["id"] for h in row["provenance"]["rb"]] == ["rb-p"]
+
+
+def test_single_lesson_mode_refuses_one_axis(capsys):
+    assert ldp.main(["--subject", "s"], runner=FakeRunner([])) == 2
+    assert "both subject and mechanism are required" in capsys.readouterr().err

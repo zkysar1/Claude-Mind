@@ -246,6 +246,37 @@ except Exception:
     evaluate_all = None
 
 
+# Box-local split (, SSOT: precondition-defer-recheck.py). A
+# predicate declaring `box_local: true` has a verdict that depends on WHICH
+# box evaluates it, so evaluating it here (a detective on one box) reads the
+# pin's failure as genuine drift and sends a goal that is ready except for
+# its host pin to a by-judgment re-gate. The split rule — only a JSON `true`
+# marks a predicate box-local — lives in the sibling; importing it keeps one
+# source of truth (guard-2676: call the shared component, never transcribe).
+# The hyphenated filename is not a module name, so the import goes through
+# importlib by path (the same shape precondition-defer-recheck.py uses in
+# _load_sibling). A missing import must never break detection either: fall
+# back to None and leave the pre-fix behaviour intact.
+def _load_split_box_local():
+    """(callable) or None: precondition-defer-recheck.py's _split_box_local by path."""
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "precondition_defer_recheck_pdc",
+            str(SCRIPT_DIR / "precondition-defer-recheck.py"))
+        if spec is None or spec.loader is None:
+            return None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        fn = getattr(mod, "_split_box_local", None)
+        return fn if callable(fn) else None
+    except Exception:
+        return None
+
+
+_split_box_local = _load_split_box_local()
+
+
 def _tolerant_decode(source, raw):
     """-tolerant decode for the daemon aspirations_read body.
     Thin wrapper around _rt.tolerant_decode_aggregate (guard-383 contract:
@@ -382,6 +413,17 @@ def _precondition_status(goal):
     the reducer's deferrable battery under one shared 100 s budget, and the
     drifted goals' command probes were 94.9 of its 101.0 profiled seconds,
     which starved every lane queued behind it.
+
+    BOX-LOCAL SPLIT (g-115-16126): a predicate declaring `box_local: true` has a
+    verdict that depends on WHICH box evaluates it, so this box must not judge it
+    here — the split (precondition-defer-recheck.py _split_box_local, the SSOT)
+    sets them aside BEFORE evaluation. A goal whose only failing predicate is a
+    pin to another box then reads "ready" (the gate is merely stale), not
+    "still_unmet" (genuine drift). A goal whose structured preconditions are ALL
+    box-local reads "box_pinned": this box judged nothing, so the status is
+    neither genuine drift nor ready (the sibling sweep skips such a defer as
+    free-form — "nothing left to judge"). A genuine failure among the decidable
+    predicates outranks a set-aside pin and still reads "still_unmet".
     """
     pcs_raw = (goal.get("verification") or {}).get("preconditions") or []
     struct_pcs = [p for p in pcs_raw if isinstance(p, dict) and "type" in p]
@@ -389,13 +431,22 @@ def _precondition_status(goal):
         return "prose"
     if evaluate_all is None:
         return "uncheckable"
+    decidable = struct_pcs
+    if _split_box_local is not None:
+        decidable, set_aside = _split_box_local(struct_pcs)
+        if not decidable:
+            # Every structured precondition is box_local: this box's verdict
+            # depends on the pin, so judge nothing (vacuous-ready guard:
+            # evaluate_all([]) -> [] -> all([]) is True would read ready with
+            # nothing tested).
+            return "box_pinned"
     try:
-        results = evaluate_all(struct_pcs, mode="all", include_skippable=False)
+        results = evaluate_all(decidable, mode="all", include_skippable=False)
     except Exception:
         return "uncheckable"
     if not all(r.passed for r in results):
         return "still_unmet"
-    return "ready" if len(results) == len(struct_pcs) else "skipped_heavy"
+    return "ready" if len(results) == len(decidable) else "skipped_heavy"
 
 
 def _classify_drift(goal, now, min_hours_past=0.0, on_schedule_window_days=1):
@@ -539,7 +590,10 @@ def _build_investigate(entries):
         f"the defer_reason; pc=ready -> the gate is merely stale, clear the "
         f"defer; pc=still_unmet -> re-gate; pc=skipped_heavy -> a heavy probe "
         f"was not run here, so run it before clearing and re-gate if it "
-        f"fails. On a goal that carries resolves_by, store the wait on the "
+        f"fails; pc=box_pinned -> every structured precondition is box_local, "
+        f"so this box judged nothing: re-gate by judgment on the pin's own "
+        f"box, never clear on this box's verdict (g-115-16126). "
+        f"On a goal that carries resolves_by, store the wait on the "
         f"settling event or a genuine deadline -- NEVER set deferred_until "
         f"from resolves_by, which is the deadline and not the workable date "
         f"(guard-3208@ayoai-mind; the inverted-window sibling, "
@@ -606,7 +660,7 @@ def _file_investigate(aspiration_id, entries):
                     "defer-drift sweep: per-member dedup confirmed the "
                     "filed ids are UNCOVERED by every open audit; dup-gate "
                     "match is COMPLETED prior recurring audits (structural "
-                    "FP). g-115-11720")})
+                    "FP).")})
         except _rt.RtError as e2:
             return f"<add-goal-failed:{(e2.body or str(e2)).strip() or 'no detail'}>"
     if isinstance(result, dict):

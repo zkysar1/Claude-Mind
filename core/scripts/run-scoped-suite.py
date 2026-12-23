@@ -141,6 +141,17 @@ SOURCE_SUFFIXES = (".py", ".sh")
 # file name, which select() matches like any other file's ().
 HOOK_PREFIX = "core/githooks/"
 
+# Tree scanners (): tests that read the WHOLE test or script tree at
+# collection, not just a file the change touched. Name-reference selection can
+# never reach them, so a fast-tier PASS is silent about them. They are maintained
+# as a pytest.ini marker (pytest_marker = `tree_scanner`) rather than a name
+# heuristic, per the goal's proposal: one place the runner reads, and the marker
+# travels with the file to every consumer. The set is added to every selection
+# whose change set holds a source file under one of these roots, and the verdict
+# prints its count so a PASS says what it covered.
+TREE_SCANNER_MARKER = "tree_scanner"
+TREE_SCANNER_ROOTS = ("core/scripts/", "mind_api/src/", "core/tests/", "world/scripts/")
+
 # A process the OS refused to start (STATUS_DLL_INIT_FAILED): resource exhaustion,
 # which no test failure can forge. Equal to run-full-suite.py CONTENTION_MARKERS,
 # pinned by a test. Any marker in a red run's log voids the run (guard-1448,
@@ -195,6 +206,20 @@ def _is_source(path: str) -> bool:
     return path.startswith(HOOK_PREFIX) or (
         path.startswith(SOURCE_PREFIXES) and path.endswith(SOURCE_SUFFIXES)
         and "/tests/" not in path)
+
+
+def _find_tree_scanners(idx: dict[Path, str]) -> set[Path]:
+    """The tree-scanner set: tests carrying the `tree_scanner` pytest marker.
+
+    The marker is the maintained place the runner reads (g-306-811), not a name
+    heuristic — a name heuristic misses whole-tree readers the moment the corpus
+    grows, which is exactly the blind spot this closes. A test is a scanner when
+    its text carries `pytest.mark.tree_scanner` (or the equivalent
+    `pytestmark = [pytest.mark.tree_scanner]`); the declaration lives in the test
+    file, so the set travels with the file and needs no second list to keep in sync.
+    """
+    marker_re = re.compile(rf"pytest\.mark\.{TREE_SCANNER_MARKER}\b")
+    return {t for t, txt in idx.items() if marker_re.search(txt)}
 
 
 def _variants(changed: str) -> tuple[set[str], str]:
@@ -399,6 +424,16 @@ def main() -> int:
     for hits in per_file.values():
         selected |= hits
 
+    # Tree scanners (): a change to a source file under one of the
+    # scanner roots pulls in the whole-tree scanner set, because those tests read
+    # the entire tree and no name reference reaches them. They are ADDED to the
+    # selection (not merged into per_file), so the count below is what the change
+    # itself covered and the scanner count is reported separately.
+    scanners = _find_tree_scanners(idx)
+    scanner_root_hit = any(c.startswith(TREE_SCANNER_ROOTS) for c in changed)
+    if scanner_root_hit:
+        selected |= scanners
+
     result = {
         "verdict": None,
         "changed_files": changed,
@@ -409,6 +444,11 @@ def main() -> int:
         "selected_count": len(selected),
         "corpus_count": len(idx),          # population control beside every count
         "selected_share_pct": round(100.0 * len(selected) / len(idx), 2) if idx else 0.0,
+        # Tree scanners the change's selection ADDED (). 0 when no
+        # changed file sits under a scanner root. The verdict prints this count so
+        # a PASS says what it covered.
+        "tree_scanner_count": len(scanners) if scanner_root_hit else 0,
+        "tree_scanners": sorted(p.relative_to(PROJECT_ROOT).as_posix() for p in scanners),
         # Forward slashes on every OS (as_posix() is str() off Windows): the consumers compare these
         # paths with git's, and a Windows str() made every comparison miss (, ).
         "selected": sorted(p.relative_to(PROJECT_ROOT).as_posix() for p in selected),
@@ -733,6 +773,10 @@ def _emit(result: dict, as_json: bool, tail: str = "", verdict_printed: bool = F
     print(f"  changed: {result['changed_count']} file(s)  "
           f"selected: {result['selected_count']} of {result['corpus_count']} "
           f"({result['selected_share_pct']}% of corpus)")
+    if result.get("tree_scanner_count"):
+        print(f"  TREE-SCANNER SET: +{result['tree_scanner_count']} whole-tree scanner "
+              f"file(s) added to the selection (g-306-811): "
+              f"{', '.join(result.get('tree_scanners', []))}")
     if result.get("dropped_inputs"):
         print(f"  DROPPED before selection (not verified, not unmapped): "
               f"{', '.join(result['dropped_inputs'])}")

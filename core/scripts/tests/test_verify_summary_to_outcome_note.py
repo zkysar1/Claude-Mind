@@ -247,8 +247,10 @@ def test_summary_lands_on_the_goal_record(tmp_path):
         "expected exactly one outcome_note write; got "
         f"{len(notes)}. all calls: {calls}. stderr: {proc.stderr}")
     argv = notes[0]
-    assert argv[argv.index("outcome_note") + 1] == \
-        "verified: 3 findings, all reproduced", (
+    got = argv[argv.index("outcome_note") + 1]
+    # : the one-shot write trails a provenance marker, so the pin is
+    # the summary LEADING the record (unaltered), not byte-exact equality.
+    assert got.startswith("verified: 3 findings, all reproduced"), (
         f"outcome_note carried the wrong value: {argv}")
     assert GID in argv, f"the write targeted the wrong goal: {argv}"
 
@@ -348,11 +350,15 @@ def test_summary_file_survives_shell_metacharacters_verbatim(tmp_path):
     assert len(notes) == 1, f"expected one outcome_note write: {calls}"
     argv = notes[0]
     got = argv[argv.index("outcome_note") + 1]
-    # $(<file) strips trailing newlines; nothing else may differ.
-    assert got == HAZARD_PROSE.rstrip("\n"), (
+    # $(<file) strips trailing newlines; nothing else may differ from the lead
+    # text. : the one-shot write trails a provenance marker, so the
+    # verbatim contract is checked on the LEAD text (the marker is appended by
+    # the script, not by the shell, and is pinned separately).
+    expected = HAZARD_PROSE.rstrip("\n")
+    assert got.startswith(expected), (
         "prose was altered on the --summary-file path.\n"
-        f"  expected: {HAZARD_PROSE.rstrip(chr(10))!r}\n"
-        f"  got:      {got!r}")
+        f"  expected lead: {expected!r}\n"
+        f"  got:           {got!r}")
     for token in ("`git merge-base", "$SHA", "$(passed/total)", "$5"):
         assert token in got, f"{token!r} did not survive: {got!r}"
 

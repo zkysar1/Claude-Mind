@@ -47,4 +47,6 @@ fi
 # No tree lock is taken and none should be added: this tier is minutes, so the
 # tree-moved class that voids the full suite does not apply, and a lock here would
 # make it contend with the very peers it exists to stop blocking.
-exec python3 -u "$SCRIPT_DIR_NATIVE/run-scoped-suite.py" "$@"
+# Memory-capped on Linux+systemd (a runaway test dies at the cap instead of thrashing the box,
+# measured 2026-12-16); a plain exec everywhere else. See mem-capped.sh.
+exec bash "$SCRIPT_DIR/mem-capped.sh" -- python3 -u "$SCRIPT_DIR_NATIVE/run-scoped-suite.py" "$@"

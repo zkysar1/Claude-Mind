@@ -138,6 +138,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from _dt import parse_naive_iso  # noqa: E402
 import _rt  # noqa: E402
+import _lane_routing as _lr  # noqa: E402  shared breadcrumb + cooldown (item 329)
 
 # Terminal pipeline stages. `resolved` is the live holding area; records migrate
 # to `archived` as they age, so a resolved-only test is a SURVIVORSHIP FILTER
@@ -377,6 +378,15 @@ def _classify(goal, stage_index, now, self_agent, stage_conflicts=None):
     }
 
 
+def _describe(e, lane):
+    return ("Hypothesis-terminal sweep (0.5b.17): [%s] %s -> %s at stage %s "
+            "(claimed_by=%s, intended=%s) — routing to lane %s: theirs to close, never "
+            "ours (guard-1007). Detective-only: no goal was mutated. %s"
+            % (e.get("goal_id"), e.get("verdict"), e.get("hypothesis_id"),
+               e.get("hypothesis_stage"), e.get("claimed_by"), e.get("intended_agent"),
+               lane, e.get("title") or ""))
+
+
 def main():
     ap = argparse.ArgumentParser(
         description=("Surface OPEN goals whose backing hypothesis has already "
@@ -384,6 +394,7 @@ def main():
                      "never mutates."),
     )
     ap.add_argument("--output", choices=["json", "human"], default="json")
+    _lr.add_arguments(ap)
     args = ap.parse_args()
 
     now = dt.datetime.now()
@@ -474,6 +485,16 @@ def main():
         "degraded": degraded,
         "now": now.isoformat(timespec="seconds"),
     }
+    if args.post_routing:
+        # Ownership is `claimed_by` before `intended_agent`, as `_classify` reads
+        # it: a hit not in this agent's lane gets a breadcrumb, never a close.
+        result.update(_lr.route_hits(
+            buckets["hypothesis_terminal"] + buckets["hypothesis_dangling"],
+            lane="hypothesis-terminal", owner_of=_lr.owner_of_goal,
+            describe=_describe, self_agent=self_agent, now=now,
+            cooldown_hours=args.cooldown_hours, post=True,
+            board_log_path=args.board_routing_log, no_board=args.no_board,
+            who="hypothesis-terminal-goal-check"))
 
     if args.output == "human":
         print("scanned=%d with_hypothesis=%d terminal=%d dangling=%d%s"
@@ -515,6 +536,8 @@ def main():
                           "before closing; the hypothesis may settle only part "
                           "of it" % why)
                 print("      %s" % e["title"])
+        if args.post_routing:
+            print("  %s" % _lr.summary(result))
         if degraded:
             print("  DEGRADED: pipeline_read_failed=%s goal_read_failed=%s "
                   "— counts above are a FLOOR, not a measurement"

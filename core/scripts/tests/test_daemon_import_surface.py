@@ -46,6 +46,12 @@ from pathlib import Path
 
 import pytest
 
+# Whole-tree scanner (): this test recomputes the daemon import surface
+# from the WHOLE source tree, so name-reference selection can never reach it.
+# Declared here so run-scoped-suite adds it to any selection touching a source
+# file. The marker only adds it to the selection; it does not skip anything.
+pytestmark = pytest.mark.tree_scanner
+
 ROOT = Path(__file__).resolve().parents[3]
 SCRIPTS = ROOT / "core" / "scripts"
 SRC = ROOT / "mind_api" / "src"

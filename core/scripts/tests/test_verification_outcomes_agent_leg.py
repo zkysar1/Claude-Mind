@@ -12,7 +12,7 @@ the field is OPTIONAL (absent -> no change, backward compatible) and when
 present MUST be a list -- a scalar/dict/int raises a clean ValueError naming
 the field, identical to the existing verification.outcomes contract. The
 companion verify-handler branch lives in
-.claude/skills/aspirations-verify/SKILL.md ("Collaborative Goal Agent-Leg
+core/config/verify-agent-leg-digest.md, loaded from .claude/skills/aspirations-verify/SKILL.md ("Collaborative Goal Agent-Leg
 Terminal State").
 """
 

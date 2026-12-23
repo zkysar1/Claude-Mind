@@ -107,6 +107,7 @@ def _cli_judge_from_env():
 class _FakePaths:
     def __init__(self, meta):
         self.meta = meta
+        self.world = meta.parent / "world"  # same dir _run_cli hands the CLI
         self.project_root = REPO_ROOT
 
 
@@ -230,6 +231,31 @@ class TestReadByteCompat:
         from mind_api.src.meta import skill_evaluate
         self._check(tmp_path, ["underperforming", "--threshold", "0.3"],
                     skill_evaluate.underperforming, {"threshold": "0.3"})
+
+    def test_underperforming_marks_forged_skills(self, tmp_path):
+        # evolve Step 9.5 chooses retire/improve vs a base-skill alert from
+        # `forged`; both paths read world/forged-skills.yaml for it.
+        from mind_api.src.meta import skill_evaluate
+        world = tmp_path / "world"
+        world.mkdir()
+        names = [n for n in _SEED["skills"]]
+        (world / "forged-skills.yaml").write_text(
+            yaml.dump({"skills": {names[0]: {"triggers": ["x"]}}}), encoding="utf-8")
+        meta = _seed_meta(tmp_path, data=_SEED)
+        cli = _run_cli(meta, ["underperforming", "--threshold", "1.1"]).stdout
+        resp = skill_evaluate.underperforming(_FakeCtx(meta, query={"threshold": "1.1"}))
+        assert resp.body.decode("utf-8") == cli
+        flags = {r["skill"]: r["forged"] for r in json.loads(cli)}
+        assert flags[names[0]] is True
+        assert set(flags) == set(names) and not any(
+            flags[n] for n in names[1:])
+
+    def test_underperforming_no_registry_means_no_forged(self, tmp_path):
+        from mind_api.src.meta import skill_evaluate
+        meta = _seed_meta(tmp_path, data=_SEED)
+        resp = skill_evaluate.underperforming(_FakeCtx(meta, query={"threshold": "1.1"}))
+        recs = json.loads(resp.body.decode("utf-8"))
+        assert recs and all(r["forged"] is False for r in recs)
 
 
 # ---------------------------------------------------------------------------

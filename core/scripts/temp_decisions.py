@@ -68,6 +68,10 @@ CLI (run through temp-decisions.sh so _paths.sh resolves python3)
                                                             what still needs review
   bulk-junk [--dry-run] [--age-min N]                       principle 4
   decide                                                    JSON records on stdin
+  move      ITEM [--into FOLDER] [--by WHO]                 drain Phase 5: a recorded encode/promote
+                                                            into drained/ (archive into FOLDER), never
+                                                            overwriting; an identical twin records a
+                                                            discard, a different one takes a dated name
   deletable                                                 kind<TAB>name per line, for the purge
   log-deleted --lane L [--why W]                            kind<TAB>name on stdin, after deletion
   show      [--item N] [--deleted] [--since D] [--limit N] [--json]
@@ -751,18 +755,26 @@ def cmd_decide(temp_dir, args):
     except (ValueError, UnicodeDecodeError) as exc:
         print(json.dumps({"recorded": 0, "errors": [f"stdin is not UTF-8 JSON: {exc}"]}))
         return 1
+    rc, result = record_decisions(temp_dir, records, args.by)
+    print(json.dumps(result, indent=1) if rc != 3 else json.dumps(result))
+    return rc
+
+
+def record_decisions(temp_dir, records, by=None):
+    """(rc, result) for a batch of decision records: rc 0 recorded, 1 refused
+    (nothing written), 3 the tracked set is unknown. Shared by `decide` and by
+    `move`, which records the discard of a temp copy identical to its drained/ twin."""
     tracked = tracked_names(temp_dir)
     if tracked is None:
-        print(json.dumps({"recorded": 0, "errors": [
-            "git could not say which temp files are tracked; nothing recorded, retry"]}))
-        return 3
+        return 3, {"recorded": 0, "errors": [
+            "git could not say which temp files are tracked; nothing recorded, retry"]}
     # Every lookup from a decision starts at scan() (deletable, build_pending, pressure), so a
     # row applies only under a name scan() returns. A filesystem that ignores case or trailing
     # dots and spaces opens other spellings; recording one would report success and never apply.
     entries = {n: (k, p) for n, k, p in scan(temp_dir)[0]}
     cited, cited_done = None, False
     errors, rows, seen = [], [], set()
-    ts, host, by = _now_ts(), _host(), args.by or AGENT_NAME or "unknown"
+    ts, host, by = _now_ts(), _host(), by or AGENT_NAME or "unknown"
     for i, rec in enumerate(records):
         if not isinstance(rec, dict):
             errors.append(f"record {i}: not an object")
@@ -820,12 +832,118 @@ def cmd_decide(temp_dir, args):
         row["host"] = host
         rows.append(row)
     if errors:
-        print(json.dumps({"recorded": 0, "errors": errors}, indent=1))
-        return 1
+        return 1, {"recorded": 0, "errors": errors}
     append_rows(temp_dir, rows)
-    print(json.dumps({"recorded": len(rows),
-                      "items": [{"item": r["item"], "decision": r["decision"]} for r in rows]},
-                     indent=1))
+    return 0, {"recorded": len(rows),
+               "items": [{"item": r["item"], "decision": r["decision"]} for r in rows]}
+
+
+def _same_content(a, b, kind):
+    """True when two files, or two folders, hold the same bytes under the same
+    relative names. A folder's fingerprint mixes in mtimes, so it cannot say this."""
+    if kind == "file":
+        return b.is_file() and not b.is_symlink() and file_sha256(a) == file_sha256(b)
+    if not b.is_dir() or b.is_symlink():
+        return False
+
+    def listing(root):
+        out = {}
+        for r, dirs, names in os.walk(root, followlinks=False):
+            for n in names:
+                fp = Path(r) / n
+                out[fp.relative_to(root).as_posix()] = fp
+        return out
+    la, lb = listing(a), listing(b)
+    return la.keys() == lb.keys() and all(file_sha256(la[k]) == file_sha256(lb[k]) for k in la)
+
+
+def _dated_name(name, now=None):
+    """drained/<stem>-<YYYYMMDDTHHMMSS><suffix>: the name for a different copy."""
+    p = Path(name)
+    stamp = (now or datetime.now(timezone.utc)).strftime("%Y%m%dT%H%M%S")
+    return f"{p.stem}-{stamp}{p.suffix}" if p.suffix and p.stem else f"{name}-{stamp}"
+
+
+def _move_no_clobber(src, dst, kind):
+    """Move src to dst only if dst does not exist; False when it does. A file
+    goes by link + unlink, which fails on an existing dst instead of replacing
+    it (a bare mv would overwrite, guard-1032)."""
+    if kind == "file":
+        try:
+            os.link(src, dst)
+        except FileExistsError:
+            return False
+        except OSError:
+            if os.path.lexists(dst):
+                return False
+            os.rename(src, dst)
+            return True
+        os.unlink(src)
+        return True
+    if os.path.lexists(dst):
+        return False
+    os.rename(src, dst)
+    return True
+
+
+def cmd_move(temp_dir, args):
+    """Phase 5 of /drain-temp for one item: move a recorded encode or promote
+    into drained/, or a recorded archive into temp/<slug>/, without ever
+    overwriting. When the destination name is taken: identical content records
+    the temp copy as a `discard` (the purge then removes it); different content
+    moves under a dated name. Exit 0 done, 1 refused (nothing moved)."""
+    name = args.item
+    out = {"item": name}
+
+    def refuse(why):
+        out.update(result="refused", why=why)
+        print(json.dumps(out, indent=1))
+        return 1
+    if not valid_item_name(name):
+        return refuse("not a top-level name in temp/ (no '/', no dotfile, not drained/ or scratch/)")
+    entries = {n: (k, p) for n, k, p in scan(temp_dir)[0]}
+    if name not in entries:
+        return refuse(f"not found in {temp_dir}")
+    kind, path = entries[name]
+    wanted = ("archive",) if args.into else ("encode", "promote")
+    row = current_decisions(read_ledger(temp_dir)[0]).get(name)
+    try:
+        fp = stats(path, kind)[0]
+    except OSError as exc:
+        return refuse(f"unreadable ({exc})")
+    if not row or row.get("decision") not in wanted:
+        return refuse(f"no {' or '.join(wanted)} decision in force (found: "
+                      f"{row.get('decision') if row else 'none'}); do the work and record it first")
+    if row.get("fp") != fp:
+        return refuse("changed since its decision was recorded; review it again")
+    if args.into:
+        if not valid_item_name(args.into) or args.into == name:
+            return refuse("--into must be a plain folder name in temp/, other than the item")
+        folder = temp_dir / args.into
+        if folder.exists() and (folder.is_symlink() or not folder.is_dir()):
+            return refuse(f"temp/{args.into} exists and is not a folder")
+        rel = args.into
+    else:
+        folder, rel = temp_dir / "drained", "drained"
+    folder.mkdir(exist_ok=True)
+    dst = folder / name
+    if _move_no_clobber(path, dst, kind):
+        out.update(result="moved", where=f"temp/{rel}/{name}")
+    elif _same_content(path, dst, kind):
+        rc, rec = record_decisions(temp_dir, [{"item": name, "decision": "discard",
+                                               "why": f"identical to {rel}/{name}"}], args.by)
+        out.update(result="identical, discard recorded" if rc == 0 else "identical, discard refused",
+                   where=f"temp/{rel}/{name}", record=rec)
+        if rc != 0:
+            print(json.dumps(out, indent=1))
+            return 1
+    else:
+        dated = folder / _dated_name(name)
+        if not _move_no_clobber(path, dated, kind):
+            return refuse(f"both {rel}/{name} and {rel}/{dated.name} exist; retry in a second")
+        out.update(result="moved under a dated name (a different copy holds the name)",
+                   where=f"temp/{rel}/{dated.name}")
+    print(json.dumps(out, indent=1))
     return 0
 
 
@@ -1084,6 +1202,11 @@ def main(argv=None):
     p = sub.add_parser("decide")
     p.add_argument("--by", help="who decided (default: the bound agent)")
     sub.add_parser("deletable")
+    p = sub.add_parser("move", help="move a recorded encode/promote into drained/ (or an archive "
+                                    "into --into <folder>) without overwriting")
+    p.add_argument("item")
+    p.add_argument("--into", help="an archive's folder in temp/ (default: drained/)")
+    p.add_argument("--by", help="who decided (default: the bound agent)")
     p = sub.add_parser("log-deleted")
     p.add_argument("--lane", required=True, choices=("decided", "drained-gc", "migration"))
     p.add_argument("--why")
@@ -1115,7 +1238,7 @@ def main(argv=None):
         print(f"temp_decisions: {temp_dir} does not exist", file=sys.stderr)
         return 2
     handler = {"pending": cmd_pending, "bulk-junk": cmd_bulk_junk, "decide": cmd_decide,
-               "deletable": cmd_deletable, "log-deleted": cmd_log_deleted,
+               "deletable": cmd_deletable, "move": cmd_move, "log-deleted": cmd_log_deleted,
                "show": cmd_show, "pressure": cmd_pressure}[args.cmd]
     return handler(temp_dir, args)
 

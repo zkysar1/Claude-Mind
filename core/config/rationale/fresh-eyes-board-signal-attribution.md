@@ -270,6 +270,149 @@ vs 7 qualified, and all 7 named a peer deployment — so this form is
 rare-but-live today, and the convention actively recommends it.
 Canonical implementation: `peer_surface.routing_tag_targets_agent`.
 
+## Moved from Phase 2.3b (2026-12-22)
+
+Moved word for word from `.claude/skills/fresh-eyes-review/SKILL.md` Phase 2.3b
+when `board-signal-classify.py --with-text` started returning the texts the model
+judges (LLM-reduction item 433), so the step no longer reads the raw 30-day
+findings board. The skill keeps each rule that decides an action; the classifier
+applies (a-pre) and (a0). Each block below is the text as it stood at `main`
+955722b252, indentation kept.
+
+### The raw read, its record shape and the `--since 30d` note
+
+```text
+Bash: board-read.sh --channel findings --since 30d --unread-only --json
+  → RECORD SHAPE (measured 2026-08-01, bravo N=20). Output is JSONL — one
+    object per LINE, not a JSON array; `json.load` on the whole stream raises
+    "Extra data". Keys are exactly:
+    `author, channel, id, reply_to, session_id, tags, text, timestamp, type`.
+    **The body field is `text`.** Every rule below says "whose text opens with"
+    and none names the key, so an implementation reading `content` / `body` /
+    `message` gets `""` for every record — `(a-pre)`, the most consequential
+    filter in this step, then matches NOTHING and drops silently out of the
+    pipeline. Measured same corpus, same run, only the key differing: **0 receipts
+    dropped on the wrong key, 28 on `text`.** No error and no empty result to
+    notice; the count just comes back inflated by 28, which forces a false
+    `act_later` forever.
+  → **THE `--since 30d` ABOVE FILTERS: read the row set as the last 30 days.**
+    Corrected 2026-11-23 (g-115-9651): this step used to call it "A NO-OP"; a
+    date-only value now fails loudly (`invalid_param`) instead of returning 0. The
+    measurements and the old text: core/config/rationale/fresh-eyes-board-signal-attribution.md
+    § "The `--since 30d` window".
+```
+
+### (a-pre) — the cadence-receipt predicate and its history
+
+```text
+      (a-pre) **CADENCE-RECEIPT EXCLUSION — runs FIRST, before any tag or author
+           test, and applies REGARDLESS of author.** Drop any finding whose text
+           opens with this ritual's own post shape: `Fresh-eyes <n>-><n>`,
+           `Fresh-eyes N=<k>`, `sq-012 TENTATIVE`, or a bare `N=<k>` series-point
+           line. Phase 8 REQUIRES every fire to post a status tagged
+           `self_evolution` + the author's own name, so these are mandated
+           receipts, not signals.
+           **MATCH THESE CASE-INSENSITIVELY, AND MATCH THE `-review`/`-code`/
+           `-tree`/`-program` SUFFIXED FORMS TOO — the literals above are written
+           in one casing and the fleet writes at least thirteen.**
+           **THE SUFFIX IS OPTIONAL — ANCHOR ON THE OPENING TOKEN, NOT ON A
+           SUFFIXED FORM.** Copyable predicate, IGNORECASE, matched against the
+           START of `text`:
+           `^\s*(?:⚠\s*)?(?:fresh[- ]eyes\b|sq-012\s+tentative\b|n=\d+\b|correction\b[^\n]{0,80}?(?:fresh[- ]eyes|n=\d+))`.
+           **The `correction…` alternative and the leading `⚠` are LOAD-BEARING —
+           a CORRECTION to a ritual post is a second receipt for the same fire.**
+           The shapes above all describe a ritual post's OPENING token, so a
+           correction that opens "CORRECTION to my own Fresh-eyes N=57 post …"
+           matches none of them and survives as a signal — the ritual then reads
+           its own erratum as external change-pressure, one extra count per
+           corrected fire.
+           A substantive non-ritual correction still SURVIVES — the
+           `[^\n]{0,80}?` leash requires the opening clause to NAME the ritual,
+           which is what keeps this a receipt filter and not a correction filter.
+           **Do NOT build the suffix INTO the pattern** — the bare shapes carry
+           none, so a suffix-requiring regex misses most of this block's
+           population (~12%: rationale file, § "Measured evidence").
+           **Why this shape test sits ABOVE (a0):** (a0) short-circuits on the
+           agent tag, and a receipt's tag is the AUTHOR'S OWN name — so for
+           exactly the agent that posted them this is the ONLY test that can
+           reach them, and the ritual reads its own output as input, converging
+           on a permanent act_later. A case miss here is therefore never
+           harmless. A genuine own-authored FOLLOWUP still counts.
+           Owned by `g-115-4087`. **FOUR dated measurements back every claim in
+           this block — the casing census, the suffix-vs-anchored comparison, the
+           correction-receipt widening with its negative control, and the
+           reproduction-by-the-fix — relocated VERBATIM (nothing deleted) to
+           core/config/rationale/fresh-eyes-board-signal-attribution.md
+           § "Measured evidence for the (a-pre) receipt filter". Read them before
+           weakening, re-deriving, or "simplifying" any part of the predicate.**
+```
+
+### (a0) — the tag-form rules
+
+```text
+      (a0) tags carry ANY agent name → that tag DECIDES. MIND_AGENT among them
+           → directed. Another agent's name and not MIND_AGENT → it is THAT
+           agent's own signal → EXCLUDE, and do not consult the text at all.
+           **MATCH ALL THREE TAG FORMS — bare (`alpha`), `agent:<name>`, and
+           @env-QUALIFIED (`<name>@<env-id>`) — by CALLING the canonical
+           predicate, never by re-deriving one: `peer_surface.routing_tag_targets_agent`
+           (g-115-4188).** A form the predicate misses falls through to (a1)/(b),
+           the loose prose branch guard-1877 exists to keep tagged posts OUT of,
+           and does so INVISIBLY. On the qualified form the env component carries
+           real meaning: `<name>@<other env-id>` is a PEER DEPLOYMENT's same-named
+           agent, neither MIND_AGENT nor a local partner, so never compare only
+           the text before the `@` (guard-2860). Measurements for all three forms:
+           the rationale file, § "Why all three tag forms must be matched".
+```
+
+### The subject-test fixtures pointer and the fourth near-miss
+
+```text
+           **THE THREE REGRESSION FIXTURES — live board records, two scoring 0 and
+           one still scoring 1 — are in the rationale file, § "The subject test
+           and its three fixtures". Read them before narrowing this predicate:**
+           two share a tag SHAPE and have OPPOSITE verdicts, so no tag-count rule
+           can work.
+           Fourth near-miss in this one step; the first three each patched a
+           PREDICATE, and this one patches what (a0) is allowed to CONCLUDE.
+```
+
+### (b) — the post-SHAPE test
+
+```text
+          **AND THE AUTHOR-NAMES-ITSELF TEST IS NOT SUFFICIENT — add a
+          post-SHAPE test.** The rule above asks whether the TEXT names the
+          author's own goal/purpose, but a partner's routine cadence post
+          carries its authorship in the `author` FIELD and never restates it
+          in prose, so it slips (b) while being purely about that partner.
+          Measured 2026-07-31 (echo N=18, 28 self_evolution/self-drift findings
+          in 30d): the filter kept 5 as directed-at-echo — 4 echo-authored
+          (correct, per the paragraph above) and 1 foxtrot post opening
+          "Fresh-eyes 7192→7220 … Series point 4 appended", a self-signal about
+          FOXTROT. Honest partner-authored count: ZERO. So ALSO exclude when
+          `author != MIND_AGENT` AND the text opens with this ritual's own
+          post shape (`Fresh-eyes <n>-><n>`, `sq-012 TENTATIVE`, or a
+          `N=<k>` series-point line) — those are the AUTHOR's cadence record,
+          regardless of whose names appear in their comparison tables. Third
+          near-miss in this one step (guard-1877 family, after the (a0)
+          tag-form hole fixed at N=15): each one inflates
+          self_evolution_signals_count in the direction that forces act_later
+          forever.
+```
+
+### THE ORDER IS LOAD-BEARING
+
+```text
+  # ⚠ THE ORDER IS LOAD-BEARING. Unordered, the prose-mention disjunct matched
+  # essentially EVERY peer cadence post (alpha: kept 10 of 18, honest count 0;
+  # bravo, next day, different agent: 15 of 29, honest 1), and a partner's
+  # untagged sq-012 flipped zeta's verdict to a FALSE act_later. Both inflate
+  # self_evolution_signals_count toward a permanent act_later, and both GROW
+  # with every new comparison table. guard-1877 (order), g-115-2922 (authorship).
+  # Rationale (WHY the order is explicit + both regression traces):
+  #   core/config/rationale/fresh-eyes-board-signal-attribution.md
+```
+
 ## Cross-references
 
 - guard-1877 — tags decide before prose; the order is load-bearing

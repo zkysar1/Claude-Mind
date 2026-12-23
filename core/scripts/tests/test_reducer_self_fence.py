@@ -137,6 +137,7 @@ def test_config_invariant_stepdown_precedes_takeover():
     start. Before g-306-225 T_stepdown was effectively infinity against a finite
     T_takeover — exactly inverted from safe.
     """
+    pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
     from owncloud_backend import DEFAULT_RUNNER_STALE_SECONDS
     cfg = SCRIPTS.parent / "config" / "aspirations.yaml"
     stepdown = load_stepdown_seconds(cfg)
@@ -177,6 +178,7 @@ def test_stepdown_matches_the_heartbeat_tick_escalation_threshold():
     from that, a reader has two different numbers to reconcile and the stderr
     banner stops meaning "you are about to stand down".
     """
+    pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
     from owncloud_backend import DEFAULT_RUNNER_STALE_SECONDS
     stepdown = load_stepdown_seconds(SCRIPTS.parent / "config" / "aspirations.yaml")
     assert stepdown == DEFAULT_RUNNER_STALE_SECONDS // 2, (
@@ -860,6 +862,7 @@ def test_read_own_token_fp_matches_the_fingerprint_ssot(tmp_path):
     """guard-920 join: the digest is computed locally (importing owncloud_backend
     would drag boto3 into a per-tick fence), so it must be pinned equal to the
     SSOT or the comparison is meaningless."""
+    pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
     from owncloud_backend import runner_token_fingerprint
     p = tmp_path / "runner-token"
     p.write_text("a-uuid4-like-value\n", encoding="utf-8")
@@ -870,6 +873,7 @@ def test_read_own_token_fp_strips_whitespace_the_way_runner_claim_does(tmp_path)
     """runner-claim.sh sends `tr -d '[:space:]'` — ALL whitespace, not just the
     ends. The two digests must agree byte-for-byte, so the normalization is part
     of the contract."""
+    pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
     from owncloud_backend import runner_token_fingerprint
     p = tmp_path / "runner-token"
     p.write_text("  a-uuid4\n like-value \r\n", encoding="utf-8")

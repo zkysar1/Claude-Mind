@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # IRREDUCIBLY LOCAL -- per-Bash-call latency budget / hook / session-state critical path. Keep local: never add MCP or remote-service indirection here (a localhost daemon hop, where already present, is the maximum).
 # Entry sentinel for hook-fire-audit — FIRST executable line, bash-builtin only.
-{ _HF_DIR="${BASH_SOURCE[0]%/*}/../.." ; mkdir -p "$_HF_DIR/core/logs/hook-fires" 2>/dev/null && : > "$_HF_DIR/core/logs/hook-fires/evolution-prepare-hook" 2>/dev/null ; unset _HF_DIR ; } 2>/dev/null || true
+{ _HF_DIR="${BASH_SOURCE[0]%/*}/../.." ; [[ -n ${PYTEST_CURRENT_TEST-} ]] || { mkdir -p "$_HF_DIR/core/logs/hook-fires" 2>/dev/null && : > "$_HF_DIR/core/logs/hook-fires/evolution-prepare-hook" 2>/dev/null ; } ; unset _HF_DIR ; } 2>/dev/null || true
 
 # PreToolUse[Write|Edit|MultiEdit] hook — Phase a of D1 (3-phase write path).
 #

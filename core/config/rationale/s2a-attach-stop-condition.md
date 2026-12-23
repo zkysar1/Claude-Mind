@@ -1,6 +1,7 @@
 # Rationale: The S2a Attach Stop-Condition
 
-Referenced from `.claude/skills/aspirations-strategic-scan/SKILL.md` Phase S2 (the S2a attach step).
+Referenced from `core/config/strategic-scan-owned-signals.md` § S2a (the S2a attach step), which
+`.claude/skills/aspirations-strategic-scan/SKILL.md` Phase S2 reads.
 Explains why the attach step carries a mechanical read-before-append gate rather
 than the judgment call ("differs materially") it replaced.
 
@@ -48,5 +49,6 @@ appends each skipped that read.
 - `guard-2034` — a periodic ritual must count its own prior outputs
 - `guard-1984` — a guardrail cannot outvote the instrument it guards
 - `rb-5818` — stale-by-construction queue entries
-- `.claude/skills/aspirations-strategic-scan/SKILL.md` Phase S2 — the consumer
+- `core/config/strategic-scan-owned-signals.md` § S2a — the consumer, read from
+  `.claude/skills/aspirations-strategic-scan/SKILL.md` Phase S2
 - `world/readings/strategic-scan-readings.md` — where a reproduction row belongs

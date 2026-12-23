@@ -154,6 +154,23 @@ def is_landed_mode(mode: Optional[str]) -> bool:
     return (mode or "").strip() in LANDED_MODES
 
 
+def binding_mode_in(session_dir: Path) -> Optional[str]:
+    """The `mode:` in this per-session dir's binding.yaml, else None. Fail-open.
+
+    A line scan rather than _parse_yaml_min: _shared_tick runs this on every tool
+    call, and session-binding-write.py writes `mode:` on its own line.
+    """
+    try:
+        text = (session_dir / _BINDING_FILENAME).read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return None
+    for line in text.splitlines():
+        if line.startswith("mode:"):
+            tokens = line[len("mode:"):].split()
+            return (tokens[0].strip("'\"") if tokens else "") or None
+    return None
+
+
 def landed_mode_in(session_dir: Path) -> Optional[str]:
     """The landed mode of the session whose per-session dir this is, else None.
 
@@ -163,22 +180,15 @@ def landed_mode_in(session_dir: Path) -> Optional[str]:
     session.py and session-mode-get.sh (mode; the .sh mirrors this by hand),
     postcompact-restore.py (banner).
 
-    A line scan rather than _parse_yaml_min: _shared_tick runs this on every tool
-    call of a Body, and session-binding-write.py writes `mode:` on its own line.
     Fail-open: any error answers None, the pre-landing behaviour.
     """
     try:
         if not (session_dir / "working-memory.yaml").is_file():
             return None
-        text = (session_dir / _BINDING_FILENAME).read_text(encoding="utf-8")
     except (OSError, ValueError):
         return None
-    for line in text.splitlines():
-        if line.startswith("mode:"):
-            tokens = line[len("mode:"):].split()
-            mode = tokens[0].strip("'\"") if tokens else ""
-            return mode if is_landed_mode(mode) else None
-    return None
+    mode = binding_mode_in(session_dir)
+    return mode if is_landed_mode(mode) else None
 
 
 def landed_mode(project_root: Path, agent: str, sid: str) -> Optional[str]:

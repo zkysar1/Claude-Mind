@@ -10,8 +10,8 @@ rewritten (guard-7946).
 
 Called by reasoning-bank-add.sh, guardrails-add.sh and aspirations-add-goal.sh with the record
 on stdin, and by aspirations-update-goal.sh with --label when the field is category. It sees
-what the caller wrote. A goal filed with no category gets one from the daemon afterwards; that
-label is not seen here, and the call is logged as no-label.
+what the caller wrote. A goal filed with no category is stored as uncategorized; the call is
+logged as no-label.
 
 ALWAYS exits 0. Every call that was asked about a record lands one row in the gate ledger under
 GATE_ID, the silent ones too, so the share of writes it speaks on can be read: noop = nothing
@@ -164,7 +164,7 @@ def main(argv=None) -> int:
                 return 0
             label = record.get("category")
             if store == "goals" and label == "uncategorized":
-                label = None  # the daemon assigns one, as it does when there is none
+                label = None  # nobody named one, as when the field is absent
         world = args.world_dir
         if world is None:
             try:

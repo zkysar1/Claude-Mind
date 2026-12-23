@@ -17,6 +17,7 @@
 #   --propagate KEY
 #   --reconcile-capabilities
 #   --reparent NODE NEW_PARENT
+#   --rename NODE NEW_KEY       (daemon-only: tree.py has no --rename)
 #   --record-maintenance        (+--backlog-mode +--stop-mode +--with-run-record
 #                                with run-record JSON on stdin)
 #
@@ -55,6 +56,7 @@ tree-update.sh — daemon-aware dispatcher for tree WRITE ops.
   --propagate KEY
   --reconcile-capabilities
   --reparent NODE NEW_PARENT
+  --rename NODE NEW_KEY           change a node key; its file_moves feed world-move.sh
   --record-maintenance            [+--backlog-mode +--stop-mode]
                                   [+--with-run-record: run-record JSON on STDIN]
 
@@ -109,6 +111,10 @@ while [[ $# -gt 0 ]]; do
             shift;;
         --reparent)
             OP=reparent
+            BODY_ARGS=("${2-}" "${3-}")
+            shift $(( $# >= 3 ? 3 : $# ));;
+        --rename)
+            OP=rename
             BODY_ARGS=("${2-}" "${3-}")
             shift $(( $# >= 3 ? 3 : $# ));;
         --record-maintenance)
@@ -166,7 +172,7 @@ case "$OP" in
         if [ -z "${BODY_ARGS[0]-}" ]; then
             echo "Error: --$OP requires its key argument." >&2; exit 1
         fi;;
-    remove-child|increment|reparent)
+    remove-child|increment|reparent|rename)
         if [ -z "${BODY_ARGS[0]-}" ] || [ -z "${BODY_ARGS[1]-}" ]; then
             echo "Error: --$OP requires two arguments." >&2; exit 1
         fi;;
@@ -280,6 +286,8 @@ elif op == "reconcile-capabilities":
     pass
 elif op == "reparent":
     body["key"], body["new_parent"] = a[0], a[1]
+elif op == "rename":
+    body["key"], body["new_key"] = a[0], a[1]
 elif op == "record-maintenance":
     body["backlog_mode"] = os.environ.get("TU_BACKLOG") == "true"
     body["stop_mode"] = os.environ.get("TU_STOP") == "true"
@@ -339,7 +347,9 @@ elif op == "reconcile-capabilities":
                       "total_nodes": resp.get("total_nodes", 0),
                       "changes": resp.get("changes", [])},
                      indent=2, ensure_ascii=False))
-elif op == "reparent":
+elif op in ("reparent", "rename"):
+    # rename has no CLI twin: its response (old_key, new_key, parent, file_moves)
+    # is printed the same way, minus ok and op.
     # CLI result key order = reparented, old_parent, new_parent, new_depth,
     # file_moves, old_chain_propagation, new_chain_propagation. The daemon
     # returns those in the SAME order after ok/op (dropped here).

@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -166,6 +167,21 @@ def test_agent_file_fallback_gates_bindingless_autonomous(tmp_path):
     b.write_text("agent: tau\nsession_id: %s\n" % sid, encoding="utf-8")
     r = _run_env(sid, env)
     assert _owner_prompt_notice(r)
+
+
+def test_a_memo_that_names_no_agent_is_not_heard(tmp_path):
+    """A binding-less session is known only by its resolved-agent memo. A name there with no
+    agents/<name>/local-paths.conf is a torn or stale memo and is ignored (g-378-18880); the agent's
+    own name is still heard (positive control)."""
+    sid = "hook-test-sid-0007"
+    env = _binding_tree(tmp_path, sid, "assistant", "assistant")
+    shutil.rmtree(tmp_path / "agents" / "tau" / "sessions" / sid)
+    memo = tmp_path / "core" / "logs" / "bash-inject-resolved" / sid
+    memo.parent.mkdir(parents=True)
+    memo.write_text("tauu", encoding="utf-8")
+    assert _run_env(sid, env).stdout.strip() == ""
+    memo.write_text("tau", encoding="utf-8")
+    assert json.loads(_run_env(sid, env).stdout) == {"dryrun": True, "agent": "tau", "mode": "assistant"}
 
 
 def test_the_pre_fix_user_input_key_is_still_heard(tmp_path):
@@ -491,3 +507,19 @@ def test_unusable_retrieval_output_is_named_in_the_notice(tmp_path):
         assert ctx.startswith("[auto-retrieval pre-pass] DID NOT COMPLETE"), ctx
         assert "(%s after " % why in ctx, ctx
     assert [x["fail"] for x in _fire_records(tmp_path)] == [c[2] for c in cases]
+
+
+def test_every_id_expander_the_header_names_parses_id():
+    """The header tells the reader how to expand an id it lists, and the assistant mode contract
+    repeats the pointer. Each `<script>.sh --id` named there must be a script beside this hook that
+    parses --id: both named `retrieve.sh --id` from the hook's first commit (f7409aa3a0) until
+    2026-12-20, and retrieve.sh has no --id, so following them ended in
+    'Error: --category is required.'"""
+    texts = (SCRIPT.read_text(encoding="utf-8"),
+             (SCRIPT.parent.parent / "config" / "modes" / "assistant.md").read_text(encoding="utf-8"))
+    named = sorted({n for t in texts for n in re.findall(r"([\w-]+\.sh) --id\b", t)})
+    assert named, "no `<script>.sh --id` pointer found: the pattern no longer reads the header"
+    for name in named:
+        src = SCRIPT.parent / name
+        assert src.is_file(), name
+        assert "--id" in src.read_text(encoding="utf-8"), "%s does not parse --id" % name

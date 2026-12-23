@@ -31,7 +31,7 @@ goal_templates:
       preconditions: []              # what must be true before execution
     achievedCount: 0
     priority: MEDIUM                 # HIGH, MEDIUM, LOW
-    category: null                    # Tree category for retrieval — set via category-suggest.sh
+    category: null                    # Subject label, for retrieval and routing. None given: stored as "uncategorized"
     deferred_until: null              # ISO 8601 timestamp — goal skipped in COLLECT until this time
     defer_reason: null                # Why deferred — non-null value filters goal from selection
     review_requested: null            # ISO 8601 timestamp — set when code-change goal completes, needs peer review
@@ -60,8 +60,8 @@ goal_templates:
     skill: "/review-hypotheses --hypothesis {hypothesis_id}"
     hypothesis_id: "{YYYY-MM-DD}_{slug}"  # links to pipeline backing file
     horizon: short                   # session | short | long (micro stays in working memory)
-    resolves_no_earlier_than: null    # session: null, short: +12h, long: +24h
-    resolves_by: null                # session: session_end, short: +7d, long: +90d
+    resolves_no_earlier_than: null    # default: meta/cognitive-horizons.yaml re_probe_window_hours (session: null)
+    resolves_by: null                # default: hypothesis_resolves_by_days below (session: session_end)
     # Pipeline record must exist in world/pipeline.jsonl (accessed via pipeline-read.sh)
     # Phase 5 handles CONFIRMED/CORRECTED/PENDING/EXPIRED — not completion_check
 
@@ -250,6 +250,13 @@ pipeline_low_water_mark: 3      # create new work when executable goals drop bel
 # Phase 0.5.2 counts discovered+active pipeline records and triggers investigation when below this.
 hypothesis_pipeline_low_water_mark: 4   # create prediction review goal when flowing hypotheses drop below this
 
+# Default resolves_by of a new hypothesis goal: days after formed_date, per horizon.
+# hypothesis-form.sh reads it; a session hypothesis resolves by the session_end sentinel,
+# and resolves_no_earlier_than comes from meta/cognitive-horizons.yaml, its single source.
+hypothesis_resolves_by_days:
+  short: 7
+  long: 90
+
 # Accuracy health gate — create investigation work when prediction accuracy drops critically.
 # Phase 0.5.3 reads pipeline accuracy and triggers investigation when below this threshold.
 accuracy_critical_threshold: 0.40       # trigger investigation when accuracy drops below 40%
@@ -357,7 +364,9 @@ housekeeping_tick:
                                         # it (session-scratch-sweep.py --all-agents --apply). Entries idle
                                         # 14 days move to core/logs/scratch-graveyard and are deleted 7 days
                                         # later; a cited one is copied into a box-local archive first,
-                                        # deleted after 30 days. Gated by the box-local MACHINE stamp. It
+                                        # deleted after 30 days. Age alone left 350 GiB on 24 boxes (): a
+                                        # directory holding .scratch-rebuildable goes after 1 idle day, and an agent over
+                                        # 10 GiB loses its largest entries idle 3 days. Gated by the box-local MACHINE stamp. It
                                         # DELETES, and it is NOT gated by `shadow`, which ships true: owner
                                         # directive 2026-12-12 ("no scratch files left behind"), after the
                                         # lane had soaked as a dry run on 27 machines. 0 turns it off.
@@ -408,7 +417,7 @@ stop_closeout:
   worktree_idle_hours: 72       # no wait for a worktree the stopping session made
   max_worktrees: 20
   retired_keep_days: 30         # a retired branch's archive ref on origin (refs/retired/<date>/), then deleted
-  review_at_stop: true          # a chat stop names its own unreviewed code files for one fresh-eyes pass
+  review_at_stop: true          # a chat stop lists its own unreviewed code files in one Review: line; the review is optional and never holds the stop open
   review_max_files: 12
   fire_housekeeping: true
   sibling_repos: true           # also read the other repos this agent may write to, for this session's own leftovers only
@@ -754,6 +763,11 @@ post_state_update_gate:
 consolidation_health:
   near_complete_threshold: 0.75   # ratio at/above which an aspiration is "nearly done"
   stalled_threshold: 0.25         # ratio below which an aspiration is "stalled"
+  # Consolidation gates (`consolidation-health.sh --gate <name>`): refuse when
+  # active_count >= min_active AND avg_completion < max_avg.
+  gates:
+    from_self: {min_active: 6, max_avg: 0.35}     # create-aspiration from-self Phase A.0
+    gap_analysis: {min_active: 3, max_avg: 0.25}  # aspirations-evolve Step 3; precheck-eval shallow_portfolio
 
 # --- EPISODE CHAINING (MR-Search: Meta-RL with Self-Reflection) ---
 # When a goal fails or produces a surprising outcome, chain multiple attempts
@@ -819,6 +833,7 @@ cycle_detection:
 proactive_escalation:
   blocker_age_hours: 2          # Phase 0.5b: FIRST-FIRE age — notify when blocker active > N hours (never seen by user yet)
   re_escalation_hours: 24       # Phase 0.5b.1: minimum hours between REPEAT notifications for the same standing blocker (g-115-2400 — blocker_age_hours previously served both roles, making the protocol letter a 2-hourly re-send)
+  no_probe_expiry_hours: 24     # Phase 0.5b (blocker-escalation-due.sh --resolve): a blocker nothing can probe (no component, or a component with no probe) is cleared fail-open after this many hours since detected_at (replaced a 3-session rule: create-blocker.py writes no detected_session)
   b7_notify: true               # B7: notify before exponential backoff sleep
   circuit_breaker_notify: true   # Phase 5.5: notify when circuit breaker fires
   inbox_alert_age_hours:        # Phase 0.5b.1b (g-115-848): notify when an alert-sweep-filed Unblock has aged unclaimed.
@@ -1661,14 +1676,6 @@ recurring:
   deep_streak_contract_divisor: 1.5
   contract_floor_ratio: 0.33
 
-# --- STRATEGIC PULSE (LifingPolls plan item 10 — 2026-05-08) ---
-# Cadence and thresholds for /strategic-pulse autonomous surface.
-# The skill itself is hybrid (user-invocable AND agent-callable);
-# this block governs the autonomous cadence, not the user-pull path.
-strategic_pulse:
-  cadence_goals: 50            # auto-fire every N completed goals
-  min_quiet_hours: 6           # don't re-fire within this window even if cadence met
-
 # cargo_cult: block lives below (~line 687). rb-335: YAML duplicate-keys
 # collide silently — keep exactly one block in this file.
 
@@ -1968,6 +1975,14 @@ board_ask_aging:
   lookback_hours: 336                # how far back the lane reads, to count what is past the window
   max_report: 10                     # rows per list in the lane payload; counts stay exact
   digest_cooldown_hours: 4           # one shared `ask-aged` digest on the board per this window
+
+# --- MERGE-WEDGE AGING () ---
+# A worker Body's merge-wedge escalation names no addressee. merge_wedge_aging.py,
+# run by the board-ask-age-check lane (Phase 0.5b.2c), files a HIGH Unblock for one
+# left this long with no reply and no Unblock. Older posts are counted, not alarmed.
+merge_wedge_aging:
+  unanswered_hours: 2
+  window_hours: 168
 
 # --- CRITICAL-BLOCKER SURFACE (, bravo US-07) ---
 # Boost candidates that ARE a high-downstream-unlock bottleneck recorded in
@@ -3473,7 +3488,13 @@ composite_gc_tick:
 # a new goal whose origin_signal head is a candidate origin is filed as
 # `candidate` instead of `pending`. It ships dark. Only a literal `enabled: true`
 # turns it on, and a missing block or key reads as off. The other keys belong to
-# the later increments (B3 starvation fail-safe, B4 grooming).
+# the later increments (B3 starvation fail-safe, B4 grooming). `auto_promote_batch`
+# is shared by the §4 starvation fail-safe AND the candidate-intake lane
+# (precheck-eval cmd_candidate_intake, , gated by ): the lane
+# runs ONLY where the grooming path is absent (ITERATION_OPEN_PRECHECK_SKILL=skip,
+# as an embedded Mind's configuration declines it) — in a grooming world groom.py
+# owns candidate movement and the lane promotes nothing — and even where it runs,
+# §3a intake pressure binds it (nothing non-HIGH while pressured).
 # ON in this (dev) world since 2026-10-02 (B6, ). Kill switch, in this order: set
 # `enabled: false` and commit it FIRST, then run drain-candidates-to-pending.sh --apply on every
 # box. The dev->staging promotion must carry `enabled: false` until staging's own activation.

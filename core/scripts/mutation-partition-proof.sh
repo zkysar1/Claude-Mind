@@ -153,6 +153,48 @@ trap cleanup EXIT
 
 say() { [[ $QUIET -eq 1 ]] || echo "$@" >&2; }
 
+# : the control leg's designed-VACUOUS outcome retained a backup dir.
+# mutation-proof-test.sh removes its backup only on the PASS path (:
+# every non-PASS exit keeps it recoverable), and a negative control's expected
+# verdict IS a non-PASS — VACUOUS, verdict FAIL — so each control left one
+# /tmp/mutation-proof-backup-* dir behind, growing the litter with every matrix
+# while protecting nothing (measured 2026-11-23: 74 dirs from two 43-mutation
+# matrices). This removes ONLY the exact backup the control's own verdict names,
+# and ONLY when all of: verdict FAIL with VACUOUS in the reason (the designed
+# blind outcome — a contaminated control that went red is NOT this case),
+# restore_status ok, backup_retained true, no residue. Anything else — a real
+# survivor's backup, a failed restore, a residue hit — stays on disk untouched.
+# The path is the prover's own emitted backup_path, prefix-checked; never a glob.
+cleanup_expected_vacuous_control() {
+  CTL_JSON="${1:-}"
+  [[ -n "$CTL_JSON" && "$CTL_JSON" != "null" ]] || return 0
+  # Pipe the JSON into the parser's STDIN (an env var would race the matrix loop's
+  # own `read` on fd 0 — measured: the env-prefix form read nothing inside the loop).
+  CTL_PATH="$(printf '%s' "$CTL_JSON" | $PY -c '
+import json, sys
+try:
+    c = json.loads(sys.stdin.read())
+except (ValueError, TypeError):
+    sys.exit(0)
+if (c.get("verdict") == "FAIL"
+        and "VACUOUS" in str(c.get("reason"))
+        and c.get("restore_status") == "ok"
+        # backup_retained emits as the STRING "true"/"false" (emit() echoes it),
+        # not a JSON boolean — a boolean check never matches that (measured:
+        # cleanup silently no-ops with the boolean check).
+        and str(c.get("backup_retained")) == "true"
+        and c.get("residue_check") != "RESIDUE"):
+    print(c.get("backup_path") or "")
+' 2>/dev/null)" || return 0
+  [[ -n "$CTL_PATH" ]] || return 0
+  case "$CTL_PATH" in
+    "${TMPDIR:-/tmp}"/mutation-proof-backup-*/*) ;;
+    *) return 0 ;;
+  esac
+  rm -rf -- "$(dirname "$CTL_PATH")" 2>/dev/null || true
+  return 0
+}
+
 FAILED=0; RESTORE_FAILED=0
 while IFS=$'\x1f' read -r NAME CASE TARGET WORKDIR TEST_CMD CONTROL_CMD FORM SAB1 SAB2; do
   [[ -n "$NAME" ]] || continue
@@ -175,11 +217,18 @@ while IFS=$'\x1f' read -r NAME CASE TARGET WORKDIR TEST_CMD CONTROL_CMD FORM SAB
   # against sabotaged code, i.e. it did NOT detect the mutation. A control that
   # goes red is contaminated (it is not unanchored after all) and the anchoring
   # claim is unproven, so it is reported rather than silently ignored.
+  #
+  # The control JSON is captured (not discarded as before) so the leg can clean
+  # up its OWN backup dir: a designed-VACUOUS control is the expected outcome, so
+  # its retained backup (the prover removes one only on its PASS path, )
+  # protects nothing and grows the /tmp litter with every control. A real survivor
+  # or a failed restore stays retained. See cleanup_expected_vacuous_control below.
   CONTROL="null"
   if [[ -n "$CONTROL_CMD" ]]; then
     CONTROL="$(bash "$PROVER" --target "$TARGET" --workdir "$WORKDIR" \
                  --test-cmd "$CONTROL_CMD" "${SAB_ARGS[@]}" 2>/dev/null)"
     [[ -n "$CONTROL" ]] || CONTROL="null"
+    cleanup_expected_vacuous_control "$CONTROL"
   fi
 
   ROW="$(NAME="$NAME" CASE="$CASE" TARGET="$TARGET" FORM="$FORM" \

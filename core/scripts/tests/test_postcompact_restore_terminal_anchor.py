@@ -185,6 +185,70 @@ def test_deferred_but_ambiguous_id_does_not_get_a_confident_verdict(monkeypatch,
     assert "BOTH queues" in out
 
 
+# --- axis 2c: a live own claim with a leftover defer_reason is NOT stale () ---
+#
+# The claim does not clear defer_reason (aspirations-claim.sh does not touch it),
+# so a record can carry both a live own claim and the old predicate defer. The
+# banner must NOT call this STALE: following it literally sends the Body to SELECT,
+# which does not offer a deferred goal with no rank, stranding the claim and the
+# unit lease. The stale_reason predicate must exclude the case where the claim
+# belongs to the resuming session (executed_by_sid == own sid).
+
+def _write_queue_deferred_with_own_claim(path, goal_id, defer_reason, own_sid,
+                                          status="pending", asp_id="asp-001"):
+    rec = {"id": asp_id, "title": "t", "status": "active",
+           "goals": [{"id": goal_id, "title": "g", "status": status,
+                      "defer_reason": defer_reason,
+                      "defer_reason_set_at": "2026-08-04T22:01:08",
+                      "executed_by_sid": own_sid,
+                      "claimed_by_sid": own_sid,
+                      "claimed_at": "2026-08-04T22:01:08"}]}
+    path.write_text(json.dumps(rec) + "\n", encoding="utf-8")
+
+
+def test_own_live_claim_with_defer_reason_is_not_stale(monkeypatch, tmp_path):
+    """The originating incident for : a Body holds a live claim on a
+    goal that keeps its defer_reason from a prior predicate. The banner must NOT
+    call this STALE — the Body's own claim is positive evidence the goal is in
+    flight here, and the defer_reason is a leftover from the predicate that fired
+    before the claim was made."""
+    mod, _agent, world = _load_module(monkeypatch, tmp_path)
+    own_sid = "sid-own-body-12345"
+    _write_queue_deferred_with_own_claim(
+        world / "aspirations.jsonl", "g-001-01",
+        "precondition_unmet:pc-1531-pr1163-answer", own_sid)
+    # Set MIND_SID so the module's own_sid resolves to the same value.
+    monkeypatch.setenv("MIND_SID", own_sid)
+
+    out = "\n".join(mod._format_iteration_ckpt_block(_ckpt()))
+
+    assert "STALE ANCHOR" not in out, (
+        "own live claim with leftover defer_reason must NOT be called stale")
+    assert RESUME_IMPERATIVE in out, (
+        "the Body should be told to resume its own claimed goal")
+    # The banner must name the live claim (goal_id), not just suppress STALE.
+    assert "g-001-01" in out, (
+        "the non-stale banner must name the goal_id so the Body knows which claim to resume")
+
+
+def test_deferred_goal_with_no_live_claim_still_gets_stale(monkeypatch, tmp_path):
+    """Outcome 2: a deferred goal with NO live claim (executed_by_sid absent or
+    different) still gets the STALE ANCHOR banner. The existing behaviour is kept."""
+    mod, _agent, world = _load_module(monkeypatch, tmp_path)
+    # Write a deferred goal with NO executed_by_sid (the normal defer case).
+    _write_queue_deferred(world / "aspirations.jsonl", "g-001-01",
+                          "precondition_unmet:studio_session_required")
+    # Set MIND_SID to a different value so own_sid does not match.
+    monkeypatch.setenv("MIND_SID", "sid-other-body-99999")
+
+    out = "\n".join(mod._format_iteration_ckpt_block(_ckpt()))
+
+    assert "STALE ANCHOR" in out, (
+        "deferred goal with no live own claim must still be called stale")
+    assert "DEFERRED" in out
+    assert RESUME_IMPERATIVE not in out
+
+
 # --- axis 3: surface, never swallow ----------------------------------------
 
 def test_terminal_branch_still_prints_the_full_block(monkeypatch, tmp_path):
@@ -322,7 +386,7 @@ def test_status_probe_never_raises(monkeypatch, tmp_path, bad):
     # must not restart the count.
     assert set(res) == {"status", "checked", "ambiguous", "note", "defer_reason",
                         "last_modified", "claimed_by_sid", "claimed_at", "content_fp",
-                        "last_achieved_at"}
+                        "last_achieved_at", "executed_by_sid"}
 
 
 # --- axis 8: a terminal goal whose close is still OWED is not a stale anchor () ---

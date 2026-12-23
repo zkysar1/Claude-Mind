@@ -108,7 +108,7 @@ FAMILY_MAP = {
     },
     "audit": {
         "summary": "Health and correctness checks on framework artifacts.",
-        "children": ["verify-learning-staleness", "junit-xml-testcount"],
+        "children": ["verify-learning-staleness", "assert-tests-actually-executed"],
     },
 }
 

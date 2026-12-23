@@ -234,3 +234,11 @@ def test_cadences_returns_copies_so_a_consumer_cannot_poison_the_registry():
     finally:
         first["dispatch_skill"] = original
     assert _by_name()["curriculum"]["dispatch_skill"] == original
+
+
+def test_the_precheck_skill_lists_every_registered_cadence():
+    skill = (SCRIPTS.parents[1] / ".claude" / "skills" / "aspirations-precheck" / "SKILL.md").read_text(encoding="utf-8")
+    para = skill[skill.index("ONE call runs the cadence gate checks for the "):]
+    para = para[:para.index("which FIRE")]
+    assert "the SEVEN skill-invocation cadences" in para and len(reg.CADENCES) == 7
+    assert [c["name"] for c in reg.CADENCES if f"{c['name']} ({c['phase']}" not in para] == []

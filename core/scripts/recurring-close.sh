@@ -323,10 +323,10 @@ fi
 # As of , bash ALSO owns evolutions / last_evolution_at /
 # alignment_check_at / aspirations_touched (loop-state-bump-counters.py:
 # --goal-id increments alignment+touched every close, --reset-alignment at
-# aspirations-select, --evolution-fired at aspirations-evolve). The only fields
-# the LLM still overlays at LOOP_CONTINUE are the circuit-breaker pair
-# (consecutive_goal_failures, last_failed_goal_id; learning-gate) and
-# idle_fallback_created (all-blocked) — narrow slot-specific read-merge-writes,
+# aspirations-select, --evolution-fired at aspirations-evolve), and
+# goal-failure-counter.sh owns the circuit-breaker pair (consecutive_goal_failures,
+# last_failed_goal_id; loop Phase 5.3/5.5). The only field the LLM still overlays
+# is idle_fallback_created (all-blocked) — a narrow slot-specific read-merge-write,
 # not a full-slot mirror. Mirrors tree-encoding-drift-gate.sh which is the
 # single writer for goals_since_last_tree_update (, rb-428 family).
 #
@@ -374,7 +374,7 @@ OUTCOME="$FINAL_OUTCOME"
 #
 # Fail-open at every step — must never change MAX_RC or block the close.
 write_phase6_sentinel() {
-    local _exp _set _payload _existing _other
+    local _exp _set _payload _existing _verdict
     _exp="$($PYLAUNCH -c "from datetime import datetime, timedelta; print((datetime.now() + timedelta(minutes=60)).isoformat(timespec='seconds'))" 2>/dev/null || true)"
     if [[ -z "$_exp" ]]; then
         echo "[recurring-close] WARN: could not compute expires_at for pending_phase_6_spark (non-fatal)" >&2
@@ -389,14 +389,24 @@ write_phase6_sentinel() {
     # REFUSE LOUDLY. Refusing is chosen because merging would require the slot to
     # hold a LIST, and five readers consume it as a SINGLE object (aspirations
     # Phase -0.5c.2, spark-fire-dedup.py, orchestrator-entry-battery,
-    # _sentinel_registry.py, stale-sentinel-canary.py). An EXPIRED payload is
-    # overwritten freely. That reads expires_at alone, which is narrower than the
-    # consumer since : Phase -0.5c.2 asks the dedup record before it
-    # clears an expired DEEP payload, so one that aged out unconsumed (a held
-    # spark) is still owed there and is cancelled here.
+    # _sentinel_registry.py, stale-sentinel-canary.py).
+    #
+    # NEW PREDICATE (, closing the gap  left open): the
+    # guard used to read expires_at ALONE — an expired foreign payload was
+    # overwritten freely, which is NARROWER than the consumer. Since 
+    # Phase -0.5c.2 asks spark-fire-dedup before it clears an expired DEEP
+    # payload, so one that aged out unconsumed (a held spark) is still owed
+    # there; overwriting it here cancelled the owed spark with nothing reporting
+    # it. The guard now matches the consumer: an expired DEEP foreign payload is
+    # overwritten ONLY when spark-fire-dedup holds a record that its spark
+    # fired; while it says fire (no record), the guard refuses. A routine
+    # foreign payload owes no spark and is still overwritten freely; an
+    # unexpired foreign payload still refuses unconditionally. The dedup
+    # verdict fails closed to "fire" (refuse) on any error: the safe direction
+    # is to keep an obligation alive, never to cancel one on a broken probe.
     _existing="$(bash "$SCRIPT_DIR/wm-read.sh" pending_phase_6_spark --json 2>/dev/null || true)"
-    _other="$(printf '%s' "$_existing" | GID="$GOAL_ID" $PYLAUNCH -c '
-import json, os, sys
+    _verdict="$(printf '%s' "$_existing" | GID="$GOAL_ID" SD="$SCRIPT_DIR" PR="$PROJECT_ROOT" AG="$MIND_AGENT" $PYLAUNCH -c '
+import json, os, subprocess, sys
 from datetime import datetime
 raw = sys.stdin.read().strip()
 if not raw or raw == "null":
@@ -410,17 +420,54 @@ if not isinstance(d, dict):
 gid = d.get("goal_id")
 if not gid or gid == os.environ["GID"]:
     sys.exit(0)
+# : an expired DEEP foreign payload is only safe to overwrite when
+# the dedup record says its spark fired. Unexpired foreign payloads still
+# refuse unconditionally; expired ROUTINE foreign payloads (and anything whose
+# outcome is not deep) owe no spark and are overwritten freely, exactly as
+# before this fix — the consumer side (Phase -0.5c.2) clears those on expiry
+# without consulting the dedup record either.
 exp = d.get("expires_at") or ""
+expired = False
 if exp:
     try:
-        if datetime.now() > datetime.fromisoformat(exp):
-            sys.exit(0)
+        expired = datetime.now() > datetime.fromisoformat(exp)
     except Exception:
-        pass
-print(gid)
+        expired = False
+if not expired:
+    print(gid)
+    sys.exit(0)
+if d.get("outcome") != "deep":
+    sys.exit(0)
+set_at = d.get("set_at") or ""
+occ = d.get("occurrence_started_at") or ""
+prod = d.get("producer") or ""
+diary = os.path.join(os.environ.get("PR", ""), "agents",
+                     os.environ.get("AG", ""), "session", "execution-diary.jsonl")
+cmd = [sys.executable, os.path.join(os.environ["SD"], "spark-fire-dedup.py"),
+       "check", gid]
+if set_at:
+    cmd += ["--sentinel-set-at", set_at]
+if occ:
+    cmd += ["--occurrence-start", occ]
+if prod:
+    cmd += ["--producer", prod]
+if os.path.exists(diary):
+    cmd += ["--diary-file", diary]
+cmd += ["--consumed-at", datetime.now().isoformat(timespec="seconds")]
+try:
+    fired_map = subprocess.run(
+        ["bash", os.path.join(os.environ["SD"], "wm-read.sh"),
+         "spark_fired_session", "--json"],
+        capture_output=True, text=True, timeout=30).stdout
+    verdict = subprocess.run(cmd, input=fired_map,
+                             capture_output=True, text=True, timeout=30).stdout.strip()
+except Exception:
+    verdict = "fire"  # fail closed: keep the obligation alive
+if verdict != "skip":
+    print(gid)  # dedup says fire (or anything other than skip) -> still owed
 ' 2>/dev/null || true)"
-    if [[ -n "$_other" ]]; then
-        echo "[recurring-close] REFUSING to overwrite pending_phase_6_spark: the slot holds an UNCONSUMED, unexpired Phase-6 obligation for $_other and this close is $GOAL_ID. guard-2104 — overwriting would silently cancel $_other's obligation with nothing reporting it. Leaving it intact; $GOAL_ID's Phase 6 rides the stdout imperative at end-of-script." >&2
+    if [[ -n "$_verdict" ]]; then
+        echo "[recurring-close] REFUSING to overwrite pending_phase_6_spark: the slot holds an UNCONSUMED Phase-6 obligation for $_verdict and this close is $GOAL_ID. guard-2104 — overwriting would silently cancel $_verdict's obligation with nothing reporting it. An expired DEEP payload is only overwritten when spark-fire-dedup records that its spark fired (g-115-16199); while the record is absent or says fire the obligation stands. Leaving it intact; $GOAL_ID's Phase 6 rides the stdout imperative at end-of-script." >&2
         return 0
     fi
 
@@ -609,6 +656,10 @@ run_phase() {
 # "command not found" over the real diagnostic.
 _recurring_close_on_exit() {
     local _rc=$?
+    # A second TERM or INT must not end the rescue where it stands: the traps below were still
+    # armed here, so a kill that signals twice cut it short (). Ignored by this shell
+    # and the children it starts from here on; SIGKILL still ends a hung one.
+    trap '' TERM INT
     if declare -F finalize_counters >/dev/null 2>&1; then
         # OBSERVABILITY (fresh-eyes on ). Without this line the rescue is
         # UNFALSIFIABLE IN THE FIELD: finalize_counters prints the same

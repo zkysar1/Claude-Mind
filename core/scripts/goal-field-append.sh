@@ -2,7 +2,7 @@
 # goal-field-append — append text to ONE goal TEXT field, idempotently.
 #
 #   goal-field-append.sh [--source world|agent] <goal-id> <field> <marker> [<text>]
-#                        [--value-file <path> | --value-stdin]
+#                        [--value-file <path> | --value-stdin] [--skip-if-present <token>]...
 #
 # The eight per-store append helpers this repo already has (wm-append,
 # journal-append, evolution-log-append, decision-rules-append,
@@ -44,15 +44,18 @@ source "$CORE_ROOT/scripts/_platform.sh"
 # --source nor the positionals, so callers who typed it went to read the source
 # (guard-4406; two worker Bodies, 2026-11-05).
 source "$CORE_ROOT/scripts/_argv_strict.sh"
-SOURCE_VAL="world"
+declare -a SRC=()   # empty unless typed: goal-field-append.py tells a named queue from the default
 declare -a REST=()
+declare -a SKIP=()
 while [ $# -gt 0 ]; do
     case "$1" in
-        --source)     SOURCE_VAL="${2-}"; shift $(( $# >= 2 ? 2 : 1 ));;
-        --source=*)   SOURCE_VAL="${1#--source=}"; shift;;
+        --source)     SRC=(--source "${2-}"); shift $(( $# >= 2 ? 2 : 1 ));;
+        --source=*)   SRC=(--source "${1#--source=}"); shift;;
+        --skip-if-present)   SKIP+=(--skip-if-present "${2-}"); shift $(( $# >= 2 ? 2 : 1 ));;
+        --skip-if-present=*) SKIP+=(--skip-if-present "${1#--skip-if-present=}"); shift;;
         -h|--help)    argv_strict_help "goal-field-append.sh" \
                           "[--source world|agent] <goal-id> <field> <marker> [<text>]" \
-                          "--source world|agent, --value-file <path>, --value-stdin" \
+                          "--source world|agent, --value-file <path>, --value-stdin, --skip-if-present <token> (repeatable)" \
                           "  <marker> is a BARE token; the script wraps it as [appended:<marker>]."$'\n'"  Give long text with --value-file <path> or --value-stdin in place of <text>.";;
         *)            REST+=("$1"); shift;;
     esac
@@ -75,5 +78,14 @@ fi
 
 TEXT="$(argv_strict_resolve_value "goal-field-append.sh" "${ARGV_POS[3]-}")"
 
-exec python3 "$CORE_ROOT/scripts/goal-field-append.py" \
-    --source "$SOURCE_VAL" "$GOAL_ID" "$FIELD" "$MARKER" "$TEXT"
+rc=0
+python3 "$CORE_ROOT/scripts/goal-field-append.py" \
+    ${SRC[@]+"${SRC[@]}"} ${SKIP[@]+"${SKIP[@]}"} "$GOAL_ID" "$FIELD" "$MARKER" "$TEXT" || rc=$?
+# A --value-file staged in the bound agent's temp/: once the record reads back
+# with its text, record it as encoded so /drain-temp moves it out instead of
+# reviewing it. Fail-open, and silent for any file outside temp/.
+if [ "$rc" -eq 0 ] && [ -n "${ARGV_VALUE_FILE:-}" ]; then
+    python3 "$CORE_ROOT/scripts/temp-saved-note.py" record --file "$ARGV_VALUE_FILE" \
+        --goal "$GOAL_ID" --caller goal-field-append.sh || true
+fi
+exit "$rc"

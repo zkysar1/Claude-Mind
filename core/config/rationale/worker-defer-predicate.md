@@ -88,12 +88,116 @@ own `precondition_unmet:` defer on g-115-8280 named a re-probe against a sweep
 journal that `scheduler.py` pins box-locally, so it was re-derivable from
 exactly one machine.
 
+## The two traps in the defer write itself (g-115-16129)
+
+Storing the predicate correctly is necessary but not sufficient: the SAME write
+carries two measured traps that can undo the wake the predicate exists to create.
+
+### Trap 1 — a date in the defer text becomes a hard time gate
+
+Any FUTURE date in `defer_reason` is auto-extracted into `deferred_until` by
+`core/scripts/gates/defer_date.py` (`regate`), through both writers
+(`aspirations.py` cmd_update_goal and the daemon `update-goal`). A future
+`deferred_until` is then a hard time gate: `goal-selector` `collect_candidates`
+honours it via `_deferred_until.has_future_deferred_until`, and it SUPERSEDES
+both the defer text and the stored predicate — `precondition-defer-recheck.py`
+skips the goal while the date stands. The wake the predicate was stored to
+create cannot end the hide early.
+
+Measured four times: g-374-2590 (twice), g-374-2020, g-374-2842 — a "fallback
+date <ISO>" safety net written minutes before a release became a not-before
+gate; and g-374-1994 / g-374-2365 (2026-12-01, both `precondition_unmet`
+defers auto-paired to 2026-12-03T00:00:00).
+
+The extractor has two working escape hatches, both wording-level:
+
+- **"net <date>"** (g-378-17293): a date the text NAMES as the safety net is
+  skipped — the word "net" just before or after it.
+- **"by <date>"** (g-115-1783, due-by guard): a date governed by due-by
+  language ("by", "due by", "X deadline") is a due date, not start-after, and
+  is skipped. Measured 2026-12-01: the same text with "or by <date>" returned
+  matched False; "or its <date> net" matched True.
+
+A plain "fallback date <ISO>" names neither marker and pairs.
+
+### Trap 2 — a defer slows a wake to the 2-hour sweep cadence
+
+`precondition-defer-recheck.py` re-probes a defer only once it is older than
+`--max-age-hours` (default 2.0 h). So a defer delays a wake to the sweep
+cadence, while the FAILING STORED PREDICATE ALONE hides the goal
+(selector `blocked_goals` row, block_reason `precondition_unmet`) and returns
+it at the next selection after `cache_ttl_minutes`. Measured on g-378-18900:
+660 clears in 14 days, 30% of them at age 2.0–2.5 h (live case g-391-210,
+2026-12-16). Where the gate is machine-checkable, the predicate is the faster
+wake; the defer text is the fallback, not the primary.
+
+What the release script does about it (g-115-14563). The selector defer arm
+(`goal-selector.py`, `collect_candidates`) skips a goal that carries a
+`defer_reason` and no future `deferred_until` until that defer is older than
+`defer_reason_timeout_hours` (120 in production), and it never reads
+`verification.preconditions`. A goal released as the pair (defer text plus a
+structured wait) therefore stays out of every walk after its probe passes, until
+the reducer sweep clears the defer or the timeout does. Measured on 2026-12-21
+over `precondition-defer-recheck-metrics.jsonl` (2028 records, 550 clears, every
+clear reason `all_structured_predicates_passed`): since the 10-minute floor of
+g-378-18900 landed (2026-12-17T04:08:16), 67 clears on 57 goals had a median defer
+age of 23.3 h and a p90 of 230 h, and the 250 apply runs since were 16.9 minutes
+apart at the median (p90 48.7, longest 110.9). The age at clear includes the
+legitimate wait, so it is not the lag. The lag the pair adds is the age floor (10
+minutes for a wait that was unmet when stored, 2 h otherwise) plus the gap to the
+next sweep run, and up to 120 h when no sweep runs. A census of 945 open goals the
+same day found 96 of them in the pair shape.
+
+So `worker-release.py` picks the shape itself for a not-due release that has
+`--predicate-file` and no `--window`. It asks the writer's own `--dry-run` whether
+the wait holds the goal now (`holds_now`: the wait fails now and is not
+`selector_skip`). If it does, the wait is stored alone and `deferred_until` is set
+to the time that step runs: the failing wait hides the goal, and the first
+select-walk after the probe passes offers it. A probe that already passes keeps the
+pair (the goal is finished work, and a bare wait would re-offer it at rank 1: the
+g-115-5177 case), and so do a `selector_skip` wait, no predicate, and a dry run
+that could not answer. `--window short` or `--window long` forces either shape.
+
+## Work bound to one machine's data or state (g-115-16129)
+
+A locus release alone stores NO gate — `aspirations-release.sh` types the
+reason but changes nothing about the next selection ("Consumers MUST fail
+open: kind is absent ... absent means UNMEASURED" is its own header rule).
+Measured: g-115-13710 (work needing patch files on ONE box's data) claimed
+three times in four days across three fleet boxes; g-378-13965 (remedy named
+on a desktop box) re-claimed 85 minutes after a locus release.
+
+`predicate.py` already owns the two exact shapes, and neither name was in the
+worker guidance before this goal (host_is: 0 hits; file_check: 1 hit, a result
+shape only):
+
+- **`file_check`** (`_eval_file_check`) — a glob under `world/` with
+  `min_count`/`exists`: store it on the DATA the work needs. Evaluable on any
+  box (guard-4306's requirement); measured passed false / matches 0 on a box
+  without the data, true on one with it.
+- **`host_is`** (`_eval_host_is`, g-115-14043) — the box's own machine name:
+  use ONLY when the remedy IS the machine's own state (a git or disk repair).
+  `intended_agent` cannot do this: it names the AGENT, and one agent runs
+  Bodies on many boxes.
+
+NEVER a platform token alone: `requires_capability` with a shared-OS token
+(win32) matches every box of that OS, not the one that holds the data — the
+g-378-13965 releaser left `requires_capability` unset for exactly this reason
+("win32 would also match the foxtrot laptop").
+
 ## Cross-references
 
 - `guard-5155` — L1/L2, and the box A measurement
 - `guard-4306` — a structured defer SUPPRESSES; the author owns re-probing it
 - `guard-2676` — worker capabilities are scoped CALLs into the shared component
-- `core/scripts/predicate.py` — the predicate vocabulary (SSOT)
+- `core/scripts/predicate.py` — the predicate vocabulary (SSOT): `file_check`
+  (`_eval_file_check`) for data-bound work, `host_is` (`_eval_host_is`,
+  g-115-14043) for machine-state-bound work
+- `core/scripts/gates/defer_date.py` — the `regate` extractor behind trap 1
+  (due-by guard g-115-1783, net guard g-378-17293)
+- `core/scripts/_deferred_until.py` — the shared hard-gate precedence (trap 1)
 - `core/scripts/precondition-defer-recheck.py` — the sweep and its vacuous-truth guard
 - `core/scripts/tests/test_worker_set_defer_clears.py` — the worker-set → cleared path
 - `g-306-434` — the goal this landed under
+- `g-115-16129` — the traps and the single-box shapes above
+- `core/scripts/worker-release.py` and its tests: the shape is picked from the writer dry run (g-115-14563)

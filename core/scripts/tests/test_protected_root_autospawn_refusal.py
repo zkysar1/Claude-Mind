@@ -9,8 +9,16 @@ The defect (billed DEV run, 2026-12): a wrapper on an operator box reached a
 Mind workspace as its ``PROJECT_ROOT`` and auto-spawned a daemon THERE, losing
 the Mind. The refusal is generic and domain-free: ``RT_PROTECTED_ROOT`` names
 the workspace a box must never claim a daemon into; when ``PROJECT_ROOT`` sits
-inside it, the spawn is refused. ``RT_NO_AUTOSPAWN=1`` is the deliberate
-override (also honored by ``rt_ensure_running``).
+inside it, the spawn is refused.
+
+SEPARATION NOTE (g-378-19447 ask (c), 2026-12-20): ``RT_NO_AUTOSPAWN`` is NOT
+an override for these two gates — it is the independent no-autospawn pin,
+refused unconditionally at both chokepoints regardless of ``RT_PROTECTED_ROOT``
+(the old g-378-18952 wording "the deliberate override" described the then-new
+behavior where the pin lifted the protected refusal; it has since been
+re-shaped: the pin now fails closed on its own, see
+``test_no_autospawn_refusal.py``). These tests therefore exercise the
+protected-root refusal with the pin ABSENT, which is what they pin.
 
 HARNESS NOTE (why the tests shape PROJECT_ROOT the way they do):
 ``_paths.sh`` unconditionally exports ``PROJECT_ROOT`` as the repo root of
@@ -56,6 +64,7 @@ _START_SIBLINGS = (
     "_daemon_host_hold.sh",
     "_daemon_drain_wait.sh",
     "_protected_root_gate.sh",
+    "_under_pytest.sh",
 )
 
 # Env vars the gate chain reads; removed so each test controls them.
@@ -127,12 +136,14 @@ def test_mind_api_start_refuses_protected_root(tmp_path):
     )
 
 
-def test_mind_api_start_protected_root_override_spawns_not_refused(tmp_path):
-    """RT_NO_AUTOSPAWN=1 lifts the refusal (the deliberate override).
+def test_mind_api_start_protected_root_without_the_pin_still_refuses(tmp_path):
+    """With the pin ABSENT the protected-root gate still refuses, unchanged.
 
-    The spawn itself then fails (the workspace copy has no mind_api package —
-    the module import dies immediately), but it must NOT be the protected-root
-    refusal — that is what this pin asserts.
+    Re-shaped 2026-12-20 (g-378-19447 ask (c)): RT_NO_AUTOSPAWN=1 is no longer
+    an override for the protected refusal — the pin now refuses on its own at
+    BOTH chokepoints (test_no_autospawn_refusal.py), so this test exercises the
+    protected refusal with the pin absent, which is the condition the g-378-18952
+    gate exists for.
     """
     ws, copy_start = _make_workspace_copy(tmp_path)
     runtime_dir = tmp_path / "runtime"
@@ -141,14 +152,16 @@ def test_mind_api_start_protected_root_override_spawns_not_refused(tmp_path):
         [BASH, str(copy_start)],
         capture_output=True, text=True, timeout=90,
         cwd=str(ws),
-        env=_clean_env(RT_PROTECTED_ROOT=str(ws), RUNTIME_DIR=str(runtime_dir),
-                       RT_NO_AUTOSPAWN="1"),
+        env=_clean_env(RT_PROTECTED_ROOT=str(ws), RUNTIME_DIR=str(runtime_dir)),
     )
-    assert "protected workspace" not in proc.stderr, (
-        f"RT_NO_AUTOSPAWN=1 did not lift the refusal. stderr={proc.stderr[:600]}"
+    assert proc.returncode == 1, (
+        f"expected refusal rc=1, got {proc.returncode}. stderr={proc.stderr[:600]}"
     )
-    assert "REFUSED" not in proc.stderr, (
-        f"an unexpected refusal fired with the override set. stderr={proc.stderr[:600]}"
+    assert "protected workspace" in proc.stderr, (
+        f"protected gate did not fire without the pin. stderr={proc.stderr[:600]}"
+    )
+    assert "REFUSED" in proc.stderr, (
+        f"no refusal message. stderr={proc.stderr[:600]}"
     )
 
 

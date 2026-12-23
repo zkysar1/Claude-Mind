@@ -226,7 +226,10 @@ def test_both_chokepoints_carry_the_same_condition():
     """
     for path in (START_SH, RUNTIME_SH):
         src = path.read_text(encoding="utf-8")
-        assert 'PYTEST_CURRENT_TEST' in src, f"{path.name}: lost the pytest clause"
+        # : the pytest clause is ONE predicate in _under_pytest.sh (the env var OR a
+        # pytest ancestor, which an env= scrub cannot hide); both chokepoints must call it.
+        assert 'under_pytest' in src, f"{path.name}: lost the pytest clause (under_pytest)"
+        assert '_under_pytest.sh' in src, f"{path.name}: does not source the shared predicate"
         assert 'canon_dir "$RT_DIR"' in src, (
             f"{path.name}: lost the shared-dir comparison (or reverted to an "
             f"env-var-name check, which breaks RT_DIR-isolated fixture tests)"
@@ -240,6 +243,9 @@ def test_both_chokepoints_carry_the_same_condition():
             f"{path.name}: lost the deliberate-operator escape hatch"
         )
         assert 'g-115-3329' in src, f"{path.name}: lost the traceability marker"
+    include = (CORE_SCRIPTS / "_under_pytest.sh").read_text(encoding="utf-8")
+    assert 'PYTEST_CURRENT_TEST' in include, "_under_pytest.sh: lost the env-var signal"
+    assert '/proc' in include, "_under_pytest.sh: lost the ancestry walk"
 
 
 def test_noncanonical_spellings_of_shared_dir_are_refused(tmp_path):

@@ -21,14 +21,23 @@ source "$CORE_ROOT/scripts/_argv_strict.sh"
 # --- Parse args -----------------------------------------------------------
 SLOT=""
 AS_JSON=0
+EXCLUDE_REPLAY=0
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         -h|--help)
-            echo "Usage: wm-read.sh <slot> [--json]"
+            echo "Usage: wm-read.sh <slot> [--json] [--exclude-replay]"
+            echo ""
+            echo "  --exclude-replay  list slots only: omit entries whose goal the"
+            echo "                    world declares replay-excluded"
+            echo "                    (\$WORLD_PATH/conventions/replay-excluded-goal-ids.json)."
+            echo "                    The spark replay reads capture lanes with it (g-115-15307)."
             exit 0;;
         --json)
             AS_JSON=1
+            shift;;
+        --exclude-replay)
+            EXCLUDE_REPLAY=1
             shift;;
         --*)
             # : was a silent append to the dead PASSTHROUGH
@@ -58,6 +67,10 @@ fi
 if [ "$AS_JSON" = "1" ]; then
     [ -n "$QUERY" ] && QUERY+="&"
     QUERY+="json=1"
+fi
+if [ "$EXCLUDE_REPLAY" = "1" ]; then
+    [ -n "$QUERY" ] && QUERY+="&"
+    QUERY+="exclude_replay=1"
 fi
 
 rc=0

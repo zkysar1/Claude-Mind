@@ -31,6 +31,9 @@ Skipped index bump (the .md is still synced; one stderr line, exit 0; g-115-5613
   - no _tree.yaml node has the virtual path as its `file:` (the match is exact)
   - _tree.yaml is missing or does not parse
 
+A busy index lock is retried twice; a bump that still loses is noted under
+core/logs/tree-index-sync-pending/ and applied by the next bump (g-378-19325).
+
 Fail-open on any unexpected error: stderr line, exit 0. Never blocks the edit.
 """
 
@@ -38,6 +41,7 @@ import argparse
 import os
 import re
 import sys
+import time
 from datetime import date
 from pathlib import Path
 
@@ -46,7 +50,7 @@ sys.path.insert(0, str(SCRIPT_DIR))
 
 try:
     import yaml
-    from _paths import WORLD_DIR  # type: ignore
+    from _paths import CORE_ROOT, WORLD_DIR  # type: ignore
     from _fileops import locked_modify_yaml  # type: ignore
 except Exception as e:
     print(f"tree-front-matter-sync: setup error: {e}", file=sys.stderr)
@@ -67,6 +71,12 @@ except Exception as e:
 # reader-friendly whitespace. Pattern handles both LF and CRLF (we normalize
 # to LF before matching anyway, but keeping `\r?\n` is defense-in-depth).
 _FRONT_MATTER_RE = re.compile(r"\A---\r?\n(.*?)\r?\n---", re.DOTALL)
+
+# Index-lock policy (). The lock waits and pauses add up to at most
+# 3*4 + 1 + 2 = 15 s, inside the 30 s the PostToolUse hook is given in
+# .claude/settings.json.
+_LOCK_WAIT_S = 4
+_RETRY_PAUSES_S = (1, 2)
 
 # Sentinel — distinguish empty FM (safe to populate) from malformed FM
 # (must abort to avoid silently dropping user content).
@@ -253,8 +263,41 @@ def _find_tree_key(virtual_path):
     return "", ""
 
 
-def _bump_tree_yaml_last_updated(key, today):
+def _pending_dir():
+    """Where a bump that lost every attempt is noted, one file per node key."""
+    override = os.environ.get("TREE_SYNC_PENDING_DIR", "")
+    return Path(override) if override else Path(CORE_ROOT) / "logs" / "tree-index-sync-pending"
+
+
+def _record_pending(key, today):
+    """Note that `key` still needs its index bump. Returns the file, or None."""
+    try:
+        path = _pending_dir() / key
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(today, encoding="utf-8")
+        return path
+    except OSError:
+        return None
+
+
+def _read_pending():
+    """{key: (date, file)} for the noted bumps. Unreadable entries are skipped."""
+    found = {}
+    try:
+        for path in _pending_dir().iterdir():
+            day = path.read_text(encoding="utf-8").strip()
+            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+                found[path.name] = (day, path)
+    except OSError:
+        pass
+    return found
+
+
+def _bump_tree_yaml_last_updated(key, today, virtual_path=""):
     """Atomically set nodes[key].last_updated AND top-level last_updated.
+
+    A busy index lock is retried; when every attempt loses, the key is noted as
+    pending and the next bump that gets the lock applies it (g-378-19325).
     Returns True on success, False on any failure (fail-open hook)."""
     if not key:
         return False
@@ -262,12 +305,24 @@ def _bump_tree_yaml_last_updated(key, today):
     if not tree_yaml.is_file():
         return False
 
+    applied = []
+
     def _do(data):
+        applied.clear()
         if not isinstance(data, dict):
             return data
         nodes = data.get("nodes") or {}
-        if key in nodes and isinstance(nodes[key], dict):
-            nodes[key]["last_updated"] = today
+        wanted = {k: day for k, (day, _) in pending.items()}
+        wanted[key] = today
+        for k, day in wanted.items():
+            node = nodes.get(k)
+            if not isinstance(node, dict):
+                continue
+            # A noted date is older than a newer bump: never move a row back.
+            if k == key or str(node.get("last_updated") or "") < day:
+                node["last_updated"] = day
+            applied.append(k)
+        if key in applied:
             data["nodes"] = nodes
             data["last_updated"] = today
         return data
@@ -275,14 +330,38 @@ def _bump_tree_yaml_last_updated(key, today):
     # Broad except is intentional: hook MUST fail open per guard-141.
     # Lock timeout, YAML parse error, file-permission failure — all silently
     # surface to stderr and continue. Never block the user's edit.
-    try:
-        # : a second same-day edit of the node leaves the data as read,
-        # and under own-cloud every rewrite is a new object version of the index.
-        locked_modify_yaml(str(tree_yaml), _do, skip_if_unchanged=True)
+    attempts = len(_RETRY_PAUSES_S) + 1
+    for attempt in range(1, attempts + 1):
+        pending = _read_pending()
+        try:
+            # : a second same-day edit of the node leaves the data as read,
+            # and under own-cloud every rewrite is a new object version of the index.
+            locked_modify_yaml(str(tree_yaml), _do, skip_if_unchanged=True,
+                               lock_timeout=_LOCK_WAIT_S)
+        except TimeoutError as e:
+            if attempt < attempts:
+                # Shaped like the routine confirmation so the wrapper drops it.
+                print(f"FRONT-MATTER-SYNC: {virtual_path or key} — last_updated→index lock "
+                      f"busy, retrying ({attempt + 1}/{attempts})", file=sys.stderr)
+                time.sleep(_RETRY_PAUSES_S[attempt - 1])
+                continue
+            noted = _record_pending(key, today)
+            note = (f"noted as pending in {noted}, the next index bump applies it"
+                    if noted else "and the pending note could not be written")
+            print(f"tree-front-matter-sync: _tree.yaml update failed after {attempts} "
+                  f"attempts: {e}; node {key} {note}", file=sys.stderr)
+            return False
+        except Exception as e:
+            print(f"tree-front-matter-sync: _tree.yaml update failed: {e}", file=sys.stderr)
+            return False
+        for k in applied:
+            if k in pending:
+                try:
+                    pending[k][1].unlink()
+                except OSError:
+                    pass
         return True
-    except Exception as e:
-        print(f"tree-front-matter-sync: _tree.yaml update failed: {e}", file=sys.stderr)
-        return False
+    return False
 
 
 def _target_refusal(md_path):
@@ -468,7 +547,8 @@ def main():
             f"The .md front matter was synced; the index was not.",
             file=sys.stderr,
         )
-    bumped_yaml = _bump_tree_yaml_last_updated(key, today) if key else False
+    bumped_yaml = (_bump_tree_yaml_last_updated(key, today, args.virtual_path)
+                   if key else False)
 
     # Advisory: surface what changed and whether trigger.type is unset
     trigger_type = (existing_trigger or {}).get("type") if isinstance(existing_trigger, dict) else None

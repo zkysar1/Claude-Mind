@@ -317,9 +317,11 @@ def post(ctx) -> "Response":  # type: ignore[name-defined]
             # alone reaches no queue, so the work is unaccounted for until a sweep notices it.
             # Narrow predicate (measured ~0.25% fire rate, not the broad 11.5% is_ask set).
             # Fail-open. Twin: board.py cmd_post.
+            #  (F6): pass the author as intended_agent so the remedy names an addressee.
             try:
                 from peer_surface import carrier_goal_advisory
-                _carrier = carrier_goal_advisory(msg_type, text, tags)
+                _carrier = carrier_goal_advisory(msg_type, text, tags,
+                                                 intended_agent=agent)
                 if _carrier:
                     reply_warnings.append(_carrier)
             except Exception:

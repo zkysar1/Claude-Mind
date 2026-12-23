@@ -400,7 +400,15 @@ def main(argv: list[str] | None = None) -> int:
 
     agent_dir = Path(AGENT_DIR)
     schema = _load_schema()
-    budget = _read_json_file(agent_dir / "session" / "context-budget.json") or {}
+    # : read THIS session's own budget reading (per-session copy when it
+    # has one), not the agent-wide file's last-writer reading.
+    try:
+        from _context_budget_read import read_budget as _cb_read
+    except Exception:
+        _cb_read = None
+    budget = (_cb_read(agent_dir, os.environ.get("MIND_SID", "")) if _cb_read else None)
+    if budget is None:
+        budget = _read_json_file(agent_dir / "session" / "context-budget.json") or {}
     budget_zone = budget.get("zone") or "normal"
     checkpoint = _read_json_file(agent_dir / "session" / "iteration-checkpoint.json") or {}
     outcome_class = checkpoint.get("outcome_class")

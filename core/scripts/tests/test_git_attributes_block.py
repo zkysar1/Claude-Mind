@@ -42,6 +42,9 @@ RELEASE_ROUTES = {
     "agents/a/aspirations.jsonl": "ayoai-ledger",
     "agents/a/aspirations-meta.json": "ayoai-ledger",
     "agents/a/health/.last-check": "ayoai-ledger",
+    "agents/a/experiential-index.yaml": "ayoai-ledger",
+    "agents/a/weakness-report.yaml": "ayoai-ledger",
+    "agents/a/developmental-stage.yaml": "ayoai-ledger",
     "agents/a/journal/2026/12/2026-12-10.md": "ayoai-journal-md",
     "core/config/verify-learning-checks.jsonl": "ayoai-append-ledger",
 }

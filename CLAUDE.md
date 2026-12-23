@@ -12,7 +12,7 @@ Domain-agnostic continual learning base agent. Forms hypotheses, tracks outcomes
 
 ### Framework vs State Split (4-Tier Architecture)
 
-- **`core/`** — Immutable framework: config definitions (`core/config/`, including `conventions/` reference files), scripts (`core/scripts/` — all JSONL stores accessed exclusively via these).
+- **`core/`** — Framework (agent-editable, git-audited): config definitions (`core/config/`, including `conventions/` reference files), scripts (`core/scripts/` — all JSONL stores accessed exclusively via these).
 - **`meta/`** — Agent-editable meta-strategies, domain-agnostic. External path via `agents/<agent>/local-paths.conf`.
 - **`world/`** — Collective domain state shared across agents. External path via `local-paths.conf`. Contains knowledge tree, aspirations, pipeline, reasoning bank, guardrails, board, conventions, `program.md`.
 - **`agents/<agent>/`** — Per-agent private state: session, journal, experience, `self.md`, curriculum. Parent dir configurable via `AGENTS_PARENT_DIR` (see Agent-dir Resolution).
@@ -70,62 +70,7 @@ Two-tier layout: `agents/<name>/sessions/<SID>/` (per-session state) vs `agents/
 
 ## Convention Index
 
-Schema, script API, or protocol details for any subsystem — read from `core/config/conventions/`:
-
-| File | Topics |
-|------|--------|
-| `aspirations.md` | Aspiration JSONL schema, script API, archival |
-| `pipeline.md` | Pipeline JSONL schema, script API |
-| `experience.md` | Experience archive schema, script API |
-| `reasoning-guardrails.md` | Reasoning bank + guardrails JSONL |
-| `pattern-signatures.md` | Pattern signatures schema, script API |
-| `spark-questions.md` | Spark questions schema, script API |
-| `journal.md` | Journal index schema, script API |
-| `tree-retrieval.md` | Retrieval engine, tree scripts |
-| `goal-schemas.md` | Goal verification, scoring |
-| `goal-selection.md` | Mandatory goal-selector.sh |
-| `risk-lines.md` | What the Program depends on: deriving, states, refocus/look/hold |
-| `session-state.md` | State machine, session scripts, two-tier layout, background jobs |
-| `agent-dir-resolution.md` | Sync-site tables, cross-agent glob consumers (see above) |
-| `infrastructure.md` | Error response, infra health, knowledge reconciliation |
-| `secrets.md` | Credentials, env-read.sh |
-| `working-memory.md` | WM schema, wm-*.sh API |
-| `curriculum.md` | Curriculum schema, gate types |
-| `handoff-working-memory.md` | Handoff schema, blocker tracking |
-| `compact-recovery.md` | Compact recovery, slot restoration |
-| `meta-strategies.md` | Meta-strategy schemas, imp@k |
-| `skill-quality.md` | Skill quality evaluation |
-| `board.md` | Message board schema, directive payload |
-| `history.md` | File versioning `.history/`, changelog |
-| `external-paths.md` | `local-paths.conf` format, external path config |
-| `precision-encoding.md` | Precision manifest, Verified Values |
-| `agent-spawning.md` | Spawning context injection, repo safety tiers |
-| `retrieval-escalation.md` | 3-tier retrieval: tree → codebase → web |
-| `exhaustive-search-before-negation.md` | Search protocol before negative conclusions |
-| `resource-locators.md` | Stable-fact locator schema |
-| `coordination.md` | Multi-agent: claims, board, circuit breaker, directives, team state |
-| `partner-liveness.md` | Liveness-check.sh verdicts, corroboration protocol |
-| `defer-routing.md` | defer_reason chokepoint, Layer-D auto-conversion |
-| `loop-terminal-protocol.md` | Terminal-call contract, ScheduleWakeup facts |
-| `stop-signal-writers.md` | Authorized `stop-requested` / `agent-state` writers: triggers, invariants |
-| `constitutional-rings.md` | Three-ring governance model |
-| `learning-routing.md` | "Where does this learning go?" — ten-store decision tree |
-| `encoding-triggers.md` | Encoding/tree-update trigger catalog |
-| `python-invocation.md` | Windows Python shim, `py -3` fallback |
-| `gate-overrides.md` | `--override-all`, flag precedence, audit ledger |
-| `audit-baselines.md` | `meta/audit-baselines.yaml` schema, verdicts, /verify-learning integration |
-| `temp-store.md` | Agent temp store, temp-vs-scratch lifecycle |
-| `artifact-reference-integrity.md` | D3 decision: dangling-ref remedy is FOLDING |
-| `domain-recipe-seed-purity.md` | Domain-specific upgrade recipes in the seed |
-| `fleet-secret-provisioning.md` | Bootstrap-key vault provisioner |
-| `transfer-bundle-export-shape.md` | OKF-aligned export shape for transfer bundles |
-| `governed-store-write-classes.md` | Merge-protected vs fence-only store classification |
-| `world-contract.md` | ENVIRONMENT_ID / COMMONS_POLICY, cross-world guardrails |
-| `cross-deployment-channel.md` | **This world is not alone.** Peer deployments, `environments/*.yaml` registry, live board channel, `peer-board-post.sh` |
-| `hot-path-size-budget.md` | Always-loaded prose may not GROW; CLAUDE.md + unscoped rules stay ≤150k chars: `commit-msg` refuses both; `hot-path-size-gate.sh --check --no-ratchet` reports |
-| `category-registry.md` | Category registry: label to id to tree node |
-
-Additional files exist in `core/config/conventions/` beyond those listed. On-demand specs: `core/config/{hypothesis,knowledge}-conventions.md`, `core/config/architecture-reference.md`, `core/config/verification-checklist{,-domain-specific}.md`, `core/config/status-output.md`.
+Schema, script API, or protocol details for any subsystem live in `core/config/conventions/` (`load-conventions.sh <name>`); `retrieve.sh --include-framework` also returns them. The file-by-topic table is `core/config/convention-index.md` (loaded on demand). Read `agent-dir-resolution.md` BEFORE changing `AGENTS_PARENT_DIR`/`SESSIONS_DIRNAME`/`SESSION_DIRNAME` or adding an agent-dir glob. **This world is not alone**: peer deployments, `cross-deployment-channel.md`. Always-loaded prose may not grow: `hot-path-size-budget.md`. Credentials: `secrets.md` (read them with `env-read.sh`).
 
 ## Universal Conventions
 
@@ -133,7 +78,7 @@ Additional files exist in `core/config/conventions/` beyond those listed. On-dem
 YAML for config/indexes. JSONL for lifecycle records (aspirations, pipeline, experiences, reasoning bank, guardrails, journal). JSON for metadata. Markdown + YAML front matter for knowledge articles and journal entries.
 
 ### Domain-Free Cognitive Core
-`world/` = shared domain state. `<agent>/` = per-agent private state. `meta/` = domain-agnostic strategies. `core/` + `.claude/` = immutable framework (describes INTENT, never domain-specific implementation). Domain knowledge lives in `world/` (conventions, guardrails, reasoning bank, tree, forged skills). Agent state lives in `<agent>/` (experience, journal, session).
+`world/` = shared domain state. `<agent>/` = per-agent private state. `meta/` = domain-agnostic strategies. `core/` + `.claude/` = framework (describes intent, never domain-specific implementation). Domain knowledge lives in `world/` (conventions, guardrails, reasoning bank, tree, forged skills). Agent state lives in `<agent>/` (experience, journal, session).
 
 ### Naming Rules
 - All filenames: **lowercase, kebab-case** (hyphens, no spaces, no underscores except pipeline/experience record IDs)
@@ -160,25 +105,26 @@ Goals: `pending`, `in-progress`, `completed`, `blocked`, `skipped`, `expired`, `
 `python3` hits a Microsoft Store stub (exit 49). **Rule**: use `bash core/scripts/<wrapper>.sh` or `py -3 -c "..."` for direct Python. Use `python3` only inside `.sh` scripts that source `_paths.sh`. Detail: `core/config/conventions/python-invocation.md`.
 
 ### Daemon-Only Architecture
-35 wrappers are daemon-only (no Python CLI fallback). See `.claude/rules/no-python-cli-fallback.md`.
+Daemon-backed wrappers have no Python CLI fallback, and new endpoints are daemon-only from day 1. See `.claude/rules/no-python-cli-fallback.md`.
 
 ### Self File Format and The Program
 Shared purpose: `world/program.md`. Agent identity: `agents/<agent>/self.md` (YAML front matter + markdown body). Schema: `.claude/rules/self.md`.
 
 ### Skill Invocation Rules
-- **Control skills** (/start, /stop, /open-questions): user-only — Claude MUST NOT invoke
+- **Control skills** (/start, /stop, /open-questions): user-only. Their `disable-model-invocation: true` front matter makes the harness refuse a call from Claude.
 - **Hybrid skills** (/agent-completion-report, /backlog-report, /encode-session, /forge-skill, /priority-review, /sprint-planning, /verify-learning, /generate-domain-goals, /update-framework): user AND agent
 - **Internal skills** (`user-invocable: false`): agent-only during RUNNING
 - **No blocking on user input in RUNNING state**
 
-### Code Change Verification (MANDATORY)
-After ANY code change: read the project's CLAUDE.md, run tests, fix errors. Never declare ready until build passes.
+### Testing
+Run the tests after a code change, and do not call it done until they pass. In this repo, `bash core/scripts/run-scoped-suite.sh` runs the tests that reference your uncommitted changes and exits 0 pass, 1 fail, 2 inconclusive (an empty selection is not a pass). `bash core/scripts/run-full-suite.sh` runs all three testpaths and is long-running: use it when the scoped run is inconclusive, when the change touches `pytest.ini`, a `conftest.py`, `_paths.*` or the storage backend, and before a release. Both pin `STORAGE_BACKEND=local` and skip the `daemon_integration` tests, which can take over a live daemon; run a test file directly only with `STORAGE_BACKEND=local` set. In a product repo, use the test command in that repo's own CLAUDE.md. Which tier a closure owes: `.claude/rules/run-full-suite-after-deep-code.md`.
 
 ### Tool Usage + Write Permissions
 
 - Use `Write` only for NEW files. Use `Edit` for existing files.
 - All JSONL stores accessed exclusively via scripts. See convention files for APIs.
 - Working memory (`agents/<agent>/session/working-memory.yaml`) accessed exclusively via `wm-*.sh` scripts. See `core/config/conventions/working-memory.md`.
+- Never write platform auto-memory: it is off here (`autoMemoryEnabled: false` and an Edit deny in `.claude/settings.local.json`). When the user says "remember", write to the knowledge tree; which store each kind of learning goes to: `core/config/conventions/learning-routing.md`.
 
 | Path | Permission | Purpose |
 |------|-----------|---------|

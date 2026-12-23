@@ -355,24 +355,31 @@ def test_every_unit_of_committed_inflow_has_one_door_and_the_unreviewed_doors_ar
         g("g-10", origin="board_post:x"),                                     # an unknown head fails open
         g("g-11", origin="idea:x", priority="HIGH"),                          # HIGH skips the tier
         g("g-12", origin="idea:x"),                                           # a tier head pending, no reason read
-    ] + [g(f"c-{i}", hours_ago=40) for i in range(1, 6)]
+    ] + [g(f"c-{i}", hours_ago=40) for i in range(1, 8)]
     rows = [row("c-1", "promote", 5),                                         # a raw status write
             row("c-2", "promote", 4, promoted_by="priority-raise"),
             row("c-3", "promote", 4, promoted_by="owner"),                    # a stamp nothing verifies
             row("c-4", "promote", 3, progress_note="GROOM promote: NECESSITY defect cites rb-1. x"),
-            row("c-5", "promote", 3, promoted_by="starvation-failsafe")]
+            row("c-5", "promote", 3, promoted_by="starvation-failsafe"),      # the stamp, no reason
+            row("c-6", "promote", 3, promoted_by="starvation-failsafe",       # the stamp and its reason
+                progress_note="STARVATION fleet-wide: 0 executable < 3\nNECESSITY blocker cites g-9"),
+            row("c-7", "promote", 3, promoted_by="starvation-failsafe",       # the intake lane
+                progress_note="INTAKE candidate-intake: grooming declined, batch 5")]
     rep, ci = _inflow(goals, rows)
     assert ci["by_door"] == {"carrier": 3, "exempt": 1, "user": 2, "detection": 1, "receipt": 1,
                              "resolve": 1, "fail_open": 1, "high": 1, "tier_other": 1, "bare": 1,
-                             "priority-raise": 1, "claimed": 1, "groomer": 1, "starvation": 1}
-    assert sum(ci["by_door"].values()) == ci["total"] == 17        # the doors partition the inflow
+                             "priority-raise": 1, "claimed": 1, "groomer": 1, "starvation": 1,
+                             "starvation_unreasoned": 1, "intake": 1}
+    assert sum(ci["by_door"].values()) == ci["total"] == 19        # the doors partition the inflow
     assert ci["unvetted_by_door"] == {"carrier": 3, "fail_open": 1, "high": 1, "tier_other": 1,
-                                      "bare": 1, "priority-raise": 1, "claimed": 1}
-    assert ci["unvetted"] == 9 and ci["unvetted_pct"] == 52.9
+                                      "bare": 1, "priority-raise": 1, "claimed": 1,
+                                      "starvation_unreasoned": 1, "intake": 1}
+    assert ci["unvetted"] == 11 and ci["unvetted_pct"] == 57.9
     assert dict(ci["top_unvetted_origins"]) == {"decomposition": 2, "residual": 1, "board_post": 1, "idea": 2}
-    assert "unvetted 9 (52.9%, carrier 3, " in gfr.line(rep)
+    assert "unvetted 11 (57.9%, carrier 3, " in gfr.line(rep)
     rec = gfr.record_row(rep)
-    assert rec["unvetted_def"] == gfr.UNVETTED_DEF == 4   # 3 was P7's user_unproven; 4 is 's continuation
+    # 3 was P7's user_unproven; 4 's continuation; 5 's starvation reason
+    assert rec["unvetted_def"] == gfr.UNVETTED_DEF == 5
     assert rec["windows"]["24h"]["world"]["unvetted_by_door"]["carrier"] == 3
 
 
@@ -468,6 +475,29 @@ def test_a_groom_note_without_a_class_is_the_groomer_and_only_a_bare_write_is_ba
     assert gfr.promoter(row("a", "promote", 1)) == "bare"
     assert gfr.promoter(row("a", "promote", 1, promoted_by="kill-switch-drain")) == "drain"
     assert gfr.promoter(row("a", "promote", 1, promoted_by="owner-directive")) == "claimed"
+
+
+def test_a_starvation_stamp_reads_vetted_only_beside_its_reason():
+    """: the stamp alone is not a reason; the fail-safe's companion line is.
+    The candidate-intake lane rides the same stamp and is its own unvetted door."""
+    stamp = {"promoted_by": "starvation-failsafe"}
+    lead = "STARVATION fleet-wide: 0 executable < 3"
+    assert gfr.promoter(row("a", "promote", 1, **stamp)) == "starvation_unreasoned"
+    assert gfr.promoter(row("a", "promote", 1, progress_note=lead, **stamp)) == "starvation_unreasoned"
+    assert gfr.promoter(row("a", "promote", 1, progress_note=f"{lead}\nNECESSITY closing cites asp-9",
+                            **stamp)) == "starvation"
+    assert gfr.promoter(row("a", "promote", 1, progress_note=f"{lead}\nPRIORITY HIGH",
+                            **stamp)) == "starvation"
+    assert gfr.promoter(row("a", "promote", 1, progress_note=f"{lead}\nPRIORITY HIGHER",
+                            **stamp)) == "starvation_unreasoned"
+    # : a parked worker's supply pull names its park post, so it is reasoned
+    park = "STARVATION worker-census: worker-census, agent: alpha"
+    assert gfr.promoter(row("a", "promote", 1, progress_note=f"{park}\nNECESSITY supply cites "
+                            "msg-20261218-190000-alpha-001", **stamp)) == "starvation"
+    assert gfr.promoter(row("a", "promote", 1, progress_note="INTAKE candidate-intake: grooming "
+                            "declined, batch 5", **stamp)) == "intake"
+    assert {"starvation_unreasoned", "intake"} <= gfr.UNVETTED_DOORS
+    assert "starvation" not in gfr.UNVETTED_DOORS
 
 
 def test_a_shelve_is_counted_beside_the_keeps_and_moves_no_goal():

@@ -178,11 +178,12 @@ files stripped.
 
 Run this ON THE NEW MACHINE.
 
-- **own-cloud**: there is nothing to unpack — `land` just confirms the checklist
-  was followed (repo cloned, deps installed, `.env.local` present with a distinct
-  `MACHINE_ID`) and points the user at `/start <agent>`. Phase A-0 does the
-  resume. If `.env.local` is missing or `MACHINE_ID` matches the source,
-  REFUSE with the specific fix.
+- **own-cloud**: nothing to unpack. `Bash: bash core/scripts/transplant-pack.sh land --dest <repo>`
+  (no pack) refuses, naming the fix, when `.env.local` is missing, `MACHINE_ID` is
+  empty, or `MACHINE_ID` is not this box's hostname: the clone signature, since a
+  copied `.env.local` keeps the source's id (g-353-49). Pass
+  `--allow-machine-id-mismatch` only for a fleet-manifest `machine_id_check: skip`
+  box. Then `/start <agent>`; Phase A-0 does the resume. Deps: `/transplant verify`.
 
 - **offline**: unpack the archive and wire the external paths.
   `Bash: bash core/scripts/transplant-pack.sh land <pack> --dest <repo> [--force]`
@@ -203,19 +204,15 @@ Run this ON THE NEW MACHINE.
 
 `Bash: bash core/scripts/transplant-pack.sh verify --dest <dest>`
 
-Checks at the destination:
-1. **Identity intact** — each expected `agents/<name>/.initialized`, `self.md`,
-   `aspirations.jsonl`, `curriculum.yaml` present.
-2. **No machine-local leakage** — no `session/`, `sessions/`, `.active-agent-*`,
-   or `local-paths.conf` was carried from the source (offline: must be absent in
-   the pack; own-cloud: never in git).
-3. **No secret leakage** — `.env.local` absent from the pack/clone; secret-scan of
-   world/meta clean.
-4. **World/meta reachable** — own-cloud: a daemon-routed read self-corrects from
-   S3; offline: `local-paths.conf` points at existing, non-empty world/meta dirs.
-5. **Prereqs** — `bash core/scripts/check-prerequisites.sh` + (own-cloud) the
-   cloud SDK importable on the daemon interpreter.
-6. **Report** — structured PASS/FAIL/WARN. Final Bash echo.
+Checks at the destination (FAIL exits 1; WARN does not):
+1. **Identity** — FAIL: no `agents/<name>/.initialized`. WARN: a missing
+   `self.md`, `aspirations.jsonl` or `curriculum.yaml`.
+2. **Machine-local** — WARN: an agent `session/`/`sessions/` or `.active-agent-*`.
+3. **Secrets** — FAIL: a scan hit in `.mind-data/{world,meta}`. WARN: `.env.local`.
+4. **World** — WARN: a `local-paths.conf` `WORLD_PATH` missing or empty.
+5. **Prereqs** — FAIL: `check-prerequisites.sh` fails, run at the destination so
+   its `.env.local` decides whether the cloud SDK is required.
+Report its lines. Final Bash echo.
 
 ## Constraints
 

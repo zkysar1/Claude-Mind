@@ -21,6 +21,8 @@ _RELEASE_MARKERS = {
                      "forked Bodies); deselect on a single-agent deployment with -m \"not fleet_layout\""),
     "frontier_world": ("needs the frontier origin's own world data (its completed goal ids, capability catalog, "
                        "fleet agent dirs); run-full-suite deselects on a non-frontier self_role"),
+    "tree_scanner": ("reads the whole test/script tree at collection; "
+                     "run-scoped-suite adds it to any selection touching a source file"),
 }
 _RELEASE_INI_DEFAULTS = {
     "tmp_path_retention_policy": "failed",

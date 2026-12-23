@@ -105,6 +105,25 @@ def test_the_dirty_defer_branch_splits_shared_store_paths_from_clear_leftovers()
     assert "clear-leftovers <those paths>" not in block, block
 
 
+def test_the_start_step_names_the_dirty_overlap_precondition_and_its_remedy_by_path_class():
+    """: worker-own-merge.sh start refuses (rc=1) while an edit or an untracked file sits on a path the
+    incoming range changes, and under a conflict streak nothing else clears it. The start step of the Merge
+    escalation must name that precondition and the remedy by path class, not route every rc=1 refusal other than
+    tree-lock to a board post."""
+    lines = CONV.splitlines()
+    start = next(i for i, ln in enumerate(lines) if ln.strip() == "Bash: bash core/scripts/worker-own-merge.sh start")
+    end = next(i for i, ln in enumerate(lines) if i > start and ln.strip().startswith("# rc=2 RESOLVE"))
+    block = "\n".join(lines[start:end])
+    # The refusal as start prints it, so a reader can match what they saw.
+    assert "uncommitted local changes overlap" in block, block
+    # The precondition, and why nothing else clears the paths under a streak.
+    assert "dirty-tree overlap" in block and "start needs those paths clean" in block, block
+    # The remedy by path class, the split the dirty-defer branch makes.
+    assert "pathspec-limited" in block and "self-heal subject" in block, block
+    assert "no driver wired" in block and "never committed or cleared" in block, block
+    assert "clear-leftovers" in block, block
+
+
 def test_no_moved_text_is_left_behind_in_the_skill():
     for moved in ("worker-own-merge.sh start", "body-manifest.py park --sid", "rejoin-wait",
                   "--path worker-body-parked", "--path worker-park-expired",

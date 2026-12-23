@@ -127,6 +127,17 @@ def test_schema_path_unchanged(wrapper):
     )
 
 
+def test_experience_add_accepts_set_wm_ref():
+    """--set-wm-ref (item 372) is a known flag, not the unknown-flag refusal.
+
+    Paired with --schema so the call stops in that handler (rc 1) before stdin or
+    the daemon: the flag was consumed by the arg loop, and nothing was written.
+    """
+    r = _run([SCRIPTS / "experience-add.sh", "--set-wm-ref", "--schema"], timeout=20)
+    assert "is not a CLI flag" not in r.stderr, r.stderr
+    assert r.returncode == 1 and "--schema is no longer available" in r.stderr, (r.returncode, r.stderr)
+
+
 def test_reverting_to_shift_reddens_this_test(tmp_path):
     """DISCRIMINATION PROOF — re-introduce the defect, assert the guard stops firing.
 

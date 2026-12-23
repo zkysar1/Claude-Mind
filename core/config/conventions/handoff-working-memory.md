@@ -229,7 +229,7 @@ Fields:
 - `resolution` — null (active) or string describing how it was resolved
 - `diagnostic_context` — object with `error_emails` (count), `cascade_chain` (report or null), `attempted_fix` (description or null)
 
-Blockers persist across sessions via `handoff.yaml.known_blockers_active`. Blockers also clear when their linked `unblocking_goal` completes (Phase 0.5b primary check). Other resolution paths: user goal completion, 3-session expiry (tentative retry), infra-health probe success.
+Blockers persist across sessions via `handoff.yaml.known_blockers_active`. Blockers also clear when their linked `unblocking_goal` completes (Phase 0.5b primary check). Other resolution paths: user goal completion, the `no_probe` expiry (`proactive_escalation.no_probe_expiry_hours` since `detected_at`, tentative retry), infra-health probe success. Phase 0.5b runs these in `blocker-escalation-due.sh --resolve`, which probes only an explicit `component` field or a `streak-<component>` id; a blocker with neither has nothing to probe and takes the `no_probe` expiry too.
 
 ---
 

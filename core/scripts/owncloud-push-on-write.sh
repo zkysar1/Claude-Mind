@@ -261,7 +261,16 @@ else:
                 if [ -n "$rel" ] && git -C "$PROJECT_ROOT" ls-files --error-unmatch -- "$rel" >/dev/null 2>&1; then
                     echo "[owncloud-push-on-write] not pushed (agent dir '$agent' is not owned here; git tracks the file, so a commit carries it): $resp"
                 else
-                    _tell_model "[owncloud-push-on-write] NOT pushed: $target is in agent dir '$agent', whose runner claim this box does not hold (peer_agent), so the store never takes this edit from here, and git does not track the file. Nothing delivers it: make the change on the claim-holder's box (bash core/scripts/runner-claim.sh status --agent $agent names it)."
+                    # : git does not track the file YET. One it does not ignore either
+                    # (a new experience .md, say) is carried by its first commit; only an ignored
+                    # one has no carrier at all.
+                    ign=0
+                    if [ -n "$rel" ]; then git -C "$PROJECT_ROOT" check-ignore -q -- "$rel" >/dev/null 2>&1 || ign=$?; fi
+                    if [ "$ign" = 1 ]; then
+                        _tell_model "[owncloud-push-on-write] NOT pushed: $target is in agent dir '$agent', whose runner claim this box does not hold (peer_agent), so the store never takes this edit from here. git does not track the file yet but does not ignore it: commit and push it and git carries it to the claim holder (bash core/scripts/runner-claim.sh status --agent $agent names it), which registers a pushed experience .md itself (core/config/conventions/experience.md, Registering a Relayed Record). Until that commit nothing delivers it."
+                    else
+                        _tell_model "[owncloud-push-on-write] NOT pushed: $target is in agent dir '$agent', whose runner claim this box does not hold (peer_agent), so the store never takes this edit from here, and git does not track the file. Nothing delivers it: make the change on the claim-holder's box (bash core/scripts/runner-claim.sh status --agent $agent names it)."
+                    fi
                 fi ;;
             invisible)
                 _tell_model "[owncloud-push-on-write] NOT pushed: the daemon cannot see $target (missing_or_dir) — $resp. The edit is local-only. Most likely it landed somewhere unintended, such as a literal PROJECT_ROOT/world or /meta path instead of the configured external root. Check: bash core/scripts/backend-cat.sh head <path> --exit-on-drift" ;;

@@ -401,6 +401,9 @@ def main() -> int:
         "(compare-and-set), and announce each landed world release. Without it "
         "the lane only reports.",
     )
+    import _lane_routing as _lr  # noqa: PLC0415  shared breadcrumb + cooldown (item 329)
+
+    _lr.add_arguments(ap)
     args = ap.parse_args()
 
     team_state = _load_json(args.team_state)
@@ -434,6 +437,8 @@ def main() -> int:
     ))
     report["team_state_readable"] = isinstance(team_state, dict)
     report["goals_readable"] = bool(goals)
+    if args.post_routing:
+        report.update(_route(report, args, _lr))
 
     if args.json:
         print(json.dumps(report, indent=2))
@@ -520,10 +525,43 @@ def main() -> int:
             f"--agent {row['claimed_by']} --sid {row['claimed_by_sid']} --dry-run`"
         )
 
+    if args.post_routing:
+        print(f"[abandoned-claim] {_lr.summary(report)}")
     _emit_releasable(report)
     if args.apply:
         _apply(report, print)
     return 0
+
+
+def _route(report: dict, args, lr) -> dict:
+    """The holder's-lane breadcrumb for each REPORT-ONLY row (route by lane,
+    guard-1007), under the shared cooldown. A RELEASABLE row is --apply's. On a
+    read that is not authoritative NOTHING routes: a mirror read shows zero
+    in-flight rows and the whole fleet abandoned (guard-980), so routing it would
+    post that false positive to every lane."""
+    rows = ([r for r in report["abandoned"] if not r["releasable"]]
+            + [r for r in report.get("dead_holders", []) if not r.get("releasable")])
+    if not (report["authoritative"] and report["team_state_readable"]
+            and report["scanned_goals"]):
+        rows = []
+    transport = None
+    if not (args.board_routing_log or args.no_board):
+        import _rt  # noqa: PLC0415 — the daemon client: this CLI spawns nothing
+
+        transport = lr.rt_transport(_rt, "abandoned-claim-check")
+
+    def describe(row, lane):
+        age = row.get("age_minutes")
+        return (f"Abandoned-claim lane (0.5b.23): [{row['goal_id']}] claimed by {lane}, "
+                f"{'?' if age is None else f'{age:.0f}'}m old, no in-flight row "
+                f"releases it here (held: {'; '.join(row.get('hold_reasons') or []) or '-'})"
+                f" — routing to lane {lane}. Report-only: no claim was released. "
+                f"{row.get('title') or ''}")
+
+    return lr.route_hits(rows, lane="abandoned-claim", owner_of=lambda r: r.get("claimed_by"),
+                         describe=describe, cooldown_hours=args.cooldown_hours, post=True,
+                         board_log_path=args.board_routing_log, no_board=args.no_board,
+                         transport=transport, who="abandoned-claim-check")
 
 
 def _apply(report: dict, say) -> None:

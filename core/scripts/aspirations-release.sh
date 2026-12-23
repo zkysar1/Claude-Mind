@@ -36,7 +36,7 @@ GOAL_NORMALIZE_TARGET=positional source "$CORE_ROOT/scripts/_goal-arg-normalize.
 source "$CORE_ROOT/scripts/_argv_strict.sh"
 
 # ONE literal, referenced by BOTH the --help arm and the refusal ().
-_ACCEPTED_FLAGS="--source --reason --reason-kind --force-release"
+_ACCEPTED_FLAGS="--source --reason --reason-kind --role-act --force-release"
 
 # --- Parse args -----------------------------------------------------------
 GOAL_ID=""
@@ -100,7 +100,8 @@ REASON_VAL=""
 #              the same IAM users, so only another PRINCIPAL changes the answer
 #              (-b). A consumer conflating the two re-routes work to boxes
 #              that also cannot run it.
-# role       — bound to a role this Body is not (worker vs reducer)
+# role       — bound to a role this Body is not (worker vs reducer); name the act
+#              with --role-act (below)
 # not-due    — not actually due: a recurring goal before its time, or a deferred
 #              goal whose gate still holds (the daemon then renews a structured
 #              defer's clock, )
@@ -118,6 +119,19 @@ REASON_VAL=""
 REASON_KIND_VAL=""
 FORCE_RELEASE_VAL=""
 _REASON_KINDS="locus capability role not-due progress other"
+
+# WHY --role-act EXISTS (). A worker's role release hides the goal from every
+# worker for 24 h and then reserves it for the reducer. Of 146 role releases in the 14 days
+# to 2026-12-22, 53 rested on no act the reducer owns (another box, a lane, "I may not review
+# my own work", a long job), and one of the goals locked that way was an hourly alert sweep.
+# So a role release names the act, as a token and never as prose to classify. A release is
+# never refused for want of one: the daemon records it as `other` (this box skips the goal for
+# 1 h), unless the goal's own record reserves it, and says so in a warning printed below.
+#
+# Kept in sync with ROLE_RELEASE_ACTS in core/scripts/reducer_selection_policy.py by
+# test_release_reason_kind.py::test_wrapper_and_policy_role_acts_agree.
+ROLE_ACT_VAL=""
+_ROLE_ACTS="store-write hypothesis capture-drain worker-refs push-main agent-memory"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -171,6 +185,16 @@ while [[ $# -gt 0 ]]; do
             REASON_KIND_VAL="$2"; shift 2;;
         --reason-kind=*)
             REASON_KIND_VAL="${1#--reason-kind=}"; shift;;
+        --role-act)
+            # Same ARITY GUARD as --reason-kind above ().
+            if [ $# -lt 2 ]; then
+                echo "Error: --role-act requires a value (${_ROLE_ACTS// /|})." >&2
+                echo "  Accepted flags: $_ACCEPTED_FLAGS" >&2
+                exit 2
+            fi
+            ROLE_ACT_VAL="$2"; shift 2;;
+        --role-act=*)
+            ROLE_ACT_VAL="${1#--role-act=}"; shift;;
         --force-release)
             # : release a LIVE holder's claim anyway; the daemon refuses without it.
             if [ $# -lt 2 ]; then
@@ -182,7 +206,7 @@ while [[ $# -gt 0 ]]; do
             # BEFORE the -*) arm: --help is a `-*` token, and refusing it with
             # exit 2 would be a regression the refusal introduced rather than a
             # defect it fixed (). Help exits 0.
-            argv_strict_help "$(basename "$0")" "<goal-id> [--source world|agent] [--reason <why>] [--reason-kind locus|capability|role|not-due|progress|other]" \
+            argv_strict_help "$(basename "$0")" "<goal-id> [--source world|agent] [--reason <why>] [--reason-kind locus|capability|role|not-due|progress|other] [--role-act ${_ROLE_ACTS// /|}]" \
                 "$_ACCEPTED_FLAGS";;
         -*)
             argv_strict_refuse_unknown "$(basename "$0")" "$1" "$_ACCEPTED_FLAGS";;
@@ -234,6 +258,19 @@ if [ -n "$REASON_KIND_VAL" ]; then
         exit 1
     fi
 fi
+if [ -n "$ROLE_ACT_VAL" ]; then
+    case " $_ROLE_ACTS " in
+        *" $ROLE_ACT_VAL "*) ;;
+        *)
+            echo "Error: --role-act must be one of: ${_ROLE_ACTS// /|} (got '${ROLE_ACT_VAL}')." >&2
+            echo "  None fits? Then it is no role release: use --reason-kind other, not-due, locus or capability." >&2
+            exit 1;;
+    esac
+    if [ "$REASON_KIND_VAL" != "role" ]; then
+        echo "Note: --role-act is for --reason-kind role; it is left out of this release." >&2
+        ROLE_ACT_VAL=""
+    fi
+fi
 
 # ── ADOPTION NUDGE () ───────────────────────────────────────────────
 # ADVISORY ONLY. It never changes the exit code, never blocks the release, and
@@ -274,6 +311,68 @@ fi
 # shellcheck disable=SC1091
 source "$CORE_ROOT/scripts/_runtime.sh"
 
+# --- UNGATED LOCUS NOTE () ---------------------------------------
+# ADVISORY ONLY: stderr, never stdout (callers parse the goal JSON there), never
+# changes the exit code, never blocks the release, fails open on any read error.
+#
+# WHY: a locus release ALONE stores no gate — the goal's next selection is
+# unchanged, so it is re-offered to every Body (measured:  claimed 3
+# times in 4 days;  re-claimed 85 min after a locus release). The
+# worker-loop guidance now names the two predicate shapes (file_check for
+# data-bound work, host_is for machine-state-bound work; predicate.py is the
+# SSOT) — this note reaches callers that were never edited, the same funnel
+# reasoning as the adoption nudge above.
+_locus_gate_note() {
+    [ "$REASON_KIND_VAL" = "locus" ] || return 0
+    local resp
+    # Same query shape as aspirations-update-goal.sh's _wait_advisory: full=true
+    # is load-bearing — the default projection drops requires_capability /
+    # intended_agent / verification, so a projected row would always read as
+    # "ungated" and the note would fire on every locus release.
+    resp="$(rt_call GET /v1/aspirations/query \
+        --query "goal_field_name=id&goal_field_value=${GOAL_ID}&full=true" 2>/dev/null)" || return 0
+    local note
+    note="$(printf '%s' "$resp" | MIND_SCRIPTS_DIR="$CORE_ROOT/scripts" $(rt_python_launcher) -c '
+import json, sys
+try:
+    resp = json.JSONDecoder().raw_decode(sys.stdin.read().lstrip())[0]
+except ValueError:
+    sys.exit(0)
+# The endpoint returns a bare JSON ARRAY of goal rows; dict-wrapped shapes are
+# tolerated. The list case must precede any .get() (see _wait_advisory).
+if isinstance(resp, dict):
+    resp = resp.get("goals") or resp.get("results") or []
+if not isinstance(resp, list):
+    sys.exit(0)
+goal_id = sys.argv[1]
+row = next((g for g in resp if isinstance(g, dict)
+            and goal_id in (g.get("id"), g.get("goal_id"))), None)
+if row is None:
+    sys.exit(0)  # no record read: stay silent, never guess "ungated"
+cap = row.get("requires_capability")
+agent = row.get("intended_agent")
+pre = (row.get("verification") or {}).get("preconditions") if isinstance(row.get("verification"), dict) else None
+gated = bool(cap) or bool(agent) or bool(pre)
+if gated:
+    sys.exit(0)
+print("[aspirations-release] LOCUS RELEASE WITH NO GATE: this goal carries no "
+      "requires_capability, no intended_agent and no stored precondition — the "
+      "next selection is unchanged and every Body is offered it again "
+      "(g-115-13710: 3 claims in 4 days; g-378-13965: re-claimed 85 min after "
+      "a locus release).")
+print("  If the work is bound to ONE machine, gate it in the SAME step "
+      "(aspirations-update-goal.sh): file_check on the data the work needs, or "
+      "host_is when the remedy is the machine'"'"'s own state (predicate.py is the "
+      "SSOT). Never a platform token alone — a shared-OS token matches every "
+      "box of that OS.")
+' "$GOAL_ID" 2>/dev/null)" || note=""
+    if [ -n "$note" ]; then
+        printf '%s\n' "$note" >&2
+    fi
+    return 0
+}
+_locus_gate_note
+
 QUERY="id=${GOAL_ID}&source=${SOURCE_VAL}"
 # Session identity ( outcome 5). The daemon warns when a release is
 # invoked by a session that does NOT hold the claim — but it can only do that
@@ -297,6 +396,9 @@ fi
 # token can reach the endpoint from this wrapper.
 if [ -n "$REASON_KIND_VAL" ]; then
     QUERY="${QUERY}&reason_kind=$(rt_url_encode "$REASON_KIND_VAL")"
+fi
+if [ -n "$ROLE_ACT_VAL" ]; then
+    QUERY="${QUERY}&role_act=$(rt_url_encode "$ROLE_ACT_VAL")"
 fi
 if [ -n "$FORCE_RELEASE_VAL" ]; then
     QUERY="${QUERY}&force_release=$(rt_url_encode "$FORCE_RELEASE_VAL")"

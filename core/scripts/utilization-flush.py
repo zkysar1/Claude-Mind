@@ -144,6 +144,74 @@ def latest_retrieval_ts(deltas):
     return out
 
 
+def _displaced_ids(kind, agg_ids, world_dir=None):
+    """Ids in `agg_ids` that another record was re-id'd off ().
+
+    The spool lane appends without reading the content store (that read is the
+    whole-object GET the lane exists to remove), so an increment on an id a
+    cross-box merge re-id'd cannot be checked at the door. This is the flush-
+    time check the door never could be: at drain time a store read is already
+    being paid for seeding, so the same pass answers "is this id one another
+    record was displaced off".
+
+    A displaced id is AMBIGUOUS by construction: the record the id holds NOW is
+    not necessarily the one the increment meant (that is what displaced_from
+    stamps). Crediting it would write the delta onto whichever record kept the
+    id — exactly the miscredit g-115-15964 closed on the by-id routes. So a
+    delta on such an id is skipped and logged, never guessed at.
+
+    FAIL-OPEN on an unreadable store: an empty result means "no displacer
+    observed", not "no displacer exists". A transient read fault must not drop
+    a legitimate first-touch increment — the same dead-weight-beats-loss
+    posture the spool lane itself documents (store.py increment()).
+
+    Reads through the BACKEND like `_seed_from_content` (a path may name an
+    object not materialised locally yet). Stops early once every wanted id has
+    been answered; records with no `displaced_from` never match, so an
+    uneventful scan costs one pass over the store, same as seeding.
+    """
+    if not agg_ids:
+        return set()
+    wanted = set(agg_ids)
+    found = set()
+    try:
+        from storage_backend import get_backend
+        backend = get_backend()
+    except Exception:
+        backend = None
+    for path in us.store_paths(kind, world_dir):
+        if not wanted:
+            break
+        text = None
+        try:
+            if backend is not None:
+                text = backend.read_bytes(path).decode("utf-8", errors="replace")
+        except Exception:
+            text = None
+        if text is None:
+            try:
+                text = path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+        for line in text.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+            except (json.JSONDecodeError, ValueError):
+                continue
+            if not isinstance(rec, dict):
+                continue
+            src = rec.get("displaced_from")
+            if isinstance(src, str) and src in wanted:
+                found.add(src)
+                wanted.discard(src)
+                if not wanted:
+                    break
+    return found
+
+
 def _seed_from_content(kind, missing_ids, world_dir=None):
     """Embedded counters for ids that have no sidecar entry yet.
 
@@ -271,6 +339,25 @@ def _drain(kind, flushing: Path, world_dir, counter_names, recompute,
         if not dry_run:
             flushing.unlink(missing_ok=True)
         return 0
+
+    # Displacement check at flush (). The spool lane cannot check an
+    # id at append time without re-reading the content store, so this is where
+    # the check lands: a delta on an id another record was re-id'd off is
+    # SKIPPED AND LOGGED, never credited to whichever record holds that id now.
+    # Fail-open: an unreadable store yields an empty set (see _displaced_ids).
+    displaced = _displaced_ids(kind, agg.keys(), world_dir)
+    if displaced:
+        for rid in sorted(displaced):
+            n_lines = sum(1 for d in deltas if d.get("id") == rid)
+            print(f"[utilization-flush] WARN: skipped {n_lines} spool line(s) "
+                  f"for id {rid}: a cross-box merge re-id'd it off "
+                  f"(displaced_from); the delta is ambiguous and is credited "
+                  f"to no record (g-115-16178)", file=sys.stderr)
+        agg = {rid: c for rid, c in agg.items() if rid not in displaced}
+        if not agg:
+            if not dry_run:
+                flushing.unlink(missing_ok=True)
+            return 0
 
     if dry_run:
         total = sum(sum(c.values()) for c in agg.values())

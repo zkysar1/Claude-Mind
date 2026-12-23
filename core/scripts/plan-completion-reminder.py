@@ -5,9 +5,9 @@ Plants the completion obligation in the model's recent context mechanically,
 so delivering the verdict does not depend on the model remembering a rule
 under context pressure (2026-09-05 observation: agents end plan execution on
 "plan finished", leave the plan in place, and never answer the question the
-user originally asked). The always-loaded rule is
-.claude/rules/plan-completion-verdict.md; this hook is its mechanical booster
-at the one structural moment a harness exposes to a hook:
+user originally asked). This hook is the mechanism: the always-loaded rule it
+once boosted (.claude/rules/plan-completion-verdict.md) was retired 2026-12-19
+(g-306-795) in its favour. It fires at the one structural moment a harness exposes to a hook:
 
 * ExitPlanMode — the APPROVAL gate. Nothing on the hook surface marks
   execution's END, so the reminder is planted at its START.
@@ -62,7 +62,6 @@ REMINDER = (
     "     answer. The plan's steps are supporting detail, not the headline.\n"
     "NEVER end on \"plan finished\" / \"done\" / a step recap with no conclusion —\n"
     "that hands the user a finished plan and an unanswered question.\n"
-    "Rule: .claude/rules/plan-completion-verdict.md\n"
     "</system-reminder>"
 )
 

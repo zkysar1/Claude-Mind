@@ -28,6 +28,9 @@ WHAT IS PINNED, AND WHAT KILLS IT (mutation matrix in the design notes of g-115-
   * a capital-N word ahead of the index cannot drop the row   -> a `[^N]*` prefix (g-115-10215)
   * "handoff to N=k" headings are excluded in any casing      -> dropping `-i`
   * a missing / empty authoritative read is fatal, rc 1       -> removing either guard
+  * --prior: line 1 is the bare N, then the prior point from  -> a second store read, or a
+    the SAME read (one backend call); an unreadable read prints  prior line on a failed read
+    nothing; a block it cannot place says UNLOCATED (item 395)
 
 The seam: `FRESH_EYES_SERIES_N_SCRIPT` / `FRESH_EYES_SKILL_MD` point the suite at a mutated
 copy. Unset (production), both resolve to the repo's own files.
@@ -50,7 +53,7 @@ REPO = Path(__file__).resolve().parents[3]
 SCRIPT = Path(os.environ.get("FRESH_EYES_SERIES_N_SCRIPT") or REPO / "core" / "scripts" / "fresh-eyes-series-n.sh")
 SKILL = Path(os.environ.get("FRESH_EYES_SKILL_MD") or REPO / ".claude" / "skills" / "fresh-eyes-review" / "SKILL.md")
 SHARD_DIR = "knowledge/tree/system/directive-lane-compliance"
-CALL_LINE = "Bash: bash core/scripts/fresh-eyes-series-n.sh"
+CALL_LINE = "Bash: bash core/scripts/fresh-eyes-series-n.sh --prior"
 
 # --- the harness's own substitution, as guard-5508 measured it ----------------------------
 _POSITIONAL = re.compile(r"\$(\d+)(?!\w)")
@@ -63,7 +66,7 @@ def _inject(text: str, args: list[str]) -> str:
     return _POSITIONAL.sub(lambda m: args[int(m.group(1))] if int(m.group(1)) < len(args) else "", text)
 
 
-def _run(tmp_path: Path, shard: str | None, *, agent: str | None = "alpha"):
+def _run(tmp_path: Path, shard: str | None, *, agent: str | None = "alpha", args: tuple[str, ...] = ()):
     """Run the REAL script against a temp world on the local backend (the file IS the store)."""
     world = tmp_path / "world"
     shard_dir = world / SHARD_DIR
@@ -75,7 +78,7 @@ def _run(tmp_path: Path, shard: str | None, *, agent: str | None = "alpha"):
     if agent is not None:
         env["MIND_AGENT"] = agent
     # BASH, never a bare "bash" argv[0] (guard-580); .as_posix(), never str(Path) (guard-581).
-    return subprocess.run([BASH, SCRIPT.as_posix()], cwd=str(REPO), capture_output=True, text=True, env=env)
+    return subprocess.run([BASH, SCRIPT.as_posix(), *args], cwd=str(REPO), capture_output=True, text=True, env=env)
 
 
 def _skill_lines() -> list[str]:
@@ -111,6 +114,15 @@ def test_injection_under_cadence_is_the_identity_on_the_whole_skill():
 def test_the_skill_calls_the_probe_script_exactly_once():
     calls = [l for l in _skill_lines() if not _is_comment(l) and l.strip() == CALL_LINE]
     assert len(calls) == 1, f"expected one `{CALL_LINE}` line, found {len(calls)}"
+
+
+def test_the_re_run_comes_before_the_row_is_written():
+    """N is allocated at WRITE time () and the row is written at Phase 5.6. A re-run ordered
+    "before the Phase 8 write" comes after the row and can no longer move its number."""
+    text = " ".join(l.strip().lstrip("#").strip() for l in _skill_lines())
+    at = text.index("Re-run it as the last step before")
+    order = text[at:text.index("and use THAT max+1", at)]
+    assert "Phase 5.6" in order and "Phase 8" not in order, order
 
 
 def test_the_probe_is_not_inlined_back_into_the_skill():
@@ -238,3 +250,169 @@ def test_the_probe_reads_the_store_never_the_mirror():
     code = [l for l in SCRIPT.read_text(encoding="utf-8").split("\n") if not _is_comment(l) and not l.lstrip().startswith("echo")]
     assert any('backend-cat.sh" cat "$P"' in l for l in code), "no authoritative backend-cat read"
     assert not [l for l in code if "WORLD_PATH" in l or "WORLD_DIR" in l], "script reads the mirror path"
+
+
+# ─── --prior: the prior point from the same read (LLM-reduction item 395) ───────────────
+
+def test_value_rows_prior_is_the_heading_through_the_next_same_level_heading(tmp_path):
+    r = _run(tmp_path, VALUE_ROWS, args=("--prior",))
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.split("\n") == [
+        "202",
+        "prior: N=202 heading, shard lines 7-12",
+        "### Reading at 2026-10-02 (agent, N=202, since 140)",
+        "| field | value |",
+        "|---|---|",
+        "| **N=202** | the 202nd reading |",
+        "| carry | N=203 will re-score this window |",
+        "| note | **Population note:** N=250's figures differ |",
+        "",
+    ]
+
+
+def test_a_lower_level_heading_stays_inside_the_block(tmp_path):
+    """`### Handoff to N=140` sits under `## N=139`: it is part of that point, not its end."""
+    r = _run(tmp_path, HEADINGS_ONLY, args=("--prior",))
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.split("\n")[:4] == [
+        "139", "prior: N=139 heading, shard lines 4-5", "## N=139 — 2026-10-02T17:2x", "### Handoff to N=140"]
+
+
+def test_table_prior_is_header_separator_and_the_row_whose_own_index_is_n(tmp_path):
+    """Row N=183 names N=190 in a later cell and row N=184 is preceded by backward pointers:
+    only the row whose OWN index (the leftmost cell-head bold N=) is 184 prints."""
+    r = _run(tmp_path, TABLE_ROWS, args=("--prior",))
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.split("\n") == [
+        "184",
+        "prior: N=184 table row, shard line 8",
+        "| when | share | verdict |",
+        "|---|---|---|",
+        "| 2026-09-27 | prior points N=181, N=182 | **N=184 — next** | **N=185 — predicted** |",
+        "",
+    ]
+
+
+def test_a_table_split_by_a_blank_line_prints_no_other_readings_row_as_its_header(tmp_path):
+    """Echo's live shard, 2026-12-22: a blank line inside the table, so the block above row N opens on a data row."""
+    shard = ECHO_SHAPE + "\n| **N=191** 2026-10-04 | 30% | an older point |\n| **N=192** n192 |\n"
+    r = _run(tmp_path, shard, args=("--prior",))
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.split("\n") == ["192", "prior: N=192 table row, shard line 9", "| **N=192** n192 |", ""]
+
+
+def test_an_older_row_that_names_the_newest_n_in_a_later_cell_is_not_printed(tmp_path):
+    shard = "| point | share | note |\n|---|---|---|\n| **N=7** | 31% | compare N=8 |\n| **N=8** | 32% | the newest |\n"
+    r = _run(tmp_path, shard, args=("--prior",))
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.split("\n") == [
+        "8", "prior: N=8 table row, shard line 4", "| point | share | note |", "|---|---|---|", "| **N=8** | 32% | the newest |", ""]
+
+
+def test_two_rows_with_the_same_own_index_both_print(tmp_path):
+    """A collision (two boxes minted the same N) must be visible, not hidden behind the first row."""
+    shard = ECHO_SHAPE + "| **N=190** 2026-10-03 09:00 | 33% | a peer's row |\n"
+    r = _run(tmp_path, shard, args=("--prior",))
+    assert r.returncode == 0, r.stderr
+    out = r.stdout.split("\n")
+    assert out[0] == "190"
+    assert [l for l in out if l.startswith("prior:")] == [
+        "prior: N=190 table row, shard line 6", "prior: N=190 table row, shard line 7"]
+    assert "| **N=190** 2026-10-03 09:00 | 33% | a peer's row |" in out
+
+
+@pytest.mark.parametrize("shard", [VALUE_ROWS, TABLE_ROWS, CAPITAL_N_NEWEST, ECHO_SHAPE, HEADINGS_ONLY, CAPS_HANDOFF])
+def test_line_one_is_the_bare_n_and_the_bare_form_is_unchanged(tmp_path, shard):
+    bare = _run(tmp_path, shard)
+    prior = _run(tmp_path, shard, args=("--prior",))
+    assert bare.returncode == prior.returncode == 0
+    assert bare.stdout == prior.stdout.split("\n")[0] + "\n"
+    assert "prior:" not in bare.stdout
+    assert prior.stdout.split("\n")[1].startswith("prior: N=" + bare.stdout.strip() + " ")
+
+
+def test_a_long_block_is_capped_at_200_lines_with_the_command_for_the_rest(tmp_path):
+    shard = "## N=7 — reading\n" + "".join(f"body {i}\n" for i in range(1, 251)) + "## N=6 — older\n"
+    r = _run(tmp_path, shard, args=("--prior",))
+    assert r.returncode == 0, r.stderr
+    out = r.stdout.rstrip("\n").split("\n")
+    assert out[:3] == ["7", "prior: N=7 heading, shard lines 1-251", "## N=7 — reading"]
+    assert out[201] == "body 199" and "body 200" not in out
+    assert out[202] == ("prior: TRUNCATED at 200 of 251 lines; the rest: bash core/scripts/backend-cat.sh cat "
+                        "world/knowledge/tree/system/directive-lane-compliance/directive-lane-series-alpha.md "
+                        "| sed -n '201,251p'")
+    assert len(out) == 203
+
+
+def test_a_readable_shard_with_no_index_prints_nothing_as_before(tmp_path):
+    r = _run(tmp_path, "# Series\nno points yet\n", args=("--prior",))
+    assert (r.returncode, r.stdout) == (0, "")
+
+
+@pytest.mark.parametrize("shard, agent, needle", [
+    pytest.param(None, "alpha", "FATAL: authoritative read of", id="missing"),
+    pytest.param("", "alpha", "returned 0 bytes", id="empty"),
+    pytest.param(VALUE_ROWS, None, "MIND_AGENT is unset", id="no-agent"),
+])
+def test_prior_never_prints_on_an_unreadable_read(tmp_path, shard, agent, needle):
+    """An unreadable shard is FATAL exactly as without --prior: never a confident "no prior point"."""
+    r = _run(tmp_path, shard, agent=agent, args=("--prior",))
+    assert r.returncode == 1 and needle in r.stderr
+    assert r.stdout == ""
+
+
+# The injected runner: the script copied beside a stub backend-cat.sh that logs each call.
+_STUB = """#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$STUB_LOG"
+if [ -n "${STUB_FAIL:-}" ]; then echo "stub: store unreachable" >&2; exit 1; fi
+cat "$STUB_SHARD"
+"""
+
+
+def _run_stubbed(tmp_path: Path, shard: str, *args: str, fail: bool = False, bash_env: str | None = None):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    (bin_dir / "fresh-eyes-series-n.sh").write_bytes(SCRIPT.read_bytes())
+    (bin_dir / "backend-cat.sh").write_text(_STUB, encoding="utf-8")
+    (tmp_path / "shard.md").write_text(shard, encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if k not in ("STUB_FAIL",)}
+    env.update({"MIND_AGENT": "alpha", "STUB_LOG": (tmp_path / "calls.log").as_posix(),
+                "STUB_SHARD": (tmp_path / "shard.md").as_posix()})
+    if fail:
+        env["STUB_FAIL"] = "1"
+    if bash_env:
+        env["BASH_ENV"] = bash_env
+    r = subprocess.run([BASH, (bin_dir / "fresh-eyes-series-n.sh").as_posix(), *args],
+                       cwd=str(tmp_path), capture_output=True, text=True, env=env)
+    log = tmp_path / "calls.log"
+    return r, (log.read_text(encoding="utf-8").splitlines() if log.exists() else [])
+
+
+def test_prior_costs_one_store_read_not_two(tmp_path):
+    r, calls = _run_stubbed(tmp_path, VALUE_ROWS, "--prior")
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.split("\n")[:2] == ["202", "prior: N=202 heading, shard lines 7-12"]
+    assert calls == ["cat world/knowledge/tree/system/directive-lane-compliance/directive-lane-series-alpha.md"]
+
+
+def test_a_failed_store_read_prints_no_n_and_no_prior(tmp_path):
+    r, calls = _run_stubbed(tmp_path, VALUE_ROWS, "--prior", fail=True)
+    assert r.returncode == 1 and "UNALLOCATABLE" in r.stderr and "stub: store unreachable" in r.stderr
+    assert r.stdout == "" and len(calls) == 1
+
+
+def test_an_unknown_argument_is_refused_before_any_read(tmp_path):
+    r, calls = _run_stubbed(tmp_path, VALUE_ROWS, "--prio")
+    assert r.returncode == 2 and "unknown argument: --prio" in r.stderr
+    assert r.stdout == "" and calls == []
+
+
+def test_a_block_that_cannot_be_placed_says_unlocated_never_empty(tmp_path):
+    """The locator failing (here: an awk that refuses the locator's `-v` call) must not leave
+    a bare N that reads as "no prior point"."""
+    # a function through BASH_ENV and not a stub on PATH: Git Bash on Windows puts its own awk first (guard-4445)
+    refusing = tmp_path / "refusing-awk.sh"
+    refusing.write_bytes(b'awk() { [ "$1" = "-v" ] && return 3; command awk "$@"; }\n')
+    r, _ = _run_stubbed(tmp_path, TABLE_ROWS, "--prior", bash_env=refusing.as_posix())
+    assert r.returncode == 0, r.stderr
+    assert r.stdout == "184\nprior: UNLOCATED (N=184)\n"

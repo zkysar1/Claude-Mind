@@ -145,7 +145,7 @@ def test_empty_and_garbage_do_not_fire():
 # --------------------------------------------------------------------------
 
 def test_framework_message_carries_the_five_heads():
-    msg = build_message(["framework"])
+    msg = build_message(["framework", "full_suite"])
     # Each assertion names a distinct failure mode the rule exists to prevent.
     assert "VERDICT" in msg
     assert "GENUINE" in msg and "FALSE" in msg          # a GENUINE verdict can lie
@@ -153,6 +153,20 @@ def test_framework_message_carries_the_five_heads():
     assert "NEVER PIPE" in msg                           # exit code + verdict loss
     assert "mind_api/tests" in msg                       # CLEAN does not cover it
     assert "STORAGE_BACKEND=local" in msg                # guard-955
+
+
+def test_a_pytest_that_is_not_the_runner_gets_one_line_with_its_own_heads():
+    """: such a run prints no VERDICT and takes seconds, so it gets the
+    heads that apply to it and none of the runner's. Until 2026-12-19 it got
+    the whole imperative on every call."""
+    msg = build_message(matched_families(
+        "STORAGE_BACKEND=local python3 -m pytest core/scripts/tests/test_one.py -q"))
+    assert "\n" not in msg and len(msg) < 500
+    assert "STORAGE_BACKEND=local" in msg                # guard-955
+    assert "daemon_integration" in msg                   # guard-672
+    assert "pipe" in msg                                 # exit code loss
+    assert "closure" in msg and "run-scoped-suite.sh" in msg  # a targeted run closes nothing
+    assert "VERDICT" not in msg                          # it will print none
 
 
 def test_gradle_message_carries_the_zero_test_head():
@@ -163,6 +177,8 @@ def test_gradle_message_carries_the_zero_test_head():
 
 def test_message_for_both_families_contains_both():
     msg = build_message(["framework", "gradle"])
+    assert "ZERO tests" in msg and "STORAGE_BACKEND=local" in msg
+    msg = build_message(["framework", "full_suite", "gradle"])
     assert "ZERO tests" in msg and "NEVER PIPE" in msg
 
 
@@ -181,18 +197,20 @@ def _run(payload):
     return proc
 
 
-def test_advisory_shape_on_a_matching_command():
-    proc = _run(
-        {
-            "tool_name": "Bash",
-            "tool_input": {"command": "python3 -m pytest core/scripts/tests"},
-        }
-    )
+@pytest.mark.parametrize(
+    "command, token",
+    [
+        ("bash core/scripts/run-full-suite.sh", "VERDICT"),
+        ("python3 -m pytest core/scripts/tests", "run-scoped-suite.sh"),
+    ],
+)
+def test_advisory_shape_on_a_matching_command(command, token):
+    proc = _run({"tool_name": "Bash", "tool_input": {"command": command}})
     assert proc.returncode == 0
     out = json.loads(proc.stdout)
     hso = out["hookSpecificOutput"]
     assert hso["hookEventName"] == "PreToolUse"
-    # Not a deny: a targeted pytest, and no worker marker, so the one refusal
+    # Not a deny: no worker marker, so the one refusal
     # (test_full_suite_no_change_deny.py) cannot apply.
     assert hso["permissionDecision"] == "allow"
     # All four measured delivery fields (). Dropping any one of these
@@ -200,16 +218,36 @@ def test_advisory_shape_on_a_matching_command():
     assert hso["permissionDecisionReason"]
     assert hso["additionalContext"]
     assert out["systemMessage"]
-    assert "VERDICT" in out["systemMessage"]
+    assert token in out["systemMessage"]
 
 
-def test_stderr_stays_one_line():
+@pytest.mark.parametrize("command", ["pytest core/scripts/tests", "bash core/scripts/run-full-suite.sh"])
+def test_stderr_stays_one_line(command):
     """The structured channel carries the 25-line imperative; stderr carries a
     pointer. This gate fires on ordinary daily commands, and a full banner in
     the terminal each time trains a human to stop reading hook output."""
     proc = _run(
-        {"tool_name": "Bash", "tool_input": {"command": "pytest core/scripts/tests"}}
+        {"tool_name": "Bash", "tool_input": {"command": command}}
     )
+    assert len([l for l in proc.stderr.splitlines() if l.strip()]) == 1
+
+
+@pytest.mark.parametrize("command, says, never", [
+    ("pytest core/scripts/tests", ["a targeted run pays no closure claim"], "VERDICT"),
+    ("bash core/scripts/run-full-suite.sh", ["read the VERDICT line first"], "targeted run"),
+    ("./gradlew test --no-daemon", ["ZERO tests"], "VERDICT"),
+    ("pytest core/scripts/tests/test_x.py && ./gradlew test --no-daemon",
+     ["a targeted run pays no closure claim", "ZERO tests"], "VERDICT"),
+    ("bash core/scripts/run-full-suite.sh && ./gradlew test --no-daemon",
+     ["read the VERDICT line first", "ZERO tests"], "targeted run"),
+])
+def test_stderr_names_the_head_of_what_is_about_to_run(command, says, never):
+    """The pointer names, for each family, a head of its own message. It used to be
+    chosen by one test, so a gradle run, and a pytest beside a gradle run, were
+    told to read a VERDICT line that neither prints (review of g-306-795)."""
+    proc = _run({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert all(text in proc.stderr for text in says), proc.stderr
+    assert never not in proc.stderr
     assert len([l for l in proc.stderr.splitlines() if l.strip()]) == 1
 
 
@@ -240,17 +278,22 @@ def test_malformed_stdin_fails_open():
     assert proc.returncode == 0
 
 
-def test_override_token_suppresses():
+@pytest.mark.parametrize(
+    "command", ["python3 -m pytest core/scripts/tests", "bash core/scripts/run-full-suite.sh"]
+)
+def test_override_token_suppresses(command):
     proc = _run(
         {
             "tool_name": "Bash",
             "tool_input": {
-                "command": "python3 -m pytest core/scripts/tests  # " + OVERRIDE_TOKEN
+                "command": command + "  # " + OVERRIDE_TOKEN
             },
         }
     )
     assert proc.returncode == 0
-    assert "VERDICT" not in proc.stdout
+    # Silent, as for a command that matches nothing. `"VERDICT" not in` alone
+    # would pass for the one-line note, which never carries the word.
+    assert "permissionDecisionReason" not in proc.stdout
 
 
 # --------------------------------------------------------------------------
@@ -326,9 +369,10 @@ def test_consult_text_only_accompanies_the_expensive_form():
     cheap = build_message(matched_families("pytest core/scripts/tests/test_one.py"))
     assert "CONSULT THE LIVE STORE BEFORE YOU LAUNCH" in expensive
     assert "CONSULT THE LIVE STORE BEFORE YOU LAUNCH" not in cheap
-    # The cheap form must still get the ordinary imperative -- this change adds
-    # a section, it does not gate the existing advisory behind the runner.
-    assert "VERDICT:" in cheap
+    # The cheap form still gets an advisory: its own one line, none of the
+    # runner's six points (; until 2026-12-19 it got all six).
+    assert cheap and "VERDICT" not in cheap
+    assert "VERDICT:" in expensive
 
 
 def test_consult_carries_two_runnable_queries_both_with_include_framework():

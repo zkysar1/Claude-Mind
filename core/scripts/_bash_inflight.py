@@ -38,6 +38,10 @@ from pathlib import Path
 
 DIRNAME = ".bash-inflight"
 SLACK_S = 60.0
+# Windows refuses to delete a file another process has open. A window is read by every recorder that runs beside its command and by
+# the dispatcher's in-process answer, so a close is tried again for a moment: a window left behind credits nobody until it expires.
+CLOSE_TRIES = 20
+CLOSE_PAUSE_S = 0.005
 
 
 def command_key(command: str) -> str:
@@ -83,13 +87,29 @@ def open_window(session_dir, key: str, timeout_ms=None, now: float | None = None
         pass
 
 
+def window_start(session_dir, key: str) -> float | None:
+    """The start time of the window with this key, or None when there is none. Reads only. Never raises."""
+    try:
+        w = _read(Path(session_dir) / DIRNAME / key)
+    except Exception:
+        return None
+    return None if w is None else w[0]
+
+
 def close_window(session_dir, key: str) -> float | None:
     """Remove the window with this key and return its start time, or None when
     there is none to remove. Never raises."""
     try:
         p = Path(session_dir) / DIRNAME / key
         w = _read(p)
-        p.unlink()
+        for left in range(CLOSE_TRIES - 1, -1, -1):
+            try:
+                p.unlink()
+                break
+            except PermissionError:
+                if not left:
+                    raise
+                time.sleep(CLOSE_PAUSE_S)
         return None if w is None else w[0]
     except Exception:
         return None

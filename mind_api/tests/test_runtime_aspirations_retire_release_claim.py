@@ -554,7 +554,9 @@ def test_a_headerless_release_records_unknown_and_stays_worker_equivalent(runnin
 
     status, body = _post(
         port, "/v1/aspirations/release",
-        {"id": "g-001-01", "reason": "stale claim sweep", "reason_kind": "role"},
+        # The act keeps the kind (); this test is about the role it records.
+        {"id": "g-001-01", "reason": "stale claim sweep", "reason_kind": "role",
+         "role_act": "store-write"},
         # No X-Mind-Body-Role header
     )
     assert status == 200

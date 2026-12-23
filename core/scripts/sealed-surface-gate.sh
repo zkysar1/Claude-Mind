@@ -2,7 +2,7 @@
 # IRREDUCIBLY LOCAL -- per-tool-call latency budget / hook. Keep local: never add MCP or remote-service indirection here (a localhost daemon hop, where already present, is the maximum).
 # Entry sentinel for hook-fire-audit () -- FIRST executable line, bash-builtin only, fail-open. mtime of
 # core/logs/hook-fires/sealed-surface-gate = last call this wrapper saw (it is touched BEFORE the cheap leave below).
-{ _HF_DIR="${BASH_SOURCE[0]%/*}/../.." ; mkdir -p "$_HF_DIR/core/logs/hook-fires" 2>/dev/null && : > "$_HF_DIR/core/logs/hook-fires/sealed-surface-gate" 2>/dev/null ; unset _HF_DIR ; } 2>/dev/null || true
+{ _HF_DIR="${BASH_SOURCE[0]%/*}/../.." ; [[ -n ${PYTEST_CURRENT_TEST-} ]] || { mkdir -p "$_HF_DIR/core/logs/hook-fires" 2>/dev/null && : > "$_HF_DIR/core/logs/hook-fires/sealed-surface-gate" 2>/dev/null ; } ; unset _HF_DIR ; } 2>/dev/null || true
 
 # PreToolUse[Bash|Read|Grep|Glob] hook -- Layer A of the sealed-surface defense (, guard-7665).
 # Refuse a call that would print names or contents from a sealed surface the world declared, unless the Bash

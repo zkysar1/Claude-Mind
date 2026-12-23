@@ -56,6 +56,8 @@ from _goal_census import effective_counts  # type: ignore  (B9-deep census-augme
 from gates.residual_work import ACTIVE_STATUSES  # type: ignore  (the closing side's own definition of a live goal, )
 from _drain_title import (  # type: ignore  ( owner-scope drain SSOT)
     _DRAIN_GOAL_TITLE_PREFIX, _DRAIN_GOAL_TITLE_INFIX, is_drain_action_title)
+from _deliberate_user_routing import (  # type: ignore  ( deliberate-routing SSOT)
+    is_deliberate_user_goal)
 import temp_decisions  # type: ignore  (the temp/ review census, 2026-10-05)
 import intake_pressure  # type: ignore  (spec §3a pressure, per-worker park path, )
 
@@ -544,6 +546,30 @@ WORKER_CENSUS_MAX_AGE_S = 1800
 #: split park-time firings from fleet-wide ones with no whitelist widening.
 WORKER_TRIGGER_PREFIX = "STARVATION worker-census"
 
+#: The fleet-wide §4 firing's companion line, the sibling of the per-worker one.
+FLEET_TRIGGER_PREFIX = "STARVATION fleet-wide"
+
+#: The candidate-intake lane's companion line (, carried by content in
+#: ). The lane rides the starvation stamp, so this prefix is what tells
+#: its promotes apart on the §5 row, in promote_check and in goal-flow-report.
+INTAKE_TRIGGER_PREFIX = "INTAKE candidate-intake"
+
+#: The reason line of a HIGH candidate's fail-safe promote: a HIGH goal names no
+#: NECESSITY class (groom.py's promote verdict and promote_check agree).
+HIGH_REASON = "PRIORITY HIGH"
+
+#: How many waiting goals a blocker reason cites: enough to check, short enough to read.
+BLOCKER_CITE_MAX = 5
+
+#: The park post a parked worker Body recorded beside its select census
+#: (body-manifest.py PARK_POST_FILENAME; test_precheck_worker_census pins the two
+#: equal). When no candidate names a need, the park-time call cites it to pull ONE
+#: candidate: NECESSITY supply (, owner 2026-12-18).
+PARK_POST_FILENAME = "park-post.json"
+
+#: The supply pull's order after the shelf: the higher priority first.
+_PRIORITY_RANK = {"HIGH": 0, "MEDIUM": 1, "LOW": 2}
+
 
 def _worker_census_scope(path, agent, now):
     """(scope, None) from a worker Body's select-census.json, else (None, why).
@@ -628,38 +654,197 @@ def _live_candidates():
     return [r for r in records if isinstance(r, dict)], None
 
 
-def _promote_candidate(goal_id, source, trigger=None):
+def _candidate_key(g):
+    """(source, goal id): asp and goal ids repeat across the world and agent queues."""
+    return (g.get("source") or "world", str(g.get("goal_id") or g.get("id")))
+
+
+def _promote_reasons(candidates):
+    """({(source, goal id): reason line}, error) for the candidates the §4
+    fail-safe may promote (g-353-13767).
+
+    The owner's rule (2026-12-18): a pull from the candidate tier into the
+    committed work carries its reason category and its citations. The fail-safe
+    has no LLM (I4), so it names only the reasons code can measure, in the
+    groomer's own vocabulary:
+
+      PRIORITY HIGH                     a HIGH goal names no class
+      NECESSITY blocker cites <goals>   open goals wait on it
+      NECESSITY closing cites <asp>     its aspiration is in its closing tail
+
+    The last two are groom.hold_reasons (the bite's holding lane), read per
+    source as the bite reads it, so the fail-safe and the groomer cannot
+    disagree on what holds other work. A candidate with none of these stays a
+    candidate: whether it is a defect, a detection gap or the owner's is the
+    groomer's verdict, and supply is named only on a parked worker's own call
+    (_supply_pull). `error` names a read that failed; the reasons already found
+    stand, so a failure promotes fewer goals, never more.
+    """
+    reasons = {}
+    for g in candidates:
+        if str(g.get("priority") or "").upper() == "HIGH":
+            reasons[_candidate_key(g)] = HIGH_REASON
+    wanted = {_candidate_key(g) for g in candidates} - set(reasons)
+    sources = sorted({source for source, _gid in wanted})
+    if not sources:
+        return reasons, None
+    try:
+        import groom  # noqa: PLC0415 - only a starving firing reads the holding lane
+        knobs = groom.closing_tail_knobs(groom.load_config()[0])
+        for source in sources:
+            asps = groom.read_aspirations(source)
+            held, _tails = groom.hold_reasons(asps, knobs)
+            asp_of = {str(goal.get("id")): asp.get("id") for asp in asps
+                      for goal in asp.get("goals") or [] if isinstance(goal, dict)}
+            for gid, why in held.items():
+                key = (source, gid)
+                if key not in wanted:
+                    continue
+                waits = [w for w in why.get("waited_on_by") or ()
+                         if groom.CITE_RE.match(str(w))][:BLOCKER_CITE_MAX]
+                asp_id = str(asp_of.get(gid) or "")
+                if waits:
+                    reasons[key] = "NECESSITY blocker cites " + ",".join(waits)
+                elif why.get("closing_tail") and groom.CITE_RE.match(asp_id):
+                    reasons[key] = f"NECESSITY closing cites {asp_id}"
+    except Exception as e:  # noqa: BLE001 - fewer promotes, never more; reported
+        return reasons, f"necessity read raised {type(e).__name__}: {e}"
+    return reasons, None
+
+
+def _promote_candidate(goal_id, source, note):
     """candidate -> pending through the status-update path, which owns the
     §2 transition table and appends the §5 ledger row. Returns (rc, error).
 
     The row is stamped promoted_by=starvation-failsafe through the status
-    write's ledger channel (g-353-166), so spec §4 holds on the ledger itself
-    and groom.py's promote cap can exclude these rows from a grooming budget.
+    write's ledger channel (g-353-166), so groom.py's promote cap can exclude
+    these rows from a grooming budget.
 
-    `trigger` (a per-worker park-time promote, g-353-13743) rides the promote's
-    progress_note companion as one line naming the trigger and the agent, so the
-    §5 row's evidence.progress_note carries it and metric (e) / groom.py's cap
-    can split park-time firings from fleet-wide ones. It is NOT a ledger_evidence
-    key: CALLER_EVIDENCE_KEYS is a closed list (promoted_by, cites). The fleet-
-    wide path passes no trigger and its write is byte-identical to g-353-66's.
+    `note` rides the promote's progress_note companion, and the §5 row records
+    it as evidence.progress_note (candidate_transition.append_ledger). It opens
+    with the lane's prefix (FLEET_, WORKER_ or INTAKE_TRIGGER_PREFIX) and, on a
+    §4 firing, carries the reason line _promote_reasons named. promote_check
+    refuses a non-HIGH starvation promote whose note has neither a NECESSITY
+    line nor the intake prefix (g-353-13767). It is NOT a ledger_evidence key:
+    CALLER_EVIDENCE_KEYS is a closed list (promoted_by, cites).
     """
-    evidence = json.dumps({"promoted_by": STARVATION_PROMOTED_BY})
+    # The companion is a DICT body key the CLI reads from the value argument
+    # (aspirations.py cmd_update_goal: {"value", "ledger_evidence",
+    # "progress_note"}); the wrapper passes a positional value through.
+    body = {"value": "pending",
+            "ledger_evidence": {"promoted_by": STARVATION_PROMOTED_BY},
+            "progress_note": note}
     argv = ["aspirations-update-goal.sh", "--source", source, goal_id,
-            "status", "pending", "--ledger-evidence", evidence]
-    if trigger:
-        # The companion is a DICT body key the CLI reads from the value argument
-        # (aspirations.py cmd_update_goal: {"value", "ledger_evidence",
-        # "progress_note"}); the wrapper passes a positional value through.
-        body = {"value": "pending",
-                "ledger_evidence": {"promoted_by": STARVATION_PROMOTED_BY},
-                "progress_note": f"{WORKER_TRIGGER_PREFIX}: {trigger}"}
-        argv = ["aspirations-update-goal.sh", "--source", source, goal_id,
-                "status", json.dumps(body)]
+            "status", json.dumps(body)]
     try:
         _out, err, rc = _run_script(argv, timeout=60)
     except Exception as e:  # noqa: BLE001 — one failed write must not stop the batch
         return -1, f"{type(e).__name__}: {e}"
     return rc, (err or "").strip()[-300:]
+
+
+def _shelved_goal_ids():
+    """(goal ids the groomer shelved to tier 3, error or None). A supply pull takes
+    a shelved candidate last (owner 2026-12-09: tier 3 is offered only when nothing
+    unread or kept is left; groom.ledger_shelved). A failed read changes the order,
+    never the bound, so it fails open to no shelf and is reported."""
+    try:
+        import groom  # noqa: PLC0415 - only a supply pull reads the ledger
+        rows, _malformed = groom.read_promote_ledger()
+        return set(groom.ledger_shelved(rows)), None
+    except Exception as e:  # noqa: BLE001 - reported to the caller
+        return set(), f"{type(e).__name__}: {e}"
+
+
+def _park_post_cite(census_path, agent, now_utc):
+    """(record, None) when this Body may cite its own park post for a supply pull,
+    else (None, why). g-353-13772.
+
+    The park writes PARK_POST_FILENAME beside the census it parked on, when it
+    posted (body-manifest.py). A post licenses ONE pull: `pulled` names the goal it
+    took. It must be this agent's board message from the groomer's supply window
+    (groom.SUPPLY_PARK_MAX_AGE_HOURS), read from the id itself.
+    """
+    path = Path(census_path).parent / PARK_POST_FILENAME
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None, "no park post recorded beside the census"
+    except (OSError, ValueError) as e:
+        return None, f"park post record unreadable: {type(e).__name__}"
+    post = doc.get("msg_id") if isinstance(doc, dict) else None
+    if not isinstance(post, str):
+        return None, "park post record names no msg_id"
+    pulled = doc.get("pulled")
+    if pulled:
+        took = pulled.get("goal_id") if isinstance(pulled, dict) else pulled
+        return None, f"park post {post} already pulled {took}"
+    import groom  # noqa: PLC0415 - the groomer's own supply window and id shape
+    m = groom._MSG_AT_RE.match(post)
+    if not m or m.group(3) != agent:
+        return None, f"park post {post} is not a board message by {agent}"
+    try:
+        at = datetime.strptime(m.group(1) + m.group(2), "%Y%m%d%H%M%S")
+    except ValueError:
+        return None, f"park post {post} carries no readable time"
+    age_h = (now_utc - at).total_seconds() / 3600
+    if not 0 <= age_h <= groom.SUPPLY_PARK_MAX_AGE_HOURS:
+        return None, (f"park post {post} is {age_h:.1f} h old (a supply pull cites one "
+                      f"from the last {groom.SUPPLY_PARK_MAX_AGE_HOURS} h)")
+    return doc, None
+
+
+def _supply_pull(candidates, census_path, agent):
+    """(goal, info, record) for the ONE candidate a parked worker pulls when none
+    names a need, citing its own park post; (None, info, None) when it pulls none.
+
+    Owner 2026-12-18 (g-353-13772): a parked worker may pull a candidate if it cites
+    its own "I'm parked" post as the reason. `candidates` are the ready ones this
+    agent's workers can take, ordered unshelved first, then priority, then oldest.
+    Each must pass groom.check_necessity for supply, the groomer's own test, so the
+    two cannot disagree on what a supply promote is. `info` names the post (`cites`)
+    and the reason line, or the `why` of no pull, and any shelf-read error.
+    """
+    now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
+    doc, why = _park_post_cite(census_path, agent, now_utc)
+    if doc is None:
+        return None, {"why": why}, None
+    post = doc["msg_id"]
+    info = {"cites": post}
+    shelved, shelf_error = _shelved_goal_ids()
+    if shelf_error:
+        info["shelf_error"] = shelf_error
+    import groom  # noqa: PLC0415
+    ordered = sorted(candidates, key=lambda g: (
+        _candidate_key(g)[1] in shelved,
+        _PRIORITY_RANK.get(str(g.get("priority") or "").upper(), len(_PRIORITY_RANK)),
+        str(g.get("created_at") or ""), _candidate_key(g)[1]))
+    for g in ordered:
+        try:
+            groom.check_necessity(dict(g, id=_candidate_key(g)[1]), "supply", post, (),
+                                  now=now_utc)
+        except groom.GroomError:
+            continue
+        info.update({"goal_id": _candidate_key(g)[1],
+                     "reason": f"NECESSITY supply cites {post}"})
+        return g, info, doc
+    info["why"] = f"no takeable candidate passes the supply test for {post}"
+    return None, info, None
+
+
+def _mark_park_post_pulled(census_path, doc, goal_id, source):
+    """Spend the park post on its one pull BEFORE the write, so a crash or a failed
+    write leaves one promote fewer, never one more. Returns an error, or None."""
+    path = Path(census_path).parent / PARK_POST_FILENAME
+    at = datetime.now(timezone.utc).replace(tzinfo=None).isoformat(timespec="seconds")
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        tmp.write_text(json.dumps(dict(doc, pulled={"goal_id": goal_id, "source": source,
+                                                     "at": at})) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError as e:
+        return f"{type(e).__name__}: {e}"
+    return None
 
 
 def _pipeline_depth_tiered(args, ct, active, completed_ids, now, lwm):
@@ -674,10 +859,18 @@ def _pipeline_depth_tiered(args, ct, active, completed_ids, now, lwm):
 
       executable >= lwm                -> healthy, nothing promoted
       executable <  lwm, groomable > 0 -> promote the oldest promotable
-          candidates, min(auto_promote_batch, lwm - executable) of them, and
-          flag starvation_promoted (metric (e): sustained firing = bug). A
+          candidates that name a need (_promote_reasons: HIGH, waited on by an
+          open goal, or the closing tail of a nearly done aspiration),
+          min(auto_promote_batch, lwm - executable) of them, and flag
+          starvation_promoted (metric (e): sustained firing = bug). A
           candidate whose own deferral or dependency leaves it unexecutable is
           not promoted — promoting it cannot end the starvation.
+          None names a need -> nothing promoted, the same reading as no ready
+          candidate (still starvation_promoted, never thin_pipeline): the idle
+          ladder's grooming bite judges them and a worker parks and posts
+          (g-353-13767). On a worker's own call (a fresh census, not pressured)
+          it pulls ONE of them instead, citing that Body's own park post:
+          NECESSITY supply, one pull per post (g-353-13772, _supply_pull).
       executable <  lwm, groomable == 0 -> thin_pipeline (legacy generation)
 
     I1 (fail open toward life): when the live read fails, or every promotion
@@ -775,25 +968,65 @@ def _pipeline_depth_tiered(args, ct, active, completed_ids, now, lwm):
                                  f"{groomable} groomable) but intake is pressured and no HIGH "
                                  f"candidate is takeable — nothing promoted (§3a)")
             return result
+    #  (owner 2026-12-18): a pull into the committed work names its
+    # reason category and citations. Only a candidate the fail-safe can name a
+    # need for is promoted; the rest stay for the groomer.
+    reasons, reason_error = _promote_reasons(promotable)
+    if reason_error:
+        result["necessity_error"] = reason_error
+    ready = promotable
+    reasoned = [g for g in promotable if _candidate_key(g) in reasons]
+    unreasoned = len(promotable) - len(reasoned)
+    result["unreasoned_count"] = unreasoned
+    promotable = reasoned
+    held = (f"; {unreasoned} ready candidate(s) name no need the fail-safe can measure "
+            f"(HIGH, waited on, closing tail), so the groomer judges them" if unreasoned else "")
     picks = [(str(g.get("goal_id") or g.get("id")), g.get("source") or "world")
              for g in promotable[:k]]
+    #  (owner 2026-12-18): a parked worker with no reasoned candidate
+    # pulls ONE, citing its own park post (NECESSITY supply). Only on a worker's
+    # own call, never under §3a pressure, never on the fleet-wide path.
+    supply_doc = None
+    if scope is not None and not pressured and not picks and ready:
+        pick, info, supply_doc = _supply_pull(
+            [g for g in ready if _candidate_key(g) not in reasons],
+            args.worker_census, scope["agent"])
+        result["supply_pull"] = info
+        if pick is None:
+            held += f"; no supply pull: {info['why']}"
+        else:
+            key = _candidate_key(pick)
+            reasons[key] = info["reason"]
+            picks = [(key[1], key[0])]
+            held = (f"; no ready candidate names a need the fail-safe can measure, so this "
+                    f"parked worker pulls {key[1]} citing its park post {info['cites']}")
     result.update({"promotable_count": len(promotable), "promote_limit": k,
                    "promoted_by": STARVATION_PROMOTED_BY})
     if scope is not None:
         result["worker_trigger"] = f"worker-census, agent: {scope['agent']}"
+    result["promote_reasons"] = {gid: reasons[(src, gid)] for gid, src in picks}
 
     if not getattr(args, "apply", False):
         result["flags"] = ["starvation_promoted"]
         result["would_promote"] = [gid for gid, _src in picks]
         result["summary"] = (f"pipeline-depth: starving ({executable} executable < {lwm}, "
                              f"{groomable} groomable) — would promote {len(picks)} "
-                             f"(dry run; pass --apply)")
+                             f"(dry run; pass --apply){held}")
         return result
+
+    if supply_doc is not None:
+        mark_error = _mark_park_post_pulled(args.worker_census, supply_doc, *picks[0])
+        if mark_error:
+            result["supply_pull"]["mark_error"] = mark_error
+            picks, result["promote_reasons"] = [], {}
+            held = f"; the park post could not be spent ({mark_error}), so nothing is pulled"
 
     promoted, failed = [], []
     trigger = result.get("worker_trigger")
+    lead = (f"{WORKER_TRIGGER_PREFIX}: {trigger}" if trigger
+            else f"{FLEET_TRIGGER_PREFIX}: {executable} executable < {lwm}")
     for gid, src in picks:
-        rc, perr = _promote_candidate(gid, src, trigger=trigger)
+        rc, perr = _promote_candidate(gid, src, f"{lead}\n{reasons[(src, gid)]}")
         if rc == 0:
             promoted.append(gid)
         else:
@@ -807,9 +1040,13 @@ def _pipeline_depth_tiered(args, ct, active, completed_ids, now, lwm):
         "executable": executable, "threshold": lwm, "groomable": groomable,
         "promote_limit": k, "promoted": promoted,
         "failed": [f["goal_id"] for f in failed],
+        "reasons": result["promote_reasons"],
+        "unreasoned": result["unreasoned_count"],
     }
     if scope is not None:
         decision["trigger"] = trigger
+    if "supply_pull" in result:
+        decision["supply"] = result["supply_pull"]
     log_script_decision("precheck-eval", decision)
     if picks and not promoted:
         result["flags"] = ["thin_pipeline"]
@@ -821,7 +1058,180 @@ def _pipeline_depth_tiered(args, ct, active, completed_ids, now, lwm):
     result["flags"] = ["starvation_promoted"]
     result["summary"] = (f"pipeline-depth: starving ({executable} executable < {lwm}, "
                          f"{groomable} groomable) — promoted {len(promoted)} of "
-                         f"{len(picks)} (limit {k})")
+                         f"{len(picks)} (limit {k}){held}")
+    return result
+
+
+def _grooming_declined():
+    """True only when configuration declines the grooming-skill load ().
+
+    The candidate-intake lane is the deterministic intake an embedded Mind
+    needs BECAUSE its grooming skill phase is declined by configuration
+    (ITERATION_OPEN_PRECHECK_SKILL=skip, iteration-open.py's own policy read —
+    same name, same spelling, `.strip().lower() == "skip"`). In a world that
+    DOES groom, groom.py is the mover and this lane must stay out of its
+    budget entirely (owner 2026-11-13: "make it harder to move things from
+    candidates into goals"). A missing or other value reads as NOT declined:
+    the lane is the conservative direction, so an unreadable policy keeps it
+    off rather than promoting into a grooming world.
+    """
+    return (os.environ.get("ITERATION_OPEN_PRECHECK_SKILL") or "").strip().lower() == "skip"
+
+
+def cmd_candidate_intake(args, config, compact):
+    """Deterministic candidate intake above the low-water-mark (,
+    gated by g-353-13754; the gate carried onto main by g-353-13767).
+
+    The §4 starvation fail-safe only promotes while `executable < lwm`; an
+    agent (or an embedded Mind) holding at least lwm executable goals reads
+    `healthy` and its candidate tier never moves. Their mover is `groom.py` —
+    but an embedded Mind declines the grooming skill phase with
+    ITERATION_OPEN_PRECHECK_SKILL=skip, so nothing else calls it. This lane is
+    the deterministic intake that path leaves: promote the OLDEST READY
+    candidates to pending, bounded by `auto_promote_batch`, no LLM verdict (I4).
+
+    THE GATE (g-353-13754): the lane runs ONLY where the grooming path is
+    absent — `_grooming_declined()` (the skip policy above) must be true, and
+    `candidate_tier` must be ON. In a world that grooms it reports candidates
+    and promotes NOTHING (owner 2026-11-13). Ungated, it promoted 5 of the
+    oldest candidates on every iteration of every agent: 301 promotes with no
+    reason in the 24 h to 2026-12-18 (g-353-13767). Even where it runs, §3a
+    intake pressure binds it: while pressured it promotes nothing non-HIGH (the
+    same rule as the per-worker park trigger, g-353-13743 constraint 4 — this
+    lane has no starvation test and so inherits no I1 exemption). Every promote
+    carries the INTAKE_TRIGGER_PREFIX line, so groom.py's cap, promote_check and
+    goal-flow-report can split intake-lane firings from §4's.
+
+    It is NOT a second starvation signal: the promote rides the SAME
+    `starvation-failsafe` promoter and the SAME `_promote_candidate` status-write
+    path as §4, so the §5 ledger row is stamped `promoted_by=starvation-failsafe`
+    (the only sanctioned deterministic promoter — `promote_check` refuses any other)
+    and `groom.py`'s cap excludes it (UNCAPPED_PROMOTERS). Metric (e) still reads
+    the §4 `starvation_promoted` flag alone; this lane raises its OWN flag,
+    `candidate_intake_promoted`, which no mandated-action roster pins.
+
+    Fail-open toward life (I1), matching §4: an unreadable candidate read, a bad
+    batch, or a failed write is reported, never raised; a partial success promotes
+    what it can and lists the rest.
+    """
+    ct = _candidate_tier_on(config)
+    if ct is None:
+        return {
+            "subcommand": "candidate-intake",
+            "candidate_tier": "off",
+            "flags": [],
+            "summary": "candidate-intake: candidate_tier OFF — no intake (kill switch)",
+        }
+
+    if not _grooming_declined():
+        # A grooming world: groom.py owns candidate movement; this lane stays out.
+        return {
+            "subcommand": "candidate-intake",
+            "candidate_tier": "on",
+            "grooming": "present",
+            "flags": [],
+            "would_promote": [],
+            "summary": ("candidate-intake: grooming path present "
+                        "(ITERATION_OPEN_PRECHECK_SKILL unset) — no intake in a "
+                        "grooming world (g-353-13754)"),
+        }
+
+    batch = ct.get("auto_promote_batch")
+    if isinstance(batch, bool) or not isinstance(batch, int) or batch < 1:
+        raise KeyError("candidate_tier.auto_promote_batch (a positive int)")
+
+    now = _now()
+    active = _active_aspirations(compact)
+    completed_ids = set()
+    for asp in active:
+        for g in asp.get("goals", []):
+            if g.get("status") == "completed":
+                completed_ids.add(g.get("id"))
+
+    result = {
+        "subcommand": "candidate-intake",
+        "candidate_tier": "on",
+        "grooming": "declined",
+        "flags": [],
+        "batch": batch,
+    }
+
+    live, err = _live_candidates()
+    if live is None:
+        result["failsafe_error"] = err
+        result["summary"] = f"candidate-intake: could not read candidates — {err} (I1)"
+        return result
+
+    # Only candidates of ACTIVE aspirations (same scope as §4: (source, id), since
+    # asp ids repeat across the world and agent queues).
+    active_keys = {(a.get("source") or "world", a.get("id")) for a in active}
+    live = [g for g in live
+            if ((g.get("source") or "world"), g.get("asp_id")) in active_keys]
+    result["candidate_count"] = len(live)
+
+    promotable = sorted(
+        (g for g in live if _ready(g, completed_ids, now)),
+        key=lambda g: (str(g.get("created_at") or ""),
+                       str(g.get("goal_id") or g.get("id") or "")))
+    result["promotable_count"] = len(promotable)
+
+    # §3a (): no starvation test, so no I1 exemption — while intake
+    # pressure reads pressured, promote nothing non-HIGH (HIGH is never parked,
+    # owner 2026-10-28). Same rule as the per-worker park trigger.
+    pressured = _worker_pressure_pressured(now)
+    if pressured:
+        promotable = [g for g in promotable
+                      if str(g.get("priority") or "").upper() == "HIGH"]
+        result["intake_pressure"] = "pressured"
+
+    picks = [(str(g.get("goal_id") or g.get("id")), g.get("source") or "world")
+             for g in promotable[:batch]]
+    result["promote_limit"] = len(picks)
+
+    if not picks:
+        if pressured:
+            result["summary"] = (f"candidate-intake: pressured, nothing non-HIGH to "
+                                 f"promote ({len(live)} candidate(s)) — nothing promoted (§3a)")
+        else:
+            result["summary"] = (f"candidate-intake: no promotable candidate "
+                                 f"({len(live)} candidate(s), {result['promotable_count']} ready)")
+        return result
+
+    if not getattr(args, "apply", False):
+        result["flags"] = ["candidate_intake_promoted"]
+        result["would_promote"] = [gid for gid, _src in picks]
+        result["summary"] = (f"candidate-intake: would promote {len(picks)} of "
+                             f"{len(promotable)} ready candidate(s) (dry run; pass --apply)")
+        return result
+
+    promoted, failed = [], []
+    note = f"{INTAKE_TRIGGER_PREFIX}: grooming declined, batch {batch}"
+    for gid, src in picks:
+        rc, perr = _promote_candidate(gid, src, note)
+        if rc == 0:
+            promoted.append(gid)
+        else:
+            failed.append({"goal_id": gid, "source": src, "rc": rc, "error": perr})
+    result["promoted"] = promoted
+    if failed:
+        result["promote_failed"] = failed
+    decision = {
+        "subcommand": "candidate-intake",
+        "promoted_by": STARVATION_PROMOTED_BY,
+        "trigger": INTAKE_TRIGGER_PREFIX,
+        "candidates": len(live), "promotable": len(promotable),
+        "promote_limit": len(picks), "promoted": promoted,
+        "failed": [f["goal_id"] for f in failed],
+    }
+    log_script_decision("precheck-eval", decision)
+    if picks and not promoted:
+        result["failsafe_error"] = f"all {len(picks)} promotion write(s) failed"
+        result["summary"] = (f"candidate-intake: every intake promote failed "
+                             f"({len(picks)} attempted) (I1)")
+        return result
+    result["flags"] = ["candidate_intake_promoted"]
+    result["summary"] = (f"candidate-intake: promoted {len(promoted)} of {len(picks)} "
+                         f"(limit {batch}; {result['promotable_count']} ready)")
     return result
 
 
@@ -1009,8 +1419,21 @@ def cmd_accuracy(args, config, compact):
 # Phase 0.5.4 — Consolidation health gate
 # ─────────────────────────────────────────────────────────────────────────
 
+def _consolidation_health():
+    """consolidation-health.py, the home of the gate rule and its thresholds."""
+    import importlib.util as _ilu
+    spec = _ilu.spec_from_file_location(
+        "_consolidation_health", Path(__file__).resolve().parent / "consolidation-health.py")
+    mod = _ilu.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def cmd_consolidation(args, config, compact):
-    """Portfolio-level completion-ratio rollup. Flags low avg or stalled asps."""
+    """Portfolio-level completion-ratio rollup. Flags low avg or stalled asps.
+    `shallow_portfolio` is the gap-analysis consolidation gate and near-complete is
+    consolidation_health.near_complete_threshold, both read through
+    consolidation-health.py so the three gate sites share one rule."""
     active = _active_aspirations(compact)
     if not active:
         return {
@@ -1020,6 +1443,8 @@ def cmd_consolidation(args, config, compact):
             "active_count": 0,
         }
 
+    ch = _consolidation_health()
+    near_t = ch._load_thresholds()[0]
     ratios = []
     stalled_detail = []
     near_complete = 0
@@ -1042,13 +1467,13 @@ def cmd_consolidation(args, config, compact):
                 "completion": f"{completed_n}/{tracked_n}",
                 "sessions_active": sessions_active,
             })
-        if ratio > 0.75:
+        if ratio >= near_t:
             near_complete += 1
 
     avg = sum(ratios) / len(ratios) if ratios else 0.0
 
     flags = []
-    if avg < 0.25 and len(active) >= 3:
+    if ch.gate_refuses(len(active), avg, ch._load_gates()["gap-analysis"]):
         flags.append("shallow_portfolio")
     if stalled_detail:
         flags.append("stalled_aspirations")
@@ -1546,6 +1971,7 @@ def cmd_user_goals(args, config, compact):
     """Scan active aspirations for [user]-only goals that the agent can handle."""
     active = _active_aspirations(compact)
     candidates = []
+    deliberate_kept = []  # : owner-kept goals, REPORTED under their own key
     cap = 5
 
     for asp in active:
@@ -1561,6 +1987,14 @@ def cmd_user_goals(args, config, compact):
             participants = g.get("participants") or []
             if participants != ["user"]:
                 continue  # [agent,user] collaborative goals stay (eligibility filter — not a gate firing)
+            # : origin_signal is PROVENANCE (who asked for the WORK), not
+            # who the goal is assigned to (). A goal whose origin_signal is
+            # user_directive/user-directed was routed BY the user on purpose (e.g. the
+            # participants:[user] park signal,  ); the keyword lane
+            # flagged such owner-kept goals every iteration fleet-wide while the
+            # sibling audit (audit-user-to-agent.py) declined the same goals. SSOT
+            # predicate in _deliberate_user_routing.py — one definition, both consumers.
+            deliberate = is_deliberate_user_goal(g)
             title = (g.get("title") or "").lower()
             reason = None
             matched_kw = None
@@ -1576,6 +2010,33 @@ def cmd_user_goals(args, config, compact):
                         matched_kw = f"keyword:{kw}"
                         break
             # gate_id MUST match core/config/gates.yaml id.
+            if deliberate:
+                # Report, never a silent skip: a silent skip is indistinguishable
+                # from a clean sweep (audit-user-to-agent.py's own rationale,
+                # ). The gate log still records the lane pass.
+                _gate_log(
+                    "agent-action-keywords",
+                    "pass",
+                    caller=f"precheck-eval.py:cmd_user_goals goal={g.get('id')}",
+                    trigger_matched=matched_kw,
+                    payload=title[:200],
+                    extra={"asp_id": asp.get("id"), "would_block": False,
+                           "deliberate": True},
+                )
+                if reason:
+                    deliberate_kept.append({
+                        "goal_id": g.get("id"),
+                        "title": g.get("title"),
+                        "asp_id": asp.get("id"),
+                        "source": asp.get("source", "agent"),
+                        "kept_reason": (
+                            f"origin_signal='{g.get('origin_signal')}' marks "
+                            "user-directed routing; participant rewrite would "
+                            "drop the owner's directive (g-115-6991; "
+                            "g-115-349 class)"),
+                        "would_have_flagged": reason,
+                    })
+                continue
             _gate_log(
                 "agent-action-keywords",
                 "block" if reason else "pass",
@@ -1594,15 +2055,23 @@ def cmd_user_goals(args, config, compact):
                 })
 
     flags = ["reclassifiable_user_goals"] if candidates else []
-    summary = (
-        f"user-goals: {len(candidates)} candidate(s) for reclassification"
-        if candidates else "user-goals: clean"
-    )
+    if deliberate_kept:
+        # Tagged report, never a silent skip — see the deliberate branch above.
+        summary = (
+            f"user-goals: {len(candidates)} candidate(s) for reclassification; "
+            f"{len(deliberate_kept)} owner-kept (deliberate routing, left alone)"
+        )
+    else:
+        summary = (
+            f"user-goals: {len(candidates)} candidate(s) for reclassification"
+            if candidates else "user-goals: clean"
+        )
     return {
         "subcommand": "user-goals",
         "summary": summary,
         "flags": flags,
         "candidates": candidates,
+        "deliberate_kept": deliberate_kept,
         "cap": cap,
     }
 
@@ -2020,6 +2489,7 @@ def cmd_temp_pressure(args, config, compact):
 SUBCMDS = [
     ("zombies", cmd_zombies),
     ("pipeline-depth", cmd_pipeline_depth),
+    ("candidate-intake", cmd_candidate_intake),
     ("hypothesis-health", cmd_hypothesis_health),
     ("accuracy", cmd_accuracy),
     ("consolidation", cmd_consolidation),
@@ -2593,6 +3063,7 @@ DISPATCH = {
     "claim-integrity": cmd_claim_integrity,
     "zombies": cmd_zombies,
     "pipeline-depth": cmd_pipeline_depth,
+    "candidate-intake": cmd_candidate_intake,
     "hypothesis-health": cmd_hypothesis_health,
     "accuracy": cmd_accuracy,
     "consolidation": cmd_consolidation,

@@ -3,7 +3,7 @@
 
 Replaces ~50 static `Check: X/SKILL.md has Y section` lines in
 .claude/skills/verify-learning/SKILL.md that go stale on every sub-skill
-extraction. Walks the skill directory tree and enforces four invariants
+extraction. Walks the skill directory tree and enforces these invariants
 declared by .claude/rules/return-protocol.md and CLAUDE.md:
 
   1. return_protocol        -- `## Return Protocol` section required iff the
@@ -23,11 +23,16 @@ declared by .claude/rules/return-protocol.md and CLAUDE.md:
   4. skill_invocations_valid-- every `Skill(<name>)` call names an existing
                                skill directory under .claude/skills/ or a
                                forged skill in world/forged-skills.yaml.
+  5. description_length     -- the front-matter `description` is at most 1024
+                               characters, the Agent Skills limit (the skill
+                               list cuts a longer one). One HEAD already held
+                               at that length or longer may stay while it does
+                               not grow; when git cannot say, it passes.
 
 Design discipline (matches capability-gate.py / audit-schema-gate.py):
 - Fail-open on missing files or parse errors. This is a correctness linter,
   not a security boundary — a broken gate must not block shipping.
-- Each check is independently addressable via --check. Default: all four.
+- Each check is independently addressable via --check. Default: all of them.
 - `--skill NAME` scopes to one skill; `--all` scans everything. One must be set.
 - Exit 0 = pass for the target scope, 1 = at least one violation.
 - Structured JSON stdout for downstream consumers.
@@ -35,7 +40,7 @@ Design discipline (matches capability-gate.py / audit-schema-gate.py):
 Contract
   --skill <name>     check one skill by directory name (no leading slash)
   --all              check every SKILL.md under .claude/skills/
-  --check <names>    comma-separated subset of checks to run (default: all four)
+  --check <names>    comma-separated subset of checks to run (default: all)
   --json             emit JSON to stdout (default). --text prints a human table.
   --text             human-readable summary on stdout; JSON still on stderr.
 
@@ -48,13 +53,16 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
+
+import yaml
 
 # Reuse shared helpers (per rb/Invest-1 plan — single source of truth for
 # front matter parsing across every gate).
 from _paths import CORE_ROOT, PROJECT_ROOT, WORLD_DIR
-from _skill_md import parse_front_matter
+from _skill_md import _FRONT_MATTER_RE, parse_front_matter
 # Two-layer prose filter shared with signal-lifecycle-gate.py
 # (rb-349, guard-319) — prevents false-positive matches inside SKILL.md
 # comment lines and inline-backtick prose references.
@@ -75,7 +83,8 @@ FORGED_REGISTRY = Path(WORLD_DIR) / "forged-skills.yaml" if WORLD_DIR else None
 # sets. Runtime source-of-truth: core/scripts/session.py:47.
 VALID_MODES = {"reader", "assistant", "autonomous", "any", "internal"}
 ALL_CHECKS = ("return_protocol", "minimum_mode_valid", "bash_scripts_exist",
-              "skill_invocations_valid", "forged_triggers_present")
+              "skill_invocations_valid", "forged_triggers_present",
+              "description_length")
 
 # Match `## Return Protocol` or `### Return Protocol` at any heading depth.
 _RETURN_PROTO_RE = re.compile(r"^#+\s*Return Protocol\b", re.MULTILINE)
@@ -199,6 +208,55 @@ def _check_minimum_mode(skill_name: str, fm: dict) -> list:
             "detail": f"minimum_mode={mode!r}, must be one of {sorted(VALID_MODES)}",
         }]
     return []
+
+
+# The Agent Skills format caps a description at 1024 characters, and the harness's skill
+# list cuts a longer one: the words past the cut never reach the model choosing a skill.
+DESCRIPTION_MAX = 1024
+
+
+def _head_description_len(skill_md: Path):
+    """Length of the description in HEAD's copy of this SKILL.md: 0 when HEAD has no copy
+    (a new skill) or the copy has no description, None when git cannot say."""
+    try:
+        rel = skill_md.resolve().relative_to(PROJECT_ROOT.resolve()).as_posix()
+        listed = subprocess.run(["git", "ls-tree", "HEAD", "--", rel], cwd=str(PROJECT_ROOT),
+                                capture_output=True, encoding="utf-8", errors="replace", timeout=10)
+        if listed.returncode != 0:
+            return None
+        if not listed.stdout.strip():
+            return 0
+        shown = subprocess.run(["git", "show", "HEAD:" + rel], cwd=str(PROJECT_ROOT),
+                               capture_output=True, encoding="utf-8", errors="replace", timeout=10)
+        if shown.returncode != 0:
+            return None
+        front = _FRONT_MATTER_RE.match(shown.stdout)
+        data = yaml.safe_load(front.group(1)) if front else None
+        desc = data.get("description") if isinstance(data, dict) else None
+        return len(desc) if isinstance(desc, str) else 0
+    except (OSError, ValueError, subprocess.SubprocessError, yaml.YAMLError):
+        return None
+
+
+def _check_description_length(skill_name: str, fm: dict, head_len) -> list:
+    """The description_length invariant: the description is at most DESCRIPTION_MAX
+    characters, unless HEAD already held one at least as long (an old overrun may stay
+    while it does not grow). head_len is called only for a description over the limit,
+    so git runs only then; when it returns None (git cannot say) the check passes."""
+    desc = fm.get("description")
+    n = len(desc) if isinstance(desc, str) else 0
+    if n <= DESCRIPTION_MAX:
+        return []
+    before = head_len()
+    if before is None or n <= before:
+        return []
+    grew = f", longer than the {before} in HEAD" if before else ""
+    return [{
+        "skill": skill_name,
+        "check": "description_length",
+        "detail": f"description is {n} characters{grew}; the limit is {DESCRIPTION_MAX} "
+                  f"and the skill list cuts the rest",
+    }]
 
 
 def _check_bash_scripts(skill_name: str, body: str, path: Path) -> list:
@@ -350,6 +408,9 @@ def _check_one_skill(skill_dir: Path, checks: set,
         violations.extend(_check_bash_scripts(skill_name, body, skill_md))
     if "skill_invocations_valid" in checks:
         violations.extend(_check_skill_invocations(skill_name, body, all_skill_names, forged_names))
+    if "description_length" in checks:
+        violations.extend(_check_description_length(
+            skill_name, fm, lambda: _head_description_len(skill_md)))
     return violations
 
 

@@ -112,7 +112,6 @@ def _run_cli(*, title: str, category: str = "", description: str = "",
     ("Audit: completed Investigates", "bravo", 0.75),
     ("Decompose: g-001-99 into primitives", "zeta", 0.80),
     ("Build: tree-find-node script", "alpha", 0.80),
-    ("Fix: broken state file", "alpha", 0.80),
     ("Implement: caching layer", "alpha", 0.85),
     ("Deploy: roblox-bridge update", "alpha", 0.80),
     ("Strategic: next sprint priorities", "bravo", 0.85),
@@ -122,7 +121,9 @@ def _run_cli(*, title: str, category: str = "", description: str = "",
     # Investigate: joined this group in  (2026-09-04): it names a
     # WORK-TYPE, not a domain, so it now falls through to the category tier
     # instead of making one agent the default owner of every filed probe.
+    # Fix: joined it in  (2026-12-23) for the same reason.
     ("Investigate: Sound NullInput x6", "either", 0.35),
+    ("Fix: broken state file", "either", 0.35),
     ("Unblock: EFS reconnect", "either", 0.35),
     ("Idea: try a new approach", "either", 0.35),
     ("Maintain: weekly cleanup", "either", 0.40),

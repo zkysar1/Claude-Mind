@@ -513,6 +513,22 @@ def _daemon_log_events(rt: Path) -> list:
     return events
 
 
+def _published_daemon_alive(repo) -> bool:
+    """True when THIS box publishes a live daemon pair for `repo` ().
+
+    Reads daemon.pid/port from the default runtime dir and probes the pid with
+    `lifecycle.is_daemon_alive`, whose Windows path (ctypes OpenProcess, WMI
+    fallback) works on every platform. `find_unreferenced_daemon_pids` cannot
+    answer this question on native Windows: `ps -ww -eo pid=,args=` exits 1 there
+    (measured 2026-12-03, desktop-host) and the census is fail-open (guard-1562),
+    so its [] was read as "no daemon serves this root" beside a live one and this
+    test FAILED instead of skipping. The autouse `_ambient_runtime_dir_unset`
+    fixture has already removed RUNTIME_DIR by the time a test body runs, so this
+    reads the box's default runtime dir, not the test's private one.
+    """
+    return lifecycle.is_daemon_alive(Path(repo))
+
+
 @pytest.mark.daemon_integration
 def test_start_guard_starts_over_a_stale_pair_and_still_refuses_a_live_daemon(tmp_path, monkeypatch):
     """End to end through `python -m mind_api.src` in a private RUNTIME_DIR.
@@ -525,7 +541,13 @@ def test_start_guard_starts_over_a_stale_pair_and_still_refuses_a_live_daemon(tm
     rt = tmp_path / "rt"
     rt.mkdir()
     monkeypatch.setenv("RUNTIME_DIR", str(rt))
-    if lifecycle.find_unreferenced_daemon_pids(repo):
+    # Skip when this box publishes a live daemon for the repo root: the start's
+    # unreferenced-daemon census refuses before the stale-pair branch is reached.
+    # The published-pair probe works on native Windows, where the census cannot
+    # (: the test failed there beside a live daemon because the census
+    # was blind); the census stays in the condition for a root whose daemon.pid is
+    # missing or stale beside a live daemon, which the pair probe cannot see.
+    if _published_daemon_alive(repo) or lifecycle.find_unreferenced_daemon_pids(repo):
         pytest.skip("a live daemon serves this repo root on this box, so the start's "
                     "unreferenced-daemon census refuses before the stale-pair branch is reached")
     _publish_as(repo, PEER_HOST, age_seconds=LAPSED, pid=os.getpid())   # lands in rt

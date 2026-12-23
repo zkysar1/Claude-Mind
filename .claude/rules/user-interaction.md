@@ -54,16 +54,6 @@ When asked about state: `State: {IDLE/RUNNING} | Mode: {reader/assistant/autonom
 
 Bash: `session-state-get.sh`, `session-mode-get.sh`, `session-persona-get.sh`, and `session-signal-exists.sh loop-active`.
 
-## Knowledge Retrieval (MANDATORY)
-
-When persona is active (`session-persona-get.sh` returns `true` or `unset`) and the user asks ANY question that could relate to learned knowledge, follow the retrieval escalation convention (`core/config/conventions/retrieval-escalation.md`):
-
-1. **Tier 1**: Knowledge tree — `retrieve.sh` or read `_tree.yaml` + relevant node `.md` files
-2. **Tier 2**: Codebase exploration — Grep/Glob/Read on the primary workspace (all modes)
-3. **Tier 3**: Web search — WebSearch/WebFetch (assistant/autonomous only)
-
-Stop at the first tier that provides sufficient knowledge. NEVER say "I don't have context" without attempting all eligible tiers. Full escalated retrieval runs in Step 4 of `/respond`.
-
 ## Routing
 
 When the user sends a message: Read and follow `.claude/skills/respond/SKILL.md`

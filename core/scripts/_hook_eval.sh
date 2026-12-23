@@ -82,8 +82,10 @@
 
 HOOK_EVAL_CLASSES="served declined skip noport refused timeout curl http body"
 
-# _hook_eval_count <runtime dir> <hook-id> <class>: one outcome, see COUNT above. Silent on every failure.
-_hook_eval_count() { { printf . >> "$1/hook-eval-count.$2.$3"; } 2>/dev/null || :; }
+# _hook_eval_count <runtime dir> <hook-id> <class>: one outcome, see COUNT above. Silent on every failure. A test run counts
+# only into a runtime it named (RT_PORT_FILE or RT_DIR): under pytest the checkout's own mind_api/state takes nothing, so a
+# suite that runs the real wrappers adds no outcome a soak would read as a real call's ().
+_hook_eval_count() { [[ -n ${PYTEST_CURRENT_TEST-} && -z ${RT_PORT_FILE-}${RT_DIR-} ]] || { printf . >> "$1/hook-eval-count.$2.$3"; } 2>/dev/null || :; }
 
 # The public entry point: the attempt, then stdin put back unless the call was served (the caller exits then).
 hook_eval_try() {

@@ -13,14 +13,20 @@ is not evidence of absence.
 
 When forming a negative conclusion about capabilities, features, or possibilities:
 
+**One call runs the search surfaces of steps 1, 4, 5, 6, 7 and 8** (read-only):
+```bash
+bash core/scripts/negation-sweep.sh --term "llama server CUDA" --term "GPU inference binary" \
+  --term "external model server" --noun "<defect, store or field noun>" [--noun ...]
+```
+It reports each surface as `hit`, `empty` or `blind` (a failed call is blind,
+never empty), and `tiers_used` / `queries_count` for `exhaustive-search-gate.py`.
+`negative_licensed` is true only when every surface is empty and none is blind.
+The steps below say what each surface catches and why; steps 2 and 3 (choosing
+categories, reading every hit in full) stay yours.
+
 1. **Multi-query search**: Use `tree-find-node.sh --text` with at least 3 different
    query variations. Rephrase the concept using synonyms, related terms, and
-   alternative framings.
-   ```bash
-   bash core/scripts/tree-find-node.sh --text "llama server CUDA" --top 3
-   bash core/scripts/tree-find-node.sh --text "GPU inference binary" --top 3
-   bash core/scripts/tree-find-node.sh --text "external model server" --top 3
-   ```
+   alternative framings (one `--term` each).
 
 2. **Cross-category check**: Don't search only the obvious category. If looking for
    whether something exists in "performance," also check "infrastructure,"
@@ -30,31 +36,13 @@ When forming a negative conclusion about capabilities, features, or possibilitie
    Summaries in `_tree.yaml` are compressed — the detail is in the articles.
 
 4. **Check adjacent systems**: reasoning bank, guardrails, pattern signatures,
-   experience archive. ONE free-text call reaches all four — prefer it over four
-   separate reads:
-   ```bash
-   bash core/scripts/retrieve.sh --category "<free text>" --depth shallow --read-only
-   ```
-   Read the `reasoning_bank`, `guardrails`, `pattern_signatures`, and
-   `experiences` keys of the response. Note `experiences` is PLURAL; a literal
-   `experience` read returns None and looks like an empty store.
-
-   **There is no `--search` flag on any of these wrappers.** This step prescribed
-   one until 2026-08-09. Measured (alpha, `uname -r`
-   6.8.0-136-generic): `--search` occurs ZERO times in all four, and each is on
-   the g-115-5438 list of 22 wrappers that append unknown flags to a write-only
-   `PASSTHROUGH` array — so it is swallowed there, then caught by each wrapper's
-   filter-required check. All four prescribed calls therefore failed rc=1 with
-   `Error: at least one filter is required`. Loud, which is the safe direction,
-   but unrunnable as written, so this step's four lines had a 0% execution rate.
-
-   `pattern-read.sh` was the dangerous one: that script has never existed (it is
-   `pattern-signatures-read.sh`), so it died rc=127 — and under the `2>/dev/null`
-   common to probe chains, rc=127 becomes an EMPTY result with no error. That is
-   the silent false negative this whole convention exists to prevent
-   (`verify-before-assuming.md` rule 4: a silently-failed command is ZERO signals,
-   not one). A step-4 line that cannot run is not a weaker check; it is an absent
-   one that reads as present.
+   experience archive: the sweep's `adjacent` surface, one
+   `retrieve.sh --category "<free text>" --depth shallow --read-only` call
+   (keys `reasoning_bank`, `guardrails`, `pattern_signatures`, `experiences`,
+   PLURAL). No wrapper here has a `--search` flag; this step prescribed one
+   until 2026-08-09 and was unrunnable as written, and the `pattern-read.sh` it
+   named never existed, so under `2>/dev/null` it read as an empty store
+   (`verify-before-assuming.md` rule 4).
 
    Per-store filters, when you want one store rather than the blended read:
    `reasoning-bank-read.sh --category|--tag|--recent|--active|--universal` ·
@@ -84,14 +72,11 @@ When forming a negative conclusion about capabilities, features, or possibilitie
    surfaces and concluding "nothing invokes this / this detector has no consumer" is a
    **structurally guaranteed false negative** for every goal-queue-driven sweep.
 
-   Before any "nothing runs X / X has no consumer / X was built and abandoned" claim:
-   ```bash
-   # search DESCRIPTIONS, not just titles — the invocation lives in the body
-   py -3 -c "import json,sys; sys.path.insert(0,'core/scripts'); from _paths import WORLD_DIR; import os; \
-   [print(g['id'],'|',g.get('title','')[:60]) for r in (json.loads(l) for l in open(os.path.join(str(WORLD_DIR),'aspirations.jsonl'),encoding='utf-8') if l.strip()) \
-    for g in (r.get('goals') or []) if '<script-or-tool-name>' in json.dumps(g)]"
-   ```
-   **`aspirations-query.sh --title-contains` is NOT sufficient** — it matches TITLES only, so it
+   Before any "nothing runs X / X has no consumer / X was built and abandoned" claim,
+   read the sweep's `goal_queue` surface: it searches DESCRIPTIONS as well as titles,
+   every status, both queues, through `aspirations-query.sh` (the inline program this
+   step used to give opens the store and is refused by the store-write guard, g-115-15057).
+   **`aspirations-query.sh --title-contains` alone is NOT sufficient** — it matches TITLES only, so it
    returns empty for a script named solely in a description. An empty result from it is a
    silent-failure negative (`verify-before-assuming` rule 4: a silently-empty command is
    ZERO signals, not one), *not* a confirming second signal. Two weak signals drawn from
@@ -148,14 +133,11 @@ When forming a negative conclusion about capabilities, features, or possibilitie
    read (`--title-contains`, `gh pr list --search <goal-id>`, the store's terminal
    fields) misses it by construction.
 
-   Before writing any demonstration, control, or regression guard:
-   ```bash
-   # grep the DEFECT'S OWN VOCABULARY, never the goal id — the id is the thing
-   # that will be wrong. Nouns from the outcome text, not your paraphrase of it.
-   grep -rln "<defect-noun>\|<mechanism-noun>" core/scripts/tests/ mind_api/tests/ core/tests/gates/
-   # then READ the hits' docstrings AND assertion messages, and RUN the file —
-   # a test that exists is not a test that passes (verify-before-assuming).
-   ```
+   Before writing any demonstration, control, or regression guard, read the sweep's
+   `tests` surface, with `--noun` set to the DEFECT'S OWN VOCABULARY (nouns from the
+   outcome text), never the goal id — the id is the thing that will be wrong. Then
+   READ the hits' docstrings AND assertion messages, and RUN the file: a test that
+   exists is not a test that passes (verify-before-assuming).
    Grep assertion messages, not only names: a test file named for one goal states
    the defect it actually pins in the `assert ... , "..."` strings.
 
@@ -186,14 +168,9 @@ When forming a negative conclusion about capabilities, features, or possibilitie
    will write one" is then a structurally guaranteed false negative, and for a
    RECURRING goal it is re-committed at every occurrence.
 
-   Before authoring any reader, parser, census or probe script:
-   ```bash
-   # Key on what the instrument READS and PRINTS (nouns from the question), never on
-   # a goal id: the id is the thing that will be wrong.
-   source core/scripts/_paths.sh
-   grep -rIl "<store-or-file-noun>\|<field-noun>" "$WORLD_PATH/audit-reports" \
-     --include='*.py' --include='*.sh'
-   ```
+   Before authoring any reader, parser, census or probe script, read the sweep's
+   `audit_reports` surface (`*.py` and `*.sh` under `world/audit-reports`), with
+   `--noun` keyed on what the instrument READS and PRINTS, never on a goal id.
    READ each hit and RUN it on today's input before reusing it: an evidence-dir script
    is unreviewed and was shaped to one occurrence's input. If it fits, reuse it and say
    where it lives; if it almost fits, generalize it into a maintained script directory

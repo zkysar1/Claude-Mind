@@ -381,8 +381,6 @@ def test_wrapper_advises_in_the_harness_environment():
     assert payload["hookSpecificOutput"]["permissionDecision"] == "allow"
     assert "guard-7490" in payload["hookSpecificOutput"]["additionalContext"]
     assert payload["systemMessage"]
-    sentinel = PROJECT_ROOT / "core" / "logs" / "hook-fires" / "backgrounded-assignment-gate"
-    assert sentinel.exists(), "hook-fire sentinel not written"
 
 
 def test_wrapper_is_silent_on_the_negative_control():

@@ -29,6 +29,7 @@ import json
 import os
 import re
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -140,6 +141,12 @@ def _clear_legacy_backstop_noise(node):
         del node["legacy_backstop_noise"]
 
 
+# : locked_modify_yaml gives up after acquire_lock's 10 s wait. Unguarded, one busy
+# _tree.lock killed the run and left Phase 4.26 pending. With these waits between tries, the four
+# tries outlast acquire_lock's 30 s stale break.
+TREE_LOCK_RETRY_WAITS_SECONDS = (2, 4, 8)
+
+
 def update_tree_nodes(helpful_keys, noise_keys, inferred_helpful_keys=None):
     """Increment times_helpful/times_noise/times_inferred_helpful and recompute
     utility_ratio atomically. `inferred_helpful_keys` carries --infer hits, which
@@ -169,8 +176,11 @@ def update_tree_nodes(helpful_keys, noise_keys, inferred_helpful_keys=None):
         return 0, 0, 0
 
     counts = {"h": 0, "n": 0, "ih": 0}
+    entered = []
 
     def _apply(tree):
+        entered.append(True)
+        counts.update(h=0, n=0, ih=0)  # a conflict retry re-runs this body (guard-1965)
         nodes = tree.get("nodes", {})
         for key in helpful_keys:
             if key in nodes:
@@ -195,7 +205,18 @@ def update_tree_nodes(helpful_keys, noise_keys, inferred_helpful_keys=None):
                 counts["n"] += 1
         return tree
 
-    locked_modify_yaml(TREE_PATH, _apply)
+    for wait in TREE_LOCK_RETRY_WAITS_SECONDS + (None,):
+        try:
+            locked_modify_yaml(TREE_PATH, _apply)
+            break
+        except TimeoutError as exc:
+            # Retry only while _apply has not run: after it, the write may have landed and a
+            # second pass would count twice (guard-7050).
+            if wait is None or entered:
+                raise
+            print(f"[utilization-feedback] _tree.lock busy, retrying in {wait}s: {exc}",
+                  file=sys.stderr)
+            time.sleep(wait)
     return counts["h"], counts["n"], counts["ih"]
 
 
@@ -366,10 +387,12 @@ def _increment_experience_stat_fallback(item_id, field):
 
 
 # : the tally of this close's reasoning-bank and guardrail increments that did not land
-# the first time, and of the displaced ids that landed after the one asserted retry.
+# the first time, and of the displaced ids that landed after the one asserted retry. : the
+# auto_flagged_for_review writes of the same close are tallied beside them, as the "flag" group.
 # report_increment_outcomes() prints it as ONE stderr line per close instead of one line per id.
 def _new_increment_outcomes():
-    return {"attempted": 0, "retried_landed": 0, "not_landed": {}, "examples": {}}
+    return {group: {"attempted": 0, "retried_landed": 0, "not_landed": {}, "examples": {}}
+            for group in ("increment", "flag")}
 
 
 _INCREMENT_OUTCOMES = _new_increment_outcomes()
@@ -414,26 +437,62 @@ def _failure_kind(exc):
     return type(exc).__name__
 
 
-def _count_not_landed(kind, item_id, path):
-    outcomes = _INCREMENT_OUTCOMES
-    outcomes["not_landed"][kind] = outcomes["not_landed"].get(kind, 0) + 1
-    outcomes["examples"].setdefault(kind, f"{item_id} {path}")
+def _count_not_landed(group, kind, item_id, path):
+    tally = _INCREMENT_OUTCOMES[group]
+    tally["not_landed"][kind] = tally["not_landed"].get(kind, 0) + 1
+    tally["examples"].setdefault(kind, f"{item_id} {path}")
+
+
+def _write_answering_displaced_id(group, item_id, path, write):
+    """Make one daemon write by id and tally how it went under group. write(expect_key=None) makes
+    the call; path names what it writes, for the tally's example.
+
+    DISPLACED IDS (g-306-747, g-306-784): when the daemon refuses the plain call as
+    displaced_id_unasserted (the id names more than one record since a cross-box merge re-id'd
+    another record off it), the refusal names the record that HOLDS the id and its content key.
+    This caller's ids come from a retrieval that read the store, so the holder is the record meant,
+    and the call is repeated ONCE with expect_key=<that key>. The answer must echo that the compare
+    ran (guard-5505): a daemon that ignores the key answers 200 whether or not it compared."""
+    _INCREMENT_OUTCOMES[group]["attempted"] += 1
+    try:
+        write()
+        return
+    except Exception as e:
+        refused = e
+    holder_key = _holder_key_of_refusal(refused)
+    if holder_key is None:
+        _count_not_landed(group, _failure_kind(refused), item_id, path)
+        return
+    try:
+        answer = write(expect_key=holder_key)
+    except Exception as e:
+        _count_not_landed(group, _failure_kind(e), item_id, path)
+        return
+    echo = answer.get("precondition") if isinstance(answer, dict) else None
+    if (isinstance(echo, dict) and echo.get("checked") is True
+            and echo.get("expect_key") == holder_key):
+        _INCREMENT_OUTCOMES[group]["retried_landed"] += 1
+    else:
+        _count_not_landed(group, "unconfirmed", item_id, path)
 
 
 def report_increment_outcomes():
-    """Print the close's increment tally as ONE stderr line, then clear it. Silent when every
-    increment landed the first time, which is the ordinary close."""
+    """Print the close's write tally as ONE stderr line, then clear it. Silent when every
+    write landed the first time, which is the ordinary close."""
     global _INCREMENT_OUTCOMES
     outcomes, _INCREMENT_OUTCOMES = _INCREMENT_OUTCOMES, _new_increment_outcomes()
-    not_landed = sum(outcomes["not_landed"].values())
     parts = []
-    if not_landed:
-        kinds = ", ".join(f"{kind} {n} (e.g. {outcomes['examples'][kind]})"
-                          for kind, n in sorted(outcomes["not_landed"].items()))
-        parts.append(f"{not_landed} of {outcomes['attempted']} increment(s) did not land: {kinds}")
-    if outcomes["retried_landed"]:
-        parts.append(f"{outcomes['retried_landed']} displaced id(s) landed "
-                     "after one asserted retry")
+    for group, writes, landed in (("increment", "increment(s)", "landed"),
+                                  ("flag", "review-flag write(s)", "flagged")):
+        tally = outcomes[group]
+        not_landed = sum(tally["not_landed"].values())
+        if not_landed:
+            kinds = ", ".join(f"{kind} {n} (e.g. {tally['examples'][kind]})"
+                              for kind, n in sorted(tally["not_landed"].items()))
+            parts.append(f"{not_landed} of {tally['attempted']} {writes} did not land: {kinds}")
+        if tally["retried_landed"]:
+            parts.append(f"{tally['retried_landed']} displaced id(s) {landed} "
+                         "after one asserted retry")
     if parts:
         print("[utilization-feedback] " + "; ".join(parts), file=sys.stderr)
 
@@ -451,13 +510,11 @@ def increment_supplementary(item_id, item_type, field):
     how `times_inferred_helpful` dropped on the floor for two sessions) but
     does not break the feedback flow.
 
-    DISPLACED IDS (g-306-747): when the daemon refuses the plain call as displaced_id_unasserted
-    (the id names more than one record since a cross-box merge re-id'd another record off it), the
-    refusal names the record that HOLDS the id and its content key. This caller's ids come from a
-    retrieval that read the store, so the holder is the record meant, and the call is repeated ONCE
-    with expect_key=<that key>. Never asserted first (guard-7991): an asserted call leaves the
-    counter spool lane and writes an embedded counter block that no reader consults, and on a
-    spool box the plain call is spooled and never refused, so the retry is never reached there.
+    DISPLACED IDS (g-306-747): a displaced_id_unasserted refusal is answered once with the
+    holder's key, by _write_answering_displaced_id. Never asserted first (guard-7991): an asserted
+    call leaves the counter spool lane and writes an embedded counter block that no reader
+    consults, and on a spool box the plain call is spooled and never refused, so the retry is
+    never reached there.
     """
     if item_type == "reasoning_bank":
         store = "reasoning-bank"
@@ -472,30 +529,9 @@ def increment_supplementary(item_id, item_type, field):
         return  # pattern_signatures don't have utilization increment paths
 
     path = f"utilization.{field}"
-    _INCREMENT_OUTCOMES["attempted"] += 1
-    try:
-        _rt.store_increment(store, item_id, path)
-        return
-    except Exception as e:
-        refused = e
-    holder_key = _holder_key_of_refusal(refused)
-    if holder_key is None:
-        _count_not_landed(_failure_kind(refused), item_id, path)
-        return
-    # The daemon refused the plain call as displaced_id_unasserted and named the record that holds
-    # the id. This caller's ids come from a retrieval that read the store, so that holder is the
-    # record meant: say so, once. The answer must echo that the compare ran (guard-5505).
-    try:
-        answer = _rt.store_increment(store, item_id, path, expect_key=holder_key)
-    except Exception as e:
-        _count_not_landed(_failure_kind(e), item_id, path)
-        return
-    echo = answer.get("precondition") if isinstance(answer, dict) else None
-    if (isinstance(echo, dict) and echo.get("checked") is True
-            and echo.get("expect_key") == holder_key):
-        _INCREMENT_OUTCOMES["retried_landed"] += 1
-    else:
-        _count_not_landed("unconfirmed", item_id, path)
+    _write_answering_displaced_id(
+        "increment", item_id, path,
+        lambda **kw: _rt.store_increment(store, item_id, path, **kw))
 
 
 def set_supplementary_field(item_id, item_type, field, value):
@@ -506,7 +542,13 @@ def set_supplementary_field(item_id, item_type, field, value):
     (2026-05-15, H2 Wave 2): reasoning-bank.py's rb/guard `update-field`
     CLI subcommand was removed; this calls POST /v1/store/set-field
     through _rt.py. Same fail-soft pattern as increment_supplementary — a
-    write failure logs to stderr but doesn't break the feedback flow.
+    write failure is tallied and printed once per close by report_increment_outcomes
+    but doesn't break the feedback flow.
+
+    DISPLACED IDS (g-306-784): the increment that crossed the threshold landed on the record that
+    holds the id (increment_supplementary answers the refusal with the holder's key), so the flag
+    must land there too: a displaced_id_unasserted refusal is answered once with the holder's key,
+    by _write_answering_displaced_id.
     """
     if item_type == "reasoning_bank":
         store = "reasoning-bank"
@@ -514,14 +556,9 @@ def set_supplementary_field(item_id, item_type, field, value):
         store = "guardrails"
     else:
         return
-    try:
-        _rt.store_set_field(store, item_id, field, str(value))
-    except _rt.RtError as e:
-        print(f"[utilization-feedback] update-field failed for {item_id} "
-              f"({store} {field}={value}): {e}", file=sys.stderr)
-    except Exception as e:
-        print(f"[utilization-feedback] Warning: update-field failed for {item_id}: {e}",
-              file=sys.stderr)
+    _write_answering_displaced_id(
+        "flag", item_id, field,
+        lambda **kw: _rt.store_set_field(store, item_id, field, str(value), **kw))
 
 
 def _load_unknown_threshold():
@@ -1246,9 +1283,18 @@ def main():
         sys.exit(0)
 
     # Apply tree node feedback (atomic batch)
-    h_count, n_count, ih_count = update_tree_nodes(
-        tree_helpful, tree_noise, inferred_helpful_keys=tree_inferred_helpful
-    )
+    try:
+        h_count, n_count, ih_count = update_tree_nodes(
+            tree_helpful, tree_noise, inferred_helpful_keys=tree_inferred_helpful
+        )
+    except TimeoutError as exc:
+        # : the tree batch is the first write, so stopping here leaves the manifest
+        # as it was, Phase 4.26 keeps refusing, and a re-run records every counter. Exit 6 is a
+        # new code (guard-4563).
+        print(f"[utilization-feedback] {args.goal}: the tree-counter write timed out ({exc}). "
+              "No other counter was written and the retrieval manifest is unchanged: "
+              "re-run this command.", file=sys.stderr)
+        sys.exit(6)
 
     # Apply supplementary item feedback
     supp_h = 0
@@ -1327,9 +1373,9 @@ def main():
     # file, its grouping had collapsed to one row per tree node, and the per-node counters above are the
     # single source. Archive: agents/alpha/experience/exp--module-health-archive/.
 
-    # : one line for this close's increments that did not land (and for the displaced
-    # ids that landed only after the asserted retry), not one line per id. Silent when every
-    # increment landed.
+    # : one line for this close's increments and review-flag writes that did not land (and
+    # for the displaced ids that landed only after the asserted retry), not one line per id. Silent
+    # when every write landed.
     report_increment_outcomes()
 
     # Mark as processed (atomic write) — persist method + inference stats for audit

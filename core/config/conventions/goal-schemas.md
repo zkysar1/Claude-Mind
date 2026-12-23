@@ -95,6 +95,19 @@ OUTCOME 1: MET — <measured value>. Source: <command + output excerpt | path | 
 OUTCOME 2: NOT MET — <what is missing>; deferred to <goal-id>
 ```
 
+**Name the delivery mechanism the store actually uses (g-382-398, decided 2026-12-20).**
+An outcome about a GOVERNED STORE file (`world/`, `meta/` → `.mind-data/world`,
+`.mind-data/meta`) must name **own-cloud push** as its delivery evidence, never a git
+commit or `git diff --stat`. The whole `/.mind-data/` tree is git-ignored by design
+(`.gitignore:223`; the same statement in `governed-store-write-classes.md` § "How to
+classify a store": git never merges any of it, reconciliation is own-cloud's, **not**
+git's), so no commit can name such a file and a git-commit clause is unsatisfiable by
+construction. A tracked-framework-file outcome (`core/`, `.claude/`, `CLAUDE.md`) is the
+opposite case and DOES name its commit and sha. When a goal's outcome is authored,
+choose the clause from the file's store class before writing it; a Body that inherits a
+git-commit clause for a store file should measure the own-cloud delivery instead and say
+so in the row, rather than closing NOT MET against an unreachable mechanism.
+
 - `<n>` is the 1-based index into `verification.outcomes`. For a collaborative
   goal's agent-leg close (the note says `agent-leg-complete`), it indexes
   `outcomes_agent_leg` instead.
@@ -920,10 +933,9 @@ Phase 0 Recurring Goal Checks resets completed recurring goals to `pending` afte
 # Cross-Agent Handoff Fields (Item 3, added 2026-04-18)
 
 Optional fields that tag a goal as routed to a specific agent. Used when one
-agent (e.g., an agent in a planning/reviewer role) identifies work for another
-agent (e.g., an agent in an implementer role). Goal-selector applies scoring
-bonus for the matched agent and penalty for others; precheck escalates aged
-handoffs.
+agent (e.g., a planner) identifies work for another (e.g., an implementer).
+Goal-selector applies scoring bonus for the matched agent and penalty for
+others; precheck escalates aged handoffs.
 
 ```yaml
 handoff_to: <agent-name>      # Scoring bonus when current MIND_AGENT matches.
@@ -931,8 +943,8 @@ handoff_to: <agent-name>      # Scoring bonus when current MIND_AGENT matches.
                               # Target must be reachable via participants —
                               # [agent], [agent, user], or explicit [<name>]
                               # all qualify.
-handoff_from: <agent-name>    # Creator agent for attribution.
-handoff_created_at: <ISO>     # Timestamp for aging-based escalation.
+handoff_from: <agent-name>    # Spec author; the endpoints stamp both from
+handoff_created_at: <ISO>     # handoff_to. A re-route resets only this one.
 ```
 
 When any handoff field is set, the precheck aging check kicks in:
@@ -945,6 +957,14 @@ Parameters: `core/config/aspirations.yaml` → `scoring.handoff_bonus` (default 
 
 Scoring: goal-selector.py criterion 13c. Schema is additive — goals without
 `handoff_to` are unchanged.
+
+`handoff_to` is the *routing preference*; `participants` is the
+*visibility gate*.
+
+Without these fields, the goal lands in the shared world queue with baseline
+priority and may rot. With them, the target agent's boot surfaces it
+(`▸ N pending handoff(s) for you`) and the selector's handoff_bonus scoring
+(default +0.30) prioritizes it above unrelated work.
 
 ---
 
@@ -974,7 +994,7 @@ The episode chain captures the *progression of understanding* — how the agent'
 
 # Knowledge-Debt Closure Field
 
-Goals that resolve an outstanding `knowledge_debt` entry in working memory declare it via `closes_knowledge_debt`. A goal with this field set is NEVER routine-classified (see the semantic override in `.claude/skills/aspirations-execute/SKILL.md` Phase 4-post) — closing a debt produces a knowledge event that must go through the deep pipeline including immediate tree encoding.
+Goals that resolve an outstanding `knowledge_debt` entry in working memory declare it via `closes_knowledge_debt`. A routine-eligible goal with this field set turns deep once the debt clears or its node is touched today (`outcome-class.sh`, aspirations-execute Phase 4-post) — closing a debt produces a knowledge event that must go through the deep pipeline including immediate tree encoding.
 
 ```yaml
 closes_knowledge_debt:                # Optional; default []
@@ -988,7 +1008,7 @@ Population:
 - **By decompose** during goal field assembly: when a proposed goal's description/category references a `knowledge_debt[].node_key`, the field is pre-populated.
 - **By aspirations-state-update Step 8** as a fallback: after tree encoding, if the updated node matches a `knowledge_debt[].node_key`, the field is back-populated via `aspirations-update-goal.sh`.
 
-Classifier effect: `aspirations-execute` Phase 4-post checks this field after assigning `outcome_class = "routine"`. If non-empty AND the corresponding debt entry is gone from working memory after this goal ran (or the tree node's `last_updated` is today), the classifier flips to `deep`.
+Classifier effect: `outcome-class.sh` checks this field after a routine verdict. If non-empty AND a debt entry is gone from working memory or marked resolved (or the tree node's `last_updated` is today), or either cannot be read, it returns `deep`.
 
 ---
 
@@ -1372,6 +1392,13 @@ abstention rate in the top model improves overall system quality.
 - `defer_reason_set_at`: ISO timestamp — when defer_reason was set. Required for expiry.
   defer_reason without deferred_until expires after `defer_reason_timeout_hours` (default 120h).
   If missing (legacy), deferral expires immediately (fail-open).
+- `defer_first_set_at`: ISO timestamp or `null` — when the CURRENT defer episode FIRST
+  started (g-115-14583). Stamped once by the defer_reason cascade in both writer doors
+  and never moved by a re-affirmation or a reason rewrite; cleared to `null` when the
+  defer clears. The stalled-goal ratchet reads it as a stall clock, so re-stating the
+  reason cannot reset a measured stall. 0 live at introduction BY CONSTRUCTION (a
+  going-forward stamp); rows deferred before the fix carry none and their
+  `defer_reason_set_at` is still read.
 - `blocked_since`: ISO timestamp or `null` — when the goal's `blocked_by` list was first
   populated with unresolved dependencies. Required for dependency timeout expiry. Set
   automatically by `cmd_add`, `cmd_add_goal`, `cmd_update`, and `cmd_update_goal` when
@@ -1574,7 +1601,7 @@ execution path checks for the block and no-ops when it is absent or null.
 - `g-306-10` - this field's implementing goal (BRD Layer-1 Gap 4)
 - Self-Refine, arXiv 2303.17651 - the generate/critique/regenerate method
 - `core/scripts/aspirations.py` - `INNER_REFINEMENT_MAX_ITERS_CAP` + `validate_goal` block
-- `.claude/skills/aspirations-execute/SKILL.md` Phase 4 - the execution loop (clamped to CAP)
+- `core/config/execute-branches/inner-refinement.md` - the execution loop (clamped to CAP), read by `.claude/skills/aspirations-execute/SKILL.md` Phase 4
 - `core/scripts/tests/test_inner_refinement_validation.py` - bounded validation + termination test
 - guard-547@ayoai-mind - the CLI/daemon validation split this field's CLI-only validation respects
 
@@ -1995,6 +2022,10 @@ bash core/scripts/aspirations-update-goal.sh --source world <goal-id> not_by nul
 - A read goal whose text names an excluded agent while `not_by` is absent gets an
   add-response advisory naming the `not_by` value to set, or `[]` if the exclusion is
   conditional.
+- An agent that claimed a read excluding it sets `not_by`, then releases with `--reason-kind other`.
+  The daemon does not keep `role` on such a release, because a worker's role release hides a goal
+  from every agent's workers (g-306-819): it records `other`, or `locus` under a lane pin, and
+  writes no `not_by`.
 - The claim gate and the add checks run inside the daemon, so a daemon started before
   this change does not apply them: recycle it after pulling.
 

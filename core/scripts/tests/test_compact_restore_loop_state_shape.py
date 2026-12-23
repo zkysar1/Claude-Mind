@@ -21,7 +21,7 @@ will fail loudly.
 
 Run: py -3 core/scripts/tests/test_compact_restore_loop_state_shape.py
 """
-import importlib
+import importlib.util
 import json
 import os
 import shutil

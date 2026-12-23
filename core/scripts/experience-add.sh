@@ -9,7 +9,9 @@
 #   1. Skinny PROJECT_ROOT resolve (no _paths.sh)
 #   2. Read stdin body (JSON experience record)
 #   3. POST /v1/experience/add
-#   4. On 200, print the record to stdout (indent=2, ensure_ascii=False)
+#   4. On 200, print the record to stdout (indent=2, ensure_ascii=False), or with
+#      --set-wm-ref set WM active_context.experience_refs to the stored id and print
+#      one line (rc 4: stored, slot not set; see _experience_wm_ref.sh)
 #
 set -euo pipefail
 
@@ -20,12 +22,15 @@ CORE_ROOT="$PROJECT_ROOT/core"
 
 # --- Parse args -----------------------------------------------------------
 SCHEMA=0
+SET_WM_REF=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --schema) SCHEMA=1; shift;;
+        --set-wm-ref) SET_WM_REF=1; shift;;
         --help|-h)
             # A stdin-body reader HANGS on --help without this branch (guard-3145).
-            echo "Usage: bash $0 < record.json   — the record is JSON on STDIN; there are NO field flags." >&2
+            echo "Usage: bash $0 [--set-wm-ref] < record.json   — the record is JSON on STDIN; there are NO field flags." >&2
+            echo "  --set-wm-ref: set WM active_context.experience_refs to the stored id; print one line (rc 4 = stored, slot not set)." >&2
             echo "Canonical form: core/config/conventions/stdin-json-inputs.md" >&2
             exit 0;;
         *)
@@ -51,6 +56,8 @@ BODY="$STDIN_BODY"
 # --- Daemon path ----------------------------------------------------------
 # shellcheck disable=SC1091
 source "$CORE_ROOT/scripts/_runtime.sh"
+# shellcheck disable=SC1091
+[ "$SET_WM_REF" = "1" ] && source "$CORE_ROOT/scripts/_experience_wm_ref.sh"
 
 #  (2026-09-03) — WORKER SCOPING GATE. Supersedes the blanket
 #  rail that stood here, which skipped EVERY worker write and exited 0.
@@ -165,12 +172,17 @@ print(json.dumps(rec, indent=2, ensure_ascii=False))
 "
 }
 
+_landed() {
+    [ "$SET_WM_REF" = "1" ] && exp_wm_ref_finish "experience-add" "$1"
+    _print_record "$1"; exit 0
+}
+
 rc=0
 RESPONSE="$(rt_call POST /v1/experience/add \
     --body-string "$BODY")" || rc=$?
 
 case $rc in
-    0) _print_record "$RESPONSE"; exit 0;;
+    0) _landed "$RESPONSE";;
     2) exit 1;;
     3)
         # DAEMON-ONLY (2026-05-29 cutover): no Python CLI fallback.
@@ -178,7 +190,7 @@ case $rc in
             rc=0
             RESPONSE="$(rt_call POST /v1/experience/add \
                 --body-string "$BODY")" || rc=$?
-            if [ "$rc" = "0" ]; then _print_record "$RESPONSE"; exit 0; fi
+            if [ "$rc" = "0" ]; then _landed "$RESPONSE"; fi
         fi
         rt_no_daemon_error "experience-add.sh";;
     *) exit $rc;;

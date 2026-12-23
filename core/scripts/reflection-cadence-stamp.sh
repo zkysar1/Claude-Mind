@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # reflection-cadence-stamp.sh — G5 of Phase 1.5 (world/conventions/self-program-evolution.md).
 #
-# Called from /reflect SKILL.md Step 0.1 at the start of every reflection.
-# Two writes:
+# Called by `reflect-triggers.sh --stamp <mode>` (/reflect Step 0.3), or directly
+# when that call prints NOT STAMPED. Two writes:
 #   1. wm.last_reflection_at  ← {ts, goal_id, mode} — "most recent reflection" marker
 #   2. world/reflection-history.jsonl  ← append-only history for cadence computation
 #
@@ -10,7 +10,9 @@
 # file to compute "reflection_cadence — fraction of expected reflection
 # windows that contained ≥1 fire over the last 50 goals."
 #
-# Fail-silent on any error. Never blocks /reflect.
+# Fail-silent on any error. Never blocks /reflect. Only after the history row is
+# appended does it print its one stdout line, {"status": "stamped", ..., "wm_rc": N}
+# (wm_rc: write 1's exit code, null if it did not run).
 #
 # Usage:
 #   reflection-cadence-stamp.sh <mode>
@@ -84,14 +86,15 @@ if not goal_id:
         pass
 
 # Write 1: wm.last_reflection_at via wm.py set
+wm_rc = None
 try:
     payload = {"ts": ts, "goal_id": goal_id, "mode": mode}
     wm_py = CORE_ROOT / "scripts" / "wm.py"
-    subprocess.run(
+    wm_rc = subprocess.run(
         [sys.executable, str(wm_py), "set", "last_reflection_at"],
         input=json.dumps(payload), text=True,
         capture_output=True, timeout=5,
-    )
+    ).returncode
 except Exception:
     pass
 
@@ -106,6 +109,8 @@ try:
     }
     with open(hist_path, "a", encoding="utf-8") as f:
         f.write(json.dumps(record, ensure_ascii=True) + "\n")
+    print(json.dumps({"status": "stamped", "mode": mode, "ts": ts,
+                      "goal_id": goal_id, "wm_rc": wm_rc}))
 except Exception:
     pass
 

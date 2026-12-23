@@ -282,7 +282,8 @@ GATES = {
         CORE_SCRIPTS / "embedded-block-extraction-gate.sh",
         CORE_SCRIPTS / "embedded-block-extraction-gate.py",
         [
-            ("grep -n foo f.sh | cut -d: -f1; sed -n 3,9p f.sh", True),
+            ('n=$(grep -n foo f.sh | cut -d: -f1); m=$(grep -n bar f.sh | cut -d: -f1); sed -n "${n},${m}p" f.sh', True),  # two found lines ()
+            ("grep -n foo f.sh | cut -d: -f1; sed -n 3,9p f.sh", False),  # a literal range is reading ()
             ("awk 'NR>=3 && NR<=9' f.sh", False),
             ("sed -n 3,9p f.sh", False),
             ("grep -n foo f.sh", False),

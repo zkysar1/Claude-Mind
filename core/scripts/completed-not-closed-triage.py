@@ -567,23 +567,20 @@ def _load_cadence_config() -> Dict[str, Any]:
     return cfg
 
 
-def _count_completed_goals() -> int:
-    """Total completed goals, via the shared helper every cadence ritual uses.
+def _count_completed_goals():
+    """Total completed goals, via the shared _cadence_counter every cadence
+    ritual uses (g-115-16455).
 
-    Returns 0 on EVERY failure path — which is why _cadence_gate carries the
-    zero-guard: this sentinel is indistinguishable from a real zero.
+    Returns None when the count could NOT be read (timeout/rc!=0/OSError/parse)
+    — the caller treats None as FAILED MEASUREMENT and noops WITHOUT re-stamping.
+    A real zero returns 0. The old shape returned 0 on EVERY failure path, which
+    the zero-guard could only infer from a sentinel indistinguishable from empty.
     """
+    from _cadence_counter import count_current, CadenceCountError
     try:
-        from _paths import CORE_ROOT, PROJECT_ROOT
-        script = os.path.join(str(CORE_ROOT), "scripts", "fresh-eyes-cadence-check.py")
-        r = subprocess.run([sys.executable, script, "--print-current"],
-                           cwd=str(PROJECT_ROOT), capture_output=True,
-                           text=True, timeout=10)
-        if r.returncode != 0:
-            return 0
-        return int(r.stdout.strip() or 0)
-    except (subprocess.TimeoutExpired, OSError, ValueError):
-        return 0
+        return count_current()
+    except CadenceCountError:
+        return None
 
 
 def _wm_read(slot: str):
@@ -598,14 +595,15 @@ def _wm_read(slot: str):
 
 
 def _wm_set(slot: str, value: Any) -> None:
-    try:
-        from _paths import CORE_ROOT
-        subprocess.run([sys.executable, os.path.join(str(CORE_ROOT), "scripts", "wm.py"),
-                        "set", slot],
-                       input=json.dumps(value), capture_output=True,
-                       text=True, check=True, timeout=10)
-    except Exception as e:
-        print("[cnc-triage] wm-set failed: " + str(e), file=sys.stderr)
+    """: the private subprocess shell-out to wm.py with timeout=10
+    and a swallowed except is GONE. The stamp now goes through the shared
+    daemon-backed writer (_wm_stamp.wm_set_checked), which reads the slot back
+    and surfaces a lost stamp as a non-zero exit + an execution-diary line
+    instead of one stderr line nobody reads (rb-922: silent fail-open
+    exceptions in subprocess wrappers mask broken integrations). The cadence
+    logic is not at fault and is unchanged."""
+    from _wm_stamp import wm_set_checked
+    wm_set_checked("cnc-triage", slot, value)
 
 
 def _cadence_gate():
@@ -622,6 +620,14 @@ def _cadence_gate():
     """
     cfg = _load_cadence_config()
     current = _count_completed_goals()
+    # FAILED MEASUREMENT (): None means the read failed (timeout/
+    # rc/OSError/parse), NOT an empty store. Noop WITHOUT re-stamping so the
+    # next check retries. The zero-guard below inferred this from a 0 sentinel;
+    # the counter now signals failure directly.
+    if current is None:
+        print("[cnc-triage] completed-goal count FAILED to read (not a real "
+              "zero) — noop WITHOUT re-stamp, retries next check", file=sys.stderr)
+        return False, None, cfg, None
     last = _wm_read(cfg["wm_slot"])
 
     if not isinstance(last, dict):

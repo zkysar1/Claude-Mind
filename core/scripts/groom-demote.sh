@@ -16,4 +16,7 @@ GROOM_HOME="$(cd "$(dirname "$0")" && pwd)"   # not SCRIPT_DIR: _paths.sh rebind
 source "$GROOM_HOME/_paths.sh"
 cd "$PROJECT_ROOT"
 [ -f "$GROOM_HOME/groom.py" ] || { echo "groom-demote.sh: groom.py missing beside this wrapper" >&2; exit 9; }
+# The client's own 30 s ceiling (_rt.py) is shorter than the daemon's slow writes under load: the write
+# commits, the client dies before a demote's §5 row (, , ).
+export RT_CURL_TIMEOUT="${RT_CURL_TIMEOUT:-150}"
 exec python3 "$GROOM_HOME/groom.py" demote "$@"

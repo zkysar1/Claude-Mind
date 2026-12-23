@@ -55,7 +55,7 @@ failing stop and surfaces it for manual intervention.
 ## Inputs
 
 None mandatory. The skill reads directly from:
-- `agents/<agent>/session/iteration-checkpoint.json` (if exists)
+- the iteration checkpoint via `loop-state-save.sh read` (body-aware)
 - `agents/<agent>/session/stop-target-mode` (MUST exist per invariant — see below)
 - `agents/<agent>/session/latest-session-id`
 - Session state via `session-state-*.sh`, `session-signal-*.sh`
@@ -86,52 +86,21 @@ context as `target_mode` for use at D7. The file IS in `session-manifest.yaml`'s
   calls later when D7 tried to re-read. Root-cause investigation deferred —
   see Investigate goal filed at the time of this skill change.
 
-Caching at GS-0 makes D7 independent of the file's continued existence. If
-the file is missing at GS-0 itself (the truly catastrophic case), default to
-`"assistant"` (the post-stop default per CLAUDE.md modes table) and log a
-desync-warning so the invariant violation stays visible.
+Caching at GS-0 makes D7 independent of the file's continued existence. One call
+reads `agents/<agent>/session/stop-target-mode` once, defaults to "assistant" if it is
+missing or empty and appends a `stop_target_mode_missing_at_gs0` desync-warning to
+`agents/<agent>/session/desync-warnings.jsonl` (the violation stays visible; the stop
+completes), takes the checkpoint's mode instead on `--resume` (D7 may have deleted the
+file before the interruption), and writes the stop-checkpoint sentinel (FW-11 /
+g-317-09: its presence = a stop is in progress; D7 alone clears it). The script's
+docstring carries the reasons.
 
 ```
-# Single source of truth: read once, default once, log once.
-# Both writers (/stop Step 1, productivity-stop-gate.sh) produce non-empty
-# content. So `missing` and `empty` both represent invariant violation —
-# treat them identically: default to "assistant" and log ONE desync warning.
-# Do NOT re-add separate branches for missing vs empty — it produced a
-# dead `reason` variable and asymmetric logging the first time around.
-Bash: val=""
-      if [ -f agents/<agent>/session/stop-target-mode ]; then
-        val=$(tr -d '\r\n' < agents/<agent>/session/stop-target-mode)
-      fi
-      if [ -z "$val" ]; then
-        val="assistant"
-        # Single-line JSONL desync-warning (matches recovery-gate.sh idiom).
-        # Surfaces in next /prime so the invariant violation stays visible
-        # without blocking the stop sequence.
-        python3 -c "import json,sys; print(json.dumps({'id':'stop_target_mode_missing_at_gs0','severity':'warning','description':'stop-target-mode missing or empty at graceful-stop GS-0 entry; defaulted to assistant. /stop should have written non-empty content before setting stop-requested (stop/SKILL.md Step 1).','logged_at':sys.argv[1]}))" "$(date +%Y-%m-%dT%H:%M:%S)" >> agents/<agent>/session/desync-warnings.jsonl
-      fi
-      echo "$val"
-# LLM: cache the bash stdout above as `target_mode` for use at D7.
-# Valid values: "assistant" or "reader". Any other value should never be
-# produced by /stop's flag parser (stop/SKILL.md Step 0.5) — if seen,
-# treat as "assistant" defensively.
-
-# RESUME target_mode source (--resume only, FW-11 / g-317-09): on resume, the
-# stop-checkpoint is the authoritative record of the user's chosen post-stop
-# mode — D7 may have already deleted stop-target-mode before the interruption,
-# so the read above can have defaulted to "assistant" and lost the real choice.
-IF invoked with --resume:
-    Bash: cp_json=$(MIND_AGENT=<agent> bash core/scripts/stop-checkpoint.sh read)
-    IF cp_json != "null": target_mode = cp_json.target_mode   # checkpoint wins on resume
-Output: "▸ GRACEFUL STOP: target_mode = {target_mode} (cached for D7)"
-
-# Persist the stop-checkpoint sentinel (FW-11 / g-317-09). Its PRESENCE = "a
-# graceful stop is in progress / was interrupted"; it is cleared ONLY by D7
-# (clean completion). Fresh stop -> resume_count 0; --resume re-entry -> ++ (the
-# breaker input). Stdout (the confirmation JSON) is noise here so it is dropped;
-# stderr is preserved so a real write failure stays visible. Fire-and-forget —
-# a checkpoint-write failure degrades resume-detection but must NEVER block the
-# stop sequence.
-Bash: MIND_AGENT=<agent> bash core/scripts/stop-checkpoint.sh write --target-mode "{target_mode}" >/dev/null || echo "[graceful-stop] WARN: stop-checkpoint write failed (resume-detection degraded; stop proceeds)"
+Bash: MIND_AGENT=<agent> bash core/scripts/stop-checkpoint.sh begin [--resume]
+# It prints "▸ GRACEFUL STOP: target_mode = <m> (cached for D7)" and a JSON line.
+# LLM: cache <m> as `target_mode` for D7 (only "assistant" or "reader"). IF the call
+# fails, target_mode = "assistant" and the stop proceeds: a failed checkpoint degrades
+# resume detection but must NEVER block the stop.
 ```
 
 ## Phase GS-1: Iteration Checkpoint Recovery
@@ -143,18 +112,16 @@ Bash: MIND_AGENT=<agent> bash core/scripts/stop-bounded.sh check
 IF it printed BOUNDED (a host-served run that compacted during this stop, g-374-17021):
     # Load no skill here. A checkpointed goal with no completion evidence
     # (goal-completion-evidence.sh) goes back to pending and in_flight is cleared,
-    # as in the stale branch below; rm the checkpoint. Then run the ownership
+    # as in the stale branch below; clear the checkpoint. Then run the ownership
     # revert of the ELSE branch, and go to Phase GS-2.
 
-ELIF agents/<agent>/session/iteration-checkpoint.json EXISTS:
-    Read agents/<agent>/session/iteration-checkpoint.json
-    # Staleness uses last_updated (refreshed every phase). Falls back to
-    # started_at only for pre-migration checkpoints that predate the
-    # last_updated field — new writes always include last_updated.
-    ts_field = checkpoint.last_updated OR checkpoint.started_at
+ELIF (Bash: loop-state-save.sh read --with-age → ck) and ck.checkpoint is not null:
+    checkpoint = ck.checkpoint
+    # THIS Body's checkpoint (body_state_path). age_hours: last_updated, else
+    # selected_at/started_at; null reconstructs rather than reverts.
     should_reconstruct = true
 
-    IF ts_field is > 1 hour ago:
+    IF ck.age_hours is not null AND ck.age_hours > 1:
         # EVIDENCE GATE — never revert a goal whose state-update already
         # set status to "completed". This is the fix for the bug where a
         # completed goal was reverted because the checkpoint timestamp
@@ -170,7 +137,7 @@ ELIF agents/<agent>/session/iteration-checkpoint.json EXISTS:
             # cross-agent claim conflicts on the partner-claim filter (aspirations-select
             # Phase 2). The script is idempotent — no-op if in_flight is already cleared.
             Bash: MIND_AGENT=<agent> bash core/scripts/team-state-clear-in-flight.sh --agent <agent>
-            rm agents/<agent>/session/iteration-checkpoint.json
+            Bash: loop-state-save.sh clear --if-goal {checkpoint.goal_id}
             should_reconstruct = false
         ELSE:
             Output: "▸ GRACEFUL STOP: stale checkpoint (>1h) but status={evidence.status} (journal={evidence.journal_entries}, exp={evidence.experience_entries}) — reconstructing from phase_completed={checkpoint.phase_completed}"
@@ -220,7 +187,7 @@ ELIF agents/<agent>/session/iteration-checkpoint.json EXISTS:
         ELIF checkpoint.phase_completed == "state_update":
             Output: "  All critical obligations already complete"
 
-        rm agents/<agent>/session/iteration-checkpoint.json
+        Bash: loop-state-save.sh clear --if-goal {checkpoint.goal_id}
         Output: "  Obligations complete."
 ELSE:
     # No checkpoint — check for orphaned in-progress goals.
@@ -302,131 +269,12 @@ ELSE: invoke /aspirations-consolidate with: stop_mode = true
 # misses D6.62's commit and D6.7's flush. On rc 1: write the printed Step 9, re-run this
 # line, continue. D7.0 stays the gate. WHY: the .py docstring.
 Bash: MIND_AGENT=<agent> bash core/scripts/stop-handoff-check.sh --step D4.1
-# D4.5: Clear session-identity fields (session_id, session_start).
-# wm-reset inside consolidate preserves these across the autocompact boundary
-# because the session continues there. /stop is the ONE place the session
-# genuinely ends, so clear identity explicitly here. Without this, stale
-# session_start would survive until the next /start rewrites it — wrong
-# semantic for "this session is over". See wm.py SESSION_IDENTITY_FIELDS.
-Bash: MIND_AGENT=<agent> bash core/scripts/wm-clear-identity.sh
-# D5: Clear loop_state
-echo 'null' | MIND_AGENT=<agent> bash core/scripts/wm-set.sh loop_state
-# D5.5: RETIRED — the watchdog is a PROBE (iteration-close.sh `--tick`), not a
-# daemon: no process to kill, and D6 clears watchdog-prev-state.json. Do not
-# re-add a kill here.
-# D6: Session cleanup — runner-session files only, NOT the SID binding.
-# The .active-agent-$SID binding deletion moved to D7.1 below so D7's
-# session-mode-set.sh call still has the hook auto-inject source if its
-# MIND_AGENT= prefix were ever dropped. Even with the explicit prefix on
-# D7, keeping the binding through D7 is the right semantic (the session
-# IS this agent until the stop sequence completes).
-#
-# CRITICAL — `loop-active` and `stop-loop` ARE cleaned here on the happy
-# path. Earlier reasoning assumed stop-hook.sh Gate 2 would clear stop-loop
-# on the next Stop event after D7.1, but Gate 2 is unreachable on the
-# graceful-stop happy path: D6 deletes running-session-id which makes the
-# hook exit at Gate 0 (no-runner), AND D1 already set state=IDLE which
-# makes Gate 1 short-circuit before Gate 2 anyway. So Gate 2's clear-on-
-# allow path only runs in crash-recovery scenarios. /start's defensive
-# sweep (start/SKILL.md Steps 2.5 / 4 — clearing stop-loop and loop-active
-# at session entry) stays in place as the second layer of defense for
-# crashed-stop recovery — DO NOT remove it. This D6 cleanup is the primary
-# happy-path cleaner; /start's sweep handles the cases where /stop never
-# reached D6.
-Bash: rm -f agents/<agent>/session/running-session-id agents/<agent>/session/aspirations-compact.json agents/<agent>/session/context-budget.json agents/<agent>/session/context-reads.txt agents/<agent>/session/background-jobs.yaml agents/<agent>/session/compact-pending agents/<agent>/session/iteration-checkpoint.json agents/<agent>/session/loop-active agents/<agent>/session/stop-loop
-# D6.5 (Phase 2.6.D): Write per-session summary into the bound session dir.
-# Makes agents/<agent>/sessions/<SID>/ self-describing for queryable history
-# (the user-stated goal of "long term we want to reply how many sessions there
-# were"). Best-effort — if the session dir was never created, the script exits
-# 0 silently. Goal/tree counts are 0 here because graceful-stop doesn't have a
-# rolling counter; future enhancement is to seed them from team-state intel.
-Bash: MIND_AGENT=<agent> SID=$(cat agents/<agent>/session/latest-session-id 2>/dev/null | tr -d '\r\n'); [ -n "$SID" ] && bash core/scripts/session-summary-write.sh --sid "$SID" --agent "<agent>" --reason graceful-stop >/dev/null || true
-# D6.55 (g-115-9957): close THIS Body's carrier; no forked WM = every other
-# close skips it. Rationale (WHY): core/config/rationale/reducer-carrier-graceful-close.md
-Bash: MIND_AGENT=<agent> SID=$(cat agents/<agent>/session/latest-session-id 2>/dev/null | tr -d '\r\n'); [ -n "$SID" ] && $(command -v py >/dev/null && echo "py -3" || echo python3) core/scripts/body-manifest.py close-body-late --sid "$SID" --agent "<agent>" --graceful >/dev/null 2>&1 || true
-# D6.6 (session-telemetry WP3, 2026-06-03): Finalize the durable per-session
-# telemetry record at world/telemetry/session-records/<agent>/<SID>.json with
-# status=completed, ended_reason=graceful-stop. The record lives under world/
-# so the own-cloud sweep (the D6.7 flush below, then the 120s periodic sweep)
-# carries it to S3 cross-machine with NO new infra. write_close reads the open
-# (WP1) record to preserve started_at/machine_id and compute duration; if WP1
-# was never written it synthesizes from binding.yaml (wp1_missing=True) so the
-# session is still captured. Pure library module invoked via `py -3 -c` (NOT a
-# .sh wrapper — avoids the no-python-cli-fallback gate; NOT a daemon endpoint —
-# the writer must work even when the daemon is dead). guard-165: SID/agent/mode
-# pass through ENV VARS, python source single-quoted — never interpolated.
-# Fire-and-forget (|| true): telemetry must never block the graceful stop.
-Bash: SID=$(cat agents/<agent>/session/latest-session-id 2>/dev/null | tr -d '\r\n'); TMODE=$(cat agents/<agent>/session/stop-target-mode 2>/dev/null | tr -d '\r\n'); [ -n "$SID" ] && TSID="$SID" TAGENT="<agent>" TMODE="$TMODE" $(command -v py >/dev/null && echo "py -3" || echo python3) -c 'import os,sys; sys.path.insert(0,"core/scripts"); from _session_telemetry import write_close; write_close(sid=os.environ["TSID"], agent=os.environ["TAGENT"], status="completed", ended_reason="graceful-stop", mode_at_end=(os.environ.get("TMODE") or None))' >/dev/null 2>&1 || true
-# D6.65 (g-115-4134): the push line below sends every unpushed commit now (batch
-# limits at zero): no later iteration will. Keep it BEFORE the D6.7 store flush (its
-# merge rewrites tracked agent files). Do NOT add --strict.
-# Rationale (WHY): core/config/rationale/graceful-stop-session-teardown.md
-# D6.62 (g-115-4145): commit BEFORE D6.65's push+merge, else D4's git-tracked
-# writes sit uncommitted. All 4 flags REQUIRED and `source` is load-bearing:
-# $PROJECT_ROOT is UNSET in a bare Bash call, so --repo passes EMPTY and exits 1
-# naming the flags you DID pass. Ran flagless and inert until 2026-09-01. `||
-# true` discards the rc (a commit failure must never abort a stop), so the
-# git-status line — not the rc — is the check. Both: rb-9907.
-Bash: source core/scripts/_paths.sh && MIND_AGENT=<agent> bash core/scripts/iteration-commit.sh --goal-id graceful-stop --title "Maintain: graceful-stop consolidation artifacts" --outcome deep --type chore --repo "$PROJECT_ROOT" || true
-Bash: D=$(git status --porcelain | wc -l | tr -d ' '); if [ "$D" -eq 0 ]; then echo "[stop-commit] tree clean after D6.62"; else echo "[stop-commit] WARN: $D file(s) still uncommitted after D6.62 — session writes may be stranded (rb-9907)" >&2; git status --porcelain | head -10; fi
-Bash: MIND_AGENT=<agent> bash core/scripts/iteration-push.sh --min-commits 0 --max-age-min 0 --fetch-interval-min 0 || true
-# D6.7 (session-continuity redesign, 2026-06-02): flush this machine's governed
-# writes to S3 NOW so a machine-move right after a clean stop cannot strand the
-# session's last continuity writes locally — the deterministic race-closer over
-# the daemon's 120s sweep. Best-effort: that sweep keeps running after this agent
-# goes IDLE and retries anything missed, so a flush error warns, never blocks.
-# D6.7+D6.8 (flush->VERIFY->release HARD GATE, design §6 — g-115-1339): the two
-# steps are fused into ONE Bash call so the flush's rc is in scope for the
-# release decision (shell vars do not persist across separate `Bash:` calls).
-#   D6.7 FLUSH: push this machine's governed writes to S3 NOW (full owned-set —
-#     world/meta/all owned agent dirs incl. agents/<agent>/). By this point ALL
-#     continuity files are written: handoff (D4), working-memory (D4.5/D5),
-#     execution-diary, session-summary (D6.5). On a non-zero flush, RETRY ONCE
-#     (transient S3/contention errors clear on retry). The full-flush scope is
-#     the FULL owned-set (NOT narrowed to --agent) — owncloud-flush.sh is
-#     backend-agnostic (a no-op on the local backend, a real S3 push under
-#     own-cloud). (The per-agent `owncloud-flush.sh --agent <name>` scope exists
-#     for the §7 A-stop-B-move acceptance test; agents/<agent>/ is a
-#     subset of this full flush, so the §6 "flush the agent dir before release"
-#     invariant holds either way.)
-#   D6.8 RELEASE: clean RUNNING->IDLE release of the cross-machine DDB
-#     session-lock. Under STORAGE_BACKEND=own-cloud the daemon does the real
-#     release; on any other backend runner-claim.sh no-ops (exit 0). GATED on a
-#     verified-clean flush: release runs ONLY if the flush (after one retry)
-#     succeeded. design §6: a failed-flush + release would strand INCOMPLETE S3
-#     state — the next machine that acquires would pull a partial agent dir. So
-#     on a persistent flush failure we SKIP the release; the claim stays RUNNING
-#     and expires via stale-lock-break (~OWNERSHIP_STALE_SECONDS) while the
-#     daemon's periodic sweep (120s) keeps retrying the flush. On the local
-#     backend the release is a no-op regardless. fail-open: the combined call
-#     always exits 0 — its rc cannot break D7's chain.
-Bash: MIND_AGENT=<agent> bash -c '
-  set +e
-  bash core/scripts/owncloud-flush.sh; frc=$?
-  if [ "$frc" -ne 0 ]; then
-    echo "[stop-flush] D6.7 flush rc=$frc — retrying once before the release decision" >&2
-    bash core/scripts/owncloud-flush.sh; frc=$?
-  fi
-  if [ "$frc" -eq 0 ]; then
-    # D6.8 RELEASE — capture rc so a released=False (rc=5, g-328-31) surfaces a
-    # WARN + handoff note instead of being buried in a clean-looking exit-0.
-    bash core/scripts/runner-claim.sh release --agent "<agent>"; rrc=$?
-    if [ "$rrc" -eq 5 ]; then
-      # released=False: the DDB claim was NOT confirmed RUNNING->IDLE. Under a
-      # wedged daemon this strands a RUNNING self-claim (the g-115-1787 incident);
-      # the /start acquire-before-heartbeat reorder now self-heals the next start,
-      # but surface loudly (stderr) AND drop a durable handoff note so the operator
-      # knows a LIVE-claim release may have been missed.
-      echo "[runner-claim] WARN: DDB release UNCONFIRMED (released=False) — claim may be stranded RUNNING if the daemon was wedged. Next /start reclaims a genuinely-stale claim automatically; verify runner-state if this stop was expected to release a LIVE claim. Proceeding with stop." >&2
-      echo "$(date +%Y-%m-%dT%H:%M:%S) g-328-31: /stop DDB runner-claim release UNCONFIRMED (released=False) — DDB claim not confirmed IDLE. Next /start reclaims a stale self-claim (acquire-before-heartbeat); if a LIVE claim was expected to release, verify DDB runner-state before restart." >> "agents/<agent>/session/runner-release-warning"
-    elif [ "$rrc" -ne 0 ]; then
-      echo "[runner-claim] WARN: release rc=$rrc nonzero — claim expires via stale-lock-break (~OWNERSHIP_STALE_SECONDS); proceeding with stop" >&2
-    fi
-  else
-    echo "[stop-flush] WARN: flush FAILED twice (rc=$frc) — SKIPPING runner-claim release per design §6 (a failed-flush+release strands incomplete S3 state). Claim stays RUNNING, expires via stale-lock-break; daemon periodic sweep (120s) keeps retrying. Avoid a machine-move until S3 is confirmed current." >&2
-  fi
-  exit 0
-'
+# D4.5-D6.8: the teardown in one call: session identity, loop_state, the
+# runner-session files, the summary, the carrier close, telemetry, the commit,
+# the push, then the store flush and the gated lock release. Fail-open step by
+# step and exits 0 (rc 2 only while still RUNNING). Each step's WHY: the
+# script's comments and the rationale files they name.
+Bash: MIND_AGENT=<agent> bash core/scripts/graceful-stop-teardown.sh --agent <agent>
 # D7: Apply post-stop mode AND emit the final user-facing message in ONE Bash
 # call. The Bash stdout IS the stop-complete message — there is no separate text
 # Output block after this. That makes the Bash invocation the unambiguous last
@@ -514,6 +362,6 @@ which produces no user-visible output when the file exists).
 ## Chaining
 
 - **Called by**: `/aspirations` orchestrator Phase -1.4 (fresh stop, when `stop-requested` exists); `/start`'s hand-off; the stop-pending Bash hook; the Session Start Protocol IDLE branch with `--resume` (FW-11, when a `stop-checkpoint.json` is detected after an autocompact-interrupted stop)
-- **Calls**: `stop-bounded.sh` (GS-1 and D4); `aspirations-verify`, `aspirations-state-update` (for in-flight obligation completion); `aspirations-consolidate` OR `load-consolidation-housekeeping.sh` (D4); `stop-checkpoint.sh` (write at GS-0 / clear at D7, re-clear at D7.1); `stop-closeout.sh` (D7.02, the tidy-up); many scripts for D1-D7
+- **Calls**: `stop-bounded.sh` (GS-1 and D4); `aspirations-verify`, `aspirations-state-update` (for in-flight obligation completion); `aspirations-consolidate` OR `load-consolidation-housekeeping.sh` (D4); `stop-checkpoint.sh` (write at GS-0 / clear at D7, re-clear at D7.1); `graceful-stop-teardown.sh` (D4.5 to D6.8, the teardown); `stop-closeout.sh` (D7.02, the tidy-up); many scripts for D1-D7
 - **Reads**: iteration-checkpoint.json, stop-checkpoint.json, stop-target-mode, handoff context
 - **Writes**: agent-state (IDLE), agent-mode (target), stop-checkpoint.json (write/clear), various session signals

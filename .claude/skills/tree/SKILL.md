@@ -55,27 +55,10 @@ Read-only sub-commands (read, find, stats, validate) work in all modes.
 /tree distill <key>                 — Extract actionable kernel, archive narrative
 /tree maintain                      — Full batch maintenance (DECOMPOSE, REDISTRIBUTE, DISTILL, SPLIT, SPROUT, MERGE, PRUNE, RETIRE)
 /tree reparent <node> <new-parent>   — Move node (and subtree) to a new parent
+/tree rename <node> <new-key>       — Change a node key; its files then move with world-move
 /tree stats                         — Tree health overview
 /tree validate                      — Consistency check
 ```
-
-## File Path Convention
-
-Node files live at paths derived from their ancestry in `_tree.yaml`:
-
-```
-L1:  world/knowledge/tree/{L1-domain}.md
-L2:  world/knowledge/tree/{L1}/{L2-topic}.md
-L3:  world/knowledge/tree/{L1}/{L2-topic}/{L3-subtopic}.md
-L4:  world/knowledge/tree/{L1}/{L2-topic}/{L3}/{L4-detail}.md
-...
-LN:  world/knowledge/tree/{L1}/{L2}/.../{LN-detail}.md   (up to D_max=20)
-```
-
-Path construction rule: compute the child file path from the parent's `file` field
-in `_tree.yaml`. For a parent with `file: world/knowledge/tree/a/b/c.md`, a new child
-`d` gets `file: world/knowledge/tree/a/b/c/d.md` (strip `.md` from parent path, use
-as directory, append `{child-slug}.md`).
 
 ## Step 0: Load Conventions
 
@@ -109,58 +92,30 @@ results=$(bash core/scripts/tree-find-node.sh --text "<query>" --top 3)
 
 ## Sub-Command: /tree add <parent> <key> <summary>
 
-Atomic node creation: registers in `_tree.yaml` AND creates the `.md` file.
+Atomic node creation, one command: `tree-add-child-node.sh` registers the child
+under its parent in `_tree.yaml` (add-child + propagate, so the dedup and
+child-limit gates run), reads the registration back, writes the `.md` with its
+front matter (topic, `last_updated`, `poignancy`, `last_update_trigger` with the
+full `$MIND_SID`, which tree-edit-since.py compares exactly; g-335-546), and
+lists it in the parent's `## Children`. It derives the child's path from the
+parent and picks the level: EXPLORE 0.30, or CALIBRATE 0.55 with `--verified`
+(rationale/tree-node-initial-level.md). The judgment left to you is the summary,
+the content and the poignancy.
 
 ```
-# 1. Get parent metadata (for file path computation in step 3)
-parent_node=$(bash core/scripts/tree-read.sh --node <parent>)
-# Strip .md from parent file, use as directory, append {key}.md
-child_path = parent_node.file with .md stripped + "/" + key + ".md"
-
-# 2. Create the .md file with YAML front matter.
-#    Creator owns the initial mechanical fields (last_updated, trigger.session,
-#    trigger.source, trigger.type). Layer A's hook keeps them fresh on
-#    subsequent edits but does NOT initialize them — the file isn't yet
-#    registered in _tree.yaml when the Write fires, so Layer A early-exits.
-Write {child_path}:
----
-topic: <key in title case>
-last_updated: '<today>'
-poignancy: <1-10>   # g-306-26: LLM-rated importance (readability copy; the
-                    # scoring value is the index poignancy set in step 3 — keep identical)
-last_update_trigger:
-  type: tree_growth
-  source: "/tree add"
-  session: {current_session}   # the FULL $MIND_SID, not a truncated prefix —
-                               # tree-edit-since.py:97 compares this EXACTLY against
-                               # MIND_SID to decide "did I encode this, or did a
-                               # partner?". A shortened value silently attributes your
-                               # own node to another session: --tree-updated is then
-                               # IGNORED at state-update close and the node reads as a
-                               # partner's in every later attribution audit. Measured
-                               # 2026-07-30 (g-335-546) — an 8-char prefix here cost
-                               # the iteration its tree-encoding credit.
----
-# {Topic Title}
-
-{summary}
-
-# 3. Register child + propagate (atomic single write).
-#    --encoding-source attributes this write to the /tree add path in the
-#    L1 pick log (S9). Auto-logging fires regardless; this enriches the
-#    entry. Pass --encoding-reason "<short why>" when the call site has
-#    semantic context worth capturing (a one-line "why this L1").
-#    poignancy (g-306-26 producer, BRD Gap 1a / Generative Agents 2304.03442):
-#    include an LLM-rated 1-10 importance value in the child so the new node's
-#    INDEX poignancy is set AT CREATION (the g-306-08 retrieve blend reads the
-#    index value; absent → null and the blend no-ops). Keep it identical to the
-#    front-matter poignancy from step 2. Rubric: 1-3 routine · 4-6 useful ·
-#    7-8 pivotal · 9-10 mission-altering — how durable + impactful for FUTURE retrieval.
-#    Level+confidence pair, never inherited: rationale/tree-node-initial-level.md
-echo '{"operations": [
-  {"op": "add-child", "key": "<parent>", "child": {"key": "<key>", "summary": "<summary>", "poignancy": <1-10>, "capability_level": "<EXPLORE|CALIBRATE>", "confidence": <0.30|0.55>}},
-  {"op": "propagate", "key": "<parent>"}
-]}' | bash core/scripts/tree-update.sh --batch --encoding-source tree-add
+# poignancy (g-306-26, BRD Gap 1a / Generative Agents 2304.03442): 1-3 routine ·
+#   4-6 useful · 7-8 pivotal · 9-10 mission-altering — how durable + impactful
+#   for FUTURE retrieval. Set at creation; the g-306-08 retrieve blend reads it.
+# --verified: only when checked this session against a primary source, a
+#   measurement or the code. --reason "<short why>" goes to the trigger source
+#   and the L1 pick log. Content: markdown, NO front matter, on stdin.
+bash core/scripts/tree-add-child-node.sh --parent <parent> --key <key> \
+  --summary "<summary>" --poignancy <1-10> [--verified] [--reason "<why>"] <<'EOF'
+<content>
+EOF
+# Exit 0 done (JSON: file, level, store, pointer) · 1 refused, nothing written
+#   (e.g. a sibling covers the topic, or the key exists) · 3 registered but not
+#   written: run the same command again, it resumes at the body.
 ```
 
 ## Sub-Command: /tree edit <key>
@@ -229,17 +184,7 @@ Read {node.file}
 #      matters for the productivity gate (maintenance vs real encoding).
 #      Edit the .md file's front-matter to add/update the type line.
 
-# 5. Check structural growth trigger (K=D=4 retrieval-locality contract, g-306-13)
-# Growth is STRUCTURAL now, not line-count (outcome 3 — the old
-# `line_count > decompose_threshold` trigger is retired). Flag a node for
-# regroup when its direct children exceed K_max; retrieval-subtree leaf overflow
-# (> K_max^(D_retrieval-1), derived from config) is computed at maintain time by
-# `tree-read.sh --decompose-candidates` / `--validate`.
-Read core/config/tree.yaml for K_max
-If child_count > K_max:
-  bash core/scripts/tree-update.sh --set <key> growth_state ready_to_decompose
-
-# 6. Propagate if confidence changed
+# 5. Propagate if confidence changed
 bash core/scripts/tree-propagate.sh <key>
 ```
 
@@ -251,881 +196,48 @@ Update a single `_tree.yaml` metadata field.
 bash core/scripts/tree-update.sh --set <key> <field> <value>
 ```
 
-### Durable per-node judgment markers
-
-Three fields record a decision so it stops being re-derived every sweep. All are
-plain `--set` writes; JSON arrays store as real YAML lists.
-
-| Field | Suppresses | Set it when |
-|---|---|---|
-| `maintain_exempt` (list) | `distill` and/or `redistribute` candidacy | the node is coherent / intentionally wide — see the coherence gates in DISTILL and REGROUP |
-| `decompose_exempt` (bool) | decompose candidacy | the node coheres as ONE document (rb-94) |
-| `saturated_topics` (list of phrases) | **goal FILING on those topics** | the node's frontier is measured out — another measurement would reproduce an already-encoded number |
-
-`saturated_topics` is the odd one out and the reason it is worth naming here:
-the other two suppress TREE MAINTENANCE, this one suppresses WORK ORIGINATION.
-It is read by `core/scripts/gates/goal_duplication.py`'s
-`saturated_frontier` check, which runs as step 7 of every goal filing, so the
-declaration reaches an agent BEFORE they file rather than only after they open
-the node.
-
-```
-bash core/scripts/tree-update.sh --set <key> saturated_topics \
-  '["cognitive load","primitives amortization"]'
-```
-
-Write each phrase as the distinctive words a matching goal would contain; ALL of
-a phrase's non-stopword tokens must appear in the goal's title+description, AND
-the goal must carry a measurement verb (measure / quantify / audit / baseline /
-benchmark), before the gate refuses. Prefer several narrow phrases over one
-broad one — a phrase whose only distinctive token is generic (`environment`)
-will fire on unrelated work.
-
-Do NOT pair this with another prose warning in the node body. Five agents
-re-measured `multi-env-cognitive-load-baseline.md` past four escalating body
-warnings, because a warning in the destination is reachable only by someone who
-already opened the destination. That is the failure this field replaces
-(g-115-4703, guard-2437).
+Fields that record a durable judgment (`maintain_exempt`, `decompose_exempt`, `saturated_topics`, which
+blocks goal FILING on those topics): read `core/config/tree-modes/reference.md` before setting one.
 
 ## Sub-Command: /tree decompose <key>
 
-Break a single large node into children. Same as DECOMPOSE operation but targeted.
-
-```
-# 1. Read the node
-node=$(bash core/scripts/tree-read.sh --node <key>)
-Read {node.file}
-
-# 1.5. COHERENCE GATE (rb-94: triage by coherence, not size). The size
-#      threshold over-flags long-form domain nodes. Before clustering, judge:
-#      do the ## sections cohere as ONE document (catalog with catalog-wide
-#      governance, single-source analysis, thesis, design spec with shared
-#      components, living list), or are they multiple INDEPENDENT topics that
-#      would each retrieve on their own? If COHERENT, do NOT decompose —
-#      mechanical splitting fragments retrieval and orphans cross-cutting
-#      sections. Record the judgment so the node never re-surfaces as a
-#      false-positive candidate:
-#        bash core/scripts/tree-update.sh --set <key> decompose_exempt true
-#      and STOP (get_decompose_candidates now skips decompose_exempt nodes).
-#      Only proceed to step 2+ when the node is genuinely INCOHERENT.
-
-# 2. Depth guard: abort if depth + 1 > D_max (6)
-IF node.depth + 1 > 6: abort "Cannot decompose — at max depth"
-
-# 3. Identify ## sections, cluster into 2-4 groups
-# 4. For each cluster:
-#    a. Choose kebab-case child name
-#    b. Compute child path from parent file field (strip .md, use as dir)
-#    c. Create child .md with front matter
-#    d. Move relevant ## sections into child
-# 5-8. Atomically convert parent + register children + propagate (ONE batch call):
-# ⚠ THE node_type SET BELOW LOOKS REDUNDANT AND IS LOAD-BEARING — DO NOT DELETE.
-# batch add-child already auto-flips a leaf parent to interior on its own
-# (tree.py cmd_batch, g-115-1437, pinned by
-# test_batch_add_child_flips_parent_leaf_to_interior), so this op changes no
-# state and reads like dead code a cleanup should remove. It is what
-# core/scripts/_growth_log.py RECOGNIZES as "this batch is a decompose"
-# (g-115-3210) — an explicit set-interior plus add-child on the same key. The
-# auto-flip is invisible to that check because it mutates the tree, not the
-# ops list. Remove this line and DECOMPOSE rows silently stop being written,
-# exactly as they silently were not written for 3.7 months before g-115-3210.
-# Pinned by test_growth_log.py::test_producer_batch_shape_still_carries_the_signature.
-echo '{"operations": [
-  {"op": "set", "key": "<key>", "field": "node_type", "value": "interior"},
-  {"op": "set", "key": "<key>", "field": "article_count", "value": 0},
-  {"op": "add-child", "key": "<key>", "child": {"key": "<child-1>", "summary": "<summary-1>"}},
-  {"op": "add-child", "key": "<key>", "child": {"key": "<child-2>", "summary": "<summary-2>"}},
-  {"op": "propagate", "key": "<key>"}
-]}' | bash core/scripts/tree-update.sh --batch
-# 9. Log: NOTHING TO DO — the batch above writes the tree_growth_log DECOMPOSE
-#    row itself (core/scripts/_growth_log.py, g-115-3210). The batch's own
-#    shape IS the signature: `set <key> node_type interior` + add-child on that
-#    same key. Do NOT hand-append a row; you would duplicate the script's.
-#    This step used to read "Append to tree_growth_log: {op: DECOMPOSE, ...}"
-#    and was honour-system — it produced 8 rows on 2026-04-04 and nothing for
-#    the next 3.7 months, while decomposes kept happening.
-```
+The procedure lives in `core/config/tree-modes/decompose.md`, read only when decompose runs (LLM-reduction
+item 414). After Step 0 and the mode gate, Read that file and follow it as if it stood here.
 
 ## Sub-Command: /tree distill <key>
 
-Extract actionable kernel from a node, archive narrative content. Keeps Decision Rules
-and Verified Values (the content that drives decisions); archives everything else.
-Use when a node has accumulated narrative that inflates context without improving decisions.
-
-```
-# 1. Read the node
-node=$(bash core/scripts/tree-read.sh --node <key>)
-Read {node.file}
-
-# 1.5. COHERENCE GATE (rb-94 / guard-896 / g-115-1534: triage by coherence,
-#      not utility). util_ratio over-flags coherent low-RETRIEVAL nodes the same
-#      way article_count=0 over-flagged content-bearing nodes (g-115-1534).
-#      Before archiving anything, body-read the node and judge: do the ##
-#      sections cohere as ONE tight document (clean Decision Rules + Verified
-#      Values, narrative that supplies load-bearing context) flagged purely by
-#      LOW RETRIEVAL? Low retrieval signals under-instrumentation / niche value,
-#      NOT bloat — distilling it DESTROYS context. If COHERENT, do NOT distill —
-#      record the durable judgment so it never re-surfaces as a utility candidate
-#      (get_distill_candidates skips "distill" in maintain_exempt — crit1/crit2 only):
-#        bash core/scripts/tree-update.sh --set <key> maintain_exempt '["distill"]'
-#      (merge, don't clobber: if the node already carries a maintain_exempt list,
-#       set the UNION, e.g. '["redistribute","distill"]')
-#      and STOP. Only proceed to step 2+ when the node has genuine NARRATIVE
-#      BLOAT (sections that inflate context without improving decisions).
-#      Default to COHERENT when ambiguous — destroying context is worse than
-#      leaving a slightly-long coherent node. EXCEPTION: the oversized-append-grown
-#      structural trigger (trigger=oversized_append_grown / crit3, g-115-1570) is
-#      NOT exempt — maintain_exempt:["distill"] suppresses only the utility
-#      triggers, never crit3. But crit3 does NOT go straight to the rollup:
-#      it takes the SHAPE FORK at 1.6 FIRST.
-
-# 1.6. SHAPE FORK (guard-2109 / rb-6055 — MANDATORY before ANY destructive
-#      reduction on a crit3 candidate). The crit3 trigger fires on SIZE and
-#      never tests SHAPE, so it collects two shapes that keep-newest-N damages.
-#      Measured: 3 of 3 crit3 nodes hand-examined in ONE maintain run were three
-#      DIFFERENT shapes — the mixed case is the normal case, not the edge case.
-#      Enumerate heading structure and per-section size FIRST — use RANGED
-#      Reads (offset/limit); a full Read truncates exactly the node this fork is
-#      for — then route on shape, never on total size.
-#
-#      ⚠ MEASURE **BYTES** PER SECTION, NOT LINE SPANS: a line span is wrong by up
-#      to 7x, silently, in the direction that hides the dominant section, and a
-#      RANGED Read of a table-dense node can be REFUSED at the 25,000-token cap
-#      while it reports a small line count.
-#      Rationale (WHY bytes, the measured case): core/config/rationale/tree-shape-fork-measured-cases.md
-#      ONE CALL profiles it — a scoped call to the shared tool
-#      (gap-111), never a hand-run awk, so its thresholds cannot drift from the
-#      config that owns them:
-#        Bash: bash core/scripts/tree-shape-fork.sh {node.file}   # --json to parse
-#      Emits per-section bytes/%/lines/B-per-line/est-tokens, flags the tells
-#      (DOMINANT, TABLE-shaped, OVER-CAP-ALONE) and suggests a partition count —
-#      one child is often not enough. The dominant section is the finding,
-#      whatever its line count says. It WITHHOLDS the (a)/(b)/(c)/(d) call by
-#      design; that judgment is yours below.
-#
-#        (a) APPEND-GROWN SERIES — dated sections, newer supersedes older,
-#            roughly UNIFORM section size.
-#            -> keep-newest-N is correct. Proceed to step 2.
-#
-#        (b) CATALOG — sections are orthogonal and PERMANENT (per-lane,
-#            per-component, per-failure-mode) and early sections are REFERENCED
-#            BY later ones. keep-newest-N DELETES the foundational entries, and
-#            the loss is unrecoverable in place (node .md bodies are written
-#            UNFENCED). Correct operation is a SPLIT on the natural partition
-#            key, keeping index + governance sections in the parent:
-#            -> take the SPLIT-OVERCAP PATH FORK (§ split-overcap step 0 —
-#               boundaries are INPUT, never inferred) and STOP. Do NOT distill.
-#
-#        (c) INVERTED-BLOAT SERIES — genuinely a series, but the NEWEST sections
-#            are far LARGER than the old ones, so the cheap dense history is all
-#            that keep-newest-N removes while nearly all the cost is retained.
-#            -> NO CUT. Report the finding as per-entry size discipline and route
-#               it to the node's active writer (board findings post). STOP.
-#
-#        (d) ONE SECTION DOMINATES — a SINGLE non-newest section holds >30% of the
-#            node's BYTES. Shapes (a)-(c) all reason about newest-vs-oldest
-#            ENTRIES, so none of them tests this and the fork routes it to (a) by
-#            default. keep-newest-N then cannot reach the cap NO MATTER HOW MANY
-#            entries it deletes, because the dominant section is not an entry —
-#            so the rollup pays its full destructive cost and still leaves the
-#            node unreadable. Two live cases, measured 2026-08-17: a series shard
-#            whose index TABLE alone was over the 25k cap (archiving every dated
-#            entry still left it 1.46x over cap), and a "catalog" node that was
-#            76.7% dated series filed under a non-series heading. Numbers:
-#            core/config/rationale/tree-shape-fork-measured-cases.md
-#            -> Route by WHAT the dominant section IS, never by the crit3 label:
-#               a mis-nested SERIES (dated subsections under a non-series heading)
-#               -> SPLIT it out to its own child, then the parent is a catalog and
-#                  the child is a pure shape (a) the standard rollup handles safely
-#                  on a later pass. This is the CORRECT sequencing for a mixed
-#                  node — do not try to fix both halves in one operation.
-#               an INDEX/TABLE that is the node's quantitative ladder (read by
-#                  fresh-eyes Decision Rule 11) -> it is the content that must
-#                  SURVIVE. NO CUT of the table. Route per-row size discipline to
-#                  its writer, subject to the SOLE-WRITER RULE below.
-#            The tell that you are in (d) and not (a): the dated entries look
-#            uniform and unremarkable, and the byte profile has one row an order
-#            of magnitude above its neighbours. A line-span profile hides it —
-#            see the MEASURE BYTES warning above.
-#            Worked precedent: the catalog case above was split 4 ways on measured
-#            natural boundaries (parent 284,057 -> 39,377 B, under both the 25k
-#            cap and the 20k crit3 re-trigger), verbatim, `tree-split-verify.py`
-#            lines=3634 matched=3634 missing=0. Note the honest side effect —
-#            `--distill-candidates` went 822 -> 823, because one mixed node was
-#            replaced by two pure series. A count-based debt metric got WORSE from
-#            an operation that strictly improved the tree; judge this arm by
-#            "is the most-retrieved node readable", not by the candidate count.
-#
-#      SOLE-WRITER RULE: a per-agent series shard has ONE owner. Never rewrite
-#      another agent's sole-writer node wholesale — route the finding to its
-#      writer instead. This holds even when the shape is (a) and the rollup
-#      would otherwise be correct.
-#
-#      Default when ambiguous: treat as (b)/(c) and do NOT cut. A missed rollup
-#      costs one cycle; a wrong one destroys referenced content with no fence
-#      under it to recover from.
-#
-#      WHY THIS LIVES IN THE PSEUDOCODE and not only in the guardrail: the same
-#      lesson was already carried behaviorally and a near-repeat still occurred
-#      one day later on a different agent, because the pseudocode kept inviting
-#      the error. A guardrail cannot outvote the instrument it guards.
-
-# 2. Archive full original content
-mkdir -p "$WORLD_DIR/knowledge/archive"    # WORLD_DIR from _paths.sh — NEVER use bare world/
-Write $WORLD_DIR/knowledge/archive/{key}-{date}.md:
-  ---
-  distilled_from: <key>
-  distilled_date: <date>
-  original_line_count: <N>
-  original_file: <node.file>
-  ---
-  {full original .md content}
-
-# 3. Extract actionable kernel
-# Keep: YAML front matter, ## Decision Rules, ## Verified Values sections (verbatim)
-# Replace: all other ## sections with a 2-3 sentence summary paragraph
-
-# 4. Write distilled content back (Edit, not Write)
-Edit {node.file} — replace full body with:
-  {front matter unchanged}
-  # {Topic Title}
-  {2-3 sentence summary of what was removed}
-  ## Decision Rules
-  {preserved verbatim, or omit if none existed}
-  ## Verified Values
-  {preserved verbatim, or omit if none existed}
-
-# 5. Update metadata
-bash core/scripts/tree-update.sh --set <key> growth_state distilled
-
-# 6. Log
-Append to tree_growth_log: {op: DISTILL, node: <key>, date, original_lines, distilled_lines, archived_to}
-
-# 7. Propagate (confidence unchanged, but log the event)
-bash core/scripts/tree-propagate.sh <key>
-```
+The procedure lives in `core/config/tree-modes/distill.md`, read only when distill runs, directly or from
+`/tree maintain` (LLM-reduction item 414). After Step 0 and the mode gate, Read that file and follow it as if it
+stood here.
 
 ## Sub-Command: /tree split-overcap <key> --boundaries "{##-heading}|{##-heading}|..."
 
-Verbatim split of a node TOO BIG TO READ (the Read tool truncates it). The
-mechanical sibling of `/tree decompose`: decompose is SEMANTIC clustering of a
-readable node; split-overcap moves sections VERBATIM because you cannot
-re-organize what you cannot fully read. Forged from gap-051 (g-115-3994) after
-three hand-runs (directive-lane-compliance 07-29, directive-lane-series 07-30
-x2); both predicted silent failure modes fired live in g-115-4069 and are
-script- or checklist-blocked below.
-
-```
-# 0. PATH FORK (load-bearing — it decided the third live run; not hedging).
-#    Boundaries are INPUT, never inferred. The mechanics generalize; the
-#    BOUNDARY choice does not. If the node has NO natural partition key
-#    (## sections per agent / per component), or cross-cutting content sits
-#    NESTED inside one partition (an h3 fleet-level section inside one
-#    agent's h2 — splitting on the h2 boundary would bury it in one shard),
-#    this is a DISTILL, not a split — use /tree distill and STOP.
-#    Decompose's coherence gate (rb-94) applies here unchanged.
-
-# 1. MEASURE via a full Read's truncation notice — NEVER a byte/char
-#    heuristic (guard-1478, guard-1422 clause 3). Normal trigger: crit3
-#    oversized_append_grown from /tree maintain.
-
-# 2. BACK UP — your OWN sha1-verified copy. Do NOT assume .history backs a
-#    tree node (measured absent for tree nodes in the g-115-4069 run).
-cp {node.file} agents/{agent}/temp/{key}-presplit-$(date +%Y%m%dT%H%M%S).md
-sha1sum {node.file} {backup}   # must match before any surgery
-
-# 3. SPLIT on the given boundaries, VERBATIM. Use RANGED Reads
-#    (offset/limit) to move content the cap hides; moved sections must sum
-#    to the original line count.
-
-# 4. WRITE children (front matter each; kebab-case keys under the parent's
-#    directory).
-
-# 5. INTEGRITY DIFF (MANDATORY — silent failure mode #1: skipping it loses
-#    rows with no error). MUST use the companion verifier, never an ad-hoc
-#    identifier/header check — an identifier-level diff measured 0 orphans
-#    of 18 while the content-level check found 2 whole sections missing
-#    (g-115-4069):
-py -3 core/scripts/tree-split-verify.py --original {backup} \
-    --outputs {child1} {child2} ... {stub-or-index} [{archive}]
-#    Decoration-tolerant, prints denominators ("lines=N missing=M").
-#    exit 1 = content lost: STOP, restore from backup, re-split.
-#    exit 2 (VACUOUS, denominator 0) is NOT a pass — fix the inputs.
-#    exit 3 = unparseable front matter.
-
-# 6. REGISTER children in _tree.yaml with ABSOLUTE paths — a relative path
-#    raises 'not under any configured root' from the own-cloud lock backend
-#    (guard-1331). Use the decompose batch shape (ONE tree-update.sh --batch
-#    with set node_type interior + add-child per child + propagate) — that
-#    exact shape IS the growth-log DECOMPOSE signature (g-115-3210).
-
-# 7. STUB + PARENT RECONCILE (MANDATORY — silent failure mode #2: skipping
-#    it leaves the parent instructing agents to append to the file just
-#    emptied, which re-grows it within one fire; measured live).
-#    a. Leave a stub/index at the old key so an existing --node read does
-#       not return nothing.
-#    b. Re-evaluate EVERY IMPERATIVE carried into the stub against the
-#       post-split topology: verbatim is the right default for CONTENT and
-#       the WRONG default for INSTRUCTIONS. Strike stale imperatives
-#       ("append HERE") with a dated SUPERSEDED note — never delete
-#       (provenance survives).
-#    c. Update front matter (last_updated + last_update_trigger) on the
-#       stub; the verifier deliberately excludes front matter + the H1
-#       title, so THIS step owns their correctness.
-```
+The procedure lives in `core/config/tree-modes/split-overcap.md`, read only when split-overcap runs, directly
+or from distill or `/tree maintain` (LLM-reduction item 414). After Step 0 and the mode gate, Read that file and
+follow it as if it stood here.
 
 ## Sub-Command: /tree maintain
 
-Full batch maintenance — performs ALL tree growth operations. This is the same behavior
-as the former `/tree-growth` skill.
-
-### Operations (in order)
-
-> **Retrieval-locality contract — K_max=40 (user directive 2026-07-14,
-> supersedes the K=4 half of g-306-13 / board decision
-> msg-20260619-075228-bravo-086; see decisions-board amendment of
-> 2026-07-14).** DECOMPOSE and REGROUP remain STRUCTURAL, not line-count
-> (outcome 3 — the `decompose_threshold` line trigger is retired). The
-> original K=4 bound (Zhong et al., PRL 134:237402, 2025: recall saturates
-> at `K_max^(D_retrieval-1)` leaves under a retrieval entry point) modeled
-> hierarchical-descent retrieval; this deployment's `retrieve.sh`
-> flat-scores nodes, the fleet never actioned a count-based regroup in
-> practice (observed max fan-out 26 vs the 4-cap), and wide-shallow shapes
-> shorten file paths (Windows MAXPATH). K_max and the derived leaf cap live
-> in `core/config/tree.yaml` (single source of truth — tree.py derives
-> `K_max^(D_retrieval-1)`; do NOT hardcode either number here). With
-> K_max=40 the count trigger is effectively dormant: regroup/decompose fire
-> on **semantic incoherence** (a hub whose children span unrelated topics),
-> judged opportunistically when maintain is already touching the subtree.
-> Both operations introduce intermediate category nodes and REPARENT
-> existing children under them (moving nodes, preserving content + history)
-> — they do NOT split `.md` sections. CAUTION when reparenting: git-tracked
-> framework files (e.g. `.claude/rules/path-resolution.md`) hardcode some
-> node paths — `tree-inbound-ref-fix.py` repairs tree-node bodies only;
-> grep `.claude/` for any moved path.
-
-#### 1. DECOMPOSE — Restore retrieval locality (subtree leaf overflow)
-
-**Trigger** (STRUCTURAL): a non-root node whose retrieval subtree holds more
-than the leaf cap (`K_max^(D_retrieval-1)`, derived from config) leaves. Reported by
-`tree-read.sh --decompose-candidates` with `reason: leaf_overflow`,
-`recommended_action: decompose`, plus `subtree_leaves` / `depth` / `child_count`.
-
-**Steps**:
-1. Scan: `Bash: tree-read.sh --decompose-candidates`
-2. For each candidate (largest `subtree_leaves` first), restore the derived leaf-cap bound
-   by introducing intermediate category nodes that partition the children into
-   <=K_max balanced semantic groups:
-   a. Read the node and its children to find the natural clustering.
-   a.5. COHERENCE GATE (rb-94: triage by coherence, not size). Before
-        clustering, judge whether the node's content coheres as ONE document
-        (catalog with catalog-wide governance, single-source analysis, thesis,
-        design spec with shared components, living list) or contains multiple
-        INDEPENDENT topics. If COHERENT, do NOT decompose — set
-        `bash core/scripts/tree-update.sh --set <key> decompose_exempt true`
-        and SKIP to the next candidate (the node is permanently exempted from
-        decompose candidacy; this is the durable fix for the long-form
-        false-positive churn rb-94 diagnosed). Only continue to b. when the
-        node is genuinely INCOHERENT. Default to COHERENT when ambiguous —
-        fragmenting a coherent doc is worse than leaving a large coherent one.
-   b. Choose <=K_max kebab-case intermediate category names.
-   c. Create the intermediate nodes as children of `<key>` (add-child), then
-      REPARENT the existing children under the appropriate category via
-      `bash core/scripts/tree-update.sh` reparent ops. Use `--encoding-source
-      tree-maintain-decompose` so the L1 pick log (S9) attributes the new
-      intermediates to structural maintenance, not agent-judgment SPROUTs.
-   c2. **Move the files, repairing inbound cross-refs (g-115-1830)**: put this
-      candidate's reparent `file_moves` in one JSON array and move them with ONE
-      command, never mv (why, exit codes: `/tree reparent`):
-      `echo '[{"old":"world/...","new":"world/..."}, ...]' | bash core/scripts/world-move.sh --reason "decompose <key>" --goal <goal-id> --apply`.
-      It repoints other nodes' backtick refs to the old paths (g-115-1419);
-      surface its REPOINTED line in the maintenance log.
-   d. **Depth guard / grandfather**: skip any reparent that would push a child
-      past `D_max` (20). If the subtree is already deep (grandfathered
-      depth-5..8) and cannot be regrouped without exceeding the ceiling, LEAVE
-      it — report-only, do not force-migrate. For a node that is intentionally
-      broad by design (not just deep), record a durable `maintain_exempt`
-      `["decompose"]` judgment so it stops re-surfacing every sweep — see the
-      Durable exemption note (d2) under REGROUP below.
-   e. Propagate confidence upward (`propagate` op).
-   f. Append to `tree_growth_log`: `{op: DECOMPOSE, node, intermediates, date, reason: leaf_overflow}`
-   Cap: process up to `config.max_decompose_per_invocation` candidates (default
-   50, largest first — single source of truth core/config/tree.yaml).
-
-#### 1.5. REGROUP — Cap fan-out at K_max (formerly REDISTRIBUTE)
-
-**Trigger** (STRUCTURAL): an interior node with more than `K_max` (40, per core/config/tree.yaml) children.
-Reported by `tree-read.sh --redistribute-candidates` with `reason: k_overflow`,
-`recommended_action: regroup`, plus `child_count` / `children` / `depth`.
-
-**Steps**:
-1. Scan: `Bash: tree-read.sh --redistribute-candidates`
-2. For each candidate (largest `child_count` first):
-   a. Cluster the >K_max children into <=K_max semantic groups (balanced
-      regrouping on overflow).
-   b. Create one intermediate category node per group as a child of `<key>`.
-   c. REPARENT each existing child under its group's intermediate node
-      (`tree-update.sh` reparent ops — moves nodes, preserves content/history).
-   c2. **Move the files, repairing inbound cross-refs (g-115-1830)**: put this
-      candidate's reparent `file_moves` in one JSON array and move them with ONE
-      command, never mv (why, exit codes: `/tree reparent`):
-      `echo '[{"old":"world/...","new":"world/..."}, ...]' | bash core/scripts/world-move.sh --reason "regroup <key>" --goal <goal-id> --apply`.
-      It repoints other nodes' backtick refs to the old paths (g-115-1419);
-      surface its REPOINTED line in the maintenance log. (This is the
-      systemic auto-fix for the exact breakage the g-115-398 regroup hit — 8
-      inbound refs across 7 nodes, then fixed by hand.)
-   d. **Depth guard / grandfather**: skip reparents that would exceed `D_max`
-      (20); leave grandfathered deep subtrees in place rather than force-migrate.
-   d2. **Durable exemption (coherence judgment, g-115-1648)**: if a candidate is
-      intentionally wide — a coherent interior hub (overview, chronological
-      build/research log) or a grandfathered taxonomy cut that would be
-      FRAGMENTED by a regroup — record that one-time judgment so it stops
-      re-surfacing every sweep instead of re-deciding "leave it" each pass:
-      `bash core/scripts/tree-update.sh --set <key> maintain_exempt '["redistribute"]'`.
-      `get_redistribute_candidates` then skips it (skip_reason:
-      `redistribute_exempt`). Use sparingly — exemption is a durable assertion
-      that the node's width is correct by design, NOT a way to silence backlog.
-      To later re-include the node, set `maintain_exempt '[]'`. Symmetric
-      `"decompose"` exemption applies to the DECOMPOSE step above.
-   e. Replace the parent body with a brief routing summary; propagate.
-   f. Log to tree_growth_log: `{op: REGROUP, node, groups, date, reason: k_overflow}`
-   Cap: process up to `config.max_redistribute_per_invocation` candidates (default 5).
-
-#### 1.75. DISTILL — Concentrate low-utility nodes to actionable kernel
-
-**Trigger**: leaf node where:
-- `utility_ratio < distill_utility_threshold` (0.3) AND `retrieval_count >= distill_min_retrievals` (5)
-- OR: `line_count > distill_line_threshold` (50) AND `utility_ratio < distill_line_utility_threshold` (0.5)
-- OR: READ-CAP arms — `est_tokens >= distill_token_ratio * distill_token_cap`
-  (0.8 × 25000). These split on whether the node is append-grown:
-  `trigger == oversized_append_grown` (>= `distill_refresh_min_sections` dated
-  sections) and `trigger == oversized_not_append_grown` (fewer). BOTH are
-  returned by `--distill-candidates`; only the FIRST is a distill. See step 2.a0.
-
-Thresholds from `core/config/tree.yaml` `pruning` section.
-
-**Steps**:
-1. Scan candidates: `Bash: tree-read.sh --distill-candidates`
-
-   OWNERSHIP (g-115-4077) — each READ-CAP row also carries `owned_by`: the id of
-   the goal already tracking that node, or `null`. Read it BEFORE treating this
-   list as new work — cite that goal rather than re-censusing (sig-229).
-   It ANNOTATES, it does NOT SUPPRESS: an owned row still appears and still takes
-   the routing below. `null` is weak evidence, not proof — the join fails open.
-   OWNER STRENGTH (g-115-10095, guard-6849) — the row also carries `owner_match`
-   (`title` | `description`) and `owner_open` (bool). "Cite that goal" licenses a
-   skip ONLY when `owner_match == "title"` AND `owner_open` is true AND the
-   owner's title names that node's size (fold, split, carve, over-cap, read cap,
-   distill): read it with `aspirations-query.sh --goal-field id <owner> --full`.
-   A description-only match, a sweep or census goal, or a terminal owner is NOT an
-   owner — route the row as unowned and name the false owner in the run record.
-   Both fields `null` beside a non-null `owned_by` means strength unknown: do the
-   lookup. Even a real owner is a PLAN, not evidence the work is under way
-   (rb-12846): an OPEN, UNCLAIMED, executable carve plan for an over-cap row is
-   carried out inside the pass (sha1 backup, verbatim split, tree-split-verify
-   before and after install) and its evidence appended to the owner —
-   `owned_by_open_goal_annotated_not_recensused` is no accepted skip reason for it.
-   # Rationale (WHY annotate rather than filter, why `null` is weak, and the
-   # two-census incident): core/config/rationale/distill-owned-by-annotation.md
-2. For each candidate (largest line_count first, up to `max_distill_per_invocation`):
-   a0. ACTION ROUTING (g-115-4058) — read the candidate's `recommended_action`
-      FIRST, before the coherence gate. This list is NOT all distills:
-        - `recommended_action: regroup` (`trigger == oversized_not_append_grown`)
-          -> do NOT invoke `/tree distill`, and do NOT route to REGROUP (§1.5) —
-          that arm is DORMANT BY DESIGN and cannot fire on them. Route to the
-          SPLIT-OVERCAP PATH FORK (§ split-overcap step 0) and SKIP to the next
-          candidate.
-        - `recommended_action: distill` -> proceed to 2.a below.
-
-      Before taking the fork, CHECK est_tokens. This arm's trigger is PROACTIVE
-      and splitting an under-cap node is a net harm (guard-2006 / rb-5894):
-        - est_tokens >= 28369        -> over cap for certain: take the FORK below.
-        - est_tokens <  25000        -> readable in one Read: the arm's "too big to
-          Read" premise is FALSE for it. Do NOT do structural surgery — fall
-          through to the 2.a coherence gate and let it distill on merit or mark
-          `maintain_exempt`.
-        - 25000 <= est_tokens < 28369 -> UNKNOWN, not over. Re-measure with a real
-          tokenizer, or treat as under (conservative for a destructive-shaped op).
-
-      THE FORK IS THE ROUTE — do not shorten this to "call split-overcap". Its
-      step 0 is load-bearing: BOUNDARIES ARE INPUT, NEVER INFERRED. Enumerate the
-      node's `##` headings with RANGED Reads (offset/limit — the cap hides them
-      from a full Read), then branch:
-        - a natural partition key exists (## sections per agent / per component)
-          -> `/tree split-overcap <key> --boundaries "..."`
-        - NO natural partition key, OR cross-cutting content sits NESTED inside
-          one partition -> that is a DISTILL, not a split: `/tree distill`, STOP.
-      A leaf with 0 children normally takes this second branch.
-      # Rationale (WHY the regroup arm is dormant, WHY the floor is 28369, WHY
-      # the fork may not be shortened): core/config/rationale/tree-distill-routing.md
-   a. COHERENCE GATE (rb-94 / guard-896): body-read the candidate FIRST. If it
-      coheres as one tight document flagged purely by low retrieval (niche, not
-      bloated), set `maintain_exempt` to include "distill" and SKIP — do NOT
-      distill (low util = under-instrumented, not bloat; the g-115-1534 over-flag
-      class). The `/tree distill` sub-command enforces the same gate at step 1.5,
-      and get_distill_candidates then skips the node's utility triggers durably.
-      EXCEPTION: a candidate with `trigger == oversized_append_grown` (crit3) is
-      NOT exempt from the COHERENCE gate — it is still too big to Read. But do
-      NOT read that as "the rollup fires": crit3 takes the SHAPE FORK (§ distill
-      step 1.6) first, and the rollup is non-destructive ONLY for shape (a), an
-      append-grown series. For a CATALOG it deletes foundational sections that
-      later ones reference, unrecoverably (guard-2109 / rb-6055). Route via 2.b
-      and let the fork decide; never pre-commit to the rollup here.
-   b. Otherwise invoke `/tree distill <key>`.
-3. Log to tree_growth_log
-
-Note: DISTILL candidates require utility data from Phase 4.26. New nodes with zero
-retrievals are not eligible. This operation only fires after sufficient sessions
-of utility tracking have accumulated signal.
-
-#### 2. SPLIT — Decompose overloaded nodes
-
-**Trigger**: `node.article_count > config.split_threshold` (currently 3)
-
-**Steps**:
-1. Find nodes where `growth_state: ready_to_split`
-2. Depth guard: abort if `parent.depth + 1 > D_max` (20)
-3. Read all articles, cluster into 2-4 groups
-4. Create child nodes (compute paths from parent `file` field)
-5. Ensure `min_articles_per_child` (2) is met
-6. Convert parent to interior, register children
-7. Verify parent `child_count <= K_max` (40, per core/config/tree.yaml)
-8. Log to tree_growth_log
-
-#### 3. SPROUT — Add a new node for unmapped content
-
-**Trigger**: `unmapped_categories` has entries
-
-**Steps**:
-1. Check `_tree.yaml` `unmapped_categories`
-2. Find best parent at any depth
-3. Depth guard: abort if `parent.depth + 1 > D_max` (20)
-4. Compute child file path from parent's `file` field
-5. Create node, register via `tree-update.sh --add-child --encoding-source tree-maintain-sprout` (the --encoding-source flag attributes the new node to the SPROUT path in `meta/l1-pick-log.jsonl` — S9; pass --encoding-reason "<why this L1>" to enrich the entry), level+confidence as `/tree add` step 3
-6. Log to tree_growth_log. K_max is soft limit.
-
-#### 4. MERGE — Absorb sparse nodes into siblings
-
-**Trigger**: `node.article_count <= merge_threshold` (1) AND no children
-
-**Steps**:
-1. Find sparse childless nodes (skip `growth_state: growing`)
-2. Move articles to most similar sibling
-3. Remove the node from the index (`tree-update.sh --remove-child <parent> <key>`), repoint inbound
-   refs (`echo '[{"old":"world/<topic file>","new":"world/<sibling file>"}]' | py -3
-   core/scripts/tree-inbound-ref-fix.py --apply`), then retire the topic file, never rm:
-   `bash core/scripts/world-delete.sh world/<topic file> --successor world/<sibling file> --reason
-   "merge <key> into <sibling>" --goal <goal-id> --apply`. Exit 2 lists the blocks the sibling lacks
-   (an archive keeps bytes, not recall: guard-7756): fold each into the sibling and re-run.
-   `--allow-uncontained "<why>"` only for lines dropped on purpose: say where they live or what
-   superseded them. Exit 6 (fleet gate): leave the file; never blank it into a stub.
-4. Log to tree_growth_log
-
-#### 5. PRUNE — Remove empty dead-end nodes
-
-**Trigger**: `article_count == 0` AND `children` empty AND no merge candidate
-AND the node `.md` body is a STUB — fewer than `prune_stub_line_threshold`
-(config, default 10) non-blank body lines, excluding YAML front matter.
-
-> **`article_count == 0` is NOT an emptiness signal.** `article_count` counts
-> *attached articles*, not node body content — a leaf can hold 13-86 lines of
-> real `.md` body and still report `article_count == 0` (the field was simply
-> never incremented on an under-instrumented node). Pruning such a node
-> destroys real knowledge. The g-115-398 sweep flagged 25 such nodes; ALL were
-> content-bearing (g-115-1534; exp-g-115-1367: "article_count=0 is NORMAL —
-> it counts attached articles, not node body"). The body-read gate below is
-> mandatory (verify-before-assuming) — never prune on `article_count == 0` alone.
-
-**Steps**:
-1. Find empty childless nodes (skip L1 domains, skip `growth_state: growing`)
-2. **Body-read gate (mandatory)**: read the candidate `.md` and count non-blank
-   body lines (exclude YAML front matter). If `>= prune_stub_line_threshold`
-   (10) the node is content-bearing, NOT empty — SKIP prune. (The
-   under-instrumented `article_count` is a data-hygiene concern, not grounds
-   for deletion; leave the node in place.)
-3. Remove from `_tree.yaml` (`tree-update.sh --remove-child <parent> <key>`).
-4. Move the file to the archive with ONE command (a copy left the original behind,
-   unindexed; exit codes: `/tree reparent`):
-   `echo '[{"old":"world/<node file>","new":"world/knowledge/archive/<key>-pruned-<date>.md"}]' | bash core/scripts/world-move.sh --reason "prune <key>" --goal <goal-id> --apply`.
-   Log to tree_growth_log.
-
-#### 5.5. RETIRE — Remove never-consulted dead nodes
-
-**Trigger**: leaf node where ALL of the following are true:
-- `retrieval_count == 0`
-- Node has existed for 5+ sessions (`retire_sessions_unused` from config)
-- `growth_state` is not `growing`
-- NOT an L1 domain node (depth > 1)
-- `.md` body is a STUB — fewer than `prune_stub_line_threshold` (config,
-  default 10) non-blank body lines (excl. front matter). A content-bearing
-  leaf that was never retrieved is a retrieval-INDEXING gap, not dead
-  knowledge — route it to REVIEW, never auto-RETIRE (g-115-1534).
-
-**Steps**:
-1. Find candidates: leaf nodes with `retrieval_count == 0`, created before session N-5
-   (check `tree_growth_log` for creation date, or node's `.md` front matter `last_update_trigger.session`)
-2. **Body-read gate (mandatory)**: read the candidate `.md`; if non-blank body
-   lines `>= prune_stub_line_threshold` (10) the node holds real content — do
-   NOT retire. Flag in tree_growth_log: `{op: REVIEW, node, date, reason:
-   "content-bearing but never retrieved — retrieval-indexing gap"}` and move on.
-3. Remove node: `bash core/scripts/tree-update.sh --remove-child <parent> <key>`
-4. Move its file to the archive with ONE command (a copy left the original behind,
-   unindexed; exit codes: `/tree reparent`):
-   `echo '[{"old":"world/<node file>","new":"world/knowledge/archive/{key}-retired-{date}.md"}]' | bash core/scripts/world-move.sh --reason "retire {key}: never retrieved in N sessions" --goal <goal-id> --apply`
-5. Log to tree_growth_log: `{op: RETIRE, node, date, reason: "never retrieved in N sessions"}`
-
-**Interior node review**: If ALL children of an interior node have `utility_ratio < 0.3`:
-- Flag in tree_growth_log: `{op: REVIEW, node, date, reason: "all children low utility"}`
-- Do NOT auto-retire interior nodes — the agent assesses whether the branch is dead or underutilized
-
-#### 6. Compress
-
-For any modified nodes, update topic file summaries.
-Target compression ratio by depth: `compression_ratio = 10 * 1.5^(depth - 2)`
-
-#### 7. Propagate parents
-
-For any modified node, recursively propagate changes upward via:
-```
-bash core/scripts/tree-propagate.sh <node-key>
-```
-Then update parent .md files (capability map tables, summaries).
-
-#### 8. Validate
-
-```
-validation=$(bash core/scripts/tree-read.sh --validate)
-```
-If validation fails: log errors, attempt auto-repair for common issues.
-
-#### 9. Record Maintenance
-
-Always invoked — records that `/tree maintain` ran to completion. Writes
-`maintenance.last_maintain_at` so callers (aspirations precheck, reports,
-consolidation audits) have a verifiable cadence signal. Cleared state
-(`last_backlog_clear_at`) is auto-computed by tree.py from post-run debt
-vs `tree_debt_check.debt_threshold` — the caller does not pass it.
-
-**Instrumentation (required)**: As you perform actions in steps 1–5.5,
-maintain an in-memory counter dict tracking what you actioned and what you
-reasoned-past. Shape:
-
-```
-{
-  "mode": "standard" | "backlog",
-  "started_at": "<ISO timestamp captured at step 1 start>",
-  "decompose":    {"actioned": N, "skipped_by_reason": {"coherent_concept": N, ...}, "children_created": N},
-  "distill":      {"actioned": N, "skipped_by_reason": {"still_useful": N, ...}, "bytes_removed": N},
-  "redistribute": {"actioned": N, "skipped_by_reason": {...}},
-  "split":        {"actioned": N, "skipped_by_reason": {...}},
-  "sprout":       {"actioned": N},
-  "merge":        {"actioned": N, "skipped_by_reason": {...}},
-  "prune":        {"actioned": N},
-  "retire":       {"actioned": N, "skipped_by_reason": {...}}
-}
-```
-
-`skipped_by_reason` keys are free-form strings chosen by the LLM
-(e.g. `coherent_concept`, `still_useful`, `risk_of_fragmenting`). Use
-concise, reusable reasons so aggregates stay readable. Python-side pre-filter
-skip counts are computed automatically by tree.py (`has_children`, `no_file`,
-`depth_at_dmax`, `file_not_found`, `read_error`, `below_line_threshold`,
-`insufficient_retrievals`, `utility_above_threshold`) — do NOT include those
-in your LLM-reported dict.
-
-Pipe the counter dict as stdin JSON with `--with-run-record`. Wrapping the
-JSON in a HEREDOC keeps special characters safe in bash:
-
-```
-bash core/scripts/tree-update.sh --record-maintenance --with-run-record <<'EOF'
-{"mode":"standard","started_at":"...","decompose":{...},"distill":{...},...}
-EOF
-```
-
-The script appends a full run record to `world/tree-maintenance-log.jsonl`
-(merging pre-filter skip counts + llm-reported counts + post-run debt) AND
-writes the `maintenance` cadence block as today.
-
-Running without `--with-run-record` is still supported (legacy callers) and
-skips the JSONL append. New maintain invocations should always include it.
-
-`_tree.yaml.maintenance.last_maintain_at` is the SINGLE source of truth for
-tree-maintenance cadence. Callers (Phase 8.8) read it via `tree-read.sh
---maintenance`. Do NOT add a working-memory mirror — the dual-source pattern
-introduces divergence risk across crash boundaries with no compensating benefit.
-The JSONL log is instrumentation, not an alternate cadence source.
-
-### Completion Criteria (maintain only)
-
-1. All DECOMPOSE candidates processed (or cap reached with remainder logged)
-2. All REDISTRIBUTE candidates processed (or cap reached)
-3. All SPLIT, SPROUT, MERGE, PRUNE operations evaluated AND executed where triggered
-4. Validation passes
-5. Tree node count changed if DECOMPOSE or SPLIT candidates existed
-6. `maintenance.last_maintain_at` updated via `tree-update.sh --record-maintenance`
-
-**Failure states** (do NOT mark goal completed):
-- Candidates identified but not acted on
-- "Will decompose later" / "next cycle" deferral
-- Report-only output with no file mutations
-
-### /tree maintain --backlog
-
-Backlog cleanup mode for trees with accumulated structural debt.
-Same operations as `/tree maintain` but with elevated caps. Standard caps live
-in `core/config/tree.yaml` (single source of truth). Backlog mode multiplies
-each standard cap by 1.5 (ceil), bounded by the corresponding `modifiable.max`
-ceiling in `tree.yaml`:
-
-- DECOMPOSE: `min(ceil(max_decompose_per_invocation * 1.5),
-  modifiable.max_decompose_per_invocation.max)`
-- REDISTRIBUTE: `min(ceil(max_redistribute_per_invocation * 1.5),
-  modifiable.max_redistribute_per_invocation.max)`
-- DISTILL: `min(ceil(max_distill_per_invocation * 1.5),
-  modifiable.max_distill_per_invocation.max)`
-
-Other differences from standard mode:
-- Processes ALL candidates regardless of `growth_state` field value
-  (standard mode requires `growth_state: ready_to_decompose` or checks threshold;
-  backlog mode checks threshold directly for every leaf node)
-- Processes candidates largest-first (DECOMPOSE by `subtree_leaves`, REGROUP by `child_count`)
-
-**When to use**: Auto-invoked by aspirations loop Phase 8.7 and by
-consolidation Step 6 when
-`total > tree_debt_check.debt_threshold * 3`, `total` = the ACTIONABLE
-tree-debt from `Bash: tree-read.sh --debt` (g-115-5421: bare low_utility
-excluded; it still feeds the steps below but never this predicate).
-Can also be run manually after deploying threshold changes.
-
-**Steps**:
-1. `Bash: tree-read.sh --decompose-candidates` (structural: subtree-leaves > leaf_cap)
-2. `Bash: tree-read.sh --redistribute-candidates` (structural: children > K_max)
-3. Compute elevated caps from `core/config/tree.yaml` standard × 1.5 (ceil),
-   bounded by the `modifiable.max` ceiling for each parameter.
-4. Process DECOMPOSE candidates (up to elevated cap, largest first) —
-   same steps as standard DECOMPOSE.
-5. Process REDISTRIBUTE candidates (up to elevated cap, largest first) —
-   same steps as standard REDISTRIBUTE.
-6. Process DISTILL candidates (up to elevated cap, largest first).
-7. Run SPLIT, SPROUT, MERGE, PRUNE, RETIRE with normal caps.
-8. Log: "BACKLOG CLEANUP: {decomposed} decompositions, {redistributed} redistributions, {distilled} distillations, {total_new_nodes} new nodes created"
-9. `Bash: tree-read.sh --validate` — verify structural integrity after bulk changes.
-10. Record maintenance with `--backlog-mode --with-run-record`. Pipe the
-    instrumentation counter dict (same schema as standard step 9, with
-    `"mode":"backlog"`) on stdin. tree.py auto-computes whether backlog drained
-    below `tree_debt_check.debt_threshold` and sets `last_backlog_clear_at`
-    accordingly, AND appends a run record to `world/tree-maintenance-log.jsonl`.
-    ```
-    bash core/scripts/tree-update.sh --record-maintenance --backlog-mode --with-run-record <<'EOF'
-    {"mode":"backlog","started_at":"...","decompose":{...},"distill":{...},...}
-    EOF
-    ```
-    (Same single-source-of-truth rule as standard step 9 — no WM mirror.
-    The JSONL log is instrumentation for drain-rate diagnostics.)
-
-After backlog cleanup, subsequent `/tree maintain` calls use standard caps.
-
-### /tree maintain --stop-mode
-
-Stop-mode maintenance for session-end consolidation. Same operations as standard
-`/tree maintain` but with a small fixed budget from `core/config/tree.yaml`
-`stop_mode_caps` section. Designed to drain ~20% of standing structural debt per
-/stop invocation while keeping /stop under 3 minutes wall-clock.
-
-The three-tier cap relationship: standard 50 / backlog 75 / stop 5. Read
-`stop_mode_caps` in `tree.yaml` for the full ratio across all op types.
-
-Caps (from `stop_mode_caps` in `core/config/tree.yaml`):
-- DECOMPOSE: `stop_mode_caps.max_decompose_per_invocation` (default 5)
-- REDISTRIBUTE: `stop_mode_caps.max_redistribute_per_invocation` (default 1)
-- DISTILL: `stop_mode_caps.max_distill_per_invocation` (default 2)
-- SPLIT: `stop_mode_caps.max_split_per_invocation` (default 1)
-- SPROUT: `stop_mode_caps.max_sprout_per_invocation` (default 0 — do NOT create new debt during /stop)
-- MERGE: `stop_mode_caps.max_merge_per_invocation` (default 1)
-- PRUNE: `stop_mode_caps.max_prune_per_invocation` (default 1)
-- RETIRE: `stop_mode_caps.max_retire_per_invocation` (default 1)
-
-Other behavior identical to standard mode (processes candidates largest-first).
-
-**When to use**: Invoked from `core/config/consolidation-housekeeping.md` Step 6
-when stop_mode is active. NOT auto-elevated to backlog mode (the whole point is
-small budget, not big drain). NEVER invoked from a normal iteration close — that
-path uses standard or backlog caps based on the debt threshold.
-
-**Why this exists** (Magic Wand #4 — see `core/config/modes/autonomous.md`
-"Stop-mode does work"): pre-2026-05-08, stop_mode skipped /tree maintain
-entirely under tight context, leaving decompose candidates to accumulate for
-weeks. The fix isn't "skip more to save time" — it's "do a small budget per
-stop so the queue drains over many stops." Sibling principle: pending-questions
-sweep (Lane B), structural-progress productivity axis (Lane D #1).
-
-**Steps**:
-1. `Bash: tree-read.sh --decompose-candidates`
-2. `Bash: tree-read.sh --redistribute-candidates`
-3. Read `stop_mode_caps` from `core/config/tree.yaml`.
-4. Process DECOMPOSE candidates (up to stop cap, largest first).
-5. Process REDISTRIBUTE candidates (up to stop cap, largest first).
-6. Process DISTILL candidates (up to stop cap, largest first).
-7. Run SPLIT, MERGE, PRUNE, RETIRE with stop caps. SKIP SPROUT (cap=0 means
-   no new node creation during /stop — bias toward draining, not adding).
-8. Record maintenance with `--stop-mode --with-run-record`. Pipe the
-   instrumentation counter dict (same schema as standard, with `"mode":"stop"`)
-   on stdin. Sets `maintenance.last_stop_mode_at` for cadence visibility.
-   ```
-   bash core/scripts/tree-update.sh --record-maintenance --stop-mode --with-run-record <<'EOF'
-   {"mode":"stop","started_at":"...","decompose":{...},"distill":{...},...}
-   EOF
-   ```
-   The JSONL log entry at `world/tree-maintenance-log.jsonl` records `mode: "stop"`
-   and the per-op `actioned` counts. The Lane D #1 productivity-gate structural
-   axis reads these entries to credit /stop-time drain as legitimate work.
+Full batch maintenance: performs ALL tree growth operations (DECOMPOSE, REDISTRIBUTE, DISTILL, SPLIT,
+SPROUT, MERGE, PRUNE, RETIRE). Two variants run the same operations with other caps:
+`/tree maintain --backlog` (elevated caps, largest first) and `/tree maintain --stop-mode` (small caps
+at /stop).
+
+The procedure for all three lives in `core/config/tree-modes/maintain.md`, read only when maintain runs,
+so a load for another sub-command does not carry it (LLM-reduction item 68). After Step 0 and the mode
+gate, Read that file and follow it as if it stood here. Its references to other sub-commands
+(distill, split-overcap, reparent) mean the files of those names beside it; `/tree add` step 3 means that
+section of this file.
 
 ## Sub-Command: /tree reparent <node> <new-parent>
 
-Move a node (and its entire subtree) to a new parent. Updates all YAML metadata
-atomically; world-move.sh then moves the files.
+The procedure lives in `core/config/tree-modes/reparent.md`, read only when reparent runs (LLM-reduction item
+414). After Step 0 and the mode gate, Read that file and follow it as if it stood here.
 
-```
-result=$(bash core/scripts/tree-update.sh --reparent <node> <new-parent>)
-# Returns JSON:
-# {
-#   "reparented": "<node>",
-#   "old_parent": "<old-parent-key>",
-#   "new_parent": "<new-parent-key>",
-#   "new_depth": N,
-#   "file_moves": [{"key": "<node>", "old": "world/...", "new": "world/..."}, ...],
-#   "old_chain_propagation": {...},
-#   "new_chain_propagation": {...}
-# }
+## Sub-Command: /tree rename <node> <new-key>
 
-# The command handles atomically:
-# - Remove node from old parent's children, add to new parent's children
-# - Update node's parent field
-# - Recursively recompute file paths and depths for entire subtree
-# - Update node_type (old parent → leaf if childless, new parent → interior if was leaf)
-# - Propagate confidence up both old and new parent chains
-
-# Guards (rejects with exit 1):
-# - Cannot reparent root
-# - Cannot reparent a node to itself
-# - Cannot reparent to a descendant (circular)
-# - Cannot reparent to current parent (no-op)
-# - Cannot reparent if subtree would exceed D_max
-
-# AFTER the command succeeds, move the files with ONE command, never mv: on an
-# own-cloud world mv leaves the old object in the store and the next pull brings
-# it back as a stale twin (guard-4004, guard-7748). world-move copies each file
-# (an interior node's whole directory too) from the store's bytes, lands it,
-# repoints inbound backtick refs (g-115-1830), then retires the old paths
-# through world-delete, each new path the successor.
-echo "$result" | bash core/scripts/world-move.sh --reason "reparent <node> -> <new-parent>" --goal <goal-id> --apply
-# Surface its REPOINTED line. Exit 0 = moved; 2 = refused (see its PLAN lines),
-# nothing written; 5 = a file did not land, nothing deleted: re-run once the store
-# answers; 7 = landed, old paths kept: its OLD PATHS KEPT line says why (a fleet
-# gate refusal is expected). Re-run the same command later; it resumes.
-# Never blank an old path into a stub meanwhile.
-# Re-home: no date step (tree-retrieval.md)
-```
+The procedure lives in `core/config/tree-modes/rename.md`, read only when rename runs (LLM-reduction item
+414). After Step 0, Read that file and follow it as if it stood here.
 
 ## Sub-Command: /tree stats
 
@@ -1167,7 +279,8 @@ ELSE:
 - Never prune L1 domain nodes
 - `tree_growth_log` is written BY THE SCRIPTS, not by hand (g-115-3210). The
   write paths append DECOMPOSE (batch: interior-flip + add-child), PRUNE
-  (remove-child), REPARENT, L1_ADD and L1_RENAME. Ordinary child-add is
+  (remove-child), REPARENT, RENAME (with a PRUNE row for the old key), L1_ADD
+  and L1_RENAME. Ordinary child-add is
   deliberately NOT logged — it would bury the structural signal the log exists
   to carry. Do not hand-append rows; if an op you think belongs is missing,
   add it to `core/scripts/_growth_log.py` so BOTH the CLI and the daemon get
@@ -1177,6 +290,7 @@ ELSE:
 - Always verify `min_articles_per_child` (2) before creating split children
 - Nodes in `growth_state: growing` are protected from MERGE and PRUNE
 - Path construction always computed from parent `file` field — never hardcoded
+  (the L1..LN layout and the rule: `core/config/tree-modes/reference.md`)
 
 ## Output Format (for /tree maintain)
 

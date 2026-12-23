@@ -233,8 +233,16 @@ def test_gap_detection_actually_fires_when_a_stage_is_undeclared():
 
     Everything above tests a table that is already complete, so none of it can
     distinguish a working checker from `return []`. This mutates the live table,
-    asserts the gap is reported, and restores it."""
-    stage = "compact-restore"
+    asserts the gap is reported, and restores it.
+
+    g-115-15694: the expected set is now derived from PHASE_LIFECYCLE_STAGE.values(),
+    so the stage under test must be one that a live phase maps to. `reducer-iteration`
+    is mapped from verify/complete-review/state-update/evolution/learning-gate, so
+    removing its row triggers Direction 1 (expected by live phases, absent from
+    dispositions). The old derivation used CANONICAL_LIFECYCLE_STAGES as the primary
+    source, so it would have caught ANY canonical stage; the new derivation catches
+    any stage the live phases expect, which is a stricter and more useful contract."""
+    stage = "reducer-iteration"
     saved = we.LIFECYCLE_DISPOSITIONS.pop(stage)
     try:
         gaps = we.lifecycle_gaps()
@@ -251,6 +259,45 @@ def test_gap_detection_fires_for_an_undeclared_phase():
         assert any("verify" in g and "no lifecycle stage" in g for g in gaps), gaps
     finally:
         we.PHASE_LIFECYCLE_STAGE["verify"] = saved
+    assert we.lifecycle_gaps() == []
+
+
+def test_gap_detection_fires_for_a_stage_absent_from_both_canonical_and_dispositions():
+    """The positive control for : a stage that exists in the phase
+    mappings but was never added to CANONICAL_LIFECYCLE_STAGES or
+    LIFECYCLE_DISPOSITIONS must still show as a gap.
+
+    The OLD derivation diffed CANONICAL_LIFECYCLE_STAGES against
+    LIFECYCLE_DISPOSITIONS — both hand-maintained tuples in the same file — so a
+    stage that appeared in neither could not show as a gap. The NEW derivation
+    takes its expected set from PHASE_LIFECYCLE_STAGE.values(), which is keyed
+    off the live phase gate (WORKER_PHASES + REDUCER_ONLY_PHASES), so a stage
+    that the live loop expects but that has no disposition row is caught even
+    when it was never declared canonical.
+
+    This test mutates PHASE_LIFECYCLE_STAGE to map a phase to a synthetic stage
+    that is absent from both CANONICAL_LIFECYCLE_STAGES and
+    LIFECYCLE_DISPOSITIONS, asserts the gap is reported, and restores the table.
+    """
+    synthetic_stage = "synthetic-undeclared-stage"
+    saved_phase = we.PHASE_LIFECYCLE_STAGE["verify"]
+    try:
+        # Map a live phase to a stage that exists in neither canonical nor
+        # dispositions. The old derivation would not catch this (the stage is
+        # not in CANONICAL_LIFECYCLE_STAGES, so it is never iterated); the new
+        # derivation does, because PHASE_LIFECYCLE_STAGE.values() includes it.
+        we.PHASE_LIFECYCLE_STAGE["verify"] = synthetic_stage
+        gaps = we.lifecycle_gaps()
+        assert any(
+            synthetic_stage in g and "NO disposition row" in g for g in gaps
+        ), (
+            f"a stage in PHASE_LIFECYCLE_STAGE but absent from both "
+            f"CANONICAL_LIFECYCLE_STAGES and LIFECYCLE_DISPOSITIONS did not "
+            f"show as a gap — the audit is still deriving from the table it "
+            f"audits. gaps={gaps}"
+        )
+    finally:
+        we.PHASE_LIFECYCLE_STAGE["verify"] = saved_phase
     assert we.lifecycle_gaps() == []
 
 

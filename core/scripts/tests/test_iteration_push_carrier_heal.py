@@ -453,3 +453,84 @@ def test_a_close_time_worker_publish_never_folds(tmp_path):
             " rewritten since (a rebase or a reset)") in r.stderr, _out(r)
     assert "WORKER-PUBLISH-FAILED" in r.stdout, _out(r)
     _assert_folded(origin, a, old, head, _push_ref(a))
+
+
+# --------------------------------------------------------------------------------------------------
+# a fold must not drop a store row that only the rewritten tip carried (research finding 2026-12-17)
+# --------------------------------------------------------------------------------------------------
+
+LOST = '{"id": "r3", "v": "only on the old tip"}\n'
+NOTES = f"agents/{AGENT}/notes.md"   # a store file that is not a row store: lines cannot be unioned
+
+
+def _reset_dropped_store_row(tmp_path, rel=STORE, before=ROWS, added=LOST):
+    """This session publishes a store-only commit that adds a row, drops it with git reset --hard,
+    and commits another store row. No version of rel on HEAD's side ever held the added row, so a
+    fold that keeps HEAD's tree records it as merged and loses it. Returns (origin, a, old, head)."""
+    origin, a, _b = _pair(tmp_path)
+    _commit_file(a, rel, before, "a store file on main")
+    _must(a, "push", "-q", "origin", "main")
+    _commit_file(a, rel, before + added, "a store row this session published")
+    old = _tip(a)
+    _must(a, "push", "-q", "origin", f"HEAD:{REF}")
+    _must(a, "reset", "-q", "--hard", "HEAD~1")
+    _commit_file(a, f"agents/{AGENT}/other.jsonl", '{"id": "o1"}\n', "another store row after the reset")
+    head = _tip(a)
+    assert _git(a, "merge-base", "--is-ancestor", old, "HEAD").returncode == 1, "setup: the reset kept the old tip"
+    assert not _must(a, "for-each-ref", "--contains", old, "refs/heads/"), "setup: a branch still holds the old tip"
+    assert old in _must(a, "reflog", "show", "--format=%H", "HEAD").split(), "setup: HEAD was never at the old tip"
+    assert _carrier(origin) == old
+    return origin, a, old, head
+
+
+def test_a_fold_keeps_a_store_row_only_the_rewritten_tip_carried(tmp_path):
+    origin, a, old, head = _reset_dropped_store_row(tmp_path)
+
+    r = _push_ref(a)
+
+    assert r.returncode == 0, _out(r)
+    assert _carrier(origin) == _tip(a), "the carrier does not hold the healed HEAD\n" + _out(r)
+    parents = _must(a, "rev-list", "--parents", "-n", "1", "HEAD").split()[1:]
+    assert parents == [head, old], f"the heal is not one merge of (old HEAD, the pre-rewrite tip): {parents}"
+    assert (a / STORE).read_text(encoding="utf-8") == ROWS + LOST, "the row only the old tip carried was lost"
+    assert _must(a, "show", f"HEAD:{STORE}") + "\n" == ROWS + LOST, "the kept row is not in the merge commit"
+    assert (a / "agents" / AGENT / "other.jsonl").exists(), "HEAD's own store row was lost"
+    line = (f"heal: folded origin's {REF} tip {old[:12]} (this clone's own earlier HEAD, rewritten since)"
+            f" into main, keeping its tree and adding back 1 store row(s) only that tip carried: {STORE}")
+    assert r.stderr.count(line) == 1, "the fold line is missing or the fold ran twice\n" + r.stderr
+    assert _must(a, "status", "--porcelain", "--untracked-files=no") == "", "the heal left the tree dirty"
+    # The next unit's push is an ordinary fast-forward again.
+    _commit_file(a, "core/next.txt", "next unit\n", "next unit")
+    r2 = _push_ref(a)
+    assert r2.returncode == 0 and _carrier(origin) == _tip(a), _out(r2)
+    assert HEAL not in r2.stderr, _out(r2)
+
+
+def test_a_rewritten_tip_with_lines_lost_from_a_non_row_store_file_is_not_folded(tmp_path):
+    origin, a, old, head = _reset_dropped_store_row(tmp_path, rel=NOTES, before="# notes\n",
+                                                    added="a line only the old tip carried\n")
+
+    r = _push_ref(a)
+
+    _assert_untouched(origin, a, old, head, r)
+    assert "heal: folded" not in r.stderr, _out(r)
+    assert (f"heal skipped: origin's tip {old[:12]} is this clone's own earlier HEAD, rewritten since, and it"
+            f" carries lines no version of {NOTES} on {'main'}'s side ever held") in r.stderr, _out(r)
+    assert "worker-own-merge.sh start merges it for real" in r.stderr, _out(r)
+
+
+def test_a_fold_that_adds_rows_back_and_a_commit_msg_hook_refuses_is_aborted(tmp_path):
+    origin, a, old, head = _reset_dropped_store_row(tmp_path)
+    hooks = tmp_path / "refusing-hooks"
+    hooks.mkdir()
+    hook = hooks / "commit-msg"
+    hook.write_text("#!/bin/sh\necho 'commit-msg: refused by test' >&2\nexit 1\n", encoding="utf-8", newline="\n")
+    hook.chmod(0o755)
+    _must(a, "config", "core.hooksPath", str(hooks))
+
+    r = _push_ref(a)
+
+    _assert_untouched(origin, a, old, head, r)
+    assert "heal failed: git commit said:" in r.stderr and "refused by test" in r.stderr, _out(r)
+    assert (a / STORE).read_text(encoding="utf-8") == ROWS, "the aborted fold left the added row behind"
+    assert _must(a, "status", "--porcelain", "--untracked-files=no") == "", "the abort left the tree dirty"

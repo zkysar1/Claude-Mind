@@ -31,57 +31,58 @@ Bash: `bash core/scripts/load-conventions.sh pull-promotion` — Read the path i
 returns (skip if already in context). C1–C7 and addenda a–h are the WHY; the
 steps below are the HOW. When they disagree, the convention wins.
 
-## Step 1: Refuse at the dev origin (fail-closed)
+## Steps 1 and 2: Preflight — refuse, detect the shape, compare, in one call
 
-Bash: `bash core/scripts/env-read.sh value ENVIRONMENT_ID` (subcommand is
-`value`, not `get`).
+Bash: `bash core/scripts/framework-update-preflight.sh`
 
-- `ayoai-mind` → STOP. The dev origin never pulls from staging
-  (`promotion-cycle.md`). Say so and end with the Return Protocol.
-- empty, rc≠0, or no `core/config/environments/<id>.yaml` → STOP. A Mind that
-  cannot identify itself does not adopt a framework release (§e).
-- any other registered id → continue.
+It runs, in order, what used to be separate hand-run steps, and prints one JSON
+verdict. Tag order, the installed-release reader, the fetch and the dirty-file
+list are `framework_pull.py`'s own functions, so it cannot disagree with Step 3B:
 
-## Step 2: Detect the shape (one command)
+- **Refuse** at the dev origin or when the Mind cannot name itself: it reads
+  `env-read.sh value ENVIRONMENT_ID` and looks for
+  `core/config/environments/<id>.yaml` (§e, `promotion-cycle.md`).
+- **Shape**: no `v*` tag in the repo means TRANSPLANT (the plant carries no tags,
+  C3); a tag means GIT-FED (`git remote get-url origin` names staging, C6).
+- **Dirty framework paths**: `git status --porcelain -- core .claude mind_api
+  CLAUDE.md`, reported as `dirty_framework`, with `framework_origin` (§g).
+- **Fetch, then compare**: `git fetch --tags` first (an unfetched repo proves
+  nothing, rb-4716). `installed` comes from `world/installed-release.yaml`, else
+  `git describe --tags --abbrev=0 HEAD`. `newest` is the highest `v*` tag by
+  semver. `push_hop_unfinished` means `origin/main`'s `__version__` is above it.
+- **Disjointness (C5)**: every dirty or untracked file intersected with
+  `git diff --name-only HEAD..newest`, reported as `overlap`.
 
-Bash: `git tag --list 'v*' --sort=v:refname | tail -1`
+Act on the verdict, and state it with its evidence (the tags, or the reason):
 
-- **non-empty** → **GIT-FED**: this checkout carries the framework's release
-  tags; `git remote get-url origin` names the staging repo (C6). Go to Step 3A.
-- **empty** → **TRANSPLANT**: framework files were planted (the plant carries no
-  tags, C3); there is no framework history here. Go to Step 3B.
+| `verdict` | Do |
+|---|---|
+| `refuse` | STOP. Say the reason and end with the Return Protocol. |
+| `transplant` | Step 3B. |
+| `error` | The fetch failed. Keep the installed tag (a safe state), say so, STOP. |
+| `noop` | Skip to Step 5 and close ROUTINE naming both tags: the expected steady state. |
+| `blocked` | STOP. Resolve or stash every `overlap` path first; never adopt over it. |
+| `adopt` | Step 3A, with `installed` and `newest` from the verdict. |
 
-State the shape and the evidence (the tag, or its absence) before proceeding.
+Whatever the verdict, a non-empty `dirty_framework` is an uncommitted LOCAL
+framework change. With `framework_origin` set (§g) it is stray:
+`git checkout HEAD -- <path>`. Otherwise commit it first so the merge can
+reconcile it (C2: a pull is a reconcile). Then re-run the preflight.
+`push_hop_unfinished: true` means the push hop was left unfinished: post that
+on the coordination board and still adopt the TAG, never HEAD (C3).
 
 ## Step 3A: Git-fed — merge the newest release tag in place
 
-1. Bash: `git status --porcelain -- core .claude mind_api CLAUDE.md`. Any line
-   is an uncommitted LOCAL framework change. If this deployment's
-   `core/config/environments/<id>.yaml` carries `framework_origin:` (§g) the
-   change is stray: `git checkout HEAD -- <path>`. Otherwise commit it first so
-   the merge can reconcile it (C2: a pull is a reconcile). Re-run until clean.
-2. Bash: `git fetch origin --tags`
-3. `newest` = `git tag --list 'v*' --sort=v:refname | tail -1`.
-   `installed` = `installed_tag` from `world/installed-release.yaml` if it
-   exists, else `git describe --tags --abbrev=0 HEAD`. If `origin/main`
-   carries a higher `__version__` (`git show origin/main:mind_api/src/__init__.py`)
-   than `newest`, the push hop was left unfinished: post that on the
-   coordination board and still adopt the TAG, never HEAD (C3).
-4. `newest` == `installed` → nothing to adopt. Skip to Step 5 and close
-   ROUTINE naming both tags — a no-op run is the expected steady state.
-5. Disjointness (C5): the dirty set and the incoming set must not intersect.
-   Bash: `comm -12 <(git status --porcelain | awk '{print $2}' | sort) <(git diff --name-only HEAD.."$newest" | sort)`
-   Non-empty → STOP; resolve or stash first, never adopt over it.
-6. Bash: `git merge --no-edit "$newest"` — a fast-forward when there are no
+1. Bash: `git merge --no-edit "$newest"` — a fast-forward when there are no
    local commits, a real merge when there are. On CONFLICT: `git merge --abort`,
    STOP, file an Unblock naming the conflicting paths. NEVER `--force`, NEVER
    `reset --hard` — the tree holds uncommitted store writes.
-7. Daemon (addendum d): Bash:
+2. Daemon (addendum d): Bash:
    `git diff --name-only "$installed".."$newest" -- core/config | grep -q . && bash core/scripts/mind-api-start.sh --restart`
    The `post-merge` hook already recycles for daemon CODE when
    `git config core.hooksPath` is `core/githooks`; if it is not, restart
    unconditionally — redundant is harmless, stale is not.
-8. Bash: `bash core/scripts/framework-pull.sh --record-installed "$newest"`
+3. Bash: `bash core/scripts/framework-pull.sh --record-installed "$newest"`
    (the one writer for `world/installed-release.yaml` on this shape). It also
    migrates this deployment's own files to the release (the hooks of
    `.claude/settings.json`, the Gate D corpus's home, the git attribute routes;
@@ -146,7 +147,8 @@ Then the Return Protocol.
 - **Called by**: user directly (`/update-framework`, or `/respond` routing an
   "update yourself" message); the agent via recurring goal g-002-02 in
   autonomous mode
-- **Calls**: framework scripts only — `load-conventions.sh`, `env-read.sh`,
+- **Calls**: framework scripts only — `load-conventions.sh`,
+  `framework-update-preflight.sh` (which runs `env-read.sh`),
   `framework-pull.sh`, `promotion-plan-triage.sh`, `run-full-suite.sh`,
   `mind-api-start.sh`, `aspirations-add-goal.sh`; no other skills
 - **Modifies**: the framework checkout (git merge or adopt),

@@ -12,6 +12,8 @@ Pinned here, against a temporary agent dir (MIND_AGENT_DIR), never live agent st
   - a file older than the bound prints "CTX: unavailable", and never its numbers;
   - a file one minute inside the bound still prints the audited banner (the boundary control);
   - no file says that no status line writes one;
+  - a printed reading says its age; past 120 s (inside the bound) it is also marked STALE,
+    because it may predate the last compaction (g-115-1538, g-115-14350);
   - the writer run with no payload says what it is and names the banner, on stderr;
   - the writer given a real payload prints its status line and no note.
 
@@ -33,6 +35,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[3]
 BANNER = PROJECT_ROOT / "core" / "scripts" / "context-budget-banner.sh"
 WRITER = PROJECT_ROOT / "core" / "scripts" / "context-budget-status.sh"
 STALE_AFTER_S = 1800  # the banner's bound
+STALE_MARK_S = 120  # past this age a printed reading is marked STALE
 
 # The audited prefix (context-citation-audit.sh banner_re, abbreviated-obligation-audit.py).
 AUDITED = re.compile(r"^CTX: raw \d+% \| of-autocompact \d+% \| zone (fresh|normal|tight) \|")
@@ -99,6 +102,29 @@ def test_a_reading_inside_the_bound_still_prints_the_audited_banner(tmp_path):
     line = _banner(agent)
     assert AUDITED.match(line), line
     assert "to-compact 479,998 tokens" in line and "updated 2026-08-21T11:32:55" in line, line
+
+
+AGE_AFTER_UPDATED = re.compile(r"\| updated 2026-08-21T11:32:55 \((\d+) s ago(, STALE)?\)")
+
+
+def _age_and_mark(tmp_path: Path, age_s: float) -> tuple[int, str | None]:
+    agent = _agent(tmp_path)
+    _budget_file(agent, age_s=age_s)
+    line = _banner(agent)
+    assert AUDITED.match(line), line
+    found = AGE_AFTER_UPDATED.search(line)
+    assert found, line
+    return int(found.group(1)), found.group(2)
+
+
+def test_a_reading_past_the_mark_says_its_age_and_STALE(tmp_path):
+    age, mark = _age_and_mark(tmp_path, STALE_MARK_S + 30)
+    assert STALE_MARK_S + 30 <= age < STALE_MARK_S + 90 and mark == ", STALE", (age, mark)
+
+
+def test_a_reading_inside_the_mark_says_its_age_and_no_STALE(tmp_path):
+    age, mark = _age_and_mark(tmp_path, STALE_MARK_S - 30)
+    assert STALE_MARK_S - 30 <= age < STALE_MARK_S and mark is None, (age, mark)
 
 
 def test_no_budget_file_says_no_status_line_writes_one(tmp_path):

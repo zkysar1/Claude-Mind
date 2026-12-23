@@ -366,6 +366,7 @@ def _stubbed():
 
 
 def test_s3_archiver_asks_for_sha256_and_stops_at_the_first_failed_put(tmp_path):
+    pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
     from botocore.stub import ANY
     client, stub = _stubbed()
     items = _orphans(_world(tmp_path), 3)

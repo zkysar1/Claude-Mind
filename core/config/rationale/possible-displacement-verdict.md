@@ -1,7 +1,8 @@
 # Rationale: The `possible-displacement` Verdict Is Hedged On Purpose
 
-Referenced from `.claude/skills/aspirations/SKILL.md` Phase -0.5c.1
-(Stranded-Claim Sweep). Explains why `stranded-claim-sweep.py` emits an
+Referenced from `core/config/orchestrator-branches/possible-displacement.md`,
+which `.claude/skills/aspirations/SKILL.md` Phase -0.5c.1 (Stranded-Claim Sweep)
+reads only when the sweep prints this verdict. Explains why `stranded-claim-sweep.py` emits an
 ambiguous advisory rather than a `displaced` conclusion, and why the
 orchestrator's documented response is a board read rather than an abort.
 
@@ -83,6 +84,7 @@ from "prompt to check" toward a stronger consumer — but not before.
 - `rb-6503` — the producer-with-no-consumer / unreachable-guard shape
 - `core/scripts/stranded-claim-sweep.py` — the emitter (verdict string,
   `ambiguous` flag, `summary["possible_displacement"]` counter)
-- `.claude/skills/aspirations/SKILL.md` Phase -0.5c.1 — the consumer
+- `core/config/orchestrator-branches/possible-displacement.md` — the consumer,
+  read from `.claude/skills/aspirations/SKILL.md` Phase -0.5c.1 on this verdict
 - `g-306-132-c` (hedge + merge fix), `g-306-142` (this consumer),
   `g-306-143` (sound discriminator)

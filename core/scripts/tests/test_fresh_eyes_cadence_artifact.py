@@ -284,21 +284,21 @@ RITUAL_BLOCKS = ["fresh_eyes_review", "fresh_eyes_program", "fresh_eyes_tree"]
 
 
 @pytest.mark.parametrize("block", RITUAL_BLOCKS)
-def test_each_ritual_skill_posts_the_tag_and_stamps_the_slot_its_block_names(block):
-    """The gate looks for `artifact_tag`; the skill must post exactly that tag,
-    and must record the tick on the block's own wm_slot."""
+def test_each_ritual_skill_stages_and_finishes_through_its_own_block(block):
+    """The gate looks for `artifact_tag` and reads `wm_slot`. The skill no longer
+    types either: it names its block, and fresh-eyes-finish.sh reads both from it
+    (test_fresh_eyes_finish.py pins that the script posts the tag and ticks the slot)."""
     cfg = yaml.safe_load((PROJECT_ROOT / "core" / "config" / "aspirations.yaml")
                          .read_text(encoding="utf-8"))
-    tag, slot = cfg[block]["artifact_tag"], cfg[block]["wm_slot"]
+    assert cfg[block]["artifact_tag"] and cfg[block]["wm_slot"], block
     skill = (PROJECT_ROOT / ".claude" / "skills" / block.replace("_", "-") / "SKILL.md"
              ).read_text(encoding="utf-8")
-    post = r"board-post\.sh --channel general --type status --tags " + re.escape(tag) + r"(?![\w-])"
-    assert re.search(post, skill), f"{block}: no completion post tagged {tag}"
-    tick = r"fresh-eyes-record-tick\.sh " + re.escape(slot) + r"(?![\w-])"
-    assert re.search(tick, skill), f"{block}: no record tick on {slot}"
-    calls = re.findall(r"^\s*Bash: bash core/scripts/fresh-eyes-record-tick\.sh(.*)$",
-                       skill, re.MULTILINE)
-    assert calls and all(c.strip().startswith("last_") for c in calls), calls
+    for cmd in ("stage", "finish"):
+        call = (r"^\s*Bash: bash core/scripts/fresh-eyes-finish\.sh " + cmd
+                + r" --config-block " + re.escape(block) + r"(?![\w-])")
+        assert re.search(call, skill, re.MULTILINE), f"{block}: no {cmd} call on its block"
+    assert not re.search(r"\|\s*bash core/scripts/board-post\.sh --channel general", skill), \
+        f"{block}: a hand-typed completion post is back beside the finish call"
 
 
 def test_the_three_rituals_use_distinct_completion_tags():

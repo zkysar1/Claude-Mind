@@ -52,6 +52,24 @@ to block six skills. All six skills use `efs-ssh.sh` or HTTPS — none touch
 backoff cycles (~4h wall-clock) on a non-problem. Encoded as `guard-147` and
 `rb-246`.
 
+## Enforcement
+
+Moved here from the always-loaded rule on 2026-12-18 to keep the hot path short; the rule keeps a two-line summary.
+
+- `guard-147@ayoai-mind` (action hint: before filing a blocker, confirm the probe used
+  is the skill's canonical companion script).
+- `rb-246@ayoai-mind` (reasoning bank entry cross-linking to `rb-225@ayoai-mind` — both are
+  instances of "wrong code path ≠ right failure mode").
+- `core/scripts/blocker-create-gate.py` (canonical_probe check) — runs as
+  Step 2.55 of CREATE_BLOCKER. Reads each affected skill's SKILL.md
+  `companion_scripts:` front matter (via `core/scripts/_skill_md.py`) and
+  verifies `--probe-command` invokes at least one listed script. Exits 1
+  with a specific reason on mismatch; `--override-blocker-gate
+  "<justification>"` bypasses and logs to
+  `world/blocker-gate-overrides.jsonl`. Skipped for HUMAN_ONLY_BLOCKER_TYPES
+  (security-trust, credentials-required, physical-hardware, user_action) —
+  those have no companion_script path.
+
 ## Cross-references
 
 - `.claude/rules/probe-with-canonical-code-path.md` — the imperatives this file explains

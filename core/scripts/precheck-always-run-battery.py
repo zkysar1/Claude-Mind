@@ -392,13 +392,18 @@ LANES = (
         # backlog past the 72 h window is beyond_reach_count and is NOT a
         # finding: 267 of 452 unhandled pairs measured 2026-10-21 sat there, and
         # a count that never clears teaches every reader to skip the line.
-        "finds": {"counts": ("own_aging_count", "takeover_eligible_count"),
-                  "lists": (), "false": ()},
+        # wedge_unanswered_count and wedge_bumped are the merge-wedge pass
+        # (, merge_wedge_aging.py): worker escalations nobody answered.
+        "finds": {"counts": ("own_aging_count", "takeover_eligible_count",
+                             "wedge_unanswered_count"),
+                  "lists": ("wedge_bumped",), "false": ()},
         # `posts_read` and `asks_assessed` are how much of the board the scan covered:
         # they grow with the board, not with the aging asks (; both moved over
         # 31 minutes). Measured on a clean run, so the first entry that carries a finding
-        # from this lane may refine the list.
-        "fp_ignore": ("posts_read", "asks_assessed"),
+        # from this lane may refine the list. The wedge rows carry ages and the tally
+        # moves with the board; `wedge_unanswered_ids` stays in the fingerprint.
+        "fp_ignore": ("posts_read", "asks_assessed", "wedge_unanswered", "wedge_tally",
+                      "wedge_thresholds"),
     },
     {
         "name": "inbound-drain",

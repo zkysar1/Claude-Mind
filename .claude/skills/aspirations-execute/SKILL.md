@@ -77,47 +77,15 @@ through the owner's identity. Without it, calls write to THIS agent's queue
 and the cross-pulled goal never lands back in the sibling's `aspirations.jsonl`.
 
 ```
-# Read cross_agent_owner from the iteration checkpoint. Empty/absent means
-# this is a normal (non-cross-agent) execution; ENV_PREFIX stays empty and
-# every downstream call behaves exactly as before.
-#
-# Goes through `loop-state-save.sh read`, NOT a hardcoded agents/<a>/session/
-# path (g-306-136). The checkpoint is body-keyed: CLAIM and EXECUTE are both
-# WORKER_PHASES, so in a worker body the claim wrote it under
-# sessions/<unitKey>/ and a literal agent-wide read here would silently miss
-# it — the `2>/dev/null || echo ""` fallback would render that as "not a
-# cross-agent execution" and quietly write the goal back to the WRONG queue.
-# The wrapper resolves through _checkpoint_path(), so reader and writer cannot
-# diverge.
-Bash: cross_agent_owner=$(bash core/scripts/loop-state-save.sh read 2>/dev/null | $(command -v py >/dev/null && echo "py -3" || echo python3) -c "import json,sys; d=json.load(sys.stdin); print((d or {}).get('cross_agent_owner','') or '')" 2>/dev/null || echo "")
+# Through the wrapper, never a hardcoded session path (g-306-136). rc 1: no
+# checkpoint, owner empty. rc 3: the checkpoint could not be read; ENV_PREFIX
+# stays empty as before, and say so in the Phase 4 output.
+Bash: bash core/scripts/loop-state-save.sh read --field cross_agent_owner
 
 IF cross_agent_owner is non-empty:
-    # ENV_PREFIX applies ONLY to subprocess calls whose AGENT_DIR resolves
-    # via MIND_AGENT. Affected (write the owner's state):
-    #   - aspirations-update-goal.sh --source agent <goal-id> <field> <value>
-    #   - aspirations-complete-by.sh <goal-id> (when --source agent)
-    #   - aspirations-release.sh <goal-id> (when --source agent)
-    #   - iteration-close.sh --phase * (operations against the owner's queues)
-    #   - recurring-close.sh <goal-id> (wraps iteration-close internally)
-    # NOT affected (use the calling agent's identity):
-    #   - team-state-in-flight.sh --agent <SELF>   (NEVER swap — this is the
-    #     world-level liveness record; partner observers need to see ALPHA
-    #     claimed BRAVO's goal, not BRAVO claimed it)
-    #   - board-post.sh (board entries are authored by the calling agent)
-    #   - heartbeat-tick.sh (ticks THIS runner's heartbeat)
-    # MOVED SIDES (g-306-249; command CORRECTED g-115-8762) — the claim resolves
-    # its queue from the X-Mind-Agent header, so a CROSS-AGENT goal needs the
-    # prefix. THE PREFIX ALONE IS NOT ENOUGH: env sets the QUEUE *and*, absent a
-    # positional, the CLAIMER — so the OWNER claims a goal routed to YOU and is
-    # refused. Pass BOTH (world claims: no swap); guard-3584 +
-    # core/config/rationale/cross-agent-claim-two-identities.md:
-    #   - MIND_AGENT={cross_agent_owner} aspirations-claim.sh <goal-id> {SELF} \
-    #         --source agent --deviation cross-agent
-    # Pattern: prefix the affected subprocess invocations with
-    #   MIND_AGENT={cross_agent_owner} <command>
-    # rather than the global env-prefix the PreToolUse[Bash] hook applies.
-    # Explicit per-call prefix wins (`bash-agent-inject.sh` detects and
-    # preserves user-supplied MIND_AGENT=*).
+    # Cross-agent goal. Read core/config/execute-branches/cross-agent.md before any write:
+    # which calls take ENV_PREFIX, which never do, the claim's two identities
+    # (guard-3584) and the enforced helper cross-agent-write.sh.
     ENV_PREFIX="MIND_AGENT=${cross_agent_owner}"
 ELSE:
     ENV_PREFIX=""   # normal execution; no swap
@@ -126,24 +94,6 @@ ELSE:
 `ENV_PREFIX` is the variable name every downstream Bash invocation in this
 SKILL.md references when calling an affected script. A non-cross-agent
 iteration sets it to empty string and the calls behave exactly as before.
-
-**Enforced helper (option A, g-115-1847 — bravo decision msg-20260709-021804-bravo-118).**
-For any NEW cross-agent write site, and for ad-hoc cross-agent writes outside
-this SKILL.md, prefer the enforced wrapper over hand-rolling the prefix:
-```
-bash core/scripts/cross-agent-write.sh "{cross_agent_owner}" <write-script.sh> [args...]
-```
-The owner is passed as a DATA argument, so the `MIND_AGENT=<owner>` prefix is
-applied by code and cannot be forgotten (the fragility option A closes). It is
-the SSOT for the affected/exempt classification the comment above documents:
-the identity/liveness-exempt scripts (`aspirations-claim.sh`, `board-post.sh`,
-`team-state-in-flight.sh`, `team-state-clear-in-flight.sh`, `heartbeat-tick.sh`)
-are REFUSED (exit 2) so an exempt call can't be swapped to the owner; a
-`cross_agent_owner` of `""`/`"-"` is a pure passthrough. The existing
-`${ENV_PREFIX}` call sites below already apply the prefix correctly and remain
-as-is — the helper is the canonical path for callers that would otherwise
-re-derive the prefix by hand. Regression coverage (mechanism + helper):
-`core/scripts/tests/test_cross_agent_write.py`.
 
 ## Phase 4 Preamble: Cost-Ordered Precondition Checking
 
@@ -161,26 +111,16 @@ goal's structured preconditions cheaply here — before any SSH / API / large
 retrieval costs are incurred.
 
 ```
-Bash: predicate-eval.sh --goal {goal.id} --types structured
-parsed = JSON output from predicate-eval.sh
-exit_code = $?
-
-IF exit_code == 1:
-    # At least one structured precondition failed.
-    failed_ids = [r.predicate_id or r.type for r in parsed.results if not r.passed]
-    Bash: ${ENV_PREFIX} aspirations-update-goal.sh --source {source} {goal.id} \
-        defer_reason "precondition_unmet:{','.join(failed_ids)}"
-    Bash: ${ENV_PREFIX} aspirations-update-goal.sh --source {source} {goal.id} \
-        defer_reason_set_at "$(date +%Y-%m-%dT%H:%M:%S)"
-    # --source is load-bearing here, not cosmetic symmetry with the two calls above:
-    # aspirations-release.sh defaults SOURCE_VAL="world" (aspirations-release.sh:54), so a
-    # sourceless release of an AGENT-queue goal releases against the WORLD queue and leaves the
-    # agent-side claim held. The goal then reads as owned and every selector skips it until a
-    # stranded-claim sweep frees it. Pinned by /verify-learning MAC14.
-    Bash: ${ENV_PREFIX} aspirations-release.sh {goal.id} --source {source}   # release the claim
-    Journal: "pre-claim precondition unmet for {goal.id}: {failed_ids}"
+Bash: ${ENV_PREFIX} pre-claim-precondition-check.sh --goal {goal.id} --source {source}
+# Runs predicate-eval.sh --goal {goal.id} --types structured. On a failure it
+# writes defer_reason "precondition_unmet:<failed ids>" + defer_reason_set_at,
+# then ALWAYS runs aspirations-release.sh {goal.id} --source {source}: a
+# sourceless release defaults to the world queue and leaves an agent-queue
+# claim held (MAC14).
+IF verdict in ("deferred", "error"):
+    Journal: "pre-claim precondition unmet for {goal.id}: {failed_ids} {errors}"
     GOTO Phase 7 (select next goal)
-# Exit 0 = all passed (vacuous empty-list included). Exit 2 = id not found, warn and proceed.
+# "pass" = all passed (vacuous empty-list included). "not_found" = warn and proceed.
 ```
 
 **Distinct from CREATE_BLOCKER**: preconditions are *declared expected
@@ -189,103 +129,62 @@ precondition re-check defers the goal via `defer_reason` (auto-clears when
 the predicate flips). It does NOT create a blocker, does NOT cascade-block
 same-skill goals, does NOT notify the user.
 
-### Phase 4-pre: Target-State Probe (advisory, gated)
+### Phase 4-pre: Open the Goal (advisory, fail-open)
 
-Before spending retrieval + skill-invocation tokens, cheaply grep the
-target file(s) named in the goal description to check whether the
-identifiers-to-implement are already present. No-op unless the goal's
-`title + description` yields both a file path and an identifier.
-
-Origin: rb-382 / g-115-141 (fix implemented by g-115-137 predated goal
-filing; grep would have caught the already-done state at execution-time).
-Sibling to the filing-time check in `goal-duplication-gate.py` — same
-extractor (`core/scripts/_target_state.py`), different chokepoint.
+One call runs the steps that open every goal, in order: `target-state-probe.sh` (are
+the identifiers to implement already in the named files? rb-382), the pre-execution
+convention, `iteration-push.sh --no-push` (integrate origin before reading code,
+g-115-3262; usually silent), `unblock-intake-probe.sh` (an aged Unblock's cited bug
+already fixed? g-115-1017) and `forged-skill-surface.py` (the WHOLE forged registry,
+no goal argument, unconditional: sig-48). The script's docstring carries the reasons.
 
 ```
-Bash: bash core/scripts/target-state-probe.sh --goal-id {goal.id} --output json
-parsed = JSON output
-exit_code = $?   # always 0 unless the probe crashed or got no goal data
-
-# Probe is ADVISORY. Phase 5 verification remains the ground truth —
-# this only short-circuits retrieval when evidence says work is done.
-# The probe writes NOTHING to disk: its stdout JSON is the single
-# source of truth. The orchestrator journals the summary for audit.
-IF parsed.probe.verdict == "already_present":
-    Journal: "target-state-probe: " + parsed.summary
-    # Downstream skill invocation MAY branch into verify-only semantics
-    # based on the summary. Never auto-skip — Phase 5 verification
-    # still runs and closes the goal if and only if state actually
-    # matches the verification criteria.
-IF parsed.probe.verdict in ("partially_present", "absent", "unknown"):
-    # Proceed with normal execution. No journal entry — noise.
-    pass
+Bash: ${ENV_PREFIX} bash core/scripts/execute-open.sh --goal {goal.id} --source {source}
+# Then act on what it printed (its last line is a JSON summary):
+#   TARGET-STATE already_present → Journal: "target-state-probe: " + summary. May go
+#     verify-only; never auto-skip: Phase 5 verification still decides.
+#   UNBLOCK INTAKE probable-fix-landed → verify-and-close is the expected path, NOT a
+#     redundant fix; on confirmation outcome_note "verified-and-closed (intake-probe:
+#     probable-fix-landed)". bug-still-present / inconclusive → proceed normally.
+#   FORGED SKILLS menu → if a listed skill already does this goal's procedure, invoke
+#     it instead of hand-rolling (forged-skill-resolution.md rule 1); Output:
+#     "▸ FORGED-SKILL SURFACE: /<skill> already does this - invoking instead". Most
+#     goals match none, and passing over the list needs no justification.
 ```
-
-Guard: the probe is fail-open. A crash, a missing `aspirations-read.sh`,
-unreadable target files, or an extraction yielding zero identifiers all
-produce `verdict="unknown"` and a no-op — never a false block on real work.
 
 ## Phase 3.9: Pre-Execution Domain Steps
 
 ```
-Bash: load-conventions.sh pre-execution → IF path returned: Read it
-# Procedural convention — gate on file EXISTENCE, not load status.
-Bash: source core/scripts/_paths.sh && test -f "$WORLD_DIR/conventions/pre-execution.md"
-IF exists: follow each step; any step returning SKIP → mark goal skipped, GOTO Phase 7.
+IF Phase 4-pre printed PRE-EXECUTION (the world's pre-execution.md exists):
+    follow each step; any step returning SKIP → mark goal skipped, GOTO Phase 7.
 ```
 
 ## Phase 3.95: Depth Estimate
 
-Pre-commit to an expected depth tier so post-hoc rationalization can't drift the
-classification. `reflect-on-outcome` logs mismatches to `meta/depth-calibration.jsonl`
-so the next estimate can be better than the last.
+Pre-commit a depth tier so the close can't rationalize it; `reflect-on-outcome` logs mismatches
+to `meta/depth-calibration.jsonl`.
 
 ```
-estimated_depth =
-  routine  — recurring AND verification is simple presence check (file/count/status)
-  standard — not recurring AND category in last-50 histogram AND ≤2 checks
-  deep     — unfamiliar category OR >2 checks OR cross-process OR research/design/investigate
-
-estimated_seconds = midpoint of tier range (routine 30-120s, standard 120-600s, deep 600-3600s);
-                    narrow if prior pattern-signature evidence exists.
-
-Bash: ${ENV_PREFIX} aspirations-update-goal.sh --source {source} {goal.id} estimated_depth {tier}
-Bash: ${ENV_PREFIX} aspirations-update-goal.sh --source {source} {goal.id} estimated_seconds {sec}
+Bash: ${ENV_PREFIX} bash core/scripts/depth-estimate.sh --goal {goal.id} --source {source} --apply
+# Writes estimated_depth + estimated_seconds; prints "depth: <tier> <sec>s (<rule>) written". Exit 4 = NOT WRITTEN (tier printed), 3 = unreadable (no tier).
 ```
 
 ## Phase 3.96: Anticipatory Reflection (Devil's Advocate)
 
 Before executing a DEEP goal, predict the 1–4 most likely ways it will fail and record
-them — priming mitigation during execution AND producing an anticipation-accuracy signal
-that calibrates over time (the sibling of Phase 3.95 depth-calibration). Design + schema:
-`world/conventions/anticipated-failures.md` (g-306-22 / g-306-07). Engine (Phase B):
-`core/scripts/anticipated-failures.py` + add/read/update wrappers. DORMANT by default —
-Gate 2 flag off = zero behavior change (bravo g-306-30 ship condition).
+them. Design + schema: `world/conventions/anticipated-failures.md` (g-306-22 / g-306-07).
+DORMANT by default — Gate 2 flag off = zero behavior change (bravo g-306-30 ship condition).
 
 ```
-# Gate 1: deep goals only. estimated_depth was set by Phase 3.95.
-IF goal.estimated_depth != "deep": SKIP   # no anticipation for routine/standard
+# Gate 1: deep goals only, by the tier Phase 3.95 printed (exit 3: none).
+IF tier != "deep": SKIP   # no anticipation for routine/standard
 
-# Gate 2: feature flag — the single off-ramp. Read core/config/aspirations.yaml →
-# anticipatory_reflection.enabled. Treat a MISSING key (or any read error) as false —
-# fail-safe to dormant (bravo g-306-30 ship condition: a missing key must read false,
-# never error). Env override GATE_3_96_ENABLED wins when set truthy.
-IF anticipatory_reflection.enabled is not true (default false when key absent): SKIP   # dormant — the default on ship
+# Gate 2: Phase 3.95's deep-tier "Gate 2: on|off|unknown (<why>)" line.
+IF off: SKIP   # dormant — the default on ship
+IF unknown or no line: SKIP unless core/config/aspirations.yaml → anticipatory_reflection.enabled
+#   is true (MISSING or unreadable = false; env GATE_3_96_ENABLED wins when truthy)
 
-# Ground the prediction in how this goal CLASS has failed before.
-Bash: retrieve.sh --category "{goal.category} failure modes" --depth shallow
-  → pattern_signatures[] + reasoning_bank[] describing prior failures in this category
-
-# LLM step: name 1–4 of the MOST-LIKELY failure modes for THIS goal, grounded in:
-#   - the goal's verification.checks (what would make each check fail)
-#   - retrieved prior failures in this category (pattern_signatures / rb)
-#   - the goal's blast radius (core-loop edits → regression in adjacent code, etc.)
-# Each mode MUST be specific and falsifiable. "it might not work" is NOT a failure mode;
-# "testSymmetry regresses because the zero-clamp is too aggressive" IS.
-# Build a 1..4-element list; each element: {id:"af-N", mode, why,
-#   signal (the observable that CONFIRMS this failure), mitigation (optional)}.
-Bash: echo '<entry-json: goal_id, aspiration_id, category, estimated_depth:"deep", anticipated:[1..4 modes]>' | bash core/scripts/anticipated-failures-add.sh
-Output: "Anticipated {N} failure mode(s) for {goal.id}: {short mode labels}"
+Read core/config/execute-branches/anticipatory-reflection.md § "Phase 3.96" and follow it.
 ```
 
 ## Phase 3.97: Inbound Signal Sweep (G6 / R10)
@@ -300,41 +199,19 @@ signals via its own G6/R10 retrieval (Inbound Signal Retrieval section); this
 sweep covers the board + team-state surface that the executor sees.
 
 ```
-# Cheap probes — signal-presence checks only. The 30m lookback covers
-# typical claim→execute latency (goal-selector pick + Phase 4 retrieval).
-# This is fixed-window for simplicity; board-read uses duration filters
-# (`--since 30m`), not ISO timestamps.
-inbound_signals = []
-
-# 1. Coordination board posts since approximate claim time
-Bash: posts=$(bash core/scripts/board-read.sh --channel coordination --since 30m --json 2>/dev/null || echo "")
-IF posts is non-empty AND posts contains entries authored by the partner agent
-   (NOT self — filter on `author != MIND_AGENT`):
-    inbound_signals.append({"type": "board_post", "data": posts})
-
-# 2. Partner agent team-state shift (claimed a goal that overlaps mine)
-Bash: partner_in_flight=$(bash core/scripts/team-state-read.sh --field "agent_status" --json 2>/dev/null || echo "{}")
-IF partner_in_flight contains an entry for any agent != self AND that
-   entry's in_flight.goal_id matches this goal's category OR blocked_by chain:
-    inbound_signals.append({"type": "partner_overlap", "data": partner_in_flight})
-
-# If any signals fired, retrieve context BEFORE acting on them
-IF inbound_signals is non-empty:
-    # Build a query from the inbound signal content
-    signal_summary = concatenate first 200 chars of each signal's body/text
-    Bash: bash core/scripts/retrieve.sh --category "{goal.category} {signal_summary[:200]}" --depth shallow --read-only
-
-    Use the returned JSON to decide:
-      - If a signal indicates the goal should defer (e.g., partner claimed a
-        prerequisite): defer with reason and exit to Phase 7
-      - If a board post warns about an in-flight conflict: re-check the claim
-        and consider release-and-reclaim
-
-    Diary breadcrumb:
-      echo '{"entry_type":"observation","goal_id":"<goal.id>","content":"Inbound signal sweep: <count> signals, retrieved context"}' | bash core/scripts/execution-diary.sh append
-
-# Fail-open: any of the probe scripts erroring is no-op. The sweep must not
-# block execution. Phase 4 proceeds with whatever inbound_signals collected.
+# One fail-open command (never blocks execution; a probe that errors is noted
+# under `errors`). It reads coordination posts from the last 30m and keeps those
+# another agent wrote (author != MIND_AGENT), and finds partner claims on this
+# goal, its blocked_by goals or its aspiration, from BOTH in_flight and
+# in_flight_bodies (coordination.md: in_flight alone misses worker claims).
+# When any signal fired it runs the retrieval for them (goal.category + the
+# first 200 chars of the signals, --depth shallow --read-only) and writes the
+# diary line.
+Bash: bash core/scripts/inbound-signal-sweep.sh --goal {goal.id} --category "{goal.category}" --blocked-by "{goal.blocked_by joined by ,}"
+IF count > 0: use `signals` and `retrieved` to decide:
+    - a partner claimed a prerequisite or this goal: defer with reason, exit to Phase 7
+    - a board post warns of an in-flight conflict: re-check the claim and
+      consider release-and-reclaim
 ```
 
 ## Phase 4: Execute (with intelligent retrieval)
@@ -342,95 +219,7 @@ IF inbound_signals is non-empty:
 ```
 # status in-progress and `started` ride the claim's --start (g-374-495, g-115-10090); a cross-agent claim stays pending (rb-3673). Write neither.
 
-# ── Origin integrate at execute start (g-115-3262) ──────────────────
-# Origin used to be integrated ONLY at iteration close, so a long iteration
-# read and edited git-tracked code against a tree frozen since the previous
-# close — staleness scaled with goal duration, which is backwards. Measured on
-# 338 integrates (.git/iteration-push.log, 2026-08-01→08-10):
-# 88.0% of inter-integrate gaps exceeded the 10-min fetch interval (median
-# 31.1m, p90 56.0m), and the integrate then found the tree a median of 7
-# commits behind (p90 15, max 145; 29.0% were >=10 behind). That staleness is
-# exactly what guard-1759 / guard-1385 / rb-4641 / rb-4716 warn about
-# downstream: a local read that misses origin yields a false "absent".
-# --no-push is fetch+integrate ONLY, stopping before the push decision, so this
-# ADDS an integrate point and leaves the merge-never-rebase posture untouched.
-# A merge that meets a dirty tree or true conflict aborts cleanly and logs —
-# it never overwrites, so this is safe ahead of execution.
-# Cheap by construction: the stateless FETCH_HEAD-mtime throttle
-# (FETCH_INTERVAL_MIN, default 10m) skips the fetch on most iterations, and a
-# real fetch measured ~650ms on this repo. Same call shape the worker loop
-# already uses at its Phase -0.3.
-# EXPECT SILENCE. On a throttled or already-current iteration this prints
-# nothing and changes nothing — that is the step working, not a dead step to
-# drop (guard-1084). No Output: narration line by design (guard-874).
-Bash: bash core/scripts/iteration-push.sh --no-push
-
-# ── Unblock-intake probe (g-115-1017, rb-1111) ──────────────────────
-# Fast intake-time probe: if this is an Unblock goal whose cited bug was
-# fixed by an independent commit between filing and pickup, surface that
-# signal BEFORE the heavy retrieval + execution pipeline. Canonical
-# incident: g-115-985 (filed against loop-state-save.py:82, commit
-# a49e4805 fix landed 12h before pickup; verify-and-close was the right
-# path, not redundant deep-fix). Probe is ADVISORY — never blocks
-# execution. Title-gated (skips non-Unblock goals), age-gated (skips
-# fresh Unblocks), config-gated (unblock_intake_probe.enabled in
-# core/config/aspirations.yaml).
-Bash: ${ENV_PREFIX} bash core/scripts/unblock-intake-probe.sh --goal-id <goal.id> --source {source}
-Parse JSON output from stdout:
-  status = <probable-fix-landed | bug-still-present | inconclusive | skipped>
-  recommendation = <verify-and-close | execute-normally>
-  IF status == "probable-fix-landed":
-      Output: "▸ UNBLOCK INTAKE PROBE: probable-fix-landed ({recommendation}; signals: {signals[:2]})"
-      # The cited bug appears resolved already. Execution proceeds, but
-      # verify-and-close is the expected path — DO NOT apply a redundant
-      # fix. If verify confirms the resolution, mark complete with
-      # outcome_note "verified-and-closed (intake-probe: probable-fix-landed)".
-  ELIF status == "bug-still-present":
-      Output: "▸ UNBLOCK INTAKE PROBE: bug-still-present ({signals[:2]})"
-      # Proceed normally with deep-fix execution.
-  ELIF status == "inconclusive":
-      Output: "▸ UNBLOCK INTAKE PROBE: inconclusive ({skip_reason or 'no signal'}); proceed normally"
-  # status == "skipped" → silent (gate-skipped; not signal-bearing)
-# ── End Unblock-intake probe ────────────────────────────────────────
-
-# ── Forged-Skill Surface (g-115-3811, sig-48) ───────────────────────
-# UNCONDITIONAL — no config gate, no enable flag.
-# guard-1516 states the defect verbatim: "Nothing in Phase 4 surfaces the
-# forged registry automatically - retrieve.py does not index it and
-# aspirations-execute never reads it - so this check is entirely manual."
-# .claude/rules/forged-skill-resolution.md rule 2 says "never reason about
-# whether a skill 'should' exist - check the registry", and the registry was
-# never read here, so the rule had nothing to act on. Measured twice ~5 weeks
-# apart by different agents, same double-miss shape (g-335-45 missed gap-019 +
-# gap-017; g-335-448 missed gap-011 + gap-019) - a correct, retrievable rule
-# that nothing READS at the moment of the action. That is sig-48 (7/7
-# CONFIRMED), whose prescription is to build a reader at the action point, and
-# whose strongest recorded evidence (g-335-409) is that the working shape is an
-# UNCONDITIONAL step - because then nothing has to remember.
-#
-# Do NOT add a skip condition here. A condition is one more thing that can be
-# wrong, and re-introduces the "something must decide to check" failure this
-# step exists to remove. Cost is one small YAML read + 42 front-matter reads
-# (~57ms) and ~2,800 characters of output.
-#
-# It prints the WHOLE registry, every time - there is no per-goal matcher and
-# no goal argument. g-115-4446 scored five candidate matchers on a 30-goal
-# hand-labelled sample (24 ground-truth pairs) on BOTH precision and recall;
-# the shipped one had recall 0.00 (all 4 of its fires were false positives) and
-# precision never exceeded 0.12 on ANY candidate, so a threshold could only
-# move along a bad frontier. Reproduced independently on a second box
-# (g-115-4475). An unconditional index has recall 1.00 by construction and
-# nothing left to drift. Always exits 0 - it must never block execution.
-Bash: ${ENV_PREFIX} py -3 core/scripts/forged-skill-surface.py
-# Output is the full menu - 42 rows of "/skill-name — one line".
-# SCAN IT for a skill that already does what this goal is about to do. Per
-# forged-skill-resolution.md rule 1, invoke that skill (or its companion
-# script) INSTEAD of hand-rolling the procedure inline. Most goals have no
-# entry that applies, and that is the expected case - the index claims only
-# EXISTENCE, never relevance, so passing over all 42 needs no justification.
-IF a listed skill covers this goal's procedure:
-    Output: "▸ FORGED-SKILL SURFACE: /<skill> already does this - invoking instead of hand-rolling"
-# ── End Forged-Skill Surface ────────────────────────────────────────
+# Origin integrate, the unblock-intake probe and the forged-skill menu ran in Phase 4-pre.
 
 # ── Encode-Stable-Facts Gate (G17) ─────────────────────────────────
 # Before resource-access steps (SSH, AWS CLI, describe-*, list-*, find),
@@ -558,9 +347,6 @@ IF gate_d_status == "on":
 IF goal.skill is null AND goal.title matches (forge|create.*skill|make.*skill|skill.*creation):
     goal.skill = "/forge-skill"; goal.args = "list"
 
-# Capture start time so Phase 4.05 can detect mid-execution drift
-phase_4_started_at = "$(date +%s)"
-
 # Pre-apply consult gate (g-115-826, rb-987 / g-115-796 incident;
 # WIDENED by g-115-2201 on 2026-07-14):
 # When this goal's title or description references a framework-file path
@@ -575,51 +361,18 @@ phase_4_started_at = "$(date +%s)"
 # env/path errors. The gate exits 0 unconditionally — it shifts the
 # consult-before-edit discipline from after-the-fact learning-gate audit to
 # before-the-fact directive but does not block the loop.
-# SSOT for the predicate is the docstring in core/scripts/pre-apply-consult-gate.py.
-# This comment kept the PRE-widening predicate for 17 days after the code moved,
-# and a reader believed it over the gate: g-115-4358 was filed HIGH to widen an
-# already-widened gate. Re-sync here whenever that docstring changes.
+# SSOT for the predicate is the docstring in core/scripts/pre-apply-consult-gate.py
+# (re-sync this comment when it changes; why: that docstring, g-115-4358).
 Bash: bash core/scripts/pre-apply-consult-gate.sh <goal.id>
 
 # Execute primary goal inline (host does ALL writing)
 result = invoke goal.skill with goal.args
 
-# ── Inner Refinement (Self-Refine, g-306-10 / BRD Gap 4) ───────────────────
-# OPTIONAL same-LLM generate -> critique -> regenerate loop on the artifact
-# `result` just produced. Gated on goal.inner_refinement; ABSENT or null = OFF,
-# so goals without the block behave EXACTLY as before (no extra passes, no cost).
-# The pass count is clamped to INNER_REFINEMENT_MAX_ITERS_CAP (=5, defined in
-# core/scripts/aspirations.py) -- this clamp is the EXECUTION-SIDE termination
-# guarantee: it holds even if the goal reached the queue via the daemon write
-# path, whose _validate_goal does NOT range-check max_iters (guard-547 split).
-# Schema + worked example: core/config/conventions/goal-schemas.md "Inner Refinement".
+# Inner Refinement (Self-Refine, g-306-10): OPTIONAL, gated on goal.inner_refinement.
+# ABSENT or null = OFF: no extra pass, no cost.
 IF goal.inner_refinement is not null:
-    ir = goal.inner_refinement
-    cap = INNER_REFINEMENT_MAX_ITERS_CAP        # = 5; mirrors the aspirations.py constant
-    max_passes = min(int(ir.max_iters), cap)    # defensive clamp -- never trust stored max_iters past cap
-    satisficed_when = ir.satisficed_when        # non-empty stop predicate (CLI-validated)
-    outcomes = (goal.verification.outcomes if goal.verification else []) or []
-    Output: "▸ INNER-REFINEMENT: {max_passes}-pass cap, stop-when=\"{satisficed_when}\""
-    FOR pass_n in 1..max_passes:
-        # CRITIQUE: the SAME LLM critiques `result` against the goal's
-        # verification.outcomes (+ checks where present). No external grader --
-        # self-feedback per Self-Refine 2303.17651.
-        critique = LLM critique of `result`:
-            "List each verification outcome this artifact does NOT yet satisfy,
-             with the specific gap. If all outcomes are satisfied AND
-             satisficed_when ({satisficed_when}) is met, reply exactly SATISFICED."
-        IF critique == "SATISFICED":
-            Output: "▸ INNER-REFINEMENT: satisficed at pass {pass_n}/{max_passes} -- stopping"
-            BREAK
-        # REGENERATE: revise `result` to close ONLY the named gaps (no scope
-        # creep -- implementation-discipline). Carry the improved draft forward.
-        result = LLM regenerate `result` addressing each gap named in `critique`
-        Output: "▸ INNER-REFINEMENT: pass {pass_n}/{max_passes} regenerated"
-    # Loop exits on SATISFICED or after max_passes (the clamp) -- ALWAYS terminates.
-    # If the primary action already persisted the artifact at first-draft time,
-    # re-persist the final refined `result` so Phase 5 verify reads the improved
-    # version, not the pre-refinement draft.
-# ── End Inner Refinement ───────────────────────────────────────────────────
+    Read core/config/execute-branches/inner-refinement.md and follow it (same-LLM
+    critique and regenerate of `result`, clamped to INNER_REFINEMENT_MAX_ITERS_CAP = 5).
 ```
 
 ## Phase 4.04: Decision-Rule Application Counter (E8)
@@ -653,91 +406,15 @@ IF cited_rules_by_node is non-empty:
 
 ## Phase 4.05: Mid-Execution Drift Check (G4 / R11)
 
-Rationale (WHY drift-check fires for long executions and why the snapshot ages out): `core/config/rationale/aspirations-execute.md`
+Runs only after a long execution. Its body, the drift re-retrieval and then the
+Chunked-Encoding Producer (E13), lives in `core/config/execute-branches/long-execution.md`.
 
 ```
-phase_4_duration_sec = $(($(date +%s) - phase_4_started_at))
-result_size_chars = len(result.text if result.text else "")
-
-IF phase_4_duration_sec > 1800 OR result_size_chars > 4000:
-    # Re-retrieve at the same depth as Phase 4's initial snapshot
-    # Use goal.category as the query — the retrieval that informed Phase 4
-    Bash: retrieve.sh --category "{goal.category}" --depth shallow --read-only
-
-    From the returned JSON, compare to Phase 4's snapshot:
-      - New reasoning_bank entries added since phase_4_started_at? (check `created` field)
-      - New guardrails added that constrain remaining cognitive phases?
-      - Tree nodes touched since phase_4_started_at? (check `last_updated`)
-
-    IF any drift detected:
-      Log: "MID-EXECUTION DRIFT: {phase_4_duration_sec}s elapsed, {N} new entries"
-      Pass the drift summary into Phase 4.1's guardrail consultation context
-      so guardrail evaluation uses the fresh set, not the stale snapshot.
-
-      Diary breadcrumb:
-        echo '{"entry_type":"observation","goal_id":"<goal.id>","content":"Mid-exec drift: <N> new RB/G entries detected"}' | bash core/scripts/execution-diary.sh append
-
-    ELSE:
-      # No drift — proceed with Phase 4's snapshot for downstream phases
-      pass
-
-ELSE:
-    # Execution was short enough that drift is unlikely. Skip.
-    pass
+rd = Bash: bash core/scripts/retrieval-drift.sh --goal <goal.id> --query "{goal.category}" --result-chars <len(result.text or "")> --diary
+IF rd.long:   # over 1800 s since the phase-start marker or 4000 result chars
+    Read core/config/execute-branches/long-execution.md and follow both parts in order.
+ELSE: pass    # short: drift unlikely
 ```
-
-Fail-open: if retrieve.sh errors, log and proceed with Phase 4's snapshot.
-The drift check must not block post-execution phases.
-
-### Phase 4.05 Chunked-Encoding Producer (E13)
-
-Rationale (WHY long results are chunked instead of bundled, and the producer/consumer split): `core/config/rationale/aspirations-execute.md`
-
-```
-IF phase_4_duration_sec > 1800 OR result_size_chars > 4000:
-    # Continue past the drift check above. Add CHUNKING below.
-
-    # Segment result.text by natural boundaries:
-    #   - ### Markdown headings
-    #   - distinct tool-output blocks (e.g., "▸" prefixes)
-    #   - paragraph breaks where topic shifts
-    # Cap at 5 chunks (above that, the encoding-pass cost > value).
-    # Skip if result.text has no natural splits (single coherent finding).
-
-    chunks = split_result_by_boundaries(result.text, max_chunks=5)
-    IF len(chunks) <= 1: SKIP rest of chunked-encoding producer
-                          (one bundled payload is fine)
-
-    For each chunk_idx, chunk_text in enumerate(chunks):
-        # Score this chunk independently per Section A of the digest
-        scores = {
-          "novelty":            <agent self-rates 0-1>,
-          "outcome_impact":     <agent self-rates 0-1>,
-          "surprise":           <agent self-rates 0-1>,
-          "goal_relevance":     <agent self-rates 0-1>,
-          "repetition_strength": <agent self-rates 0-1>
-        }
-        # Classify content_type by chunk inspection
-        content_type = "finding" | "decision" | "code-change" | "observation"
-        # Identify target node (or null) by topic
-        target_article = <node_key from tree-find-node, or null>
-
-        Bash: echo '{
-          "source_goal": "<goal.id>",
-          "chunk_idx": <idx>,
-          "chunk_total": <len(chunks)>,
-          "chunk_text": "<chunk_text[:2000]>",
-          "content_type": "<type>",
-          "scores": <scores>,
-          "target_article": <key or null>,
-          "replay_priority": "<replay-priority>"
-        }' | bash core/scripts/wm-append.sh sensory_buffer
-
-    Bash: echo '{"entry_type":"observation","goal_id":"<goal.id>","content":"E13 chunked encoding: <N> chunks emitted from <result_size> chars"}' | bash core/scripts/execution-diary.sh append
-```
-
-Fail-open: chunk-append errors log to execution-diary but never block
-Phase 4-post. Phase 8 consumes whatever chunks landed.
 
 ## Phase 4-post: Outcome Classification
 
@@ -746,20 +423,11 @@ post-execution cognitive phases; does NOT affect execution itself.
 
 ```
 outcome_class = "deep"   # default
-IF goal.recurring AND goal_succeeded AND result produced no actionable items
-   AND no new information:
-    outcome_class = "routine"
-
-# SEMANTIC OVERRIDE — knowledge-debt closure (rb-245):
-# A routine goal that clears a declared knowledge_debt entry OR freshly
-# touches the tree node pointed at by goal.closes_knowledge_debt becomes
-# "deep". Without this override, debt-closing goals silently skip encoding.
-IF outcome_class == "routine" AND goal.closes_knowledge_debt is non-empty:
-    Check wm-read.sh knowledge_debt + tree node last_updated == today.
-    IF debt_cleared OR node_touched_today: outcome_class = "deep"
-
-# SAFETY: Non-recurring, failed, recurring-with-findings, or debt-closing
-# goals ALWAYS remain "deep". Bias toward full treatment on any uncertainty.
+Bash: outcome-class.sh --goal <id> --source <world|agent> --outcome <succeeded|failed> [--findings]
+# --findings = the result produced actionable items or new information (your call).
+# Routine only for a recurring goal that succeeded with no findings; a routine goal
+# whose closes_knowledge_debt was cleared or whose node was touched today flips to
+# deep (rb-245). Anything unread → deep. Take its outcome_class.
 ```
 
 ## Phase 4-chain: Episode Chain Protocol (MR-Search)
@@ -781,8 +449,7 @@ IF outcome_class == "deep" AND NOT goal_succeeded AND result NOT in (INFRASTRUCT
     Follow the digest's chain_trigger + max_episodes + reflection steps inline.
 ELSE:
     # No chaining — clear any stale episode_chain WM slot if it matches this goal.id
-    Bash: wm-read.sh episode_chain --json
-    IF exists AND episode_chain.goal_id == goal.id: echo 'null' | Bash: wm-set.sh episode_chain
+    Bash: episode-chain-step.sh clear --goal-id {goal.id}
 ```
 
 GUARD: Never chain infrastructure failures — Phase 4.0 owns the blocker protocol.
@@ -817,9 +484,6 @@ CREATE_BLOCKER with `signal_count < 2`, add an alternative probe
 Execution-diary breadcrumbs (`decision`, `observation`, `failure` entry
 types) are written at each branch — they surface in postcompact-restore
 for debugging.
-
-Execution-diary breadcrumbs (`decision`, `observation`, `failure` entry types)
-are written at each branch — they surface in postcompact-restore for debugging.
 
 ## CREATE_BLOCKER Protocol
 
@@ -873,40 +537,30 @@ Phase 4.1 does NOT fire guardrail checks on local/tooling errors: script
 validation rejections, file not found in world/ or agent dir, build/compile errors during
 code editing, or git failures.
 
-Full pseudocode (guardrail-check for infrastructure + testing contexts,
-error-alert cascade detection, severity classification, inline-fix attempt,
-fallback to CREATE_BLOCKER) lives in `core/config/execute-protocol-digest.md`
-under "Phase 4.1: Post-Execution Guardrails + Error Response". Load
-on-demand; the summary below captures the control flow.
+Full pseudocode lives in `core/config/execute-protocol-digest.md` under
+"Phase 4.1: Post-Execution Guardrails + Error Response"; the summary below
+captures the control flow.
 
 ```
 goal_succeeded = (result achieved verification.outcomes AND no errors/timeouts)
-involved_infrastructure = (goal.skill in agents/<agent>/infra-health.yaml skill_mapping
-                           OR goal.category in category_mapping)
-involved_testing = (goal.category contains "test" OR goal.title has word "test"/"testing")
-
-# Consultation: guardrail-check.sh --limit 25 per context (infrastructure
-# and/or testing). READ the rules (matched_count = total); never run an
-# action_hint (prose-picked, often a mutator). Rule violated, error alert or
-# failed health check: guardrail_found_issues = true.
-
-# Error check (error-response): ONE per goal, here, success or failure, if it deployed
-# or called a remote service; failure: sleep 45 first. `infra-health.sh error-check`;
-# an alert sets guardrail_found_issues.
+guardrail_found_issues = false
+Bash: post-exec-consult.sh --goal <id> --outcome <succeeded|failed> --anticipation [--remote-call] [--no-wait]
+# Works out involved_infrastructure (infra-health.yaml skill_mapping or
+# category_mapping) and involved_testing, runs guardrail-check.sh --context
+# <infrastructure|testing> --limit 25 --phase post-execution --type both for each,
+# and with --remote-call (it deployed or called a remote service) the goal's ONE
+# error check, `infra-health.sh error-check`, after 45 s on a failure.
+# READ the matched rules (matched_count = total); never run an action_hint.
+# A rule violated or an alert in error_check.output: guardrail_found_issues = true.
+# rc 3 = a check could not run: run the named one by hand.
 IF guardrail_found_issues OR (NOT goal_succeeded AND involved_infrastructure):
-    # 4.1a ERROR ALERTS: from that check.
-    # 4.1b CASCADE DETECTION: sort alerts by timestamp; earliest = root cause;
-    #      build cascade_report {root_cause, cascade_effects, agent_observed_symptom, chain_summary}.
-    # 4.1c SEVERITY: alerts present → "confirmed_infrastructure";
-    #      structured failure markers → "explicit_failure"; else "soft_failure" (no block).
-    # 4.1d TRY FIX INLINE: search tree/reasoning-bank/experience; ONE attempt, no loops.
-    #      Success → log + optional Investigate/Idea goals (via cognitive-primitives digest).
-    # 4.1e COULDN'T FIX → load-create-blocker-protocol.sh and invoke the protocol
+    # 4.1a ERROR ALERTS from that check; 4.1b CASCADE DETECTION: earliest = root
+    #      cause, cascade_report {root_cause, cascade_effects, agent_observed_symptom, chain_summary};
+    # 4.1c SEVERITY: confirmed_infrastructure | explicit_failure | soft_failure (no block);
+    # 4.1d TRY FIX INLINE, ONE attempt; 4.1e COULDN'T FIX → load-create-blocker-protocol.sh
     #      with diagnostic_context = {error_alerts count, cascade_chain, attempted_fix}.
-
-    # Exit paths (do NOT merge — different semantics):
-    #   NOT goal_succeeded: revert to status pending; continue (skip Phases 4.25-9).
-    #   goal_succeeded + guardrail issue: fall through to Phase 4.25+ (goal completes).
+    # Exit paths (do NOT merge): NOT goal_succeeded → status pending, continue (skip 4.25-9);
+    #   goal_succeeded + guardrail issue → fall through to Phase 4.25+.
 
 # SAFETY: Guardrail findings override routine classification.
 # Phase 4-post classified before guardrails ran — if guardrails found
@@ -915,21 +569,9 @@ IF guardrail_found_issues:
     outcome_class = "deep"  # guardrail issues → override to deep
 
 # ── Anticipation consumer (g-306-22 Phase C / design §4) — closes the Phase 3.96 loop ──
-# REUSES the error signal computed above (guardrail consultation + infra error alerts +
-# test failures) — NO new error-collection. No-op when no entry exists (Gate 2 flag was
-# off, or the goal was not deep), so it is dormant exactly when Phase 3.96 is.
-Bash: af_entry=$(bash core/scripts/anticipated-failures-read.sh {goal.id})   # record JSON, or "null"
-IF af_entry != "null" AND af_entry.outcome is null:
-    errors_observed = the actual error signatures from THIS execution's error-response
-                      path above (empty list when the goal ran clean)
-    FOR each anticipated mode in af_entry.anticipated:
-        HIT  if its `signal` matches an observed error (substring / LLM-judgment, NOT ==)
-        MISS otherwise
-    surprises     = observed errors matching NO anticipated mode
-    clean_success = (errors_observed is empty)
-    # anticipation_score is computed by Phase D (reflect-on-self §5), NOT here — emit 0.0.
-    Bash: echo '<outcome-json: executed_at, errors_observed[...], hits[af-N...], misses[af-N...], surprises[...], anticipation_score:0.0, clean_success>' | bash core/scripts/anticipated-failures-update.sh {goal.id}
-    Output: "Anticipation {goal.id}: {H} hit / {M} miss / {S} surprise"
+# No-op when no entry exists, so it is dormant exactly when Phase 3.96 is.
+IF the consult's anticipation.state == "open", or "unread" and anticipated-failures-read.sh {goal.id} prints a record with outcome null:
+    Read core/config/execute-branches/anticipatory-reflection.md § "Phase 4.1: anticipation consumer" and follow it.
 ```
 
 ## Phase 4.2: Post-Execution Domain Steps
@@ -984,26 +626,18 @@ skill_slug = <goal.skill stripped of "/" and params> OR "aspirations-execute"
 echo '<stdin-json>' | bash core/scripts/experience-archive-goal.sh \
   --goal {goal.id} --skill-slug {skill_slug} \
   --category {goal.category} --summary "<one-line summary>" \
-  --trace-file <trace-path>
+  --trace-file <trace-path> --set-wm-ref
 # <stdin-json> may include any subset of:
 #   verbatim_anchors [{key, content}], tree_nodes_related[],
 #   retrieval_audit{manifest_present, nodes_count, active_count, skipped_count,
 #     utilization_fired, influence}, enabled_by[] (filled by 4.27 — leave []
 #     here), reasoning_chain[], hypothesis_id, temporal_credit.
 # The wrapper moves <trace-path> to canonical
-# agents/<agent>/experience/exp-{goal.id}-{skill_slug}.md.
-
-# Pipe the LIST, not a dict re-naming the key. wm.py cmd_set ends in
-# `parent[key] = value` after resolve_slot(), so a dotted slot stores stdin
-# VERBATIM at that key: piping {"experience_refs":[...]} to the dotpath
-# ...active_context.experience_refs stored {"experience_refs":[...]} INSIDE
-# experience_refs, against the list schema at wm.py:154. That mattered because
-# Phase 9.5-exp's whole predicate is "empty, missing, or null" — a non-empty
-# dict is none of the three, so the experience gate returned PASS on a stale
-# ref from an unrelated goal (measured 3 days stale on box A, 11 days on box B).
-# The rule: pipe the value the dotpath NAMES. A dict goes to the PARENT path
-# (`wm-set.sh active_context`), never to the leaf that already names its key.
-echo '["exp-{goal.id}-{skill_slug}"]' | Bash: wm-set.sh active_context.experience_refs
+# agents/<agent>/experience/<stored id>.md, where the stored id is
+# exp-{goal.id}-{skill_slug}, date-suffixed by the endpoint on a re-run.
+# --set-wm-ref sets WM active_context.experience_refs to that stored id and
+# prints one line, not the record. rc 4: the record IS stored but the slot is
+# not; run the hand command stderr names, and do NOT add the record again.
 ```
 
 ## Phase 4.26: Context Utilization Feedback
@@ -1044,24 +678,18 @@ IF outcome_class != "routine" AND goal_succeeded:
     FOR EACH active item from retrieval_manifest that met structural helpfulness:
         item_source_goal = item.source_goal or item.source
         IF item_source_goal:
-            # RESOLVE the real record; never concatenate "exp-{id}" (g-115-4924).
-            # Why, census, consumer pairing: core/config/rationale/enabled-by-id-resolution.md
-            Bash: experience-read.sh --goal {item_source_goal}   # a LIST, always
-            enabler = record whose `created` most closely PRECEDES this execution
-            IF none: SKIP this item — a DOCUMENTED skip. Never write a constructed
-                id: an absent edge is visibly a gap, a dangling one reads as coverage.
-            goals_between = count goals completed between then and now
-            Bash: experience-update-field.sh exp-{goal.id}-* enabled_by \
-                '<append {experience_id: "{enabler.id}", relationship: "provided_foundation", temporal_distance: goals_between}>'
+            # Resolves the enabler record (never a constructed "exp-{id}", g-115-4924),
+            # counts the goals between, appends the edge once; a skip names its reason.
+            # Why: core/config/rationale/enabled-by-id-resolution.md
+            Bash: causal-enabler-link.sh --goal {goal.id} --source-goal {item_source_goal}
 ```
 
 ## Phase 4.28: Skill Co-Invocation Logging
 
 ```
-invoked_skills = [goal.skill stripped of "/" and params]
-Append any auxiliaries invoked during execution (decompose, tree, research-topic, etc.)
-IF len(invoked_skills) >= 2:
-    Bash: skill-relations.sh co-invoke --goal {goal.id} --skills {comma_separated}
+# goal.skill (minus "/" and params) + skills the gate logged since phase-4 start; logs at 2+.
+# Unlogged: a skill followed from context with no new Skill call.
+Bash: skill-coinvoke-goal.sh --goal {goal.id} --skill "{goal.skill}"
 ```
 
 ## Phase 4.5: Knowledge Reconciliation Check
@@ -1096,11 +724,11 @@ IF stop_pending:
 ### Reconciliation (runs when stop NOT pending)
 
 ```
-# Freshness prioritization: check most-retrieved nodes first
-# High-retrieval nodes have more impact if they're wrong
-Bash: experience-read.sh --most-retrieved 10
-high_retrieval_nodes = extract tree_nodes_related from top experiences
-Prioritize these nodes in the reconciliation scan below
+# Most-retrieved nodes first: more impact if wrong
+IF external_changes OR a hypothesis was CORRECTED:
+    Bash: high-retrieval-nodes.sh --top 10   # deduped tree_nodes_related
+    high_retrieval_nodes = its nodes, in order
+    Prioritize these nodes in the reconciliation scan below
 
 IF external_changes:  # Set by Phase 4.2 domain steps (concrete detection, not assumed)
     tree_nodes_used = primary_nodes read during intelligent retrieval (from Phase 4)
@@ -1123,96 +751,14 @@ ELIF goal resolved a hypothesis with outcome CORRECTED:
 
 ### Probe-Outcome Surprise Detection (E7)
 
-Runs IN ADDITION to the two branches above — they cover different signals.
-external_changes covers world-changing actions the agent performed. CORRECTED
-covers hypothesis outcomes. Probe-outcome surprise covers a third case:
-Phase 4's primary action invoked a canonical probe (any script that reads
-external system state — `infra-health.sh`, the agent's domain probes like
-`efs-ssh.sh`, `operator-api.sh`, `state-replay`, `aws-exec.sh`, etc.) and the
-probe output DIVERGES from documented expected values.
-
-Without this check, drift between a script's hardcoded defaults and the
-tree's documented values (the canonical drift class — rb-334 / guard-308 /
-rb-389) sits in the execution archive only and never reaches the tree. The
-next session re-discovers the same drift.
+Runs IN ADDITION to the two branches above, and only when Phase 4's primary action
+invoked a canonical probe (a script that reads external system state) whose output
+may diverge from the values the tree documents.
 
 ```
-1. Detect probe execution: did the result text contain canonical-probe
-   output? Look for command output blocks tagged with rc/exit codes,
-   structured JSON responses, or output prefixed with a script name from
-   `world/scripts/` or `core/scripts/`. Use judgment — this is LLM-driven
-   detection, not regex.
-
-   IF no probe was invoked this Phase 4: SKIP this sub-section entirely.
-
-2. For each probe identified:
-   a. What was probed? Short description (e.g., "service health endpoint",
-      "remote filesystem listing", "API response shape").
-   b. Find candidate documenting tree nodes:
-        Bash: bash core/scripts/tree-find-node.sh --text "<probe topic>" --top 3
-   c. For each candidate node, read briefly (front matter + Verified Values
-      section + Key Insights). Extract documented:
-        - Expected ports / URLs / endpoints
-        - Documented field names / schema shape
-        - Expected output format / sentinel values
-        - Documented error patterns
-
-3. Compute surprise per probe — pick the highest:
-     port/URL/endpoint mismatch  → surprise 8 (HIGH)
-     schema/field-shape divergence → surprise 7 (HIGH)
-     missing documented field    → surprise 6 (MEDIUM-HIGH)
-     silent empty output          → surprise 5 (MEDIUM — per rb-389,
-                                    silent failure is non-zero signal but
-                                    requires the two-probe rule before
-                                    high-conviction conclusion)
-     output matches documented   → surprise 0 (skip — no encoding needed)
-
-   IF max surprise < 6: SKIP — drift not significant enough to encode.
-
-4. File a knowledge_debt entry. node_key is the best-matching candidate
-   node from step 2c (NOT null — we have a concrete target):
-
-   echo '{
-     "node_key": "<best-matching node key>",
-     "reason": "probe-outcome-divergence: <probed thing> — <what diverged>",
-     "source_goal": "<goal.id>",
-     "priority": "HIGH",
-     "created": "<today ISO>",
-     "surprise_score": <integer 6-8>,
-     "probe_script": "<canonical probe name>",
-     "divergence_summary": "<one-line: documented X, observed Y>"
-   }' | bash core/scripts/wm-append.sh knowledge_debt
-
-5. Also queue an encoding observation in sensory_buffer so Phase 8's
-   encoding pipeline picks it up via the high_surprise replay priority.
-   Shape matches `core/config/memory-pipeline.yaml` `encoding_observation`
-   template. Surprise score normalized to 0-1 (divide step-3 score by 10):
-
-   echo '{
-     "source_goal": "<goal.id>",
-     "observation": "Probe drift detected: <divergence_summary>",
-     "encoding_score": 0.0,
-     "scores": {
-       "novelty": 0.7,
-       "outcome_impact": 0.6,
-       "surprise": <surprise_score/10>,
-       "goal_relevance": 0.5,
-       "repetition_strength": 0.2
-     },
-     "target_article": "<best-matching node file>",
-     "replay_priority": "high_surprise"
-   }' | bash core/scripts/wm-append.sh sensory_buffer
-
-6. Diary breadcrumb:
-   echo '{"entry_type":"observation","goal_id":"<goal.id>","content":"E7 probe-outcome surprise: <summary>"}' | bash core/scripts/execution-diary.sh append
-
-Fail-open: tree-find-node errors, wm-append errors, or empty candidate
-lists → log to execution-diary, do not block downstream phases. The
-debt-and-observation queue is a best-effort signal; missing one drift
-detection is recoverable, blocking the loop is not.
+IF no probe was invoked this Phase 4: SKIP this sub-section entirely.
+ELSE: Read core/config/execute-branches/probe-outcome-surprise.md and follow it.
 ```
-
-Rationale (WHY HIGH priority and dual-write to both knowledge_debt and sensory_buffer): `core/config/rationale/aspirations-execute.md`
 
 ### Phase 4.6: Post Findings to Board
 
@@ -1238,9 +784,6 @@ Rationale (WHY advisory posture not hard-block, and origin incident): `core/conf
 
 ```
 # Skip for routine outcomes — rule scope is deep code closures only.
-# The script accepts --outcome-class and short-circuits internally on
-# routine, but emit the conditional here so the intent is visible in
-# pseudocode and the diary breadcrumb is consistent across goals.
 IF outcome_class != "routine":
     Bash: bash core/scripts/full-suite-recommender.sh <goal.id> --outcome-class <outcome_class>
     # Banner names recommended invocations per detected file category.
@@ -1248,41 +791,16 @@ IF outcome_class != "routine":
     # if "all tests pass" is going to appear in the verify narrative.
     # Skip only if the changes are clearly non-behavioral (pure narrative
     # in a SKILL.md, rule wording without companion script wiring, etc).
-ELSE:
-    # Quiet skip — the script self-skips on routine; no banner emitted.
-    Pass
 ```
-
-Companion rule: `.claude/rules/run-full-suite-after-deep-code.md` defines
-what "full-suite" means per code area (Mind: `python -m pytest
-core/scripts/tests -q`; product Java: `./gradlew test --no-daemon`;
-product Node: `npm test`).
-
-Cross-reference: `world/conventions/post-execution.md` Step 2.b.1 ALSO
-mandates the product-repo full-suite as a pre-push build gate — but
-that fires AFTER commit, when Phase 5 already claimed "all tests pass."
-This Phase-4.7 advisory fires BEFORE Phase 5, closing the window where
-false claims would land in the verify narrative.
 
 ## Batched Execution
 
-Batched execution (RARE — only when batch_mode is true).
-Default is single-goal. Batch only fires for trivially small second goals.
-Sequential batch execution (non-delegated path).
-When using agent delegation, parallel dispatch is handled in Phase 2.6.
-Each batched goal MUST complete full Phase 5-8 before the next starts.
+Batched execution is RARE: it runs only when `batch_mode` is true. Default is single-goal.
 
 ```
 IF batch_mode AND more goals in batch:
-    Execute next goal in batch (reuse retrieval context, skip Phase 2)
-    Classify outcome_class for batched goal (same Phase 4-post rules)
-    MANDATORY per-goal phases (in order, gated by outcome_class):
-    - Phase 5: Verify completion (always runs)
-    - Phase 6: Spark check (SKIP if routine)
-    - Phase 7: Aspiration-level check (always runs)
-    - Phase 8: State Update Protocol — full steps with immediate tree encoding if deep,
-      Steps 1-4 + abbreviated Step 7 if routine
-    Complete ALL phases for this goal before starting the next batched goal.
+    Read core/config/execute-branches/batched-execution.md and follow it
+    (each batched goal completes full Phase 5-8 before the next starts).
 Bash: echo "aspirations-execute phase documented"
 ```
 

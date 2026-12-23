@@ -69,7 +69,7 @@ THE `end` HERE IS `--keep-state`, AND THE FLAG IS THE WHOLE POINT (g-115-9009).
 Writing the stamp and CLOSING the metering window are two different acts, and
 this script must do only the first. The meter `start` above opens the window;
 the 23 deferrable `meter check` calls that consult it live in
-aspirations-precheck-digest.md and execute in the LLM's own turns, AFTER this
+aspirations-precheck-digest*.md and execute in the LLM's own turns, AFTER this
 function has returned. A bare `end` unlinks the state file, so before this flag
 existed every one of those checks hit the no-state-file fail-open and returned
 `run` regardless of zone -- the meter's only remaining drop path, inert.
@@ -119,6 +119,14 @@ mechanism holding (one candidate off cooldown, a digest now due) is an ordinary 
 class excludes, and when to re-measure it: core/config/rationale/iteration-open-ledger.md
 section "The HOLDING class".
 
+STEP 7 (item 368) IS THE PHASE-0 START MARKER. `--phase-marker` writes the loop's
+`phase_start phase-0-precheck` diary row as this run's first act, through
+execution-diary.py's own writer in this process, so the row is the one
+`execution-diary.sh phase-start phase-0-precheck` writes. Only the loop digest's
+Phase 0-1 call passes the flag; the precheck skill's own call does not. A re-run in
+the same iteration finds the start still open and writes none, and a write that fails
+is printed (PHASE MARKER line, `phase_marker` key), never skipped in silence.
+
 Output (guard-424 fail-loud-on-stderr; guard-614 structured on every exit path):
   default -- a per-STAGE rc table first (so a stage that did not run is visible),
              then FINDINGS ONLY, then selection candidates, then the verdict
@@ -126,14 +134,14 @@ Output (guard-424 fail-loud-on-stderr; guard-614 structured on every exit path):
              then the imperative:
       [iteration-open] NEXT ACTION REQUIRED: ...
   --json  -- {checked_at, mode, status, completeness, stages, findings, blind,
-              coverage, candidates, ledger, precheck_skill?, error?}
+              coverage, candidates, ledger, precheck_skill?, phase_marker?, error?}
 
 Fail-open throughout: every stage is independently timed and trapped, a timeout
 renders as rc=124 in the table, and the script exits 0 even when a stage dies. It
 must never block the loop entry -- an entry gate that can refuse entry is worse
 than the drift it corrects.
 
-Invocation: `bash core/scripts/iteration-open.sh [--apply] [--json] [--dry-run]`.
+Invocation: `bash core/scripts/iteration-open.sh [--apply] [--phase-marker] [--json] [--dry-run]`.
 
 Read-only side mode (g-378-16816): `py -3 core/scripts/iteration-open.py --medium-rows` prints the
 medium-tier rows of the budget meter's state, the run start first, and runs no stage. Run it on
@@ -404,6 +412,7 @@ STAGES = (
             "embedded-python-audit", "tree-adjudication-scan", "displaced-id-audit",
             "repo-hygiene-sweep", "stalled-goal-ratchet", "domain-term-ratchet",
             "domain-leak-marker-ratchet", "domain-leak-hostname-ratchet",
+            "override-text-goal-id-check",
         ),
         # No spelled-out count, for the reason the medium note above gives.
         "note": "the deferrable-tier lanes (reducer-side, self-bounded)",
@@ -431,6 +440,81 @@ STAGES = (
 
 def _now_iso() -> str:
     return _dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
+
+
+# --- the phase-0 start marker (item 368) ---------------------------------------
+_PHASE0 = "phase-0-precheck"
+# A start younger than this that is still the diary's newest phase marker is this
+# iteration's own: the wrapper's documented remedy for a run the harness backgrounded
+# is a second run, and that must not write a second start. An older one is left from
+# an entry that died, and a fresh start keeps the wedge and stall detectors (65 and 60
+# minutes) reading this entry's age, not that one's.
+_PHASE0_REOPEN_S = 15 * 60
+_DIARY_TAIL_BYTES = 65536
+
+
+def _load_diary():
+    """execution-diary.py as a module, so its writer runs here without a process."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "execution_diary_writer", SCRIPT_DIR / "execution-diary.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _phase0_open_at(diary_path, now=None):
+    """The timestamp of a goal-less phase-0 start that is the diary's newest phase
+    marker and younger than _PHASE0_REOPEN_S, else None. Reads the tail only; a tail
+    it cannot read is None, so the start is written (a duplicate, never a miss)."""
+    try:
+        with open(diary_path, "rb") as f:
+            f.seek(0, 2)
+            size = f.tell()
+            f.seek(max(0, size - _DIARY_TAIL_BYTES))
+            lines = f.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return None
+    if size > _DIARY_TAIL_BYTES:
+        lines = lines[1:]  # the first line of a cut tail may be partial
+    for line in reversed(lines):
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict) or row.get("entry_type") not in ("phase_start", "phase_end"):
+            continue
+        if (row["entry_type"] != "phase_start" or row.get("phase") != _PHASE0
+                or row.get("goal_id")):
+            return None
+        try:
+            age = ((now or _dt.datetime.now())
+                   - _dt.datetime.fromisoformat(str(row.get("timestamp")))).total_seconds()
+        except (TypeError, ValueError):
+            return None
+        return row["timestamp"] if 0 <= age < _PHASE0_REOPEN_S else None
+    return None
+
+
+def _phase_marker(diary=None, now=None):
+    """Write the phase-0 start marker once per iteration. Never raises.
+
+    Returns {"status": written|already-open|observer|failed, ...}. A failure prints
+    one stderr crumb here and a PHASE MARKER line in the report."""
+    try:
+        mod = diary or _load_diary()
+        open_at = _phase0_open_at(mod.DIARY_PATH, now)
+        if open_at:
+            return {"status": "already-open", "at": open_at}
+        entry = mod.write_phase_marker("phase_start", _PHASE0)
+        if entry is None:
+            return {"status": "observer"}
+        return {"status": "written", "at": entry["timestamp"]}
+    except Exception as exc:
+        err = "%s: %s" % (type(exc).__name__, str(exc)[:160])
+        _crumb("phase-0-precheck start marker NOT written (%s)" % err)
+        return {"status": "failed", "error": err}
 
 
 def parse_tier_table(md_path=None):
@@ -568,6 +652,155 @@ def _meter_state_path():
     from _paths import AGENT_DIR
 
     return Path(AGENT_DIR) / "session" / "precheck-budget-state.json" if AGENT_DIR else None
+
+
+# --- the per-entry stage/lane wall ring () --------------------------
+# WHY THIS EXISTS. The per-iteration stage and lane walls of the precheck batteries
+# were persisted NOWHERE: the saved entry report (iteration-open.sh _REPORT) and the
+# meter state each held ONLY the newest iteration, so a cap-margin reading was a race
+# for the newest file, not a read. One whole entry was measured at 325.4 s of stage
+# walls on a peer box with no other per-entry file to compare against. This ring is the
+# bounded per-entry history that makes a margin-trend check possible.
+#
+# THE BOUND IS STATED HERE, NOT IMPLICIT (outcome 3). RING_MAX_ROWS is the bound the
+# writer enforces: after each append the file is rewritten keeping only the newest
+# RING_MAX_ROWS rows, so it never grows past it. A reader can trust the count.
+RING_MAX_ROWS = 200
+
+
+def _ring_path():
+    """$AGENT_DIR/session/precheck-stage-wall-ring.jsonl, honouring the MIND_AGENT_DIR
+    test seam exactly as _meter_state_path does. None when no agent dir is bound, so a
+    test or an unbound run simply writes no ring (fail-open, never a stray file)."""
+    import os
+
+    override = (os.environ.get("MIND_AGENT_DIR") or "").strip()
+    if override:
+        return Path(override) / "session" / "precheck-stage-wall-ring.jsonl"
+    from _paths import AGENT_DIR
+
+    return Path(AGENT_DIR) / "session" / "precheck-stage-wall-ring.jsonl" if AGENT_DIR else None
+
+
+def _ring_lane_wall(report, run_start_ms):
+    """The per-lane wall for this entry, and where it came from.
+
+    PRIMARY source is the meter's admission stamps: the sweeps rows the budget meter
+    wrote during THIS run carry elapsed_ms (the wall each lane's admission recorded),
+    and the precheck-end summary's total_elapsed_ms is the lane's own wall. Both are
+    read from the meter state, which this run just wrote.
+
+    FALLBACK (a worker Body, where _meter refuses to write the agent-wide state): the
+    stage table's elapsed_ms sum is the wall this entry actually spent. Recorded with
+    its source so a reader never mistakes a stage-sum for a meter wall (guard-4093:
+    a source that says "not measured" is never a zero)."""
+    import os
+
+    state_path = _meter_state_path()
+    if state_path is not None:
+        try:
+            state = json.loads(Path(state_path).read_text(encoding="utf-8"))
+            if not state.get("disabled"):
+                sweeps = [r for r in state.get("sweeps") or [] if isinstance(r, dict)]
+                # Admission stamps: elapsed_ms on the run/drop decision rows of THIS run.
+                admitted = [int(r["elapsed_ms"]) for r in sweeps
+                            if r.get("decision") in ("run", "drop")
+                            and r.get("elapsed_ms") is not None]
+                if admitted:
+                    return {
+                        "lane_wall_ms": max(admitted),
+                        "lane_wall_source": "meter-admission-stamps",
+                        "lane_admissions": len(admitted),
+                    }
+        except Exception:
+            pass  # fall through to the stage sum; an unread state is not "no wall"
+    stage_ms = [int(s["elapsed_ms"]) for s in report.get("stages", [])
+                if s.get("elapsed_ms") is not None]
+    if stage_ms:
+        return {
+            "lane_wall_ms": sum(stage_ms),
+            "lane_wall_source": "stage-elapsed-sum",
+            "lane_admissions": None,
+        }
+    return {"lane_wall_ms": None, "lane_wall_source": "not-measured",
+            "lane_admissions": None}
+
+
+def _ring_cleared_count():
+    """The defer-recheck lane's cleared count, read from the newest run_summary row of
+    its metrics log (the lane's own wall metric, which now also carries wall_s). None
+    when the log is absent, unreadable, or holds no run_summary -- a count that was not
+    measured is null, never zero (guard-4093)."""
+    try:
+        from _paths import WORLD_DIR
+    except Exception:
+        return None
+    metrics = Path(WORLD_DIR) / "precondition-defer-recheck-metrics.jsonl" \
+        if WORLD_DIR else None
+    if metrics is None or not metrics.exists():
+        return None
+    try:
+        last = None
+        for line in metrics.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+            except Exception:
+                continue
+            if isinstance(rec, dict) and rec.get("type") == "run_summary":
+                last = rec
+        if last is None:
+            return None
+        return last.get("cleared")
+    except Exception:
+        return None
+
+
+def _append_ring_row(report):
+    """Append ONE bounded ring row for this iteration-open entry and keep the file at
+    or under RING_MAX_ROWS. Fail-open: a ring write failure is printed on stderr and
+    never aborts the entry (the entry is the product; the ring is the history)."""
+    import os
+
+    path = _ring_path()
+    if path is None:
+        return
+    wall = _ring_lane_wall(report, None)
+    row = {
+        "checked_at": report.get("checked_at"),
+        "mode": report.get("mode"),
+        "stages": [{"key": s.get("key"), "rc": s.get("rc"),
+                    "elapsed_ms": s.get("elapsed_ms")}
+                   for s in report.get("stages", [])],
+        "lane_wall_ms": wall["lane_wall_ms"],
+        "lane_wall_source": wall["lane_wall_source"],
+        "lane_admissions": wall["lane_admissions"],
+        "cleared": _ring_cleared_count(),
+        "bound": RING_MAX_ROWS,
+    }
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        rows = []
+        if path.exists():
+            for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rows.append(json.loads(line))
+                except Exception:
+                    continue  # a corrupt row is dropped, not fatal
+        rows.append(row)
+        rows = rows[-RING_MAX_ROWS:]  # THE BOUND: never grow past RING_MAX_ROWS
+        tmp = path.with_suffix(".jsonl.tmp")
+        tmp.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows),
+                       encoding="utf-8")
+        os.replace(tmp, path)  # atomic rewrite
+    except Exception as exc:
+        print("[iteration-open] WARN: stage/lane wall ring append failed: %s"
+              % (type(exc).__name__), file=sys.stderr)
 
 
 def medium_lane_split(state, lanes):
@@ -983,6 +1216,16 @@ def _emit(report, as_json):
               % (cov.get("wired_count", 0), cov.get("table_rows", 0),
                  cov.get("stage", ""), cov.get("not_yet_wired_count", 0)))
 
+    pm = report.get("phase_marker") or {}
+    if pm.get("status") == "failed":
+        print("PHASE MARKER: the %s start was NOT written (%s). Write it: bash "
+              "core/scripts/execution-diary.sh phase-start %s" % (_PHASE0, pm.get("error"), _PHASE0))
+    elif pm.get("status") == "already-open":
+        print("PHASE MARKER: the %s start of %s is still open; not written again."
+              % (_PHASE0, pm.get("at")))
+    elif pm.get("status") == "observer":
+        print("PHASE MARKER: not written -- this session is an observer beside the runner.")
+
     met = report.get("meter") or {}
     if met.get("start") == "skipped-worker-body":
         print("METER: stamps SKIPPED — worker Body. The state file is agent-wide "
@@ -1347,8 +1590,9 @@ def _selection(runner):
     }
 
 
-def run(as_json=False, apply=False, runner=None, md_path=None) -> int:
-    """Run every wired stage under the meter; report rc table, findings, candidates."""
+def run(as_json=False, apply=False, runner=None, md_path=None, marker=None) -> int:
+    """Run every wired stage under the meter; report rc table, findings, candidates.
+    `marker` is the result of _phase_marker() when --phase-marker wrote it first."""
     runner = runner or _run_bash
     report = {
         "checked_at": _now_iso(),
@@ -1358,6 +1602,8 @@ def run(as_json=False, apply=False, runner=None, md_path=None) -> int:
         "blind": [],
         "held": [],
     }
+    if marker is not None:
+        report["phase_marker"] = marker
     errors = []
 
     try:
@@ -1468,13 +1714,19 @@ def run(as_json=False, apply=False, runner=None, md_path=None) -> int:
     # --keep-state (): write the precheck-end SUMMARY stamp here --
     # precheck-gap-check reads it and start-without-end is the abbreviated-
     # precheck signature -- but do NOT unlink the state file. The 23 deferrable
-    # `meter check` calls in aspirations-precheck-digest.md run AFTER this
+    # `meter check` calls in aspirations-precheck-digest*.md run AFTER this
     # function returns, in the LLM's own turns; closing the window here made
     # every one of them hit the no-state-file fail-open, so no sweep could ever
     # drop no matter what the zone was (guard-2832: zone=fresh on 92/92
     # precheck-end records). The precheck SKILL.md's closing `end` (Phase 2,
     # bare, no flag) does the real unlink.
     report["meter"]["end"] = _meter("end", runner, "--keep-state")
+
+    # : persist THIS entry's stage/lane walls to the bounded ring so a
+    # cap-margin reading is a read and not a race for the newest file. Written after
+    # the meter end stamp (so the admission stamps this entry produced are on disk)
+    # and before _emit (so the ring never clobbers a stranding note the emit carries).
+    _append_ring_row(report)
 
     # guard-4093: two ORTHOGONAL fields, never collapsed. ANY blind -> partial.
     report["completeness"] = "partial" if report["blind"] else "complete"
@@ -1631,6 +1883,10 @@ def main() -> int:
                    help="print the medium-tier rows of the budget meter's state, the run start "
                         "first, and nothing else (g-378-16816). Read-only; run it on this "
                         "script, not on the wrapper.")
+    p.add_argument("--phase-marker", action="store_true",
+                   help="write the loop's phase_start phase-0-precheck diary row first, once "
+                        "per iteration (item 368). The entry run only: --dry-run, --dispose "
+                        "and --medium-rows write none.")
     args = p.parse_args()
 
     if args.dispose:
@@ -1639,8 +1895,9 @@ def main() -> int:
         return medium_rows_cli()
     if args.dry_run:
         return dry_run(as_json=args.json, md_path=args.tier_table)
+    marker = _phase_marker() if args.phase_marker else None
     try:
-        return run(as_json=args.json, apply=args.apply, md_path=args.tier_table)
+        return run(as_json=args.json, apply=args.apply, md_path=args.tier_table, marker=marker)
     except Exception as exc:  # fail-open: loop entry must never be blocked
         rep = {
             "checked_at": _now_iso(), "mode": "apply" if args.apply else "dry_run",
@@ -1648,6 +1905,8 @@ def main() -> int:
             "candidates": None, "completeness": "partial", "status": "clean",
             "error": f"iteration_open_failed: {exc}",
         }
+        if marker is not None:
+            rep["phase_marker"] = marker
         _emit(rep, args.json)
         return 0
 

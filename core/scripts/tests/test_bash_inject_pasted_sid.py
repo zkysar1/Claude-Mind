@@ -24,11 +24,11 @@ _spec.loader.exec_module(hook)
 SID = "e1c6ddf7a0b1c2d3e4f5a6b7c8d9e0f1"            # the 32-hex shape of a worker Body's session id
 TYPO = SID[:-1] + "2"                               # the measured shape: wrong in the last character only
 UUID = "8913fdff-ddee-4554-b289-c3714f63c0de"       # the shape of an interactive session's id
-WM = "/opt/ayoai-mind/agents/alpha/sessions/{}/working-memory.yaml"
+WM = "/opt/acme-mind/agents/alpha/sessions/{}/working-memory.yaml"
 
 
 def prefix(sid_in_sid=SID, sid_in_wm=SID):
-    return (f'export PATH="/opt/ayoai-mind/core/scripts/.python-shim:$PATH"; export MIND_AGENT=alpha; '
+    return (f'export PATH="/opt/acme-mind/core/scripts/.python-shim:$PATH"; export MIND_AGENT=alpha; '
             f'export BODY_WM_PATH="{WM.format(sid_in_wm)}"; export BODY_ROLE=worker; export MIND_SID={sid_in_sid};')
 
 
@@ -63,7 +63,7 @@ LEFT_ALONE = [
     ("an empty value", "export MIND_SID=; ls", SID),
     ("a value that is not session-shaped", "export MIND_SID=test-sid-1; ls", SID),
     ("another session named later in the command, not at its head", f"ls; export MIND_SID={TYPO}; ls", SID),
-    ("another session named after cd, not at its head", f"cd /opt/ayoai-mind && export MIND_SID={TYPO}; ls", SID),
+    ("another session named after cd, not at its head", f"cd /opt/acme-mind && export MIND_SID={TYPO}; ls", SID),
     ("another session inside a quoted argument", f"echo \"export MIND_SID={TYPO};\"", SID),
     ("a grep for the export", "grep -c 'export MIND_SID=' core/scripts/bash-agent-inject.py", SID),
     ("a per-statement assignment, not an export", f"MIND_SID={TYPO} bash x.sh", SID),

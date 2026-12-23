@@ -72,6 +72,7 @@ if str(SCRIPT_DIR) not in sys.path:
 # must agree with the thing doing the suppressing. gates/defer_classifier.py is
 # the declared SSOT for the prefix list; a fourth copy here would drift.
 from gates.defer_classifier import is_narrative_defer as _is_narrative_defer  # noqa: E402
+import _lane_routing as _lr  # noqa: E402  shared breadcrumb + cooldown (item 329)
 
 
 def _load_population():
@@ -363,6 +364,19 @@ def run_control():
 BASELINE_2026_08_18 = {"population": 167, "suppressed": 150, "locus_naming": 93}
 
 
+def _owner(r):
+    """The lane a row is in: its claim, else the private queue it sits in, else
+    intended_agent; None when claimable by anyone."""
+    return _lr.owner_of_goal(r, None if r.get("agent") == "world" else r.get("agent"))
+
+
+def _describe(c, lane):
+    return ("Locus sweep (0.5b.18): [%s] names a locus this box satisfies (%s, %s) "
+            "— routing to lane %s: read the row before acting; a candidate is a row "
+            "to read, not work to claim. Detective-only: no goal was mutated. %s"
+            % (c.get("goal_id"), c.get("band"), c.get("why"), lane, c.get("title") or ""))
+
+
 def sweep(profile=None):
     profile = profile or box_profile()
     recs = _load_population()
@@ -390,6 +404,8 @@ def sweep(profile=None):
         row = {
             "goal_id": r.get("goal_id"),
             "agent": r.get("agent") or "world",
+            "claimed_by": r.get("claimed_by"),
+            "intended_agent": r.get("intended_agent"),
             "title": r.get("title"),
             "defer_reason": " ".join(text.split()),
             "band": classify(text),
@@ -430,7 +446,8 @@ def sweep(profile=None):
             "profile": profile,
             "counts": {k: len(v) for k, v in here.items()},
             "candidates": [{"goal_id": r["goal_id"], "agent": r["agent"], "band": r["band"],
-                            "why": r["here_why"], "title": r["title"]}
+                            "why": r["here_why"], "title": r["title"],
+                            "owner": _owner(r)}
                            for r in here["candidate"]],
             "meaning": {
                 "candidate": ("a locus token here names something this box satisfies "
@@ -548,6 +565,7 @@ def main(argv=None):
     # summary fields, so shipping bands by default would push ~200 KB into loop
     # context per iteration to deliver ~2.7 KB of answer. Opt-in, not default —
     # the same shape as guardrails-read --summary vs --active.
+    _lr.add_arguments(ap)
     ap.add_argument("--full", action="store_true",
                     help="include every row's band membership in --output json "
                          "(large: ~200 KB). Default json is summary-only.")
@@ -565,6 +583,13 @@ def main(argv=None):
             return 2
 
     res = sweep(box_profile(hostname=args.box, platform=args.platform))
+    if args.post_routing:
+        res.update(_lr.route_hits(
+            res["this_box"]["candidates"], lane="locus",
+            owner_of=lambda c: c.get("owner"), describe=_describe,
+            cooldown_hours=args.cooldown_hours, post=True,
+            board_log_path=args.board_routing_log, no_board=args.no_board,
+            who="locus-sweep"))
 
     if args.band:
         if args.band not in res["bands"]:
@@ -577,6 +602,8 @@ def main(argv=None):
 
     if args.output == "markdown":
         print(render_markdown(res))
+        if args.post_routing:
+            print(f"- {_lr.summary(res)}")
     else:
         if not args.full:
             res = {k: v for k, v in res.items() if k != "bands"}

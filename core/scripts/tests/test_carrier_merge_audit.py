@@ -300,6 +300,114 @@ def test_multiple_stale_copies_are_all_named_and_capped():
     assert "r1[fa]" in samples and "r2[fb]" in samples and "r3[fc]" in samples, samples
 
 
+# ------------------------------------- lifecycle clears are not stale copies ()
+# The stale-copy check above reads a tip that only nulls or drops keys as an old copy
+# of the record. Two ordinary writes produce exactly that shape on purpose and must
+# not hold the drain: a claim released without a recency stamp (the merge layer's
+# terminal-status clear, coordination_merge._merge_goal), and the terminal normalizer
+# (aspirations._normalize_terminal_goal), which nulls a closed goal's defer and
+# blocker fields at EVERY write, whatever goal that write was for.
+def _goal_line(*goals):
+    return {"id": "asp-1", "goals": list(goals)}
+
+
+def test_a_claim_release_alone_clears():
+    """A closed goal still carrying its claim triple on main; the Body's write
+    released it and changed nothing else. That is the claim lifecycle, not an
+    old copy: it must clear as delivered."""
+    claimed = {"id": "g-1", "status": "completed", "claimed_by": "alpha",
+               "claimed_at": "2026-12-17T10:00:00", "claimed_by_sid": "s-1"}
+    released = {"id": "g-1", "status": "completed"}
+    base = pre = jl(_goal_line(claimed))
+    tip = merged = jl(_goal_line(released))
+    rep = run_audit(pre, tip, merged, base)
+    assert rep["verdict"] == "CLEARS", rep
+    assert rep["changed"]["delivered"] == 1, rep
+    assert "stale_copy" not in rep["changed"]["content"], rep
+
+
+def test_the_terminal_normalizer_on_an_ordinary_write_clears():
+    """The Body claimed g-2, an ordinary write. The store write ran the terminal
+    normalizer, which nulled the defer and blocker fields main's copy of the
+    closed g-1 still carried, without stamping g-1. g-1 must not read as a stale
+    copy, and the run must clear."""
+    g1_main = {"id": "g-1", "status": "completed", "defer_reason": "waiting on x",
+               "defer_reason_set_at": "2026-12-01T00:00:00", "deferred_until": "2026-12-02",
+               "blocker_ref": "b-1", "blocked_since": "2026-12-01T00:00:00"}
+    g1_tip = dict(g1_main, defer_reason=None, defer_reason_set_at=None,
+                  deferred_until=None, blocker_ref=None, blocked_since=None)
+    g2 = {"id": "g-2", "status": "pending"}
+    g2_tip = dict(g2, status="in-progress", last_modified="2026-12-18T09:00:00")
+    base = pre = jl(_goal_line(g1_main, g2))
+    tip = merged = jl(_goal_line(g1_tip, g2_tip))
+    rep = run_audit(pre, tip, merged, base)
+    assert rep["verdict"] == "CLEARS", rep
+    assert rep["changed"]["delivered"] == 2, rep
+    assert "stale_copy" not in rep["changed"]["content"], rep
+
+
+def test_a_lifecycle_clear_beside_a_real_drop_is_still_a_stale_copy():
+    """CONTROL: the exemption covers the lifecycle keys only. A tip that also
+    drops a key main added (the g-306-760 shape) is still a stale copy, and the
+    sample names the key that matters, not the released claim."""
+    base = pre = jl(rec(1, v=0, status="completed", claimed_by="alpha", spark_answers={"q": "a"}))
+    tip = merged = jl(rec(1, v=0, status="completed"))
+    rep = run_audit(pre, tip, merged, base)
+    assert rep["verdict"] == "NOT CLEARED", rep
+    assert rep["changed"]["content"] == {"stale_copy": 1}, rep
+    assert rep["samples"]["stale_copy"] == ["r1[spark_answers]"], rep
+
+
+def test_an_old_copy_cannot_wipe_a_live_claim_on_an_open_goal():
+    """CONTROL: the exemption is for closed goals only. On an open goal the claim
+    is live work; a tip that only drops it is an old copy from before the claim,
+    and main holds the drain on it today. It must stay a stale copy."""
+    claimed = {"id": "g-1", "status": "in-progress", "claimed_by": "alpha",
+               "claimed_at": "2026-12-17T10:00:00", "claimed_by_sid": "s-1"}
+    old = {"id": "g-1", "status": "in-progress"}
+    base = pre = jl(_goal_line(claimed))
+    tip = merged = jl(_goal_line(old))
+    rep = run_audit(pre, tip, merged, base)
+    assert rep["verdict"] == "NOT CLEARED", rep
+    assert rep["changed"]["content"].get("stale_copy") == 1, rep
+
+
+def test_an_old_copy_cannot_wipe_a_human_hold_on_an_open_goal():
+    """CONTROL: a human hold on an open goal (defer_reason and blocker_ref) is not
+    something the closed-goal normalizer touches. A tip that nulls it is an old
+    copy, and it must stay a stale copy."""
+    held = {"id": "g-1", "status": "pending",
+            "defer_reason": "human_blocked: owner approval", "defer_reason_set_at": "2026-12-17T10:00:00",
+            "blocker_ref": "b-1", "blocked_since": "2026-12-17T10:00:00"}
+    old = dict(held, defer_reason=None, defer_reason_set_at=None,
+               blocker_ref=None, blocked_since=None)
+    base = pre = jl(_goal_line(held))
+    tip = merged = jl(_goal_line(old))
+    rep = run_audit(pre, tip, merged, base)
+    assert rep["verdict"] == "NOT CLEARED", rep
+    assert rep["changed"]["content"].get("stale_copy") == 1, rep
+
+
+def test_the_exempt_keys_cover_what_the_normalizer_and_release_clear():
+    """Drift guard: the exempt set is a mirror of two writers in other files. Run
+    the real normalizer, and read the claim triple the merge layer pops, so a new
+    field either writer starts clearing fails here instead of in a live drain."""
+    import aspirations
+    goal = {"id": "g-1", "status": "completed", "completed_at": "2026-12-01T00:00:00",
+            "defer_reason": "x", "defer_reason_set_at": "t", "deferred_until": "t",
+            "blocker_ref": "b", "blocked_since": "t", "blocked_by": ["g-0"]}
+    before = dict(goal)
+    aspirations._normalize_terminal_goal(goal)
+    nulled = {k for k in before if goal.get(k) is None and before[k] is not None}
+    assert nulled, "the normalizer cleared nothing: the fixture no longer exercises it"
+    assert nulled <= cma.LIFECYCLE_CLEAR_KEYS, nulled - cma.LIFECYCLE_CLEAR_KEYS
+    src = (SCRIPTS / "coordination_merge.py").read_text(encoding="utf-8")
+    popped = set(re.findall(r'out\.pop\("(claimed_[a-z_]+)", None\)', src))
+    assert popped == {"claimed_by", "claimed_at", "claimed_by_sid"}, popped
+    assert popped <= cma.LIFECYCLE_CLEAR_KEYS
+    assert cma.CLOSED_GOAL_STATUSES == set(aspirations.TERMINAL_GOAL_STATUSES)
+
+
 # ---------------------------------------------------------------------- keying
 def test_records_without_an_id_are_keyed_by_canonical_json():
     """A re-serialised record is the same record; an edited one is a died + invented."""

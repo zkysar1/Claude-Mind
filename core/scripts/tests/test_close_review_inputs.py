@@ -180,7 +180,31 @@ def test_a_merge_reads_unknown_rather_than_its_second_parents_cherry_line(
     lines = _git(repo, "cherry", "origin/main", merge, f"{merge}^").splitlines()
     assert len(lines) == 1 and lines[0].startswith("- ") and merge not in lines[0], lines
     _rc, out, _src, _art = _run(box, monkeypatch, capsys, _goal(), args=("--no-fetch",))
-    assert "patch-equivalent-on-target=unknown |" in _commit_lines(out)[merge[:12]]
+    line = _commit_lines(out)[merge[:12]]
+    assert "patch-equivalent-on-target=unknown " in line and "content-on-target=unknown " in line
+
+
+def test_content_and_closer_head_checks_follow_a_cherry_no(box, monkeypatch, capsys):
+    """A carry that merged or adjusted a hunk matches no single commit on the target, so
+    after a cherry "no" the added lines are looked for on the target by content (guard-4009),
+    and whether this clone's HEAD has the commit, which the close's push phase sends."""
+    repo, s = box["reviewer"], box["shas"]
+    _git(repo, "checkout", "-q", "-b", "adj", s["base"])
+    adjusted = _commit(repo, "adj.txt", "alpha line\nbeta line\n", f"feat({GOAL}): adjusted later")
+    half = _commit(repo, "part.txt", "gamma line\ndelta line\n", f"feat({GOAL}): half carried")
+    _git(repo, "checkout", "-q", "main")
+    _commit(repo, "adj.txt", "alpha line\nbeta line\nextra\n", "chore: carry with an adjusted hunk")
+    _commit(repo, "part.txt", "gamma line\n", "chore: carry half")
+    _git(repo, "push", "-q", "origin", "main")
+    on_head = _commit(repo, "head.txt", "head line\n", f"feat({GOAL}): on this clone's HEAD")
+    _rc, out, _src, _art = _run(box, monkeypatch, capsys, _goal())
+    lines = _commit_lines(out)
+    assert "patch-equivalent-on-target=no content-on-target=present on-closer-head=no" in lines[adjusted[:12]]
+    assert "content-on-target=partial:1/2 on-closer-head=no" in lines[half[:12]]
+    assert "content-on-target=absent on-closer-head=yes" in lines[on_head[:12]]
+    assert "content-on-target=absent on-closer-head=no" in lines[s["worker"][:12]]
+    assert "content-on-target" not in lines[s["carried"][:12]]  # cherry already said yes
+    assert "  landing path: " in out
 
 
 def test_a_separator_byte_in_a_message_neither_drops_nor_demotes_a_commit(
@@ -525,7 +549,6 @@ def test_a_timeout_timer_firing_after_git_exits_does_not_fail_the_read(box, monk
 # artifact for named entities, so a label that carried the typed path put the id's hex groups
 # into a verdict filed in the world store ().
 import _paths  # noqa: E402
-from goal_close_risk_tier import named_entities  # noqa: E402
 
 LEAK_SID = "a1b2c3d4-e5f6-4789-8abc-def012345678"
 #: the groups of that id the entity regex reads: hex runs of seven or more characters
@@ -576,8 +599,8 @@ def test_an_include_is_labelled_by_where_it_lives(monkeypatch, tmp_path):
     # a world/ argument that climbs out of its root is judged where it lands
     assert label(f"world/../proj/{scratch.relative_to(proj).as_posix()}") == "note.txt"
     # controls: the typed scratch path does hold the id's groups, and its label holds none
-    assert LEAK_HEX <= named_entities(f"INCLUDED FILE {scratch}:")
-    assert not LEAK_HEX & named_entities(f"INCLUDED FILE {label(str(scratch))}:")
+    assert all(g in str(scratch) for g in LEAK_HEX)
+    assert not any(g in label(str(scratch)) for g in LEAK_HEX)
 
 
 def test_a_scratch_include_puts_no_session_id_into_the_verdict(box, monkeypatch, capsys, tmp_path):
@@ -611,9 +634,9 @@ def test_a_scratch_include_puts_no_session_id_into_the_verdict(box, monkeypatch,
     assert LEAK_SID not in built and not any(g in built for g in LEAK_HEX)
     # positive control: an id in the included file's body is still extracted
     assert "g-9-72" in json.loads(built)["fidelity"]["artifact_entities"]
-    # control: the typed path as the label is what put the groups into 's verdict
-    typed = json.loads(verdict(art.replace("INCLUDED FILE note.txt:",
-                                           f"INCLUDED FILE {scratch}:")))
-    assert LEAK_HEX <= set(typed["fidelity"]["artifact_entities"])
-    assert LEAK_HEX <= set(typed["fidelity"]["invented"])
-    assert any(g in line for g in LEAK_HEX for line in typed["findings"])
+    # control: the typed path as the label is what put the groups into 's verdict.
+    # The extractor now blanks a uuid as well (), so even that keeps none.
+    swapped = art.replace("INCLUDED FILE note.txt:", f"INCLUDED FILE {scratch}:")
+    assert all(g in swapped for g in LEAK_HEX)
+    typed = verdict(swapped)
+    assert not any(g in typed for g in LEAK_HEX)

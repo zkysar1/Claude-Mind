@@ -120,6 +120,8 @@ def _goal(world: Path) -> dict:
 def _release(port: int, *, kind: str, reason: str | None = GATE_HOLDS) -> tuple[int, dict]:
     """POST a release the way a worker Body's aspirations-release.sh does."""
     params = {"id": GOAL_ID, "source": "world", "sid": SID, "reason_kind": kind}
+    if kind == "role":
+        params["role_act"] = "store-write"  # without an act it is kind other ()
     if reason is not None:
         params["reason"] = reason
     req = urllib.request.Request(

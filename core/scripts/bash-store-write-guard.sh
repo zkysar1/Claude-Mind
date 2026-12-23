@@ -3,7 +3,7 @@
 # Entry sentinel for hook-fire-audit () — FIRST executable line,
 # bash-builtin only, fail-open. mtime of core/logs/hook-fires/bash-store-write-guard
 # = last fire of this hook.
-{ _HF_DIR="${BASH_SOURCE[0]%/*}/../.." ; mkdir -p "$_HF_DIR/core/logs/hook-fires" 2>/dev/null && : > "$_HF_DIR/core/logs/hook-fires/bash-store-write-guard" 2>/dev/null ; unset _HF_DIR ; } 2>/dev/null || true
+{ _HF_DIR="${BASH_SOURCE[0]%/*}/../.." ; [[ -n ${PYTEST_CURRENT_TEST-} ]] || { mkdir -p "$_HF_DIR/core/logs/hook-fires" 2>/dev/null && : > "$_HF_DIR/core/logs/hook-fires/bash-store-write-guard" 2>/dev/null ; } ; unset _HF_DIR ; } 2>/dev/null || true
 
 # PreToolUse[Bash] hook — refuse ad-hoc commands that write a governed
 # JSONL/YAML store directly (redirect, tee, sed -i, rm, cp/mv into it, inline
@@ -48,5 +48,7 @@ export PROJECT_ROOT
 SCRIPT_PATH="$PROJECT_ROOT/core/scripts/bash-store-write-guard.py"
 [ -f "$SCRIPT_PATH" ] || exit 0
 
-python3 "$SCRIPT_PATH" 2>>"$PROJECT_ROOT/core/logs/hook-fires/bash-store-write-guard.err"
+_HF_ERR="$PROJECT_ROOT/core/logs/hook-fires/bash-store-write-guard.err"
+[[ -z ${PYTEST_CURRENT_TEST-} ]] || _HF_ERR=/dev/null  # a test run is not a fire: no breakage log ()
+python3 "$SCRIPT_PATH" 2>>"$_HF_ERR"
 exit 0

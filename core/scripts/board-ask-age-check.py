@@ -20,6 +20,13 @@ FINDINGS (what the always-run battery reads, top-level keys only):
 Everything else is observability: fleet_aging_count, taken_count,
 beyond_reach_count (the standing backlog past the window), answered_count.
 
+MERGE-WEDGE PASS (g-378-18896). A worker Body's merge-wedge escalation names no
+addressee, so none of the rows above can hold it. merge_wedge_aging.py ages
+those posts from the same board read; wedge_unanswered_count is the number past
+its threshold with no reply and no Unblock, and under --apply each gets a HIGH
+Unblock and a reply (wedge_filed), or a note on its open one (wedge_bumped).
+The pass writes nothing when an input read failed.
+
 FLEET-MANAGER SURFACE. Under --apply this lane posts ONE ``ask-aged`` digest to the
 coordination board, shared and durable across agents like handoff-aging-check's
 cooldown (the post IS the cooldown record); no field of another agent's private
@@ -52,6 +59,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 import board_ask_aging as aging  # noqa: E402
 import board_triage  # noqa: E402
+import merge_wedge_aging  # noqa: E402
 from _runtime_bash import bash_cmd  # noqa: E402
 
 CHANNEL = "coordination"
@@ -73,9 +81,9 @@ def _post_digest(text):
     return True, "posted"
 
 
-def run(args, now=None, inputs=None, post=None):
-    """The lane. *inputs* and *post* are the test seams (a canned board, a fake
-    poster); the defaults read and write the real one."""
+def run(args, now=None, inputs=None, post=None, wedge_io=None):
+    """The lane. *inputs*, *post* and *wedge_io* are the test seams (a canned board,
+    a fake poster, a fake goal store); the defaults read and write the real one."""
     cfg = aging.load_config()
     now = now or datetime.now()
     if inputs is None:
@@ -106,7 +114,13 @@ def run(args, now=None, inputs=None, post=None):
             if not ok:
                 failed.append("digest: " + detail)
 
+    wedge = merge_wedge_aging.run_pass(
+        inputs["posts"], now, args.apply and not inputs["failed"],
+        roster=inputs["roster"], io=wedge_io)
+    failed += wedge.pop("failed")
+
     payload = {k: v for k, v in report.items() if k != "index"}
+    payload.update(wedge)
     payload.update({
         "mode": "apply" if args.apply else "dry_run",
         "checked_at": now.strftime("%Y-%m-%dT%H:%M:%S"),
@@ -124,7 +138,8 @@ def run(args, now=None, inputs=None, post=None):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--apply", action="store_true",
-                    help="Post the shared ask-aged digest (default: report only).")
+                    help="Post the shared ask-aged digest and file Unblocks for "
+                         "unanswered merge wedges (default: report only).")
     ap.add_argument("--agent", default=None,
                     help="Self agent (default: $MIND_AGENT).")
     args = ap.parse_args()
@@ -135,6 +150,7 @@ def main():
             type(exc).__name__, exc))
         payload = {"mode": "apply" if args.apply else "dry_run",
                    "own_aging_count": 0, "takeover_eligible_count": 0,
+                   "wedge_unanswered_count": 0,
                    "failed": ["lane_error: {}: {}".format(
                        type(exc).__name__, exc)]}
     json.dump(payload, sys.stdout, indent=2)

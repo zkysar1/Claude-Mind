@@ -182,8 +182,21 @@ _RULE_ID = re.compile(r"\b(?:guard|rb)-\d{2,6}\b")
 # _FILE_EXT is deliberately short: it names the extension classes the store
 # actually holds, not every conceivable file type -- a longer list would start
 # matching prose like "see the yaml|json spec" while buying nothing measured.
+#
+# lua and luau joined it (, measured 2026-12-21): a claim citing only
+# a path in that language carried no source token, so a review of a product repo
+# written in it read as missing-citation. Widening was checked on ONE snapshot
+# of 18,782 distinct texts (goal notes, board posts, tree nodes, conventions):
+# the old and new patterns extract 33,666 and 33,980 tokens, 0 old tokens are
+# lost (17 grow to the longer file form), and the 314 added occurrences (181
+# distinct) are all path-shaped, none a prose word pair. Those two extensions
+# are 358 of the tracked files of 2 product repos (228 lua, 130 luau). kt, gradle
+# and cs, the other extensions the goal named, were NOT added: 0 tracked files in
+# the 69 product repos read, and 0, 1 and 0 path citations in the same snapshot.
+# STILL UNMATCHED: a dotted stem such as name.spec.lua or name.test.ts, because
+# the file-name part of ALT1 below takes no inner dot (95 of those 358 files).
 _FILE_EXT = (r"md|sh|py|pyi|java|mjs|js|ts|tsx|sql|yaml|yml|toml|json|jsonl|"
-             r"txt|conf|ini|service|timer")
+             r"txt|conf|ini|service|timer|lua|luau")
 _NODE_KEY = re.compile(
     r"\b(?:"
     # ALT1: file-path run + known extension (letter required somewhere)

@@ -35,9 +35,9 @@ Counter-bump path (Decision #58 — supersedes #24 and extends #25):
   fallback and no `read_only_required` 400 anymore.
 
 Path-swap pattern (Decision #25, extended by #58):
-  retrieve.py holds ten module-level globals derived from WORLD_DIR /
+  retrieve.py holds nine module-level globals derived from WORLD_DIR /
   AGENT_DIR at import time (TREE_PATH, RB_PATH, GUARD_PATH, SIGS_PATH,
-  BELIEFS_PATH, EXP_PATH, EI_PATH, FRAMEWORK_WORLD_CONVENTIONS_DIR, plus
+  EXP_PATH, EI_PATH, FRAMEWORK_WORLD_CONVENTIONS_DIR, plus
   WORLD_DIR + AGENT_DIR). The endpoint serialises swap + load_* + (for the
   counter-bump path) the session-manifest write + restore under one daemon-
   wide lock so concurrent requests for different agents cannot clobber each
@@ -153,7 +153,7 @@ def _maybe_freshness_tick(world, agent):
 # essentially a cold CLI call.
 #
 # Strategy: patch retrieve's module-level names so its internal callers
-# (load_tree_nodes / load_beliefs / load_experiential_index / _detect_
+# (load_tree_nodes / load_experiential_index / _detect_
 # coverage_gap) automatically pick up the cached versions. The patch is
 # process-wide and monotonic (caches strictly add information; original
 # behaviour is preserved when caches miss). No per-request undo needed.
@@ -252,7 +252,7 @@ def _cached_read_yaml(path):
     the original read_yaml's contract.
 
     Mutation contract: yaml_cache returns the SHARED reference. retrieve's
-    read_yaml callers (load_tree_nodes, load_beliefs, load_experiential_
+    read_yaml callers (load_tree_nodes, load_experiential_
     index, _detect_coverage_gap, _load_retrieval_cfg) read from the dict
     but do NOT mutate it — verified by audit before installing this patch.
     """
@@ -347,7 +347,7 @@ def handle(ctx) -> "Response":  # type: ignore[name-defined]
 
     # : optional bi-temporal point-in-time read. as_of=<ISO-8601> returns
     # the record VERSIONS that were valid at that instant (valid_from<=T<valid_to)
-    # across RB/guardrails/patterns/beliefs — status-agnostic, no counter bump.
+    # across RB/guardrails/patterns — status-agnostic, no counter bump.
     # Validated here via the engine's own parser so a malformed value fails loud
     # (400) instead of silently treating every record as valid. None => default
     # current-version view. Forwarded to the load_* loaders below.
@@ -396,7 +396,6 @@ def handle(ctx) -> "Response":  # type: ignore[name-defined]
             "RB_PATH": _r.RB_PATH,
             "GUARD_PATH": _r.GUARD_PATH,
             "SIGS_PATH": _r.SIGS_PATH,
-            "BELIEFS_PATH": _r.BELIEFS_PATH,
             "EXP_PATH": _r.EXP_PATH,
             "EI_PATH": _r.EI_PATH,
             "FRAMEWORK_WORLD_CONVENTIONS_DIR": _r.FRAMEWORK_WORLD_CONVENTIONS_DIR,
@@ -446,7 +445,6 @@ def handle(ctx) -> "Response":  # type: ignore[name-defined]
             _r.RB_PATH = world / "reasoning-bank.jsonl"
             _r.GUARD_PATH = world / "guardrails.jsonl"
             _r.SIGS_PATH = world / "pattern-signatures.jsonl"
-            _r.BELIEFS_PATH = world / "knowledge" / "beliefs.yaml"
             # LIVE-ONLY here, by design. DO NOT INLINE-CHANGE without its twin
             # at core/scripts/retrieve.py's EXP_PATH assignment, which carries
             # the full evidence (guard-130). Short version: the live-only scope
@@ -524,7 +522,6 @@ def handle(ctx) -> "Response":  # type: ignore[name-defined]
             experiences = _r.load_experiences(categories, depth,
                                               read_only=read_only,
                                               goal_match=goal_match)
-            beliefs = _r.load_beliefs(categories, as_of=as_of)
             experiential_index = _r.load_experiential_index(categories)
             # . NOT flag-gated, deliberately: the whole point is to
             # surface a matching forged skill BEFORE execution, and a flag the
@@ -546,7 +543,6 @@ def handle(ctx) -> "Response":  # type: ignore[name-defined]
                 "guardrails": len(guardrails),
                 "pattern_signatures": len(pattern_signatures),
                 "experiences": len(experiences),
-                "beliefs": len(beliefs),
                 "forged_skills": len(forged_skills),
             }
             if include_framework:
@@ -810,7 +806,6 @@ def handle(ctx) -> "Response":  # type: ignore[name-defined]
         "guardrails": guardrails,
         "pattern_signatures": pattern_signatures,
         "experiences": experiences,
-        "beliefs": beliefs,
         "experiential_index": experiential_index,
         "forged_skills": forged_skills,
     }

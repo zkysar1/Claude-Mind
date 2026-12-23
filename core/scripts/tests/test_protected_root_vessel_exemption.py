@@ -49,6 +49,7 @@ _START_SIBLINGS = (
     "_daemon_host_hold.sh",
     "_daemon_drain_wait.sh",
     "_protected_root_gate.sh",
+    "_under_pytest.sh",
 )
 
 _GATE_VARS = ("RT_DIR", "RUNTIME_DIR", "MIND_ALLOW_SHARED_DAEMON_FROM_TEST",

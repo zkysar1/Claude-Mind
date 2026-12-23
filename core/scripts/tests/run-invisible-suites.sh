@@ -127,6 +127,11 @@ export MIND_EMBEDDING_INDEX_DIR="$TESTS_DIR/_no_such_embedding_index"
 # a wrapper call restart a test's daemon mid-call (core/scripts/tests/conftest.py). No
 # file in this half names the check; a suite that exercises it unsets it for itself.
 export RT_STALENESS_WARNED=1
+# Same class, eighth pin: RT_PORT_FILE names one port file and beats RT_DIR in every daemon
+# client, so a run launched with it exported wrote test rows into the live stores (measured
+# 2026-12-21, core/scripts/tests/conftest.py). RT_NO_AUTOSPAWN is NOT unset here, unlike in
+# the conftests: test_conftest_pin_parity.py EXCEPTIONS says why.
+unset RT_PORT_FILE
 
 PER_FILE_TIMEOUT="${PER_FILE_TIMEOUT:-300}"
 

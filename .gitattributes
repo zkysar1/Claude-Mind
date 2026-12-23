@@ -49,6 +49,14 @@ core/config/domain-term-blocklist.txt text eol=lf
 agents/*/skill-invocations.jsonl merge=union
 agents/*/skill-reloads.jsonl merge=union
 agents/*/health/*.jsonl merge=union
+# standing-release.log is append-only by contract: its only writers are the
+# stop-failure-hook.sh flushes (`>>` redirect, core/scripts/stop-failure-hook.sh),
+# and the zero-deleted-lines evidence gate passes across full history (probe:
+# git log -p over agents/*/logs/standing-release.log, count of deleted lines == 0).
+# NOT strictly JSONL (occasional WARN stderr lines interleave), so no reader may
+# depend on every line parsing or on append order — consumers scan whole files
+# (g-306-743, merge-wedge escalation msg-20261216-214328-alpha-1123: one content
+# conflict, both sides appended, union settles it).
 agents/*/logs/standing-release.log merge=union
 
 # Record-level cross-machine merge for the RMW agent ledgers that merge=union
@@ -118,6 +126,22 @@ agents/*/aspirations-meta.json text eol=lf
 #     values.
 agents/*/aspirations-meta.json merge=ayoai-ledger
 agents/*/health/.last-check merge=ayoai-ledger
+
+# Documents an agent's scripts keep rewriting (g-378-19573). Unrouted, two boxes'
+# different copies conflict, and a dirty copy makes worker-own-merge.sh refuse to start,
+# so that box cannot take main at all: one was 564 commits behind on 2026-12-22, and
+# four had wedged since 2026-10-28. The driver tries git's text merge first. Where that
+# conflicts, or leaves a file that does not parse or has a key in it twice, what the script
+# computed comes from the copy with the newer stamp, and the agent's own text in the last
+# two is merged by field: what only one box wrote stays, and where both changed one value
+# the newer copy's stands (_merge_by_field, which names the costs). Where that declines, as
+# on a copy of those two that cannot be read whole, git's own merge or conflict stands. NOT
+# registered in coordination_merge._HANDLERS, on purpose: that registry runs on every
+# own-cloud push and has no base, so an edit that moved no stamp could lose there to the
+# copy it replaces.
+agents/*/experiential-index.yaml merge=ayoai-ledger
+agents/*/weakness-report.yaml merge=ayoai-ledger
+agents/*/developmental-stage.yaml merge=ayoai-ledger
 
 # Section-level cross-machine merge for the NARRATIVE daily journal. The rule
 # above covers journal.jsonl (the INDEX); nothing covered the daily .md the

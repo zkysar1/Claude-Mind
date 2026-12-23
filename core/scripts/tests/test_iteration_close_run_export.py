@@ -20,7 +20,8 @@ Pins, each against a control:
   1. completed / blocked closes export the helper's number, and hand the slot the
      same argv it always had (`--goal --status --outcome --source`).
   2. the helper is asked for the CLOSE number, with the close status (the
-     bump-or-not distinction lives in the helper; the seam must pass the status).
+     bump-or-not distinction lives in the helper; the seam must pass the status)
+     and the goal's queue (an agent-queue id can also be a world goal's).
   3. fail-open: a failing helper or a non-numeric answer still invokes the slot,
      with the variable present and EMPTY — never unset, which would leave a stale
      value from the caller's shell in force.
@@ -104,7 +105,7 @@ def test_the_slot_receives_the_helpers_number_and_its_old_argv(tmp_path, status,
     assert proc.returncode == 0 and "block-rc=0" in proc.stdout, proc.stderr[-600:]
     assert slot == ["argv=%s run=[%s]" % (ARGV.format(s=status), number)], slot
     # 2. the helper is asked for the CLOSE number, with the close status.
-    assert helper == ["--goal g-1-1 --at close --status %s" % status], helper
+    assert helper == ["--goal g-1-1 --at close --status %s --source world" % status], helper
 
 
 @pytest.mark.parametrize("helper", ["exit 1", "echo not-a-number", "echo 0x1F",

@@ -11,10 +11,16 @@ tree.py's own writer is parse-safe (test_tree_yaml_colon_emit_safety.py pins the
 emitter representer); the gap is the LLM editing a tree file via the Edit/Write
 TOOLS, which bypass that emitter. This hook closes that gap at write time.
 
+The world overlay's config/*.yaml is covered too (g-353-13808). Its reader falls
+back to empty defaults when a file does not parse, so one unquoted ": " in a
+rationale turned the whole goal-routing table off for every agent, with no error
+at the writer.
+
 Design - option (b) of g-115-1073 (VALIDATE, do not restrict the path):
   - Compute the PROPOSED post-edit content (Write: content; Edit: current file
     with old_string -> new_string applied; MultiEdit: edits applied in order).
-  - Parse it as YAML (_tree.yaml: whole file; node *.md: front matter only).
+  - Parse it as YAML (_tree.yaml and config/*.yaml: whole file; node *.md: front
+    matter only).
   - DENY only when the CURRENT content parses (or the file is new) AND the
     PROPOSED content does NOT - i.e. the edit INTRODUCES a parse break. An edit
     to an already-broken file is allowed (it may be the fix). A parse-clean
@@ -39,7 +45,6 @@ from hook_helpers import (  # noqa: E402
 )
 
 TREE_DIR_MARKER = "knowledge/tree/"
-TREE_INDEX_BASENAME = "_tree.yaml"
 
 
 def _norm(p):
@@ -65,6 +70,27 @@ def _is_tree_file(path):
     return base == "_tree.yaml" or base.endswith(".md")
 
 
+def _is_world_config(path):
+    """True when path is a YAML file under the world overlay's config/ directory."""
+    np = _norm(path)
+    if "/config/" not in np or not np.endswith((".yaml", ".yml")):
+        return False
+    from _world_config import _resolve_world_dir
+    world = _resolve_world_dir()
+    if world is None:
+        return False
+    root = os.path.realpath(os.path.join(str(world), "config"))
+    return os.path.realpath(np).startswith(root + os.sep)
+
+
+def _blob(path, content):
+    """The YAML this gate validates in `path`: a .yaml file whole, a node *.md's
+    front matter (None when the node has no front-matter block)."""
+    if _norm(path).endswith((".yaml", ".yml")):
+        return content
+    return _front_matter(content)
+
+
 def _front_matter(text):
     """Return the YAML front-matter block of a node .md (text between the first
     '---' line and the next '---' line), or None when no clean block exists.
@@ -80,17 +106,13 @@ def _front_matter(text):
 
 
 def _parses(path, content):
-    """True if `content` parses for the tree-file kind at `path`. _tree.yaml is
+    """True if `content` parses for the file kind at `path`. A .yaml file is
     parsed whole; a node *.md has only its front matter parsed (None front
     matter -> nothing to validate -> True)."""
     import yaml
-    base = _norm(path).rsplit("/", 1)[-1]
-    if base == "_tree.yaml":
-        blob = content
-    else:  # node *.md
-        blob = _front_matter(content)
-        if blob is None:
-            return True
+    blob = _blob(path, content)
+    if blob is None:
+        return True
     try:
         yaml.safe_load(blob)
         return True
@@ -122,13 +144,9 @@ def _duplicate_keys(path, content):
     """
     import collections
     import yaml
-    base = _norm(path).rsplit("/", 1)[-1]
-    if base == TREE_INDEX_BASENAME:
-        blob = content
-    else:
-        blob = _front_matter(content)
-        if blob is None:
-            return collections.Counter()
+    blob = _blob(path, content)
+    if blob is None:
+        return collections.Counter()
     found = []
 
     class _DupRecordingLoader(yaml.SafeLoader):
@@ -248,7 +266,7 @@ def evaluate(payload, env):
     if not isinstance(tool_input, dict):
         return PASS_RESULT
     file_path = extract_file_path(tool_input)
-    if not file_path or not _is_tree_file(file_path):
+    if not file_path or not (_is_tree_file(file_path) or _is_world_config(file_path)):
         return PASS_RESULT
 
     open_path = _norm(file_path)
@@ -336,11 +354,22 @@ def evaluate(payload, env):
     base = _norm(file_path).rsplit("/", 1)[-1]
     kind = "_tree.yaml (whole file)" if base == "_tree.yaml" else "node front matter"
     try:
-        blob = proposed if base == "_tree.yaml" else (_front_matter(proposed) or "")
-        yaml.safe_load(blob)
+        yaml.safe_load(_blob(file_path, proposed) or "")
         detail = "(parse error not reproducible)"
     except yaml.YAMLError as exc:
         detail = str(exc).replace("\n", " ")[:400]
+
+    if not _is_tree_file(file_path):
+        return deny_result(
+            f"tree-yaml-validate-gate (Layer B) blocked {tool_name} to:\n"
+            f"  {file_path}\n"
+            f"The proposed edit would make this world config file UNPARSEABLE as YAML:\n"
+            f"  {detail}\n"
+            f"Its readers then use empty defaults, for every agent, and nobody sees an error "
+            f"(g-353-13808: all goal routes were off for 50 minutes).\n"
+            f"Fix: quote the value, or take the ': ' or ' #' out of it (common cause: an "
+            f"unquoted sentence with a colon in it). A parse-clean edit is allowed."
+        )
 
     reason = (
         f"tree-yaml-validate-gate (Layer B) blocked {tool_name} to:\n"

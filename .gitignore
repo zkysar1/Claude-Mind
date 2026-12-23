@@ -390,3 +390,13 @@ logs.log
 # by c7dc54dd26) stayed tracked, because a pattern does not untrack a file.
 # They were removed 2026-11-08 under g-115-11186; git history holds them.
 /.merge_file_*
+
+# A recurring kit's rebuilt working listings (g-378-19263). The g-001-01 occurrence kit lists every
+# file under its watched roots before it dispatches a delegate (verify/stray-pre.txt) so its
+# resolver can tell a path that already existed from a new one. On 2026-12-18 that list held
+# 795,686 paths (130,480,183 bytes), a routine close commit carried it into git, and GitHub
+# refused every push of main for about a day. The list is rebuilt at every occurrence and the
+# resolver prints how many paths it read, so git does not need it. Ignored here, it is never
+# staged whatever writes it, and the kit can keep it where it has always put it
+# (guard-7954@ayoai-mind, rb-101785@ayoai-mind).
+agents/*/experience/**/stray-pre*.txt

@@ -12,7 +12,7 @@ in this digest are in `core/config/rationale/aspirations-loop-digest-phase-notes
 Seven counters plus `routine_streaks`. All MUST be re-loaded after autocompact.
 
 ```
-goals_completed_this_session        (int)      — all goals, incremented at learning-gate
+goals_completed_this_session        (int)      — every close, bumped at state-update
 productive_goals_this_session       (int)      — deep outcomes only
 evolutions_this_session             (int)
 last_evolution_goal_count           (int)
@@ -53,6 +53,7 @@ that could never land because loop_state persistence is bash-owned).
 | `alignment_check_at` increment (goals_since_last_alignment_check) | `loop-state-bump-counters.py --goal-id` | iteration-close.sh state-update — every close (g-115-1561) |
 | `alignment_check_at` reset to 0 | `loop-state-bump-counters.py --reset-alignment` | aspirations-select Self-Alignment Check fires (g-115-1561) |
 | `evolutions` + `last_evolution_at` (evolutions_this_session, last_evolution_goal_count) | `loop-state-bump-counters.py --evolution-fired` | aspirations-evolve, every invocation (g-115-1561) |
+| `signals.consecutive_goal_failures` + `last_failed_goal_id` | `goal-failure-counter.sh` (both paths) | Phase 5.3 record; 5.5 reset |
 
 Signal mutation is FULLY bash-owned on BOTH paths (g-115-1785) — the LLM does
 NOT apply Phase 4.1 Block A/B/C/D manually for either:
@@ -70,11 +71,8 @@ NOT apply Phase 4.1 Block A/B/C/D manually for either:
 
 ### LLM-owned fields (the only loop_state writes the LLM still makes)
 
-Two narrow, slot-specific read-merge-writes remain — NOT a full-slot mirror:
+One narrow, slot-specific read-merge-write remains — NOT a full-slot mirror:
 
-- `signals.consecutive_goal_failures` + `signals.last_failed_goal_id` —
-  circuit-breaker pair, overlaid at the aspirations-learning-gate LOOP_CONTINUE
-  (Phase 12). No bash writer yet; tracked as a follow-up to g-115-1561.
 - `idle_fallback_created` + `signals.consecutive_blocked_sleeps` — overlaid by
   aspirations-all-blocked (B2.5 idle_fallback / B7 backoff). Reached only on the
   all-blocked path.
@@ -100,27 +98,23 @@ re-introduces the clobber class g-115-1561 fixed.
   # agents/<agent>/session/execution-diary.jsonl. phase-cost-report.py consumes these.
   # On early-return (LOOP_CONTINUE or RETURN) emit phase-end before returning;
   # unmatched starts show as `in_flight` in the report (detectable, not fatal).
-  Phase 0-1.  Bash: execution-diary.sh phase-start phase-0-precheck
-              Bash: bash core/scripts/iteration-open.sh --apply   # timeout 480000
-              # g-115-6468. This is the amnesia-proof half: it writes the meter
-              # start/end stamps, runs the entry checks + every tier-table lane, and
+  Phase 0-1.  Bash: bash core/scripts/iteration-open.sh --apply --phase-marker   # timeout 480000
+              # g-115-6468. This is the amnesia-proof half: it writes the phase-start
+              # marker and meter stamps, runs the entry checks + every tier-table lane, and
               # prints a per-stage rc table, FINDINGS ONLY, candidates, and its own
               # NEXT ACTION imperative — so a post-compaction resume re-derives the
               # entry from disk instead of from a summary. Run it BEFORE the Skill and
               # do NOT re-run what it already ran (the --apply lanes escalate twice).
               Skill(aspirations-precheck)   # only if NEXT ACTION names it
               Bash: execution-diary.sh phase-end phase-0-precheck
-  Phase 1.5.  Strategic scan — IF scan_due (goal_cadence, recurring_settling, OR time_cadence)
-              THEN Bash: execution-diary.sh phase-start phase-1-strategic-scan;
-                   Skill(aspirations-strategic-scan);
+  Phase 1.5.  Strategic scan. Bash: strategic-scan-cadence-check.sh --all-triggers
+              (read-only; decides goal_cadence, recurring_settling, time_cadence)
+              rc 0 → Bash: execution-diary.sh phase-start phase-1-strategic-scan;
+                   Skill(aspirations-strategic-scan), scan_trigger = its trigger=;
                    Bash: execution-diary.sh phase-end phase-1-strategic-scan.
-              Skill owns its own last_strategic_scan cadence stamp
-              (single-writer per guard-155).
-               # SAFETY NET (g-115-4691): the TIME trigger is ALSO gated in bash by
-               # strategic-scan-cadence-check.sh (precheck Phase 0.5e); this phase still owns
-               # goal_cadence + recurring_settling, which fire SOONER. The two diary markers
-               # above are NOT evidence this phase ran.
-               # Rationale (WHY the safety net, and the marker caveat): core/config/rationale/aspirations-loop-digest-phase-notes.md § Phase 1.5
+              rc 1 with scan_due=false → no scan. Else the check failed: name it; no scan.
+              The Skill alone writes last_strategic_scan (guard-155).
+               # Rationale: core/config/rationale/aspirations-loop-digest-phase-notes.md § Phase 1.5
   Phase 2-2.9 Bash: execution-diary.sh phase-start phase-2-select
               Skill(aspirations-select) → goal | selection_reason | source
               IF selection_reason starts with "all_blocked":
@@ -146,7 +140,7 @@ re-introduces the clobber class g-115-1561 fixed.
                   IF selector still returns an empty candidate list:
                       Bash: tick=$(py -3 core/scripts/dry-idle-tick.py --executable-count 0 --quiescence-decision na)
                       IF tick.dry == true:
-                          wake_at = now + tick.sleep_seconds; echo '"{wake_at}"' | Bash: wm-set.sh blocked_sleep_until
+                          Bash: idle-yield.sh --seconds {tick.sleep_seconds} --mode dry --label dry-idle --set-wake
                           Bash: DRY_SLEEP=1 bash core/scripts/interruptible-sleep.sh {tick.sleep_seconds} (run_in_background=true)
                           RETURN   # yield contract (guard-153): the registered bg sleep
                                    # (guard-967 Tier-A) IS the terminal; harness re-invokes
@@ -155,39 +149,20 @@ re-introduces the clobber class g-115-1561 fixed.
               Bash: execution-diary.sh phase-end phase-2-select --goal {goal.id}
   Phase 3.    IF compound: /decompose goal.id; if status==decomposed → LOOP_CONTINUE
   Phase 4.    Claim-conflict gate (live partner snapshot — see coordination.md
-              "in_flight Field"). Read BOTH shapes:
-              Bash: team-state-read.sh --field agent_status.<partner>.in_flight.goal_id --json
-              Bash: team-state-read.sh --field agent_status.<partner>.in_flight_bodies --json
-               # BOTH, or this HARD gate is permanently open (g-306-276): `in_flight` is
-               # REDUCER-OWNED, so a partner running as a WORKER Body shows only in
-               # `in_flight_bodies`. Staleness is body_row_reaper's job, not this gate's.
+              "in_flight Field"):
+               # Pass {source} AS WRITTEN: world, agent or cross-agent:<owner> (g-115-5570).
+               # pre runs the partner in_flight check first (BOTH surfaces, g-306-276), then the
+               # probe (g-305-03). partner_check_error, or no JSON, holds nothing back: say so.
                # Rationale (WHY short): core/config/rationale/aspirations-loop-digest-phase-notes.md § Phase 4
-              IF source is world or cross-agent:<partner> AND (goal.id == the first value or
-              a body row's goal_id), the partner holds it (agent ids repeat per queue) —
-              do NOT post a claim, do NOT write team-state, journal the abort
-              ("claim-conflict: <partner> in_flight on {goal.id}"),
-              and LOOP_CONTINUE.   # no phase-end: phase-start follows the claim
-               # Same-surface coordination probe (g-305-03): the in_flight gate above does NOT
-               # catch a partner who already SHIPPED overlapping work and released. Before
-               # claiming, run the advisory check (git log --since=2h over the goal's surface +
-               # partner last_active + coordination-board claim/completion posts naming this
-               # goal-id; g-001-311, guard-997, rb-3296):
-              Bash: bash core/scripts/goal-pickup-coordination-check.sh --goal-id {goal.id} --source {source} --output json
-               # CROSS-AGENT GOALS MUST DECLARE THEIR OWNER (g-115-5570). When the selector's
-               # source is 'cross-agent:<owner>' (routed_to_me true), append
-               # `--cross-agent-owner <owner>` to the call above; omitting it silently disables
-               # the only real race this lane still catches.
-              IF race_risk == true:
-                IF board_partner_activity has a "claim" entry → a partner's claim is
-                live on another box even though the shared store shows unclaimed
-                (the 2026-07-09 g-115-1876 collision shape) — YIELD: journal the
-                abort + LOOP_CONTINUE (do NOT claim).
-                ELSE read the named overlapping commit(s) / board completion. IF the
-                goal's outcome is already shipped → mark it completed (superseded) via
-                aspirations-update-goal.sh + journal the supersession, and LOOP_CONTINUE
-                (do NOT claim). ELSE (surface overlaps but the goal is genuinely still
-                open) proceed to claim — the probe is ADVISORY, never a hard gate
-                (fail-open, exit 0; heuristic affected-paths inference must not freeze work).
+              Bash: goal-claim-start.sh pre --goal-id {goal.id} --source {source}
+              verdict partner_held ({holder} in_flight on {surface}) or yield_board_claim (a
+              board_partner_activity claim on another box) → do NOT claim or write team-state,
+              journal the abort ("claim-conflict: {goal.id}, <holder or claim author>") and
+              LOOP_CONTINUE.   # no phase-end
+              verdict review_overlap → read the overlapping commits / board completion: shipped
+              → mark it completed (superseded) via aspirations-update-goal.sh, journal it,
+              LOOP_CONTINUE; still open → claim (the probe is ADVISORY, fail-open).
+              Read its shipped_verdict / shipped_obliges too.
                # THE `IF source==world` GUARD IS GONE (g-306-249). Claim on BOTH sources: the
                # endpoint (`&source=agent`, g-306-238) and the release wrapper were each
                # MEASURED live before the guard was dropped (guard-2374: measure both layers).
@@ -213,36 +188,12 @@ re-introduces the clobber class g-115-1561 fixed.
               Parse the JSON:
               any `error` field OR claimed_by != self → journal abort +
               LOOP_CONTINUE (no phase-end — phase-start not yet written).
-              # FALLBACK ONLY, and the trigger is narrow (g-115-4323, rescoped
-              # by g-306-249): the claim above now runs on BOTH sources and its
-              # response carries the FULL record — `verification` and
-              # `description` included — so on the happy path there is nothing
-              # left to fetch. Fire the read below ONLY if the claim response
-              # lacks them. Do not fire it "for safety": it costs ~127KB.
-               # Rationale (WHY the record read exists: the original justification and its
-               # 2026-08-01 measurements): core/config/rationale/aspirations-loop-digest-phase-notes.md § fallback record read
-              IF the claim response lacks `verification`/`description`:
-              Bash: aspirations-read.sh --source agent --active
-              → locate {goal.id} and carry its `verification` + `description` into
-              execution. Returns FULL goal records (~127KB for a 65-goal queue).
-              There is NO goal-level read — `--id` takes an ASPIRATION id — and an
-              unknown flag returns an error JSON with rc=0, so parse the body,
-              never just the exit code.
-              # Do NOT "fix" this by adding verification to the compact instead:
-              # measured +762997 bytes = +47% (1.55MB → 2.27MB), median 351 B/goal.
-              # The omission there is a deliberate size trade; the consumer was
-              # the defect.
-               # phase-start AFTER the claim (g-115-1371 / rb-1533): the marker MUST post-date
-               # claimed_at so the Phase -0.5c.1 stranded-claim sweep keeps a paused-but-working
-               # goal and releases an autocompact orphan (ordering pinned by
-               # test_stranded_claim_sweep.py).
-              Bash: execution-diary.sh phase-start phase-4-execute --goal {goal.id}
-              Bash: team-state-in-flight.sh --agent <self> --goal-id {goal.id}
-              --title "{goal.title}" --phase 4   # live snapshot for partner
-               # NO LONGER SOURCE-ASYMMETRIC (g-115-3199, corrected by g-306-249): this stamp is
-               # redundant with `_post_claim_effects` on rc=0 claims but KEPT — it is idempotent
-               # and the only stamp path on a branch where the claim did not return rc=0. Do not
-               # delete it on the claim-side wiring alone.
+              Bash: goal-claim-start.sh post --goal-id {goal.id} --title "{goal.title}" --agent <self> [--need-record]
+               # writes phase-start phase-4-execute AFTER the claim (g-115-1371 / rb-1533: the
+               # marker must post-date claimed_at; pinned by test_stranded_claim_sweep.py), then
+               # the team-state in_flight row (kept though redundant, g-115-3199). --need-record
+               # only when the claim reply lacks `verification`/`description`: it returns both from
+               # the per-goal query instead of the ~127 KB queue read (g-115-4323).
               # `started` and `status in-progress` are NOT written here — the claim
               # above owns both (`--start`, g-374-495: one store rewrite, not two;
               # `started` is a daemon setdefault, g-115-2175/g-115-2187-t, and an LLM
@@ -250,9 +201,8 @@ re-introduces the clobber class g-115-1561 fixed.
               Bash: load-execute-protocol.sh → Read; follow inline.
               IF infrastructure_failure: aspirations-release.sh --source {source};
               team-state-clear-in-flight.sh --agent <self>;
-              Bash: execution-diary.sh phase-end phase-4-execute --goal {goal.id}; LOOP_CONTINUE.
-              Write iteration-checkpoint.json (phase_completed=execute, last_updated=now).
-              Bash: execution-diary.sh phase-end phase-4-execute --goal {goal.id}
+              Bash: phase-close.sh --phase phase-4-execute --goal {goal.id}; LOOP_CONTINUE.
+              Bash: phase-close.sh --phase phase-4-execute --goal {goal.id} --checkpoint execute
   Phase 4.1.  SIGNAL MUTATION (anti-drift) — FULLY BASH-OWNED on BOTH paths
               (g-115-1785). The LLM does NOT apply this manually anymore; the
               Block A/B/C/D pseudocode below is REFERENCE for what the two bash
@@ -279,8 +229,7 @@ re-introduces the clobber class g-115-1561 fixed.
                 session_signals.productive_streak += 1
                 # Rationale (WHY these resets): core/config/rationale/signal-mutation.md
                 session_signals.consecutive_blocked_sleeps = 0
-                IF goal.id != session_signals.last_failed_goal_id:
-                    session_signals.consecutive_goal_failures = 0
+                # consecutive_goal_failures = 0 (if goal.id != last_failed): Phase 5.3 script
               # Block C — global + ratio anti-drift (may flip again):
               IF routine_streak_global ≥ recurring.routine_streak_global_ceiling
                  (default 5; was 8 before 2026-05-12):
@@ -302,7 +251,6 @@ re-introduces the clobber class g-115-1561 fixed.
               # Up to 25 min when the domain-suite gate fires (g-375-02): if
               # moved to background, wait as told; if killed, re-run ONCE with
               # run_in_background.
-              Checkpoint: phase_completed=verify, started_at preserved.
   Phase 5.3.  Attribution — IF completed: no call (verify already cleared the claim)
               ELIF released: no call (verify already released it, g-115-4113)
               ELIF non-terminal: aspirations-release.sh {goal.id} --source {source}
@@ -322,21 +270,18 @@ re-introduces the clobber class g-115-1561 fixed.
                # late and with no board pairing. Do not read it as license to skip the release here.
               # Rationale (WHY this increment pairs with Block B reset):
               #   core/config/rationale/circuit-breaker.md
-              IF verify_outcome != completed:
-                  IF goal.id == session_signals.last_failed_goal_id:
-                      session_signals.consecutive_goal_failures += 1
-                  ELSE:
-                      session_signals.last_failed_goal_id = goal.id
-                      session_signals.consecutive_goal_failures = 1
-  Phase 5.5.  Circuit breaker — IF session_signals.consecutive_goal_failures ≥ 3:
+              Bash: goal-failure-counter.sh record --goal-id {goal.id}
+                    --verify-outcome {verify_outcome} --outcome {deep|routine}
+              # Same goal fails: count += 1; new goal: 1; deep completion of
+              # another goal: 0. Locked WM write; prints JSON with trip.
+  Phase 5.5.  Circuit breaker — IF that JSON's trip is true (count ≥ 3):
               defer current goal + board escalation (circuit_breaker_notify
-              user notify) + session_signals.consecutive_goal_failures = 0
-              (reset on escalation so next-attempt counts fresh).
+              user notify), then Bash: goal-failure-counter.sh reset
+              (consecutive_goal_failures = 0, so the next attempt counts fresh).
   Phase 5.7.  Review gate — world+completed+code-category → board review-request.
   Phase 6.    Bash: execution-diary.sh phase-start phase-6-spark --goal {goal.id}
               Skill(aspirations-spark) — deep: full; routine: creative+hypothesis (bounded).
-              Bash: execution-diary.sh phase-end phase-6-spark --goal {goal.id}
-              Checkpoint: phase_completed=spark.
+              Bash: phase-close.sh --phase phase-6-spark --goal {goal.id} --checkpoint spark
               # RECURRING SHORTCUT NOTE (g-115-977): recurring-close.sh wraps
               # Phase 5/8/12 but NOT Phase 6. For recurring goals closed via
               # the shortcut, follow recurring-close.sh's outcome-aware terminal
@@ -355,8 +300,8 @@ re-introduces the clobber class g-115-1561 fixed.
               # iteration-commit.sh on deep outcomes (g-280-03 — wraps
               # post-execution.md Step 2 commit ceremony in PROJECT_ROOT; routine
               # outcomes no-op; commit failures are fail-open and logged).
-              Checkpoint: phase_completed=state_update.
-  Phase 8-stop IF session-signal-exists.sh stop-requested: rm checkpoint;
+  Phase 8-stop Bash: loop-tail.sh   # timeout 480000: STOP, TREE/EVOLVE/CTX (8.8), STATE (10)
+               STOP: requested (rc 10, nothing else ran): rm checkpoint;
                goals_completed_this_session += 1; LOOP_CONTINUE (Phase -1.4 handles stop).
   Phase 8.0.5 / 8.0.6 BASH-ENFORCED (g-248-75) — iteration-close.sh state-update
               fires tree-encoding-drift-gate.sh, which is the SINGLE WRITER
@@ -369,54 +314,32 @@ re-introduces the clobber class g-115-1561 fixed.
               at LOOP_CONTINUE — bash owns it; LLM serialization would
               clobber bash writes within the same iteration. The next
               iteration's Phase -0.5 restore picks up the bash value.
-  Phase 8.1   IF asp.id new this session: aspirations_touched_this_session.add(asp.id); asp.sessions_active += 1.
+  Phase 8.1   BASH-OWNED (iteration-close, g-001-217): touched-set add, sessions_active bump.
   Phase 8.7   Every `tree_debt_check.interval_goals` AND debt>threshold: /tree maintain
               (--backlog when debt > threshold*3).
               # g-115-5421: "debt" = the ACTIONABLE total from
               #   Bash: tree-read.sh --debt  (raw population in its raw block)
               # Rationale (WHY the g-115-81 backstop exists):
               #   core/config/rationale/maintenance-tick.md
-  Phase 8.8   MAINTENANCE TICK:
-                # "tight" = pct_to_autocompact >= 85 (see context-budget-status.py).
-                # Before skipping on tight: Bash: bash core/scripts/context-budget-banner.sh
-                # and quote its output. No banner → no skip. NEVER narrate "climbing"
-                # or "zone fresh" without the banner line in your response.
-                # TREE MAINTENANCE CADENCE (single-writer rule: _tree.yaml.maintenance.last_maintain_at
-                # is the sole source of truth; rb-254, guard-155). g-246-02 wired the reader.
-                Bash: tree-read.sh --maintenance
-                Bash: tree-read.sh --debt    # g-115-5421: the debt numbers for the checks below
-                Parse last_maintain_at + read maintenance_cadence.tree_maintain.hours_cadence
-                  + tree_debt_check.debt_floor from core/config/aspirations.yaml.
-                # "debt" = the --debt total (g-115-5421; see Phase 8.7 above).
-                # g-115-12249: the FLOOR arm compares `unowned_actionable` — the actionable rows a
-                # pass must ACT on; the total's cite-only rows don't count. The cadence arm and the
-                # backlog-mode arm below keep `total`.
-                # Rationale (WHY unowned): core/config/rationale/tree-debt-floor-unowned.md
-                IF (last_maintain_at older than hours_cadence) OR (unowned_actionable >= debt_floor):
-                  # NOTE: maintenance_cadence.tree_maintain.tight_zone_skip defaults to false —
-                  # tree-debt is structurally critical; runs even in tight. Check the flag
-                  # in aspirations.yaml before skipping.
-                  → /tree maintain (--backlog when debt >= debt_floor * 3)
-                # EVOLUTION CADENCE (single-writer: last_evolution_at_time WM slot,
-                # written by aspirations-evolve; rb-family single-source-of-truth).
-                Bash: wm-read.sh last_evolution_at_time
-                Parse timestamp + read maintenance_cadence.evolution.hours_cadence from config.
-                IF (last_evolution_at_time is null OR older than hours_cadence)
-                   AND (not tight — evolution.tight_zone_skip defaults true)
-                   AND (evolutions_this_session < max_evolutions_per_session):
+  Phase 8.8   MAINTENANCE TICK, on loop-tail.sh's lines ("tight" = pct_to_autocompact >= 85):
+                # Skip on tight only quoting its CTX line (no banner → no skip; never
+                # narrate the zone without it). A skill run since loop-tail.sh makes a later
+                # line stale: re-run once the [script] it names (CTX: context-budget-banner.sh).
+                TREE: fire {args} → /tree maintain {args}   # even in tight unless tight_zone_skip
+                TREE: error → say which input failed; skip this tick.
+                EVOLVE: fire AND not tight (evolution.tight_zone_skip defaults true):
                   → /aspirations-evolve
   Phase 9.    EVOLUTION — check_cadence_triggers() + (deep-only) check_performance_triggers();
               each fired trigger → /aspirations-evolve (respect max_evolutions_per_session).
-  Phase 10.   session-state-get.sh — IF not RUNNING → BREAK → session-end consolidation.
+  Phase 10.   STATE (loop-tail.sh) not RUNNING → BREAK → session-end consolidation.
   Phase 11.   WORKING MEMORY MAINTENANCE:
                 sensory_buffer>20 → overflow (≥0.40 → encoding_queue, <0.15 → discard);
                 encoding_queue ≥2 → drain top 1 item to tree;
                 every 5 goals → /tree maintain;
                 wm-ages.sh (flag stale >30m); wm-prune.sh.
-  Phase 12.   LEARNING GATE — goals_completed_this_session += 1;
-          Bash: iteration-close.sh --phase learning-gate …;
+  Phase 12.   LEARNING GATE — Bash: iteration-close.sh --phase learning-gate …;
           residue: meta-signal question, forced-encoding catch, unreflected /review-hypotheses,
-          every 5 goals periodic reflection, every 15 productive goals /reflect --full-cycle.
+          act on its cadence: line (periodic reflection, full-cycle).
         Productivity check — Bash: iteration-close.sh --phase productivity-check.
         rm -f agents/<agent>/session/iteration-checkpoint.json.
 

@@ -147,10 +147,17 @@ def _load_config(args) -> dict:
 
 
 def _read_aspiration(asp_id: str) -> dict:
-    """Read a single aspiration from the world queue. Empty dict on failure."""
+    """Read a single aspiration from the queue that holds it. Empty dict on failure.
+
+    _escalation_target.resolve() can name an aspiration of the agent queue. A read fixed on
+    the world queue then got a 404 on every run and the sweep scanned nothing.
+    """
     try:
+        import _paths
         import _rt
-        raw = _rt.aspirations_read(source="world", asp_id=asp_id)
+        from _escalation_target import source_flag
+        raw = _rt.aspirations_read(
+            source=source_flag(asp_id, _paths.WORLD_DIR, _paths.AGENT_DIR), asp_id=asp_id)
         return json.loads(raw) if raw else {}
     except Exception as exc:
         sys.stderr.write(

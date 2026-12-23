@@ -3002,7 +3002,7 @@ def _file_investigate(signal: dict, stuck: int, detail: str, dry_run: bool) -> d
             f"signal-liveness-canary: origin_signal "
             f"investigate:signal-liveness-canary:{name} already dedup'd upstream "
             f"(_recent_investigate_exists, fail-closed); dup-gate prose-overlap on "
-            f"canary vocabulary is a structural false-positive (mirrors g-115-2504)"
+            f"canary vocabulary is a structural false-positive"
         )
         try:
             result = _run_add(["--override-duplication", reason])

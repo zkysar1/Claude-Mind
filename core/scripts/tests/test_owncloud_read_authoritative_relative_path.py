@@ -32,6 +32,7 @@ import pytest
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(PROJECT_ROOT / "core" / "scripts"))
 
+pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
 from owncloud_backend import OwnCloudBackend  # noqa: E402
 
 

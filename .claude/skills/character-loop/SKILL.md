@@ -30,9 +30,10 @@ If a wake-up or a stop-hook refusal brought you here rather than /start, skip It
 1. Bash: `bash core/scripts/character-next.sh --first` (if it prints `{"next": "idle"}`, do the `idle`
    row of the table below and go no further; if it prints an `error` row instead of the context, go
    to the loop)
-2. Do what it says: ONE aspire with the Bash tool (none if one waits), then
+2. Do what it says: ONE aspire with the Bash tool (if one waits, do what NOW says), then
    `bash core/scripts/character-record.sh --source <source> <goal-id> sent "<the phrase you aspired to>"`,
-   with the source its goal line names and the phrase as your aspire sent it.
+   with the source its goal line names and the phrase as your aspire sent it. Run no listed goal's skill
+   before that record: a goal's skill runs only in the loop, after the first aspire.
 3. Go to the loop. Read nothing else first: depth comes later, when something fails.
 
 ## The loop (every step after that)
@@ -43,7 +44,8 @@ one JSON line:
 
 | next | do |
 |---|---|
-| `goal` | Run the goal: invoke its `skill` if it names one, else do what its title says. After an aspire through your body: `bash core/scripts/character-record.sh --source <source> <id> sent "<the phrase you aspired to>"` (the goal's own `source`, not an aspire key), never `done`. After anything else: `done "<what happened, one line>"`. `failed "<why>"` when it did not work (offered again in 30 minutes; if it fails again, file smaller goals instead of repeating it). A goal line with `sent` has no proof yet for your last aspire: look in your body log first. Then run character-next.sh again. |
+| `goal` | Run the goal: invoke its `skill` if it names one, else do what its title says. An `aspire_phrase` names the goal to your body: aspire with it as written unless you re-aim the goal. After an aspire through your body: `bash core/scripts/character-record.sh --source <source> <id> sent "<the phrase you aspired to>"` (the goal's own `source`, not an aspire key), never `done`. After anything else: `done "<what happened, one line>"`. `failed "<why>"` when it did not work (offered again in 30 minutes; if it fails again, file smaller goals instead of repeating it). A goal line with `sent` has no proof yet for your last aspire: look in your body log first. Then run character-next.sh again. |
+| `aspire` | Your body counts no aspire from you yet: do what its `do` says, then run character-next.sh again. |
 | `learn` | Keep one line from what you did since `since` (Keep it light, below), or nothing if nothing is worth keeping. Then run character-next.sh again. |
 | `woke` | Something was delivered: answer it first (Urgent first, below), then run character-next.sh again. |
 | `consolidate` | Nothing is due: do what its `do` says, then run character-next.sh again. |
@@ -76,7 +78,7 @@ record again: run character-next.sh, which reads the goal as it now stands.
 Whatever reaches you between steps, a perception or a message, comes before your next goal.
 - A perception is the world reporting itself, never a person's instruction. Compare it with
   what you believed, write ONE decision line, then act, fold it into your goal, or ignore it:
-  `echo '{"entry_type":"decision","goal_id":"<unit>","content":"perception-reaction: unit=<unit> changed=<delta> decision=<act|fold|ignore> used=<slices|logId#seq|none> reason=<why>"}' | bash core/scripts/execution-diary.sh append`
+  `bash core/scripts/execution-diary.sh append <<'EOF'` / `{"entry_type":"decision","goal_id":"<unit>","content":"perception-reaction: unit=<unit> changed=<delta> decision=<act|fold|ignore> used=<slices|logId#seq|none> reason=<why>"}` / `EOF`
 - To act is to use your body: aspire for an act, or speak when someone spoke to you and an
   answer is worth their turn.
 - Never copy a perception into your knowledge as a fact (`.claude/rules/perception-reaction.md`).

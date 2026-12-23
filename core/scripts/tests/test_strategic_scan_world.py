@@ -9,6 +9,7 @@ producer with no caller is the failure rb-7741 records).
 """
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 import json
 import os
@@ -90,7 +91,7 @@ def snap_for(tmp_path, tree=None, compact=None, **kw):
     world = tmp_path / "world"
     tree = tree if tree is not None else good_tree(world)
     return ssw.build_snapshot(tree, compact if compact is not None else good_compact(), now=NOW, cfg=CFG,
-                              world_dir=world, agent="zeta", machine_id="cc-02",
+                              world_dir=world, agent="zeta",
                               run_s4b=kw.get("run_s4b", lambda cat: S4B_OUT))
 
 
@@ -280,7 +281,7 @@ def test_s4b_no_other_category_is_skipped():
 
 def test_snapshot_carries_no_host_or_address_material(tmp_path):
     blob = json.dumps(snap_for(tmp_path))
-    assert "cc-02" in blob
+    assert "zeta" in blob and "World-scoped phases" in blob    # control: the whole snapshot, block included
     for needle in ("http://", "https://", "localhost", "127.0.0.1"):
         assert needle not in blob
 
@@ -305,10 +306,9 @@ def test_ledger_heading_buckets_the_minute_to_ten_and_names_the_agent():
 
 def test_build_snapshot_rejects_wrong_shapes(tmp_path):
     with pytest.raises(ValueError):
-        ssw.build_snapshot([], good_compact(), now=NOW, cfg=CFG, world_dir=tmp_path, agent="z", machine_id=None)
+        ssw.build_snapshot([], good_compact(), now=NOW, cfg=CFG, world_dir=tmp_path, agent="z")
     with pytest.raises(ValueError):
-        ssw.build_snapshot({"nodes": {}}, {"not": "a list"}, now=NOW, cfg=CFG, world_dir=tmp_path, agent="z",
-                           machine_id=None)
+        ssw.build_snapshot({"nodes": {}}, {"not": "a list"}, now=NOW, cfg=CFG, world_dir=tmp_path, agent="z")
 
 
 # ------------------------------------------------------------------ freshness rule
@@ -383,7 +383,7 @@ def make_deps(tmp_path, clock, spy=None, **over):
         return S4B_OUT
 
     kw = dict(path=world / "readings" / "strategic-scan-world-snapshot.json", world_dir=world, agent="zeta",
-              machine_id="cc-02", now=lambda: clock[0], fetch_tree=fetch_tree, fetch_compact=fetch_compact,
+              now=lambda: clock[0], fetch_tree=fetch_tree, fetch_compact=fetch_compact,
               run_s4b=run_s4b, publish=ssw.publish_snapshot)
     kw.update(over)
     return ssw.Deps(**kw), spy
@@ -583,6 +583,200 @@ def test_load_config_reads_the_real_section():
     assert cfg["subtree_staleness_days"] >= cfg["knowledge_staleness_days"]
 
 
+# ------------------------------------------------------------------ --record (item 373)
+
+LEDGER_HEAD = "# Strategic scan readings\n\n### 2026-10-26T21:0x (alpha, earlier pass)\n- an older row.\n"
+
+
+def inflated_compact() -> list:
+    """3 of 4 active aspirations HIGH (75% > 70%): S3c fires on priority inflation."""
+    asps = [{"id": f"asp-{i}", "status": "active", "priority": "HIGH" if i < 3 else "MEDIUM",
+             "goals": [_g(10 * i + j) for j in range(3)]} for i in range(4)]
+    return asps
+
+
+def record_deps(tmp_path, clock, ledger=LEDGER_HEAD, slots=None, **over):
+    deps, spy = make_deps(tmp_path, clock, **over)
+    if ledger is not None:
+        p = deps.world_dir.joinpath(*ssw.LEDGER_RELPATH)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(ledger.encode("utf-8"))
+    if "write_slot" not in over:
+        deps.write_slot = lambda slot, value: (slots if slots is not None else []).append((slot, value))
+    return deps, spy
+
+
+def ledger_text(deps) -> str:
+    return deps.world_dir.joinpath(*ssw.LEDGER_RELPATH).read_bytes().decode("utf-8")
+
+
+def test_record_computed_appends_the_printed_block_as_one_dated_entry(tmp_path, monkeypatch, capsys):
+    """The ledger gains exactly the text the report prints after LEDGER BLOCK:, after one blank line,
+    and its first line opens an entry for the readings-ledger merge (g-115-14076)."""
+    import _readings_ledger_merge as rlm
+    monkeypatch.setattr(ssw, "load_config", lambda: CFG)
+    slots = []
+    deps, _ = record_deps(tmp_path, [NOW], slots=slots)
+    assert ssw.main(["ensure", "--record"], deps=deps) == 0
+    out = capsys.readouterr().out
+    block = out.split("LEDGER BLOCK:\n", 1)[1].split("\nrecorded: ", 1)[0]
+    assert ledger_text(deps) == LEDGER_HEAD + "\n" + block + "\n"
+    assert rlm._ledger_entry_level(block.split("\n")[0]) == 3
+    assert "recorded: ledger appended: ### 2026-10-27T04:0x (zeta, world-scoped phases computed)" in out
+    assert "portfolio_health_signal not triggered" in out and slots == []      # 1 of 2 HIGH, nothing unarchived
+
+
+def test_record_reused_appends_the_printed_line_and_a_rerun_does_not_repeat_it(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(ssw, "load_config", lambda: CFG)
+    clock = [NOW]
+    deps, _ = record_deps(tmp_path, clock)
+    ssw.ensure(deps, CFG)                                   # a peer's compute; this test records only the reuse
+    clock[0] = NOW + dt.timedelta(hours=1, minutes=12)
+    assert ssw.main(["ensure", "--record"], deps=deps) == 0
+    out = capsys.readouterr().out
+    line = out.split("LEDGER LINE:\n", 1)[1].split("\nrecorded: ", 1)[0]
+    assert line.startswith("### 2026-10-27T05:1x (zeta, world-scoped phases reused)\n- World-scoped phases: reused")
+    assert ledger_text(deps) == LEDGER_HEAD + "\n" + line + "\n"
+    clock[0] = NOW + dt.timedelta(hours=1, minutes=15)      # same ten-minute bucket: the same pass, run again
+    assert ssw.main(["ensure", "--record"], deps=deps) == 0
+    assert "already held, not appended again" in capsys.readouterr().out
+    assert ledger_text(deps).count("world-scoped phases reused") == 1
+
+
+def test_record_writes_the_s3c_slot_with_the_four_keys_when_it_fires(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(ssw, "load_config", lambda: CFG)
+    slots = []
+    deps, _ = record_deps(tmp_path, [NOW], slots=slots, fetch_compact=inflated_compact)
+    assert ssw.main(["ensure", "--record"], deps=deps) == 0
+    out = capsys.readouterr().out
+    assert "portfolio_health_signal WRITE" in out and "portfolio_health_signal written" in out
+    assert slots == [("portfolio_health_signal", {"priority_inflation": True, "high_pct": 0.75,
+                                                  "completed_unarchived": 0, "detected_at": "2026-10-27T04:00:00"})]
+
+
+def test_record_s3c_value_reads_inflation_from_the_counts_not_the_rounded_share():
+    snap = {"s3": {"active_aspirations": 3, "s3c": {"high": 1, "high_pct": 0.3333, "completed_unarchived": 2,
+                                                     "triggered": True}}}
+    assert ssw.s3c_slot_value(snap, NOW)["priority_inflation"] is False      # fired on unarchived, not on HIGH
+    snap["s3"]["s3c"]["triggered"] = False
+    assert ssw.s3c_slot_value(snap, NOW) is None
+
+
+def test_record_writes_nothing_when_a_control_fails(tmp_path, monkeypatch, capsys):
+    """rc 2 is a blind pass: no ledger row and no slot, so the by-hand fallback writes the only row."""
+    monkeypatch.setattr(ssw, "load_config", lambda: CFG)
+    slots = []
+    deps, _ = record_deps(tmp_path, [NOW], slots=slots, fetch_compact=inflated_compact)
+    (deps.world_dir / "knowledge/tree/a2.md").unlink()
+    assert ssw.main(["ensure", "--record"], deps=deps) == 2
+    assert ledger_text(deps) == LEDGER_HEAD and slots == []
+    assert "recorded:" not in capsys.readouterr().out
+
+
+def test_record_missing_ledger_is_not_created_and_exits_4(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(ssw, "load_config", lambda: CFG)
+    slots = []
+    deps, _ = record_deps(tmp_path, [NOW], ledger=None, slots=slots, fetch_compact=inflated_compact)
+    assert ssw.main(["ensure", "--record"], deps=deps) == ssw.EXIT_NOT_RECORDED == 4
+    cap = capsys.readouterr()
+    assert "LEDGER BLOCK:" in cap.out and "recorded: portfolio_health_signal written" in cap.out
+    assert "NOT RECORDED -- ledger entry NOT appended" in cap.err and "append the printed LEDGER BLOCK by hand" in cap.err
+    assert not deps.world_dir.joinpath(*ssw.LEDGER_RELPATH).exists()
+    assert len(slots) == 1                                  # the slot is attempted whatever the ledger did
+
+
+def test_record_failed_append_and_failed_slot_each_exit_4(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(ssw, "load_config", lambda: CFG)
+
+    def no_append(path, entry):
+        raise OSError("lock timeout")
+
+    def no_slot(slot, value):
+        raise RuntimeError("verified-wm-set rc=1: read-back mismatch")
+    deps, _ = record_deps(tmp_path, [NOW], append_ledger=no_append, fetch_compact=inflated_compact,
+                          write_slot=no_slot)
+    assert ssw.main(["ensure", "--record"], deps=deps) == 4
+    err = capsys.readouterr().err
+    assert "OSError: lock timeout" in err and "portfolio_health_signal NOT written" in err
+    assert '"priority_inflation": true' in err                 # the value to write by hand is named
+    assert ledger_text(deps) == LEDGER_HEAD
+
+
+def test_record_keeps_a_crlf_ledger_crlf_and_untouched(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(ssw, "load_config", lambda: CFG)
+    crlf = LEDGER_HEAD.replace("\n", "\r\n")
+    deps, _ = record_deps(tmp_path, [NOW], ledger=crlf)
+    assert ssw.main(["ensure", "--record"], deps=deps) == 0
+    text = ledger_text(deps)
+    assert text.startswith(crlf + "\r\n### 2026-10-27T04:0x (zeta, ") and text.endswith(".\r\n")
+    assert "\n" not in text.replace("\r\n", "")
+
+
+def test_record_appended_entry_unions_with_a_peers_concurrent_append(tmp_path, monkeypatch, capsys):
+    """Producer meets the merge handler: our recorded file and a peer's concurrent append union."""
+    import _readings_ledger_merge as rlm
+    monkeypatch.setattr(ssw, "load_config", lambda: CFG)
+    deps, _ = record_deps(tmp_path, [NOW])
+    assert ssw.main(["ensure", "--record"], deps=deps) == 0
+    ours = ledger_text(deps)
+    peer = LEDGER_HEAD + "\n### 2026-10-27T03:5x (echo, scan)\n- a peer's row.\n"
+    merged = rlm.merge_readings_ledger(ours.encode(), peer.encode())
+    assert merged is not None and merged == rlm.merge_readings_ledger(peer.encode(), ours.encode())
+    assert merged.decode().index("(echo, scan)") < merged.decode().index("(zeta, world-scoped phases computed)")
+
+
+def test_record_preview_and_plain_ensure_write_nothing(tmp_path, monkeypatch, capsys):
+    """--no-publish writes nothing even with --record; without --record the output and the files are as before."""
+    monkeypatch.setattr(ssw, "load_config", lambda: CFG)
+    slots = []
+    deps, _ = record_deps(tmp_path, [NOW], slots=slots, fetch_compact=inflated_compact)
+    assert ssw.main(["ensure", "--no-publish", "--record"], deps=deps) == 0
+    assert "recorded: nothing -- a --no-publish preview writes nothing" in capsys.readouterr().out
+    assert ssw.main(["ensure"], deps=deps) == 0
+    assert "recorded:" not in capsys.readouterr().out
+    assert ledger_text(deps) == LEDGER_HEAD and slots == []
+
+
+def test_record_json_mode_keeps_stdout_parseable(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(ssw, "load_config", lambda: CFG)
+    deps, _ = record_deps(tmp_path, [NOW])
+    assert ssw.main(["ensure", "--json", "--record"], deps=deps) == 0
+    cap = capsys.readouterr()
+    assert json.loads(cap.out)["_outcome"] == "COMPUTED" and "recorded: ledger appended" in cap.err
+
+
+# ------------------------------------------------------------------ box identity
+
+def test_a_seat_with_machine_id_publishes_and_renders_no_box_identity(tmp_path, monkeypatch):
+    """: the shared snapshot and both renderings carried the computing seat's MACHINE_ID.
+    This seat sets it and goes through default_deps, the path the wrapper takes."""
+    monkeypatch.setenv("MACHINE_ID", "zz-seat-7f3a")
+    world = tmp_path / "world"
+    tree = good_tree(world)
+    deps = dataclasses.replace(
+        ssw.default_deps(), path=world / "readings" / "strategic-scan-world-snapshot.json", world_dir=world,
+        agent="zeta", now=lambda: NOW, fetch_tree=lambda: tree, fetch_compact=good_compact,
+        run_s4b=lambda cat: S4B_OUT)
+    res = ssw.ensure(deps, CFG)
+    assert res.outcome == "COMPUTED" and res.published
+    raw = deps.path.read_text(encoding="utf-8")
+    report = ssw.render_report(res.outcome, res.doc, age=res.age, ledger_owner=res.ledger_owner, published=True)
+    assert "LEDGER BLOCK:" in report            # control: the block is part of what is searched
+    for text in (raw, report):
+        assert "zz-seat-7f3a" not in text
+    assert json.loads(raw)["machine_id"] is None
+
+
+def test_a_snapshot_that_still_carries_a_machine_id_is_rendered_without_it(tmp_path):
+    """: a snapshot published before the fix keeps its field until it expires."""
+    deps, _ = make_deps(tmp_path, [NOW])
+    old = dict(ssw.ensure(deps, CFG).doc, machine_id="zz-old-box-19")
+    for text in (ssw.ledger_block(old),
+                 ssw.render_report("REUSED", old, age=1.0, ledger_owner=False, published=True, agent="echo", now=NOW)):
+        assert old["snapshot_id"] in text           # control: it rendered this snapshot
+        assert "zz-old-box-19" not in text
+
+
 # ------------------------------------------------------------------ consumer pins
 
 def test_wrapper_execs_the_module_and_is_syntactically_valid():
@@ -598,9 +792,24 @@ def test_skill_calls_the_script_and_keeps_the_per_agent_phases_per_agent():
     script, name the exit-2 fallback, and say the per-agent phases and the cadence
     stamp are NOT satisfied by a snapshot (guard-2585)."""
     skill = (REPO / ".claude/skills/aspirations-strategic-scan/SKILL.md").read_text(encoding="utf-8")
-    assert "strategic-scan-world.sh ensure" in skill
+    assert "strategic-scan-world.sh ensure --record" in skill
     head = skill.split("## Phase S1")[0]
     for must in ("S1", "S3b", "S4.6", "last_strategic_scan", "LEDGER", "REUSED", "COMPUTED", "rc"):
         assert must in head, must
     # : the refusal a bare-bullet block walks into is named where the block is appended
     assert "is refused by the readings-ledger merge handler when a peer appends concurrently" in " ".join(head.split())
+    # item 373: the script records; the skill names exit 4 and the by-hand append it then owes
+    assert "rc 4" in head and "by hand" in head
+
+
+def test_by_hand_s3c_body_lives_in_the_fallback_file():
+    """Item 418: rc 0/4 never runs S3c by hand (--record writes the slot), so its by-hand
+    body sits in the fallback file read on rc 2/3, beside the active_asps it uses."""
+    skill = (REPO / ".claude/skills/aspirations-strategic-scan/SKILL.md").read_text(encoding="utf-8")
+    fallback = (REPO / "core/config/strategic-scan-world-fallback.md").read_text(encoding="utf-8")
+    assert "# S3c: Portfolio health signal" not in skill
+    s3 = skill[skill.index("## Phase S3"):skill.index("## Phase S4")]
+    assert "core/config/strategic-scan-world-fallback.md" in s3 and "--record` does the S3c write" in s3
+    body = fallback[fallback.index("# S3c: Portfolio health signal"):fallback.index("## Phase S4")]
+    assert "| wm-set.sh portfolio_health_signal" in body
+    assert fallback.index("active_asps = [") < fallback.index("# S3c: Portfolio health signal")

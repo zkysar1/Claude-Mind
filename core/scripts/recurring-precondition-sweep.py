@@ -65,6 +65,9 @@ contract is unchanged.
 
 Usage:
     py core/scripts/recurring-precondition-sweep.py [--dry-run]
+    py core/scripts/recurring-precondition-sweep.py --shelve <goal-id> --source <world|agent>
+      (one goal whose STRING precondition the selector judged unmet: same time
+      gate, same shelve trace; prints one JSON line)
 
 Exits 0 always (fail-open). Warnings to stderr.
 Invoked from aspirations-precheck Phase 0 before goal selection.
@@ -246,11 +249,80 @@ def _update_goal_field(goal_id: str, source: str, field: str, value: str, dry_ru
     return True
 
 
+def _write_shelve(goal_id: str, source: str, reason: str, now_iso: str, dry_run: bool) -> bool:
+    """Write the shelve trace, then advance lastAchievedAt (the order: SHELVE TRACE
+    comment in main). A trace-write failure stays soft; returns whether the advance
+    landed."""
+    for _f, _v in (("last_shelved_at", now_iso), ("last_shelve_reason", reason)):
+        if not _update_goal_field(goal_id, source, _f, _v, dry_run):
+            sys.stderr.write(
+                f"recurring-precondition-sweep: shelve-trace {_f} "
+                f"failed for {goal_id} (advance still attempted)\n"
+            )
+    return _update_goal_field(goal_id, source, "lastAchievedAt", now_iso, dry_run)
+
+
+def _shelve_one(goal_id: str, source: str, reason: str, dry_run: bool) -> dict:
+    """Shelve ONE recurring goal whose string precondition the selector judged
+    unmet (aspirations-select, STRING-PC-FAIL). The judgment stays the model's;
+    the time gate and the writes are this script's, so the record carries the same
+    shelve trace as a structured-gate shelve. Gate: lastAchievedAt set AND elapsed
+    >= interval_hours (else remind_days * 24, else 24). Never touches achievedCount
+    or consecutive_routine."""
+    out = {"goal_id": goal_id, "source": source, "shelved": False}
+    path = dict(_source_paths()).get(source)
+    goal = None
+    if path is not None and path.exists():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            try:
+                asp = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            for g in asp.get("goals", []) if isinstance(asp, dict) else []:
+                if isinstance(g, dict) and g.get("id") == goal_id:
+                    goal = g
+    if goal is None:
+        out["skipped"] = "goal not found"
+        return out
+    if not goal.get("recurring"):
+        out["skipped"] = "not recurring"
+        return out
+    if goal.get("status") in ("completed", "skipped", "expired", "in-progress"):
+        out["skipped"] = f"status {goal.get('status')}"
+        return out
+    elapsed = _hours_since(goal.get("lastAchievedAt"))
+    if elapsed is None:
+        out["skipped"] = "never ran (no readable lastAchievedAt)"
+        return out
+    interval = goal.get("interval_hours") or (goal.get("remind_days") or 0) * 24 or 24
+    out["elapsed_hours"] = round(elapsed, 1)
+    out["interval_hours"] = interval
+    if elapsed < float(interval):
+        out["skipped"] = "time gate not elapsed"
+        return out
+    now_iso = datetime.now().replace(microsecond=0).isoformat()
+    if _write_shelve(goal_id, source, reason, now_iso, dry_run):
+        out["shelved"] = True
+        out["lastAchievedAt"] = now_iso
+    else:
+        out["skipped"] = "write failed"
+    return out
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--dry-run", action="store_true",
                     help="Report what would be advanced; do not write.")
+    ap.add_argument("--shelve", metavar="GOAL_ID",
+                    help="Shelve one goal whose string precondition failed; prints JSON.")
+    ap.add_argument("--source", choices=("world", "agent"), default="world",
+                    help="Queue holding the --shelve goal (default world).")
+    ap.add_argument("--reason", default="precondition:string",
+                    help="last_shelve_reason for --shelve (default precondition:string).")
     args = ap.parse_args()
+    if args.shelve:
+        print(json.dumps(_shelve_one(args.shelve, args.source, args.reason, args.dry_run)))
+        return 0
 
     advanced = 0
     skipped = 0
@@ -407,16 +479,8 @@ def main() -> int:
             # resetting overdue_ratio is this sweep's actual contract, and a goal
             # left un-advanced because its trace could not be written would
             # re-inflate urgency every cycle — the very trap this script exists for.
-            for _f, _v in (
-                ("last_shelved_at", now_iso),
-                ("last_shelve_reason", f"{gate_kind}:{failed[0].type}"),
-            ):
-                if not _update_goal_field(goal_id, source, _f, _v, args.dry_run):
-                    sys.stderr.write(
-                        f"recurring-precondition-sweep: shelve-trace {_f} "
-                        f"failed for {goal_id} (advance still attempted)\n"
-                    )
-            if _update_goal_field(goal_id, source, "lastAchievedAt", now_iso, args.dry_run):
+            if _write_shelve(goal_id, source, f"{gate_kind}:{failed[0].type}",
+                             now_iso, args.dry_run):
                 advanced += 1
                 print(
                     f"[precondition-sweep] {('DRY-RUN ' if args.dry_run else '')}"

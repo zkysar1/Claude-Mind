@@ -227,7 +227,8 @@ def _kind_profile(ids: list) -> dict:
 
 def source_fidelity(source_text: str, artifact_text: str,
                     citations: dict | None = None,
-                    goal_id: str | None = None) -> dict:
+                    goal_id: str | None = None,
+                    closer_sids: list | None = None) -> dict:
     """Check 2, mechanised: every entity enumerated in the source, verbatim.
 
     Returns both directions, because they diagnose different faults and a
@@ -242,6 +243,17 @@ def source_fidelity(source_text: str, artifact_text: str,
                      faults. Equal totals alone are not (g-375-58). The
                      reviewed goal's own id (``goal_id``) is not invented: an
                      artifact naming its goal is recorded as ``self_reference``.
+
+                     A token that is a PREFIX of the closer's session id
+                     (``closer_sids``, the goal record's ``completed_by_sid`` /
+                     ``claimed_by_sid``) is likewise not invented: it is the
+                     closer's own Body id, in the artifact because the closer
+                     signed it, never because the work produced it. It is
+                     recorded under ``closer_self_reference`` and left out of
+                     ``invented`` (g-115-16551). The same shape g-375-58 applied
+                     to the goal's own id, which unbalanced the goal kind and hid
+                     a substitution; the closer's hex id did the same to the hex
+                     kind.
 
     ``counts_match`` is reported deliberately: it is the criterion the coach
     goal actually shipped with, and recording that it was GREEN beside a failing
@@ -271,12 +283,19 @@ def source_fidelity(source_text: str, artifact_text: str,
     art = named_entities(artifact_text)
     # (source_token, artifact_token): a reader recomputes `missing` as the
     # source-side tokens of src - art not listed here, less citations_attested,
-    # and `invented` as the artifact-side ones, less self_reference.
+    # and `invented` as the artifact-side ones, less self_reference and
+    # closer_self_reference.
     sha_pairs, missing, invented = set(), [], []
     # : 115 of the 163 ledger reviews named their own goal in the artifact
     # only. Counted as invented, that id unbalanced the goal kind and hid a goal-id
     # substitution in exactly the closes this check reviews.
     own, self_reference = str(goal_id or "").strip().lower(), None
+    # : the closer's Body sid(s) from the goal record's CLOSER_FIELDS.
+    # A hex token that is a prefix of one (or holds one whole) is the closer's own
+    # signing id in the artifact, never a produced identity.
+    closer_norm = {str(s).strip().lower() for s in (closer_sids or ())
+                   if str(s).strip()}
+    closer_self_reference: list = []
     for t in sorted(src - art):
         p = _sha_partner(t, src, art)
         if p:
@@ -289,9 +308,26 @@ def source_fidelity(source_text: str, artifact_text: str,
             sha_pairs.add((p, t))
         elif t == own:
             self_reference = t
+        elif (_HEX_RE.fullmatch(t)
+                and any(t.startswith(s) or s.startswith(t) for s in closer_norm)):
+            closer_self_reference.append(t)
         else:
             invented.append(t)
     citations = {str(k).strip().lower(): v for k, v in (citations or {}).items()}
+    #  residual edge (measured on ): the closer-sid
+    # exemption REMOVES hex tokens from `invented`, which can leave the
+    # post-exemption profile balanced against `missing` when the raw diff was
+    # not — manufacturing a substitution signature the shipped predicate never
+    # had. Measured:  shipped False -> exemption True, a FALSE
+    # firing (the reviewer's own check text calls the diff metadata, not a
+    # substitution). The signature therefore fires only when the balance is
+    # ROBUST to the self-reference treatment: the kind profile of `missing`
+    # matches BOTH the post-exemption invented AND the raw invented (the
+    # signing id counted). A true substitution keeps its shape either way; a
+    # coincidental balance that appears only after removing the signer's own
+    # id is not a substitution. This also guarantees the exemption can only
+    # ever REMOVE firings, never create them (raw-True is a prerequisite).
+    raw_invented = invented + closer_self_reference
     out = {
         "source_entities": sorted(src),
         "artifact_entities": sorted(art),
@@ -300,10 +336,13 @@ def source_fidelity(source_text: str, artifact_text: str,
         "counts_match": len(src) == len(art),
         # : the shape kept kind by kind, which equal totals alone are not.
         "substitution_signature": (bool(missing)
-                                   and _kind_profile(missing) == _kind_profile(invented)),
+                                   and _kind_profile(missing) == _kind_profile(invented)
+                                   and _kind_profile(missing) == _kind_profile(raw_invented)),
     }
     if self_reference:
         out["self_reference"] = self_reference
+    if closer_self_reference:
+        out["closer_self_reference"] = closer_self_reference
     if sha_pairs:
         out["sha_identity"] = [list(p) for p in sorted(sha_pairs)]
     if citations:
@@ -503,7 +542,7 @@ def route_command(goal_id: str, source: str, findings: list,
 
 
 def route_findings(goal_id: str, source: str, reviewer: str, findings: list,
-                   verdict: str = "REJECT") -> bool:
+                   verdict: str = "REJECT", released: str = "") -> bool:
     """Execute the routing. Reports LOUDLY on failure and never raises.
 
     The verdict artifact is already on disk by this point and is the primary
@@ -526,7 +565,7 @@ def route_findings(goal_id: str, source: str, reviewer: str, findings: list,
     try:
         # The note rides on stdin (route_command says why) as UTF-8 bytes: a text
         # mode stdin would turn each "\n" into CRLF on Windows.
-        note = route_text(reviewer, findings, verdict).encode("utf-8")
+        note = "\n".join(filter(None, (route_text(reviewer, findings, verdict), released))).encode("utf-8")
         cmd = route_command(goal_id, source, findings, verdict)
         for attempt, wait in enumerate((0, *ROUTE_BACKOFF_S), start=1):
             if wait:
@@ -557,6 +596,41 @@ def route_findings(goal_id: str, source: str, reviewer: str, findings: list,
     print(f"close-review-verdict: findings routed into {goal_id} progress_note "
           f"({route_marker(findings, verdict)})")
     return True
+
+
+def release_review_defer(goal_id: str, source: str) -> str:
+    """Clear the `precondition_unmet` defer a releasing Body wrote beside its `review_verdict`
+    wait, now that the verdict is in (g-378-19061): without this a rejected goal stays behind it
+    until the reducer's next sweep. The sweep itself decides (precondition-defer-recheck.py
+    --goal), with every guard it has. Returns the line for the routed note, "" when there is no
+    such defer or the sweep kept it. Never raises: the verdict is already written."""
+    try:
+        goal = _gate().load_goal(goal_id, source) or {}
+        reason = str(goal.get("defer_reason") or "")
+        waits = (goal.get("verification") or {}).get("preconditions") or []
+        if not (reason.startswith("precondition_unmet:") and any(
+                isinstance(w, dict) and w.get("type") == "review_verdict"
+                and w.get("goal_id") == goal_id for w in waits)):
+            return ""
+        proc = subprocess.run(
+            bash_cmd((SCRIPT_DIR / "precondition-defer-recheck.sh").as_posix(), "--goal", goal_id,
+                     "--source", source, "--max-age-hours", "0", "--apply", "--metrics-log", ""),
+            capture_output=True, timeout=120)
+        rows = json.loads(proc.stdout.decode("utf-8", "replace")).get("details") or []
+        row = next((r for r in rows if r.get("goal_id") == goal_id), {})
+    except (OSError, ValueError, AttributeError, subprocess.SubprocessError) as exc:
+        print(f"close-review-verdict: could not release the review defer on {goal_id} "
+              f"({type(exc).__name__}: {exc}); precondition-defer-recheck.py clears it later",
+              file=sys.stderr)
+        return ""
+    if row.get("action") != "cleared":
+        print(f"close-review-verdict: the review defer on {goal_id} stays "
+              f"({row.get('action') or 'not eligible'}: {row.get('reason') or 'see the sweep'})",
+              file=sys.stderr)
+        return ""
+    line = f"The verdict answers the review wait, so its defer was cleared (was: {reason[:200]})."
+    print(f"close-review-verdict: {line}")
+    return line
 
 
 def reroute_advice(goal_id: str, source: str, reviewer: str) -> str:
@@ -790,7 +864,14 @@ def main(argv=None) -> int:
 
     source = _read(args.source_file, args.source_text, "source")
     artifact = _read(args.artifact_file, args.artifact_text, "artifact")
-    fid = source_fidelity(source, artifact, citations, goal_id=args.goal)
+    # : the closer's session id(s) from the LIVE record, so a hex token
+    # in the artifact that prefixes one is recorded as closer self-reference, not
+    # invented. Read once here; the write path re-reads for CLOSER_FIELDS.
+    _rec = _gate().load_goal(args.goal, "world") or {}
+    _closer_sids = [_rec[k] for k in ("completed_by_sid", "claimed_by_sid")
+                    if _rec.get(k)]
+    fid = source_fidelity(source, artifact, citations, goal_id=args.goal,
+                          closer_sids=_closer_sids)
     # citations-MATCH (). Computed unconditionally beside the id-diff:
     # the two are complements, and the one that catches a reversed claim is the
     # one the id-diff is blind to.
@@ -857,7 +938,14 @@ def main(argv=None) -> int:
     #
     # The real payload is passed now instead of the probe, so the scope
     # question is asked of the verdict that will actually be written.
-    if args.closer and _gate().releases_close(payload["verdict"]):
+    # The writer is stamped from this session's binding, never from an argument: the
+    # gate's check C counts an approval only when the session that WROTE it is neither
+    # the closer nor excluded, because the reviewer name is typed (finding 2026-12-17).
+    writer = _gate().bound_agent()
+    if writer:
+        payload["written_by"] = writer
+
+    if _gate().releases_close(payload["verdict"]):
         # The goal's own exclusions count too (): the gate's check C refuses
         # an approval by an agent the goal excludes from reading it, so writing one here
         # would only add a doomed record (guard-1532). A record that cannot be loaded
@@ -867,10 +955,15 @@ def main(argv=None) -> int:
             excluded = independent_read.excluded_readers(_gate().load_goal(args.goal, "world"))
         except Exception:
             excluded = ()
-        defect = _gate().independence_defect(payload, args.closer, excluded)
+        # Check C asks who wrote the verdict only on a goal that excludes readers; check A
+        # takes a fresh-context subagent run in the closer's own session, so it does not.
+        defect = (_gate().independence_defect(payload, args.closer or "", excluded,
+                                              require_writer=bool(excluded))
+                  if args.closer or excluded else None)
         if defect:
             print(f"close-review-verdict: REFUSING to write — reviewer "
-                  f"{args.reviewer!r} vs closer {args.closer!r} is '{defect}'. "
+                  f"{args.reviewer!r}, written by {repr(writer) if writer else 'an unbound session'}, "
+                  f"vs closer {args.closer!r} is '{defect}'. "
                   f"The close-review gate would refuse this artifact; producing it "
                   f"anyway would only add a doomed record to the ledger.",
                   file=sys.stderr)
@@ -894,6 +987,7 @@ def main(argv=None) -> int:
         payload.update(closer)
         p = write_verdict(args.goal, payload)
         print(f"close-review-verdict: {payload['verdict']} written -> {p}")
+        released = release_review_defer(args.goal, args.route_to_goal or "world")
         # REJECT only, and only once the artifact exists. An APPROVE has nothing
         # to rework, and a dry run must leave no trace anywhere.
         # A plain APPROVE has nothing to say and a dry run must leave no trace.
@@ -901,7 +995,7 @@ def main(argv=None) -> int:
         # reach only the ledger reach nobody (F3).
         if args.route_to_goal and payload["verdict"] != "APPROVE":
             route_findings(args.goal, args.route_to_goal, args.reviewer,
-                           payload["findings"], verdict=payload["verdict"])
+                           payload["findings"], verdict=payload["verdict"], released=released)
     else:
         print(json.dumps(payload, indent=2, sort_keys=True))
         print("\nclose-review-verdict: DRY RUN — pass --write to record it.",

@@ -11,6 +11,7 @@ Hermetic: a bare origin plus clones under tmp_path, file:// only.
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import subprocess
@@ -183,3 +184,34 @@ def test_json_output_names_every_dropped_file(tmp_path):
     assert len(data["losses"]) == 1
     assert data["losses"][0]["path"] == "agents/alpha/journal.jsonl"
     assert data["losses"][0]["count"] == 2
+
+
+def test_a_ledger_the_merge_leaves_unchanged_is_never_read(tmp_path, monkeypatch):
+    """Only a ledger whose merged blob differs from HEAD's can lose a row, so only those
+    are read (g-306-826). The changed ledger's loss is still counted."""
+    repo = _init_repo_with_ledger(tmp_path, "skip-unchanged")
+    other = repo / "agents" / "beta"
+    other.mkdir(parents=True)
+    _write_jsonl(other / "journal.jsonl", [{"id": "b1", "ts": "2026-12-01T00:00:00Z"}])
+    _must(repo, "add", ".")
+    _must(repo, "commit", "-m", "second ledger")
+    base = _must(repo, "rev-parse", "HEAD")
+    _append_jsonl(repo / "agents" / "alpha" / "journal.jsonl", {"id": "r2", "ts": "2026-12-14T21:00:00Z"})
+    _must(repo, "add", ".")
+    _must(repo, "commit", "-m", "local append to alpha only")
+    head = _must(repo, "rev-parse", "HEAD")
+    tree = _must(repo, "rev-parse", base + "^{tree}")  # the merged result drops alpha's r2
+    unchanged = _must(repo, "rev-parse", head + ":agents/beta/journal.jsonl")
+
+    spec = importlib.util.spec_from_file_location("row_loss_guard_under_test", GUARD)
+    guard = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(guard)
+    read = []
+    real_blob = guard._blob
+    monkeypatch.setattr(guard, "_blob", lambda r, oid: read.append(oid) or real_blob(r, oid))
+
+    losses, why = guard.count_row_loss(str(repo), head, tree, base)
+
+    assert why == "" and losses == [{"path": "agents/alpha/journal.jsonl", "count": 1}]
+    assert read, "the changed ledger must be read (positive control)"
+    assert unchanged not in read

@@ -399,15 +399,13 @@ def test_the_scan_roots_cover_every_glob_and_emitter_file():
         assert any(scanned.startswith(root + "/") for root in kmc.SCAN_ROOTS), scanned
 
 
-def test_dead_slot_stats_counts_tags_and_file_entries():
-    beliefs = {"last_updated": None, "beliefs": [{"id": "bel-001"}, {"id": "bel-002"}]}
-    out = kmc.dead_slot_stats(_nodes(), beliefs, None)
+def test_dead_slot_stats_counts_tags():
+    # The beliefs/transitions file-entry counts retired with those stores
+    # (); dead_slot_stats now takes nodes only.
+    out = kmc.dead_slot_stats(_nodes())
     assert out["nodes"] == 8
     assert out["nodes_with_provenance_tag"] == 1
     assert out["nodes_with_confidence"] == 3
-    assert out["belief_file_entries"] == 2
-    assert out["transition_file_entries"] is None  # absent file, not an empty one
-    assert kmc.dead_slot_stats(_nodes(), {"beliefs": []}, [1, 2, 3])["transition_file_entries"] == 3
 
 
 def test_ledger_stats_counts_tree_events():

@@ -32,6 +32,10 @@ THE REFUSAL NAMES THE PROOF, NOT AN OVERRIDE. There is no waiver flag, no token 
 asserts instead of proves (guard-5502: a refusal that ends with its own exception is read
 as a procedure). Passing means doing the archive.
 
+For a WORLD_PATH target the refusal also names core/scripts/world-delete.sh: on an own-cloud
+store the plain rm the proof unlocks does not stick (the own-cloud sync restores the files), and
+world-delete.sh takes file paths, not directories (g-115-14911).
+
 FAIL OPEN on every internal fault -- a parse or IO error, an unreadable registry, a
 timeout -- and say so in the verdict's `notes`; the caller logs them. A broken gate is
 recoverable, a fail-closed one stalls every loop. The one exception is deliberate: a
@@ -68,6 +72,16 @@ import time
 from pathlib import Path
 
 PROOF_VAR = "ARCHIVE_COPY"
+# The refusal text for a WORLD_PATH target (). On an own-cloud store the plain rm that
+# the proof unlocks does not stick, so the refusal names the tool that does (world_delete.py).
+WORLD_DELETE_NOTE = (
+    " WORLD_PATH on an own-cloud (synced) store: a plain rm does not stick, because the store copy survives it"
+    " and the own-cloud sync restores the files. Delete world files with: bash core/scripts/world-delete.sh"
+    " <world-rel-path>... --reason \"<why>\" [--goal <id>] (a dry run until you add --apply; --apply archives"
+    " offsite and verifies the copy, records the deletion in world/deletions.jsonl, deletes both lanes and reads"
+    " back). It takes file paths, not directories (a directory argument is skipped as absent): pass each file"
+    " under the target. Detail: core/scripts/world_delete.py."
+)
 MAX_FILES = 50000
 MAX_HASH_BYTES = 512 * 1024 * 1024
 MAX_SECONDS = 20.0
@@ -893,6 +907,7 @@ def _local_findings(cmd, ctx, created, notes):
                 path = _seg_path(segs, ctx.win)
                 if not _is_data_dir(path, p):
                     continue
+                world_note = WORLD_DELETE_NOTE if label == "WORLD_PATH" else ""
                 if proof_val:
                     ok, why = verify_archive(path, _native_path(proof_val, cmd.cwd, ctx.win))
                     if ok:
@@ -901,12 +916,12 @@ def _local_findings(cmd, ctx, created, notes):
                     found.append(Finding(
                         "recursive delete", path,
                         "governed data (" + label + "); the archive named in " + PROOF_VAR + " does not prove it: " + why + ".",
-                        "Fix the archive (copy what is missing, keep the RECEIPT beside it) and re-issue the delete in a LATER command."))
+                        "Fix the archive (copy what is missing, keep the RECEIPT beside it) and re-issue the delete in a LATER command." + world_note))
                     continue
                 found.append(Finding(
                     "recursive delete", path,
                     "governed data (" + label + ") with no verified archive. This is the destruction guard-939 exists to stop; versioning and a backup elsewhere are not an archive until the copy is verified.",
-                    "Copy it to a directory outside the target (cp -a), write a top-level RECEIPT.md there that names the target and how to restore, run that in its own command, then issue: " + PROOF_VAR + "=<archive dir> rm -rf <target>. The hook compares every file's path, size and sha256 before it lets the delete run."))
+                    "Copy it to a directory outside the target (cp -a), write a top-level RECEIPT.md there that names the target and how to restore, run that in its own command, then issue: " + PROOF_VAR + "=<archive dir> rm -rf <target>. The hook compares every file's path, size and sha256 before it lets the delete run." + world_note))
     return found
 
 

@@ -8,10 +8,17 @@ set -euo pipefail
 # NECESSARY-CONDITION scope filter (pure bash). It may admit too much and MUST NEVER turn away a path cmd_invalidate acts on: that
 # command returns at once unless the path is one of the two aspirations-compact files or lies under <world>/knowledge/tree. Keep
 # it a superset of that; test_hook_payload_fast_path.py checks it against the live TRACKED_FILES and world dir.
+# Not by its words alone: the rule and its reason are at _in_scope_hint in context-reads-gate.sh ().
 _in_scope_hint() {
+    local LC_ALL=C
     local _fp_norm="${1//\\//}"
     case "$_fp_norm" in
-        *knowledge/tree*|*aspirations-compact*) return 0 ;;
+        ??*:*) return 0 ;;
+        /*|?:/*) ;;
+        *) return 0 ;;
+    esac
+    case "${_fp_norm,,}" in
+        *knowledge/tree*|*aspirations-compact*|*//*|*./*|*\ /*|*~*) return 0 ;;
     esac
     return 1
 }

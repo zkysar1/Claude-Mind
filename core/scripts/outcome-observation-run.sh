@@ -16,11 +16,22 @@
 #      state-update never aborts on collector errors.
 #
 # Usage:
-#   outcome-observation-run.sh <goal_id> <outcome_class>
+#   outcome-observation-run.sh [--if-stale-hours N | --skip-if-audited] <goal_id> <outcome_class>
+# Optional gate, at most one, before the two positionals. It prints one line
+# saying whether it ran or skipped and why; a skip appends nothing. Each one is
+# the shell test its caller used to type by hand, kept decision for decision:
+#   --if-stale-hours N  run when the log is not a regular file or its age
+#                       ((now - stat mtime) / 3600, bash integer division) is
+#                       >= N; a mtime that stat cannot read skips, as the typed test's
+#                       broken arithmetic did. (aspirations-state-update Step 4.5)
+#   --skip-if-audited   skip when the log's last line (tail -1) matches the
+#                       regex "goal_id": *"<goal_id>"; an absent or unreadable
+#                       log runs. (state-update-audit-digest Step 8.12)
+# A bad gate argument prints usage and exits 2 before anything runs.
 # Called from:
 #   - world/conventions/outcome-observation.md Step 1 (deep-outcome path)
 #   - aspirations-state-update Step 4.5 (opportunistic refresh for
-#     routine outcomes when metrics mtime > 24h)
+#     routine outcomes when the invocation log is 24h old)
 
 set -u
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -33,12 +44,71 @@ source "$SCRIPT_DIR/_paths.sh"
 # converts only paths that already exist, and the first write creates this file.
 source "$SCRIPT_DIR/_platform.sh"
 
+GATE=""
+STALE_HOURS=""
+USAGE="usage: outcome-observation-run.sh [--if-stale-hours N | --skip-if-audited] <goal_id> <outcome_class>"
+case "${1:-}" in
+    --if-stale-hours)
+        GATE=stale
+        STALE_HOURS="${2:-}"
+        case "$STALE_HOURS" in
+            ''|*[!0-9]*) echo "[outcome-observation-run] --if-stale-hours needs a whole number of hours. $USAGE" >&2; exit 2 ;;
+        esac
+        shift 2 ;;
+    --skip-if-audited)
+        GATE=audited
+        shift ;;
+esac
+case "${1:-}" in
+    --if-stale-hours|--skip-if-audited) echo "[outcome-observation-run] one gate per call. $USAGE" >&2; exit 2 ;;
+esac
+
 GOAL_ID="${1:-unknown}"
 OUTCOME_CLASS="${2:-unknown}"
 AGENT="${MIND_AGENT:-unknown}"
 LOG_FILE="$PROJECT_ROOT/core/logs/outcome-observation-runs.jsonl"
 COLLECTOR="$WORLD_DIR/scripts/outcome-metrics-collect.sh"
 METRICS_FILE="$WORLD_DIR/outcome-metrics.yaml"
+
+# The gates. stderr from stat and tail is left to show, as it did when callers
+# typed these tests themselves.
+if [ "$GATE" = stale ]; then
+    if [ ! -f "$LOG_FILE" ]; then
+        echo "[outcome-observation-run] running: no log file at $LOG_FILE"
+    else
+        LOG_MTIME=$(stat -c %Y "$LOG_FILE")
+        STAT_RC=$?
+        NOW=$(date +%s)
+        # A non-number here broke the typed test's $(( )), and its `if` skipped.
+        if ! [[ "$LOG_MTIME" =~ ^-?[0-9]+$ && "$NOW" =~ ^-?[0-9]+$ ]]; then
+            echo "[outcome-observation-run] skipped: log age unreadable (stat rc=$STAT_RC gave '$LOG_MTIME', date gave '$NOW'), as the typed test skipped"
+            exit 0
+        fi
+        AGE_H=$(( ( NOW - LOG_MTIME ) / 3600 ))
+        if [ "$AGE_H" -ge "$STALE_HOURS" ]; then
+            echo "[outcome-observation-run] running: last run ${AGE_H}h ago (>= ${STALE_HOURS}h)"
+        else
+            echo "[outcome-observation-run] skipped: last run ${AGE_H}h ago (< ${STALE_HOURS}h)"
+            exit 0
+        fi
+    fi
+elif [ "$GATE" = audited ]; then
+    if [ ! -f "$LOG_FILE" ]; then
+        echo "[outcome-observation-run] running: no log file at $LOG_FILE"
+    else
+        # The goal id goes into the regex raw, exactly as the typed test did.
+        tail -1 "$LOG_FILE" | grep -q "\"goal_id\": *\"$GOAL_ID\""
+        GATE_RCS=("${PIPESTATUS[@]}")
+        if [ "${GATE_RCS[1]}" -eq 0 ]; then
+            echo "[outcome-observation-run] skipped: already audited for $GOAL_ID (the log's last line names it)"
+            exit 0
+        elif [ "${GATE_RCS[0]}" -ne 0 ]; then
+            echo "[outcome-observation-run] running: could not read the log's last line (tail rc=${GATE_RCS[0]})"
+        else
+            echo "[outcome-observation-run] running: the log's last line does not name $GOAL_ID"
+        fi
+    fi
+fi
 
 mkdir -p "$(dirname "$LOG_FILE")"
 START_TS=$(date +%Y-%m-%dT%H:%M:%S)

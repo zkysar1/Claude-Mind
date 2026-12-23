@@ -53,7 +53,7 @@ _spec.loader.exec_module(cu)
 # ---------------------------------------------------------------- validate ---
 
 def test_valid_call_passes():
-    assert cu.validate("g-335-403", "alpha", ["ayoai:rb:rb-683"], []) is None
+    assert cu.validate("g-335-403", "alpha", ["acme:rb:rb-683"], []) is None
 
 
 def test_empty_signatures_refused():
@@ -85,7 +85,7 @@ def test_oversized_arrays_are_refused_not_truncated():
 
 def test_empty_event_ids_are_legal():
     """Only contributor credit needs them; the unit still accrues trials."""
-    assert cu.validate("g-1", "alpha", ["ayoai:rb:rb-1"], []) is None
+    assert cu.validate("g-1", "alpha", ["acme:rb:rb-1"], []) is None
 
 
 # ------------------------------------------------- signatures_from_manifest ---
@@ -181,10 +181,10 @@ def test_str_list_reads_the_stored_snake_case_attribute():
     helper-level assertion cannot fail when the CALLER passes the wrong name,
     so on its own it would have gone green throughout the live defect.
     """
-    item = {"pattern_signatures": {"L": [{"S": "ayoai:rb:rb-683"},
-                                         {"S": "ayoai:rb:rb-539"}]}}
-    assert cu._str_list(item, "pattern_signatures") == ["ayoai:rb:rb-683",
-                                                        "ayoai:rb:rb-539"]
+    item = {"pattern_signatures": {"L": [{"S": "acme:rb:rb-683"},
+                                         {"S": "acme:rb:rb-539"}]}}
+    assert cu._str_list(item, "pattern_signatures") == ["acme:rb:rb-683",
+                                                        "acme:rb:rb-539"]
     assert cu._str_list(item, "patternSignatures") == [], (
         "the camelCase name must read EMPTY — that is exactly why the original "
         "guard reported a confident zero against a populated row")
@@ -194,8 +194,8 @@ _STORED_ROW = {"Item": {
     "PK": {"S": "USAGE#alpha"}, "SK": {"S": "g-335-403"},
     "agent": {"S": "alpha"}, "goal_id": {"S": "g-335-403"},
     "record_type": {"S": "usage"}, "world": {"S": "world-uuid"},
-    "pattern_signatures": {"L": [{"S": "ayoai:rb:rb-683"},
-                                 {"S": "ayoai:rb:rb-539"}]},
+    "pattern_signatures": {"L": [{"S": "acme:rb:rb-683"},
+                                 {"S": "acme:rb:rb-539"}]},
     "attribution_event_ids": {"L": [{"S": "evt-1"}, {"S": "evt-2"}]},
 }}
 
@@ -216,7 +216,7 @@ def test_verify_row_reads_the_real_attribute(monkeypatch):
     _canned(monkeypatch, _STORED_ROW)
     r = cu.verify_row("alpha", "g-335-403")
     assert r["verified"] is True
-    assert r["pattern_signatures"] == ["ayoai:rb:rb-683", "ayoai:rb:rb-539"], (
+    assert r["pattern_signatures"] == ["acme:rb:rb-683", "acme:rb:rb-539"], (
         "verify_row must read the STORED snake_case attribute; a camelCase read "
         "reports a confident empty list for a row carrying two signatures")
     assert r["attribution_event_ids"] == ["evt-1", "evt-2"]
@@ -227,7 +227,7 @@ def test_verify_row_fails_when_stored_row_lacks_a_posted_signature(monkeypatch):
     """Presence alone is not verification — content must be compared."""
     _canned(monkeypatch, _STORED_ROW)
     r = cu.verify_row("alpha", "g-335-403",
-                      expect_sigs=["ayoai:rb:rb-683", "ayoai:rb:rb-NEVER"])
+                      expect_sigs=["acme:rb:rb-683", "acme:rb:rb-NEVER"])
     assert r["verified"] is False
     assert "rb-NEVER" in r["reason"]
 
@@ -241,7 +241,7 @@ def test_verify_row_passes_when_every_posted_signature_is_stored(monkeypatch):
     """
     _canned(monkeypatch, _STORED_ROW)
     r = cu.verify_row("alpha", "g-335-403",
-                      expect_sigs=["ayoai:rb:rb-683", "ayoai:rb:rb-539"])
+                      expect_sigs=["acme:rb:rb-683", "acme:rb:rb-539"])
     assert r["verified"] is True and "reason" not in r
 
 

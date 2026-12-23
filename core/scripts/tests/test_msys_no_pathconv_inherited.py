@@ -363,7 +363,9 @@ def test_closure_writer_opens_its_python_helpers_with_the_variable_inherited(tmp
     writes = cew._note_writes(tmp_path)
     assert len(writes) == 1, out
     value = writes[0][writes[0].index("outcome_note") + 1]
-    assert value == "OUTCOME 1: MET. measured.\nsecond paragraph\n\n" + bodystamp.NOTE_LINE, out
+    # : the one-shot auto-mark block rides the end ();
+    # this test pins the narrative + Body signature underneath it.
+    assert cew._unmarked(value) == "OUTCOME 1: MET. measured.\nsecond paragraph\n\n" + bodystamp.NOTE_LINE, out
 
 
 def test_closure_writer_archives_a_superseded_note_with_the_variable_inherited(tmp_path):

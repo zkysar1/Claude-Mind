@@ -110,6 +110,7 @@ def test_refusal_names_the_branch_that_would_have_won(seeded):
     ({"counts": "1"}, dict),
     ({"stage": "resolved"}, list),
     ({"replay_candidates": "1"}, list),
+    ({"resolved_since": "2026-08-01"}, dict),
 ])
 def test_each_selector_alone_still_works(seeded, query, expect):
     """MUTATION PROOF. An over-broad guard (refusing on key PRESENCE, or on any
@@ -175,7 +176,7 @@ def test_selector_precedence_matches_the_real_branch_order():
 
     order, seen = [], set()
     for name in re.findall(
-            r'flag\(q,\s*"(\w+)"\)|\b(?:stage|rec_id)\s*=\s*q\.get\("(\w+)"\)', body):
+            r'flag\(q,\s*"(\w+)"\)|\b(?:stage|rec_id|resolved_since)\s*=\s*q\.get\("(\w+)"\)', body):
         n = name[0] or name[1]
         if n not in seen:
             seen.add(n)

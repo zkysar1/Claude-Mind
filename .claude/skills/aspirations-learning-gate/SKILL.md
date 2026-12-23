@@ -24,25 +24,15 @@ and the agent drifts into "busy but not learning" mode.
 
 ## Abbreviation Policy
 
-Mandatory writes for this obligation: see `core/config/obligation-schema.yaml`
-→ `obligations.learn`. Abbreviation is permitted only when
-`context_budget.zone == tight`. The zone is distance-to-autocompact, not raw
-usage — see `core/scripts/context-budget-status.py` `classify_zone` for the
-source of truth. Before abbreviating, `Bash: bash
-core/scripts/context-budget-banner.sh` and quote its output; the banner line
-is the evidence that makes the "tight" claim verifiable. When abbreviating,
-log TWO lines in the journal entry (in this order):
-  `OBLIGATION ABBREVIATED: learn — {condition}`
-  `CTX: raw N% | of-autocompact N% | zone tight | to-compact N tokens | env ... | updated ...`
-The banner line must be the actual output captured from the banner script in
-this iteration. `core/scripts/context-citation-audit.sh` scans for the pair
-and reports any tight-zone claim that lacks its banner line. Then satisfy
-`minimum_inline` (sensory-buffer append OR reasoning-bank-add, then
-`wm-set loop_state`). Otherwise invoke this Skill literally. Phase 9.5d
-(below) audits the PREVIOUS iteration's abbreviation claims against the
-context-budget state captured at that time; false claims accumulate in
-`agents/<agent>/session/obligation-audit.jsonl` and 3+ in a session auto-file a
-single `Investigate: false-abbreviation-claims` goal.
+Mandatory writes: `core/config/obligation-schema.yaml` → `obligations.learn`.
+Only `context_budget.zone == tight` (distance to autocompact) permits it.
+Before abbreviating, `Bash: obligation-abbreviate.sh --obligation learn --condition <tight>`.
+It checks the claim against what the learning-gate audit (Phase 9.5d) will read and
+prints the journal lines to write into this iteration's journal entry, in order
+(the claim, then for the tight zone the banner line verbatim), plus `minimum_inline`.
+Exit 3 = not allowed: run this Skill in full.
+Then satisfy `minimum_inline`. Phase 9.5d (below) audits the PREVIOUS iteration's
+claims; 3+ false ones in a session file one `Investigate: false-abbreviation-claims` goal.
 
 **Step 0: Load Conventions** — `Bash: load-conventions.sh` with each name from the `conventions:` front matter.
 
@@ -88,31 +78,24 @@ ELIF outcome_class == "deep":
     #   or encoding was coordination-deferred (queued to prevent multi-agent overwrite).
     # Invalid: "findings already known", "nothing new" (for investigation goals).
     IF tree_was_NOT_updated:
-        # Check if encoding was coordination-deferred (not a learning failure)
-        Bash: wm-read.sh encoding_queue --json
-        last_eq = encoding_queue[-1] if encoding_queue else null
-        IF last_eq AND last_eq.source_goal == goal.id AND last_eq.source_type == "coordination_deferred":
+        # Picks the related buffered observation (encoding_score >= 0.40, same
+        # goal or category) and resolves its node: target_article, else the
+        # category's registered node, never guessed. "deferred" = this goal's
+        # encoding was coordination-deferred (not a learning failure).
+        pick = Bash: encoding-force-pick.sh gate --goal {goal.id} --category "{goal.category}"
+        IF pick.verdict == "deferred":
             Log: "▸ Learning gate: PASS — encoding queued (coordination deferred to prevent overwrite)"
         ELSE:
-            Bash: wm-read.sh sensory_buffer --json
-            related_items = [item for item in sensory_buffer
-                             if item.encoding_score >= 0.40
-                             AND (item.source_goal == goal.id OR item.category == goal.category)]
-            IF len(related_items) > 0:
-                Output: "▸ LEARNING GATE: rejected 'no insight' claim — {len(related_items)} high-value buffer items found for {goal.category}"
-                top = max(related_items, key=encoding_score)
-                node = top.target_article   # a node key: $(bash core/scripts/tree-read.sh --node <key>); a node file: {file: it}
-                IF it names no node:
-                    found=$(bash core/scripts/category-resolve.sh --label "{goal.category}")
-                    IF found.answer == "node": node = {key: found.tree_node, file: found.file}
-                    ELSE: Output "▸ LEARNING GATE: no node for category {goal.category}: {found.reason}", then
-                          core/config/conventions/category-registry.md "The node a step works on"; still none: skip the Edit
-                Read node.file
-                Compress top.observation into "Key Insights" section (1-3 sentences)
-                Edit node.file with updates
+            IF pick.verdict == "force":
+                Output: "▸ LEARNING GATE: rejected 'no insight' claim — {pick.count} high-value buffer items found for {goal.category}"
+                IF pick.node is null: Output "▸ LEARNING GATE: {pick.node_reason}", then
+                      core/config/conventions/category-registry.md "The node a step works on"; still none: skip the Edit
+                Read pick.node.file
+                Compress pick.top.observation into "Key Insights" section (1-3 sentences)
+                Edit pick.node.file with updates
                 # T21 PostToolUse hook auto-bumps last_updated — no explicit
                 # `tree-update.sh --set last_updated` call required.
-                Output: "▸ LEARNING GATE: forced encoding to {node.key}"
+                Output: "▸ LEARNING GATE: forced encoding to {pick.node.key}"
             ELIF goal produced <100 chars of output OR goal.status in (blocked, skipped):
                 Log: "▸ Learning gate: PASS — no encoding needed (insufficient output or blocked goal)"
             ELSE:
@@ -139,8 +122,8 @@ Verify retrieval happened and utilization feedback completed.
 path. It runs inside `do_state_update` immediately BEFORE `phase-4-26-gate.sh`,
 and applies `--infer --confidence balanced` (falling back to `--all-unknown` on
 schema<2) when Phase 4.26 left `utilization_pending=true`. This gate is a
-secondary check for escalation quality and retroactive retrieval when retrieval
-itself was skipped entirely; it calls the same helper again as a backstop, which
+secondary check that forces retroactive retrieval when retrieval itself was
+skipped entirely; it calls the same helper again as a backstop, which
 no-ops when state-update already cleared the flag.**
 
 **The `utilization-gate.sh` PreToolUse[Skill] hook covers ONLY direct
@@ -151,48 +134,32 @@ agents; bravo 0 / 2,552). Any claim that the hook alone guarantees non-zero
 utilization data on the loop path is false — g-115-3123.**
 
 ```
-# Check session file first (primary source), fall back to WM manifest (legacy)
-SESSION_FILE="agents/<agent>/session/retrieval-session.json"
-IF session file exists:
-    IF utilization_pending == true:
+# body-aware (g-115-6653), goal-checked (guard-3968)
+Bash: goal-retrieval-manifest.sh --goal-id {goal.id}   → r
+IF r.state == "ok":
+    IF r.utilization_pending:
         # 4.26 gate blocks bare --all-unknown; attest ids used
         Bash: utilization-feedback.sh --goal {goal.id} --helpful <ids used>
         Output: "▸ RETRIEVAL GATE: forced utilization feedback for {goal.id}"
     # else: already processed by Phase 4.26 or hook — pass
-
-ELIF goal.category maps to existing tree nodes:
-    # RETRIEVAL WAS SKIPPED ENTIRELY — no session file written
+ELIF r.state != "unreadable" AND goal.category maps to existing tree nodes:
+    # absent / other-goal: RETRIEVAL WAS SKIPPED ENTIRELY for this goal
     Bash: load-execute-protocol.sh → IF path returned: Read it
     Follow retrieval steps, then run Phase 4.26 utilization feedback
     Output: "▸ RETRIEVAL GATE: forced retroactive retrieval for {goal.id}"
 
-# Escalation quality check (per retrieval-escalation convention)
-# Read WM manifest for enrichment data if available
-Bash: wm-read.sh active_context.retrieval_manifest --json
-IF retrieval_manifest exists AND retrieval_manifest.sufficient == false:
-    max_tier = max(retrieval_manifest.tiers_used or [1])
-    IF max_tier == 1 AND goal relates to codebase work:
-        Output: "▸ ESCALATION GAP: Tier 1 insufficient but Tier 2 (codebase) not attempted for {goal.id}"
-    IF max_tier <= 2 AND goal involves external knowledge:
-        Bash: session-mode-get.sh
-        IF mode != reader:
-            Output: "▸ ESCALATION GAP: Tiers 1-2 insufficient but Tier 3 (web) not attempted for {goal.id}"
-# Escalation gaps are logged as learning signals for reflection, not hard blockers.
-
 # ── Memory-utility curation scan (advisory, cadenced — g-115-1468 / Phase 1d) ──
-# HOT-PATH HOME: core/config/iteration-close-digest.md § LEARNING-GATE bullet 7.
+# HOT-PATH HOME: learning-gate-cadence.py (iteration-close.sh learning-gate).
 # This SKILL.md is the full-protocol copy for /boot, consolidation, and edge
 # cases — NOT the hot path; keep both in sync. The earn-the-keep KPI flip:
 # weight "was this later retrieved AND useful?" over "how much did we write?".
 IF goals_completed_this_session % 20 == 0:
-    Bash: export MIND_AGENT=<agent>; source core/scripts/_paths.sh
-    FOR store in (reasoning-bank, guardrails):
-        Bash: source core/scripts/_paths.sh && py -3 core/scripts/retrieval_utility_report.py --store "$WORLD_DIR/{store}.jsonl"
-    # From each report: zero_hit_high_exposure (retrieved >=5x, never helpful —
-    # noise) + never_retrieved (dead weight). Write counts + a capped sample
-    # (first 25 ids each, per store) to the memory_curation_candidates WM slot
-    # (overwrite) for /reflect --curate-memory.
-    echo '{"reasoning-bank": {...}, "guardrails": {...}, "scanned_at": "<iso>"}' | Bash: wm-set.sh memory_curation_candidates
+    # Runs retrieval_utility_report.py over reasoning-bank + guardrails and
+    # overwrites the memory_curation_candidates WM slot with the counts of
+    # zero_hit_high_exposure (retrieved >=5x, never helpful: noise) and
+    # never_retrieved (dead weight) plus the first 25 ids of each, per store,
+    # for /reflect --curate-memory. Prints counts only.
+    Bash: memory-curation-scan.sh
     # ADVISORY ONLY — NEVER auto-retire (guard-707): low times_helpful is usually
     # under-attestation, not zero value; retirement is a /reflect-gated decision.
 
@@ -205,50 +172,25 @@ Verify Phase 4.25 experience archival completed for non-routine outcomes.
 
 ```
 IF outcome_class == "deep":
-    # ASK THE STORE, NOT THE POINTER (g-115-4876). This gate used to read
-    # active_context.experience_refs and pass on "not empty/missing/null".
-    # That predicate is GOAL-AGNOSTIC — it never compared the stored refs
-    # against THIS goal — so any non-empty leftover passed it forever.
-    # Measured: box A passed on a ref 3 days stale from an unrelated goal,
-    # box B on one 11 days stale. The WM pointer is a cache of the last
-    # writer's intent; the experience STORE is the thing the gate is
-    # actually asserting about, and it is keyed BY goal.
-    Bash: experience-read.sh --goal {goal.id}
-    # rc is NOT the discriminator — measured, BOTH a hit and a miss return
-    # rc=0 (a miss returns the empty array `[]`). A gate keying on rc would
-    # pass unconditionally, which is this same defect in a new costume.
-    # Branch on the returned ARRAY being empty.
-    IF the returned array is empty:
-        Output: "▸ EXPERIENCE GATE CATCH: Phase 4.25 skipped for {goal.id} — writing recovery record"
-        experience_id = "exp-{goal.id}-recovery"
-        Write agents/<agent>/experience/{experience_id}.md with:
-            - Goal: {goal.title}
-            - Outcome: {outcome_summary}
-            - Note: Recovery record — Phase 4.25 was skipped during execution.
-              Full reasoning trace not available.
-        echo '<experience-json>' | bash core/scripts/experience-add.sh
-        Experience JSON:
-            id: "{experience_id}"
-            type: "goal_execution"
-            created: "{ISO timestamp}"
-            category: "{goal.category}"
-            summary: "Recovery: {goal.title} — {outcome_summary}"
-            goal_id: "{goal.id}"
-            tree_nodes_related: []
-            verbatim_anchors: []
-            content_path: "agents/<agent>/experience/{experience_id}.md"
-        Output: "▸ EXPERIENCE GATE: recovery record written"
-    ELSE:
-        Log: "▸ Experience gate: PASS"
+    # Ask the experience STORE (keyed by goal), never the WM pointer (g-115-4876),
+    # and branch on the parsed array, never rc (a miss also exits 0). On a miss
+    # the script writes the recovery record to agents/<agent>/experience/ AND
+    # calls experience-add.sh. The one-line outcome summary is yours.
+    Bash: experience-gate.sh --goal {goal.id} --title "{goal.title}" \
+        --category {goal.category} --summary "{outcome_summary}"
+    verdict pass             → Log: "▸ Experience gate: PASS"
+    verdict recovered        → Output: "▸ EXPERIENCE GATE CATCH: Phase 4.25 skipped for {goal.id} — recovery record written"
+    verdict recovery_refused → Output: "▸ EXPERIENCE GATE: recovery refused — {detail}" (a worker
+                               without the claim: report it, never retry from here)
+    verdict read_failed      → Output: "▸ EXPERIENCE GATE: store unreadable — {detail}" (NOT a pass)
 ```
 
 ## Phase 9.5c: Unreflected Hypothesis Check (MANDATORY for all outcomes)
 
 ```
-Bash: pipeline-read.sh --unreflected 2>/dev/null | python3 -c "import sys,json; d=json.load(sys.stdin); print(len(d))"
-IF unreflected_count > 0:
-    Output: "▸ UNREFLECTED HYPOTHESES: {unreflected_count} resolved but unlearned"
-    invoke /review-hypotheses --learn
+Bash: py -3 core/scripts/reflection-ownership-split.py --nudge
+IF line starts "LLM-ACTION:": invoke /review-hypotheses --learn
+# INFO line or none: nothing reflectable is yours (same reader as iteration-close)
 ```
 
 ## Phase 9.5d: Abbreviated-Obligation Audit (NON-BLOCKING)
@@ -312,26 +254,18 @@ IF goals_completed_this_session % 5 == 0:
     # Also checks encoding_queue and sensory_buffer for accumulated unencoded items.
     IF goals_since_last_tree_update >= 3:
         Output: "▸ ENCODING DRIFT DETECTED: {goals_since_last_tree_update} goals without tree update"
-        Bash: wm-read.sh sensory_buffer --json
-        Bash: wm-read.sh encoding_queue --json
-        high_value_items = [item for item in (sensory_buffer + encoding_queue)
-                            if item.encoding_score >= 0.40]
-        IF len(high_value_items) > 0:
-            top = max(high_value_items, key=encoding_score)
-            node = top.target_article   # a node key: $(bash core/scripts/tree-read.sh --node <key>); a node file: {file: it}
-            IF it names no node:
-                found=$(bash core/scripts/category-resolve.sh --label "{top.category}")
-                IF found.answer == "node": node = {key: found.tree_node, file: found.file}
-                ELSE: Output "▸ ENCODING DRIFT: no node for category {top.category} ({found.reason}): the item stays queued"
-            IF node has a file:   # never text-match the label
-                Read node.file
-                Compress top.observation into "Key Insights" section (1-3 sentences)
-                Edit node.file with updates
-                # T21 PostToolUse hook auto-bumps last_updated.
-                Output: "▸ ENCODING DRIFT RECOVERY: forced encoding to {node.key} (score {top.encoding_score:.2f})"
-        ELSE:
-            echo '{"node_key": "general", "reason": "encoding_drift_checkpoint", "source_goal": "periodic-5-goal", "priority": "HIGH", "created": "'"$(date +%Y-%m-%d)"'"}' | Bash: wm-append.sh knowledge_debt
-            IF exit 0: Output: "▸ ENCODING DRIFT: no encodable items — logged HIGH-priority knowledge debt"
+        # Top item (encoding_score >= 0.40) across sensory_buffer + encoding_queue
+        # and its node; with none, the script appends the HIGH knowledge_debt
+        # entry (reason encoding_drift_checkpoint) itself.
+        pick = Bash: encoding-force-pick.sh drift
+        IF pick.verdict == "force" AND pick.node:   # never text-match the label
+            Read pick.node.file
+            Compress pick.top.observation into "Key Insights" section (1-3 sentences)
+            Edit pick.node.file with updates
+            # T21 PostToolUse hook auto-bumps last_updated.
+            Output: "▸ ENCODING DRIFT RECOVERY: forced encoding to {pick.node.key} (score {pick.top.encoding_score:.2f})"
+        ELIF pick.verdict == "force": Output "▸ ENCODING DRIFT: {pick.node_reason}: the item stays queued"
+        ELIF pick.verdict == "debt_logged": Output: "▸ ENCODING DRIFT: no encodable items — logged HIGH-priority knowledge debt"
 
     # Q6: Tree growth check (are decompose candidates accumulating?)
     Bash: tree-read.sh --decompose-candidates
@@ -340,20 +274,15 @@ IF goals_completed_this_session % 5 == 0:
         Invoke /tree maintain
         Log: "TREE GROWTH: triggered /tree maintain from learning gate ({len(candidates)} candidates)"
 
-    # Q4 Conclusion Audit Detail:
-    Bash: wm-read.sh conclusions --json
-    FOR EACH conclusion:
-        # Re-verify stale blocking conclusions
-        IF conclusion.re_verify_at AND now >= re_verify_at AND outcome is null:
-            IF conclusion.blocks_goals is non-empty:
-                Run independent re-probe
-                IF contradicts: update outcome = "wrong", clear blockers
-                ELSE: extend re_verify_at += 30 minutes
-
-        # Flag low-evidence conclusions
-        real_signals = count(e for e in evidence if e.weight > 0)
-        IF real_signals < 2 AND blocks_goals non-empty AND outcome is null:
-            Log: "WEAK CONCLUSION: '{conclusion}' — {real_signals} signal(s) but blocks {N} goals"
+    # Q4 Conclusion Audit Detail: `due` = open conclusions that block goals and
+    # are past reverify_at; `weak` = open blocking ones with < 2 real signals.
+    audit = Bash: conclusion-audit.sh audit
+    FOR EACH conclusion IN audit.due:
+        Run independent re-probe
+        IF contradicts: Bash: conclusion-audit.sh resolve --id {conclusion.id} --outcome wrong --source "<what the re-probe showed>", then clear its blockers
+        ELSE: Bash: conclusion-audit.sh extend --id {conclusion.id}   # +30 minutes
+    FOR EACH conclusion IN audit.weak:
+        Log: "WEAK CONCLUSION: '{conclusion.conclusion}' — {conclusion.real_signals} signal(s) but blocks {len(conclusion.blocks_goals)} goals"
 
     echo '<observation_json>' | Bash: wm-append.sh sensory_buffer
 ```
@@ -365,17 +294,17 @@ This prevents full-cycle reflection from being perpetually deferred by higher-sc
 productive work in the goal selector.
 
 ```
-# Threshold from meta/reflection-strategy.yaml → mode_preferences.full_cycle_cadence_goals (default 15)
-IF productive_goals_this_session > 0 AND productive_goals_this_session % full_cycle_cadence_goals == 0:
-    # Team-aware deferral: if an orchestrator agent is active, defer to it
-    Bash: board-read.sh --channel coordination --since 1h --json 2>/dev/null
-    IF output contains messages from a non-self agent (e.g., "bravo"):
-        Log: "DEFERRED: full-cycle reflection — orchestrator agent active"
-    ELSE:
-        Output: "▸ REFLECTION OBLIGATION: 15 productive goals reached — running full-cycle"
-        invoke /review-hypotheses --learn   (catch up on unreflected)
-        invoke /reflect --full-cycle        (patterns, calibration, strategy)
-        Log: "OBLIGATION: full-cycle reflection after {productive_goals_this_session} productive goals"
+# The script reads the threshold from meta/reflection-strategy.yaml →
+# mode_preferences.full_cycle_cadence_goals (default 15) and, on a hit, does the
+# team-aware deferral: another agent posted on the coordination board in the last hour.
+Bash: reflection-obligation.sh --productive {productive_goals_this_session}
+IF verdict == "defer":
+    Log: "DEFERRED: full-cycle reflection — orchestrator agent active ({authors})"
+ELIF verdict == "fire":
+    Output: "▸ REFLECTION OBLIGATION: {cadence} productive goals reached — running full-cycle"
+    invoke /review-hypotheses --learn   (catch up on unreflected)
+    invoke /reflect --full-cycle        (patterns, calibration, strategy)
+    Log: "OBLIGATION: full-cycle reflection after {productive_goals_this_session} productive goals"
 ```
 
 ## Pre-Fetched Research Application
@@ -419,12 +348,9 @@ merged = current_loop_state                  # fresh — carries bash-gate count
 # --reset-alignment → disk=0 → iteration-close --goal-id → disk=1; a stale
 # in-context overlay of 0 reverts it). The four were orphaned BECAUSE this
 # LLM overlay was unreliable (zeta g-115-1557: touched=[] universally despite
-# 68-76 goals); bash ownership is the fix. Only the circuit-breaker pair below
-# stays LLM-owned (no bash writer yet — tracked separately).
-# Mutate signals IN PLACE (preserve bash-owned subkeys — routine_*, productive_streak,
-# *_cooldown_streak, *_tree_update; never replace merged.signals wholesale):
-merged.signals.consecutive_goal_failures = session_signals.consecutive_goal_failures
-merged.signals.last_failed_goal_id = session_signals.last_failed_goal_id
+# 68-76 goals); bash ownership is the fix. The circuit-breaker pair is bash-owned
+# too (goal-failure-counter.sh, loop Phase 5.3/5.5): do not overlay it. Never
+# replace merged.signals wholesale; write back the fresh read unchanged.
 echo '<merged as JSON>' | Bash: wm-set.sh loop_state
 Skill('aspirations') with args='loop'
 ```
@@ -436,7 +362,7 @@ control flows directly from here to the next iteration via LOOP_CONTINUE.
 ## Chaining
 
 - **Called by**: `/aspirations` orchestrator (Phase 12, every iteration — last phase before loop re-entry)
-- **Calls**: `wm-read.sh`, `wm-append.sh`, `meta-log-append.sh`, `pipeline-add.sh`, `pipeline-read.sh`, `load-execute-protocol.sh`, `experience-add.sh` (Phase 9.5-exp), `/review-hypotheses --learn` (Phase 9.5c)
+- **Calls**: `wm-read.sh`, `wm-append.sh`, `meta-log-append.sh`, `pipeline-add.sh`, `pipeline-read.sh`, `load-execute-protocol.sh`, `experience-gate.sh` and `experience-add.sh` (Phase 9.5-exp), `/review-hypotheses --learn` (Phase 9.5c)
 - **Returns**: Does NOT return to orchestrator — calls LOOP_CONTINUE directly
 - **Reads**: Working memory, retrieval manifest, conclusions
 

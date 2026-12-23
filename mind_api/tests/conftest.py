@@ -236,6 +236,14 @@ _UNSET = object()
 # _scrub_body_identity_env fixture below holds the scrub instead, one-way.
 # Wrapper harnesses that need a sid pass one explicitly (setdefault / env=),
 # which is the production shape anyway.
+#
+# RT_NO_AUTOSPAWN is a flag of the runner that launched pytest, dropped as in
+# core/scripts/tests/conftest.py: a test of the refusal sets it for itself.
+os.environ.pop("RT_NO_AUTOSPAWN", None)
+# RT_PORT_FILE is dropped before the capture, so the restore cannot hand it back: it beats a
+# test's own RT_DIR, and a suite launched with it exported wrote to the live stores (measured
+# 2026-12-21, core/scripts/tests/conftest.py).
+os.environ.pop("RT_PORT_FILE", None)
 _BOOTSTRAP_ENV = {
     key: os.environ.get(key, _UNSET)
     # BODY_WM_PATH is captured AFTER the pop loop above, so it reads _UNSET and

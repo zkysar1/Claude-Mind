@@ -36,7 +36,9 @@ Detection (per shell file):
      after -- i.e. the captured value flows into a downstream parser.
   3. In the ~1500-char consumer window, if `json.loads`/`json.load(` appears
      and the window is NOT hardened by mitigation (b) or (c) -> FLAG.
-     A hardened window -> EXEMPT.
+     A hardened window -> EXEMPT. `json.load(open(<file>))` parses a file, not
+     the piped value, so it is not counted as a consumer (`open(0)` and
+     `/dev/stdin` still are).
 
 Scope: top-level core/scripts/*.sh only (NOT core/scripts/tests/*.sh -- test
 files capture 2>&1 intentionally to assert on stderr). Pass explicit file
@@ -51,6 +53,12 @@ import glob
 import json
 
 CAP_RE = re.compile(r'(\w+)=\"?\$\(')
+
+
+# json.load(open(<file>)) parses a file, never the piped value, so it is not a
+# consumer of the merged stream. open(0) and /dev/stdin ARE the pipe: the lookahead
+# leaves those in the window.
+FILE_LOAD_RE = re.compile(r"json\.load\(\s*open\(\s*(?!0\b|['\"]/dev/stdin)")
 
 
 def captures_with_2to1(text):
@@ -107,7 +115,9 @@ def scan(paths):
                 if '|' not in tail:
                     continue
                 window = text[vm.start():vm.start() + 1500]
-                uses_loads = ('json.loads' in window) or ('json.load(' in window)
+                # A json.load of a file inside the window is not fed by the pipe.
+                consumer = FILE_LOAD_RE.sub('', window)
+                uses_loads = ('json.loads' in consumer) or ('json.load(' in consumer)
                 if not uses_loads:
                     continue
                 reason = hardening_reason(window)

@@ -152,17 +152,28 @@ def _worker_own(args) -> int:
     of `started` and `claimed_at` as the domain-suite gate's does. That gate runs a suite when
     its window is wide; this one REFUSES, and a window reaching back before this claim charges an
     earlier unit's leftovers on this Body's disk to this close (guard-4349). A record with no
-    `claimed_at` (an agent-queue goal never claims, rb-10907) is not checked, and says so. With
-    --drain (a close by the completed-not-closed drain, g-375-146) the unit's sessions are the
-    claim's alone, as in the domain-suite gate: the closer ran none of the unit, so its own writes
-    are a peer's. Only a refusal and a check that could not run log a firing: one append can cost
-    seconds.
+    `claimed_at` (an agent-queue goal never claims, rb-10907) is not checked, and says so —
+    with one exception (g-378-18161): `claimed_at` is POPPED by terminal-status writes (the
+    claim-clearing invariant), so a RETRIED close of a goal whose first close attempt already
+    landed the status write reads claimed_at=None while the unit's real start (`started`, which
+    survives every terminal write) still bounds the window. Falling back to `started` then is not
+    the guard-4349 hazard: a non-recurring goal's `started` IS this unit's start, and recurring
+    goals never reach this gate (iteration-close.sh skips them). Only when BOTH are unreadable —
+    a record gone or never started — is there no window to check. With --drain (a close by the
+    completed-not-closed drain, g-375-146) the unit's sessions are the claim's alone, as in the
+    domain-suite gate: the closer ran none of the unit, so its own writes are a peer's. Only a
+    refusal and a check that could not run log a firing: one append can cost seconds.
     """
     goal = args.goal_id
     try:
         dsg = _load_domain_suite_gate()
         rec = None if args.since else dsg.claim_record(goal, args.source)
         since = dsg._parse_iso(args.since or (rec or {}).get("claimed_at"))
+        if since is None and not args.since:
+            # : terminal-status writes pop claimed_at but never started; a retried
+            # close of an already-terminal goal has no claim time but does have this unit's
+            # start, which bounds the same window the claim would have.
+            since = dsg._parse_iso((rec or {}).get("started"))
         if since is None:
             return _not_checked(goal, "no claim time could be read for it")
         since = since.replace(tzinfo=timezone.utc)

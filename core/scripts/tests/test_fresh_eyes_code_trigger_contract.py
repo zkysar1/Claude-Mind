@@ -14,9 +14,11 @@ affected work.
 
 Design notes:
 
-* The tag shape is read out of SKILL.md's EMISSION form (the `--tags "..."`
-  argument), not from prose describing it (guard-2224). Prose can claim a tag
-  the skill never emits; the emission line is what actually ships.
+* The tag shape comes from the EMISSION form, not from prose describing it
+  (guard-2224). Prose can claim a tag the skill never emits; the emission is
+  what actually ships. Since Phase 5's `publish` call, that emission is
+  `fresh-eyes-code-io.py` `tags_for`, the one function every post's --tags
+  comes from, so the pin calls it on an addressed and an unaddressed finding.
 * `test_prefix_shape_is_dropped` is the POSITIVE CONTROL. It asserts the
   PRE-FIX tag shape is refused by the gate. Without it this pin could pass on
   a gate that admits everything, which is the failure mode guard-2224 and
@@ -24,13 +26,12 @@ Design notes:
   nothing.
 """
 import importlib.util
-import re
 from pathlib import Path
 
 import pytest
 
 REPO = Path(__file__).resolve().parents[3]
-SKILL = REPO / ".claude" / "skills" / "fresh-eyes-code" / "SKILL.md"
+IO = REPO / "core" / "scripts" / "fresh-eyes-code-io.py"
 GATE = REPO / "core" / "scripts" / "insight-trigger-gate.py"
 SWEEP = REPO / "core" / "scripts" / "insight-trigger-sweep.py"
 
@@ -52,30 +53,12 @@ def sweep():
     return _load(SWEEP, "insight_trigger_sweep")
 
 
-def _emitted_tag_shape():
-    """The severity-routed --tags argument, straight out of Phase 5's emission form."""
-    text = SKILL.read_text(encoding="utf-8")
-    matches = re.findall(r'--tags "(insight_trigger[^"]*)"', text)
-    assert matches, (
-        "no insight_trigger --tags emission line found in fresh-eyes-code SKILL.md; "
-        "Phase 5 was restructured — re-point this pin at the new emission form "
-        "rather than deleting it"
-    )
-    assert len(matches) == 1, f"expected exactly one emission form, found {len(matches)}: {matches}"
-    return matches[0]
-
-
-def _render(shape, *, addressed):
-    """Substitute Phase 5's placeholders into a concrete tag list."""
-    route = "requires_action_by:echo," if addressed else ""
-    rendered = (
-        shape.replace("{route_tag}", route)
-        .replace("{finding.severity}", "constrains")
-        .replace("{finding.file}", "app/account/(authed)/agents/AgentManager.tsx")
-        .replace("{source_tag}", "g-248-07")
-    )
-    assert "{" not in rendered, f"unsubstituted placeholder remains: {rendered}"
-    return rendered.split(",")
+def _render(*, addressed):
+    """The tag list Phase 5 posts for a constrains finding, from tags_for itself."""
+    fec = _load(IO, "fresh_eyes_code_io")
+    finding = {"finding_id": "echo-fec-pin-202608072100", "severity": "constrains",
+               "file": "app/account/(authed)/agents/AgentManager.tsx", "body": "synthetic"}
+    return fec.tags_for(finding, "g-248-07", "echo" if addressed else None).split(",")
 
 
 def _finding(tags, msg_id):
@@ -95,10 +78,10 @@ def _hermetic(monkeypatch, gate):
     monkeypatch.setattr(gate, "_already_filed_in_aspirations", lambda _id: False)
 
 
-def test_emission_form_carries_the_route_tag_placeholder():
+def test_emission_form_carries_the_route_tag():
     """The tag shape must be able to carry requires_action_by: at all."""
-    shape = _emitted_tag_shape()
-    assert "{route_tag}" in shape, (
+    tags = _render(addressed=True)
+    assert "requires_action_by:echo" in tags and "insight_trigger" in tags, (
         "fresh-eyes-code Phase 5 emits no requires_action_by: slot. "
         "insight-trigger-gate._collect_triggers skips triggers whose "
         "requires_action_by is absent, so every invalidates/constrains finding "
@@ -108,7 +91,7 @@ def test_emission_form_carries_the_route_tag_placeholder():
 
 def test_addressed_shape_routes_through_the_gate(gate):
     """The documented shape, addressed to a partner, must survive the gate."""
-    tags = _render(_emitted_tag_shape(), addressed=True)
+    tags = _render(addressed=True)
     collected = gate._collect_triggers([_finding(tags, "pin-addressed-1")], "echo")
     assert len(collected) == 1, (
         f"gate refused fresh-eyes-code's own documented tag shape: {tags}"
@@ -126,7 +109,7 @@ def test_prefix_shape_is_dropped(gate):
     If this ever passes, the gate stopped requiring requires_action_by: and the
     pin above became vacuous.
     """
-    tags = _render(_emitted_tag_shape(), addressed=False)
+    tags = _render(addressed=False)
     assert not any(t.startswith("requires_action_by:") for t in tags)
     collected = gate._collect_triggers([_finding(tags, "pin-unaddressed-1")], "echo")
     assert collected == [], (
@@ -138,7 +121,7 @@ def test_prefix_shape_is_dropped(gate):
 
 def test_gate_skips_self_authored_findings(gate):
     """Why alpha/gamma paths are deliberately unaddressed: self-triggers never route."""
-    tags = _render(_emitted_tag_shape(), addressed=True)
+    tags = _render(addressed=True)
     collected = gate._collect_triggers([_finding(tags, "pin-self-1")], "alpha")
     assert collected == [], "gate admitted a self-authored trigger"
 
@@ -153,12 +136,12 @@ def test_sweep_deliberately_does_not_admit_these(sweep):
     """
     from datetime import datetime
 
-    tags = _render(_emitted_tag_shape(), addressed=True)
+    tags = _render(addressed=True)
     now = datetime.now()
     parsed = sweep._parse_trigger_msg(_finding(tags, "pin-sweep-1"), "findings", now, now)
     assert parsed is None, (
         "the sweep now admits fresh-eyes-code posts; the two-consumer split "
-        "documented in SKILL.md Phase 5 is stale"
+        "documented beside fresh-eyes-code-io.py tags_for is stale"
     )
 
 

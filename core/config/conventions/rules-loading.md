@@ -262,7 +262,10 @@ Leaving. Each keeps its index line, which carries its imperative. Claude Code ig
 - `plan-completion-verdict` is said by Zak-Code itself when the last plan step closes:
   its verdict rail (ADR-0108, `update_plan`'s `_COMPLETE_HINT`). The rail landed 45
   minutes after the pin (971fbcaead) for the same complaint, and it is in the vessel's
-  build.
+  build. The rule file itself was retired on 2026-12-19 (g-306-795), with
+  `no-auto-memory`: on Claude Code the `plan-completion-reminder` hook and the
+  auto-memory setting in `.claude/settings.local.json` do those two jobs. That is two
+  fewer index lines than the table above measured.
 - `read-before-edit`'s index line is the whole imperative. Zak-Code's edit tool also
   refuses an `old_string` that does not match exactly once, so a stale-context edit
   fails loudly. 95699a6fe2 pinned it in a batch of four, with no measurement specific to

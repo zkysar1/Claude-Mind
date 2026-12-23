@@ -80,7 +80,10 @@ Coverage: `resolved_at` is present on 167 of 168 scoreable records with `outcome
 path that did not run the stamp. It falls on the measured window's boundary day: a date-floor
 fallback would have counted it and printed 4 CONFIRMED against the +3 delta. The digest builder
 (`completion_digest.py`) applies this rule as of g-115-10706 and prints the UNPLACEABLE count beside
-its Learning line.
+its Learning line. The rule's one copy is `core/scripts/_hyp_window.py`, which the digest and the
+`pipeline-read.sh --resolved-since` selector both import (2026-12-18). With a window, the
+digest reads that selector, so its population is the live and archived stores together; the
+live-only `--stage resolved` read is its fallback and its lifetime read.
 
 Non-scoreable outcomes are a different population, and a `resolved_at` window drops most of them.
 Re-measured 2026-09-24 (zeta, g-001-04; same `outcome_date >= 2026-09-01` scope, resolved and
@@ -130,8 +133,10 @@ The LLM NEVER reads or edits pipeline JSONL files directly. All operations go th
 | `pipeline-read.sh --accuracy` | Accuracy report from meta | — |
 | `pipeline-read.sh --unreflected` | Stage resolved OR archived + reflected=false (live wins over archive; widened by g-115-5358). NOT the reflectable set: filter outcome in {CONFIRMED, CORRECTED} before acting | — |
 | `pipeline-read.sh --replay-candidates` | Spaced repetition filter | — |
+| `pipeline-read.sh --resolved-since <ISO>` | Hypotheses resolved inside a window over the live+archive union (live wins), placed by the rule above: compact rows plus counts, the UNPLACEABLE ones counted apart. Records without an outcome are skipped and counted | — |
 | `pipeline-read.sh --archive` | Archived records | — |
 | `pipeline-read.sh --meta` | Full metadata | — |
+| `pipeline-dashboard.sh` | /boot's numbers as one JSON line: stage counts and oldest, active rows, resolving within 48h, stale discovered, accuracy (overall, last 5/10, week, month, by category) and calibration, windows keyed on `resolved_at` | — |
 | `pipeline-add.sh` | Validate + append (default stage=discovered) | JSON |
 | `pipeline-update.sh <id>` | Validate + replace record | JSON |
 | `pipeline-update-field.sh <id> <field> <value>` | Update single field | — |

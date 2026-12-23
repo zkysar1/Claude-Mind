@@ -129,7 +129,7 @@ class Scope:
     # _FIELDS is every attribute in the order the dataclass declared them: the five arguments, then the derived state.
     _FIELDS = ("project_root", "world_dir", "agent_dir", "agent_name", "agent_write_roots",
                "config_dir", "conventions_dir", "domain_conventions_dir", "session_dir", "sessions_root",
-               "tracked_prefixes", "tracked_files", "advisory_extra_prefixes")
+               "tracked_prefixes", "tracked_files", "advisory_extra_prefixes", "identity_files")
 
     def __init__(self, project_root: Path, world_dir: Optional[Path] = None, agent_dir: Optional[Path] = None,
                  agent_name: Optional[str] = None, agent_write_roots: Tuple[str, ...] = ()) -> None:
@@ -177,6 +177,18 @@ class Scope:
         # dedup-block core/scripts re-reads.
         self.advisory_extra_prefixes = [
             str(self.project_root / "core" / "scripts"),
+        ]
+
+        # The identity files orchestrator Phase -0.5d restores (load-identity.py).
+        # RECORDER scope only, like the product and temp tiers: the loader asks
+        # whether a whole Read of each is still in context. Never the blocking
+        # gate (a deliberate whole re-read of self.md must pass, rules/self.md)
+        # and never the pre-edit advisory (silent on agents/<agent>/**).
+        self.identity_files = [
+            str(p) for p in (
+                self.agent_dir / "self.md" if self.agent_dir else None,
+                self.world_dir / "program.md" if self.world_dir else None,
+            ) if p is not None
         ]
 
     def __repr__(self) -> str:
@@ -284,10 +296,15 @@ def is_in_scope_record(scope: Scope, normalized: str) -> bool:
     OWN private staging area (git-ignored, per-agent), so no cross-agent read is
     credited; a scratch clone OUTSIDE this tree (e.g. a plain /tmp clone) stays
     unrecorded, as before.
+
+    Also the two identity files (Scope.identity_files), so load-identity.py can
+    tell a whole Read of self.md or program.md that is still in context.
     """
     if is_in_scope_advisory(scope, normalized):
         return True
     try:
+        if any(normalized == normalize_path(p) for p in scope.identity_files):
+            return True
         from _path_roots import is_under
         if scope.agent_dir is not None:
             agent_temp = normalize_path(scope.agent_dir / "temp")
@@ -323,6 +340,11 @@ def tracker_path(scope: Scope, session_id=None) -> Optional[Path]:
     return scope.session_dir / "context-reads.txt"
 
 
+def identity_stamps_path(tracker: Path) -> Path:
+    """Where load-identity.py keeps the hashes of what it last printed, beside its tracker."""
+    return tracker.with_name(tracker.stem + "-identity.json")
+
+
 def _read_raw_lines(scope: Scope, session_id=None):
     """Read tracker file, return (session_id_or_None, [path_lines])."""
     tp = tracker_path(scope, session_id)
@@ -339,23 +361,13 @@ def _read_raw_lines(scope: Scope, session_id=None):
     return stored_sid, path_lines
 
 
-def read_tracker_split(scope: Scope, session_id=None) -> Tuple[Set[str], Set[str]]:
-    """Read the tracker file, return (full_paths, partial_paths) as two sets.
+def peek_tracker(scope: Scope, session_id=None):
+    """(the session the tracker's header names, full paths, partial paths): read_tracker_split without its side effect.
 
-    Side effect: if session_id doesn't match stored session, DELETES the
-    tracker file and returns empty. Since g-115-11179 this fires only on the
-    agent-wide singleton (a per-session tracker's header always names its own
-    session), and there it is still the ONLY mechanism that clears a previous
-    session's entries — do not remove it.
+    A tracker that names another session is reported, not deleted. For a reader that must leave the file as it found it:
+    the hook dispatcher, comparing what a recorder child left with what its own answer would have left (g-378-18700).
     """
     stored_sid, path_lines = _read_raw_lines(scope, session_id)
-
-    if session_id and stored_sid and session_id != stored_sid:
-        tp = tracker_path(scope, session_id)
-        if tp is not None and tp.exists():
-            tp.unlink()
-        return set(), set()
-
     full, partial = set(), set()
     for line in path_lines:
         line = line.strip()
@@ -367,6 +379,25 @@ def read_tracker_split(scope: Scope, session_id=None) -> Tuple[Set[str], Set[str
             partial.add(line[len(PARTIAL_PREFIX):])
         else:
             full.add(line)
+    return stored_sid, full, partial
+
+
+def read_tracker_split(scope: Scope, session_id=None) -> Tuple[Set[str], Set[str]]:
+    """Read the tracker file, return (full_paths, partial_paths) as two sets.
+
+    Side effect: if session_id doesn't match stored session, DELETES the
+    tracker file and returns empty. Since g-115-11179 this fires only on the
+    agent-wide singleton (a per-session tracker's header always names its own
+    session), and there it is still the ONLY mechanism that clears a previous
+    session's entries — do not remove it.
+    """
+    stored_sid, full, partial = peek_tracker(scope, session_id)
+
+    if session_id and stored_sid and session_id != stored_sid:
+        tp = tracker_path(scope, session_id)
+        if tp is not None and tp.exists():
+            tp.unlink()
+        return set(), set()
     return full, partial
 
 
@@ -589,6 +620,127 @@ def _write_pulse_state(path: Path, last_n: int, streak: int) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Handed stamps: which copy of a file this session was handed
+# ---------------------------------------------------------------------------
+# A loader that regenerates a cached file and finds the bytes unchanged (load-tree-summary.sh after a counter-only tree write)
+# may keep the session's tracker entry only if the copy the model read is the file on disk now. Equal bytes alone do not show
+# that: another agent on the box shares the file but has its own tracker, so its rewrite leaves this session's entry standing
+# over a copy the model no longer matches. So `check-file --stamp` records, for each path it prints (the model then Reads it),
+# the file's sha256 and inode, and `invalidate --keep-if-stamped` keeps the entry only while both still match. A rewrite by any
+# writer that renames a new file into place changes the inode, even back to the same bytes. A stamp that is missing, unreadable
+# or from another session never matches, so every doubt invalidates, which is what invalidate did before stamps.
+#
+# The gate reads the same stamps (). Record stamps the copy every whole Read hands over, for the paths the gate can
+# refuse, and an entry whose file no longer has those bytes does not refuse the next Read: a script, a merge or another agent's
+# write runs no invalidate hook, so the entry stood over a copy the model did not hold. Only the sha256 counts there, because the
+# same bytes renamed into place are still the copy it holds. An entry with no stamp refuses, as before.
+
+def stamp_path(scope: Scope, session_id=None) -> Optional[Path]:
+    """Handed stamps, beside this session's tracker."""
+    t = tracker_path(scope, session_id)
+    if t is None:
+        return None
+    return t.with_name(t.stem + "-stamps.json")
+
+
+def file_identity(path) -> Optional[dict]:
+    """{"sha256", "ino"} of the file from one open handle; None if it cannot be read."""
+    import hashlib  # here, not at the top: every Read hook imports this module
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+            ino = os.fstat(f.fileno()).st_ino
+    except OSError:
+        return None
+    return {"sha256": hashlib.sha256(data).hexdigest(), "ino": ino}
+
+
+def _read_stamps(path: Path, session_id=None) -> dict:
+    """The stamps file's entries; {} when it is missing, unreadable or another session's."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict) or data.get("session") != (session_id or None):
+        return {}
+    files = data.get("files")
+    return files if isinstance(files, dict) else {}
+
+
+def record_stamps(scope: Scope, normalized_paths: Sequence[str], session_id=None) -> None:
+    """Stamp each path as handed now. Never raises: a stamp that is not written costs one re-read."""
+    sp = stamp_path(scope, session_id)
+    if sp is None or not normalized_paths:
+        return
+    tmp = sp.with_name("%s.%d.tmp" % (sp.name, os.getpid()))
+    try:
+        import time
+        sp.parent.mkdir(parents=True, exist_ok=True)
+        with _TrackerWriter(tracker_path(scope, session_id)):     # parallel Reads stamp at the same moment
+            files = _read_stamps(sp, session_id)
+            for p in normalized_paths:
+                ident = file_identity(p)
+                if ident is None:
+                    files.pop(p, None)
+                else:
+                    files[p] = ident
+            tmp.write_text(json.dumps({"session": session_id or None, "files": files}, sort_keys=True), encoding="utf-8")
+            for attempt in range(5):
+                try:
+                    os.replace(str(tmp), str(sp))
+                    break
+                except PermissionError:         # Windows replaces no file that a gate has open for reading
+                    if attempt == 4:
+                        raise
+                    time.sleep(0.005)
+    except Exception:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+
+
+def stamp_matches(scope: Scope, normalized: str, session_id=None) -> bool:
+    """True only when the file on disk is the one this session was handed (same sha256 and inode)."""
+    sp = stamp_path(scope, session_id)
+    if sp is None:
+        return False
+    try:
+        want = _read_stamps(sp, session_id).get(normalized)
+        return bool(want) and file_identity(normalized) == want
+    except Exception:
+        return False
+
+
+def changed_since_read(scope: Scope, normalized: str, session_id=None) -> bool:
+    """True when the file no longer has the bytes of this session's stamp (a file gone or unreadable counts).
+
+    False where there is no stamp to hold it against, so such an entry refuses as it did before stamps.
+    """
+    sp = stamp_path(scope, session_id)
+    if sp is None:
+        return False
+    try:
+        want = _read_stamps(sp, session_id).get(normalized)
+        if not want:
+            return False
+        now = file_identity(normalized)
+        return now is None or now["sha256"] != want["sha256"]
+    except Exception:
+        return False
+
+
+def _stamp_read(scope: Scope, normalized: str, session_id) -> None:
+    """Stamp the copy a whole Read just handed over, for the paths the gate can refuse.
+
+    Only where the tracker's folder stands: record_stamps would make a torn-down session folder again.
+    """
+    tp = tracker_path(scope, session_id)
+    if tp is not None and tp.parent.is_dir() and is_in_scope(scope, normalized):
+        record_stamps(scope, [normalized], session_id)
+
+
+# ---------------------------------------------------------------------------
 # Subcommand runners — return Result, never exit
 # ---------------------------------------------------------------------------
 
@@ -639,7 +791,8 @@ def run_gate(scope: Scope, file_path: str, session_id=None) -> Result:
     if not is_in_scope(scope, normalized):
         return PASS
 
-    if normalized not in tracked:
+    # A tracked entry refuses only while the file is still the copy that was read ().
+    if normalized not in tracked or changed_since_read(scope, normalized, session_id):
         return _deleted_path_advisory(scope, normalized) or PASS
 
     # Already tracked — block. On exit 2 Claude Code hands the model the hook's
@@ -670,6 +823,8 @@ def run_record(scope: Scope, file_path: str, session_id=None,
         return PASS  # Not tracked (recorder scope: advisory + product repos)
 
     if normalized in full:
+        if not partial:
+            _stamp_read(scope, normalized, session_id)  # a re-read the gate let through: this is the copy held now
         return PASS  # Already at full fidelity; a later ranged peek adds nothing
 
     if partial:
@@ -683,12 +838,21 @@ def run_record(scope: Scope, file_path: str, session_id=None,
     if normalized in partial_set:
         remove_from_tracker(scope, normalized, session_id=session_id)
     append_tracker(scope, normalized, session_id=session_id)
+    _stamp_read(scope, normalized, session_id)
     return PASS
 
 
-def run_invalidate(scope: Scope, file_path: str, session_id=None) -> Result:
-    """invalidate: remove path from tracker if present ( routing)."""
+def run_invalidate(scope: Scope, file_path: str, session_id=None,
+                   keep_if_stamped: bool = False) -> Result:
+    """invalidate: remove path from tracker if present ( routing).
+
+    keep_if_stamped (item 359): leave the entry when the file is still the copy
+    `check-file --stamp` handed this session (see stamp_matches).
+    """
     normalized = normalize_path(file_path)
+
+    if keep_if_stamped and stamp_matches(scope, normalized, session_id):
+        return PASS
 
     # Allow invalidation of individually tracked files (e.g., aspirations-compact.json)
     for tf in scope.tracked_files:
@@ -727,16 +891,18 @@ def run_check(scope: Scope, names: Sequence[str], session_id=None) -> Result:
 
 
 def run_check_file(scope: Scope, file_paths: Sequence[str], session_id=None,
-                   partial_aware: bool = False) -> Result:
+                   partial_aware: bool = False, stamp: bool = False) -> Result:
     """check-file: print untracked paths (in scope only).
 
     Default output: a bare path per line, where a partially-read file still
     counts as "not in context" — the contract of the FIVE digest-loader
     callers. partial_aware (pre-edit-context-gate only) prefixes ranged-read-
-    only paths with "PARTIAL\\t".
+    only paths with "PARTIAL\\t". stamp (item 359) records each printed
+    path's identity for `invalidate --keep-if-stamped`.
     """
     full, partial_set = read_tracker_split(scope, session_id=session_id)
     out = []
+    printed = []
     for fp in file_paths:
         normalized = normalize_path(fp)
         # WIDER advisory scope (): the read-before-edit advisory covers
@@ -747,12 +913,22 @@ def run_check_file(scope: Scope, file_paths: Sequence[str], session_id=None,
             out.append(f"PARTIAL\t{normalized}\n")
         else:
             out.append(normalized + "\n")
+        printed.append(normalized)
+    if stamp:
+        record_stamps(scope, printed, session_id)
     return (0, "".join(out), "")
 
 
 def run_clear(scope: Scope, session_id=None) -> Result:
-    """clear: delete the tracker file THIS session uses ()."""
+    """clear: delete the tracker file THIS session uses ().
+
+    The identity loader's stamps go with it. A helper's Read is recorded under this
+    session's id, so with the stamps left a helper that read self.md after a
+    compaction would pass for this session, and Phase -0.5d would not restore it.
+    """
     tp = tracker_path(scope, session_id)
+    if tp is not None:
+        identity_stamps_path(tp).unlink(missing_ok=True)
     if tp is not None and tp.exists():
         tp.unlink()
         return (0, f"[context-reads] cleared tracker: {tp}\n", "")
@@ -799,25 +975,32 @@ def run_retrieval_floor(scope: Scope, session_id=None, quiet: bool = False) -> R
     return (0 if n > 0 else 1, out, "")
 
 
-def run_retrieval_pulse(scope: Scope, session_id=None, threshold=None,
-                        quiet: bool = False) -> Result:
-    """retrieval-pulse: exit 0 = pulse FIRED (advisory printed); exit 1 = silent.
-
-    MUST REUSE count_deliberate_retrievals AND NEVER RE-COUNT THE MANIFEST
-    (the g-357-47 layer-2 constraint documented in the CLI).
-    """
+def pulse_threshold(threshold=None, environ=None) -> int:
+    """The streak at which the pulse fires: the argument, else $RETRIEVAL_PULSE_THRESHOLD of `environ` (os.environ when None),
+    else the default. 0 or less disables the pulse."""
     if threshold is None:
         try:
-            threshold = int(os.environ.get("RETRIEVAL_PULSE_THRESHOLD", "")
-                             or DEFAULT_PULSE_THRESHOLD)
+            threshold = int((os.environ if environ is None else environ).get("RETRIEVAL_PULSE_THRESHOLD", "")
+                            or DEFAULT_PULSE_THRESHOLD)
         except ValueError:
             threshold = DEFAULT_PULSE_THRESHOLD
+    return threshold
+
+
+def retrieval_pulse_step(scope: Scope, session_id=None, threshold=None, quiet: bool = False, environ=None):
+    """(result, state path, state): what one pulse tick says and the state it leaves, with nothing written.
+
+    `state` is the (last_n, streak) the tick leaves in `path`, or None where it leaves nothing (the pulse is off, or has no
+    place to keep it). run_retrieval_pulse is this and the write; the hook dispatcher reads this to say what a tick would say
+    without starting the child (_retrieval_pulse_fast.py, g-378-18700).
+    """
+    threshold = pulse_threshold(threshold, environ)
     if threshold <= 0:          # 0 / negative disables the pulse entirely
-        return (1, "", "")
+        return (1, "", ""), None, None
 
     path = pulse_state_path(scope, session_id=session_id)
     if path is None:
-        return (1, "", "")
+        return (1, "", ""), None, None
 
     n = count_deliberate_retrievals(scope, session_id=session_id)
     last_n, streak = _read_pulse_state(path)
@@ -825,17 +1008,27 @@ def run_retrieval_pulse(scope: Scope, session_id=None, threshold=None,
     # ANY movement in the deliberate count resets the streak, in EITHER
     # direction (the CLI documents why a decrease is a manifest clear).
     if n != last_n:
-        _write_pulse_state(path, n, 0)
-        return (1, "", "")
+        return (1, "", ""), path, (n, 0)
 
     streak += 1
     if streak >= threshold:
-        _write_pulse_state(path, n, 0)
         out = "" if quiet else PULSE_ADVISORY.format(n=streak) + "\n"
-        return (0, out, "")
+        return (0, out, ""), path, (n, 0)
 
-    _write_pulse_state(path, n, streak)
-    return (1, "", "")
+    return (1, "", ""), path, (n, streak)
+
+
+def run_retrieval_pulse(scope: Scope, session_id=None, threshold=None,
+                        quiet: bool = False) -> Result:
+    """retrieval-pulse: exit 0 = pulse FIRED (advisory printed); exit 1 = silent.
+
+    MUST REUSE count_deliberate_retrievals AND NEVER RE-COUNT THE MANIFEST
+    (the g-357-47 layer-2 constraint documented in the CLI).
+    """
+    result, path, state = retrieval_pulse_step(scope, session_id=session_id, threshold=threshold, quiet=quiet)
+    if state is not None:
+        _write_pulse_state(path, *state)
+    return result
 
 
 def _repo_value_path(value: str) -> str:

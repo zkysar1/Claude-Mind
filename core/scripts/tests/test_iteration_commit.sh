@@ -109,6 +109,29 @@ else
 fi
 rm -rf "$repo"
 
+# --- Test 4b: --trailer is the last line, the agent line stays () ---
+echo "Test 4b: --trailer is the commit message's last line"
+repo=$(fresh_repo)
+echo "new content" > "$repo/feature.txt"
+out=$(bash "$ITERATION_COMMIT" --goal-id g-378-19406 --title "Maintain: trailer test" --outcome deep --repo "$repo" --trailer "Co-Authored-By: Test Model <noreply@example.com>" 2>&1)
+if echo "$out" | grep -q '"commit_sha"'; then
+  msg=$(git -C "$repo" log -1 --pretty=format:%B)
+  last=$(printf '%s\n' "$msg" | sed '/^$/d' | tail -n 1)
+  if [[ "$last" == "Co-Authored-By: Test Model <noreply@example.com>" ]]; then
+    pass "--trailer is the last line of the message"
+  else
+    fail "--trailer is not the last line: '$last'"
+  fi
+  if printf '%s\n' "$msg" | grep -qE '^Co-Authored-By: .+ <noreply@anthropic.com>$'; then
+    pass "--trailer keeps the agent's Co-Authored-By line"
+  else
+    fail "--trailer dropped the agent's Co-Authored-By line"
+  fi
+else
+  fail "--trailer: no commit produced: $out"
+fi
+rm -rf "$repo"
+
 # --- Test 5: Sensitive file filtering ---
 echo "Test 5: sensitive file filtering"
 repo=$(fresh_repo)

@@ -20,6 +20,8 @@ complete-by, a terminal status), under the goal's own lock, and never runs a com
 write path has no business evaluating one, and the selector already did. Never retired:
   * an entry with no stamp, or with no id to name it in a report;
   * a wait with selector_skip, which the selector never evaluates, so a claim proves nothing about it;
+  * a box_local wait, whose verdict is one box's or agent's: a claim elsewhere proves nothing about
+    it, so it is retired only by id (g-306-839);
   * a wait stored at or after the claim's start, i.e. DURING the claim being ended (a Body stores
     its gate before it releases): it has not been crossed.
 
@@ -36,6 +38,7 @@ approval. The daemon and the writer wrap the CALL, never the composition.
 
 Public API:
     stamp(entry, now) -> dict
+    is_crossed(entry, claimed_at) -> bool
     is_spent(entry, claimed_at) -> bool
     retire_spent(verification, claimed_at) -> (verification, [retired ids])
     live_entries(verification, claimed_at) -> list
@@ -93,12 +96,21 @@ def _name(entry: Any) -> Optional[str]:
     return None
 
 
-def is_spent(entry: Any, claimed_at: Any) -> bool:
+def is_crossed(entry: Any, claimed_at: Any) -> bool:
     """True for a stamped, named wait stored strictly before the claim that is ending."""
     if _name(entry) is None or entry.get("selector_skip"):
         return False
     stored, claimed = parse_ts(entry.get(STAMP)), parse_ts(claimed_at)
     return stored is not None and claimed is not None and stored < claimed
+
+
+def is_spent(entry: Any, claimed_at: Any) -> bool:
+    """True for a crossed wait the claim's end may retire: its verdict holds for every box.
+
+    A box_local wait (the JSON boolean true; any other value is ignored) is crossed but never
+    spent: its verdict is one box's or agent's, so it is retired only by id (g-306-839).
+    """
+    return is_crossed(entry, claimed_at) and entry.get("box_local") is not True
 
 
 def _entries(verification: Any) -> List[Any]:
@@ -181,7 +193,7 @@ def evaluate_cap(old_verification: Any, new_verification: Any, cap: Optional[int
         "stored_wait_cap: " + where + " would carry " + str(len(live_new)) + " live stored waits against a cap of "
         + str(cap) + " (core/config/aspirations.yaml stored_waits.max_per_goal); it carries " + str(len(live_old))
         + " now. NOTHING WAS WRITTEN. Live: " + _listing(live_new) + ". A wait a claim has crossed is retired by "
-        + "the next release or close of that claim. One that has already passed can go now: "
+        + "the next release or close of that claim (a box_local one only by id). One that has already passed can go now: "
         + "bash core/scripts/goal-precondition-set.sh " + where + " --retire-id <id> (once per id). To re-arm a "
         + "gate, store it under the id it already has: the same id replaces in place and adds nothing."
     )

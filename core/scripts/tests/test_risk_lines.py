@@ -88,7 +88,7 @@ def test_the_seed_is_a_usable_list_whose_commands_may_run():
     ({"status": "paused"}, "status must be"), ({"status": "retired"}, "retired_because"), ({"owner": "x"}, "unknown key"),
 ])
 def test_an_unusable_line_is_named_and_says_what_is_wrong(change, says):
-    raw = {"holds": "h", "protects": "p", "then": "t", "limit_because": "b",
+    raw = {"holds": "h", "protects": "a real passage from the program", "then": "t", "limit_because": "b",
            "reads": {"type": "metric_threshold", "command": "bash x", "max": 1}}
     raw.update(change)
     _got, bad = rl._line("rl-x", "t", {k: v for k, v in raw.items() if v is not None})
@@ -127,6 +127,38 @@ def test_a_missing_or_undecodable_list_never_raises(tmp_path):
 def test_past_the_cap_the_list_says_so():
     led = rl.parse(node(*[("rl-n%d: n" % i, PILE) for i in range(rl.MAX_LINES + 1)]))
     assert any("at most" in p["what"] for p in led["problems"])
+
+
+def test_a_short_protects_quote_is_a_list_problem_not_coverage():
+    """A quote under MIN_QUOTE_CHARS flattened characters is too short to be real:
+    it can match anywhere in the text and reads as coverage without covering."""
+    # A quote that is exactly at the floor should pass
+    at_floor = "a" * rl.MIN_QUOTE_CHARS
+    _got, bad = rl._line("rl-x", "t", {
+        "holds": "h", "protects": at_floor, "then": "t",
+        "limit_because": "b", "reads": {"type": "metric_threshold", "command": "bash x", "max": 1}})
+    assert not any("protects is only" in b for b in bad), bad
+    # A quote one char under the floor should be a problem
+    under_floor = "a" * (rl.MIN_QUOTE_CHARS - 1)
+    _got, bad = rl._line("rl-x", "t", {
+        "holds": "h", "protects": under_floor, "then": "t",
+        "limit_because": "b", "reads": {"type": "metric_threshold", "command": "bash x", "max": 1}})
+    assert any("protects is only" in b and "can match anywhere" in b for b in bad), bad
+    # "every program" is exempt (13 chars, the sentinel)
+    _got, bad = rl._line("rl-x", "t", {
+        "holds": "h", "protects": "every program", "then": "t",
+        "limit_because": "b", "reads": {"type": "metric_threshold", "command": "bash x", "max": 1}})
+    assert not any("protects is only" in b for b in bad), bad
+    # The check measures the flattened form, not the raw string
+    _got, bad = rl._line("rl-x", "t", {
+        "holds": "h", "protects": "**short**", "then": "t",  # flattens to "short" (5 chars)
+        "limit_because": "b", "reads": {"type": "metric_threshold", "command": "bash x", "max": 1}})
+    assert any("protects is only 5" in b for b in bad), bad
+    # A real passage from the Program passes
+    _got, bad = rl._line("rl-x", "t", {
+        "holds": "h", "protects": "A buyer gets a widget the same day.", "then": "t",
+        "limit_because": "b", "reads": {"type": "metric_threshold", "command": "bash x", "max": 1}})
+    assert not any("protects is only" in b for b in bad), bad
 
 
 # ------------------------------------------------------------------ states

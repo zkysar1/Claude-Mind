@@ -397,16 +397,18 @@ def _pin_lane(monkeypatch):
                         lambda: {"aspirations": set(LANES), "weight": 1.0})
 
 
-def _select(monkeypatch, tmp_path, capsys, specs, deadlines):
+def _select(monkeypatch, tmp_path, capsys, specs, deadlines, extra=None):
     """Drive the REAL cmd_select as a worker Body. Only what sits OUTSIDE the code under
     test is stubbed: the stores read_jsonl returns, the exploration params, the live-state
     readers and the SCORE. The real score_goal still emits every row, so
     deadline_floor_days comes from the real emitter and only the order is pinned.
+    `extra` maps a goal id to more fields of its record.
     Returns (emitted rows, stderr text, agent dir)."""
     by_asp = {}
     for gid, asp, _score, prio in specs:
         g = {"id": gid, "title": f"goal {gid}", "status": "pending",
              "participants": ["agent"], "category": "test", "priority": prio}
+        g.update((extra or {}).get(gid, {}))
         if gid in deadlines:
             g["resolves_by"] = deadlines[gid]
         by_asp.setdefault(asp, []).append(g)

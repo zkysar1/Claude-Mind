@@ -1784,3 +1784,237 @@ def test_durability_witness_rejects_derived_fields_as_witnesses(tmp_path, monkey
     # field is compared, never the whole node.
     assert tree_write._durability_witness(p, "n1", {"confidence": 0.4}) is None
     assert tree_write._durability_witness(p, "n1", {"parent": "root"}) is None
+
+
+# ---------------------------------------------------------------------------
+# rename: DAEMON-ONLY (no tree.py twin, so no byte-compat leg). These tests check the
+# op against the tree it must leave, and against the cross-box merge it has to survive.
+# ---------------------------------------------------------------------------
+
+def _rename_tree_text() -> str:
+    """sys (L1) > grp > leaf-a, mid > deep, rehomed-b; other (L1) > squatter.
+
+    rehomed-b is a child of grp whose file sits OUTSIDE grp's directory (re-homed with
+    set file, the shape some live nodes have). squatter sits on the path leaf-a would
+    take under the name leaf-alpha. leaf-a carries a self-naming key field, as some
+    live nodes do, and a last_updated that a rename must leave alone."""
+    def node(file, parent, depth, children=(), **extra):
+        n = {"file": file, "summary": "n", "depth": depth, "parent": parent,
+             "children": list(children), "child_count": len(children),
+             "node_type": "interior" if children else "leaf"}
+        n.update(extra)
+        return n
+
+    t = "world/knowledge/tree/"
+    nodes = {
+        "root": {"file": None, "summary": "Root node", "depth": 0,
+                 "children": ["sys", "other"], "child_count": 2},
+        "sys": node(t + "sys.md", "root", 1, ["grp"]),
+        "other": node(t + "other.md", "root", 1, ["squatter"]),
+        "grp": node(t + "sys/grp.md", "sys", 2, ["leaf-a", "mid", "rehomed-b"]),
+        "leaf-a": node(t + "sys/grp/leaf-a.md", "grp", 3,
+                       key="leaf-a", last_updated="2026-01-02"),
+        "mid": node(t + "sys/grp/mid.md", "grp", 3, ["deep"]),
+        "deep": node(t + "sys/grp/mid/deep.md", "mid", 4),
+        "rehomed-b": node(t + "elsewhere/rehomed-b.md", "grp", 3),
+        "squatter": node(t + "sys/grp/leaf-alpha.md", "other", 2),
+    }
+    return yaml.safe_dump({"nodes": nodes, "last_updated": "2026-01-01",
+                           "entity_index": {}}, sort_keys=False)
+
+
+def _rename(world: Path, key: str, new_key: str):
+    from mind_api.src.world import tree_write
+    resp = tree_write.write(_FakeCtx(
+        world, {"op": "rename", "key": key, "new_key": new_key}))
+    return resp.status, json.loads(resp.body.decode("utf-8"))
+
+
+def test_rename_leaf_moves_key_pointers_and_path(tmp_path):
+    world = _seed_world_text(tmp_path, "w", _rename_tree_text())
+    from datetime import date
+    day_before = date.today().isoformat()
+    status, data = _rename(world, "leaf-a", "leaf-first")
+    day_after = date.today().isoformat()
+    assert status == 200, data
+    assert data == {
+        "ok": True, "op": "rename", "old_key": "leaf-a", "new_key": "leaf-first",
+        "parent": "grp",
+        "file_moves": [{"key": "leaf-first",
+                        "old": "world/knowledge/tree/sys/grp/leaf-a.md",
+                        "new": "world/knowledge/tree/sys/grp/leaf-first.md"}]}
+    tree = _read_tree(world)
+    nodes = tree["nodes"]
+    assert "leaf-a" not in nodes
+    # the key keeps its place in the index and in its parent's children list
+    assert list(nodes) == ["root", "sys", "other", "grp", "leaf-first", "mid",
+                           "deep", "rehomed-b", "squatter"]
+    assert nodes["grp"]["children"] == ["leaf-first", "mid", "rehomed-b"]
+    leaf = nodes["leaf-first"]
+    assert leaf["file"] == "world/knowledge/tree/sys/grp/leaf-first.md"
+    assert leaf["key"] == "leaf-first"            # a self-naming key follows
+    assert (leaf["parent"], leaf["depth"], leaf["child_count"]) == ("grp", 3, 0)
+    assert "file" in leaf["amended_fields"]       # the stamp set file writes
+    # a re-home owes no date step: the node's own last_updated does not move
+    assert leaf["last_updated"] == "2026-01-02"
+    # the index's own date moves with the write, as it does for every structural op
+    assert str(tree["last_updated"])[:10] in (day_before, day_after)
+    assert nodes["grp"]["child_count"] == 3
+
+
+def test_rename_interior_moves_the_directory_prefix_and_nothing_else(tmp_path):
+    world = _seed_world_text(tmp_path, "w", _rename_tree_text())
+    status, data = _rename(world, "grp", "group")
+    assert status == 200, data
+    t = "world/knowledge/tree/"
+    assert [m["key"] for m in data["file_moves"]][0] == "group"  # the renamed node first
+    assert {m["key"]: (m["old"], m["new"]) for m in data["file_moves"]} == {
+        "group": (t + "sys/grp.md", t + "sys/group.md"),
+        "leaf-a": (t + "sys/grp/leaf-a.md", t + "sys/group/leaf-a.md"),
+        "mid": (t + "sys/grp/mid.md", t + "sys/group/mid.md"),
+        "deep": (t + "sys/grp/mid/deep.md", t + "sys/group/mid/deep.md"),
+        "squatter": (t + "sys/grp/leaf-alpha.md", t + "sys/group/leaf-alpha.md"),
+    }
+    nodes = _read_tree(world)["nodes"]
+    assert nodes["sys"]["children"] == ["group"]
+    assert nodes["group"]["children"] == ["leaf-a", "mid", "rehomed-b"]
+    assert [nodes[k]["parent"] for k in ("leaf-a", "mid", "rehomed-b")] == ["group"] * 3
+    # a node outside the directory keeps its path, whatever its ancestry derives,
+    # and is not stamped (a recompute from the ancestry would have moved it)
+    assert nodes["rehomed-b"]["file"] == t + "elsewhere/rehomed-b.md"
+    assert "amended_fields" not in nodes["rehomed-b"]
+    # depth, count and type are untouched
+    assert (nodes["group"]["depth"], nodes["group"]["child_count"],
+            nodes["group"]["node_type"]) == (2, 3, "interior")
+    assert nodes["deep"]["depth"] == 4
+
+
+def test_rename_follows_a_path_under_the_directory_that_the_tree_does_not_derive(tmp_path):
+    # world-move moves every file under the directory, so an indexed path under it
+    # follows the move even when its node is not a descendant of the renamed one
+    world = _seed_world_text(tmp_path, "w", _rename_tree_text())
+    status, data = _rename(world, "grp", "group")
+    assert status == 200, data
+    nodes = _read_tree(world)["nodes"]
+    assert nodes["squatter"]["file"] == "world/knowledge/tree/sys/group/leaf-alpha.md"
+    assert nodes["squatter"]["parent"] == "other"
+
+
+@pytest.mark.parametrize("body,status,error", [
+    ({"key": "leaf-a"}, 400, "missing_param"),
+    ({"new_key": "x"}, 400, "missing_param"),
+    ({"key": "no-such-node", "new_key": "x"}, 404, "node_not_found"),
+    ({"key": "root", "new_key": "x"}, 400, "invalid_rename"),
+    ({"key": "sys", "new_key": "system"}, 400, "invalid_rename"),       # an L1: its own tool
+    ({"key": "leaf-a", "new_key": "leaf-a"}, 400, "invalid_rename"),
+    ({"key": "leaf-a", "new_key": "Leaf_A"}, 400, "invalid_key"),
+    ({"key": "leaf-a", "new_key": "-leaf"}, 400, "invalid_key"),
+    ({"key": "leaf-a", "new_key": "leaf--a"}, 400, "invalid_key"),
+    ({"key": "leaf-a", "new_key": "a" * 81}, 400, "key_too_long"),
+    ({"key": "leaf-a", "new_key": "mid"}, 409, "key_exists"),
+    ({"key": "leaf-a", "new_key": "root"}, 409, "key_exists"),
+    ({"key": "leaf-a", "new_key": "leaf-alpha"}, 409, "path_exists"),   # squatter holds its path
+])
+def test_rename_refusals_write_nothing(tmp_path, body, status, error):
+    from mind_api.src.world import tree_write
+    world = _seed_world_text(tmp_path, "w", _rename_tree_text())
+    before = _tree_bytes(world)
+    resp = tree_write.write(_FakeCtx(world, {"op": "rename", **body}))
+    assert resp.status == status, resp.body
+    assert json.loads(resp.body.decode("utf-8"))["error"] == error
+    assert _tree_bytes(world) == before
+
+
+def test_rename_accepts_a_key_of_exactly_the_cap(tmp_path):
+    # the boundary control for the key_too_long refusal above
+    world = _seed_world_text(tmp_path, "w", _rename_tree_text())
+    status, data = _rename(world, "leaf-a", "a" * 80)
+    assert status == 200, data
+    assert data["file_moves"][0]["new"].endswith("/" + "a" * 80 + ".md")
+
+
+def test_rename_key_rule_matches_the_add_child_cap():
+    # the daemon cannot import the hyphenated script, so it holds a copy of the rule
+    import importlib.util
+    from mind_api.src.world import tree_write
+    spec = importlib.util.spec_from_file_location(
+        "tree_add_child_node_rule_probe",
+        REPO_ROOT / "core" / "scripts" / "tree-add-child-node.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert tree_write._MAX_KEY_LEN == mod.MAX_KEY_LEN
+    assert tree_write._KEY_RE.pattern == mod.KEY_RE.pattern
+
+
+def test_rename_logs_a_prune_row_for_the_old_key_and_a_rename_row_for_the_new(tmp_path):
+    world = _seed_world_text(tmp_path, "w", _rename_tree_text())
+    status, _data = _rename(world, "leaf-a", "leaf-first")
+    assert status == 200
+    log = _read_tree(world)["tree_growth_log"]
+    assert [(r["op"], r["node"]) for r in log] == [("PRUNE", "leaf-a"),
+                                                   ("RENAME", "leaf-first")]
+    assert "leaf-first" in log[0]["reason"] and "leaf-a" in log[1]["reason"]
+
+
+def test_rename_row_keeps_a_stale_copy_from_bringing_the_old_key_back(tmp_path):
+    import coordination_merge as cm
+    world = _seed_world_text(tmp_path, "w", _rename_tree_text())
+    tree_path = world / "knowledge" / "tree" / "_tree.yaml"
+    stale = tree_path.read_bytes()                # a box that has not seen the rename
+    status, _data = _rename(world, "leaf-a", "leaf-first")
+    assert status == 200
+    renamed = tree_path.read_bytes()
+    for a, b in ((renamed, stale), (stale, renamed)):     # both argument orders
+        merged = yaml.safe_load(cm.merge_tree(a, b).decode("utf-8"))
+        assert "leaf-a" not in merged["nodes"], "the old key came back"
+        assert merged["nodes"]["leaf-first"]["parent"] == "grp"
+        assert set(merged["nodes"]["grp"]["children"]) == {"leaf-first", "mid", "rehomed-b"}
+        assert cm._tree_structural_integrity(merged["nodes"]) == []
+    # the control: with the PRUNE row removed the same merge DOES bring it back, so the
+    # row is what keeps it away (a green run above proves nothing without this)
+    doc = yaml.safe_load(renamed.decode("utf-8"))
+    doc["tree_growth_log"] = [r for r in doc["tree_growth_log"] if r["op"] != "PRUNE"]
+    no_prune = yaml.safe_dump(doc, sort_keys=False).encode("utf-8")
+    merged = yaml.safe_load(cm.merge_tree(no_prune, stale).decode("utf-8"))
+    assert "leaf-a" in merged["nodes"]
+
+
+def test_rename_result_is_what_world_move_reads(tmp_path):
+    import world_move
+    world = _seed_world_text(tmp_path, "w", _rename_tree_text())
+    status, data = _rename(world, "grp", "group")
+    assert status == 200, data
+    pairs = world_move.read_pairs(json.dumps(data), None)
+    assert pairs == [(m["old"], m["new"]) for m in data["file_moves"]]
+    assert len(pairs) == 5
+
+
+def test_rename_roundtrip(running_daemon):
+    project_root, port = running_daemon
+    world = project_root / "world"
+    _post(port, "/v1/tree/write", {
+        "op": "add-child", "parent": "alpha-test-node",
+        "child": {"key": "rn-mid", "summary": "rename test parent"}})
+    _post(port, "/v1/tree/write", {
+        "op": "add-child", "parent": "rn-mid",
+        "child": {"key": "rn-before", "summary": "the node that is renamed"}})
+    status, body = _post(port, "/v1/tree/write", {
+        "op": "rename", "key": "rn-before", "new_key": "rn-after"})
+    assert status == 200, body
+    data = json.loads(body)
+    assert data["ok"] and data["old_key"] == "rn-before" and data["new_key"] == "rn-after"
+    assert data["parent"] == "rn-mid"
+    assert [m["key"] for m in data["file_moves"]] == ["rn-after"]
+    tree = _read_tree(world)
+    assert "rn-before" not in tree["nodes"]
+    assert tree["nodes"]["rn-after"]["parent"] == "rn-mid"
+    assert "rn-after" in tree["nodes"]["rn-mid"]["children"]
+    assert tree["nodes"]["rn-after"]["file"].endswith("rn-mid/rn-after.md")
+    try:
+        _post(port, "/v1/tree/write", {
+            "op": "rename", "key": "rn-after", "new_key": "rn-mid"})
+    except urllib.error.HTTPError as e:
+        assert e.code == 409
+        assert json.loads(e.read())["error"] == "key_exists"
+    else:
+        raise AssertionError("expected 409 for a rename onto an existing key")

@@ -140,7 +140,8 @@ PATH_CHARS = r'[A-Za-z0-9_.:/~\-]'
 # path token. Both confirmed during fresh-eyes review 2026-05-21.
 FLAG_TOKENS = r'(?:--?[a-zA-Z][a-zA-Z0-9=._-]*\s+|--\s+)*'
 
-# cp/mv use the LAST arg (destination); redirect uses the only arg after >.
+# One target per match: dd's `of=` and a redirect. cp/mv/install write to an
+# operand, which _copy_targets reads as the shell splits it.
 # mkdir/touch/tee take MULTIPLE positional args, each a target — handled
 # separately in extract_targets so we don't miss `mkdir EXISTING NEW`
 # (H12, fresh-eyes review 2026-05-21). The previous single-arg regex captured
@@ -148,17 +149,7 @@ FLAG_TOKENS = r'(?:--?[a-zA-Z][a-zA-Z0-9=._-]*\s+|--\s+)*'
 # created via the second arg satisfied is_new_toplevel=False on later writes
 # (parent already existed) and the Write hook approved follow-on file
 # operations into the bypass-created dir.
-PATTERNS_LAST_ARG = [
-    # cp [-flags] <src> ... <dst>  — destination is the LAST arg
-    # Use a non-greedy match between cp and the final path before EOL/operator.
-    # This is approximate; for richer parsing we'd need a real shell tokenizer.
-    (r'\bcp\s+' + FLAG_TOKENS + r'(?:' + PATH_CHARS + r'+\s+)+(["\']?)(' + PATH_CHARS + r'+)\1(?=\s|[;&|]|$)', 2),
-    # mv [-flags] <src> <dst>
-    (r'\bmv\s+' + FLAG_TOKENS + r'(?:' + PATH_CHARS + r'+\s+)+(["\']?)(' + PATH_CHARS + r'+)\1(?=\s|[;&|]|$)', 2),
-    # install [-flags] <src> ... <dst> — same last-arg destination shape as cp/mv
-    # (). `install -m 644 src dst` parses because FLAG_TOKENS eats
-    # `-m ` and the mode `644` is then absorbed by the src repetition group.
-    (r'\binstall\s+' + FLAG_TOKENS + r'(?:' + PATH_CHARS + r'+\s+)+(["\']?)(' + PATH_CHARS + r'+)\1(?=\s|[;&|]|$)', 2),
+PATTERNS_ONE_TARGET = [
     # dd ... of=<path> — the destination is NOT positional, so no last-arg
     # pattern can reach it (). Bounded to one command segment so a
     # later `of=` on the far side of a `;` cannot be attributed to this dd.
@@ -168,6 +159,23 @@ PATTERNS_LAST_ARG = [
     # is a plain write — the `\|?` is the whole fix for it ().
     (r'(?<=\s)>>?\|?\s*(["\']?)(' + PATH_CHARS + r'+)\1',                       2),
 ]
+
+# Source-extraction patterns (): a REMOVAL or MOVE leaves its SOURCE
+# behind, so a Bash rm/mv/git-mv of a world tree file moves bytes the store
+# copy never sees. These return SOURCE paths (group 1), not destinations, and
+# feed a separate ADVISORY (never a deny — a local rm/mv is fine; the goal
+# says so). Each is bounded like the destination patterns: the verb is its own
+# token (not a `-rm.sh` suffix), flags are eaten by FLAG_TOKENS, and the
+# capture is one PATH_CHARS token so shell metacharacters end it.
+_SOURCE_PATTERNS = [
+    # rm [-flags] <src> ... — every positional token after the flags is a source.
+    (r'\brm\s+' + FLAG_TOKENS + r'(.+?)(?=$|[;&|\n])', 'rm'),
+    # mv [-flags] <src> <dst> — the source is the FIRST positional token.
+    (r'\bmv\s+' + FLAG_TOKENS + r'(["\']?)(' + PATH_CHARS + r'+)\1(?=\s)', 'mv'),
+    # git mv [-flags] <src> <dst> — same first-positional shape.
+    (r'\bgit\s+mv\s+' + FLAG_TOKENS + r'(["\']?)(' + PATH_CHARS + r'+)\1(?=\s)', 'git-mv'),
+]
+_SOURCE_TAIL_RE = {verb: re.compile(pat) for pat, verb in _SOURCE_PATTERNS}
 
 # Multi-arg verbs — every positional arg after the flag block is a target.
 # Match each verb instance and let the caller iterate over the trailing
@@ -250,7 +258,7 @@ def strip_heredoc_bodies(cmd):
 # never write a file themselves — their redirect target sits OUTSIDE the quotes
 # — so the span's CONTENTS are always data, never a write target.
 _PAYLOAD_SPAN_RE = re.compile(
-    r"\b(?:echo|printf)\s+(?:-[a-zA-Z]+\s+)*(?:'([^']*)'|\"([^\"]*)\")")
+    r"\b(?:echo|printf)\s+(?:-[a-zA-Z]+\s+)*(?:'([^']*)'|\"((?:[^\"\\]|\\.)*)\")")
 
 
 def strip_payload_spans(cmd):
@@ -297,11 +305,6 @@ def strip_payload_spans(cmd):
         return cmd
 
 
-_QUOTED_SPAN_RE = re.compile(
-    r"""'[^']*'"""   # single-quoted span
-    r'|"[^"]*"'      # double-quoted span
-)
-
 # Verbs that EXECUTE their quoted argument on THIS machine. Their argument is
 # command text, so it must be rescanned rather than skipped. Everything else
 # receiving a quoted argument (remote-exec wrappers like efs-ssh.sh/ssh, and
@@ -330,9 +333,49 @@ _LOCAL_EXEC_RE = re.compile(
 
 
 def quoted_spans(cmd):
-    """Offsets of every quoted region: [(start, end), ...]. Never raises."""
+    """Offsets of every quoted region and comment: [(start, end), ...]. Never raises.
+
+    Read the way the shell reads quotes. Outside quotes a backslash escapes the
+    next character, so the \\' of the '\\'' idiom (how shlex.quote and a shell
+    helper quote an apostrophe) is a literal quote and opens nothing. Inside
+    double quotes a backslash escapes the next character too; inside single
+    quotes nothing is special until the closing quote. The regex this replaced
+    paired quotes without the escapes, so one escaped quote flipped the parity
+    of the rest of the command: a redirect inside quoted text read as real
+    (rb-102024) and a real redirect after a bare \\' read as quoted text. An
+    unclosed quote opens no span, as before.
+
+    A `#` that starts a word outside quotes opens a comment, which runs to the
+    end of its line: an apostrophe in it is no quote (g-378-17900).
+    """
     try:
-        return [m.span() for m in _QUOTED_SPAN_RE.finditer(cmd)]
+        spans, i, n = [], 0, len(cmd)
+        while i < n:
+            ch = cmd[i]
+            if ch == "\\":
+                i += 2  # escaped: the next character opens nothing
+            elif ch == "'":
+                j = cmd.find("'", i + 1)
+                if j < 0:
+                    break
+                spans.append((i, j + 1))
+                i = j + 1
+            elif ch == '"':
+                j = i + 1
+                while j < n and cmd[j] != '"':
+                    j += 2 if cmd[j] == "\\" else 1  # \" inside stays inside
+                if j >= n:
+                    break
+                spans.append((i, j + 1))
+                i = j + 1
+            elif ch == "#" and (i == 0 or cmd[i - 1] in " \t\n;&|()"):
+                j = cmd.find("\n", i)
+                j = n if j < 0 else j
+                spans.append((i, j))
+                i = j
+            else:
+                i += 1
+        return spans
     except Exception:
         return []
 
@@ -383,40 +426,124 @@ def _span_context(pos, cmd, spans):
 _CONTAINER_EXEC_RE = re.compile(r"(?<![\w.\-])(?:lxc|docker)\s+exec(?=\s)")
 
 
+def _simple_command_end(cmd, i, spans):
+    """Where the simple command that holds offset `i` ends.
+
+    The end is the first unquoted `;`, `&`, `|`, `)`, backtick or newline, or
+    the start of a `$(`, `<(` or `>(` substitution, whose text this machine's
+    shell runs itself. An `&` or `|` inside a redirect operator (`2>&1`, `&>`,
+    `>|`) does not end it, nor does an escaped character (a backslash-newline is
+    a line continuation), and quoted spans are stepped over whole.
+    """
+    span_end, n = dict(spans), len(cmd)
+    while i < n:
+        if i in span_end:
+            i = span_end[i]
+            continue
+        ch, prev = cmd[i], cmd[i - 1]
+        nxt = cmd[i + 1] if i + 1 < n else ""
+        if ch == "\\":
+            i += 2
+            continue
+        if (ch in "\n;)`" or (ch == "|" and prev != ">")
+                or (ch == "&" and prev not in "<>" and nxt != ">")):
+            break
+        if ch == "(" and prev in "$<>":
+            return i - 1
+        i += 1
+    return min(i, n)
+
+
 def container_exec_regions(cmd, spans):
     """[(start, end)] of the argv each `lxc exec` / `docker exec` hands to its
     container, from the end of the prefix to the end of that simple command.
 
-    The end is the first unquoted `;`, `&`, `|`, `)`, backtick or unescaped
-    newline, or the start of a `$(`, `<(` or `>(` substitution, whose text
-    this machine's shell runs itself. An `&` or `|` inside a redirect operator
-    (`2>&1`, `&>`, `>|`) does not end it, a backslash-newline is a line
-    continuation, and quoted spans are stepped over whole. A prefix inside a
-    quoted span opens no region: at this depth that text is data, and a local
-    shell's quoted argument gets its own regions when it is rescanned.
+    A prefix inside a quoted span opens no region: at this depth that text is
+    data, and a local shell's quoted argument gets its own regions when it is
+    rescanned.
     """
-    span_end = dict(spans)
-    regions = []
-    for m in _CONTAINER_EXEC_RE.finditer(cmd):
-        if _in_span(m.start(), spans):
+    return [(m.end(), _simple_command_end(cmd, m.end(), spans))
+            for m in _CONTAINER_EXEC_RE.finditer(cmd)
+            if not _in_span(m.start(), spans)]
+
+
+# cp / mv / install, as its own word (`/bin/cp` too, `java -cp` not).
+_COPY_VERB_RE = re.compile(r"(?<![\w.\-])(cp|mv|install)(?=\s)")
+# Their options whose value may be the next word (GNU coreutils), -t apart.
+_COPY_VALUE_SHORT = {"cp": "S", "mv": "S", "install": "Sgmo"}
+_COPY_VALUE_LONG = ("--suffix", "--group", "--mode", "--owner", "--strip-program")
+
+
+def _copy_words(cmd, start, spans):
+    """The words that follow a cp / mv / install verb, as the shell splits them,
+    without its redirects. [] when they cannot be read."""
+    end = _simple_command_end(cmd, start, spans)
+    if cmd[end:end + 1] in ("$", "<", ">", "`"):
+        return []                      # a substitution supplies more operands
+    lex = shlex.shlex(cmd[start:end].replace("\\\n", ""), posix=True,
+                      punctuation_chars=True)
+    lex.whitespace_split, lex.commenters = True, ""
+    words, redirect = [], False
+    try:
+        for tok in lex:
+            if redirect:
+                redirect = False       # what the redirect reads or writes
+            elif tok and not tok.strip("<>&|"):
+                redirect = True
+                if words and words[-1].isdigit():
+                    words.pop()        # the 2 of `2>`
+            elif tok == ";":
+                break                  # the end of a `find -exec`
+            else:
+                words.append(tok)
+    except ValueError:
+        return []
+    return words
+
+
+def _copy_targets(cmd, spans, remote):
+    """[(verb, path), ...]: what each cp / mv / install outside quotes writes to.
+
+    That is the value of -t / --target-directory when it is given, every operand
+    of `install -d`, else the last of two or more operands. The regexes this
+    replaced (g-378-17900) could not read a quoted operand: `cp 'A' 'B'` named
+    no target, and `cp -p 'A' 'B'` named the SOURCE.
+
+    Fails open, as _sed_inplace_targets does: a destination whose value is not in
+    the text (an expansion, a glob) gives nothing, never the operand before it.
+    """
+    out = []
+    for m in _COPY_VERB_RE.finditer(cmd):
+        if _in_span(m.start(), spans) or _in_span(m.start(), remote):
             continue
-        i, n = m.end(), len(cmd)
-        while i < n:
-            if i in span_end:
-                i = span_end[i]
-                continue
-            ch, prev = cmd[i], cmd[i - 1]
-            nxt = cmd[i + 1] if i + 1 < n else ""
-            if ((ch == "\n" and prev != "\\") or ch in ";)`"
-                    or (ch == "|" and prev != ">")
-                    or (ch == "&" and prev not in "<>" and nxt != ">")):
-                break
-            if ch == "(" and prev in "$<>":
-                i -= 1
-                break
-            i += 1
-        regions.append((m.end(), i))
-    return regions
+        verb = m.group(1)
+        words = iter(_copy_words(cmd, m.end(), spans))
+        operands, directory, make_dirs = [], None, False
+        for word in words:
+            if word == "--":
+                operands.extend(words)
+            elif word.startswith("--"):
+                name, eq, value = word.partition("=")
+                if name == "--target-directory":
+                    directory = value if eq else next(words, "")
+                elif name in _COPY_VALUE_LONG and not eq:
+                    next(words, "")
+                make_dirs |= name == "--directory"
+            elif word.startswith("-") and word != "-":
+                for i, opt in enumerate(word[1:], 2):
+                    if opt == "t" or opt in _COPY_VALUE_SHORT[verb]:
+                        value = word[i:] or next(words, "")
+                        directory = value if opt == "t" else directory
+                        break
+                    make_dirs |= verb == "install" and opt == "d"
+            else:
+                operands.append(word)
+        if directory is not None:
+            operands = [directory]
+        elif not make_dirs:
+            operands = operands[1:][-1:]
+        out.extend((verb, p) for p in operands if _PATH_TOKEN_RE.match(p))
+    return out
 
 
 # `sed -i` target extraction (). Deliberately NOT a regex. The target
@@ -492,7 +619,10 @@ def _sed_inplace_targets(cmd, spans):
 
 
 def extract_targets(cmd, _depth=0):
-    """Return a list of (verb, path) tuples extracted from the bash command.
+    """Return (targets, sources): two lists of (verb, path) tuples extracted from
+    the bash command. targets are write targets; sources are the SOURCE operands
+    of rm / mv / git mv (g-115-13260), which feed only the world-source ADVISORY.
+    Every caller unpacks both (hooks_eval._bash_targets_leave_the_root too).
 
     SPAN RULE (g-115-3349). A redirect OPERATOR or command VERB only counts
     when its offset lies OUTSIDE every quoted span. This kills two measured
@@ -520,6 +650,9 @@ def extract_targets(cmd, _depth=0):
     cmd = strip_payload_spans(strip_heredoc_bodies(cmd))
     targets = []
     spans = quoted_spans(cmd)
+    for s, e in spans:
+        if cmd[s] == "#":              # a comment is not command text either
+            cmd = cmd[:s] + " " * (e - s) + cmd[e:]
     # A container's own command line (see container_exec_regions). No verb in
     # it writes on this machine. A redirect in it still does, because this
     # machine's shell performs the redirect, so redirects are the one match
@@ -543,9 +676,18 @@ def extract_targets(cmd, _depth=0):
             ctx = _span_context(m.start(), cmd, spans)
             if ctx == "data" or (ctx is None and _in_span(m.start(), remote)):
                 continue
-            inner = m.group(1)[1:-1]
+            # The whole shell word, unquoted, as the shell hands it to -c: a body
+            # joined by the '\'' idiom, or holding \", is one argument, and its
+            # first quoted segment alone missed what followed.
+            try:
+                lex = shlex.shlex(cmd[m.start(1):], posix=True, punctuation_chars=True)
+                lex.whitespace_split, lex.commenters = True, ""
+                inner = lex.get_token() or ""
+            except ValueError:
+                inner = m.group(1)[1:-1]
             if inner.strip():
-                targets.extend(extract_targets(inner, _depth + 1))
+                _inner_targets, _ = extract_targets(inner, _depth + 1)
+                targets.extend(_inner_targets)
 
     # Multi-arg verbs (mkdir / touch / tee): scan every positional token after the flags.
     for verb in MULTI_ARG_VERBS:
@@ -560,8 +702,9 @@ def extract_targets(cmd, _depth=0):
                 if not _PATH_TOKEN_RE.match(tok):
                     continue
                 targets.append((verb, tok))
-    # Single-target patterns (cp/mv last-arg, > redirect destination).
-    for pattern, target_group in PATTERNS_LAST_ARG:
+    targets.extend(_copy_targets(cmd, spans, remote))
+    # Single-target patterns (dd of=, > redirect destination).
+    for pattern, target_group in PATTERNS_ONE_TARGET:
         for m in re.finditer(pattern, cmd):
             # Span rule: the OPERATOR/VERB position decides, not the target's.
             # `echo hi > '/opt/x'` keeps working (the `>` is outside the quote);
@@ -571,8 +714,7 @@ def extract_targets(cmd, _depth=0):
             # In a container's command line only the redirect is local.
             if _in_span(m.start(), remote) and not m.group(0).startswith(">"):
                 continue
-            verb_match = re.search(r'\b(cp|mv|install|dd)\b', m.group(0))
-            verb = verb_match.group(1) if verb_match else "redirect"
+            verb = "redirect" if m.group(0).startswith(">") else "dd"
             path = m.group(target_group)
             if path:
                 targets.append((verb, path))
@@ -585,7 +727,29 @@ def extract_targets(cmd, _depth=0):
         sed_view = "".join(" " if _in_span(i, remote) else ch
                            for i, ch in enumerate(cmd))
     targets.extend(_sed_inplace_targets(sed_view, spans))
-    return targets
+
+    # Source-extraction pass (): rm/mv/git-mv SOURCES. These are a
+    # SEPARATE list, never merged into `targets`: a source is not a write
+    # destination, so the deny branches must not see it, and merging would
+    # change their verdicts. Only the world-source ADVISORY consumes this.
+    sources = []
+    for verb, pat_re in _SOURCE_TAIL_RE.items():
+        for m in pat_re.finditer(cmd):
+            if _in_span(m.start(), spans) or _in_span(m.start(), remote):
+                continue
+            if verb == 'rm':
+                for tok in m.group(1).split():
+                    tok = tok.strip('"\'')
+                    if not tok or tok.startswith('-'):
+                        continue
+                    if not _PATH_TOKEN_RE.match(tok):
+                        continue
+                    sources.append(('rm', tok))
+            else:
+                path = m.group(2)
+                if path:
+                    sources.append((verb, path))
+    return targets, sources
 
 
 def _judge(data, env):
@@ -604,7 +768,9 @@ def _judge(data, env):
     # is unreachable in production while its unit-level extraction tests pass
     # (; guard-3448 — a gate is only as broad as its entry points).
     # `\s>` already admits the `>|` clobber form, so it needs no entry here.
-    if not re.search(r'(mkdir|touch|tee|cp|mv|sed|install|\bdd\b|\s>)', cmd):
+    # `rm`/`git mv` added 2026-12-19 (): they feed the world-source
+    # ADVISORY below, so a plain `rm <world-path>` must not short-circuit here.
+    if not re.search(r'(mkdir|touch|tee|cp|mv|sed|install|\bdd\b|\brm\b|\bgit\s+mv\b|\s>)', cmd):
         return PASS_RESULT
 
     # --- Harness-scratchpad deny () --------------------------------
@@ -635,7 +801,7 @@ def _judge(data, env):
     # it is measurement — the naive `> /tmp/claude-N/...` redirect was 100% of
     # the 47 observed violations, so this shape catches every one on record.
     try:
-        _sp_targets = extract_targets(cmd)
+        _sp_targets, _ = extract_targets(cmd)
     except Exception:
         _sp_targets = []          # fail-open: an unparseable command approves
     _sid = data.get("session_id", "") or ""
@@ -707,6 +873,22 @@ def _judge(data, env):
                 _stray = os.path.join(project_root, _sub)
                 _configured = norm_path(paths.get(_label) or "")
                 if os.path.isdir(_stray) and norm_path(_stray) != _configured:
+                    # : the lexical compare above reads a SYMLINK
+                    # that resolves to the configured root as a stray (the
+                    # vessel recipe links world -> knowledge, so the advisory
+                    # fired on every write-shaped call and helped drive a
+                    # StuckTracker STOP, ). isdir follows the link,
+                    # norm_path does not: when the realpaths agree, the "stray"
+                    # IS the configured root — stay silent. normcase makes the
+                    # comparison right on case-insensitive filesystems; it is a
+                    # no-op on POSIX.
+                    try:
+                        if os.path.normcase(os.path.realpath(_stray)) == os.path.normcase(
+                            os.path.realpath(paths.get(_label) or "")
+                        ):
+                            continue
+                    except OSError:
+                        pass
                     advisories.append(
                         f"[stray-root-advisory] A literal '{_sub}/' directory "
                         f"exists at the repo root:\n  {_stray}\n"
@@ -755,8 +937,8 @@ def _judge(data, env):
         return _finish()
 
     # Extract candidate targets
-    targets = extract_targets(cmd)
-    if not targets:
+    targets, sources = extract_targets(cmd)
+    if not targets and not sources:
         return _finish()
 
     # Check each target. A cross-agent write () is only RECORDED here and
@@ -839,9 +1021,11 @@ def _judge(data, env):
         # path-shaped refusal there has no false-positive surface; shell
         # commands are mostly READS, so a refusal keyed on the mere presence
         # of an outside path would refuse nearly all of them. `targets` is
-        # already the write-intent set (redirect / tee / cp / mv destinations,
+        # already the write-intent set (redirect / tee / cp / mv DESTINATIONS,
         # mkdir / touch operands, and heredoc sinks via the opener-line
-        # redirect), so the refusal applies to that set alone.
+        # redirect), so the refusal applies to that set alone. rm/mv/git-mv
+        # SOURCES are extracted separately () and never reach this
+        # branch — they feed only the world-source ADVISORY.
         #
         # Conf-missing fail-open, mirroring the Edit side: without
         # local-paths.conf only PROJECT_ROOT is known, and an external target
@@ -911,6 +1095,38 @@ def _judge(data, env):
         verb, raw_path, other = cross_hit
         advisories.append(cross_agent_advisory(
             f"Bash ({verb})", raw_path, agent, other, sid, agent_dir_norm))
+
+    # --- World-source ADVISORY () --------------------------------
+    # A Bash rm / mv / git mv whose SOURCE resolves under WORLD_PATH leaves the
+    # store copy behind: the store is the authoritative fleet surface, and a
+    # local delete or move never reaches it (guard-7748's delete record is the
+    # thing that makes a delete stick fleet-wide). VERIFIED 2026-10-23: no hook
+    # or gate named world-delete or world-move for an rm/mv; bash-path-
+    # resolution-hook parsed mv only for cruft DESTINATIONS. This is the
+    # missing notice — ADVISORY, never a deny (a local rm/mv is fine; the goal
+    # text says so), riding the same collected-advisory lane as the stray-root
+    # and cross-agent notices so a deny elsewhere in the same command still
+    # wins.
+    if wp_norm and sources:
+        _world_src = []
+        for _verb, _src in sources:
+            _abs = _src if os.path.isabs(_src) else os.path.join(project_root, _src)
+            _src_norm = norm_path(_abs)
+            if _src_norm and is_under(_src_norm, wp_norm):
+                _world_src.append((_verb, _src))
+        if _world_src:
+            _listing = "\n".join(
+                f"  {_verb}: {_src}" for _verb, _src in _world_src)
+            advisories.append(
+                f"[world-source-advisory] A Bash rm/mv/git-mv here names a "
+                f"source under the WORLD tree:\n{_listing}\n"
+                f"A local rm/mv leaves the STORE COPY behind — the fleet's "
+                f"authoritative surface still holds the old bytes. Use "
+                f"`bash core/scripts/world-delete.sh <path>` to delete "
+                f"(archive + record + RECEIPT, so the delete sticks fleet-wide) "
+                f"or `bash core/scripts/world-move.sh` to move. This is an "
+                f"advisory, not a block: a local rm/mv is still allowed.\n"
+            )
     return _finish()
 
 

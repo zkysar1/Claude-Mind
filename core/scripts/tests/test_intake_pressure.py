@@ -607,6 +607,10 @@ def test_the_starvation_failsafe_and_the_drain_never_read_pressure(tmp_path, mon
     waiting = {"goal_id": "g-901-02", "id": "g-901-02", "asp_id": "asp-901", "source": "world",
                "status": "candidate", "priority": "MEDIUM", "created_at": _at(48)}
     monkeypatch.setattr(pe, "_live_candidates", lambda: ([dict(waiting)], None))
+    # : the fail-safe promotes a candidate that names a need; its reasons
+    # seam reads groom.py's holding lane live, so it is faked (it reads no pressure).
+    monkeypatch.setattr(pe, "_promote_reasons", lambda cands: (
+        {pe._candidate_key(g): "NECESSITY blocker cites g-901-03" for g in cands}, None))
     monkeypatch.setattr(ip, "load_config", lambda root: {"enabled": True})
     census = tmp_path / "select-census.json"
     stamp = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None).strftime(STAMP_FMT)

@@ -139,6 +139,17 @@ GOAL_KNOWN_FIELDS = frozenset({
     'cross_world_timestamp',             # 17
     'currentStreak',                     # 82
     'deadline',                          # 3
+    # : the STICKY first-defer stamp. WRITTEN exactly once by the
+    # defer_reason cascade in both doors (aspirations.py cmd_update_goal and its
+    # daemon twin aspirations_write.py update_goal), from that first write's own
+    # last_modified; re-affirming or rewriting defer_reason does NOT move it.
+    # Cleared to None when the defer clears, and by both terminal normalizers.
+    # READER: stalled-goal-ratchet.STALL_CLOCK_FIELDS — the anti-laundering
+    # clock for rows whose only clock was defer_reason_set_at, which re-stamps
+    # on every defer write. 0 live at introduction BY CONSTRUCTION: a
+    # going-forward stamp, registered in the change that ships its writer
+    # (rule (a) above). Never write it by hand through update-goal.
+    'defer_first_set_at',               # 0 (new)
     'defer_reason',                      # 234
     'defer_reason_set_at',               # 232
     # : the CARRIER-side ledger of verification that other goals pushed
@@ -162,6 +173,8 @@ GOAL_KNOWN_FIELDS = frozenset({
     # displaced_from; _merge_goal keeps the earliest stamp for the same lost id.
     # READER: displaced-id-audit.py (the pre/post split). Never write it by hand.
     'displaced_at',                      # 0 (new: going-forward stamp, no backfill)
+    'displaced_claims',                  # 1 (: sessions a same-agent claim take-over displaced;
+                                         # written by the claim path, never by hand)
     'displaced_from',                    # 14
     'dispatch_lane',                     # 0 --  always-run lane opt-in
                                          # ("always-run" or "always-run:<agent>");
@@ -701,6 +714,80 @@ def malformed_structured_error(field, value):
     )
 
 
+def command_succeeds_allowlist_error(verification, goal_id=None,
+                                     stored_preconditions=None):
+    """Refusal text when an incoming verification.preconditions list carries a
+    command_succeeds entry whose command is outside predicate.py's command
+    allowlist, else None.
+
+    WHY (g-115-14441): the write paths accept such an entry with rc 0 / 200, and
+    predicate.py then refuses it at EVERY evaluation ("command not in allowlist"),
+    so the goal waits behind a condition no sweep can clear — permanent, and
+    invisible until someone reads `goal-selector blocked` or runs
+    `predicate.py --goal`. The check belongs at the write, not the sweep.
+
+    ONE SOURCE OF TRUTH: the decision is predicate._command_allowed over
+    predicate.ALLOWED_COMMAND_PREFIXES — imported lazily here so this module
+    stays import-light and the two can never drift (the whole point of the goal).
+    Fail OPEN when predicate cannot be imported (a gate that cannot run must not
+    block, guard-142); a missing command field is not this gate's business (the
+    schema gate owns shape).
+
+    INTRODUCED-ONLY when stored_preconditions is given (the daemon/CLI update
+    rule: a goal that already carries the entry can still have its outcomes
+    edited); without it, every entry of the incoming value is checked (the
+    add-goal seam, where the whole record is new).
+
+    Type/field resolution goes through predicate.normalize_check so the aliased
+    spellings (command_check, test, grep, target/cmd/script) are judged exactly
+    as the evaluator judges them.
+    """
+    if not isinstance(verification, dict):
+        return None
+    preconditions = verification.get("preconditions")
+    if not isinstance(preconditions, list):
+        return None
+    try:
+        import predicate as _predicate
+    except Exception:
+        return None  # fail OPEN
+    stored = stored_preconditions if isinstance(stored_preconditions, list) else []
+    problems = []
+    for pc in preconditions:
+        if not isinstance(pc, dict):
+            continue
+        if pc in stored:
+            continue  # already stored as given: this write introduces nothing
+        canon = _predicate.normalize_check(pc)
+        if canon.get("type") != "command_succeeds":
+            continue
+        command = canon.get("command")
+        if not isinstance(command, str) or not command.strip():
+            continue  # shape, not allowlist: the schema gate owns it
+        if _predicate._command_allowed(command):
+            continue
+        pc_id = pc.get("id") or "<no id>"
+        problems.append(
+            f"entry {pc_id}: command {command[:100]!r} does not start with any "
+            f"allowed prefix"
+        )
+    if not problems:
+        return None
+    who = f"goal {goal_id}: " if goal_id else ""
+    return (
+        f"BLOCKED: command_succeeds_outside_allowlist: {who}"
+        f"verification.preconditions carries {'an entry' if len(problems) == 1 else str(len(problems)) + ' entries'} "
+        f"whose command predicate.py can never evaluate: "
+        + "; ".join(problems)
+        + f". The write would be accepted (rc 0) and the goal would wait behind a "
+        f"condition no sweep can clear. A command_succeeds command must start with "
+        f"one of: {', '.join(_predicate.ALLOWED_COMMAND_PREFIXES)}. Rewrite it to "
+        f"an allowed form (for a world script: "
+        f"`source core/scripts/_paths.sh && bash \"$WORLD_PATH/...`), or drop the "
+        f"entry. (g-115-14441)"
+    )
+
+
 def goals_rewrite_structured_error(queue_goals, new_goals):
     """Refusal text when a whole-aspiration 'goals' rewrite stores a string in a
     list/object goal field, else None.
@@ -728,3 +815,45 @@ def goals_rewrite_structured_error(queue_goals, new_goals):
             if why:
                 return f"{g.get('id')}: {why}"
     return None
+
+
+NEW_GOAL = object()
+
+
+def stamp_handoff(goal: dict, agent: str, now: str, replaced=NEW_GOAL) -> bool:
+    """Stamp handoff_created_at and handoff_from when this write starts a handoff.
+
+    The model used to type both fields into every handoff goal by hand, and
+    about half the time it did not: the census behind GOAL_KNOWN_FIELDS counted
+    handoff_to on 49 goals and handoff_created_at on 25. Without it
+    goal-selector's handoff aging bonus and its sender penalty (criterion 13c)
+    do not engage, and handoff-aging-check's escalation skips the goal. A handoff starts when handoff_to is a non-empty string and, on an
+    update, differs from `replaced` (the handoff_to this write replaced).
+
+    - A new goal (the default `replaced`): both by setdefault, so an explicit
+      value is kept. Pass the goal's created_at as `now`.
+    - A re-route: handoff_created_at is set to `now`, since every reader ages
+      the routing to the CURRENT target. handoff_from is filled only when the
+      goal has none: pre-apply-consult-gate reads it as the spec's author, and a
+      re-route does not change who wrote the spec.
+    - Clearing handoff_to, or writing the value it already holds, changes
+      nothing; handoff-aging-check's re-route clears handoff_to and leaves both
+      fields as the routing history.
+    An empty `agent` leaves handoff_from alone. Returns True when it stamped.
+    Shared by add_goal, the aspiration add, the daemon's update_goal and
+    aspirations.py::cmd_update_goal (guard-742: one definition, no twin).
+    """
+    target = goal.get("handoff_to")
+    if not (isinstance(target, str) and target.strip()):
+        return False
+    if replaced is NEW_GOAL:
+        goal.setdefault("handoff_created_at", now)
+        if agent:
+            goal.setdefault("handoff_from", agent)
+        return True
+    if target == replaced:
+        return False
+    goal["handoff_created_at"] = now
+    if agent and not goal.get("handoff_from"):
+        goal["handoff_from"] = agent
+    return True

@@ -202,49 +202,22 @@ destination, applying transformations at copy time.
 
 ### `/seed verify <destination>` — Post-Transplant Smoke Test
 
-Runs 8-check verification on an existing destination. No copy.
-
-**Step 1**: Manifest completeness.
-  `Bash: py -3 core/scripts/_seed_engine.py verify-completeness --dest <dest> --manifest <path>`
-  For each include entry, confirm file/dir exists at destination. PASS/FAIL per entry.
-
-**Step 2**: Domain leakage.
-  `Bash: ls <dest>/agents <dest>/world <dest>/meta 2>/dev/null`
-  Confirm these dirs do NOT exist (unless pre-existing — info-only in that case).
-  Confirm no `exclude_always` paths were accidentally copied.
-
-**Step 3**: Cruft absence.
-  For each `cruft_patterns` entry, confirm no match at destination.
-
-**Step 4**: Git state report.
-  `Bash: git -C <dest> status --porcelain && git -C <dest> branch --show-current && git -C <dest> log --oneline -1 && git -C <dest> remote -v`
-  Report: branch, clean/dirty, last commit, remote (if any).
-  If `--fresh-git` was used: confirm only 1 commit (the init).
-  Report-only for THIS verb, but not universally: `seed-verify.sh --expect-commit`
-  (passed by the plant + promote paths, never by this standalone verb) makes a
-  dirty tree a hard FAIL instead. Post-plant a dirty destination IS a failed
-  plant, and reporting it leniently there is what let an empty promotion open a
-  PR under a PROMOTED banner (g-115-3481). Keep the two modes distinct — do not
-  "simplify" this step back to lenient-everywhere.
-
-**Step 5**: Sample integrity (SHA-256).
-  For 5-10 key files (`CLAUDE.md`, `core/scripts/_paths.sh`, `.claude/settings.json`,
-  `core/config/tree.yaml`, `mind_api/src/server.py`):
-  - Compute SHA-256 at source AND at destination
-  - Apply manifest transformations to source content first (so comparison is post-transform)
-  - Report match/mismatch per file
-
-**Step 6**: Framework bootability.
-  `Bash: bash <dest>/core/scripts/check-prerequisites.sh`
-  Confirms Python 3.10+, PyYAML, bash 4+ at destination.
-
-**Step 7**: Path self-reference scan.
-  `Bash: bash core/scripts/seed-path-self-reference-scan.sh <dest>`
-  The scan's sentinel list is the framework tokens plus the deployment's own tokens, which it
-  reads from the world overlay at run time (`core/scripts/_seed_local_overlay.py`). Any hit → WARN.
-
-**Step 8**: Report (structured PASS/FAIL/WARN summary).
-  Output: counts + per-item detail. Final Bash echo.
+Runs the post-plant checks on an existing destination. No copy. One call:
+  `Bash: bash core/scripts/seed-verify.sh <dest> [--manifest <path>]`
+It prints PASS/FAIL/WARN per check and a summary, and exits 1 on any FAIL:
+  1. Manifest completeness: every include entry exists at the destination.
+  2. Domain leakage: no `exclude_always` path landed. `agents/`, `world/`, `meta/` and
+     per-machine files the destination owns are INFO; a gitignored, untracked path cannot
+     ship and is not a leak (g-374-89).
+  3. Cruft absence: no shippable `cruft_patterns` match, scoped the same way.
+  4. Git state: branch, clean or dirty, last commit, remote.
+  5. Sample integrity: SHA-256 of key files, source taken after the manifest transforms.
+  6. Bootability: the destination's `check-prerequisites.sh`.
+  7. Path self-reference scan (`seed-path-self-reference-scan.sh`); any hit is a WARN.
+  8. Executable bits: source git index mode against the destination's (g-360-16, guard-5806).
+Report its summary; final Bash echo. A dirty tree is report-only for THIS verb. The
+plant's own verify passes `--expect-commit`, which makes it a hard FAIL, because post-plant
+a dirty destination IS a failed plant (g-115-3481). Keep the two modes distinct.
 
 ### `/seed diff <destination>` — Compare Source vs Destination
 
@@ -252,7 +225,7 @@ Runs 8-check verification on an existing destination. No copy.
 
 **Step 2**: For each include entry, diff source vs destination (after applying
             transformations conceptually):
-  `Bash: py -3 core/scripts/_seed_engine.py diff --source <src> --dest <dest> --manifest <path>`
+  `Bash: bash core/scripts/seed-diff.sh <dest> [--manifest <path>]`
 
 **Step 3**: Report:
   - New files at destination (not in source manifest)

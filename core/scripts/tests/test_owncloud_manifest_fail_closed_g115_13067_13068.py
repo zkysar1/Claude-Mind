@@ -449,9 +449,15 @@ def test_every_bulk_pass_loads_through_the_refusing_loader():
     passes = {fn.name: fn for fn in ast.walk(tree)
               if isinstance(fn, ast.FunctionDef)
               and _calls(fn, "_commit_manifest")}
-    assert set(passes) == {"sweep", "pull_continuity", "pull_temp",
-                           "materialize_firmware", "pull_bootstrap",
-                           "pull_sweep", "pull_agent_stores"}, sorted(passes)
+    expected = {"sweep", "pull_continuity", "pull_temp",
+                "materialize_firmware",
+                "pull_sweep", "pull_agent_stores"}
+    #  brings pull_agent_scheduled on a branch of its own. Where the
+    # function is in the file it must be one of the passes, else it must not count.
+    if any(isinstance(fn, ast.FunctionDef) and fn.name == "pull_agent_scheduled"
+           for fn in ast.walk(tree)):
+        expected.add("pull_agent_scheduled")
+    assert set(passes) == expected, sorted(passes)
     for name, fn in passes.items():
         assert _calls(fn, "_load_pass_manifest"), name
         assert not _calls(fn, "_load_manifest"), name

@@ -777,7 +777,8 @@ def skill_eligibility(skill: "str | None") -> _SkillEligibilityFields:
             "there is NO per-goal reader script and NO direct JSONL read): "
             "if the work ENCODES "
             "to the tree / reasoning bank / guardrails, RESOLVES a hypothesis, "
-            "drains a capture lane, consumes worker refs, pushes main, or "
+            "drains a capture lane, consumes worker refs, pushes this Mind "
+            "repository's own main, or "
             "writes the agent-wide working-memory.yaml, it is REDUCER-ONLY -- "
             "release it and take the next candidate. A store write the goal's "
             "own verification.outcomes NAMES is its deliverable, not encoding, "
@@ -1114,7 +1115,8 @@ _FILE_TOKEN_RE = re.compile(r"[\w./-]+")
 _ONE_WRITE_NOT_THE_GOAL = (
     " This verdict is about this one write, never the goal: if the goal has other work "
     "(code, a PR, a test, a measurement), keep doing it and leave only this write out; "
-    "release the goal with --reason-kind role only when this write is the goal's whole work.")
+    "release the goal with --reason-kind role --role-act store-write only when this write is "
+    "the goal's whole work.")
 
 
 def _store_path(path: str) -> str:
@@ -1200,15 +1202,16 @@ def deliverable_write_verdict(outcomes, target) -> _DeliverableVerdict:
     """Whether a WORKER performs a store write: True iff `target` is NAMED in `outcomes`.
 
     `outcomes` is the goal's `verification.outcomes`; `target` is the path about to be
-    written. A write is declared when some outcome carries a `.md` file token that names
-    the target: a bare name must equal the target's basename; a path must be a
+    written. A write is declared when some outcome carries a file token that names the
+    target: a bare name must equal the target's basename; a path must be a
     component-aligned suffix of the target's path, and a leading `world/` or `meta/` (the
     virtual store prefixes, whose real roots carry other names) is also tried without
     it. Comparison is exact and case-sensitive, so `x.md.bak`, `my-x.md` and a
     same-named file in another directory are NOT named. A repository file and a
     constitutional anchor are answered first, by repository_file_verdict; among store
-    files only `.md` targets take this route, and any other is reducer-only whatever
-    the outcomes name.
+    files, ANY target (not just `.md`) takes this route as of g-115-16675 — a named
+    `.jsonl`, `.yaml` or other store file is a deliverable; an unnamed one stays
+    reducer-only.
 
     Never raises on a bad value: a non-list `outcomes` and non-string entries read as
     nothing declared, which is reducer-only.
@@ -1221,12 +1224,14 @@ def deliverable_write_verdict(outcomes, target) -> _DeliverableVerdict:
     if repo is not None:
         return repo
     base = posixpath.basename(tgt)
-    if not base.lower().endswith(".md"):
-        return _DeliverableVerdict(
-            False, f"{base!r} is not a .md store file. The governed JSONL stores, working "
-                   f"memory and every other non-.md store file are never a worker's deliverable "
-                   f"by this route, whatever the outcomes name: reducer-only. (g-115-5582)"
-                   + _ONE_WRITE_NOT_THE_GOAL)
+    # : the old gate (blanket-reducer-only for non-.md) contradicted
+    # the selector's own policy (reducer_selection_policy ignores role releases for
+    # recurring goals whose completed_by_role is worker) and the measured fleet
+    # practice (worker hooks append to skill-evolution.jsonl on every edit, 383 of
+    # 400 rows from worker sessions). The fix: check outcomes for ANY target, not
+    # just .md. A named non-.md store file is a deliverable; an unnamed one stays
+    # reducer-only — the failure mode is a worker declining a write the reducer
+    # recovers, never a worker writing a store nobody scoped it to touch.
     declared = ([o for o in outcomes if isinstance(o, str)]
                 if isinstance(outcomes, (list, tuple)) else [])
     hits = []
@@ -1234,8 +1239,17 @@ def deliverable_write_verdict(outcomes, target) -> _DeliverableVerdict:
         for raw in _FILE_TOKEN_RE.findall(outcome):
             tok = _store_path(raw.rstrip("."))
             name = posixpath.basename(tok)
-            if not tok.lower().endswith(".md") or len(name) <= len(".md"):
-                continue  # not a file name; also drops the remnant of a '*.md' glob
+            # : accept any file token (not just .md) that plausibly
+            # names the target. Drop glob remnants, bare extensions, and tokens
+            # whose extension is not a known store format: a token must carry a
+            # basename before the dot ("x.md", "foo.jsonl"), and the extension
+            # must be one the fleet writes stores in. ".md", ".jsonl", ".bak"
+            # and dotfiles never match, but "x.md" (5 chars) still does.
+            if not name or "." not in name or name.startswith(".") or len(name) <= 4:
+                continue
+            ext = posixpath.splitext(name)[1].lower()
+            if ext not in (".md", ".jsonl", ".yaml", ".json", ".py", ".sh", ".ts"):
+                continue
             if "/" not in tok:
                 named = name == base
             else:
@@ -1600,7 +1614,13 @@ def git_ref_delivery(produced, agent=None, sid=None) -> "tuple[str, str]":
                 f"{pmsg}, so {wref} cannot reach it. "
                 f"Affected classes: {', '.join(git_classes)}"
             )
-        remote = _git("ls-remote", "origin", wref)
+        # Read the ref back where git PUSHED it, not where origin fetches from: with
+        # remote.origin.pushurl set the two differ (PR 58 follow-up).
+        push = _git("remote", "get-url", "--push", "--all", "origin")
+        pushes = [ln.strip() for ln in push.stdout.splitlines() if ln.strip()]
+        if push.returncode != 0 or not pushes:
+            return "unverified", f"origin has no readable push URL: {push.stderr.strip()[:160]}"
+        remote = _git("ls-remote", _read_back_url(pushes, _declared_primaries()), wref)
         if remote.returncode != 0:
             return "unverified", f"git ls-remote failed: {remote.stderr.strip()[:160]}"
     except (OSError, subprocess.SubprocessError) as exc:
@@ -1620,6 +1640,29 @@ def git_ref_delivery(produced, agent=None, sid=None) -> "tuple[str, str]":
         )
     note = f" (origin not checked against the primary: {pmsg})" if prc == 3 else ""
     return "verified", f"{wref} == HEAD {head_sha[:9]}{note}"
+
+
+def _declared_primaries():
+    """This deployment's declared primaries (normalized), or None when unknown.
+    Any other repo (a test fixture) belongs to no deployment: None."""
+    if Path(PROJECT_ROOT).resolve() != _HERE.parents[1].resolve():
+        return None
+    try:
+        import git_primary_remote
+        return git_primary_remote.declared()[0]
+    except Exception:  # unknown primaries only change WHICH push URL is read
+        return None
+
+
+def _read_back_url(pushes, primaries) -> str:
+    """The push URL to read the worker ref back from: one that is a declared primary
+    (the store the reducer reads), else git's first push URL."""
+    if primaries:
+        import git_primary_remote
+        for u in pushes:
+            if git_primary_remote.normalize(u) in primaries:
+                return u
+    return pushes[0]
 
 
 def _origin_primary_check() -> "tuple[int, str]":
@@ -1681,42 +1724,60 @@ def _assert_carrier_contract() -> None:
 def lifecycle_gaps() -> "list[str]":
     """Every way the lifecycle contract is currently incomplete, as messages.
 
-    Empty list == the contract holds. Three failure modes, all of which have
+    Empty list == the contract holds. Four failure modes, all of which have
     actually happened to the phase/stage tables in some form:
-      - a canonical stage with no disposition row (the g-306-212 defect class);
-      - a disposition row for a stage that is not canonical (a rename that
-        updated one side only);
-      - a live phase whose lifecycle stage is undeclared or points at a stage
-        that does not exist.
+      - a stage the live phases expect (PHASE_LIFECYCLE_STAGE values) but that
+        has no disposition row — the g-306-212 defect class, now caught even
+        when the stage was never added to CANONICAL_LIFECYCLE_STAGES
+        (g-115-15694: the audit derives its expected set from the phase
+        mappings, not from the table it audits);
+      - a disposition row for a stage no live phase references and that is not
+        canonical (a rename that updated one side only);
+      - a live phase whose lifecycle stage is undeclared or has no disposition
+        row;
+      - a skill mapped to a stage with no disposition row.
     """
     gaps = []
     declared = set(LIFECYCLE_DISPOSITIONS)
+    # The expected stage set is DERIVED from the phase→stage mappings, not from
+    # the hand-maintained CANONICAL_LIFECYCLE_STAGES tuple. PHASE_LIFECYCLE_STAGE
+    # is keyed off WORKER_PHASES + REDUCER_ONLY_PHASES (the live phase gate), so
+    # a stage that exists in the live loop but was never added to the canonical
+    # list still shows as a gap. This is the independence the contract needs: the
+    # audit must not use the table it audits as its own source of truth ().
+    expected = set(PHASE_LIFECYCLE_STAGE.values())
+
+    # Direction 1: a stage the live phases expect but that has no disposition row.
+    for stage in sorted(expected - declared):
+        gaps.append(f"stage {stage!r} (expected by live phases) has NO disposition row")
+    # Direction 2: a disposition row for a stage the live phases do not reference.
+    # CANONICAL_LIFECYCLE_STAGES is kept here as a second authority so stages that
+    # are canonical by declaration but not yet wired to a phase (prime, park-resume,
+    # etc.) are still checked. This is NOT the primary source — it is a superset
+    # guard against a disposition row that no phase and no canonical entry names.
     canonical = set(CANONICAL_LIFECYCLE_STAGES)
-
-    for stage in CANONICAL_LIFECYCLE_STAGES:
-        if stage not in declared:
-            gaps.append(f"stage {stage!r} has NO disposition row")
-    for stage in sorted(declared - canonical):
-        gaps.append(f"disposition row {stage!r} is not in CANONICAL_LIFECYCLE_STAGES")
-
+    for stage in sorted(declared - expected - canonical):
+        gaps.append(
+            f"disposition row {stage!r} is not expected by any live phase "
+            f"and is not in CANONICAL_LIFECYCLE_STAGES")
+    # Direction 3: a live phase whose lifecycle stage is undeclared or points at a
+    # stage that does not exist in the disposition table.
     for phase in sorted(set(WORKER_PHASES) | set(REDUCER_ONLY_PHASES)):
         stage = PHASE_LIFECYCLE_STAGE.get(phase)
         if stage is None:
             gaps.append(
                 f"phase {phase!r} declares no lifecycle stage "
                 f"(add it to PHASE_LIFECYCLE_STAGE)")
-        elif stage not in canonical:
+        elif stage not in declared:
             gaps.append(
-                f"phase {phase!r} maps to stage {stage!r}, which is not canonical")
+                f"phase {phase!r} maps to stage {stage!r}, which has no "
+                f"disposition row")
 
     # The skill bridge () is part of THIS contract, not a separate one:
     # it is a third key into the same disposition table, so it fails here rather
     # than behind a command someone has to remember to run.
     for skill, stage in sorted(SKILL_LIFECYCLE_STAGE.items()):
-        if stage not in canonical:
-            gaps.append(
-                f"skill {skill!r} maps to stage {stage!r}, which is not canonical")
-        elif stage not in declared:
+        if stage not in declared:
             gaps.append(
                 f"skill {skill!r} maps to stage {stage!r}, which has no "
                 f"disposition row")
@@ -1887,6 +1948,14 @@ def _walk_drop(row, word, here):
     boxes = row.get("locus_release_boxes")
     if here and isinstance(boxes, list) and here in boxes:
         return "locus"
+    # : THIS box's locus release is the goal's NEWEST release entry and
+    # its record has not changed since — a one-box-per-pass goal's unit is DONE here.
+    # The windowed hold above expires at 24 h while the unit stays done; this drop has
+    # no expiry and lifts only when the goal's text changes (the selector then stops
+    # emitting the key). Per box: every other box may take it now.
+    boxes = row.get("locus_durable_boxes")
+    if here and isinstance(boxes, list) and here in boxes:
+        return "locus_durable"
     # THIS box released the row kind=other inside the hour (the loop's "will not fit"
     # release), so the walk moves on instead of handing it straight back. Per box:
     # every other box may take it now, which a not-due release would forbid.
@@ -1938,6 +2007,10 @@ def worker_view(rows, n, agent=None, pace=None, box=None):
     socket.gethostname() when not given. A row whose `locus_release_boxes` names
     it is dropped before the cut: this box released that goal with kind locus
     inside the window. An empty or 'unknown' box drops nothing (fails open).
+    A row whose `locus_durable_boxes` names this box is dropped too, with NO
+    expiry (g-115-16293): this box's locus release is the goal's newest entry and
+    its record has not changed since, so its unit is DONE here; the key vanishes
+    when the goal's text changes.
 
     A row carrying `not_due_release_at` is dropped before the cut on EVERY box: a
     Body released that goal not-due inside the window and left no later time gate of
@@ -1960,10 +2033,12 @@ def worker_view(rows, n, agent=None, pace=None, box=None):
     if here.lower() == "unknown":
         here = ""
     kept, skipped, walked, takeable = [], 0, 0, 0
-    role_released, locus_released, not_due_released, other_released = [], [], [], []
+    role_released, locus_released, locus_durable_released, not_due_released, other_released = \
+        [], [], [], [], []
     top_dropped = top_yielded = False
     forecasts = []
-    dropped = {"locus": locus_released, "other": other_released, "role": role_released,
+    dropped = {"locus": locus_released, "locus_durable": locus_durable_released,
+               "other": other_released, "role": role_released,
                "not_due": not_due_released}
     for row, word in eligibility_walk(rows, agent=agent):
         walked += 1
@@ -2007,6 +2082,7 @@ def worker_view(rows, n, agent=None, pace=None, box=None):
               "reducer_only_skipped": skipped,
               "role_released_skipped": role_released,
               "locus_released_skipped": locus_released,
+              "locus_durable_released_skipped": locus_durable_released,
               "not_due_released_skipped": not_due_released,
               "other_released_skipped": other_released,
               "scorer_top": rows[0].get("goal_id") if rows else None,
@@ -2982,8 +3058,11 @@ def write_select_census(census, session_dir) -> None:
 # Phase 2 run them.
 _CLAIM = Path(__file__).resolve().parent / "aspirations-claim.sh"
 _CLAIM_HOLDER_CODES = ("already_claimed", "same_agent_other_session")  # another session has it
-# it closed since the walk (recurring_not_due: a recurring close resets it to pending)
-_CLAIM_GONE_CODES = ("goal_terminal", "goal_not_found", "recurring_not_due")
+# it closed since the walk (recurring_not_due: a recurring close resets it to pending;
+# defer_or_precondition_unmet: a defer/precondition pair was stored after the walk
+# ranked the goal, )
+_CLAIM_GONE_CODES = ("goal_terminal", "goal_not_found", "recurring_not_due",
+                     "defer_or_precondition_unmet")
 _CLAIM_ROLE_CODES = ("role_reducer_only",)  # the wrapper's role pre-check: stamped since the walk
 # Not this box's or this lane's to claim, so the next row is tried (). no_claim: the agent
 # queue's runner claim is on another box (STRUCTURAL: the daemon's write fence refuses every retry
@@ -3003,6 +3082,10 @@ _CLAIM_NOT_MINE_CODES = ("no_claim", "cross_lane_refused", "lane_pin_refused",
 # 25+ min (; rb-1246 and rb-2631 prescribe the re-run).
 _CLAIM_LOCK_RETRIES = 2
 _CLAIM_LOCK_RETRY_WAIT_S = 15
+# One claim wrapper run. The wrapper's own wait on its pre-claim pull (CLAIM_PULL_WAIT_S,
+# 300 s by default, ) ends well inside it, so this is the backstop.
+_CLAIM_TIMEOUT_S = 600
+_CLAIM_TIMED_OUT = 124
 _LOCK_TIMEOUT_MARK = "Could not acquire lock"
 
 
@@ -3017,6 +3100,7 @@ def _walk_once(top, agent):
 
 def _claim_once(goal_id, agent, source, deviation, allow_early=None):
     """(rc, stdout, stderr) of one aspirations-claim.sh run, as worker-loop Phase 2 runs it.
+    rc is _CLAIM_TIMED_OUT when the run passed _CLAIM_TIMEOUT_S and was stopped.
 
     allow_early (g-370-12306): the stated reason that lets a recurring goal whose
     interval has NOT elapsed be claimed anyway — the daemon refuses such a claim
@@ -3029,9 +3113,18 @@ def _claim_once(goal_id, agent, source, deviation, allow_early=None):
         args += ["--deviation", deviation]
     if allow_early:
         args += ["--allow-early", allow_early]
-    proc = subprocess.run(bash_cmd(str(_CLAIM), *args), capture_output=True, text=True,
-                          timeout=600)
-    return proc.returncode, proc.stdout, proc.stderr
+    # Into files, never pipes: a pipe stays open while any grandchild holds it (the
+    # pull's git), and on Windows a timeout then returns only after it (guard-4375).
+    with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as out, \
+            tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as err:
+        try:
+            rc = subprocess.run(bash_cmd(str(_CLAIM), *args), stdout=out, stderr=err,
+                                timeout=_CLAIM_TIMEOUT_S).returncode
+        except subprocess.TimeoutExpired:
+            rc = _CLAIM_TIMED_OUT
+        out.seek(0)
+        err.seek(0)
+        return rc, out.read(), err.read()
 
 
 def _refusal_code(text):
@@ -3083,6 +3176,44 @@ def _resume_if_parked(agent, sid):
         print(f"[worker_execute] resume did not finish ({exc}): before executing, run worker-loop "
               f"Phase 2's two resume lines yourself", file=sys.stderr)
     return said
+
+
+def _stamp_held_claims(agent, sid, held):
+    """Stamp the Body's progress + claim ledger for a held claim that landed after a
+    WRITE OUTCOME UNKNOWN, so the HELD recovery path records the claim the way the
+    commit path does (g-374-2643).
+
+    The claim wrapper stamps every goal it commits (aspirations-claim.sh), but a claim
+    whose POST returns an unknown outcome and lands anyway never reaches that stamp; the
+    next claim-top recovers it through its HELD branch, and until this helper ran the
+    Body's claim ledger and progress file stayed behind. With a full capture lane the
+    unflagged captures for that goal are then evicted (only ledger goals are protected),
+    and heartbeat-tick publishes a stale last_progress_at.
+
+    Stamps ONLY ids absent from the ledger: the ledger only grows, so a stamp on every
+    pass would move the progress time on a claim the Body already recorded, making the
+    stamp meaningless. Fail-open — a stamp failure must never fail the HELD print, which
+    is the recovery signal the loop reads."""
+    if not sid or not held:
+        return
+    try:
+        import body_progress
+        ledger = agent_session_dir(agent, sid) / body_progress.CLAIMS_FILENAME
+        have = set()
+        try:
+            have = {line.strip() for line in ledger.read_text(encoding="utf-8").splitlines()
+                    if line.strip()}
+        except (OSError, ValueError):
+            have = set()
+        for row in held:
+            gid = str(row.get("goal_id") or "")
+            if not gid or gid in have:
+                continue
+            body_progress.stamp(agent, sid, "claim", goal=gid)
+    except (OSError, ValueError) as exc:
+        print(f"[worker_execute] held-claim stamp skipped ({exc}): the HELD line below still "
+              f"stands, but this Body's progress/ledger may read stale until the next commit "
+              f"or resume", file=sys.stderr)
 
 
 def claim_top(top, agent, sid, dry_run=False) -> int:
@@ -3159,6 +3290,7 @@ def _claim_top_after_walk(top, agent, sid, dry_run, rc, out, banners):
             if turn_hint:
                 print(turn_hint)
         if not dry_run:
+            _stamp_held_claims(agent, sid, held)
             _resume_if_parked(agent, sid)
         print("HELD " + ",".join(str(r.get("goal_id")) for r in held))
         return 0
@@ -3256,6 +3388,17 @@ def _claim_top_after_walk(top, agent, sid, dry_run, rc, out, banners):
                     print(f"CLAIMED {goal_id}")
                     return 0
                 why = _refusal_code(cerr) or _refusal_code(cout)
+        # Both end the walk with their own line: the next row would meet the same pull, and a
+        # stopped wrapper may already have claimed ().
+        if why == "claim_pull_running":
+            print(f"NO-CLAIM {goal_id}: the pre-claim pull is still running, so nothing was claimed. "
+                  f"Run claim-top again: it waits on that pull and starts no second one")
+            return 1
+        if crc == _CLAIM_TIMED_OUT:
+            print(f"NO-CLAIM {goal_id}: aspirations-claim.sh ran past {_CLAIM_TIMEOUT_S} s and was "
+                  f"stopped, so whether it claimed is unknown. Run claim-top again: a claim that "
+                  f"landed shows as HELD")
+            return 1
         refused.append(f"{goal_id} {why or f'rc={crc}'}")
         if why in _CLAIM_HOLDER_CODES:
             if goal_id == scorer_top:
@@ -3283,6 +3426,49 @@ def _claim_top_after_walk(top, agent, sid, dry_run, rc, out, banners):
         return 1
     print(f"NO-CLAIM every kept row was refused ({'; '.join(refused)}): run claim-top --top 40")
     return 1
+
+
+def _tree_lock_check(run=None) -> dict:
+    """`tree-lock.sh check --project-root <git toplevel> --json` -> {rc, state, reason}.
+    rc 1 (a PEER holds) is the only defer; every other rc proceeds, your OWN lock
+    included (g-115-8957, core/config/rationale/suite-run-voided-by-loop-merge.md)."""
+    from _runtime_bash import bash_cmd  # guard-580: never a bare "bash" argv
+    run = run or subprocess.run
+    try:
+        top = run(["git", "rev-parse", "--show-toplevel"], capture_output=True,
+                  text=True, timeout=30).stdout.strip() or os.getcwd()
+        proc = run(bash_cmd(str(Path(__file__).resolve().parent / "tree-lock.sh"), "check",
+                            "--project-root", top, "--json"),
+                   capture_output=True, text=True, timeout=60)
+        info = json.loads(proc.stdout) if proc.stdout.strip() else {}
+        return {"rc": proc.returncode, "state": info.get("state"), "reason": info.get("reason")}
+    except Exception as exc:  # noqa: BLE001 -- an unread lock never defers the commit
+        return {"rc": None, "error": f"{type(exc).__name__}: {exc}"}
+
+
+def carry_check(classes, wm_path=None, main=None, lock=None) -> int:
+    """worker-loop Phase 3.7 + the 3.8 lock read in one call: prints each verb's own
+    output, then one JSON line, and returns check-outputs' rc when it is non-zero
+    (1 STRANDED: hold the goal; 2 unknown class), else check-capture-carrier's
+    (1 undelivered / 3 unchecked: act on it, never hold the goal)."""
+    import contextlib
+    import io
+    main = main or _main
+    lock = lock or _tree_lock_check
+    out = {}
+    for name, argv in (("outputs", ["check-outputs", *classes]),
+                       ("capture", ["check-capture-carrier"]
+                        + (["--wm-path", wm_path] if wm_path else []))):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = main(argv)
+        text = buf.getvalue()
+        print(text, end="")
+        out[name] = {"rc": rc, "detail": text.strip().splitlines()}
+    out["lock"] = lock()
+    out["commit"] = "defer" if out["lock"].get("rc") == 1 else "allowed"
+    print(json.dumps(out))
+    return out["outputs"]["rc"] or out["capture"]["rc"]
 
 
 def _main(argv=None) -> int:
@@ -3338,6 +3524,20 @@ def _main(argv=None) -> int:
     p_cap.add_argument("--wm-path", default=None,
                        help="the Body WM to check (default: $BODY_WM_PATH, else "
                             "this agent and SID's worker_wm_path)")
+    # carry-check (worker-loop Phase 3.7 + the lock read that opens 3.8): the two
+    # verbs above plus `tree-lock.sh check`, in one call. It runs THEIR code (via
+    # _main), never a copy (guard-2676), so each keeps its own rc table and its
+    # stderr remedy text. The commit and iteration-push.sh --push-worker-ref stay
+    # the caller's own calls: the commit sits between this and the push.
+    p_cc = sub.add_parser("carry-check",
+                          help="Phase 3.7 + 3.8 lock gate: check-outputs <classes>, "
+                               "check-capture-carrier, tree-lock check. Exit = "
+                               "check-outputs' rc if non-zero, else "
+                               "check-capture-carrier's; the JSON's commit says "
+                               "defer only when a PEER holds the tree lock")
+    p_cc.add_argument("classes", nargs="+",
+                      help=f"one or more of: {', '.join(CANONICAL_OUTPUT_CLASSES)}")
+    p_cc.add_argument("--wm-path", default=None, help="as check-capture-carrier --wm-path")
     p_skill = sub.add_parser("skill-eligible",
                              help="exit 0 (+'eligible') if a WORKER Body may claim a "
                                   "goal carrying <skill>, exit 1 (+'reducer-only') if "
@@ -3477,6 +3677,13 @@ def _main(argv=None) -> int:
                       help="print the claim it would make and make none. The walk still "
                            "runs, and a select is not idempotent (guard-2331): it can hand "
                            "back a held goal whose record reserves it for the reducer")
+    p_slf = sub.add_parser("skill-ledger-fold",
+                          help="merge this agent's skill-ledger carrier shards "
+                               "(world/skill-ledgers/<agent>/) into its agent-wide "
+                               "skill-invocations.jsonl, exactly once (g-399-01). Runs on the "
+                               "box holding the claim (the home machine); idempotent.")
+    p_slf.add_argument("--agent", default=None,
+                       help="whose agent; defaults to this session's agent")
     args = ap.parse_args(argv)
 
     if args.cmd == "phases":
@@ -3506,7 +3713,10 @@ def _main(argv=None) -> int:
     if args.cmd == "lifecycle-gaps":
         gaps = lifecycle_gaps()
         if not gaps:
-            print(f"complete ({len(CANONICAL_LIFECYCLE_STAGES)} stages declared)")
+            print(f"complete ({len(set(PHASE_LIFECYCLE_STAGE.values()))} "
+                  f"stages expected by live phases, "
+                  f"{len(CANONICAL_LIFECYCLE_STAGES)} canonical, "
+                  f"{len(LIFECYCLE_DISPOSITIONS)} disposition rows)")
             return 0
         for g in gaps:
             print(g)
@@ -3583,7 +3793,8 @@ def _main(argv=None) -> int:
                 print(
                     "This box's origin is a store the reducer never reads, so the work cannot "
                     "land however often it is pushed. DO NOT report this work unit complete: "
-                    "point origin at the primary that core/config/environments/<ENVIRONMENT_ID>.yaml "
+                    "point origin's push URL (git remote set-url --push origin) at the primary that "
+                    "core/config/environments/<ENVIRONMENT_ID>.yaml "
                     "declares (git_primary_remote), push again, and re-check.",
                     file=sys.stderr,
                 )
@@ -3626,9 +3837,11 @@ def _main(argv=None) -> int:
             # Loud, but it does NOT hold the goal: unlike a stranded output class,
             # these entries still reach the reducer at close via the staged Body WM.
             print(
-                "The capture fast lane is NOT delivering. The entries are not lost: "
-                "they stay in this Body's WM, evictions are archived, and the staged "
-                "WM carries them at close. What is broken is delivery BEFORE close, "
+                "The capture fast lane is NOT delivering. Entries STILL IN this "
+                "Body's WM are carried by the staged WM at close; an EVICTED entry "
+                "is archived to capture-evictions-archive.jsonl as a RECORD only — "
+                "nothing reads that archive, so an eviction is a delivery loss, not "
+                "a deferral (g-115-13886). What is broken is delivery BEFORE close, "
                 "which is the whole point of load_bearing (guard-6181). Do NOT hold "
                 "the goal open for this; check-outputs judges its outputs. DO: (1) "
                 "post ONE coordination-board escalation per Body session, because the "
@@ -3649,6 +3862,8 @@ def _main(argv=None) -> int:
                   "(guard-1760).", file=sys.stderr)
             return 3
         return 0
+    if args.cmd == "carry-check":
+        return carry_check(args.classes, args.wm_path)
     if args.cmd == "skill-eligible":
         verdict = skill_eligibility(" ".join(args.skill))
         print(_verdict_word(verdict))
@@ -3918,6 +4133,24 @@ def _main(argv=None) -> int:
             print(entry_brief(record, args.source))
             return 0
         return _print_field_span(record, args.field, args.range)
+    if args.cmd == "skill-ledger-fold":
+        # : the home-machine fold — merge this agent's skill-ledger
+        # carrier shards into its agent-wide skill-invocations.jsonl, exactly
+        # once. The write is claim-fenced (agents/<agent>/**), so this verb is
+        # for the box HOLDING the claim; off-home it lands nothing and says so.
+        # Idempotent: rows are deduped by content hash, so re-running never
+        # double-counts. Never raises (fold swallows its own failures).
+        agent = args.agent or os.environ.get("MIND_AGENT") or AGENT_NAME
+        if not agent:
+            print("skill-ledger-fold: no agent (pass --agent or set MIND_AGENT)",
+                  file=sys.stderr)
+            return 2
+        import skill_ledger_carrier as _slc  # lazy: only this verb needs it
+        summary = _slc.fold(agent)
+        print(json.dumps({"agent": agent, "shards": summary["shards"],
+                          "added": summary["added"], "skipped": summary["skipped"],
+                          "ledger": summary["ledger"]}))
+        return 0
     return 2
 
 

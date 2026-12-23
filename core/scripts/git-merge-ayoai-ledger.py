@@ -50,8 +50,10 @@ Dispatch by basename:
                            rotation-gated, for the world and meta changelog
   STILL unregistered    -> a .jsonl whose two sides only ADDED lines to %O is
                            line-unioned (_append_only_line_union, g-115-11566);
-                           anything else _validated_text_merge (see below),
-                           else exit 1
+                           anything else _validated_text_merge (see below);
+                           where that declines, an agent's stamped document
+                           (_STAMPED_DOCS) is merged by field, or stays as git
+                           merged it (_merge_stamped_document); else exit 1
 
 UNREGISTERED BASENAMES ARE THE COMMON CASE, NOT THE EDGE (g-115-4253). The
 .gitattributes globs route .mind-data/{world,meta}/**/*.{jsonl,yaml,json} — a
@@ -100,9 +102,12 @@ elided.
 """
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
+from collections import Counter
+from datetime import datetime
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
@@ -115,6 +120,23 @@ import coordination_merge as cm  # noqa: E402  (path insert must precede import)
 # aspirations.jsonl, ...) fall through to merge_handler_for below.
 _JSONL_ID_UNION = {"experience.jsonl", "experience-archive.jsonl", "journal.jsonl"}
 _COUNTER_JSON = {"experience-meta.json"}
+
+# Documents an agent's scripts keep rewriting, for merge_bytes' last resort
+# (_merge_stamped_document, ): the key each script write stamps; the other
+# top-level keys that same write computes; whether its dump keeps non-ASCII text raw.
+# The rest of the last two is the agent's own text. None: the script computes it all.
+# ``exploration`` is listed whole though its script sets only ``epsilon`` there: no agent's
+# committed copy has ever held more than that and an empty mapping.
+_STAMPED_DOCS = {
+    "experiential-index.yaml": ("last_updated", None, None),
+    "weakness-report.yaml": (
+        "last_analyzed", ("analysis_count", "signal_baseline"), True),
+    "developmental-stage.yaml": (
+        "last_updated", ("overall_stage", "current_assessment", "exploration"), False),
+}
+_STAMP = re.compile(r"\d{4}-\d\d-\d\d([T ]\d\d:\d\d:\d\d)?")
+_BIRTH = ("id", "first_detected", "type")          # what a numbered entry keeps for life
+_UNCOMMITTED = "MIND_MERGE_OURS_UNCOMMITTED"      # tick_churn_merge.py: no commit holds %A
 
 
 def _parse_jsonl(b: bytes) -> list:
@@ -563,6 +585,12 @@ def _validated_text_merge(pathname: str, base: bytes, ours: bytes,
     false half: they were 2-way, they DID need a base, and not having one is what
     made them resurrect. `_three_way_id_merge` is now base-aware too, so %O is
     load-bearing in BOTH places (see the module docstring's argv[1] entry)."""
+    merged = _text_merge(base, ours, theirs)
+    return merged if merged is not None and _wellformed(pathname, merged) else None
+
+
+def _text_merge(base: bytes, ours: bytes, theirs: bytes) -> "bytes | None":
+    """Git's own 3-way text merge, parsed or not. None where it conflicts or git fails."""
     try:
         with tempfile.TemporaryDirectory() as d:
             paths = {}
@@ -578,9 +606,7 @@ def _validated_text_merge(pathname: str, base: bytes, ours: bytes,
             )
     except Exception:  # noqa: BLE001 - git missing/unusable -> fall through
         return None
-    if proc.returncode != 0:
-        return None
-    return proc.stdout if _wellformed(pathname, proc.stdout) else None
+    return proc.stdout if proc.returncode == 0 else None
 
 
 def _append_only_line_union(pathname: str, base: bytes, ours: bytes,
@@ -634,13 +660,173 @@ def _append_only_line_union(pathname: str, base: bytes, ours: bytes,
     return cm.merge_append_only_jsonl(ours, theirs)
 
 
+def _iso_stamp(value) -> str:
+    """``value`` as comparable ISO text, or "" when it is not a stamp in the scripts' own
+    shape. A word or a number compared as text would outrank every real stamp, and newer
+    Pythons read spellings that older ones refuse, so two boxes could order the copies
+    differently."""
+    text = str(value)
+    try:
+        return datetime.fromisoformat(text).isoformat() if _STAMP.fullmatch(text) else ""
+    except ValueError:
+        return ""
+
+
+def _by_identity(items) -> dict:
+    """A list's entries keyed by what names each one: its _BIRTH fields when it has an
+    ``id``, else its content. The number alone names nothing: until 2026-12-22 each box
+    numbered its own, so two boxes could both make a ``wk-002``, and then both entries stay,
+    under that one number. weakness-signals.py --update-weaknesses looks entries up by id and
+    refuses a doubled one; its new ids carry the birth time. A repeated entry keeps a key of
+    its own, so a merge never collapses it."""
+    import yaml   # its dump takes whatever its load made, a date as a key included
+    keyed, seen = {}, Counter()
+    for item in items if isinstance(items, list) else ():
+        if isinstance(item, dict) and "id" in item:
+            key = tuple(_iso_stamp(item.get(k)) or str(item.get(k)) for k in _BIRTH)
+        else:
+            key = yaml.safe_dump(item)
+        keyed[key, seen[key]] = item
+        seen[key] += 1
+    return keyed
+
+
+def _merge_keys(base: dict, old: dict, new: dict) -> dict:
+    """Every key of both copies with its merged value. The older copy's come first, which
+    keeps a log both sides appended to in time order, unless the two stamps are equal."""
+    return {k: _merge_value(base.get(k), old.get(k), new.get(k))
+            for k in [*old, *(k for k in new if k not in old)]}
+
+
+def _merge_value(base, old, new):
+    """One value of the agent's own text, from the older and the newer copy.
+
+    What only one copy holds is kept, whether or not ``base`` held it, and a null holds
+    nothing. A mapping merges by key and a list by entry, but two lists of numbers are one
+    value. Any other value comes from the copy that changed it since ``base``, and from the
+    newer copy when both did."""
+    if old is None or new is None:
+        return new if old is None else old
+    if isinstance(old, dict) and isinstance(new, dict):
+        return _merge_keys(base if isinstance(base, dict) else {}, old, new)
+    if isinstance(old, list) and isinstance(new, list) and not all(
+            any(isinstance(x, (int, float)) for x in copy) for copy in (old, new)):
+        return list(_merge_keys(*map(_by_identity, (base, old, new))).values())
+    return old if new == base else new
+
+
+def _merge_stamped_document(pathname: str, ours: bytes, theirs: bytes,
+                            base: bytes) -> "bytes | None":
+    """An agent's _STAMPED_DOCS document merged by field, or, where that declines, as git
+    itself merges it. None on any other path, and where git conflicts too.
+
+    Without the second half this route would stop merges that went through before it: in a
+    file with one unquoted colon git still merges two edits that are apart, and
+    _validated_text_merge refuses every result that does not parse. In a criss-cross history
+    this driver also makes the base git hands it, so there a copy that cannot be read whole
+    can still conflict where git alone would not."""
+    parts = pathname.replace("\\", "/").split("/")
+    if len(parts) < 3 or parts[-3] != "agents" or parts[-1] not in _STAMPED_DOCS:
+        return None
+    merged = _merge_by_field(parts[-1], ours, theirs, base)
+    return _text_merge(base, ours, theirs) if merged is None else merged
+
+
+def _merge_by_field(basename: str, ours: bytes, theirs: bytes,
+                    base: bytes) -> "bytes | None":
+    """One _STAMPED_DOCS document. None when no copy has a valid stamp, or, where the agent
+    writes in it too, when a copy or their base cannot be read whole or a copy is in no commit.
+
+    WHY (g-378-19573). Each run of the script moves the stamp, so when two boxes of one
+    agent both ran it the text merge conflicts, and one conflict stops the whole
+    integrate. A dirty copy also makes worker-own-merge.sh refuse to start, so that box
+    cannot take main at all: one was 564 commits behind on 2026-12-22, and four had
+    wedged since 2026-10-28.
+
+    WHO WROTE A KEY DECIDES ITS RULE. What the script computes is one snapshot, taken
+    whole from the copy with the newer stamp: a number only the older run changed is a
+    number the newer run measured again. All of an index is that. Reflection added sections
+    to it by hand until 41b4d7ef55 (2026-12-18), and its next recompute drops them. The rest
+    is the agent's own text, which nothing recomputes, so it is merged (_merge_value).
+
+    WHAT THE MERGE OF THAT TEXT COSTS:
+    - A missing entry or a null is not read as a removal, so what a box removes on purpose
+      can come back. Of 142 committed changes to that text by 2026-12-22, five took some
+      out: two were stale copies whose stamp went back a month (8c020b5603 lost four entries
+      for good), one was a reset (105f3c91d9), and two set a remedy back to not applied.
+    - An entry with no id that one box rewords can stand in both wordings.
+    - Two weaknesses become one if two boxes gave them the same number and type on the same
+      day and neither birth names the time of day.
+    - Where both boxes changed one value, the older wording leaves the file and stays in
+      the commit that made it.
+    - YAML comments are not kept. The script's next write drops them too.
+
+    A COPY IN NO COMMIT is declined (_UNCOMMITTED), but not an index: the tick deletes its
+    copy after a merge, so whatever the merge let go would be gone.
+
+    A COPY THAT DOES NOT PARSE is declined: a person can still read the text in it, and
+    weakness-signals.py skips its own write over such a file for that reason. So is one with
+    a key in it twice, of which yaml reads only the last. A base like that is declined too,
+    because it cannot say which copy changed a value. In an index there is nothing to save,
+    so there the newest copy that parses wins, a repeated key or not: 18 committed versions
+    of one index had one.
+
+    A COPY STAMPED BEFORE THE BASE was not edited from it: that is an old store mirror.
+    Its values are old, not edits, so the base is ignored and the newer copy's values win.
+    A hand edit made on such a mirror looks the same and gives way too; its commit keeps it.
+
+    GIT LANE ONLY, never coordination_merge._HANDLERS: that registry runs on every
+    own-cloud push and has no base, so an edit that moved no stamp could lose there to
+    the copy it replaces.
+
+    ORDER: the stamp; then summary.total_resolved, because the index stamps only a day
+    and its resolved count grows within one; then the bytes. Every choice is a function
+    of content, never of side, so both boxes write the same file."""
+    stamp_key, script_keys, raw_text = _STAMPED_DOCS[basename]
+    try:
+        import yaml
+    except ImportError:
+        return None
+
+    def _read(blob: bytes):
+        try:
+            doc = yaml.safe_load(blob.decode("utf-8"))
+        except (ValueError, yaml.YAMLError):
+            return None          # not UTF-8, not YAML, or a date like 2026-13-45
+        if not isinstance(doc, dict) or script_keys and not _wellformed(basename, blob):
+            return None
+        summary = doc.get("summary")
+        total = summary.get("total_resolved") if isinstance(summary, dict) else None
+        return (_iso_stamp(doc.get(stamp_key)),
+                total if isinstance(total, int) else -1, blob, doc)
+
+    read = [_read(blob) for blob in (ours, theirs, base)]
+    copies = sorted((c for c in read[:2] if c), key=lambda c: c[:3])
+    if not copies or not copies[-1][0]:
+        return None
+    new_blob, new = copies[-1][2:]
+    if script_keys is None:
+        return new_blob
+    if os.environ.get(_UNCOMMITTED) or any(
+            doc is None and blob.strip() for doc, blob in zip(read, (ours, theirs, base))):
+        return None
+    old_blob, old = copies[0][2:]
+    ancestor = read[2] or ("", -1, b"", {})
+    merged = _merge_keys(ancestor[3] if ancestor[0] <= copies[0][0] else {}, old, new)
+    merged.update((k, new[k]) for k in (stamp_key, *script_keys) if k in new)
+    for doc, blob in ((new, new_blob), (old, old_blob)):
+        if merged == doc:
+            return blob      # that copy already holds the other: keep its own bytes
+    return yaml.safe_dump(merged, sort_keys=False, allow_unicode=raw_text).encode("utf-8")
+
+
 def merge_bytes(pathname: str, ours: bytes, theirs: bytes,
                 base: bytes = b"") -> bytes:
     """Return the merged bytes for ``pathname`` given the ours/theirs contents.
 
-    Raises when no handler matches AND both fallbacks (the append-only line union,
-    then the text merge) decline — the caller maps any exception to exit 1 (git keeps the conflict; %A is never
-    overwritten)."""
+    Raises when no handler matches AND every fallback (the append-only line union,
+    the text merge, the stamped-document merge) declines — the caller maps any
+    exception to exit 1 (git keeps the conflict; %A is never overwritten)."""
     bn = os.path.basename(pathname)
     if bn in _JSONL_ID_UNION:
         # %O is load-bearing HERE too, not only in the text-merge fallback: it is
@@ -685,6 +871,9 @@ def merge_bytes(pathname: str, ours: bytes, theirs: bytes,
     if union is not None:
         return union
     merged = _validated_text_merge(pathname, base, ours, theirs)
+    if merged is not None:
+        return merged
+    merged = _merge_stamped_document(pathname, ours, theirs, base)
     if merged is not None:
         return merged
     raise ValueError(f"no ayoai-ledger handler for basename {bn!r}")

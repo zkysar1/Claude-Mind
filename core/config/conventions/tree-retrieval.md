@@ -86,6 +86,11 @@ universal entries arrive under `meta_lessons` (see above).
 Each tree node entry includes `match_channel` (how it was matched) and `match_score`
 (relevance score). Response `meta` includes `retrieval_channels` (list of channels used).
 
+Each tree node entry also carries `last_updated`: the index row's date as a
+string, or `null` when the index holds none (g-378-19337). It is day-granular.
+The drift checks (respond Step 5.5, aspirations-execute Phase 4.05) compare it
+with the earlier retrieval's value, so two edits on one day read as no change.
+
 Each tree node entry also carries `confidence` and `level_basis`, both read
 from the index row as stored (g-395-12). `confidence` is the stored number, or
 `null` when the index holds none: retrieval never prints an unknown confidence
@@ -402,9 +407,11 @@ and for semantic matching (choosing which node fits a category).
 | `tree-read.sh --validate` | Check parent-child consistency | — |
 | `tree-read.sh --decompose-candidates` | Leaf nodes exceeding decompose_threshold (sorted by line count desc) | — |
 | `tree-read.sh --redistribute-candidates` | Interior nodes with large bodies (sorted by line count desc) | — |
+| `tree-read.sh --maintain-plan [--mode standard\|backlog\|stop]` | One scan for `/tree maintain`: caps, limits, the first 10 rows of each op's list, every list's full length in `counts` | — |
 | `tree-update.sh --set <key> <field> <value>` | Update a single node field | — |
 | `tree-update.sh --add-child <parent-key>` | Register child + update parent | JSON |
 | `tree-update.sh --remove-child <parent> <child>` | Deregister child + update parent | — |
+| `tree-update.sh --rename <key> <new-key>` | Change a node key (daemon-only); its file_moves go to world-move.sh | — |
 | `tree-update.sh --increment <key> <field>` | Atomic increment of numeric field | — |
 | `tree-find-node.sh --text <text> [--top N] [--leaf-only]` | Find best-matching node(s) for text query | — |
 | `tree-read.sh --summary` | Compact tree: keys, file paths, summaries, depth, capability, confidence, children. Omits the utility block (`retrieval_count`, `last_retrieved`, `times_helpful`, `times_noise`, `utility_ratio*`, `poignancy`) — read `_tree.yaml` for those; `.get("retrieval_count", 0)` against this projection silently returns 0 for every node (g-115-3274) | — |
@@ -416,7 +423,7 @@ Scripts apply defaults for missing fields: `article_count` (0), `growth_state` (
 
 All backed by `core/scripts/tree.py` (Python 3 + PyYAML).
 
-A re-home owes no date step (g-115-15306). `tree-update.sh --reparent`, `--set <key> file <path>`
+A re-home owes no date step (g-115-15306). `tree-update.sh --reparent`, `--rename`, `--set <key> file <path>`
 (it stamps `amended_fields.file` only) and `world-move.sh` write no node `last_updated`, so index and
 front matter keep agreeing. Do NOT follow one with `--set <key> last_updated <today>`: the body did not
 change, so the index reads AHEAD of the front matter for good (`last_updated` merges NEWER-wins, so the
@@ -488,25 +495,3 @@ bash core/scripts/tree-find-node.sh --text "deployment" --leaf-only --top 1
 
 Returns JSON array: `[{key, score, file, depth, summary, node_type}]`.
 `--leaf-only` filters to nodes with no children (most specific writable nodes).
-
----
-
-# Category Suggestion Script Access
-
-Category resolution maps free text to tree node keys. Used by goal creation,
-goal selection fallback, and category backfill.
-
-| Script | Purpose | Stdin |
-|--------|---------|-------|
-| `category-suggest.sh --text <text> [--top N]` | Return best-matching tree node key(s) for text | — |
-| `category-backfill.sh [--dry-run]` | Assign categories to all goals missing them | — |
-
-`category-suggest.sh` scores tree nodes against input text using:
-1. Exact key substring match (+3)
-2. Word overlap with key segments (+1/match)
-3. Word overlap with summary (+0.5/match, capped at 3)
-4. Word overlap with .md front-matter entities (+1.5/match)
-
-Excludes D0/D1 structural nodes. Returns JSON array sorted by score descending.
-
-All backed by `core/scripts/category-suggest.py` (Python 3, PyYAML).

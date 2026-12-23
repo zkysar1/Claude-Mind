@@ -157,12 +157,18 @@ def test_eviction_stops_at_the_first_refusal(bmg, limits):
 
 
 def test_non_capture_slots_never_reach_the_emitter(bmg, limits):
-    """Scope pin. The emitter archives to the CAPTURE eviction sink, whose row
-    schema and consumers are capture-specific; routing a sensory_buffer or
-    micro_hypotheses victim through it would pollute that store. Those lanes
-    still get capped — this narrows WHO is archived, never WHETHER caps apply."""
+    """Scope pin. The emitter archives to the CAPTURE eviction sink; routing a
+    sensory_buffer or micro_hypotheses victim through it would pollute that
+    store. Those lanes still get capped — this narrows WHO is archived, never
+    WHETHER caps apply. knowledge_debt is the ONE deliberate exception (g-115-16127):
+    its rows carry unresolved work, the archive row schema is slot-generic
+    (slot, eviction_reason, summary, entry), and the `slot` field names the lane,
+    so a debt victim restores to its own slot. Excluded here so this pin keeps
+    testing the lanes that must NOT route; the debt path is pinned by
+    test_knowledge_debt_victim_is_archived_through_the_wal below."""
     other = [s for s in limits
-             if s not in wm.CAPTURE_SLOTS and s != "encoding_queue"]
+             if s not in wm.CAPTURE_SLOTS and s != "encoding_queue"
+             and s != "knowledge_debt"]
     assert other, "CONTROL FAILED: no non-capture capped slot to test against"
     sk = other[0]
     cap = limits[sk]
@@ -195,6 +201,49 @@ def test_the_emitter_is_told_which_slot_each_victim_came_from(bmg, limits):
     bmg.merge_wm(reducer, {"slots": {}}, archive_victim=emitter)
 
     assert got == {"spark_capture": 2, "exp_capture": 3}
+
+
+def test_knowledge_debt_victim_is_archived_through_the_wal(bmg, limits, tmp_path):
+    """, end to end — the goal's verification outcome verbatim: a
+    Body WM merged over the knowledge_debt cap leaves the popped rows in the
+    DURABLE SINK, not merely in a call log. 'Archived like an append-path
+    victim' means the same WAL -> drain -> sink path the capture slots use:
+    the real closure shape (archive_evicted_capture_local to the sessions/
+    journal inside the merge, one locked_modify_jsonl drain after it), with
+    the real writer and the real sink path under tmp_path."""
+    cap = limits["knowledge_debt"]
+    reducer = {"slots": {"knowledge_debt": []}}
+    body_rows = [{"node_key": f"node-{i}", "reason": f"debt {i}",
+                  "priority": "MEDIUM",
+                  "_item_ts": f"2026-11-{i + 1:02d}T00:00:00"}
+                 for i in range(cap + 4)]
+    body = {"slots": {"knowledge_debt": body_rows}}
+
+    agent_dir = tmp_path / "agents" / "alpha"
+    (agent_dir / "sessions").mkdir(parents=True)
+    journal = agent_dir / "sessions" / bmg._CAPTURE_EVICTION_JOURNAL
+
+    def _archive_victim(slot_name, victim):
+        return wm.archive_evicted_capture_local(
+            journal, slot_name, victim, "generalize_down_array_limit")
+
+    out = bmg.merge_wm(reducer, body, archive_victim=_archive_victim)
+
+    assert len(out["slots"]["knowledge_debt"]) == cap, (
+        "the cap stopped being enforced on the debt lane"
+    )
+    assert out["capture_evictions"]["knowledge_debt"] == 4
+    assert journal.is_file(), "the victims were popped with no WAL row written"
+    result = bmg._drain_capture_eviction_journal(journal, agent_dir)
+    assert result["archived"] == 4
+    sink = agent_dir / wm.CAPTURE_EVICTION_ARCHIVE
+    rows = [json.loads(ln) for ln in
+            sink.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    kd = [r for r in rows if r["slot"] == "knowledge_debt"]
+    assert len(kd) == 4, "a debt victim never reached the durable sink"
+    assert all(isinstance(r.get("entry"), dict) and r["entry"].get("node_key")
+               for r in kd), "the archived row lost the debt's identity"
+    assert all(r["eviction_reason"] == "generalize_down_array_limit" for r in kd)
 
 
 # ── the write-ahead journal and its drain ───────────────────────────────────

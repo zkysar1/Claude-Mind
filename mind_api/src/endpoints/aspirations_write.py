@@ -14,8 +14,8 @@ Pipeline (mirrors aspirations.py cmd_add_goal order):
                                  telemetry to META_DIR — warns on the
                                  fabricated-approval shape (g-115-2857)
     Mutators (run before any blocker that might fire on the field):
-      3. category-suggest       (gates.category_suggest.evaluate) — sets
-                                 goal.category if absent/uncategorized
+      3. category               — "uncategorized" when none was given. Never
+                                 guessed from the text (g-378-19078)
       4. work_class resolver    (_work_class.resolve) — sets goal.work_class
                                  from goal.category if absent
     Blockers (return 400 on block; ordered to fail-fast before slow I/O):
@@ -100,6 +100,7 @@ from _goal_fields import (  # noqa: E402
     unknown_field_error as _unknown_goal_field_error,
     skip_kind_problem as _skip_kind_problem,  # 
     goals_rewrite_structured_error as _goals_rewrite_structured_error,
+    stamp_handoff as _stamp_handoff,
 )
 # : claim()'s terminal-status refusal. REUSED, not redefined —
 # _goal_census.TERMINAL_STATUSES is drift-tested against
@@ -114,6 +115,12 @@ import _decomposed_dependents  # noqa: E402  #  — shared with the CLI's cmd_up
 import _reopen_stamp  # noqa: E402  #  - shared with the CLI's cmd_update_goal and coordination_merge
 import _goal_field_stamp  # noqa: E402  #  - shared with the CLI's cmd_update_goal, _decomposed_dependents and coordination_merge
 import reducer_selection_policy  # noqa: E402  #  - the selector's own not-due hold reader, shared with the CLI's cmd_update_goal
+# : claim() re-reads a deferred goal's stored gate under the write
+# lock. The SSOT time gate — shared with the selector (L3957/L4715), defer-recheck
+# (L1014) and groom (L923) — so a claim can never agree with a DIFFERENT reading
+# of "still deferred". The defer-prefix list is already imported below as
+# _STRUCTURED_DEFER_PREFIXES (gates.defer_classifier).
+from _deferred_until import has_future_deferred_until as _has_future_deferred_until  # noqa: E402  # 
 from turn_open import goal_has_open_turn as _goal_open_turn  # noqa: E402  #  - open-merge-TURN recogniser SSOT, shared with goal-selector._open_turn_goal_ids and worker_execute._open_turn_allow_early_reason
 from gates.origin_signal import evaluate as _origin_signal_eval  # noqa: E402
 # Aspiration plan check (): the same evaluate() the pre-flight CLI runs, so a
@@ -192,7 +199,6 @@ from gates.reallocation_exempt import (  # noqa: E402  ( SSOT)
     confirms_dormant as _realloc_confirms_dormant)
 from gates.body_hold import evaluate as _body_hold_eval  # noqa: E402  ( SSOT)
 from gates.body_hold import evaluate_carrier as _body_carrier_eval  # noqa: E402  ()
-from gates.category_suggest import evaluate as _category_suggest_eval  # noqa: E402
 from gates.description_length import evaluate as _desc_len_eval  # noqa: E402
 from gates.depends_on_consistency import evaluate as _depends_on_eval  # noqa: E402
 from gates.intended_agent_vocab import evaluate as _intended_agent_vocab_eval  # noqa: E402
@@ -1858,7 +1864,8 @@ def _log_gate_verdict(ctx, gate_id: str, verdict: Optional[Dict[str, Any]], goal
             decision = "pass" if (v.get("advisories") or triggered) else "noop"
         first = ((v.get("artifacts") or [{}])[0].get("token")
                  or (v.get("bindings") or [{}])[0].get("ref")
-                 or (v.get("phrases") or [None])[0])
+                 or (v.get("phrases") or [None])[0]
+                 or (v.get("waits") or v.get("named") or [None])[0])
         _gate_log.log(
             gate_id, decision,
             caller="daemon:update_goal",
@@ -2332,6 +2339,214 @@ def _goal_title_refusal(result: Dict[str, Any],
     return Response.json(body, status=400)
 
 
+def _run_born_defer_gates(ctx, goal: Dict[str, Any], source: str
+                          ) -> Tuple[Optional["Response"], Optional[Dict[str, Any]]]:  # type: ignore[name-defined]
+    """Run the update-path defer layer set on a goal FILED with a defer_reason
+    already set (g-378-19523).
+
+    The add path used to run none of them: defer_reason is an allowed field, so
+    a goal could be born deferred and skip every defer refusal the update path
+    enforces — the born-defer backdoor guard-330 names for the update path, in
+    its add-path form. This runs the SAME layers in the SAME order with the
+    SAME override (X-Mind-Force-Defer) and the SAME verdict log rows:
+    routing-target (Layer 0), self-artifact (0b), self-budget (0c),
+    self-holder (0d), unread-goal-wait (0i), then — for NARRATIVE defers only,
+    via gates.defer_classifier — the capability gate (Layer 1) and the
+    blocker_ref requirement (Layer 2). Structured prefixes
+    (precondition_unmet:, blocked_on_dependency, Circuit breaker:,
+    human_blocked:, member_paused:) bypass Layers 1-2 exactly as on update, so
+    a born precondition_unmet time gate of the g-363-400 shape is accepted.
+
+    Layer-D auto-Unblock filing is NOT mirrored here: at add the goal does not
+    exist yet, so there is no record to file an Unblock against; the refusal
+    body still carries the gate output and the suggested Unblock fields.
+
+    Fail-open per layer, same as the update path: a gate that cannot run must
+    not block the filing. Returns (400 Response or None, cap_block_for_layer_d
+    or None — the latter is always None on this path; kept for symmetry).
+    """
+    from ..server import Response
+
+    value = goal.get("defer_reason")
+    if value in (None, ""):
+        return None, None
+
+    goal_id = goal.get("id") or "<unassigned>"
+    # The goal is not stored yet, so the goal-record reads the 0b/0d/0i layers
+    # do (claim state, own notes, stored preconditions) come back empty; every
+    # one of those gates takes goal_record=None and degrades to no-op there,
+    # exactly as on the update path when the cache read fails.
+    goal_record = None
+    force = _header_override(ctx, "X-Mind-Force-Defer")
+
+    # Layer 0: routing-target validation () — trigger on the FIELD.
+    # Local aliases are _born_*-suffixed on purpose: the update path's structural
+    # pins (test_defer_self_artifact/budget/holder) locate their own lane with
+    # src.find() on the import strings, and this helper sits EARLIER in the file,
+    # so a shared alias would make those finds resolve to the add path.
+    _rt_error = None
+    try:
+        from gates.defer_routing_target import evaluate as _born_routing_eval
+        _rt = _born_routing_eval(goal_id, value, world_dir=ctx.paths.world)
+    except Exception as _exc:
+        _rt = None  # fail OPEN — a gate that cannot run must not block
+        _rt_error = _exc
+    try:
+        from gates.defer_routing_target import log_decision as _born_routing_log
+        _born_routing_log(goal_id, _rt, override=force, error=_rt_error,
+                          caller="aspirations_write.py:add_goal",
+                          meta_dir=getattr(ctx.paths, "meta", None),
+                          agent_name=getattr(ctx.paths, "agent_name", None) or None)
+    except Exception:
+        pass  # telemetry must never break a write
+    if _rt and _rt.get("refuse") and not force:
+        return Response.json({
+            "error": "defer_routing_target_invalid",
+            "gate": "defer-routing-target",
+            "gate_output": _rt,
+        }, status=400), None
+
+    # Layer 0b: self-artifact ().
+    try:
+        from gates.defer_self_artifact import evaluate as _born_self_eval
+        _sa = _born_self_eval(goal_id, value, goal_record=goal_record)
+    except Exception as _sa_exc:
+        _sa = None  # fail OPEN
+        _log_gate_verdict(ctx, "defer-self-artifact", None, goal_id, value, _sa_exc)
+    else:
+        _log_gate_verdict(ctx, "defer-self-artifact", _sa, goal_id, value)
+    if _sa and _sa.get("refuse") and not force:
+        return Response.json({
+            "error": "defer_self_artifact",
+            "gate": "defer-self-artifact",
+            "gate_output": _sa,
+        }, status=400), None
+
+    # Layer 0c: self-budget ().
+    try:
+        from gates.defer_self_budget import evaluate as _born_budget_eval
+        _sb = _born_budget_eval(goal_id, value, goal_record=goal_record)
+    except Exception:
+        _sb = None  # fail OPEN
+    if _sb and _sb.get("refuse") and not force:
+        return Response.json({
+            "error": "defer_self_budget",
+            "gate": "defer-self-budget",
+            "gate_output": _sb,
+        }, status=400), None
+
+    # Layer 0d: self-holder ().
+    try:
+        from gates.defer_self_holder import evaluate as _born_holder_eval
+        _shout = _born_holder_eval(goal_id, value, goal_record=goal_record)
+    except Exception as _sh_exc:
+        _shout = None  # fail OPEN
+        _log_gate_verdict(ctx, "defer-self-holder", None, goal_id, value, _sh_exc)
+    else:
+        _log_gate_verdict(ctx, "defer-self-holder", _shout, goal_id, value)
+    if _shout and _shout.get("refuse") and not force:
+        return Response.json({
+            "error": "defer_self_holder",
+            "gate": "defer-self-holder",
+            "gate_output": _shout,
+        }, status=400), None
+
+    # Layer 0i: unread goal wait ().
+    try:
+        from gates.defer_unread_goal_wait import evaluate as _born_unread_eval
+
+        def _uw_status(gid):
+            from gates.defer_names_goal import goal_index_for
+            idx = goal_index_for(ctx.paths.world, ctx.paths.agents_root)
+            return (idx.get(gid) or {}).get("status")
+
+        _uw = _born_unread_eval(goal_id, value, goal_record=goal_record,
+                                status_of=_uw_status)
+    except Exception as _uw_exc:
+        _uw = None  # fail OPEN
+        _log_gate_verdict(ctx, "defer-unread-goal-wait", None, goal_id, value, _uw_exc)
+    else:
+        _log_gate_verdict(ctx, "defer-unread-goal-wait", _uw, goal_id, value,
+                          triggered=bool(_uw.get("named")))
+    if _uw and _uw.get("refuse") and not force:
+        return Response.json({
+            "error": "defer_unread_goal_wait",
+            "gate": "defer-unread-goal-wait",
+            "gate_output": _uw,
+        }, status=400), None
+
+    # Layers 1-2: NARRATIVE defers only (structured prefixes bypass, same
+    # predicate as the update path). ORDER IS LOAD-BEARING: Layer 1 before
+    # Layer 2; X-Mind-Force-Defer bypasses ONLY Layer 1, not Layer 2.
+    if _is_narrative_defer("defer_reason", value):
+        # Layer 1: capability gate.
+        cap_result = _capability_eval(
+            str(value),
+            intended_participants="user",
+            override_agent_match=force,
+            for_goal_id=goal_id,
+            suggest_unblock=True,
+            agent_name=ctx.paths.agent_name,
+            world_dir=ctx.paths.world,
+            caller_context="defer",
+        )
+        if cap_result.get("would_block"):
+            # No Layer-D filing at add (the goal does not exist yet); the
+            # refusal carries the suggestion instead.
+            return Response.json({
+                "error": "capability_blocked",
+                "gate": "capability-gate",
+                "gate_output": cap_result,
+            }, status=400), None
+
+        # Layer 2: blocker_ref requirement.
+        ref_header = _header_override(ctx, "X-Mind-Blocker-Ref")
+        force_unstructured = _header_override(
+            ctx, "X-Mind-Force-Unstructured-Defer")
+        if ref_header:
+            ok, parsed = _validate_blocker_ref(ref_header)
+            if not ok:
+                return Response.json({
+                    "error": "blocker_ref_invalid",
+                    "gate": "blocker-ref-gate",
+                    "reason": parsed,
+                }, status=400), None
+            # Door B credential-enumeration check () — same as the
+            # update path: reads the RAW header, NOT `parsed` (validate() drops
+            # credential_source_enumeration from its rebuilt envelope).
+            cred_err = _credential_enum_guard(ctx, goal_id, ref_header, str(value))
+            if cred_err is not None:
+                return cred_err, None
+            # Persist the validated ref on the goal so the in-lock cascade's
+            # blocker_ref shape check sees a dict, not the raw header.
+            goal["blocker_ref"] = parsed
+        elif force_unstructured:
+            _log_unstructured_override(
+                ctx.paths.world,
+                goal_id=goal_id,
+                defer_reason_text=str(value),
+                justification=force_unstructured,
+                agent_name=ctx.paths.agent_name,
+                source="daemon:add_goal:unstructured-defer",
+            )
+        else:
+            return Response.json({
+                "error": "blocker_ref_required",
+                "gate": "blocker-ref-gate",
+                "reason": (
+                    f"defer_reason on a goal filed at add requires a structured "
+                    f"blocker_ref. Pass X-Mind-Blocker-Ref with a JSON payload, "
+                    f"use a structured defer prefix "
+                    f"({' / '.join(_STRUCTURED_DEFER_PREFIXES)}), or pass "
+                    f"X-Mind-Force-Unstructured-Defer for an audited override "
+                    f"(disqualifies the goal from quiescence). "
+                    f"(g-378-19523)"
+                ),
+            }, status=400), None
+
+    return None, None
+
+
 def _run_add_goal_pipeline(ctx, goal: Dict[str, Any], source: str,
                            asp_id: Optional[str] = None
                            ) -> Tuple[Optional["Response"], List[str], Optional[Tuple[str, List[str]]]]:  # type: ignore[name-defined]
@@ -2472,15 +2687,15 @@ def _run_add_goal_pipeline(ctx, goal: Dict[str, Any], source: str,
 
     # === Phase B: mutators (run BEFORE blockers that read these fields) ===
 
-    # 3. category-suggest — only when caller didn't pick one or marked
-    # "uncategorized". Matches cmd_add_goal's behavior.
-    if not goal.get("category") or goal.get("category") == "uncategorized":
-        text = f"{goal.get('title', '')}. {goal.get('description', '')}"
-        matches = _category_suggest_eval(text, top_n=1, world_dir=ctx.paths.world)
-        if matches and matches[0].get("score", 0) > 0:
-            goal["category"] = matches[0]["key"]
-        if not goal.get("category"):
-            goal["category"] = "uncategorized"
+    # 3. category — a goal filed without one says so, and the filer is told. A fuzzy
+    # match against the tree nodes used to fill it in: measured 2026-12-17 on 616
+    # records, it named the label their author had chosen in 0 to 1% of cases, and the
+    # wrong label then keyed routing, the lane pin and retrieval ().
+    if not goal.get("category"):
+        goal["category"] = "uncategorized"
+        warnings.append(
+            "category: none was given, so the goal is stored as 'uncategorized'. If a "
+            "label fits: aspirations-update-goal.sh <goal-id> category <label>")
 
     # 4. work_class resolver — only when caller didn't pick one. Pure
     # in-process call; no I/O beyond _work_class's own lru_cache.
@@ -2781,6 +2996,16 @@ def _run_add_goal_pipeline(ctx, goal: Dict[str, Any], source: str,
         }, status=400), warnings, None
     if cs_result.get("decision") == "warn":
         warnings.append(cs_result["message"])
+    # === Born-defer gates () ===
+    # A goal filed WITH a defer_reason already set used to skip every defer
+    # refusal the update path enforces — the born-defer backdoor, the add-path
+    # form of what guard-330 names. Run the same layer set here, LAST (first
+    # gate to return hides the ones behind it, guard-4238). Only fires when a
+    # defer_reason is present; structured prefixes pass through exactly as on
+    # the update path, so a born precondition_unmet time gate is accepted.
+    born_resp, _born_layer_d = _run_born_defer_gates(ctx, goal, source)
+    if born_resp is not None:
+        return born_resp, warnings, None
 
     return None, warnings, bulk_audit
 
@@ -2818,7 +3043,8 @@ def _superseded_direct_set_message(goal_id: str) -> str:
     )
 
 
-def _run_update_goal_gates(ctx, goal_id: str, field: str, value
+def _run_update_goal_gates(ctx, goal_id: str, field: str, value,
+                           scan_warnings: Optional[List[str]] = None,
                            ) -> Tuple[Optional["Response"], Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:  # type: ignore[name-defined]
     """Run pre-lock gates: uncommitted-work (status→completed), capability
     (narrative defer_reason), blocker_ref requirement (narrative defer
@@ -3141,6 +3367,16 @@ def _run_update_goal_gates(ctx, goal_id: str, field: str, value
                         "gate_output": unc_result,
                         "summary_error": f"{type(exc).__name__}: {exc}"[:200]}
             return Response.json(body, status=400), None, None
+        # : a PASS under a capped scan must not read as a pass on
+        # the whole census. The refusal path names what the budget cut off;
+        # this is the twin on the pass path — the entry lands in the caller's
+        # `warnings` list (a plain list of strings the wrapper re-emits to
+        # stderr), so the 200 still says what the census did not probe.
+        if scan_warnings is not None:
+            from gates.uncommitted_work import scan_incomplete_warning
+            _w = scan_incomplete_warning(unc_result.get("scan_incomplete"))
+            if _w:
+                scan_warnings.append(_w)
 
     # Layer 0: routing-target validation (). Fires on the FIELD, and
     # runs BEFORE the narrative branch below precisely because that branch is
@@ -3275,6 +3511,50 @@ def _run_update_goal_gates(ctx, goal_id: str, field: str, value
                 "error": "defer_self_holder",
                 "gate": "defer-self-holder",
                 "gate_output": _shout,
+            }, status=400), None, None
+
+    # Layer 0i: unread goal wait (). A precondition_unmet defer that
+    # waits on another LIVE goal in words nothing reads is released by nothing
+    # when that goal closes: precondition-defer-recheck will not clear a defer
+    # naming an id no stored precondition covers, defer-recheck clears only the
+    # ids its extractor reads, and the selector's defer clock is the only exit.
+    # Same trigger (the FIELD), the same single override and fail-open as Layers
+    # 0/0b/0c/0d; it sits before the capability gate, so a refusal files no
+    # Unblock. The goal record (its stored preconditions) is read from the cache;
+    # the live-goal index is built only when the text leaves an unread id to look up.
+    if field == "defer_reason" and value not in (None, ""):
+        _uw_index = {}
+
+        def _uw_status(gid):
+            if "idx" not in _uw_index:
+                from gates.defer_names_goal import goal_index_for
+                _uw_index["idx"] = goal_index_for(ctx.paths.world, ctx.paths.agents_root)
+            return (_uw_index["idx"].get(gid) or {}).get("status")
+
+        try:
+            from gates.defer_unread_goal_wait import evaluate as _unread_eval
+            _uwrec = None
+            try:
+                _uwsrc = (ctx.query.get("source") or "world").lower()
+                _uwfound = _find_goal(
+                    _jsonl_cache().get(_resolve_paths(ctx, _uwsrc)[0]), goal_id)
+                if _uwfound is not None:
+                    _uwrec = _uwfound[2]["goals"][_uwfound[1]]
+            except Exception:
+                _uwrec = None
+            _uw = _unread_eval(goal_id, value, goal_record=_uwrec, status_of=_uw_status)
+        except Exception as _uw_exc:
+            _uw = None  # fail OPEN — a gate that cannot run must not block
+            _log_gate_verdict(ctx, "defer-unread-goal-wait", None, goal_id, value, _uw_exc)
+        else:
+            _log_gate_verdict(ctx, "defer-unread-goal-wait", _uw, goal_id, value,
+                              triggered=bool(_uw.get("named")))
+        if _uw and _uw.get("refuse") and not _header_override(
+                ctx, "X-Mind-Force-Defer"):
+            return Response.json({
+                "error": "defer_unread_goal_wait",
+                "gate": "defer-unread-goal-wait",
+                "gate_output": _uw,
             }, status=400), None, None
 
     # Layer 0d: protected close (). A goal tagged protect_class is not closed moot
@@ -3440,6 +3720,42 @@ def _run_update_goal_gates(ctx, goal_id: str, field: str, value
                 "error": "net_backoff",
                 "gate": "precondition-net-backoff",
                 "gate_output": _net_verdicts[0],
+            }, status=400), None, None
+
+    # Layer 0h: command allowlist (). A verification.preconditions
+    # entry whose command is outside predicate.py's ALLOWED_COMMAND_PREFIXES is
+    # stored fine and refused at EVERY evaluation, so the goal waits behind a
+    # condition no sweep can clear. Refuse it here instead, introduced-only: a
+    # goal that already carries the entry can still have its outcomes edited
+    # (the rule of Layers 0e/0f/0g). Same SSOT as the add seam and the CLI twin
+    # (predicate via _goal_fields). Introduced entries only — stored entries are
+    # compared as-given, exactly like Layers 0e/0g. Fail open for the same
+    # reason: a gate that cannot run must not block (guard-142).
+    if field == "verification" and isinstance(value, dict):
+        try:
+            from _goal_fields import command_succeeds_allowlist_error as _allowlist_error
+            _al_own = None
+            try:
+                _al_src = (ctx.query.get("source") or "world").lower()
+                _al_found = _find_goal(
+                    _jsonl_cache().get(_resolve_paths(ctx, _al_src)[0]), goal_id)
+                if _al_found is not None:
+                    _al_own = _al_found[2]["goals"][_al_found[1]]
+            except Exception:
+                _al_own = None
+            _al_stored = ((_al_own.get("verification") or {}).get("preconditions")
+                          if isinstance(_al_own.get("verification"), dict) else [])
+            _al_stored = _al_stored if isinstance(_al_stored, list) else []
+            _al_err = _allowlist_error(value, goal_id, stored_preconditions=_al_stored)
+        except Exception:
+            _al_err = None  # fail OPEN
+        if _al_err:
+            _log_gate_verdict(ctx, "precondition-command-allowlist", None, goal_id, None, _al_err)
+            return Response.json({
+                "error": "command_succeeds_outside_allowlist",
+                "gate": "precondition-command-allowlist",
+                "field": "verification.preconditions",
+                "detail": _al_err,
             }, status=400), None, None
 
     # Capability gate fires ONLY on NARRATIVE defer_reason writes. Structured
@@ -4051,6 +4367,24 @@ def _add_goal_once(ctx, marks: Optional[List[Tuple[str, float]]] = None
                     "detail": _sf_err,
                 }, status=400)
 
+    # COMMAND_SUCCEEDS ALLOWLIST, ADD half (). A precondition whose
+    # command predicate.py can never evaluate (outside ALLOWED_COMMAND_PREFIXES)
+    # is accepted here with 200 and then refused at EVERY evaluation, so the goal
+    # waits behind a condition no sweep can clear. Refuse it at the write from
+    # the same SSOT the CLI twin and the update layer use (predicate via
+    # _goal_fields.command_succeeds_allowlist_error), so all three seams say the
+    # same thing. The whole record is new here, so every entry is checked —
+    # introduced-only applies to the update layer, not this add seam.
+    from _goal_fields import command_succeeds_allowlist_error as _allowlist_error
+    _allow_err = _allowlist_error(goal.get("verification"), goal.get("id"))
+    if _allow_err:
+        return Response.json({
+            "error": "command_succeeds_outside_allowlist",
+            "gate": "command-allowlist",
+            "field": "verification.preconditions",
+            "detail": _allow_err,
+        }, status=400)
+
     # UNKNOWN-FIELD GATE, ADD half ( item 3 — selection-stack review
     # 2026-08-21). The update endpoint has refused unknown field names since
     # item 1 (see update_goal), but a brand-new goal could still be BORN with
@@ -4131,6 +4465,10 @@ def _add_goal_once(ctx, marks: Optional[List[Tuple[str, float]]] = None
     # read-time "unknown") rather than stamping a blank attribution.
     if agent:
         goal.setdefault("filed_by_agent", agent)
+    # handoff_created_at / handoff_from: a goal filed with handoff_to starts a
+    # handoff here, so it carries both (setdefault; _goal_fields.stamp_handoff
+    # has the readers that need them).
+    _stamp_handoff(goal, agent, goal["created_at"])
     # blocked_since auto-stamp on add: parity with add(ctx) (full-aspiration
     # add, ~L3186) and cmd_update_goal's blocked_by cascade. A goal added WITH
     # blocked_by MUST carry blocked_since: the stamp starts the dependency
@@ -4571,6 +4909,12 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
     live_path, base_dir = _resolve_paths(ctx, source)
     agent = _agent_name(ctx)
 
+    # : capped-scan pass warnings collected by the gate chain below
+    # (status→completed under a budget-cut cross-repo scan). Merged into
+    # `warnings` once the response body is built, so a 200 on a partial census
+    # names what was not probed instead of reading as a whole-census pass.
+    _gate_scan_warnings: List[str] = []
+
     # --- Gates (run BEFORE the lock — slow I/O must not hold writers).
     # uncommitted-work fires on status→completed; capability + blocker_ref
     # fire on NARRATIVE defer_reason writes (gates.defer_classifier filters
@@ -4582,7 +4926,8 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
     # the aspirations.jsonl write so the suggested action lands atomically
     # with the defer refusal.
     gate_resp, normalized_ref, cap_block_for_layer_d = (
-        _run_update_goal_gates(ctx, goal_id, field, value)
+        _run_update_goal_gates(ctx, goal_id, field, value,
+                               scan_warnings=_gate_scan_warnings)
     )
     if gate_resp is not None:
         # PR 7j Layer-D auto-Unblock filing — mirror of aspirations.py
@@ -4735,7 +5080,7 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
     # Warnings collected during the write — surfaced on the 200 response so
     # wrappers can re-emit to stderr (matches add_goal). Pure-logic advisories
     # only here; gates that block live in _run_update_goal_gates above.
-    warnings: List[str] = []
+    warnings: List[str] = list(_gate_scan_warnings)
 
     # Goal-title standard (owner directive 2026-12-10), on a TITLE write only: a
     # rule added after the fact must not wedge pre-existing records out of
@@ -4804,6 +5149,26 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
             )
             if _dt.get("message"):
                 warnings.append(_dt["message"])
+        except Exception:
+            pass  # advisory must never break a durable write
+
+    # Defer-names-goal advisory (): warn when a precondition_unmet
+    # defer names another goal id as a dependency. The cycle checker cannot see
+    # a wait written as prose — it reads blocked_by edges. Advisory only; never
+    # refuses. The writer may have a reason to keep the wait as prose (e.g., the
+    # dependency is a PR, not a goal; or the goal is being decomposed).
+    if field == "defer_reason" and value not in (None, ""):
+        try:
+            from gates.defer_names_goal import evaluate as _names_goal_eval, goal_index_for as _names_goal_index
+            # : pass the live goal index so the gate can detect the
+            # cross-field wait cycle (A's prose defer names B; B's blocked_by
+            # already holds A). The index read is the same store enumeration the
+            # sibling defer_target_existence advisory uses. If it fails, the gate
+            # degrades to its original prose-wait advisory — never a refusal.
+            _ng_index = _names_goal_index(ctx.paths.world, ctx.paths.agents_root)
+            _ng = _names_goal_eval(goal_id, value, _ng_index)
+            if _ng.get("message"):
+                warnings.append(_ng["message"])
         except Exception:
             pass  # advisory must never break a durable write
 
@@ -5797,7 +6162,20 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
             _stamp_before = _goal_field_stamp.snapshot(goal)
             # : the deferred_until this write replaces, for the not-due hold check below.
             _prev_deferred_until = goal.get("deferred_until")
+            _prev_handoff_to = goal.get("handoff_to")
 
+            # : a capability stamp from a runner that lacks the token must not
+            # leave the goal fenced to one seat (guard-2980). CLI twin: cmd_update_goal.
+            # Ahead of the field write so the promote below still follows it closely.
+            if field == "requires_capability" and value not in (None, "", []):
+                try:
+                    from gates.capability_vocab import stamp_route_widening as _stamp_widen
+                    _sw = _stamp_widen(goal, value)
+                except Exception:
+                    _sw = None  # fail OPEN
+                if _sw:
+                    goal["intended_agent"] = "either"
+                    warnings.append(_sw["message"])
             goal[field] = value
             if _pr is not None and _pr["promote"]:
                 # The priority door (), the other half of the gate
@@ -5903,6 +6281,20 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
                 if value not in (None, ""):
                     goal["defer_reason_set_at"] = (
                         datetime.now().isoformat(timespec="seconds"))
+                    # : the FIRST defer stamp is sticky.
+                    # defer_reason_set_at re-stamps on every defer write (the
+                    # 120 h expiry reads it), so a restated defer re-aged a goal
+                    # the stalled-goal ratchet counted on that clock alone (12 of
+                    # 23 counted rows on 2026-11-08: re-affirm sweeps and
+                    # guard-7853 rewrites both restated reasons through this one
+                    # line). defer_first_set_at is stamped exactly once — same
+                    # set-once shape as blocked_since — cleared only when the
+                    # defer clears, and read by
+                    # stalled-goal-ratchet.STALL_CLOCK_FIELDS so a re-affirmation
+                    # can no longer shorten a measured stall.
+                    # Byte-parallel with cmd_update_goal (guard-742).
+                    if not goal.get("defer_first_set_at"):
+                        goal["defer_first_set_at"] = goal["last_modified"]
                     # Auto-pair narrative defer_reason with structured
                     # deferred_until. Skipped when caller-supplied
                     # deferred_until is already set (caller wins).
@@ -5933,6 +6325,10 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
                         goal["blocker_ref"] = normalized_ref
                 else:
                     goal["defer_reason_set_at"] = None
+                    # : the sticky first defer stamp ends with the defer
+                    # it started. A later defer is a NEW episode and stamps a fresh
+                    # one. Byte-parallel with cmd_update_goal (guard-742).
+                    goal["defer_first_set_at"] = None
                     # Clearing defer_reason drops its structured companion.
                     # Keep the pair consistent -- EXCEPT when that ref is a
                     # still-live LEASE (). Mirror of cmd_update_goal's
@@ -6022,6 +6418,13 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
                             datetime.now().isoformat(timespec="seconds"))
                 else:
                     goal["blocked_since"] = None
+
+            # 4a. A handoff_to write that routes the goal somewhere new starts a
+            # new handoff: its clock resets (_goal_fields.stamp_handoff).
+            # Byte-parallel with cmd_update_goal (guard-742).
+            if field == "handoff_to":
+                _stamp_handoff(goal, agent, goal["last_modified"],
+                               replaced=_prev_handoff_to)
 
             # 4b. skip_kind names why the goal is skipped (). A status
             # write to anything else ends that skip, so a reopened goal that is
@@ -6540,9 +6943,23 @@ def _rehome_recurring_goals(asp: Dict[str, Any], asp_id: str,
         gid = g.get("id")
         if gid not in have:
             adopted = dict(g)
+            # A rehomed recurring goal is WORKABLE work, not a candidate: it
+            # rides into the live container to keep firing its ritual, so it
+            # must land SELECTABLE (pending), never at whatever status the
+            # source copy carried (). Measured:  was
+            # rehomed out of an archived parent at status candidate, landed
+            # candidate in the live container, and the starvation detector then
+            # read it as merely unpicked for 9 days — a candidate is outside the
+            # selector's pool, so "rehomed, still firing" was false from the
+            # first hour. The source status is preserved in rehome_reason for
+            # the audit trail; the live copy is pending.
+            prior_status = adopted.get("status")
+            adopted["status"] = "pending"
             adopted["rehomed_from"] = asp_id
             adopted["rehomed_at"] = now
             adopted["rehome_reason"] = reason
+            if prior_status and prior_status != "pending":
+                adopted["rehome_source_status"] = prior_status
             target.setdefault("goals", []).append(adopted)
             have.add(gid)
         g["status"] = "superseded"
@@ -6619,7 +7036,8 @@ def _normalize_terminal_goals_in(asp: Dict[str, Any]) -> None:
                 g["completed_at"] = datetime.now().isoformat(timespec="seconds")
             # Clear defer/blocker state
             for key in ("defer_reason", "defer_reason_set_at", "deferred_until",
-                        "blocked_by", "blocked_since", "blocker_ref"):
+                        "blocked_by", "blocked_since", "blocker_ref",
+                        "defer_first_set_at"):
                 if key in g:
                     g[key] = None
 
@@ -8442,7 +8860,10 @@ def release(ctx) -> "Response":  # type: ignore[name-defined]
                 # : a not-due release with no hold on the goal renews nothing and hides it for
                 # 12 h from every box; it is recorded as other, and the note says what to store first.
                 entry_kind, no_hold_note = _no_hold_release_kind(entry_kind, goal)
-                budget_retype_note = budget_retype_note or no_hold_note
+                # : an agent letting go of a read that excludes it says WHICH AGENT may not read,
+                # never which Body role: recorded as other, so other agents' workers still see the read.
+                entry_kind, reader_note = _excluded_reader_kind(entry_kind, agent, goal)
+                budget_retype_note = budget_retype_note or no_hold_note or reader_note
                 released_at = datetime.now().isoformat(timespec="seconds")
 
                 # : TYPE THE RELEASE WITH THE RELEASER'S ROLE. A worker's
@@ -8454,6 +8875,15 @@ def release(ctx) -> "Response":  # type: ignore[name-defined]
                 releaser_role = (
                     (ctx.headers.get("x-mind-body-role") or "").strip().lower()
                     or "unknown")
+
+                # : a worker's role release names the reserved act it rests on, or it
+                # is recorded as other. A token outside the vocabulary is dropped like a bad kind.
+                role_act = (ctx.query.get("role_act") or "").strip()
+                if role_act not in reducer_selection_policy.ROLE_RELEASE_ACTS:
+                    role_act = None
+                entry_kind, no_act_note = _unnamed_role_release_kind(
+                    entry_kind, goal, role_act, releaser_role)
+                budget_retype_note = budget_retype_note or no_act_note
 
                 # : a role release from a worker stamps
                 # executable_by_role: reducer on an unstamped goal so the
@@ -8473,6 +8903,7 @@ def release(ctx) -> "Response":  # type: ignore[name-defined]
                     "role": releaser_role,
                     **({"kind_requested": requested_kind}
                        if entry_kind != requested_kind else {}),
+                    **({"act": role_act} if role_act and entry_kind == "role" else {}),
                     #  (echo, 2026-09-01): cap raised 500 -> 2000
                     # AND truncation made VISIBLE. The list is ALREADY bounded to
                     # 20 entries below, so this per-entry cap was redundant growth
@@ -8532,12 +8963,14 @@ def release(ctx) -> "Response":  # type: ignore[name-defined]
                 # should act on, not a refusal. Fail-open throughout: an
                 # unevaluable wait is named but not counted as passing.
                 if entry_kind == "not-due":
-                    # : the waits this claim crossed are retired in the
-                    # write below, and a crossed wait passes by construction, so
-                    # only the waits that stay are measured: counting the crossed
-                    # ones would make every re-park of a parked goal warn.
-                    stored_waits = _wait_hygiene.live_entries(
-                        goal.get("verification"), _claimed_at_ending)
+                    # : a wait this claim crossed passes by construction,
+                    # so it is not measured: counting it would make every re-park of
+                    # a parked goal warn. The write below retires the crossed ones,
+                    # except box_local ones, which stay ().
+                    stored_waits = [
+                        w for w in _wait_hygiene.live_entries(
+                            goal.get("verification"), _claimed_at_ending)
+                        if not _wait_hygiene.is_crossed(w, _claimed_at_ending)]
                     if isinstance(stored_waits, list) and stored_waits:
                         try:
                             import predicate as _predicate_mod
@@ -8712,6 +9145,64 @@ def _recurring_not_due(goal):
     pull = (merged_config("aspirations.yaml") or {}).get("pull_boost") or {}
     return not_due_yet(goal, pull_enabled=bool(pull.get("enabled", True)),
                        pull_max_age_hours=float(pull.get("max_age_hours", 24.0)))
+
+
+def _claim_defer_precondition_refusal(goal):
+    """Why this deferred goal must NOT be claimed now, or None to let it through.
+
+    g-115-15070: claim() is the chokepoint under the write lock; a selector
+    snapshot is stale by construction (a --top 10 walk measures minutes), so a
+    Body whose walk ranked a goal BEFORE a release-pair was stored could still
+    claim it AFTER — the g-384-27 shape, replayed by g-353-13713 on
+    2026-12-14. Two refusals, both read from the goal record this claim is
+    about to change, with the SAME SSOT predicates the selector and the two
+    defer sweeps use so no two readers ever disagree about "still deferred":
+
+      (a) deferred_until in the FUTURE — the structural time gate, via
+          _deferred_until.has_future_deferred_until (the one helper; a past or
+          unparseable date is no gate and falls through, so the defer arm decides).
+      (b) defer_reason carrying a STRUCTURED_DEFER_PREFIXES prefix (gates.
+          defer_classifier) WHILE the goal's stored preconditions still fail —
+          the goal was deferred on a world condition that has not come true.
+          Pre-filter mirrors the selector's struct_pcs build (dict predicates
+          with a "type"); evaluation mirrors _eval_staged_preconditions
+          (predicate.evaluate_all, fail_fast, include_skippable=False) but with
+          command_cache=False: this is the pre-claim re-check, the exact case
+          predicate.evaluate() documents for measuring NOW (g-374-920). A
+          structured defer with NO evaluable preconditions refuses nothing —
+          vacuous-truth defers (free-form LLM judgment, precondition-defer-
+          recheck.py's SKIP class) stay claimable, matching the selector.
+
+    Unevaluable predicates (evaluable=False: allowlist refusal, unsupported
+    type) count as failing — the selector filters them the same way (the
+    third-verdict field makes the refusal VISIBLE, the fail direction is
+    unchanged, guard-3328). The caller wraps this in a fail-open try/except:
+    a broken re-check must not wedge the queue.
+    """
+    if _has_future_deferred_until(goal):
+        return (f"deferred_until={goal.get('deferred_until')!r} is in the future "
+                f"(structural time gate)")
+    reason = (goal.get("defer_reason") or "").strip()
+    if not reason or not reason.lower().startswith(
+            tuple(p.lower() for p in _STRUCTURED_DEFER_PREFIXES)):
+        return None
+    pcs = [p for p in (goal.get("verification") or {}).get("preconditions") or []
+           if isinstance(p, dict) and "type" in p]
+    if not pcs:
+        return None  # vacuous truth: nothing structured to re-measure
+    try:
+        import predicate as _predicate_mod
+        results = _predicate_mod.evaluate_all(pcs, mode="fail_fast",
+                                              include_skippable=False,
+                                              command_cache=False)
+    except Exception:
+        raise  # the caller's fail-open owns this
+    for r in results:
+        if not r.passed:
+            return (f"defer_reason {reason[:160]!r} carries a structured prefix "
+                    f"and precondition {r.predicate_id or r.type!r} still fails "
+                    f"(evaluable={r.evaluable}, reason={r.reason[:120]!r})")
+    return None
 
 
 def _audit_cross_lane_claim_inline(ctx, *, goal_id: str,
@@ -8909,6 +9400,31 @@ def _lane_decline_kind(entry_kind, agent, goal, ctx):
         return entry_kind
 
 
+def _excluded_reader_kind(entry_kind, agent, goal):
+    """: `role` -> `other` when the goal is a read that excludes the releasing agent, by its text,
+    its not_by or its marker tag (gates.independent_read, the claim gate's question). Returns (kind, note|None).
+
+    Text only warns at claim time, so the author's own worker can claim the read, see the warning and let go.
+    Role means worker or reducer: typed role, that release stamped executable_by_role=reducer and hid a read
+    only alpha could not do from every agent's workers (g-370-12520, 2026-12-22 02:32Z). `other` skips the
+    releasing box for 1 h. The goal's own fields are not touched, because the text can be conditional: the note
+    names not_by. Fails open (guard-1977): any error keeps the kind as given."""
+    if entry_kind != "role":
+        return entry_kind, None
+    try:
+        if _independent_read_eval(agent, goal, caller="aspirations-release",
+                                  telemetry=False).get("verdict") == "no-tag":
+            return entry_kind, None
+    except Exception as err:
+        print(f"[daemon release] WARN: excluded-reader retype raised, keeping kind "
+              f"{entry_kind}: {type(err).__name__}: {err}", file=sys.stderr)
+        return entry_kind, None
+    return "other", (
+        f"release kind role was recorded as other: the claim gate reads this read as one that excludes "
+        f"'{agent}', and role is about worker or reducer, not about which agent. This box skips the goal for "
+        f"1 h. If the exclusion always applies and not_by is not set, set it to every agent the read excludes.")
+
+
 def _no_hold_release_kind(entry_kind, goal):
     """: `not-due` -> `other` when the goal carries no hold at all. Returns (kind, note|None).
 
@@ -8937,6 +9453,37 @@ def _no_hold_release_kind(entry_kind, goal):
         "blocked_by, defer_reason, deferred_until or fire_when), so nothing says when it is due and a not-due "
         "hold would only re-offer it after 12 h. This box skips the goal for 1 h. Store the gate first "
         "(goal-precondition-set.sh <goal> --entry-stdin, or blocked_by), then release with not-due.")
+
+
+def _unnamed_role_release_kind(entry_kind, goal, role_act, releaser_role):
+    """: `role` -> `other` when a worker's role release names no reserved act. Returns (kind, note|None).
+
+    A role release hides the goal from EVERY worker for 24 h (reducer_selection_policy.latest_role_release_at),
+    and _role_release_stamp then reserves it for the reducer until someone clears the field. The reason's prose
+    cannot be classified back into a category (62.5% false positives, g-115-8163), so the releaser names the act
+    as a token of reducer_selection_policy.ROLE_RELEASE_ACTS, and this asks only whether one is there. Counted
+    over 2026-12-08..22: 53 of 146 role releases rested on none of the six acts (another box, a lane, "I may not
+    review my own work", a long job), and g-115-817, an hourly alert sweep, was reserved that way.
+
+    Kept as role: a named act; a reducer's own decline, which holds no worker (g-378-17388); and a goal already
+    marked executable_by_role: reducer, where the release adds nothing. A goal only its skill reserves reads
+    other: the skill keeps every worker off it whatever the release says, and asking the skill bridge would load
+    worker_execute and seven modules behind it into the daemon. None of the 146 was such a goal. `other` skips
+    only the releasing box, for 1 h. Never refuses a release."""
+    if entry_kind != "role" or role_act:
+        return entry_kind, None
+    if (releaser_role or "").strip().lower() == reducer_selection_policy.ROLE_REDUCER:
+        return entry_kind, None
+    if reducer_selection_policy.is_reducer_only_row(goal):
+        return entry_kind, None
+    acts = "; ".join(f"{token} ({what})" for token, what
+                     in reducer_selection_policy.ROLE_RELEASE_ACTS.items())
+    return "other", (
+        "release kind role was recorded as other: it names no act a worker must leave to the reducer, and the "
+        "goal is not marked executable_by_role: reducer, so a role hold would only hide it from every worker. "
+        "This box skips the goal for 1 h; every other box may take it now. A role release names its act with "
+        "--role-act: "
+        + acts + ". Any other reason is other, not-due, locus or capability.")
 
 
 def _self_budget_release_kind(entry_kind, reason):
@@ -10435,6 +10982,7 @@ def _worker_release_keeps_claim(ctx, goal: dict) -> Optional[str]:
 def claim(ctx) -> "Response":  # type: ignore[name-defined]
     """POST /v1/aspirations/claim?id=<goal_id>&agent=<name>
     [&cross_lane=<reason>][&override_lane_pin=<reason>][&sid=<sid>][&source=<q>]
+    [&renew=1]
     """
     from ..server import Response
 
@@ -10452,6 +11000,12 @@ def claim(ctx) -> "Response":  # type: ignore[name-defined]
     # Early re-run of a recurring goal (): the value is the stated reason,
     # recorded in the claim's history summary.
     allow_early = (ctx.query.get("allow_early") or "").strip() or None
+    # Deferred/precondition override (): the value is the stated reason
+    # the reducer gives for claiming a goal the store still withholds (a stored
+    # defer whose precondition the selector has not re-measured, a deferred_until
+    # the owner lifts by hand). Recorded in the claim's history summary, exactly
+    # as allow_early is.
+    allow_deferred = (ctx.query.get("allow_deferred") or "").strip() or None
     # Lane-pin override (). A pin is a USER directive, so the escape
     # hatch is deliberately a justification string rather than a bare boolean:
     # the value is what lands in override-bypass-ledger.jsonl, and an override
@@ -10487,6 +11041,10 @@ def claim(ctx) -> "Response":  # type: ignore[name-defined]
     # a claim is also used to hold a goal that is not being started (a pre-claim,
     # a cross-agent take-back: rb-3673).
     start = (ctx.query.get("start") or "").strip().lower() in ("1", "true", "yes")
+    # A RENEWAL: the session that holds the goal moves its own claimed_at forward
+    # (seat-claim-renew.py). It never takes a goal: any other caller gets 409
+    # not_holder below, and nothing is written.
+    renew = (ctx.query.get("renew") or "").strip().lower() in ("1", "true", "yes")
 
     # QUEUE SELECTION (). Was hardcoded `"world"`, which is why the
     # agent queue had no claim protocol at all: the world path below carries
@@ -10658,6 +11216,14 @@ def claim(ctx) -> "Response":  # type: ignore[name-defined]
                     f"onto this record. Re-run goal-selector.sh for a fresh "
                     f"candidate.")
 
+            if renew and not (claim_sid and goal.get("claimed_by") == agent_name
+                              and goal.get("claimed_by_sid") == claim_sid):
+                return Response.error(409, "not_holder",
+                    f"Goal {goal_id} is not held by this session (claimed_by="
+                    f"{goal.get('claimed_by')!r}, claimed_by_sid="
+                    f"{goal.get('claimed_by_sid')!r}; your sid={claim_sid}), so there "
+                    f"is no claim of yours to renew. Nothing was written.")
+
             # Not-due refusal for a recurring goal (). A close resets it
             # to pending, so the branch above cannot see a close that landed seconds
             # ago, and the same unit then runs twice. Read here, under the write
@@ -10702,6 +11268,29 @@ def claim(ctx) -> "Response":  # type: ignore[name-defined]
                     f"completed_by={goal.get('completed_by')!r}). Another run just "
                     f"covered it: do NOT execute it; take another goal. To run it "
                     f"early on purpose, claim again with --allow-early '<reason>'.")
+
+            # Deferred/precondition refusal (). A selector snapshot is
+            # stale by construction — a --top 10 walk measures minutes — so a Body
+            # whose walk ranked a goal BEFORE a release-pair was stored could still
+            # claim it AFTER (the  shape, replayed by  on
+            # 2026-12-14). claim() is the chokepoint under the write lock: it
+            # re-reads the record this claim is about to change and refuses while
+            # the goal's own stored gate still holds. Fail-open on its own error:
+            # a broken re-check must not wedge the queue. The override is the
+            # reducer's explicit justification, recorded in the claim summary below.
+            if not allow_deferred:
+                try:
+                    _defer_refusal = _claim_defer_precondition_refusal(goal)
+                except Exception as exc:  # noqa: BLE001
+                    print(f"[claim] defer/precondition re-check failed open for "
+                          f"{goal_id}: {exc}", file=sys.stderr)
+                    _defer_refusal = None
+                if _defer_refusal is not None:
+                    return Response.error(409, "defer_or_precondition_unmet",
+                        f"Goal {goal_id} is still withheld: {_defer_refusal}. "
+                        f"The selector's snapshot predates this gate, so do NOT "
+                        f"execute it; take another goal. To claim it anyway, the "
+                        f"reducer must pass --allow-deferred '<reason>'.")
 
             # SID-less claim refusal (-b). The same-agent/other-session
             # guard below requires BOTH holder_sid AND claim_sid; a claim that
@@ -10869,7 +11458,9 @@ def claim(ctx) -> "Response":  # type: ignore[name-defined]
                                          f"come from a non-author agent.")
 
             intended = goal.get("intended_agent")
-            if _routes_away_from(intended, agent_name):
+            # A renewal is not a new crossing: the claim it renews was justified, and
+            # audited, when it was made.
+            if _routes_away_from(intended, agent_name) and not renew:
                 # Reallocation exemption (). goal-selector.py
                 # DELIBERATELY surfaces this goal to a running agent when the
                 # reallocation condition holds ("fall through so a running
@@ -10941,13 +11532,29 @@ def claim(ctx) -> "Response":  # type: ignore[name-defined]
                         category=goal.get("category"), title=goal.get("title"))
 
             existing = goal.get("claimed_by")
-            claim_summary = f"claim {goal_id}"
+            # Orphan-sid claim (, guard-4434): a record whose
+            # claimed_by is EMPTY while claimed_by_sid names a session IS a
+            # claim — own-cloud fenced-PUT reconcile damage (rb-3636, class
+            # ) produces exactly this shape. goal-selector.py's
+            # orphan_sid_claim block () already WITHHOLDS such a
+            # record from candidates until the claim ages past the same
+            # expiry ladder; claim() must agree, or the two doors disagree
+            # (rb-12192's lesson). A sid-less caller counts as a different
+            # session, as in the selector. A caller whose own sid matches:
+            # its own claim, unchanged (falls through as an idempotent no-op
+            # exactly as before this branch existed).
+            holder_sid = goal.get("claimed_by_sid")
+            orphan_sid_claim = (
+                not existing
+                and isinstance(holder_sid, str) and bool(holder_sid)
+                and holder_sid != (claim_sid or ""))
+            claim_summary = f"{'renew ' if renew else ''}claim {goal_id}"
             if open_turn_admitted:
                 # : an open merge TURN admitted this not-yet-due claim;
                 # the reason rides the history summary so an early claim is always
                 # traceable to its TURN, the same the --allow-early path records.
                 claim_summary += " (open-turn: not-yet-due recurring admitted by an open merge TURN)"
-            if existing and existing != agent_name:
+            if (existing and existing != agent_name) or orphan_sid_claim:
                 # Staleness take-back (): mirror goal-selector.py's
                 # claim-visibility contract (L1415-1428). The selector makes a
                 # stale-claimed world goal VISIBLE again once its claim expires;
@@ -10982,17 +11589,27 @@ def claim(ctx) -> "Response":  # type: ignore[name-defined]
                     stale = (claim_age is None) or (claim_age > effective_timeout)
                 else:
                     stale = False  # no expiry configured -> keep the claim
+                # : an orphan-s record carries NO claimed_by to
+                # name. Name the holder anyway — "unnamed session" + the first
+                # 8 chars of its sid — never None or empty, so the refusal and
+                # the ledger row stay diagnosable. (holder_sid is truthy here
+                # by construction: the orphan predicate requires it.)
+                prior_display = (existing or
+                                 f"unnamed session {holder_sid[:8]}")
                 if not stale:
                     return Response.error(409, "already_claimed",
-                        f"Goal {goal_id} already claimed by {existing}")
+                        f"Goal {goal_id} already claimed by {prior_display}")
                 # Expired claim -> take it back. Audit the steal to the bypass
                 # ledger (like cross_lane) so claim contention is debuggable.
+                # prior_display carries the orphan-s name () so the
+                # ledger row names the holder the same way the refusal does.
                 _audit_stale_claim_takeback_inline(
                     ctx, goal_id=goal_id, agent_claiming=agent_name,
-                    prior_claimer=existing, claim_age_hours=claim_age,
+                    prior_claimer=prior_display, claim_age_hours=claim_age,
                     effective_timeout_hours=effective_timeout,
                     category=goal.get("category"), title=goal.get("title"))
-                claim_summary = f"claim {goal_id} (take-back from {existing})"
+                claim_summary = (f"claim {goal_id} (take-back from "
+                                 f"{prior_display})")
             elif existing == agent_name:
                 # SAME-AGENT, possibly DIFFERENT SESSION ().
                 # The branch above only fires for a DIFFERENT agent, so this
@@ -11115,6 +11732,30 @@ def claim(ctx) -> "Response":  # type: ignore[name-defined]
                         category=goal.get("category"),
                         title=goal.get("title"),
                         claim_age_s=_claim_age_s)
+                    # : record WHAT this claim displaced ON THE GOAL
+                    # itself, not only in the ledger. The merge reads goal
+                    # records, and without this it cannot tell a sanctioned
+                    # take-over from a race: coordination_merge._merge_goal's
+                    # same-agent branch picks "older claimed_at stands", so a
+                    # take-over record merged with a peer copy still holding the
+                    # displaced claim reverts to the DISPLACED session's triple
+                    # (claimed_by_sid/claimed_at) while keeping the taker's
+                    # last_modified and executed_by_sid -- the two-owner shape
+                    # this goal names. The listing side stands over a claim it
+                    # lists (the merge-side half of the fix); two takers of the
+                    # same dormant claim list nothing and stay first-claim-wins.
+                    # Each entry names the displaced session and the stamp of
+                    # the claim it held; the take-over moment is this record's
+                    # own claimed_at, stamped below. Bounded to the most recent
+                    # 5 displacements.
+                    _displaced = goal.get("displaced_claims")
+                    if not isinstance(_displaced, list):
+                        _displaced = []
+                    _displaced.append({
+                        "sid": holder_sid,
+                        "claimed_at": goal.get("claimed_at"),
+                    })
+                    goal["displaced_claims"] = _displaced[-5:]
                     claim_summary = (f"claim {goal_id} (cross-session "
                                      f"take-over from dormant {holder_sid})")
 
@@ -11262,6 +11903,8 @@ def claim(ctx) -> "Response":  # type: ignore[name-defined]
 
             if early is not None:
                 claim_summary += f" (early: {allow_early[:200]})"
+            if allow_deferred:
+                claim_summary += f" (deferred: {allow_deferred[:200]})"
 
             history.snapshot(live_path, base_dir, agent,
                              summary=claim_summary)
@@ -12198,6 +12841,7 @@ def add(ctx) -> "Response":  # type: ignore[name-defined]
         g.setdefault("alloc_nonce", uuid.uuid4().hex)
         if agent:
             g.setdefault("filed_by_agent", agent)
+        _stamp_handoff(g, agent, g["created_at"])  # parity with add_goal
 
     # --- Validate ---
     try:
@@ -12508,6 +13152,23 @@ def add(ctx) -> "Response":  # type: ignore[name-defined]
                 return Response.error(
                     400, "duplicate_id",
                     f"Aspiration {asp['id']} already exists in {source}")
+
+            # Explicit-id sibling check ( Part B, guard-815 tail):
+            # the auto-mint path above scans sibling stores because "the world
+            # file and each agent file allocate from one id space" — but an
+            # EXPLICIT id (transplant/migration caller) bypassed that scan and
+            # could land in one queue while a sibling already holds the number
+            # (the 2026-08-28 asp-002 double-mint shape). Uniqueness-check any
+            # caller-supplied id at the write path before honoring it, against
+            # every store that shares the id space.
+            for sibling in _sibling_aspiration_stores(ctx, source):
+                for rec in _read_jsonl(sibling):
+                    if str(rec.get("id") or "") == asp["id"]:
+                        return Response.error(
+                            400, "duplicate_id",
+                            f"Aspiration {asp['id']} already exists in sibling "
+                            f"store {sibling} — the id space is shared across "
+                            f"world and agent queues (guard-815)")
 
             _recompute_progress(asp)
             items.append(asp)
@@ -13035,6 +13696,23 @@ _BATCH_DICT_FIELDS = frozenset({"verify_verdict"})
 _BATCH_CLEAR_ONLY_FIELDS = frozenset({"pull_signal"})
 _BATCH_ALLOWED_FIELDS = (_BATCH_INT_FIELDS | _BATCH_STR_FIELDS | _BATCH_DICT_FIELDS
                          | _BATCH_CLEAR_ONLY_FIELDS)
+# The fields whose VALUES the changelog row carries, not just their names. A
+# recurring close's call is readable from them (consecutive_routine is 0 after a
+# deep close and at least 1 after a routine one) and its origin is
+# last_outcome_origin, so a reader can count closes by call and origin from the
+# changelog alone, without the goal store, which keeps only the latest close.
+# Short values only: key_finding and verify_verdict stay names.
+_CHANGELOG_VALUE_FIELDS = ("consecutive_routine", "consecutive_deep",
+                           "last_outcome_origin", "outcome_class",
+                           "last_deliverable_verdict")
+
+
+def _batch_changelog_summary(goal_id: str, fields: Dict[str, Any]) -> str:
+    """The changelog/history summary of one update-goal-fields write: the field
+    names as before, then `[name=value ...]` for the label fields it wrote."""
+    summary = f"update-goal-fields {goal_id} {','.join(fields)}"
+    labels = [f"{n}={str(fields[n])[:24]}" for n in _CHANGELOG_VALUE_FIELDS if n in fields]
+    return f"{summary} [{' '.join(labels)}]" if labels else summary
 
 
 def _batch_field_problem(name: str, value: Any) -> Optional[str]:
@@ -13076,7 +13754,8 @@ def _normalize_terminal_goals_cli_parity(items: List[Dict[str, Any]]) -> None:
             for key in ("defer_reason", "defer_reason_set_at"):
                 if g.get(key) is not None:
                     g[key] = None
-            for key in ("deferred_until", "blocker_ref", "blocked_since"):
+            for key in ("deferred_until", "blocker_ref", "blocked_since",
+                        "defer_first_set_at"):
                 if key in g:
                     g[key] = None
             if g.get("completed_at") is None:
@@ -13145,7 +13824,7 @@ def update_goal_fields(ctx) -> "Response":  # type: ignore[name-defined]
             goal["last_modified"] = datetime.now().isoformat(timespec="seconds")
             _recompute_progress(asp)
             _normalize_terminal_goals_cli_parity(items)
-            summary = f"update-goal-fields {goal_id} {','.join(fields)}"
+            summary = _batch_changelog_summary(goal_id, fields)
             history.snapshot(live_path, base_dir, agent, summary=summary)
             _atomic_write_jsonl(live_path, items)
             changelog.append(base_dir, agent, live_path, "edit",

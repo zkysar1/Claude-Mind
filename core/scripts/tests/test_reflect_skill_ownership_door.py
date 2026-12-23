@@ -14,7 +14,8 @@ CALL = "py -3 core/scripts/reflection-ownership-split.py"
 
 
 def _phase_a() -> str:
-    text = (ROOT / ".claude" / "skills" / "reflect" / "SKILL.md").read_text(encoding="utf-8")
+    # The --full-cycle body moved out of the skill into its own file (LLM reduction, item 43).
+    text = (ROOT / "core" / "config" / "reflect-modes" / "full-cycle.md").read_text(encoding="utf-8")
     start = text.index("# Phase A: Outcome Reflection")
     return text[start:text.index("# Phase B: Self-Model Reflection", start)]
 

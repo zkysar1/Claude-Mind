@@ -150,7 +150,8 @@ def test_neither_the_probe_nor_the_bulk_hold_stops_a_worker(tmp_path):
     assert not calls.exists(), "the claim probe was asked"
 
 
-def test_an_open_merge_publishes_nothing(tmp_path):
+def test_an_open_merge_publishes_nothing_and_says_so(tmp_path):
+    """: the hold is said on stdout, never a silent success (test_worker_publish_held_state.py)."""
     origin, a, _b = _pair(tmp_path)
     _commit_file(a, "core/scripts/fix.py", "x\n", "fix")
     merge_head = a / ".git" / "MERGE_HEAD"
@@ -158,8 +159,9 @@ def test_an_open_merge_publishes_nothing(tmp_path):
 
     r = _publish(a)
 
-    assert r.returncode == 0 and _carrier(origin) == "", _out(r)
-    assert "worker-publish: a git operation is in progress (MERGE_HEAD)" in r.stderr
+    assert r.returncode == 1 and _carrier(origin) == "", _out(r)
+    assert r.stdout.startswith("WORKER-PUBLISH-HELD n=1 state=merge repair="), _out(r)
+    assert "worker-publish: a git operation is in progress (MERGE_HEAD) — HELD" in r.stderr
     merge_head.unlink()
     _assert_publishes(origin, a)
 

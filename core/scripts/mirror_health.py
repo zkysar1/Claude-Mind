@@ -55,6 +55,25 @@ grepping spawn.log (which is unbounded, rotation-fragile, and historical):
             an empty listing over local files, or nothing mirrored). Reads only;
             on demand, never part of probe().
 
+  re-freezes (item 57 of the research hub's LLM-call inventory). `--refreezes`
+            reads RUNTIME_DIR/owncloud-freeze-tally.jsonl, one line per path each
+            time its streak reaches the threshold (owncloud_sync._record_freezes),
+            and lists the paths that froze on >= 2 distinct days, saying whether
+            coordination_merge.merge_handler_for registers a handler for each.
+            An unregistered one is where the next merge handler goes: the cure
+            /reconcile-owncloud-conflicts' Aftermath names. Reads only; exit 0
+            with candidates or none, 2 when the tally is unreadable.
+
+  classify (item 358 of the same inventory). `--classify [--path P]...` asks
+            merge_handler_for about every int-valued entry of the streaks file
+            (or only the --path paths) in one process: handler name, class a
+            (registered), b (None) or unknown (the lookup raised), and
+            refusing_handler, read from the handler's own code (an explicit
+            `return None`, the refusal _merge_reconcile_put honours as a
+            freeze). /reconcile-owncloud-conflicts Steps 0 and 1 read it.
+            Reads only; exit 0 printed, 2 when the streaks file or
+            coordination_merge cannot be read (no list is printed then).
+
 Exit codes: 0 healthy, 1 wedged or pull-failing, 2 unknown. Advisory/display-first — the
 REPAIR is the g-115-2548 protocol (/reconcile-owncloud-conflicts); this
 probe only makes the condition visible. Consumers: mirror-health.sh (CLI),
@@ -111,6 +130,181 @@ def streaks_path() -> Path:
 def pull_errors_path() -> Path:
     """Mirror owncloud_sync._pull_errors_path."""
     return _state_dir() / "owncloud-pull-errors.json"
+
+
+def freeze_tally_path() -> Path:
+    """Mirror owncloud_sync._freeze_tally_path."""
+    return _state_dir() / "owncloud-freeze-tally.jsonl"
+
+
+def refreeze_candidates(lines, min_days=2) -> list:
+    """PURE. The tally's lines (strings) -> paths that froze on >= min_days
+    distinct days, most days first: [{"path", "days", "freezes", "last"}].
+    A line that is not a JSON object with string `path` and `at` is skipped."""
+    seen = {}
+    for ln in lines:
+        try:
+            rec = json.loads(ln)
+        except ValueError:
+            continue
+        if not isinstance(rec, dict):
+            continue
+        path, at = rec.get("path"), rec.get("at")
+        if not isinstance(path, str) or not isinstance(at, str) or len(at) < 10:
+            continue
+        d = seen.setdefault(path, {"days": set(), "freezes": 0, "last": ""})
+        d["days"].add(at[:10])
+        d["freezes"] += 1
+        d["last"] = max(d["last"], at)
+    out = [{"path": k, "days": len(v["days"]), "freezes": v["freezes"],
+            "last": v["last"]} for k, v in seen.items()
+           if len(v["days"]) >= min_days]
+    return sorted(out, key=lambda r: (-r["days"], -r["freezes"], r["path"]))
+
+
+def _merge_lookup():
+    """coordination_merge.merge_handler_for, the one lookup --refreezes and
+    --classify share. Raises when the module cannot be imported."""
+    sd = str(Path(__file__).resolve().parent)
+    if sd not in sys.path:
+        sys.path.insert(0, sd)
+    from coordination_merge import merge_handler_for
+    return merge_handler_for
+
+
+def _handler_registered(path):
+    """True/False from coordination_merge.merge_handler_for, None when it cannot
+    be asked (import or call failed)."""
+    try:
+        return _merge_lookup()(path) is not None
+    except Exception:  # noqa: BLE001 — a label, never a reason to fail
+        return None
+
+
+def _can_refuse(handler):
+    """True when the handler's own body returns None (a refusal: the backend's
+    _merge_reconcile_put freezes the path instead of writing), False when it
+    never does, None when its source cannot be read. Read from the code, so a
+    handler that adopts a refusal later needs no list here. Nested defs are
+    skipped; a None passed through from a delegate is not seen."""
+    import ast
+    import inspect
+    import textwrap
+    try:
+        fn = ast.parse(textwrap.dedent(inspect.getsource(handler))).body[0]
+    except (OSError, TypeError, SyntaxError, IndexError):
+        return None
+    if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return None
+    stack = list(fn.body)
+    while stack:
+        n = stack.pop()
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        if isinstance(n, ast.Return) and (
+                n.value is None or (isinstance(n.value, ast.Constant)
+                                    and n.value.value is None)):
+            return True
+        stack.extend(ast.iter_child_nodes(n))
+    return False
+
+
+def classify_paths(entries, lookup, can_refuse=_can_refuse) -> list:
+    """(path, count) pairs -> one row each: {path, count, handler, class,
+    refusing_handler}, class "a" (a handler), "b" (None) or "unknown" (the
+    lookup raised; the row carries `error`)."""
+    rows = []
+    for path, count in entries:
+        row = {"path": path, "count": count}
+        try:
+            h = lookup(path)
+        except Exception as e:  # noqa: BLE001 — one path's failure is its label
+            row.update(handler=None, refusing_handler=None, error=str(e))
+            row["class"] = "unknown"
+        else:
+            row.update(handler=getattr(h, "__name__", repr(h)) if h else None,
+                       refusing_handler=can_refuse(h) if h else False)
+            row["class"] = "a" if h else "b"
+        rows.append(row)
+    return rows
+
+
+def _classify_cli(as_json, paths) -> int:
+    age = None
+    if paths:
+        entries = [(p, None) for p in paths]
+    else:
+        p = streaks_path()
+        try:
+            st = p.stat()
+            raw = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            print(f"mirror-health --classify: streaks file unreadable ({e});"
+                  " nothing classified", file=sys.stderr)
+            return 2
+        if not isinstance(raw, dict):
+            print(f"mirror-health --classify: {p} is not a JSON object;"
+                  " nothing classified", file=sys.stderr)
+            return 2
+        age = round((time.time() - st.st_mtime) / 60.0, 1)
+        # Int values only: the sync keeps a reserved alert key beside the streaks.
+        entries = sorted(((k, v) for k, v in raw.items() if isinstance(v, int)),
+                         key=lambda e: (-e[1], e[0]))
+    try:
+        lookup = _merge_lookup()
+    except Exception as e:  # noqa: BLE001
+        print(f"mirror-health --classify: cannot import coordination_merge ({e});"
+              " nothing classified", file=sys.stderr)
+        return 2
+    rows = classify_paths(entries, lookup)
+    counts = {c: sum(r["class"] == c for r in rows) for c in ("a", "b", "unknown")}
+    if as_json:
+        print(json.dumps({"source": "paths" if paths else "streaks",
+                          "age_min": age, "counts": counts, "paths": rows},
+                         ensure_ascii=False))
+        return 0
+    print(f"mirror-health --classify: {len(rows)} path(s)"
+          + ("" if paths else f" in the streaks file ({age}min old)")
+          + f"; class a {counts['a']}, b {counts['b']},"
+          f" unknown {counts['unknown']}")
+    for r in rows:
+        n = "" if r["count"] is None else f"{r['count']:>4} sweeps  "
+        if r["class"] == "unknown":
+            what = f"unknown ({r['error']})"
+        elif r["class"] == "b":
+            what = "b  no handler"
+        else:
+            what = f"a  {r['handler']}" + {
+                True: " (can refuse)", None: " (refusal unknown)"}.get(
+                    r["refusing_handler"], "")
+        print(f"  {n}{what}  {r['path']}")
+    return 0
+
+
+def _refreezes_cli(as_json, min_days=2) -> int:
+    p = freeze_tally_path()
+    try:
+        lines = p.read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        lines = []
+    except OSError as e:
+        print(f"mirror-health: freeze tally unreadable ({e})", file=sys.stderr)
+        return 2
+    rows = refreeze_candidates(lines, min_days)
+    for r in rows:
+        r["handler_registered"] = _handler_registered(r["path"])
+    if as_json:
+        print(json.dumps({"tally_lines": len(lines), "min_days": min_days,
+                          "candidates": rows}, ensure_ascii=False))
+        return 0
+    print(f"mirror-health: {len(rows)} path(s) froze on >= {min_days} days"
+          f" ({len(lines)} tally line(s) in {p.name})")
+    for r in rows:
+        h = {True: "handler registered", False: "NO handler registered",
+             None: "handler unknown"}[r["handler_registered"]]
+        print(f"  {r['days']:>3} days  {r['freezes']:>3} freezes  {r['path']}"
+              f"  ({h}; last {r['last']})")
+    return 0
 
 
 def queue_record_path() -> Path:
@@ -568,6 +762,8 @@ def main(argv) -> int:
     threshold, max_age, as_json = DEFAULT_THRESHOLD, DEFAULT_MAX_AGE_MIN, False
     want_queues, heal = False, False
     want_stores, agents = False, []
+    want_refreezes, min_days = False, 2
+    want_classify, paths = False, []
     it = iter(argv)
     for a in it:
         if a == "--json":
@@ -584,6 +780,14 @@ def main(argv) -> int:
             want_stores = True
         elif a == "--agent":
             agents.append(next(it, ""))
+        elif a == "--refreezes":
+            want_refreezes = True
+        elif a == "--min-days":
+            min_days = int(next(it, 2))
+        elif a == "--classify":
+            want_classify = True
+        elif a == "--path":
+            paths.append(next(it, ""))
         elif a in ("-h", "--help"):
             print(__doc__)
             return 0
@@ -593,6 +797,13 @@ def main(argv) -> int:
     if agents and not want_stores:
         print("mirror-health: --agent needs --agent-stores", file=sys.stderr)
         return 2
+    if paths and not want_classify:
+        print("mirror-health: --path needs --classify", file=sys.stderr)
+        return 2
+    if want_classify:
+        return _classify_cli(as_json, [p for p in paths if p])
+    if want_refreezes:
+        return _refreezes_cli(as_json, max(1, min_days))
     if want_stores:
         return _agent_stores_cli(as_json, [a for a in agents if a])
     if want_queues:

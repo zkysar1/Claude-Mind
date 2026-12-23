@@ -62,7 +62,6 @@ PROJECT_ROOT = CORE_SCRIPTS.parent.parent
 CLI_PATH = CORE_SCRIPTS / "aspirations.py"
 DAEMON_PATH = PROJECT_ROOT / "mind_api" / "src" / "endpoints" / "aspirations_write.py"
 UPDATE_WRAPPER = CORE_SCRIPTS / "aspirations-update-goal.sh"
-LEDGER_NAME = "candidate-grooming-ledger.jsonl"
 
 sys.path.insert(0, str(SCRIPT_DIR))
 sys.path.insert(0, str(CORE_SCRIPTS))
@@ -138,10 +137,8 @@ def _goal_in(world: Path, goal_id: str) -> dict | None:
 
 
 def _ledger_rows(world: Path, goal_id: str) -> list:
-    path = world / LEDGER_NAME
-    if not path.exists():
-        return []
-    return [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines()
+    return [json.loads(x) for path in ct.ledger_paths(world)
+            for x in path.read_text(encoding="utf-8").splitlines()
             if x.strip() and goal_id in x]
 
 

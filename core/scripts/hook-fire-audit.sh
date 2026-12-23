@@ -14,6 +14,10 @@
 # Exits 0 in all cases. Missing core/logs/hook-fires dir => all hooks "NEVER" (sentinel never written).
 # Per-hook missing sentinel is normal for hooks that haven't fired since
 # the sentinel was added.
+# A test run is not a fire: under pytest (PYTEST_CURRENT_TEST set) no wrapper touches its sentinel or
+# appends its .err breakage log, as _hook_launch_count.sh counts nothing (,
+# test_hook_telemetry_quiet_under_pytest.py). The constitutional anchor settings-structural-validator.sh
+# is the one wrapper left as it was.
 
 set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"

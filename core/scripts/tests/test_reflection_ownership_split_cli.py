@@ -157,3 +157,113 @@ def test_empty_stdin_is_a_malfunction_not_an_empty_queue():
     out = json.loads(proc.stdout)
     assert out["degraded"] is True
     assert "0 bytes" in out["error"]
+
+
+# ── --worklist: review-hypotheses Mode 2's Steps 1 and 1.6 (LLM-reduction item 351) ──
+
+LEARN_MD = SCRIPTS.parent / "config" / "review-hypotheses-modes" / "learn.md"
+
+
+def _load_script_module():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "reflection_ownership_split_for_test", SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _worklist(records, agent="bravo"):
+    return json.loads(_run(records, agent, ["--worklist"]))
+
+
+def _srec(rid, owner, surprise, horizon="short", outcome="CONFIRMED"):
+    r = _rec(rid, owner, outcome=outcome)
+    r["surprise"] = surprise
+    r["horizon"] = horizon
+    return r
+
+
+def test_worklist_orders_actionable_by_surprise_with_none_last():
+    wl = _worklist([_srec("low", "bravo", 2), _srec("none", "bravo", None),
+                    _srec("high", "bravo", 9), _srec("mid", None, 5)])
+    assert [e["id"] for e in wl["actionable"]] == ["high", "mid", "low", "none"]
+    assert wl["actionable"][1]["bucket"] == "unowned"
+    assert wl["degraded"] is False and wl["self_agent"] == "bravo"
+
+
+def test_worklist_labels_a_micro_record_micro_direct():
+    """/reflect --on-hypothesis aborts on a micro record (), so the list
+    must route it to the direct path, and every other record to /reflect."""
+    wl = _worklist([_srec("m", "bravo", 3, horizon="micro"),
+                    _srec("s", "bravo", 1, horizon="session")])
+    paths = {e["id"]: e["path"] for e in wl["actionable"]}
+    assert paths == {"m": "micro-direct", "s": "reflect"}
+
+
+def test_worklist_drops_non_reflectable_records():
+    wl = _worklist([_srec("e", "bravo", 4, outcome="EXPIRED"),
+                    _srec("u", "bravo", 4, outcome="UNRESOLVABLE"),
+                    _srec("c", "bravo", 1, outcome="CORRECTED")])
+    assert [e["id"] for e in wl["actionable"]] == ["c"]
+    assert wl["held"] == [] and wl["reclaim_line"] is None
+
+
+def test_worklist_holds_an_unknown_owner_with_its_liveness():
+    wl = _worklist([_srec("h-1", OFFROSTER_OWNER, 8)])
+    assert wl["actionable"] == []
+    assert wl["held"] == [{"id": "h-1", "resolved_by": OFFROSTER_OWNER,
+                           "liveness": "unknown"}]
+    assert wl["reclaim_line"] is None
+
+
+def test_worklist_keeps_the_degraded_output_on_empty_stdin():
+    proc = subprocess.run(
+        [sys.executable, str(SCRIPT), "--stdin", "--agent", "bravo", "--worklist"],
+        input="", text=True, capture_output=True, timeout=120)
+    assert proc.returncode == 0
+    out = json.loads(proc.stdout)
+    assert out["degraded"] is True and "0 bytes" in out["error"]
+    assert out["actionable"] == 0
+
+
+def test_build_worklist_holds_a_live_owner_with_its_verdict():
+    mod = _load_script_module()
+    recs = [_srec("h-1", "peer", 6)]
+    live = {"peer": "alive"}
+    wl = mod.build_worklist(recs, mod.R.split_by_owner(recs, "bravo", live), live)
+    assert wl["actionable"] == []
+    assert wl["held"] == [{"id": "h-1", "resolved_by": "peer", "liveness": "alive"}]
+
+
+def test_build_worklist_prints_a_reclaim_line_only_when_reclaimable():
+    mod = _load_script_module()
+    old = (datetime.now() - timedelta(hours=mod.R.STRANDED_HOURS + 5)
+           ).isoformat(timespec="seconds")
+    recs = [_srec("d-1", "sleeper", 2), _srec("s-1", "busy", 7),
+            _srec("mine-1", "bravo", 1)]
+    recs[1]["resolved_at"] = old
+    live = {"sleeper": "dormant", "busy": "alive"}
+    wl = mod.build_worklist(recs, mod.R.split_by_owner(recs, "bravo", live), live)
+    assert [(e["id"], e["bucket"]) for e in wl["actionable"]] == [
+        ("s-1", "reclaimable"), ("d-1", "reclaimable"), ("mine-1", "mine")]
+    line = wl["reclaim_line"]
+    assert line.startswith("Reclaiming 2 stranded reflectable record(s)")
+    assert "d-1" in line and "s-1" in line
+    assert "sleeper:dormant" in line and "busy:alive" in line
+    assert f"{mod.R.STRANDED_HOURS}h" in line
+    only_mine = [_srec("mine-1", "bravo", 1)]
+    wl = mod.build_worklist(only_mine,
+                            mod.R.split_by_owner(only_mine, "bravo", {}), {})
+    assert wl["reclaim_line"] is None
+
+
+def test_learn_mode_reads_the_worklist_and_returns_no_result_block():
+    """Mode 2 Step 1 is one call: no whole-queue read for the model to sort and
+    filter, and Step 3 reports counts instead of a learn_result block nothing
+    reads."""
+    text = LEARN_MD.read_text(encoding="utf-8")
+    assert "Bash: py -3 core/scripts/reflection-ownership-split.py --worklist" in text
+    assert "Bash: pipeline-read.sh --unreflected" not in text
+    assert "learn_result" not in text
+    assert 'path == "micro-direct"' in text

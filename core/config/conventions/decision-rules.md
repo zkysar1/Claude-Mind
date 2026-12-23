@@ -45,10 +45,14 @@ Bad rules (don't write these):
 ## Auto-Promotion to Guardrails
 
 Decision Rules that have proven useful are automatically promoted to guardrails
-during `/reflect --curate-memory` (Step 2.5). Promotion criteria:
+during `/reflect --curate-memory` (Step 2.5), by `core/scripts/decision-rule-promote.sh`
+(`--plan`, then `--apply --ids`). Promotion criteria:
 
 1. Node has `utility_ratio >= 0.5` AND `retrieval_count >= 5` (node is actually useful)
-2. Rule has existed for 2+ sessions (not a one-off)
+2. Rule has existed for 2+ sessions (not a one-off). A rule has no session of its own, so
+   this reads the node's `session:` stamp: a node last stamped by another session holds no
+   rule written in this one. With no stamp, or this session's, the age is unknown and the
+   rule waits for a later pass.
 3. Rule is not already marked `[promoted: guard-NNN]`
 
 When promoted:

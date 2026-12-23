@@ -32,11 +32,15 @@ import tick_churn_merge as t  # noqa: E402
 
 LEDGER = "agents/alpha/experience.jsonl"
 JOURNAL = "agents/alpha/journal/2026/10/2026-10-27.md"
+REPORT = "agents/alpha/weakness-report.yaml"
+INDEX = "agents/alpha/experiential-index.yaml"
 PLAIN = "agents/alpha/plain.txt"
 
 ATTRIBUTES = (
     "agents/*/experience.jsonl merge=ayoai-ledger\n"
     "agents/*/journal/**/*.md merge=ayoai-journal-md\n"
+    "agents/*/weakness-report.yaml merge=ayoai-ledger\n"
+    "agents/*/experiential-index.yaml merge=ayoai-ledger\n"
     "agents/*/union.txt merge=union\n"
     "agents/*/skill-invocations.jsonl merge=union\n"
     "agents/*/bin.dat -merge\n"
@@ -222,6 +226,46 @@ def test_a_journal_section_both_sides_wrote_differently_is_a_conflict(repo):
     assert (verdict, merged) == (t.CONFLICT, None), detail
     # CONTROL: the copy that did not touch that section merges.
     assert t.decide(repo.root, JOURNAL, old_head, theirs, b"# d\n\n## 08:00 - H\n\nmine\n")[0] == t.MERGED
+
+
+def weakness_report(day, ids, notes) -> bytes:
+    """A stamp from the script, then what the agent writes by hand."""
+    entries = "".join(f"- id: {i}\n  detail: seen\n" for i in ids)
+    return f"last_analyzed: '2026-12-0{day}T10:00:00'\nweaknesses:\n{entries}notes: {notes}\n".encode()
+
+
+@pytest.mark.parametrize("ids,notes", [
+    (["wk-1", "wk-9"], "same"),   # an entry only the copy holds
+    (["wk-1"], "null"),           # a field it cleared
+    (["wk-1"], "mine"),           # a wording of its own
+])
+def test_a_report_git_cannot_merge_is_kept_for_a_person(repo, tmp_path, ids, notes):
+    """The caller deletes the copy after a merge and no commit holds it, so what the driver's merge by field lets
+    go would be gone (g-378-19573). CONTROL: run as a real merge runs it, the driver merges the same three files."""
+    base, theirs = weakness_report(1, ["wk-1"], "same"), weakness_report(2, ["wk-1", "wk-2"], "theirs")
+    ours = weakness_report(1, ids, notes)
+    old_head = repo.commit(REPORT, base)
+    verdict, detail, merged = t.decide(repo.root, REPORT, old_head, repo.commit(REPORT, theirs), ours)
+    assert (verdict, merged) == (t.CONFLICT, None), detail
+    assert run_driver("git-merge-ayoai-ledger.sh", tmp_path, base, ours, theirs, REPORT)
+
+
+def test_an_index_is_the_newest_copy(repo):
+    """Its next recompute rewrites the whole file, so an older copy holds nothing to keep ()."""
+    old, mine, incoming, newest = (f'last_updated: "2026-12-{day}"\nsummary:\n  total_resolved: {day}\n'.encode()
+                                   for day in (19, 20, 21, 22))
+    old_head, theirs = repo.commit(INDEX, old), repo.commit(INDEX, incoming)
+    assert t.decide(repo.root, INDEX, old_head, theirs, mine)[::2] == (t.MERGED, incoming)
+    assert t.decide(repo.root, INDEX, old_head, theirs, newest)[::2] == (t.UNCHANGED, None)
+
+
+def test_a_copy_that_does_not_parse_still_takes_an_edit_made_elsewhere(repo):
+    """Git merged this before the report had a route. A conflict would have the later ticks wait for a person."""
+    old, new = (weakness_report(day, ["wk-1", "wk-2"], "same") for day in (1, 2))
+    old_head, theirs = repo.commit(REPORT, old), repo.commit(REPORT, new)
+    ours = old.replace(b"notes: same", b"notes: one: colon: too many")
+    verdict, detail, merged = t.decide(repo.root, REPORT, old_head, theirs, ours)
+    assert verdict == t.MERGED and merged == new.replace(b"notes: same", b"notes: one: colon: too many"), detail
 
 
 def test_a_path_with_no_merge_attribute_takes_gits_text_merge(repo):

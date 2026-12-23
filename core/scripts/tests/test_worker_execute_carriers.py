@@ -390,3 +390,59 @@ def test_product_repo_commit_does_not_share_the_mind_repo_worker_ref():
 
     # The Mind-side rows share one ref by design; this one must not join them.
     assert product.target not in (local.target, framework.target)
+
+
+# --------------------- carry-check (Phase 3.7 + the 3.8 lock read) ---------------------
+
+def _fake_main(rcs, seen):
+    def main(argv):
+        seen.append(argv)
+        print(f"{argv[0]} said rc={rcs[argv[0]]}")
+        return rcs[argv[0]]
+    return main
+
+
+def test_carry_check_runs_both_verbs_then_the_lock(capsys):
+    seen = []
+    rc = we.carry_check(["tree"], main=_fake_main({"check-outputs": 0, "check-capture-carrier": 0}, seen),
+                        lock=lambda: {"rc": 0, "state": "free"})
+    assert rc == 0 and seen == [["check-outputs", "tree"], ["check-capture-carrier"]]
+    lines = capsys.readouterr().out.strip().splitlines()
+    import json as _json
+    verdict = _json.loads(lines[-1])
+    assert verdict["commit"] == "allowed" and verdict["outputs"]["rc"] == 0
+    assert lines[0] == "check-outputs said rc=0"
+
+
+def test_carry_check_stranded_outranks_capture_and_peer_lock_defers(capsys):
+    seen = []
+    rc = we.carry_check(["tree"], wm_path="/w.yaml",
+                        main=_fake_main({"check-outputs": 1, "check-capture-carrier": 3}, seen),
+                        lock=lambda: {"rc": 1, "state": "held"})
+    assert rc == 1 and seen[1] == ["check-capture-carrier", "--wm-path", "/w.yaml"]
+    import json as _json
+    assert _json.loads(capsys.readouterr().out.strip().splitlines()[-1])["commit"] == "defer"
+    rc = we.carry_check(["tree"], main=_fake_main({"check-outputs": 0, "check-capture-carrier": 3}, []),
+                        lock=lambda: {"rc": None, "error": "x"})
+    assert rc == 3
+    assert _json.loads(capsys.readouterr().out.strip().splitlines()[-1])["commit"] == "allowed"
+
+
+def test_carry_check_unknown_class_returns_two_through_the_real_verb(capsys):
+    def main(argv):  # the REAL check-outputs; a stub capture check (it reads live state)
+        return we._main(argv) if argv[0] == "check-outputs" else 0
+    assert we.carry_check(["no-such-class"], main=main, lock=lambda: {"rc": 0}) == 2
+
+
+def test_tree_lock_check_reads_rc_and_state():
+    import subprocess as sp
+    calls = []
+
+    def run(cmd, **kw):
+        calls.append(cmd)
+        if cmd[0] == "git":
+            return sp.CompletedProcess(cmd, 0, "/repo\n", "")
+        return sp.CompletedProcess(cmd, 1, '{"state": "held", "reason": "peer sid-x"}', "")
+    res = we._tree_lock_check(run=run)
+    assert res == {"rc": 1, "state": "held", "reason": "peer sid-x"}
+    assert calls[1][-4:] == ["check", "--project-root", "/repo", "--json"]

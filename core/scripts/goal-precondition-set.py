@@ -57,6 +57,11 @@ WHAT IT DOES, in order; each step refuses rather than guesses:
      it>". A check that cannot read the board or the conventions allows the entry, and an
      unchanged entry is never refused. Each wait it is asked about leaves one gate-firings
      row (block, override, pass or fail_open); a wait with no board tag leaves none.
+  4d. Refuses an entry that calls opening-probe with --after plus --since (default 1d) earlier
+     than a --safety-after still ahead: from then the probe answers UNMEASURED, so neither the
+     awaited post nor the clock can open the wait until the safety time (g-378-19020). The
+     refusal names the blind span and the --since that covers it. Override:
+     --override-blind-window "<why>". An unchanged entry is never refused.
   5. Re-reads just before the write and refuses if verification moved. The daemon's
      field-sha256 compare covers text fields only, so this re-read is the guard here;
      a writer landing in the gap between it and the write is not caught.
@@ -90,7 +95,7 @@ import importlib.util
 import json
 import re
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -101,6 +106,7 @@ import predicate as _predicate  # noqa: E402  (owns the predicate types and the 
 from gates import stored_waits as _wait_hygiene  # noqa: E402  (: the stamp, the retire rule, the cap)
 from gates import net_backoff as _net_backoff  # noqa: E402  (: the time-net backoff ladder)
 from _dt import parse_naive_iso  # noqa: E402
+from _deferred_until import has_future_deferred_until  # noqa: E402
 
 
 def _load_by_path(name: str, filename: str):
@@ -150,6 +156,23 @@ def entry_problem(entry) -> "str | None":
         return (f"unknown predicate type {entry.get('type')!r}; predicate.py knows: "
                 + ", ".join(sorted(_predicate.PREDICATE_TYPES)))
     return None
+
+
+def review_wait_defaults(entry: dict, goal_id: str, row: dict, now: str) -> dict:
+    """A review_verdict entry with the goal it waits on and the instant it waits from
+    (g-378-19061). The instant is the claim the storing Body holds, so a verdict written
+    after it opens the wait even if the Body has not read it, and one that was there when
+    the Body claimed does not. With no claim, now."""
+    out = dict(entry)
+    out.setdefault("goal_id", goal_id)
+    if not out.get("since"):
+        out["since"] = row.get("claimed_at") or now
+    return out
+
+
+# A hand-written wait on a close-review verdict tends to open only on an APPROVE, which
+# holds a rejected goal out of every walk; type review_verdict opens on any verdict.
+_VERDICT_COMMAND = re.compile(r"close-reviews/|close[-_]review[-_](?:approved|verdict)")
 
 
 def stamp_hold_start(row: dict, verification: dict, entry: dict, now: str) -> dict:
@@ -245,15 +268,15 @@ def plan_store(verification: dict, entry: dict, now: str, claimed_at=None) -> "t
     added; replaced (same id, different content); unchanged (stored as given: nothing is
     written, and an entry with no stamp, one stored before the stamp existed or filed with the
     goal, stays exactly as it is); refreshed (stored as given but stamped before the goal's
-    CURRENT claim: that claim crossed it, so the next release would retire it, and storing the
-    same gate again means the Body wants it back).
+    CURRENT claim: that claim crossed it, so the next release would retire it unless it is
+    box_local, and storing the same gate again means the Body wants it back).
     """
     given = _without_stamp(entry)
     pcs = verification.get("preconditions")
     for cur in pcs if isinstance(pcs, list) else []:
         if isinstance(cur, dict) and cur.get("id") == given["id"]:
             same = _without_stamp(cur) == given
-            if same and not _wait_hygiene.is_spent(cur, claimed_at):
+            if same and not _wait_hygiene.is_crossed(cur, claimed_at):
                 return copy.deepcopy(verification), "unchanged"
             new, _ = merge_entry(verification, _wait_hygiene.stamp(entry, now))
             return new, ("refreshed" if same else "replaced")
@@ -366,6 +389,46 @@ def own_pr_wait_refusal(goal_id: str, source: str, entry: dict) -> "str | None":
     except Exception:
         return None
     return verdict["reason"] if verdict.get("refuse") else None
+
+
+# --- step 4d: an opening-probe window that closes before its safety time () ----------
+# The probe reads the board back --since (default 1d) and answers rc 4 (UNMEASURED) once that window
+# starts later than --after, so between --after + --since and --safety-after the wait cannot open:
+# not on the awaited post, and not yet on the clock.
+_PROBE_ARG = re.compile(r"--(after|since|safety-after)(?:=|\s+)\\*[\"']?([0-9][0-9T:dh-]*)")
+
+
+def probe_blind_span(entry: dict, now: datetime) -> "dict | None":
+    """The first opening-probe call in the entry whose --after + --since is earlier than a
+    --safety-after still ahead of now, or None. A call with no safety time, or with a value the
+    probe itself would not read, is left alone."""
+    for call in str(entry.get("command") or "").split("opening-probe")[1:]:
+        args: dict = {}
+        for flag, value in _PROBE_ARG.findall(re.split(r"\|\||&&", call)[0]):
+            args[flag] = value
+        since = re.fullmatch(r"(\d+)([dh])", args.get("since", "1d"))
+        try:
+            after = datetime.fromisoformat(args["after"])
+            net = datetime.fromisoformat(args["safety-after"])
+        except (KeyError, ValueError):
+            continue
+        if not since:
+            continue
+        hours = int(since.group(1)) * (24 if since.group(2) == "d" else 1)
+        closes = after + timedelta(hours=hours)
+        if closes < net and now < net:
+            return {"after": args["after"], "since": args.get("since", "1d"),
+                    "safety_after": args["safety-after"], "closes": closes.isoformat(timespec="seconds"),
+                    "min_since": f"{-int(-(net - after).total_seconds() // 86400)}d"}
+    return None
+
+
+def blind_span_message(span: dict) -> str:
+    return (f"REFUSED: the opening-probe wait is blind from {span['closes']} to {span['safety_after']}. "
+            f"--since {span['since']} stops reaching --after {span['after']} at {span['closes']}, so from "
+            f"then the probe answers rc 4 (UNMEASURED) and the goal stays hidden until the safety time. "
+            f"Widen it to --since {span['min_since']} or more, or move --safety-after earlier. "
+            f"Override: --override-blind-window \"<why the blind span is intended>\".")
 
 
 # --- step 4c: a board tag nothing defines () --------------------------------------
@@ -527,7 +590,13 @@ def main(argv=None) -> int:
     ap.add_argument("--override-net-backoff", metavar="WHY",
                     help="override the time-net backoff refusal (g-378-18928): one line saying "
                          "why this clock IS the real gate for this goal")
+    ap.add_argument("--override-blind-window", metavar="WHY",
+                    help="override the opening-probe blind-span refusal (g-378-19020): one line saying "
+                         "why the wait may stay shut until its safety time")
     a = ap.parse_args(argv)
+    if a.override_blind_window is not None and (not a.override_blind_window.strip()
+                                                or "\n" in a.override_blind_window):
+        _die(RC_USAGE, "--override-blind-window needs one line saying why the blind span is intended")
     if a.force_defer is not None and (not a.force_defer.strip() or "\n" in a.force_defer):
         _die(RC_USAGE, "--force-defer needs one line saying who lands the pull request and why")
     if a.override_undefined_tag is not None and (not a.override_undefined_tag.strip()
@@ -550,6 +619,9 @@ def main(argv=None) -> int:
     why = entry_problem(entry)
     if why:
         _die(RC_USAGE, why)
+    if _predicate.normalize_check(entry).get("type") == "review_verdict":
+        entry = review_wait_defaults(entry, a.goal_id, _gfa.read_goal(a.goal_id, a.source),
+                                     datetime.now().isoformat(timespec="seconds"))
 
     # : refuse a command the shell cannot PARSE, before any evaluation.
     # The dry run answered ok:true for such an entry because predicate.evaluate() ran
@@ -566,6 +638,11 @@ def main(argv=None) -> int:
                            f"fix the command before storing it; a precondition whose text the "
                            f"shell cannot parse can never open its gate",
                  evaluation={"passed": False, "evaluable": False, "reason": parse_err})
+    if norm.get("type") == "command_succeeds" and _VERDICT_COMMAND.search(norm.get("command") or ""):
+        print("goal-precondition-set: NOTE this command reads a close-review verdict. Prefer "
+              '{"id": "...", "type": "review_verdict"}: it opens on ANY verdict written after '
+              "the claim, so a REJECT returns the goal for rework; a command that opens only "
+              "on an APPROVE hides a rejected goal.", file=sys.stderr)
 
     ev = _evaluate(entry)
     if not ev["evaluable"]:
@@ -651,6 +728,16 @@ def main(argv=None) -> int:
                       f"{verdict['required_hours']:g} h backoff.", file=sys.stderr)
             else:
                 print(verdict["message"], file=sys.stderr)
+                if not a.dry_run:  # a dry run stores nothing, so it tells nothing ()
+                    try:
+                        from gates.notify_goal import notify_refusal
+                        notify_refusal(
+                            a.goal_id, "precondition-net-backoff", str(entry.get("id")),
+                            f"wait {entry.get('id')} was refused: its clock {verdict['earliest_net']} opens "
+                            f"inside the {verdict['required_hours']:g} h backoff (minimum net "
+                            f"{verdict['minimum_net']}). That call stored nothing.", source=a.source)
+                    except Exception as e:  # telling is not part of the refusal
+                        print(f"NOTE: the goal was not told of this refusal ({e}).", file=sys.stderr)
                 _die(RC_NET_BACKOFF, f"{a.goal_id}: the stored wait opens inside the goal's "
                                      "net backoff. NOTHING WAS WRITTEN.",
                      required_hours=verdict["required_hours"],
@@ -674,11 +761,45 @@ def main(argv=None) -> int:
         if decision == "block":
             print(detail, file=sys.stderr)
             _die(RC_USAGE, f"{a.goal_id}: the wait keys on a board tag nothing defines. NOTHING WAS WRITTEN.")
+    if action != "unchanged":
+        span = probe_blind_span(entry, datetime.now())
+        if span:
+            decision = "override" if a.override_blind_window is not None else "block"
+            try:  # one gate-firings row per refusal or override ()
+                import _gate_log
+                _gate_log.log("precondition-blind-window", decision, caller="goal-precondition-set",
+                              payload=entry, trigger_matched=f"--since {span['since']}",
+                              override_reason=a.override_blind_window if decision == "override" else None,
+                              extra={"goal_id": a.goal_id})
+            except Exception:
+                pass
+            if decision == "block":
+                print(blind_span_message(span), file=sys.stderr)
+                _die(RC_USAGE, f"{a.goal_id}: the wait cannot open for part of its life. NOTHING WAS WRITTEN.",
+                     blind_from=span["closes"], safety_after=span["safety_after"], min_since=span["min_since"])
+    # A stored entry with selector_skip true is dropped by predicate.evaluate_all before
+    # evaluation when include_skippable=False (predicate.py line 1677), which is what
+    # goal-selector.py passes (lines 3361, 3402, 4632). The selector never sees it, so it
+    # cannot withhold the goal: report holds_now false and warn the caller ().
+    has_selector_skip = isinstance(entry, dict) and bool(entry.get("selector_skip"))
+    holds = not ev["passed"] and not has_selector_skip
     out = {"ok": True, "goal": a.goal_id, "entry_id": entry["id"], "action": action,
-           "holds_now": not ev["passed"], "evaluation": ev, "written": False}
-    if ev["passed"]:
+           "holds_now": holds, "evaluation": ev, "written": False}
+    if has_selector_skip:
+        print(f"WARNING: {entry['id']} has selector_skip true, so the selector drops it before "
+              f"evaluation (include_skippable=False) and it does not withhold {a.goal_id}; "
+              f"holds_now is false regardless of the live evaluation.", file=sys.stderr)
+    elif ev["passed"]:
         print(f"WARNING: {entry['id']} passes now ({ev['reason']}), so it does not withhold "
               f"{a.goal_id}; a wait needs a predicate that fails until its gate opens.", file=sys.stderr)
+    # : the selector drops a goal whose deferred_until is still ahead before it
+    # evaluates any stored wait (_deferred_until.py is the SSOT), so a command wait cannot
+    # wake it before that date: a reply, TURN or holder-tag cue waits for the clock instead.
+    if (not has_selector_skip and _predicate.normalize_check(entry).get("type") == "command_succeeds"
+            and has_future_deferred_until(row)):
+        print(f"WARNING: {a.goal_id} carries a future deferred_until ({row.get('deferred_until')}), "
+              f"so the selector hides it until then and {entry['id']} cannot wake it earlier. Clear "
+              "deferred_until, or keep it only when that date is the real gate.", file=sys.stderr)
     if action == "unchanged" or a.dry_run:
         out["dry_run"] = a.dry_run
         out["preconditions_ids"] = [p.get("id") for p in new.get("preconditions") or [] if isinstance(p, dict)]

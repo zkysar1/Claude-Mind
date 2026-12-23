@@ -44,10 +44,17 @@
 # CONTRACT
 #   closure-evidence-write.sh --goal <id> --source <world|agent> \
 #       (--summary <text> | --summary-file <path>) [--prefix <label>]
-#       -> write-if-absent on a ONE-SHOT goal (never clobber); on a RECURRING
+#       -> write-if-absent on a ONE-SHOT goal (never clobber) — EXCEPT a note
+#          carrying this script's own marker stamped at an EARLIER non-terminal
+#          close status: a later TERMINAL close supersedes it, header first and
+#          the interim text kept below (); on a RECURRING
 #          goal at achievedCount >= 2 the prior occurrence's note is SUPERSEDED
 #          with a header naming its length and the run stamp (, and
 #          see the block at the write site for why replace beats append).
+#          A ONE-SHOT note made only of release blocks is not a closing summary
+#          (): a terminal close (the record's status, or
+#          --closing-status <s> from a caller that has not written it yet) writes
+#          its summary first and keeps the release text below.
 #          ALWAYS exits 0 (see NON-FATAL below).
 #   closure-evidence-write.sh --goal <id> --source <world|agent> \
 #       (--summary <text> | --summary-file <path>) --stage-file <path> [--prefix <label>]
@@ -105,6 +112,14 @@ SUMMARY=""
 SUMMARY_FILE=""
 OVERRIDE_STALE_SOURCE=""
 STAGE_FILE=""
+CLOSING_STATUS=""
+# : caller asserts achievedCount has NOT been incremented for THIS
+# occurrence yet (the worker path stages/writes BEFORE cmd_complete_by bumps it),
+# so the effective occurrence is _ach + 1, not the stored _ach. The recurring
+# supersede compares the deferral stamp against that effective occurrence, not
+# the stored count. Never passed by the reducer path, whose evidence write runs
+# AFTER cmd_complete_by incremented.
+PRE_INCREMENT=0
 # The caller supplies its OWN bracketed prefix so each orchestrator's existing
 # message shape survives verbatim — do_verify's lines were "[iteration-close]
 # verify: ..." before this extraction and must stay byte-identical, since
@@ -128,8 +143,16 @@ while [[ $# -gt 0 ]]; do
         --summary-file)   SUMMARY_FILE="${2:-}"; shift $(( $# >= 2 ? 2 : 1 ));;
         --override-stale-source) OVERRIDE_STALE_SOURCE="${2:-}"; shift $(( $# >= 2 ? 2 : 1 ));;
         --stage-file)     STAGE_FILE="${2:-}"; shift $(( $# >= 2 ? 2 : 1 ));;
+        # : the status the caller is about to write. A staged narrative is
+        # composed BEFORE that write, while the record still reads open. Only the
+        # release-only arm below reads it.
+        --closing-status) CLOSING_STATUS="${2:-}"; shift $(( $# >= 2 ? 2 : 1 ));;
         --prefix)         PREFIX="${2:-}"; shift $(( $# >= 2 ? 2 : 1 ));;
         --probe-only)     PROBE_ONLY=1; shift;;
+        # : caller asserts achievedCount has NOT been bumped for this
+        # occurrence yet (worker recurring write before cmd_complete_by), so the
+        # effective occurrence number is _ach + 1, not the stored _ach.
+        --pre-increment-count) PRE_INCREMENT=1; shift;;
         # : caller asserts a note may ALREADY have been written for
         # THIS occurrence, so an existing note is NOT prior-occurrence residue
         # and the recurring-supersede branch below must not fire. Set by
@@ -201,7 +224,7 @@ fi
 # today's behaviour. So a broken probe can never turn the supersede branch on.
 _probe_record() {
     bash "$SCRIPT_DIR/aspirations-query.sh" --goal-field id "$GOAL_ID" --full 2>/dev/null \
-          | CEW_GID="$GOAL_ID" python3 -c '
+          | CEW_GID="$GOAL_ID" CEW_SCRIPTS="$_PY_SCRIPT_DIR" python3 -c '
 import hashlib, json, os, sys
 # UTF-8 and a bare "\n" on every platform: a Windows text stream writes "\n" as
 # "\r\n", so the note read back here would never match the text it was written from.
@@ -222,12 +245,29 @@ for g in rows or []:
         # sha= is the hash of the stored text byte for byte (): the
         # bash capture below strips trailing newlines, so the compare-and-swap of
         # the shrink-floor override cannot be computed from the captured copy.
-        sys.stdout.write("recurring=%d sha=%s achieved=%d\n" % (
-            1 if g.get("recurring") else 0, hashlib.sha256(note.encode("utf-8")).hexdigest(), ach))
+        # status= (): the CURRENT status of the goal rides the same
+        # read — the one-shot arm needs to tell a TERMINAL close (the interim
+        # note is a superseded partial) from a still-open one (never-clobber
+        # holds). Absent or empty status prints an empty field: unknown is never
+        # read as terminal, and an unreadable status fails closed into
+        # never-clobber.
+        # release_only= (): 1 when every block of the note is a released
+        # pass summary. x means the classifier did not load, which is never read as 1.
+        try:
+            sys.path.insert(0, os.environ["CEW_SCRIPTS"])
+            from gates.closure_evidence import release_only_note
+            release_only = "1" if release_only_note(note) else "0"
+        except Exception:
+            release_only = "x"
+        sys.stdout.write("recurring=%d release_only=%s status=%s sha=%s achieved=%d\n" % (
+            1 if g.get("recurring") else 0,
+            release_only,
+            (g.get("status") or "").replace("\n", "").replace(" ", ""),
+            hashlib.sha256(note.encode("utf-8")).hexdigest(), ach))
         sys.stdout.write(note)
         break
 else:
-    sys.stdout.write("recurring=0 achieved=0\n")
+    sys.stdout.write("recurring=0 status= achieved=0\n")
 ' 2>/dev/null
     return 0
 }
@@ -426,6 +466,23 @@ _ce_marker_ach() {
         }'
 }
 
+# The close status recorded on the marker's own line (), or nothing
+# when the line carries none — a note written before this goal's one-shot arm,
+# which is exactly the population that must NOT be superseded. Anchored and
+# literal like the matcher above: a marker line that merely MENTIONS the token
+# in prose is not a provenance claim ( outcome 3).
+_ce_marker_close() {
+    printf '%s\n' "$1" | awk -v tok="$2" '
+        index($0, tok) == 1 &&
+        index($0, " by closure-evidence-write.sh (achievedCount=") > 0 &&
+        index($0, "closeStatus=") > 0 {
+            if (match($0, /closeStatus=[a-z-]+/)) {
+                print substr($0, RSTART + 12, RLENGTH - 12)
+                exit
+            }
+        }'
+}
+
 _record="$(_probe_record)"
 
 #  FAIL-CLOSED. Placed BEFORE the record is split, because after the
@@ -455,13 +512,48 @@ _rec=0
 [[ "$_meta" == *"recurring=1"* ]] && _rec=1
 _ach="${_meta##*achieved=}"
 [[ "$_ach" =~ ^[0-9]+$ ]] || _ach=0
+# : the EFFECTIVE occurrence number. On the WORKER recurring path the
+# evidence write runs BEFORE cmd_complete_by bumps achievedCount (iteration-close
+# ~L2499 fires the write, ~L2509 runs complete-by), so the stored _ach is the
+# PREVIOUS occurrence's count. The occurrence being closed is therefore _ach + 1.
+# On the REDUCER path cmd_complete_by runs first inside do_verify, so _ach IS the
+# effective count and PRE_INCREMENT stays 0. Every comparison and stamp below uses
+# _eff_ach, NOT _ach, so a reducer-path deferral stamp (written post-increment at
+# N+1) is recognised as PRIOR by the next worker occurrence (pre-increment, also
+# reading N+1 -> effective N+2 > N+1) instead of being mistaken for a same-
+# occurrence retry. See NOTES-g115-14386.md.
+_eff_ach="$_ach"
+if [[ "$PRE_INCREMENT" -eq 1 ]]; then _eff_ach=$(( _ach + 1 )); fi
+# status= (): the goal's CURRENT status rides the same probe read.
+# Empty on a failed probe and on a record without one — both must fail CLOSED
+# into never-clobber, so only a known terminal value arms the new one-shot arm.
+_status=""
+[[ "$_meta" == *" status="* ]] && { _status="${_meta#* status=}"; _status="${_status%% *}"; }
 # The stored note's hash, for the shrink-floor override's compare-and-swap. Empty
 # when the probe did not report one (the fail-open meta line has none).
 _sha=""
 [[ "$_meta" == *" sha="* ]] && { _sha="${_meta#* sha=}"; _sha="${_sha%% *}"; }
 [[ "$_sha" =~ ^[0-9a-f]{64}$ ]] || _sha=""
 
-if [[ -n "$_existing" ]]; then
+# RELEASE-ONLY note (). When every block on a one-shot goal's note is a
+# released pass's summary, nobody has written a closing summary yet, so a terminal
+# close writes its own and keeps that text below it (the gate reads the kept rows as
+# history for the outcomes the new summary states). A note with anything else on it
+# takes the arms below unchanged.
+_CE_KEEP_BELOW=""
+if [[ "$_rec" -eq 0 && "$_meta" == *" release_only=1 "* ]]; then
+    case "${CLOSING_STATUS:-$_status}" in
+        completed|blocked|skipped|expired|decomposed|superseded)
+            _status="${CLOSING_STATUS:-$_status}"
+            _CE_KEEP_BELOW="$_existing"
+            echo "$PREFIX outcome_note on $GOAL_ID holds only release notes (${#_existing} chars) — writing this summary above them (closeStatus=${_status})."
+            ;;
+    esac
+elif [[ "$_meta" == *" release_only=x "* && "$_existing" == *"[appended:released-"* ]]; then
+    echo "$PREFIX could not classify the outcome_note on $GOAL_ID (gates/closure_evidence.py did not load), so it is treated as hand-written." >&2
+fi
+
+if [[ -n "$_existing" && -z "$_CE_KEEP_BELOW" ]]; then
 
     # RECURRING SUPERSEDE (). Never-clobber is CORRECT for a one-shot
     # goal, where a pre-existing note can only mean the agent wrote the richer
@@ -547,7 +639,15 @@ if [[ -n "$_existing" ]]; then
     if [[ -n "$(_ce_marker_ach "$_existing" "$CE_AUTO_MARK")" ]]; then
         _may_supersede=1
         _ce_grant="$CE_AUTO_MARK on the prior note"
-    elif [[ -n "$_defer_ach" && "$_defer_ach" -lt "$_ach" ]]; then
+    elif [[ -n "$_defer_ach" && "$_defer_ach" -lt "$_eff_ach" ]]; then
+        # : compare against _eff_ach, not _ach. On the worker recurring
+        # path (PRE_INCREMENT=1) the stored _ach is the PREVIOUS occurrence's count
+        # and the occurrence being closed is _eff_ach = _ach + 1. Scenario: a
+        # reducer occurrence stamps a deferral post-increment at N+1, then the next
+        # worker occurrence probes _ach = N+1 and its effective occurrence is N+2.
+        # N+1 < N+2 -> GRANT (correct). Before this fix the comparison was
+        # N+1 < N+1 (false), so the deferral read as a same-occurrence retry and the
+        # note was wrongly preserved instead of superseded.
         _may_supersede=1
         _ce_grant="$CE_DEFER_MARK stamped at achievedCount=${_defer_ach}"
     fi
@@ -575,14 +675,14 @@ if [[ -n "$_existing" ]]; then
         # re-entered this same branch. Preserving the old artifact and recording
         # that a decision was made are not in tension: the note is rewritten as
         # ITSELF plus one stamped line.
-        if [[ -n "$_defer_ach" && "$_defer_ach" -eq "$_ach" ]]; then
+        if [[ -n "$_defer_ach" && "$_defer_ach" -eq "$_eff_ach" ]]; then
             # Already stamped at THIS occurrence: a retry. Write nothing at all
             # — re-stamping would append a second identical line every retry and
             # grow the note without bound.
-            echo "$PREFIX outcome_note on $GOAL_ID (${#_existing} chars) already carries $CE_DEFER_MARK for occurrence ${_ach} — recurring supersede DECLINED (idempotent re-run), note preserved."
+            echo "$PREFIX outcome_note on $GOAL_ID (${#_existing} chars) already carries $CE_DEFER_MARK for occurrence ${_eff_ach} — recurring supersede DECLINED (idempotent re-run), note preserved."
             exit 0
         fi
-        echo "$PREFIX outcome_note on $GOAL_ID (${#_existing} chars) carries no $CE_AUTO_MARK — provenance unknown, recurring supersede DECLINED (achievedCount=${_ach}), note preserved and stamped $CE_DEFER_MARK so the NEXT occurrence may supersede."
+        echo "$PREFIX outcome_note on $GOAL_ID (${#_existing} chars) carries no $CE_AUTO_MARK — provenance unknown, recurring supersede DECLINED (achievedCount=${_eff_ach}), note preserved and stamped $CE_DEFER_MARK so the NEXT occurrence may supersede."
         # ASCII-ONLY IN THE STAMPED LINE, for the reason the provenance stamp
         # below states in full: ${#_existing} counts BYTES under a non-UTF-8
         # locale, so a non-ASCII character here inflates the length the next
@@ -595,7 +695,7 @@ if [[ -n "$_existing" ]]; then
         _CE_DROPPED_SUMMARY_LEN=${#SUMMARY}
         SUMMARY="$_existing
 
-$CE_DEFER_MARK written $(date +%Y-%m-%dT%H:%M:%S) by closure-evidence-write.sh (achievedCount=${_ach}) - the note above predates the provenance marker or was hand-written, so THIS occurrence preserved it rather than superseding it. The NEXT occurrence (achievedCount > ${_ach}) MAY supersede it. Prior text is recoverable from world/.history/snapshots/aspirations.jsonl/; see g-115-7853."
+$CE_DEFER_MARK written $(date +%Y-%m-%dT%H:%M:%S) by closure-evidence-write.sh (achievedCount=${_eff_ach}) - the note above predates the provenance marker or was hand-written, so THIS occurrence preserved it rather than superseding it. The NEXT occurrence (achievedCount > ${_eff_ach}) MAY supersede it. Prior text is recoverable from world/.history/snapshots/aspirations.jsonl/; see g-115-7853."
         # Suppress the auto-mark at the bottom of this file. That token asserts
         # this script AUTHORED the note, and the note being written here is the
         # caller's preserved artifact with one line appended — stamping it would
@@ -629,7 +729,7 @@ $CE_DEFER_MARK written $(date +%Y-%m-%dT%H:%M:%S) by closure-evidence-write.sh (
         # write-refusal handler at the bottom knows THIS write is the supersede
         # (): the refusal means something different here than on the
         # note-absent write, and it needs the header to add the archive pointer.
-        _CE_SUP_HDR="[closure-evidence] SUPERSEDES a prior-occurrence note of ${#_existing} chars — recurring occurrence achievedCount=${_ach}, superseded $(date +%Y-%m-%dT%H:%M:%S). Prior text recoverable from world/.history/snapshots/aspirations.jsonl/ (all deployments), or from git history of the queue file where world/ is git-tracked (guard-3983)."
+        _CE_SUP_HDR="[closure-evidence] SUPERSEDES a prior-occurrence note of ${#_existing} chars — recurring occurrence achievedCount=${_eff_ach}, superseded $(date +%Y-%m-%dT%H:%M:%S). Prior text recoverable from world/.history/snapshots/aspirations.jsonl/ (all deployments), or from git history of the queue file where world/ is git-tracked (guard-3983)."
         _CE_SUPERSEDING=1
         SUMMARY="$_CE_SUP_HDR
 
@@ -637,16 +737,62 @@ $SUMMARY"
         # STDOUT, not stderr: this is a successful write, and guard-772 records
         # that a stderr-only notice is invisible to a backgrounded or piped
         # caller — which is exactly how the refusal below stayed unnoticed.
-        echo "$PREFIX superseding prior-occurrence outcome_note on $GOAL_ID (recurring, achievedCount=${_ach}; ${#_existing} chars superseded)"
+        echo "$PREFIX superseding prior-occurrence outcome_note on $GOAL_ID (recurring, achievedCount=${_eff_ach}; ${#_existing} chars superseded)"
     else
-        # WRITE-IF-ABSENT, NEVER CLOBBER — unchanged for one-shot goals. An agent
-        # who authored a note by hand BEFORE closing wrote the richer artifact;
-        # replacing it with a shorter summary would be a worse defect than the
-        # one being fixed. So an existing note wins and the skip is ANNOUNCED
-        # rather than silent. Idempotent by construction: a re-run finds the note
-        # it wrote and declines.
-        echo "$PREFIX outcome_note already present on $GOAL_ID (${#_existing} chars) — verify summary NOT written (never clobber). It is in the execution diary and the board." >&2
-        exit 0
+        # ONE-SHOT INTERIM-SUPERSEDE ( ask 1). A one-shot goal that was
+        # RELEASED as a partial () keeps its interim note as the record the
+        # next executor inherits; when the SAME goal later completes, that interim
+        # note would otherwise block the completion summary forever (write-if-absent,
+        # never clobber, on the premise that an existing note can only be a richer
+        # hand-written artifact — false here, because this script wrote the interim
+        # note itself at the non-terminal close).
+        #
+        # The discriminator is the marker's recorded CLOSE STATUS, not presence.
+        # The interim note carries CE_AUTO_MARK stamped at closeStatus=pending (the
+        # status the goal held when this script wrote it); the record now reads a
+        # TERMINAL status. Terminal-now vs pending-then marks the pair. A note this
+        # script wrote AT the terminal close carries closeStatus=completed and is
+        # NOT superseded (its own text is the completion summary), so a re-run of
+        # the same terminal close declines — today's idempotency preserved by the
+        # status the marker records, exactly as the goal's ask requires.
+        #
+        # A HAND-WRITTEN note carries no marker at all and stays protected: the
+        # grant below requires CE_AUTO_MARK, so an unmarked note falls through to
+        # the never-clobber arm unchanged.
+        _os_close="$(_ce_marker_close "$_existing" "$CE_AUTO_MARK")"
+        case "$_status" in
+            completed|blocked|skipped|expired|decomposed|superseded)
+                if [[ -n "$_os_close" && "$_os_close" != "$_status" ]]; then
+                    # Same shape as the recurring supersede: header names the
+                    # superseded length and the run stamp, then the interim text
+                    # is KEPT below the header (it is the measurement the interim
+                    # carried; the snapshots and git history are the deeper
+                    # recovery route, not the only one), then the new summary.
+                    _CE_SUP_HDR="[closure-evidence] SUPERSEDES the interim note of ${#_existing} chars written at closeStatus=${_os_close} — one-shot goal now closing ${_status}, superseded $(date +%Y-%m-%dT%H:%M:%S). Prior text recoverable from world/.history/snapshots/aspirations.jsonl/ (all deployments), or from git history of the queue file where world/ is git-tracked (guard-3983)."
+                    _CE_SUPERSEDING=1
+                    SUMMARY="$_CE_SUP_HDR
+
+$SUMMARY
+
+$_existing"
+                    echo "$PREFIX superseding the interim outcome_note on $GOAL_ID (one-shot, closeStatus=${_os_close} -> ${_status}; ${#_existing} chars superseded)"
+                else
+                    # Terminal close, but the note was written AT this terminal status
+                    # (a re-run) or carries no interim marker (hand-written or
+                    # pre-dating this arm): never clobber, announce the skip.
+                    echo "$PREFIX outcome_note already present on $GOAL_ID (${#_existing} chars) — verify summary NOT written (never clobber). It is in the execution diary and the board." >&2
+                    exit 0
+                fi
+                ;;
+            *)
+                # OPEN goal (pending / in-progress) or unknown status: a pre-existing
+                # note can only be the richer hand-written artifact, so the
+                # pre- rule holds unchanged. Unknown status fails CLOSED
+                # into this arm — a broken probe must never arm a supersede.
+                echo "$PREFIX outcome_note already present on $GOAL_ID (${#_existing} chars) — verify summary NOT written (never clobber). It is in the execution diary and the board." >&2
+                exit 0
+                ;;
+        esac
     fi
 fi
 
@@ -664,11 +810,13 @@ fi
 #
 # RECURRING ONLY, and the narrowing is deliberate. The discriminator exists to
 # serve the supersede branch, which only runs on recurring goals; a one-shot goal
-# takes never-clobber and needs no marker. So a one-shot note still reaches the
-# record BYTE-EXACT (a worker Body's gains only its signature, below), which is
-# a contract this suite already pins (test_writes_the_note_when_absent asserts
-# the narrative is unaltered in transit). Marking every write would have bought
-# nothing and broken that.
+# takes never-clobber and needs no marker, so its notes stay BYTE-EXACT (a worker
+# Body's gains only its signature, below) — a contract this suite pins on the
+# summary-file and metacharacter paths.  later added a one-shot
+# INTERIM stamp (below the recurring arm), but it too is NARROWED: it rides only
+# NON-TERMINAL one-shot writes, where a later terminal close needs to recognise
+# an interim note. Marking every write would have bought nothing and broken
+# those byte-exact contracts.
 # NOT on the deferral path (). `_CE_DEFER_STAMPED` means SUMMARY is
 # the CALLER'S preserved artifact with a deferral line appended, not this
 # script's own narrative. CE_AUTO_MARK asserts authorship; adding it there would
@@ -703,7 +851,30 @@ fi
 if [[ "$_rec" -eq 1 && "${_CE_DEFER_STAMPED:-0}" -eq 0 ]]; then
     SUMMARY="$SUMMARY
 
-$CE_AUTO_MARK written $(date +%Y-%m-%dT%H:%M:%S) by closure-evidence-write.sh (achievedCount=${_ach:-0}) - absence of this line on a recurring goal means a human wrote the note, so it is never superseded; see g-115-7733."
+$CE_AUTO_MARK written $(date +%Y-%m-%dT%H:%M:%S) by closure-evidence-write.sh (achievedCount=${_eff_ach:-0}) - absence of this line on a recurring goal means a human wrote the note, so it is never superseded; see g-115-7733."
+elif [[ "${_CE_DEFER_STAMPED:-0}" -eq 0 ]]; then
+    # ONE-SHOT INTERIM stamp (). The marker rides EVERY one-shot write
+    # this script makes — status known (pending/in-progress) or unknown — so the
+    # provenance is on the record when a LATER terminal close looks for it. The
+    # status recorded is the goal's status at PROBE time; an unknown status
+    # stamps closeStatus=unknown, which never arms a supersede (the one-shot
+    # arm's fail-closed default), so this is safe where it is written.
+    _os_stamp_status="${_status:-unknown}"
+    [[ "$_os_stamp_status" =~ ^[a-z-]+$ ]] || _os_stamp_status="unknown"
+    SUMMARY="$SUMMARY
+
+$CE_AUTO_MARK written $(date +%Y-%m-%dT%H:%M:%S) by closure-evidence-write.sh (achievedCount=${_ach:-0}, closeStatus=${_os_stamp_status}) - written by closure-evidence-write.sh at closeStatus=${_os_stamp_status}; a later terminal close supersedes this interim note, and this status is what a re-run of the SAME close declines on; see g-115-11614."
+fi
+
+# : the closing summary goes first and the release notes stay below it. The
+# line between them names the release blocks this summary was written over, so a release
+# appended later is not read as history.
+if [[ -n "$_CE_KEEP_BELOW" ]]; then
+    _over="$(printf '%s\n' "$_CE_KEEP_BELOW" | sed -n 's/^\[appended:\(released-[^]]*\)\].*$/\1/p' | tr '\n' ' ')"
+    SUMMARY="$SUMMARY
+[appended:closure-evidence-close-$(date +%Y%m%dT%H%M%S) ${_over% }]
+
+$_CE_KEEP_BELOW"
 fi
 
 # : STAGE instead of write when the caller lands the note on its own status
@@ -836,7 +1007,7 @@ if [[ "$_upd_rc" -eq 0 ]]; then
     # its summary went nowhere. Emitter-located defect, fixed at the emitter
     # (guard-3299).
     if [[ "${_CE_DEFER_STAMPED:-0}" -eq 1 ]]; then
-        echo "$PREFIX outcome_note on $GOAL_ID PRESERVED + stamped (${#SUMMARY} chars = prior note + $CE_DEFER_MARK). YOUR SUMMARY (${_CE_DROPPED_SUMMARY_LEN:-0} chars) WAS NOT WRITTEN -- this occurrence declined to supersede a note of unknown provenance. Re-run at the NEXT occurrence (achievedCount > ${_ach}), which may supersede; or write it yourself with aspirations-update-goal.sh if it must land now."
+        echo "$PREFIX outcome_note on $GOAL_ID PRESERVED + stamped (${#SUMMARY} chars = prior note + $CE_DEFER_MARK). YOUR SUMMARY (${_CE_DROPPED_SUMMARY_LEN:-0} chars) WAS NOT WRITTEN -- this occurrence declined to supersede a note of unknown provenance. Re-run at the NEXT occurrence (achievedCount > ${_eff_ach}), which may supersede; or write it yourself with aspirations-update-goal.sh if it must land now."
     else
         echo "$PREFIX outcome_note written to $GOAL_ID (${#SUMMARY} chars)"
     fi

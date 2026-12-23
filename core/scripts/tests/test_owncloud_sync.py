@@ -23,6 +23,7 @@ SCRIPTS = Path(__file__).resolve().parents[1]  # core/scripts
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
+pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
 import owncloud_sync as _mod  # noqa: E402 — importable module (the daemon imports it too)
 from owncloud_backend import ConflictError  # noqa: E402
 from storage_backend import FileStat  # noqa: E402
@@ -1935,6 +1936,17 @@ def test_materialize_firmware_pulls_world_scripts(tmp_path, monkeypatch):
     assert (tmp_path / "mind_api" / "state" / ".firmware-materialized").exists()
 
 
+def test_materialize_firmware_pulls_world_conventions(tmp_path, monkeypatch):
+    # : a fresh box's first session ran 17 minutes without its conventions,
+    # and load-conventions.sh says nothing about a name it cannot find on the mirror.
+    monkeypatch.setenv("RUNTIME_DIR", str(tmp_path / "rt"))
+    monkeypatch.setenv("STORAGE_BACKEND", "own-cloud")
+    be, world = _fw_backend(tmp_path, {"conventions/post-execution.md": b"# Post-Execution\n"})
+    stats = _mod.materialize_firmware(be, tmp_path)
+    assert stats["pulled"] == 1
+    assert (world / "conventions" / "post-execution.md").read_bytes() == b"# Post-Execution\n"
+
+
 def test_materialize_firmware_marker_skips_rerun_inside_window(tmp_path, monkeypatch):
     # A re-run INSIDE the recheck window is a one-stat no-op — the marker is a COST
     # throttle, so a script added to S3 seconds after the first materialization is
@@ -1978,7 +1990,7 @@ def test_materialize_firmware_rechecks_after_marker_ages_out(tmp_path, monkeypat
     #  OUTCOME 1: a box whose world/scripts mirror is stale refetches on
     # its next start. Before/after probe — the SAME local path holds the old bytes
     # before the aged-out run and the store's bytes after it.
-    # OUTCOME 2: the refresh covers world SCRIPTS specifically (asserted on
+    # OUTCOME 2: the refresh covers the firmware subtrees only (asserted on
     # materialized_roots), not continuity-tier session files.
     monkeypatch.setenv("RUNTIME_DIR", str(tmp_path / "rt"))
     monkeypatch.setenv("STORAGE_BACKEND", "own-cloud")
@@ -1998,7 +2010,7 @@ def test_materialize_firmware_rechecks_after_marker_ages_out(tmp_path, monkeypat
     assert stats["marker_age_seconds"] >= _mod._FIRMWARE_RECHECK_SECONDS
     assert local.read_bytes() == b"#!/bin/sh\nv2\n"          # AFTER — refetched
     assert (world / "scripts" / "added-while-away.sh").exists()
-    assert stats["materialized_roots"] == ["world/scripts"]   # SCRIPTS, not sessions
+    assert stats["materialized_roots"] == ["world/conventions", "world/scripts"]
 
 
 def test_materialize_firmware_recheck_on_fresh_box_pulls_nothing(tmp_path, monkeypatch):
@@ -2172,7 +2184,47 @@ def test_pull_bootstrap_pulls_world_and_meta(tmp_path, monkeypatch):
     assert (world / "program.md").exists()
     assert (meta / ".initialized").exists()
     assert (meta / "goal-selection-strategy.yaml").exists()
-    assert stats["pulled_roots"] == ["world", "meta"]
+    assert stats["pulled_roots"] == ["meta", "world"]
+
+
+def test_pull_bootstrap_leaves_big_folders_and_takes_the_marker_last(tmp_path, monkeypatch):
+    """init WAITS for this pull, so a huge archive folder is left to the daemon's sweep, and
+    the marker init's gate reads comes last: a first start cut short after two minutes had
+    pulled it first and closed the gate on a near-empty mirror (2026-12-22)."""
+    monkeypatch.setenv("RUNTIME_DIR", str(tmp_path / "rt"))
+    monkeypatch.setenv("STORAGE_BACKEND", "own-cloud")
+    monkeypatch.setattr(_mod, "_BOOTSTRAP_FOLDER_MAX", 2)
+    be, world, meta = _bootstrap_backend(tmp_path, world_files={
+        ".initialized": b"", "program.md": b"x", "conventions/a.md": b"a",
+        "audit-reports/1.md": b"1", "audit-reports/2.md": b"2", "audit-reports/3.md": b"3"})
+    stats = _mod.pull_bootstrap(be, only_root="world")
+    assert stats["pulled_files"] == ["world/program.md", "world/conventions/a.md",
+                                     "world/.initialized"]
+    assert stats["left_to_sweep"] == {"world/audit-reports": 3} and stats["errors"] == 0
+    # what it left is the sweep's: the daemon's pull brings it
+    assert _mod.pull_sweep(be)["pulled"] == 3 and (world / "audit-reports" / "3.md").exists()
+
+
+def test_pull_bootstrap_with_an_error_leaves_the_gate_open(tmp_path, monkeypatch):
+    """init refuses to go on when the pull reports an error, and says the gate stays open until
+    one clean pull. That holds only while the marker is not local."""
+    monkeypatch.setenv("RUNTIME_DIR", str(tmp_path / "rt"))
+    monkeypatch.setenv("STORAGE_BACKEND", "own-cloud")
+    be, world, meta = _bootstrap_backend(tmp_path, world_files={
+        ".initialized": b"", "conventions/a.md": b"a", "conventions/b.md": b"b"})
+    whole = be.refresh
+
+    def cut(path):
+        if Path(path).name == "a.md":
+            raise OSError("connection lost")
+        whole(path)
+    monkeypatch.setattr(be, "refresh", cut)
+    stats = _mod.pull_bootstrap(be, only_root="world")
+    assert stats["errors"] == 1 and (world / "conventions" / "b.md").exists()
+    assert not (world / ".initialized").exists()
+    monkeypatch.setattr(be, "refresh", whole)
+    assert _mod.pull_bootstrap(be, only_root="world")["errors"] == 0
+    assert (world / "conventions" / "a.md").exists() and (world / ".initialized").exists()
 
 
 def test_pull_bootstrap_only_root_limits_scope(tmp_path, monkeypatch):
@@ -2479,6 +2531,58 @@ def test_pull_sweep_in_sync_prefilter_skips_head(tmp_path, monkeypatch):
     assert stats["pulled"] == 0
     assert calls["stat"] == 0, "in-sync pre-filter must avoid per-file HEADs"
     assert stats["in_sync"] == stats["scanned"] > 0
+
+
+def test_pull_sweep_takes_meta_and_small_folders_first(tmp_path, monkeypatch):
+    """In listing order a new box pulled audit-reports/ (202,987 files) before conventions/ and
+    meta/, so it ran for hours without the files its agents read (2026-12-22)."""
+    monkeypatch.setenv("RUNTIME_DIR", str(tmp_path / "rt"))
+    monkeypatch.setenv("STORAGE_BACKEND", "own-cloud")
+    be, world, meta = _bootstrap_backend(
+        tmp_path,
+        world_files={"audit-reports/1.md": b"1", "audit-reports/2.md": b"2",
+                     "audit-reports/3.md": b"3", "conventions/a.md": b"a",
+                     "knowledge/k1.md": b"k", "knowledge/k2.md": b"kk", "program.md": b"p"},
+        meta_files={"meta.yaml": b"m"})
+    stats = _mod.pull_sweep(be)
+    assert stats["pulled_files"] == [
+        "meta/meta.yaml", "world/program.md", "world/conventions/a.md",
+        "world/knowledge/k1.md", "world/knowledge/k2.md",
+        "world/audit-reports/1.md", "world/audit-reports/2.md", "world/audit-reports/3.md"]
+    assert stats["left_to_sweep"] == {}, "the daemon's sweep leaves nothing out"
+
+
+def test_pull_sweep_stops_at_its_time_limit_and_the_next_pass_goes_on(tmp_path, monkeypatch):
+    """The daemon's pull shares a thread with its push: behind one box's first pull nothing was
+    pushed for 2 h 17 min (2026-12-22). A pass that runs out of time says so and is not a full
+    pull, so it writes no verdict for the box; the next one fetches the rest."""
+    monkeypatch.setenv("RUNTIME_DIR", str(tmp_path / "rt"))
+    monkeypatch.setenv("STORAGE_BACKEND", "own-cloud")
+    be, world, meta = _bootstrap_backend(
+        tmp_path, world_files={f"audit-reports/{i}.md": b"x" for i in range(5)})
+    real, fetch = _mod.time, be.refresh
+
+    class _Clock:
+        now = 0.0
+
+        def __getattr__(self, name):
+            return getattr(real, name)
+
+        def monotonic(self):
+            return self.now
+    clock = _Clock()
+
+    def slow(path):
+        clock.now += 10
+        fetch(path)
+    monkeypatch.setattr(_mod, "time", clock)
+    monkeypatch.setattr(be, "refresh", slow)
+    first = _mod.pull_sweep(be, budget_s=25)
+    assert first["stopped_early"] and first["pulled"] == 3
+    assert not _mod._pull_errors_path().exists()
+    second = _mod.pull_sweep(be, budget_s=25)
+    assert not second["stopped_early"] and second["pulled"] == 2 and second["in_sync"] == 3
+    assert _mod._pull_errors_path().exists()
 
 
 class _IsolatedFakeBackend(FakeBackend):

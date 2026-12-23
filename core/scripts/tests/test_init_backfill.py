@@ -144,8 +144,6 @@ WORLD_GUARDED_TARGETS = [
     '$WORLD/pattern-signatures.jsonl',
     '$WORLD/pipeline-meta.json',
     '$WORLD/sources.yaml',
-    '$WORLD/knowledge/beliefs.yaml',
-    '$WORLD/knowledge/transitions.yaml',
     '$WORLD/knowledge/patterns/_index.yaml',
     '$WORLD/knowledge/strategies/_index.yaml',
     '$WORLD/knowledge/tree/execution.md',

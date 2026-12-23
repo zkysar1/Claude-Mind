@@ -18,6 +18,8 @@ NOT served on the daemon path (fall through to fallback python):
     --decompose-candidates
     --redistribute-candidates
     --distill-candidates
+    --shrink-candidates
+    --maintain-plan
     --active-content       (reads node .md files; subprocess-bound)
     --find                 (use /v1/tree/find-node instead)
 
@@ -81,8 +83,11 @@ def read(ctx) -> "Response":  # type: ignore[name-defined]
         out = apply_defaults(node)
         # What the level rests on: computed on every read, never stored
         # (). MIRROR of core/scripts/tree.py cmd_read.
-        from tree_match import level_basis
-        out["level_basis"] = level_basis(node)
+        # : fed= is the registry answer — a node whose accuracy
+        # figures no category feeds any more reads unattributed.
+        from tree_match import level_basis, registry_fed_nodes
+        out["level_basis"] = level_basis(node, key=key,
+                                         fed=registry_fed_nodes(ctx.paths.world, tree.get("nodes", {})))
         out["key"] = key
         return json_response_pretty(out)
 
@@ -108,10 +113,22 @@ def read(ctx) -> "Response":  # type: ignore[name-defined]
             result = get_children(tree, key)
         except SystemExit:
             return Response.error(404, "node_not_found", f"Node {key} not found")
+        # : every listed node carries the same level-basis label the
+        # --node read prints, computed at read time, never stored.
+        # : fed= is the registry answer (one read for the whole listing).
+        from tree_match import level_basis, registry_fed_nodes
+        fed = registry_fed_nodes(ctx.paths.world, tree.get("nodes", {}))
+        for child in result:
+            child["level_basis"] = level_basis(child, key=child.get("key"), fed=fed)
         return json_response_pretty(result)
 
     if flag(q, "leaves"):
-        return json_response_pretty(get_all_leaves(tree))
+        result = get_all_leaves(tree)
+        from tree_match import level_basis, registry_fed_nodes
+        fed = registry_fed_nodes(ctx.paths.world, tree.get("nodes", {}))
+        for leaf in result:
+            leaf["level_basis"] = level_basis(leaf, key=leaf.get("key"), fed=fed)
+        return json_response_pretty(result)
 
     key = q.get("leaves_under")
     if key:
@@ -119,6 +136,10 @@ def read(ctx) -> "Response":  # type: ignore[name-defined]
             result = get_leaves_under(tree, key)
         except SystemExit:
             return Response.error(404, "node_not_found", f"Node {key} not found")
+        from tree_match import level_basis, registry_fed_nodes
+        fed = registry_fed_nodes(ctx.paths.world, tree.get("nodes", {}))
+        for leaf in result:
+            leaf["level_basis"] = level_basis(leaf, key=leaf.get("key"), fed=fed)
         return json_response_pretty(result)
 
     if flag(q, "stats"):
@@ -137,8 +158,10 @@ def read(ctx) -> "Response":  # type: ignore[name-defined]
         except SystemExit:
             return Response.error(404, "node_not_found",
                                   f"Parent {parent_key} not found")
+        # The root has no file of its own (file: null); its children sit in the tree directory.
+        parent_file = parent_node.get("file") or ("world/knowledge/tree" if parent_key == "root" else "")
         return Response.text(
-            compute_child_path(parent_node.get("file", ""), slug),
+            compute_child_path(parent_file, slug),
             content_type="text/plain",
         )
 

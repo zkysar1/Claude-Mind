@@ -24,3 +24,14 @@ jobs:
     interval_minutes: 30
     timeout_s: 900
     enabled: false
+
+  # The per-box lane of the cold snapshot (): a tar of the machine-local files of the agents THIS box runs.
+  # iteration-close.sh runs it at the reducer's close; a worker box has no close, so this job is its scheduler. The tick
+  # claims per box and keeps its own 24 h cadence, so the short interval costs one read of this box's marker, and a box
+  # that runs no agent records nothing-to-archive. It ships off so a world chooses where it runs.
+  - name: cold-snapshot-local-lane
+    script: cold-snapshot-tick.py
+    args: [--tick, --lane, local]
+    interval_minutes: 60
+    timeout_s: 300
+    enabled: false

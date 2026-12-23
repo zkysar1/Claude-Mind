@@ -32,7 +32,7 @@ def _row(path, op="delete", ts="2026-10-23T00:00:00", successor=None, **extra):
     row = {"id": f"{op[:3]}-x-{path[-8:]}", "ts": ts, "op": op, "path": path,
            "md5": "d41d8cd98f00b204e9800998ecf8427e", "reason": "reorg a under b",
            "goal": "g-1-1", "by": "alpha@box", "successor": successor,
-           "archive": {"locator": "s3://test-bucket/ayoai-mind/graveyard/world-deletions/x/" + path,
+           "archive": {"locator": "s3://test-bucket/acme-mind/graveyard/world-deletions/x/" + path,
                        "md5": "d41d8cd98f00b204e9800998ecf8427e", "bytes": 0}}
     row.update(extra)
     return row
@@ -61,7 +61,7 @@ def test_a_deleted_path_names_its_delete_and_a_successor_that_is_here(world):
     assert note.startswith(f"DELETED ON PURPOSE: world/{OLD} was deleted as del-x-")
     assert "reorg a under b; goal g-1-1" in note
     assert f"Its content lives on at world/{NEW}: use that path." in note
-    assert "s3://test-bucket/ayoai-mind/graveyard/world-deletions/x/" in note
+    assert "s3://test-bucket/acme-mind/graveyard/world-deletions/x/" in note
     assert f"--restore {OLD} --from-archive" in note
     assert "is stale: do not cite it" in note
     # control: the same record says nothing about a path it does not name

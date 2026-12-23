@@ -146,3 +146,128 @@ def test_an_already_completed_goal_is_not_asked_again(monkeypatch):
             except _rt.RtError:
                 pass  # whatever the handler says about a re-close, it is not this rule
     assert seen == [], "a goal that is already completed has no close left to gate"
+
+
+# ---------------------------------------------------------------------------
+# M5g — the gate runs BEFORE the lock ()
+# ---------------------------------------------------------------------------
+
+def test_the_gate_runs_before_the_lock(monkeypatch):
+    """M5g: the mutation moves the gate evaluation under the goal-store lock.
+    The real code runs the gate BEFORE ``file_locks.locked(live_path)`` so a
+    slow git scan does not hold the lock. This test pins the ordering: the
+    gate is called while the lock is NOT held.
+
+    The mutant moves the call inside the lock, so ``_lock_held`` would be True
+    when the gate fires, and this test fails.
+    """
+    _lock_held: list[bool] = []
+    orig_locked = AW.file_locks.locked
+
+    def _spy_locked(path):
+        ctx = orig_locked(path)
+        real_enter = ctx.__enter__
+
+        def _recording_enter(*a, **kw):
+            _lock_held.append(True)
+            return real_enter(*a, **kw)
+
+        real_exit = ctx.__exit__
+
+        def _recording_exit(*a, **kw):
+            _lock_held.pop()
+            return real_exit(*a, **kw)
+
+        ctx.__enter__ = _recording_enter
+        ctx.__exit__ = _recording_exit
+        return ctx
+
+    def _gate_spy(*a, **k):
+        _lock_held.append(False if not _lock_held else _lock_held[-1])
+        return {"own_stranded_repos": []}
+
+    monkeypatch.setattr(AW.file_locks, "locked", _spy_locked)
+    monkeypatch.setattr(AW, "_uncommitted_work_eval", _gate_spy)
+    with tempfile.TemporaryDirectory() as tmpd:
+        world = _seed_world(Path(tmpd))
+        with DaemonFixture(world):
+            _rt.aspirations_complete_by(GOAL_ID, source="world", agent_name="alpha")
+    # The gate must have been called while the lock was NOT held (False).
+    assert _lock_held and _lock_held[-1] is False, (
+        "the gate ran inside the lock — M5g mutant would pass here")
+
+
+# ---------------------------------------------------------------------------
+# M6c — wrapper header name consistency ()
+# ---------------------------------------------------------------------------
+
+def test_wrapper_header_name_matches_daemon_expectation():
+    """M6c: the shell wrapper sends the override header as
+    ``X-Mind-Override-Uncommitted``. The daemon reads the same name in
+    ``complete_by``. A misspelling in the wrapper (e.g. ``Unc0mmitted``)
+    would silently drop the override, and the gate would refuse even when
+    the caller said who lands the commits.
+
+    This test reads both files and asserts the header name is consistent.
+    """
+    wrapper = SCRIPT_DIR.parent / "aspirations-complete-by.sh"
+    daemon = Path(AW.__file__)  # the module the daemon actually loaded
+    expected = "X-Mind-Override-Uncommitted"
+    wrapper_text = wrapper.read_text(encoding="utf-8")
+    daemon_text = daemon.read_text(encoding="utf-8")
+    # The wrapper must send the correct header name.
+    assert f'"{expected}: ' in wrapper_text or f"'{expected}: " in wrapper_text, (
+        f"wrapper does not send {expected}")
+    # The daemon must read the correct header name.
+    assert expected in daemon_text, (
+        f"daemon does not read {expected}")
+
+
+# ---------------------------------------------------------------------------
+# Real-gate test — no _stub (outcome 2 of )
+# ---------------------------------------------------------------------------
+
+def test_complete_by_with_real_gate_refuses_stranded_commit(monkeypatch):
+    """Outcome 2: at least one complete-by test runs the real gate without
+    the _stub stand-in. This test monkeypatches ``get_stranded_repos`` (a
+    lower-level function the real ``evaluate`` calls) to return a stranded
+    repo, but does NOT replace ``_uncommitted_work_eval`` itself. The real
+    gate code path runs end-to-end: ``complete_by`` → ``_uncommitted_work_eval``
+    → ``evaluate`` → ``get_stranded_repos`` (mocked) → refusal.
+    """
+    from gates import uncommitted_work as gate_mod
+
+    # Full shape get_stranded_repos returns per finding — evaluate reads every
+    # one of these keys on each entry (KeyError on a missing one crashes the
+    # close with a 500, which is not the refusal under test).
+    stranded = [{"repo": str(PROJECT_ROOT), "branch": "main",
+                 "default_ref": "main",
+                 "stranded_commits": ["abc1234def5678"],
+                 "stranded_attributed_commits": ["abc1234def5678"],
+                 "dirty_tracked": [], "stale_stranded_commits": [],
+                 "stale_dirty_tracked": [], "unattributed_unmerged": [],
+                 "content_free_stranded_commits": [],
+                 "landed_stranded_commits": [], "landed_via": {}}]
+
+    def _fake_stranded(roots, *, goal_id="", world_dir=None, budget_s=None,
+                       report=None, sids=None, edit_log=None, since_ts=None,
+                       left_here=None):
+        return stranded
+
+    def _fake_get_undelivered(repo_path):
+        return []
+
+    monkeypatch.setattr(gate_mod, "get_stranded_repos", _fake_stranded)
+    monkeypatch.setattr(gate_mod, "get_undelivered_framework_files",
+                        _fake_get_undelivered)
+
+    with tempfile.TemporaryDirectory() as tmpd:
+        world = _seed_world(Path(tmpd))
+        with DaemonFixture(world):
+            with pytest.raises(_rt.RtError) as exc:
+                _rt.aspirations_complete_by(GOAL_ID, source="world",
+                                            agent_name="alpha")
+        g = _read_goal(world)
+    assert exc.value.status == 400
+    assert GOAL_ID in (exc.value.body or "")
+    assert g["status"] == "in-progress", "a refused close must not complete the goal"

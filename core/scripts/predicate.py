@@ -29,6 +29,7 @@ import contextlib
 import fnmatch
 import functools
 import glob
+import importlib.util
 import json
 import os
 import shlex
@@ -1453,7 +1454,20 @@ def _eval_vcs_commits_since(p: dict) -> PredicateResult:
 
 def _session_cache_path(filename: str) -> Optional[Path]:
     """Per-agent session cache file. None when no agent bound (the predicate
-    still evaluates live — just uncached)."""
+    still evaluates live — just uncached).
+
+    g-115-15747: under an explicit probe (`MIND_GOAL_SELECTOR_PROBE=1`) this
+    returns None for ANY bound agent, not just an unbound one. Both predicate
+    caches — command-result-cache.json (the `_eval_command_succeeds` memo) and
+    pr-merge-state-cache.json (`_pr_cache_path`) — resolve their path through
+    this one function, so returning None here suppresses every cache WRITE and
+    its READ in one place: a probe always evaluates live and never mutates the
+    probed agent's session. Without this, a fleet-vantage probe of a resident
+    agent populated its command-result cache as a side effect of measuring it
+    (the cache was never guarded; only the four session-write sites were).
+    """
+    if os.environ.get("MIND_GOAL_SELECTOR_PROBE") == "1":
+        return None
     agent = os.environ.get("MIND_AGENT", "").strip()
     if not agent:
         return None
@@ -1755,6 +1769,67 @@ def _eval_pr_ready(p: dict) -> PredicateResult:
     return _verdict(state, is_draft, "probe")
 
 
+def _close_review_queue():
+    """close-review-queue.py, loaded once by path (hyphenated name), the way the selector
+    and the drain load it; it owns `answers` and loads the gate that reads verdicts."""
+    crq = sys.modules.get("close_review_queue")
+    if crq is None:
+        spec = importlib.util.spec_from_file_location(
+            "close_review_queue", Path(__file__).resolve().parent / "close-review-queue.py")
+        crq = importlib.util.module_from_spec(spec)
+        sys.modules["close_review_queue"] = crq
+        try:
+            spec.loader.exec_module(crq)
+        except BaseException:
+            sys.modules.pop("close_review_queue", None)
+            raise
+    return crq
+
+
+def _eval_review_verdict(p: dict) -> PredicateResult:
+    """A wait for a close-review verdict on `goal_id` ().
+
+    Passes once that goal's CURRENT verdict was written at or after `since`, APPROVE and
+    REJECT alike: an APPROVE lets the close through, and a REJECT has to return the goal
+    for rework. A hand-written script that opened only on an APPROVE held rejected goals
+    out of every walk for hours. The ledger is read from the store of record, because a
+    reviewer on another box wrote it and this box's mirror may not hold it yet."""
+    pid = p.get("id")
+    goal_id = str(p.get("goal_id") or "").strip()
+    if not goal_id:
+        return _unevaluable("review_verdict", pid, reason="missing required field: goal_id")
+    since = p.get("since") or p.get("stored_at")
+    queue = _close_review_queue()
+    gate = queue._gate()
+    path = gate.verdict_path(goal_id)
+    seen = {"goal_id": goal_id, "since": since, "verdict": None}
+
+    def _held(reason, **extra):
+        return PredicateResult(passed=False, type="review_verdict", predicate_id=pid,
+                               observed_value={**seen, **extra}, reason=reason)
+
+    if path is None:
+        return _held("no world directory to read a verdict from")
+    try:
+        from storage_backend import get_backend
+        current = gate.newest_verdict(
+            json.loads(get_backend().read_authoritative_bytes(path).decode("utf-8")))
+    except FileNotFoundError:
+        current = None
+    except Exception as e:
+        # A ledger this box cannot read is a transient world, so the predicate stays
+        # evaluable; the error rides observed_value, never the reason (guard-3296).
+        return _held("verdict ledger unreadable", error=f"{type(e).__name__}: {e}")
+    if not isinstance(current, dict):
+        return _held("no close-review verdict on file yet")
+    seen.update({k: current.get(k) for k in ("verdict", "reviewed_at", "reviewer")})
+    who = f"{current.get('verdict')} by {current.get('reviewer')} at {current.get('reviewed_at')}"
+    if not queue.answers(current, since):
+        return _held(f"newest verdict {who} does not answer a wait since {since}")
+    return PredicateResult(passed=True, type="review_verdict", predicate_id=pid,
+                           observed_value=seen, reason=f"ok: {who} answers the wait since {since}")
+
+
 def _eval_not_machine_checkable(p: dict) -> PredicateResult:
     """An author's explicit 'this needs a human/LLM to judge' ().
 
@@ -1789,6 +1864,7 @@ PREDICATE_TYPES: Dict[str, Callable[[dict], PredicateResult]] = {
     "pr_merged":            _eval_pr_merged,
     "pr_ready":             _eval_pr_ready,
     "host_is":              _eval_host_is,
+    "review_verdict":       _eval_review_verdict,
     "not_machine_checkable": _eval_not_machine_checkable,
 }
 

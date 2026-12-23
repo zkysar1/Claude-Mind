@@ -27,7 +27,8 @@ LEFT TO THE BASE PICK, and why (the tripwire at the end names each):
   - creation: _add_goal_once and the aspiration add route set blocked_since on a goal
     that no peer holds yet, so no peer copy carries a stamp to lose to.
     aspirations-file-goalset.py build_body is that route's client: the body of a goal that
-    does not exist yet. booked_run.py _goal builds such a body too.
+    does not exist yet. booked_run.py _goal and primitive-goal-file.py build_goal build such
+    bodies too.
   - the terminal normalizers null blocked_since (and blocked_by, in the daemon's
     per-aspiration twin) on a goal that is already terminal. No reader consumes those two
     fields on a terminal goal, and the next write renormalizes whatever a merge hands back.
@@ -755,6 +756,18 @@ LEFT_TO_THE_BASE_PICK = {
     ("core/scripts/booked_run.py", "_goal"):
         "creation: builds the body of a booked run's add-goal call for a goal that does not "
         "exist yet, its blocked_by naming the run's open skill-check goals; same reason",
+    ("core/scripts/primitive-goal-file.py", "build_goal"):
+        "creation: builds the body of a cognitive-primitive goal that does not exist yet, "
+        "with an empty blocked_by, for aspirations-add-goal.sh; same reason",
+    ("core/scripts/decompose-stamp.py", "stamp"):
+        "creation: stamps the bodies of sub-goals that do not exist yet and prints them; the "
+        "decompose skill files them through the add route, left above",
+    ("core/scripts/hypothesis-form.py", "build"):
+        "creation: builds the body of a hypothesis's resolve goal, filed through "
+        "aspirations-add-goal.sh; same reason",
+    ("core/scripts/groom-candidates.py", "apply"):
+        "not a direct writer: names blocked_by as an argument of aspirations-update-goal.sh, "
+        "whose route (update_goal, pinned below) stamps it",
     ("core/scripts/dependency-cycle-check.py", "_build_edge_kinds"):
         "not a goal writer: a detective-only cycle report that uses the field name as an edge label",
     ("core/scripts/dependency-cycle-check.py", "main"):

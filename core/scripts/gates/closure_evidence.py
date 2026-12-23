@@ -81,6 +81,7 @@ claim rests on, or whose note names no host. See its section at the end.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -99,6 +100,12 @@ ROW_RE = re.compile(
     r"(?:[ \t]*[:\u2014\u2013]|[ \t]+-[ \t])[ \t]*(.*)$",
     re.IGNORECASE)
 STATUS_RE = re.compile(r"^(NOT[ \t-]+MET|UNMET|MET)\b", re.IGNORECASE)
+# A row in the MIDDLE of a line (): the space before "OUTCOME 2: MET —".
+# Only the plain written form that starts a sentence: capitals, a colon, and a
+# separator after the status. Prose that names a row has a word in one of those
+# places ("append OUTCOME 2: MET row citing ..."), and must never count as one.
+INLINE_ROW_RE = re.compile(
+    r"(?<=[.;!?])[ \t]+(?=OUTCOME[ \t]+(\d+):[ \t]+(?:NOT[ \t]+)?MET[ \t]*[-\u2013\u2014:.(])")
 DEFERRED_RE = re.compile(r"\bdeferred\s+to\b[^\n]*?\bg-\d{1,4}-\d+\b", re.IGNORECASE)
 AGENT_LEG_RE = re.compile(r"\bagent-leg-complete\b", re.IGNORECASE)
 # "OUTCOME 4 (corrected): ...". Matched only in the header, before the
@@ -156,6 +163,14 @@ APPROX_INTERVAL_RE = re.compile(
     r"\s*\d+(?:\.\d+)?\s*" + _UNIT + r"\b", re.IGNORECASE)
 ISO_TS_RE = re.compile(
     r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?")
+# : the audit's `internal` contradiction kind — a closing note that says the
+# outcome is NOT MET / NOT DONE / NOT PROVEN somewhere while a row is headed MET. Measured
+# over the audit's 817 rows: catches 19.7% of contradicted rows but fires on 23.2% of
+# supported ones (a note that honestly reports a partial sub-clause), so this is an
+# ADVISORY that surfaces the conflict, never a refusal (world/audit-reports/).
+NEG_CUE_RE = re.compile(
+    r"\b(?:remain[s]?|still)\s+NOT\s+MET\b|NOT\s+MET\s+as\s+of\b|"
+    r"NOT\s+(?:DONE|PROVEN|ESTABLISHED|CHECKED|VERIFIED)\b", re.IGNORECASE)
 CLOCK_TS_RE = re.compile(r"(?<![\d:])\d{1,2}:\d{2}:\d{2}(?:\.\d+)?Z?(?![\d:])")
 EPOCH_TS_RE = re.compile(r"(?<![\w.])1\d{9}(?:\d{3})?(?:\.\d+)?(?!\w)")
 
@@ -280,41 +295,79 @@ def _ends_row(line: str) -> bool:
             or (line.startswith("[appended:") and line.rstrip().endswith("]")))
 
 
+def _in_quotes(before: str) -> bool:
+    """Whether the text that ends here has a double quote or a backtick still open."""
+    return bool(before.count('"') % 2 or before.count("`") % 2
+                or before.rfind("\u201c") > before.rfind("\u201d"))
+
+
+def _row_lines(note: str) -> List[str]:
+    """The note's lines, each row that stands in the middle of a line put on its own.
+
+    Measured 2026-12-22 (g-386-07): a closure note held its two rows on ONE line, so
+    the gate read the first, said the second outcome had no row, and refused six
+    closes. Only an outcome with no header at a line start is looked for inside a
+    line, so a table that is already complete reads as it always did. A quoted row
+    is a quotation: neither the line nor the note may have a quote open there."""
+    lines = (note or "").splitlines()
+    have = {m.group(1) for m in map(ROW_RE.match, lines) if m}
+    out: List[str] = []
+    for i, line in enumerate(lines):
+        start = 0
+        for m in INLINE_ROW_RE.finditer(line):
+            before = line[:m.start()]
+            if (m.group(1) in have or _in_quotes(before)
+                    or _in_quotes("\n".join(lines[:i] + [before]))):
+                continue
+            out.append(line[start:m.start()])
+            start = m.end()
+        out.append(line[start:])
+    return out
+
+
 def parse_rows(note: str) -> Dict[str, list]:
-    """Split a note into outcome rows. A row runs from its header to the next
-    header or the first line that _ends_row(). `malformed` holds headers whose
+    """Split a note into outcome rows (the lines are _row_lines'). A row runs from its
+    header to the next header or the first line that _ends_row(). `malformed` holds headers whose
     status is neither MET nor NOT MET: a PASS or a DONE must not slip past as a
     row this gate silently declines to check (sig-40, the weaker-predicate trap).
 
     A corrected row that comes LAST for its outcome supersedes every earlier
     entry for that outcome, malformed ones included. Those move to `superseded`,
-    so every reader of `rows` sees the table as corrected (g-375-162)."""
+    so every reader of `rows` sees the table as corrected (g-375-162). So does a
+    released pass's row, for an outcome the closing summary written above its
+    block states itself (g-378-19617, _released_history_lines)."""
     rows: List[dict] = []
     malformed: List[dict] = []
     order: List[dict] = []
     cur: Optional[dict] = None
-    for line in (note or "").splitlines():
+    lines = _row_lines(note)
+    released = _released_history_lines(lines)
+    for i, line in enumerate(lines):
         m = ROW_RE.match(line)
         if m:
             rest = m.group(2).lstrip("*_ \t:\u2014\u2013-")
             sm = STATUS_RE.match(rest)
             if not sm:
-                malformed.append({"n": int(m.group(1)), "header": line.strip()[:160]})
+                malformed.append({"n": int(m.group(1)), "header": line.strip()[:160],
+                                  "released": i in released})
                 order.append(malformed[-1])
                 cur = None
                 continue
             status = "MET" if sm.group(1).upper() == "MET" else "NOT MET"
             cur = {"n": int(m.group(1)), "status": status,
                    "corrected": bool(CORRECTED_RE.search(line[:m.start(2)])),
-                   "header": line.strip(), "text": rest[sm.end():]}
+                   "header": line.strip(), "text": rest[sm.end():], "released": i in released}
             rows.append(cur)
             order.append(cur)
         elif _ends_row(line):
             cur = None
         elif cur is not None:
             cur["text"] += "\n" + line
-    last = {e["n"]: e for e in order}
-    superseded = [e for e in order if last[e["n"]] is not e and last[e["n"]].get("corrected")]
+    restated = {e["n"] for e in order if not e["released"]}
+    history = {id(e) for e in order if e["released"] and e["n"] in restated}
+    last = {e["n"]: e for e in order if id(e) not in history}
+    superseded = [e for e in order if id(e) in history
+                  or (last[e["n"]] is not e and last[e["n"]].get("corrected"))]
     gone = {id(e) for e in superseded}
     return {"rows": [r for r in rows if id(r) not in gone],
             "malformed": [m for m in malformed if id(m) not in gone],
@@ -367,7 +420,7 @@ def _open_claim_re(goal_id: str) -> "re.Pattern[str]":
 def _drop_superseded(note: str) -> str:
     """The note without the rows a later corrected row supersedes, found by the
     walk parse_rows makes, so the two readers agree on which rows stand."""
-    lines = (note or "").splitlines()
+    lines = _row_lines(note)
     entries: List[dict] = []
     cur: Optional[dict] = None
     for i, line in enumerate(lines):
@@ -391,6 +444,61 @@ def _drop_superseded(note: str) -> str:
 #: The marker iteration-close's released path (_verify_released, ) puts on
 #: the summary it appends to outcome_note: "[appended:released-<sha1[:12]>]".
 RELEASE_SENTINEL = "[appended:released-"
+
+#: The line closure-evidence-write.sh puts under a closing summary that it writes above
+#: release notes (). The words after the timestamp are the release markers it
+#: was written over, so a release appended later is not history:
+#: "[appended:closure-evidence-close-<ts> released-<a> released-<b>]".
+CLOSING_SENTINEL = "[appended:closure-evidence-close-"
+
+
+def _released_history_lines(lines: List[str]) -> set:
+    """Line indices of the release blocks that a closing summary was written over."""
+    over = {w for ln in lines if ln.startswith(CLOSING_SENTINEL) and ln.rstrip().endswith("]")
+            for w in ln.rstrip()[:-1].split()[1:]}
+    out: set = set()
+    start = 0
+    for i, ln in enumerate(lines):
+        if ln.startswith("[appended:") and ln.rstrip().endswith("]"):
+            if ln.rstrip()[len("[appended:"):-1] in over:
+                out.update(range(start, i + 1))
+            start = i + 1
+    return out
+
+
+def release_only_note(note: str) -> bool:
+    """True when every block of the note is a released pass's summary ():
+    nobody has written a closing summary or anything else beside them.
+
+    A block ends at its sentinel line but starts only where the last one ended, so
+    text written with no sentinel of its own (a whole-field write, then a release)
+    reads as part of the release block below it. The released path's marker is the
+    sha1 of the summary it appended (iteration-close _verify_released), so each
+    block must hash to its own marker. A block that does not is not a release
+    summary alone, and the note stays under never-clobber."""
+    block: List[str] = []
+    found = False
+    for line in (note or "").split("\n"):
+        if not (line.startswith("[appended:") and line.rstrip().endswith("]")):
+            block.append(line)
+            continue
+        if not (line.startswith(RELEASE_SENTINEL)
+                and _hashes_to(block, line.rstrip()[len(RELEASE_SENTINEL):-1])):
+            return False
+        block, found = [], True
+    return found and not "\n".join(block).strip()
+
+
+def _hashes_to(block: List[str], marker: str) -> bool:
+    """Whether the block is exactly the summary the released path hashed into
+    `marker`. The stored block may end in the Body's signature line, which the
+    hash predates."""
+    body = "\n".join(block).strip("\n")
+    forms = [body]
+    head, _, tail = body.rpartition("\n")
+    if tail.startswith(SIGNATURE_PREFIX):
+        forms.append(head.rstrip("\n"))
+    return any(hashlib.sha1(f.encode("utf-8")).hexdigest()[:12] == marker for f in forms)
 
 
 def _drop_release_blocks(note: str) -> str:
@@ -806,6 +914,16 @@ def evaluate(goal: dict, note: str, *,
             row_problems += p_probs
             warnings += [f"OUTCOME {i}: {w}" for w in p_warns]
             warnings += [f"OUTCOME {i}: {w}" for w in _check_quoted_values(body, roots, probe, cache)]
+            #  advisory: a MET row whose closing note says the outcome is
+            # NOT MET / NOT DONE / NOT PROVEN elsewhere is an `internal` contradiction
+            # the audit measured (8 of 80). Surface it; never refuse (FP 23.2% > catch).
+            neg_cues = [m.group(0) for m in NEG_CUE_RE.finditer(note)]
+            if neg_cues:
+                warnings.append(
+                    f"OUTCOME {i}: the closing note also says {neg_cues[0]!r} elsewhere — "
+                    f"if that refers to THIS outcome the row and the note disagree (the "
+                    f"audit's `internal` kind). Split the outcome into its clauses and "
+                    f"confirm each is met (rb-13318); an honest partial sub-clause is fine.")
             bound = TIME_BOUND_RE.search(text)
             approx = APPROX_INTERVAL_RE.search(body)
             if bound or approx:

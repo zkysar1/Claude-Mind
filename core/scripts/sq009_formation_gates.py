@@ -29,11 +29,16 @@ a confidence level; the input averages across levels, and the two coincide only
 if accuracy is flat across bands, which it is not. This tool emits
 `cap_basis: "aggregate"` and a `caveat` string so the defect is visible at the
 point of use rather than silently inherited. Tracked at g-115-4715.
+
+CLAIM-SHAPE LANE (g-378-18246): with `--claim` the output also carries a `shape`
+block. A claim that reads "change X will move metric or behaviour Y" (guard-900) is
+held to 0.5 until `--decisive-check` names the cheap check of its decisive risk.
 """
 from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 from collections import Counter
@@ -62,6 +67,34 @@ CAVEAT = (
     "AT a level. The two coincide only if accuracy is flat across bands, which "
     "it is not. Do not read this as a per-band ceiling (g-115-4715)."
 )
+
+# Claim-shape lane (). The band cap above averages over every claim; one claim
+# SHAPE can carry its own ceiling (guard-2029). This lane is guard-900's
+# intervention-to-metric shape. Measured 2026-12-22 on 2,610 resolved and archived records
+# (): the predicate matches 10.5%, 6 of 45 held-out matches were not the shape
+# (13% false positive), and matched records came true 61.2% of the time against 60.4%
+# overall (10,000-draw size-matched permutation, exceedance 0.87). So the posture is
+# ADVISE (): the 0.5 ceiling holds only until the filer names a cheap check of
+# the decisive risk, and no write is ever refused.
+SHAPE_NAME = "intervention-to-metric"
+SHAPE_GUARD = "guard-900"
+SHAPE_CAP = 0.5
+MIN_CHECK_CHARS = 10
+
+# The measured predicate (). The figures above describe this exact pattern:
+# re-measure with /measure-predicate-fp before changing it.
+_EVENT = r"(?:lands?|landed|merge[ds]?|merging|deploy(?:s|ed)?|ship(?:s|ped)?|goes live|is live|reaches? (?:prod(?:uction)?|main|dev)|is published|publishes|is applied|is fixed|fixed|PR ?#?\d+|(?:commit )?\b(?=[0-9a-f]*\d)[0-9a-f]{7,40}\b)"
+_ANTE = r"\b(?:after|once|when|with)\b[^.;]{0,100}?" + _EVENT
+_ANTE2 = r"\b(?:fix(?:es|ed|ing)?|patch|bump|change|rollout|refactor|cache|gate|guard(?:rail)?|feature|flag)\b[^.;]{0,60}?\b(?:raises?|lifts?|reduces?|drops?|improves?|increases?|decreases?|cuts?|lowers?|eliminates?|removes?|restores?|unblocks?|closes?)\b"
+_GERUND = r"(?:^|[.:] )(?:merging|deploying|landing|shipping|adding|removing|enabling|raising|lowering|switching|replacing|fixing|seeding|republishing|masking|wiring|applying|introducing|changing|bumping)\b"
+_EFFECT = (r"\b(?:at least|at most|under|below|above|fewer than|more than|no more than|less than|exceeds?|reach(?:es)?)\s+\$?\d"
+           r"|\b(?:rates?|shares?|ratio|p50|p9\d|median|latency|counts?|number of|percent(?:age)?|throughput|cost|tokens|errors?|scores?|accuracy|occurrences|steps/s)\b"
+           r"|\d(?:\.\d+)?\s?(?:%|ms\b|x\b)"
+           r"|\b(?:raises?|lifts?|reduc(?:es|e|tion)|drops?|falls?|decreas(?:es|e)|increas(?:es|e)|rises?|improv(?:es|e|ement)|climbs?|shrinks?|grows?|eliminat(?:es|e|ion)|flips?|no longer|stops? (?:firing|appearing|occurring))\b")
+# A durability or persistence claim belongs to the persists lane (guard-1018, guard-1105).
+_PERSIST = r"\b(?:durabl[ey]|durability|persists?|persisting|not a fluke|stays? (?:eliminated|fixed|live)|will still be|remains? (?:open|unresolved|listed))\b"
+INTERVENTION_PATTERN = r"(?is)^(?!.*?" + _PERSIST + r")(?=.*?(?:" + _ANTE + "|" + _ANTE2 + "|" + _GERUND + r"))(?=.*?(?:" + _EFFECT + r")).*$"
+_INTERVENTION_RE = re.compile(INTERVENTION_PATTERN)
 
 
 def _read_stage(stage: str) -> list[dict]:
@@ -122,6 +155,36 @@ def cap_for(accuracy: float) -> float | None:
         if accuracy < threshold:
             return cap
     return None
+
+
+def claim_shape(claim: str, title: str = "") -> str | None:
+    """SHAPE_NAME when the title and claim read as intervention-to-metric, else None."""
+    text = ". ".join(x for x in (title, claim) if x).replace("\n", " ")
+    return SHAPE_NAME if _INTERVENTION_RE.match(text) else None
+
+
+def shape_gate(claim: str, title: str = "", decisive_check: str | None = "",
+               aggregate_cap: float | None = None) -> dict:
+    """The ceiling for one claim: SHAPE_CAP on an intervention shape with no named check."""
+    shape = claim_shape(claim, title)
+    check = decisive_check.strip() if isinstance(decisive_check, str) else ""
+    named = len(check) >= MIN_CHECK_CHARS
+    held = shape is not None and not named
+    caps = [c for c in (aggregate_cap, SHAPE_CAP if held else None) if c is not None]
+    advice = None
+    if held:
+        advice = (f"claim shape {shape} ({SHAPE_GUARD}): price at {SHAPE_CAP} or below, or name "
+                  "the cheap check of the decisive risk your pre-mortem names (decisive_check, "
+                  f"{MIN_CHECK_CHARS}+ chars). Advisory: no write is refused.")
+    return {
+        "shape": shape,
+        "guard": SHAPE_GUARD if shape else None,
+        "shape_cap": SHAPE_CAP if shape else None,
+        "decisive_check": check if named else None,
+        "effective_cap": min(caps) if caps else None,
+        "posture": "advise",
+        "advice": advice,
+    }
 
 
 def calibration_gate() -> dict:
@@ -197,12 +260,19 @@ def main() -> int:
         default=DEFAULT_SATURATION_THRESHOLD,
         help=f"categories at or above this count are flagged (default {DEFAULT_SATURATION_THRESHOLD})",
     )
+    ap.add_argument("--claim", help="the drafted claim: adds the claim-shape lane (g-378-18246)")
+    ap.add_argument("--title", default="", help="the drafted title, read together with --claim")
+    ap.add_argument("--decisive-check", default="",
+                    help="the cheap check of the claim's decisive risk; lifts the shape cap")
     args = ap.parse_args()
 
     result = {
         "calibration": calibration_gate(),
         "saturation": saturation_gate(args.saturation_threshold),
     }
+    if args.claim is not None:
+        result["shape"] = shape_gate(args.claim, args.title, args.decisive_check,
+                                     result["calibration"]["cap"])
 
     if args.json:
         print(json.dumps(result, indent=2))
@@ -216,6 +286,12 @@ def main() -> int:
         f"{c['accuracy_pct']}% accurate -> cap {cap}"
     )
     print(f"  basis: {c['cap_basis']} — {c['caveat']}")
+    sh = result.get("shape")
+    if sh:
+        eff = "none" if sh["effective_cap"] is None else f"{sh['effective_cap']:.2f}"
+        print(f"claim shape: {sh['shape'] or 'none'} -> ceiling {eff}")
+        if sh["advice"]:
+            print(f"  {sh['advice']}")
     if c["gate_skipped"]:
         print("  NOTE: no track record yet (n=0) — SKIP the calibration gate.")
     print(

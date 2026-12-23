@@ -179,6 +179,10 @@ from _owner_qualified_signal import (  # noqa: E402  (guard-2107, )
 from gates.goal_title import compose_title  # noqa: E402  (goal-title standard)
 import worker_ref_carries as _wrc  # noqa: E402  (tip-keyed CARRY ledger, )
 import _rt  # canonical Python -> daemon client (post-cutover; see _rt.py)
+try:
+    import _purge_twin  # a purged history's old ids -> their twins; fail-open ()
+except Exception:  # pragma: no cover - a half-installed tree must keep the sweep running
+    _purge_twin = None
 
 try:
     import yaml  # : carrier-consumer id read from core/config/aspirations.yaml
@@ -216,6 +220,12 @@ _ORIGIN_SHA_RE = re.compile(
     r"origin/\S+\s+(?:now\s+at\s+|->\s*)?([0-9a-f]{7,40})\b",
     re.IGNORECASE)
 _RANGE_SHA_RE = re.compile(r"\b([0-9a-f]{7,40})\.\.([0-9a-f]{7,40})\b")
+
+# Ids a history purge rewrote, old -> twin, read from THIS clone's own record by main()
+# (_purge_twin.twin_map). Empty until main() fills it, so extract_commit_shas stays pure for
+# every caller that does not run main(). A goal that cited a sha before the purge then asks
+# about the commit that carries its work today, not about an id no ref names ().
+_PURGE_TWINS = {}
 
 # Keywords that mark a goal as producing a code deliverable. Used both to
 # gate is_code_deliverable and to prefer SHAs appearing near them.
@@ -397,6 +407,14 @@ def extract_commit_shas(goal):
         seen = [t for t in seen
                 if not any(t.lower().startswith(a) or a.startswith(t.lower())
                            for a in about)]
+    if _PURGE_TWINS and _purge_twin is not None:
+        moved, kept = [], set()
+        for t in seen:
+            t = _purge_twin.twin_of(_PURGE_TWINS, t) or t
+            if t not in kept:
+                kept.add(t)
+                moved.append(t)
+        seen = moved
     return seen
 
 
@@ -417,6 +435,23 @@ _COMMIT_GOALID_RE = re.compile(r"\((g-[a-z0-9]+-\d+)\)")
 # Only used by the worker-ref lane; tiers 1-2 keep the parenthesized needle
 # (their false-positive classes were measured against it — do not widen them).
 _COMMIT_GOALID_PREFIX_RE = re.compile(r"^(g-[a-z0-9]+-\d+)\s*[:!]?")
+
+# Revert detection ( defect B). A revert's subject REVERSES a landed
+# deliverable; reading that landed commit as "an earlier attempt that was redone
+# and abandoned" and closing the PR would drop the queued revert (measured on
+# Vinheim-Web-App PR 1165, 'revert(): ... (reverts #1146)', filed as
+# an EARLIER attempt of  because chore() = 351e7391 was on
+# dev — closing it would have discarded the DEV sequencer's queued revert
+# alpha-912/alpha-1274/bravo-977). _REVERT_RE matches ONLY the explicit revert
+# forms — conventional 'revert(<scope>):', a leading 'Revert "..."' (git's own
+# revert subject), or a 'This reverts commit <sha>' trailer — and deliberately
+# NOT the free-text word 'revert' in prose: guard-3465 measured that a revert
+# mints a NEW sha and uncontains the original, so only the subject's explicit
+# form tells this fork apart from ordinary prose about reverting.
+_REVERT_RE = re.compile(
+    r"^\s*(?:revert(?:\([^)]*\))?!?\s*[:!]?|revert\s+[\"“].+?[\"”]"
+    r"|this reverts commit\s+[0-9a-f]{7,40})",
+    re.IGNORECASE)
 
 
 def own_shas(goal_id, shas, sha_goalid_owners):
@@ -476,11 +511,27 @@ def own_shas(goal_id, shas, sha_goalid_owners):
 
 
 def commit_goalids(sha, candidate_repos):
-    """Goal-ids named in `sha`'s own commit message, across candidate repos.
+    """Goal-ids owned by `sha`'s own commit SUBJECT, across candidate repos.
     Impure (git). Returns a sorted list; empty when the sha is unknown here or
-    its message names none. Mirrors probe_sha_origin's repo walk."""
+    its subject names none. Mirrors probe_sha_origin's repo walk.
+
+    SUBJECT-ONLY, deliberately (g-115-14753 defect A). This map feeds own_shas'
+    ownership filter, and a goal id in the BODY of a commit is a CITATION of
+    another goal's work, not a claim of ownership by this commit. Measured on
+    Vinheim-Web-App commit a3abfeeef (PR 1169): subject
+    'feat(g-374-1300): retire the pre-latch readiness branch ...', body
+    '... stay for launches that cannot latch (g-374-1571).' Reading subject AND
+    body made commit_goalids return ['g-374-1300', 'g-374-1571'], so own_shas
+    KEPT the sha for g-374-1571 — a goal whose own deliverable (8ba16725) had
+    already shipped — and the sweep then filed g-115-14625 calling PR 1169
+    'an EARLIER attempt ... CLOSE as superseded'. PR 1169 is g-374-1300's own
+    next change (bravo-1068 approved it). iteration-commit.sh writes its scope
+    in the SUBJECT ('summary="$TYPE($GOAL_ID): ..."', the only form the
+    FORWARD resolver greps for), so subject-only narrowing loses no real
+    owner; body citations stay visible through pr_cited_goal_ids /
+    pr_declares_merge_gate, which read the PR text, not commit bodies."""
     for repo in candidate_repos:
-        rc, out = _git(repo, "log", "-1", "--format=%s%n%b", sha)
+        rc, out = _git(repo, "log", "-1", "--format=%s", sha)
         if rc == 0 and out:
             return sorted(set(_COMMIT_GOALID_RE.findall(out)))
     return []
@@ -1191,6 +1242,81 @@ def apply_landed_elsewhere(entry, landed_elsewhere_status):
     return entry
 
 
+def stacked_pr_inherits(shas, landed_elsewhere, landed_elsewhere_probed,
+                        pr_number, own_commits, lines_verdicts):
+    """PURE. True when the entry's off-default shas are an INHERITANCE of a
+    stacked pull request, not authorship of it (g-115-16448).
+
+    THE FALSE POSITIVE THIS CLOSES. `commits/{sha}/pulls` returns EVERY pull
+    request whose head CONTAINS the sha, and probe_sha_pull_request then picks
+    MERGED-preferred, then OPEN. On a stacked estate every branch cut from a
+    landed ref contains everything already on that ref, so the endpoint can
+    return ONLY open stacked PRs for a sha whose real owner merged (or closed)
+    elsewhere — measured 2026-11-26 (g-374-2501): sha 1e5e042c's endpoint
+    returned open PRs 1029/1041/1057 only; its owner PR 1028 (CLOSED, own
+    commits include the sha) was not listed, and the deliverable had already
+    shipped as PR 1023's squash 690cdf41eeaa on origin/dev. The sweep named
+    stacked PR 1029 — whose OWN commits are the single tip 8f1fc39b7d6d — and
+    filed a stranded-PR Investigate for work that had landed.
+
+    Three legs, and EVERY leg must hold for the blessing (the failure direction
+    of this carve-out is hiding a genuinely stranded deliverable, so any
+    uncertainty declines to bless):
+      1. landed_elsewhere non-empty AND probed — a default/landing-ref commit
+         already carries this goal's scope (probe_goalid_scoped_on_default).
+      2. the sha is NOT in the picked PR's own commit list — the PR inherited
+         the sha through its base instead of authoring it. A sha that IS in
+         the list is authorship: the PR is genuinely carrying the work, and
+         the flag must survive (control 1).
+      3. every line the sha ADDS is present at the landing ref — the content,
+         not just the scope, shipped (control 2: lines absent stays flagged).
+
+    Returns True (inherited), False (proven not inherited), or None (a leg is
+    undecidable — unprobed, no PR number, unavailable own-commits list, no
+    added lines to verify, or a file absent at the landing ref). Both False
+    and None keep the flag; the applicator records which."""
+    if not (landed_elsewhere or []):
+        return False
+    if landed_elsewhere_probed is not True or not shas:
+        return None
+    if not pr_number:
+        return None
+    if own_commits is None:
+        return None
+    for s in shas:
+        if s in own_commits:
+            return False  # control 1: the PR authored the sha — real strand
+        if lines_verdicts.get(s) is not True:
+            return None  # control 2 + undecidable: keep the flag
+    return True
+
+
+def apply_stacked_pr_inherited(entry, inherit_status):
+    """Correct a stranded_open_pr entry whose off-default shas a stacked PR
+    merely inherited. PURE (verdict injected). g-115-16448.
+
+    NOT A SUPPRESSOR, matching every other corrector in this file: the entry
+    stays in the report under a corrected reason (benign_stacked_pr_inherited),
+    its shas, its named PR and its landed_elsewhere evidence all intact, so a
+    wrong blessing is auditable instead of invisible. What it stops is the
+    --apply write of an Investigate telling the fleet to merge a stacked PR
+    whose base already carries the deliverable — a remedy that re-lands nothing
+    and, on a draft, ships a half-feature.
+
+    CONSERVATIVE: only a True verdict reclassifies. A False (proven not
+    inherited) and a None (any leg undecidable) both keep stranded_open_pr —
+    an unavailable forge or an unreadable landing ref is not a negative result
+    (verify-before-assuming rule 4), and this lane exists to catch real
+    deliverable loss."""
+    if entry.get("reason") != "stranded_open_pr":
+        return entry
+    verdict = inherit_status.get(entry.get("goal_id"))
+    entry["stacked_pr_inherited"] = verdict
+    if verdict is True:
+        entry["reason"] = "benign_stacked_pr_inherited"
+    return entry
+
+
 # Verdicts from commit-reachability.py that CONTRADICT the "push it" remedy, and
 # the reason each becomes. Both are cases probe_sha_origin cannot distinguish
 # from an unpushed commit, because `git cat-file -e` succeeds for any object in
@@ -1820,11 +1946,18 @@ def build_worker_ref_stranded(candidate_repos, default_refs, goals_all,
             # — the drain's --check already excludes it, so this sweep must not
             # name its commits. State the carry in carry_quiet (the report says
             # WHY the lane stayed quiet); every other state falls through.
+            # The row ALSO carries the ref's OWN carry state (): this
+            # branch only fires on held, but the field makes the disposition
+            # explicit per ref in the artifact instead of a fact about the
+            # branch the report can only infer — the ledger join reads the
+            # state, the report says it, and a reader joining a ref's row to
+            # the ledger sees the same word evaluate() returned.
             carry = _carry_state_for_ref(repo, ref, carry_records, now)
             if carry.get("state") == "held":
                 carry_quiet.append({
                     "ref": ref,
                     "repo": str(repo),
+                    "carry_state": carry.get("state"),
                     "tip": carry.get("recorded_tip"),
                     "owner_goal": carry.get("owner_goal"),
                     "reason": carry.get("reason"),
@@ -2200,6 +2333,120 @@ def build_landed_elsewhere_status(entries, candidate_repos, default_refs):
             continue
         status[gid] = probe_goalid_scoped_on_default(
             gid, e.get("shas_off_default") or [], candidate_repos, default_refs)
+    return status
+
+
+def probe_pr_own_commits(repo, pr_number):
+    """The pull request's OWN commit list. Impure (forge API via `gh`).
+    Returns a set of full shas, or None when the list is unavailable.
+    g-115-16448.
+
+    `commits/{sha}/pulls` names a PR by CONTAINMENT, which on a stacked estate
+    includes every branch cut from the landed ref. The own-commit list is the
+    authorship check: a stacked PR whose base already carries the sha does NOT
+    list it (measured: PR 1029 lists only its tip 8f1fc39b7d6d for a sha its
+    base inherited). None is NOT an empty set — an unreadable list is
+    "cannot tell", and the applicator keeps the flag on it."""
+    rc, out = _gh(repo, "api", f"repos/{{owner}}/{{repo}}/pulls/{pr_number}/commits")
+    if rc != 0:
+        return None
+    try:
+        commits = json.loads(out or "[]")
+    except Exception:
+        return None
+    if not isinstance(commits, list) or not commits:
+        return None
+    shas = set()
+    for c in commits:
+        if isinstance(c, dict) and c.get("sha"):
+            shas.add(str(c["sha"]))
+    return shas or None
+
+
+def probe_added_lines_on_ref(sha, ref, repo):
+    """Whether EVERY line the sha ADDS is present at ref. Impure (git).
+    True (all present), False (>=1 absent), None (undecidable: no candidate
+    repo holds the sha, diff fails, empty diff, or a touched file absent at
+    the landing ref). g-115-16448.
+
+    This is the CONTENT leg of the inheritance check — the same test the
+    2026-11-26 verdict used ("1e5e042c adds 1 line to CellArchiveService.java;
+    absent from 690cdf41eeaa: 0"). A scope match (landed_elsewhere) says a
+    commit CARRYING the goal's id exists on the landing ref; it does not say
+    the FLAGGED sha's own lines are among them — a later same-scope commit may
+    carry different content. The line test is what distinguishes 'this work
+    shipped' from 'something with this name shipped'."""
+    if not ref:
+        return None
+    for r in repo if isinstance(repo, (list, tuple)) else [repo]:
+        rc, _ = _git(r, "cat-file", "-e", f"{sha}^{{commit}}")
+        if rc != 0:
+            continue  # sha not in this repo
+        rc2, files_out = _git(r, "diff", "--name-only", f"{sha}^", sha)
+        if rc2 != 0:
+            return None
+        files = [f for f in files_out.splitlines() if f.strip()]
+        if not files:
+            return None  # nothing added to verify — undecidable, keep flag
+        rc3, added_out = _git(r, "show", "--format=", sha)
+        if rc3 != 0:
+            return None
+        added = set()
+        for line in added_out.splitlines():
+            if line.startswith("+") and not line.startswith("+++"):
+                added.add(line[1:])
+        if not added:
+            return None
+        missing = 0
+        for f in files:
+            rc5, f_out = _git(r, "show", f"{ref}:{f}")
+            if rc5 != 0:
+                return None  # file absent at landing ref — undecidable
+            present = set(f_out.splitlines())
+            for ln in added:
+                if ln not in present:
+                    missing += 1
+        if missing:
+            print(f"[completed-not-committed-sweep] WARN: {sha[:12]} adds "
+                  f"{missing} line(s) absent from {ref} — the inheritance "
+                  f"carve-out declines to bless (g-115-16448).", file=sys.stderr)
+            return False
+        return True
+    return None  # sha in no candidate repo — undecidable
+
+
+def build_stacked_pr_inherit_status(entries, candidate_repos, default_refs):
+    """{goal_id: stacked_pr_inherits(...)} for stranded_open_pr entries.
+    Impure; staged narrowest-last like every other probe in this sweep — only
+    tier-2 stranded entries with non-empty landed_elsewhere reach the forge,
+    so a sweep with nothing stranded pays nothing. g-115-16448."""
+    status = {}
+    for e in entries:
+        gid = e.get("goal_id")
+        if not gid or gid in status:
+            continue
+        landed = e.get("landed_elsewhere") or []
+        pr = e.get("pull_request") or {}
+        pr_number = pr.get("number")
+        shas = e.get("shas_off_default") or []
+        if not (landed and pr_number and shas):
+            status[gid] = None
+            continue
+        own = None
+        for r in candidate_repos:
+            rc, _ = _git(r, "cat-file", "-e", f"{shas[0]}^{{commit}}")
+            if rc == 0:
+                own = probe_pr_own_commits(r, pr_number)
+                break
+        lines = {}
+        for s in shas:
+            ref = next((default_refs.get(str(r)) for r in candidate_repos
+                        if _git(r, "cat-file", "-e", f"{s}^{{commit}}")[0] == 0),
+                       None)
+            lines[s] = probe_added_lines_on_ref(s, ref, r) if ref else None
+        status[gid] = stacked_pr_inherits(
+            shas, landed, e.get("landed_elsewhere_probed"), pr_number, own,
+            lines)
     return status
 
 
@@ -2820,6 +3067,24 @@ def _file_investigate(entry, failure=None):
         # ( — 4 of 5 remedies in the originating cluster were
         # falsified this way, against a diagnosis correct every time.)
         _landed = entry.get("landed_elsewhere") or []
+        # A REVERT PR is not an abandoned attempt ( defect B). Its
+        # title, body, or a matched commit subject says it REVERSES something;
+        # reading the landed commit it names as "an earlier attempt" and closing
+        # the PR would discard the queued revert (measured: PR 1165 vs chore on
+        # dev). Read the explicit revert forms only — never the free word
+        # 'revert' in prose. The FORK IS AN OBSERVATION, not a suppression:
+        # detection is unchanged (guard-3816) and the remedy text below tells
+        # the reader to check the revert target, not to merge or close on the
+        # strength of the scope match. Gated on _landed because the suggested
+        # fix (B) ties the fork to "<sha> is the matched default-branch
+        # commit"; with no scope match the existing unlanded branch below is
+        # already a verification step, and this text asserts the named commits
+        # exist.
+        _is_revert = bool(
+            _REVERT_RE.match(pr.get("title") or "")) or bool(
+                _REVERT_RE.search(pr.get("body") or "")) or any(
+                    _REVERT_RE.match(h.split(" ", 1)[1]) for h in _landed
+                    if " " in h)
         # A stranded PR whose own text names ANOTHER goal is that goal's work,
         # often a follow-up fix to the landed deliverable, and "close it as
         # superseded" would discard it (: PR 1036, the  fix,
@@ -2830,7 +3095,27 @@ def _file_investigate(entry, failure=None):
             g for g in pr_cited_goal_ids(
                 (pr.get("title") or "") + "\n" + (pr.get("body") or ""))
             if g != _own_gid]
-        if _landed and _other_goals:
+        if _landed and _is_revert:
+            #  defect B. The scope match below may be real, but the
+            # stranded PR REVERSES the matched deliverable — closing it as
+            # superseded would discard the queued revert. Do NOT assert the
+            # diff direction here: this sweep has no diff probe, so the remedy
+            # is a verification step (direction C), not a close instruction.
+            _remedy = (
+                "DO NOT CLOSE this pull request on the strength of this "
+                "finding. Its title or a commit subject says it REVERTS "
+                "something (a revert is a NEW change, not an earlier attempt "
+                "that was redone and abandoned — guard-3465: a revert mints a "
+                "new sha and uncontains the original). The default-branch "
+                "commits named below carry this goal's scope, but a scope "
+                "match says nothing about whether this PR undoes one of them. "
+                "VERIFY before acting: (1) the PR's title scope — does it name "
+                "a DIFFERENT goal or a revert of this goal's deliverable?; "
+                "(2) its diff direction — does the change REMOVE code the "
+                "named commits ADDED?; (3) its owner goal. A queued revert "
+                "must NOT be dropped: do not close it unless the verification "
+                "shows it is redundant against what already shipped.")
+        elif _landed and _other_goals:
             _remedy = (
                 "DO NOT MERGE and DO NOT CLOSE on the strength of this finding. "
                 "This goal's deliverable is already on the default branch "
@@ -2841,16 +3126,29 @@ def _file_investigate(entry, failure=None):
                 " first; close the pull request only if it is a redone "
                 "attempt of this goal.")
         elif _landed:
+            #  defect C: a VERIFICATION step, not a close
+            # instruction. The old text asserted the PR "carries an EARLIER
+            # attempt that was redone and abandoned" and ended "then CLOSE the
+            # pull request as superseded" — a close instruction derived from a
+            # scope match alone, and wrong in both goals of the sweep run that
+            # reached it (PR 1169: another goal's PR, body-cited only; PR 1165:
+            # a queued revert). guard-5399: a same-goal-id supersession verdict
+            # is unsound without commit-date order and conventional-commit type.
             _remedy = (
-                "DO NOT MERGE on the strength of this finding. This goal's "
-                "deliverable is ALREADY on the default branch under a "
-                "DIFFERENT commit — " + "; ".join(_landed[:3]) +
+                "DO NOT MERGE and DO NOT CLOSE on the strength of this finding. "
+                "This goal's deliverable is ALREADY on the default branch under "
+                "a DIFFERENT commit — " + "; ".join(_landed[:3]) +
                 " — matched by conventional-commit scope in the same repo as "
-                "the stranded commits. The pull request below therefore "
-                "carries an EARLIER attempt that was redone and abandoned. "
-                "Verify that commit covers this goal's scope, then CLOSE the "
-                "pull request as superseded. Merging it would re-introduce a "
-                "superseded implementation alongside the one already shipped.")
+                "the stranded commits. A scope match alone does NOT establish "
+                "that this pull request is a redone attempt: VERIFY before "
+                "acting — (1) that the named commit covers this goal's scope; "
+                "(2) the pull request's TITLE SCOPE — does it name this goal, "
+                "another goal, or a revert?; (3) its DIFF DIRECTION — does it "
+                "re-introduce code the shipped commit replaced, or remove "
+                "something?; (4) its OWNER goal (a commit-body citation is not "
+                "ownership — g-115-14753). Close it as superseded ONLY if the "
+                "verification shows it is a redone attempt of this goal; a "
+                "queued revert or another goal's work must not be dropped.")
         elif _is_draft:
             # THE DRAFT FLAG DOES NOT MEAN WHAT THIS BRANCH USED TO ASSUME.
             # Until  every draft got the deliberate-hold narrative
@@ -3150,6 +3448,26 @@ def main():
                          "routing is incomplete (rb-7741).")
     args = ap.parse_args()
 
+    # : a history purge the remote made and this clone has not followed. The remote
+    # refs hold the new line and this clone's refs the old one, so every id on the old line
+    # reads "on no remote branch" and the sweep would file Investigate goals for work that
+    # shipped. Say so and stop: iteration-push.sh migrates the clone, and the next run answers.
+    if _purge_twin is not None:
+        _pending = _purge_twin.purge_pending(PROJECT_ROOT)
+        if _pending:
+            _skipped = {
+                "scanned": 0, "flagged_count": 0, "flagged": [], "applied": False,
+                "skipped": "history purge pending on this clone: nothing was scanned",
+                "purge_pending": _pending,
+                "now": dt.datetime.now().isoformat(timespec="seconds"),
+            }
+            if args.output == "human":
+                print("scanned=0 flagged=0 SKIPPED: " + _skipped["skipped"] + " | " + _pending[0])
+            else:
+                print(json.dumps(_skipped, indent=2))
+            return 0
+        _PURGE_TWINS.update(_purge_twin.twin_map(PROJECT_ROOT))
+
     now = dt.datetime.now()
     all_goals = _read_goals("world") + _read_goals("agent")
     # The whole queue, kept whole. The filing step asks it two questions about
@@ -3343,11 +3661,29 @@ def main():
         stranded, candidate_repos, default_refs)
     for e in stranded:
         apply_landed_elsewhere(e, landed_elsewhere_status)
+    # : a tier-2 flag can name a stacked PR that merely INHERITED
+    # the sha through its base, while the goal's real deliverable already
+    # shipped on the landing ref under a rewritten (squash) sha. The forge's
+    # commits/{sha}/pulls endpoint cannot tell inheritance from authorship, so
+    # this pass asks two narrower questions the endpoint does not: is the sha
+    # in the picked PR's OWN commit list (authorship), and are the lines it
+    # adds present at the landing ref (content)? A blessing needs ALL legs, so
+    # any undecidable leg keeps the flag. Staged narrowest-last like every
+    # other probe here: only entries with a non-empty landed_elsewhere reach
+    # the forge, so a clean sweep pays nothing.
+    stacked_inherit_status = build_stacked_pr_inherit_status(
+        stranded, candidate_repos, default_refs)
+    for e in stranded:
+        apply_stacked_pr_inherited(e, stacked_inherit_status)
+    stranded = [e for e in stranded
+                if e["reason"] == "stranded_open_pr"]
     stranded_no_pr = [e for e in stranded_all if e["reason"] == "stranded_no_pr"]
     squash_merged = [e for e in stranded_all
                      if e["reason"] == "benign_squash_merged"]
     deploy_held = [e for e in stranded_all
                    if e["reason"] == "stranded_deploy_held"]
+    stacked_inherited = [e for e in stranded_all
+                         if e["reason"] == "benign_stacked_pr_inherited"]
     pr_probe_unavailable = sorted(
         s for s, r in pr_status.items() if r.get("state") == "UNAVAILABLE")
     if pr_probe_unavailable:
@@ -3476,6 +3812,8 @@ def main():
         "benign_squash_merged": squash_merged,
         "stranded_deploy_held_count": len(deploy_held),
         "stranded_deploy_held": deploy_held,
+        "benign_stacked_pr_inherited_count": len(stacked_inherited),
+        "benign_stacked_pr_inherited": stacked_inherited,
         # Every report key stranded_all is partitioned into, named for
         # consumers so a new partition surfaces instead of silently dropping
         # out of a hardcoded subset (guard-1802 / ). Keep in sync
@@ -3485,6 +3823,7 @@ def main():
         "stranded_all_partitions": [
             "stranded", "stranded_no_pr",
             "benign_squash_merged", "stranded_deploy_held",
+            "benign_stacked_pr_inherited",
         ],
         "misrouted_reachability_count": len(misrouted),
         "misrouted_reachability": misrouted,
@@ -3517,7 +3856,9 @@ def main():
         # under a LIVE hold in the tip-keyed CARRY ledger (state=held) — their
         # commits were NOT evaluated this run because the drain's --check
         # already excludes them. Each row carries the hold's owner/reason/expiry
-        # so the report says WHY the lane stayed quiet for them.
+        # so the report says WHY the lane stayed quiet for them, plus the ref's
+        # OWN carry state verbatim from the ledger join (: a reader
+        # joining a row to the ledger sees the same word evaluate() returned).
         "worker_ref_carrier_carry_quiet": worker_ref_carry_quiet,
         "investigate_created": investigate_created,
         "investigate_suppressed": investigate_suppressed,
@@ -3592,6 +3933,13 @@ def main():
             print(f"  [benign_squash_merged log-only] {e['goal_id']} "
                   f"({e['source']}): PR #{pr.get('number')} merged; work is on "
                   f"the default branch under the rewritten merge commit | "
+                  f"off-default={e['shas_off_default']} | {e['title']}")
+        for e in stacked_inherited:
+            pr = e.get("pull_request") or {}
+            print(f"  [benign_stacked_pr_inherited log-only] {e['goal_id']} "
+                  f"({e['source']}): PR #{pr.get('number')} merely INHERITED "
+                  f"the sha through its base; the deliverable already shipped "
+                  f"on the landing ref (lines present, own-commits absent) | "
                   f"off-default={e['shas_off_default']} | {e['title']}")
         for e in worker_ref_entries:
             print(f"  [worker_ref_stranded] {e['goal_id']} "

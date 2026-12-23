@@ -18,8 +18,13 @@ THE CONTRACT PINNED HERE:
      (guard-1322), the text on stdin and a timeout; under pytest it never spawns, so no
      test reaches the live board (guard-708).
   5. The text is one line with no @ token (rb-2590); long reasons are cut, and past 6
-     reasons or 3 ids per reason the rest are counted.
+     reasons or 3 ids per reason the rest are counted. One reason over 10 or more rows opens
+     the post as a limit, not as a shortage of goals (g-353-13736).
   6. The convention tells the model the park posts, and no longer tells it to post.
+  7. g-353-13772: a posted park records its message id beside the select census
+     (PARK_POST_FILENAME), which the park-time supply pull cites and spends; a failed
+     post clears an older record, an id that is not this agent's is not recorded, and
+     no record failure changes the park or its stdout.
 """
 from __future__ import annotations
 
@@ -263,6 +268,27 @@ def test_the_last_decline_of_a_goal_wins_as_in_the_gate():
     assert '1 x "second" (g-1)' in text and "first" not in text
 
 
+def test_one_reason_over_a_real_walk_opens_with_the_limit_not_with_no_goal():
+    """: 40 committed goals declined for one login limit read as a shortage."""
+    args = [f"g-{i}=login ends about 21:45Z (msg-1)" for i in range(40)]
+    text = bm.supply_park_post_text("abcdefgh-1234", "census line", args)
+    assert text.startswith("PARKED ON ONE LIMIT, not for lack of goals: this Body (sid abcdefgh) "
+                           'declined all 40 goals it walked for one reason, "login ends about '
+                           '21:45Z (msg-1)".')
+    assert "no eligible goal" not in text and "awaiting supply" not in text
+    assert " census line. " in text and "(g-0, g-1, g-2, +37 more)" in text and "\n" not in text
+
+
+@pytest.mark.parametrize("args", [
+    [f"g-{i}=same" for i in range(bm._PARK_POST_ONE_LIMIT_ROWS - 1)],   # few goals: a real shortage
+    [f"g-{i}=same" for i in range(40)] + ["h-1=another reason"],        # more than one reason
+])
+def test_a_short_walk_or_a_second_reason_still_opens_as_a_shortage(args):
+    text = bm.supply_park_post_text("s", "census line", args)
+    assert text.startswith("SELECT returned no eligible goal; this Body (sid s) PARKED awaiting supply")
+    assert "ONE LIMIT" not in text
+
+
 # --- 6: the convention ----------------------------------------------------------------
 
 def test_the_convention_says_the_supply_park_posts_and_drops_the_typed_post():
@@ -271,3 +297,94 @@ def test_the_convention_says_the_supply_park_posts_and_drops_the_typed_post():
     assert "SKIP THE SEQUENCE'S POST STEP" in section
     assert "`park-post: FAILED (...)`" in section and "`already-parked` posts nothing" in section
     assert "census line park prints, board tags" not in CONV, "the typed-post instruction is back"
+
+
+# --- 7: the park records its post for the supply pull () --------------------
+
+def _record(tmp_path):
+    p = tmp_path / "agents" / AGENT / "sessions" / SID / bm.PARK_POST_FILENAME
+    return json.loads(p.read_text(encoding="utf-8")) if p.exists() else None
+
+
+def test_a_posted_park_records_its_post_beside_the_census(tmp_path, monkeypatch, capsys):
+    sess = _worker_body(tmp_path, monkeypatch, rows=["g-900-01"])
+    _poster(monkeypatch)
+    rc, lines, err = _park(capsys, "--supply-gap", "--decline", "g-900-01=a")
+    assert rc == 0 and lines[-1] == f"park-post: {MSG_ID}" and "not recorded" not in err
+    doc = _record(tmp_path)
+    assert doc["msg_id"] == MSG_ID and doc["recorded_at"] and "pulled" not in doc
+    assert (sess / bm.PARK_POST_FILENAME).parent == (sess / we.SELECT_CENSUS_FILENAME).parent
+
+
+def test_a_re_park_keeps_the_record(tmp_path, monkeypatch, capsys):
+    _worker_body(tmp_path, monkeypatch, rows=["g-900-01"])
+    calls = _poster(monkeypatch)
+    _park(capsys, "--supply-gap", "--decline", "g-900-01=a")
+    _rc, lines, _ = _park(capsys, "--supply-gap", "--decline", "g-900-01=a")
+    assert lines[0] == "already-parked" and len(calls) == 1
+    assert _record(tmp_path)["msg_id"] == MSG_ID
+
+
+def test_a_failed_post_clears_an_older_record(tmp_path, monkeypatch, capsys):
+    sess = _worker_body(tmp_path, monkeypatch, rows=["g-900-01"])
+    (sess / bm.PARK_POST_FILENAME).write_text(json.dumps({"msg_id": MSG_ID}), encoding="utf-8")
+    _poster(monkeypatch, (False, "board-post.sh rc=1: boom"))
+    rc, lines, err = _park(capsys, "--supply-gap", "--decline", "g-900-01=a")
+    assert rc == 0 and lines[0] == "parked" and _record(tmp_path) is None
+    assert "not recorded" not in err
+
+
+@pytest.mark.parametrize("detail", [
+    "msg-20261214-120000-bravo-001",     # another author's message
+    "posted",                            # not a message id at all
+    "msg-20261214-120000-foxtrot-x",     # no sequence number
+])
+def test_a_post_id_that_is_not_this_agents_message_is_not_recorded(tmp_path, monkeypatch,
+                                                                   capsys, detail):
+    _worker_body(tmp_path, monkeypatch, rows=["g-900-01"])
+    _poster(monkeypatch, (True, detail))
+    rc, lines, err = _park(capsys, "--supply-gap", "--decline", "g-900-01=a")
+    assert rc == 0 and lines[-1] == f"park-post: {detail}", "stdout is unchanged"
+    assert _record(tmp_path) is None
+    assert (f"park-post: not recorded for the supply pull ({detail!r} is not a board "
+            f"message id by {AGENT})") in err
+
+
+def test_a_record_that_cannot_be_written_leaves_the_park(tmp_path, monkeypatch, capsys):
+    _worker_body(tmp_path, monkeypatch, rows=["g-900-01"])
+    _poster(monkeypatch)
+    real = bm._write_atomic
+
+    def failing(target, body):
+        if target.name == bm.PARK_POST_FILENAME:
+            raise OSError("disk full")
+        return real(target, body)
+    monkeypatch.setattr(bm, "_write_atomic", failing)
+    rc, lines, err = _park(capsys, "--supply-gap", "--decline", "g-900-01=a")
+    assert rc == 0 and lines[0] == "parked" and _state(tmp_path) == "parked"
+    assert lines[-1] == f"park-post: {MSG_ID}"
+    assert "park-post: not recorded for the supply pull (OSError: disk full)" in err
+
+
+def test_the_record_the_park_writes_is_the_one_the_supply_pull_cites(tmp_path, monkeypatch,
+                                                                     capsys):
+    """The seam: precheck-eval reads the record beside the census the park walked."""
+    sess = _worker_body(tmp_path, monkeypatch, rows=["g-900-01"])
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    fresh = f"msg-{now - timedelta(minutes=5):%Y%m%d-%H%M%S}-{AGENT}-001"
+    _poster(monkeypatch, (True, fresh))
+    _park(capsys, "--supply-gap", "--decline", "g-900-01=a")
+    spec = importlib.util.spec_from_file_location("precheck_eval_park_post",
+                                                  CORE_SCRIPTS / "precheck-eval.py")
+    pe = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(pe)
+    monkeypatch.setattr(pe, "_shelved_goal_ids", lambda: (set(), None))
+    census = str(sess / we.SELECT_CENSUS_FILENAME)
+    cand = {"goal_id": "g-900-09", "id": "g-900-09", "priority": "MEDIUM",
+            "intended_agent": AGENT, "executable_by_role": "worker",
+            "created_at": "2026-12-01T00:00:00"}
+    g, info, doc = pe._supply_pull([cand], census, AGENT)
+    assert g is cand and info["reason"] == f"NECESSITY supply cites {fresh}"
+    assert pe._mark_park_post_pulled(census, doc, "g-900-09", "world") is None
+    assert pe._park_post_cite(census, AGENT, now) == (
+        None, f"park post {fresh} already pulled g-900-09")

@@ -330,7 +330,10 @@ def _flag_message(agent, goal_id, phrase) -> str:
         f"independent-read: {goal_id or 'this goal'} asks for a read and its text "
         f"names '{agent}' as excluded (\"...{phrase}...\"), but it carries no "
         f"{FIELD}, so the claim was not refused. If the exclusion applies to this "
-        f"read, release the goal before reading anything; if it does not (a "
+        f"read, release it before reading anything: set {FIELD} to every agent the text "
+        f"excludes (aspirations-update-goal.sh, a JSON list; and intended_agent either if "
+        f"it is routed to you), then release with --reason-kind other and a --reason. "
+        f"If it does not (a "
         f"condition such as 'where the diff is risk class' is not met), go ahead. "
         f"(g-378-18924)"
     )

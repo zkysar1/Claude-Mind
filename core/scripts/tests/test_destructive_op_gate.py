@@ -497,6 +497,40 @@ def test_no_proof_refuses_and_the_text_says_what_to_do(tree):
     assert "ARCHIVE_COPY=<archive dir> rm -rf <target>" in v.findings[0].instead
 
 
+# ----------------------------------- a WORLD_PATH refusal names the delete that sticks () ----
+
+def test_world_path_refusal_names_world_delete_and_what_it_takes(tree):
+    """On an own-cloud store the rm the proof unlocks does not stick (the own-cloud sync restores the files), so
+    the refusal for a WORLD_PATH target names the tool that makes a world delete stick, and says it takes file paths."""
+    text = ev(tree, "rm -rf @W@/knowledge").text()
+    assert "world-delete.sh" in text
+    assert "dry run" in text and "--apply" in text
+    assert "does not stick" in text and "own-cloud sync restores the files" in text
+    assert "file paths, not directories" in text
+    assert "override" not in text.lower() and "--force" not in text  # guard-5502: the refusal names no bypass
+
+
+def test_world_path_refusal_names_world_delete_when_the_archive_does_not_verify(tree):
+    """The branch where the named archive does not prove the delete ends in the same plain rm."""
+    v = run_proof(tree, tree.tmp / "does-not-exist", target="@W@/knowledge")
+    assert v.refuse and "does not prove it" in v.findings[0].why
+    assert "world-delete.sh" in v.findings[0].instead and "file paths, not directories" in v.findings[0].instead
+
+
+@pytest.mark.parametrize("cmd", [
+    "rm -rf @A@/zeta",                                      # an agent directory
+    "rm -rf @M@/strategies",                                # META_PATH
+    "rm -rf @W@",                                           # the world root itself ("contains WORLD_PATH")
+    "ARCHIVE_COPY=@T@/does-not-exist rm -rf @M@/strategies",
+])
+def test_world_delete_is_named_only_for_a_world_path_target(tree, cmd):
+    """world-delete.sh takes world-relative file paths: naming it for any other refusal sends the reader to a
+    tool that cannot take the target (guard-5593: name only causes that can be true at that line)."""
+    v = ev(tree, cmd)
+    assert v.refuse
+    assert "world-delete.sh" not in v.text()
+
+
 def test_proof_archive_missing_refuses(tree):
     v = run_proof(tree, tree.tmp / "does-not-exist")
     assert v.refuse and "does not exist at hook time" in v.findings[0].why
@@ -803,6 +837,15 @@ def test_hook_denies_with_the_payload_and_logs_it(tree):
     log = (tree.proj / "core" / "logs" / "hook-fires" / "store-write-guard.jsonl").read_text().splitlines()
     rec = json.loads(log[-1])
     assert rec["kind"] == "deny-destructive" and rec["hits"][0][0] == "recursive delete"
+
+
+def test_hook_deny_payload_for_a_world_path_carries_the_world_delete_note(tree):
+    """The deny text is composed inside the fail-open handler (guard-3803): pin the payload the hook
+    emits, not only the predicate behind it."""
+    decision, reason = run_hook(tree, "rm -rf @W@/knowledge")
+    assert decision == "deny"
+    assert reason.startswith("destructive operation refused (guard-939, archive-before-delete)")
+    assert "world-delete.sh" in reason and "file paths, not directories" in reason
 
 
 @pytest.mark.parametrize("cmd, want", [("rm -rf @A@/zeta", "deny"), ("ls @A@/zeta", "pass")])

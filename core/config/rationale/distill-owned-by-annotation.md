@@ -1,6 +1,6 @@
 # Rationale: `owned_by` on read-cap distill candidates
 
-Referenced from `.claude/skills/tree/SKILL.md` DISTILL step 1 (OWNERSHIP block).
+Referenced from `core/config/tree-modes/maintain.md` (the `/tree maintain` procedure) DISTILL step 1 (OWNERSHIP block).
 Explains why the read-cap rows carry an owner id, why it annotates instead of
 filtering, and why a `null` must not be read as "unowned".
 
@@ -91,7 +91,7 @@ the EMITTED value and none asserted that anything READS it.
 "A branched action no caller reads changes no behavior and is invisible to unit
 tests by construction" is the `g-115-4077` goal record's own statement of the
 class (`world/aspirations.jsonl`, description), and it applies unchanged one
-layer down. The OWNERSHIP block in `.claude/skills/tree/SKILL.md` DISTILL step 1
+layer down. The OWNERSHIP block in `core/config/tree-modes/maintain.md` DISTILL step 1
 is that caller; the pin is a check in section PU2 of
 `core/config/verify-learning-checks.jsonl`, so the producer and consumer cannot
 drift apart again.
@@ -141,7 +141,7 @@ reading. Echo's recheck of 00:30Z counted 82 owned and 19 unowned, with the same
 
 The pin is `test_distill_owned_by_annotation.py` (unit tests for the join's rank,
 the call site, the real join into the real row, and a text pin that the OWNER
-STRENGTH paragraph of `.claude/skills/tree/SKILL.md` names exactly the `owner_*`
+STRENGTH paragraph of `core/config/tree-modes/maintain.md` names exactly the `owner_*`
 fields a row carries). It was checked against nine in-memory mutants of the
 producer and the consumer; each makes at least one new test fail.
 
@@ -154,6 +154,6 @@ producer and the consumer; each makes at least one new test fail.
 - `guard-2228` — title-only probes miss owners named only in a description
 - `core/scripts/tests/test_distill_owned_by_annotation.py` — the 20 tests pinning
   every constraint above
-- `.claude/skills/tree/SKILL.md` DISTILL step 1 — the consumer
+- `core/config/tree-modes/maintain.md` DISTILL step 1 — the consumer
 - `core/config/verify-learning-checks.jsonl` section PU2 — the producer/consumer
   pins for both `recommended_action` and `owned_by`

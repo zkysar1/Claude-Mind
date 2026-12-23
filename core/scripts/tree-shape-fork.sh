@@ -2,7 +2,7 @@
 # tree-shape-fork.sh — crit3 shape-fork measurement for a knowledge-tree node.
 #
 # Thin wrapper over tree_shape_fork.py (gap-111). Mechanizes the MEASUREMENT
-# half of the mandatory shape fork at .claude/skills/tree/SKILL.md Step 1.6
+# half of the mandatory shape fork at core/config/tree-modes/distill.md Step 1.6
 # (guard-2109 / rb-6055) — heading map, per-section BYTE spans, distribution —
 # and DELIBERATELY WITHHOLDS the (a)/(b)/(c)/(d) routing call, which needs
 # judgment about whether early sections are referenced by later ones.

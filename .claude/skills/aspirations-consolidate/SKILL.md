@@ -7,6 +7,7 @@ triggers:
   - "Session-End Consolidation Pass"
 conventions: [aspirations, pipeline, experience, journal, handoff-working-memory, session-state, tree-retrieval, goal-schemas, coordination]
 minimum_mode: autonomous
+companion_scripts: [core/scripts/encoding-select.sh]
 revision_id: "skill-bootstrap-aspirations-consolidate-ad0fdd"
 previous_revision_id: null
 ---
@@ -30,10 +31,10 @@ The mode is still `autonomous` at invocation time (D4). If Phase -1.4 step order
   Used by /stop to run proper consolidation without restarting the loop.
 
 - `goals_completed_this_session` (int) — close-EVENT count for the session,
-  passed by `/aspirations` (SKILL.md L727/L735). The orchestrator derives it
+  passed by `/aspirations` (its Session-End pass). The orchestrator derives it
   from `loop_state.goals_completed`, NOT from working memory.
 - `session_count` (int), `evolutions_this_session` (int) — passed in the same
-  two calls.
+  call.
 
   These three were passed by the caller but UNDECLARED here until g-115-4935,
   and that gap is the root cause of the defect it fixes. Undeclared, Step 8.87
@@ -135,62 +136,29 @@ The mode is still `autonomous` at invocation time (D4). If Phase -1.4 step order
    # whether the user would want to know.
 
 0.1. CONSOLIDATION TRIAGE GATE:
-   # This logic is duplicated in core/scripts/consolidation-precheck.py.
-   # If you change the checks here, update that script to match. Parity on the
-   # unreflected field is MEASURED, not assumed (g-115-6173): both instruments
-   # must yield the SAME count on one store snapshot — the script mirrors the
-   # endpoint's union (live+archive, dedup by id, live wins) and both apply
-   # the shared core/scripts/_reflectable.py filter.
-   # ── PRE-SCAN (2 script calls + 1 file check) ────────────────────────
-   triage_wm      = Bash: wm-read.sh --json
-   # g-115-4878: was `--unreflected --counts`, which returned the stage-counts
-   # object (branch precedence: counts is tried before unreflected) and carried
-   # NO `active_unreflected` key on any response shape. So unreflected_count was
-   # permanently 0 for every agent on every session end, silently, and the `# 0
-   # if none` comment is how it hid -- a permanent zero reads as "none exist"
-   # rather than "this key never existed". The endpoint now REFUSES the pair
-   # with 400 ambiguous_selectors instead of answering the wrong one.
-   triage_unrefl  = Bash: pipeline-read.sh --unreflected
-   triage_overflow = test -f agents/<agent>/session/overflow-queue.yaml
-
-   # ── EXTRACT COUNTS ──────────────────────────────────────────────────
-   micro_count       = len(triage_wm.slots.micro_hypotheses)     # null/[] → 0
-   encoding_count    = len(triage_wm.encoding_queue)              # null/[] → 0
-   debt_count        = len(triage_wm.slots.knowledge_debt)        # null/[] → 0
-   conclusions_count = len(triage_wm.slots.conclusions)           # null/[] → 0
-   violations_count  = len(triage_wm.slots.recent_violations)     # null/[] → 0
-   # g-115-6173: count the REFLECTABLE subset, not the raw array length. The
-   # g-115-5358 widening made the raw length the truthful never-reflected
-   # BACKLOG (measured 2026-08-14: 383 = 181 UNRESOLVABLE + 150 EXPIRED + 47
-   # no-outcome + 5 reflectable) — dominated by records /reflect can never
-   # learn from (g-115-4558), so len() here kept data_total nonzero forever
-   # and the lean fast path was structurally dead. Filter SSOT:
-   # core/scripts/_reflectable.py (outcome in {CONFIRMED, CORRECTED}).
-   unreflected_count = count of triage_unrefl records where str(outcome).upper() in {"CONFIRMED", "CORRECTED"}   # reflectable only; [] → 0
-   has_overflow      = triage_overflow                            # boolean
-
-   data_total = micro_count + encoding_count + debt_count + conclusions_count + unreflected_count
-
-   # ── SAFETY RAILS ────────────────────────────────────────────────────
-   # Anti-suppression ceiling: max 3 consecutive lean sessions.
-   # Stored in a standalone file (NOT handoff.yaml, which boot deletes).
-   prior_lean = read agents/<agent>/session/consolidation-lean-streak (integer, default 0 if missing)
-
-   IF prior_lean >= 3:
-       consolidation_tier = "full"
-       Log: "▸ TRIAGE: OVERRIDE → full (ceiling: {prior_lean} consecutive lean sessions)"
-   ELIF violations_count > 0:
-       consolidation_tier = "full"
-   ELIF has_overflow:
-       consolidation_tier = "full"
-   ELIF any pre-scan script call failed or returned unparseable output:
-       consolidation_tier = "full"
-   ELIF data_total == 0:
+   # One copy of the gate: core/scripts/consolidation-precheck.py, the same
+   # script the orchestrator and /stop run before routing here. Step 0.1 used
+   # to be duplicated in consolidation-precheck.py by hand (a full
+   # working-memory read plus the whole unreflected-hypothesis array, counted
+   # in context); the script now carries every count and rail below.
+   # It counts: micro_hypotheses, encoding_queue, knowledge_debt, conclusions,
+   # recent_violations, overflow-queue.yaml items, and REFLECTABLE unreflected
+   # hypotheses (live+archive union, live wins, shared _reflectable filter —
+   # parity with `pipeline-read.sh --unreflected` is MEASURED, g-115-6173).
+   # Rails it applies: violations or overflow items count toward total
+   # (→ full); prior_lean >= 3 from agents/<agent>/session/consolidation-lean-streak
+   # (the source of truth, NOT handoff.yaml, which boot deletes) → full;
+   # any script error → verdict FULL → full.
+   triage = Bash: bash core/scripts/consolidation-precheck.sh
+   prior_lean = triage.prior_lean or 0     # Step 9 writes prior_lean + 1 or 0
+   IF triage.tier == "lean":
        consolidation_tier = "lean"
-   ELSE:
+   ELSE:                                   # "full", missing, or unparseable output
        consolidation_tier = "full"
+   IF triage.lean_ceiling_hit:
+       Log: "▸ TRIAGE: OVERRIDE → full (ceiling: {prior_lean} consecutive lean sessions)"
 
-   Log: "▸ TRIAGE: {consolidation_tier} (micro={micro_count} enc={encoding_count} debt={debt_count} concl={conclusions_count} unrefl={unreflected_count} overflow={has_overflow} violations={violations_count})"
+   Log: "▸ TRIAGE: {consolidation_tier} (micro={triage.micro_hypotheses} enc={triage.encoding_queue} debt={triage.knowledge_debt} concl={triage.conclusions} unrefl={triage.unreflected} overflow={triage.overflow_queue} violations={triage.violations})"
 
 # ── LEAN FAST PATH ─────────────────────────────────────────────────────
 # When all data queues are verified empty, skip Steps 0–2.8 entirely.
@@ -204,15 +172,14 @@ IF consolidation_tier == "lean":
 # ── FULL PATH ──────────────────────────────────────────────────────────
 IF consolidation_tier == "full":
 
-Read core/config/memory-pipeline.yaml (replay_priority_order)
+Bash: config-get.sh memory-pipeline consolidation.replay_priority_order
 
 0. Micro-Hypothesis Sweep:
    Bash: wm-read.sh micro_hypotheses --json
    IF micro_hypotheses is non-empty:
      batch_micro_result = invoke /reflect --batch-micro
      # This computes batch stats, promotes surprises to encoding_queue,
-     # updates pipeline micro_hypothesis_stats,
-     # updates developmental-stage resolved count,
+     # updates pipeline micro_hypothesis_stats
      # and writes journal batch summary.
      # Promoted micro-surprises are now in encoding_queue for step 1.
 
@@ -285,28 +252,17 @@ Read core/config/memory-pipeline.yaml (replay_priority_order)
    #       (which subsystem/file/mechanism an entry names) discriminates better.
    # The embedding->lexical decision is logged to pending-questions + the
    # decisions board for the BRD author to review (executed, override-if-disagree).
-   Read today's RAW journal (already source-verified raw by Step 0.6):
-     agents/<agent>/journal/{YYYY}/{MM}/{YYYY-MM-DD}.md
-   entries = parsed per-goal journal entries for this session
-   IF len(entries) < 4:
-     # Too few to cluster meaningfully — fall back to the prior linear single
-     # summary. No degradation: clustering a 3-entry log is noise, not signal.
-     Output: "▸ Journal cluster-summarize: {len(entries)} entries < 4 — linear single summary (clustering skipped)"
-     clusters = [{label: "session", summary: <one compressed summary over all entries>}]
-   ELSE:
-     # Cluster by LEXICAL token-overlap. Group entries that share, in priority:
-     #   1. the same aspiration-prefix (the goal-id family, the strongest cheap
-     #      signal that two entries are the same thread of work), AND/OR
-     #   2. the same category, AND/OR
-     #   3. high significant-token overlap — drop the IDF-zero framework
-     #      stopwords (goal/deep/encoded/committed/verified/rb/exp) and keep the
-     #      discriminating tokens (subsystem names, file paths, mechanism words);
-     #      two entries naming the same surface merge even across aspirations.
-     clusters = group entries into topical clusters by the rules above
-     FOR EACH cluster:
-       cluster.label   = a short topical label (the shared aspiration / surface)
-       cluster.summary = ONE compressed summary of that cluster's entries only
-     Output: "▸ Journal cluster-summarize: {len(entries)} entries -> {len(clusters)} cluster(s): {[c.label for c in clusters]}"
+   The split and the grouping are a script; the summaries stay yours:
+   Bash: journal-cluster.sh   # today's raw journal, entries since WM session_start
+   # It groups by goal-id family (the aspiration prefix), then merges clusters that
+   # share distinctive tokens (subsystem names, paths, mechanism words; framework
+   # stopwords and tokens in most entries dropped), across aspirations too.
+   # Journal entries carry no category, so that middle rule has no input here.
+   # `linear: true` (< 4 entries) returns one "session" cluster: the linear summary.
+   # Exit 2 (journal unreadable): one "session" cluster from the journal as read by hand.
+   FOR EACH cluster: read only its entries (times listed) and write
+     {label: cluster.label (keep or sharpen), summary: ONE compressed summary of those entries}
+   Output: "▸ Journal cluster-summarize: {entries} entries -> {cluster_count} cluster(s): {[c.label for c in clusters]}"
    # Retrievability (verification outcome 2): stash the per-cluster summaries in a
    # WM slot. Step 9 reads this slot and makes each cluster.summary one
    # key_outcomes entry in the handoff, so the per-cluster summaries survive to
@@ -346,60 +302,36 @@ Read core/config/memory-pipeline.yaml (replay_priority_order)
                Log: "CONSOLIDATION GOTCHA: {title} — encoded from session journal"
    Output: "▸ CONSOLIDATION: gotcha sweep — {N} new entries encoded"
 
-1. Bash: wm-read.sh encoding_queue --json
-   Sort encoding_queue by replay_priority_order:
-   - violations first, then context_gap_corrections, high_surprise, high_outcome_impact, goal_completions, routine
-   - Context gap corrections: hypotheses where /reflect Step 7.7 found missed context that contributed to a correction
-   - Within each priority class, sort by encoding_score descending
+1. Bash: bash core/scripts/encoding-select.sh select --new-domains <categories first touched this session> --write-overflow
+   # Returns {budget, budget_inputs, selected, deferred, dropped, overflow_after, overflow_written, failures}.
+   # Step 2 encodes `selected` in the order given; nothing else from the queue encodes this session.
+   IF failures non-empty: Log "▸ CONSOLIDATION: encoding-select failures {failures}" and encode `selected` anyway
+       (the overflow queue was not rewritten, so nothing deferred is lost).
 ```
 
-### Dynamic Consolidation Budget
-Read `core/config/memory-pipeline.yaml` → `consolidation_budget` section.
-Calculate: budget = min(15, max(5, 10 + violations_this_session*2 + new_domains_this_session*3 + surprise_gt7_count))
-- violations_this_session: count of expectation violations detected
-- new_domains_this_session: count of categories first touched this session
-- surprise_gt7_count: count of items with surprise rating > 7
-Use this budget instead of fixed top-10 for consolidation item selection.
+### Dynamic Consolidation Budget, Overflow Queue Management and Encoding Competition
 
-### Overflow Queue Management
-After selecting the top items for consolidation (based on dynamic budget):
-1. Items NOT selected but with encoding score >= 0.25: write to `agents/<agent>/session/overflow-queue.yaml`
-   - Set `original_score`, `current_score` (same initially), `deferred_count: 1`, `first_seen`, `session_first_seen`, `category`, `source_goal`
-2. Before consolidation, read existing `agents/<agent>/session/overflow-queue.yaml`:
-   - **IF file does not exist**: log "No overflow queue from prior sessions" and continue (no overflow items to merge)
-   - IF file exists:
-     - Items re-encountered this session: boost `current_score` by +0.15, reset `deferred_count`
-     - Items with `deferred_count >= 3`: decay `current_score` by 0.8x
-     - Items with `current_score < 0.25`: remove from queue
-     - Merge overflow items into this session's consolidation candidates (they compete with new items)
-3. After consolidation: update overflow queue with items that didn't make the cut
-4. Max queue size: 20 items (oldest/lowest-score items drop off)
+`encoding-select.sh select` owns these rules; the numbers come from
+`core/config/memory-pipeline.yaml` (`consolidation_budget`,
+`consolidation.replay_priority_order`), so this section does not restate them.
 
-#### Encoding Competition (Top-K)
-
-After collecting all encoding candidates (encoding_queue + qualifying overflow items above threshold):
+- **Budget:** min(max, max(min, base + violations x weight + new domains x
+  weight + surprise-over-7 count)). Violations default to the
+  `recent_violations` slot, surprise to queue items over 0.7; pass the
+  new-domain count, which only you can judge.
+- **Overflow queue** (`agents/<agent>/session/overflow-queue.yaml`). IF file does not exist: the queue is empty and
+  selection goes on. An item whose observation matches a queue item is
+  re-encountered: +0.15 and merged into that item. Otherwise three deferrals
+  decay it x0.8, and under 0.25 it is dropped. The rewritten queue keeps at
+  most 20 items.
+- **Competition:** queue items plus overflow items at or above the 0.40
+  encode floor, ranked by replay priority (violations first, context gap
+  corrections next: hypotheses where /reflect Step 7.7 found missed context),
+  then score. The budget is the ceiling and 0.40 the floor; what loses returns
+  to the overflow queue and competes again next session.
 
 ```
-# Merge all candidates
-all_candidates = encoding_queue + [item for item in overflow if item.encoding_score >= 0.40]
-
-# Rank uniformly
-# Primary sort: replay_priority_order (violations > high_surprise > pattern_forming > reinforcement > routine)
-# Secondary sort: encoding_score descending
-all_candidates.sort(by=priority_class, then_by=encoding_score, descending=True)
-
-# Budget cap (existing formula, unchanged)
-budget = min(15, max(5, 10 + violations*2 + new_domains*3 + surprise_gt7_count))
-
-# Select top-K — threshold is quality floor, budget is ceiling
-selected = all_candidates[:budget]
-deferred = all_candidates[budget:]  # return to overflow queue for next session
-```
-
-The encoding threshold (>= 0.40) remains the quality floor. The budget is the ceiling. When more candidates pass the threshold than the budget allows, only the top-ranked candidates encode. Deferred items return to the overflow queue and compete again next session.
-
-```
-2. For top items (up to dynamic budget) in encoding_queue:
+2. For each item in `selected` (step 1):
    a. Determine target leaf node:
       # Legacy: standard_tier_deferred items may exist from previous sessions.
       # All items now use the same target resolution path.
@@ -421,14 +353,13 @@ The encoding threshold (>= 0.40) remains the quality floor. The budget is the ce
           Scan observation text for exact values; build precision manifest
       See core/config/conventions/precision-encoding.md for schema and extraction heuristics.
    c. IF precision_data non-empty:
-        Append to node's "## Verified Values" section (create if missing):
-          For each item: - **{label}**: `{value}` {unit} — {context}
+        echo '<precision_data>' | Bash: precision-values-append.sh --node-path {node}
    d. Append compressed narrative (1-3 sentences) to "Key Takeaways" section
    d.5. IF encoding item contains a behavioral rule (IF X THEN Y pattern):
         Append to "## Decision Rules" section (create if missing).
         Format: `- IF {observable condition} THEN {specific action} — source: {item.source_goal}`
         Same criteria as state-update Step 8e: concrete, testable, actionable, no duplicates.
-   e. PRECISION AUDIT: Verify each precision item appears in Verified Values
+   e. PRECISION AUDIT: step c re-reads the node; its exit 1 means fix it first
    # T21 PostToolUse hook (`tree-front-matter-sync.py`) atomically bumps
    # _tree.yaml last_updated on every Edit of a tree node .md — no
    # explicit `tree-update.sh --set last_updated` call needed here.
@@ -439,9 +370,9 @@ The encoding threshold (>= 0.40) remains the quality floor. The budget is the ce
           {"op": "set", "key": "<node.key>", "field": "capability_level", "value": "<new-value>"}
         ]}' | bash core/scripts/tree-update.sh --batch
       - Propagate changes up parent chain:
-        result=$(bash core/scripts/tree-propagate.sh <node.key>)
-        # Returns: {source_node, ancestors_updated: [...], capability_changes: [...]}
-        IF result.capability_changes is non-empty:
+        bash core/scripts/capability-propagate.sh <node.key>
+        # runs tree-propagate.sh, then logs each capability RISE as a capability_unlock
+        IF capability_changes is non-empty:
           For each changed ancestor: Read ancestor.file (.md)
           Append 1-sentence compressed summary of the new insight to "Key Insights" section
           Set last_update_trigger: {type: "consolidation", source: "session-end encoding", session: N}
@@ -457,84 +388,26 @@ The encoding threshold (>= 0.40) remains the quality floor. The budget is the ce
          {"op": "set", "key": "<node.key>", "field": "capability_level", "value": "<item.metadata_updates.capability_level>"}
        ]}' | bash core/scripts/tree-update.sh --batch
        # Growth triggers
-       Read core/config/tree.yaml for split_threshold
-       Decompose is STRUCTURAL, not line-count (g-306-13; board msg-20260619-075228-bravo-086).
-       Do NOT compute a line count and do NOT set growth_state ready_to_decompose:
-       tree.py get_decompose_candidates selects on leaves-under-node >
-       K_max^(D_retrieval-1) and never reads decompose_threshold, so a line-count
-       flag is INERT — it writes a field no reader acts on. Ask the tool instead:
-         bash core/scripts/tree-read.sh --decompose-candidates
-         If the node is listed: Invoke /tree maintain
+       Bash: tree-growth-check.sh <node.key> --apply   # structural decompose, then split
+       IF action == "maintain": Invoke /tree maintain
        # Capability event logging
        IF item.metadata_updates.capability_level crosses threshold:
            Log capability event: echo '{"event":"capability_unlock","details":"{node.key} upgraded from {old_level} to {new_level}"}' | bash core/scripts/evolution-log-append.sh || echo "rc=$?"
            Update agents/<agent>/developmental-stage.yaml highest_capability if exceeded
 
-2.25. Knowledge Debt Sweep:
-   Bash: wm-read.sh knowledge_debt --json
-   IF items exist:
-       # NORMALIZE FIRST (g-115-4021) — digest Section E step 0 (SSOT). A BARE
-       # STRING element misses every lookup below, so it never resolves, ages,
-       # or hits the ceiling while this sweep reports success (guard-1970):
-       #   IF isinstance(entry, str): entry = {node_key: null, reason: entry,
-       #       priority: "medium", created: null, sessions_deferred: 0}
-       Sort by priority (HIGH first), then by age (oldest first)
-       For each debt:
-           Read target node .md file
-           IF debt-attribution.sh resolves it (digest Section E step 1) → mark resolved, skip
-
-           # NULL-KEY LANE (g-115-5150). Rationale + measurements: digest
-           # Section E step 2 (SSOT) — null is the DESIGNED majority shape.
-           IF debt.node_key is null or empty:
-               Extract the first goal id matching g-\d+-\d+ from debt.reason
-                 (also debt.routed_goal / debt.source_goal if present).
-               IF found:
-                   # asp-<NNN> is derived from g-<NNN>-<NN>. aspirations-read.sh
-                   # --id takes an ASPIRATION id; handing it a GOAL id returns
-                   # {"error":"not_found"}, which reads like "goal is gone".
-                   Bash: bash core/scripts/aspirations-read.sh --id asp-<NNN>
-                   Locate the goal in goals[] and read status.
-                   IF status == "completed":
-                       Mark resolved, resolution_method = "auto_resolved_by_routed_goal"
-                       Log: "KNOWLEDGE DEBT RESOLVED (null-key): routed goal {gid} completed — {reason}"
-                       skip
-               # Fall through when no goal id, or the goal is not yet completed.
-               # NEVER resolve a null-key debt on AGE alone: a debt whose
-               # condition is still TRUE must stay open. Age is not evidence the
-               # gap was filled.
-
-           # ATTEMPT RESOLUTION — don't just check, actually try
-           IF priority is HIGH or sessions_deferred >= 2:
-               Reconcile now: read node, attempt the data acquisition that created this debt.
-               If the debt references infrastructure (shared filesystem, API, external service, etc.):
-                   Actually invoke the relevant skill/script to get the data.
-                   Do not assume infrastructure is still down — try it.
-               If data acquired: update node, set last_update_trigger:
-                   {type: "debt-reconciliation", source: debt.source_goal, session: N}
-               Propagate up parent chain if significant
-               Log: "KNOWLEDGE DEBT RESOLVED: {node_key} — {reason}"
-               If data acquisition fails: carry forward (increment sessions_deferred)
-
-           ELSE:
-               Carry forward to handoff (increment sessions_deferred)
-
-           # MAX-DEFER CEILING: drop stale debts that never resolve
-           IF sessions_deferred >= 10:
-               # DURABLE DROP FIRST (g-115-5150) — a DISCARD, not a
-               # resolution. Rationale: digest Section E step 4 (SSOT).
-               Bash: echo '{"entry_type":"observation","content":"KNOWLEDGE DEBT DROPPED (ceiling {sessions_deferred}): node_key={node_key or \"null\"} priority={priority} source_goal={source_goal} — {reason}"}' | bash core/scripts/execution-diary.sh append
-               IF priority == "HIGH":
-                   # 10 sweeps failed to resolve a HIGH debt — a finding about
-                   # the resolver, not only about this entry.
-                   Bash: echo '{"title":"Investigate: HIGH knowledge debt hit the max-defer ceiling","description":"Dropped at sessions_deferred={N}. node_key={node_key or null}. source_goal={source_goal}. Verbatim reason, preserved because the entry is being discarded: {reason}","priority":"MEDIUM","participants":["agent"],"category":"framework-maintenance","tags":["knowledge-debt","max-defer-drop"],"origin_signal":"investigate:knowledge-debt-ceiling"}' | bash core/scripts/aspirations-add-goal.sh --source world asp-115
-               Log: "KNOWLEDGE DEBT DROPPED: {node_key} — {reason} (deferred {sessions_deferred} sessions, ceiling reached; reason preserved to execution-diary)"
-               Remove from debt list (do not carry forward)
-
-       # DEDUP BY node_key ON WRITE-BACK (g-115-4021) — digest Section E step 6.
-       # Rows embed counters that only RISE, so exact-record dedup never matches
-       # and a re-scanned node appends forever. Collapse non-null node_key
-       # duplicates keeping the OLDEST; never collapse node_key null.
-       Report: "Knowledge debts: {resolved} resolved, {carried} carried forward, {dropped} dropped"
+2.25. Knowledge Debt Sweep (digest Section E is the SSOT):
+   Bash: knowledge-debt-sweep.sh plan     # normalized, HIGH first then oldest; each row has key + lane
+   FOR EACH row:
+       lane attribution → debt-attribution.sh on the node (Section E step 1); resolved → note row.key
+       lane inline      → reconcile now: read the node, actually retry the data acquisition
+                          (try the infrastructure, never assume it is still down); on success update
+                          the node with trigger {type: "debt-reconciliation", source: debt.source_goal},
+                          propagate if significant, note row.key
+       lane routed-goal / carry → nothing (apply resolves / ages them)
+   Bash: knowledge-debt-sweep.sh apply --resolved <noted keys, comma-separated>
+   # Resolves routed-goal rows, ages the rest, drops at the ceiling (diary line first,
+   # Investigate for HIGH), dedups by node_key and writes back with the CAS token.
+   Report: "Knowledge debts: {resolved_auto + resolved_by_model} resolved, {carried} carried forward, {dropped} dropped"
 
 <!-- Steps 2.6-10 are mirrored in core/config/consolidation-housekeeping.md (fast-path digest) -->
 <!-- If editing steps below, update that file to match. Sync date: 2026-04-04 -->
@@ -543,37 +416,17 @@ The encoding threshold (>= 0.40) remains the quality floor. The budget is the ce
    # Sweep stale experiences to archive
    Bash: experience-archive.sh
 
-   # Encoding weight adjustment based on experience utility data
-   # MANDATORY: always attempt this step, even if encoding queue was empty
-   Bash: experience-read.sh --meta → get by_type, by_category stats
-   IF script errors or returns empty: log "No experience metadata available" and continue
-   IF not enough data (total_live + total_archived < 10):
-       Log: "Encoding weight adjustment: insufficient data ({total} experiences, need >= 10)"
-   ELSE (enough data):
-       Read core/config/memory-pipeline.yaml → encoding_weight_adaptation section
-       Bash: world-cat.sh memory-pipeline.yaml  # current weight_performance_log
-       IF world/memory-pipeline.yaml does not exist: log "No weight performance log yet — skipping adjustment"
-       ELSE:
-           Compare: for experiences with high utility_ratio (>0.7), what encoding weights
-           were used when those observations were originally encoded?
-           For experiences with low utility_ratio (<0.3), what weights were used?
-           Adjust encoding_gate weights ±adjustment_per_session (0.05) toward weights
-           that produced high-utility encodings, bounded by min/max from config.
-           Log adjustment to weight_performance_log in world/memory-pipeline.yaml
+   # Encoding weight adjustment: RETIRED until experience records carry the
+   # weights they were encoded with (none do: experience.py DEFAULT_FIELDS), and
+   # utility_ratio reads times_useful, never written (g-115-6898). Report `retired`.
 
 2.7. Conclusion Quality Sweep:
-   Bash: wm-read.sh conclusions --json
-   IF conclusions is non-empty:
-       total = len(conclusions)
-       negative = count(c for c in conclusions if c.type == "negative")
-       correct = count(c for c in conclusions if c.outcome == "correct")
-       wrong = count(c for c in conclusions if c.outcome == "wrong")
-       pending = count(c for c in conclusions if c.outcome is null)
-       avg_signals = mean(sum(e.weight for e in c.evidence) for c in conclusions)
+   tally = Bash: conclusion-audit.sh stats   # total, negative, correct, wrong, pending, avg_signals, wrong_conclusions
+   IF tally.total > 0:
        # Extract lessons from wrong conclusions — encode INLINE (not queued,
        # because the main encoding loop in Step 2 has already finished and
        # wm-reset in Step 5 would discard queued items).
-       FOR EACH conclusion WHERE outcome == "wrong":
+       FOR EACH conclusion IN tally.wrong_conclusions:
            IF not already captured as guardrail or reasoning bank entry:
                Log: "JUDGMENT LESSON: concluded '{conclusion.conclusion}' but was wrong — {conclusion.outcome_source}"
                # Encode directly to tree: the node registered for the conclusion's category, append to Key Insights
@@ -581,7 +434,7 @@ The encoding threshold (>= 0.40) remains the quality floor. The budget is the ce
                IF found.answer == "node":   # else the Log line above is the record: never text-match the label
                    Append to Key Insights in found.file: "Judgment correction: {conclusion.conclusion} was wrong — {outcome_source}"
                    # T21 hook auto-bumps last_updated on the Append above.
-       Log summary: "Judgment quality: {total} conclusions ({negative} negative), {correct} correct, {wrong} wrong, {pending} pending. Avg signals: {avg_signals:.1f}"
+       Log summary: "Judgment quality: {tally.total} conclusions ({tally.negative} negative), {tally.correct} correct, {tally.wrong} wrong, {tally.pending} pending. Avg signals: {tally.avg_signals:.1f}"
 
 2.8. Pending Questions Re-evaluation:
    Bash: pending-questions-read.sh --status pending   # JSON array; goal-backed and legacy entries alike
@@ -608,13 +461,14 @@ The encoding threshold (>= 0.40) remains the quality floor. The budget is the ce
 2.9. Experience Distillation (compile experiences into tree wiki):
    # Reads from experience archive, NOT WM queues — runs on both full and lean paths.
    # Experiences are raw data. The tree is the compiled wiki.
-   Bash: experience-read.sh --type goal_execution --recent 30
-   Group experiences by tree_nodes_related field.
-   
-   FOR EACH tree node with 3+ related experiences since last distillation:
+   Bash: experience-clusters.sh
+   # Groups the 30 most recent goal_execution records by tree_nodes_related:
+   # prints the 5 largest nodes with 3+ records, each record's content_path,
+   # and the deferred and below-threshold counts.
+   FOR EACH printed node:
      # Read the FULL experience content files (not just JSONL summaries)
-     FOR EACH experience in cluster:
-       Read agents/<agent>/experience/{exp.content_file}
+     FOR EACH printed record of that node:
+       Read {content_path}
        Extract: verbatim_anchors, key findings, exact values, failure sequences
      
      # Synthesize into deep tree content (NOT 1-3 sentence compression)
@@ -642,26 +496,16 @@ The encoding threshold (>= 0.40) remains the quality floor. The budget is the ce
          If the node is listed: Invoke /tree maintain
      Log: "EXPERIENCE DISTILLATION: {node_key} enriched from {count} experiences"
    
-   Budget: max 5 nodes per consolidation (largest clusters first)
-   Report: "Experience distillation: {distilled_count} nodes enriched, {skipped_count} clusters below threshold"
+   Report: "Experience distillation: {distilled_count} nodes enriched, {printed below count} clusters below threshold"
 
 3. **MANDATORY** — run even if all earlier steps had empty data:
-   Bash: wm-read.sh sensory_buffer --json
-   Log consolidation to journal (use this EXACT format, with zeros for empty fields):
-   "## Consolidation — {date}
-   Observations processed: {total_sensory_buffer}
-   Encoded to long-term: {encoded_count}
-   Discarded: {discarded_count}
-   Flagged for review: {review_count}
-   Context gaps detected: {context_gap_count} (hypotheses where relevant context existed but wasn't loaded)
-   Judgment quality: {total_conclusions} conclusions, {wrong_count} wrong
-   Articles updated: {list}
-   Triage: {consolidation_tier} — {reason summary}"
+   Bash: consolidation-journal.sh --tier {consolidation_tier} --reason "{reason summary}" [--encoded N --discarded N --flagged N] [--articles key1,key2]
+   # Writes the "## Consolidation" entry and Step 4's archive from one WM read.
+   # Full path: pass Steps 1-2's counts and the nodes Steps 1-2.9 updated (one
+   # left out prints n/a). Exit 2 (WM unreadable, nothing written) or 3: log, go on.
 
-4. **MANDATORY** — must run BEFORE wm-reset (Step 5) to preserve state:
-   Bash: wm-read.sh --json
-   Archive working memory to journal entry (summary only).
-   This captures any remaining WM state before it is destroyed by reset.
+4. **MANDATORY** — the Step 3 call, BEFORE wm-reset (Step 5). Its stdout `carry`
+   is the Step 4 read later steps use (`counted_goals_this_session`, `known_blockers`).
 
    Do NOT source the session goal count from this read (g-115-4935). It
    arrives as the `goals_completed_this_session` PARAMETER — see ## Parameters
@@ -671,38 +515,14 @@ The encoding threshold (>= 0.40) remains the quality floor. The budget is the ce
    # journal_cluster_summaries survives this reset (wm.py RESET_SURVIVING_SLOTS,
    # g-115-1992) — Step 9 consumes it one-shot and clears it.
 
-5.5. Presence file truncation (g-115-411 — cross-agent presence). For each
-   `world/presence/<agent>.jsonl`, keep the last 1000 entries via locked
-   rewrite. Bounds storage to ~140KB per agent at the 1000-entry cap
-   (~672KB/day write rate is what motivates the truncation). Dormant when
-   the PostToolUse * hook is not wired — the loop is idempotent on empty.
+5.5. Presence file truncation (g-115-411 — cross-agent presence): keep the
+   last 1000 entries of each `world/presence/<agent>.jsonl` under the store
+   lock. Does nothing when there are no presence files. A WARN line names any
+   file left unbounded, and the exit code is 1. Do NOT add `2>/dev/null` or
+   `|| true`: this step once ran for months without truncating anything because
+   its failure looked like success (g-115-5023; history in the script).
 
-   THIS STEP NEVER TRUNCATED ANYTHING, ON ANY BOX, FROM g-115-411 UNTIL
-   2026-08-07 (g-115-5023, filed from ZDS g-001-347). Three compounding
-   defects, each individually silent, which is why it survived:
-     1. It read `os.environ['CORE_ROOT']`, but `_paths.sh:18` ASSIGNS
-        CORE_ROOT without exporting it — line 19 directly below exports
-        PROJECT_ROOT and even comments why. So the child `py` raised
-        KeyError even in a shell where $CORE_ROOT was set and correct.
-     2. `2>/dev/null` swallowed the traceback.
-     3. `|| true` forced rc=0, and there was no &&-gated success line, so
-        the command COULD NOT FAIL. An observer narrating success was
-        narrating rc=0, never truncation.
-   Measured verbatim on three boxes/two platforms before the fix — box A
-   Linux 4,916,690 B / 30,411 lines; box B MSYS2 2,919,977 B / 18,067;
-   box C Linux 1,172,356 B / 7,183 lines, unchanged by a run that returned
-   rc=0. The 1000-line bound had never held anywhere.
-
-   Values now pass through the ENVIRONMENT and the Python source is
-   SINGLE-quoted, so bash expands nothing inside it (guard-165) — the old
-   line interpolated `pathlib.Path('$_PRES')` straight into the source,
-   which was a parse-injection surface as well as unreadable. stderr is no
-   longer suppressed, and a failure now emits a WARN naming the file. Do
-   NOT reintroduce `2>/dev/null` or `|| true` here: the whole defect above
-   is that the error path rendered identically to success, so no amount of
-   reading the output could ever have found it.
-
-   Bash: source core/scripts/_paths.sh && for _PRES in "$WORLD_DIR"/presence/*.jsonl; do [ -f "$_PRES" ] || continue; CORE_ROOT="$CORE_ROOT" PRES="$_PRES" py -3 -c 'import sys,os,pathlib; sys.path.insert(0, os.environ["CORE_ROOT"]+"/scripts"); from _fileops import locked_modify_jsonl; locked_modify_jsonl(pathlib.Path(os.environ["PRES"]), lambda recs: recs[-1000:])' || echo "[consolidate] WARN: presence truncation FAILED for $_PRES — file left unbounded"; done; unset _PRES
+   Bash: bash core/scripts/presence-truncate.sh
 
 6. Tree Rebalancing — runs always, including stop_mode. Symmetric with the
    FAST consolidation path in `core/config/consolidation-housekeeping.md`
@@ -729,41 +549,34 @@ The encoding threshold (>= 0.40) remains the quality floor. The budget is the ce
 
 7. Skill Gap Review (skip in stop_mode):
    IF stop_mode != true:
-     Bash: meta-read.sh skill-gaps.yaml
-     Report: new gaps registered, gaps meeting forge threshold, dismissed gaps
-     Highlight any gaps ready for "/forge-skill skill <gap-id>"
+     Bash: forge-gate-check.sh --all   # rc 2: gate could not run
+     Report its counts and BLOCK reasons; each PASS/WAIVED line is
+     ready for "/forge-skill skill <gap-id>"
+     # Disposition sweep (g-378-18129): high-value gate-passing gaps with no open
+     # forge goal and no disposition must be surfaced. Rule: skill-gaps.yaml
+     # `disposition_sweep`; WHY: rationale/forge-gap-disposition-sweep.md.
+     Bash: skill-gap-disposition-sweep.sh   # rc 1 = undecided remain (WARN); rc 2 = skip
 
 7.5. Experience-to-Skill Mining (skip in stop_mode):
    IF stop_mode != true:
-     # Mine experience records for repeated procedures that should be skills
+     # Mine experience records for repeated procedures
      Bash: experience-read.sh --type goal_execution --recent 30
-     Bash: meta-read.sh skill-gaps.yaml
      Read core/config/skill-gaps.yaml (experience_mining config)
 
      Group experience records by category + skill.
      FOR EACH cluster of 3+ successful executions sharing procedural patterns:
-       IF no existing gap in meta/skill-gaps.yaml covers this procedure:
-         Register new gap in meta/skill-gaps.yaml:
-           id: gap-{next_id}
-           status: registered
-           times_encountered: {cluster_size}
-           procedure_name: "{common procedure description}"
-           estimated_value: "medium"
-           type: <utility|analytical>   # REQUIRED (g-115-3131)
-           source: "experience-mining"
-           evidence_experiences: [list of experience IDs in cluster]
-         # `type` gates the forge developmental bar, so an absent value hands
-         # that decision to a default rather than to you. Classify against
-         # core/config/skill-gaps.yaml gap_types: utility = mechanizes an
-         # ALREADY-DERIVED procedure (deterministic steps, known in->out) ->
-         # CALIBRATE; analytical = the OUTPUT needs domain-mature judgment
-         # (pattern recognition, evaluation) -> EXPLOIT, the higher bar.
-         # Unsure -> write `utility` (it IS the default, so stating it costs
-         # nothing and keeps the gate's input meaningful rather than absent).
-         Log: "EXPERIENCE MINING: registered gap {gap.id} from {cluster_size} similar executions in {category}"
+       Bash: echo '{"find":"<common procedure>"}' | bash core/scripts/skill-gap-record.sh
+       IF no match covers this procedure:
+         Bash: echo '{"procedure_name":"<common procedure>","estimated_value":"medium","type":"<utility|analytical>","source":"experience-mining","times_encountered":<cluster_size>,"evidence_experiences":[<experience ids>],"encounter":{"date":"<YYYY-MM-DD>","context":"experience mining: <cluster_size> executions in <category>"},"reason":"experience-mining"}' | bash core/scripts/skill-gap-record.sh
+         # `type` is REQUIRED (g-115-3131): utility = an ALREADY-DERIVED procedure
+         # (deterministic steps) -> CALIBRATE; analytical = the OUTPUT needs
+         # domain-mature judgment -> EXPLOIT. Unsure -> `utility`.
+         Log: "EXPERIENCE MINING: registered gap {gap_id} from {cluster_size} similar executions in {category}"
        ELIF existing gap covers this AND gap.source != "experience-mining":
-         Increment gap.times_encountered by cluster_size - 1
+         Bash: echo '{"gap_id":"<gap-NNN>","by":<cluster_size - 1>,"encounter":{"date":"<YYYY-MM-DD>","context":"experience mining: <cluster_size> executions in <category>"},"reason":"experience-mining"}' | bash core/scripts/skill-gap-record.sh
          Log: "EXPERIENCE MINING: strengthened existing gap {gap.id} with {cluster_size} experience records"
+     # skill-gap-record.sh is the one gap writer: next id, the write, the read-back.
+     # On verdict `unconfirmed` do NOT write again (guard-1578).
      # Cap: max 3 new gaps per mining pass (experience_mining.max_gaps_per_scan)
      Report: "Experience mining: {N} categories scanned, {M} new gaps registered, {K} gaps strengthened"
 
@@ -795,43 +608,26 @@ The encoding threshold (>= 0.40) remains the quality floor. The budget is the ce
 8.5. Aspiration Archive Sweep:
    Bash: aspirations-archive.sh  (sweep completed/retired aspirations to archive)
 
-8.6. Curriculum Gate Evaluation:
-   invoke /curriculum-gates
-   # Evaluates graduation gates for the current curriculum stage.
-   # If all gates pass: promotes to next stage, logs promotion.
-   # If not all pass: reports gate status (informational only).
-   # If curriculum not configured: skips silently.
+8.6. Curriculum Gate Evaluation (as precheck 0.5i):
+   Bash: bash core/scripts/curriculum-evaluate.sh   (read-only)
+   invoke /curriculum-gates ONLY IF all_passed:true AND next_stage non-null
+   # Else skip it (error, unconfigured, terminal, gates failing).
    # Include curriculum_stage in handoff.yaml (Step 9):
    #   curriculum_stage: {current_stage}
-   #   curriculum_gates_passed: {N}/{total}
+   #   curriculum_gates_passed: {N}/{total}  (N = gates passed)
 
 8.65. **Meta-Strategy Session Review**:
-   Bash: meta-read.sh meta.yaml
-   IF meta/meta.yaml does not exist:
-       Log: "Meta-strategy review: meta/meta.yaml not initialized — skipping"
-       Continue to next step
-   Bash: meta-read.sh improvement-velocity.yaml
-   IF meta/improvement-velocity.yaml does not exist:
-       Log: "Meta-strategy review: improvement-velocity.yaml not initialized — skipping"
-       Continue to next step
-
-   # Compute session-level metrics
-   session_entries = filter improvement-velocity entries for this session's goal_ids
-   session_imp_k = mean(session_entries.learning_value) if non-empty else 0.0
-
-   # Compare to overall average
-   overall_imp_k = meta.yaml.overall_imp_k
-   delta = session_imp_k - overall_imp_k
-   IF delta > 0.1:
-       Log: "META SESSION: improvement velocity UP by {delta:.2f}"
-   ELIF delta < -0.1:
-       Log: "META SESSION: improvement velocity DOWN by {delta:.2f}"
-
-   # Update meta.yaml rolling averages
-   Bash: meta-set.sh meta.yaml
-       overall_imp_k: recomputed rolling average
-       last_session_imp_k: session_imp_k
-       sessions_evaluated: N + 1
+   Bash: meta-session-impk.sh --since <`wm-read.sh session_start`> --goal-ids <loop_state.counted_goals_this_session from the Step 4 read, comma-joined>
+   # One line: the mean learning_value of the velocity entries dated since session_start
+   # (which survives the Step 5 reset) and, with --goal-ids, of those goals (a shared
+   # store holds other Bodies' closes); the stored overall_imp_k over sessions_evaluated;
+   # the delta (UP/DOWN past 0.1, else flat); and the three values to write, the overall
+   # being the cumulative mean over sessions. Omit --goal-ids if Step 4 held none.
+   Log the line. Write ONLY on status ok; "nothing to record" (absent, or no entries)
+   writes nothing, since an empty session would drag the mean down:
+   Bash: meta-set.sh meta.yaml overall_imp_k <printed value>
+   Bash: meta-set.sh meta.yaml last_session_imp_k <printed value>
+   Bash: meta-set.sh meta.yaml sessions_evaluated <printed value>
 
 8.7. User Goal Recap (skip in stop_mode):
    IF stop_mode != true:
@@ -865,47 +661,24 @@ The encoding threshold (>= 0.40) remains the quality floor. The budget is the ce
    # (wm.py RESET_SURVIVING_SLOTS), so it is unaffected too.
 
    # Gather blocked data for critical path (used by both Step 8.87 and Step 9)
-   Bash: goal-selector.sh blocked
-   Parse JSON → blocked_data
-
-   # WHOLE-ROW HAZARD — set NESTED LEAVES, never the bare row path (guard-2769,
-   # g-115-5079). `--field agent_status.<AGENT_NAME>` IS the row path, and a
-   # whole-row value REPLACES the row. Since 304c023c61 the update refuses a
-   # whole-row value that lacks a stored key (HTTP 409 row_write_would_drop_fields,
-   # exit 1); before it, the replace deleted every key left out and printed the
-   # same "Updated agent_status.<agent>" as an edit. A nested leaf is additive.
-   # Measured 2026-08-05 (alpha) running the prior partial-dict
-   # form: `beliefs` (4 entries — the Theory-of-Mind store the Phase 0-pre.0a
-   # contradiction detector reads, carrying prior_confidence / revised_at
-   # bi-temporal history) and `last_fresh_eyes_run` were destroyed in one call.
-   # Re-measured 2026-08-06 (zeta) against a live 11-key row: the same
-   # form would have dropped SIX keys, not two — the other four (in_flight,
-   # live_phase, current_focus_updated_at, session_ended) happen to be re-set by
-   # other writers, which is why only two showed up as durable loss.
-   # Do NOT collapse these back into one call, and do NOT &&-chain a sidecar
-   # (board-post, log) onto them — guard-409.
-   FOR EACH (leaf, value) in [("last_active",            "<now>"),
-                              ("current_focus",          "session ended"),
-                              ("session_goals_completed", <goals_this_session>)]:
-       Bash: team-state-update.sh --field agent_status.<AGENT_NAME>.<leaf> --value '<value>'
-
-   # MANDATORY re-read. Recovery is only possible if you NOTICE, and the write
-   # itself will never tell you (guard-2769 step 3, guard-2305).
-   Bash: team-state-read.sh --field agent_status.<AGENT_NAME> --json
-   ASSERT the returned row still carries BOTH `beliefs` AND `last_fresh_eyes_run`.
-   IF either key is absent:
+   # and publish the row: one command. It writes NESTED LEAVES only, never the
+   # bare row path (guard-2769, g-115-5079: a whole-row value REPLACES the row and
+   # once destroyed `beliefs` and `last_fresh_eyes_run`): last_active,
+   # current_focus "session ended", session_goals_completed. It reads the row
+   # before and after (the MANDATORY re-read; the write itself never tells you,
+   # guard-2305), runs goal-selector.sh blocked, and updates critical_blockers
+   # with the top 3 bottlenecks (goal_id, title, cause, downstream_count,
+   # updated_by, updated_at) when there are any.
+   Bash: bash core/scripts/team-state-session-end.sh --goals {goals_this_session}
+   blocked_data = its `blocked` (Step 9 reads it)
+   IF exit 1 AND `lost` is non-empty:
        # The pre-write copy-on-write snapshot in world/.history is the recovery
-       # layer. Use DIFF, not restore — restore is in-place and would clobber the
-       # session_summary this step just wrote.
+       # layer. Use DIFF, not restore -- restore is in-place and would clobber
+       # what this step just wrote.
        Bash: bash core/scripts/history-list.sh "world/team-state/agents/<AGENT_NAME>.yaml"
        Bash: bash core/scripts/history-diff.sh "world/team-state/agents/<AGENT_NAME>.yaml" "<version-name>"
-       Re-set ONLY the lost leaves using the nested-leaf form above, then re-read again.
-   Output: "▸ Team state: updated agent status (session ended, {goals_this_session} goals; beliefs + last_fresh_eyes_run verified intact)"
-
-   IF blocked_data.bottlenecks is non-empty:
-       critical_blockers_payload = top 3 bottlenecks as JSON array with fields: goal_id, title, cause, downstream_count, updated_by, updated_at
-       Bash: team-state-update.sh --field critical_blockers --value '<critical_blockers_json>'
-       Output: "▸ Team state: updated critical blockers ({N} entries)"
+       Re-set ONLY the lost leaves (team-state-update.sh --field agent_status.<AGENT_NAME>.<leaf>), then re-read.
+   Output: "▸ Team state: updated agent status (session ended, {goals_this_session} goals; lost: {lost or none}; critical blockers: {critical_blockers or 0})"
 
 8.9. Release Held Claims (BOTH queues):
    # Prevent stale claims when session ends normally. See coordination convention.
@@ -913,68 +686,21 @@ The encoding threshold (>= 0.40) remains the quality floor. The budget is the ce
    # is enforced in cmd_complete_by/cmd_update_goal; this filter is defense in
    # depth so any future writer regression can't flood the release loop.
    #
-   # BOTH QUEUES, AND THE SOURCE IS THREADED (g-306-258, from fresh-eyes-code F2
-   # msg-20260807-060726-zeta-5173). This step was world-only in two independent
-   # ways, either sufficient alone to strand a claim: it discarded the agent rows
-   # at the FOR EACH, and it passed no --source so the wrapper's `world` default
-   # applied. Both were CORRECT BY CONSTRUCTION until g-306-238 taught claim() to
-   # accept &source=agent — agent-queue goals carried no claims before that, so a
-   # world-only predicate was complete. The gate's correct operation is what made
-   # the gap invisible (guard-1802 shape, arriving through a SCHEMA change, which
-   # is why no predicate diff would have surfaced it).
-   #
-   # WHY THIS IS THE WORST SITE TO HAVE MISSED: it is the SESSION-END sweep, and
-   # its whole job is to stop claims outliving the session. The goals it could not
-   # see are g-001-01..g-001-10, the recurring cadence — exactly the population
-   # g-306-249's rationale names as the reason a release capability must exist. An
-   # agent that stops while holding one left it stranded across sessions while
-   # this step logged success. Note the mid-session net does NOT cover this:
-   # stranded-claim-sweep.py runs at orchestrator Phase -0.5c.1 on loop RE-ENTRY,
-   # and a session that is ending has no next re-entry. (That sweep is already
-   # source-correct — /v1/aspirations/query reads BOTH queues and tags each row
-   # with `source`, which is the same property the enumeration below relies on.)
-   #
-   # THIS WIDENING ENLARGED g-306-194's BLAST RADIUS — that goal is now CLOSED
-   # and its guard is the block immediately below, so the "do not fix it inline
-   # here" instruction this comment used to carry is RETIRED rather than merely
-   # stale. Kept as history because the reasoning still binds the next editor:
-   # the widening made this step reach agent-queue claims too, and under the
-   # Mind/Body split a worker Body runs as the same agent name against the same
-   # synced agent queue, so a second live holder is a real configuration and not
-   # a hypothetical. The over-release is aggravated by g-306-260 (release()
-   # never resets status, so a wrongly-released in-progress goal is unclaimed
-   # AND unselectable until someone flips it) — which is why the guard below
-   # errs toward SKIPPING rather than toward releasing.
+   # Releases claims in BOTH queues and threads --source through every release
+   # (g-306-258). WHY: core/config/rationale/consolidate-release-held-claims.md § Both queues
    # ── FOREIGN-SID GUARD (g-306-194) ─────────────────────────────────────────
-   # Release ONLY claims held by THIS session. The query keys on the AGENT NAME
-   # alone, and under the Mind/Body split a worker Body runs as the same agent
-   # name against the same synced queues — so "another live instance of me" is a
-   # standing configuration, not an edge case. Measured 2026-08-07: this query
-   # returned 53 rows for alpha while a worker Body on another box held ~40 of
-   # them. Releasing those is a silent cross-box theft, aggravated by g-306-260
-   # (release() never resets status, so the victim is left unclaimed AND
-   # unselectable — the over-release does not self-heal).
+   # Release ONLY claims held by THIS session: a worker Body can run as the same
+   # agent name against the same queues. WHY: core/config/rationale/consolidate-release-held-claims.md § Foreign-SID guard
    #
-   # THE GUARD IS `== MY SID`, NEVER `!= running-session-id`, and that is
-   # load-bearing: running-session-id is BOX-LOCAL, so the `!=` form is ALSO true
-   # of a genuine live peer and causes the very defect it targets. Skipping every
-   # not-mine claim needs no liveness inference at all and cannot fail in the
-   # dangerous direction — a stale claim left behind is collected by
-   # stranded-claim-sweep.py at the next session's Phase -0.5c.1, which OWNS the
-   # foreign-SID decision and its 120m grace, whereas a wrongly-released peer
-   # claim is destroyed with nothing to restore it. Do NOT "improve" this into a
-   # liveness test here; that would be a second, competing foreign-SID policy.
+   # THE GUARD IS `== MY SID`, NEVER `!= running-session-id` (running-session-id is
+   # box-local). Skip every not-mine claim; stranded-claim-sweep.py owns the
+   # foreign-SID decision. Do NOT "improve" this into a liveness test here; that
+   # would be a second, competing foreign-SID policy.
+   # WHY: core/config/rationale/consolidate-release-held-claims.md § Why == my SID
    #
-   # A SECOND READ IS REQUIRED — the query cannot answer this (measured
-   # 2026-08-07). aspirations-query.sh projects exactly
-   # {goal_id, asp_id, source, status, title, category} and omits BOTH
-   # claimed_by and claimed_by_sid. That omission is deliberate ("the query
-   # endpoint omits both — query is identity info only",
-   # stranded-claim-sweep._read_goal_claim_fields), so the guard is not a filter
-   # over the rows below; it needs the active aggregate, which carries every
-   # field. One read per SOURCE, not one per GOAL: the sweep pays N aggregate
-   # walks because it inspects a handful of goals, while this step runs over
-   # every claim the agent holds.
+   # A SECOND READ IS REQUIRED: aspirations-query.sh omits claimed_by and
+   # claimed_by_sid, so read the active aggregate once per SOURCE.
+   # WHY: core/config/rationale/consolidate-release-held-claims.md § Second read
    Bash: MIND_AGENT={agent} aspirations-query.sh --goal-field claimed_by {agent_name} --goal-status pending,in-progress,blocked
    FOR EACH distinct source among the returned rows:
        Bash: aspirations-read.sh --source <source> --active
@@ -997,16 +723,11 @@ The encoding threshold (>= 0.40) remains the quality floor. The budget is the ce
        IF goal.source == "world":
            echo "RELEASING {goal.goal_id} -- returned to the world queue as pending because the session holding it ({MIND_SID[:8]}) is ending. Any agent may claim it now." \
              | Bash: board-post.sh --channel coordination --type release --tags "{goal.goal_id},{agent_name}"
-   # WHY PER-GOAL AND WHY THIS EXACT SHAPE. The old single post — "Session
-   # ending: released all held claims", --type status, no tags — matched NONE of
-   # goal-pickup-coordination-check._released_ids' three legs: not
-   # type=="release"+goal-id tags, not the ^RELEASING <id> text prefix, not a
-   # release-marker tag paired with id tags. Every claim it released therefore
-   # stayed an unpaired lien, and because a post EXISTED, a reader checking "did
-   # we announce?" saw yes — worse than silence. The type, the tags and the
-   # "RELEASING <id>" prefix are each independently load-bearing and are bound to
-   # the REAL consumer by core/scripts/tests/test_release_announce_pairing.py.
+   # The type, the tags and the "RELEASING <id>" prefix are each independently
+   # load-bearing and are bound to the REAL consumer by
+   # core/scripts/tests/test_release_announce_pairing.py.
    # Change any one of them and that test goes red.
+   # WHY: core/config/rationale/consolidate-release-held-claims.md § Per-goal release post
 
 9. Write Continuation Handoff:
    # Tier 0 phase-cost telemetry (plan: ~/.claude/plans/i-had-one-agent-luminous-reddy.md).
@@ -1079,63 +800,13 @@ The encoding threshold (>= 0.40) remains the quality floor. The budget is the ce
    - Carry forward unexpired entries from the previous handoff; expire
      entries where `current_session - made_session > 3`
 
-   Critical-path sourcing convention (LLM responsibility when composing
-   `critical_path`) — mandatory, no narrative freedom:
-   - `primary_blocker.goal_id`, `.title`, `.cause` MUST be read directly
-     from `world/aspirations.jsonl`. Source `cause` by STATUS:
-     - `status: pending` with non-null `defer_reason` → quote
-       `defer_reason` verbatim.
-     - `status: blocked` → compose from the fields that actually exist on
-       a blocked record. Measured 2026-08-11 across all 5 live blocked
-       goals: `blocked_since` 5/5, `blocked_by` 4/5, `blocker_ref` 2/5,
-       `defer_reason` 0/5. Prefer, in order:
-         1. `blocker_ref.why` (dict form only — the richest text);
-         2. `blocker_ref.type` + `.external_id` (e.g.
-            `partner-response:g-326-118`);
-         3. `blocked by <blocked_by joined>` — the most widely populated;
-         4. `blocked since <blocked_since>` — universal, so this arm
-            always yields a quotable string.
-     - **`blocker_ref` HAS TWO SHAPES AND BOTH ARE LIVE.** It is a dict
-       (`type`/`external_id`/`unblock_goal`/`why`/`created_at`/`expires_at`)
-       on some records and a BARE STRING holding an unblocking goal id on
-       others — both measured on the same day. Test the type before
-       subscripting; on a string, treat it as `blocked_by` and use arm 3.
-     - **A `status: blocked` goal IS a blocker. Always list it.** Never
-       drop one for want of a cause string. The previous wording named
-       `blocked_reason`, WHICH IS NOT A FIELD ON GOAL RECORDS (0 of 4,208
-       asp-115 records carry the key), and paired it with "if both are
-       null/empty, the goal is NOT a blocker — do not list it". Those two
-       clauses composed into silent under-reporting in the healthy-looking
-       direction: a compliant author found every blocked goal "empty",
-       listed none, and the handoff read as an unblocked frontier
-       (g-115-3361). Fixing only the field NAMES would leave that escape
-       clause live and re-break on the next schema change, so the default
-       is inverted here: status decides whether a goal is listed, and the
-       cause string is best-effort.
-   - Do NOT narrate a `cause` that cannot be quoted verbatim from the
-     goal record. Hallucinating a plausible-sounding defer reason (e.g.,
-     "blocked on user-initiated X") when the field is null is a
-     capability-routing violation per `.claude/rules/probe-before-defer.md`
-     and `.claude/rules/capability-before-user.md`. The consumer (`/boot`
-     Step 0.5 sub-step 4c) displays this string to the resuming session;
-     a fabricated cause steers the next session toward the wrong work.
-   - `blocked_fraction` MUST be computed from a single pass over
-     `world/aspirations.jsonl`: `pending_with_defer_reason +
-     status_blocked + status_hypothesis_gate` over total
-     non-completed-non-archived goals. No "~" approximation — the data
-     is authoritative and cheap to count.
-   - `top_bottlenecks[]` entries follow the same sourcing rule as
-     `primary_blocker`. Rank by `downstream_count` computed from
-     `blocked_by` / `depends_on` edges, not by subjective importance.
-   - Emit `critical_path: {}` ONLY when no goal has a non-null
-     `defer_reason` AND no goal has `status: blocked`. An empty object is
-     the correct representation of "nothing blocks the frontier", not a
-     fabricated placeholder — but it is also the single most dangerous
-     value in this payload, because `/boot` Step 0.5 sub-step 4c shows it
-     to the resuming session as an all-clear. Before emitting `{}`, COUNT
-     the blocked goals (`aspirations-query.sh --goal-status blocked`); a
-     non-zero count means `{}` is wrong no matter how empty the cause
-     fields look. This is the check that would have caught g-115-3361.
+   `critical_path` is never composed (g-115-3361): `Bash: handoff-critical-path.sh`
+   and put its JSON in the payload as printed. It reads `goal-selector.sh blocked`
+   (roots ranked by downstream_count) and quotes each root's cause from its own
+   record: defer_reason; blocker_ref.why, or type:external_id (both blocker_ref
+   shapes); blocked_by; blocked_since. It prints `{}` only when the selector counts
+   0 blocked goals, the value /boot Step 0.5 4c reads as an all-clear. Exit 2
+   (selector unreadable): pass `critical_path: {"error": "<its error>"}`, never `{}`.
 
    ```
    Bash: echo '<payload>' | bash core/scripts/handoff-yaml-build.sh
@@ -1146,16 +817,8 @@ The encoding threshold (>= 0.40) remains the quality floor. The budget is the ce
      IF consolidation_tier == "lean": prior_lean + 1
      IF consolidation_tier == "full": 0
 
-9.5. **Transfer Profile Update**:
-   Bash: meta-read.sh experiments/completed-experiments.yaml
-   IF file does not exist: log "Transfer profile: no completed experiments — skipping" and continue
-   ELSE:
-       adopted = filter where outcome == "adopted"
-       IF adopted is empty: log "Transfer profile: no adopted experiments — skipping" and continue
-       ELSE:
-           Edit transfer-profile.yaml via meta-set.sh (create if missing):
-               validated_strategies: list of adopted strategy descriptions with imp@k data
-               total_goals_at_export: total from aspirations-meta
+9.5. Transfer profile: retired. No script or skill reads `meta/transfer-profile.yaml`
+   (`meta-transfer.sh export` builds its bundle from the strategy files).
 
 9.7. **Notify the User About Session End** (stop_mode ONLY):
 
@@ -1222,7 +885,7 @@ CONSOLIDATION CHECKLIST:
   Step 2  Tree Encoding:           {done|empty|skipped (lean)}
   Step 2.25 Knowledge Debt:        {done|empty|skipped (lean)}
   Step 2.6  Experience Archive:    {done}
-  Step 2.6  Encoding Weights:      {done|skipped (insufficient data)|skipped (file missing)|skipped (lean)}
+  Step 2.6  Encoding Weights:      {retired}
   Step 2.7  Conclusion Quality:    {done|empty|skipped (lean)}
   Step 2.8  Pending Questions:     retired (now goals)
   Step 2.9  Experience Distill:    {done|empty}              ← runs on both paths
@@ -1240,7 +903,6 @@ CONSOLIDATION CHECKLIST:
   Step 8.87 Team State + Blockers: {done}
   Step 9  Handoff:                 {done}
   Step 9  Phase Cost Report:       {done|skipped (no markers)}
-  Step 9.5 Transfer Profile:       {done|skipped (file missing)}
   Step 9.7 Notify User (stop_mode): {done|declined (already covered)|skipped (mid-loop)|skipped (disabled)|skipped (no matching forged skill)}
 ```
 

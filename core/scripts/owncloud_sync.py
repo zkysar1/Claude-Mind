@@ -114,6 +114,7 @@ USAGE
 from __future__ import annotations
 
 import argparse
+import collections
 import contextlib
 import contextvars
 import fnmatch
@@ -347,7 +348,7 @@ _EXCLUDE_GLOBS = ("*.lock", "*.pyc", "*.tmp", "*.swp", "*~", "*.sock",
 
 # --- eager-pull exclusion policy () -------------------------------
 # Basenames matched here are dropped from the EAGER pull paths ONLY:
-# `_materialize_tree` (cold-start bootstrap) and `pull_sweep` (periodic). They
+# `_materialize_tree` (firmware) and `pull_sweep` (periodic + bootstrap). They
 # are deliberately NOT added to _EXCLUDE_NAMES/_EXCLUDE_GLOBS, because those
 # mean MACHINE-LOCAL — never mirrored to S3 in EITHER direction. An archive is
 # shared, authoritative-in-S3 content, so machine-local is the wrong class and
@@ -387,11 +388,10 @@ _EAGER_PULL_EXCLUDE_GLOBS = ("*-archive.jsonl",)
 # genuinely needs and that experience-read.sh actually opens — none is a whale
 # (largest measured 656 KB vs changelog-archive.jsonl's 231 MB), so there is no
 # egress case for dropping them and a real continuity case for keeping them.
-# Today no caller can reach this policy with prefix="agents" (pull_sweep hard-
-# restricts to world/meta; nothing passes pull_bootstrap only_root="agents").
-# But pull_bootstrap's own guard ADMITS "agents", so one future caller would
-# silently un-sync every agent's experience archive. The guard below makes that
-# impossible rather than merely unlikely.
+# Today no caller can reach this policy with prefix="agents" (pull_sweep, and
+# pull_bootstrap through it, refuse any root but world/meta). A future caller
+# that could would silently un-sync every agent's experience archive. The guard
+# below makes that impossible rather than merely unlikely.
 _EAGER_PULL_ROOTS = ("world", "meta")
 
 
@@ -2154,7 +2154,14 @@ def _subsumed_queue_adopt(be, full: Path, *, local_md5: str, baseline_md5: str,
     store, etag = get_raw(be._s3_key(full))
     if not etag or hashlib.md5(store).hexdigest() != str(etag).strip('"'):
         return _na("the store read is not a plain object whose md5 is its ETag")
-    want, mine = _queue_records(store), _queue_records(local)
+    # : the baseline is the HANDLER's view of the store, not its raw
+    # bytes. The merge handler re-applies the writer's bounds (e.g.
+    # prune_origin_signal_days drops a v1-shape evicted_origin_signals bucket
+    # keyed by a message id, not a day), so a copy that only the raw comparison
+    # rejects holds nothing the store lacks after the same normalization every
+    # real merge applies. handler(store, store) is that fixed point.
+    want = _queue_records(handler(store, store))
+    mine = _queue_records(local)
     if want is None or mine is None:
         return _na("a copy does not parse as a queue, or repeats an id")
     # Every local id must be in the store, or be one the store evicted. The merge
@@ -2935,6 +2942,49 @@ def _read_conflict_streaks(p: Path) -> dict:
     return old if isinstance(old, dict) else {}
 
 
+# The freeze tally (item 57 of the research hub's LLM-call inventory). The
+# streaks file above holds only the CURRENT conflict set and forgets a path the
+# sweep after it reconciles, so nothing recorded which names freeze again and
+# again. /reconcile-owncloud-conflicts ends by telling the agent to file a goal
+# for a merge handler when a basename "will keep taking concurrent writes", and
+# that judgment rested on the agent's memory of earlier repairs. Each crossing
+# of _CONFLICT_STREAK_THRESHOLD from below appends one line here, so
+# `mirror-health.sh --refreezes` can name the paths that froze on more than one
+# day. Machine-local in RUNTIME_DIR like the streaks file, and bounded: past
+# _FREEZE_TALLY_MAX_LINES lines the newest _FREEZE_TALLY_KEEP_LINES are kept.
+_FREEZE_TALLY_MAX_LINES = 4000
+_FREEZE_TALLY_KEEP_LINES = 2000
+_TALLY_THREAD_LOCK = threading.Lock()
+
+
+def _freeze_tally_path() -> Path:
+    return _runtime_dir() / "owncloud-freeze-tally.jsonl"
+
+
+def _record_freezes(paths) -> None:
+    """Append one {"path", "at"} line per path that froze on this sweep.
+    Fail-open: a lost line only delays a re-freeze report, so an error warns and
+    never reaches the sweep."""
+    if not paths:
+        return
+    at = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime())
+    p = _freeze_tally_path()
+    try:
+        with _runtime_file_lock(p, _TALLY_THREAD_LOCK):
+            try:
+                lines = p.read_text(encoding="utf-8").splitlines()
+            except FileNotFoundError:
+                lines = []
+            lines = [ln for ln in lines if ln.strip()]
+            lines += [json.dumps({"path": c, "at": at}) for c in paths]
+            if len(lines) > _FREEZE_TALLY_MAX_LINES:
+                lines = lines[-_FREEZE_TALLY_KEEP_LINES:]
+            _write_runtime_file(p, "\n".join(lines) + "\n")
+    except (OSError, ValueError) as e:  # TimeoutError is an OSError
+        _sync_print(f"[sync] WARN: freeze tally not saved ({e})",
+                    file=sys.stderr)
+
+
 def _update_conflict_streaks(stats: dict, scope=None) -> None:
     """Increment streaks for this sweep's conflict paths, surface persistent
     ones (>= _CONFLICT_STREAK_THRESHOLD consecutive sweeps), persist the new
@@ -2956,6 +3006,9 @@ def _update_conflict_streaks(stats: dict, scope=None) -> None:
                    and scope is not None
                    and not any(Path(k).is_relative_to(r) for r in scope)}
             new.update({c: int(old.get(c, 0)) + 1 for c in cur})
+            froze = sorted(c for c in cur
+                           if int(old.get(c, 0)) < _CONFLICT_STREAK_THRESHOLD
+                           <= new[c])
             crossings, alerted = _conflict_alert_transitions(old, new)
             # The reserved key goes into the written copy only, so it never
             # reaches a `v >= threshold` comprehension.
@@ -2966,6 +3019,7 @@ def _update_conflict_streaks(stats: dict, scope=None) -> None:
         _sync_print(f"[sync] WARN: conflict-streaks persist failed: {e}",
               file=sys.stderr)
         return
+    _record_freezes(froze)
     persistent = sorted({c for c in cur if new[c] >= _CONFLICT_STREAK_THRESHOLD})
     stats["conflict_persistent"] = persistent
     for k in persistent[:_CONFLICT_PERSISTENT_PRINT_CAP]:
@@ -4790,6 +4844,462 @@ def pull_agent_stores(be, agent: str, *, dry_run: bool = False) -> dict:
     return stats
 
 
+# --- scheduled agent-store pull () ---------------------------------
+# A TIMER-driven pull of agents/<name>/** onto every machine that does not hold
+# <name>'s runner claim. pull_agent_stores is the bring-up / post-wipe pull: it
+# never runs on a timer because the store keeps every object a box deleted (a
+# delete never propagates, ), so a timer-driven run of IT would
+# resurrect deliberately-deleted files. This scheduled variant keeps that same
+# no-clobber shape but adds the four rules the owner's directive names, so it CAN
+# run on a schedule:
+#   1. never bring back a file the home machine deleted. Two records are
+#      consulted: the deletion record (<agents root>/deletions.jsonl, read through
+#      _deletion_record), and git history, because nothing writes that record for
+#      agents yet: a path git has removed on purpose is not pulled back;
+#   2. a local copy whose bytes equal a blob git holds for that path is
+#      replaceable, not local authorship (measured 2026-12-19 on one box: 599 of
+#      600 differing agent files were git versions, 570 differing only in line
+#      endings), unless the store copy is an OLDER git version of the same file:
+#      replacing would roll it back;
+#   3. a local copy that is neither at its baseline nor a git version is never
+#      overwritten, only counted (local_change_skipped);
+#   4. machine-local names and excluded dirs never pull (the same policy as
+#      pull_agent_stores, via _is_machine_local / _is_excluded_dir).
+# SHIPPED OFF BY DEFAULT: OWNCLOUD_SCHEDULED_AGENT_PULL must be truthy (the
+# sibling switch goal turns it on). --dry-run reports would-pull and each skip
+# counter without writing.
+# LIMIT: once git stops carrying a file, deleting it leaves no git trace, so a
+# delete made after the  untracking needs a deletion row to stay deleted.
+
+_SCHEDULED_AGENT_PULL_ENV = "OWNCLOUD_SCHEDULED_AGENT_PULL"
+
+
+def _scheduled_agent_pull_enabled() -> bool:
+    """The off-by-default switch. Truthy OWNCLOUD_SCHEDULED_AGENT_PULL turns the
+    scheduled pull on; unset or empty keeps it off (the sibling switch goal
+    flips it). Read at call time so a test (or the switch goal) needs no
+    process restart."""
+    return bool(os.environ.get(_SCHEDULED_AGENT_PULL_ENV, "").strip())
+
+
+def _git_blob_shas(agents_root: Path, agent: str):
+    """{rel: blob-sha} for every path git holds a blob for under agents/<agent>/
+    at HEAD, posix rel relative to the AGENT dir; None when git cannot be read.
+
+    ONE `ls-tree` call per agent (not one rev-parse per file), and the environment
+    is stripped of the repository variables a hook leaves behind — the same guard
+    _git_carried_paths applies, so git answers for THIS repository and not the
+    hook's. A path with no blob (untracked, or deleted from HEAD) is simply absent
+    from the map, which is rule 3's floor: nothing proves it is a git version."""
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE")}
+    try:
+        cp = subprocess.run(
+            ["git", "-C", str(agents_root), "ls-tree", "-r", "-z", "HEAD", "--", agent],
+            capture_output=True, env=env, timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if cp.returncode != 0:
+        return None
+    prefix = agent + "/"
+    out = {}
+    for chunk in cp.stdout.split(b"\0"):
+        if not chunk:
+            continue
+        # ls-tree -z format: "<mode> <type> <sha>\t<path>\0"
+        meta, _sep, path = chunk.partition(b"\t")
+        fields = meta.split(b" ")
+        if len(fields) < 3 or not path.startswith(prefix.encode()):
+            continue
+        rel = path[len(prefix):].decode("utf-8", "surrogateescape")
+        out[rel] = fields[2].decode("ascii", "replace")
+    return out
+
+
+def _is_git_version(agents_root: Path, local_path: Path, want_sha: str | None) -> bool:
+    """True when the local bytes hash to the blob git holds for this path.
+
+    Two hashes, because .gitattributes is `* text=auto` (LF-normalized blobs) and
+    a working copy on an autocrlf=true box is CRLF: `hash-object` WITH filters
+    normalizes the working copy back to the blob, `--no-filters` does not. Either
+    matching the blob sha makes the copy a git version, so it is replaceable
+    (rule 2) rather than local authorship. False when git cannot be read or the
+    path has no blob — rule 3's floor, never an overwrite."""
+    if want_sha is None:
+        return False
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE")}
+    for flags in ([], ["--no-filters"]):
+        try:
+            cp = subprocess.run(
+                ["git", "-C", str(agents_root), "hash-object", *flags, "--", str(local_path)],
+                capture_output=True, env=env, timeout=60)
+        except (OSError, subprocess.SubprocessError):
+            return False
+        if cp.returncode == 0 and cp.stdout.decode().strip() == want_sha:
+            return True
+    return False
+
+
+def _git_history_blobs(agents_root: Path, agent: str):
+    """{rel: set of blob shas git ever held there} under agents/<agent>/, posix
+    rel to the AGENT dir, read from every commit HEAD can reach; {} for an agents
+    root outside any work tree; None when history cannot be read or is shallow
+    (the older commits, and so the older deletes, are invisible)."""
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE")}
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(agents_root), *args],
+                              capture_output=True, env=env, timeout=120)
+
+    try:
+        probe = git("rev-parse", "--is-inside-work-tree", "--is-shallow-repository")
+        if probe.returncode != 0:
+            return {} if b"not a git repository" in probe.stderr else None
+        if probe.stdout.split() != [b"true", b"false"]:
+            return None
+        cp = git("log", "--no-renames", "--relative", "--raw", "--no-abbrev", "-z",
+                 "--format=", "HEAD", "--", agent)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if cp.returncode != 0:
+        return None
+    prefix = agent + "/"
+    out = {}
+    fields = cp.stdout.split(b"\0")
+    # --raw -z with --no-renames: ":<mode> <mode> <old> <new> <status>\0<path>\0".
+    for meta, path in zip(fields[0::2], fields[1::2]):
+        parts = meta.split()
+        rel = path.decode("utf-8", "surrogateescape")
+        if len(parts) == 5 and rel.startswith(prefix):
+            out.setdefault(rel[len(prefix):], set()).update(
+                (parts[2].decode("ascii"), parts[3].decode("ascii")))
+    return out
+
+
+def _git_deleted_on_purpose(agents_root: Path, agent: str, head, history):
+    """Paths under agents/<agent>/ that git removed on purpose, which a timer must
+    not bring back; None when that cannot be told, which withholds every absent
+    file. `head` is _git_blob_shas, `history` is _git_history_blobs.
+
+    A path that only moved to the store channel is not a delete. The g-399-08
+    switch adds agents/.gitignore rules and runs `git rm --cached`, so such a
+    path sat in the tree just before a commit that changed agents/.gitignore, and
+    git ignores it now. Everything else missing from HEAD was deleted."""
+    if history is None:
+        return None
+    if not history:
+        return set()
+    if head is None:
+        return None
+    gone = set(history) - set(head)
+    if not gone:
+        return gone
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE")}
+    prefix = agent + "/"
+
+    def git(*args, **kw):
+        return subprocess.run(["git", "-C", str(agents_root), *args],
+                              capture_output=True, env=env, timeout=120, **kw)
+
+    def rels(raw):
+        return {p[len(prefix):]
+                for p in raw.decode("utf-8", "surrogateescape").split("\0")
+                if p.startswith(prefix)}
+
+    try:
+        switches = git("log", "--format=%H", "HEAD", "--", ".gitignore")
+        if switches.returncode != 0:
+            return None
+        carried_before = set()
+        for commit in switches.stdout.decode("ascii").split():
+            ls = git("ls-tree", "-r", "-z", "--name-only", commit + "^", "--", agent)
+            if ls.returncode == 0:  # the first commit has no parent
+                carried_before |= rels(ls.stdout)
+        moved = gone & carried_before
+        if moved:
+            ig = git("check-ignore", "--no-index", "-z", "--stdin",
+                     input="".join(prefix + r + "\0" for r in sorted(moved))
+                     .encode("utf-8", "surrogateescape"))
+            if ig.returncode not in (0, 1):
+                return None
+            gone -= rels(ig.stdout)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return gone
+
+
+def _store_is_older_git_version(data: bytes, head_sha: str, held: set) -> bool:
+    """True when the store's bytes are a version of the file that git has since
+    moved past. Git normalizes line endings on commit, so both spellings are
+    hashed; matching HEAD either way is not older. A later write back to an
+    earlier content reads the same, and is withheld too."""
+    shas = {hashlib.sha1(b"blob %d\0" % len(v) + v).hexdigest()
+            for v in (data, data.replace(b"\r\n", b"\n"))}
+    return head_sha not in shas and bool(shas & held)
+
+
+def pull_agent_scheduled(be, agent: str, *, dry_run: bool = False) -> dict:
+    """Timer-driven, no-clobber, deletion-aware pull of agents/<agent>/** ().
+
+    The scheduled sibling of pull_agent_stores. Same listing scope (skip
+    session/, sessions/, temp/; machine-local names; excluded dirs), same
+    no-clobber decision, but three rules make it safe to run on a TIMER where
+    pull_agent_stores is not:
+
+      rule 1 — a path the deletion record marks deleted is NEVER pulled
+               (deletion_skip), read through _deletion_record (agents-root rel
+               paths). Nothing writes that record for agents yet, so a path git
+               removed on purpose is not pulled either (git_deletion_skip), and
+               when history cannot be read an absent file stays absent
+               (history_unknown_skip).
+      rule 2 — a local copy whose bytes equal the blob git holds for the path is
+               REPLACEABLE: it is a git version, not local authorship, so the
+               store copy may replace it (git_replaced). A store copy that is an
+               older git version of the file would roll it back, so it does not
+               (store_behind_git_skip).
+      rule 3 — a local copy that is neither at its baseline nor a git version is
+               NEVER overwritten, only counted (local_change_skipped); collection
+               is the sibling goal's job.
+      rule 4 — machine-local names and excluded dirs never pull.
+
+    SHIPPED OFF BY DEFAULT: returns stats["skipped"] unless
+    OWNCLOUD_SCHEDULED_AGENT_PULL is truthy. dry_run reports would-pull and every
+    skip counter without writing.
+
+    Fail-open on the record: an unreadable record counts and behaves as empty. Git
+    that cannot be read withholds instead (rule 3's floor for a present file, no
+    pull for an absent one); nothing raises. The listing (listing_cost_s,
+    list_calls) and the whole pass (pass_s) are timed so the sweep can price a
+    tick."""
+    stats = {"agent": agent, "listed": 0, "scanned": 0, "pulled": 0,
+             "in_sync": 0, "would_pull": 0, "s3_absent": 0,
+             "local_change_skipped": 0, "local_ahead_skipped": 0,
+             "git_replaced": 0, "deletion_skip": 0,
+             "git_deletion_skip": 0, "store_behind_git_skip": 0,
+             "history_unknown_skip": 0,
+             "multipart_deferred": 0, "errors": 0, "skipped_machine_local": 0,
+             "skipped_other_pull": 0, "pulled_files": [], "would_pull_files": [],
+             "pulled_files_truncated": 0, "would_pull_files_truncated": 0,
+             "listing_cost_s": 0.0, "pass_s": 0.0, "list_calls": 0}
+    if not _plain_dir_name(agent):
+        stats["refused"] = (f"agent name {agent!r} is not a single directory "
+                            "name; nothing was examined")
+        stats["error"] = stats["refused"]
+        return stats
+    if not _scheduled_agent_pull_enabled():
+        stats["skipped"] = (
+            "scheduled agent-store pull is OFF by default; set "
+            "OWNCLOUD_SCHEDULED_AGENT_PULL=1 (the sibling switch goal turns it on)")
+        return stats
+    agents_roots = _roots(be, "agents")
+    if not agents_roots:
+        stats["error"] = "no agents root on backend"
+        return stats
+    agents_root = agents_roots[0][0]
+    agent_dir = agents_root / agent
+    t0 = time.time()
+    manifest = _load_pass_manifest(stats, "pull_agent_scheduled")
+    if manifest is None:
+        stats["error"] = "sync manifest unreadable; no baseline decision was made"
+        return stats
+    new_manifest = dict(manifest)
+    try:
+        lister = getattr(be, "list_objects_isolated", None)
+        if lister is not None:
+            objs, list_failures = lister(
+                agent_dir,
+                skip_dir=lambda n: _is_excluded_dir(n) or n in _AGENT_STORE_SKIP_TOPS)
+        else:
+            objs, list_failures = be.list_objects(agent_dir), []
+        stats["list_calls"] += 1
+    except Exception as e:  # noqa: BLE001 — enumeration failed: count + surface
+        _record_error(stats, agent_dir, e, phase="agent-scheduled-list")
+        stats["listing_cost_s"] = time.time() - t0
+        stats["error"] = f"agent-stores list failed: {e}"
+        return stats
+    for child, child_exc in list_failures:
+        _record_error(stats, agent_dir / child, child_exc, phase="agent-scheduled-list")
+        print(f"[pull-agent-scheduled] WARN: list failed for {agent_dir / child}: "
+              f"{child_exc} (its later pages were not listed; its siblings were)",
+              file=sys.stderr)
+    stats["listing_cost_s"] = time.time() - t0
+    # Rule 2's blob map, and git's record of every version and delete (rules 1
+    # and 2), each built ONCE per agent.
+    blob_shas = _git_blob_shas(agents_root, agent)
+    history = _git_history_blobs(agents_root, agent)
+    gone = _git_deleted_on_purpose(agents_root, agent, blob_shas, history)
+    for rel, etag, _size in objs:
+        stats["listed"] += 1
+        parts = rel.split("/")
+        if len(parts) > 1 and parts[0] in _AGENT_STORE_SKIP_TOPS:
+            stats["skipped_other_pull"] += 1
+            continue
+        full = agent_dir.joinpath(*parts)
+        if (any(_is_excluded_dir(seg) for seg in parts[:-1])
+                or _is_machine_local(parts[-1], "agents", full_path=full,
+                                     root_path=agents_root)):
+            stats["skipped_machine_local"] += 1
+            continue
+        stats["scanned"] += 1
+        # Rule 1: a path the deletion record marks deleted is never pulled.
+        del_row = _deletion_record._deleted_agent_path(
+            be, full, stats, _stderr_sched)
+        if del_row is not None:
+            # note() owns the count AND names the file (deletion_skip_paths), the
+            # same single-source contract withhold_push uses; no separate += 1 here
+            # or the count would double.
+            _deletion_record.note(stats, "deletion_skip", full)
+            continue
+        rel_key = f"agents/{agent}/{rel}"
+        _bm, base_md5 = _manifest_entry(manifest.get(rel_key))
+        io_path = long_path(full)
+        if io_path.exists():
+            try:
+                local_md5 = hashlib.md5(io_path.read_bytes()).hexdigest()
+            except OSError as e:
+                _record_error(stats, full, e, phase="agent-scheduled-read-local")
+                continue
+            in_sync = _etag_matches(etag, local_md5)
+            if not in_sync:
+                # Rule 2: bytes equal to the blob git holds -> replaceable.
+                want = blob_shas.get(rel) if blob_shas else None
+                if _is_git_version(agents_root, io_path, want):
+                    if history is None:
+                        _note_sched(stats, "history_unknown_skip", full)
+                        continue
+                    try:
+                        data = be.read_authoritative_bytes(full)  # no mirror write
+                    except FileNotFoundError:
+                        data = None  # listed but gone: _pull_one counts s3_absent
+                    except Exception as e:  # noqa: BLE001 — network/credential
+                        _record_error(stats, full, e, phase="agent-scheduled-read-store")
+                        continue
+                    if data is not None and _store_is_older_git_version(
+                            data, want, history.get(rel, set())):
+                        _note_sched(stats, "store_behind_git_skip", full)
+                        continue
+                    before, would = stats["pulled"], stats["would_pull"]
+                    new_md5 = _pull_one(be, full, dry_run=dry_run, stats=stats,
+                                        baseline_md5=base_md5)
+                    if stats["pulled"] > before:
+                        # real pull only; _pull_one names a would-pull itself
+                        _name_sched(stats, full, agent_dir, dry_run)
+                    # _pull_one still keeps a copy its baseline says was not
+                    # pushed (local_ahead_skipped): count a replacement only
+                    # when one happens.
+                    if stats["pulled"] > before or stats["would_pull"] > would:
+                        stats["git_replaced"] += 1
+                    if not dry_run and new_md5 is not None:
+                        _stamp_sched(new_manifest, rel_key, io_path, new_md5)
+                    continue
+                # Rule 3: neither at baseline nor a git version -> never overwrite.
+                # A baseline-equal local with a moved store DOES pull (the peer
+                # advanced); anything else is counted, not clobbered.
+                at_baseline = base_md5 is not None and local_md5 == base_md5
+                if not at_baseline:
+                    # _note_sched owns the count AND names the file; a separate
+                    # += 1 would double it (same contract as rule 1).
+                    _note_sched(stats, "local_change_skipped", full)
+                    continue
+                # at baseline, store moved -> fall through to pull below.
+                before = stats["pulled"]
+                new_md5 = _pull_one(be, full, dry_run=dry_run, stats=stats,
+                                    baseline_md5=base_md5)
+                if stats["pulled"] > before:
+                    _name_sched(stats, full, agent_dir, dry_run)
+                if not dry_run and new_md5 is not None:
+                    _stamp_sched(new_manifest, rel_key, io_path, new_md5)
+                continue
+            stats["in_sync"] += 1
+            if not dry_run and base_md5 != local_md5:
+                _stamp_sched(new_manifest, rel_key, io_path, local_md5)
+            continue
+        # Local absent: the store is the only copy -> pull, unless git removed it
+        # on purpose (rule 1) or history cannot say.
+        if gone is None:
+            _note_sched(stats, "history_unknown_skip", full)
+            continue
+        if rel in gone:
+            _note_sched(stats, "git_deletion_skip", full)
+            continue
+        before = stats["pulled"]
+        new_md5 = _pull_one(be, full, dry_run=dry_run, stats=stats,
+                            baseline_md5=base_md5)
+        if stats["pulled"] > before:
+            _name_sched(stats, full, agent_dir, dry_run)
+        if not dry_run and new_md5 is not None:
+            _stamp_sched(new_manifest, rel_key, io_path, new_md5)
+    stats["pass_s"] = time.time() - t0
+    # _pull_one names a dry-run file by its ABSOLUTE local path (the shared
+    # would_pull_files contract); re-root it at the agent dir and cap it, exactly
+    # like pull_agent_stores does, so a dry-run report names relative paths.
+    would = stats.pop("would_pull_files", None)
+    if would is not None:
+        marker = os.sep + agent_dir.name + os.sep
+        rels = []
+        for w in would:
+            idx = w.find(marker)
+            rels.append(w[idx + len(marker):] if idx >= 0 else w)
+        stats["would_pull_files"] = [r.replace(os.sep, "/")
+                                     for r in rels[:_AGENT_STORE_FILE_LIST_CAP]]
+        if len(rels) > _AGENT_STORE_FILE_LIST_CAP:
+            stats["would_pull_files_truncated"] = (
+                len(rels) - _AGENT_STORE_FILE_LIST_CAP)
+    if not dry_run:
+        _commit_manifest(new_manifest, manifest)
+    return stats
+
+
+def _stderr_sched(msg):
+    print(msg, file=sys.stderr)
+
+
+def _note_sched(stats: dict, key: str, full) -> None:
+    """Count one rule-3 outcome AND name its file, bounded like the errors."""
+    stats[key] = stats.get(key, 0) + 1
+    paths = stats.setdefault(f"{key}_paths", [])
+    if len(paths) < _PATHS_CAP_SCHED:
+        paths.append(str(full))
+    else:
+        stats[f"{key}_paths_truncated"] = stats.get(f"{key}_paths_truncated", 0) + 1
+
+
+_PATHS_CAP_SCHED = 40
+
+
+def _name_sched(stats: dict, full, agent_dir, dry_run: bool) -> None:
+    """Name a pulled / would-pull file relative to the agent dir, capped.
+
+    The listing's `full` is rooted at the backend's agents root, which is not
+    always the same string as `agent_dir` (a trailing separator, a case fold, a
+    symlink form), so a strict startswith() can miss. Cut at the
+    `/<agent>/` segment instead — `full` always contains it — so the name is
+    relative even when the roots differ as strings."""
+    rel = str(full)
+    marker = os.sep + agent_dir.name + os.sep
+    idx = rel.find(marker)
+    if idx >= 0:
+        rel = rel[idx + len(marker):]
+    rel = rel.replace(os.sep, "/")
+    key = "would_pull_files" if dry_run else "pulled_files"
+    tkey = key + "_truncated"
+    if len(stats[key]) < _AGENT_STORE_FILE_LIST_CAP:
+        stats[key].append(rel)
+    else:
+        stats[tkey] = stats.get(tkey, 0) + 1
+
+
+def _stamp_sched(new_manifest: dict, rel_key: str, io_path, new_md5: str) -> None:
+    try:
+        mtime_ns = io_path.stat().st_mtime_ns
+    except OSError:
+        return
+    new_manifest[rel_key] = {"mtime": mtime_ns, "md5": new_md5}
+
+
 # --- fresh-box firmware materialization () -------------------------
 # Governed non-agent subtrees whose files are read/executed OUTSIDE the daemon
 # (bare-bash `world/scripts/*.sh`, plain-cat `world-cat.sh`, the LLM Read tool)
@@ -4803,8 +5313,11 @@ def pull_agent_stores(be, agent: str, *, dry_run: bool = False) -> dict:
 # entry is (root_prefix, sub_path or None-for-whole-root). Do NOT add whole
 # `world`/`meta` roots here — `.history`/`sessions` are `_EXCLUDE_DIRS`-pruned
 # but the tree/board/knowledge bulk is lodestar-covered on read and pulling it
-# eagerly would bloat every fresh boot.
-_FIRMWARE_SUBPATHS = (("world", "scripts"),)
+# eagerly would bloat every fresh boot. `world/conventions` is the second VERIFIED
+# breakage (): a first session ran 17 minutes without it, and
+# load-conventions.sh skips a name it cannot find without a word. It goes first
+# because it is small (187 files beside 2,269 scripts on 2026-12-22).
+_FIRMWARE_SUBPATHS = (("world", "conventions"), ("world", "scripts"))
 
 # How long a written marker suppresses re-materialization (). The
 # marker is a COST throttle, NOT a freshness signal: inside the window a warm
@@ -4883,8 +5396,8 @@ def materialize_firmware(be, project_root, *, dry_run: bool = False,
                          force: bool = False) -> dict:
     """Fresh-box firmware materialization ().
 
-    Pull the governed non-agent firmware subtrees (`_FIRMWARE_SUBPATHS`, i.e.
-    `world/scripts`) from S3 to local on a fresh box -- and again whenever the
+    Pull the governed non-agent firmware subtrees (`_FIRMWARE_SUBPATHS`) from
+    S3 to local on a fresh box -- and again whenever the
     marker has aged out -- so bare-bash `world/scripts/*.sh` and plain-cat reads
     work on day 1 of a fresh own-cloud clone AND stay current afterwards. Reuses
     `_pull_one`'s no-clobber baseline gate, so it never overwrites an
@@ -4964,7 +5477,7 @@ def materialize_firmware(be, project_root, *, dry_run: bool = False,
 
 # --- fresh-box bootstrap pull (durable closer) -----------------------------
 # Broader than firmware's world/scripts: the explicit pre-init --pull
-# materializes the FULL shared world/ + meta/ state so init-world.sh /
+# materializes the shared world/ + meta/ state so init-world.sh /
 # init-meta.sh see the true (S3) .initialized marker + a populated tree,
 # instead of an empty local cache — which their LOCAL-marker idempotency gate
 # misreads as "fresh" and re-seeds empty stubs OVER the real S3 state (the
@@ -4972,57 +5485,41 @@ def materialize_firmware(be, project_root, *, dry_run: bool = False,
 # intentionally excluded: per-agent continuity is pulled freshness-aware at
 # /start by pull_continuity, and a full agent-history pull here would be huge
 # AND cross-machine-unsafe (a peer agent's dir is a cache of its OWNING
-# machine). Extend only with SHARED roots.
-_BOOTSTRAP_ROOTS = ("world", "meta")
+# machine). Extend only with SHARED roots. meta goes first: 156 objects against
+# world's 251,850 (2026-12-22).
+_BOOTSTRAP_ROOTS = ("meta", "world")
+# init WAITS for the bootstrap pull, so a folder over this many objects is left
+# to the daemon's pull sweep. Measured 2026-12-22: two archive folders held
+# 240,505 of world's 251,850 objects, five hours at the measured 13 a second.
+_BOOTSTRAP_FOLDER_MAX = 10000
 
 
 def pull_bootstrap(be, *, only_root=None, dry_run=False):
     """Fresh-box bootstrap pull (durable closer).
 
-    S3-list-driven materialization of the full shared world/ + meta/ state to
-    local, callable BEFORE init on a fresh own-cloud box (init-world.sh and
-    init-meta.sh wire `--pull --root <r>` in FRONT of their idempotency gates)
-    so init reads the true initialized state from S3 instead of re-seeding
-    empty stubs over it.
+    Pulls the shared world/ + meta/ state to local BEFORE init on a fresh
+    own-cloud box (init-world.sh and init-meta.sh wire `--pull --root <r>` in
+    FRONT of their idempotency gates) so init reads the true initialized state
+    from S3 instead of re-seeding empty stubs over it.
 
-    Reuses `_materialize_tree` — the SAME S3-walk + `_pull_one` no-clobber
-    baseline gate as `materialize_firmware` — generalized from the world/scripts
-    subpath to whole roots. So it never overwrites a genuine unpushed local edit
-    (baseline gate) and on a fresh box (no local files, no baseline) it pulls S3
-    as authoritative. own-cloud only (no-op on local — the local files ARE the
-    store). Fully fail-open: every error is counted + surfaced on stderr, never
-    raised, so a partial pull degrades to the daemon's lazy per-read
-    materialization rather than crashing bring-up.
+    It IS pull_sweep (same no-clobber decision table, exclusions and error
+    counting; own-cloud only) with two differences, both because init waits:
+
+    1. A folder over _BOOTSTRAP_FOLDER_MAX objects is left to the daemon's pull
+       sweep and named in stats["left_to_sweep"].
+    2. `.initialized`, the file init's gate reads, is pulled LAST and only when
+       nothing failed, so a pull that is cut short or incomplete leaves the gate
+       open and the next /start pulls again. In listing order it came first: on
+       2026-12-22 a first start interrupted after two minutes closed the gate on
+       a near-empty mirror.
 
     `only_root` limits to one root (the per-script `--root` wiring); None pulls
     every _BOOTSTRAP_ROOTS entry. Unlike materialize_firmware there is NO
     one-time marker — the caller's local `.initialized` gate is the freshness
     signal, and the manifest + baseline make a re-run idempotent.
     """
-    stats = {"backend": os.environ.get("STORAGE_BACKEND", "local").strip().lower(),
-             "pulled_roots": [], "scanned": 0, "pulled": 0, "in_sync": 0,
-             "would_pull": 0, "s3_absent": 0, "local_ahead_skipped": 0,
-             "multipart_deferred": 0, "errors": 0, "pulled_files": [],
-             "skipped_eager_excluded": 0, "skipped": None}
-    if stats["backend"] != "own-cloud":
-        stats["skipped"] = "local backend (no-op)"
-        return stats
-    roots = _BOOTSTRAP_ROOTS if only_root is None else (only_root,)
-    manifest = _load_pass_manifest(stats, "pull_bootstrap")
-    if manifest is None:
-        return stats
-    new_manifest = dict(manifest)
-    for prefix in roots:
-        if prefix not in ("world", "meta", "agents"):
-            continue
-        for root_path, _pfx in _roots(be, prefix):
-            _materialize_tree(be, root_path, root_path, prefix, stats=stats,
-                              manifest=manifest, new_manifest=new_manifest,
-                              dry_run=dry_run)
-            stats["pulled_roots"].append(prefix)
-    if not dry_run:
-        _commit_manifest(new_manifest, manifest)
-    return stats
+    return pull_sweep(be, only_root=only_root, dry_run=dry_run,
+                      folder_max=_BOOTSTRAP_FOLDER_MAX)
 
 
 # --- periodic pull sweep ( Gap A) ---------------------------------
@@ -5054,7 +5551,7 @@ def _save_pull_errors(stats: dict) -> None:
                     file=sys.stderr)
 
 
-def pull_sweep(be, *, only_root=None, dry_run=False):
+def pull_sweep(be, *, only_root=None, dry_run=False, folder_max=None, budget_s=None):
     """Periodic PULL half of the mirror sweep ( Gap A).
 
     The push sweep is LOCAL-walk driven (os.walk + mtime manifest), so a file
@@ -5075,6 +5572,17 @@ def pull_sweep(be, *, only_root=None, dry_run=False):
     decision table (local-ahead skip, multipart defer, no-baseline snapshot
     + pull, local-absent materialize). An unchanged fleet costs LIST-only.
 
+    Order: meta/ first, then world/; in each the root's own files, then its
+    folders from the smallest up. In listing order a new box pulled audit-reports/
+    (202,987 files) before conventions/, and one box held no convention file five
+    and a half hours after its first start (2026-12-22). `folder_max` is
+    pull_bootstrap's and its docstring explains it; the daemon passes None.
+
+    `budget_s` is the daemon's: a root stops after that many seconds of fetching
+    (counted from the end of its listing, so a slow listing cannot use it up) and
+    sets `stopped_early`. The next pass lists again, so the small folders stay
+    fresh while the big ones are still filling.
+
     Scope: world/ + meta/ (`_BOOTSTRAP_ROOTS`) — agents/ is deliberately
     excluded for the same reasons as pull_bootstrap (per-agent continuity is
     pulled freshness-aware at /start by pull_continuity; eagerly pulling
@@ -5093,7 +5601,7 @@ def pull_sweep(be, *, only_root=None, dry_run=False):
              "would_pull": 0, "s3_absent": 0, "local_ahead_skipped": 0,
              "multipart_deferred": 0, "errors": 0, "pulled_files": [],
              "skipped_machine_local": 0, "skipped_eager_excluded": 0,
-             "skipped": None}
+             "left_to_sweep": {}, "stopped_early": False, "skipped": None}
     if only_root is not None and only_root not in _BOOTSTRAP_ROOTS:
         # A root outside the scope above resolves to an EMPTY root set; the
         # sweep then reported "scanned 0" at rc 0, which reads as "nothing
@@ -5138,7 +5646,21 @@ def pull_sweep(be, *, only_root=None, dry_run=False):
                       file=sys.stderr)
             if not list_failures:
                 stats["pulled_roots"].append(prefix)
+            held = collections.Counter(rel.split("/")[0] for rel, _e, _s in objs if "/" in rel)
+            if folder_max is not None:
+                left = {d: n for d, n in held.items() if n > folder_max}
+                stats["left_to_sweep"].update((f"{prefix}/{d}", n) for d, n in left.items())
+                objs = [o for o in objs if o[0].split("/")[0] not in left]
+            objs = sorted(objs, key=lambda o: (
+                folder_max is not None and o[0] == ".initialized",
+                held[o[0].split("/")[0]] if "/" in o[0] else 0))
+            t_end = None if budget_s is None else time.monotonic() + budget_s
             for rel, etag, _size in objs:
+                if t_end is not None and time.monotonic() > t_end:
+                    stats["stopped_early"] = True
+                    break
+                if folder_max is not None and rel == ".initialized" and stats["errors"]:
+                    continue  # an incomplete pull leaves init's gate open
                 parts = rel.split("/")
                 if any(_is_excluded_dir(seg) for seg in parts[:-1]):
                     stats["skipped_machine_local"] += 1
@@ -5204,7 +5726,7 @@ def pull_sweep(be, *, only_root=None, dry_run=False):
         _commit_manifest(new_manifest, manifest)
         # Only a FULL pull may speak for the box: a --root pull that found no
         # errors in its one root must not clear the other root's failures.
-        if only_root is None:
+        if only_root is None and not stats["stopped_early"]:
             _save_pull_errors(stats)
     return stats
 
@@ -5225,13 +5747,25 @@ def main() -> int:
                    help="fresh-box bootstrap: S3-list-driven PULL of world/+meta/ "
                         "to local (run BEFORE init on a fresh own-cloud clone so "
                         "init sees the true initialized state, not an empty "
-                        "cache). Honors --root to limit to one root.")
+                        f"cache). A folder over {_BOOTSTRAP_FOLDER_MAX} objects is left "
+                        "to the daemon's pull sweep. Honors --root to limit to one "
+                        "root.")
     g.add_argument("--pull-sweep", action="store_true",
                    help="periodic PULL half of the mirror sweep (g-115-2268): "
                         "one flat paginated LIST per root + ETag-vs-baseline "
                         "pre-filter, pulling only peer-advanced files via the "
-                        "no-clobber classifier. Much cheaper than --pull on a "
-                        "warm mirror. Honors --root (world|meta).")
+                        "no-clobber classifier. Honors --root (world|meta).")
+    g.add_argument("--pull-agent-scheduled", action="store_true",
+                   help="timer-driven no-clobber pull of agents/<NAME>/** "
+                        "(g-399-06): deletion-record-aware (never resurrects a "
+                        "recorded delete), git-blob-equality replaceable, "
+                        "count-only on local changes. SHIPPED OFF by default: "
+                        "requires OWNCLOUD_SCHEDULED_AGENT_PULL to be truthy "
+                        "(the sibling switch goal turns it on) and --pull-agent "
+                        "NAME. Honors --dry-run.")
+    ap.add_argument("--pull-agent", metavar="NAME",
+                    help="the agent whose agents/<NAME>/** --pull-agent-scheduled "
+                         "pulls (g-399-06). Required with that flag.")
     g.add_argument("--purge-propagate", action="store_true",
                    help="read newline-separated ABSOLUTE local paths on stdin "
                         "(temp-drain-purge.sh's deleted set) and delete each "
@@ -5386,6 +5920,9 @@ def main() -> int:
               f"local-ahead-skip {stats['local_ahead_skipped']}, "
               f"multipart-defer {stats['multipart_deferred']}, "
               f"errors {stats['errors']}")
+        if stats["left_to_sweep"]:
+            print(f"[{tag}] left to the daemon's pull sweep: "
+                  + ", ".join(f"{d} ({n} files)" for d, n in stats["left_to_sweep"].items()))
         _dl = _deletion_record.summary(stats)
         if _dl:
             print(f"[{tag}] deletion record: {_dl}")
@@ -5394,6 +5931,49 @@ def main() -> int:
                 print(f"           would pull: {p}")
             if len(stats["pulled_files"]) > 40:
                 print(f"           ... and {len(stats['pulled_files']) - 40} more")
+        _print_error_paths(stats)
+        return 1 if stats["errors"] else 0
+
+    if args.pull_agent_scheduled:
+        if not args.pull_agent:
+            _sync_print("[pull-agent-scheduled] REFUSING: --pull-agent NAME is "
+                        "required with --pull-agent-scheduled.", file=sys.stderr)
+            return 2
+        stats = pull_agent_scheduled(be, args.pull_agent, dry_run=args.dry_run)
+        if stats.get("refused"):
+            print(f"[pull-agent-scheduled] REFUSED: {stats['refused']}", file=sys.stderr)
+            return 2
+        if stats.get("skipped"):
+            print(f"[pull-agent-scheduled] skipped: {stats['skipped']}")
+            return 0
+        if stats.get("error"):
+            print(f"[pull-agent-scheduled] FAILED: {stats['error']}", file=sys.stderr)
+            return 1
+        mode = "DRY-RUN" if args.dry_run else "APPLIED"
+        print(f"[pull-agent-scheduled] {mode} agent={stats['agent']} in "
+              f"{stats['pass_s']:.1f}s (listing {stats['listing_cost_s']:.1f}s) — "
+              f"listed {stats['listed']}, "
+              f"scanned {stats['scanned']}, "
+              f"{'would-pull' if args.dry_run else 'pulled'} "
+              f"{stats['would_pull'] if args.dry_run else stats['pulled']}, "
+              f"in-sync {stats['in_sync']}, s3-absent {stats['s3_absent']}, "
+              f"git-replaced {stats['git_replaced']}, "
+              f"local-change-skip {stats['local_change_skipped']}, "
+              f"local-ahead-skip {stats['local_ahead_skipped']}, "
+              f"deletion-skip {stats['deletion_skip']}, "
+              f"git-deletion-skip {stats['git_deletion_skip']}, "
+              f"store-behind-git-skip {stats['store_behind_git_skip']}, "
+              f"history-unknown-skip {stats['history_unknown_skip']}, "
+              f"errors {stats['errors']}")
+        _dl = _deletion_record.summary(stats)
+        if _dl:
+            print(f"[pull-agent-scheduled] deletion record: {_dl}")
+        if args.dry_run and stats["would_pull_files"]:
+            for p in stats["would_pull_files"][:40]:
+                print(f"           would pull: {p}")
+            if len(stats["would_pull_files"]) > 40:
+                print(f"           ... and "
+                      f"{len(stats['would_pull_files']) - 40} more")
         _print_error_paths(stats)
         return 1 if stats["errors"] else 0
 

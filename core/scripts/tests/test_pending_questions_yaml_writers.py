@@ -52,6 +52,8 @@ NAMERS = {
     "core/scripts/self-drift-gate.py": "reader",
     "core/scripts/user-signal-refresh.py": "reader (writes its own snapshot, not the YAML)",
     "core/scripts/gates/aspiration_supply.py": "reader",
+    "core/scripts/open-questions-dashboard.py": "reader (pulls the mirror, reads through pending-questions-read.sh)",
+    "core/scripts/backlog-report.py": "reader (lists questions through pending-questions-read.sh; probes this box's copy against the store with backend-cat.sh head; writes its own report, not the YAML)",
     # entry points
     "core/scripts/pending-questions-add.sh": "files a goal; header says it writes nothing here",
     "core/scripts/pending-questions-close.sh": "wrapper of the closer (names the file in its header)",

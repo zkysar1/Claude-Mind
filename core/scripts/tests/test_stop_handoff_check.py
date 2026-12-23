@@ -354,6 +354,8 @@ def test_d41_runs_the_check_before_the_commit_and_flush():
            if ln.startswith("Bash:") and "stop-handoff-check.sh --step D4.1" in ln]
     assert len(d41) == 1, d41
     pos = skill.index(d41[0])
-    assert skill.index("# D4: Consolidation") < pos < skill.index("# D4.5:")
-    assert pos < skill.index("iteration-commit.sh --goal-id graceful-stop")
-    assert pos < skill.index("bash core/scripts/owncloud-flush.sh")
+    assert skill.index("# D4: Consolidation") < pos < skill.index("# D4.5-D6.8:")
+    # D6.62's commit and D6.7's flush run inside the teardown script (2026-12-18).
+    assert pos < skill.index("graceful-stop-teardown.sh --agent <agent>")
+    teardown = (REPO / "core/scripts/graceful-stop-teardown.sh").read_text(encoding="utf-8")
+    assert teardown.index("iteration-commit.sh") < teardown.index("owncloud-flush.sh")

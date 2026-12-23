@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import coordination_merge as cm  # noqa: E402
 
 WORLD_REL = "world/audit-reports/repo-hygiene-2026-09-11.jsonl"
-MIND_DATA = "/opt/ayoai-mind/.mind-data/world/audit-reports/repo-hygiene-2026-09-11.jsonl"
+MIND_DATA = "/opt/acme-mind/.mind-data/world/audit-reports/repo-hygiene-2026-09-11.jsonl"
 
 
 def _lines(blob):
@@ -56,14 +56,14 @@ def test_both_diverged_audit_report_reconciles_to_the_union():
     """Two boxes sweep the same date. Rows are keyed by an absolute `repo`
     path, so the two sides' rows never collide; the shared baseline row is
     byte-identical and must collapse to ONE."""
-    shared = {"repo": "/opt/ayoai-mind", "behind": 0}
+    shared = {"repo": "/opt/acme-mind", "behind": 0}
     local = cm._dump_jsonl([shared, {"repo": "/opt/GitHub/Ayoai/X", "behind": 3}])
     remote = cm._dump_jsonl([shared, {"repo": "/home/user/Y", "behind": 9}])
 
     merged = cm.merge_handler_for(WORLD_REL)(local, remote)
     repos = sorted(json.loads(l)["repo"] for l in _lines(merged))
 
-    assert repos == ["/home/user/Y", "/opt/GitHub/Ayoai/X", "/opt/ayoai-mind"]
+    assert repos == ["/home/user/Y", "/opt/GitHub/Ayoai/X", "/opt/acme-mind"]
     assert len(_lines(merged)) == 3, "the shared baseline row must collapse to one"
 
 

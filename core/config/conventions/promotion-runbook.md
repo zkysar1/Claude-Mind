@@ -941,14 +941,14 @@ inverts each one:
   with the workflow's
   own `git archive --prefix=mind-seed/ HEAD -- <excludes> | gzip -n | sha256sum`. Equal
   at v2.12.104. That log hash is taken on the runner BEFORE the upload, so where the box
-  can read the bucket (the staging repo variable `SEED_BUCKET`; never copy its value into
-  a seed-bound doc), also stream the stored versioned object through `sha256sum` and
+  can read the bucket, also stream the stored versioned object through `sha256sum` and
   compare the byte count and the hash with the log line, which closes the chain
-  (rb-11664@ayoai-mind; equal at v2.12.104, 20,221,794 bytes). `gh variable get SEED_BUCKET` can
-  print nothing with the box's gh token while the bucket is readable: the run log's
-  upload lines name it, so take the name from there into a shell variable and keep it
-  out of every doc (v2.12.112: the versioned and the latest object both streamed
-  through `sha256sum`, equal to the log line, 21,590,878 bytes). Two more places agree
+  (rb-11664@ayoai-mind; equal at v2.12.104, 20,221,794 bytes; v2.12.112: the versioned and
+  the latest object both equal to the log line, 21,590,878 bytes). Take the bucket name from
+  the dev origin's world resource locators ("Mind seed artifact") into a shell variable and
+  keep it out of every doc. Since 2026-12-19 the staging repo holds its publish settings as
+  SECRETS: there is no `SEED_BUCKET` repo variable to `gh variable get`, and the run log
+  masks the bucket name as `***`. Two more places agree
   without another bucket read: `gunzip -c <stored object> | git get-tar-commit-id` prints
   the source commit git wrote into the tarball's own header (it must be the merge
   commit), and the changelog object's last line carries `source_sha`, `tar_sha256`,

@@ -56,6 +56,7 @@ from typing import Optional
 from _dt import parse_naive_iso  # shared tzinfo-stripping naive-ISO parse ()
 from pull_signal_producer import live_age_hours  # the ONE liveness rule for a pull_signal ()
 import _reopen_stamp  # the ONE reader of a goal's reopen stamp, shared with coordination_merge ()
+from gates.stored_waits import UNMET_AT_STORE  # the writer's mark on a wait that was shut when stored
 
 #: Roles this module distinguishes. UNKNOWN is a first-class answer, not an
 #: error: an observer session is genuinely neither, and saying so is what keeps
@@ -287,6 +288,24 @@ ROLE_RELEASE_WINDOW_HOURS = 24.0
 #: only for a worker today, so a headerless release must not silently drop its hold.
 ROLE_RELEASE_WORKER_EQUIVALENT = frozenset({"worker", "unknown", ""})
 
+#: The acts a worker Body leaves to the reducer, by the token a role release names one with
+#: (`aspirations-release.sh --reason-kind role --role-act <token>`, ). The daemon
+#: records a worker's role release that names none, on a goal whose own record does not reserve
+#: it, as `other` (aspirations_write._unnamed_role_release_kind). Of the 146 role releases of
+#: 2026-12-08..22, 53 rested on none of these acts, and each hid its goal from every worker.
+#: The claim-time role line prints the same tokens, and _ROLE_ACTS in aspirations-release.sh
+#: mirrors them (both pinned by tests/test_release_reason_kind.py). Counts:
+#: core/config/rationale/worker-role-gate.md.
+ROLE_RELEASE_ACTS = {
+    "store-write": "encoding to the tree, reasoning bank or guardrails, or another store write "
+                   "worker_execute.py deliverable-write refuses",
+    "hypothesis": "resolving a hypothesis",
+    "capture-drain": "draining a capture lane",
+    "worker-refs": "consuming worker refs",
+    "push-main": "pushing the Mind repository's own main",
+    "agent-memory": "writing the agent-wide working-memory.yaml",
+}
+
 
 def _releaser_is_worker(entry) -> bool:
     """True when a `kind: role` entry was written by a worker (or by an older writer
@@ -304,7 +323,7 @@ def latest_role_release_at(release_negatives, now: datetime.datetime,
     """The `at` of the newest `kind: role` release inside the window, else None.
 
     A Body that claims a goal and finds it is not worker work releases it with
-    `--reason-kind role` (worker-loop Phase 2.9), which appends
+    `--reason-kind role --role-act <act>` (worker-loop Phase 2.9), which appends
     `{box, agent, kind, reason, at}` to the goal's `release_negatives`. The
     hoists key on `executable_by_role`, and a goal whose author never stamped it
     is invisible to them: g-376-239 took four role releases in under two hours
@@ -441,6 +460,56 @@ def locus_release_boxes(release_negatives, now: datetime.datetime,
     return _release_boxes(release_negatives, now, window_hours, "locus")
 
 
+def locus_release_boxes_durable(release_negatives, now: datetime.datetime,
+                                last_modified=None) -> "list[str]":
+    """The boxes whose LATEST locus release is the goal's newest release entry, for a
+    one-box-per-pass goal whose record has not changed since.
+
+    g-115-16293. locus_release_boxes holds a box out for LOCUS_RELEASE_WINDOW_HOURS
+    only, so a box whose unit is DONE is offered the goal straight back every 24 h —
+    measured on g-115-13788 (the uv-install one-box-per-pass goal): re-claim gaps of
+    26-32 h after each box's own locus release, five no-change re-read passes between
+    2026-11-25T02:00Z, while the boxes whose unit was still open were reached by none
+    of them. A done unit does not stop being done at 24 h.
+
+    THE SIGNAL, the same one g-378-17388 gave the role hold. A locus entry whose `at`
+    is the NEWEST timestamp across ALL of the goal's release entries says the release
+    happened after every other hand-back — the box's own exit was the goal's last word,
+    which for a one-box-per-pass goal means the box's unit is done. One entry per box:
+    a box with an OLDER locus entry behind a newer one is a box that came back and let
+    go again for a different reason, and keeps only the windowed hold. The hold LIFTS
+    when the goal's record changes: `last_modified` strictly NEWER than that entry's
+    `at` is a substantive edit (the goal's text changed, a defer was written), which is
+    exactly when a box that was done should see the goal again. An absent or
+    unparseable `last_modified` FAILS OPEN to the windowed read alone, so a broken
+    changed-signal strands nothing (every failure lands on "goal visible"), the same
+    contract latest_role_release_at's durable branch carries.
+
+    Sorted and de-duplicated; [] when there is none. `now` is accepted for call-shape
+    parity with locus_release_boxes and is not read: a durable hold has no expiry."""
+    if not isinstance(release_negatives, list):
+        return []
+    newest = None
+    for entry in release_negatives:
+        if not isinstance(entry, dict):
+            continue
+        ts = _parse_ts(entry.get("at"))
+        if ts is not None and (newest is None or ts > newest[0]):
+            newest = (ts, entry)
+    if newest is None:
+        return []
+    newest_ts, newest_entry = newest
+    if str(newest_entry.get("kind") or "").strip().lower() != "locus":
+        return []
+    changed_ts = _parse_ts(last_modified)
+    if changed_ts is not None and changed_ts > newest_ts:
+        return []
+    box = str(newest_entry.get("box") or "").strip()
+    if not box or box.lower() == "unknown":
+        return []
+    return [box]
+
+
 def _release_boxes(release_negatives, now, window_hours, kind) -> "list[str]":
     """The boxes behind in-window `release_negatives` entries of exactly `kind`; the entry
     rules are the ones locus_release_boxes documents, shared with other_release_boxes."""
@@ -551,6 +620,11 @@ def latest_not_due_release_at(release_negatives, now: datetime.datetime,
     One false wake costs one claim, since the next not-due release is newer than the anchor; an
     exemption with no such bound was reverted on 2026-11-30 (rb-102269).
 
+    Nor when a stored `review_verdict` wait was shut at store time (g-378-19061). It carries no
+    anchor, but the Body stored it for a verdict it did not have: the precondition check holds the
+    goal while that fails, and a pass means the verdict is in. A hand-stored wait before a release
+    (the worker-loop's gate-first order) would otherwise keep a rejected goal out for the full 12 h.
+
     Not when the goal was reopened at or after the release (`reopened_at`, its reopen stamp as a
     time). The release judged the goal before it closed, and a reopen out of a terminal status (the
     rework a close review's REJECT asks for) starts a new epoch. The hold used to outlive it:
@@ -586,6 +660,9 @@ def latest_not_due_release_at(release_negatives, now: datetime.datetime,
     if chosen is not None and chosen >= newest_ts:
         return None
     if any(anchor >= newest_ts for anchor in wait_anchors(preconditions)):
+        return None
+    if any(isinstance(p, dict) and p.get("type") == "review_verdict" and p.get(UNMET_AT_STORE)
+           for p in (preconditions if isinstance(preconditions, list) else [])):
         return None
     if recurring and pull_signal_set_at >= newest_ts:
         return None

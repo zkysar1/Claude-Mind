@@ -1,12 +1,14 @@
 # Strategic Scan: World-Scoped Phases, By-Hand Fallback
 
 Read by `.claude/skills/aspirations-strategic-scan/SKILL.md` Step 0.5 only when
-`strategic-scan-world.sh ensure` returns non-zero. When it returns 0, the snapshot has
-already run these bodies (g-115-10714), so this file is not read.
+`strategic-scan-world.sh ensure` returns 2 or 3. When it returns 0 or 4, the snapshot has
+already run these bodies (g-115-10714), so this file is not read; on 4 only what its
+stderr names is done by hand.
 
-Moved out of the skill so a working pass doesn't read about 50 KB it never runs. Three
-parts stay in the skill because a snapshot pass uses them too: the S2a attach and its
-stop condition (Phase S2), S3b and S3c (Phase S3). The bodies below point to them.
+Moved out of the skill so a working pass doesn't read about 50 KB it never runs. Two
+parts stay in the skill because a snapshot pass uses them too: the S2a attach (Phase S2,
+which reads it and its stop condition from `core/config/strategic-scan-owned-signals.md`
+§ S2a), and S3b (Phase S3). The bodies below point to them.
 
 ## Phase S2: Knowledge Frontier Scan
 
@@ -382,8 +384,9 @@ IF opened < len(stale_nodes):
 IF understated:
     Output: ">> S2a: {len(understated)}/{len(stale_nodes)} stale nodes carry a STRUCTURAL last_update_trigger ({[n.key for n in understated[:5]]}) — their age is UNDERSTATED; fall back to content_verified / predecessor_research_date for true age. Look for same-age same-trigger clusters."
 
-# S2a ATTACH AND STOP CONDITION: kept in SKILL.md Phase S2, because a COMPUTED
-# pass runs it too. Run it there now, with the stale_nodes and understated above.
+# S2a ATTACH AND STOP CONDITION: in core/config/strategic-scan-owned-signals.md § S2a, which
+# SKILL.md Phase S2 reads, because a COMPUTED pass runs it too. Run it now, with the
+# stale_nodes and understated above.
 IF len(stale_nodes) > 3:
     signals.append({
         type: "stale_knowledge",
@@ -672,8 +675,19 @@ IF categories:
         # too big" on its own — it is that the two axes disagree, and the
         # category axis is the one giving false comfort. Report both.
 
-# S3b (Self priority coverage) and S3c (the portfolio_health_signal write) stay in
-# SKILL.md Phase S3. Run them there, with active_asps above.
+# S3b (Self priority coverage) stays in SKILL.md Phase S3.
+
+# S3c: Portfolio health signal (consumed by evolve Step 2.75)
+# Lightweight detection — evolve does the actual cleanup.
+high_count = sum(1 for a in active_asps if a.priority == "HIGH")
+high_pct = high_count / len(active_asps) if active_asps else 0
+
+completed_unarchived = sum(1 for a in active_asps
+    if all(g.status in ("completed","skipped","expired") for g in a.goals if not g.get("recurring"))
+    and any(g for g in a.goals if not g.get("recurring")))
+
+IF high_pct > 0.70 OR completed_unarchived >= 2:
+    echo '{"priority_inflation":<true if high_pct exceeds 0.70>, "high_pct":<high_pct>, "completed_unarchived":<completed_unarchived>, "detected_at":"<now>"}' | wm-set.sh portfolio_health_signal
 ```
 
 ## Phase S4: Curiosity and Novelty Seeking (Intrinsic Motivation)

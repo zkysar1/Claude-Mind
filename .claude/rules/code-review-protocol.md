@@ -1,5 +1,10 @@
 ---
 description: "Treat review findings as hypotheses: probe each with evidence and run the subject+mechanism retrieve.sh consults before applying a fix."
+paths:
+  - "core/**"
+  - ".claude/**"
+  - "mind_api/**"
+  - "CLAUDE.md"
 ---
 
 # Code Review Protocol
@@ -24,8 +29,8 @@ review is the third moment: BEFORE applying fixes derived from review.
   findings (NOT findings derived from a failing test or other
   ground-truth signal)
 - Before a product-repo PR/merge, or any infrastructure operation
-  (invoking a service directly, provisioning, cold-starting) — step 4
-  applies there too; see "Scope beyond framework files" below
+  (invoking a service directly, provisioning, cold-starting): step 4
+  applies there too
 
 ## Protocol
 
@@ -41,9 +46,8 @@ review is the third moment: BEFORE applying fixes derived from review.
    tester for pattern bugs, file read for state claims. Do not re-state
    from memory. The probe IS the answer.
 4. **Pre-apply consultation** (MANDATORY for framework-file fixes —
-   `core/`, `.claude/`, `world/conventions/`, `core/config/` — AND for
-   product-repo merges and infrastructure operations; see "Scope beyond
-   framework files" below):
+   `core/`, `.claude/`, `world/conventions/` — and for the merges and
+   infrastructure operations under "Scope beyond framework files"):
    For each fix about to be applied, run **TWO** queries — one phrased around
    the SUBJECT (what is being changed), one around the MECHANISM (how it is
    being changed, i.e. the shape of the edit operation):
@@ -106,12 +110,4 @@ narratives: `core/config/rationale/code-review-protocol.md`.
 
 ## Cross-references
 
-- `rb-774@ayoai-mind` — verification-questions discipline (success pattern)
-- `guard-165@ayoai-mind` — env-var injection vs. bash interpolation (the specific
-  guard whose miss motivated this rule)
-- `verify-before-assuming.md` — negative conclusions during execution
-- `pre-completion-review.md` — re-read your own work before declaring done
-- `implementation-discipline.md` — surgical fixes, no scope creep
-- `communication-clarity.md` rule 6 — assert observed evidence
-- `core/config/conventions/retrieval-triggers.md` § "Why TWO queries" —
-  the measured evidence and worked examples for step 4 (moved from this rule)
+Moved to `core/config/rule-cross-references.md` § `code-review-protocol.md` (loaded on demand).

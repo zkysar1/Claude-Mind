@@ -9,6 +9,7 @@ triggers:
   - "generate domain goals"
 tools_used: [Bash, Read, Grep, Glob, Write, Agent]
 conventions: [aspirations, goal-schemas, board]
+companion_scripts: [core/scripts/supply-governor.sh]
 minimum_mode: assistant
 revision_id: "skill-bootstrap-generate-domain-goals-2026-08-12"
 previous_revision_id: null
@@ -134,65 +135,55 @@ no caller identity cannot attribute demand — all allow.
 ## Phase 1: Supply Governor (do NOT flood the queue)
 
 Consolidate-before-expand applies to generation itself: new supply is only
-warranted when the available backlog is thin.
+warranted when the available backlog is thin. The arithmetic is a script;
+the model reads its verdict and aims the recon.
 
-1. Measure available supply PER LANE: for each lane in the brief's table,
-   count goals with `status: pending`, no `defer_reason`, no blocker, no
-   `user` participant, matching the brief's target work_class (ONE query, the
-   brief names its exact shape; filter in the consumer). Print the per-lane
-   table beside the total — the total alone is the lane-blind reading this
-   step was measured to give (g-115-8699: 94 available, 8 of them in the
-   boosted lanes, asp-368 = 0, and the governor said "healthy").
-2. LANE FLOOR (g-115-8699): read the boosted lane set from
-   `team-state-read.sh --field strategic_focus --json` — every `asp-<digits>`
-   token in `primary`; fail-open to the brief's whole lane table when the
-   field is absent.
-   TERMINAL GATE (g-374-60): before the floor arithmetic, check each
-   boosted lane's ASPIRATION status — the floor reads only the goal COUNT,
-   and a completed aspiration's count is 0, which reads as maximally
-   starved. Measured 2026-09-19: two of six boosted lanes were completed
-   and took 12 of the 25-goal batch target — ~48% of the batch aimed at
-   closed lanes.
-   Bash: py -3 core/scripts/lane_terminal_check.py check \
-           --lanes <comma-separated boosted set> --json
-   # exit 0 = verdict JSON (even degraded)
-   Sum the floor ONLY over the verdict's `in_floor` set; print
-   `excluded_terminal` (lanes whose aspiration read completed/retired) and
-   `degraded` (lanes whose status could not be read — they STAY in the
-   floor set: fail-open, the run degrades, the governor does not) beside
-   the per-lane table, so a lane's absence from the arithmetic reads as
-   "that lane is done", never as "nobody looked".
-   A boosted lane with available < brief.lane_floor is
-   STARVED, whatever the aggregate reads.
-   ⚠ `primary` ALONE IS CORRECT HERE — DO NOT "fix" it to `primary` +
-   `secondary` to match the joins in goal-selector.py `load_strategic_focus`
-   and directive_mix_check.py `focus_aspirations` (cited by SYMBOL, not line —
-   guard-4398/guard-2310: the original `:4391` was EXACT at 7a48ce42fa and had
-   moved to `:4558` within a day as the file grew 7,678 -> 7,986 lines, so a
-   reader checking the number finds nothing and reads this block as stale).
-   Those two are the only sites of `secondary` in the whole codebase and BOTH
-   are readers: `strategic_focus.secondary` has ZERO writers (measured
-   2026-09-20, bravo: 0 hits across core/scripts + core/config +
-   .claude + mind_api, against a positive control of 21 for
-   `strategic_focus.primary`), and the schema at
-   `core/config/conventions/coordination.md:855-860` does not declare it.
-   It is a portability shim for deployments that set it — goal-selector says
-   so in its own comment — so widening this reader would propagate a shim as
-   schema. A reader-count majority (2 of 3) makes the schema-correct reader
-   look deviant; that inversion is exactly guard-7160. One insight trigger
-   and one posted reply had already committed to the widening before the
-   writer census reversed it.
-3. IF no boosted lane is starved AND total available ≥ brief.high_water_mark:
-   → Post a one-line board tick ("supply healthy: N available ≥ M; per-lane
-   asp-…=k …; no lane under floor F") to the coordination channel, type
-   `status`. → DONE. The cheap recurring path — one query, one post — and the
-   per-lane counts in the tick are what make a skip auditable.
-4. ELSE set `batch_target = min(brief.batch_cap, Σ_starved (lane_floor −
-   available))`, or `min(batch_cap, high_water_mark − total)` when nothing is
-   starved and only the total is thin. Generation is AIMED: the lens recon and
-   the Candidate Contract's `lane` field target the starved lanes first, and a
-   candidate for an un-starved lane counts against the batch only once every
-   starved lane has at least one verified survivor.
+```
+Bash: supply-governor.sh --lanes <brief lane table, comma-separated> \
+        --lane-floor <brief.lane_floor> --high-water <brief.high_water_mark> \
+        --batch-cap <brief.batch_cap> [--work-class <brief target>] \
+        [--exempt <lanes the brief exempts from the floor>]
+# exit 0 = verdict JSON; exit 1 = the active aspirations read failed (no verdict:
+# say so on the board and stop, never generate blind); exit 2 = usage
+```
+
+What it does, so the verdict can be read and challenged:
+- **Available, per lane:** `status: pending`, no `defer_reason`, no blocker,
+  no `user` participant, matching `--work-class` (a goal with no work_class
+  counts). One active read; a lane missing from it is read by id. The per-lane
+  table prints beside the total, because the total alone is the lane-blind
+  reading this step was measured to give (g-115-8699: 94 available, 8 in the
+  boosted lanes, asp-368 = 0, and the governor said "healthy").
+- **Boosted set:** every `asp-<digits>` token in
+  `team-state-read.sh --field strategic_focus --json` `primary`, failing open
+  to the whole lane table when the field is absent (`boosted_from` says which).
+  ⚠ `primary` ALONE IS CORRECT — do not widen it to `primary` + `secondary`
+  to match goal-selector.py `load_strategic_focus`: `secondary` has zero
+  writers and is not in the coordination.md schema, so widening would turn a
+  portability shim into schema (guard-7160, measured 2026-09-20).
+- **Terminal gate (g-374-60):** the script runs
+  `lane_terminal_check.py check --lanes <boosted> --json` before the floor
+  arithmetic. A completed aspiration counts 0 and reads as maximally starved
+  (2026-09-19: two of six boosted lanes were completed and took 12 of the
+  25-goal batch). The floor sums only `in_floor`; `excluded_terminal` (lane is
+  done) and `degraded` (status unreadable: it STAYS in the floor, fail-open)
+  print beside the table, so a lane's absence reads as "done", never as
+  "nobody looked".
+- **Verdict:** a boosted, non-exempt lane under the floor is STARVED whatever
+  the aggregate reads. `healthy` when nothing is starved and total ≥ high
+  water; otherwise `generate` with `batch_target = min(batch_cap,
+  Σ_starved (lane_floor − available))`, or `min(batch_cap, high_water − total)`
+  when only the total is thin.
+
+Then:
+1. IF `verdict == healthy`: post the script's `tick` line to the coordination
+   channel, type `status`, and STOP. One script call and one post; the
+   per-lane counts in the tick make the skip auditable.
+2. ELSE generation is AIMED at the script's `aim` list (starved lanes first):
+   the lens recon and the Candidate Contract's `lane` field target them, and a
+   candidate for an un-starved lane counts against `batch_target` only once
+   every starved lane has at least one verified survivor. Read `notes` (an
+   unreadable lane or gate) before trusting a zero.
 
 ## Phase 2: Recon — read the REAL surfaces
 
@@ -238,9 +229,9 @@ product lane, so a small percentage is not a safe percentage either.
   generators. Follow the Workflow tool's size guidance; verification agents
   (Phase 4) are part of the same run.
 
-Recon always exports the dedup corpus: every open goal in the brief's lanes
-(`asp|goal-id|status|priority|title` per line) — generators and verifiers
-both consume it.
+Recon always exports the dedup corpus generators and verifiers read:
+`bash core/scripts/lane-goals-export.sh --lanes <brief lanes> --out <file>`
+(open goals as `asp|goal-id|status|priority|title`; rc 1: a lane unread).
 
 ## Phase 3: Generate — the six lenses
 
@@ -348,44 +339,39 @@ product insight with true evidence.
 
 ## Phase 5: File
 
-1. Payload per goal (see `goal-schemas.md` for field semantics):
-   `title, description, priority, status: pending, category` (from brief),
-   `participants: ["agent"]`, `intended_agent` (from ROUTING),
-   `work_class` (brief's target class), `origin_signal` — user-invoked run:
-   `user_directive`; recurring firing: `recurring_cadence:<recurring-goal-id>`,
-   `verification: {outcomes: [ACCEPTANCE items], checks: []}`.
-2. File sequentially, fail-soft per goal:
-   Bash: `bash core/scripts/aspirations-add-goal.sh <asp-id>` with JSON on
-   stdin. Capture each allocated goal ID from the response.
-3. Duplication-gate refusals: INSPECT each (read the cited existing goal).
-   Genuine dup → drop. False positive → refile with
-   `--override-duplication "<specific inspected difference>"`. Never
-   `--override-all`.
+1. Write the run package: `{"raw_count", "candidates": [{"ref", "title",
+   "description", "priority", "category" (from brief), "intended_agent" (from
+   ROUTING), "work_class" (brief's target class), "acceptance": [ACCEPTANCE
+   items], "verdict"}]}` (field semantics: `goal-schemas.md`).
+2. Bash: `bash core/scripts/generation-file.sh file --package <run.json> --asp <asp-id>
+   --origin <user_directive | recurring_cadence:<recurring-goal-id>> --batch-target <N>
+   [--note "<corrections/kills worth knowing>"]`. It files the VERIFIED/PARTIAL
+   survivors up to `batch_target` through `aspirations-file-goalset.sh`
+   (resumable, never double-files), holds the rest as tier 2, reads a sample
+   back with `--full`, writes the run package to
+   `agents/<agent>/temp/goal-generation-<date>.json` and builds the
+   announcement. Exit 4 = duplication refusals; exit 5 = interrupted, re-run
+   at a LATER iteration, not this turn.
+3. Duplication-gate refusals (`refused`, with the matched goals): INSPECT each
+   (read the cited goal). Genuine dup → drop it from the package. False
+   positive → add `"override_duplication": "<inspected difference, naming the
+   matched ids>"` to that candidate and re-run step 2. Never `--override-all`.
 4. **New aspiration** (rare): only when survivors fit no lane AND
    consolidate-before-expand rule 3 is satisfied (existing-lane health
    checked, justification recorded). `aspirations-add.sh` requires the
-   `goals` key — pass `"goals": []` and file goals separately. Flag the new
-   lane for strategic-focus consideration in the Phase 6 post; do NOT edit
-   strategic focus from this skill.
-5. **Holdback**: file at most `batch_target`; hold the remainder as a
-   tier-2 list in the announcement artifact for the next cycle.
-6. Read-back verification: `aspirations-query.sh --goal-field id <gid>
-   --full` on a sample (the plain query is a truncated projection — always
-   `--full` for content checks). It shows the goals landed, not that they
-   survive (a stale whole-body write can revert an add minutes later,
-   g-378-13859): the Verification section below repeats it after the
-   Phase 6 announcement (guard-7724).
+   `goals` key — pass `"goals": []`, then step 2. Flag the new lane for
+   strategic-focus consideration in the `--note`; do NOT edit strategic focus
+   from this skill.
+5. The `readback` sample shows the goals landed, not that they survive (a
+   stale whole-body write can revert an add minutes later, g-378-13859): the
+   Verification section below repeats it after the announcement (guard-7724).
 
 ## Phase 6: Announce + Refresh the Brief
 
-1. Persist the run package (candidates, verdicts, filed IDs, tier-2 holdback)
-   to `agents/<agent>/temp/goal-generation-<date>.json`.
-2. Board announcement — coordination channel, type `status`, tags
-   `product,generation`: counts (raw → verified → filed), lanes touched,
-   goal-ID ranges, corrections/kills worth knowing, tier-2 count, any
-   new-lane flag. Sidecar posts follow guard-409: the announcement is its
-   own Bash call, `|| true`, never chained to a state write.
-3. **Brief refresh** (the hook slot's feedback path): update the brief's
+1. Board announcement, its own Bash call (guard-409: never chained to a state
+   write): `bash core/scripts/generation-file.sh announce --package-out <package_path> || true`
+   — coordination channel, type `status`, tags `product,generation`.
+2. **Brief refresh** (the hook slot's feedback path): update the brief's
    Known Ground Truths with facts verified this run (correct counts, axis
    names, already-exists findings) and its lane table with new lanes. Use
    Edit on `world/conventions/goal-generation-brief.md`; append a ledger

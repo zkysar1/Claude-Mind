@@ -47,6 +47,7 @@ PROJECT_ROOT = CORE_ROOT.parent
 # bravo-before-alpha agent fallback while _paths.py uses sorted(glob).
 sys.path.insert(0, str(SCRIPT_DIR))
 from _paths import WORLD_DIR, agents_root as _agents_root  # noqa: E402
+import _lane_routing as _lr  # noqa: E402  shared breadcrumb + cooldown (item 329)
 
 
 # ---- Classifier ------------------------------------------------------------
@@ -452,7 +453,7 @@ def load_deferred_with_coverage() -> tuple:
     """Return (rows, coverage): the deferred goals, and what the read covered.
 
     `rows` is a list of dicts {src, agent, asp_id, goal_id, defer_reason,
-    defer_set_at, participants, title, status}. Terminal-status goals are
+    defer_set_at, participants, title, status, intended_agent, claimed_by}. Terminal-status goals are
     excluded — see TERMINAL_STATUSES.
 
     `coverage` is {sources_read, goals_scanned}: the queue files walked, and
@@ -500,6 +501,8 @@ def load_deferred_with_coverage() -> tuple:
                     "defer_set_at": g.get("defer_reason_set_at"),
                     "participants": g.get("participants"),
                     "status": g.get("status"),
+                    "intended_agent": g.get("intended_agent"),
+                    "claimed_by": g.get("claimed_by"),
                 })
     return out, {"sources_read": sources_read, "goals_scanned": goals_scanned}
 
@@ -544,6 +547,24 @@ def render_markdown(records: list) -> str:
     return "\n".join(lines)
 
 
+# ---- Routing (precheck 0.5b.13) --------------------------------------------
+
+def _owner(r):
+    """The lane a deferred row is in: its claim, else the private queue it sits
+    in, else intended_agent; None when claimable by anyone."""
+    return _lr.owner_of_goal(r, r.get("agent") if r.get("src") == "agent" else None)
+
+
+def _describe(r, lane):
+    kind = "stale-structured" if r.get("category") != "c" else "narrative-only"
+    age = r.get("age_days")
+    return ("Reclaim lane B (0.5b.13): [%s] %s defer, %s old — routing to lane %s "
+            "to re-derive BOTH axes (premise still true? reason still valid?). "
+            "Detective-only: no goal was mutated. %s"
+            % (r.get("goal_id"), kind, ("%sd" % age) if age is not None else "?d",
+               lane, r.get("title") or ""))
+
+
 # ---- Main -----------------------------------------------------------------
 
 def main(argv=None):
@@ -556,6 +577,10 @@ def main(argv=None):
                         f"self-certifying and becomes a cat-B re-check candidate "
                         f"(default {STALE_STRUCTURED_DAYS}). See "
                         f".claude/rules/reclaim-routed-work.md rule 2.")
+    p.add_argument("--surface", action="store_true",
+                   help="json: print only the rows lane B surfaces (stale_structured, "
+                        "narrative_only), each with age_days and owner, not every record")
+    _lr.add_arguments(p)
     args = p.parse_args(argv)
 
     deferred = load_deferred()
@@ -571,18 +596,46 @@ def main(argv=None):
         report_path.parent.mkdir(parents=True, exist_ok=True)
         report_path.write_text(render_markdown(enriched), encoding="utf-8")
 
+    # Lane B's two selections, decided here rather than by a substring read of
+    # every record: the `stale-structured` evidence token (category b) and every
+    # category-c row. `owner` is the lane the row is in (claim, then the queue it
+    # sits in, then intended_agent); `age_days` is the defer's age.
+    stale, narrative = [], []
+    for r in enriched:
+        is_stale = any("stale-structured" in e for e in r["evidence"])
+        if not (is_stale or r["category"] == "c"):
+            continue
+        age = _defer_age_days(r.get("defer_set_at"))
+        row = {**r, "age_days": round(age, 1) if age is not None else None,
+               "owner": _owner(r)}
+        (stale if is_stale else narrative).append(row)
+
+    routing = (_lr.route_hits(
+        stale + narrative, lane="reclaim-defer", owner_of=_owner, describe=_describe,
+        cooldown_hours=args.cooldown_hours, post=True,
+        board_log_path=args.board_routing_log, no_board=args.no_board,
+        who="audit-deferred-defers") if args.post_routing else None)
+
     if args.output == "json":
-        print(json.dumps({
+        out = {
             "scanned_at": datetime.now().isoformat(timespec="seconds"),
             "total": len(enriched),
             "by_category": {
                 cat: sum(1 for r in enriched if r["category"] == cat)
                 for cat in ("a", "b", "c", "unknown")
             },
-            "records": enriched,
-        }, indent=2))
+            "stale_structured_count": len(stale),
+        }
+        if args.surface:
+            out["stale_structured"], out["narrative_only"] = stale, narrative
+        else:
+            out["records"] = enriched
+        out.update(routing or {})
+        print(json.dumps(out, indent=2))
     else:
         print(f"Total deferred: {len(enriched)}")
+        if routing:
+            print("  " + _lr.summary(routing))
         for cat in ("a", "b", "c", "unknown"):
             n = sum(1 for r in enriched if r["category"] == cat)
             print(f"  Category {cat}: {n}")

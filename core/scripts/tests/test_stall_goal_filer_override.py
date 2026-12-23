@@ -264,8 +264,10 @@ def test_main_loop_constructs_override_just_from_warning():
         assert "test-sid-XYZ" in override_just or "stall:test-sid-XYZ" in override_just, (
             f"override_just must reference the stall sid; got {override_just!r}"
         )
-        assert "g-115-487" in override_just, (
-            f"override_just must cite the implementing goal for traceability; "
+        # The finding's message id is the breadcrumb: the gate reads a goal id here
+        # as a named match and scopes the override to it (guard-7472).
+        assert "msg-20260509-044142-bravo-875" in override_just, (
+            f"override_just must cite the originating finding for traceability; "
             f"got {override_just!r}"
         )
     finally:

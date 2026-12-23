@@ -69,7 +69,12 @@ RC_FAULT = 4
 
 ROOT_PREFIX = "ayoai-drain-verify-"
 SELECT_TIMEOUT_S = 300
-RUN_TIMEOUT_S = 1800        # per pytest run: the scoped tier's own bound for "a fast tier"
+# Per pytest run. The scoped tier's old 1800 s "fast tier" bound cut the measured arms of the
+# 2026-12-22 drain (occ552, 306-file blast list): planned 2398 s, control 2370 s — both would have
+# ended UNMEASURED run-timeout with no verdict. 3000 s clears the measured 2398 s with ~25% margin and
+# stays under the drain claim's stale window (worker-ref-consume.sh, OWNERSHIP_STALE_SECONDS=3900 s),
+# so no arm outlives the claim even without the heartbeat ticker.
+RUN_TIMEOUT_S = 3000
 MAX_FILES = 450             # the widest blast list measured as one honest run was 426 files (~22 min)
 LIST_CAP = 60               # ids named in a text line; the JSON carries the full sets
 
@@ -248,17 +253,11 @@ def parse_run(text):
     # test can print a look-alike; with none, no red is listed and a count of reds stays unreconciled.
     heads = [i for i, line in enumerate(lines) if _SHORT_SUMMARY_RE.match(line)]
     reds, failed_nodes, error_lines, sub_parents, unparsed = [], set(), 0, set(), 0
-    sub_counted = False
     for line in (lines[heads[-1] + 1:] if heads else []):
         if line.startswith("FAILED "):
             rid = line.split(" - ", 1)[0].strip()
             reds.append(rid)
             failed_nodes.add(rid.split(" ", 1)[1])
-            # pytest 9's built-in subtests print the parent as "FAILED node - contains N failed subtests" and
-            # count EVERY failed subtest in the summary's failed total, beside the parent. The older plugin
-            # counted the parent once. The parent line's own wording tells the two apart ().
-            if " - contains " in line and "failed subtest" in line:
-                sub_counted = True
         elif line.startswith("ERROR "):
             reds.append(line.split(" - ", 1)[0].strip())
             error_lines += 1
@@ -270,17 +269,13 @@ def parse_run(text):
             else:
                 unparsed += 1
     listed = len(failed_nodes) + error_lines + len(sub_parents - failed_nodes)
-    if not sub_counted and failed_nodes & sub_parents:
-        # a FAILED line for a node that also has SUBFAILED lines is a pytest 9 subtest parent whatever its wording:
-        # a long id cuts the " - contains N failed subtests" reason away, and the verify read 13 reds as 11.
-        sub_counted = True
-    if sub_counted:
-        # each SUBFAILED line is a red the summary counted on its own: 13 id lines read as 11 listed, and a
-        # 17-minute verify ended UNMEASURED red-ids-unreconciled on 2026-12-08, once a test had 2+ failed subtests.
-        # The older plugin counted the parent once, and the lines alone cannot say which one ran: take the reading
-        # the summary confirms, and leave a count neither reading explains unreconciled.
-        if len(set(reds)) == counts["failed"] + counts["errors"]:
-            listed = len(set(reds))
+    # A SUBFAILED line can be a red the summary counted on its own. pytest 9's built-in subtests count each one and
+    # print the parent as "FAILED node - contains N failed subtests" (a long id cuts that reason away); unittest
+    # subTest counts each one and prints NO parent line (pytest 9.1.1: two failing subTests read "2 failed" over two
+    # SUBFAILED lines). The older plugin counted the parent once. The lines alone cannot say which one ran ():
+    # take the reading the summary confirms, and leave a count neither reading explains unreconciled.
+    if sub_parents and len(reds) == counts["failed"] + counts["errors"]:
+        listed = len(reds)
     return {"summary": summary, "passed": counts["passed"], "failed": counts["failed"], "errors": counts["errors"],
             "skipped": counts["skipped"], "reds": sorted(set(reds)), "listed": listed,
             "unreconciled": bool(unparsed) or listed != counts["failed"] + counts["errors"]}
@@ -339,7 +334,12 @@ def _brief(run):
         return "not run"
     if run["rc"] is None:
         return "no exit (%s)" % run["err"]
-    return "pytest exit %s: %s" % (run["rc"], run.get("summary") or "no summary line")
+    # The arm's own wall time is the margin against its timeout, so it rides the summary line
+    # (: occ552's 2398 s arms were invisible in the text output). A run that recorded no
+    # duration shows the summary alone - never "None".
+    el = run.get("elapsed_s")
+    dur = "" if el is None else " (%s s)" % el
+    return "pytest exit %s: %s%s" % (run["rc"], run.get("summary") or "no summary line", dur)
 
 
 def verify(repo, doc, opts=None):
@@ -348,7 +348,7 @@ def verify(repo, doc, opts=None):
     reasons = []
     res = {"verdict": "UNMEASURED", "repo": repo, "pre": None, "tree": None, "head": None, "head_end": None,
            "changed": None, "blast": None, "runs": {"tree": None, "pre": None}, "new_reds": [],
-           "standing_reds": [], "fixed_reds": [], "snapshot": None, "reasons": reasons}
+           "standing_reds": [], "fixed_reds": [], "snapshot": None, "timeout": opts.timeout, "reasons": reasons}
 
     def add(code, verdict, text):
         reasons.append({"code": code, "verdict": verdict, "text": text})
@@ -521,8 +521,17 @@ def render(res):
                (res["pre"] or "unresolved")[:12], (res["tree"] or "unresolved")[:12],
                "?" if n is None else n["paths"], "?" if n is None else n["sources"], "?" if n is None else n["tests"],
                "?" if b is None else b["files"])]
+    # Each arm's duration against the per-run timeout, so the margin that a timeout would have cut
+    # is visible on the text output too, not only in the JSON (). `timeout` is a scalar on res
+    # so the result stays JSON-serializable (a SimpleNamespace here broke `--json`).
+    timeout = res.get("timeout")
     for label, key in (("planned tree", "tree"), ("pre-merge control", "pre")):
-        out.append("  %s: %s" % (label, _brief(res["runs"][key])))
+        run = res["runs"][key]
+        el = run.get("elapsed_s") if run else None
+        margin = ""
+        if timeout and el is not None:
+            margin = " (timeout %s s, margin %s s)" % (timeout, round(timeout - el, 1))
+        out.append("  %s: %s%s" % (label, _brief(run), margin))
     s = res["snapshot"]
     if s and s["conf_copied"] is False:
         out.append("  local-paths.conf was not copied into the snapshot (%s): path-touching tests may read red on "

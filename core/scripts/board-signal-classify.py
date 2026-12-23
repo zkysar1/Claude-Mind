@@ -12,9 +12,10 @@ LLM step be enrichment on top of it.
 
 WHAT THIS DECIDES, and it is deliberately less than the whole chain:
 
-  (a-pre) CADENCE-RECEIPT EXCLUSION — fully decidable. The SKILL.md publishes the
-          predicate as a literal regex; it is applied here verbatim so the ritual
-          can never read its own mandated receipts as external signal.
+  (a-pre) CADENCE-RECEIPT EXCLUSION — fully decidable. The predicate is a literal
+          regex, moved from the SKILL.md to the board-signal rationale (see
+          RECEIPT_RE); it is applied here verbatim so the ritual can never read
+          its own mandated receipts as external signal.
   (a0)    ROUTING-TAG ARITHMETIC — fully decidable, and delegated to
           `peer_surface.routing_tag_targets_agent` rather than re-derived, so the
           bare / `agent:` / `<name>@<env>` forms cannot disagree between here and
@@ -37,11 +38,19 @@ WHAT THIS REFUSES TO DECIDE, which is the point:
 verdict comes back "about me". It is an upper bound, never the answer, and is
 named that way so it cannot be pasted into a signals envelope as though it were.
 
+`--with-text` adds what the reader needs to judge the posts it owns a verdict
+on, so the step never re-reads the whole board for them: `texts`, keyed by id,
+holds the author and the WHOLE text of every `untagged` and
+`subject_test_required` post (never cut), and `input_bytes` counts the bytes
+read from stdin, so an empty read shows as 0 bytes beside `total: 0` instead of
+as a measured zero. Without the flag the output is unchanged.
+
 Usage:
   board-read.sh --channel findings --since 30d --unread-only --json \
-    | py -3 core/scripts/board-signal-classify.py --agent alpha
+    | py -3 core/scripts/board-signal-classify.py --agent alpha [--with-text]
 """
 import argparse
+import io
 import json
 import os
 import re
@@ -56,7 +65,9 @@ import peer_surface as ps  # noqa: E402
 
 reconfigure_stdio()
 
-# Verbatim from fresh-eyes-review/SKILL.md Phase 2.3b (a-pre). Anchored on the
+# Verbatim from the predicate moved out of fresh-eyes-review/SKILL.md Phase 2.3b
+# (a-pre) into core/config/rationale/fresh-eyes-board-signal-attribution.md
+# § "Moved from Phase 2.3b (2026-12-22)". Anchored on the
 # OPENING TOKEN, not on a suffixed form: the bare `Fresh-eyes N=<k>` shape
 # carries no suffix at all, so a suffix-requiring pattern misses most of what
 # this exists to catch. The `correction…` alternative and the leading `⚠` are
@@ -104,7 +115,17 @@ def _roster():
     return sorted(local), "local-conf-only (%s)" % why
 
 
-def classify(rows, agent, self_env, roster):
+def _post(texts, rid, row, text):
+    """Keep a post's author and whole text under its id; a repeated id gets
+    `#2`, `#3`, ... rather than overwriting the first post's text."""
+    key, n = str(rid), 1
+    while key in texts:
+        n += 1
+        key = "%s#%d" % (rid, n)
+    texts[key] = {"author": str(row.get("author") or ""), "text": text}
+
+
+def classify(rows, agent, self_env, roster, with_text=False):
     roster_ci = {a.lower() for a in roster}
     out = {
         "agent": agent,
@@ -123,6 +144,7 @@ def classify(rows, agent, self_env, roster):
         "directed": [],
         "subject_test_required": [],
     }
+    texts = {}
     for row in rows:
         rid = row.get("id")
         tags = [str(t) for t in (row.get("tags") or [])]
@@ -156,6 +178,8 @@ def classify(rows, agent, self_env, roster):
 
         if not names_an_agent:
             out["untagged"].append(rid)
+            if with_text:
+                _post(texts, rid, row, text)
             continue
         if not directed:
             out["excluded_other_agents_signal"].append(rid)
@@ -170,8 +194,12 @@ def classify(rows, agent, self_env, roster):
         })
         if needs_subject:
             out["subject_test_required"].append(rid)
+            if with_text:
+                _post(texts, rid, row, text)
 
     out["board_signals_upper_bound"] = len(out["directed"])
+    if with_text:
+        out["texts"] = texts
     return out
 
 
@@ -181,6 +209,9 @@ def main():
                     help="the reading agent (default: $MIND_AGENT)")
     ap.add_argument("--self-env", default=None,
                     help="this deployment's ENVIRONMENT_ID (default: resolved)")
+    ap.add_argument("--with-text", action="store_true",
+                    help="add `texts` (author and whole text of every untagged and "
+                         "subject_test_required post) and `input_bytes`")
     args = ap.parse_args()
 
     if not args.agent:
@@ -197,7 +228,15 @@ def main():
             self_env = None
 
     roster, roster_source = _roster()
-    result = classify(ps.parse_jsonl(sys.stdin), args.agent, self_env, roster)
+    if args.with_text:
+        buf = getattr(sys.stdin, "buffer", None)
+        raw = buf.read() if buf is not None else sys.stdin.read().encode("utf-8")
+        rows = ps.parse_jsonl(io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8",
+                                               errors="replace"))
+        result = classify(rows, args.agent, self_env, roster, with_text=True)
+        result["input_bytes"] = len(raw)
+    else:
+        result = classify(ps.parse_jsonl(sys.stdin), args.agent, self_env, roster)
     result["roster_source"] = roster_source
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0

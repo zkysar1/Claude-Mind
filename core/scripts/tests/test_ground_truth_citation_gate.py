@@ -832,3 +832,66 @@ def test_g395_07_the_qualifier_numbers_are_not_citations():
     # cluster.
     findings = analyze(tagged, retrieved=_retrieved)
     assert _kinds(findings) == ["missing-evidence-for-kind"], findings
+
+
+
+# ---------------------------------------------------------------------------
+# : lua and luau are extensions the store holds
+# ---------------------------------------------------------------------------
+
+def _lua_family_text(ext):
+    return ("## Findings\n\n"
+            "Globex Industries employs 12,000 people as of 2025 "
+            f"(src/server/Module.{ext}).\n")
+
+
+def test_g378_18232_a_lua_or_luau_path_is_extracted_whole_as_a_node_key():
+    """The extension list is what separates a file citation from prose, so a path
+    ending in an extension outside it is not a token at all. lua and luau were
+    outside it: a claim whose only citation was such a path had NO source token
+    and read as missing-citation however well it was sourced. Each path must now
+    arrive whole, the way the already-listed forms do."""
+    for tok in ("src/server/Module.lua", "src/server/Module.luau",
+                "tests/test_bt_nodes.luau", "vendor/lib-core/init.lua"):
+        toks = [v for k, v in source_tokens(tok) if k == "node-key"]
+        assert toks == [tok], (tok, toks)
+
+
+def test_g378_18232_a_cluster_citing_only_a_lua_or_luau_path_is_cited_not_missing():
+    """The cluster-level consequence, the reading the sampler acts on. A path the
+    session never opened is decorative-citation (cited, not fetched); one it did
+    open is clean. Neither is missing-citation, which both read before the list
+    named the extension."""
+    for ext in ("lua", "luau"):
+        text = _lua_family_text(ext)
+        assert _kinds(analyze(text, retrieved=_retrieved)) == ["decorative-citation"], ext
+        assert analyze(text, retrieved=lambda k, v: True) == [], ext
+
+
+def test_CONTROL_g378_18232_the_same_claim_without_the_path_is_still_missing_citation():
+    """Non-vacuity for the pair above: it is the path that satisfies the gate, not
+    the sentence shape. Without this, a gate that stopped flagging the sentence at
+    all would pass both tests above."""
+    text = "## Findings\n\nGlobex Industries employs 12,000 people as of 2025.\n"
+    assert _kinds(analyze(text, retrieved=lambda k, v: True)) == ["missing-citation"]
+
+
+def test_CONTROL_g378_18232_a_suffix_that_only_starts_like_the_extension_is_not_one():
+    """The list is exact: luax, lualike and lu read as prose. A widening that lost
+    the trailing word boundary would turn every word that begins lua into an
+    extension and pass these claims."""
+    for ext in ("luax", "lualike", "lu"):
+        text = _lua_family_text(ext)
+        assert _kinds(analyze(text, retrieved=lambda k, v: True)) == ["missing-citation"], ext
+
+
+def test_g378_18232_the_sampler_reads_its_extension_list_from_the_checker():
+    """One list, two readers: the checker extracts the token and the sampler decides
+    whether it names a file. The sampler imports the list instead of copying it, so
+    a copy that drifted from the checker fails here (identity, not equality)."""
+    import ground_truth_citation
+    import q4_provenance_sample
+    assert q4_provenance_sample._FILE_EXT_SRC is ground_truth_citation._FILE_EXT
+    for ext in ("lua", "luau", "py"):
+        assert q4_provenance_sample._FILE_CITATION_EXT.search(f"src/server/Module.{ext}"), ext
+    assert not q4_provenance_sample._FILE_CITATION_EXT.search("src/server/Module.luax")

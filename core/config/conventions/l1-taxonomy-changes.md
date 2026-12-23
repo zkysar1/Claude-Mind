@@ -106,7 +106,7 @@ Each apply script writes to three audit streams:
 
 - `tree_growth_log` in `_tree.yaml` — `{op: L1_ADD | L1_RENAME, ...}`. These
   two apply scripts write their rows directly; the OTHER ops in this log
-  (DECOMPOSE, PRUNE, REPARENT) are written by the tree write paths via
+  (DECOMPOSE, PRUNE, REPARENT, RENAME) are written by the tree write paths via
   `core/scripts/_growth_log.py` (g-115-3210). So this log is not L1-only —
   reading it that way is the specific error that let it sit frozen for 3.7
   months.

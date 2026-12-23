@@ -64,7 +64,21 @@ from _full_suite_imperative import (  # noqa: E402
 )
 
 
-def advisory(message):
+def pointer(families):
+    """The one line stderr carries: for each family, the head of its own message
+    that matters as the command starts. The runner is a pytest too, so its line
+    stands in for the plain pytest one."""
+    parts = []
+    if "full_suite" in families:
+        parts.append("read the VERDICT line first; never pipe the runner.")
+    elif "framework" in families:
+        parts.append("pin STORAGE_BACKEND=local; never pipe pytest; a targeted run pays no closure claim.")
+    if "gradle" in families:
+        parts.append("a gradle run that executed ZERO tests is a failed measurement, not a pass.")
+    return " ".join(parts)
+
+
+def advisory(message, families):
     """Non-blocking advisory on the channel that actually reaches the model.
 
     Field selection is NOT a guess -- it is the shape measured to deliver in
@@ -82,8 +96,7 @@ def advisory(message):
     """
     exit_code, out, _ = advisory_result(message)
     return (exit_code, out,
-            "[full-suite-imperative] read the VERDICT line first; never pipe the "
-            "runner. (.claude/rules/run-full-suite-after-deep-code.md)\n")
+            "[full-suite-imperative] %s (.claude/rules/run-full-suite-after-deep-code.md)\n" % pointer(families))
 
 
 def no_change_refusal(payload, command, env):
@@ -138,7 +151,7 @@ def evaluate(payload, env):
     if not families:
         return PASS_RESULT
 
-    return advisory(build_message(families))
+    return advisory(build_message(families), families)
 
 
 def main():

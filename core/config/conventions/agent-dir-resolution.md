@@ -136,6 +136,16 @@ py -3 core/scripts/cross-agent-glob-audit.py          # exit 1 on drift/undocume
 py -3 core/scripts/cross-agent-glob-audit.py --write  # regenerate the derived block below
 ```
 
+The audit lists a SECOND shape beside the globs: the LAYOUT JOIN, a per-agent loop
+variable joined with a layout directory name (`adir / "sessions"`, `adir / "session"`,
+`adir / "temp"`), spelled as a quoted literal or through a layout constant
+(`SESSIONS_DIRNAME`, `SESSION_DIRNAME`). The generated block prints each join as a line
+with no `.glob(`. A quoted literal is the spelling a rename of the layout constant
+cannot reach, so its line is the worklist for a layout rename. A join is a listing and
+never a finding by itself: `temp` has no constant, so its joins stay literals on
+purpose, and a name assigned from `agent_dir(...)` is routed by the helper and stays
+out. A file-name join (`adir / "self.md"`) is out of scope.
+
 The rows below stay hand-written because each is an INCIDENT RECORD — which
 drift zeroed which source, for how long, what guards it now. That prose is the
 value and no generator can produce it. The machine half (the file SET, which is
@@ -158,6 +168,8 @@ remembering to check a table:
 | `core/scripts/learning-routing-audit.py` (`load_all_experiences`) + `core/scripts/learning-routing-repair.py` (`_resolve_store_path`) | `*/experience.jsonl` + `*/experience-archive.jsonl` corpus load / record→file resolution | ✓ routed (`agents_root()`; fixed 2026-08-10 g-115-5646 — BOTH were depth-1 and loaded/matched ZERO records). **The highest-consequence row in this table: the reader feeds a WRITER that fires automatically.** `tree.py::_post_remove_sweep_dangling` runs the repair with `--apply` after every tree-node removal and it NULLS whatever the audit calls dangling, so a depth-1 redrift here is not an under-report, it is data loss — **the pair is why this row is one row.** Measured: the depth-1 form returned **0** records, so every ref pointing INTO the experience store dangled by construction; the corpus went 0 → 4,873 on the fix and pipeline-source dangling went 319 → 13 (**305 of 319, 95.6%, were false positives**). Over 13 days **17,466** fields were nulled, **16,541 (94.7%) of them valid** — old values recoverable from `world/.history/learning-routing-repair-YYYY-MM-DD.jsonl`. The live read was archive-blind too (36.2% of the corpus has aged into `experience-archive.jsonl`), so both files are globbed. **The audit's TOTAL rose 319 → 779 on the fix, and that number must NOT be acted on.** Loading the corpus exposed a previously-unreadable SOURCE axis (766 refs *from* experience records), ~645 of them false positives from two audit defects this fix did NOT touch: (a) `tree_nodes_related` refs are slash-PATHS while `load_tree_node_keys` returns bare LEAF names — re-measured 2026-08-10, **495 of 577** resolve by leaf once a `.md` suffix is stripped (456 without the strip), and leaf names are unique across all 1364 nodes so the rewrite is deterministic — a key-format mismatch (rb-245@ayoai-mind class); (b) `load_pipeline` reads only `pipeline.jsonl` while `pipeline-archive.jsonl` (986 records) exists — **191 of 195** `hypothesis_id` refs resolve there, the SAME archive-blindness fixed here for experience, still live on the pipeline axis. Genuine residue is ~86, not 779. `learning-routing-ratchet.py` prints `REGRESSED` and recommends `learning-routing-repair.sh --apply`, which would null all 779; do not re-baseline to 779 either, since that blesses the false positives as acceptable. THREE structural defenses now stand behind the routing, because routing alone is the fragile half: (a) `world_owns_agent_corpus()` — `agents_root()` is PROJECT_ROOT-based so NO world override moves it, and against a fixture world the real corpus is foreign; an EMPTY fixture produced **2,739** dangling across **12 real agent files**, all valid, bounded only by a 30s timeout expiring mid-READ; (b) an unloadable corpus makes refs INTO the experience store **unevaluable and SKIPPED**, never dangling — the general fix, since what turned 0 records into 17,466 nulls was an empty id-set silently licensing mass invalidation; (c) **g-115-5659** — `repair_file` resolves `merge_handler_for(path)` per PATH at the write and REFUSES any write-class-(b) store (no merge handler), which is every per-agent experience file. That closes the direction the other two cannot: when the audit IS wrong, a class-(a) store self-heals (8 runs each nulled ~315 `pipeline.experience_ref` and the count never moved, because the handler restored them — the destruction was invisible *because* the repair worked) while a class-(b) store does not, and the first live run after the glob fix nulled 772 experience fields of which 686 were never dangling. Regression-guarded by `test_learning_routing_glob_routing.py` (pins a NONZERO corpus — a zero is the silent-failure signature that let this ship), `test_learning_routing_world_scope.py` (3 cases, all proven to fail pre-fix; asserts on resolved PATHS, not the dangling count), and `test_learning_routing_write_class_gate.py` (11 pins, each verified RED by mutation). |
 | `core/scripts/_frontier.py` (`load_goal_index`, `count_bodies`) — consumed by `agent-watchdog.py` DependencyFunnelProbe and `frontier-check.py` | `*/aspirations.jsonl` + `*/aspirations-archive.jsonl` (global `blocked_by` resolution) and `*/sessions/*/body-manifest.yaml` (Body census) | ✓ routed — takes the agents root as an ARGUMENT; both callers pass `agents_root()`, tests pass a tmp root (hermetic by construction, added 2026-08-29). A depth-1 redrift here would make every agent-queue goal an UNKNOWN blocker (the census reports those as `unknown_blockers` pairs and the probe emits `dependency_funnel_unresolvable`, never a clean frontier), and zero the Body census — deliberately loud, not a vacuous zero. |
 | `core/scripts/tests/run-invisible-suites.sh` (bound-agent resolution) | `*/session/running-session-id` + `*/local-paths.conf` enumeration | ✓ routed (bash `agents_root()` via `AGENTS_ROOT_DIR="${MIND_AGENTS_ROOT:-$(agents_root)}"`; added 2026-07-30 g-115-4141). Resolves MIND_AGENT for unbound launches (backgrounded/cron/CI — no hook injection): env → sole rsid → sole conf; unresolvable → the invisible half SKIPs loudly (exit 0) instead of dispatching unbound and manufacturing env-shaped reds. `MIND_AGENTS_ROOT` is a TEST-hermeticity seam only. Regression-guarded by `test-invisible-suites-agent-resolution.sh` (7 cases via `--resolve-only`, incl. ambiguity-no-guess and the loud-SKIP path), which itself auto-joins the runner's shell population. |
+| `core/scripts/context-reads.py` (`_keep_scope`) | agent-dir enumeration under `agents_root()`: each agent's `local-paths.conf` and the calling session's `binding.yaml`, listed in the scope memo | ✓ routed (`agents_root()` / `agent_session_dir()`; added 2026-12-16 g-378-18700). The script only lists the places; `_context_reads_fast.py` reads the listed paths again and holds no layout rule of its own. |
+| `core/scripts/claim_artifact_sweep.py` (`_agent_dirs`) | every agent directory, listed with `agents_root().iterdir()`; its `REGISTRY` names what is read under each | ✓ routed (g-378-19373). A child that no row reads and no exclusion names is reported `UNREGISTERED`, so a moved layout dir reads as a gap, never as clean. |
 Helper API (available after sourcing `_paths.sh` or importing from `_paths`):
 - `agents_root()` — parent directory containing all agent dirs
 - `agent_dir(name)` — full path to a named agent's directory
@@ -178,32 +190,51 @@ per-session paths use `agent_session_dir(name, sid)`.
      The PROSE table above carries the incident history and IS
      hand-maintained; this block carries only the file SET, which
      is what silently drifted (19 consumers missing, 2026-09-06). -->
+<!-- A line without .glob( is a layout join: a per-agent loop variable
+     joined with sessions, session or temp, as a quoted literal (no
+     constant rename reaches it) or through a layout constant (g-115-14901). -->
 
-Derived cross-agent glob consumers (41 sites, 32 files):
+Derived cross-agent consumers (41 glob sites, 16 layout-join sites, 40 files):
 
+- `core/scripts/_cross_agent_attribution_filter.py:295` — `agents_dir.glob('*/session/uncommitted-edits.jsonl')`
 - `core/scripts/_frontier.py:190` — `root.glob('*/sessions/*/body-manifest.yaml')`
 - `core/scripts/_paths.py:56` — `agents_root().glob('*/local-paths.conf')`
 - `core/scripts/_paths.py:354` — `agents_root().glob('*/local-paths.conf')`
-- `core/scripts/_seed_engine.py:958` — `agents_dir.glob('*/local-paths.conf')`
-- `core/scripts/_seed_engine.py:992` — `agents_dir.glob('*/local-paths.conf')`
+- `core/scripts/_seed_engine.py:965` — `agents_dir.glob('*/local-paths.conf')`
+- `core/scripts/_seed_engine.py:999` — `agents_dir.glob('*/local-paths.conf')`
+- `core/scripts/_wake_signals.py:85` — `d / 'session'`
+- `core/scripts/blocked-signal-resolution-check.py:372` — `d / 'session'`
 - `core/scripts/box_busy.py:153` — `agents_root.glob('*/session/body-heartbeat-*.json')`
 - `core/scripts/box_busy.py:171` — `agents_root.glob('*/sessions/*/body-heartbeat')`
+- `core/scripts/check-uncommitted-edits-log-freshness.py:70` — `agent_dir / 'session'`
 - `core/scripts/checks/temp_durability_invariant.py:175` — `Path(agents_root()).glob('*/temp/*')`
-- `core/scripts/claim_artifact_sweep.py:366` — `agents_root().glob('*/aspirations.jsonl')`
+- `core/scripts/context-budget-status.py:102` — `child / 'sessions'`
 - `core/scripts/counted-close-revert-census.py:221` — `root.glob('*/session/working-memory.yaml')`
 - `core/scripts/counted-close-revert-census.py:223` — `root.glob('*/sessions/*/working-memory.yaml')`
 - `core/scripts/defer-scope-coverage.py:169` — `agents_root().glob('*/')`
 - `core/scripts/durability-property-check.py:218` — `root.glob('*/temp')`
 - `core/scripts/gates/defer_target_existence.py:104` — `r.glob('*/aspirations.jsonl')`
 - `core/scripts/gates/defer_target_existence.py:105` — `r.glob('*/aspirations-archive.jsonl')`
-- `core/scripts/groom_kit.py:535` — `agents_root().glob('*/candidate-grooming-ledger.jsonl')`
-- `core/scripts/housekeeping-tick.py:495` — `Path(ar()).glob('*/experience.jsonl')`
+- `core/scripts/gates/uncommitted_work.py:1460` — `peer / 'session'`
+- `core/scripts/groom_kit.py:622` — `agents_root().glob('*/candidate-grooming-ledger.jsonl')`
+- `core/scripts/housekeeping-tick.py:583` — `Path(ar()).glob('*/experience.jsonl')`
+- `core/scripts/housekeeping-tick.py:843` — `adir / 'temp'`
+- `core/scripts/housekeeping-tick.py:2199` — `adir / SESSIONS_DIRNAME`
+- `core/scripts/housekeeping-tick.py:2200` — `adir / SESSION_DIRNAME`
 - `core/scripts/inbound-reference-census.py:218` — `agents_root().glob('*/local-paths.conf')`
 - `core/scripts/learning-routing-repair.py:125` — `agents_root().glob('*/experience.jsonl')`
 - `core/scripts/learning-routing-repair.py:126` — `agents_root().glob('*/experience-archive.jsonl')`
-- `core/scripts/mirror_health.py:255` — `agents_root().glob('*/aspirations.jsonl')`
-- `core/scripts/predicate.py:397` — `_agents_root().glob('*/aspirations.jsonl')`
+- `core/scripts/mirror_health.py:459` — `agents_root().glob('*/aspirations.jsonl')`
+- `core/scripts/owncloud_sync.py:3807` — `agent_dir / 'temp'`
+- `core/scripts/owncloud_sync.py:3818` — `agent_dir / 'temp'`
+- `core/scripts/pending_questions_migrate.py:355` — `d / 'session'`
+- `core/scripts/pending_questions_migrate.py:356` — `d / 'session'`
+- `core/scripts/predicate.py:399` — `_agents_root().glob('*/aspirations.jsonl')`
 - `core/scripts/repo-hygiene-sweep.py:221` — `Path(agents_root()).glob('*/aspirations.jsonl')`
+- `core/scripts/session-scratch-sweep.py:497` — `adir / 'temp'`
+- `core/scripts/session-scratch-sweep.py:497` — `adir / SESSION_DIRNAME`
+- `core/scripts/session-scratch-sweep.py:498` — `adir / SESSIONS_DIRNAME`
+- `core/scripts/session-scratch-sweep.py:499` — `adir / SESSIONS_DIRNAME`
 - `core/scripts/skill-analytics.py:350` — `agents_root().glob('*/skill-invocations.jsonl')`
 - `core/scripts/skill-coinvocation-discovery.py:130` — `base.glob('*/skill-invocations.jsonl')`
 - `core/scripts/skill-discovery.py:225` — `agents_root().glob('*/skill-invocations.jsonl')`
@@ -211,11 +242,11 @@ Derived cross-agent glob consumers (41 sites, 32 files):
 - `core/scripts/skill-freshness-report.py:149` — `base.glob('*/skill-invocations.jsonl')`
 - `core/scripts/skill-latency-report.py:111` — `root.glob('*/local-paths.conf')`
 - `core/scripts/skill-retire-candidates.py:158` — `agents_root().glob('*/skill-invocations.jsonl')`
-- `core/scripts/stale-jobs-scan.py:524` — `agents_root().glob('*/session/background-jobs.yaml')`
-- `core/scripts/team-contribution-report.py:241` — `Path(agents_root).glob('*/aspirations.jsonl')`
+- `core/scripts/stale-jobs-scan.py:546` — `agents_root().glob('*/session/background-jobs.yaml')`
+- `core/scripts/team-contribution-report.py:242` — `Path(agents_root).glob('*/aspirations.jsonl')`
 - `core/scripts/utilization-stats.py:485` — `_agents_root().glob('*/local-paths.conf')`
 - `core/scripts/worker_stall.py:972` — `agents_root.glob('*/session')`
-- `mind_api/src/__main__.py:547` — `resolver._agents_root().glob('*/local-paths.conf')`
+- `mind_api/src/__main__.py:556` — `resolver._agents_root().glob('*/local-paths.conf')`
 - `mind_api/src/agent_paths.py:297` — `self._agents_root().glob('*/local-paths.conf')`
 - `mind_api/src/agent_paths.py:330` — `self._agents_root().glob('*/local-paths.conf')`
 - `mind_api/src/endpoints/skill_analytics.py:398` — `agents_root.glob('*/skill-invocations.jsonl')`

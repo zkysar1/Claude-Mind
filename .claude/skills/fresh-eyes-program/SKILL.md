@@ -8,7 +8,7 @@ triggers:
   - "program review"
   - "shared purpose review"
 tools_used: [Bash, Read, Write, Edit, Skill]
-companion_scripts: [core/scripts/fresh-eyes-cadence-check.sh, core/scripts/fresh-eyes-record-tick.sh]
+companion_scripts: [core/scripts/fresh-eyes-cadence-check.sh, core/scripts/fresh-eyes-record-tick.sh, core/scripts/fresh-eyes-program-prepass.sh, core/scripts/fresh-eyes-series-read.sh]
 conventions: [aspirations, session-state, working-memory]
 minimum_mode: assistant
 execution_history:
@@ -121,6 +121,32 @@ passing and this line. Best-effort: a WARN degrades duplicate suppression but
 never blocks the ritual, the call is a no-op for non-team-aware slots, and the
 claim expires after 30m so a ritual that dies here cannot lock the fleet out.
 
+### 1.2 Pre-pass (`--cadence` only; a user-forced review skips it)
+
+```
+Bash: bash core/scripts/fresh-eyes-program-prepass.sh
+# Read the PREPASS line, not the rc (exit 0 on both verdicts).
+IF "PREPASS: review": proceed to Phase 2 as usual.
+IF "PREPASS: no_change": program.md is under 60 days old, no owner directive
+    (strategic_focus.set_at) is newer than it, no drift signal is unread on the
+    coordination or findings board or pending as a question, and a full review
+    ran in the last 30 days. Then, skipping Phases 2 to 4 and 5.6:
+    1. Pipe the printed SIGNALS envelope (the JSON after "SIGNALS: ") into
+       `bash core/scripts/self-assess-and-decide.sh --review-type fresh-eyes-program`.
+       If its decision is not `no_change`, go back and run Phase 2 onward.
+    2. Do what `program.do` says, as Phase 5.5 does after any branch.
+    3. Log the journal line and the reasoning-board post Phase 5.5 always
+       writes, saying "pre-pass" and that drift, actionability and partner
+       alignment were not scored.
+    4. Run Phase 8's call with no `--briefing` (none exists) and this summary:
+       "Fresh-eyes PROGRAM pre-pass: no_change, decision from counted signals;
+       briefing not assembled."
+```
+
+Any unreadable input prints `review`, never `no_change`. The pre-pass finds the
+last full review by that body: a tagged post that does not start "Fresh-eyes
+PROGRAM pre-pass" counts as one, so keep both bodies as written.
+
 ## Phase 2: Briefing Assembly (read-only)
 
 Read the inputs. Cache each result so Phase 3 can synthesize without
@@ -128,126 +154,36 @@ re-reading.
 
 ```
 # 2.0 PRIOR SERIES — read this FIRST, before any instrument (g-115-3527, 2026-07-28)
-# program-alignment-health is the accumulated memory of every prior program
-# review: the verdict streak (the node publishes "78% no_change (29 of 37)" — but
-# ⚠ DO NOT RE-STAMP THAT FIGURE WITH TODAY'S DATE. It is stamped **2026-07-30** in
-# the node and it is NOT re-derivable there: the node retains only THREE dated
-# "### " assessment sections (its own fold discipline GCs the older rows), so
-# neither 29 nor 37 can be recomputed, and the node separately names a 37th pass
-# dated 2026-08-22 — a denominator of 37 cannot be true on both dates. Quote it as
-# "78% (29 of 37), as measured 2026-07-30, not re-derivable from the node" or not
-# at all. Measured and resolved CONFIRMED at hypothesis
-# 2026-08-08_sibling-rituals-unpinned-series; this very line previously read
-# "as of 2026-08-22" because I carried the stale denominator forward under a fresh
-# date in the same session that resolved the hypothesis predicting it), the
-# Decision Rules, the two attested Program edits, and the extraction caveats
-# that prior reviewers recorded so their successors would not re-derive a
-# finding already investigated and closed.
-# ⚠ `tree-read.sh --node` RETURNS METADATA ONLY — summary, child_count,
-# retrieval_count, poignancy. NO BODY, at any depth. Running it and reading its
-# output IS NOT reading the series: this step was satisfiable exactly as written
-# while leaving you with no prior series at all. That is `guard-3312`; its general
-# form is `guard-2046` (a step naming BOTH a command AND a capture list is an
-# UNVERIFIED PAIRING — nothing checks the command can produce the named content,
-# and the mismatch is silent because the call still exits rc=0).
-#
-# THIS NODE IS A LEAF, AND THAT DOES NOT EXEMPT IT. guard-3312 originally
-# exonerated the sibling rituals on the grounds that their nodes are leaves. That
-# covers only the SHARDING half of the defect (readings living in child files);
-# the metadata-only half is universal and depth-independent, and is sufficient
-# ALONE. Measured here 2026-08-11: a leaf node, 93,953 bytes, and `--node`
-# returns none of it. Do not re-derive the leaf exemption.
-# UPDATE 2026-10-24 (g-115-398): this node is NO LONGER a leaf. Its Decision Rules,
-# dated passes, HANDOFF and Rollup ledger moved VERBATIM to five children, so the
-# SHARDING half of the defect now applies here too, and (b) below reads the children.
-#
-# Read the FILE. `world/` is external and bare Bash path args are NOT
-# hook-rewritten (path-resolution.md), so $WORLD_PATH must be resolved INSIDE
-# EACH INVOCATION — shell state does not persist between Bash calls, and a
-# `source _paths.sh` on its own line leaves it EMPTY in the next one.
-  # (a) THE LAST THREE PASSES — picked by the DATE in each `### ` heading, from the
-  #     NEWEST assessment-history part. They are NOT in the parent's front matter:
-  #     this step read the `detail` / `detail_prior` / `detail_prior_2` keys until
-  #     2026-11-22, and those keys no longer exist (measured that day: the parent's
-  #     trigger holds only an August prior_source chain, which the old
-  #     `sed -n '1,60p'` printed with rc=0). The dated pass sections moved VERBATIM
-  #     to the children `program-alignment-health-assessment-history-<letter>`
-  #     (2026-10-24, g-115-398). New passes go at the TOP of the newest part, which
-  #     is newest-first, and a pass can also sit in a CHILD NOTE of that part (the
-  #     85th pass did, 2026-11-21). So: list the parts, print the newest part's
-  #     first three `### ` sections, then list that part's children and read any
-  #     pass filed there. Each call recomputes the newest part (shell state does
-  #     not persist between calls).
-  Bash: source core/scripts/_paths.sh && ls -l "$WORLD_PATH/knowledge/tree/system/program-alignment-health/"program-alignment-health-assessment-history-*.md
-  Bash: source core/scripts/_paths.sh && N=$(ls "$WORLD_PATH/knowledge/tree/system/program-alignment-health/"program-alignment-health-assessment-history-*.md | sort | tail -1) && echo "newest part: $N" && awk '/^### /{n++} n>=1 && n<=3' "$N"
-  Bash: source core/scripts/_paths.sh && N=$(ls "$WORLD_PATH/knowledge/tree/system/program-alignment-health/"program-alignment-health-assessment-history-*.md | sort | tail -1) && bash core/scripts/tree-read.sh --children "$(basename "$N" .md)" | grep '"file"'
-  # (b) EVERY DECISION RULE THE BLOCK CONTAINS — DR1 through the highest-numbered
-  #     one you find, whatever that number is TODAY. Header-anchored, never
-  #     line-numbered: the block moves as the file grows AND the rules ACCRETE.
-  #     ⚠ DO NOT STOP AT A COUNT THIS COMMENT NAMES. This line read "ALL 9
-  #     DECISION RULES … DR9 is the highest shorthand used anywhere in the node"
-  #     until 2026-08-22, by which point DR10, DR11, DR12 had landed and the pass
-  #     reading it was adding DR13 — so a reviewer obeying it literally would have
-  #     dropped the four rules the series had most recently learned, including the
-  #     one about this exact failure. The commands below emit every rule;
-  #     the only thing that can truncate them is a reader who trusts a stale number.
-  #     SPLIT 2026-10-24 (g-115-398): the rules are NO LONGER in the parent. They live
-  #     VERBATIM in its two children, DR1-DR17 and DR18-DR30 (about 26 KB each; new
-  #     rules DR31+ go at the END of the newest child). The awk that stood here prints
-  #     only a navigation note against the parent now, with rc=0. LIST the children
-  #     first, so a third one is read instead of skipped, then cat ONE FILE PER CALL:
-  #     both together are about 52 KB in a single call.
-  Bash: source core/scripts/_paths.sh && ls -l "$WORLD_PATH/knowledge/tree/system/program-alignment-health/"program-alignment-health-decision-rules-*.md
-  Bash: source core/scripts/_paths.sh && cat "$WORLD_PATH/knowledge/tree/system/program-alignment-health/program-alignment-health-decision-rules-1-17.md"
-  Bash: source core/scripts/_paths.sh && cat "$WORLD_PATH/knowledge/tree/system/program-alignment-health/program-alignment-health-decision-rules-18-30.md"
+# program-alignment-health holds every prior program review: the dated passes,
+# the Decision Rules, and the caveats reviewers recorded so their successors
+# would not re-derive a finding already investigated and closed. One read-only
+# call prints them from the world FILES (never `tree-read.sh --node`, which
+# returns metadata only: guard-3312): the last three passes by the DATE in each
+# `### ` heading, across every assessment-history part and the notes filed under
+# them; EVERY Decision Rule from the parent and every decision-rules child, with
+# `highest_dr`; each paragraph of those holding "Corrected" / "caveat" /
+# "RETRACTED" / "already filed"; and the team's last fire. It prints in pages:
+# run each NEXT line it ends with until it says "Series complete." It exits 2,
+# printing nothing, when a part or rules file is unreadable or empty.
+Bash: bash core/scripts/fresh-eyes-series-read.sh --ritual program
   # (c) OPTIONAL index only: tree-read.sh --node program-alignment-health. Useful
-  #     for retrieval_count / poignancy. NEVER a substitute for (a) or (b).
-  → ⚠ DO NOT take "the last 2-3 assessments" BY FILE POSITION alone. Measured
-    2026-08-11: the dated `### ` sections of the old single file were NOT
-    date-sorted — file order ran 08-11, 08-10, 08-08, 08-09, so neither "first 3"
-    nor "last 3" returned the three most recent — and part B still ends with a
-    09-17 pass after its 09-04 one. Parts C onward are newest-first, but a pass
-    filed as a child note sits outside the part's own text, which is why (a)
-    picks the three by the date in each heading.
-  → capture from (a)+(b): the last 3 passes, EVERY Decision Rule the block
-    contains (see the count warning above), and every paragraph containing
-    "Corrected" / "caveat" / "RETRACTED" / "already filed"
+  #     for retrieval_count / poignancy. NEVER a substitute for the call above.
+  → read every pass and every rule it printed, DR1 through `highest_dr`. Do not
+    stop at a count a comment names: the rules accrete.
   → carry these into Phase 3. Before writing ANY finding, check it against
     them: a signal the series has already investigated and closed is NOT a
     new finding, however fresh the instrument reading looks.
-  → also note who fired last and at what counter. If a sibling agent ran
-    within ~50 goals, THIS pass is a duplicate-cadence CONFIRMING pass —
-    record it as a confirming measurement, not an independent assessment.
-    WHY a duplicate can still reach you (corrected 2026-07-28, g-115-3218):
-    NOT because "per-agent WM slots do not see each other's fires" — that
-    note predates g-115-1388 and is STALE. The gate IS team-aware:
-    fresh-eyes-cadence-check.py `team_stamp_value()` reads
-    world/team-state.yaml `shared_cadences.<slot>` (written by
-    fresh-eyes-record-tick.sh on every fire) and noops while the team's last
-    fire is within cadence, so a sibling fire you can SEE is already
-    suppressed. What survives is narrower and purely temporal: the gate READS
-    that stamp when the ritual STARTS and the stamp is WRITTEN when it ENDS,
-    with no write in between — so agents who enter that multi-minute window
-    together all read the same pre-fire value and all pass. A duplicate here
-    means you overlapped, not that the mechanism is missing.
+  → `duplicate_cadence: true` (another agent fired within 50 world goals): THIS
+    pass is a duplicate-cadence CONFIRMING pass — record it as a confirming
+    measurement, not an independent assessment.
   → Decision Rule 1 is the one most often needed: `no_change` is the BASE RATE,
     not a weak pass. Do not read an empty-handed Phase 3 as a reason to hunt
     harder for an edit.
-
-# WHY 2.0 EXISTS AND WHY IT IS FIRST. The node used to be reachable only at
-# Phase 5.6, where the encoding novelty-gate forces it — i.e. AFTER the briefing
-# was already synthesized. That ordering guarantees each reviewer re-derives
-# from scratch, and lets a recorded finding catch the re-run only at encode
-# time, once a redundant section is already written. Measured (2026-07-27,
-# alpha, counter 7210): with no node to read, a full Phase-2 evidence pass was
-# spent re-deriving a workspace-path defect ALREADY filed as g-115-3220
-# (foxtrot, 07-26) and cross-referenced inside g-115-3489 — which the same
-# reviewer had filed itself at 11:49 the SAME DAY. The draft goal was discarded
-# at the dedup probe, after the cost was already paid. In the same session the
-# same reviewer ran /fresh-eyes-tree, whose Phase 2.0 early read stopped a
-# re-litigation of a question settled across four prior passes. Same reviewer,
-# same session, both rituals — the discriminating variable was whether the
-# series node was read BEFORE the evidence pass or after it.
+  → the verdict-streak figure "78% no_change (29 of 37)" is stamped 2026-07-30
+    and is not re-derivable: quote it with that date or not at all.
+# WHY 2.0 IS FIRST, why passes are picked by date, why every rules child is
+# read, and why a duplicate still reaches a team-aware gate:
+# core/config/rationale/fresh-eyes-prior-series-read.md.
 
 # 2.1 The Program — the world's shared purpose
 Bash: world-cat.sh program.md
@@ -260,44 +196,25 @@ Read agents/<agent>/self.md
   → compute days_since_self_updated = (today - last_updated).days
 
 # 2.3 Self of partner agent(s) — cross-agent alignment check
-Bash: team-state-read.sh --json
-  → capture list of agents in agent_status
-FOR EACH partner_agent in agent_status.keys() where partner_agent != <current agent>:
+Bash: team-state-read.sh --json | bash core/scripts/partner-snapshot.sh --detail --completions 20
+  (rc 3: UNMEASURED, say so)
+FOR EACH partner_agent with a `▸ Partner (<name>)` line:
     Read <partner_agent>/self.md (if exists)
       → capture body content + last_updated
       → compute days_since_partner_self_updated
 
 # 2.4 Cross-agent aspiration portfolio — the world queue
-Bash: load-aspirations-compact.sh
-IF path returned: Read it
-Extract for each active aspiration:
-  - id, title, priority, source (created_by)
-  - completion: `progress.completed_goals` / `progress.total_goals` — the
-    ASPIRATION-LEVEL fields, NEVER a tally of the record's `goals[]` array
-    (guard-3410, and guard-2046's unverified-pairing shape: this step names a
-    command AND a capture list, and nothing checks the command can produce the
-    list). `goals[]` is an ACTIVITY projection, not the population, so tallying
-    it understates the ratio ~50pp and ALWAYS in the direction that forces
-    `act_later` at Phase 5.5.
-    ⚠ THE LOADER OFTEN HANDS YOU THE *SUMMARY*, WHERE THE PROJECTION IS EMPTIER
-    STILL. Measured 2026-09-18 (bravo): `load-aspirations-compact.sh`
-    returned `aspirations-compact-summary.json` (196,418 B), whose records carry
-    a `goals_omitted` flag — the array is elided, so a tally found "1 active
-    aspiration with goals" and yielded `completion_health = 0.000` against a true
-    **0.741** sitting one field away in `progress`. That is a 74pp understatement
-    against guard-3410's 55.3pp for the full `aspirations-compact.json`
-    (1,533,985 B), and 0.000 is not an implausible number for the helper to see.
-    Do NOT discriminate on which file you got: read `progress` either way — it is
-    present in BOTH and is projection-agnostic, which is the whole point.
-  - category
-Compute:
-  - category_distribution (fraction of active goals per category)
-  - aspiration_source_distribution (how many created by each agent vs user)
-  - completion_histogram (fraction of aspirations at <20%, 20-80%, >80% complete)
+Bash: program-portfolio.sh --json   # rc 2: portfolio UNMEASURED; say so in the briefing
+Use its numbers as computed. Completion is `progress.completed_goals` /
+`progress.total_goals`, never a tally of `goals[]` (guard-3410): that array is an
+activity projection, elided in the compact summary, and a tally once read 0.000
+against a true 0.741. `categories_complete: false` means the category shares
+are partial.
+Capture: rows (id, title, priority, agent, origin, ratio), completion_health,
+  completion_histogram, source_by_agent, source_by_origin, category_distribution
 
 # 2.5 Recent cross-agent completions — what the team has actually done
-Bash: team-state-read.sh --json (reuse cached result from 2.3)
-  → capture recent_completions (last 20 entries across both agents)
+Reuse 2.3's recent completions lines (newest 20, every agent):
   → group by completed_by agent; summarize key_finding themes
 
 # 2.6 Drift signals — sq-012 history and program-vs-self divergence
@@ -365,8 +282,9 @@ Bash: board-read.sh --channel findings --since 60d --unread-only --json
     (program-side) and "Alignment observations" (self-drift side)
 
 # 2.7 Goal-count context — how much work backs this review
+# This run's Phase 1 fire line in context? Take current/last/diff from it; else:
 Bash: core/scripts/fresh-eyes-cadence-check.sh --config-block fresh_eyes_program --verbose
-  → capture current goals-completed count, last-fire count, diff
+  → current goals-completed count, last-fire count, diff
 ```
 
 ## Phase 3: Synthesis
@@ -382,10 +300,7 @@ have been working on across this window. Two or three sentences.}
 
 ## Is The Program still the right shared purpose?
 
-Current Program (world/program.md, {program_length_lines} lines, stable since
-`git log -1 --format=%ad world/program.md`):
-
-> {world/program.md body, full text — inline, no link}
+{{PROGRAM_BODY}}
 
 Observations from recent team work:
 - {Evidence-backed bullet — e.g., "85% of active goals sit in category X;
@@ -438,19 +353,17 @@ state what the evidence shows, do not hedge. If evidence is ambiguous, say
 
 ## Phase 4: Stage Briefing to temp/
 
-Write the briefing body to
-`agents/<agent>/temp/fresh-eyes-program-{YYYY-MM-DDTHH-MM-SS}.md` as a staging
-artifact — its durable findings are encoded to the knowledge tree by Phase 5.6,
-after which Phase 8 Step 1.5 archives the file to `temp/drained/` (it never enters
-the `/drain-temp` queue as already-encoded slush — g-115-1838; see
-`core/config/conventions/temp-store.md`). Timestamp includes HH-MM-SS so multiple
-same-day invocations (cadence fire + user-forced review) do not collide.
+Write the briefing, `{{PROGRAM_BODY}}` line kept, under
+`agents/<agent>/temp/scratch/<SID>/`. The call swaps in world/program.md whole,
+writes the printed path, `temp/fresh-eyes-program-{YYYY-MM-DDTHH-MM-SS}.md`:
+a staging artifact. Phase 5.6 encodes its findings and Phase 8 archives it to
+`temp/drained/`, out of the `/drain-temp` queue (g-115-1838,
+`core/config/conventions/temp-store.md`). HH-MM-SS keeps same-day fires apart.
 
 ```
-Bash: mkdir -p agents/<agent>/temp
-Write the briefing body (from Phase 3) to agents/<agent>/temp/fresh-eyes-program-{today-isotime}.md
-  (where {today-isotime} = `date +%Y-%m-%dT%H-%M-%S` — colons replaced with
-   hyphens for Windows filesystem compatibility)
+Bash: bash core/scripts/fresh-eyes-finish.sh stage --config-block fresh_eyes_program --compose <file>
+Exit 2 (nothing written): its reason names a fault in <file> or the call; correct it, run once more.
+Exit 3, or 2 again: report the reason, stop the fire.
 ```
 
 ## Phase 5.5: Self-Assess Decision
@@ -469,9 +382,10 @@ ack/reject → finalize) is **DESIGNED BUT NOT IMPLEMENTED** (g-115-1619 verifie
 2026-06-23: `program-change-propose.py` + `program-ack-sweep.py` were never
 built). Do NOT assume an `act_now` Program edit sits in `awaiting_acks` — it is
 live the moment `evolution-complete.sh` finalizes it. The LLM applies the Edit;
-`evolution-complete.py` finalizes ONLY — it does NOT auto-post. The LLM then
-posts the `program-change` entry to the decisions board itself (verified live
-2026-07-10, g-115-1904: FINALIZED output carried no board post).
+`evolution-complete.sh` finalizes it AND posts the `program-change` entry to the
+decisions board itself. Do NOT post it by hand: a second post duplicates the
+entry partners review (guard-4140). Read the decisions board and confirm the
+entry is there instead. (Corrected 2026-12-19: this said the script does not post.)
 
 Extract signals from the Phase 3 briefing synthesis (scored 0..1 unless
 noted) and pass to the helper. Note `partner_alignment_score` is REQUIRED
@@ -482,16 +396,15 @@ and recent goal portfolios:
 # Build signals JSON from Phase 3 briefing content
 SIGNALS_JSON='{
   "portfolio_drift_score":          {0..1 — degree cross-agent portfolio has drifted from Program emphasis since last review},
-  "completion_health":              {0..1 — average completion ratio across active aspirations (both agents)},
   "self_evolution_signals_count":   {int — Program-related drift indicators across both agents = sq-012/self_evolution pending-questions hits citing purpose (2.6) + len(board_signals) from the findings board (2.6b). A program/self-drift finding on the board counts even when pending-questions is empty (rb-1279 — the count silently 0 on 2026-05-24)},
   "confirming_signal_fraction":     {0..1 — fraction of the counted self_evolution signals that are CONFIRMING (non-divergent FOR THE PROGRAM), so the act_later gate fires on NET Program-divergent signal not gross volume. This PULLS the (1 - confirming_signal_fraction) discount that self-assess-and-decide.sh already applies (lines 50/159) but that fresh-eyes-program was leaving at the 0.0 default (= every signal treated as divergent). Compute = confirming / self_evolution_signals_count, where a board_signal (2.6b) is CONFIRMING when it is a PER-AGENT-SELF signal (out-of-scope for a Program review — per-agent Self routes via sq-012/guard-380, NOT The Program), OR stale, OR it AFFIRMS a current Program facet (an agent Self that still maps cleanly to a Program facet is stability evidence, not change-pressure); DIVERGENT only when a signal is a genuine PROGRAM-drift/purpose indicator that is FRESH AND suggests The Program ITSELF needs change. pq_signals citing purpose-drift are genuine change-indicators (never confirming). Emit 0.0 only when self_evolution_signals_count == 0. WHY (g-115-2892, zeta 2026-07-22): fresh-eyes-program returned act_later solely on self_evolution_signals_count=5 when ALL 5 board signals were WEAK per-agent-SELF signals explicitly 'recorded for cross-signal review, NOT acted on' — ZERO Program-drift, partner_alignment 0.85, program.md fresh 2026-07-16 — a false-positive treadmill re-filing a follow-up Idea every review. This is the Program-review twin of the g-115-1742 fresh-eyes-review confirming_signal_fraction fix (an affirming/out-of-scope external signal is stability, not drift)},
   "confirming_signal_count":        {int — OPTIONAL and PREFERRED over the fraction (g-115-9566). The confirming NUMERATOR itself, before you divide it by self_evolution_signals_count. It makes the `>= 2` bar an exact integer comparison instead of a float product whose verdict could turn on typed decimal precision; absent it the helper recovers the numerator from the fraction by half-up rounding. You computed the fraction from two counts, so emit the count too},
-  "self_last_updated_days":         {int — days since world/program.md last_updated},
   "partner_alignment_score":        {0..1 — cross-agent agreement on Program emphasis; LOW = misalignment},
   "explicit_user_directive":        {true|false — outstanding /respond about The Program or shared purpose},
   "signal_actionable_score":        {0..1 — how clearly the signals map to a specific Program edit}
 }'
-Bash: echo "$SIGNALS_JSON" | bash core/scripts/self-assess-and-decide.sh --review-type fresh-eyes-program
+Bash: echo "$SIGNALS_JSON" | bash core/scripts/self-assess-and-decide.sh --review-type fresh-eyes-program --target program
+  # --target: it reads program.md's age itself; UNREAD in the rationale says it could not
   → capture decision, rationale, recommended_action from JSON output
 ```
 
@@ -501,7 +414,7 @@ Branch on decision:
   `world/program.md`. The Phase 2 hooks
   (`evolution-prepare.sh` → `evolution-record.sh`) capture as a
   program-evolution stub; invoke `bash
-  core/scripts/evolution-complete.sh --revision-id <stub-rev> --reasoning
+  core/scripts/evolution-complete.sh --latest-stub program --reasoning
   "<≥80-char rationale citing fresh-eyes-program briefing signals + Phase
   3 evidence>" --signal-source fresh-eyes-program` to finalize. For
   material classification, `evolution-complete.py` finalizes the edit
@@ -577,75 +490,39 @@ doubt, drop — the asymmetry favors dropping:
 - **drop** — already captured, too thin, or a one-cycle anomaly.
 
 The encoding writes are self-evidencing; no separate log line is required. Do
-NOT add a terminal action here — Phase 8's board-post remains the skill's
+NOT add a terminal action here — Phase 8's finish call remains the skill's
 final tool call.
 
 ## Phase 8: Record the Tick
 
-Update the WM slot so the cadence gate stops firing until 100 more goals
-have completed.
-
-**Critical invariant**: the stamp write is LOAD-BEARING. The cadence gate
-reads `last_fresh_eyes_program_review` to decide whether to fire again. If
-this step silently fails, the gate re-fires every iteration. Same
-failure-mode lesson as fresh-eyes-review (see its Phase 8 rationale — the
-g-240-60 incident applies here too).
-
-### Step 1: Record the stamp (LOAD-BEARING — never skip)
-
 ```
-Bash: bash core/scripts/fresh-eyes-record-tick.sh last_fresh_eyes_program_review
+Bash: bash core/scripts/fresh-eyes-finish.sh finish --config-block fresh_eyes_program --briefing <the Phase 4 path> --summary "Fresh-eyes PROGRAM review completed. Decision: {decision from Phase 5.5}."
 ```
 
-The positional slot-name arg (required, no default) routes the tick to this
-ritual's slot. The wrapper reads the current completed-goals
-count via `fresh-eyes-cadence-check.sh --print-current` (slot-agnostic),
-writes the slot atomically, and verifies the slot is non-null after the
-write (fails exit 1 on silent write failure). One script call, one failure
-mode — no chaining.
+The read-back waits 60 s for each drifted node, so give the call a 600000 ms timeout.
+The script runs, in order and with no failure skipping a later step, the
+LOAD-BEARING stamp (`fresh-eyes-record-tick.sh last_fresh_eyes_program_review`,
+the slot the cadence gate reads: the g-240-60 lesson of fresh-eyes-review), the
+read-back of the tree nodes this session encoded, the move of the briefing to
+`temp/drained/`, and the best-effort post tagged `fresh-eyes-program`. That post
+is the proof the review ran: after 6h the gate treats a stamp with no such post
+and no staged briefing as not a firing (g-115-6065). Keep the summary's opening
+words: the pre-pass tells a full review from its own post by them. Exit 0 all
+landed; 1 the stamp failed (retry `fresh-eyes-record-tick.sh
+last_fresh_eyes_program_review` alone); 3 a node is DRIFTED: the post names it,
+do not report it as encoded; 4 the read-back was unverified: say so.
 
-### Step 1.5: Archive the briefing out of the drain queue (g-115-1838)
-
-The briefing's durable value is fully extracted by now (Phase 5.5 routed one
-finding; Phase 5.6 encoded the rest), so the staging `.md` is a pure archival
-record. Move it into `temp/drained/` so it never inflates the precheck
-temp-pressure metric as already-encoded slush (`/drain-temp` would only DISCARD
-it). Placing this AFTER Phase 5.6 keeps the interruption case no worse than
-before: if the skill dies before this step, the briefing stays in `temp/` for
-the next drain, exactly as today.
-
-```
-Bash: mkdir -p agents/<agent>/temp/drained && mv agents/<agent>/temp/fresh-eyes-program-{the-Phase-4-isotime}.md agents/<agent>/temp/drained/ 2>/dev/null || true
-```
-
-Use the exact filename written in Phase 4. This is a bookkeeping move, NOT the
-terminal action — Step 2's board-post remains the skill's final tool call.
-
-### Step 2: Post to board (best-effort, must not block)
-
-```
-Bash: echo "Fresh-eyes PROGRAM review completed; briefing archived. Decision: {decision from Phase 5.5}." | bash core/scripts/board-post.sh --channel general --type status --tags fresh-eyes-program || true
-```
-
-The `|| true` ensures board-post failure (board file locked, quota
-issue, etc.) does NOT propagate back through the skill and does NOT
-affect the already-completed stamp write. Keep `--tags fresh-eyes-program`
-exactly: this post is also the proof the review ran. After 6h the cadence gate
-treats a stamp with no such post and no staged briefing as not a firing, so the
-review runs again (g-115-6065).
-
-The board-post is the terminal action — per Return Protocol requirements,
-the skill does NOT end with text output.
+The call is the terminal action — per Return Protocol requirements, the skill
+does NOT end with text output.
 
 ## Chaining
 
 - **Called by**: User (`/fresh-eyes-program`), `/aspirations-precheck`
   Phase 0.5e.5 (`/fresh-eyes-program --cadence`)
 - **Calls**: `fresh-eyes-cadence-check.sh --config-block fresh_eyes_program`,
-  `load-aspirations-compact.sh`,
+  `program-portfolio.sh`,
   `wm-read.sh`, `wm-set.sh`, `team-state-read.sh`, `board-read.sh`, `world-cat.sh`,
-  `self-assess-and-decide.sh`, `fresh-eyes-record-tick.sh
-  last_fresh_eyes_program_review`, `board-post.sh`, `journal-add.sh`,
+  `self-assess-and-decide.sh`, `fresh-eyes-finish.sh`, `board-post.sh`, `journal-add.sh`,
   `/tree add`, `/tree edit`, `tree-read.sh`, `reasoning-bank-add.sh`,
   `guardrails-add.sh` (Phase 5.6 encoding)
 - **Reads**: `world/program.md`, `agents/<agent>/self.md`, `<partner>/self.md`
@@ -686,6 +563,6 @@ signals.
 ## Return Protocol
 
 See `.claude/rules/return-protocol.md` — last action must be a tool call,
-not text. The terminal action is the Phase 8 Step 2 board-post Bash call.
+not text. The terminal action is the Phase 8 `fresh-eyes-finish.sh finish` call.
 Never end this skill with a text summary of the briefing — the briefing
 is in the archive, the agent's job is to record the tick and return control.

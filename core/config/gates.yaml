@@ -513,7 +513,7 @@ gates:
     instrumented: true
     sites:
       - { file: ".claude/skills/generate-domain-goals/SKILL.md", phase: "Phase 0.5 (demand) + Phase 4.6 (phase)" }
-      - { file: ".claude/skills/create-aspiration/SKILL.md", phase: "Phase A.0b" }
+      - { file: "core/config/create-aspiration-from-self-phases.md", phase: "Phase A.0b (read by create-aspiration from-self)" }
     dominant_risk: FN
     asymmetry_magnitude: medium
     keyword_bias: null
@@ -899,25 +899,6 @@ gates:
     tuning_notes: "Low priority for tuning."
     retirement_eligible: true
 
-  - id: category-suggest
-    script: core/scripts/category-suggest.py
-    embedded: false
-    instrumented: true
-    sites:
-      - { file: ".claude/skills/decompose/SKILL.md", phase: "category suggestion" }
-      - { file: ".claude/skills/aspirations-execute/SKILL.md", phase: "tree node placement" }
-    dominant_risk: both
-    asymmetry_magnitude: low
-    keyword_bias: balanced
-    override_flag: null
-    fp_cost: low
-    fn_cost: low
-    fp_description: "Wrong category; node misfiled but movable."
-    fn_description: "Goal in 'uncategorized'; retrieval slightly degraded."
-    rb_evidence: []
-    tuning_notes: "Low priority for tuning."
-    retirement_eligible: true
-
   # STRUCTURAL, DO NOT RETIRE (, 2026-07-29). The evaluator recommended
   # RETIRE on 11 firings / 11 noops / 0 decisions in 68 days. Investigating it
   # showed the zero-output is caused UPSTREAM, not by obsolescence:
@@ -936,6 +917,10 @@ gates:
   # — while registering as a complexity-budget win. Marked not-eligible so the
   # evaluator returns "keep (structural)" instead of re-recommending retire
   # every pass on evidence that can never improve until the producer exists.
+  #
+  # SINCE THEN (read 2026-12-21): both lists are filled, 4 selection and 7
+  # generation heuristics, so the matcher fires and its evidence can improve.
+  # Judge it on the evaluator's current numbers, not on the paragraph above.
   - id: strategy-apply
     script: core/scripts/strategy-apply.py
     embedded: false
@@ -1313,6 +1298,7 @@ gates:
     instrumented: true
     sites:
       - { file: ".claude/settings.json", phase: "PreToolUse[Bash] hook" }
+      - { file: "core/config/hook-registry.json", phase: "PreToolUse[Write|Edit|MultiEdit] world-script advisory (g-378-17797; decision pass, never a deny)" }
     dominant_risk: FN
     asymmetry_magnitude: extreme
     keyword_bias: strict
@@ -1414,7 +1400,7 @@ gates:
     fp_description: "A close is refused for a commit that names the goal and whose content reached the target branch in a way the gate cannot see: a squash merged with the pull request's title alone, then edited again, or the same change made in another pull request. The closer answers never-lands with the reason, which is also what the record should say. Dirty files and other goals' commits are waived by any text, as before."
     fn_description: "A goal reads completed while its own work sits in a pull request no open goal owns. Measured 2026-12-15: 84 closes in three weeks, 72 of them passed by an automatic override; 21 of the 62 pull requests open that day belonged to completed goals. Not seen: a commit whose subject does not name the goal as (g-...), work that is not a commit, a recurring goal's close, and a worker's framework commit, which travels on its carrier ref."
     rb_evidence: ["guard-5593", "guard-5538", "guard-4009", "guard-2273"]
-    tuning_notes: "g-306-718 on g-115-10704. A firing is logged for the refusals an override could not lift (own-commit-unlanded, falsified-override, unattributed-override); a pass and a refusal without any override log nothing. The audit ledger world/uncommitted-work-overrides.jsonl carries own_commits {kind, carrier, why, commits} for every accepted answer, so what was closed before it landed is one read of it: follow carried-by rows whose carrier has since closed, and never-lands rows whose reason does not say what replaced the work. WHY: core/config/rationale/close-needs-a-landing.md."
+    tuning_notes: "g-306-718 on g-115-10704. g-378-19131 records which records the override check accepts as proof that another session wrote a dirty file (proof that lifts a claim) and which it never accepts. ACCEPTED as proof: a non-empty sid on a row naming the file that is NOT the closing Body's session (foreign sid, the CORROBORATED state), read from the closing agent's ledgers AND the other agents' ledgers on the box; a foreign sid proves the writer regardless of the closer's own in-flight shell calls, so a truthful claim no longer waits on the other session's commit. NEVER ACCEPTED as proof: an empty-sid row (the recorder saw a shell call in flight but could not name the writer, candidates listed but not proof), and a missing row for the file (absence is unknown, never own, rb-1794). These are UNATTRIBUTED, not proof; when ALL dirty files are UNATTRIBUTED the override PASSES with verdict unattributed-waive (recorded, reducer-reviewed) instead of refusing the honest closer. CONTRADICTED (refused, the one refusal): a non-empty sid on the closing Body's own session after the Body started_at. Row counts measured 2026-12-17: deciding box 24,905 ledger rows, 6,931 empty-sid (27.8%), 17,974 named-sid; one Linux fleet box 3,577 rows, 45 empty-sid (1.3%), 3,532 named-sid (read via boxlocal-read.sh, file present). The box-named copy of these counts is the decision post msg-20261217-235252-alpha-2624. Trigger patterns broadened (g-378-19131) to catch attribution claims in natural language beyond the original narrow regexes; after the change no attribution claim skips the check because of its wording. A firing is logged for the refusals an override could not lift (own-commit-unlanded, falsified-override); a pass and a recorded waive log nothing to the block ledger. The audit ledger world/uncommitted-work-overrides.jsonl carries own_commits {kind, carrier, why, commits} for every accepted answer, so what was closed before it landed is one read of it: follow carried-by rows whose carrier has since closed, and never-lands rows whose reason does not say what replaced the work. WHY: core/config/rationale/close-needs-a-landing.md."
     retirement_eligible: false
 
   - id: worker-close-uncommitted-gate
@@ -1503,10 +1489,10 @@ gates:
     override_flag: "--force-defer"
     fp_cost: medium
     fn_cost: high
-    fp_description: "A correct defer that names the goal's own artifact is refused and costs one --force-defer justification. Measured and designed against on the live corpus of 110 deferred goals (2026-09-26): the ownership match alone refused 7, all correct defers — 4 were '<goal-id>-<slug>' progress_note MARKERS or verification.preconditions PREDICATE ids, and 3 cited their own already-merged PR as provenance while waiting on something external. Requiring an artifact noun (or a path/commit shape) and an UNLANDED statement in the defer's own clause took that to 0 of 110."
-    fn_description: "A defer waits on the goal's own unlanded work and freezes it with no actor able to clear it. Canonical: g-373-12 (HIGH) sat behind its own open, clean, non-draft PR #528 because the defer called the merge an external signal. Residual FN, deliberate: an own-artifact defer that never says the artifact is unlanded, or whose record never binds the PR to the goal's branch, passes."
+    fp_description: "A correct defer that names the goal's own artifact is refused and costs one --force-defer justification. Measured and designed against on the live corpus of 110 deferred goals (2026-09-26): the ownership match alone refused 7, all correct defers — 4 were '<goal-id>-<slug>' progress_note MARKERS or verification.preconditions PREDICATE ids, and 3 cited their own already-merged PR as provenance while waiting on something external. Requiring an artifact noun (or a path/commit shape) and an UNLANDED statement in the defer's own clause took that to 0 of 110. The awaited-landing arm (g-378-19547) was measured on the live queue of 2644 rows, 142 of them deferred (2026-12-21): the old gate refused 1 and the new refuses 2, so one defer is newly refused, hand-classed a genuine own-PR deadlock (a stored pr_merged wait on its own open PR), 0 false positives and 0 newly allowed; a second corpus of 114 precondition_unmet defers quoted in goal narratives went 0 to 0."
+    fn_description: "A defer waits on the goal's own unlanded work and freezes it with no actor able to clear it. Canonical: g-373-12 (HIGH) sat behind its own open, clean, non-draft PR #528 because the defer called the merge an external signal. Residual FN, deliberate: an own-artifact defer that never says the artifact is unlanded, or whose record never binds the PR to the goal's branch, passes. A landing state in a later clause, or told in a bare past tense or a finite verb ('PR 12 merged', 'PR 12 merges into dev'), passes by design: it reads as history or as a seat's act."
     rb_evidence: ["guard-3882", "guard-3505", "guard-1802", "guard-3803", "guard-142", "guard-6398"]
-    tuning_notes: "Two ownership lanes and one state test, all in the defer's own clause. Lane 1: a token carrying the goal id IN THE DEFER, counted only when an artifact noun governs it (branch/head/worktree/checkout), it is path-shaped (fix/<id>-x), or it is a conventional-commit scope (fix(<id>):). Lane 2: a PR number or sha in the defer that the goal's OWN record binds, within one clause of at most 160 chars, to such a token; the endpoint reads the record from the jsonl cache, and a read failure skips lane 2 only. The UNLANDED test (open, unmerged, not yet merged/deployed/on main, to be merged, awaiting merge, draft) is what separates the deadlock from provenance. No Layer-D filing: the goal already owns the work. No CLI twin: wrappers are daemon-only (guard-742), and the one twin of this family (aspirations.py _run_defer_routing_target_gate) reads decision/message/advisory keys its evaluate() never returns. Outcome-4 decision: the grant-verb check ADVISES only (9 then 11 of 110 at measurement), because refusing on the verb punishes the best-probed defers (guard-3882) and refusing on 'no probe cited' is a prose refusal (guard-1470). Instrumented in the daemon, not in this module (g-393-17): update_goal Layer 0b writes one gate-firings row per defer_reason write through _log_gate_verdict, labelled by what the gate did: block on a refusal, override when X-Mind-Force-Defer let one through (override_reason is its justification), pass when only the advisory half spoke, noop when nothing matched, declined_bad_input for empty text or a malformed goal id, fail_open with gate_error when the layer own try failed. The module stays pure and the advisory recompute in the post-write block logs nothing, so one write is one row."
+    tuning_notes: "Two ownership lanes and one state test, all in the defer's own clause. Lane 1: a token carrying the goal id IN THE DEFER, counted only when an artifact noun governs it (branch/head/worktree/checkout), it is path-shaped (fix/<id>-x), or it is a conventional-commit scope (fix(<id>):). Lane 2: a PR number or sha in the defer that the goal's OWN record binds, within one clause of at most 160 chars, to such a token; the endpoint reads the record from the jsonl cache, and a read failure skips lane 2 only. The UNLANDED test (open, unmerged, not yet merged/deployed/on main, to be merged, awaiting merge, draft) is what separates the deadlock from provenance. No Layer-D filing: the goal already owns the work. No CLI twin: wrappers are daemon-only (guard-742), and the one twin of this family (aspirations.py _run_defer_routing_target_gate) reads decision/message/advisory keys its evaluate() never returns. Outcome-4 decision: the grant-verb check ADVISES only (9 then 11 of 110 at measurement), because refusing on the verb punishes the best-probed defers (guard-3882) and refusing on 'no probe cited' is a prose refusal (guard-1470). Instrumented in the daemon, not in this module (g-393-17): update_goal Layer 0b writes one gate-firings row per defer_reason write through _log_gate_verdict, labelled by what the gate did: block on a refusal, override when X-Mind-Force-Defer let one through (override_reason is its justification), pass when only the advisory half spoke, noop when nothing matched, declined_bad_input for empty text or a malformed goal id, fail_open with gate_error when the layer own try failed. The module stays pure and the advisory recompute in the post-write block logs nothing, so one write is one row. Awaited-landing arm (g-378-19547): the first clause of a precondition_unmet defer is its GATE, so a copular landing state there ('the PR for branch X exists and is merged to origin/dev', which froze g-398-07 behind its own unlanded branch) is the awaited state, as 'until X is merged' already was. It fires only for a lane-1 own token or a lane-2 record-bound reference inside that first clause, only on is|are|be|get(s) plus merged|landed|deployed|released|pushed, and not when a sha, an ISO date, a time or a run result follows the landing word (history carries its evidence after the word; a head sha before it exempts nothing). The refusal carries an awaited flag and a note saying that 'merged' there means not yet merged. It is additive: it refuses more and never fewer, and the single --force-defer override stays. Mutation table on a scratch copy of the gate and its tests: 34 sabotages (each arm of each regex, each gate position, both lanes, both flags, both notes), every one killed by the one test that names it; 31 had a negative control that stayed green and 3 (the shared gate flag, the first-clause bound, an optional copula) also redden pre-existing tests. On the pre-fix gate 12 of the 25 new cases fail and every pre-existing case passes. worker-release.py needs no change: it writes its precondition_unmet defer through this same daemon layer."
     retirement_eligible: false
 
   - id: precondition-self-artifact
@@ -1566,6 +1552,24 @@ gates:
     tuning_notes: "Built under g-370-12294 change 3. A tag is defined three ways: a family pattern (a goal id; pr-<n>), a convention that names it as a whole word (a 'prefix:' tag by its prefix; a 'run' in the text does not define 'run-result') across core/config/conventions and the world's conventions, or a post that carried it in the last 90 days on a channel the wait reads (board-read.sh --tag --since 90d, the live-population test of guard-5121). A slot in a taxonomy ({category}) is not a definition. Strict on purpose though FN is the likelier error: the refusal fires while a worker releases a goal, a refused writer may store no wait at all, and a tag the live board carries is real whatever the conventions say. Fails open when the conventions or the board cannot be read (guard-142). Asked only about an entry the write introduces; one gate-firings row per such wait with a tag: block, override (the gate is still asked, so the row records a refusal that was overridden), pass, or fail_open with gate_error. A wait with no tag asks the gate nothing and leaves no row. Mutation table on a scratch copy (mutation-partition-proof.sh, 2026-12-14): 28 single-site sabotages over 20 declared cases, every one killed by the 37 tests of test_goal_precondition_set_board_tags.py, 0 survivors, every case proven, target byte-restored."
     retirement_eligible: false
 
+  - id: precondition-blind-window
+    script: core/scripts/goal-precondition-set.py
+    embedded: true
+    instrumented: true
+    sites:
+      - { file: "core/scripts/goal-precondition-set.py", phase: "main(), step 4d, after the board-tag check; asked only about an introduced entry whose command calls opening-probe" }
+    dominant_risk: FN
+    asymmetry_magnitude: medium
+    keyword_bias: strict
+    override_flag: "--override-blind-window"
+    fp_cost: low
+    fn_cost: medium
+    fp_description: "A wait meant to stay shut until its safety time is refused and costs one --override-blind-window line."
+    fn_description: "A probe with no --safety-after, a value the probe cannot read, or a wait written by a path other than this setter is not asked. The goal then stays hidden until its safety time, or for good when it has none."
+    rb_evidence: ["guard-142"]
+    tuning_notes: "Built under g-378-19020, after the 2026-12-17 census read 4 of 74 stored probe waits blind before their safety time."
+    retirement_eligible: false
+
   - id: defer-self-holder
     script: core/scripts/gates/defer_self_holder.py
     embedded: false
@@ -1582,6 +1586,24 @@ gates:
     fn_description: "A precondition_unmet defer waits on a holder that cannot exist: the defer hides the goal from every selector until its time gate passes, so no Body can claim it, so no holder exists to perform the awaited step — deadlock by construction. Canonical: g-391-03 (defer waits 'echo posts when the g-391-03 holder asks with the visit's plan', goal pending/unclaimed; rb-102207: a note that hands a choice to whoever holds the goal next on a gated goal is never acted on). Residual FN, deliberate: a deadlock clause phrased without a holder-role noun (holder/claimant/whoever holds), or a defer whose goal is claimed (the holder exists), passes."
     rb_evidence: ["rb-102207", "guard-1470", "guard-3803", "guard-142", "guard-1802"]
     tuning_notes: "One clause-scoped lane plus a claim-state test, both measured against the live store (census() ships with the module for re-measurement). Lane 1 REFUSES only when ALL hold: the defer carries the precondition_unmet prefix; the clause names the goal's own or an unnamed holder (holder / next holder / this goal's holder / holder of this goal / whoever holds / claimant); the clause carries a dependency marker (when/until/asks/waits/must/needs/...), so a past-tense mention is provenance; and the clause names no OTHER goal id — 'waiting on the g-391-30 holder' is a real external precondition, not self-deadlock. Claim-state test: the goal record's claimed_by/claimed_by_sid must both be empty; a live claimant means the holder exists and the defer is actionable, and a missing record skips the check (no-op ALLOW, guard-142). Same trigger (the FIELD), same single override and fail-open as the sibling defer gates; no Layer-D filing — the goal is fine, only the defer is wrong. Triggering on the FIELD rather than _is_narrative_defer is the guard-1802 lesson: structured prefixes would otherwise let the lane fire on zero of the real population. Instrumented since g-393-17: Layer 0d writes one row per defer_reason write: block, or override when X-Mind-Force-Defer let it through; pass when a live claimant means the holder can act; noop when the defer carries no precondition_unmet prefix or names no holder; declined_bad_input when there is no goal record to read the claim state from or the text or goal id is unusable; fail_open with gate_error when the layer own try failed."
+    retirement_eligible: false
+
+  - id: defer-unread-goal-wait
+    script: core/scripts/gates/defer_unread_goal_wait.py
+    embedded: false
+    instrumented: true
+    sites:
+      - { file: "mind_api/src/endpoints/aspirations_write.py", phase: "update_goal — field == defer_reason, Layer 0i right after the self-holder lane and before the protected-close layer; triggered on the FIELD; refusal-only, no advisory half" }
+    dominant_risk: FP
+    asymmetry_magnitude: medium
+    keyword_bias: strict
+    override_flag: "--force-defer"
+    fp_cost: low
+    fn_cost: medium
+    fp_description: "A correct defer is refused and costs a rephrase, a stored goal_completed_after or one --force-defer justification. The FP class is NARRATION: an id the defer mentions (provenance, a parent that carries the instructions) rather than waits on. Measured over the live store 2026-12-21 (g-378-19518 census: the world queue and the five agent queues read through the store of record, the local goal index giving the same verdicts): 123 open precondition_unmet defers, 11 naming an id no stored precondition covers, 1 refusal (g-115-17482, a spurious capability-gate Unblock child narrating its parent g-115-17383, since skipped per guard-1117). The other 10 pass on 16 named ids: in no live store 8, terminal 3, a future deferred_until 3, a form defer-recheck reads 2."
+    fn_description: "A precondition_unmet defer waits in prose on a goal that is still open. precondition-defer-recheck skips a defer with no stored precondition and refuses to clear one whose text names an uncovered id; defer-recheck reads only its depends-on, proximity and gated-on forms. So when the awaited goal completes nothing clears the defer, and the goal stays hidden until the selector's 120 h defer TTL. Canonical: the 4 waits the first census found (g-391-352, g-391-353, g-115-15981, g-374-17424), each given a stored goal_completed_after before the gate shipped. Residual FN, deliberate: a wait whose id sits in a form defer-recheck reads but whose clearing it cannot see for another reason, a future deferred_until, or an id the last-wins goal index resolves to another queue's terminal record (ids repeat across queues, rb-102434)."
+    rb_evidence: ["guard-8005", "guard-6734", "guard-3803", "rb-2211", "guard-142", "rb-102434", "guard-1117"]
+    tuning_notes: "Built under g-378-19518 (owner question 2026-12-21: how can goals get stuck). REFUSES only when ALL hold: the defer carries the precondition_unmet prefix (case-insensitive, as the sibling defer gates read it); the text names a goal id no stored verification.preconditions entry covers, tokenized by precondition-defer-recheck's own _uncovered_gate_refs loaded by path, so the gate and the sweep read the same ids (the goal's own id excluded); defer-recheck's own dependency reader (gates.defer_target_existence._extractor) cannot read that id; the goal has no future deferred_until; and the id's status in the goal index (gates.defer_names_goal.goal_index_for: the world queue, then each agent queue, last wins, archives skipped) is open. An id in no live store, or a terminal one, passes. Same trigger (the FIELD), same single override (X-Mind-Force-Defer, no new bulk slot per guard-1038) and fail-open contract as the sibling defer gates; the deny message is built by concatenation (guard-3803) and names goal-precondition-set.sh with goal_completed_after (guard-8005), blocked_by (guard-6734), the readable 'depends on: <id>' form and --force-defer. Layer 0i writes one gate-firings row per defer_reason write: block, or override when the header let it through; pass when ids were named and every one was exempt; noop when the defer has no prefix or names no uncovered id; declined_bad_input when there is no goal record to read stored preconditions from; fail_open with gate_error when the layer's own try, a parser load or a lookup failed. A block or override row's trigger_matched is the first waited id: the shared _log_gate_verdict reads a verdict's waits, then named (one added term; no other caller's verdict carries either key). Residuals: ids repeat across queues (rb-102434), so the last-wins index can read the wrong queue's status in either direction; a superseded pointer that wins the index exempts the id (fail-open). Mutation tables on the build worktree (mutation-partition-proof.sh, 2026-12-21): 22 single-site sabotages across the module and the daemon layer, every one killed by the 35 unit and 8 daemon tests, restores byte-clean. The first table left one survivor, the parser-load skip, whose test matched only words the outer fail-open also prints; that test and the missing-lookup test now pin their named reasons. A daemon loads the layer at its next start (rb-3051)."
     retirement_eligible: false
 
   - id: xtrace-credential-gate
@@ -1823,7 +1845,105 @@ gates:
     tuning_notes: "Structural: reads deferred_until through _deferred_until.has_future_deferred_until, the selector's own predicate, so an unparseable or timezone-aware value holds nothing, as in the selector. Logs noop, block and override; a dry run logs nothing. An override is also written into the promote's progress_note block, which the grooming ledger row carries."
     retirement_eligible: false
 
+  # ─── Registered by  (2026-12-19) ───────────────────────────
+  # Ids firing in the 30-day gate-stats window that were in neither gates:
+  # nor pending_audit:. The four below carry full audited rows (outcome-2
+  # requirement); the other sixteen are one-line pending_audit entries.
+
+  - id: closure-evidence-gate
+    script: core/scripts/closure-evidence-gate.py
+    embedded: false
+    instrumented: true
+    sites:
+      - { file: "core/scripts/iteration-close.sh", phase: "do_verify (caller: iteration-close.sh do_verify; 21,267 firings in 30 days)" }
+    dominant_risk: FN
+    asymmetry_magnitude: high
+    keyword_bias: balanced
+    override_flag: "--override"
+    fp_cost: low
+    fn_cost: high
+    fp_description: "A close with real evidence is refused; the agent must re-run verify-preflight with a fixed evidence table (~30s)."
+    fn_description: "A goal closes without its outcome table; the evidence for the closure never existed."
+    rb_evidence: []
+    tuning_notes: "30-day window: pass 8,246 / noop 11,093 / block 1,825 / fail_open 97 / override 6. Overrides write to the audited ledger closure-evidence-overrides.jsonl."
+    retirement_eligible: false
+
+  - id: verification-check-schema
+    script: core/scripts/gates/check_schema.py
+    embedded: false
+    instrumented: true
+    sites:
+      - { file: "core/scripts/aspirations.py", phase: "write path (caller: gates.check_schema.evaluate)" }
+    dominant_risk: FN
+    asymmetry_magnitude: medium
+    keyword_bias: strict
+    override_flag: null
+    fp_cost: low
+    fn_cost: medium
+    fp_description: "A goal is refused at write time for a schema problem that is arguably cosmetic; one re-file cycle."
+    fn_description: "A vacuous or malformed verification check ships; downstream verify cannot check it."
+    rb_evidence: []
+    tuning_notes: "30-day window: pass 680 / block 292 / noop 1,251. Typeless-dict checks are skipped by design (the consumer skips them too)."
+    retirement_eligible: false
+
+  - id: agent-spawn-check
+    script: core/scripts/agent-spawn-check.py
+    embedded: false
+    instrumented: true
+    sites:
+      - { file: "core/scripts/spawn-agent.sh", phase: "agent spawn (caller: spawn)" }
+    dominant_risk: FP
+    asymmetry_magnitude: medium
+    keyword_bias: balanced
+    override_flag: "AGENT_SPAWN_CHECK_OVERRIDE (env, one-line justification)"
+    fp_cost: medium
+    fn_cost: low
+    fp_description: "A legitimate spawn is refused; the operator or agent must set the env override with a justification."
+    fn_description: "An uncontrolled agent spawn proceeds; two minds collide on the same world."
+    rb_evidence: []
+    tuning_notes: "30-day window: pass 2,496 / block 942 / override 28. Override is env-var (not a CLI flag) and writes an audited `override` firing."
+    retirement_eligible: false
+
+  - id: capability-gate-layer-d
+    script: core/scripts/aspirations.py
+    embedded: true
+    instrumented: true
+    sites:
+      - { file: "core/scripts/aspirations.py", phase: "cmd_update_goal defer path (Layer-D auto-Unblock filing; caller unnamed)" }
+    dominant_risk: FN
+    asymmetry_magnitude: medium
+    keyword_bias: balanced
+    override_flag: "--force-defer"
+    fp_cost: low
+    fn_cost: medium
+    fp_description: "A defer with a legitimately non-provisionable reason files a spurious Unblock goal; one stray goal to close."
+    fn_description: "An agent-provisionable work item is deferred to the user instead of being executed."
+    rb_evidence: []
+    tuning_notes: "30-day window: block 239, all from real agents. Telemetry written at the defer-time _gate_log call (g-115-564 Layer-D). Block-only: no pass/noop logging by design."
+    retirement_eligible: false
+
 pending_audit:
+  # Registered by  (2026-12-19): ids firing in the 30-day window
+  # that had no gates: row and no pending_audit: entry. Pending the same
+  # asymmetry analysis the existing entries await.
+  - add-to-surface-intent.py          # goal-duplication-gate intent verbs (caller: goal-duplication-gate.py)
+  - check-bare-store-ids              # pre-commit Gate (caller: core/githooks/pre-commit, check-bare-store-ids.py --staged); id logged without the .py suffix
+  - check-no-bare-bash.py             # pre-commit Gate (caller: core/githooks/pre-commit)
+  - check-repo-root-entries.py        # pre-commit hook (caller: core/githooks/pre-commit)
+  - check-sh-exec-bits.sh             # pre-commit hook (caller: core/githooks/pre-commit)
+  - check-tree-index-parses.py        # pre-commit + iteration-push.sh
+  - code-target-lead-intent.py        # goal-duplication-gate intent verbs (caller: goal-duplication-gate.py)
+  - domain-leak-marker-growth-gate.py # commit-msg hook (caller: core/githooks/commit-msg)
+  - independent-read-gate.py          # aspirations-claim (caller: aspirations-claim)
+  - notify-user-routing-gate-principal-bound.py # notify_dispatch.py principal-bound check
+  - paid-probe-ttl.py                 # gates/paid_probe.py evaluate+introduced
+  - precondition-net-backoff.py       # goal-precondition-set.py (caller: goal-precondition-set / daemon:update_goal)
+  - proving-lane-serves-advisory.py   # add_goal advisory lane (caller: add_goal)
+  - residual-work-gate.py             # iteration-close.sh do_verify --pre-pass
+  - run-intent-verbs.py               # goal-duplication-gate intent verbs (caller: goal-duplication-gate.py)
+  - scaffolded-exploration-gate.py    # gates/scaffolded_exploration.py evaluate()
+  - category-suggest.py               # DELETED 2026-12-17 (commit 12490197dd, g-378-19078); stale .pyc still fires 43,752 rows in window. Retirement candidate — do NOT re-implement.
+
   - audit-schema-gate.py
   - encode-stable-facts-gate.py
   - findings-gate.py

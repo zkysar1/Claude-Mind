@@ -153,6 +153,11 @@ def daemon(tmp_path, monkeypatch):
         "agent-c": {"hygiene": 1.5}})
     # every bite reads the focus to order on: no focus unless a test names one, and no daemon
     monkeypatch.setattr(groom, "focus_directive", lambda: ([], {}))
+    # the promote door resolves each cited id against the board, the queues' archives and the rb and
+    # guard stores (): no test here builds those, so every cite resolves unless a test
+    # names its own resolver
+    monkeypatch.setattr(groom, "live_cite_resolver",
+                        lambda source, asps, now=None: (lambda ids: ([], [])))
 
     def install(asps):
         d = FakeDaemon(asps, tmp_path)
@@ -1016,6 +1021,34 @@ def test_a_ledger_touch_fences_and_marks_a_candidate_like_the_goal_field(daemon,
     assert out["skipped_fresh_touch"] == 2
 
 
+def test_a_day_segment_touch_marks_a_candidate_like_a_single_file_one(daemon, capsys):
+    """World rows land in telemetry/ day segments (): the bite must read them."""
+    daemon([{"id": "asp-200", "status": "active", "goals": [
+        _goal("g-200-01", work_class="framework"), _goal("g-200-02", work_class="framework")]}])
+    segment = ct.segment_path(Path(groom.WORLD_DIR), datetime.date(2026, 10, 1))
+    segment.parent.mkdir(parents=True)
+    segment.write_text(json.dumps(
+        {"ts": "2026-10-01T11:00:00", "agent": AGENT, "goal_id": "g-200-01", "verdict": "keep",
+         "evidence": {"groom_touched_at": "2026-10-01T11:00:00"}}) + "\n", encoding="utf-8")
+    assert groom.main(["bite", "--roster", ROSTER]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert [r["goal_id"] for r in out["bite"]] == ["g-200-02"]
+    assert out["skipped_fresh_touch"] == 1
+
+
+def test_tiers_counts_a_keep_that_sits_in_a_day_segment(daemon, capsys):
+    """World rows land in telemetry/ day segments (): the tier census must see them."""
+    daemon([{"id": "asp-200", "status": "active", "goals": [_goal("g-200-01"), _goal("g-200-02")]}])
+    segment = ct.segment_path(Path(groom.WORLD_DIR), datetime.date(2026, 10, 1))
+    segment.parent.mkdir(parents=True)
+    segment.write_text(json.dumps(
+        {"ts": "2026-10-01T11:00:00", "agent": AGENT, "goal_id": "g-200-01", "verdict": "keep",
+         "evidence": {"groom_touched_at": "2026-10-01T11:00:00"}}) + "\n", encoding="utf-8")
+    assert groom.main(["tiers"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert (out["ledger_rows"], out["tier2_kept"], out["unread"]) == (1, 1, 1)
+
+
 def test_a_keep_whose_ledger_row_failed_is_an_error(daemon, monkeypatch):
     """The ledger row is a keep's only effect now, so losing it must not read as success."""
     daemon([{"id": "asp-200", "status": "active", "goals": [_goal("g-200-01")]}])
@@ -1581,6 +1614,21 @@ def test_verdict_exit_codes_never_collide_with_python_or_argparse():
     assert {groom.RC_STALE, groom.RC_CAP, groom.RC_INVALID, groom.RC_PARTIAL}.isdisjoint({0, 1, 2})
 
 
+def test_the_kit_readback_reads_day_segments_through_the_ledger_wrapper(tmp_path, monkeypatch):
+    """World rows land in telemetry/ day segments (): groom-kit.sh readback reads
+    them through groom-ledger.sh."""
+    import groom_kit
+    monkeypatch.setenv("MIND_WORLD", str(tmp_path))
+    monkeypatch.setenv("STORAGE_BACKEND", "local")
+    segment = ct.segment_path(tmp_path, datetime.date(2026, 10, 1))
+    segment.parent.mkdir(parents=True)
+    segment.write_text(json.dumps(
+        {"ts": STAMP, "agent": AGENT, "goal_id": "g-200-01", "verdict": "keep", "evidence": {}}) + "\n",
+        encoding="utf-8")
+    store = groom_kit.RealBackend().world_ledger()
+    assert [r["goal_id"] for r in store["rows"]] == ["g-200-01"] and store["total_rows"] == 1
+
+
 def test_the_wrappers_exec_the_engine_and_pass_its_exit_code_through(tmp_path):
     env = dict(os.environ, MIND_WORLD=str(tmp_path), STORAGE_BACKEND="local")
     (tmp_path / ct.LEDGER_NAME).write_text(json.dumps(
@@ -1593,7 +1641,7 @@ def test_the_wrappers_exec_the_engine_and_pass_its_exit_code_through(tmp_path):
     assert led.returncode == 0, led.stderr
     assert json.loads(led.stdout)["matched"] == 1
     for wrapper in ("groom-bite.sh", "groom-verdict.sh", "drain-candidates-to-pending.sh",
-                    "groom-demote.sh"):
+                    "groom-demote.sh", "groom-tiers.sh"):
         assert "usage: groom.py" in run(wrapper, "--help").stdout
     assert run("groom-verdict.sh", "--goal", "g-200-01").returncode == 2  # --verdict missing
     assert "--evidence" in run("groom-demote.sh", "--help").stdout
@@ -1770,14 +1818,20 @@ def test_every_write_path_lookup_prefers_the_live_copy_over_the_pointer():
     assert aspirations.find_goal_in_aspirations(lone, "g-115-09")[2]["id"] == "asp-115"
 
 
-def test_the_pointer_wins_the_cross_box_merge_only_because_it_is_newer():
+def test_the_pointer_wins_the_cross_box_merge_because_superseded_is_merge_terminal():
     stale_peer = _goal("g-115-09", last_modified="2026-09-30T00:00:00")  # a box that never saw the move
     assert coordination_merge._merge_goal(POINTER, stale_peer)["status"] == "superseded"
     assert coordination_merge._merge_goal(stale_peer, POINTER)["status"] == "superseded"
-    # positive control (guard-6913): `superseded` is not merge-terminal, so a
-    # pointer that does not out-date the peer loses and the move comes back
+    # `superseded` is merge-terminal (: the merge layer mirrors
+    # aspirations.TERMINAL_GOAL_STATUSES), so terminal-dominance holds the pointer even
+    # when it does not out-date the peer: the move stays moved, in either argument order
     unstamped = dict(POINTER, last_modified="2026-09-29T00:00:00")
-    assert coordination_merge._merge_goal(unstamped, stale_peer)["status"] == "candidate"
+    assert coordination_merge._merge_goal(unstamped, stale_peer)["status"] == "superseded"
+    assert coordination_merge._merge_goal(stale_peer, unstamped)["status"] == "superseded"
+    # positive control (guard-6913): with no terminal status on either side the older copy
+    # loses to the newer peer, so the terminal rule above is what holds the pointer
+    soft = dict(unstamped, status="pending")
+    assert coordination_merge._merge_goal(soft, stale_peer)["status"] == "candidate"
 
 
 # --- the necessity test on a promote (owner 2026-11-13) -------------------------
@@ -1894,6 +1948,39 @@ def test_a_demote_parks_a_pending_goal_and_ledgers_it(daemon, tier_on, capsys):
     assert json.loads(capsys.readouterr().out)["aspiration_id"] == "asp-200"
     # the bite then holds it as a just-judged goal, and the ledger reader can filter on it
     assert groom.main(["ledger", "--verdict", "demote"]) == 0
+
+
+def test_a_demote_resume_completes_the_row_a_timed_out_write_left_behind(daemon, tier_on, capsys):
+    # : a demote whose status write landed but whose §5 row never did (a client
+    # timeout between the two) is completed on retry instead of answering rc 4.
+    world = [{"id": "asp-200", "status": "active",
+              "goals": [_goal("g-200-01", status="candidate",
+                              progress_note="polished earlier\n\nGROOM demote text\n"
+                                            + groom._gfa().sentinel_for("groom-demote-g-200-01"))]}]
+    d = daemon(world)
+    assert groom.read_ledger()[0] == []  # the timed-out demote left no row
+    assert demote("--goal", "g-200-01", "--evidence", "optional polish, no user waits on it") == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["resumed"] is True
+    rows, _ = groom.read_ledger()
+    assert len(rows) == 1 and rows[0]["verdict"] == "demote" and rows[0]["agent"] == AGENT
+    assert rows[0]["evidence"]["from"] == "pending" and rows[0]["evidence"]["to"] == "candidate"
+    assert "groom_touched_at" in rows[0]["evidence"]  # the row IS the stamp ()
+    assert d.calls == []  # no second goal-field write: the row completes it
+    # a second retry finds the row already there and answers the honest stale refusal
+    assert demote("--goal", "g-200-01", "--evidence", "again") == groom.RC_STALE
+    assert len(groom.read_ledger()[0]) == 1
+
+
+def test_a_demote_resume_refuses_a_parked_goal_whose_sentinel_is_another_markers(daemon, tier_on):
+    # control: a candidate carrying a DIFFERENT marker's sentinel is still refused rc 4.
+    world = [{"id": "asp-200", "status": "active",
+              "goals": [_goal("g-200-01", status="candidate",
+                              progress_note="other\n\nGROOM demote text\n"
+                                            + groom._gfa().sentinel_for("groom-promote-g-200-01"))]}]
+    daemon(world)
+    assert demote("--goal", "g-200-01", "--evidence", "x") == groom.RC_STALE
+    assert groom.read_ledger()[0] == []
 
 
 @pytest.mark.parametrize("kw, why", [
@@ -2856,6 +2943,274 @@ def test_a_routed_supply_promote_needs_a_park_post_by_that_agent():
     with pytest.raises(groom.GroomError) as e:
         _supply({"id": "g-200-01", "intended_agent": "agent-b"}, _PARK)
     assert "routed to agent-b" in str(e.value)
+
+
+# --- a cite names a record that exists () -------------------------------------
+# check_necessity takes a resolve seam and the promote door gives it live_cite_resolver. The daemon
+# fixture swaps in a resolver that knows every id, so the tests below name their own.
+
+_REAL_RESOLVER = groom.live_cite_resolver   # captured at import, before a fixture swaps it
+_MADE_UP_GOAL = "g-999-99999"
+_MADE_UP_MSG = "msg-20261209-130000-agent-a-9999"   # 1 h before _NOW: inside the supply window
+_NEED_WORLD = [{"id": "asp-200", "status": "active",
+                "goals": [_goal("g-200-08", status="pending")]}]
+
+
+def _knows(*known):
+    """A resolver that knows exactly these ids: the seam for stores the test does not build."""
+    return lambda ids: ([i for i in ids if i not in known], [])
+
+
+def _need(necessity, cites, resolve, asps=(), now=None):
+    return groom.check_necessity({"id": "g-200-01", "priority": "MEDIUM"}, necessity, cites,
+                                 list(asps), now=now, resolve=resolve)
+
+
+@pytest.mark.parametrize("necessity, real", [
+    ("owner", "msg-20261001-110000-agent-b-1"),
+    ("blocker", "g-200-08"),
+    ("defect", "rb-77"),
+    ("closing", "asp-200"),
+    ("detection", "guard-12"),
+    ("supply", _PARK),
+])
+def test_a_cite_that_names_no_record_is_refused_in_every_class_and_named(necessity, real):
+    with pytest.raises(groom.GroomError) as e:
+        _need(necessity, f"{real},{_MADE_UP_GOAL}", _knows(real), _NEED_WORLD, _NOW)
+    assert e.value.rc == groom.RC_INVALID
+    assert f"--cites ['{_MADE_UP_GOAL}']" in str(e.value)      # the made-up id alone is named
+    # the control: the real cite alone passes the same class through the same resolver
+    assert _need(necessity, real, _knows(real), _NEED_WORLD, _NOW) == f"NECESSITY {necessity} cites {real}"
+
+
+def test_a_cite_of_a_made_up_message_inside_the_supply_window_is_refused_and_a_park_post_passes():
+    # the shape rule alone took it: a well-formed id, 1 h old, from an agent that posts
+    assert _need("supply", _MADE_UP_MSG, None, now=_NOW) == f"NECESSITY supply cites {_MADE_UP_MSG}"
+    with pytest.raises(groom.GroomError) as e:
+        _need("supply", _MADE_UP_MSG, _knows(_PARK), now=_NOW)
+    assert e.value.rc == groom.RC_INVALID and f"--cites ['{_MADE_UP_MSG}']" in str(e.value)
+    assert _need("supply", _PARK, _knows(_PARK), now=_NOW) == f"NECESSITY supply cites {_PARK}"
+
+
+def test_without_a_resolver_the_cite_check_is_shape_only():
+    # precheck-eval's supply test and the direct callers pass none and keep the shape rule
+    assert _need("owner", _MADE_UP_GOAL, None) == f"NECESSITY owner cites {_MADE_UP_GOAL}"
+
+
+def test_a_cite_a_store_could_not_answer_is_an_error_not_a_refusal_or_a_pass():
+    mixed = lambda ids: ([_MADE_UP_GOAL], [(_PARK, "the board channel list could not be read: down")])
+    with pytest.raises(groom.GroomError) as e:
+        _need("supply", f"{_PARK},{_MADE_UP_GOAL}", mixed, now=_NOW)
+    assert e.value.rc == groom.RC_ERROR and _PARK in str(e.value) and "run the promote again" in str(e.value)
+
+
+class RtStub:
+    """groom._rt reduced to what the cite resolver asks the daemon, each call kept in calls: the queue
+    archive read, the board channel list and channel reads, and the rb and guard readers. A value that
+    is an exception is raised, a string is the raw body, a list of rows is JSONL, else the JSON body."""
+
+    def __init__(self, monkeypatch, archives=None, channels=None, board=None, records=None):
+        self.calls = []
+        self.archives, self.channels = archives or {}, channels
+        self.board, self.records = board or {}, records or {}
+        monkeypatch.setattr(groom._rt, "aspirations_read", self.aspirations_read)
+        monkeypatch.setattr(groom._rt, "rt_call", self.rt_call)
+
+    @staticmethod
+    def _body(got):
+        if isinstance(got, Exception):
+            raise got
+        return got if isinstance(got, str) else json.dumps(got)
+
+    def aspirations_read(self, source="world", active=False, archive=False, **kw):
+        assert archive, "the resolver reads a live queue through read_aspirations"
+        self.calls.append(("archive", source))
+        return self._body(self.archives[source])
+
+    def rt_call(self, method, path, query=None, body=None, headers=None):
+        assert method == "GET"
+        if path == "/v1/board/channels":
+            self.calls.append(("channels",))
+            return self._body(self.channels if isinstance(self.channels, Exception)
+                              else {"ok": True, "channels": self.channels})
+        if path == "/v1/board/read":
+            self.calls.append(("read", query["channel"], query["since"], query["json"]))
+            got = self.board[query["channel"]]
+            if isinstance(got, list):
+                got = "".join(json.dumps(r) + "\n" for r in got)
+            return self._body(got)
+        self.calls.append(("record", path, query))
+        return self._body(self.records[(path, query.split("=", 1)[1])])
+
+
+def _rows(*ids):
+    return [{"id": i, "author": "agent-a", "channel": "c", "type": "status",
+             "timestamp": "2026-12-09T13:00:00", "text": "t"} for i in ids]
+
+
+_CHANNELS = [{"name": n} for n in ("coordination", "coordination-reads", "coordination-archive",
+                                    "findings", "__guardtest__")]
+
+
+def _boards(**held):
+    """coordination and findings hold the rows given; a name no post can be made in answers 400."""
+    return {"coordination": [], "findings": [], "__guardtest__": groom._rt.RtError("bad", status=400),
+            **held}
+
+
+def _queue_resolver(monkeypatch, live=(), other=(), archives=None, source="world"):
+    reads = []
+    monkeypatch.setattr(groom, "read_aspirations",
+                        lambda s: (reads.append(s), copy.deepcopy(list(other)))[1])
+    stub = RtStub(monkeypatch, archives=archives)
+    return _REAL_RESOLVER(source, list(live), now=_NOW), stub, reads
+
+
+def test_cite_resolver_finds_a_live_goal_and_aspiration_with_no_read(monkeypatch):
+    live = [{"id": "asp-200", "status": "active", "goals": [_goal("g-200-01")]}]
+    resolve, stub, reads = _queue_resolver(monkeypatch, live=live)
+    assert resolve(["g-200-01", "asp-200"]) == ([], []) and stub.calls == [] and reads == []
+
+
+def test_cite_resolver_reads_the_other_queue_then_each_archive_only_while_an_id_is_unplaced(monkeypatch):
+    other = [{"id": "asp-300", "status": "active", "goals": [_goal("g-300-01")]}]
+    archived = [{"id": "asp-100", "status": "completed",
+                 "goals": [_goal("g-100-03", status="completed")]}]
+    resolve, stub, reads = _queue_resolver(monkeypatch, other=other,
+                                           archives={"world": archived, "agent": archived})
+    assert resolve(["g-300-01"]) == ([], []) and reads == ["agent"] and stub.calls == []
+    assert resolve(["g-100-03", "asp-100"]) == ([], []) and stub.calls == [("archive", "world")]
+    stub.calls.clear()
+    # the made-up id is named, and the real one beside it stays resolved
+    assert resolve([_MADE_UP_GOAL, "g-100-03"]) == ([_MADE_UP_GOAL], [])
+    assert stub.calls == [("archive", "world"), ("archive", "agent")]
+
+
+def test_cite_resolver_of_an_agent_queue_reads_the_world_queue_as_the_other(monkeypatch):
+    world = [{"id": "asp-300", "status": "active", "goals": [_goal("g-300-01")]}]
+    resolve, _stub, reads = _queue_resolver(monkeypatch, other=world, source="agent")
+    assert resolve(["g-300-01"]) == ([], []) and reads == ["world"]
+
+
+def test_cite_resolver_says_unread_for_a_queue_archive_it_could_not_read(monkeypatch):
+    down = groom._rt.RtError("down", status=500)
+    for archives in ({"world": down, "agent": down},           # unreachable
+                     {"world": "not json", "agent": "[]"},      # does not parse, answers nothing
+                     {"world": [], "agent": []}):               # an archive holding no aspirations
+        resolve, _stub, _reads = _queue_resolver(monkeypatch, archives=archives)
+        unresolved, unread = resolve([_MADE_UP_GOAL])
+        assert unresolved == [] and [i for i, _ in unread] == [_MADE_UP_GOAL]
+
+
+def test_cite_resolver_finds_a_board_post_and_sizes_the_window_from_its_id(monkeypatch):
+    stub = RtStub(monkeypatch, channels=_CHANNELS, board=_boards(coordination=_rows(_PARK)))
+    assert _REAL_RESOLVER("world", [], now=_NOW)([_PARK]) == ([], [])
+    # _PARK is 1 h 3 min before _NOW, so the window reaches 3 h past its hour; the first channel holds it
+    assert stub.calls == [("channels",), ("read", "coordination", "5h", "1")]
+
+
+def test_cite_resolver_names_a_made_up_post_only_after_reading_every_real_channel(monkeypatch):
+    other_post = "msg-20261209-131500-agent-b-3"
+    stub = RtStub(monkeypatch, channels=_CHANNELS,
+                  board=_boards(coordination=_rows(_PARK), findings=_rows(other_post)))
+    resolve = _REAL_RESOLVER("world", [], now=_NOW)
+    assert resolve([_MADE_UP_MSG]) == ([_MADE_UP_MSG], [])
+    # never a -reads or -archive sidecar; the underscore name is asked and its 400 skipped
+    assert [c[1] for c in stub.calls if c[0] == "read"] == ["coordination", "findings", "__guardtest__"]
+    # the control: a post that is on the board resolves through the same reads
+    assert resolve([other_post, _PARK]) == ([], [])
+
+
+def test_cite_resolver_cannot_call_a_post_unresolved_when_a_channel_failed_or_the_board_is_silent(monkeypatch):
+    boom = groom._rt.RtError("down", status=500)
+    resolve = _REAL_RESOLVER("world", [], now=_NOW)
+    RtStub(monkeypatch, channels=_CHANNELS, board=_boards(coordination=_rows(_PARK), findings=boom))
+    assert resolve([_PARK]) == ([], [])                        # found before the failed channel
+    unresolved, unread = resolve([_MADE_UP_MSG])
+    assert unresolved == [] and [i for i, _ in unread] == [_MADE_UP_MSG]
+    # a line that is not a JSON row makes that channel unreadable too
+    RtStub(monkeypatch, channels=_CHANNELS, board=_boards(coordination=_rows(_PARK), findings="not json"))
+    unresolved, unread = resolve([_MADE_UP_MSG])
+    assert unresolved == [] and [i for i, _ in unread] == [_MADE_UP_MSG]
+    # a board that answers no rows at all (here the daemon's prose for an empty channel) did not look
+    prose = "Channel 'x' is empty or does not exist."
+    RtStub(monkeypatch, channels=_CHANNELS, board=_boards(coordination=prose, findings=prose))
+    unresolved, unread = resolve([_MADE_UP_MSG])
+    assert unresolved == [] and "no rows" in unread[0][1]
+    # and so is a channel list that could not be read
+    RtStub(monkeypatch, channels=boom)
+    unresolved, unread = resolve([_MADE_UP_MSG])
+    assert unresolved == [] and "channel list" in unread[0][1]
+
+
+def test_cite_resolver_cannot_call_a_miss_older_than_the_live_files_unresolved(monkeypatch):
+    old, gone = "msg-20261101-120000-agent-a-1", "msg-20261101-120001-agent-a-2"   # 38 days before _NOW
+    RtStub(monkeypatch, channels=_CHANNELS, board=_boards(coordination=_rows(old, _PARK)))
+    resolve = _REAL_RESOLVER("world", [], now=_NOW)
+    assert resolve([old]) == ([], [])                          # a hit is a hit, however old
+    unresolved, unread = resolve([gone])
+    assert unresolved == [] and [i for i, _ in unread] == [gone]
+    # an id that is no date at all names no post
+    assert resolve(["msg-20261399-250000-agent-a-1"]) == (["msg-20261399-250000-agent-a-1"], [])
+
+
+def test_cite_resolver_finds_rb_and_guard_ids_live_then_in_the_archive_shard(monkeypatch):
+    nf = groom._rt.RtError("not found", status=404)
+    RtStub(monkeypatch, records={("/v1/rb/read", "rb-77"): {"id": "rb-77"},
+                                 ("/v1/rb/read", "rb-020"): nf, ("/v1/rb/read", "rb-999"): nf,
+                                 ("/v1/guard/read", "guard-12"): {"id": "guard-12"},
+                                 ("/v1/guard/read", "guard-002"): nf, ("/v1/guard/read", "guard-999"): nf})
+    shards, read = {"reasoning-bank-archive.jsonl": [{"id": "rb-020"}, {"id": "rb-021"}],
+                    "guardrails-archive.jsonl": [{"id": "guard-002"}]}, []
+    monkeypatch.setattr(groom, "_read_archive_rows", lambda name: (read.append(name), shards[name])[1])
+    resolve = _REAL_RESOLVER("world", [], now=_NOW)
+    assert resolve(["rb-77", "guard-12"]) == ([], []) and read == []
+    assert resolve(["rb-020", "guard-002"]) == ([], []) and sorted(read) == sorted(shards)
+    assert resolve(["rb-999", "guard-999", "rb-020"]) == (["rb-999", "guard-999"], [])
+
+
+def test_cite_resolver_cannot_call_an_rb_unresolved_when_the_store_or_its_archive_did_not_answer(monkeypatch):
+    nf = groom._rt.RtError("not found", status=404)
+    RtStub(monkeypatch, records={("/v1/rb/read", "rb-1"): groom._rt.RtError("boom", status=500),
+                                 ("/v1/rb/read", "rb-2"): nf, ("/v1/rb/read", "rb-3"): "not json",
+                                 ("/v1/rb/read", "rb-4"): {"id": "rb-other"}})
+    resolve = _REAL_RESOLVER("world", [], now=_NOW)
+    monkeypatch.setattr(groom, "_read_archive_rows", lambda name: [])       # the shard loads empty
+    unresolved, unread = resolve(["rb-1", "rb-2", "rb-3", "rb-4"])
+    assert [i for i, _ in unread] == ["rb-1", "rb-2", "rb-3"] and unresolved == ["rb-4"]
+
+    def unreadable(name):
+        raise OSError("unreadable")
+    monkeypatch.setattr(groom, "_read_archive_rows", unreadable)
+    unresolved, unread = resolve(["rb-2"])
+    assert unresolved == [] and [i for i, _ in unread] == ["rb-2"]
+
+
+def test_the_promote_door_refuses_a_cite_that_names_no_record_and_writes_nothing(daemon, monkeypatch, capsys):
+    d = daemon(_five())
+    monkeypatch.setattr(groom, "live_cite_resolver", _REAL_RESOLVER)         # the permissive one off
+    archived = [{"id": "asp-100", "status": "completed",
+                 "goals": [_goal("g-100-03", status="completed")]}]
+    RtStub(monkeypatch, archives={"world": archived, "agent": archived})
+    assert _raw_promote("g-200-01", "--necessity", "defect", "--cites", _MADE_UP_GOAL) == groom.RC_INVALID
+    assert _MADE_UP_GOAL in capsys.readouterr().err
+    assert d.calls == [] and d.find("g-200-01")[1]["status"] == "candidate"
+    assert groom.read_ledger() == ([], 0)
+    # the controls: a goal in the live queue and one in the archive pass through the same door
+    assert _raw_promote("g-200-01", "--necessity", "defect", "--cites", "g-200-02") == 0
+    assert d.find("g-200-01")[1]["status"] == "pending"
+    assert _raw_promote("g-200-02", "--necessity", "defect", "--cites", "g-100-03") == 0
+    assert d.find("g-200-02")[1]["status"] == "pending"
+
+
+def test_the_promote_door_stops_with_an_error_when_a_cite_cannot_be_checked(daemon, monkeypatch):
+    d = daemon(_five())
+    monkeypatch.setattr(groom, "live_cite_resolver", _REAL_RESOLVER)
+    down = groom._rt.RtError("down", status=500)
+    RtStub(monkeypatch, archives={"world": down, "agent": down})
+    assert _raw_promote("g-200-01", "--necessity", "defect", "--cites", _MADE_UP_GOAL) == groom.RC_ERROR
+    assert d.calls == [] and d.find("g-200-01")[1]["status"] == "candidate"
+    assert groom.read_ledger() == ([], 0)
 
 
 def test_the_kit_lints_the_same_necessity_classes_the_engine_accepts():

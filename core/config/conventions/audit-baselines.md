@@ -245,6 +245,39 @@ row of its own. Nothing here changes a matcher, a predicate or a count, so the
 land-fleet-wide-first rule for a change that lowers a MIN-merged metric (guard-6633@ayoai-mind) does not
 apply.
 
+## When a reading is recorded
+
+A run that read exactly what this box's newest row already says adds nothing to `history`, and
+writing the whole store for it is not free: every write is a new version of the shared store. A
+lane asks `reading_is_news` (`core/scripts/_ratchet_delta.py`) before it appends. When the
+answer is no it returns the store as it read it, and `locked_modify_yaml(..., skip_if_unchanged=True)`
+turns that into no write at all: no row, no `last_recorded`, no version. The run still prints its
+verdict and the `since last reading:` line, which come from the run and not from the store.
+
+A reading is news when any of these holds, judged against THIS box's newest row:
+
+- the box has no row yet, a box still on the code that wrote no `hostname` included;
+- the count, the verdict or the `breakdown` differs outside `PROVENANCE_KEYS`
+  (`head`, `dirty`, `untracked`): those three say which checkout was read, not what it held,
+  and change with every commit, so a reading that differs only in them is not news;
+- the row is 24 hours old or older (the `heartbeat_hours` default, 24.0), so an unchanged box
+  still leaves a row a day and a box that stopped running is told from one with nothing to report;
+- the row's stamp will not parse or lies in the future, so it cannot say how old it is.
+
+A run that lowers the baseline always records, whatever the row says. A key settles in two runs: a
+seeded row, then a stable one (the verdict changed), after which the lane is silent until something
+moves. For a reader: `last_recorded` and `last_verdict` name the last RECORDED row, up to a day
+behind the last run; `since last reading:` measures from that row; a standing REGRESSED is one row,
+not one per run, so the 50-row window reaches back days rather than hours.
+
+Wired into six lanes: unchecked-write, goal-field-census, displaced-id, domain-term,
+domain-leak-marker and domain-leak-hostname. Every other lane that keeps a baseline still appends on
+every run; stalled-goal in particular gates its own cadence on `last_recorded` and must. Rollout is
+order-independent: a box still on the old code keeps appending, and the merge unions its rows with
+the rest. The displaced-id lane writes `hostname` in its rows from this change on; its older rows
+carry none, match no box and leave through the 50-row cap. Tests:
+`core/scripts/tests/test_ratchet_news_suppression.py`.
+
 The displaced-id lane counts only citations in files every box holds, under its own key,
 `displaced_id_portable_citations`. Its audit reads the checkout and mirrors of the box that runs it,
 and two kinds of file exist on some boxes only: a board date segment (a box keeps as many as its

@@ -7,6 +7,15 @@ Query params (mutually exclusive — exactly one):
     id=<sq-id>
     summary=1
 
+Two modifiers compose with active / candidates / all (item 379):
+    category=<a,b,...>   keep records whose category is in the list; alone it
+                         filters every record (as all=1 would)
+    brief=1              print only id, category and text, the fields the
+                         spark step reads
+A modifier never answers a blind read with []: a category that no record in
+the store carries is 400 unknown_category, and a missing or empty store is
+503 store_unreadable (the bare flags above keep returning [] there).
+
 Lives under META_DIR (not WORLD_DIR — spark-questions is meta-store, not
 domain knowledge).
 
@@ -24,12 +33,72 @@ def _path(ctx):
     return ctx.paths.meta / "spark-questions.jsonl"
 
 
+_BRIEF_FIELDS = ("id", "category", "text")
+
+
+def _read_filtered(q, jc, path):
+    """active / candidates / all narrowed by category=, projected by brief=1."""
+    from ..server import Response
+
+    if q.get("id") or flag(q, "summary"):
+        return Response.error(
+            400, "bad_combination",
+            "brief and category apply to active, candidates or all, "
+            "not to id or summary")
+    raw = q.get("category")
+    names = None
+    if raw is not None:
+        names = [c.strip() for c in raw.split(",") if c.strip()]
+        if not names:
+            return Response.error(400, "bad_category",
+                                  "category needs at least one name")
+    if not (flag(q, "active") or flag(q, "candidates") or flag(q, "all")
+            or names):
+        return missing_flag_error(["active", "candidates", "all", "category"])
+
+    items = jc.get(path)  # materializes the file first under own-cloud
+    if not path.is_file() or not items:
+        return Response.error(
+            503, "store_unreadable",
+            f"{path.name} is missing or holds no readable record; "
+            "a filtered read will not answer []")
+
+    if flag(q, "active"):
+        rows = [r for r in items
+                if r.get("type") == "question" and r.get("status") == "active"]
+    elif flag(q, "candidates"):
+        rows = [r for r in items if r.get("type") == "candidate"]
+    else:
+        rows = list(items)
+
+    if names:
+        known = {r.get("category") for r in items
+                 if isinstance(r.get("category"), str)}
+        unknown = [c for c in names if c not in known]
+        if unknown:
+            listed = ", ".join(sorted(known))
+            return Response.error(
+                400, "unknown_category",
+                f"no record carries category {', '.join(unknown)}; "
+                f"known: {listed}")
+        wanted = set(names)
+        rows = [r for r in rows if isinstance(r.get("category"), str)
+                and r["category"] in wanted]
+
+    if flag(q, "brief"):
+        rows = [{k: r.get(k) for k in _BRIEF_FIELDS} for r in rows]
+    return json_response_pretty(rows)
+
+
 def read(ctx) -> "Response":  # type: ignore[name-defined]
     from ..server import Response
 
     q = ctx.query
     jc = cache()
     path = _path(ctx)
+
+    if q.get("category") is not None or flag(q, "brief"):
+        return _read_filtered(q, jc, path)
 
     if flag(q, "active"):
         items = jc.get(path)

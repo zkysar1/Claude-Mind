@@ -5,6 +5,9 @@ Query parameters:
                        'encoding_queue', 'active_context.retrieval_manifest').
                        Omit for full dump.
     json=1             JSON output (default: YAML, matching CLI default)
+    exclude_replay=1   list slots only: omit entries whose goal the world
+                       declares replay-excluded (g-115-15307). The spark
+                       replay reads capture lanes through this flag.
 
 Response content-type:
     application/json   when json=1 (or for the "null" miss reply, which is
@@ -86,6 +89,16 @@ def read(ctx) -> "Response":  # type: ignore[name-defined]
                              if as_json else "text/plain")
 
     value = parent[key]
+
+    # Replay-facing exclusion (): with exclude_replay=1, a list
+    # slot is answered MINUS the entries whose goal the world has declared
+    # replay-excluded (`$WORLD_PATH/conventions/replay-excluded-goal-ids.json`).
+    # The spark replay is the consumer; the worker-loop close reads are not
+    # affected because they do not pass the flag. Fail-open: no declaration
+    # (or an unreadable one) answers unfiltered — see _replay_exclusion.py.
+    if _flag(q, "exclude_replay") and isinstance(value, list):
+        from ._replay_exclusion import excluded_goal_ids, filter_excluded
+        value = filter_excluded(value, excluded_goal_ids(ctx.paths.world))
 
     if as_json:
         return Response.text(

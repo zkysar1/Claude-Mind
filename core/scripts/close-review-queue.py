@@ -497,6 +497,37 @@ def executor_of(goal: dict) -> str:
     return ""
 
 
+def legs_of(goal: dict) -> list[str]:
+    """EVERY non-empty leg of the record: completed_by, executed_by, claimed_by. The
+    closer hand-off is executor_of's FIRST-set leg; the same-mind test is ALL of them
+    (g-306-749): a goal closed by one mind and executed by another is the other mind's
+    own work, and offering it back to that mind is a review of its own work."""
+    return [name for name in (str(goal.get(key) or "").strip()
+                              for key in ("completed_by", "executed_by", "claimed_by"))
+            if name]
+
+
+def same_mind_leg(goal: dict, reviewer: str) -> str | None:
+    """The leg that names the reviewer (case-insensitive, trimmed), or None: a reviewer
+    who is on the record's own legs cannot review it. Every non-empty leg is tested,
+    not just completed_by (g-306-749)."""
+    want = reviewer.strip().lower()
+    return next((leg for leg in legs_of(goal) if leg.lower() == want), None)
+
+
+def _excluded(goal: dict) -> frozenset:
+    """gates.independent_read.excluded_readers(goal): the one definition of who a goal
+    excludes from reading it (not_by members, plus the author lane when the goal carries
+    the independent-read tag), the same set the close-review gate applies at close time
+    (g-378-18974). Fails open on a fault: an unreadable exclusion must not empty the
+    queue, and a row the gate would refuse is refused there anyway."""
+    try:
+        from gates import independent_read
+        return independent_read.excluded_readers(goal)
+    except Exception:
+        return frozenset()
+
+
 def _row(goal: dict, tier: dict) -> dict:
     """What a listed goal carries: what the reviewer reads and hands to the producer."""
     return {
@@ -520,13 +551,18 @@ def select_requests(goals: list[dict], *, reviewed: set[str], reviewer: str) -> 
     A request is a goal carrying `review_requested`. It is listed while no verdict answers it
     (`reviewed`, which answered_ids builds: a verdict answers only a request made at or before
     it) and its status still wants one (REQUEST_STATUSES; any other status is moot), with no
-    age window. Its closer is executor_of(goal). A request whose closer is the reviewer is
-    partitioned out and counted, as a same-mind closure is, and one that names no closer is
-    declined and counted, never listed: independence that cannot be established is
-    unproven (coordination.md)."""
+    age window. Its closer is executor_of(goal), the FIRST leg the record names. A request
+    the reviewer itself is on is partitioned out and counted, as a same-mind closure is —
+    tested against EVERY non-empty leg (g-306-749), not just completed_by: a request closed
+    by one mind and executed by another is the other mind's own work. A request the goal
+    excludes the reviewer from reading (not_by, or the independent-read tag's author lane,
+    the same set the gate applies at close time, g-378-18974) is partitioned out and
+    counted too. A request that names no closer is declined and counted, never listed:
+    independence that cannot be established is unproven (coordination.md)."""
     tier_mod = _tier()
     eligible: list[tuple[tuple, dict, dict, str]] = []
     same_mind: list[str] = []
+    excluded: list[str] = []
     no_closer: list[str] = []
     skipped = {"moot": 0, "reviewed": 0}
     for g in goals:
@@ -543,8 +579,11 @@ def select_requests(goals: list[dict], *, reviewed: set[str], reviewer: str) -> 
         if not closer:
             no_closer.append(gid)
             continue
-        if closer.lower() == reviewer.strip().lower():
+        if same_mind_leg(g, reviewer):
             same_mind.append(gid)
+            continue
+        if reviewer.strip().lower() in _excluded(g):
+            excluded.append(gid)
             continue
         tier = tier_mod.classify(g)
         eligible.append((request_rank_key(g, tier["tier"]), g, tier, closer))
@@ -553,7 +592,7 @@ def select_requests(goals: list[dict], *, reviewed: set[str], reviewer: str) -> 
                  review_requested=g.get("review_requested"))
             for _, g, tier, closer in eligible]
     return {"rows": rows, "eligible_total": len(eligible), "same_mind": same_mind,
-            "no_closer": no_closer, "skipped": skipped}
+            "excluded": excluded, "no_closer": no_closer, "skipped": skipped}
 
 
 def _delivery_of(goal: dict, delivery) -> tuple[str, str]:
@@ -584,19 +623,17 @@ def select_candidates(goals: list[dict], *, reviewed: set[str], now: datetime,
     within `since_hours` (the measurement starts when the lane does; history is not
     re-litigated), without a verdict artifact, and, for a relaxed role in
     `sampled_roles`, inside the sample (the rest are counted as `not_sampled`). Same-mind
-    closures (completed_by == reviewer) are partitioned out, never ranked, and counted so
-    the caller can see the coverage this reviewer cannot provide.
-
-    `delivery` (goal -> (state, detail), see delivery_probe) is asked about every worker
-    closure that carries a commit_sha, AFTER the ranking and BEFORE the cap, so a deferred
-    row never takes a slot from one that can be reviewed. Only the state "pending" defers
-    it, into `waiting_to_land`. Once it has waited `strand_hours` it is `stranded` instead,
-    and a stranded row is OFFERED, first (longest wait first) and inside the cap, carrying
-    `stranded: true`. With no `delivery`, nothing is deferred."""
+    closures are partitioned out, never ranked, and counted so the caller can see the
+    coverage this reviewer cannot provide — tested against EVERY non-empty leg (g-306-749):
+    a closure closed by one mind and executed by another is the other mind's own work. A
+    closure the goal excludes the reviewer from reading (not_by, or the independent-read
+    tag's author lane, the same set the gate applies at close time, g-378-18974) is
+    partitioned out too."""
     cutoff = (now - timedelta(hours=since_hours)).strftime("%Y-%m-%dT%H:%M:%S")
     tier_mod = _tier()
     eligible: list[tuple[tuple, dict, dict]] = []
     same_mind: list[str] = []
+    excluded: list[str] = []
     skipped = {"not_completed": 0, "recurring": 0, "too_old": 0, "reviewed": 0,
                "not_sampled": 0}
     for g in goals:
@@ -619,8 +656,11 @@ def select_candidates(goals: list[dict], *, reviewed: set[str], now: datetime,
         if role in sampled_roles and not in_sample(gid, sample_rate):
             skipped["not_sampled"] += 1
             continue
-        if str(g.get("completed_by") or "").strip().lower() == reviewer.strip().lower():
+        if same_mind_leg(g, reviewer):
             same_mind.append(gid)
+            continue
+        if reviewer.strip().lower() in _excluded(g):
+            excluded.append(gid)
             continue
         tier = tier_mod.classify(g)
         eligible.append((rank_key(g, tier["tier"]), g, tier))
@@ -652,6 +692,7 @@ def select_candidates(goals: list[dict], *, reviewed: set[str], now: datetime,
         "eligible_total": len(eligible),
         "cap": cap,
         "same_mind": same_mind,
+        "excluded": excluded,
         "skipped": skipped,
         "waiting_to_land": waiting,
         "stranded": stranded,
@@ -911,6 +952,7 @@ def _print_list(result: dict, roles: list[str], reviewer: str, since_hours: floa
     req = result.get("requests") or {}
     print(f"  review requests: eligible={req.get('eligible_total', 0)} "
           f"same_mind_left_for_another_agent={len(req.get('same_mind') or [])} "
+          f"excluded={len(req.get('excluded') or [])} "
           f"declined_no_closer={len(req.get('no_closer') or [])} skipped={req.get('skipped')}"
           + (f" READ FAILED ({req['read_error']})" if req.get("read_error") else ""))
     for r in result["candidates"]:
@@ -1057,7 +1099,8 @@ def main(argv=None) -> int:
         result["candidates"] = (req["rows"] + [r for r in result["candidates"]
                                                if r["goal_id"] not in asked])[:args.cap]
         result["requests"] = {"eligible_total": req["eligible_total"],
-                              "same_mind": req["same_mind"], "no_closer": req["no_closer"],
+                              "same_mind": req["same_mind"], "excluded": req["excluded"],
+                              "no_closer": req["no_closer"],
                               "skipped": req["skipped"], "read_error": requests_error}
         result.update({"roles": roles, "sampled_roles": sampled, "sample_rate": sample_rate,
                        "reviewer": reviewer, "since_hours": args.since_hours})

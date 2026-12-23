@@ -174,16 +174,11 @@ C10.5. POST-INIT ASPIRATION VERIFICATION (rb-797 silent-skip detector).
    non-bootstrap aspiration. This catches the pattern-skip failure mode
    after the fact and gives the agent a chance to re-invoke before C11.
 
-   Bash: MIND_AGENT=<agent-name> bash core/scripts/aspirations-read.sh --source agent --active-compact 2>/dev/null \
-     | py -3 -c "import json,sys; d=json.load(sys.stdin); asps=d if isinstance(d,list) else d.get('aspirations',[]); nonboot=[a for a in asps if a.get('id') not in ('asp-001','asp-003')]; print('NONBOOT='+str(len(nonboot)))"
-
-   IF user provided aspiration text in C3 AND NONBOOT == 0:
-       Output (LOUD): "▸ ⚠ POST-INIT WARNING: User provided aspiration text in C3 but agent has 0 non-bootstrap aspirations. C9 (/create-aspiration from-user) likely silent-skipped — rb-797 failure mode. RE-INVOKE /create-aspiration from-user explicitly with the extracted text NOW before C11."
-       Bash: source core/scripts/_paths.sh && mkdir -p "$WORLD_DIR/audit-reports" && printf '{"agent":"%s","detected_at":"%s","c3_extracted":true,"nonboot_count":0,"reason":"rb-797 silent-skip"}\n' "<agent-name>" "$(date +%Y-%m-%dT%H:%M:%S)" >> "$WORLD_DIR/audit-reports/start-c9-skip-detections.jsonl"
-   ELIF user provided aspiration text in C3 AND NONBOOT >= 1:
-       Output: "Post-init verification: $NONBOOT non-bootstrap aspiration(s) present — C9 landed user aspirations correctly."
-   ELSE:
-       Output: "Post-init verification: no user aspiration text extracted in C3, no verification needed."
+   Bash: bash core/scripts/start-c9-verify.sh --agent <agent-name> --c3-extracted <yes|no> --mode assistant
+   Print its one line. Exit 3 = silent skip detected (row logged to
+   world/audit-reports/start-c9-skip-detections.jsonl): re-invoke
+   `/create-aspiration from-user` with the extracted text NOW. Exit 2 = the
+   read failed: say so, the count is unknown.
 
 C11. Output: "Agent initialized in assistant mode. I'll learn when you teach me — give me directives like 'learn about X' or 'remember that Y'."
 
@@ -455,16 +450,11 @@ C9.3. POST-INIT ASPIRATION VERIFICATION (rb-797 silent-skip detector).
    re-invoked while state is still IDLE (interruptible — user can reply)
    instead of after RUNNING (where the stop hook forces the loop).
 
-   Bash: MIND_AGENT=<agent-name> bash core/scripts/aspirations-read.sh --source agent --active-compact 2>/dev/null \
-     | py -3 -c "import json,sys; d=json.load(sys.stdin); asps=d if isinstance(d,list) else d.get('aspirations',[]); nonboot=[a for a in asps if a.get('id') not in ('asp-001','asp-003')]; print('NONBOOT='+str(len(nonboot)))"
-
-   IF user provided aspiration text in C3 AND NONBOOT == 0:
-       Output (LOUD): "▸ ⚠ POST-INIT WARNING: User provided aspiration text in C3 but agent has 0 non-bootstrap aspirations. C9 (/create-aspiration from-user) likely silent-skipped — rb-797 failure mode. RE-INVOKE /create-aspiration from-user explicitly with the extracted text NOW before the C9.9 runner claim."
-       Bash: source core/scripts/_paths.sh && mkdir -p "$WORLD_DIR/audit-reports" && printf '{"agent":"%s","detected_at":"%s","c3_extracted":true,"nonboot_count":0,"reason":"rb-797 silent-skip","mode":"autonomous"}\n' "<agent-name>" "$(date +%Y-%m-%dT%H:%M:%S)" >> "$WORLD_DIR/audit-reports/start-c9-skip-detections.jsonl"
-   ELIF user provided aspiration text in C3 AND NONBOOT >= 1:
-       Output: "Post-init verification: $NONBOOT non-bootstrap aspiration(s) present — C9 landed user aspirations correctly."
-   ELSE:
-       Output: "Post-init verification: no user aspiration text extracted in C3, no verification needed."
+   Bash: bash core/scripts/start-c9-verify.sh --agent <agent-name> --c3-extracted <yes|no> --mode autonomous
+   Print its one line. Exit 3 = silent skip detected (row logged to
+   world/audit-reports/start-c9-skip-detections.jsonl): re-invoke
+   `/create-aspiration from-user` with the extracted text NOW. Exit 2 = the
+   read failed: say so, the count is unknown.
 
 C9.9. RUNNER CLAIM — the agent-state RUNNING flip (Fix 2 critical section).
 

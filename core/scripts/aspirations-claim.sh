@@ -43,6 +43,7 @@ OVERRIDE_LANE_PIN=""
 VERDICT_FILE=""
 START=""
 ALLOW_EARLY=""
+ALLOW_DEFERRED=""
 OVERRIDE_LANE_TRACE=""
 # (PASSTHROUGH array removed : it was written in three places and read
 # in none — a vestigial leftover of the pre-daemon cutover. Its only live effect
@@ -60,6 +61,13 @@ while [[ $# -gt 0 ]]; do
             # claim on a recurring goal whose interval has not elapsed; the VALUE
             # is the stated reason and lands in the claim's history summary.
             ALLOW_EARLY="${2-}"
+            shift $(( $# >= 2 ? 2 : 1 ));;
+        --allow-deferred)
+            # Deferred/precondition override (). The daemon refuses a
+            # claim while the goal's stored defer/precondition gate still holds
+            # (defer_or_precondition_unmet); the VALUE is the reducer's stated
+            # reason and lands in the claim's history summary.
+            ALLOW_DEFERRED="${2-}"
             shift $(( $# >= 2 ? 2 : 1 ));;
         --override-lane-pin)
             # Lane-pin gate escape hatch (). FORWARDED to the daemon,
@@ -156,7 +164,7 @@ while [[ $# -gt 0 ]]; do
             # core/config, and world/scripts — no caller passes any flag but
             # --source and --deviation.
             echo "Error: unrecognized flag '$1'." >&2
-            echo "  Accepted: --deviation <code> | --cross-lane <reason> | --source <world|agent> | --goal[-id] <id> | --override-lane-pin <reason> | --allow-early <reason> | --override-lane-trace <reason> | --verdict-file <path> | --start" >&2
+            echo "  Accepted: --deviation <code> | --cross-lane <reason> | --source <world|agent> | --goal[-id] <id> | --override-lane-pin <reason> | --allow-early <reason> | --allow-deferred <reason> | --override-lane-trace <reason> | --verdict-file <path> | --start" >&2
             echo "  Usage: aspirations-claim.sh <goal-id> [<agent-name>] [--deviation <code>]" >&2
             exit 1;;
         *)
@@ -793,6 +801,7 @@ try:
         print('[aspirations-claim] PUT BACK %d%s TIME(S) (g-374-85, guard-6100): %s | %d agent(s), %d box(es). Newest: %s@%s kind=%s%s: %s'
               % (n, '+' if n >= 20 else '', mix, len(set(str(e.get('agent')) for e in rn)), len(set(str(e.get('box')) for e in rn)),
                  last.get('agent') or '?', last.get('box') or '?', last.get('kind') or 'untyped', ago, why or '(no reason recorded)'), file=sys.stderr)
+        print('    Each entry in release_negatives is what an earlier Body read when it let go, not a rule: re-derive a reason before you act on it (g-378-18833).', file=sys.stderr)
         if n >= 3:
             print('    A count of 3 or more is a diagnosis, not a verdict (rb-11593): name the surface its outcomes are measured on and whether your lane reaches it, before spending a pass.', file=sys.stderr)
 except Exception:
@@ -876,6 +885,9 @@ fi
 if [ -n "${ALLOW_EARLY:-}" ]; then
     QUERY="${QUERY}&allow_early=$(rt_url_encode "${ALLOW_EARLY}")"
 fi
+if [ -n "${ALLOW_DEFERRED:-}" ]; then
+    QUERY="${QUERY}&allow_deferred=$(rt_url_encode "${ALLOW_DEFERRED}")"
+fi
 # : forward the queue selector. Omitted when empty so the endpoint's
 # "world" default applies and no existing caller changes behavior. Sending
 # `&source=world` explicitly would also be harmless, but omitting keeps the
@@ -910,7 +922,46 @@ fi
 _CLAIM_HELD_ERR=""
 if [ -n "${BODY_WM_PATH:-}" ]; then
     _claim_pre_pull="$(rt_on_disk_sha 2>/dev/null)" || _claim_pre_pull=""
-    _CLAIM_HELD_ERR="$(bash "$CORE_ROOT/scripts/iteration-push.sh" --no-push 2>&1)" || true
+    # BOUNDED, NEVER KILLED (). A pull can outlive claim-top's 600 s cap
+    # (983 s measured on one box), and killing git part-way through a merge can
+    # leave a half-written tree. So the pull runs detached, writing to files in
+    # the git dir, and the claim waits CLAIM_PULL_WAIT_S for it. Still running
+    # then: the claim is refused, the pull goes on, and the next claim waits on
+    # that pull instead of starting a second one (one that finished up to 30 min
+    # ago counts as that claim's pull). One running over an hour is not waited
+    # for: the claim goes ahead and says so.
+    _claim_pull="$(git -C "$CORE_ROOT" rev-parse --absolute-git-dir 2>/dev/null || printf '%s' "$CORE_ROOT")/claim-pull"
+    _claim_now="$(date +%s)" _claim_pid="" _claim_since=0 _claim_sha="" _claim_do=start
+    if [ -f "$_claim_pull.pid" ]; then
+        read -r _claim_pid _claim_since _claim_sha <"$_claim_pull.pid" || true
+    fi
+    if [ -n "$_claim_pid" ] && [ -f "$_claim_pull.rc" ]; then
+        if [ $((_claim_now - $(date -r "$_claim_pull.rc" +%s))) -lt 1800 ]; then _claim_do=wait; fi
+    elif [ -n "$_claim_pid" ] && kill -0 "$_claim_pid" 2>/dev/null; then
+        _claim_do=wait
+        if [ $((_claim_now - _claim_since)) -ge 3600 ]; then _claim_do=skip; fi
+    fi
+    if [ "$_claim_do" = start ]; then
+        rm -f "$_claim_pull.pid" "$_claim_pull.log" "$_claim_pull.rc"
+        (trap '' HUP; set +e; bash "$CORE_ROOT/scripts/iteration-push.sh" --no-push; echo "$?" >"$_claim_pull.rc") >"$_claim_pull.log" 2>&1 </dev/null &
+        _claim_pid=$! _claim_since=$_claim_now _claim_sha="$_claim_pre_pull" _claim_do=wait
+        echo "$_claim_pid $_claim_since $_claim_sha" >"$_claim_pull.pid"
+    fi
+    if [ "$_claim_do" = wait ]; then
+        _claim_t0=$SECONDS
+        while [ ! -f "$_claim_pull.rc" ] && kill -0 "$_claim_pid" 2>/dev/null; do
+            if [ $((SECONDS - _claim_t0)) -ge "${CLAIM_PULL_WAIT_S:-300}" ]; then
+                echo "{\"error\": \"claim_pull_running\", \"detail\": \"the pre-claim pull is still running after $((_claim_now - _claim_since + SECONDS - _claim_t0))s (pid $_claim_pid, output $_claim_pull.log); nothing was claimed and the pull was not stopped. Claim again: that claim waits on this pull.\"}" >&2
+                exit 1
+            fi
+            sleep 0.2
+        done
+        _CLAIM_HELD_ERR="$(cat "$_claim_pull.log" 2>/dev/null)" || _CLAIM_HELD_ERR=""
+        _claim_pre_pull="${_claim_sha:-$_claim_pre_pull}"
+        rm -f "$_claim_pull.pid" "$_claim_pull.log" "$_claim_pull.rc"
+    else
+        _CLAIM_HELD_ERR="[aspirations-claim] a pre-claim pull has run over an hour (pid $_claim_pid, output $_claim_pull.log); claiming without waiting for it"
+    fi
     # WAIT OUT THE RESTART THE PULL STARTED. A pull that merges daemon code has the
     # post-merge hook restart the daemon in the background, and a claim POSTed into that
     # restart's drain gets an empty reply that rt_call never sends again (WRITE OUTCOME
@@ -1024,7 +1075,17 @@ _claim_role_line() {
     word="$(printf '%s' "$1" | $(rt_python_launcher) "$CORE_ROOT/scripts/worker_execute.py" \
         claim-role-recheck --claim-file - 2>/dev/null)" || true
     [ "$word" = "undetermined" ] || return 0
-    echo "[aspirations-claim] ROLE: the role check cannot judge this goal, so the call is yours, and it is a worker's goal unless doing it needs one of: encoding to the tree, reasoning bank or guardrails; resolving a hypothesis; draining a capture lane; consuming worker refs; pushing main; writing the agent-wide working-memory.yaml. Nothing else is a role reason: not a missing skill, executable_by_role or one-unit line, not a review, merge or wait, not another lane's name. If it cannot run now, release it with --reason-kind not-due or other, never role. (g-115-15118)" >&2
+    echo "[aspirations-claim] ROLE: the role check cannot judge this goal, so the call is yours, and it is a worker's goal unless doing it needs one of: encoding to the tree, reasoning bank or guardrails (store-write); resolving a hypothesis (hypothesis); draining a capture lane (capture-drain); consuming worker refs (worker-refs); pushing this Mind repository's own main (push-main); writing the agent-wide working-memory.yaml (agent-memory). Then release it with --reason-kind role --role-act <the word in brackets>; a role release that names none is recorded as other. Nothing else is a role reason: not a missing skill, executable_by_role or one-unit line, not a review, merge or wait, not another lane's name. If it cannot run now, release it with --reason-kind not-due or other, never role. (g-115-15118, g-378-18833)" >&2
+}
+
+# _claim_slot_line <response> (): a goal whose text reads as an order to write
+# another Body's worker-ref slot gets one warning on stderr, early, so a cut output still
+# shows it. Measured once: a Body pushed onto a live peer's slot and wedged that peer.
+# Advisory and fail-open: the goal may be sound work with one bad sentence.
+_claim_slot_line() {
+    [ -f "$CORE_ROOT/scripts/slot_write_directive.py" ] || return 0
+    # shellcheck disable=SC2086  # rt_python_launcher is intentionally word-split
+    printf '%s' "$1" | $(rt_python_launcher) "$CORE_ROOT/scripts/slot_write_directive.py" claim --claim-file - || true
 }
 
 # _claim_emit <response> <captured effects output>: both success paths write
@@ -1035,6 +1096,7 @@ _claim_emit() {
         _claim_verdict_line "$1" || true
         _claim_role_line "$1" || true
     fi
+    _claim_slot_line "$1" || true
     _claim_flush_held || true
     # shellcheck disable=SC2086
     printf '%s' "$1" | CLAIM_START_REQUESTED="${START:-}" $(rt_python_launcher) -c "

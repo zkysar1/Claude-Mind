@@ -1,9 +1,10 @@
 # Directive honor — who a directive is DIRECTED AT
 
 WHY-narrative behind the `directed at this agent` predicate in
-`.claude/skills/aspirations-select/SKILL.md` Phase 2.07 and
-`core/scripts/goal-selector.py` `emit_directive_honor_banner`. The normative
-three-step predicate lives at those two sites plus `guard-1310`
+`core/scripts/goal-selector.py` `directive_directed_at`, which both
+`emit_directive_honor_banner` and `directive-scan.py honor` (the honor set
+`aspirations-select` Phase 2.07 reads) call. The normative three-step
+predicate lives in that one function plus `guard-1310`
 (`trigger_condition` + `action_hint`); this file carries only the reasoning.
 Canonical implementation of the tag comparison itself:
 `peer_surface.routing_tag_targets_agent` — import it, never re-derive it.

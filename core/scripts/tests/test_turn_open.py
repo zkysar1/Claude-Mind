@@ -2,10 +2,11 @@
 
 Pins the open-merge-TURN recogniser SSOT that goal-selector._open_turn_goal_ids,
 worker_execute._open_turn_allow_early_reason, and the daemon claim endpoint
-(aspirations_write.py) now share. Before this module every consumer re-derived
-"is a TURN open for goal X?" inline and they could drift; the measured defect was
-a merge TURN (PR 1470, handoff-watch cause 'open') that lapsed unstarted because
-the daemon still refused the open-turn claim the selector had surfaced.
+(aspirations_write.py) now share (g-370-12354). Before this module every consumer
+re-derived "is a TURN open for goal X?" inline and they could drift; the measured
+defect was a merge TURN (PR 1470, handoff-watch cause 'open') that lapsed
+unstarted because the daemon still refused the open-turn claim the selector had
+surfaced.
 
 Contracts pinned:
   * parse_open_turns: an open unstarted TURN is recognised; a TURN with a
@@ -20,8 +21,9 @@ Contracts pinned:
   * The daemon claim endpoint imports the SSOT (not a re-derivation) and wires
     the admission so an open turn admits a not-yet-due recurring goal.
 
-Pattern mirrors test_goal_selector_open_turn_floor.py: pure in-memory rows, no
-subprocess, no daemon, no live board. The board-read path uses a tmp_path.
+Pattern mirrors test_goal_selector_open_turn_floor.py (g-370-12303): pure
+in-memory rows, no subprocess, no daemon, no live board. The board-read path
+uses a tmp_path.
 """
 from __future__ import annotations
 
@@ -77,12 +79,14 @@ def test_an_open_unstarted_turn_is_recognised():
 
 
 def test_a_started_turn_is_not_open():
-    """A TURN with a `TURN STARTED` reply (by reply_to id) is taken, not open."""
+    """A TURN with a `TURN STARTED` reply (by reply_to id) is taken, not open.
+    Fixture text mirrors the measured PR 1470 miss (g-370-12354, handoff-watch
+    cause 'open')."""
     turn = _turn_post(pid="msg-turn-1")
     started = {
         "id": "msg-started",
         "type": "turn-started",
-        "text": f"TURN STARTED: landing Vinheim-Web-App PR 1470 ({GID})",
+        "text": f"TURN STARTED: landing Vinheim-Web-App PR 1470 ({GID})",  # PR 1470 (), handoff-watch cause 'open'
         "reply_to": "msg-turn-1",
         "timestamp": _iso(-2),
         "tags": ["dev-plane-order", "turn-open", "pr-1470", GID, f"target:{GID}"],
@@ -260,3 +264,66 @@ def test_daemon_endpoint_records_open_turn_admission():
         "daemon endpoint does not track the open-turn admission flag")
     assert "open-turn" in src, (
         "daemon claim summary does not record the open-turn admission reason")
+
+
+# ── : plane-qualified targets (multi-char suffix) ─────────────────
+#
+# Measured 2026-12-20: PR 1487's TURN (alpha-143, opened 01:48Z, lapsed 02:18Z,
+# handoff-watch cause 'open') carried `target:-widget`. The recogniser's
+# _GID_RE admitted only a SINGLE-letter suffix (`(?:-[a-z])?`), so the target
+# resolved to no goal, the goal never entered open_turn_ids, and BOTH the open-turn
+# floor () and the precondition bypass ( — closed 4 days
+# earlier, "its fix did not hold") missed it. Every consumer tests membership
+# against the goal ids the store holds, and a suffixed goal (-a) is a
+# real id too, so every resolution emits the suffixed token AND its g-<asp>-<n>
+# prefix: whichever id the store holds matches.
+
+def test_a_plane_qualified_target_resolves_to_its_base_goal():
+    """target:-widget names goal : the open TURN is open for
+    the BASE id (what the store holds) as well as the suffixed token."""
+    post = _turn_post(gid="g-374-2573-widget", pid="msg-turn-widget")
+    result = parse_open_turns([post], now=datetime.now())
+    gids = {gid for gid, _ in result}
+    assert "g-374-2573" in gids, f"base goal not resolved from suffixed target: {gids}"
+    assert "g-374-2573-widget" in gids, f"suffixed token lost: {gids}"
+
+
+def test_open_turn_goal_ids_includes_the_base_for_a_suffixed_target():
+    posts = [_turn_post(gid="g-374-2573-widget", pid="msg-turn-widget")]
+    gids = open_turn_goal_ids(posts, now=datetime.now())
+    assert "g-374-2573" in gids
+    assert "g-374-2573-widget" in gids
+
+
+def test_a_real_suffixed_goal_keeps_its_own_id():
+    """A suffixed goal (-a is live in the store) is recognised under
+    its OWN id — the base emission must not drop it."""
+    posts = [_turn_post(gid="g-370-12419-a", pid="msg-turn-suf")]
+    gids = open_turn_goal_ids(posts, now=datetime.now())
+    assert "g-370-12419-a" in gids
+
+
+def test_a_started_reply_with_a_suffixed_target_closes_the_base_turn():
+    """A TURN STARTED whose target tag is plane-qualified closes the BASE goal's
+    turn too (g-370-12306 text/tag resolution must not drift on the suffix)."""
+    turn = _turn_post(gid="g-374-2573-widget", pid="msg-turn-widget")
+    started = {
+        "id": "msg-started-widget",
+        "type": "turn-started",
+        "text": "TURN STARTED: landing Acme-Environment-Server PR 1487",
+        "reply_to": "some-other-post",          # NOT the turn's id: the tags must answer
+        "timestamp": _iso(-2),
+        "tags": ["dev-plane-order", "turn-open", "pr-1487",
+                 "target:g-374-2573-widget"],
+    }
+    result = parse_open_turns([turn, started], now=datetime.now())
+    assert result == [], f"started turn still recognised as open: {result}"
+
+
+def test_goal_has_open_turn_admits_the_base_id_of_a_suffixed_turn(tmp_path):
+    """The daemon claim gate (goal_has_open_turn) admits the BASE goal when the
+    board's open TURN targets its plane-qualified id — the miss PR 1487 filed."""
+    world = tmp_path / "world"
+    _write_board(world, [_turn_post(gid="g-374-2573-widget", pid="msg-turn-widget")])
+    assert goal_has_open_turn("g-374-2573", world, now=datetime.now()) is True
+    assert goal_has_open_turn("g-374-2573-widget", world, now=datetime.now()) is True

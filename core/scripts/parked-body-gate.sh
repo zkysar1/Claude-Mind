@@ -3,7 +3,7 @@
 # Entry sentinel for hook-fire-audit () — FIRST executable line,
 # bash-builtin only, fail-open. mtime of core/logs/hook-fires/parked-body-gate
 # = last fire of this hook.
-{ _HF_DIR="${BASH_SOURCE[0]%/*}/../.." ; mkdir -p "$_HF_DIR/core/logs/hook-fires" 2>/dev/null && : > "$_HF_DIR/core/logs/hook-fires/parked-body-gate" 2>/dev/null ; unset _HF_DIR ; } 2>/dev/null || true
+{ _HF_DIR="${BASH_SOURCE[0]%/*}/../.." ; [[ -n ${PYTEST_CURRENT_TEST-} ]] || { mkdir -p "$_HF_DIR/core/logs/hook-fires" 2>/dev/null && : > "$_HF_DIR/core/logs/hook-fires/parked-body-gate" 2>/dev/null ; } ; unset _HF_DIR ; } 2>/dev/null || true
 # Launch ledger (): the UserPromptSubmit firing is the `stamp` call. A bare call is a dispatcher child, which the dispatcher's ledger counts.
 { [[ ${1-} == stamp ]] && source "${BASH_SOURCE[0]%/*}/_hook_launch_count.sh" && hook_launch_count UserPromptSubmit parked-body-gate; } 2>/dev/null || true
 
@@ -119,9 +119,11 @@ SCRIPT_PATH="$PROJECT_ROOT/core/scripts/parked-body-gate.py"
 # silent-zero-gate.sh, ): a module-load failure would otherwise fail
 # open silently. A non-empty core/logs/hook-fires/parked-body-gate.err marks a
 # broken gate.
+_HF_ERR="$PROJECT_ROOT/core/logs/hook-fires/parked-body-gate.err"
+[[ -z ${PYTEST_CURRENT_TEST-} ]] || _HF_ERR=/dev/null  # a test run is not a fire: no breakage log ()
 if [ -n "$_PBG_READ" ]; then
-    python3 "$SCRIPT_PATH" "$@" <<<"$_PBG_PAYLOAD" 2>>"$PROJECT_ROOT/core/logs/hook-fires/parked-body-gate.err"
+    python3 "$SCRIPT_PATH" "$@" <<<"$_PBG_PAYLOAD" 2>>"$_HF_ERR"
 else
-    python3 "$SCRIPT_PATH" "$@" 2>>"$PROJECT_ROOT/core/logs/hook-fires/parked-body-gate.err"
+    python3 "$SCRIPT_PATH" "$@" 2>>"$_HF_ERR"
 fi
 exit 0

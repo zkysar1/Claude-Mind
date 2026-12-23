@@ -243,7 +243,7 @@ def test_lift_for_future_marker_does_not_shadow_valid_markers():
 
 
 def test_word_first_recheck_line_is_parsed_and_sentinel_is_inert():
-    """: the documented call shape (aspirations-precheck-digest.md)
+    """: the documented call shape (aspirations-precheck-digest-2.md)
     is '<lane> re-fired [recheck:<agent> <date>]: ...' — the text OPENS WITH A
     WORD, never the marker, because goal-field-append refuses a value starting
     with '[' (guard-6075 cause A). RECHECK_LINE_RE is unanchored (finditer), so

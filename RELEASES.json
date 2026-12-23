@@ -1,5 +1,27 @@
 [
   {
+    "version": "2.12.143",
+    "previous_version": "2.12.142",
+    "date": "2026-12-23",
+    "breaking": false,
+    "cross_world": false,
+    "summary": "Everything of v2.12.142, which was tagged and never went to the staging repository, and five commits on top: calls that could only fail are repaired. A goal and the alert check's target are read from the queue that holds them; the script for credential goals refuses, before any call, an id that no goal can be filed under; the experience gate's line asks for a goal's records and no longer for a guessed id; a new path under the tree's root is answered. 12 files, 152 lines added, 22 removed. Tests for these commits: 54 test files, 1,748 tests, 0 red. The large runs are those of v2.12.142: deployment-shaped run CONTROL 4/4 seeded probes red in each of 11 legs, 68,102 tests, 240 red in 70 files, no open product fault. Cut at the tested commit; what landed on main after it rides the next release.",
+    "upgrade_recipe": null,
+    "rollback_recipe": null,
+    "min_source": null
+  },
+  {
+    "version": "2.12.142",
+    "previous_version": "2.12.141",
+    "date": "2026-12-23",
+    "breaking": false,
+    "cross_world": false,
+    "summary": "First-run repairs: eight fixes so that a new Mind works on the goal it was given, and a ninth for a Mind whose body speaks for a whole environment: it is asked only for what it can do. Three scripts and two test files that the export had turned into invalid Python work again. Neutral sample names in the tests. A write gate that refuses an edit which leaves a settings file unreadable. Cut at the tested commit; what landed on main after it rides the next release. 2,132 framework files in 6,225 commits since v2.12.141. Deployment-shaped run two commits before this one: CONTROL 4/4 seeded probes red in each of 11 legs; 68,102 tests, 240 red in 70 files, 853 skipped, 31 more files skipped whole; of 87 files that pytest does not collect, 80 pass, 6 are red, 1 is skipped. The red files alone: 226 red here, 204 at v2.12.141, 24 of them new by name: 13 in seven new test files, 2 renamed tests that were red before, 2 for one script without its Windows path line, 7 that need the source's own data or a faster box. Two real faults were found and are repaired here: the commit tool ended with an error when no agent name was set, and five Python files did not compile after the export. For the two commits after that run: ten test files that cover the first, 1,555 tests, 0 red; eight that cover the second, 218 tests, 0 red; and each of the 4,389 Python files of the seed built from this commit compiles.",
+    "upgrade_recipe": null,
+    "rollback_recipe": null,
+    "min_source": null
+  },
+  {
     "version": "2.12.141",
     "previous_version": "2.12.140",
     "date": "2026-12-18",

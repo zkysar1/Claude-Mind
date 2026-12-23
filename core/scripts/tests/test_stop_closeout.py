@@ -827,6 +827,11 @@ def test_a_chat_stop_in_a_linked_worktree_commits_the_sessions_edit(sc, repos, m
             monkeypatch.delenv(k)
     commit(work, ".gitignore", "__pycache__/\n.env\n**/session/\n")   # as the real repo
     commit(work, "a.md", "base\n")
+    # The fleet repos carry a repo-local git identity and a box may have none globally
+    # (bravo's box, 2026-12-19): without one the real iteration-commit.sh below cannot
+    # commit ("unable to auto-detect email address"). The linked worktree shares it.
+    g(work, "config", "user.name", "t")
+    g(work, "config", "user.email", "t@example.invalid")
     wt = work.parent / "wt"
     g(work, "worktree", "add", "-q", "-b", "feat/wt", str(wt))
     assert (wt / ".git").is_file()
@@ -1018,14 +1023,20 @@ def test_session_evidence_reads_what_the_session_sent_and_committed(sc, tmp_path
         {"type": "custom-title", "title": "no time on this row"},
         {"type": "user", "timestamp": "2026-12-16T10:00:00.123Z", "message": {"content": "hi"}},
         {"type": "assistant", "timestamp": "2026-12-16T10:01:00.000Z", "message": {"content": [
-            {"type": "tool_use", "name": "Bash",
-             "input": {"command": "git switch -c fix/mine && git push origin fix/mine",
+            {"type": "tool_use", "id": "toolu_a", "name": "Bash",
+             "input": {"command": "git switch -c fix/mine && git commit -qF m && "
+                                  "git push origin fix/mine",
                        "content": "x = 1\nprint('hello')",
                        "message": "fix\n\nClaude-Session: https://example.invalid/code/session_01AB\n"}}]}},
         {"type": "user", "message": {"content": [
-            {"type": "tool_result", "content": "[fix/mine 1a2b3c4] a fix\n 1 file changed"}]}},
+            {"type": "tool_result", "tool_use_id": "toolu_a",
+             "content": "[fix/mine 1a2b3c4] a fix\n 1 file changed"}]}},
+        {"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "toolu_b", "name": "Bash",
+             "input": {"command": "bash core/scripts/iteration-commit.sh g-1-01"}}]}},
         {"type": "user", "message": {"content": [
-            {"type": "tool_result", "content": json.dumps({"commit_sha": "abcdef1234"})}]}},
+            {"type": "tool_result", "tool_use_id": "toolu_b",
+             "content": [{"type": "text", "text": json.dumps({"commit_sha": "abcdef1234"})}]}]}},
     ]
     home = tmp_path / "projects"
     (home / "C--some-project").mkdir(parents=True)
@@ -1177,12 +1188,13 @@ def test_a_review_asked_on_a_checkout_behind_main_says_so_and_marks_what_differs
     assert out["behind"] == 2 and out["differ"] == ["core/scripts/moved.py"]
     res = {"agent": "bravo", "path": "chat", "dry_run": False, "needs": [], "notes": [],
            "verdict": "RUN AGAIN", "round": 1, "max_rounds": 3, "todo": [], "cut": 0,
-           "save": {"commit_rc": 0}, "review": out}
+           "save": {"commit_rc": 0}, "review": out, "review_skipped": out["pending"]}
     text = sc.render(res)
-    assert "     core/scripts/moved.py*, core/scripts/same.py" in text
+    assert "this session changed: core/scripts/moved.py*, core/scripts/same.py" in text
     assert "This checkout is 2 commit(s) behind origin/main; the files marked * differ " in text
-    # The last round says it to the user the same way.
-    text = sc.render(dict(res, verdict="DONE", review_skipped=out["pending"]))
+    assert "YOURS TO FINISH" not in text               # a line in the block, never an item
+    # The last round says it the same way.
+    text = sc.render(dict(res, verdict="DONE"))
     assert "this session changed: core/scripts/moved.py*, core/scripts/same.py" in text
     assert "This checkout is 2 commit(s) behind origin/main" in text
     # A push that took the only-session route lands this session's change on origin as another
@@ -1520,7 +1532,7 @@ def test_what_is_kept_is_itemized_by_reason_and_a_cut_waits_for_the_next_round(
     assert close2(sc, work, tmp_path / "w.jsonl", path="worker")["verdict"] == "RUN AGAIN"
 
 
-# ── the review a stop owes: the session's own code, as it now stands ─────────
+# ── the review a stop lists and never waits for: the session's own code ──────
 
 def test_only_real_code_counts_as_code_to_review(sc):
     yes = ["core/scripts/stop-closeout.py", "core/scripts/gates/x.sh", "mind_api/src/a/b.py",
@@ -1571,7 +1583,7 @@ def test_the_review_asks_only_for_this_sessions_code_nobody_reviewed_as_it_stand
     assert blind["pending"] == [] and "unreadable" in blind["note"]
 
 
-def test_a_review_still_owed_goes_round_again_then_is_said_plainly_not_to_the_user(
+def test_a_review_not_run_never_holds_the_stop_open_and_is_said_in_one_plain_line(
         sc, repos, monkeypatch, tmp_path):
     _, work = repos
     quiet_lanes(sc, monkeypatch)
@@ -1581,19 +1593,27 @@ def test_a_review_still_owed_goes_round_again_then_is_said_plainly_not_to_the_us
                         {"pending": ["core/scripts/x.py"], "asked": {"core/scripts/x.py": "s1"},
                          "mark": "2026-12-16T08:00:00", "done": ["core/scripts/w.py"]})
     ledger = tmp_path / "ledger.jsonl"
+    line = "Review:  optional, not run for 1 code file(s) this session changed: core/scripts/x.py"
+    # The review is optional (owner, 2026-12-17): with nothing else open, round 1 is the last.
+    only = close2(sc, work, tmp_path / "only.jsonl")
+    text = sc.render(only)
+    assert only["verdict"] == "DONE" and only["round"] == 1 and only["needs"] == []
+    assert line in text and "RUN AGAIN" not in text and "YOURS TO FINISH" not in text
+    assert "fresh-eyes-code" not in text
+    assert text.splitlines()[2] == "NEEDED BY USER BEFORE STOPPING: nothing"
+    # Beside work of the session's own it is still that one line, never a lettered item.
+    monkeypatch.setattr(sc, "lane_branches", lambda *a, **k: {"left": 1, "items": [dict(MINE)]})
     r1 = close2(sc, work, ledger)
     text = sc.render(r1)
     assert r1["verdict"] == "RUN AGAIN" and text.splitlines()[-1] == "RUN AGAIN"
-    assert "  a. review: 1 code file(s) this session changed" in text
-    assert "core/scripts/x.py" in text and "fresh-eyes-code" in text
+    assert "YOURS TO FINISH BEFORE THE STOP ENDS (1)" in text and "  a. branch fix/mine" in text
+    assert line in text and "review:" not in text and "fresh-eyes-code" not in text
     last = close2(sc, work, ledger, final=True)
-    text = sc.render(last)
-    assert last["verdict"] == "DONE" and last["needs"] == []
-    assert "Review:  SKIPPED for 1 code file(s) this session changed: core/scripts/x.py" in text
-    assert text.splitlines()[2] == "NEEDED BY USER BEFORE STOPPING: nothing"
-    assert seen[0] == ({}, "", [])
-    # The next round is told what was asked, the mark it was asked at, and what was reviewed.
-    assert seen[1] == ({"core/scripts/x.py": "s1"}, "2026-12-16T08:00:00", ["core/scripts/w.py"])
+    assert last["verdict"] == "DONE" and line in sc.render(last)
+    assert len(last["needs"]) == 1 and "fix/mine" in last["needs"][0]
+    assert seen[0] == ({}, "", []) and seen[1] == ({}, "", [])
+    # The next round is told what was listed, the mark it was listed at, and what was reviewed.
+    assert seen[2] == ({"core/scripts/x.py": "s1"}, "2026-12-16T08:00:00", ["core/scripts/w.py"])
     # Only a chat stop reviews. A Mind with no remote goes round like any other (2026-12-17).
     assert "review" not in close2(sc, work, ledger, path="runner")
     monkeypatch.setattr(sc, "lane_refs",
@@ -2424,6 +2444,41 @@ def test_a_sessions_own_unpublished_commits_are_the_ones_it_reported_or_signed(s
     assert sc._own_unpublished(work, ev) == []    # origin holds them now
     g(work, "remote", "remove", "origin")
     assert sc._own_unpublished(work, ev) == []    # no remote: nothing is unpublished
+
+
+def _record(tmp_path, calls):
+    """A session record of (id, command, output) Bash calls, written as the harness writes it."""
+    rows = [{"type": "user", "timestamp": "2026-12-16T10:00:00.000Z", "message": {"content": "hi"}}]
+    for cid, cmd, out in calls:
+        rows.append({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": cid, "name": "Bash", "input": {"command": cmd}}]}})
+        rows.append({"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": cid, "content": out}]},
+            "toolUseResult": {"stdout": out}})
+    path = tmp_path / "rec.jsonl"
+    path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+    return path
+
+
+def test_a_commit_the_session_only_read_about_is_not_its_own(sc, repos, tmp_path):
+    """A chat stop pushed another session's unpublished commit because its sha was printed in
+    something this session only read (a log, a goal record, a ledger)."""
+    _, work = repos
+    start = time.time()
+    mine = commit(work, "mine.txt")
+    theirs = commit(work, "theirs.txt", msg="another session's commit")
+    goal = commit(work, "goal.txt", msg="another session's goal commit")
+    path = _record(tmp_path, [
+        ("toolu_1", "git add mine.txt && git commit -m 'add mine.txt'",
+         "[main %s] add mine.txt\n 1 file changed" % mine[:7]),
+        ("toolu_2", "git log --oneline -3 && git show --stat HEAD~1",
+         "[main %s] another session's commit" % theirs[:7]),
+        ("toolu_3", "bash core/scripts/aspirations-read.sh --goal g-1-01",
+         json.dumps({"id": "g-1-01", "commit_sha": goal[:12]})),
+    ])
+    ev = sc.session_evidence("abcd1234-0000", transcript=path)
+    assert ev["ok"] and ev["commits"] == [mine[:7]]
+    assert sc._own_unpublished(work, dict(ev, start=start)) == [mine]
 
 
 def test_a_chat_stop_names_every_commit_of_its_own_not_only_the_one_it_just_made(

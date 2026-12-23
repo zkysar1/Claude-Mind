@@ -1,6 +1,6 @@
 ---
 name: strategic-pulse
-description: Surface portfolio-shape patterns the user should consider acting on. Tail consolidation pressure, work-class skew, aged aspirations, all-blocked aspirations. Hybrid skill — user-invocable AND agent-callable. Auto-fires every 50 completed goals via aspirations-precheck cadence.
+description: Surface portfolio-shape patterns the user should consider acting on. Tail consolidation pressure, work-class skew, aged aspirations, all-blocked aspirations. Hybrid skill — user-invocable AND agent-callable. No cadence fires it; it runs when called.
 user-invocable: true
 minimum_mode: assistant
 companion_scripts:
@@ -31,8 +31,8 @@ Distinct from:
 - `/felt-sense-checkin` — autonomous structured 7-lane self-audit
 
 This skill is the **proactive** strategic surface: "if I were your
-strategist, here's what I'd flag." Auto-fires on cadence (every 50
-completed goals via aspirations-precheck) AND on user demand (`/strategic-pulse`).
+strategist, here's what I'd flag." It runs on demand (`/strategic-pulse`) or
+when an agent calls it; nothing fires it on a cadence.
 
 ## Detectors
 
@@ -79,7 +79,7 @@ Branch by invocation context:
 
   The detector renders a terminal-friendly block. Output it directly.
 
-**Agent-callable (auto-fire from precheck cadence):**
+**Agent-callable:**
 
   Compose an email body via `/notify-user`:
 
@@ -94,21 +94,12 @@ Branch by invocation context:
   matching skill is registered, fall back to a `participants: [agent, user]`
   goal via aspirations-add-goal.sh. Never block on notification failure.)
 
-## Phase 3: Cadence Tracking
+## No cadence
 
-When agent-invoked, increment `meta/strategic-pulse-runs.jsonl` with
-the timestamp + pattern count. The next aspirations-precheck cadence check
-reads the latest run timestamp to decide whether to re-fire.
-
-  Bash: append-only write to meta-log via:
-    `echo '{"ts":"<iso>","pattern_count":<N>}' >> $META_DIR/strategic-pulse-runs.jsonl`
-
-## Cadence Configuration
-
-Auto-fire trigger lives in `aspirations-precheck/SKILL.md` Phase 0.7
-(strategic-pulse cadence check) — fires every 50 goals_completed_this_session.
-Configurable via `core/config/aspirations.yaml § strategic_pulse.cadence_goals`
-(default 50).
+Nothing fires this skill on a schedule: aspirations-precheck has no strategic-pulse
+check, and no script read `meta/strategic-pulse-runs.jsonl` or the old
+`strategic_pulse` config block, so both are gone. Wire a cadence through a
+precheck lane if one is wanted.
 
 ## Return Protocol
 
@@ -120,7 +111,6 @@ mid-iteration.
 
 ## Chaining
 
-- **Calls**: `/notify-user` (when agent-invoked at cadence)
-- **Called by**: `/aspirations-precheck` (cadence check at 50 goals);
-  user-invocable as `/strategic-pulse`
-- **Modifies**: `meta/strategic-pulse-runs.jsonl` (append-only cadence log)
+- **Calls**: `/notify-user` (when agent-invoked)
+- **Called by**: user-invocable as `/strategic-pulse`, or any agent
+- **Modifies**: nothing

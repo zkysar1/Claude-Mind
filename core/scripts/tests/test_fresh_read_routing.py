@@ -139,6 +139,13 @@ def test_competence_counts_store_only_archived_completions(tree):
     assert _competence.count_agent_completions(world, agent, "zeta") == 2
 
 
+def test_competence_resolved_hypotheses_count_store_only_pipeline_archive(tree):
+    world, agent, install = tree
+    _stale_pipeline_archive(world, install, ["h-1"], ["h-1", "h-2"], stage="archived", outcome="CONFIRMED")
+    import _competence
+    assert _competence.count_resolved_hypotheses(world) == 2
+
+
 def test_aspiration_supply_load_existing_sees_store_only_archive(tree):
     world, agent, install = tree
     _stale_world_archive(world, install, _goal("g-2-01"))
@@ -236,7 +243,9 @@ def test_work_alignment_novelty_history_reads_store_only_archive(tree, monkeypat
     monkeypatch.setattr(mod, "ASP_PATH", world / "aspirations.jsonl")
     monkeypatch.setattr(mod, "ASP_ARCHIVE_PATH", arch)
     monkeypatch.setattr(mod, "compute_hours_since_novel", spy)
-    mod.cmd_check(argparse.Namespace(ranked_goals=None))
+    # check also reads both queues for sprint_scope; inject them so no daemon is reached.
+    mod.cmd_check(argparse.Namespace(ranked_goals=None, recurring=None),
+                  run=lambda cmd: (0, "[]", ""))
     assert "asp-2" in seen["ids"]
 
 

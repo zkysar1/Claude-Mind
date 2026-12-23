@@ -114,6 +114,7 @@ from gates.closure_evidence import (  # type: ignore  # the outcome-table gramma
     CARRIER_ID_RE,
     ROW_RE,
     _ends_row,
+    _row_lines,
     parse_rows,
 )
 
@@ -503,7 +504,10 @@ def _without_superseded_rows(text: str) -> str:
     outcome replaces; closure_evidence.parse_rows owns that grammar. Left in, a
     replaced NOT MET row still trips the deferral markers, so the in-place repair
     goal-schemas.md prescribes ended in a refusal and an --override-residual."""
-    replaced = {e["header"] for e in parse_rows(text)["superseded"]}
+    parsed = parse_rows(text)
+    # A header a standing row also carries stays: dropping by text would drop that row too.
+    replaced = ({e["header"] for e in parsed["superseded"]}
+                - {e["header"] for e in parsed["rows"] + parsed["malformed"]})
     if not replaced:
         return text
     kept: List[str] = []
@@ -659,7 +663,9 @@ def evaluate(goal_id: str,
         # scan and blocking on absence would refuse every legacy close.
         result["skipped_reason"] = "empty_outcome_note"
         return result
-    text = _without_superseded_rows(text)
+    # A row that stands in the middle of a line is a row too (), and the readers
+    # below find rows by line, so it starts one here.
+    text = _without_superseded_rows("\n".join(_row_lines(text)))
     has_table = bool(parse_rows(text)["rows"])
     # The markers are LOCATED on a copy whose quoted regions are blanked ().
     # Offsets are identical, and every other read of the note, the work-word check around

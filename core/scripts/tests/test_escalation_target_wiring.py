@@ -37,7 +37,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from _escalation_target import resolve, source_flag  # noqa: E402
+from _escalation_target import agent_home, resolve, source_flag  # noqa: E402
 
 # parents: [0]=tests [1]=scripts [2]=core [3]=REPO. parents[2] here made every
 # scan walk `<repo>/core/core/scripts`, which does not exist — so the offender
@@ -75,6 +75,10 @@ ALLOWLIST = {
     # DOC. This script IS the add-goal CLI; the literal is a usage example
     # inside its own --help heredoc, not a filing call.
     "core/scripts/aspirations-add-goal.sh": "doc: usage example in the --help heredoc",
+    # MINTED. The seed goal goes under the aspiration this script created one call earlier
+    # through aspirations-add.sh, whose queue is the world. A resolved source could name an
+    # agent queue that happens to hold the same id; test_followup_capture.py pins the pair.
+    "core/scripts/followup-capture.py": "the id was minted in the world queue by this script",
     # The four QUARANTINE entries that stood here (stall-goal-filer,
     # insight-trigger-gate, inactivity-detector, cargo-cult-detector) were
     # deleted 2026-09-07 when  wired all four through the resolver.
@@ -82,8 +86,8 @@ ALLOWLIST = {
     # site 5: its default now resolves in the TARGET world through
     # `escalation-target.sh --world-dir` (never this deployment's queue), so the
     # predicate guards that file too. Deleting entries is the point: the
-    # predicate tightens on its own, so this ALLOWLIST now holds only the one
-    # site that must NEVER be wired.
+    # predicate tightens on its own, so this ALLOWLIST now holds only the two
+    # sites that must NEVER be wired.
 }
 
 
@@ -380,6 +384,26 @@ def test_title_heuristic_prefers_world_over_agent_and_ignores_domain_titles(tmp_
     _write_queue(world / "aspirations.jsonl", ["asp-009"],
                  titles={"asp-009": "Ship the widget-service UI"})
     assert resolve(tmp_path / "core", world, agent)[0] == "asp-004"
+
+
+# --- One agent's own maintenance home (agent_home) ------------------------
+
+def test_agent_home_is_the_seeded_aspiration_and_never_a_shared_one(tmp_path):
+    _write_queue(tmp_path / "aspirations.jsonl", ["asp-001", "asp-115"])
+    assert agent_home(tmp_path) == "asp-001"
+
+
+def test_agent_home_follows_an_agent_that_retired_the_seed(tmp_path):
+    _write_queue(tmp_path / "aspirations.jsonl", ["asp-001", "asp-004", "asp-006"],
+                 titles={"asp-004": "Ship the widget", "asp-006": "Maintain Agent Health"},
+                 statuses={"asp-001": "retired"})
+    assert agent_home(tmp_path) == "asp-006"
+
+
+def test_agent_home_without_a_home_stays_the_seed_so_the_add_fails_loudly(tmp_path):
+    _write_queue(tmp_path / "aspirations.jsonl", ["asp-004"], titles={"asp-004": "Ship the widget"})
+    for where in (tmp_path, tmp_path / "missing", None):
+        assert agent_home(where) == "asp-001", where
 
 
 # --- Shell wrapper contract ----------------------------------------------

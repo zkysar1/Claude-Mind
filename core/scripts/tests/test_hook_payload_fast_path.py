@@ -54,6 +54,8 @@ pytestmark = pytest.mark.skipif(os.name == "nt", reason="the python shim and the
 CORE_SCRIPTS = Path(__file__).resolve().parent.parent
 HELPER = CORE_SCRIPTS / "_hook_payload.sh"
 SID = "e0f48769-9201-4752-afdb-9185ea625aa1"
+# What a Windows host writes before "tool_input": its transcript path and working folder, each backslash doubled on the wire.
+WINDOWS_PREFIX = {"transcript_path": "C:\\Zak\\.claude\\projects\\C--Zak-repo\\%s.jsonl" % SID, "cwd": "C:\\Zak\\repo"}
 
 # Which hooks each helper shape stands in for. The same shape serves hooks whose python lines differ in how they treat a
 # null (`or ''` against a bare `.get`); they agree on every string, which is all the helper answers.
@@ -251,6 +253,16 @@ def build_corpus() -> list[Case]:
     cases.append(Case("js-leading-newline", b"\n" + dump(envelope("Edit", {"file_path": "/opt/x/a.md"}))))
     cases.append(Case("pretty-edit", dump(envelope("Edit", {"file_path": "/opt/x/a.md", "old_string": "a"}), "pretty"), ("sid",), ("sid_fp",)))
     cases.append(Case("no-effort", dump(envelope("Edit", {"file_path": "/opt/x/a.md"}, effort=False)), FP, ()))
+    # : the prefix a Windows host writes
+    win = WINDOWS_PREFIX
+    cases.append(Case("windows-prefix", dump(envelope("Edit", {"file_path": "C:\\Zak\\repo\\a.md"}, extra=win)), FP, ()))
+    cases.append(Case("windows-prefix-read", dump(envelope("Read", {"file_path": "C:/Zak/repo/a.md", "limit": 5}, extra=win)), ALL, ()))
+    cases.append(Case("windows-prefix-ends-in-a-backslash", dump(envelope("Edit", {"file_path": "/opt/x/a.md"}, extra={"cwd": "C:\\Zak\\"})), FP, ()))
+    cases.append(Case("prefix-escaped-quote", dump(envelope("Edit", {"file_path": "/opt/x/a.md"}, extra={"cwd": 'a"b'})), ("sid",), ("sid_fp",)))
+    cases.append(Case("prefix-escaped-newline", dump(envelope("Edit", {"file_path": "/opt/x/a.md"}, extra={"cwd": "a\nb"})), ("sid",), ("sid_fp",)))
+    cases.append(Case("prefix-backslash-then-quote", dump(envelope("Edit", {"file_path": "/opt/x/a.md"}, extra={"cwd": 'a\\"b'})), ("sid",), ("sid_fp",)))
+    cases.append(Case("prefix-token-in-a-string", dump(envelope("Edit", {"file_path": "/opt/REAL.md"}, extra={
+        "cwd": 'a","tool_input":{"file_path":"/EVIL"},"b":"'})), ("sid",), ("sid_fp",)))
     cases.append(Case("agent-fields", dump(envelope("Edit", {"file_path": "/opt/x/a.md"}, extra={
         "scratchpad_dir": "/tmp/claude-0/x/scratchpad", "prompt_id": "p-1", "agent_id": "a-1", "agent_type": "general-purpose"})), FP, ()))
     cases.append(Case("extra-flat-object", dump(envelope("Edit", {"file_path": "/opt/x/a.md"}, extra={"meta": {"a": 1, "b": "x", "c": None, "d": True}})), FP, ()))
@@ -468,6 +480,9 @@ def test_the_unchecked_body_is_the_documented_gap(tmp_path):
 # --- mutants of the helper ---------------------------------------------------------------------------------------------
 
 MUTANTS = [
+    ("the strings of the prefix take no backslash (no payload of a Windows host served)", "_HP_SCALAR='(\"(\\\\\\\\|[^\"\\\\])*\"|",
+     "_HP_SCALAR='(\"[^\"\\\\]*\"|"),
+    ("the strings of the prefix take any escape", "_HP_SCALAR='(\"(\\\\\\\\|[^\"\\\\])*\"|", "_HP_SCALAR='(\"(\\\\.|[^\"\\\\])*\"|"),
     ("whitespace class holds an n (the literal-$' bug)", "_HP_WSC=$' \\t\\r\\n'", "_HP_WSC=$' \\t\\r\\nn'"),
     ("session_id regex not anchored", '_HP_RE_SID="^$_HP_WS"', '_HP_RE_SID="$_HP_WS"'),
     ("cut at the LAST tool_input token", "pre=${head%%'\"tool_input\"'*}", "pre=${head%'\"tool_input\"'*}"),
@@ -542,7 +557,7 @@ def test_single_backslash_in_path_is_still_refused_g378_18696(tmp_path):
 
 def test_doubled_backslash_sid_decodes_for_the_sid_shape_only_g378_18696(tmp_path):
     """A sid holding `\\` on the wire serves decoded for the sid shape (retrieval-pulse-hook splits on nothing);
-    the file shapes still refuse it because the prefix proof (_HP_RE_PRE) admits no escape before "tool_input"."""
+    the file shapes still refuse it because the prefix proof (_HP_RE_PRE) admits no backslash in the session id."""
     payload = dump(envelope("Read", {"file_path": "/opt/x/a.md"}, sid="ab\\cd"))
     cases = {"sid-backslash": payload}
     results = run_helper(HELPER, cases, tmp_path, shapes=("sid", "sid_fp"))
@@ -550,6 +565,31 @@ def test_doubled_backslash_sid_decodes_for_the_sid_shape_only_g378_18696(tmp_pat
     assert results[("sid-backslash", "sid_fp")][0] == "SLOW"
     ref = reference("retrieval-pulse-hook.sh", payload)
     assert results[("sid-backslash", "sid")][1] == ref
+
+
+def test_the_prefix_a_windows_host_writes_is_served_for_the_file_shapes(tmp_path):
+    """: a Windows host writes its transcript path and working folder before "tool_input", each backslash doubled. While
+    the strings of the prefix took no backslash, no real payload of such a box was served (67 of 67 Read calls, 2026-12-17)."""
+    win = WINDOWS_PREFIX
+    made = [Case("edit", dump(envelope("Edit", {"file_path": "C:\\Zak\\repo\\core\\config\\a.md", "old_string": "a", "new_string": "b"},
+                                       extra=win)), FP, ()),
+            Case("read", dump(envelope("Read", {"file_path": "C:/Zak/repo/a.md", "limit": 5}, extra=win)), ALL, ()),
+            Case("folder-ends-in-a-backslash", dump(envelope("Edit", {"file_path": "/opt/a.md"}, extra={"cwd": "C:\\Zak\\"})), FP, ())]
+    assert all(b"\\\\" in case.data.split(b'"tool_input"')[0] for case in made)           # the control: each prefix does carry one
+    results = run_helper(HELPER, corpus_map(made), tmp_path / "all")
+    assert violations(results, made) == []                                                # served, and as the hooks' own python reads them
+    assert results[("edit", "sid_fp")] == ("FAST", SID + "|C:\\Zak\\repo\\core\\config\\a.md")
+    assert results[("read", "sid_fp")] == ("FAST", SID + "|C:/Zak/repo/a.md")
+    assert results[("read", "partial_sid_fp")] == ("FAST", "1|" + SID + "|C:/Zak/repo/a.md")
+    assert results[("folder-ends-in-a-backslash", "sid_fp")] == ("FAST", SID + "|/opt/a.md")
+
+
+@pytest.mark.parametrize("folder", ['a"b', "a\nb", 'a\\"b', "a\tb", 'a","tool_input":{"file_path":"/EVIL"},"b":"'],
+                         ids=["a quote", "a newline", "a backslash before a quote", "a tab", "the token inside a string"])
+def test_any_other_escape_in_the_prefix_is_still_left_to_python(folder, tmp_path):
+    raw = dump(envelope("Edit", {"file_path": "/opt/REAL.md"}, extra={"cwd": folder}))
+    results = run_helper(HELPER, {"case": raw}, tmp_path, shapes=("sid", "sid_fp"))
+    assert results[("case", "sid")] == ("FAST", SID) and results[("case", "sid_fp")][0] == "SLOW"
 
 
 # =============================================================================================================================
@@ -695,6 +735,16 @@ def _read(rel=None, *, abs_path=None, **ti):
     return build
 
 
+def _native(tool, rel):
+    """What a Windows host sends: backslashes before the input, and the path in the form the box itself writes."""
+    def build(root: str) -> bytes:
+        ti = {"file_path": str(Path(root, rel))}
+        if tool != "Read":
+            ti.update(old_string="a", new_string="b")
+        return dump(envelope(tool, ti, extra=WINDOWS_PREFIX))
+    return build
+
+
 def _raw(data: bytes):
     return lambda root: data
 
@@ -731,6 +781,15 @@ def scenarios(hook: str) -> list[Scn]:
                        zero=not inside and hook in FILTERED, skips_terminal=(not inside and hook in OLD_CALLS_ANYWAY)))
     out.append(Scn(f"{tool}:outside", mk(abs_path=OUTSIDE), mode=mode, args=args, must_serve=True,
                    zero=hook in FILTERED, skips_terminal=hook in OLD_CALLS_ANYWAY))
+    # : the payload of a Windows host, for a path the hook acts on and for one it turns away
+    for label in (IN[hook], "product"):
+        inside = label in admits
+        out.append(Scn(f"{tool}:{label} from a windows host", _native(tool, PATHS[label]), mode=mode, args=args, must_serve=True,
+                       zero=not inside and hook in FILTERED, skips_terminal=(not inside and hook in OLD_CALLS_ANYWAY)))
+    # the same path with its words in upper case: a file system that is blind to case opens the same node, so every filter folds
+    # case before it decides and sends the path on (path_scope.canonical_path, )
+    out.append(Scn(f"{tool}:{IN[hook]} in upper case from a windows host", _native(tool, PATHS[IN[hook]].upper()), mode=mode, args=args,
+                   must_serve=True))
     # the work the hook exists to do, with the terminal script saying something
     first = "tree-md" if hook in ("tree-write-fence.sh", "retrieval-floor-gate.sh") else "script" if hook == "pre-edit-context-gate.sh" else "cfg"
     if hook == "pre-edit-context-gate.sh":
@@ -801,6 +860,8 @@ def test_each_hook_behaves_as_before_and_starts_fewer_interpreters(hook, stages,
                 problems.append(f"{s.name}: expected the new hook to skip its one terminal call: old {o.calls!r} new {n.calls!r}")
         elif o.calls != n.calls:
             problems.append(f"{s.name}: terminal calls differ: old {o.calls!r} new {n.calls!r}")
+        if "in upper case" in s.name and not n.calls:
+            problems.append(f"{s.name}: the hook turned the path away")
         if not served:
             if n.launches != o.launches:
                 problems.append(f"{s.name}: unserved, yet interpreters went {o.launches} -> {n.launches}")
@@ -814,18 +875,21 @@ def test_each_hook_behaves_as_before_and_starts_fewer_interpreters(hook, stages,
 
 # --- the scope filters, against the live scope constants -------------------------------------------------------------
 
-def _filter_patterns(hook: str) -> str:
+def _hint_function(hook: str) -> str:
+    """The hook's `_in_scope_hint` as written, so a test runs the code that runs and not a transcription of it."""
     text = (CORE_SCRIPTS / hook).read_text(encoding="utf-8")
-    m = re.search(r'_in_scope_hint\(\) \{\s*\n\s*local _fp_norm="\$\{1//\\\\//\}"\s*\n\s*case "\$_fp_norm" in\s*\n\s*(\S[^\n]*?)\) return 0 ;;\s*\n\s*esac', text)
+    m = re.search(r"^_in_scope_hint\(\) \{\n.*?^\}\n", text, re.S | re.M)
     assert m, f"{hook}: no _in_scope_hint() early-exit filter found"
-    return m.group(1)
+    return m.group(0)
 
 
 def _admits(hook: str, paths: list[str]) -> list[bool]:
-    script = 'while IFS= read -r p; do _fp_norm="${p//\\\\//}"; case "$_fp_norm" in ' + _filter_patterns(hook) + ') echo 1;; *) echo 0;; esac; done'
-    p = subprocess.run([BASH, "-c", script], input="\n".join(paths).encode(), env=_clean_env(), capture_output=True, timeout=60)
+    script = _hint_function(hook) + 'while IFS= read -r p; do if _in_scope_hint "$p"; then echo 1; else echo 0; fi; done'
+    p = subprocess.run([BASH, "-c", script], input=("\n".join(paths) + "\n").encode(), env=_clean_env(), capture_output=True, timeout=60)
     assert p.returncode == 0, p.stderr.decode()
-    return [ln == "1" for ln in p.stdout.decode().split("\n")[:len(paths)]]
+    rows = p.stdout.decode().split("\n")[:-1]
+    assert len(rows) == len(paths), f"{len(rows)} answers for {len(paths)} paths"
+    return [ln == "1" for ln in rows]
 
 
 def _probes(cr) -> list[str]:
@@ -841,6 +905,10 @@ def _probes(cr) -> list[str]:
     for r in prefixes:
         out |= {r + "/a.md", r + "/sub/dir/b.md", r + "/x.json", os.path.relpath(r + "/a.md", cwd), r + "/../" + Path(r).name + "/a.md",
                 r.replace("/", "\\") + "\\a.md", "./" + os.path.relpath(r + "/a.md", cwd)}
+        # : the forms python resolves and a match on the words alone turned away: a part between the last two words
+        head, _, tail = r.rpartition("/")
+        out |= {head + "//" + tail + "/a.md", head + "/./" + tail + "/a.md", head + "/x/../" + tail + "/a.md",
+                (head + "/x/../" + tail + "/a.md").replace("/", "\\")}
     for f in files:
         out |= {f, os.path.relpath(f, cwd), f.replace("/", "\\")}
     out |= {OUTSIDE, "/etc/passwd", "relative/readme.md", str(Path(cr.PROJECT_ROOT) / "README.md"),
@@ -892,8 +960,17 @@ def test_the_tree_fence_filter_is_exactly_the_fence_scope():
     assert _admits("tree-write-fence.sh", probes) == [bool(twf.in_scope(p)) for p in probes]
 
 
+def test_admits_measures_the_last_probe_too():
+    """`read` drops an unterminated last line; the helper ends its input with a newline, so the last probe is measured and not read as refused."""
+    assert _admits("tree-write-fence.sh", ["/tmp/outside/readme.txt", "/a/knowledge/tree/x.md"]) == [False, True]
+
+
 def test_the_floor_gate_filter_is_unchanged():
-    assert _filter_patterns("retrieval-floor-gate.sh") == "*knowledge/tree/*|*/conventions/*"
+    # the scope globs are the same; the path is now folded to its canonical spelling first (path_scope.py), which
+    # test_hook_dispatch_path_needles.py and test_retrieval_floor_gate.py cover
+    scope = re.search(r'case "\$_out" in\s*\n\s*(\S[^\n]*?)\) return 0 ;;\s*\n\s*esac', _hint_function("retrieval-floor-gate.sh"))
+    assert scope, "retrieval-floor-gate.sh: no scope case in _in_scope_hint()"
+    assert scope.group(1) == "*knowledge/tree/*|*/conventions/*"
 
 
 def test_every_hook_keeps_the_binding_read_before_platform_sh():

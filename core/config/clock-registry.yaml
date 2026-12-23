@@ -1,0 +1,4 @@
+# The framework's clock jobs (core/scripts/clock.py, which documents the format). A world adds its own in
+# world/conventions/clock-jobs.yaml, which wins on a shared name. Empty as shipped, so a seeded environment
+# installs no timer until a job names a box (core/scripts/clock-install.sh).
+jobs: []

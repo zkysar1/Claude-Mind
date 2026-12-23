@@ -55,7 +55,7 @@ from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
-from _xtrace_credential_predicate import offending  # noqa: E402
+from _xtrace_credential_predicate import offending, CheckIncomplete  # noqa: E402
 
 # Corpus files worth scanning: anything that can instruct a command.
 CORPUS_GLOBS = (
@@ -92,6 +92,15 @@ def _default_transcripts_dir(project_root):
     return Path(os.path.expanduser("~/.claude/projects")) / dashified
 
 
+def _scripts_in(command, project_root, search_dirs):
+    """offending(), with a check that ran out of time reported as a finding: the
+    gate refuses such a command, so the detective names it too."""
+    try:
+        return offending(command, project_root, search_dirs)
+    except CheckIncomplete:
+        return ["check-incomplete"]
+
+
 def scan_corpus(project_root, search_dirs):
     hits = []
     root = Path(project_root)
@@ -104,7 +113,7 @@ def scan_corpus(project_root, search_dirs):
             except OSError:
                 continue
             for lineno, line in enumerate(text.splitlines(), 1):
-                scripts = offending(line, project_root, search_dirs)
+                scripts = _scripts_in(line, project_root, search_dirs)
                 if scripts:
                     hits.append({
                         "lane": "corpus",
@@ -168,7 +177,7 @@ def scan_transcripts(transcripts_dir, since_hours, project_root, search_dirs):
                     if not isinstance(record, dict):
                         continue
                     for cmd in _bash_commands(record):
-                        scripts = offending(cmd, project_root, search_dirs)
+                        scripts = _scripts_in(cmd, project_root, search_dirs)
                         if scripts:
                             hits.append({
                                 "lane": "authoring" if _is_authoring(cmd) else "runtime",

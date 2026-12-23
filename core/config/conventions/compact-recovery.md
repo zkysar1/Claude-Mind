@@ -162,7 +162,9 @@ Process the encoding queue with budget `min(5, queue_length)`:
 - Items not processed remain in the queue for session-end consolidation
 
 ### Step 3: Cleanup
-Delete `compact-checkpoint.yaml` (one-shot consumption).
+Nothing to do by hand: `compact-restore-slots.py` deletes `compact-checkpoint.yaml` on
+every clean path (stale-skip, empty-checkpoint, restored-clean) and keeps it on the
+wm-uninitialized error exit, so the next iteration retries (g-115-962).
 
 ---
 

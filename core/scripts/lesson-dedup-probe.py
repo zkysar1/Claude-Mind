@@ -24,6 +24,8 @@ the contract the sibling documents.
 
 USAGE
     py -3 core/scripts/lesson-dedup-probe.py --lessons-file <path> [--top 3] [--json]
+    bash core/scripts/lesson-dedup-probe.sh --subject "<lesson>" --mechanism "<how it fails>" \
+        [--goal g-NNN-NN] [--top 3] [--json]      # ONE lesson: the per-goal dedup sites
 
 The lessons file is JSON in either of two shapes:
     {"<key>": ["<subject query>", "<mechanism query>"], ...}
@@ -47,16 +49,20 @@ PER LESSON, IN THIS ORDER
      RE-DELIVERY. Do not strengthen that entry, and do not create a sibling.
   2. SUBJECT, and 3. MECHANISM. Each runs
      `retrieve.sh --category <query> --depth shallow --read-only` and reports
-     the top-N reasoning-bank and top-N guardrail hits. The two lists are
-     reported separately, followed by the ids that ONLY the mechanism query
-     found. A full list of plausible near-misses from the subject query is
-     the failure guard-6927 measured.
+     three labelled lanes: the reasoning_bank hits (top-N, never fewer than
+     RB_MIN_WINDOW), the guardrails hits (top-N) and the whole meta_lessons
+     list. retrieve.py lifts the universal entries (applies_to any/framework,
+     or a framework-* category) out of reasoning_bank into meta_lessons, so a
+     probe that skipped that lane never showed them: 0 of 30 such lessons,
+     each queried by its own title (g-378-19545). The lanes are followed by
+     the ids that ONLY the mechanism query found. A full list of plausible
+     near-misses from the subject query is the failure guard-6927 measured.
 
 MALFUNCTION, NEVER "NO HITS" (guard-3707, guard-3362, guard-2750)
   A retrieve reply is reported as MALFUNCTION for that query when it:
     - is zero bytes,
     - is not JSON,
-    - is not an object carrying both hit lists,
+    - is not an object carrying all three hit lists,
     - exits non-zero,
     - or times out.
   An unreadable store read makes the provenance step MALFUNCTION the same way.
@@ -87,6 +93,11 @@ GUARD_READ = HERE / "guardrails-read.sh"
 QUERY_TIMEOUT_S = 180
 STORE_TIMEOUT_S = 300
 TEXT_CHARS = 160
+# The reasoning_bank lane shows at least this many hits whatever --top says: a
+# matching lesson measured at rank 4 of that lane ().
+RB_MIN_WINDOW = 5
+# The report's lanes: key in a hit block -> label printed on each of its lines.
+LANES = (("rb", "reasoning_bank"), ("guardrails", "guardrails"), ("meta_lessons", "meta_lessons"))
 
 
 class UsageError(Exception):
@@ -124,6 +135,10 @@ def load_lessons(path):
         items = data
     else:
         raise UsageError("expected {key: [subject, mechanism]} or an array of objects")
+    return normalize(items, "the lessons file holds no lessons")
+
+
+def normalize(items, empty_msg="no lessons given"):
     lessons = []
     for i, it in enumerate(items, 1):
         key = str(it.get("key") or f"L{i}")
@@ -136,7 +151,7 @@ def load_lessons(path):
         lessons.append({"key": key, "subject": subject, "mechanism": mechanism,
                         "goal_id": goal_id, "item_ts": item_ts})
     if not lessons:
-        raise UsageError("the lessons file holds no lessons")
+        raise UsageError(empty_msg)
     return lessons
 
 
@@ -159,13 +174,19 @@ def parse_retrieve(rc, out, err, top):
         data = json.loads(out)
     except json.JSONDecodeError as exc:
         return {"status": "MALFUNCTION", "reason": f"non-JSON reply ({len(out)} bytes): {exc}"}
-    if not (isinstance(data, dict) and isinstance(data.get("reasoning_bank"), list)
-            and isinstance(data.get("guardrails"), list)):
+    keys = ("reasoning_bank", "guardrails", "meta_lessons")
+    if not (isinstance(data, dict) and all(isinstance(data.get(k), list) for k in keys)):
         return {"status": "MALFUNCTION",
-                "reason": "reply is not an object carrying reasoning_bank and guardrails lists"}
+                "reason": "reply is not an object carrying reasoning_bank, guardrails and meta_lessons lists"}
     return {"status": "ok",
-            "rb": [_hit(e, "title") for e in data["reasoning_bank"][:top]],
-            "guardrails": [_hit(e, "rule") for e in data["guardrails"][:top]]}
+            "rb": [_hit(e, "title") for e in data["reasoning_bank"][:max(top, RB_MIN_WINDOW)]],
+            "guardrails": [_hit(e, "rule") for e in data["guardrails"][:top]],
+            "meta_lessons": [_hit(e, "title") for e in data["meta_lessons"]]}
+
+
+def _all_hits(block):
+    """Every hit of one block, lane by lane (a provenance block has no meta_lessons lane)."""
+    return [h for key, _ in LANES for h in block.get(key, [])]
 
 
 def load_store(script, runner):
@@ -247,8 +268,8 @@ def probe(lessons, top, runner):
                 malfunctions += 1
         s, m = row["subject_hits"], row["mechanism_hits"]
         if s["status"] == "ok" and m["status"] == "ok":
-            seen = {h["id"] for h in s["rb"] + s["guardrails"]}
-            row["mechanism_only"] = [h["id"] for h in m["rb"] + m["guardrails"] if h["id"] not in seen]
+            seen = {h["id"] for h in _all_hits(s)}
+            row["mechanism_only"] = [h["id"] for h in _all_hits(m) if h["id"] not in seen]
         results.append(row)
     return results, store_sizes, malfunctions
 
@@ -258,14 +279,18 @@ def _print_hits(label, block):
         print(f"  {label}MALFUNCTION: {block['reason']} -- this is NOT 'no hits'; "
               f"re-run before calling the lesson novel")
         return
-    hits = block["rb"] + block["guardrails"]
-    if not hits:
+    if not _all_hits(block):
         print(f"  {label}(no hits)")
         return
     print(f"  {label}")
-    for h in hits:
-        extra = f"  [{h['created']}; {h['matched']}]" if "matched" in h else ""
-        print(f"      {h['id']}{extra}  {h['text']}")
+    for key, lane in LANES:
+        if key not in block:
+            continue
+        if not block[key]:
+            print(f"      [{lane}] (none)")
+        for h in block[key]:
+            extra = f"  [{h['created']}; {h['matched']}]" if "matched" in h else ""
+            print(f"      [{lane}] {h['id']}{extra}  {h['text']}")
 
 
 def render(results, store_sizes, malfunctions, top):
@@ -273,7 +298,7 @@ def render(results, store_sizes, malfunctions, top):
     scanned = (f"provenance scanned {store_sizes[0]} rb / {store_sizes[1]} guardrails"
                if store_sizes else "provenance store not read")
     print(f"lesson-dedup-probe: {len(results)} lesson(s), {queries} retrieve(s), "
-          f"top {top} per list; {scanned}")
+          f"top {top} guardrails, {max(top, RB_MIN_WINDOW)} reasoning_bank, all meta_lessons; {scanned}")
     for r in results:
         print(f"=== {r['key']}  [goal {r['goal_id'] or '-'}, item_ts {r['item_ts'] or '-'}]")
         prov = r["provenance"]
@@ -294,19 +319,31 @@ def render(results, store_sizes, malfunctions, top):
 def main(argv=None, runner=None):
     ap = argparse.ArgumentParser(
         description="Batch subject+mechanism dedup for spark-replay lesson candidates "
-                    "(g-115-10749); reports, never decides.")
-    ap.add_argument("--lessons-file", required=True,
-                    help="JSON: {key: [subject, mechanism]} (NO provenance join) or an array of "
-                         "{key, subject, mechanism, goal_id, item_ts} (goal_id turns the "
-                         "guard-7379 provenance join on)")
-    ap.add_argument("--top", type=int, default=3, help="hits per list (default 3)")
+                    "(g-115-10749); reports, never decides. Each query prints three labelled lanes: "
+                    "reasoning_bank, guardrails and meta_lessons (the universal lessons).")
+    src = ap.add_mutually_exclusive_group(required=True)
+    src.add_argument("--lessons-file",
+                     help="JSON: {key: [subject, mechanism]} (NO provenance join) or an array of "
+                          "{key, subject, mechanism, goal_id, item_ts} (goal_id turns the "
+                          "guard-7379 provenance join on)")
+    src.add_argument("--subject", help="ONE lesson, phrased as its subject (with --mechanism): the "
+                                       "per-lesson check the spark, respond, state-update and "
+                                       "encode-session dedup sites run before strengthen-or-create")
+    ap.add_argument("--mechanism", help="ONE lesson, phrased as how it fails or the surface it acts on")
+    ap.add_argument("--goal", help="with --subject: the goal the lesson came from (provenance join)")
+    ap.add_argument("--top", type=int, default=3,
+                    help="hits per list (default 3; reasoning_bank shows at least 5, meta_lessons all)")
     ap.add_argument("--json", action="store_true", help="machine-readable output")
     args = ap.parse_args(argv)
     if args.top < 1:
         print("lesson-dedup-probe: --top must be >= 1", file=sys.stderr)
         return 2
     try:
-        lessons = load_lessons(args.lessons_file)
+        if args.subject is not None:
+            lessons = normalize([{"key": "lesson", "subject": args.subject,
+                                  "mechanism": args.mechanism or "", "goal_id": args.goal}])
+        else:
+            lessons = load_lessons(args.lessons_file)
     except UsageError as exc:
         print(f"lesson-dedup-probe: {exc}", file=sys.stderr)
         return 2

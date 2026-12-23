@@ -89,7 +89,7 @@ def _to_bash_path(p) -> str:
 # project root from its own location, so a copy of these in a tmp tree is a
 # project whose mind_api/state is a "shared runtime dir" of its own.
 CLONE_FILES = ("mind-api-start.sh", "_paths.sh", "_daemon_env_scrub.sh",
-               "_daemon_host_hold.sh", "_daemon_drain_wait.sh")
+               "_daemon_host_hold.sh", "_daemon_drain_wait.sh", "_under_pytest.sh")
 
 
 def _make_clone(tmp: Path):
@@ -139,6 +139,11 @@ def _run_launcher(env_overrides: dict, clone: bool = False, args: tuple = ()) ->
         launcher, cwd = START_SH, PROJECT_ROOT
         if clone:
             launcher, cwd = _make_clone(tmp)
+            # The launcher reads pytest ANCESTRY (_under_pytest.sh, ), and this
+            # clone is a pytest descendant whose env markers hermetic_env() stripped.
+            # Claiming the clone's own shared runtime dir from a test is what the hatch
+            # declares: it lifts the refusal and nothing else (the scrub cases pin that).
+            env["MIND_ALLOW_SHARED_DAEMON_FROM_TEST"] = "1"
         else:
             env["RUNTIME_DIR"] = str(rt_dir)
         env.update(env_overrides)
@@ -414,8 +419,10 @@ def _run_hook(trigger: str) -> str:
         _git(root, env, "add", "-A")
         _git(root, env, "commit", "-q", "-m", "baseline")
 
+        # The hatch, as in _run_launcher: the fixture clone is a pytest descendant that
+        # claims its own shared runtime dir ().
         caller = dict(env, STORAGE_BACKEND="local", STORAGE_S3_BUCKET="fixture-bucket",
-                      ENVIRONMENT_ID="fixture-env",
+                      ENVIRONMENT_ID="fixture-env", MIND_ALLOW_SHARED_DAEMON_FROM_TEST="1",
                       WORLD_PATH="/tmp/some-world", META_PATH="/tmp/some-meta")
         assert "PYTEST_CURRENT_TEST" not in caller, "a pytest parent would scrub on its own trigger"
         hooks = ("-c", "core.hooksPath=core/githooks")

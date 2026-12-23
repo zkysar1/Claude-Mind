@@ -57,8 +57,9 @@ counts non-ok verdicts in a row and resets on `ok`; from 3 the summary line name
 box that runs a loop ticks its jobs with no edit to a world's registry. A job that changes what every box does ships off
 (`enabled: false`); a world turns it on, and says where, in its own registry. The file is held to the world's standard: a file the
 loader cannot use is a named problem, prefixed `core registry:`, on every tick's summary line, and an absent file is quiet. It holds
-`repo-hygiene-sweep`, weekly (`interval_minutes: 10080`, the registry's maximum), off, and `risk-lines-tick`, every 30 minutes, off
-(`risk-lines.md`).
+`repo-hygiene-sweep`, weekly (`interval_minutes: 10080`, the registry's maximum), off, `risk-lines-tick`, every 30 minutes, off
+(`risk-lines.md`), and `cold-snapshot-local-lane`, hourly, off: the per-box lane of the cold snapshot (`cold-snapshot-tick.py --lane local`),
+whose other caller is the reducer's close, so a worker box runs it only through this job.
 
 ### Adjusting a framework job from the world
 

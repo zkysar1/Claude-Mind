@@ -17,11 +17,22 @@ d = json.load(sys.stdin)
 ti = d.get('tool_input',{})
 sk = ti.get('skill','')
 sid = d.get('session_id','')
-print(f'{sid}|{sk}')
+# The first word of tool_input.args is the skill's mode (e.g. --full-cycle,
+# learn, execution); logged so a skill's loads can be split by mode. Only that
+# word, capped at 40 chars, with '|' and whitespace dropped: the rest of args can
+# be free text the model wrote, and the ledger is a merge=union store.
+a = ti.get('args','')
+a0 = (a.split() or [''])[0] if isinstance(a, str) else ''
+a0 = a0.replace('|','')[:40]
+print(f'{sid}|{sk}|{a0}')
 " 2>/dev/null) || true
 
 session_id="${skill_info%%|*}"
-skill_name="${skill_info#*|}"
+_rest="${skill_info#*|}"
+skill_name="${_rest%%|*}"
+skill_arg0=""
+case "$_rest" in *"|"*) skill_arg0="${_rest#*|}" ;; esac
+unset _rest
 
 if [ -z "$skill_name" ]; then
     exit 0  # No skill name — allow
@@ -106,7 +117,7 @@ fi
 # Knowledge tree: world/knowledge/tree/system/system-constraints-loop/measurement-and-signal-semantics/skill-telemetry-signal-master-plan.md
 _append_skill_row() {
   if [ -n "${AGENT_DIR:-}" ] && [ -n "$skill_name" ]; then
-    LEDGER="$1" AGENT_DIR="$AGENT_DIR" AGENT_NAME="${AGENT_NAME:-}" SKILL_NAME="$skill_name" SESSION_ID="$session_id" \
+    LEDGER="$1" AGENT_DIR="$AGENT_DIR" AGENT_NAME="${AGENT_NAME:-}" SKILL_NAME="$skill_name" SKILL_ARG0="$skill_arg0" SESSION_ID="$session_id" \
         SCRIPTS_DIR="$CORE_ROOT/scripts" \
         python3 - <<'PY' 2>/dev/null || true
 import sys, json, datetime, os
@@ -122,6 +133,9 @@ if agent_dir and skill:
         'sid': sid,
         'invocation_source': 'model',
     }
+    # The mode word, only when one was passed (LLM-reduction research, item 42).
+    if os.environ.get('SKILL_ARG0'):
+        row['arg0'] = os.environ['SKILL_ARG0']
     #  (G3 worker rail): skip this append when the bound Body is a
     # WORKER. This is ORTHOGONAL to *how* the append is done (bare vs locked —
     # see the note below, and do not conflate the two): the rail governs
@@ -167,6 +181,48 @@ if agent_dir and skill:
             fh.write(json.dumps(row) + '\n')
     except Exception:
         pass
+    # : ALSO record the row to this writer's carrier shard, so a fire
+    # from a session on ANOTHER machine reaches the agent's home store copy (the
+    # agent tree is claim-fenced; this bare append is silently local off-home,
+    # and the owner's 2026-12-19 directive retires git as the ledger's carrier).
+    # Same verbatim row, same fail-open contract: record_local swallows its own
+    # failures and returns None, so a carrier problem can never fail the skill
+    # this hook serves. The hook path is local-append-only (no remote hop) —
+    # delivery is the daemon's world/ sweep of world/skill-ledgers/, plus the
+    # home-machine fold. Only the skill-invocations ledger is carried; the
+    # reloads ledger stays agent-wide-local by design (see module docstring).
+    #
+    # world_dir is passed explicitly: the agent's local-paths.conf is the
+    # canonical per-box WORLD_PATH surface (CLAUDE.md external-paths). world/ is
+    # NOT a sibling of the agent tree in production, so a bare record_local()
+    # would resolve WORLD_DIR against the wrong project root. An unresolvable
+    # conf leaves world_dir empty and record_local degrades to its own fallback.
+    if os.environ.get('LEDGER') == 'skill-invocations.jsonl':
+        # This hook's python runs from stdin (`python3 - <<'PY'`), so sys.path
+        # holds the CWD, not this script's folder — unlike its sibling
+        # user-prompt-skill-record.sh, which inserts SCRIPTS_DIR up top. Add it
+        # here (fail-open: a missing folder just means no carrier row).
+        _sd = os.environ.get('SCRIPTS_DIR', '')
+        if _sd and _sd not in sys.path:
+            sys.path.insert(0, _sd)
+        _wd = ''
+        try:
+            _conf = os.path.join(agent_dir, 'local-paths.conf')
+            if os.path.isfile(_conf):
+                for _ln in open(_conf, encoding='utf-8'):
+                    _ln = _ln.strip()
+                    if _ln.startswith('WORLD_PATH='):
+                        _wd = _ln.split('=', 1)[1].strip().strip('"').strip("'")
+                        if _wd:
+                            break
+        except Exception:
+            _wd = ''
+        try:
+            from skill_ledger_carrier import record_local as _slc_record_local
+            _slc_record_local(agent_name, sid, json.dumps(row),
+                              world_dir=_wd or None, box=None)
+        except Exception:
+            pass
 PY
   fi
 }
@@ -198,6 +254,21 @@ if [ "$gate_rc" -eq 2 ]; then
         # (2026-08-21, owner-directed assistant-retrieval drive).
         echo "Skill /respond instructions already in context — do NOT re-invoke; APPLY them to THIS message now. Step 4 retrieval escalation is MANDATORY before answering domain questions (tree → codebase → peer worlds → web). The [auto-retrieval pre-pass] block, when present above, is a starting index — expand relevant hits, then answer." >&2
         exit 2
+    fi
+    # A refused reload is still a use: one row to this session's
+    # skill-refusals.jsonl, so skill-coinvoke-goal.py (execute Phase 4.28) sees
+    # a skill reused by a later goal. Builtins only (no fork: the latency
+    # banner at line 2), silent, and the exit code and message below are
+    # unchanged. Same worker rail as _append_skill_row. sessions/ is gitignored
+    # and pruned from the sync walk. The charset check keeps both values safe
+    # to embed in JSON and in the path.
+    _rf="${AGENT_DIR:-}/sessions/$session_id"
+    case "$session_id$skill_name" in *[!A-Za-z0-9_-]*) _rf="" ;; esac
+    if [ -n "${AGENT_DIR:-}" ] && [ -n "$session_id" ] && [ -n "$_rf" ] && [ -d "$_rf" ] \
+        && [ ! -e "$_rf/working-memory.yaml" ]; then
+        { printf -v _ts '%(%Y-%m-%dT%H:%M:%S)T' -1 \
+            && printf '{"ts":"%s","skill":"%s","sid":"%s","refused":true}\n' \
+                "$_ts" "$skill_name" "$session_id" >> "$_rf/skill-refusals.jsonl"; } 2>/dev/null || true
     fi
     echo "Skill /$skill_name instructions already in context — follow them from earlier in this conversation. Do NOT re-invoke." >&2
     exit 2

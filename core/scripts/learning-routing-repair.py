@@ -175,7 +175,7 @@ def is_merge_protected(path):
 
     Resolved through `coordination_merge.merge_handler_for`, which is the ONE
     authoritative classifier — never a basename grep. Its own docstring is
-    explicit that three path-pattern branches run before the dict lookup, so a
+    explicit that path-pattern branches run before the dict lookup, so a
     store can be protected with no basename entry and unprotected despite one.
 
     Fails CLOSED: if the classifier cannot be imported or raises, the answer is

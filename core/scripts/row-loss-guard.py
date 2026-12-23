@@ -97,26 +97,36 @@ def _ls_tree(repo, rev, path):
     return meta[2].decode("ascii", "replace")
 
 
+def _tree_blobs(out):
+    """(path, oid) for each entry of an `ls-tree -r -z` listing."""
+    for rec in out.split(b"\0"):
+        meta, _, path = rec.partition(b"\t")
+        parts = meta.split(b" ")
+        if len(parts) == 3:
+            yield path.decode("utf-8", "replace"), parts[2].decode("ascii", "replace")
+
+
 def count_row_loss(repo, head, merged_tree, base):
     """-> ([{path, count}], "") or (None, why). Counts rows in local, absent from the
     merged result, absent from the last common origin head, over append-only ledgers."""
     rc, out, err = _git(repo, "ls-tree", "-r", "-z", head, "--", "agents")
     if rc != 0:
         return None, "ls-tree HEAD agents: " + (err or "rc=%d" % rc)
+    # The merged result's blobs, listed once. A ledger the merge leaves as HEAD has it can
+    # lose no row, so it is never read: reading every ledger took 6,031 git processes and
+    # 39.5 s for a merge that changed a handful (1,010 ledgers, measured ).
+    rc, merged_out, err = _git(repo, "ls-tree", "-r", "-z", merged_tree, "--", "agents")
+    if rc != 0:
+        return None, "ls-tree merged agents: " + (err or "rc=%d" % rc)
+    merged_blobs = dict(_tree_blobs(merged_out))
     losses = []
-    for rec in out.split(b"\0"):
-        if not rec:
-            continue
-        meta, _, path = rec.partition(b"\t")
-        p = path.decode("utf-8", "replace")
+    for p, local_oid in _tree_blobs(out):
         if not APPEND_ONLY_RE.match(p):
             continue
-        parts = meta.split(b" ")
-        if len(parts) != 3:
-            continue
-        local_oid = parts[2].decode("ascii", "replace")
         # The merged result's blob for this path (None when the merge deletes it).
-        merged_oid = _ls_tree(repo, merged_tree, p)
+        merged_oid = merged_blobs.get(p)
+        if merged_oid == local_oid:
+            continue
         # The last common origin head's blob (None when the base lacks the path).
         base_oid = _ls_tree(repo, base, p)
         local_rows = _rows_by_canon(repo, local_oid)

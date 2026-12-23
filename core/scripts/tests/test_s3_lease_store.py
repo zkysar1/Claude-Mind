@@ -25,7 +25,8 @@ from datetime import datetime, timedelta
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
-from botocore.exceptions import ClientError  # noqa: E402
+import pytest  # noqa: E402
+ClientError = pytest.importorskip("botocore.exceptions").ClientError  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
 
 from owncloud_backend import OwnCloudPermissionError  # noqa: E402
 from s3_lease_store import (  # noqa: E402
@@ -93,11 +94,13 @@ class _FakeS3:
             raise self._err("NoSuchKey", "GetObject")
         return {"Body": _Body(cur[0]), "ETag": cur[1]}
 
-    def list_objects_v2(self, Bucket=None, Prefix=""):
+    def list_objects_v2(self, Bucket=None, Prefix="", Delimiter=None):
         if "list" in self.denied:
             raise self._err("AccessDenied", "ListObjectsV2")
-        return {"Contents": [{"Key": k} for k in sorted(self.objects)
-                             if k.startswith(Prefix)]}
+        keys = [k for k in sorted(self.objects) if k.startswith(Prefix)]
+        if Delimiter:          # as the real listing does: deeper keys roll up out of Contents
+            keys = [k for k in keys if Delimiter not in k[len(Prefix):]]
+        return {"Contents": [{"Key": k} for k in keys]}
 
 
 def _store(fake, tokens=None):
@@ -290,6 +293,15 @@ class ListRunnerClaims(unittest.TestCase):
         holders = {d["holder"]
                    for d in s.list_runner_claims(now=T0 + timedelta(seconds=1))}
         self.assertEqual(holders, {"agent-a", "agent-b"})
+
+    def test_a_nested_namespace_is_not_a_claim(self):
+        """The clock keeps one lease per scheduled slot under coordination/clock/: never a runner claim."""
+        fake = _FakeS3()
+        s = _store(fake, ["t1", "t2"])
+        s.acquire("runner-a", "agent-a", 60, now=T0)
+        s.acquire("clock/widget-sync/20260831T1200Z", "box-a", 60, now=T0)
+        holders = {d["holder"] for d in s.list_runner_claims(now=T0 + timedelta(seconds=1))}
+        self.assertEqual(holders, {"agent-a"})
 
 
 if __name__ == "__main__":

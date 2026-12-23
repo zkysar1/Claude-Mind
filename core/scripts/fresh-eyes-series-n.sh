@@ -2,7 +2,15 @@
 # fresh-eyes-series-n.sh — the Phase 2.0(a) series-index probe of /fresh-eyes-review.
 #
 # Prints the highest series index N found in THIS agent's directive-lane series shard,
-# read from the AUTHORITATIVE store copy. The next point is that value + 1. No arguments.
+# read from the AUTHORITATIVE store copy. The next point is that value + 1.
+#
+# --prior: after N, print the prior point from the SAME read, so the model never re-opens
+# the shard (or the mirror) to find it. A heading point prints its heading through the line
+# before the next heading of the same or higher level (capped at 200 lines, with the command
+# that prints the rest); a table point prints every row whose OWN index (branch 3's rule) is
+# N, each after its header and separator when its block opens with them. A point it cannot place prints
+# `prior: UNLOCATED (N=k)`, never an empty block. Line 1 is always the bare N; without
+# --prior the output is only that line (the Phase 5.6 write-time re-run uses it).
 #
 # WHY A SCRIPT AND NOT A LINE IN THE SKILL (, guard-5508): a skill body is
 # rewritten with its invocation arguments before the model reads it. Under `--cadence`,
@@ -30,6 +38,13 @@
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PRIOR=0
+for a in "$@"; do
+    case "$a" in
+        --prior) PRIOR=1 ;;
+        *) echo "usage: fresh-eyes-series-n.sh [--prior] (unknown argument: $a)" >&2; exit 2 ;;
+    esac
+done
 AGENT="${MIND_AGENT:-}"
 if [ -z "$AGENT" ]; then
     echo "FATAL: MIND_AGENT is unset — cannot name this agent's series shard, so N is UNALLOCATABLE this pass." >&2
@@ -50,8 +65,52 @@ test -s "$S" || {
     exit 1
 }
 
-{
+N="$({
     grep -E '^#{1,4} ' "$S" | grep -viE 'handoff to N=' | grep -oE 'N=[0-9]+'
     grep -oE '^\| \*\*N=[0-9]+' "$S"
     grep -viE 'handoff to N=' "$S" | grep -E '^\|' | awk 'match($0, /[|][ \t]*[*][*][ \t]*N=[0-9]+/) { print substr($0, RSTART, RLENGTH) }'
-} | grep -oE '[0-9]+' | sort -n | tail -1
+} | grep -oE '[0-9]+' | sort -n | tail -1)"
+# No index in a readable shard prints nothing, as before --prior existed.
+[ -n "$N" ] || exit 0
+echo "$N"
+[ "$PRIOR" = 1 ] || exit 0
+
+# The prior point, from the same temp copy. No interval expressions ({1,4}): older mawk
+# builds read them literally and would match nothing.
+OUT="$(awk -v n="$N" -v cap=200 -v p="$P" '
+function own_tok(s,   i, c) {
+    for (;;) {
+        i = index(s, "N=" n); if (i == 0) return 0
+        c = substr(s, i + length("N=" n), 1)
+        if (c !~ /[0-9]/) return 1
+        s = substr(s, i + 1)
+    }
+}
+{ L[NR] = $0 }
+END {
+    for (i = 1; i <= NR; i++)
+        if (L[i] ~ /^(#|##|###|####) / && tolower(L[i]) !~ /handoff to n=/ && own_tok(L[i])) { h = i; break }
+    if (h) {
+        match(L[h], /^#+/); lvl = RLENGTH; e = NR
+        for (j = h + 1; j <= NR; j++) if (match(L[j], /^#+ /) && RLENGTH - 1 <= lvl) { e = j - 1; break }
+        last = (e - h + 1 > cap) ? h + cap - 1 : e
+        print "prior: N=" n " heading, shard lines " h "-" e
+        for (j = h; j <= last; j++) print L[j]
+        if (last < e) print "prior: TRUNCATED at " cap " of " (e - h + 1) " lines; the rest: bash core/scripts/backend-cat.sh cat " p " | sed -n \047" (last + 1) "," e "p\047"
+        exit
+    }
+    for (i = 1; i <= NR; i++) {
+        if (L[i] !~ /^[|]/ || !match(L[i], /[|][ \t]*[*][*][ \t]*N=[0-9]+/)) continue
+        k = substr(L[i], RSTART, RLENGTH); sub(/.*N=/, "", k)
+        if (k + 0 != n + 0) continue
+        t = i; while (t > 1 && L[t - 1] ~ /^[|]/) t--
+        print "prior: N=" n " table row, shard line " i
+        # A header is a line with a separator under it. A blank line inside the table
+        # (echo, 2026-12-22) leaves a block that opens on the row of another reading.
+        if (t + 1 < i && L[t + 1] ~ /^[|][ \t:|-]*$/) { print L[t]; print L[t + 1] }
+        print L[i]; found = 1
+    }
+    if (!found) print "prior: UNLOCATED (N=" n ")"
+}' "$S")"
+RC=$?
+if [ "$RC" = 0 ] && [ -n "$OUT" ]; then printf '%s\n' "$OUT"; else echo "prior: UNLOCATED (N=$N)"; fi

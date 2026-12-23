@@ -3,6 +3,8 @@
 Referenced from `.claude/skills/respond/SKILL.md`. WHY reasoning for four
 structural choices across Step 4b Reader-Mode Observation Surfacing, Step 6.5
 Post-Edit Tree Reconciliation, and Step 7.6 Mid-Session Cadence Nudge.
+It also holds the skill's step-ownership map and the Step 7.6 tuning note
+(see the last section).
 
 ## Why reader mode surfaces observations in response text rather than writing (Step 4b)
 
@@ -64,6 +66,32 @@ have it and the agent had to look elsewhere. Different signal, different
 encoding routing.
 
 Moved from the skill on 2026-12-15 (g-306-718): a skill at its size cap makes room for a new step by moving a reason here.
+
+## Ownership Boundaries and Tuning (moved from the skill, Steps 7.5 and 7.6)
+
+Moved word for word from `.claude/skills/respond/SKILL.md` on 2026-12-22: the
+Ownership Boundaries subsection that closed Step 7.5 and the Tuning subsection
+of Step 7.6. Each overlap rule below is also stated where it applies (Step 6.5
+step 1, Step 7.5's FEEDBACK question, Sub-step 7.5e step 2, the 7.5f digest).
+
+### Ownership Boundaries
+
+- **Step 4.5** (respond, this skill) owns tier-escalation encoding debt — Tier-2/Tier-3 retrieval = tree gap signal → `knowledge_debt` entry (E1)
+- **Step 6** (respond) owns fact corrections to knowledge tree nodes (user says "X is actually Y")
+- **Step 6.5** (respond, this skill) owns post-edit reconciliation — agent-performed Edit/Write may invalidate tree nodes → `knowledge_debt` entry (E2)
+- **Phase 6.5** (aspirations-spark, different skill) owns goal-execution-derived guardrails and reasoning bank
+- **Step 7.5** (respond) owns user-interaction-derived guardrails, reasoning bank, hypotheses, and experiences
+- **Step 7.5e** (respond, this skill) owns tool-result-surprise dual-writes — assistant-mode chat-side analog of Phase 4.5 Probe-Outcome Surprise (E7), filters out anything already covered by 7.5a-d or Step 6.5 (E3)
+- **Step 7.5f** (respond, this skill) owns agent-produced review-finding encoding — when the agent itself produces a multi-finding review/audit, each finding routes to rb (+ guardrail if prescriptive) + a per-file knowledge_debt entry (E6); dedup against 7.5a
+- No overlap: if Step 6 already handled a user correction for a given node, Step 6.5 does not re-flag the same file; if Step 6 already handled the topic, Step 7.5 does not re-process it; if 7.5a-d created an artifact for a topic, 7.5e does not dual-write the same topic; if 7.5a covered a finding, 7.5f skips it
+
+### Tuning
+
+The cadence value (default 10) is the script's `--cadence` default; pass
+`--cadence N` in Step 7.6's step 2 to change it. A future refinement: read from `core/config/aspirations.yaml`
+(creating an `assistant_cadence` section if needed) so the value can be
+tuned without editing this skill. Not done yet — premature config
+plumbing.
 
 ## Cross-references
 

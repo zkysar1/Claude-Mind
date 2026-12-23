@@ -19,7 +19,7 @@ The agent reads these to guide improvement procedures and writes to them during 
 | `meta/meta-log.jsonl` | Append-only strategy change audit log (script-access only) |
 | `meta/experiments/active-experiments.yaml` | Currently running A/B experiments |
 | `meta/experiments/completed-experiments.yaml` | Historical experiment results |
-| `meta/transfer-profile.yaml` | Exportable meta-knowledge for cross-domain transfer |
+| `meta/transfer-profile.yaml` | Seeded empty by `meta-init.py`; unused since consolidate Step 9.5 retired (`meta-transfer.sh export` reads the strategy files) |
 | `meta/transfer/_index.yaml` | Registry of exported transfer bundles |
 | `meta/backpressure.yaml` | Backpressure gate: active monitors + rollback history (AutoContext) |
 | `meta/dead-ends.jsonl` | Dead end registry: proven-to-fail approaches (script-access only, AutoContext) |
@@ -35,8 +35,10 @@ The agent reads these to guide improvement procedures and writes to them during 
 | `meta-set.sh <file> <dotpath> <value> --repair --reason "<what it repairs>"` | Set a field to REPAIR a value that is already corrupt: logged with `repair: true`, registers no backpressure monitor | Confirmation |
 | `meta-set.sh <file> <dotpath> --remove --expect <json>` | Undo a list APPEND: remove the LAST element of the list, and only while it is still `<json>` | Confirmation |
 | `meta-log-append.sh` | Append JSON from stdin to meta-log.jsonl | `{"status":"logged","path":…,"offset":…,"bytes":…}` |
+| `meta-log-window.sh [--last 20] [--json]` | The newest N dated records (by day, not file position), changes grouped by strategy_file and signals by event; undated and bad lines counted | Text or JSON |
 | `meta-impk.sh compute --window <k> --metric <name>` | Compute improvement velocity | JSON |
 | `meta-impk.sh snapshot --goal-id <id> --learning-value <v>` | Record learning value for a goal | Confirmation |
+| `velocity-window.sh [--last N] [--json]` | Newest N improvement-velocity entries: window mean, stored rolling averages, means per active meta change (read-only; rc 2 = unreadable) | Text or JSON |
 | `meta-experiment.sh create --strategy <file> --field <dotpath> --baseline <v> --variant <v>` | Create A/B experiment | JSON |
 | `meta-experiment.sh status [--id <exp-id>]` | Check experiment status | JSON |
 | `meta-experiment.sh create --aa --strategy <file> --field <dotpath> --baseline <v>` | Create an A/A noise check (variant == baseline) | JSON |
@@ -159,7 +161,7 @@ Import: `meta-transfer.sh import` merges into existing meta-strategies. Weights 
 | Step 8.8 (State update) | encoding-strategy.yaml | improvement-velocity.yaml |
 | Phase 9.5a (Signal) | — | meta-log.jsonl |
 | Step 0.7 (Evolve) | all strategies + velocity + log | strategy files + experiments |
-| Step 0.3 (Reflect) | reflection-strategy.yaml (incl. effectiveness_by_type, adaptive_depth) | — |
+| Step 0.3 (Reflect) | reflection-strategy.yaml via `reflect-triggers.sh` (effectiveness_by_type, adaptive_depth, review triggers, newest roi notes) | — |
 | Step 5 (Pattern extract) | — | strategy files (incl. enabling strategies) |
 | Step 5.7 (Full cycle) | — | reflection-strategy.yaml roi_history |
 | Step 5.8 (Full cycle) | reflection_quality_log | reflection-strategy.yaml effectiveness_by_type |
@@ -254,7 +256,7 @@ Aggregated failure pattern detection from multiple signal sources.
 **State**: `agents/<agent>/weakness-report.yaml` (domain-specific, wiped when agent is removed).
 
 **Schema per weakness**:
-- `id`: wk-NNN
+- `id`: `wk-` and the birth time, wk-20261222T133328 (before 2026-12-22: wk-NNN)
 - `type`: regression | stagnation | dead_end | systematic_bias
 - `severity`: HIGH | MEDIUM | LOW
 - `evidence`: {pattern_signatures, guardrail_triggers, experience_ids, meta_log_entries}

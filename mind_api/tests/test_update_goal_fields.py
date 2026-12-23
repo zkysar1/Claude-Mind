@@ -179,6 +179,27 @@ def test_close_stamps_land_in_one_rewrite(tmp_path, monkeypatch):
     assert g["status"] == "pending", "the route stamps fields; it never moves the status"
 
 
+def test_changelog_row_carries_the_close_call_and_origin(tmp_path, monkeypatch):
+    """The goal store keeps only the latest close, so the changelog row must carry
+    the label values (call and origin) for closes to be counted after the fact."""
+    world, agent = _seed(tmp_path)
+    _, snapshots, rows = _count_rewrites(monkeypatch)
+    forced = dict(FIELDS, consecutive_routine=0, last_outcome_origin="forced-flip")
+
+    status, body = _call(world, agent, forced)
+
+    assert status == 200, body
+    assert rows[0] == snapshots[0]
+    assert rows[0].endswith(
+        " [consecutive_routine=0 consecutive_deep=2 last_outcome_origin=forced-flip"
+        " last_deliverable_verdict=advanced]"), rows[0]
+    _, _, stamp_rows = _count_rewrites(monkeypatch)
+    status, body = _call(world, agent, CLOSE_FIELDS)
+    assert status == 200, body
+    assert stamp_rows[0].endswith(" [outcome_class=deep]"), stamp_rows[0]
+    assert "five post-status" not in stamp_rows[0], "key_finding stays a name, not a value"
+
+
 def test_end_state_matches_one_cli_call_per_field(tmp_path):
     """The route replaces seven CLI writes, so its end state must be THEIRS,
     including what the CLI writer's whole-store normalizer did to ANOTHER goal."""

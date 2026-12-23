@@ -446,6 +446,22 @@ UNFLAGGED_RELAY_WARNING = (
 )
 
 
+#  - the warning an UNFLAGGED hyp_capture entry gets on a Body WM.
+# The DAEMON copy in wm_write.py (UNFLAGGED_HYP_CAPTURE_WARNING, the same bytes)
+# is the LIVE one: wm-append.sh is daemon-only. This copy prints it to stderr for
+# parity and test_wm_append_unflagged_hyp_capture_warning.py pins the two
+# byte-identical (same sed-safe rules as UNFLAGGED_RELAY_WARNING above).
+UNFLAGGED_HYP_CAPTURE_WARNING = (
+    "this hyp_capture entry is UNFLAGGED, so it stays in the working memory of "
+    "this Body until the Body closes: only entries with load_bearing set to true "
+    "are mirrored to the carrier the reducer reads before then (guard-6181). "
+    "This entry is hypothesis evidence the reducer needs to run its "
+    "review-hypotheses protocol, and an unflagged copy may never reach it. If "
+    "the reducer needs this evidence sooner, append it again with load_bearing "
+    "set to true; if delivery at close is soon enough, ignore this line."
+)
+
+
 def archive_evicted_capture_local(archive_file, slot_name, removed, reason):
     """Append ONE evicted capture entry to a LOCAL archive file. True iff it landed.
 
@@ -1233,8 +1249,26 @@ _SPARK_CAPTURE_META_KEYS = frozenset({
     # could never subtract the entry. In lock-step with the daemon twin
     # (guard-742); pinned by test_live_producer_keys_are_enumerated.
     "source_goal",
+    # : the flag stamped beside the sentinel goal_id on a key-less
+    # entry. Enumerated so the promotion loop never treats it as content and the
+    # key-set pin (test_live_producer_keys_are_enumerated) sees it as metadata.
+    "unattributed",
+    # : premise_carry — the goal-id of the origin whose defer premise
+    # this spark entry carries. Enumerated so the promotion loop never treats it
+    # as content and the key-set pin sees it as metadata. In lock-step with the
+    # daemon twin (guard-742).
+    "premise_carry",
 })
 _SPARK_CAPTURE_MIN_CONTENT = 40
+
+# : the sentinel goal id stamped on a spark_capture entry that carries
+# NO routing key. TWIN of mind_api/src/endpoints/wm_write.py::UNATTRIBUTED_GOAL_ID
+# (guard-742): the bounded drain subtracts by goal id inside the write lock
+# (guard-3881), so a key-less entry belongs to no batch forever. The sentinel is
+# an ORDINARY goal id, so the replay batch selects it and the drain subtracts it
+# with no change to the in-lock predicate. A constant, never a guess: no g-token
+# is ever inferred from prose. `unattributed: true` records the missing key.
+UNATTRIBUTED_GOAL_ID = "UNATTRIBUTED"
 
 
 def _normalize_spark_capture_entry(item):
@@ -1277,6 +1311,14 @@ def _normalize_spark_capture_entry(item):
             and isinstance(_goal, str) and _goal.strip()):
         item["goal_id"] = _goal.strip()
         item["goal_id_normalized_from"] = _goal_src
+    # : still no routing key after the aliases — stamp the sentinel so
+    # the entry belongs to a drainable batch. Runs AFTER aliasing so it never
+    # shadows a real `goal`/`source_goal` value, and BEFORE the observation
+    # early-return so a key-less entry is stamped whether or not it has content.
+    if (not str(item.get("goal_id") or "").strip()
+            and not str(item.get("goal") or "").strip()):
+        item["goal_id"] = UNATTRIBUTED_GOAL_ID
+        item["unattributed"] = True
     if str(item.get("observation") or "").strip():
         return None  # canonical shape — nothing to do
     best_key, best_val = None, ""
@@ -1577,6 +1619,15 @@ def cmd_append(args):
                   f"non-empty string silently counts as true. If that text is an "
                   f"observation, put it in `observation` (or another content key) "
                   f"and set `load_bearing` to true or false.", file=sys.stderr)
+            sys.exit(1)
+
+    # : TWIN of mind_api/src/endpoints/wm_write.py (the live path); keep in sync.
+    if root_slot_for_validation == "micro_hypotheses" and isinstance(item, dict):
+        _conf = item.get("confidence")
+        if _conf is not None and (isinstance(_conf, bool) or not isinstance(_conf, (int, float))):
+            print(f"Error: micro_hypotheses `confidence` must be a JSON number or be omitted; got "
+                  f"{type(_conf).__name__} {str(_conf)[:40]!r}. Append the number (0.85, not \"0.85\").",
+                  file=sys.stderr)
             sys.exit(1)
 
     if root_slot_for_validation == "knowledge_debt" and isinstance(item, dict):
@@ -1960,6 +2011,21 @@ def cmd_append(args):
             _warn_body = False
         if _warn_body:
             print(f"[wm] {UNFLAGGED_RELAY_WARNING}", file=sys.stderr)
+    # : TWIN of the daemon's `warning` (wm_write.py::append_slot). An
+    # unflagged hyp_capture entry on a Body WM is hypothesis evidence the reducer
+    # never receives before close: the carrier mirrors load_bearing entries only.
+    # MEASURED 2026-11-25: the carrier of the Body that worked  held
+    # 100 records and ONE hyp_capture while six were written. Say so while the
+    # writer can still flag it.
+    if (root_slot_for_validation == "hyp_capture" and isinstance(item, dict)
+            and not item.get("load_bearing")):
+        try:
+            import body_capture_carrier as _bcc
+            _warn_body = _bcc.split_body_wm_path(wm_path())[0] is not None
+        except Exception:  # noqa: BLE001 - classification never fails an append
+            _warn_body = False
+        if _warn_body:
+            print(f"[wm] {UNFLAGGED_HYP_CAPTURE_WARNING}", file=sys.stderr)
 
 def cmd_clear(args):
     """Clear (null out) a slot. RMW protected by wm_lock — see ."""

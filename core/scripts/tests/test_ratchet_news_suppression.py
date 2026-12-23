@@ -94,6 +94,53 @@ def test_a_changed_breakdown_is_news_even_with_an_equal_count():
                               breakdown={"a": 1}) is False
 
 
+# ══════════════ PROVENANCE KEYS: where the reading was taken, not what ═════════
+
+def test_provenance_is_the_three_keys_the_lanes_record():
+    """head, dirty and untracked are the checkout's own state, not the population's."""
+    assert rd.PROVENANCE_KEYS == {"head", "dirty", "untracked"}
+
+
+@pytest.mark.parametrize("key", sorted(rd.PROVENANCE_KEYS))
+def test_a_change_in_where_the_reading_was_taken_is_not_news(key):
+    """The  amendment: a breakdown that differs only in a provenance key is
+    NOT news. head, dirty and untracked move with every commit and edit, so comparing them
+    would make every run on a working checkout look like news; the unchecked-write lane's
+    breakdown carries head and dirty, which is exactly why it recorded 46 of 50 replayed
+    runs under the whole-breakdown compare. A real field changing alongside still records."""
+    kept = {"unverified": 5, "verified": 12, "call_sites": 30, "write_wrappers": 2,
+            "skill_files": 40, "head": "aaa111", "dirty": 0, "untracked": 0}
+    history = [_row("2026-10-03T17:12:23", 5, "box-a", breakdown=kept)]
+    moved = dict(kept, **{key: "bbb222" if key == "head" else 7})
+    assert rd.reading_is_news(history, "box-a", 5, "stable", NOW,
+                              breakdown=moved) is False
+    # A real composition change with the provenance keys moved too is still news.
+    assert rd.reading_is_news(history, "box-a", 5, "stable", NOW,
+                              breakdown=dict(moved, unverified=6)) is True
+
+
+def test_provenance_only_breakdowns_on_both_sides_are_not_news():
+    """The two sides strip independently: a row whose breakdown carried ONLY provenance
+    keys has read nothing beyond where it was taken, and a reading carrying only a
+    different provenance key still matches — the landed rows-with-provenance-vs-none case
+    stays news (pinned above), because the strip never erases real content."""
+    history = [_row("2026-10-03T17:12:23", 5, "box-a",
+                    breakdown={"head": "aaa111", "dirty": 0, "untracked": 0})]
+    assert rd.reading_is_news(history, "box-a", 5, "stable", NOW,
+                              breakdown={"head": "bbb222", "dirty": 3, "untracked": 1}) is False
+    assert rd.reading_is_news(history, "box-a", 5, "stable", NOW,
+                              breakdown={"head": "ccc333"}) is False
+
+
+def test_a_non_dict_breakdown_still_compares_as_before():
+    """Malformed values pass through the strip untouched, so they still read unequal."""
+    history = [_row("2026-10-03T17:12:23", 5, "box-a", breakdown={"a": 1})]
+    assert rd.reading_is_news(history, "box-a", 5, "stable", NOW,
+                              breakdown="not-a-dict") is True
+    assert rd.reading_is_news(history, "box-a", 5, "stable", NOW,
+                              breakdown=None) is True
+
+
 def test_an_aged_box_is_news_even_unchanged():
     """The heartbeat: a box whose newest row is older than the window has stopped reading,
     and the row is the liveness evidence — so it is news even when nothing moved."""

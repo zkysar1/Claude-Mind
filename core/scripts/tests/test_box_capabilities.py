@@ -181,8 +181,14 @@ def _daemon_root(tmp_path, monkeypatch, settings_env):
 def _spawn(env_overrides, *, marker="mind_api"):
     env = {k: v for k, v in os.environ.items() if k not in ("TZ", "OWNCLOUD_GZIP_STORES")}
     env.update(env_overrides)
-    return subprocess.Popen(
+    proc = subprocess.Popen(
         [sys.executable, "-c", "import time; time.sleep(60)", marker], env=env)
+    # Popen returns when exec closes its error pipe, a moment before the kernel fills in the
+    # new command line. On a busy box the check read it empty and answered "unknown".
+    cmdline, end = Path("/proc/%d/cmdline" % proc.pid), time.monotonic() + 10
+    while not cmdline.read_bytes() and time.monotonic() < end:
+        time.sleep(0.01)
+    return proc
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="/proc environ is Linux-only")

@@ -241,6 +241,18 @@ the runner claim by construction, so its experience add is never refused
 `/aspirations-spark` either: its hand-off is worker-loop Phase 3.6
 `exp_capture`, a write to its own Body WM that needs no claim.
 
+Since 2026-12-21 the branch keeps the .md and does nothing more (g-370-12512).
+The two steps it replaced, running the add on the holder's box and else filing
+a relay goal, were written before the holder registered relayed files itself
+(g-115-11292): its iteration-push runs experience-reconcile.py --post-merge after
+each integrate and adds a row for every experience .md git added since its
+watermark, so a second add is refused 409 duplicate_id (rb-101613) and a relay
+goal sits pending over a row that already exists. Measured 2026-12-21: four relay
+goals for rows dated 2026-12-06 to 2026-12-20 (g-378-17444, g-378-18033,
+g-378-19052, g-370-12474) were pending and unclaimed while all four rows read
+`reconciled_by: experience-reconcile.py`. The front matter and first heading the
+branch now asks for are what that reconcile builds the row from.
+
 At-Stop Mode (`--quick --at-stop`) is likewise encode-session-only. It is a chat
 session's last turn under a host's stop reserve, and the loop has no such turn:
 `/aspirations-spark` Phase 6.5 runs once per goal, and the lanes the mode skips are

@@ -9,6 +9,7 @@ Bash wrapper translates flags to query parameters:
     --meta              -> ?meta=1
     --blocked           -> ?blocked=1
     --id ASP            -> ?id=ASP
+    --id ASP --no-goals -> ?nogoals_id=ASP   (the record minus goals, plus goal_count)
     --limit N           -> &limit=N
     --source agent      -> &source=agent          (default: world)
 
@@ -79,6 +80,14 @@ _COMPACT_GOAL_KEEP = {
     # branch ( class). Only a stamped skip carries it (about 20 B each),
     # and a compact from a daemon that predates the key lacks it, which keeps
     # every skip as evidence (the pre-change behaviour).
+    "displaced_claims",
+    # displaced_claims (): the take-over listing coordination_merge's
+    # _displaced_pair reads to let a taker's claim stand over the claim it
+    # displaced. Without it the compact projection strips the listing, the merge
+    # sees neither side listing, and first-claim-wins puts the DISPLACED
+    # session's triple back. Only take-over records carry it (a small list per
+    # record); a compact from a daemon that predates the key lacks it, and the
+    # merge falls back to first-claim-wins (the pre-change behaviour).
 }
 
 
@@ -98,6 +107,79 @@ def _find_by_id(items: List[Dict[str, Any]], asp_id: str):
         if asp.get("id") == asp_id:
             return (i, asp)
     return None
+
+
+def _lookup_by_id(asp_id: str, source: str, live_path, archive_path, jc):
+    """Return (record, None), or (None, the 404 Response) when no store holds it.
+
+    Live store first, then the archive. Shared by the `id` and `nogoals_id`
+    reads so both answer a miss with the same body.
+    """
+    from ..server import Response
+
+    result = _find_by_id(jc.get(live_path), asp_id)
+    if result is None:
+        result = _find_by_id(jc.get(archive_path), asp_id)
+    if result is not None:
+        return result[1], None
+    # A LOCALLY-ABSENT RECORD AND AN AUTHORITATIVELY-ABSENT RECORD MUST
+    # NOT SHARE ONE MESSAGE ( item 2; the guard-1555 shape
+    # `_archived_aspiration_hint` already pins one file over). When the
+    # agent queue belongs to a dir this box does not own, its mirror is
+    # structurally behind the store of record and the rows it is missing
+    # are the newest ones — so "not found" here may simply mean "never
+    # reached this box." Same HTTP status (no caller's rc changes); the
+    # ERROR KEY and the body are what carry the distinction, which is
+    # what a consumer actually reads.
+    if source == "agent":
+        from ..peer_queue_read import (agent_queue_unverified,
+                                       unverified_detail)
+        unverified_agent = agent_queue_unverified(live_path)
+        if unverified_agent is not None:
+            return None, Response.error(
+                404, "not_found_unverified",
+                f"Aspiration {asp_id} not found LOCALLY — this is NOT a "
+                f"verified absence. "
+                + unverified_detail(unverified_agent, "the queried"),
+            )
+    return None, Response.error(404, "not_found", f"Aspiration {asp_id} not found")
+
+
+# Every key a nogoals_id read refuses: the other selectors, and `limit`, which
+# only stepping_stones reads. The aspiration id rides IN nogoals_id rather than
+# in `id` so a daemon that predates the key answers 400 missing_flag instead of
+# the whole record with every goal.
+_NOGOALS_EXCLUSIVE = ("active_compact", "active", "id", "summary", "archive",
+                      "stepping_stones", "meta", "blocked", "limit")
+
+
+def _read_no_goals(q, source: str, live_path, archive_path, jc):
+    """`?nogoals_id=ASP`: one aspiration without its `goals`, plus `goal_count`.
+
+    For a reader that needs the aspiration's own fields (scope, motivation),
+    not its goal list, which is most of the record's bytes.
+    """
+    from ..server import Response
+
+    clash = [k for k in _NOGOALS_EXCLUSIVE if k in q]
+    if clash:
+        return Response.error(
+            400, "nogoals_combination",
+            f"nogoals_id takes only source; drop {', '.join(clash)}")
+    asp_id = (q.get("nogoals_id") or "").strip()
+    if not asp_id:
+        return Response.error(400, "nogoals_needs_id",
+                              "nogoals_id needs an aspiration id")
+    record, err = _lookup_by_id(asp_id, source, live_path, archive_path, jc)
+    if err is not None:
+        return err
+    out = {k: v for k, v in record.items() if k != "goals"}
+    goals = record.get("goals")
+    out["goal_count"] = len(goals) if isinstance(goals, list) else 0
+    return Response.text(
+        json.dumps(out, indent=2, ensure_ascii=False),
+        content_type="application/json",
+    )
 
 
 # --- Path resolution -------------------------------------------------------
@@ -148,6 +230,10 @@ def read(ctx) -> "Response":  # type: ignore[name-defined]
     live_path, archive_path, meta_path = _resolve_paths(ctx, source)
     jc = cache()
 
+    # Before every other selector, so it can refuse to be combined with one.
+    if "nogoals_id" in q:
+        return _read_no_goals(q, source, live_path, archive_path, jc)
+
     # The flags are mutually exclusive at the CLI; the daemon honours the
     # first matched one in cmd_read's argparse order to keep parity.
     if _flag(q, "active_compact"):
@@ -173,35 +259,11 @@ def read(ctx) -> "Response":  # type: ignore[name-defined]
 
     asp_id = q.get("id")
     if asp_id:
-        items = jc.get(live_path)
-        result = _find_by_id(items, asp_id)
-        if result is None:
-            items = jc.get(archive_path)
-            result = _find_by_id(items, asp_id)
-        if result is None:
-            # A LOCALLY-ABSENT RECORD AND AN AUTHORITATIVELY-ABSENT RECORD MUST
-            # NOT SHARE ONE MESSAGE ( item 2; the guard-1555 shape
-            # `_archived_aspiration_hint` already pins one file over). When the
-            # agent queue belongs to a dir this box does not own, its mirror is
-            # structurally behind the store of record and the rows it is missing
-            # are the newest ones — so "not found" here may simply mean "never
-            # reached this box." Same HTTP status (no caller's rc changes); the
-            # ERROR KEY and the body are what carry the distinction, which is
-            # what a consumer actually reads.
-            if source == "agent":
-                from ..peer_queue_read import (agent_queue_unverified,
-                                               unverified_detail)
-                unverified_agent = agent_queue_unverified(live_path)
-                if unverified_agent is not None:
-                    return Response.error(
-                        404, "not_found_unverified",
-                        f"Aspiration {asp_id} not found LOCALLY — this is NOT a "
-                        f"verified absence. "
-                        + unverified_detail(unverified_agent, "the queried"),
-                    )
-            return Response.error(404, "not_found", f"Aspiration {asp_id} not found")
+        record, err = _lookup_by_id(asp_id, source, live_path, archive_path, jc)
+        if err is not None:
+            return err
         return Response.text(
-            json.dumps(result[1], indent=2, ensure_ascii=False),
+            json.dumps(record, indent=2, ensure_ascii=False),
             content_type="application/json",
         )
 

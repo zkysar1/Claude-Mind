@@ -8,7 +8,7 @@ triggers:
   - "code review bug hunt"
   - "adversarial code review"
 tools_used: [Bash, Read, Grep, Glob, Skill]
-companion_scripts: []
+companion_scripts: [core/scripts/fresh-eyes-code-io.sh]
 conventions: [board, experience, journal, reasoning-guardrails]
 minimum_mode: assistant
 execution_history:
@@ -50,39 +50,34 @@ proceed to next step.
 ## Phase 1: Assemble Target Set
 
 ```
-IF explicit paths provided:
-    raw_list = list of paths (validate each exists via ls)
-ELIF --goal <goal-id>:
-    Bash: bash core/scripts/experience-read.sh --goal <goal-id>
-    raw_list = file paths from experience.content_path + any referenced scripts/md
-ELIF --since <timestamp> [--author <agent>]:
-    # Canonical query — single source of truth. The script handles the
-    # git-identity intersection via team-state.yaml recent_completions +
-    # agents/<agent>/experience.jsonl when --author is passed. See
-    # cross-agent-recent-changes.sh for semantics; do not re-describe the
-    # intersection here.
-    IF --author <agent>:
-        Bash: bash core/scripts/cross-agent-recent-changes.sh --agent <agent> --since <timestamp>
-    ELSE:
-        Bash: bash core/scripts/cross-agent-recent-changes.sh --since <timestamp>
-    raw_list = newline-separated stdout
-
-# Bash-enforce the 20-file cap. Prose caps drift; a pipe does not. The cap
-# keeps the FIRST 20 in assembled order, so that order decides what is
-# reviewed. For --since it is the producer's review-priority order: code roots
-# first, then every other path, newest-first within each tier (the producer's
-# header is the contract). --goal keeps experience order; explicit paths keep
-# argv order. Do NOT sort here: sorted order put .claude/ and agents/ ahead of
-# core/ and kept 0 code files (g-115-11171).
-target_files = printf '%s\n' "$raw_list" | sed '/^$/d' | head -20
-skipped_count = (count of raw_list) - (count of target_files)
-
-# g-115-11266: take the review-time hashes NOW, before any pass reads a file and before any
-# fix can land. Phase 5b records THESE; hashing at 5b would sign text no reviewer saw.
-# The snapshot is a file, so it also survives a context compaction mid-review.
-IF count(target_files) > 0:
-    Bash: mkdir -p agents/<agent>/temp/scratch/<SID> && py -3 core/scripts/_fresh_eyes_signatures.py --snapshot-to agents/<agent>/temp/scratch/<SID>/fresh-eyes-code-sigs.json --files-json "<target_files as JSON>"
+Bash: mkdir -p agents/<agent>/temp/scratch/<SID> && bash core/scripts/fresh-eyes-code-io.sh assemble \
+        (<path>... | --goal <goal-id> | --since <timestamp> [--author <agent>]) \
+        --snapshot-to agents/<agent>/temp/scratch/<SID>/fresh-eyes-code-sigs.json
+target_files  = .target_files      # already capped
+skipped_count = .skipped_count     # .skipped lists the remainder
+missing       = .missing           # explicit or --goal paths that do not exist
 ```
+
+The script owns what this phase used to spell out, so the rules live in one
+place:
+
+- **Sources.** Explicit paths keep argv order. `--goal` reads
+  `experience-read.sh --goal` (each record's content_path, then the repo paths
+  its text names). `--since` calls `cross-agent-recent-changes.sh --since
+  <timestamp> [--agent <agent>]`, the canonical query and the single source of
+  truth for the git-identity intersection; do not re-describe it here.
+- **The 20-file cap is code, not prose** (the role `head -20` used to play
+  here). It keeps the FIRST 20 in assembled order, so that order decides what
+  is reviewed: for `--since` the producer's review-priority order, code roots
+  first, newest-first within each tier. Nothing re-sorts it: sorted order put
+  .claude/ and agents/ ahead of core/ and kept 0 code files (g-115-11171).
+- **Review-time hashes are taken NOW** (g-115-11266), before any pass reads a
+  file and before any fix can land, into the snapshot file. Phase 5b records
+  THESE; hashing at 5b would sign text no reviewer saw. The snapshot is a file,
+  so it survives a context compaction mid-review. No snapshot is written for
+  an empty set.
+- Exit 1 means a read failed (`failures` names it); review what came back and
+  say in the Phase 4 finding which source could not be read.
 
 If target_files is empty, do NOT short-circuit. Fall through — Phase 4 emits a
 single `informs` finding ("no target files under filter") and Phase 5 publishes
@@ -272,87 +267,23 @@ restored by its reader. Adapted from the idea in open-code-review's review filte
 
 ## Phase 5: Publish Findings
 
+Add each finding's `body` (its post text, with the "Removed by Phase 4.5" block
+above) to `findings`, write the list as JSON to
+`agents/<agent>/temp/scratch/<SID>/fresh-eyes-code-findings.json`, then:
+
 ```
-FOR EACH finding in findings (after Phase 4.5):
-    IF finding.severity in ["invalidates", "constrains"]:
-        # Route via insight-trigger infrastructure (consumes via insight-trigger-gate.py).
-        #
-        # `requires_action_by:` is LOAD-BEARING, not decoration. insight-trigger-gate.py
-        # `_collect_triggers` SKIPS any trigger whose requires_action_by is absent, by
-        # documented policy ("if requires_action_by is absent, BOTH agents see it and
-        # neither is required to act — skip to avoid duplicate work"). This skill omitted
-        # the tag, so its own findings were unroutable by the consumer its own Phase 5
-        # names. Measured 2026-08-07 (alpha, uname -r 6.8.0-136-generic)
-        # over the live findings channel, 5282 records: 1139 fresh-eyes-code posts, 496
-        # carrying invalidates|constrains, and only 15 carrying requires_action_by: —
-        # so 481 actionable findings were dropped in silence. Counterfactual on a real
-        # post (msg-20260807-195917-alpha-5270): identical tags + requires_action_by:
-        # → routes.
-        #
-        # `affects:<file-path>` is NOT the blocker, contrary to what g-115-5265 was filed
-        # claiming: the gate parses affects: with a generic prefix parser and extracted
-        # the file path fine. (The sibling insight-trigger-sweep.py DOES require
-        # affects:g-NNN-NN, but it drops these posts one clause earlier anyway — it needs
-        # requires_action_by: AND action_type:, and neither is emitted here. See the
-        # "Two consumers, two contracts" note below.)
-        IF a reviewed agent is known (β path — `--author <agent>` was passed):
-            route_tag = "requires_action_by:{reviewed_agent},"
-        ELSE:
-            # α (own post-state-update files) and γ (user-directed): the author IS the
-            # actor and is already present. The gate skips self-triggers by design
-            # (`author == self_agent` → continue), so an address here would route to
-            # nobody. Deliberately unaddressed — this is the "separated, recorded" half.
-            route_tag = ""
-        echo "<body>" | bash core/scripts/board-post.sh --channel findings --type finding \
-            --tags "insight_trigger,{route_tag}severity:{finding.severity},affects:{finding.file},fresh-eyes-code,{source_tag}"
-    ELIF finding.severity == "enables":
-        echo "<body>" | bash core/scripts/board-post.sh --channel findings --type finding \
-            --tags "enables,fresh-eyes-code,{source_tag}"
-    ELSE (informs, including the zero-finding case):
-        echo "<body>" | bash core/scripts/board-post.sh --channel findings --type finding \
-            --tags "informs,fresh-eyes-code,{source_tag}"
+Bash: bash core/scripts/fresh-eyes-code-io.sh publish \
+        --findings-file agents/<agent>/temp/scratch/<SID>/fresh-eyes-code-findings.json \
+        --source-tag <guard-343 (α) | g-248-07 or g-248-08 (β) | user-invocation (γ)> [--author <reviewed agent>]
 ```
 
-`source_tag` = `guard-343` (shape α), `g-248-07` or `g-248-08` (shape β),
-`user-invocation` (shape γ). Lets downstream auditors filter by trigger source.
-
-### Two consumers, two contracts — know which one you are writing for (g-115-5265)
-
-`insight_trigger` posts are read by two scripts with **deliberately different**
-predicates. A finding that satisfies one is not thereby routed by the other, and
-neither reports what it declined to admit — so a post that reaches nobody looks
-exactly like a post with nothing to route.
-
-| | `insight-trigger-gate.py` | `insight-trigger-sweep.py` |
-|---|---|---|
-| role | immediate, narrow severity | periodic, broader severity, idempotent |
-| requires | `insight_trigger` + `requires_action_by:` + severity ∈ {invalidates, constrains} | `requires_action_by:` **and** `action_type:` |
-| skips self-triggers | yes (`author == self_agent`) | no |
-| parses `affects:` as | any string (generic prefix parser) | `^affects:(g-\d+-\d+)$` only |
-
-**This skill writes for the GATE.** It emits no `action_type:`, so the sweep will
-never admit its posts — that is intended, not a second bug to fix: the sweep is for
-explicitly-addressed agent-to-agent routing, and a code-review finding is not that.
-
-Consequences worth carrying:
-
-- The gate is the reason `requires_action_by:` is mandatory above. It is also why
-  addressing a finding to yourself accomplishes nothing.
-- An `affects:<file-path>` value survives the gate but has no goal to probe, so
-  `_act_on_trigger` files the Investigate goal with an
-  `affects target not found in any queue` warning. That is a **degraded**, not
-  broken, path. Emitting `affects:<goal-id>` instead — when the finding is
-  attributable to a specific goal — upgrades it to a real target-status re-probe
-  and suppresses the warning. Prefer the goal-id form when a goal is known.
-- Do not "fix" the gap by widening the sweep's `AFFECTS_RE` to accept file paths.
-  That widens a matcher over a live corpus (guard-2201) whose fresh-eyes-code
-  population is ~1,100 posts, and it would not route a single additional finding,
-  because those posts fail the `action_type:` clause first. Measured, not assumed.
-
-Pinned by `core/scripts/tests/test_fresh_eyes_code_trigger_contract.py`, which
-feeds this section's documented tag shape through the gate's own
-`_collect_triggers` and carries a positive control proving the pre-fix shape was
-dropped.
+It tags each finding (`invalidates`/`constrains` as `insight_trigger` posts for
+`insight-trigger-gate.py`; any severity but those and `enables` as `informs`) and posts it through `board-post.sh`. `--author` routes
+`invalidates`/`constrains` to the reviewed agent; α and γ pass none, because the
+gate skips self-triggers. A `FAILED` line is a post that did not land: re-run
+`publish` with that finding alone. `NO-ID` may have landed: check the board
+first. `REFUSED` means nothing was posted: fix that finding and re-run. Why each
+tag, and the two consumers: `fresh-eyes-code-io.py` `tags_for`.
 
 ## Phase 5b: Cross-Agent Coverage Tracking (g-115-291 / rb-593)
 
@@ -367,38 +298,33 @@ cross-agent. team-state is the canonical shared world state — same pattern
 `recent_completions` and `agent_status.<agent>.in_flight` already use.
 
 ```
-# SKIP if target_files is empty (Phase 1 fell through with no targets) — an
-# empty record adds noise without shielding anything.
+# SKIP if target_files is empty: an empty record adds noise without shielding anything.
 IF count(target_files) > 0:
-    agent = ${MIND_AGENT}                    # bound by orchestrator
-    ts    = $(date +%Y-%m-%dT%H:%M:%S)        # local ISO 8601, no UTC
-    files = JSON-encoded target_files (Phase 1 list, already capped at 20)
-    count = len(target_files)
-
-    # g-115-573: compute content_signatures (sha1[:12] per file) so
-    # post-state-update-gate.sh cooldown can detect amend-after-review.
-    # Path-match alone false-suppresses when a later commit covers the
-    # same paths with different content. Pre-573 records (no
-    # content_signatures) fall through to path-only check in the reader.
-    # g-115-11266: read the Phase 1 snapshot, never hash the files now (a fix made after the
-    # review would be signed as reviewed). A missing snapshot (or a file it lacks) yields the "no-snapshot" sentinel + a warning: the reader counts that file NOT covered, so a later edit still gets a partner review (g-115-15441).
-    # The SID-mismatch case is the same case: the snapshot path carries <SID>, so a Phase 1 call skipped or run under a
-    # different SID leaves this path absent, and every file takes the sentinel. Use the SAME <SID> in both calls.
-    Bash: sigs_json=$(py -3 core/scripts/_fresh_eyes_signatures.py --from-snapshot agents/<agent>/temp/scratch/<SID>/fresh-eyes-code-sigs.json --files-json "${files}")
-
-    Bash: bash core/scripts/team-state-update.sh \
-            --field "agent_status.${agent}.last_fresh_eyes_run" \
-            --value "{\"files\": ${files}, \"time\": \"${ts}\", \"count\": ${count}, \"content_signatures\": ${sigs_json}}" \
-            --operation set
+    Bash: bash core/scripts/fresh-eyes-code-io.sh record \
+            --files-json '<target_files as JSON>' \
+            --snapshot agents/<agent>/temp/scratch/<SID>/fresh-eyes-code-sigs.json
 ```
+
+The script writes `agent_status.${MIND_AGENT}.last_fresh_eyes_run` through
+`team-state-update.sh` with `files`, `time`, `count` and `content_signatures`
+(g-115-573: so the cooldown can detect amend-after-review; path-match alone
+false-suppresses when a later commit covers the same paths with different
+content, and pre-573 records with no content_signatures fall through to the
+path-only check in the reader). Signatures come from the Phase 1 snapshot only,
+never from hashing the files now (g-115-11266): a fix made after the review
+would be signed as reviewed. A missing snapshot, or a file it lacks, takes the
+"no-snapshot" sentinel with a warning, and the reader counts that file NOT
+covered, so a later edit still gets a partner review (g-115-15441). The snapshot
+path carries <SID>, so a Phase 1 call skipped or run under a different SID
+leaves it absent and every file takes the sentinel. Use the SAME <SID> in both
+calls.
 
 **Fail-open**: a team-state write failure does NOT block the review record.
 Phase 5 board posts are the durable record of fresh-eyes invocations
 (retrievable via `--tag fresh-eyes-code`); `last_fresh_eyes_run` is the
-cooldown signal, not the audit trail. A failure of
-`_fresh_eyes_signatures.py` (e.g., file unreadable) yields an empty
-`content_signatures` dict — the reader falls back to path-only coverage
-for those paths (backward-compat).
+cooldown signal, not the audit trail. A file unreadable at
+Phase 1 has no hash in the snapshot, so it takes the no-snapshot sentinel and
+the reader counts it not covered.
 
 **Schema** (documented in `core/config/conventions/coordination.md` →
 "`last_fresh_eyes_run` Field — Cross-Agent Coverage Window"):
@@ -444,8 +370,8 @@ text. Terminal action depends on invocation source:
 - **α path** (guard-343 post-state-update) and **γ path** (user `/fresh-eyes-code`):
   Phase 5b's `team-state-update.sh` call (cross-agent coverage tracking, runs
   unconditionally after Phase 5 when `count(target_files) > 0`). When
-  `count(target_files) == 0` Phase 5b is skipped and the LAST `board-post.sh`
-  from Phase 5's loop is the terminal — Phase 4 guarantees at least one finding
+  `count(target_files) == 0` Phase 5b is skipped and Phase 5's `publish` call
+  is the terminal — Phase 4 guarantees at least one finding
   (zero-bug case → `informs`; empty-target case → `informs`), so Phase 5 always
   fires at least one board-post.
 
@@ -461,7 +387,7 @@ tag retrieves them cross-agent. Single source of truth.
 - **Called by**: User (direct `/fresh-eyes-code <path>`); guard-343 action_hint
   (post-state-update fresh-eyes on deep+large goals — shape α); g-248-07 / g-248-08
   recurring cross-agent reviews (shape β, 48h cadence).
-- **Calls**: `board-post.sh` (publish findings — terminal for α/γ paths),
+- **Calls**: `fresh-eyes-code-io.sh publish` (publish findings through `board-post.sh` — terminal for α/γ paths),
   `recurring-close.sh` (β path — terminal), `experience-read.sh` (--goal mode),
   `team-state-read.sh` (--author mode), `load-conventions.sh`.
 - **Reads**: target files (via Read tool), experience traces (--goal mode),

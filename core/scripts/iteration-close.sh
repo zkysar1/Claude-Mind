@@ -184,6 +184,7 @@ OVERRIDE_DOMAIN_SUITE=""
 OVERRIDE_CLOSE_REVIEW=""
 OVERRIDE_NOTE_MARKER=""
 OVERRIDE_CLOSURE_EVIDENCE=""
+OVERRIDE_ROUTINE_NONRECURRING=""
 OUTCOME_NOTE_FILE=""
 # : verify-only. The closure narrative a worker wrote (worker-loop Phase 3.9);
 # do_verify stages it through the shared producer and lands it on the status write.
@@ -360,6 +361,41 @@ _probe_goal_outcome_note() {
     # unchanged at their call sites.
     bash "$SCRIPT_DIR/closure-evidence-write.sh" --goal "$gid" \
         ${SOURCE:+--source "$SOURCE"} --probe-only 2>/dev/null || true
+    return 0
+}
+
+#  ask 2: read the goal record's defer_reason. A goal released as a
+# partial unit with a structured defer_reason but NO --summary carries no
+# outcome_note, so the release-path branch above () does not fire and
+# the generic remedy — whose verify-first line prints `--status
+# ${GOAL_STATUS:-completed}` — tells the closer to force a terminal close on a
+# unit that did not finish. A non-null defer_reason is the second discriminator
+# that routes the remedy to the release-path text instead.
+#
+# Daemon-routed like the record probe (aspirations-read.sh, never the local
+# cache — guard-980), fail-open to empty on any error: empty means "unknown or
+# absent" and the generic branch stays, which is the pre-existing behaviour.
+_probe_goal_defer_reason() {
+    local gid="${GOAL_ID:-}" asp src dr st
+    [[ -z "$gid" ]] && return 0
+    [[ "$gid" =~ ^g-([0-9]+)- ]] || return 0   # g-xw-* etc: aspiration id not derivable
+    asp="asp-${BASH_REMATCH[1]}"
+    for src in ${SOURCE:-world agent}; do
+        dr="$(bash "$SCRIPT_DIR/aspirations-read.sh" --source "$src" --id "$asp" 2>/dev/null \
+              | PDR_GID="$gid" python3 -c '
+import json, os, sys
+try:
+    data = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+asp = data if isinstance(data, dict) else (data[0] if data else {})
+for g in asp.get("goals", []):
+    if g.get("id") == os.environ["PDR_GID"]:
+        print(g.get("defer_reason") or "")
+        break
+' 2>/dev/null)" || dr=""
+        [[ -n "$dr" ]] && { printf '%s' "$dr"; return 0; }
+    done
     return 0
 }
 
@@ -572,11 +608,17 @@ _assert_verify_landed() {
         return 0
     fi
 
-    if [[ "$claim_held" != "true" ]] && [[ -n "$(_probe_goal_outcome_note)" ]]; then
+    #  ask 2: a goal released with a structured defer_reason but NO
+    # --summary carries no outcome_note, so the release-path branch above does
+    # not fire and the generic remedy below would print `--status
+    # ${GOAL_STATUS:-completed}` — telling the closer to force a terminal close
+    # on a unit that did not finish. A non-null defer_reason routes this refusal
+    # to the release-path text instead.
+    if [[ "$claim_held" != "true" ]] && [[ -n "$(_probe_goal_outcome_note)" || -n "$(_probe_goal_defer_reason)" ]]; then
         echo "" >&2
         echo "[iteration-close] ✖ REFUSED — FORWARD PRECONDITION FAILED (g-115-5573), RELEASE PATH (g-115-9994):" >&2
         echo "  Goal ${GOAL_ID:-?} is status=$live at the ENTRY of $phase, is NOT recurring, holds NO" >&2
-        echo "  claim, and CARRIES an outcome_note. That is a unit RELEASED as partial on purpose," >&2
+        echo "  claim, and carries an outcome_note. That is a unit RELEASED as partial on purpose," >&2
         echo "  not a close that went missing." >&2
         echo "  Refusing is still correct — the unit did not close, so $phase must not bump its counters." >&2
         echo "  Do NOT re-run verify to force this goal terminal. Its remaining units are" >&2
@@ -725,6 +767,7 @@ _print_recovery_instructions() {
             [[ -n "$OVERRIDE_MISSING_ARTIFACT" ]] && cmd+=" --override-missing-artifact \"$OVERRIDE_MISSING_ARTIFACT\""
             [[ -n "$OVERRIDE_DOMAIN_SUITE" ]] && cmd+=" --override-domain-suite \"$OVERRIDE_DOMAIN_SUITE\""
             [[ -n "$OVERRIDE_CLOSURE_EVIDENCE" ]] && cmd+=" --override-closure-evidence \"$OVERRIDE_CLOSURE_EVIDENCE\""
+            [[ -n "${OVERRIDE_ROUTINE_NONRECURRING:-}" ]] && cmd+=" --override-routine-nonrecurring \"$OVERRIDE_ROUTINE_NONRECURRING\""
             [[ -n "$OUTCOME_NOTE_FILE" && "${NOTE_STAGED:-0}" -eq 0 ]] && cmd+=" --outcome-note-file \"$OUTCOME_NOTE_FILE\""
             [[ -n "${NARRATIVE_FILE:-}" ]] && cmd+=" --narrative-file \"$NARRATIVE_FILE\""
             [[ -n "${DRAIN:-}${KEY_FINDING:-}" ]] && cmd+=" --drain --key-finding \"${KEY_FINDING:-<one line>}\""
@@ -895,6 +938,9 @@ while [[ $# -gt 0 ]]; do
         # here for the same guard-1532 reason. Logged to
         # world/closure-evidence-overrides.jsonl.
         --override-closure-evidence) OVERRIDE_CLOSURE_EVIDENCE="$2"; shift $(( $# >= 2 ? 2 : 1 )) ;;
+        # : keeps a completed one-off close routine (_refuse_routine_nonrecurring),
+        # for a record whose recurring flag is wrong. Logged to world/override-bypass-ledger.jsonl.
+        --override-routine-nonrecurring) OVERRIDE_ROUTINE_NONRECURRING="$2"; shift $(( $# >= 2 ? 2 : 1 )) ;;
         # : outcome_note rides the status write as a companion in ONE
         # locked RMW (one S3 PUT) instead of the separate note-then-status
         # pair. File transport only here — do_verify passes it straight to
@@ -1532,6 +1578,33 @@ print("repeat %s %s" % (d.get("last_achieved_at"), d.get("interval_hours")) if d
     return 1
 }
 
+# : a COMPLETED close labelled routine must be a recurring goal's. routine is a recurring
+# occurrence that succeeded and found nothing to act on; every other close is deep (execute-protocol
+# digest, Outcome Classification). --outcome was checked only as an enum, so a one-off close could carry
+# routine: 109 of 625 non-recurring closes in 2026-11 did, and on the worker Bodies the label split by
+# harness, not by work (rb-102559). REFUSED, not rewritten: state-update and learning-gate take their own
+# --outcome, so a rewrite here would leave them skipping what a deep close owes. ONLY A CLEAN POSITIVE
+# REFUSES: rc 0 and the one-off verdict from goal-store-resolve.py --routine-label (the single-goal query,
+# a clean row from the caller's store with no truthy recurring). An unread record warns and passes; a
+# helper that predates the mode prints a store name with rc 0 and passes. A drained close is not exempt:
+# its retry carries deep like any other. --override-routine-nonrecurring passes and is logged. OUTCOME is
+# set to deep before the refusal returns, so the EXIT trap's retry line is the corrected call and never
+# the refused one (rb-9753). A function so the tests can source it. Returns 1 to refuse; do_verify exits 2.
+_refuse_routine_nonrecurring() {
+    [[ "$GOAL_STATUS" == "completed" && "$OUTCOME" == "routine" && -f "$SCRIPT_DIR/goal-store-resolve.py" ]] || return 0
+    local verdict rc=0
+    verdict="$(python3 "$(_winpath "$SCRIPT_DIR/goal-store-resolve.py")" --goal "$GOAL_ID" --source "$SOURCE" \
+        --routine-label ${OVERRIDE_ROUTINE_NONRECURRING:+--override "$OVERRIDE_ROUTINE_NONRECURRING"})" || rc=$?
+    if [[ "$rc" -eq 0 && "$verdict" == *'"verdict": "one-off"'* ]]; then
+        echo "verify: REFUSED — $GOAL_ID is a one-off goal, and routine is only for a recurring goal's occurrence that found nothing to act on: a one-off close is deep (execute-protocol digest, Outcome Classification). Nothing was written and no gate ran." >&2
+        echo "  Re-run this close with --outcome deep: the Retry line below is the whole call. (--override-routine-nonrecurring \"<why>\" is only for a record whose recurring flag is wrong; it is logged.)" >&2
+        OUTCOME="deep"
+        return 1
+    fi
+    [[ "$rc" -eq 2 ]] && echo "verify: WARN: $GOAL_ID's record could not be read, so its routine label was not checked (g-115-16497)." >&2
+    return 0
+}
+
 # : a close by a session that never touched a goal routed AWAY from its agent is PERMITTED and
 # LOGGED. A cross-lane claim OVERRIDE is audited at the claim; a close with no claim at all (refused for
 # lane, then worked and closed anyway) was audited nowhere, because _nonholder_claim_warning guards
@@ -1697,7 +1770,7 @@ _prepass_cheap_gates() {
         blocked=1
     fi
     if [[ ( -z "$NARRATIVE_FILE" || $unread -eq 1 || $blocked -eq 1 ) && -z "$OVERRIDE_CLOSURE_EVIDENCE" && -f "$SCRIPT_DIR/closure-evidence-gate.py" ]]; then
-        args=(--goal "$GOAL_ID" --source "$SOURCE" --summary-stdin --pre-pass)
+        args=(--goal "$GOAL_ID" --source "$SOURCE" --summary-stdin --pre-pass --notify-goal)
         [[ -n "$OUTCOME_NOTE_FILE" ]] && args+=(--outcome-note-file "$(_winpath "$OUTCOME_NOTE_FILE")")
         rc=0
         printf '%s' "$SUMMARY" | python3 "$(_winpath "$SCRIPT_DIR/closure-evidence-gate.py")" "${args[@]}" \
@@ -1728,7 +1801,7 @@ _prepass_cheap_gates() {
                 rw_note="$(_prestage_narrative_note)"
                 if [[ -n "$rw_note" ]]; then
                     rw_prestaged=1
-                    rw_src="the note staged from --narrative-file $NARRATIVE_FILE (this goal holds no note, so that file is the note the status write will carry)"
+                    rw_src="the note staged from --narrative-file $NARRATIVE_FILE (that file, with any release notes on the record kept below it, is the note the status write will carry)"
                 fi
             fi
         elif [[ -n "$OUTCOME_NOTE_FILE" ]]; then
@@ -1754,9 +1827,9 @@ _prepass_cheap_gates() {
     return 0
 }
 
-# A one-time goal's stored outcome_note is never overwritten (closure-evidence-write.sh), so
-# a readable --narrative-file is not used on such a goal: nothing is staged and the note gates
-# read the STORED note. On 2026-11-26 one worker Body re-ran such a close 6 times over 7 h,
+# A one-time goal's stored outcome_note is never overwritten (closure-evidence-write.sh)
+# unless it is made only of release blocks, so a readable --narrative-file is not used on
+# such a goal: nothing is staged and the note gates read the STORED note. On 2026-11-26 one worker Body re-ran such a close 6 times over 7 h,
 # each run paying the domain suite (25 min, in the background) before the refusal, whose text
 # never said the file had not been used. Callers: the pre-pass, so the stored note is judged
 # before the suite, and the closure-evidence refusal after it. Fail-open: a probe that cannot
@@ -1764,7 +1837,16 @@ _prepass_cheap_gates() {
 _narrative_blocked_by_stored_note() {
     [[ -n "$NARRATIVE_FILE" && -r "$NARRATIVE_FILE" && -s "$NARRATIVE_FILE" ]] || return 1
     [[ "$(_probe_is_recurring)" != "true" ]] || return 1
-    [[ -n "$(_probe_goal_outcome_note)" ]]
+    local note
+    note="$(_probe_goal_outcome_note)"
+    [[ -n "$note" ]] || return 1
+    # A note made only of release blocks does not block: the producer writes the
+    # closing summary above it (). Unreadable here => blocked, as before.
+    ! printf '%s' "$note" | python3 -c 'import sys
+sys.stdin.reconfigure(encoding="utf-8")
+sys.path.insert(0, sys.argv[1])
+from gates.closure_evidence import release_only_note
+sys.exit(0 if release_only_note(sys.stdin.read()) else 1)' "$(_winpath "$SCRIPT_DIR")" 2>/dev/null
 }
 
 _narrative_blocked_line() {
@@ -1783,7 +1865,7 @@ _prestage_narrative_note() {
     local stage args
     stage="$(agent_dir "$AGENT")/temp/scratch/$MIND_SID/closure-note-prestaged-$GOAL_ID.txt"
     mkdir -p "$(dirname "$stage")" && rm -f -- "$stage"
-    args=(--goal "$GOAL_ID" --source "$SOURCE" --summary-file "$NARRATIVE_FILE" --prefix "[worker-loop] close:" --stage-file "$stage")
+    args=(--goal "$GOAL_ID" --source "$SOURCE" --summary-file "$NARRATIVE_FILE" --prefix "[worker-loop] close:" --stage-file "$stage" --closing-status "${GOAL_STATUS:-}")
     [[ -n "${OVERRIDE_STALE_SOURCE:-}" ]] && args+=(--override-stale-source "$OVERRIDE_STALE_SOURCE")
     bash "$SCRIPT_DIR/closure-evidence-write.sh" "${args[@]}" >>"$CORE_ROOT/logs/iteration-close-stderr.log" 2>&1 || true
     [[ -s "$stage" ]] && printf '%s' "$stage"
@@ -1937,13 +2019,14 @@ do_verify() {
             echo "  A goal is BLOCKED only through a blocker record. Pick the route that matches WHO must act:" >&2
             echo "  - a PERSON (an approval, a credential, an authorization click) -> record a human-gated defer and leave the status pending:" >&2
             echo "      bash core/scripts/aspirations-update-goal.sh --source $SOURCE $GOAL_ID defer_reason \"human_blocked: <what the person must do, and where>\"" >&2
-            # : TYPED, and no longer bare. `role` is the token for "the
-            # actor who must act is a person, not this agent" — distinct from
-            # `capability` (a credential or tool the fleet lacks). A bare release
-            # here also re-armed finished work at rank 1 on fresh metadata
-            # (); the reason is what stops that.
+            # : TYPED, and no longer bare: a bare release here re-armed
+            # finished work at rank 1 on fresh metadata (); the reason is
+            # what stops that. The kind is `other`: the human_blocked: defer above
+            # already hides the goal from everyone, and `role` means worker against
+            # reducer, so it would go on hiding the goal from every worker after the
+            # person has acted ().
             echo "      then release your claim so the loop moves on:" >&2
-            echo "      bash core/scripts/aspirations-release.sh $GOAL_ID --source $SOURCE --reason \"human gate: <what the person must do, and where>\" --reason-kind role" >&2
+            echo "      bash core/scripts/aspirations-release.sh $GOAL_ID --source $SOURCE --reason \"human gate: <what the person must do, and where>\" --reason-kind other" >&2
             echo "  - INFRASTRUCTURE or a service the agent can provision -> file the blocker with its Unblock goal, then re-run this verify:" >&2
             echo "      bash core/scripts/create-blocker.sh --help" >&2
             exit 2
@@ -1959,17 +2042,22 @@ do_verify() {
     # And a close this session already fully landed is not run a second time ().
     _refuse_own_landed_close || exit 3
 
+    # And a completed close labelled routine must be a recurring goal's ().
+    _refuse_routine_nonrecurring || exit 2
+
     # Worker carrier publish (, ). The worker auto-override below records
     # that worker-loop Phase 3.8 pushed HEAD to refs/workers/<agent>/<sid>; this makes that true
     # for the commits only git can carry, whether or not the LLM ran the step (measured: 48
     # carrier pushes in 275 closes, and 3 of 3 own code commits left on no remote ref).
-    # Publish-only: no fetch, no merge, HEAD not moved, nothing at all while a merge is open.
+    # Publish-only: no fetch, no merge, HEAD not moved, from whatever branch HEAD is on. A rebase
+    # left behind under an attached HEAD is cleared with git rebase --quit; a merge, cherry-pick,
+    # revert, am or running rebase, or a detached HEAD, holds the commits ().
     # ANY status including released (: the released branch used to return before this
     # call, stranding a released unit's commits on no remote ref). Never a drain, whose HEAD
-    # holds the drainer's work. Stdout is at most one WORKER-PUBLISH-FAILED line, and stderr is
-    # left to reach the loop, like the reducer's push. The push is capped at 30 s (a normal one
-    # takes about a second): an unreachable remote must not hold the close, and the next close
-    # retries.
+    # holds the drainer's work. Stdout is at most one WORKER-PUBLISH-FAILED or WORKER-PUBLISH-HELD
+    # line, and stderr is left to reach the loop, like the reducer's push. The push is capped at
+    # 30 s (a normal one takes about a second): an unreachable remote must not hold the close, and
+    # the next close retries.
     if [[ "${BODY_ROLE:-}" == "worker" && -z "$DRAIN" ]]; then
         ITERATION_PUSH_TIMEOUT_S=30 bash "$SCRIPT_DIR/iteration-push.sh" --repo "$PROJECT_ROOT" --publish-worker || true
     fi
@@ -2231,7 +2319,7 @@ do_verify() {
             echo "[iteration-close] ✖ REFUSED — --narrative-file and --outcome-note-file both name this close's note. Pass one." >&2
             return 1
         fi
-        _nf_args=(--goal "$GOAL_ID" --source "$SOURCE" --summary-file "$NARRATIVE_FILE" --prefix "[worker-loop] close:")
+        _nf_args=(--goal "$GOAL_ID" --source "$SOURCE" --summary-file "$NARRATIVE_FILE" --prefix "[worker-loop] close:" --closing-status "${GOAL_STATUS:-}")
         # The override this script accepted must reach the site that judges the file.
         [[ -n "${OVERRIDE_STALE_SOURCE:-}" ]] && _nf_args+=(--override-stale-source "$OVERRIDE_STALE_SOURCE")
         _nf_stage=""
@@ -2266,7 +2354,7 @@ do_verify() {
     # release (: one Body skipped, then another completed, the owner's goal
     #  on such a note).
     if [[ ( "$GOAL_STATUS" == "completed" || "$GOAL_STATUS" == "skipped" ) && -f "$SCRIPT_DIR/closure-evidence-gate.py" ]]; then
-        _ceg_args=(--goal "$GOAL_ID" --source "$SOURCE" --summary-stdin --status "$GOAL_STATUS")
+        _ceg_args=(--goal "$GOAL_ID" --source "$SOURCE" --summary-stdin --status "$GOAL_STATUS" --notify-goal)
         [[ -n "$OUTCOME_NOTE_FILE" ]] && _ceg_args+=(--outcome-note-file "$(_winpath "$OUTCOME_NOTE_FILE")")
         [[ -n "$OVERRIDE_CLOSURE_EVIDENCE" ]] && _ceg_args+=(--override "$OVERRIDE_CLOSURE_EVIDENCE")
         _ceg_rc=0
@@ -2415,13 +2503,26 @@ do_verify() {
     fi
 
     if [[ "$IS_RECURRING" == "true" ]]; then
+        # rb-103273: a caller's --outcome-note-file is written after complete-by, at the
+        # closure-evidence write below. Refuse a missing or empty one here, before any
+        # status write, instead of landing --summary in its place.
+        if [[ -n "$OUTCOME_NOTE_FILE" && "${NOTE_STAGED:-0}" -eq 0 && ! -s "$OUTCOME_NOTE_FILE" ]]; then
+            echo "verify: --outcome-note-file '$OUTCOME_NOTE_FILE' is missing or empty. No status or note was written." >&2
+            return 2
+        fi
         # : complete-by carries no companion note, so a note staged above has
         # no slot here. Reachable only when the producer and the probe above disagree
         # about `recurring`; write the narrative the old way rather than lose it.
         if (( NOTE_STAGED )); then
             rm -f -- "$OUTCOME_NOTE_FILE"; OUTCOME_NOTE_FILE=""; NOTE_STAGED=0
+            # : this write runs BEFORE cmd_complete_by (below) bumps
+            # achievedCount, so pass --pre-increment-count: the occurrence being
+            # closed is stored _ach + 1, and the recurring supersede must compare
+            # the prior deferral stamp against that effective number, not the
+            # stale stored count.
             bash "$SCRIPT_DIR/closure-evidence-write.sh" --goal "$GOAL_ID" --source "$SOURCE" \
-                --summary-file "$NARRATIVE_FILE" --prefix "[worker-loop] close:" || true
+                --summary-file "$NARRATIVE_FILE" --prefix "[worker-loop] close:" \
+                --pre-increment-count || true
         fi
         # No expected status: a recurring goal reads pending again by design, and the
         # close's CLOSE LANDED line says so ().
@@ -2544,6 +2645,22 @@ do_verify() {
             rm -f -- "$OUTCOME_NOTE_FILE"
         else
             _write_digest "[iteration-close] status write:" "$GOAL_STATUS" "${update_cmd[@]}"
+        fi
+        # : a completed close clears this session's iteration-checkpoint
+        # anchor so it stops exporting the finished goal as MIND_GOAL_ID for up to
+        # 6 h. Before this fix the only removal was the rm -f inside --phase
+        # productivity-check (the loop's terminal phase), which an assistant or
+        # observer close never reaches, and the anchor kept naming the finished goal
+        # until the 6 h age gate or the next claim. CAS (--if-goal, ): an
+        # anchor naming ANOTHER goal is left alone (the writer prints the mismatch
+        # and exits 0). `|| true` stays: the status write above is the close, and a
+        # clear failure must not abort do_verify. NOT on a DRAINED close: the
+        # checkpoint is the drainer's (), and this call mirrors the tail
+        # refresh's guard. The tail `_checkpoint_refresh verify` is a no-op on an
+        # absent file, so clearing here does not race it.
+        if [[ "$GOAL_STATUS" == "completed" && -z "$DRAIN" ]]; then
+            bash "$CORE_ROOT/scripts/loop-state-save.sh" clear --if-goal "$GOAL_ID" \
+                >/dev/null 2>&1 || true
         fi
         # Owed-close sentinel (): the write above made this goal
         # completed BEFORE its spark, state-update and learning-gate ran, so name
@@ -2925,9 +3042,18 @@ if missing:
     if [[ "${BODY_ROLE:-}" == "worker" ]]; then
         _ce_flags+=(--no-supersede)
     fi
-    if [[ -n "$SUMMARY" ]]; then
+    # rb-103273: complete-by carries no note, so on a recurring close the caller's
+    # --outcome-note-file is written here in place of --summary (a missing or empty
+    # file was refused before the status write).
+    _ce_src=()
+    if [[ "$IS_RECURRING" == "true" && -n "$OUTCOME_NOTE_FILE" && "${NOTE_STAGED:-0}" -eq 0 ]]; then
+        _ce_src=(--summary-file "$OUTCOME_NOTE_FILE")
+    elif [[ -n "$SUMMARY" ]]; then
+        _ce_src=(--summary "$SUMMARY")
+    fi
+    if (( ${#_ce_src[@]} )); then
         bash "$SCRIPT_DIR/closure-evidence-write.sh" --goal "$GOAL_ID" \
-            --source "$SOURCE" --summary "$SUMMARY" \
+            --source "$SOURCE" "${_ce_src[@]}" \
             --prefix "[iteration-close] verify:" "${_ce_flags[@]+"${_ce_flags[@]}"}" || true
     fi
 
@@ -3244,7 +3370,7 @@ with open(os.environ["GD_FILE"], "a", encoding="utf-8") as f:
         # no number means nothing is exported as one.
         local _gr=""
         _gr="$(bash "$SCRIPT_DIR/goal-run-number.sh" --goal "$GOAL_ID" --at close \
-            --status "$GOAL_STATUS")" || _gr=""
+            --status "$GOAL_STATUS" --source "$SOURCE")" || _gr=""
         case "$_gr" in ''|*[!0-9]*) _gr="";; esac
         MIND_GOAL_RUN="$_gr" bash "$WORLD_DIR/scripts/post-verify.sh" --goal "$GOAL_ID" \
             --status "$GOAL_STATUS" --outcome "$OUTCOME" --source "$SOURCE" || true
@@ -3775,6 +3901,18 @@ def _wc_for(goal):
     resolved = _resolve_wc(goal.get("category"))
     return "" if resolved == "unclassified" else resolved
 
+def _coherence_cat(asp, goal):
+    # The category goal-selector.py scores context_coherence on, by its
+    # _resolve_category rule: the goal field, else the first aspiration tag,
+    # else "uncategorized". Kept apart from cat, which later steps use as is.
+    c = goal.get("category")
+    if c and c != "uncategorized":
+        return c
+    tags = asp.get("tags") or []
+    if isinstance(tags, str):
+        tags = [tags]
+    return (tags[0] if tags else None) or "uncategorized"
+
 def probe_compact(path):
     if not path or not os.path.exists(path):
         return None
@@ -3785,7 +3923,7 @@ def probe_compact(path):
     for a in data:
         for g in a.get("goals", []):
             if g.get("id") == gid:
-                return (a.get("id", ""), bool(g.get("recurring")), _wc_for(g), g.get("category", "uncategorized") or "uncategorized")
+                return (a.get("id", ""), bool(g.get("recurring")), _wc_for(g), g.get("category", "uncategorized") or "uncategorized", _coherence_cat(a, g))
     return None
 
 def probe_jsonl(path):
@@ -3803,7 +3941,7 @@ def probe_jsonl(path):
                     continue
                 for g in asp.get("goals", []):
                     if g.get("id") == gid:
-                        return (asp.get("id", ""), bool(g.get("recurring")), _wc_for(g), g.get("category", "uncategorized") or "uncategorized")
+                        return (asp.get("id", ""), bool(g.get("recurring")), _wc_for(g), g.get("category", "uncategorized") or "uncategorized", _coherence_cat(asp, g))
     except Exception:
         return None
     return None
@@ -3816,9 +3954,9 @@ if hit is None:
     hit = probe_jsonl(source_jsonl)
 
 if hit is None:
-    print("\t\t\t")
+    print("\t\t\t\t")
 else:
-    asp_id, rec, wc, cat = hit
+    asp_id, rec, wc, cat, ccat = hit
     # Field order asp_id,recurring,category,work_class — category BEFORE
     # work_class so an empty work_class lands TRAILING. A bash read with a tab
     # IFS collapses empty MIDDLE fields on MSYS but preserves trailing. Reorder
@@ -3827,17 +3965,17 @@ else:
     # single-quoted python block, so its two quote marks close and REOPEN the
     # bash string; an EVEN count still passes bash -n, which is why the prior
     # wording survived undetected (guard-504, ).
-    print(asp_id + "\t" + ("true" if rec else "false") + "\t" + cat + "\t" + wc)
-' || { echo "[iteration-close] WARN: aspiration lookup for $GOAL_ID failed — asp_id/recurring/work_class/category unavailable, append will be skipped" >&2; echo $'\t\t\t'; })"
-    # Split 4 tab-separated fields (asp_id, recurring, category, work_class).
-    # Field order: category BEFORE work_class because work_class is the only
-    # field that may be empty. Bash IFS=$'\t' read collapses middle empties
+    print(asp_id + "\t" + ("true" if rec else "false") + "\t" + cat + "\t" + ccat + "\t" + wc)
+' || { echo "[iteration-close] WARN: aspiration lookup for $GOAL_ID failed — asp_id/recurring/work_class/category unavailable, append will be skipped" >&2; echo $'\t\t\t\t'; })"
+    # Split 5 tab-separated fields (asp_id, recurring, category, coherence_cat,
+    # work_class). Field order: work_class LAST because it is the only field
+    # that may be empty. Bash IFS=$'\t' read collapses middle empties
     # on MSYS so empty must TRAIL.  root cause (2026-04-24).
     # work_class may be empty (pre-backfill goals, new categories not yet in
     # the mapping) — criterion 7e excludes empty work_class from both the
     # distribution and the bonus, so an empty string is a valid fail-open.
-    local asp_id recurring category work_class
-    IFS=$'\t' read -r asp_id recurring category work_class <<< "$lookup"
+    local asp_id recurring category coherence_cat work_class
+    IFS=$'\t' read -r asp_id recurring category coherence_cat work_class <<< "$lookup"
     [[ -z "$category" ]] && category="uncategorized"
     # NO silent recurring="false" default. The python probe (probe_compact /
     # probe_jsonl above) always emits either both fields populated or both
@@ -3861,6 +3999,13 @@ else:
                 bash "$SCRIPT_DIR/wm-append.sh" goals_completed_this_session || echo "[iteration-close] WARN: wm-append goals_completed_this_session failed for $GOAL_ID" >&2
         fi
         echo "\"$asp_id\"" | bash "$SCRIPT_DIR/wm-set.sh" aspiration_touched_last || echo "[iteration-close] WARN: wm-set aspiration_touched_last failed for $asp_id" >&2
+        # goal-selector.py criterion 11 (context_coherence) reads this slot;
+        # nothing else on the loop path writes it, so it read "" and scored 0
+        # on every close. "uncategorized" never scores, so it is not written.
+        if [[ -n "$coherence_cat" && "$coherence_cat" != "uncategorized" ]]; then
+            printf '%s' "$coherence_cat" | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))' | \
+                bash "$SCRIPT_DIR/wm-set.sh" last_goal_category || echo "[iteration-close] WARN: wm-set last_goal_category failed for $GOAL_ID" >&2
+        fi
 
         # : loop_state cross-session counter bump (post- mirror retirement).
         # The retired LLM-side mirror at LOOP_CONTINUE used to write
@@ -4359,12 +4504,20 @@ print(sha)
         # is not stranded at all.)
         _held_n=$(echo "$_landed_json" | python3 -c "import json,sys; d=json.load(sys.stdin); print(len(d.get('stranded_deploy_held') or []))" 2>/dev/null || echo 0)
         _held_detail=$(echo "$_landed_json" | python3 -c "import json,sys; d=json.load(sys.stdin); print('; '.join('%s PR #%s held by %s' % (e.get('goal_id','?'), (e.get('pull_request') or {}).get('number'), ', '.join(e.get('deploy_holders') or []) or 'unnamed') for e in (d.get('stranded_deploy_held') or [])))" 2>/dev/null || echo '')
-        # DERIVED, not a hardcoded subset: cross-check the four keys classified
+        # FIFTH partition, . benign_stacked_pr_inherited: the flagged
+        # sha is NOT in the picked PR's own commits and every line it adds is
+        # present on the landing ref — the PR inherited the sha through its
+        # base while the deliverable already shipped (usually under a squashed
+        # sha). BENIGN and kept OUT of _stranded_n, exactly like
+        # benign_squash_merged and stranded_deploy_held: unioning it would tell
+        # the closer to land work that is already on the landing ref.
+        _inherited_n=$(echo "$_landed_json" | python3 -c "import json,sys; d=json.load(sys.stdin); print(len(d.get('benign_stacked_pr_inherited') or []))" 2>/dev/null || echo 0)
+        # DERIVED, not a hardcoded subset: cross-check the classified keys
         # above against the producer's own stranded_all_partitions list, so a
-        # FIFTH partition surfaces at runtime instead of silently dropping out.
+        # SIXTH partition surfaces at runtime instead of silently dropping out.
         # Empty when the producer predates that field — the coupling test stays
         # the primary guarantee; this is defence in depth.
-        _unclassified=$(echo "$_landed_json" | python3 -c "import json,sys; d=json.load(sys.stdin); known={'stranded','stranded_no_pr','benign_squash_merged','stranded_deploy_held'}; print(','.join(k for k in (d.get('stranded_all_partitions') or []) if k not in known))" 2>/dev/null || echo '')
+        _unclassified=$(echo "$_landed_json" | python3 -c "import json,sys; d=json.load(sys.stdin); known={'stranded','stranded_no_pr','benign_squash_merged','stranded_deploy_held','benign_stacked_pr_inherited'}; print(','.join(k for k in (d.get('stranded_all_partitions') or []) if k not in known))" 2>/dev/null || echo '')
         _stranded_n=$(echo "$_landed_json" | python3 -c "import json,sys; d=json.load(sys.stdin); print(len(d.get('stranded') or []) + len(d.get('stranded_no_pr') or []))" 2>/dev/null || echo 0)
         if [[ "${_benign_n:-0}" != "0" ]]; then
             echo "[iteration-close] NOTE: ${GOAL_ID} has ${_benign_n} commit(s) that landed via squash-merge — off the default branch by sha, on it by content. Not stranded; no action needed (g-115-6060)." >&2
@@ -4384,6 +4537,9 @@ for e in list(d.get('stranded') or []) + list(d.get('stranded_no_pr') or []):
         if [[ "${_held_n:-0}" != "0" ]]; then
             echo "[iteration-close] NOTE: ${GOAL_ID} has ${_held_n} commit(s) on a pull request parked behind an ACTIVE deploy hold — parked, not stranded. Do NOT land it: merging would fire the deploy the hold exists to prevent (g-115-7881)." >&2
             [[ -n "${_held_detail:-}" ]] && echo "[iteration-close]   ${_held_detail}" >&2
+        fi
+        if [[ "${_inherited_n:-0}" != "0" ]]; then
+            echo "[iteration-close] NOTE: ${GOAL_ID} has ${_inherited_n} commit(s) that a stacked pull request merely INHERITED through its base — the sha is not in the PR's own commits and its lines are already on the landing ref, so the deliverable shipped (usually under a squashed sha). Not stranded; no action needed (g-115-16448)." >&2
         fi
         if [[ -n "${_unclassified:-}" ]]; then
             echo "[iteration-close] NOTE: completed-not-committed-sweep.py partitions stranded_all into key(s) this advisory does not classify: ${_unclassified}. Classify each as warn or benign in Step 8.79a — an unclassified partition is invisible here (guard-1802, g-115-7881)." >&2
@@ -4551,11 +4707,10 @@ for e in list(d.get('stranded') or []) + list(d.get('stranded_no_pr') or []):
     #     or a non-numeric result all leave FINDINGS_COUNT untouched, so the
     #     worst case is exactly today's behaviour.
     #
-    # --artifacts-count and --encoding-score are NOT derived here.
-    # --artifacts-count needs the commit enumeration that lives in another
-    # phase; --encoding-score is a judgment rating with no bash baseline
-    # available at all — it is guard-399's "optional enrichment on top of the
-    # bash baseline", i.e. the one flag for which a banner IS the right remedy.
+    # --artifacts-count is derived below, as a floor; --encoding-score is NOT
+    # derived: it is a judgment rating with no bash baseline available at all —
+    # it is guard-399's "optional enrichment on top of the bash baseline",
+    # i.e. the one flag for which a banner IS the right remedy.
     if [[ -z "$FINDINGS_COUNT" ]] && [[ -f "$AGENT_DIR/session/iteration-checkpoint.json" ]]; then
         FC_ANCHOR=$(python3 -c "import json,sys; d=json.load(open(r'$AGENT_DIR/session/iteration-checkpoint.json',encoding='utf-8')); print(d.get('selected_at',''))" 2>/dev/null || true)
         if [[ -n "$FC_ANCHOR" ]]; then
@@ -4564,6 +4719,23 @@ for e in list(d.get('stranded') or []) + list(d.get('stranded_no_pr') or []):
             if [[ "$FC_DERIVED" =~ ^[0-9]+$ ]] && [[ "$FC_DERIVED" -gt 0 ]]; then
                 FINDINGS_COUNT="$FC_DERIVED"
                 echo "[iteration-close] auto-derived --findings-count $FC_DERIVED (execution-diary entry_type=finding for $GOAL_ID since iteration anchor $FC_ANCHOR)"
+            fi
+        fi
+    fi
+    # --artifacts-count auto-derive: the same three restrictions as findings
+    # above (an explicit flag wins, only a count > 0 is adopted, fail-open).
+    # Only the reasoning bank stamps the writing goal (origin_goal_id /
+    # source_goal); guardrails and pattern signatures do not, so the derived
+    # number is a FLOOR of reasoning-bank entries this goal wrote since the
+    # anchor. iteration-artifacts-count.py carries the rule.
+    if [[ -z "$ARTIFACTS_COUNT" ]] && [[ -f "$AGENT_DIR/session/iteration-checkpoint.json" ]]; then
+        AC_ANCHOR=$(python3 -c "import json,sys; d=json.load(open(r'$AGENT_DIR/session/iteration-checkpoint.json',encoding='utf-8')); print(d.get('selected_at',''))" 2>/dev/null || true)
+        if [[ -n "$AC_ANCHOR" ]]; then
+            AC_DERIVED=$(python3 "$(_winpath "$SCRIPT_DIR/iteration-artifacts-count.py")" --goal "$GOAL_ID" --since "$AC_ANCHOR" 2>/dev/null \
+                | python3 -c "import json,sys; print(json.load(sys.stdin).get('count',''))" 2>/dev/null || true)
+            if [[ "$AC_DERIVED" =~ ^[0-9]+$ ]] && [[ "$AC_DERIVED" -gt 0 ]]; then
+                ARTIFACTS_COUNT="$AC_DERIVED"
+                echo "[iteration-close] auto-derived --artifacts-count $AC_DERIVED (reasoning-bank entries stamped $GOAL_ID since iteration anchor $AC_ANCHOR; guardrails and pattern signatures are not counted)"
             fi
         fi
     fi
@@ -5454,10 +5626,22 @@ except Exception:
             || echo "[iteration-close] WARN: tree-accuracy-sync failed — non-fatal" >&2
     fi
 
+    # Cadence checks (LLM-reduction item 380): periodic reflection (every 5
+    # closes), the full-cycle obligation and the memory-curation scan (every 20
+    # closes), from loop_state's per-close counters, which state-update already
+    # bumped. Prints one `cadence:` line naming what the model must still do;
+    # exit 1 means a part was unreadable and that part says what to check by hand.
+    # Non-fatal, like the obligation audit above. Not on a worker Body: reflection
+    # and curation are the reducer's (worker-loop), so nothing here is due on it.
+    if [[ "${BODY_ROLE:-}" != "worker" ]]; then
+        bash "$SCRIPT_DIR/learning-gate-cadence.sh" \
+            || echo "[iteration-close] WARN: learning-gate-cadence exited nonzero — act on the cadence: line above; with no cadence: line, check periodic reflection, full-cycle and the curation scan by hand" >&2
+    fi
+
     _checkpoint_refresh learning_gate "$GOAL_ID"
     # LLM residue at this phase:
     #   - Meta-learning signal ("did learning suggest a better procedure?")
-    #   - Forced encoding if no tree update for deep outcome (curator residue)
+    #   - Forced-encoding Edit, curator reject (encoding-force-pick.sh gate)
     # See core/config/iteration-close-digest.md § LEARNING-GATE.
 }
 
@@ -6354,3 +6538,11 @@ case "$PHASE" in
     productivity-check)  do_productivity_check ;;
     recover)             do_recover ;;
 esac
+# A --summary-file staged in the bound agent's temp/: once the verify returned and
+# the goal record reads back with its text, record it as encoded so /drain-temp
+# moves it out instead of reviewing it. The file itself stays put, so a re-run of
+# this close with the same --summary-file still finds it. Fail-open.
+if [[ "$PHASE" == "verify" && -n "$SUMMARY_FILE" && -n "$GOAL_ID" ]]; then
+    python3 "$(_winpath "$SCRIPT_DIR/temp-saved-note.py")" record --file "$SUMMARY_FILE" \
+        --goal "$GOAL_ID" --caller "iteration-close.sh verify" || true
+fi

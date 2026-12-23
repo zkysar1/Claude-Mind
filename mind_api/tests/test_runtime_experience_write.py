@@ -797,6 +797,39 @@ def test_byte_compat_recompute_index(tmp_path):
     assert dae == cli
 
 
+@pytest.mark.skipif(not EXPERIENCE_PY.exists(), reason="core/scripts/experience.py missing")
+def test_byte_compat_recompute_index_with_context_quality(tmp_path):
+    """Both recompute-index paths derive by_context_quality from the pipeline
+    and write it in the same bytes (shared _context_quality_rollup)."""
+    import yaml
+    from mind_api.src.endpoints import experience_write
+
+    pipeline = [
+        {"id": "2026-01-01_a", "outcome": "CONFIRMED", "category": "alpha", "reflected": True,
+         "context_consulted": {"context_quality": {"usefulness": "helpful",
+                                                   "most_valuable_source": "tree:x"}}},
+        {"id": "2026-01-01_b", "outcome": "CORRECTED", "category": "alpha", "reflected": True,
+         "context_consulted": {"context_quality": {"usefulness": "misleading"},
+                               "context_gaps_identified": [{"type": "missed_pattern"}]}},
+        {"id": "2026-01-01_c", "outcome": "CONFIRMED", "category": "beta"},
+    ]
+    worlds = {}
+    for side in ("cli", "dae"):
+        worlds[side] = tmp_path / f"{side}-world"
+        _seed_jsonl(worlds[side] / "pipeline.jsonl", pipeline)
+    cli_agent = tmp_path / "cli-agent"
+    dae_agent = tmp_path / "dae-agent"
+    _run_exp_cli(worlds["cli"], tmp_path / "cli-meta", cli_agent, ["recompute-index"], None)
+    experience_write.recompute_index(_FakeCtx(dae_agent, tmp_path, {}, b"", world=worlds["dae"]))
+
+    cli = (cli_agent / "experiential-index.yaml").read_bytes()
+    dae = (dae_agent / "experiential-index.yaml").read_bytes()
+    assert dae == cli
+    cq = yaml.safe_load(cli)["by_context_quality"]
+    assert set(cq) == {"alpha"}
+    assert cq["alpha"]["helpful_rate"] == 0.5 and cq["alpha"]["context_gap_identified"] == 1
+
+
 # ---------------------------------------------------------------------------
 #  /  regression tests (experience-pipeline triple defect)
 # ---------------------------------------------------------------------------

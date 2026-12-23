@@ -112,10 +112,15 @@ def load_corpus(world_dir=None):
     from _fresh_read import refresh_for_read
     for name in STORE_FILES:
         path = base / name
-        if name.endswith("-archive.jsonl"):
-            # The eager pull never re-pulls an archive, so an unrefreshed read
-            # drops records from the corpus with no error ().
-            refresh_for_read(path, label="hypothesis-capitalization")
+        # EVERY file is refreshed, not just the archive. The eager pull never
+        # re-pulls an archive, so an unrefreshed read drops records from the
+        # corpus with no error (). The LIVE file drifts the same way:
+        # rows move live -> archive while this box's mirror is behind, and a
+        # STORE-AHEAD local pipeline.jsonl then wins a collision with a STALE
+        # stage the refreshed archive already moved past (, measured
+        # on a peer box 2026-11-29). refresh_for_read is a no-op on the local
+        # backend and skips per-machine stores, so tests pay nothing.
+        refresh_for_read(path, label="hypothesis-capitalization")
         if not path.is_file():
             diag["missing"].append(name)
             continue

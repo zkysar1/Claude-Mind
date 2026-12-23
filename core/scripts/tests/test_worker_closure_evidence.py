@@ -30,7 +30,9 @@ producer AND that both orchestrators actually invoke it.
 """
 from __future__ import annotations
 
+import hashlib
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -92,6 +94,58 @@ def _deferred(body, ach=1, when="2026-08-25T04:00:00"):
             f"is recoverable from world/.history/snapshots/aspirations.jsonl/; "
             f"see g-115-7853.")
 
+
+def _os_marked(body, close_status, ach=0, when="2026-12-12T04:00:00"):
+    """Render `body` as the ONE-SHOT stamp writes it ().
+
+    The one-shot auto-mark carries the goal's status AT WRITE TIME in
+    closeStatus=. That field is the discriminator the one-shot arm keys on:
+    an interim note stamped at a non-terminal status (pending / in-progress)
+    is superseded by a later TERMINAL close; a note stamped at the SAME
+    terminal status is a re-run and declines; a note with no marker at all is
+    hand-written and is never superseded. The shape must match `_ce_marker_close`
+    in the writer exactly — anchored at line start, the literal
+    " by closure-evidence-write.sh (achievedCount=" prefix, and a
+    closeStatus=<status> token — or the fixture selects the wrong branch.
+    """
+    return (f"{body}\n\n{CE_AUTO_MARK} written {when} by "
+            f"closure-evidence-write.sh (achievedCount={ach}, closeStatus={close_status}) - "
+            f"written by closure-evidence-write.sh at closeStatus={close_status}; a later "
+            f"terminal close supersedes this interim note, and this status is what a "
+            f"re-run of the SAME close declines on; see g-115-11614.")
+
+
+def _unmarked(written):
+    """The stored value minus the trailing one-shot auto-mark block ().
+
+    g-115-11614 made the writer append ``[closure-evidence:auto] written <ts> ...``
+    to the END of every one-shot write (its "Stamp provenance LAST" block), and
+    the carrier updated test_writes_the_note_when_absent and
+    test_the_signature_sits_before_the_auto_mark to expect it — but eleven tests
+    in test_body_stamp.py, test_closure_note_fold.py and
+    test_msys_no_pathconv_inherited.py still pinned the stored value byte-exact
+    without the block, and a literal append cannot fix them: the marker carries
+    a run timestamp. This strips the marker (and the blank line before it) off
+    the tail, so an assertion keeps pinning the narrative (+ worker-Body
+    signature) underneath. Marker PRESENCE is pinned separately by
+    test_writes_the_note_when_absent and the g-115-11614 stamp tests, so a
+    future regression that DROPS the marker still fails loudly there — this
+    helper never lets "the marker vanished" pass silently.
+    """
+    idx = written.find("\n\n" + CE_AUTO_MARK)
+    return written if idx == -1 else written[:idx]
+
+
+def _no_ts(written):
+    """The stored value with the auto-mark block's run timestamp blanked ().
+
+    The one-shot auto-mark carries ``written <ISO timestamp>``, so two writer
+    invocations one second apart differ ONLY in that timestamp. A test that
+    compares two runs of the writer byte-for-byte (the folded close vs the old
+    path) must normalize it, or it fails on a race it does not control.
+    """
+    return re.sub(r"(written )\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}", r"\1<TS>", written)
+
 STUB_UPDATE = """#!/usr/bin/env bash
 { for a in "$@"; do printf '%s\\n' "---ARG---"; printf '%s\\n' "$a"; done; } >> "$UPDATE_SINK"
 exit 0
@@ -102,8 +156,8 @@ exit 0
 # pre- record shape (one-shot, never closed), so every test written
 # before that goal keeps exercising the never-clobber path unchanged.
 STUB_QUERY = """#!/usr/bin/env bash
-printf '[{"id":"%s","goal_id":"%s","recurring":%s,"achievedCount":%s,"outcome_note":%s}]\\n' \\
-    "$QGID" "$QGID" "${Q_RECURRING:-false}" "${Q_ACHIEVED:-0}" "$(printf '%s' "${EXISTING_NOTE:-}" | "$PY_REAL" -c 'import json,sys; sys.stdout.write(json.dumps(sys.stdin.read()))')"
+printf '[{"id":"%s","goal_id":"%s","recurring":%s,"achievedCount":%s,"status":"%s","outcome_note":%s}]\\n' \\
+    "$QGID" "$QGID" "${Q_RECURRING:-false}" "${Q_ACHIEVED:-0}" "${Q_STATUS:-}" "$(printf '%s' "${EXISTING_NOTE:-}" | "$PY_REAL" -c 'import json,sys; sys.stdout.write(json.dumps(sys.stdin.read()))')"
 exit 0
 """
 
@@ -123,9 +177,15 @@ def _stage_python_shim(core):
         shutil.copytree(SCRIPTS / ".python-shim", core / ".python-shim")
 
 
-def _stage(tmp_path, query_stub=None, shim=True):
+def _stage(tmp_path, query_stub=None, shim=True, gates=True):
     core = tmp_path / "core" / "scripts"
     core.mkdir(parents=True)
+    if gates:
+        # the probe imports gates.closure_evidence from beside the script ()
+        (core / "gates").mkdir()
+        for name in ("__init__.py", "closure_evidence.py"):
+            (core / "gates" / name).write_text(
+                (SCRIPTS / "gates" / name).read_text(encoding="utf-8"), encoding="utf-8")
     (core / "closure-evidence-write.sh").write_text(
         HELPER.read_text(encoding="utf-8"), encoding="utf-8")
     # closure-evidence-write.sh sources _python_launcher.sh beside itself ().
@@ -142,7 +202,7 @@ def _stage(tmp_path, query_stub=None, shim=True):
     return core / "closure-evidence-write.sh"
 
 
-def _env(tmp_path, existing_note="", recurring=False, achieved=0):
+def _env(tmp_path, existing_note="", recurring=False, achieved=0, status=""):
     import sys
     return {
         "PATH": "/usr/bin:/bin:/usr/local/bin",
@@ -152,14 +212,16 @@ def _env(tmp_path, existing_note="", recurring=False, achieved=0):
         "EXISTING_NOTE": existing_note,
         "Q_RECURRING": "true" if recurring else "false",
         "Q_ACHIEVED": str(achieved),
+        "Q_STATUS": status,
     }
 
 
-def _run(tmp_path, script, args, existing_note="", recurring=False, achieved=0):
+def _run(tmp_path, script, args, existing_note="", recurring=False, achieved=0,
+         status=""):
     proc = subprocess.run(
         [BASH, Path(script).as_posix()] + args,
         capture_output=True, text=True,
-        env=_env(tmp_path, existing_note, recurring, achieved),
+        env=_env(tmp_path, existing_note, recurring, achieved, status),
         timeout=120)
     return proc, _note_writes(tmp_path)
 
@@ -204,9 +266,15 @@ class TestProducerBehaviour:
         assert proc.returncode == 0, proc.stderr
         assert len(writes) == 1, f"expected exactly one outcome_note write: {writes}"
         argv = writes[0]
-        assert argv[argv.index("outcome_note") + 1] == \
-            "worker closed this unit\nsecond paragraph", \
+        written = argv[argv.index("outcome_note") + 1]
+        # : the narrative leads, then the one-shot status marker. The
+        # pre-ask-1 contract was BYTE-EXACT; the marker is now a deliberate
+        # TRAILING addition (test_one_shot_note_carries_the_status_marker pins
+        # its shape). The narrative itself is still unaltered on the way in.
+        assert written.startswith("worker closed this unit\nsecond paragraph"), \
             f"the narrative was altered on the way to the record: {argv!r}"
+        assert CE_AUTO_MARK in written and "closeStatus=" in written, (
+            f"the one-shot write must carry the status-bearing marker: {written!r}")
         assert GID in argv, f"the write targeted the wrong goal: {argv}"
 
     def test_never_clobbers_an_existing_note(self, tmp_path):
@@ -872,9 +940,11 @@ class TestSilentClobberOfAHandWrittenNote:
             f"stdout={proc.stdout!r}")
 
     def test_one_shot_notes_are_still_written_byte_exact(self, tmp_path):
-        """The marker is RECURRING-ONLY. A one-shot goal must still receive the
-        narrative unaltered — the contract test_writes_the_note_when_absent
-        pins. This asserts the narrowing from the other side."""
+        """The marker is TRAILING. A one-shot goal must still receive the
+        narrative unaltered as the LEAD text — the contract
+        test_writes_the_note_when_absent pins. g-115-11614 added the status
+        marker after the narrative; it never moves the narrative off the front.
+        This asserts the narrowing from the other side."""
         script = _stage(tmp_path)
         proc, writes = _run(tmp_path, script,
                             ["--goal", GID, "--source", "world",
@@ -883,9 +953,12 @@ class TestSilentClobberOfAHandWrittenNote:
         assert proc.returncode == 0, proc.stderr
         assert len(writes) == 1, f"expected a write: {writes!r}"
         argv = writes[0]
-        assert argv[argv.index("outcome_note") + 1] == "one-shot narrative", (
-            "a one-shot note must reach the record byte-exact; the provenance "
-            f"marker leaked onto the one-shot path: {argv!r}")
+        written = argv[argv.index("outcome_note") + 1]
+        assert written.startswith("one-shot narrative"), (
+            "the one-shot narrative must lead the record, unaltered; the "
+            f"provenance marker leaked to the front: {written!r}")
+        assert CE_AUTO_MARK in written, (
+            f"the one-shot write must carry the status marker: {written!r}")
 
     def test_a_recurring_first_write_is_marked_so_the_next_occurrence_can_tell(self, tmp_path):
         """The re-arm. `_rec` had to be hoisted out of the `if [[ -n $_existing ]]`
@@ -997,6 +1070,387 @@ class TestFieldShrinkRefusalMessage:
             f"a genuine failure stopped being reported: {proc.stderr!r}")
         assert "VERIFY BEFORE WRITING" in proc.stderr, (
             f"even a genuine failure must not prescribe a blind re-run: {proc.stderr!r}")
+
+
+# ───  ask 1: the one-shot interim supersede ─────────────────────
+#
+# THE DEFECT. A one-shot goal released as a partial () carries an
+# interim outcome_note stamped by this very script at closeStatus=pending. When
+# the same goal LATER completes, write-if-absent — never clobber — blocked the
+# completion summary forever, on the premise that an existing note can only be
+# a richer hand-written artifact. False here: the script wrote the interim note
+# itself, and the goal record says so in the marker it stamped.
+#
+# THE DISCRIMINATOR IS THE MARKER'S RECORDED CLOSE STATUS, NOT ITS PRESENCE. On
+# the reducer path the status write lands BEFORE the evidence write, so a plain
+# "goal is completed" test would clobber hand-written notes on ordinary closes.
+# The safe triple: terminal-now, pending-then-markers, no-incoming-marker.
+#   - interim note (closeStatus=pending) + terminal close -> SUPERSEDE,
+#     header first, interim text kept below.
+#   - note written AT the terminal status (closeStatus=completed) -> re-run,
+#     DECLINES (idempotency preserved by the recorded status).
+#   - unmarked note -> hand-written or pre-dating the arm -> NEVER clobber.
+#   - open status (pending/in-progress) -> the pre-ask-1 rule holds unchanged.
+#   - unknown/absent status -> FAILS CLOSED into never-clobber.
+
+
+class TestOneShotInterimSupersede:
+
+    SUMMARY = "completion summary of the one-shot unit"
+    INTERIM = "interim note: unit 1 of 3 measured, released for units 2-3"
+
+    def test_one_shot_note_carries_the_status_marker(self, tmp_path):
+        """The one-shot stamp rides closeStatus=, the goal's status AT PROBE
+        time. This is the discriminator the arm reads: a note stamped at a
+        non-terminal status is an interim the terminal close supersedes; a note
+        stamped at the SAME terminal status declines on a re-run. The shape is
+        asserted against the real `_ce_marker_close` matcher by way of the
+        supersede test above — if this marker drifted, that test reddens."""
+        script = _stage(tmp_path)
+        proc, writes = _run(tmp_path, script,
+                            ["--goal", GID, "--source", "world",
+                             "--summary", self.SUMMARY],
+                            existing_note="", recurring=False, achieved=0,
+                            status="in-progress")
+        assert proc.returncode == 0, proc.stderr
+        assert len(writes) == 1, f"expected a write: {writes!r}"
+        written = writes[0][writes[0].index("outcome_note") + 1]
+        assert CE_AUTO_MARK in written, (
+            f"the one-shot write carries no provenance marker: {written!r}")
+        assert "closeStatus=in-progress" in written, (
+            f"the marker does not record the goal's status at write time: "
+            f"{written!r}")
+        assert written.startswith(self.SUMMARY), (
+            f"the narrative must lead the record: {written!r}")
+
+    def test_terminal_close_supersedes_the_interim_note(self, tmp_path):
+        """Verification outcome 1, head line: the release-then-complete pair.
+        The interim note carries the one-shot marker stamped at pending; the
+        record now reads completed. The completion summary must LAND — the
+        exact record the never-clobber rule was silently blocking."""
+        script = _stage(tmp_path)
+        proc, writes = _run(tmp_path, script,
+                            ["--goal", GID, "--source", "world",
+                             "--summary", self.SUMMARY],
+                            existing_note=_os_marked(self.INTERIM, "pending"),
+                            recurring=False, achieved=0, status="completed")
+        assert proc.returncode == 0, proc.stderr
+        assert len(writes) == 1, (
+            f"the completion summary never landed behind the interim note: "
+            f"{writes!r} stderr={proc.stderr!r}")
+        argv = writes[0]
+        written = argv[argv.index("outcome_note") + 1]
+        assert written.startswith("["), (
+            f"the supersede must open with the guard-3626 header: {written[:40]!r}")
+        assert "SUPERSEDES" in written, (
+            f"no supersede header on the one-shot arm: {written!r}")
+        assert "closeStatus=pending" in written, (
+            f"the header does not name the interim status it supersedes: {written!r}")
+        assert "now closing completed" in written, (
+            f"the header does not name the terminal status: {written!r}")
+        assert str(len(_os_marked(self.INTERIM, "pending"))) in written, (
+            f"header does not name the superseded length: {written!r}")
+        assert self.SUMMARY in written, (
+            f"the completion summary is absent: {written!r}")
+        assert self.INTERIM in written, (
+            f"the interim text was destroyed instead of kept below: {written!r}")
+        assert written.index(self.SUMMARY) < written.index(self.INTERIM), (
+            f"the summary must lead and the interim text sit below it: "
+            f"{written!r}")
+
+    def test_the_supersede_is_announced_on_stdout(self, tmp_path):
+        """guard-772: a successful write announces on stdout, and the
+        announcement names BOTH statuses so a reader can see which pair was
+        superseded without opening the record."""
+        script = _stage(tmp_path)
+        proc, _ = _run(tmp_path, script,
+                       ["--goal", GID, "--source", "world", "--summary", "x"],
+                       existing_note=_os_marked(self.INTERIM, "pending"),
+                       recurring=False, achieved=0, status="completed")
+        assert "superseding the interim outcome_note" in proc.stdout, (
+            f"supersede not announced on stdout: {proc.stdout!r}")
+        assert "closeStatus=pending" in proc.stdout and "completed" in proc.stdout, (
+            f"the announcement does not name the status pair: {proc.stdout!r}")
+
+    def test_a_re_run_of_the_same_terminal_close_writes_nothing(self, tmp_path):
+        """Idempotency, preserved by the RECORDED status: a note this script
+        wrote AT the terminal close carries closeStatus=completed, and a re-run
+        of the SAME close must decline rather than supersede its own header."""
+        script = _stage(tmp_path)
+        proc, writes = _run(tmp_path, script,
+                            ["--goal", GID, "--source", "world",
+                             "--summary", self.SUMMARY],
+                            existing_note=_os_marked(self.INTERIM, "completed"),
+                            recurring=False, achieved=0, status="completed")
+        assert proc.returncode == 0, proc.stderr
+        assert writes == [], (
+            f"a re-run of the same terminal close superseded its own note: "
+            f"{writes!r}")
+        assert "never clobber" in proc.stderr, (
+            f"the decline was silent: {proc.stderr!r}")
+
+    def test_a_hand_written_note_is_never_superseded_at_terminal_close(self, tmp_path):
+        """The half that keeps this shippable: a note with NO marker — written
+        by hand, richer than a one-line summary — is protected exactly as
+        before, even at a terminal status. The grant requires CE_AUTO_MARK."""
+        script = _stage(tmp_path)
+        proc, writes = _run(tmp_path, script,
+                            ["--goal", GID, "--source", "world",
+                             "--summary", self.SUMMARY],
+                            existing_note="hand-authored richer artifact, no marker",
+                            recurring=False, achieved=0, status="completed")
+        assert proc.returncode == 0, proc.stderr
+        assert writes == [], (
+            f"a hand-written note was clobbered by the one-shot arm: {writes!r}")
+        assert "never clobber" in proc.stderr
+
+    def test_an_open_status_keeps_the_never_clobber_rule(self, tmp_path):
+        """The pre-ask-1 rule holds for pending / in-progress: a marked interim
+        note at an OPEN status is not yet superseded — the terminal close that
+        follows is what supersedes it. Two-way control for the arm itself."""
+        script = _stage(tmp_path)
+        proc, writes = _run(tmp_path, script,
+                            ["--goal", GID, "--source", "world",
+                             "--summary", self.SUMMARY],
+                            existing_note=_os_marked(self.INTERIM, "pending"),
+                            recurring=False, achieved=0, status="in-progress")
+        assert proc.returncode == 0, proc.stderr
+        assert writes == [], (
+            f"an open status took the supersede branch: {writes!r}")
+        assert "never clobber" in proc.stderr
+
+    def test_unknown_status_fails_closed_to_never_clobber(self, tmp_path):
+        """A record whose status the probe could not read fails CLOSED into
+        never-clobber — the same asymmetry the file header states: a declined
+        write loses nothing recoverable, a clobber destroys irrecoverably."""
+        script = _stage(tmp_path)
+        proc, writes = _run(tmp_path, script,
+                            ["--goal", GID, "--source", "world",
+                             "--summary", self.SUMMARY],
+                            existing_note=_os_marked(self.INTERIM, "pending"),
+                            recurring=False, achieved=0, status="")
+        assert proc.returncode == 0, proc.stderr
+        assert writes == [], (
+            f"an unreadable status armed the supersede arm: {writes!r}")
+
+    def test_a_note_written_before_the_arm_is_not_superseded(self, tmp_path):
+        """A marker line WITHOUT closeStatus= — the pre- shape —
+        carries no interim evidence and must NOT be superseded. `_ce_marker_close`
+        reads nothing on such a line, so the arm declines. This is the
+        population the one-shot arm must leave alone."""
+        script = _stage(tmp_path)
+        legacy = (f"{self.INTERIM}\n\n{CE_AUTO_MARK} written 2026-08-01T00:00:00 "
+                  f"by closure-evidence-write.sh (achievedCount=0) - absence of "
+                  f"this line means a human wrote the note; see g-115-7733.")
+        proc, writes = _run(tmp_path, script,
+                            ["--goal", GID, "--source", "world",
+                             "--summary", self.SUMMARY],
+                            existing_note=legacy,
+                            recurring=False, achieved=0, status="completed")
+        assert proc.returncode == 0, proc.stderr
+        assert writes == [], (
+            f"a pre-arm marked note was superseded on missing closeStatus: "
+            f"{writes!r}")
+
+    def test_prose_mentioning_closeStatus_does_not_arm_the_discriminator(self, tmp_path):
+        """The  outcome-3 discipline transfers: a hand-written note
+        whose PROSE mentions closeStatus= mid-sentence must not be misread as
+        an interim note. The matcher is anchored to line start plus the full
+        written shape, so prose declines."""
+        script = _stage(tmp_path)
+        note = ("Hand note discussing the mechanism: the interim marker carries "
+                "closeStatus=pending, and a later terminal close supersedes it.")
+        proc, writes = _run(tmp_path, script,
+                            ["--goal", GID, "--source", "world",
+                             "--summary", self.SUMMARY],
+                            existing_note=note,
+                            recurring=False, achieved=0, status="completed")
+        assert proc.returncode == 0, proc.stderr
+        assert writes == [], (
+            f"prose mentioning closeStatus armed the discriminator: {writes!r}")
+
+
+# ─── : a released goal's later close ────────────────────────
+
+
+def _marker(body):
+    """The marker iteration-close's released path gives a summary (its sha1)."""
+    return "released-" + hashlib.sha1(body.encode("utf-8")).hexdigest()[:12]
+
+
+def _release(body, signed=False):
+    """One block the released path appends (goal-field-append.py's block shape). A
+    worker's block ends in its signature line, which the marker's hash predates."""
+    line = "\nAuto-signed: a worker Body" if signed else ""
+    return f"{body}{line}\n[appended:{_marker(body)}]"
+
+
+def _value(writes):
+    return writes[0][writes[0].index("outcome_note") + 1]
+
+
+class TestReleaseOnlyNote:
+    """A released pass appends its summary to outcome_note. The never-clobber arm read
+    that block as a hand-written note, so the terminal close that followed wrote
+    nothing and the record kept only the release note."""
+
+    BODY = "unit released at a gate: OUTCOME 1: NOT MET - waits; deferred to g-777-02"
+    RELEASE = _release(BODY)
+    SUMMARY = "OUTCOME 1: MET - shipped. Source: a run"
+
+    def _close(self, tmp_path, note, args=(), status="completed", script=None, **kw):
+        return _run(tmp_path, script or _stage(tmp_path),
+                    ["--goal", GID, "--source", "world", "--summary", self.SUMMARY, *args],
+                    existing_note=note, status=status, **kw)
+
+    def test_a_terminal_close_writes_its_summary_above_the_release_note(self, tmp_path):
+        proc, writes = self._close(tmp_path, self.RELEASE)
+        assert proc.returncode == 0, proc.stderr
+        assert len(writes) == 1, f"the closing summary never landed: {proc.stdout!r} {proc.stderr!r}"
+        stored = _value(writes)
+        assert stored.startswith(self.SUMMARY), stored
+        assert stored.endswith(self.RELEASE), stored
+        assert "closeStatus=completed" in stored
+        sentinel = [ln for ln in stored.splitlines()
+                    if ln.startswith("[appended:closure-evidence-close-")]
+        assert len(sentinel) == 1 and sentinel[0].endswith(f" {_marker(self.BODY)}]"), stored
+
+    def test_two_release_blocks_are_both_named_and_kept(self, tmp_path):
+        note = self.RELEASE + "\n\n" + _release("second pass released")
+        proc, writes = self._close(tmp_path, note)
+        assert len(writes) == 1, proc.stderr
+        stored = _value(writes)
+        assert stored.endswith(note), stored
+        assert f" {_marker(self.BODY)} {_marker('second pass released')}]" in stored
+
+    def test_a_signed_release_block_is_still_a_release_note(self, tmp_path):
+        note = _release(self.BODY, signed=True)
+        proc, writes = self._close(tmp_path, note)
+        assert len(writes) == 1, f"{proc.stdout!r} {proc.stderr!r}"
+        assert _value(writes).endswith(note), writes
+
+    def test_hand_text_before_a_release_block_keeps_never_clobber(self, tmp_path):
+        proc, writes = self._close(tmp_path, "wrote the baseline by hand\n\n" + self.RELEASE)
+        assert writes == [], f"a hand-written note was taken for a release note: {writes!r}"
+        assert "never clobber" in proc.stderr
+
+    def test_a_staged_close_states_the_status_the_record_does_not_hold_yet(self, tmp_path):
+        stage = tmp_path / "staged.txt"
+        proc, writes = self._close(
+            tmp_path, self.RELEASE, status="in-progress",
+            args=["--stage-file", stage.as_posix(), "--closing-status", "completed"])
+        assert proc.returncode == 0, proc.stderr
+        assert writes == [], f"a staged note is not written directly: {writes!r}"
+        stored = stage.read_text(encoding="utf-8")
+        assert stored.startswith(self.SUMMARY), stored
+        assert stored.endswith(self.RELEASE), stored
+        assert "closeStatus=completed" in stored
+
+    def test_an_open_record_with_no_closing_status_keeps_never_clobber(self, tmp_path):
+        stage = tmp_path / "staged.txt"
+        proc, writes = self._close(tmp_path, self.RELEASE, status="in-progress",
+                                   args=["--stage-file", stage.as_posix()])
+        assert writes == [] and not stage.exists(), proc.stdout
+        assert "never clobber" in proc.stderr
+
+    def test_an_open_closing_status_keeps_never_clobber(self, tmp_path):
+        proc, writes = self._close(tmp_path, self.RELEASE, status="in-progress",
+                                   args=["--closing-status", "pending"])
+        assert writes == [], proc.stdout
+        assert "never clobber" in proc.stderr
+
+    def test_a_block_that_is_not_a_release_keeps_never_clobber(self, tmp_path):
+        note = self.RELEASE + "\n\nmeasured by hand: 41 rows\n[appended:closure-fix-1]"
+        proc, writes = self._close(tmp_path, note)
+        assert writes == [], f"a note that is not only release blocks was rewritten: {writes!r}"
+        assert "never clobber" in proc.stderr
+
+    def test_a_hand_written_line_after_the_release_keeps_never_clobber(self, tmp_path):
+        proc, writes = self._close(tmp_path, self.RELEASE + "\n\nmeasured by hand: 41 rows")
+        assert writes == [], f"{writes!r}"
+
+    def test_a_recurring_goal_does_not_take_the_release_arm(self, tmp_path):
+        proc, writes = self._close(tmp_path, self.RELEASE, recurring=True, achieved=0)
+        assert all("[appended:closure-evidence-close-" not in _value([w]) for w in writes), writes
+        assert "holds only release notes" not in proc.stdout
+
+    def test_a_re_run_of_the_same_close_declines(self, tmp_path):
+        script = _stage(tmp_path)
+        _, writes = self._close(tmp_path, self.RELEASE, script=script)
+        composed = _value(writes)
+        (tmp_path / "update-argv.txt").unlink()
+        proc, again = self._close(tmp_path, composed, script=script)
+        assert again == [], f"the composed note was written over: {again!r}"
+        assert "never clobber" in proc.stderr
+
+    def test_a_blocked_close_is_superseded_by_the_later_completed_close(self, tmp_path):
+        script = _stage(tmp_path)
+        _, writes = self._close(tmp_path, self.RELEASE, status="blocked", script=script)
+        composed = _value(writes)
+        assert "closeStatus=blocked" in composed
+        (tmp_path / "update-argv.txt").unlink()
+        proc, later = self._close(tmp_path, composed, script=script)
+        assert len(later) == 1, proc.stderr
+        final = _value(later)
+        assert final.startswith("[closure-evidence] SUPERSEDES the interim note")
+        assert self.RELEASE in final
+
+    def test_without_the_gates_module_the_note_is_left_alone(self, tmp_path):
+        script = _stage(tmp_path, gates=False)
+        proc, writes = self._close(tmp_path, self.RELEASE, script=script)
+        assert writes == [], f"{writes!r}"
+        assert "could not classify" in proc.stderr
+
+
+class TestReleaseHistoryRows:
+    """gates/closure_evidence: a release block's rows are history for the outcomes the
+    closing summary written above it states."""
+
+    BODY = ("OUTCOME 1: NOT MET - waits; deferred to g-777-02\n\n"
+            "OUTCOME 2: MET - 12 rows. Source: a count")
+    HISTORY = _release(BODY)
+
+    def _composed(self, summary="OUTCOME 1: MET - 3 of 3 passed. Source: a run"):
+        return (summary + "\n\n[appended:closure-evidence-close-20260101T000000 "
+                f"{_marker(self.BODY)}]\n\n" + self.HISTORY)
+
+    def test_release_only_note(self):
+        from gates.closure_evidence import release_only_note
+        two = self.HISTORY + "\n\n" + _release("again")
+        assert release_only_note(self.HISTORY) and release_only_note(two)
+        assert release_only_note(_release(self.BODY, signed=True))
+        for note in ("", "written by hand", self.HISTORY + "\n\nwritten by hand", self._composed(),
+                     "written by hand\n\n" + self.HISTORY,
+                     "a block whose marker is not its hash\n[appended:released-0123456789ab]"):
+            assert not release_only_note(note), note
+
+    def test_restated_outcomes_supersede_the_history_rows(self):
+        from gates.closure_evidence import parse_rows
+        parsed = parse_rows(self._composed())
+        assert [(r["n"], r["status"]) for r in parsed["rows"]] == [(1, "MET"), (2, "MET")]
+        assert [(r["n"], r["status"]) for r in parsed["superseded"]] == [(1, "NOT MET")]
+
+    def test_the_gate_reads_one_row_per_outcome(self):
+        from gates.closure_evidence import evaluate
+        goal = {"id": GID, "verification": {"outcomes": ["the run passes", "the count is read"]}}
+        assert evaluate(goal, self._composed())["decision"] == "pass"
+
+    def test_a_release_the_summary_was_not_written_over_still_counts(self):
+        from gates.closure_evidence import parse_rows
+        later = self._composed() + "\n\n" + _release("OUTCOME 1: NOT MET - reopened")
+        assert [r["n"] for r in parse_rows(later)["rows"]].count(1) == 2
+
+    def test_release_blocks_with_no_closing_line_are_not_history(self):
+        from gates.closure_evidence import parse_rows
+        two = ("OUTCOME 1: MET - 3 passed. Source: a run\n[appended:finding-1]\n\n" + self.HISTORY)
+        assert [r["n"] for r in parse_rows(two)["rows"]].count(1) == 2
+
+    def test_residual_scan_drops_a_history_row_but_never_a_standing_one(self):
+        from gates.residual_work import _without_superseded_rows
+        assert "deferred to g-777-02" not in _without_superseded_rows(self._composed())
+        same = "OUTCOME 1: NOT MET - waits; deferred to g-777-02"
+        kept = _without_superseded_rows(self._composed(same))
+        assert kept.count(same) == 2
 
 
 # ─── : the recurring supersede refused by the shrink floor ────────
@@ -1413,6 +1867,93 @@ class TestDeclinePathStampsSoTheGoalCanUnwedge:
         assert writes == [], f"the first occurrence was written to: {writes!r}"
 
 
+class TestWorkerPreIncrementSupersede:
+    """ — the worker recurring write runs BEFORE cmd_complete_by bumps
+    achievedCount, so its probe reads the PREVIOUS occurrence's stored count.
+
+    A reducer-path deferral stamp carries the POST-increment count (N+1, stamped
+    after the bump). At the NEXT worker occurrence the stored count is still N+1
+    (the worker has not bumped yet) but the occurrence being closed is N+2.
+    Before the fix the grant compared stamp < stored (N+1 < N+1 = false), so the
+    deferral read as a same-occurrence retry and the worker's narrative was
+    wrongly preserved instead of superseding. --pre-increment-count makes the
+    writer compare against the EFFECTIVE occurrence (stored + 1) instead.
+    """
+
+    HAND_WRITTEN = "H" * 300
+    SUMMARY = "S" * 200
+
+    def test_worker_next_occurrence_supersedes_a_reducer_deferral_stamp(self, tmp_path):
+        """Outcome 1. A deferral stamped post-increment at N+1 (reducer path),
+        then the worker's next occurrence closes at stored N+1 with
+        --pre-increment-count: the effective occurrence is N+2 > N+1, so the
+        narrative supersedes. RED before the fix (N+1 < N+1 false), GREEN after."""
+        script = _stage(tmp_path)
+        proc, writes = _run(tmp_path, script,
+                            ["--goal", GID, "--source", "world",
+                             "--summary", self.SUMMARY,
+                             "--pre-increment-count"],
+                            existing_note=_deferred(self.HAND_WRITTEN, ach=7),
+                            recurring=True, achieved=7)
+        assert proc.returncode == 0, proc.stderr
+        assert len(writes) == 1, (
+            f"the worker's next occurrence did not supersede the reducer's "
+            f"deferral stamp: {writes!r} {proc.stdout!r} {proc.stderr!r}")
+        argv = writes[0]
+        written = argv[argv.index("outcome_note") + 1]
+        assert "SUPERSEDES" in written, f"not a supersede: {written[:200]!r}"
+        assert self.SUMMARY in written, (
+            f"this occurrence's evidence did not reach the record: {written!r}")
+
+    def test_worker_same_occurrence_retry_still_declines(self, tmp_path):
+        """Outcome 2. Under the pre-increment convention a retry of the SAME
+        worker occurrence re-probes the same stored count N+1, so the effective
+        occurrence is still N+2 and a stamp written at N+2 declines
+        (idempotent). The fix must not turn a retry into a supersede."""
+        script = _stage(tmp_path)
+        # The stamp records the EFFECTIVE occurrence (N+2), as the decline path
+        # now writes it under --pre-increment-count.
+        note = _deferred(self.HAND_WRITTEN, ach=8)
+        proc, writes = _run(tmp_path, script,
+                            ["--goal", GID, "--source", "world",
+                             "--summary", self.SUMMARY,
+                             "--pre-increment-count"],
+                            existing_note=note, recurring=True, achieved=7)
+        assert proc.returncode == 0, proc.stderr
+        assert writes == [], (
+            f"a same-occurrence retry wrote to the record: {writes!r}")
+        assert "idempotent re-run" in proc.stdout, (
+            f"guard-2536: the retry decline must announce itself: {proc.stdout!r}")
+
+    def test_pre_increment_grants_only_when_stamp_is_strictly_earlier(self, tmp_path):
+        """TWO-WAY CONTROL (guard-1220). Same stored count, only the stamped count
+        differs: a stamp BELOW the effective occurrence supersedes, a stamp AT it
+        declines. With achieved=7 + --pre-increment-count the effective occurrence
+        is 8, so ach=7 supersedes (7 < 8) and ach=8 declines (8 == 8). Without
+        this the fix could pass outcome 1 by superseding everything under
+        --pre-increment-count."""
+        below = _stage(tmp_path / "below")
+        at = _stage(tmp_path / "at")
+        p_sup, sup = _run(tmp_path / "below", below,
+                          ["--goal", GID, "--source", "world",
+                           "--summary", self.SUMMARY,
+                           "--pre-increment-count"],
+                          existing_note=_deferred(self.HAND_WRITTEN, ach=7),
+                          recurring=True, achieved=7)
+        p_dec, dec = _run(tmp_path / "at", at,
+                          ["--goal", GID, "--source", "world",
+                           "--summary", self.SUMMARY,
+                           "--pre-increment-count"],
+                          existing_note=_deferred(self.HAND_WRITTEN, ach=8),
+                          recurring=True, achieved=7)
+        assert len(sup) == 1, (
+            f"stamp BELOW the effective occurrence (7 < 8) did not supersede: "
+            f"sup={sup!r} rc={p_sup.returncode} out={p_sup.stdout!r} err={p_sup.stderr!r}")
+        assert dec == [], (
+            f"a stamp AT the effective occurrence (8 == 8) superseded: dec={dec!r} "
+            f"rc={p_dec.returncode} out={p_dec.stdout!r} err={p_dec.stderr!r}")
+
+
 class TestAnchoredMarkerMatch:
     """ outcome 3 — the discriminator was a bare substring test.
 
@@ -1632,8 +2173,15 @@ class TestCrlfSummaryFile:
         assert b"\r" not in note.read_bytes(), "the control fixture carries a CR"
         proc, _ = _run(tmp_path, script, self.ARGS + ["--summary-file", str(note)])
         assert proc.returncode == 0, proc.stderr
-        assert _note_bytes(tmp_path) == self.CLEAN, (
-            f"the bytes reader did not see the LF note: {_note_bytes(tmp_path)!r}")
+        got = _note_bytes(tmp_path)
+        assert got is not None, (
+            f"no outcome_note write reached the store: {proc.stdout + proc.stderr!r}")
+        # : the one-shot write trails a provenance marker; the CR
+        # contract is about the LEAD text, so the marker is stripped off before
+        # the byte-exact CR comparison (the narrative still leads, unaltered).
+        assert got.startswith(self.CLEAN), (
+            f"the bytes reader did not see the LF note: {got!r}")
+        assert b"\r" not in got, f"the stored note kept a CR: {got!r}"
 
     def test_a_crlf_summary_file_is_written_without_a_cr(self, tmp_path):
         """The direct write: the value handed to the store carries no CR."""
@@ -1646,7 +2194,9 @@ class TestCrlfSummaryFile:
         got = _note_bytes(tmp_path)
         assert got is not None, (
             f"no outcome_note write reached the store: {proc.stdout + proc.stderr!r}")
-        assert got == self.CLEAN, f"the stored note kept a CR: {got!r}"
+        assert got.startswith(self.CLEAN), (
+            f"the stored note kept a CR or lost its lead text: {got!r}")
+        assert b"\r" not in got, f"the stored note kept a CR: {got!r}"
 
     def test_a_crlf_summary_file_is_staged_without_a_cr(self, tmp_path):
         """The --stage-file path: the staged file is what the close lands as the
@@ -1663,7 +2213,12 @@ class TestCrlfSummaryFile:
         assert proc.returncode == 0, proc.stderr
         assert staged.is_file(), (
             f"nothing was staged: {proc.stdout + proc.stderr!r}")
-        assert staged.read_bytes() == self.CLEAN, (
+        # : the staged one-shot note trails the provenance marker;
+        # the CR contract is about the LEAD text, so the marker is stripped off
+        # before the byte-exact CR comparison (the narrative still leads).
+        assert staged.read_bytes().startswith(self.CLEAN), (
+            f"the staged note kept a CR or lost its lead text: {staged.read_bytes()!r}")
+        assert b"\r" not in staged.read_bytes(), (
             f"the staged note kept a CR: {staged.read_bytes()!r}")
         assert _note_bytes(tmp_path) is None, (
             "a staged note must not also be written to the store")

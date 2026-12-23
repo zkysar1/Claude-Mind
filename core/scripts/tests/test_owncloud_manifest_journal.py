@@ -216,6 +216,7 @@ def test_a_line_over_a_base_since_rewritten_no_longer_applies():
 
 
 def test_the_backend_stamp_appends_one_line_and_rewrites_nothing(monkeypatch):
+    pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
     from owncloud_backend import OwnCloudBackend
 
     class _Be:

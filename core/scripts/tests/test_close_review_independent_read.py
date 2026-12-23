@@ -86,11 +86,37 @@ def make_goal(gid, **fields):
     return goal
 
 
-def v(verdict, reviewer=None):
+_AS_REVIEWER = object()
+
+
+def v(verdict, reviewer=None, written_by=_AS_REVIEWER):
+    """A verdict entry. `written_by` is the producer's stamp of the session that wrote it,
+    read from that session's binding; by default the reviewer wrote it themselves, and
+    None leaves the stamp off, as an entry written before the stamp existed has it."""
     entry = {"verdict": verdict, "checks": ["fixture check"], "findings": []}
     if reviewer is not None:
         entry["reviewer"] = reviewer
+    if written_by is _AS_REVIEWER:
+        written_by = reviewer
+    if written_by is not None:
+        entry["written_by"] = written_by
     return entry
+
+
+def bind(monkeypatch, tmp_path, *modules, agent, sid="fixture-sid-0001"):
+    """Bind this test's session to `agent` the way /start does, under a tmp project root,
+    and point each module's PROJECT_ROOT at it."""
+    root = tmp_path / "project"
+    adir = root / "agents" / agent
+    sdir = adir / "sessions" / sid
+    sdir.mkdir(parents=True, exist_ok=True)
+    (adir / "local-paths.conf").write_text("WORLD_PATH=unused\n", encoding="utf-8")
+    (sdir / "binding.yaml").write_text(
+        f"session_id: {sid}\nagent: {agent}\n", encoding="utf-8")
+    for mod in modules:
+        monkeypatch.setattr(mod, "PROJECT_ROOT", root)
+    monkeypatch.setenv("MIND_SID", sid)
+    return root
 
 
 @pytest.fixture()
@@ -104,7 +130,28 @@ def gate(monkeypatch, tmp_path):
         lambda *a, **k: mod.logged.append((a[1], (k.get("payload") or {}).get("check"))))
     monkeypatch.setenv("STORAGE_BACKEND", "local")
     monkeypatch.setenv("CLOSE_REVIEW_LEDGER_DIR", str(tmp_path))
+    # The session running the tests is bound to a real agent, and the Bash hook exports its
+    # name as MIND_AGENT, which main() reads for a blank --agent; a test binds one itself.
+    monkeypatch.delenv("MIND_SID", raising=False)
+    monkeypatch.delenv("MIND_AGENT", raising=False)
     monkeypatch.setattr(mod, "_flags", lambda: dict(ALL_OFF, independent_read_enabled=True))
+    return mod
+
+
+@pytest.fixture()
+def gate_check_a(monkeypatch, tmp_path):
+    """The gate module with check A on (the tier-2 close-review path), ledger pinned to tmp_path."""
+    mod = _load("crg_check_a_under_test", GATE)
+    mod.logged = []
+    monkeypatch.setattr(
+        mod, "_gate_log",
+        lambda *a, **k: mod.logged.append((a[1], (k.get("payload") or {}).get("check"))))
+    monkeypatch.setenv("STORAGE_BACKEND", "local")
+    monkeypatch.setenv("CLOSE_REVIEW_LEDGER_DIR", str(tmp_path))
+    monkeypatch.setenv("CLOSE_REVIEW_GATE_ENABLED", "true")
+    monkeypatch.delenv("MIND_SID", raising=False)
+    monkeypatch.delenv("MIND_AGENT", raising=False)
+    monkeypatch.setattr(mod, "_flags", lambda: dict(ALL_OFF, enabled=True))
     return mod
 
 
@@ -164,10 +211,12 @@ def test_excluded_closer_is_refused_at_every_tier_below_two(gate, capsys, tmp_pa
 
 @pytest.mark.parametrize("tier", sorted(TIERS))
 @pytest.mark.parametrize("kind", sorted(EXCLUSIONS))
-def test_same_goal_closed_by_an_eligible_reader_passes(gate, capsys, tmp_path, tier, kind):
+def test_same_goal_closed_by_an_eligible_reader_passes(gate, capsys, tmp_path, monkeypatch,
+                                                      tier, kind):
     fields, excluded_closer, roster = EXCLUSIONS[kind]
     gid = f"ir-fixture-allow-{kind}-{tier}"
     goal = make_goal(gid, **fields, **TIERS[tier])
+    bind(monkeypatch, tmp_path, gate, agent=READER)      # only a bound closer is eligible
     r = drive(gate, capsys, tmp_path, goal, READER, roster)
     assert r.rc == 0, r.err
     assert r.doc["decision"] == "pass" and r.doc["check"] == "independent-read-closer-eligible"
@@ -402,11 +451,12 @@ def test_read_goals_and_goals_with_no_phrase_get_no_advisory(
     assert r.doc["decision"] == "noop" and r.doc["check"] == "independent-read-not-triggered"
 
 
-def test_an_exclusion_outranks_the_prose_trigger(gate, capsys, tmp_path):
+def test_an_exclusion_outranks_the_prose_trigger(gate, capsys, tmp_path, monkeypatch):
     goal = make_goal("ir-fixture-exclusion-first", not_by=[CLOSER],
                      verification={"outcomes": [PROSE]})
     refused = drive(gate, capsys, tmp_path, goal, CLOSER)
     assert refused.rc == 1 and refused.doc["check"] == "independent-read"
+    bind(monkeypatch, tmp_path, gate, agent=READER)
     eligible = drive(gate, capsys, tmp_path, goal, READER)
     assert eligible.rc == 0 and eligible.doc["check"] == "independent-read-closer-eligible"
     assert "ADVISORY" not in eligible.err
@@ -495,6 +545,7 @@ ARTIFACT_TEXT = "- g-012-02: done\n- g-012-03: done\n- g-012-04: done\n"
 def _producer(monkeypatch, tmp_path, goal):
     monkeypatch.setenv("STORAGE_BACKEND", "local")
     monkeypatch.setenv("CLOSE_REVIEW_LEDGER_DIR", str(tmp_path))
+    monkeypatch.delenv("MIND_SID", raising=False)
     prod = _load("crv_check_c_under_test", PRODUCER)
     gate_mod = prod._gate()
     monkeypatch.setattr(gate_mod, "load_goal", lambda goal_id, source="world": goal)
@@ -527,6 +578,7 @@ def test_a_producer_approval_by_an_eligible_reader_releases_the_excluded_close(
     goal = make_goal(gid, not_by=[CLOSER, OTHER])
     prod, gate_mod, src, art = _producer(monkeypatch, tmp_path, goal)
     assert drive(gate, capsys, tmp_path, goal, CLOSER).rc == 1
+    bind(monkeypatch, tmp_path, gate_mod, agent=READER)    # the reader's own session writes it
     assert _approve(prod, gid, READER, src, art) == 0
     assert gate_mod.verdict_path(gid).is_file()
     released = drive(gate, capsys, tmp_path, goal, CLOSER)
@@ -572,6 +624,7 @@ def _cli(tmp_path, goal, closer):
     env["CLOSE_REVIEW_LEDGER_DIR"] = str(tmp_path)                # never the real ledger
     env["CLOSE_REVIEW_INDEPENDENT_READ_ENABLED"] = "1"
     env["MIND_AGENT"] = closer
+    env.pop("MIND_SID", None)                                    # no real binding
     return subprocess.run(
         [sys.executable, str(GATE), "--goal", goal["id"], "--goal-json", str(gj),
          "--roster-json", str(rj)],
@@ -591,3 +644,244 @@ def test_the_command_line_refuses_and_a_verdict_by_an_outside_reader_releases(tm
     released = _cli(tmp_path, goal, CLOSER)
     assert released.returncode == 0, released.stdout + released.stderr
     assert '"independent-read-verdict"' in released.stdout
+
+
+# ─── 10. who WROTE the verdict, and who is closing, come from the session binding ─
+#
+# Research finding (mind-code-findings, 2026-12-17): check C compared only the reviewer
+# NAME a verdict carries, which the writer types, and an empty closer passed as eligible.
+# The excluded agent could pass by typing an eligible reader's name, or by closing with no
+# name. The writer is now stamped from the writing session's binding, the closer is read
+# from the closing session's binding, and an unknown closer is treated as excluded.
+
+def test_a_verdict_the_excluded_closer_wrote_under_a_typed_reader_name_does_not_release(
+        gate, capsys, tmp_path):
+    gid = "ir-fixture-typed-name"
+    goal = make_goal(gid, not_by=[CLOSER])
+    put_verdicts(gate, gid, v("APPROVE", READER, written_by=CLOSER))
+    r = drive(gate, capsys, tmp_path, goal, CLOSER)
+    assert r.rc == 1, r.err
+    assert r.doc["check"] == "independent-read" and r.doc["defect"] == "written-by-closer"
+    assert "does not count: written-by-closer" in r.err
+    # One variable flipped: the reader's own session wrote it.
+    put_verdicts(gate, gid, v("APPROVE", READER, written_by=READER))
+    ok = drive(gate, capsys, tmp_path, goal, CLOSER)
+    assert ok.rc == 0 and ok.doc["check"] == "independent-read-verdict"
+    assert ok.doc["written_by"] == READER
+
+
+def test_a_verdict_written_by_another_excluded_agent_does_not_release(gate, capsys, tmp_path):
+    gid = "ir-fixture-written-by-excluded"
+    goal = make_goal(gid, not_by=[CLOSER, OTHER])
+    put_verdicts(gate, gid, v("APPROVE", READER, written_by=OTHER))
+    r = drive(gate, capsys, tmp_path, goal, CLOSER)
+    assert r.rc == 1 and r.doc["defect"] == "written-by-excluded"
+
+
+def test_an_unstamped_verdict_does_not_release_an_excluded_close(gate, capsys, tmp_path):
+    gid = "ir-fixture-unstamped"
+    goal = make_goal(gid, not_by=[CLOSER])
+    put_verdicts(gate, gid, v("APPROVE", READER, written_by=None))
+    r = drive(gate, capsys, tmp_path, goal, CLOSER)
+    assert r.rc == 1, r.err
+    assert r.doc["defect"] == "unstamped"
+    assert "does not count: unstamped" in r.err
+
+
+def test_a_blank_closer_is_treated_as_excluded(gate, capsys, tmp_path):
+    gid = "ir-fixture-blank-closer"
+    goal = make_goal(gid, not_by=[CLOSER])
+    for closer in ("", "   "):
+        r = drive(gate, capsys, tmp_path, goal, closer)
+        assert r.rc == 1, r.err
+        assert r.doc["check"] == "independent-read"
+        assert "closer is unknown" in r.err
+    # One variable flipped: an independent verdict on file releases it.
+    put_verdicts(gate, gid, v("APPROVE", READER))
+    assert drive(gate, capsys, tmp_path, goal, "").rc == 0
+
+
+def test_the_bound_closer_outranks_a_typed_one(gate, capsys, tmp_path, monkeypatch):
+    gid = "ir-fixture-bound-closer"
+    goal = make_goal(gid, not_by=[CLOSER])
+    bind(monkeypatch, tmp_path, gate, agent=CLOSER)
+    r = drive(gate, capsys, tmp_path, goal, READER)      # the excluded agent types a reader
+    assert r.rc == 1, r.err
+    assert r.doc["check"] == "independent-read"
+    # One variable flipped: the session really is the reader's.
+    bind(monkeypatch, tmp_path, gate, agent=READER, sid="fixture-sid-0002")
+    ok = drive(gate, capsys, tmp_path, goal, READER)
+    assert ok.rc == 0 and ok.doc["check"] == "independent-read-closer-eligible"
+
+
+def test_the_bound_closer_fills_an_empty_agent(gate, capsys, tmp_path, monkeypatch):
+    goal = make_goal("ir-fixture-bound-fills", not_by=[CLOSER])
+    bind(monkeypatch, tmp_path, gate, agent=READER)
+    r = drive(gate, capsys, tmp_path, goal, "")
+    assert r.rc == 0 and r.doc["check"] == "independent-read-closer-eligible"
+
+
+def test_the_producer_stamps_the_writing_session_and_refuses_a_typed_reader_name(
+        gate, capsys, tmp_path, monkeypatch):
+    gid = "ir-fixture-producer-typed-name"
+    goal = make_goal(gid, not_by=[CLOSER])
+    prod, gate_mod, src, art = _producer(monkeypatch, tmp_path, goal)
+    bind(monkeypatch, tmp_path, gate_mod, agent=CLOSER)   # the excluded closer's own session
+    capsys.readouterr()
+    assert _approve(prod, gid, READER, src, art) == 1
+    assert "written-by-closer" in capsys.readouterr().err
+    assert not gate_mod.verdict_path(gid).exists()
+    # One variable flipped: the reader's own session writes the same approval.
+    bind(monkeypatch, tmp_path, gate_mod, agent=READER, sid="fixture-sid-0002")
+    assert _approve(prod, gid, READER, src, art) == 0
+    written = json.loads(gate_mod.verdict_path(gid).read_text(encoding="utf-8"))[-1]
+    assert written["written_by"] == READER
+
+
+def test_the_producer_refuses_an_unstamped_approval_that_check_c_would_not_count(
+        capsys, tmp_path, monkeypatch):
+    gid = "ir-fixture-producer-unbound"
+    goal = make_goal(gid, not_by=[CLOSER])
+    prod, gate_mod, src, art = _producer(monkeypatch, tmp_path, goal)   # no binding
+    capsys.readouterr()
+    assert _approve(prod, gid, READER, src, art) == 1
+    assert "unstamped" in capsys.readouterr().err
+    assert not gate_mod.verdict_path(gid).exists()
+    # A goal that excludes nobody is check A's business, and the stamp is not required there.
+    plain = make_goal("ir-fixture-producer-unbound-plain")
+    monkeypatch.setattr(gate_mod, "load_goal", lambda goal_id, source="world": plain)
+    assert _approve(prod, "ir-fixture-producer-unbound-plain", READER, src, art) == 0
+
+
+def test_independence_defect_checks_the_writer_only_when_asked(gate):
+    stamped_by_closer = v("APPROVE", READER, written_by=CLOSER)
+    assert gate.independence_defect(stamped_by_closer, CLOSER) is None          # check A
+    assert gate.independence_defect(stamped_by_closer, CLOSER,
+                                    require_writer=True) == "written-by-closer"
+    assert gate.independence_defect(v("APPROVE", READER, written_by=None), CLOSER,
+                                    require_writer=True) == "unstamped"
+    assert gate.independence_defect(v("APPROVE", READER, written_by=" Fixture-OTHER "),
+                                    CLOSER, {OTHER}, require_writer=True) == "written-by-excluded"
+    assert gate.independence_defect(v("APPROVE", READER), CLOSER, {OTHER},
+                                    require_writer=True) is None
+    # The reviewer defects still come first.
+    assert gate.independence_defect(v("APPROVE", CLOSER, written_by=None), CLOSER,
+                                    require_writer=True) == "self-review"
+
+
+# ─── 11. with no session ID, a typed closer name is not trusted ──────────────
+#
+# Review of PR 173 (research desk, 2026-12-18): with MIND_SID unset, bound_agent()
+# returns "" and check C fell back to the typed --agent / MIND_AGENT, so an excluded
+# agent could still pass as "closer-eligible" by typing a reader's name. An unbound
+# close is now an unknown closer: it needs a stamped independent verdict like any
+# excluded close.
+
+def test_an_unbound_session_typing_a_readers_name_is_not_eligible(gate, capsys, tmp_path):
+    gid = "ir-fixture-unbound-typed"
+    goal = make_goal(gid, not_by=[CLOSER])
+    r = drive(gate, capsys, tmp_path, goal, READER)      # no MIND_SID, typed reader
+    assert r.rc == 1, r.err
+    assert r.doc["check"] == "independent-read"
+    assert r.doc["closer_from"] == "argument"
+    assert "not bound to a session" in r.err
+    # One variable flipped: a verdict a reader's own session stamped releases it.
+    put_verdicts(gate, gid, v("APPROVE", OTHER, written_by=OTHER))
+    ok = drive(gate, capsys, tmp_path, goal, READER)
+    assert ok.rc == 0 and ok.doc["check"] == "independent-read-verdict"
+
+
+def test_an_unbound_typed_name_cannot_launder_a_verdict_its_own_session_wrote(
+        gate, capsys, tmp_path):
+    gid = "ir-fixture-unbound-written-by-excluded"
+    goal = make_goal(gid, not_by=[CLOSER])
+    put_verdicts(gate, gid, v("APPROVE", OTHER, written_by=CLOSER))
+    r = drive(gate, capsys, tmp_path, goal, READER)
+    assert r.rc == 1, r.err
+    assert r.doc["defect"] == "written-by-excluded"
+
+
+def test_the_command_line_with_no_session_id_does_not_trust_ayoai_agent(tmp_path):
+    goal = make_goal("ir-fixture-cli-unbound", not_by=[CLOSER])
+    r = _cli(tmp_path, goal, READER)                     # MIND_AGENT=reader, no SID
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "REFUSED" in r.stderr
+
+
+def test_an_unbound_typed_name_cannot_empty_a_two_mind_roster(gate, capsys, tmp_path):
+    # Second review of PR 173 (2026-12-18): on a two-mind team, an unbound session that
+    # typed the other mind's name dropped that mind from the roster, so only the excluded
+    # mind was left and the close passed as "no eligible reader". The typed name must not
+    # shape the roster when nothing binds it.
+    gid = "ir-fixture-unbound-two-minds"
+    goal = make_goal(gid, not_by=[CLOSER])
+    r = drive(gate, capsys, tmp_path, goal, READER, roster=[CLOSER, READER])
+    assert r.rc == 1, r.err
+    assert r.doc.get("check") != "independent-read-no-eligible-reader"
+    put_verdicts(gate, gid, v("APPROVE", READER, written_by=CLOSER))   # self-review laundering
+    r2 = drive(gate, capsys, tmp_path, goal, READER, roster=[CLOSER, READER])
+    assert r2.rc == 1, r2.err
+
+
+def test_a_bound_reader_on_a_two_mind_roster_still_passes(gate, capsys, tmp_path, monkeypatch):
+    gid = "ir-fixture-bound-two-minds"
+    goal = make_goal(gid, not_by=[CLOSER])
+    bind(monkeypatch, tmp_path, gate, agent=READER)
+    r = drive(gate, capsys, tmp_path, goal, READER, roster=[CLOSER, READER])
+    assert r.rc == 0 and r.doc["check"] == "independent-read-closer-eligible", r.err
+
+
+# ─── 12. the reviewer leg on EVERY leg of the record () ──────────────
+#
+# The incident: the queue tested only `completed_by` against the reviewer, so a goal
+# `completed_by=bravo, executed_by=alpha` was offered to alpha — the reviewer could review
+# its OWN executed work. The gate compared the reviewer to ONE closer string, so check A
+# could not see the other legs either. Every non-empty leg (completed_by, executed_by,
+# claimed_by) must be tested, in code and in the doc. A goal with no legs at all is the
+# existing `no_closer` case, not a self-review.
+
+def test_independence_defect_defects_on_a_reviewer_who_is_any_non_empty_leg(gate):
+    verdict = v("APPROVE", READER)
+    # No legs: the unchanged contract, and the existing single-closer behaviour.
+    assert gate.independence_defect(verdict, "bravo") is None
+    assert gate.independence_defect(verdict, "bravo", legs=("bravo", "charlie")) is None
+    # One variable flipped: the reviewer IS a non-first leg (the  shape:
+    # closed by bravo, executed by the reviewer).
+    assert gate.independence_defect(verdict, "bravo", legs=(READER,)) == "self-review"
+    # A leg matching case-insensitively and trimmed, as every other name comparison does.
+    assert gate.independence_defect(v("APPROVE", " Alpha "), "bravo",
+                                    legs=(" alpha ",)) == "self-review"
+    # A leg the reviewer is NOT: clean.
+    assert gate.independence_defect(verdict, "bravo", legs=("charlie", "delta")) is None
+    # Precedence: unattributed still comes first, and the closer itself still defects.
+    assert gate.independence_defect(v("APPROVE"), "bravo", legs=(READER,)) == "unattributed"
+    assert gate.independence_defect(v("APPROVE", READER), READER,
+                                    legs=("bravo",)) == "self-review"
+
+
+def test_independence_defect_treats_blank_legs_as_no_leg(gate):
+    # None, "" and whitespace are not a leg: an unset leg cannot match any reviewer.
+    assert gate.independence_defect(v("APPROVE", READER), "bravo",
+                                    legs=(None, "", "   ")) is None
+    # The closer itself is still the closer, with or without legs.
+    assert gate.independence_defect(v("APPROVE", READER), READER,
+                                    legs=("bravo", None)) == "self-review"
+
+
+def test_check_a_refuses_a_tier2_close_by_a_reviewer_who_is_a_non_first_leg(
+        gate_check_a, capsys, tmp_path):
+    # The  shape: closed by bravo, executed by alpha, alpha's APPROVE on file.
+    # The gate's agent argument is the CLOSER (bravo); alpha must not pass as an
+    # independent reviewer of the record it executed.
+    gid = "ir-fixture-check-a-legs"
+    goal = make_goal(gid, priority="HIGH", completed_by="bravo", executed_by=READER)
+    assert classify(goal)["tier"] == 2
+    put_verdicts(gate_check_a, gid, v("APPROVE", READER))
+    r = drive(gate_check_a, capsys, tmp_path, goal, "bravo")
+    assert r.rc == 1, r.err
+    assert r.doc["decision"] == "block" and r.doc["check"] == "tier"
+    assert r.doc["defect"] == "self-review"
+    # One variable flipped: the reviewer is nobody on the record.
+    put_verdicts(gate_check_a, gid, v("APPROVE", OTHER))
+    ok = drive(gate_check_a, capsys, tmp_path, goal, "bravo")
+    assert ok.rc == 0 and ok.doc["decision"] == "pass", ok.err

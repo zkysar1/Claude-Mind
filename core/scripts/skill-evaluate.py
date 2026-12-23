@@ -400,6 +400,10 @@ def cmd_underperforming(args):
     data = read_yaml(QUALITY_PATH)
     skills = data.get("skills", {})
     threshold = args.threshold
+    # `forged`: registered in world/forged-skills.yaml, so evolve Step 9.5 needs
+    # no registry read per skill to choose retire/improve over a base-skill alert.
+    from _paths import WORLD_DIR
+    forged = set((read_yaml(WORLD_DIR / "forged-skills.yaml").get("skills") or {}))
 
     results = []
     for name, sdata in skills.items():
@@ -420,6 +424,7 @@ def cmd_underperforming(args):
                 "overall": overall,
                 "dimensions_below": dims_below,
                 "total_evaluations": sdata.get("total_evaluations", 0),
+                "forged": name in forged,
             })
 
     # Sort by overall ascending (worst first)
@@ -580,6 +585,58 @@ def file_reconsolidation_investigate(candidate, target_asp=ESCALATION_ASP):
     return gid
 
 
+def coverage_only_reasons(result):
+    """The value checks behind strategic-scan S4.6's "FIRST" rule (LLM-reduction item
+    376): failure windows the goal store could not vouch for, goal-store read errors,
+    and a join that read no invocations at all (ceiling_ratio None). Any reason makes
+    the run a COVERAGE measurement. A near-0 ceiling_ratio is the rule's fourth case;
+    it has no agreed threshold (see core/config/rationale/skill-reconsolidation-
+    measurements.md, where the band moves with diary span), so it is left to the
+    reader and printed beside the flag."""
+    gsc = result.get("goal_status_check") or {}
+    cov = result.get("diary_coverage") or {}
+    reasons = []
+    if gsc.get("failure_windows_status_unknown"):
+        reasons.append("unknown windows %s" % gsc["failure_windows_status_unknown"])
+    if gsc.get("read_errors"):
+        reasons.append("read_errors %d: %s" % (len(gsc["read_errors"]),
+                                               "; ".join(gsc["read_errors"])))
+    if cov.get("ceiling_ratio") is None:
+        reasons.append("no invocations read")
+    return reasons
+
+
+def reconsolidation_summary_lines(result):
+    """The report lines strategic-scan S4.6 prints, built from the JSON result: the
+    COVERAGE-ONLY flag first, then the counts line, at most five candidate rows, one
+    row per filing and any apply refusal. Pure, so it is tested against the result."""
+    cov = result.get("diary_coverage") or {}
+    ratio = cov.get("ceiling_ratio")
+    reasons = coverage_only_reasons(result)
+    if reasons:
+        lines = ["COVERAGE-ONLY: yes (%s)" % ", ".join(reasons)]
+    else:
+        lines = ["COVERAGE-ONLY: no by counts; judge ceiling_ratio %s (near 0 is coverage-only too)"
+                 % ratio]
+    lines.append(
+        ">> Skill reconsolidation: %s candidate(s) | classifiable ceiling %s/%s (ratio %s), "
+        "classified %s | %d NEW filed | %d open-dedup | %d closed-dedup | %d over cap" % (
+            result["candidate_count"], cov.get("classifiable_ceiling"), cov.get("invocations"),
+            ratio, cov.get("classified_invocations"), len(result.get("filed", [])),
+            len(result.get("suppressed_dedup", [])),
+            len(result.get("suppressed_closed_recent", [])),
+            len(result.get("deferred_by_cap", []))))
+    for c in result["reconsolidation_candidates"][:5]:
+        lines.append("  [%s] failure_rate=%s distinct_goals=%s priority=%s recent=%s" % (
+            c["skill"], c["failure_rate"], c["distinct_failing_goals"],
+            c["reconsolidation_priority"], c["recent_failing_goals"][:3]))
+    for f in result.get("filed", []):
+        lines.append("  filed %s (reconsolidate:%s)" % (f["goal_id"], f["skill"]))
+    if result.get("apply_refused"):
+        lines.append("  --apply REFUSED, nothing filed: %s" % result["apply_refused"])
+    return lines
+
+
 def cmd_reconsolidation(args):
     """Surface skills whose invocations are FAILING as reconsolidation-review candidates.
 
@@ -662,6 +719,12 @@ def cmd_reconsolidation(args):
         result["closed_window_days"] = CLOSED_DEDUP_WINDOW_DAYS
         result["target_asp"] = target_asp
 
+    if getattr(args, "summary", False):
+        for line in reconsolidation_summary_lines(result):
+            print(line)
+        # A goal store that could not be read is input this run lacked: the lines
+        # above say so, and the exit code does too (never a clean-looking summary).
+        return 2 if result["goal_status_check"].get("read_errors") else 0
     print(json.dumps(result, indent=2, ensure_ascii=False))
 
 
@@ -714,11 +777,15 @@ def main():
     p_recon.add_argument("--target-asp", default=ESCALATION_ASP,
                          help="Aspiration to file reconsolidation Investigate goals into "
                               f"(default {ESCALATION_ASP}, resolved per deployment)")
+    p_recon.add_argument("--summary", action="store_true",
+                         help="Print only the report lines strategic-scan S4.6 uses, with a "
+                              "COVERAGE-ONLY flag first, in place of the JSON (exit 2 when the "
+                              "goal store could not be read; LLM-reduction item 376)")
 
     args = parser.parse_args()
     cmds = {"score": cmd_score, "read": cmd_read, "report": cmd_report,
             "underperforming": cmd_underperforming, "reconsolidation": cmd_reconsolidation}
-    cmds[args.command](args)
+    sys.exit(cmds[args.command](args) or 0)
 
 
 if __name__ == "__main__":

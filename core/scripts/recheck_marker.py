@@ -4,7 +4,7 @@
 WHAT THIS IS. When a detector (a precheck 0.5k ratchet lane, or any repeat
 detection) re-fires on a finding whose owner goal is already OPEN and
 UNCLAIMED, the stated disposal (precheck SKILL.md 0.5k rows +
-core/config/aspirations-precheck-digest.md) is to append ONE short line to the
+core/config/aspirations-precheck-digest-2.md) is to append ONE short line to the
 owner goal's `progress_note` carrying a recheck marker:
 
     <lane> re-fired [recheck:<agent> <YYYY-MM-DD>]: <one line: what re-fired, that nothing new was found>

@@ -368,6 +368,8 @@ def test_generation_lanes_actually_call_the_gate():
     for rel in (".claude/skills/generate-domain-goals/SKILL.md",
                 ".claude/skills/create-aspiration/SKILL.md"):
         text = (ROOT / rel).read_text(encoding="utf-8")
+        if "create-aspiration" in rel:   # its from-self phases load on demand (item 96)
+            text = (ROOT / "core/config/create-aspiration-from-self-phases.md").read_text(encoding="utf-8")
         assert "generation_phase_gate.py" in text, f"{rel} must CALL the gate, not describe it"
 
 

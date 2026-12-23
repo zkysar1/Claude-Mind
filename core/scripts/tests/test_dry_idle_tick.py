@@ -183,9 +183,13 @@ def test_all_blocked_b7_dry_anchors():
     """B7 must consult the tick for the dry curve and B7.2 must carry the
     DRY_SLEEP env alternative; the legacy schedule stays as the fail-open."""
     text = ALL_BLOCKED.read_text(encoding="utf-8")
-    assert "dry-idle-tick.py" in text, "B7 lost the dry tick call"
+    assert "blocked-backoff-sleep.sh run" in text, "B7 lost the backoff-sleep call"
     assert "dry_sleep_env" in text, "B7/B7.2 lost the DRY_SLEEP env plumbing"
-    assert "BACKOFF_SCHEDULE = [300, 600, 1200, 1800]" in text, \
+    # B7's pick moved into blocked-backoff-sleep.py: the tick call and the
+    # legacy fail-open schedule live there now.
+    script = (REPO / "core" / "scripts" / "blocked-backoff-sleep.py").read_text(encoding="utf-8")
+    assert "dry-idle-tick.py" in script, "B7 lost the dry tick call"
+    assert "BACKOFF_SCHEDULE = [300, 600, 1200, 1800]" in script, \
         "B7 lost the legacy fail-open schedule"
 
 

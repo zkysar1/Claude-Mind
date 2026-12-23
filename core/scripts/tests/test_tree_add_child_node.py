@@ -278,6 +278,27 @@ def test_a_bad_key_is_refused(world, monkeypatch, capsys):
     assert rc == 1 and "kebab-case" in json.loads(capsys.readouterr().out)["refused"]
 
 
+def test_an_overlong_key_is_refused(world, monkeypatch, capsys):
+    """A key over MAX_KEY_LEN is refused before any write (: Windows path limit)."""
+    long_key = "a" * (M.MAX_KEY_LEN + 1)
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(BODY.encode("utf-8"))))
+    rc = M.main(["--parent", "parent-node", "--key", long_key, "--summary", "x",
+                 "--poignancy", "5"])
+    assert rc == 1
+    refused = json.loads(capsys.readouterr().out)["refused"]
+    assert "characters" in refused and str(M.MAX_KEY_LEN) in refused
+    assert world.registered == []
+
+
+def test_a_key_at_the_cap_is_accepted(world, monkeypatch, capsys):
+    """A key exactly MAX_KEY_LEN long passes the cap (boundary control)."""
+    at_cap = "a" * M.MAX_KEY_LEN
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(BODY.encode("utf-8"))))
+    rc = M.main(["--parent", "parent-node", "--key", at_cap, "--summary", "x",
+                 "--poignancy", "5"])
+    assert rc == 0
+
+
 def test_dry_run_writes_nothing(world, monkeypatch, capsys):
     rc, res = _cli(monkeypatch, capsys, BODY, "--dry-run")
     assert rc == 0 and res["dry_run"] is True and res["pointer"] == "would add"

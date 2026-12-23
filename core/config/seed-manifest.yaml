@@ -19,7 +19,7 @@
 version: 1
 description: "Framework seed manifest: copy core/ + .claude/ + mind_api/ + selected root files to a destination repo, excluding domain-specific state and applying generic-name transformations at copy time."
 created: "2026-05-19"
-updated: "2026-10-19"  # g-115-11529 ASK 2: added mind_api/scripts/ include (provision_aws.py ships with its test)
+updated: "2026-12-19"  # g-378-19263: core/config/history-purges.tsv excluded (a repository's own purge list never ships)
 
 # Range of manifest versions this skill supports. Skill refuses manifests outside range.
 min_skill_version: 1
@@ -102,6 +102,15 @@ include:
       - "config/replay-instrument-readings.md"
       - "config/run-full-suite-baselines.md"
       - "config/strategic-scan-readings.md"
+      # The list of purges made to the SOURCE repository's git history (g-378-19263):
+      # its commit ids and paths, read by history-purge-check.sh from the fetched remote
+      # ref. Deployment data, not framework: it never ships, and a destination keeps its
+      # own (_seed_engine._DEPLOYMENT_LOCAL_FILES, promotion-preflight.DEPLOYMENT_LOCAL).
+      - "config/history-purges.tsv"
+      # Rationale pages of two forged skills. The skills never ship (exclude_children above), so
+      # nothing at a destination reads these pages.
+      - "config/rationale/recurring-cycle-metric-close-anchor-history.md"
+      - "config/rationale/scratch-cognito-account-proofs.md"
 
   - path: "mind_api/src/"
     type: directory
@@ -460,6 +469,13 @@ transformations:
     type: local_overlay
     overlay: seed-local-scrub
     reason: "Rules whose patterns name the deployment's owner, workspace and mail domain, held in the world overlay so this manifest ships none of them."
+
+  - id: G15
+    type: global_regex
+    pattern: '\bAyoai-research\b'
+    replacement: 'research'
+    applies_to: ["**/*.md", "**/*.py", "**/*.yaml"]
+    reason: "Name of a source repository, cited as the origin of a change (\"research item 44\")"
 
   - id: G9
     type: global_regex

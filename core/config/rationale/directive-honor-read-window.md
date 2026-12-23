@@ -86,6 +86,15 @@ longest `expires:` horizon in use (observed max 72h). If a directive ever declar
 longer one, this window must grow with it, or the defect returns in the same shape. A
 future reader changing directive lifetimes owns this constant.
 
+## Since directive-scan.py (research item 16)
+
+The honor set is now built by `core/scripts/directive-scan.py honor`, which calls
+`parse_directive_admission` and `directive_directed_at`, the two functions the banner calls.
+So the third consumer named above now shares the PREDICATE by construction. It still reads
+the 96h POPULATION, on purpose: the window is the decision this file records, and moving the
+read into a script did not change it. A script could read the unwindowed channel as the
+selector does; that would be a separate change, made against this file.
+
 ## Cross-references
 - guard-1310 — the DIRECTIVE-HONOR hard rule this read feeds
 - guard-2392 — a docstring claiming shared semantics is a claim, not a mechanism

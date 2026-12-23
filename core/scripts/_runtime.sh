@@ -376,6 +376,22 @@ _rt_pl_dir="${BASH_SOURCE[0]%/*}"; [ "$_rt_pl_dir" = "${BASH_SOURCE[0]}" ] && _r
 source "$_rt_pl_dir/_python_launcher.sh"
 unset _rt_pl_dir
 
+# rt_shared_claim_from_pytest -- would a daemon spawn from THIS process claim the SHARED
+# runtime dir on behalf of a test? ONE condition for the two places that decide it:
+# rt_spawn's REFUSED gate () and rt_ensure_running's early return
+# (). A test is recognised by under_pytest (PYTEST_CURRENT_TEST or a pytest
+# ancestor, so a test that scrubs its env= is still seen) and the dir by comparing the
+# RESOLVED paths, never env-var names (). rc 0 = yes, refuse; rc 1 = no.
+# Sets _up_how (the evidence) for the caller's message. Cold path only: it sources the
+# include on first use, like _protected_root_gate.sh in rt_spawn.
+rt_shared_claim_from_pytest() {
+    [ "${MIND_ALLOW_SHARED_DAEMON_FROM_TEST:-}" != "1" ] || return 1
+    [ "$(canon_dir "$RT_DIR")" = "$(canon_dir "$PROJECT_ROOT/mind_api/state")" ] || return 1
+    # shellcheck disable=SC1091
+    source "${BASH_SOURCE[0]%/*}/_under_pytest.sh"
+    under_pytest
+}
+
 # rt_spawn — start the daemon in the background. Same bash-native pattern on
 # both POSIX and Windows (Git Bash): launch in a subshell with redirects and
 # `&`, then disown so the daemon survives the wrapper exiting. Tested on
@@ -386,6 +402,22 @@ rt_spawn() {
     local stamp
     stamp="$(date +%Y-%m-%dT%H:%M:%S)"
     mkdir -p "$RT_DIR"
+
+    # ─── No-autospawn gate () ─────────────────────────────────────
+    # RT_NO_AUTOSPAWN=1 is the caller's promise that nothing may START a daemon
+    # here. The callers above (rt_ensure_running, rt_try_autospawn) check it
+    # unconditionally, but rt_spawn is ALSO reachable directly (and its
+    # protected-workspace gate below only checks the pin inside its own
+    # RT_PROTECTED_ROOT branch — inert on any box that does not set that
+    # operator var). Fail closed on the pin itself, before any kill or spawn:
+    # the leftover-daemon defect  ask (c) files.
+    # Returns 0, not 1, per the rt_spawn contract documented under the
+    # launcher ABORT below: not spawning is sufficient — rt_wait_for_ready is
+    # the single source of truth and the caller reports daemon-down.
+    if [ "${RT_NO_AUTOSPAWN:-0}" = "1" ]; then
+        echo "[$stamp] rt_spawn — REFUSED: RT_NO_AUTOSPAWN=1 — this caller asked that no daemon be started here. Daemon NOT started; caller reports daemon-down. (g-378-19447)" >> "$RT_SPAWN_LOG"
+        return 0
+    fi
 
     # ─── Shared-runtime claim gate () ──────────────────────────────
     # Sibling of the gate in mind-api-start.sh; same condition, both chokepoints
@@ -411,10 +443,8 @@ rt_spawn() {
     # ABORT below: a non-zero return here would trip `set -e` in a bare caller.
     # Not spawning is sufficient — rt_wait_for_ready is the single source of
     # truth for readiness and the caller surfaces a loud daemon-down error.
-    if [ -n "${PYTEST_CURRENT_TEST:-}" ] \
-       && [ "$(canon_dir "$RT_DIR")" = "$(canon_dir "$PROJECT_ROOT/mind_api/state")" ] \
-       && [ "${MIND_ALLOW_SHARED_DAEMON_FROM_TEST:-}" != "1" ]; then
-        echo "[$stamp] rt_spawn — REFUSED: pytest parent (${PYTEST_CURRENT_TEST}) would claim the SHARED $RT_DIR and kill the live daemon. Set RT_DIR to a tmp dir in the test env (this wrapper path reads RT_DIR alone; RUNTIME_DIR does not isolate it), or MIND_ALLOW_SHARED_DAEMON_FROM_TEST=1. Daemon NOT started. (g-115-3329)" >> "$RT_SPAWN_LOG"
+    if rt_shared_claim_from_pytest; then
+        echo "[$stamp] rt_spawn — REFUSED: pytest parent (${_up_how}) would claim the SHARED $RT_DIR and kill the live daemon. Set RT_DIR to a tmp dir in the test env (this wrapper path reads RT_DIR alone; RUNTIME_DIR does not isolate it), or MIND_ALLOW_SHARED_DAEMON_FROM_TEST=1. Daemon NOT started. (g-115-3329, g-378-19447)" >> "$RT_SPAWN_LOG"
         return 0
     fi
 
@@ -906,6 +936,15 @@ rt_ensure_running() {
     # so BOTH spawn entrypoints honor the same flag.
     if [ "${RT_NO_AUTOSPAWN:-0}" = "1" ]; then
         rt_warn "daemon down; auto-spawn suppressed (RT_NO_AUTOSPAWN=1)"
+        return 1
+    fi
+    # : a test that builds its env= from scratch carries neither the pin above nor
+    # PYTEST_CURRENT_TEST, so the claim is recognised by ANCESTRY (_under_pytest.sh). rt_spawn
+    # refuses the same claim () but returns 0, and the wait below would then burn
+    # rt_wait_for_ready's whole window on a daemon nothing started: refuse HERE, before the
+    # lock, as the pin does.
+    if rt_shared_claim_from_pytest; then
+        rt_warn "daemon down; auto-spawn suppressed (pytest parent (${_up_how}) would claim the SHARED $RT_DIR; set RT_DIR to a tmp dir, or RT_NO_AUTOSPAWN=1; g-378-19447)"
         return 1
     fi
     # Wrapper-side spawn mutex (). The daemon's own _spawn_lock

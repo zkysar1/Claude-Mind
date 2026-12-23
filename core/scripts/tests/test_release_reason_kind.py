@@ -65,6 +65,13 @@ def _wrapper_tokens() -> list[str]:
     return m.group(1).split()
 
 
+def _wrapper_acts() -> list[str]:
+    """The act vocabulary of a role release, read from the wrapper's own literal."""
+    m = re.search(r'^_ROLE_ACTS="([^"]+)"', _WRAPPER.read_text(encoding="utf-8"), re.M)
+    assert m, "could not locate _ROLE_ACTS in aspirations-release.sh"
+    return m.group(1).split()
+
+
 def _daemon_tokens() -> list[str]:
     """The daemon vocabulary, read by AST rather than import.
 
@@ -119,8 +126,11 @@ def test_locus_and_capability_are_distinct_tokens():
 # 2. THE QUERY. The property the change exists for, and the one a source-text
 #    assertion would miss.
 # --------------------------------------------------------------------------
-def _build_query(goal_id: str, source_val: str, reason: str = "", kind: str = "") -> str:
+def _build_query(goal_id: str, source_val: str, reason: str = "", kind: str = "", act: str = "") -> str:
     src = _WRAPPER.read_text(encoding="utf-8")
+    # The wrapper's own act check runs first, as it does in production: it may drop the act.
+    check = re.search(r'^if \[ -n "\$ROLE_ACT_VAL" \]; then\n    case.*?^fi$', src, re.S | re.M)
+    assert check, "could not locate the --role-act check in aspirations-release.sh"
     m = re.search(r'^(QUERY="id=.*?)^rc=0', src, re.S | re.M)
     assert m, "could not locate the QUERY construction block in aspirations-release.sh"
     block = m.group(1)
@@ -132,6 +142,9 @@ def _build_query(goal_id: str, source_val: str, reason: str = "", kind: str = ""
         'MIND_SID=""\n'
         f'REASON_VAL="{reason}"\n'
         f'REASON_KIND_VAL="{kind}"\n'
+        f'ROLE_ACT_VAL="{act}"\n'
+        f'_ROLE_ACTS="{" ".join(_wrapper_acts())}"\n'
+        f"{check.group(0)}\n"
         f"{block}\n"
         'printf "%s" "$QUERY"\n'
     )
@@ -380,9 +393,26 @@ def _worker_release_templates() -> list[str]:
 
 def test_the_worker_template_matcher_finds_every_template():
     """POSITIVE CONTROL (guard-5501). The two pins below pass vacuously on an
-    empty list, so the matcher must find the loop's three templates: the
-    won't-fit release, the role gate and the unfinished unit."""
-    assert len(_worker_release_templates()) >= 3, _worker_release_templates()
+    empty list, so the matcher must find the loop's two hand-written templates
+    (the won't-fit release and the role gate). The unfinished unit releases
+    through worker-release.sh, which passes --reason and --reason-kind itself
+    (pinned below)."""
+    assert len(_worker_release_templates()) >= 2, _worker_release_templates()
+    assert "worker-release.sh --goal <goal-id>" in _WORKER_LOOP.read_text(encoding="utf-8")
+
+
+def test_the_unfinished_unit_script_passes_a_reason_and_a_vocabulary_kind():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("worker_release", PROJECT_ROOT / "core" / "scripts" / "worker-release.py")
+    wr = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(wr)
+    assert set(wr.KINDS) <= set(_wrapper_tokens()), wr.KINDS
+    from types import SimpleNamespace
+    a = SimpleNamespace(goal="g-1-01", source="world", reason="why", kind="other", gate=None, window=None,
+                        predicate_file=None, capability=None, intended_agent=None)
+    release = wr.plan(a)[0]
+    assert release[1] == "aspirations-release.sh"
+    assert "--reason" in release[2] and release[2][release[2].index("--reason-kind") + 1] == "other"
 
 
 def test_every_worker_release_template_passes_a_reason_and_a_kind():
@@ -398,3 +428,82 @@ def test_every_kind_a_worker_template_offers_is_vocabulary():
         assert m, ln.strip()
         offered = m.group(1).strip("<>").split("|")
         assert set(offered) <= vocab, (offered, ln.strip())
+
+
+# --------------------------------------------------------------------------
+# 8. THE ACT BEHIND A ROLE RELEASE (). Same shape as the kind: the
+#    releaser names it as a token and the wrapper refuses one outside the
+#    vocabulary. What a role release WITHOUT an act is worth is the daemon's
+#    call (mind_api/tests/test_release_role_act.py), so the wrapper never
+#    refuses a release for want of one.
+# --------------------------------------------------------------------------
+def test_wrapper_and_policy_role_acts_agree():
+    from reducer_selection_policy import ROLE_RELEASE_ACTS
+    assert sorted(_wrapper_acts()) == sorted(ROLE_RELEASE_ACTS)
+
+
+@pytest.mark.parametrize("act", _wrapper_acts())
+def test_every_act_reaches_the_query_of_a_role_release(act):
+    q = _build_query("g-115-1", "world", reason="r", kind="role", act=act)
+    assert q.endswith(f"&reason_kind=role&role_act={act}"), q
+
+
+def test_a_role_release_without_an_act_is_sent_and_never_refused():
+    q = _build_query("g-115-1", "world", reason="r", kind="role")
+    assert "reason_kind=role" in q and "role_act" not in q, q
+    rc_role, _, _ = _run_split("--reason", "x", "--reason-kind", "role")
+    rc_other, _, _ = _run_split("--reason", "x", "--reason-kind", "other")
+    assert rc_role == rc_other, (rc_role, rc_other)
+
+
+def test_an_act_beside_another_kind_is_left_out_and_does_not_fail_the_release():
+    q = _build_query("g-115-1", "world", reason="r", kind="other", act="store-write")
+    assert "reason_kind=other" in q and "role_act" not in q, q
+    rc_with, _, err = _run_split("--reason", "x", "--reason-kind", "other", "--role-act", "store-write")
+    rc_without, _, _ = _run_split("--reason", "x", "--reason-kind", "other")
+    assert rc_with == rc_without, (rc_with, rc_without)
+    assert "--role-act is for --reason-kind role" in err, err
+
+
+def test_an_unknown_act_is_refused_and_names_the_vocabulary():
+    rc, out = _run_wrapper("g-115-1", "--reason", "x", "--reason-kind", "role", "--role-act", "my-own-review")
+    assert rc == 1, f"expected rc=1 for an unknown act, got {rc}: {out}"
+    for act in _wrapper_acts():
+        assert act in out, f"{act!r} missing from the refusal: {out}"
+    assert "--reason-kind other" in out, "the refusal must say what to use when none fits"
+
+
+def test_role_act_with_no_value_is_refused_with_exit_2():
+    rc, out = _run_wrapper("g-115-1", "--reason", "x", "--reason-kind", "role", "--role-act")
+    assert rc == 2, f"expected rc=2, got {rc}: {out}"
+    assert "--role-act requires a value" in out, out
+
+
+def test_help_and_the_unknown_flag_refusal_name_role_act():
+    rc, out = _run_wrapper("--help")
+    assert rc == 0 and "[--role-act " + "|".join(_wrapper_acts()) + "]" in out, (rc, out)
+    rc, out = _run_wrapper("g-115-1", "--bogus")
+    assert rc == 2 and "--role-act" in out, (rc, out)
+
+
+def test_the_worker_loop_names_every_act_and_its_role_template_asks_for_one():
+    text = _WORKER_LOOP.read_text(encoding="utf-8")
+    role = [ln for ln in _worker_release_templates() if "--reason-kind role" in ln]
+    assert role and all("--reason-kind role --role-act <act>" in ln for ln in role), role
+    assert "| --kind role --role-act <act>" in text, "the worker-release.sh template must ask for the act too"
+    for act in _wrapper_acts():
+        assert f"({act})" in text, f"{act!r} is not named in the worker loop"
+
+
+def test_convention_documents_every_act():
+    doc = (PROJECT_ROOT / "core" / "config" / "conventions" / "aspirations.md").read_text(encoding="utf-8")
+    for act in _wrapper_acts():
+        assert f"`{act}`" in doc, f"{act!r} undocumented in conventions/aspirations.md"
+
+
+def test_the_human_gate_hint_is_not_a_role_release():
+    """`role` means worker against reducer, so it would go on hiding the goal from every
+    worker after the person has acted. The human_blocked: defer already holds the goal."""
+    src = (PROJECT_ROOT / "core" / "scripts" / "iteration-close.sh").read_text(encoding="utf-8")
+    hints = [ln for ln in src.splitlines() if "human gate:" in ln and "aspirations-release.sh" in ln]
+    assert len(hints) == 1 and "--reason-kind other" in hints[0], hints

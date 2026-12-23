@@ -189,6 +189,54 @@ def test_dedup_does_not_lose_archive_only_completions(tmp_path):
     assert _competence.count_agent_completions(world, agent, "agent") == before == 2
 
 
+def test_resolved_hypotheses_count_archived_once(tmp_path):
+    """Item 347: resolved_hypotheses counts resolved AND archived resolutions, once per id
+    (g-115-4866).
+
+    h-2 is a live tombstone with its archive copy (one hypothesis); h-4 is archive-only;
+    h-3 is active and h-5 expired straight to archived (a non-resolution), so neither
+    counts. The stage-resolved count this replaced read 2 here.
+    """
+    world = tmp_path / "world"
+    agent = tmp_path / "agent"
+    agent.mkdir()
+    _seed_world(world, resolved=0, active=0)
+    _write_jsonl(world / "pipeline.jsonl", [
+        {"id": "h-1", "stage": "resolved"}, {"id": "h-2", "stage": "archived", "outcome": "CONFIRMED"},
+        {"id": "h-3", "stage": "active"}, {"stage": "resolved"}])
+    _write_jsonl(world / "pipeline-archive.jsonl", [
+        {"id": "h-2", "stage": "archived", "outcome": "CONFIRMED"},
+        {"id": "h-4", "stage": "archived", "outcome": "CORRECTED"},
+        {"id": "h-5", "stage": "archived", "outcome": "EXPIRED"},
+        {"id": "h-6", "stage": "archived"},
+        {"stage": "archived", "outcome": "UNRESOLVABLE"}])
+    old = _competence.count_jsonl(world / "pipeline.jsonl", lambda r: r.get("stage") == "resolved")
+    assert old == 2   # POSITIVE CONTROL: the old predicate drops h-2 and h-4
+    # ids h-1, h-2 (both files), h-4 = 3; two id-less rows stay one each = 2.
+    assert _competence.count_resolved_hypotheses(world) == 5
+    result = _competence.assess(world, agent, "agent")
+    assert result["evidence"]["pipeline_resolved"] == 5
+    assert result["evidence"]["pipeline_active"] == 1
+    _competence.write_developmental_stage(agent, result)
+    doc = yaml.safe_load((agent / "developmental-stage.yaml").read_text(encoding="utf-8"))
+    assert doc["current_assessment"]["resolved_hypotheses"] == 5
+
+
+def test_archive_sweep_does_not_shrink_resolved_hypotheses(tmp_path):
+    """Resolved -> tombstone + archive copy -> pruned tombstone keeps one count per id."""
+    world = tmp_path / "world"
+    world.mkdir()
+    live, arch = world / "pipeline.jsonl", world / "pipeline-archive.jsonl"
+    _write_jsonl(live, [{"id": "h-1", "stage": "resolved"}, {"id": "h-2", "stage": "resolved"}])
+    assert _competence.count_resolved_hypotheses(world) == 2
+    _write_jsonl(live, [{"id": "h-1", "stage": "archived", "outcome": "CONFIRMED"},
+                        {"id": "h-2", "stage": "resolved"}])
+    _write_jsonl(arch, [{"id": "h-1", "stage": "archived", "outcome": "CONFIRMED"}])
+    assert _competence.count_resolved_hypotheses(world) == 2
+    _write_jsonl(live, [{"id": "h-2", "stage": "resolved"}])
+    assert _competence.count_resolved_hypotheses(world) == 2
+
+
 def test_assess_caps_each_component_at_one(tmp_path):
     world = tmp_path / "world"
     agent = tmp_path / "agent"
@@ -479,3 +527,116 @@ def test_daemon_roundtrip_evaluate_refreshes_metric(tmp_path):
         assert doc["overall_stage"] == "exploring"
         assert ca["stage"] == "exploring"
         assert ca["tree_maturity"] == 0.0
+
+
+# --- competence-assess.py stage readout and schema log (item 356) -------------
+
+def _cli():
+    """Load competence-assess.py (hyphenated name) as a module."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("competence_assess_cli", WRAPPER_FILE)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+CONFIG_FILE = PROJECT_ROOT / "core" / "config" / "developmental-stage.yaml"
+
+
+def _seed_stage_file(agent: Path, stage="exploring", highest="EXPLORE", log=None):
+    path = agent / "developmental-stage.yaml"
+    path.write_text(yaml.safe_dump({
+        "overall_stage": stage,
+        "current_assessment": {"stage": stage, "highest_capability": highest,
+                               "tree_maturity": 0.1, "assessed_at": "2026-12-01T00:00:00"},
+        "schema_operations": {"equilibration_state": "balanced",
+                              "log": list(log or [{"operation": "ASSIMILATION", "finding": "old"}])},
+        "exploration": {"epsilon": 0.85},
+    }, sort_keys=False), encoding="utf-8")
+    return path
+
+
+def test_assessment_reports_previous_and_change_across_a_promotion(tmp_path):
+    world, agent = tmp_path / "world", tmp_path / "agent"
+    agent.mkdir()
+    _seed_world(world)
+    _seed_tree_with_levels(world, {"leaf-a": (None, 2, "EXPLOIT")})   # 0.70 -> applying
+    _seed_stage_file(agent, "exploring", "EXPLORE")
+    rc, out = _cli().run([], world, agent, CONFIG_FILE, "alpha")
+    assert rc == 0
+    assert out["previous"] == {"stage": "exploring", "highest": "EXPLORE"}
+    assert out["stage_changed"] is True and out["highest_changed"] is True
+    assert out["stage_assessment"]["stage"] == "applying"
+    assert out["stage_definition"]["behaviors"]["max_commitment"] == "LARGE"
+    assert out["agent"] == "alpha"
+    doc = yaml.safe_load((agent / "developmental-stage.yaml").read_text(encoding="utf-8"))
+    assert doc["overall_stage"] == "applying"   # the write still happens
+
+
+def test_assessment_reports_no_change_on_a_rerun(tmp_path):
+    world, agent = tmp_path / "world", tmp_path / "agent"
+    agent.mkdir()
+    _seed_world(world)
+    _seed_tree_with_levels(world, {"leaf-a": (None, 2, "EXPLOIT")})
+    _seed_stage_file(agent, "applying", "EXPLOIT")
+    rc, out = _cli().run(["--dry-run"], world, agent, CONFIG_FILE)
+    assert rc == 0
+    assert out["previous"] == {"stage": "applying", "highest": "EXPLOIT"}
+    assert out["stage_changed"] is False and out["highest_changed"] is False
+    assert "written_to" not in out
+
+
+def test_read_writes_nothing_and_omits_schema_operations(tmp_path):
+    agent = tmp_path / "agent"
+    agent.mkdir()
+    path = _seed_stage_file(agent, "developing", "CALIBRATE")
+    before = path.read_bytes()
+    rc, out = _cli().run(["--read"], None, agent, CONFIG_FILE)
+    assert rc == 0
+    assert out["stage"] == "developing"
+    assert out["highest_capability"] == "CALIBRATE"
+    assert out["exploration_epsilon"] == 0.85
+    assert out["stage_definition"]["behaviors"]["max_commitment"] == "MEDIUM"
+    assert "schema_operations" not in json.dumps(out)
+    assert path.read_bytes() == before
+    assert sorted(p.name for p in agent.iterdir()) == ["developmental-stage.yaml"]
+
+
+def test_read_exits_1_on_a_missing_file(tmp_path):
+    rc, out = _cli().run(["--read"], None, tmp_path, CONFIG_FILE)
+    assert rc == 1 and "missing or unreadable" in out["error"]
+
+
+def test_schema_op_appends_exactly_one_entry(tmp_path):
+    agent = tmp_path / "agent"
+    agent.mkdir()
+    path = _seed_stage_file(agent)
+    cli = _cli()
+    rc, out = cli.run(["--schema-op", "ASSIMILATION", "--finding", "confirmed X"], None, agent, CONFIG_FILE)
+    assert rc == 0
+    doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    log = doc["schema_operations"]["log"]
+    assert len(log) == 2 and log[0] == {"operation": "ASSIMILATION", "finding": "old"}
+    assert log[1]["operation"] == "ASSIMILATION" and log[1]["finding"] == "confirmed X"
+    assert doc["schema_operations"]["equilibration_state"] == "balanced"
+    assert doc["overall_stage"] == "exploring"          # nothing else changed
+    rc, out = cli.run(["--schema-op", "ACCOMMODATION", "--finding", "revised Y"], None, agent, CONFIG_FILE)
+    assert rc == 0 and out["log_entries"] == 3
+    doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert doc["schema_operations"]["equilibration_state"] == "disequilibrium"
+    assert sorted(p.name for p in agent.iterdir()) == ["developmental-stage.yaml"]   # no tmp left
+
+
+def test_schema_op_refuses_an_unreadable_file_and_an_empty_finding(tmp_path):
+    import pytest
+    agent = tmp_path / "agent"
+    agent.mkdir()
+    path = agent / "developmental-stage.yaml"
+    path.write_text("{unclosed: [", encoding="utf-8")
+    cli = _cli()
+    rc, out = cli.run(["--schema-op", "ASSIMILATION", "--finding", "x"], None, agent, CONFIG_FILE)
+    assert rc == 1 and path.read_text(encoding="utf-8") == "{unclosed: ["
+    with pytest.raises(SystemExit):
+        cli.run(["--schema-op", "ASSIMILATION", "--finding", "  "], None, agent, CONFIG_FILE)
+    with pytest.raises(SystemExit):
+        cli.run(["--read", "--dry-run"], None, agent, CONFIG_FILE)

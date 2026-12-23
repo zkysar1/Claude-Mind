@@ -1868,9 +1868,9 @@ def test_list_dir_governed_root_returns_children(cloud):
     """list_dir on a governed ROOT path (path == root in root_map) must list
     S3 children under 'env-id/prefix/', NOT under 'env-id/prefix/./' which
     matches nothing.  Regression test for the cold-bootstrap NO-OP
-    (g-115-1752): pull_bootstrap -> _materialize_tree calls
-    list_dir(root_path) as its first S3-walk step; a wrong prefix returns []
-    and the entire tree is skipped — 'scanned 0, pulled 0'."""
+    (g-115-1752): pull_bootstrap then walked S3 with list_dir(root_path); a
+    wrong prefix returned [] and the entire tree was skipped — 'scanned 0,
+    pulled 0'."""
     world = cloud["root"] / "world_governed"
     world.mkdir()
     b = _backend_root_map(cloud, [(str(world), "world")])
@@ -1952,7 +1952,7 @@ def test_pull_bootstrap_real_backend_materializes_tree(cloud, monkeypatch):
     assert stats["skipped"] is None
     assert stats["pulled"] >= 4, (
         f"expected >= 4 pulled files, got {stats['pulled']}; "
-        f"scanned={stats['scanned']} — list_dir may still be broken")
+        f"scanned={stats['scanned']} — the root listing may be broken")
     assert (world / ".initialized").exists()
     assert (world / "knowledge" / "tree" / "_tree.yaml").exists()
     assert (world / "knowledge" / "tree" / "_tree.yaml").read_bytes() == b"nodes: {}\n"

@@ -202,7 +202,9 @@ def _run_cli(*args: str) -> subprocess.CompletedProcess:
 
 
 def test_empty_selection_is_inconclusive_not_pass():
-    """An empty selection returns 2 (INCONCLUSIVE) and NEVER 0.
+    """A change with no test that references it returns 2 (INCONCLUSIVE) and NEVER
+    0 — UNLESS the change sits under a scanner root, where the tree-scanner set
+    (g-306-811) is added and the selection is non-empty by design.
 
     The probe name is generated, not literal, because the map is TEXTUAL: a test
     file that merely MENTIONS a path is selected for it, and a literal name here
@@ -211,10 +213,30 @@ def test_empty_selection_is_inconclusive_not_pass():
     direction and is by design; it is only a problem for a test of the selector.
     """
     import uuid
-    probe = f"core/scripts/zz-{uuid.uuid4().hex}.py"
+    # core/config/ is NOT a scanner root, so the empty-selection contract holds.
+    probe = f"core/config/zz-{uuid.uuid4().hex}.yaml"
     r = _run_cli("--changed", probe, "--list-only")
     assert r.returncode == 2, r.stdout + r.stderr
     assert "INCONCLUSIVE" in r.stdout
+
+
+def test_a_source_change_under_a_scanner_root_is_not_empty():
+    """ outcome 1: a change to one core script lists the whole-tree
+    scanner set, so the selection is NON-EMPTY and the run is not silent about
+    the scanners. This is the behaviour the old empty-selection contract missed:
+    a core-script change that named no test used to read INCONCLUSIVE, hiding the
+    scanners; now the set is added and the verdict reports its count."""
+    import json
+    import uuid
+    probe = f"core/scripts/zz-{uuid.uuid4().hex}.py"
+    r = _run_cli("--changed", probe, "--list-only", "--json")
+    assert r.returncode == 0, r.stdout + r.stderr
+    payload = json.loads(r.stdout)
+    assert payload["tree_scanner_count"] > 0, payload
+    # The two seeded scanners must be in the reported set.
+    scanners = payload["tree_scanners"]
+    assert "core/scripts/tests/test_no_import_time_clock_read.py" in scanners, scanners
+    assert "core/scripts/tests/test_daemon_import_surface.py" in scanners, scanners
 
 
 def test_no_changed_source_file_is_inconclusive():
@@ -316,13 +338,16 @@ def test_a_real_source_file_is_not_dropped_positive_control():
     one: the selection map is TEXTUAL, so a literal source path written here
     would self-match this very file. The generated path is a legitimate source
     path (prefix + suffix, no '/tests/' segment), so it must survive the filter
-    and select nothing — dropped_count 0 beside changed_count 1.
+    — dropped_count 0 beside changed_count 1. Under a scanner root (g-306-811)
+    the tree-scanner set makes the selection non-empty, so the verdict is the
+    LIST_ONLY/PASS shape rather than INCONCLUSIVE; the drop contract is what this
+    test pins, and that contract holds either way.
     """
     import json
     import uuid
     probe = f"core/scripts/zz-{uuid.uuid4().hex}.py"
     r = _run_cli("--changed", probe, "--list-only", "--json")
-    assert r.returncode == 2, r.stdout + r.stderr
+    assert r.returncode in (0, 2), r.stdout + r.stderr
     payload = json.loads(r.stdout)
     assert payload["dropped_count"] == 0, (
         "a valid source path must never be reported as dropped")
@@ -434,8 +459,12 @@ def test_repeated_changed_flags_accumulate_every_path():
                         "--list-only", "--json")
     single = _run_cli("--changed", a, b, t, "--list-only", "--json")
     for r in (repeated, single):
-        # unmapped probes => INCONCLUSIVE, never PASS
-        assert r.returncode == 2, r.stdout + r.stderr
+        # The probes are core/scripts paths (a scanner root), so under 
+        # the tree-scanner set makes the selection non-empty and the verdict is
+        # LIST_ONLY (rc 0) rather than the old empty-selection INCONCLUSIVE (rc 2).
+        # This test pins ACCUMULATION, not the empty contract: both forms must
+        # carry the same three paths and report both probes unmapped.
+        assert r.returncode in (0, 2), r.stdout + r.stderr
     got, want = json.loads(repeated.stdout), json.loads(single.stdout)
 
     assert got["changed_files"] == [a, b], got["changed_files"]
@@ -678,3 +707,100 @@ def test_contention_markers_match_the_full_runner(mod):
     full = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(full)
     assert mod.CONTENTION_MARKERS == full.CONTENTION_MARKERS
+
+
+# ── The tree-scanner set () ──────────────────────────────────────────
+#
+# The fast tier selects by name reference, so a test that reads the WHOLE tree at
+# collection is never selected and a PASS is silent about it. The runner now reads
+# a maintained `tree_scanner` pytest marker and adds the set to any selection whose
+# change set holds a source file under a scanner root. These tests pin that the
+# set is FOUND (marker-driven, not a name heuristic), ADDED only on a source change
+# under a root, REPORTED as its own count, and that the two seeded scanners are
+# actually marked.
+
+
+def test_find_tree_scanners_is_marker_driven_not_a_name_heuristic(mod):
+    idx = {
+        Path("t/test_whole_tree.py"): "@pytest.mark.tree_scanner\ndef test_a(): pass",
+        Path("t/test_pytestmark_form.py"): "pytestmark = [pytest.mark.tree_scanner]\ndef test_b(): pass",
+        Path("t/test_plain.py"): "def test_c(): pass",
+        Path("t/test_lookalike.py"): "# tree_scanner is a marker, not this test\ndef test_d(): pass",
+    }
+    found = mod._find_tree_scanners(idx)
+    assert found == {Path("t/test_whole_tree.py"), Path("t/test_pytestmark_form.py")}
+    # A comment mentioning the marker word is NOT a scanner: the match is on the
+    # `pytest.mark.tree_scanner` call, not the bare word.
+    assert Path("t/test_lookalike.py") not in found
+
+
+def test_scanner_set_is_added_only_on_a_source_change_under_a_root(mod, monkeypatch, capsys):
+    """A source file under a scanner root pulls the set in; a non-source change
+    (dropped before selection) does not, and a source file outside the roots does
+    not either. The count is reported separately from the change's own selection."""
+    import json
+    # Fake scanner paths must sit under PROJECT_ROOT: main() reports them
+    # relative_to(PROJECT_ROOT), and a path outside it raises ValueError.
+    fake = PROJECT_ROOT / "core" / "scripts" / "tests" / "test_zz_fake_scan.py"
+    monkeypatch.setattr(mod, "_find_tree_scanners", lambda idx: {fake})
+    monkeypatch.setattr(mod, "_testpaths", lambda: [PROJECT_ROOT / "core" / "scripts" / "tests"])
+    monkeypatch.setattr(mod, "run_pytest", lambda files, log_path, timeout: (0, "1 passed"))
+    monkeypatch.setattr(sys, "argv", ["run-scoped-suite", "--changed",
+                                      "core/scripts/some-source.py", "--json"])
+    rc = mod.main()
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 0, out
+    assert out["tree_scanner_count"] == 1, out
+    assert "core/scripts/tests/test_zz_fake_scan.py" in out["tree_scanners"], out
+    # The scanner is IN the selection, not just counted.
+    assert "core/scripts/tests/test_zz_fake_scan.py" in out["selected"], out
+
+
+def test_tree_scanner_count_is_zero_without_a_root_hit(mod, monkeypatch, capsys):
+    """A change outside every scanner root reports 0 scanners even though the set
+    exists in the corpus — the set is added only when a source file under a root
+    is in the change set."""
+    import json
+    # In-repo fake path: main() serializes tree_scanners relative_to(PROJECT_ROOT)
+    # even when the count is 0, so the path must sit under the repo root.
+    fake = PROJECT_ROOT / "core" / "scripts" / "tests" / "test_zz_fake_scan.py"
+    monkeypatch.setattr(mod, "_find_tree_scanners", lambda idx: {fake})
+    monkeypatch.setattr(mod, "_testpaths", lambda: [PROJECT_ROOT / "core" / "scripts" / "tests"])
+    # core/githooks/ is a source root for _is_source but NOT in TREE_SCANNER_ROOTS,
+    # so a hook change must NOT add the scanner set.
+    monkeypatch.setattr(sys, "argv", ["run-scoped-suite", "--changed",
+                                      "core/githooks/pre-commit", "--list-only", "--json"])
+    rc = mod.main()
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 0, out
+    # tree_scanner_count is the ADDED count (0 without a root hit); tree_scanners
+    # is the diagnostic full set the corpus carries, populated regardless.
+    assert out["tree_scanner_count"] == 0, out
+    assert out["tree_scanners"] == ["core/scripts/tests/test_zz_fake_scan.py"], out
+
+
+def test_verdict_line_prints_the_scanner_count(mod, monkeypatch, capsys):
+    """The verdict carries the scanner count as its own line, so a PASS says what
+    it covered (the goal's outcome 2)."""
+    import json
+    result = {
+        "verdict": "PASS", "reason": "green", "changed_count": 1,
+        "dropped_inputs": [], "unmapped_files": [], "selected_count": 3,
+        "corpus_count": 100, "selected_share_pct": 3.0, "tree_scanner_count": 2,
+        "tree_scanners": ["core/scripts/tests/test_a.py", "core/scripts/tests/test_b.py"],
+        "selected": [], "zero_test_files": [], "testpaths": [], "log": None,
+        "elapsed_s": None, "skipped_module_files": [],
+    }
+    mod._emit(result, as_json=False)
+    out = capsys.readouterr().out
+    assert "TREE-SCANNER SET: +2" in out, out
+    assert "test_a.py" in out and "test_b.py" in out, out
+
+
+def test_the_two_seeded_scanners_are_marked():
+    """The whole-tree readers that seeded the set carry the marker, so the runner
+    finds them by the maintained marker rather than a name list that would drift."""
+    for rel in ("core/scripts/tests/test_no_import_time_clock_read.py",
+                "core/scripts/tests/test_daemon_import_surface.py"):
+        text = (PROJECT_ROOT / rel).read_text(encoding="utf-8")
+        assert "pytest.mark.tree_scanner" in text, f"{rel} is not marked tree_scanner"

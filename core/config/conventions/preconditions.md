@@ -125,6 +125,27 @@ No predicate field is interpolated into the command string. If you need a
 parameterised check, add a flag-driven script to `world/scripts/` and invoke
 it by that fixed path.
 
+**Landing probes** (is the change on the lane yet?) have two flag-driven scripts
+under `world/scripts/`; name the one that matches the question:
+
+- `bash world/scripts/promotion-lane-probe.sh --repo <checkout> --symbol <symbol>`
+  — is the SYMBOL on the promotion lane. Right for squash lanes, where the dev sha
+  never becomes an ancestor of main.
+- `bash world/scripts/origin-file-line-check.sh --repo . --ref origin/main --file
+  <path in repo> --line <exact line>` — does FILE at REF hold an exact LINE
+  (fixed-string, whole-line match). `--repo .` is the portable form: the evaluator
+  resolves it. Exit 0 present, 1 absent, 2 unevaluable (the JSON stdout line tells
+  absent from unreadable); for an `origin/<branch>` ref it fetches that branch first
+  (bounded 40 s). First stored use: g-353-13732's `pc-gate-on-origin-main`.
+
+Two hazards when storing either as a precondition: **guard-6158@ayoai-mind** — pin the symbol
+or line to the MERGE COMMIT, not the design branch; a symbol read off a closed or
+superseded PR reads NOT-ON-MAIN forever (and the false-ON-MAIN direction exists too:
+run the probe against main while the change is still unpromoted — it must read
+NOT-ON-MAIN). **guard-5057@ayoai-mind** — an unsatisfiable structured precondition freezes the
+goal invisibly to every selector; probe the path once on the target box before
+storing it.
+
 **A `.py` target runs under the framework interpreter (g-115-12582).** For
 `command_succeeds` and `metric_threshold`, a command of the form `bash <path>.py ...`
 (under `core/scripts/` or `world/scripts/`) has its leading `bash` swapped for the
@@ -475,6 +496,17 @@ entry when one exists (grace — the last observation beats flapping); with no
 cache they fail closed per library convention, keeping the goal gated until a
 `gh`-capable evaluation observes the merge.
 
+**A goal's own PR.** The writer refuses this type on a PR the goal itself has to
+land: the selector withholds a goal whose wait is unmet, so no Body could claim it
+when its merge turn opens, and the refusal prints what to store instead. When no
+Body of the goal runs the merge (a merge seat's batch or the owner lands it), keep
+the type and say who lands it: `goal-precondition-set.sh <goal> --entry-file F
+--force-defer "<who lands it and why>"`. Never store that wait as
+`not_machine_checkable`, which nothing re-reads, or as a command that reads a
+window of the board, which ends without the merge (g-353-13728). A `not-due`
+release that only says in words that it waits for a merge is refused with a ready
+entry where the world lists a check for it (`world/config/release-wait-checks.yaml`).
+
 ### `pr_ready`
 
 Passes when a GitHub PR is **not a draft**: open and marked ready for review, or
@@ -541,6 +573,32 @@ and permanent: fix the predicate).
 **Caveat:** a pin to a box that no longer exists leaves the goal selectable by
 nobody. Whoever writes a pin needs a close path that runs ON the pinned box
 (GitDriftProbe's auto-retire is one), or a retirement for decommissioned boxes.
+
+### `review_verdict`
+
+The goal waits for a close-review verdict on `goal_id`. Passes once that goal's
+CURRENT verdict (the last entry of `world/audit-reports/close-reviews/<goal_id>.json`,
+read from the store of record) was written at or after `since`, **APPROVE and REJECT
+alike**: an APPROVE lets the close through, and a REJECT has to return the goal for
+rework. Use it for every wait on a close review, never a script that opens only on an
+APPROVE: two such scripts hid rejected goals from every walk for hours (g-378-19061).
+
+```yaml
+- type: review_verdict
+  id: pc-review-verdict
+  # goal_id: g-NNN-NN      # optional: the setter fills the goal the entry is stored on
+  # since: <ISO>           # optional: the setter fills the storing claim's claimed_at, else now
+```
+
+- Store it with `goal-precondition-set.sh` or a not-due `worker-release.sh`
+  `--predicate-file` (which stores it alone, no `defer_reason`).
+- A verdict written after the claim began passes at once, so a verdict that lands
+  while the releasing Body still holds the goal is not lost.
+- A not-due release does not keep a goal whose verdict wait was unmet at store time
+  for its 12 h: the wait itself holds it until the verdict arrives.
+- When a verdict is written, `close-review-verdict.py` also clears a
+  `precondition_unmet:` defer written beside such a wait (through the defer sweep,
+  with its guards), so the goal is offered on the next walk.
 
 ## `after_ref` Grammar
 
@@ -655,8 +713,10 @@ runs its command) and every one rides every claim response. Three rules bound th
   kind, `complete-by` for a one-shot or a recurring goal, an `update-goal` write of a terminal status),
   under the goal's own lock, and names them in the response's `warnings`. It never runs a command to do
   it. Never retired: an entry with no stamp or no `id`, a wait with `selector_skip` (the selector never
-  evaluates it, so a claim proves nothing about it), a wait stored at or after the claim's start (stored
-  DURING the claim being ended: a Body stores its gate before it releases) and a string entry. A retire
+  evaluates it, so a claim proves nothing about it), a `box_local: true` wait (its verdict is one box's
+  or agent's, so a claim elsewhere proves nothing about it: it is retired only by id), a wait stored at
+  or after the claim's start (stored DURING the claim being ended: a Body stores its gate before it
+  releases) and a string entry. A retire
   that would START a not-due hold is skipped and noted: a spent wait anchored at or after the goal's
   last not-due release is what lifts that 12 h hold (`reducer_selection_policy.goal_not_due_release_at`),
   and a later release retires it.

@@ -5,6 +5,9 @@
 # Exit 0 → the strategic scan should fire this iteration (last_strategic_scan is
 #          unset OR older than strategic_scan.hours_cadence).
 # Exit 1 → noop (cadence not crossed, OR any read/parse error).
+# --all-triggers [--json] (item 362, orchestrator Phase 1.5): all three triggers,
+#          counted from the execution diary; exit 0 due, 1 not due, 2 when the
+#          diary or the stamp cannot be read. Read-only.
 #
 # Fail-open on ANY error: the cadence gate must never block the loop (guard-424:
 # errors print to stderr, never silently swallowed).
@@ -22,9 +25,9 @@
 # Only a gate reached from an unconditional call helps — hence the Phase 0.5e
 # cadence battery, via core/scripts/_cadence_registry.py.
 #
-# Covers the TIME trigger only; goal_cadence + recurring_settling stay at Phase
-# 1.5 and can only make the scan fire SOONER (any fire stamps the slot and resets
-# every trigger), so the time bound here is the binding constraint on starvation.
+# The default mode covers the TIME trigger only; goal_cadence + recurring_settling
+# (--all-triggers) can only make the scan fire SOONER (any fire stamps the slot and
+# resets every trigger), so the time bound here is the binding constraint on starvation.
 # See the .py docstring for the full scope statement (guard-1760).
 #
 # READ-ONLY on the slot (guard-155) — aspirations-strategic-scan Phase S5 stays

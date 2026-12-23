@@ -174,6 +174,10 @@ DEPLOYMENT_LOCAL = {
     "core/config/replay-instrument-readings.md",
     "core/config/run-full-suite-baselines.md",
     "core/config/strategic-scan-readings.md",
+    # The list of purges made to a repository's own git history ():
+    # each repository's copy names its own commits. Repeats the entry in
+    # _seed_engine._DEPLOYMENT_LOCAL_FILES (this tool does not import the engine).
+    "core/config/history-purges.tsv",
 }
 
 

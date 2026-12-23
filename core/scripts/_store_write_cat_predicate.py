@@ -45,6 +45,18 @@ STORE_WRITE_WRAPPERS = frozenset(
         "tree-add-child-node.sh", "decision-rules-append.sh", "evolution-log-append.sh",
         "meta-log-append.sh", "pending-questions-add.sh", "team-belief-write.sh",
         "team-state-update.sh", "experience-meta-update.sh", "category-registry.sh",
+        # : the 11 free-text writers a two-direction census (2026-12-19) found
+        # posting a value to a non-read daemon endpoint while unlisted. Each takes a
+        # free-text or JSON body, so a stale-payload $(cat FILE) reaches shared state.
+        # The six enum/ID writers the same census matched (experience-retire, pipeline-move,
+        # spark-questions-increment, team-state-in-flight, tree-propagate,
+        # tree-reconcile-capabilities) are deliberately NOT here: their payload is an enum
+        # or a numeric, so a stale cat carries no free-text value. They are pinned with a
+        # reason in test_store_write_cat_census.py so a future edit cannot drop them silently.
+        "aspirations-complete-intent.sh", "experience-archive-goal.sh",
+        "experience-update-fields.sh", "journal-merge.sh", "meta-dead-ends.sh",
+        "meta-experiment.sh", "meta-transfer.sh", "skill-evaluate.sh",
+        "skill-relations.sh", "strategy-apply.sh", "wm-drain-goals.sh",
     }
 )
 

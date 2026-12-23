@@ -126,8 +126,9 @@ goes through. It never refuses a write and it never changes a record.
   word endings aside. Letters are not compared: by letters `framework-notification` is close to
   `framework-verification`.
 - A label that is the key of a tree node gets `--tree-node` in the command.
-- It reads what the caller wrote. A goal filed with no category gets one from the daemon after
-  the advisory ran, and that label is not checked.
+- It reads what the caller wrote. A goal filed with no category is stored as `uncategorized`,
+  and the response says so. Nothing guesses a label from the text: a wrong one is read as if
+  somebody had chosen it.
 - A world with no registry file is told nothing.
 
 Every call lands one row in the gate ledger under `category-label-advise`: `pass` when the

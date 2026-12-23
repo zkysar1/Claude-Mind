@@ -8,7 +8,7 @@ triggers:
   - "tree taxonomy review"
   - "L1 review"
 tools_used: [Bash, Read, Write, Edit, Skill]
-companion_scripts: [core/scripts/fresh-eyes-cadence-check.sh, core/scripts/fresh-eyes-record-tick.sh, core/scripts/l1-skew-check.sh, core/scripts/l1-emergence-detector.sh, core/scripts/tree-read.sh]
+companion_scripts: [core/scripts/fresh-eyes-cadence-check.sh, core/scripts/fresh-eyes-record-tick.sh, core/scripts/l1-skew-check.sh, core/scripts/l1-emergence-detector.sh, core/scripts/tree-read.sh, core/scripts/fresh-eyes-tree-prepass.sh, core/scripts/fresh-eyes-series-read.sh]
 conventions: [aspirations, session-state, working-memory, tree-retrieval]
 minimum_mode: assistant
 execution_history:
@@ -126,156 +126,76 @@ passing and this line. Best-effort: a WARN degrades duplicate suppression but
 never blocks the ritual, the call is a no-op for non-team-aware slots, and the
 claim expires after 30m so a ritual that dies here cannot lock the fleet out.
 
+### 1.2 Pre-pass (`--cadence` only; a user-forced review skips it)
+
+```
+Bash: bash core/scripts/fresh-eyes-tree-prepass.sh
+# Read the PREPASS line, not the rc (exit 0 on both verdicts).
+IF "PREPASS: review": proceed to Phase 2 as usual.
+IF "PREPASS: no_change": the skew check is unflagged, the emergence detector has
+    no S4/S6 candidate and no hot or stagnating S7 finding, no L1 op landed since
+    the last fire, the series has no lost window, and the assessments child is
+    under 70% of the cap. Then, and skipping Phases 2 to 5.5:
+    1. Append the printed `### ... -- world-count N` entry, verbatim, to the
+       END of l1-taxonomy-health-assessments (`/tree edit`, `last_updated`,
+       `last_update_trigger: fresh-eyes-tree`). The entry keeps the series
+       continuous, so the next pass's 2.0b join finds no lost window.
+    2. Run Phase 6's call with no `--briefing` (none exists) and this summary:
+       "Fresh-eyes TREE pre-pass: no_change, entry appended to
+       l1-taxonomy-health-assessments; briefing not assembled."
+```
+
+Any unreadable input prints `review`, never `no_change`.
+
 ## Phase 2: Briefing Assembly (read-only)
 
 Read the inputs. Cache each result so Phase 3 can synthesize without re-reading.
 
 ```
 # 2.0 PRIOR SERIES — read this FIRST, before any instrument (g-335-315, 2026-07-27)
-# The l1-taxonomy-health node is the accumulated memory of every prior review:
-# the verdict streak, the Decision Rules, and — critically — the RETRACTIONS
-# that prior reviewers recorded so their successors would not re-derive a
-# finding already investigated and closed.
-#
-# ⚠ THIS STEP WAS UNREACHABLE AS WRITTEN — TWO INDEPENDENT DEFECTS, EITHER
-# SUFFICIENT ALONE (measured 2026-08-11, alpha, Linux 6.8.0-136-generic).
-# (1) `tree-read.sh --node` RETURNS METADATA ONLY — key/file/summary/depth/
-# confidence — at every depth. It NEVER returns the body, so "capture ALL
-# Decision Rules" and "every paragraph containing RETRACTED" were satisfiable
-# in full while delivering none of it. The step did not fail; it returned a
-# rich-looking summary, which is why it survived. (guard-3312 — which named
-# this class for the sibling /fresh-eyes-review and explicitly exonerated the
-# other rituals as leaf nodes. That exoneration is FALSE, and this block is
-# the correction.)
-# (2) EVEN WITH A BODY, THE PARENT IS THE WRONG FILE FOR HALF THE CAPTURE.
-# The per-review assessment entries moved OUT to a depth-4 child on 2026-08-01
-# (the parent's own summary says so verbatim: "Per-review assessment entries
-# live in the -assessments child"). The parent kept the Decision Rules. So the
-# two halves of this capture now live in two different files, and this step
-# named only one of them for ten months' worth of passes.
-# (a) THE ASSESSMENT ENTRIES — the depth-4 child, read DIRECTLY.
-#     ⚠ ORDERING IS OLDEST-FIRST: entries are APPENDED, so the newest is at the
-#     BOTTOM. This is the OPPOSITE of /fresh-eyes-review's directive-lane-series-
-#     <agent>.md, which is newest-FIRST. Do not carry a read direction across the
-#     two rituals — `head` here returns 2026-07-31 entries and they look current.
-#     ONE self-contained call: shell state does NOT persist between Bash calls,
-#     so a $VAR assigned in a previous Bash: line is empty here. Re-source, and
-#     compute the start line inside the same invocation.
-Bash: source core/scripts/_paths.sh && \
-  F="$WORLD_PATH/knowledge/tree/system/tree-taxonomy-review-mechanism/l1-taxonomy-health/l1-taxonomy-health-assessments.md" && \
-  L=$(grep -n '^### ' "$F" | tail -3 | head -1 | cut -d: -f1) && \
-  sed -n "${L},\$p" "$F"
-
-# (b) THE DECISION RULES + RETRACTIONS — the parent node file, read DIRECTLY.
-#     105 lines / ~45KB and it reads WHOLE (its own summary tracks this at 77.5%
-#     of the Read cap). If a future split pushes it over, grep the headings first
-#     rather than truncating blind. The `world/` prefix IS resolved for Read
-#     (path-resolution.md) — unlike a bare `world/` arg to Bash, which is not.
-Read world/knowledge/tree/system/tree-taxonomy-review-mechanism/l1-taxonomy-health.md
-
-# (c) OPTIONAL — the tree-read call this step used to make is still useful as a
-#     one-line index (it names the child files and the current verdict streak in
-#     its summary), but it is NOT the prior-series read and must not stand in for
-#     (a) or (b).
-Bash: bash core/scripts/tree-read.sh --node l1-taxonomy-health
-
-  → capture from (a): the last 2-3 assessment entries IN FULL
-  → capture from (b): ALL Decision Rules, and every
-    paragraph containing "RETRACTED" / "recorded so the next reviewer" /
-    "does not re-run" / "FALSIFIED"
-  → **THE COUNTER COMES FROM (a)'s LAST HEADING, NEVER FROM THE CADENCE GOAL
-    COUNT.** The headings are `### YYYY-MM-DD -- world-count NNNN`; that
-    world-count is what the next entry's diff is measured against.
+# The l1-taxonomy-health node holds every prior review: the dated entries in its
+# -assessments child (OLDEST-FIRST, the opposite of /fresh-eyes-review's series),
+# the Decision Rules, and the RETRACTIONS reviewers recorded so their successors
+# would not re-derive a finding already investigated and closed. One read-only
+# call prints them from the world FILES (never `tree-read.sh --node`, which
+# returns metadata only: guard-3312): the last three entries by the DATE in each
+# `### ` heading; the parent's whole `## Decision Rules`, with `highest_dr`; each
+# parent paragraph holding "RETRACTED" / "recorded so the next reviewer" /
+# "does not re-run" / "FALSIFIED"; the team's last fire; and the 2.0b join. It
+# prints in pages: run each NEXT line it ends with until it says "Series
+# complete." It exits 2, printing nothing, when either file is unreadable or empty.
+Bash: bash core/scripts/fresh-eyes-series-read.sh --ritual tree
+# (c) OPTIONAL — `bash core/scripts/tree-read.sh --node l1-taxonomy-health` is a
+#     one-line index (child files, verdict streak). NEVER a stand-in for the call.
+  → **THE COUNTER COMES FROM THE NEWEST ENTRY'S HEADING, NEVER FROM THE CADENCE
+    GOAL COUNT.** The headings are `### YYYY-MM-DD -- world-count NNNN`; that
+    world-count (`lost_window.entry_count`) is what the next entry's diff is
+    measured against.
   → carry these into Phase 3. Before writing ANY finding, check it against
     them: a signal the series has already investigated and closed is NOT a
     new finding, however fresh the instrument reading looks.
-  → also note who fired last and at what counter. If a sibling agent ran
-    within ~50 goals, THIS pass is a duplicate-cadence CONFIRMING pass —
-    record it as a confirming measurement, not an independent assessment.
-    WHY a duplicate can still reach you (corrected 2026-07-28, g-115-3218):
-    NOT because "per-agent WM slots do not see each other's fires" — that
-    note predates g-115-1388 and is STALE. The gate IS team-aware:
-    fresh-eyes-cadence-check.py `team_stamp_value()` reads
-    world/team-state.yaml `shared_cadences.<slot>` (written by
-    fresh-eyes-record-tick.sh on every fire) and noops while the team's last
-    fire is within cadence, so a sibling fire you can SEE is already
-    suppressed. What survives is narrower and purely temporal: the gate READS
-    that stamp when the ritual STARTS and the stamp is WRITTEN when it ENDS,
-    with no write in between — so agents who enter that multi-minute window
-    together all read the same pre-fire value and all pass. A duplicate here
-    means you overlapped, not that the mechanism is missing.
+  → `duplicate_cadence: true` (another agent fired within 50 world goals): THIS
+    pass is a duplicate-cadence CONFIRMING pass — record it as a confirming
+    measurement, not an independent assessment.
+  → a recorded retraction is not settled because it says so: when one is the
+    reason you are NOT investigating, spend the one command that would falsify
+    it (the 07-26 retraction was itself wrong, g-115-3210).
 
 # 2.0b LOST-WINDOW JOIN (Decision Rule 18, g-115-4196 lineage; added 2026-08-07).
-# MANDATORY, and it is a JOIN — neither store answers it alone. The cadence
-# STAMP gates the next fire; the assessment ENTRY carries the value. They are
-# written in separate steps (Phase 6 Step 1 vs Phase 5.5), so a pass can advance
-# the clock without producing the artifact, and BOTH readings stay
-# self-consistent: read -assessments alone and you compute your diff from the
-# last ENTRY; read the stamp alone and you compute from the last FIRE. The gap
-# exists only in the comparison.
-#
-# Measured 2026-08-07 (echo, world-count 8488): the stamp read
-# {2026-08-06T07:39:02, world_goals_count_at_last_fire: 8285, fired_by: foxtrot}
-# while the newest entry anywhere in the series was 2026-08-04 / 8082 — a
-# 203-world-goal window with NO series record. Confirmed real, not an instrument
-# failure, by a tree-wide search for a misfiled entry (none) plus a positive
-# control that returned the known 08-04 entry.
-#
-# The command is named here rather than left as a requirement: Phase 2.0's own
-# tree-read cannot answer this, and a step the mandated tool cannot satisfy is
-# silently disobeyed by every compliant reader (guard-2466).
-Bash: bash core/scripts/team-state-read.sh --field shared_cadences.last_fresh_eyes_tree_review --json
-  → stamp_count = world_goals_count_at_last_fire ; stamp_by = fired_by
-  → entry_count = the world-count in the NEWEST `### ` heading of
-    l1-taxonomy-health-assessments (headings carry it since 2026-08-01;
-    pre-08-01 headings say "counter NNNN" and are agent-relative — Rule 13 —
-    so treat those as unusable for this join rather than comparing them)
-  → IF (stamp_count - entry_count) >= cadence (200): a prior pass FIRED and left
-    no entry. Say so in THIS pass's entry, naming stamp_by, both numbers, and the
-    window size. Do NOT infer WHY, and do NOT read a partner's empty temp/ as
-    evidence — it is a per-agent read-through cache that is not materialized on
-    your box (guard-980, check-team-state-before-silent.md). Report the artifact
-    gap; never a partner's conduct.
-  → ELSE: the series is continuous; note the diff and continue.
-
-# WHY 2.0 EXISTS AND WHY IT IS FIRST. This node used to be read only at Phase
-# 5.5, where the encoding novelty-gate forces it — i.e. AFTER the briefing was
-# already synthesized. That ordering guarantees each reviewer re-derives from
-# scratch and lets a recorded retraction catch the re-run only at encode time,
-# once a false section is already written. Measured: the 2026-07-26 pass
-# investigated the "tree_growth_log is a dead writer" signal, established that
-# the log's contract is L1-ops-only (so zero entries since inception is
-# CORRECT), and wrote "recorded so the next reviewer does not re-run it." The
-# 2026-07-27 pass re-ran it anyway and wrote a full "the input is dead"
-# section, catching it only at the Phase 5.5 novelty gate. The note was neither
-# missing nor unclear — it was merely read too late. Same class as this node's
-# own Decision Rule 8 (a lesson sitting in two stores that did not reach the
-# moment of use). Retrieval must precede synthesis, not follow it —
-# .claude/rules/retrieve-before-deciding.md.
-#
-# ⚠ THE 07-26 RETRACTION WAS ITSELF WRONG, AND IS RETRACTED (g-115-3210,
-# 2026-07-29). Its two load-bearing claims are both false on inspection: the
-# log held EIGHT entries, not zero, and every one is `op: DECOMPOSE` — which
-# is not an L1 op, so "the contract is L1-ops-only" cannot explain the rows
-# that are actually in the file. What was true is narrower: the only SCRIPT
-# writers were l1-domain-add.py / l1-domain-rename.py (L1_ADD / L1_RENAME),
-# while DECOMPOSE was an honor-system instruction repeated at 9 sites in
-# tree/SKILL.md and enforced at none. So the 07-27 reviewer's "the input is
-# dead" was the CLOSER read, and the novelty gate suppressed it in favour of
-# a wrong retraction.
-#
-# Keep the ordering lesson above — it is sound and independent. But note what
-# it cost here: a retraction is read as settled, so it is exactly the kind of
-# note that stops the next reader from checking. This one survived two passes
-# unexamined because it arrived pre-labelled as the answer. When a recorded
-# retraction is the reason you are NOT investigating, spend the one command
-# that would falsify it (here: print the log and look at its `op` values).
-#
-# STATUS NOW: the batch/reparent/remove-child write paths append via
-# core/scripts/_growth_log.py (SSOT, called from BOTH tree.py and the daemon's
-# tree_write.py). Rows written from 2026-07-29 onward carry a `reason` naming
-# the writer. The 2026-04-04 → 2026-07-29 window is deliberately NOT
-# backfilled: it is a real gap and later reviews should see it as one.
+# MANDATORY: the call above prints it as `lost_window` (team stamp world count
+# minus the newest entry's world count, against the 200-goal cadence).
+  → `fired_and_left_no_entry: true`: a prior pass FIRED and left no entry. Say
+    so in THIS pass's entry, naming `stamp_by`, both numbers and the `gap`. Do
+    NOT infer WHY, and do NOT read a partner's empty temp/ as evidence — it is a
+    per-agent read-through cache that is not materialized on your box (guard-980,
+    check-team-state-before-silent.md). Report the artifact gap; never a
+    partner's conduct.
+  → `false`: the series is continuous; note the diff and continue.
+  → `null` (no stamp, or the newest heading is a pre-08-01 "counter NNNN" one,
+    agent-relative per Rule 13): the join could not run. Say so; never report
+    the series continuous.
+# WHY 2.0 IS FIRST, why the join needs both stores, and the retraction that was
+# itself retracted: core/config/rationale/fresh-eyes-prior-series-read.md.
 
 # 2.1 L1 distribution stats (S1) — the structural mass + retrieval + utility breakdown
 Bash: bash core/scripts/l1-skew-check.sh --markdown
@@ -438,8 +358,9 @@ identical in `findings`=[] otherwise. Code that iterates s7 must read
 s7["findings"], NOT s7 itself.
 
 # 2.5 Goal-count context
+# This run's Phase 1 fire line in context? Take current/last/diff from it; else:
 Bash: core/scripts/fresh-eyes-cadence-check.sh --config-block fresh_eyes_tree --verbose
-  → capture current goals-completed count, last-fire count, diff
+  → current goals-completed count, last-fire count, diff
 ```
 
 ## Phase 3: Synthesis
@@ -524,10 +445,8 @@ they invoke the S8 apply scripts directly:
 ## Phase 4: Stage Briefing to temp/
 
 ```
-Bash: mkdir -p agents/<agent>/temp
-Write the briefing body to agents/<agent>/temp/fresh-eyes-tree-{today-isotime}.md
-  (where {today-isotime} = `date +%Y-%m-%dT%H-%M-%S` — colons replaced with
-   hyphens for Windows filesystem compatibility)
+Bash: bash core/scripts/fresh-eyes-finish.sh stage --config-block fresh_eyes_tree
+Write the briefing body to the printed path; Phase 6 passes it back.
 ```
 
 ## Phase 5: Apply-Script Note
@@ -601,32 +520,24 @@ the split durable. Do not skip it because the node "looks fine" — it looked
 fine one pass before it was 155%.**
 
 ```
-# 1. MEASURE the assessments child with the CANONICAL estimator. Never chars/4,
-#    never a byte count: bytes are not tokens, and this node's own history has
-#    two agents mis-reading a byte figure as a token figure on the same day
-#    (guard-1478 / rb-2077). CHARS_PER_TOKEN lives in core/scripts/tree.py — read
-#    it, do not hardcode 2.3 here, so this step tracks the constant if it moves.
-Bash: py -3 -c "
-import sys, pathlib; sys.path.insert(0, 'core/scripts')
-from tree import CHARS_PER_TOKEN
-p = pathlib.Path(<assessments-child-file>)
-c = len(p.read_text(encoding='utf-8')); t = c / CHARS_PER_TOKEN
-print('chars=%d tokens=%d pct_of_cap=%.0f%%' % (c, t, 100*t/25000))
-"
+# 1. MEASURE and PLAN in one read-only command. It uses the canonical estimator
+#    (characters over CHARS_PER_TOKEN from core/scripts/tree.py, the cap from
+#    core/config/tree.yaml), never chars/4 or a byte count: bytes are not
+#    tokens (guard-1478 / rb-2077).
+Bash: bash core/scripts/tree-series-cap-plan.sh <assessments-child-file>
+#    VERDICT under          -> nothing to archive; report the measurement.
+#    VERDICT archive        -> it names the OLDEST whole `### ` blocks to move
+#      (oldest first) to get from over 70% of the ~25k cap back under 50%,
+#      keeping the newest 3, and a dated sibling name such as
+#      `l1-taxonomy-health-assessments-archive-{YYYY-H1|H2}`. 70/50 is a
+#      hysteresis band: one trigger point would re-fire every pass and thrash.
+#      Move exactly those blocks with `/tree edit`; the parent's
+#      `## Decision Rules` and the newest entries stay put.
+#    VERDICT split-overcap  -> the child is ALREADY too big to Read whole: use
+#      `/tree split-overcap` (never hand-split an over-cap node).
+#    VERDICT cannot-reach-low -> the newest entries alone exceed 50%: split it.
 
-# 2. IF the child is over 70% of the ~25k cap: archive its OLDEST entries
-#    (whole `### ` blocks, oldest first) until it is back under 50%. 70/50 is a
-#    hysteresis band, not one threshold — a single trigger point would re-fire
-#    every pass and thrash. Headroom is sized for two large entries: the largest
-#    observed single entry is ~129 lines / ~9k chars.
-#    Archive target: a dated sibling under the same parent, e.g.
-#    `l1-taxonomy-health-assessments-archive-{YYYY-H1|H2}`.
-#    Use `/tree split-overcap` if the child is ALREADY too big to Read whole
-#    (never hand-split an over-cap node); a plain `/tree edit` move is fine
-#    while it still reads whole. Either way the parent's `## Decision Rules`
-#    and the newest 2-3 entries stay put.
-
-# 3. VERIFY by a full Read that returns the file's FINAL line — the truncation
+# 2. VERIFY by a full Read that returns the file's FINAL line — the truncation
 #    test, not a size estimate (the estimate chooses WHEN to act; the Read is
 #    what proves it worked).
 ```
@@ -640,31 +551,28 @@ declined to act on, not only what you acted on).
 Taxonomy CHANGES remain user-driven via the S8 apply scripts (Phase 5) — this
 step encodes OBSERVATIONS only, never mutates `core/config/tree.yaml
 l1_domains`. The encoding writes are self-evidencing; no separate log line is
-required. Do NOT add a terminal action here — Phase 6's board-post remains
+required. Do NOT add a terminal action here — Phase 6's finish call remains
 the skill's final tool call.
 
 ## Phase 6: Record the Tick
 
 ```
-# Step 1: Record stamp (LOAD-BEARING — same g-240-60 lesson as the sibling rituals)
-Bash: bash core/scripts/fresh-eyes-record-tick.sh last_fresh_eyes_tree_review
-
-# Step 1.5: Archive the briefing out of the drain queue (g-115-1838). The
-# encode-non-routed-observations step already wrote the briefing's durable
-# findings to the durable stores, so the staging .md is a pure archival record.
-# Move it to temp/drained/ so it never inflates the precheck temp-pressure metric
-# as already-encoded slush (/drain-temp would only DISCARD it). Placing this
-# AFTER the encode step keeps the interruption case no worse than today.
-Bash: mkdir -p agents/<agent>/temp/drained && mv agents/<agent>/temp/fresh-eyes-tree-{the-Phase-4-isotime}.md agents/<agent>/temp/drained/ 2>/dev/null || true
-
-# Step 2: Board post (best-effort). Keep `--tags fresh-eyes-tree` exactly: this
-# post is also the proof the review ran. After 6h the cadence gate treats a stamp
-# with no such post and no staged briefing as not a firing (g-115-6065).
-Bash: echo "Fresh-eyes TREE review completed; briefing archived to agents/<agent>/temp/drained/fresh-eyes-tree-{today-isotime}.md." | bash core/scripts/board-post.sh --channel general --type status --tags fresh-eyes-tree || true
+Bash: bash core/scripts/fresh-eyes-finish.sh finish --config-block fresh_eyes_tree --briefing <the Phase 4 path> --summary "Fresh-eyes TREE review completed. Assessments child: {the measurement above}."
 ```
 
-The board-post is the terminal action — per Return Protocol requirements,
-the skill does NOT end with text output.
+The read-back waits 60 s for each drifted node, so give the call a 600000 ms timeout.
+In order, with no failure skipping a later step: the LOAD-BEARING stamp
+(`fresh-eyes-record-tick.sh last_fresh_eyes_tree_review`, the g-240-60 lesson of
+the sibling rituals), the read-back of the tree nodes this session encoded, the
+move of the briefing to `temp/drained/` (g-115-1838), and the best-effort post
+tagged `fresh-eyes-tree`, also the proof the review ran: after 6h the gate treats
+a stamp with no such post and no staged briefing as not a firing (g-115-6065).
+Exit 0 all landed; 1 the stamp failed (retry `fresh-eyes-record-tick.sh
+last_fresh_eyes_tree_review` alone); 3 a node is DRIFTED: the post names it, do
+not report it as encoded; 4 the read-back was unverified: say so.
+
+The call is the terminal action — per Return Protocol requirements, the skill
+does NOT end with text output.
 
 ## Chaining
 
@@ -672,8 +580,7 @@ the skill does NOT end with text output.
   (`/fresh-eyes-tree --cadence`)
 - **Calls**: `fresh-eyes-cadence-check.sh --config-block fresh_eyes_tree`,
   `l1-skew-check.sh --markdown`,
-  `tree-read.sh --stats --by-l1`, `fresh-eyes-record-tick.sh
-  last_fresh_eyes_tree_review`, `board-post.sh`,
+  `tree-read.sh --stats --by-l1`, `fresh-eyes-finish.sh`,
   `/tree add`, `/tree edit`, `tree-read.sh --node`, `reasoning-bank-add.sh`,
   `guardrails-add.sh` (Phase 5.5 encoding)
 - **Reads**: `meta/l1-pick-log.jsonl`, `world/knowledge/tree/_tree.yaml`
@@ -711,6 +618,6 @@ user reviews via git log and tracked signals.
 ## Return Protocol
 
 See `.claude/rules/return-protocol.md` — last action must be a tool call,
-not text. The terminal action is the Phase 6 Step 2 board-post Bash call.
+not text. The terminal action is the Phase 6 `fresh-eyes-finish.sh finish` call.
 Never end this skill with a text summary of the briefing — the briefing
 is in the archive.

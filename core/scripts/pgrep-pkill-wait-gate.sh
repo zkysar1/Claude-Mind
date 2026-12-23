@@ -3,7 +3,7 @@
 # Entry sentinel for hook-fire-audit () — FIRST executable line,
 # bash-builtin only, fail-open. mtime of core/logs/hook-fires/pgrep-pkill-wait-gate
 # = last fire of this hook.
-{ _HF_DIR="${BASH_SOURCE[0]%/*}/../.." ; mkdir -p "$_HF_DIR/core/logs/hook-fires" 2>/dev/null && : > "$_HF_DIR/core/logs/hook-fires/pgrep-pkill-wait-gate" 2>/dev/null ; unset _HF_DIR ; } 2>/dev/null || true
+{ _HF_DIR="${BASH_SOURCE[0]%/*}/../.." ; [[ -n ${PYTEST_CURRENT_TEST-} ]] || { mkdir -p "$_HF_DIR/core/logs/hook-fires" 2>/dev/null && : > "$_HF_DIR/core/logs/hook-fires/pgrep-pkill-wait-gate" 2>/dev/null ; } ; unset _HF_DIR ; } 2>/dev/null || true
 
 # PreToolUse[Bash] hook (goal ). Refuses a loop that polls a
 # pgrep -f / pkill -f whose pattern, read as a regex, matches the Bash call's own
@@ -45,5 +45,7 @@ SCRIPT_PATH="$PROJECT_ROOT/core/scripts/pgrep-pkill-wait-gate.py"
 # silently approves. stdout (the hook decision channel) is untouched, so the
 # PreToolUse contract and the fail-open exit are unchanged; a non-empty
 # core/logs/hook-fires/pgrep-pkill-wait-gate.err now marks a broken gate.
-python3 "$SCRIPT_PATH" 2>>"$PROJECT_ROOT/core/logs/hook-fires/pgrep-pkill-wait-gate.err"
+_HF_ERR="$PROJECT_ROOT/core/logs/hook-fires/pgrep-pkill-wait-gate.err"
+[[ -z ${PYTEST_CURRENT_TEST-} ]] || _HF_ERR=/dev/null  # a test run is not a fire: no breakage log ()
+python3 "$SCRIPT_PATH" 2>>"$_HF_ERR"
 exit 0

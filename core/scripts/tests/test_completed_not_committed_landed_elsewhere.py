@@ -227,10 +227,18 @@ def _describe(monkeypatch, entry):
 LANDED = ["0f39d04 " + REDONE]
 
 
-def test_landed_elsewhere_forks_to_superseded(monkeypatch):
+def test_landed_elsewhere_forks_to_a_verification_step(monkeypatch):
+    """ changed this fork's contract: the remedy is now a
+    VERIFICATION step (title scope, diff direction, owner), not an unconditional
+    close instruction. The old text ended 'then CLOSE the pull request as
+    superseded' — wrong in both goals of the sweep run that reached it (PR 1169
+    body-citation, PR 1165 queued revert). The fork still states the
+    landed-elsewhere finding and names the commit; it no longer prescribes the
+    close."""
     d = _describe(monkeypatch, _entry(landed_elsewhere=LANDED))
     assert "DO NOT MERGE" in d
-    assert "CLOSE the pull request as superseded" in d
+    assert "CLOSE the pull request as superseded" not in d
+    assert "VERIFY" in d
     assert "0f39d04" in d
 
 
@@ -375,15 +383,23 @@ def test_pr_title_naming_another_goal_also_forks(monkeypatch):
     assert "DO NOT CLOSE" in d and "g-374-2469" in d
 
 
-def test_pr_naming_only_its_own_goal_still_advises_closing(monkeypatch):
+def test_pr_naming_only_its_own_goal_gets_the_verification_step(monkeypatch):
+    """: even a PR whose body cites ONLY this goal no longer earns
+    an unconditional close instruction. The other-goal fork (g-115-7420) still
+    wins when another goal is named; with none named, the plain landed branch's
+    verification step is what a reader gets."""
     d = _describe(monkeypatch, _with_pr_text(body="Goal: g-335-1212 first attempt"))
-    assert "CLOSE the pull request as superseded" in d
-    assert "DO NOT CLOSE" not in d
+    assert "CLOSE the pull request as superseded" not in d
+    assert "VERIFY" in d
+    assert "DO NOT CLOSE" in d
 
 
-def test_pr_with_no_goal_id_still_advises_closing(monkeypatch):
+def test_pr_with_no_goal_id_gets_the_verification_step(monkeypatch):
+    """Same contract change, zero-citation shape: no close instruction without
+    a verification of title scope, diff direction and owner (g-115-14753)."""
     d = _describe(monkeypatch, _with_pr_text(body="an earlier attempt"))
-    assert "CLOSE the pull request as superseded" in d
+    assert "CLOSE the pull request as superseded" not in d
+    assert "VERIFY" in d
 
 
 def test_other_goal_fork_leaves_the_priority_and_filing_unchanged(monkeypatch):

@@ -100,6 +100,19 @@ its later content silently absent. For `verify-learning/SKILL.md` at 1,208,426 B
 that is most of the file — which is how a VERIFICATION skill came to be unable to
 see most of its own checks (g-115-6689).
 
+**Later evidence: the line is a cost ceiling, not a proven cut.** In December
+2026 the research repo's LLM-call inventory (item 47) found skill text well past
+65,536 B being acted on. "Micro-Hypothesis Batch", a heading that exists only at
+byte 99,686 of `reflect-on-outcome/SKILL.md` (103,473 B), is named on 13 journal
+lines written by all five agents from Dec 8 to 15; earlier, a drain line at
+133.5 KB into `aspirations-precheck/SKILL.md` was followed. That evidence is
+indirect, since an agent can also reach a heading by a separate Read, and the
+Aug 18 `start/SKILL.md` truncation was real. One reading that fits both is a cut
+by tokens rather than bytes, as the Read tool's 25k-token cap is (an inference,
+not measured). So do not rely on content past 64 KB being absent, and do not
+rely on it being present: keep the ceiling for what it certainly saves, the
+bytes every load pays for, and re-measure the cut before any rule depends on it.
+
 **Over-ceiling files may shrink and hold flat, only GROWTH is refused.** This is
 load-bearing, not a courtesy: 16 of 120 skills were already over the line the day
 the tier shipped, holding 62% of all skill bytes. A rule that refused any commit

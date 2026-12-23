@@ -144,10 +144,19 @@ def empty_ledger_advisory(
     adv = _ol.empty_ledger_advisory(led)
     if not adv:
         return None
-    _gate_log(GATE_ID, "advisory_empty_ledger", caller=caller or None,
+    # : the empty-ledger advisory is a non-blocking warning, not a
+    # fault. It previously emitted the non-canonical decision string
+    # "advisory_empty_ledger", which _gate_log coerced to "fail_open" (the
+    # original kept only in extra._invalid_decision_received), so a warn-only
+    # advisory read as a gate fault in gate-stats — the same coercion class
+    #  records on domain-suite-gate. Emit a member of the valid set
+    # with the advisory named on decision_path, the pattern
+    # gates/origin_signal.py established for its auto_derive branch (rb-921).
+    _gate_log(GATE_ID, "pass", caller=caller or None,
               payload=asp_id or None, agent_name=agent_name or None,
               meta_dir=meta_dir,
-              extra={"gated": False, "basis": "ledger-empty"})
+              extra={"gated": False, "basis": "ledger-empty",
+                     "decision_path": "advisory_empty_ledger"})
     return f"{GATE_ID}: {adv}"
 
 

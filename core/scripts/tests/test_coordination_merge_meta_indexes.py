@@ -380,10 +380,6 @@ def test_sg_dispatches_by_basename():
     "world/knowledge/strategies/_index.yaml",
     "meta/meta-knowledge/_index.yaml",
     "meta/transfer/_index.yaml",
-    # writerless empty stubs — freeze is a no-op on a file nothing writes
-    # (the world/journal.jsonl precedent).
-    "world/knowledge/beliefs.yaml",
-    "world/knowledge/transitions.yaml",
 ])
 def test_disqualified_stores_stay_unregistered(path):
     """Pins the  dispositions so a later well-meaning registration has

@@ -25,11 +25,25 @@ change are pinned here:
   SKIPPED with the gate's own reason and never PASS, and no table fix or NOT MET release is printed. Each result is
   paired with the same note judged as a completed close, which still FAILs.
 
+- A blocked close runs no closure-evidence gate, as iteration-close.sh runs none, and neither a blocked nor a skipped
+  close is judged on the completed-only checks: deferred-outcomes, cited-commits, fidelity (g-378-18780).
+
+- A promised follow-up names its carrier (g-378-19396): the promise-ids line FAILs a note, or a cited page this unit
+  wrote since its claim, that says a goal is not filed yet or an ask is on the board with no id of its kind beside
+  it. The same text in a page this unit did not write, an id the store does not hold and a lookup that did not run
+  are warnings, never a FAIL.
+
+- Record mode (--record-q2 / --record-q3) makes the writes the skill's On Q2 PASS and On Q3 assessed steps typed by
+  hand, the same keys, rows and order through the same wrappers, runs no check and prints no verdict. A checkpoint
+  anchoring another goal is left alone and a missing one keeps nothing, each said on a "not written" line and never
+  counted as made; a failed write is rc 4 and its own WRITE FAILED line.
+
 The harness runs the real gates and records the writes instead of making them,
 so no test touches a live checkpoint, diary or working memory.
 """
 from __future__ import annotations
 
+import argparse
 import importlib.util
 import json
 import os
@@ -362,6 +376,14 @@ def _no_worker_role_from_the_box(monkeypatch):
     monkeypatch.delenv("BODY_ROLE", raising=False)
 
 
+@pytest.fixture(autouse=True)
+def _no_product_clones_from_the_box(monkeypatch):
+    """The cited-commits check reads the product checkouts named by AGENT_WRITE_PATH, else by the bound agent's
+    local-paths.conf, which on a fleet box is every product clone. Every test here starts with none; a test that
+    wants clones passes cited_roots."""
+    monkeypatch.setenv("AGENT_WRITE_PATH", "")
+
+
 def test_a_run_that_checked_no_note_says_pass_the_file_not_write_the_outcome_note(tmp_path):
     """A worker keeps its narrative in a file (worker-loop Phase 3.9), so a run with no --summary-file over an
     empty record checks nothing. The fix says so and names the flag; a refused note ON the record keeps the line that
@@ -385,6 +407,15 @@ def test_a_run_that_checked_the_summary_file_names_that_file(tmp_path):
     assert ce["state"] == "FAIL" and "the close's --summary text" in ce["summary"], ce["summary"]
     assert ce["remedy"].split("\n")[0] == (f"correct the rows in {bad}: " + vp.TABLE_ROWS
                                            + ". Then re-run this with the same --summary-file.")
+
+
+def test_a_run_that_named_a_missing_summary_file_fails_and_says_to_write_it(tmp_path):
+    """: this read as ERROR, "a check could not run". It refuses, and there are no rows to correct."""
+    gone = str(tmp_path / "narrative.md")
+    r = run(Harness(tmp_path, note=""), summary_file=gone)
+    ce = r["results"]["closure-evidence"]
+    assert (ce["state"], r["rc"]) == ("FAIL", 3), ce
+    assert ce["remedy"].startswith(f"write {gone} first"), ce["remedy"]
 
 
 def test_a_pass_prints_the_close_command_and_a_fail_does_not(tmp_path):
@@ -661,9 +692,13 @@ def test_no_checkpoint_key_lands_on_a_checkpoint_anchoring_another_goal(tmp_path
     # Control: an ABSENT checkpoint still gets the update, whose missing-checkpoint
     # warning and ledger row are how a skipped anchor is detected.
     h = Harness(tmp_path, anchor=None)
-    run(h)
+    r = run(h)
     assert h.checkpoint_sets() == [["phase_progress.q1_passed=true", "--set",
                                     "phase_progress.q1_artifact=closure-evidence table"]]
+    # That update exits 0 and keeps nothing, so it is never listed as written.
+    assert not any(x.startswith("checkpoint") for x in r["wrote"])
+    assert r["not_written"] == ["checkpoint q1_passed=true q1_artifact=closure-evidence table: "
+                                "no iteration checkpoint exists, so the update kept nothing"]
 
 
 def test_no_write_makes_no_write_at_all(tmp_path):
@@ -901,8 +936,58 @@ def test_the_cli_passes_status_on_and_defaults_to_completed(monkeypatch):
     monkeypatch.setattr(vp, "preflight", fake)
     assert vp.main(["--goal", "g-1-1", "--no-write", "--json", "--status", "skipped"]) == 0
     assert seen["status"] == "skipped"
+    assert vp.main(["--goal", "g-1-1", "--no-write", "--json", "--status", "blocked"]) == 0
+    assert seen["status"] == "blocked"
     assert vp.main(["--goal", "g-1-1", "--no-write", "--json"]) == 0
     assert seen["status"] == "completed"
+
+
+# ─── a close that is not completed is judged as what it is () ─────
+
+# A blocked unit's note: no evidence table. A moot one (MOOT_NOTE) has a NOT MET row and no deferral.
+BLOCKED_NOTE = "BLOCKED: the unit could not finish; the deploy it needs is held. A blocker is recorded."
+
+
+class _Records:
+    """Stands in for close-review-gate's record read, which the fidelity line makes in process. The description names an
+    entity the note does not."""
+
+    def __init__(self, note):
+        self.note = note
+
+    def load_goal(self, goal_id, source):
+        return {**GOAL, "description": "Carry on from g-999-99.", "outcome_note": self.note}
+
+
+@pytest.mark.parametrize("status,note", [("blocked", BLOCKED_NOTE), ("skipped", MOOT_NOTE)])
+def test_a_close_that_is_not_completed_is_not_refused_on_the_completed_only_checks(tmp_path, monkeypatch, status,
+                                                                                    note):
+    """iteration-close.sh asks the closure-evidence gate for completed and skipped closes only, the daemon reads
+    deferred_outcomes on a completed status only, and close-review (the fidelity line's diff) judges completed closes
+    only. The control is the SAME note and goal judged as a completed close: it must still FAIL all three, or the result
+    below proves nothing (guard-6688)."""
+    monkeypatch.setattr(vp, "_gate", lambda: _Records(note))
+    control = run(Harness(tmp_path, note=note, deferred=[_entry()]))
+    checks = ("closure-evidence", "deferred-outcomes", "fidelity")
+    assert [control["results"][c]["state"] for c in checks] == ["FAIL"] * 3 and control["rc"] == 3
+
+    h = Harness(tmp_path, note=note, deferred=[_entry()])
+    r = run(h, status=status)
+    res = r["results"]
+    assert (r["rc"], r["verdict"]) == (0, "PASS"), vp.render(r)
+    assert [res[c]["state"] for c in (*checks, "cited-commits")] == ["SKIPPED"] * 4
+    # A skip still asks the gate for its open-goal check; a blocked close asks it nothing.
+    assert ("closure-evidence-gate.py" in [n for n, _, _ in h.calls]) == (status == "skipped")
+    # SKIPPED is not evidence: Q1 stays OPEN for the closer, and nothing is written onto the goal.
+    assert res["q1"]["state"] == "OPEN"
+    assert h.checkpoint_sets() == [] and h.diary() == []
+
+
+def test_a_blocked_close_reads_why_no_table_check_ran(tmp_path):
+    """The reason is the line a closer reads; it names the close writer's own rule, and no fix is printed."""
+    ce = run(Harness(tmp_path, note=BLOCKED_NOTE), status="blocked")["results"]["closure-evidence"]
+    assert ce["summary"].startswith("did not apply: a blocked close runs no closure-evidence gate"), ce["summary"]
+    assert ce["findings"] == [] and ce["remedy"] is None
 
 
 # ─── the production call shapes, and the CLI ────────────────────────────────
@@ -950,7 +1035,7 @@ def test_a_baseline_with_two_artifacts_is_an_error_and_not_a_whole_file_grade(tm
 
 
 @pytest.mark.parametrize("args", [["--source", "world"], ["--goal", "g-1-1", "--evidence", "x"],
-                                  ["--goal", "g-1-1", "--status", "blocked"]])
+                                  ["--goal", "g-1-1", "--status", "released"]])
 def test_usage_errors_exit_2_and_never_run_a_check(args):
     p = subprocess.run([sys.executable, str(CORE_SCRIPTS / "verify-preflight.py"), *args],
                        capture_output=True, text=True, cwd=str(PROJECT_ROOT), timeout=60)
@@ -962,3 +1047,394 @@ def test_the_verify_skill_runs_the_preflight():
     skill = (PROJECT_ROOT / ".claude" / "skills" / "aspirations-verify" / "SKILL.md").read_text(
         encoding="utf-8")
     assert "bash core/scripts/verify-preflight.sh --goal <goal-id>" in skill
+
+
+def test_the_verify_skill_names_every_status_a_closer_passes(monkeypatch):
+    """The flag shipped with no text a closer reads naming it, so a moot goal's closer ran the default and was told to
+    release (g-370-12396). Each status the usage block names must be one the CLI takes."""
+    skill = (PROJECT_ROOT / ".claude" / "skills" / "aspirations-verify" / "SKILL.md").read_text(
+        encoding="utf-8")
+    usage = skill.split("### Mechanical Pre-flight", 1)[1].split("```")[1]
+    assert "[--status skipped|blocked]" in usage
+    monkeypatch.setattr(vp, "preflight", lambda *_a, **_k: {"rc": 0})
+    for status in ("skipped", "blocked"):
+        assert vp.main(["--goal", "g-1-1", "--no-write", "--json", "--status", status]) == 0
+
+
+# ─── cited-commits: a product-repo commit a MET row cites, read where it should have landed () ──
+# The reader itself, against real repos, is pinned in test_cited_commit_landing.py; here it is a stub, so each
+# test pins what the check does with what the reader found.
+
+
+def _reader(**found):
+    """A stand-in for cited_commit_landing.evaluate that records the note and the clones it was handed."""
+    seen = []
+
+    def read(note, *, clones, mind_root):
+        seen.append((note, clones))
+        out = {"cited": 0, "mind": 0, "unplaced": [], "on_ref": [], "not_commit": [], "flagged": [], "warn": [],
+               "read_at": "2026-12-20T00:00:00Z"}
+        out.update({k: list(v) for k, v in found.items()})
+        return out
+
+    read.seen = seen
+    return read
+
+
+FLAG = {"row": 1, "sha": "1a2b3c4d", "repo": "widget", "why": "the object is in no published namespace",
+        "landing_path": "push the branch that holds 1a2b3c4d to widget's origin"}
+LANDED = {"row": 1, "sha": "1a2b3c4d", "repo": "widget", "refs": ["refs/remotes/_land/heads/main"]}
+UNSETTLED = {"row": 1, "sha": "1a2b3c4d", "repo": "widget", "why": "the fetch of the published namespaces failed"}
+UNPLACED = {"row": 1, "sha": "1a2b3c4d", "why": "no clone on this box holds it and the row names no repo beside it"}
+
+
+def test_a_cited_commit_on_no_remote_ref_fails_the_preflight_and_names_its_landing_path(tmp_path):
+    r = run(Harness(tmp_path), cited_evaluate=_reader(flagged=[FLAG]))
+    cc = r["results"]["cited-commits"]
+    assert (cc["state"], r["verdict"], r["rc"]) == ("FAIL", "FAIL", vp.RC_FAIL), cc
+    assert cc["findings"] == ["OUTCOME 1: 1a2b3c4d in widget: the object is in no published namespace, as of "
+                              "2026-12-20T00:00:00Z"]
+    assert cc["remedy"] == FLAG["landing_path"]
+    out = vp.render(r)
+    assert "cited-commits     FAIL" in out and "next, after that judgement" not in out
+    landed = run(Harness(tmp_path), cited_evaluate=_reader(on_ref=[LANDED]))  # the control: the same close, landed
+    assert (landed["results"]["cited-commits"]["state"], landed["verdict"]) == ("PASS", "PASS")
+
+
+def test_an_unsettled_read_warns_and_an_unplaced_sha_is_only_counted(tmp_path):
+    """Neither fails the close: a failed fetch stays advisory, and a token no clone here holds is mostly no commit at
+    all, so it is counted and not listed."""
+    r = run(Harness(tmp_path), cited_evaluate=_reader(warn=[UNSETTLED], unplaced=[UNPLACED]))
+    cc = r["results"]["cited-commits"]
+    assert (cc["state"], r["verdict"]) == ("SKIPPED", "PASS"), cc
+    assert cc["findings"] == ["warning: OUTCOME 1: 1a2b3c4d (widget): the fetch of the published namespaces failed"]
+    assert (cc["data"]["warn"], cc["data"]["unplaced"]) == (1, 1) and "1 not placed" in cc["summary"]
+    both = run(Harness(tmp_path), cited_evaluate=_reader(on_ref=[LANDED], warn=[UNSETTLED]))
+    assert (both["results"]["cited-commits"]["state"], both["results"]["cited-commits"]["findings"]) == (
+        "PASS", cc["findings"])
+
+
+def test_the_check_reads_the_records_note_else_the_summary_file_and_no_clone_from_the_box(tmp_path):
+    read = _reader()
+    run(Harness(tmp_path), cited_evaluate=read)
+    assert read.seen == [(GOOD_NOTE, {})]  # {}: the autouse pin, so no product clone of this box was read
+    narrative = art(tmp_path, "narrative.md", "OUTCOME 1: MET — committed 1a2b3c4d.\n")
+    run(Harness(tmp_path, note=""), summary_file=narrative, cited_evaluate=read)
+    assert read.seen[-1][0] == "OUTCOME 1: MET — committed 1a2b3c4d.\n"
+    none = run(Harness(tmp_path, note=""), cited_evaluate=read)["results"]["cited-commits"]
+    assert none["state"] == "SKIPPED" and len(read.seen) == 2
+
+
+def test_a_skipped_or_blocked_close_reads_no_commit_and_a_failed_record_read_is_an_error(tmp_path):
+    read = _reader(flagged=[FLAG])
+    for status in ("skipped", "blocked"):
+        cited = run(Harness(tmp_path, note=MOOT_NOTE), status=status, cited_evaluate=read)["results"]["cited-commits"]
+        assert cited["state"] == "SKIPPED" and f"a {status} close" in cited["summary"] and read.seen == [], cited
+    broken = run(Harness(tmp_path, overrides={"aspirations-query.sh": (1, "", "boom")}), cited_evaluate=read)
+    assert broken["results"]["cited-commits"]["state"] == "ERROR" and read.seen == []
+
+
+def test_product_roots_is_the_semicolon_list_from_the_environment_else_the_agents_conf(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_WRITE_PATH", " /a/one ;/b/two; ")
+    assert vp.product_roots() == ["/a/one", "/b/two"]
+    monkeypatch.delenv("AGENT_WRITE_PATH")
+    (tmp_path / "local-paths.conf").write_text('AGENT_WRITE_PATH="/c/three;/d/four"\n', encoding="utf-8")
+    monkeypatch.setenv("MIND_AGENT", "testagent")
+    monkeypatch.setattr(vp, "agent_dir", lambda name: tmp_path)
+    assert vp.product_roots() == ["/c/three", "/d/four"]
+
+
+# ─── promise-ids: a promised follow-up goal or board ask, with the id that carries it () ──
+# The predicate itself is pinned in test_promise_ids.py. Here the real gates.promise_ids.evaluate runs with stand-in
+# lookups, so no test reads this box's goal stores or board.
+
+POST = "msg-20260101-000000-agent-1"
+UNFILED = GOOD_NOTE + " The exporter goal is not filed yet."
+ASKED = GOOD_NOTE + f" The exporter goal is not filed yet; the ask is on the board ({POST})."
+
+
+def _promises(goals=None, board=frozenset({POST})):
+    """gates.promise_ids.evaluate with stand-in lookups: goals maps a goal id to its goal-resolve disposition (absent:
+    "unknown"), board holds the post ids (None: the board was not read). It records the source labels it was handed."""
+    seen = []
+
+    def ev(sources):
+        seen.append([label for label, _ in sources])
+        return vp.promise_ids.evaluate(sources, resolve_goal=lambda g: (goals or {}).get(g, "unknown"),
+                                       board_ids=lambda: None if board is None else set(board))
+
+    ev.seen = seen
+    return ev
+
+
+def test_a_promised_goal_with_no_id_fails_the_preflight_and_the_same_promise_with_its_post_passes(tmp_path):
+    r = run(Harness(tmp_path, note=UNFILED), promise_evaluate=_promises())
+    pr = r["results"]["promise-ids"]
+    assert (pr["state"], r["verdict"], r["rc"]) == ("FAIL", "FAIL", vp.RC_FAIL), pr
+    assert pr["findings"] == ['the note, line 1: "not filed yet" cites no goal id or board post id']
+    assert pr["remedy"] == vp.PROMISE_FIX and (pr["data"]["promises"], pr["data"]["unbacked"]) == (1, 1)
+    out = vp.render(r)
+    assert "promise-ids       FAIL" in out and "fix: file the goal and put its id" in out
+    ok = run(Harness(tmp_path, note=ASKED), promise_evaluate=_promises())  # the control: the post is cited
+    assert (ok["results"]["promise-ids"]["state"], ok["verdict"]) == ("PASS", "PASS"), ok["results"]
+    assert ok["results"]["promise-ids"]["findings"] == []
+
+
+def test_a_promise_in_a_cited_page_fails_only_when_this_unit_wrote_the_page(tmp_path):
+    page = art(tmp_path, "page.md", "# Plan\n\nThe exporter goal is not filed yet.\n")
+    note = GOOD_NOTE + f" Delivered {page}."
+    unbacked = f'{page}, line 3: "not filed yet" cites no goal id or board post id'
+    stamp(page, "2026-10-05T01:00:00")  # after CLAIMED: this unit wrote it
+    seen = _promises()
+    pr = run(Harness(tmp_path, note=note, selected_at=CLAIMED), promise_evaluate=seen)["results"]["promise-ids"]
+    assert (pr["state"], pr["findings"], seen.seen) == ("FAIL", [unbacked], [["the note", page]]), pr
+    stamp(page, "2026-10-04T00:00:00")  # before the claim: text this unit did not write
+    pr = run(Harness(tmp_path, note=note, selected_at=CLAIMED), promise_evaluate=_promises())["results"]["promise-ids"]
+    assert (pr["state"], pr["findings"]) == (
+        "SKIPPED", [f"warning: {unbacked}, in a cited file modified before this unit's claim"]), pr
+    pr = run(Harness(tmp_path, note=note), promise_evaluate=_promises())["results"]["promise-ids"]  # no claim time
+    assert pr["state"] == "SKIPPED" and "as its claim time was not read" in pr["findings"][0], pr
+
+
+def test_no_promise_or_no_note_is_skipped_the_summary_file_is_the_note_and_a_failed_read_is_an_error(tmp_path):
+    pr = run(Harness(tmp_path), promise_evaluate=_promises())["results"]["promise-ids"]
+    assert pr["state"] == "SKIPPED" and "0 promise(s) in 1 source(s) read" in pr["summary"], pr
+    pr = run(Harness(tmp_path, note=""), promise_evaluate=_promises())["results"]["promise-ids"]
+    assert (pr["state"], pr["summary"]) == ("SKIPPED", "no closure note to read yet (not evidence)")
+    narrative = art(tmp_path, "narrative.md", UNFILED + "\n")
+    pr = run(Harness(tmp_path, note=""), summary_file=narrative, promise_evaluate=_promises())["results"]["promise-ids"]
+    assert pr["state"] == "FAIL", pr
+    seen = _promises()
+    pr = run(Harness(tmp_path, overrides={"aspirations-query.sh": (1, "", "boom")}),
+             promise_evaluate=seen)["results"]["promise-ids"]
+    assert pr["state"] == "ERROR" and seen.seen == [], pr
+
+
+def test_an_id_the_store_lacks_or_did_not_read_is_a_warning_and_never_a_fail(tmp_path):
+    r = run(Harness(tmp_path, note=ASKED), promise_evaluate=_promises(board={"msg-20260101-000000-agent-9"}))
+    pr = r["results"]["promise-ids"]
+    assert (pr["state"], r["verdict"], len(pr["findings"])) == ("PASS", "PASS", 2), pr
+    assert all(f"cites {POST}, which is not in this world's board" in f for f in pr["findings"])
+    pr = run(Harness(tmp_path, note=ASKED), promise_evaluate=_promises(board=None))["results"]["promise-ids"]
+    assert pr["state"] == "PASS" and len(pr["findings"]) == 2, pr
+    assert all(f.endswith(f"cites {POST}, which was not looked up") for f in pr["findings"])
+
+
+def test_a_relayed_promise_is_counted_and_never_fails(tmp_path):
+    note = GOOD_NOTE + " Relayed to the reducer: the exporter goal is not filed yet."
+    pr = run(Harness(tmp_path, note=note), promise_evaluate=_promises())["results"]["promise-ids"]
+    assert (pr["state"], pr["data"]["relayed"], pr["data"]["promises"]) == ("SKIPPED", 1, 0), pr
+
+
+def test_promise_reads_answers_none_when_a_lookup_cannot_run_and_caps_the_goal_lookups(tmp_path, monkeypatch):
+    class Store:
+        def resolve(self, gid, world):
+            if gid == "g-123-99":
+                raise OSError("store unreadable")
+            return {"disposition": "live"}
+
+        def load_board_ids(self, world):
+            return set()
+
+    class BrokenBoard(Store):
+        def load_board_ids(self, world):
+            raise ValueError("bad row")
+
+    monkeypatch.setattr(vp, "WORLD_DIR", tmp_path)
+    monkeypatch.setattr(vp, "_script", lambda name: Store())
+    said = []
+    reads = vp.promise_reads(said)
+    got = [reads["resolve_goal"](f"g-123-{n}") for n in range(1, vp.PROMISE_GOAL_IDS + 2)]
+    assert got == ["live"] * vp.PROMISE_GOAL_IDS + [None]
+    assert said == [f"goal ids past the first {vp.PROMISE_GOAL_IDS} were not looked up"]
+    said = []
+    reads = vp.promise_reads(said)
+    assert reads["resolve_goal"]("g-123-99") is None and said == [
+        "goal-resolve did not read g-123-99 (OSError: store unreadable)"]
+    assert reads["board_ids"]() is None and said[-1] == "the board read returned no post ids"
+    monkeypatch.setattr(vp, "_script", lambda name: BrokenBoard())
+    said = []
+    assert vp.promise_reads(said)["board_ids"]() is None and said == ["the board was not read (ValueError: bad row)"]
+    monkeypatch.setattr(vp, "WORLD_DIR", None)
+    said = []
+    reads = vp.promise_reads(said)
+    assert (reads["resolve_goal"]("g-123-1"), said) == (None, ["no world is configured, so no goal id was looked up"])
+
+
+def test_the_lookups_are_the_real_readers_by_name():
+    """The seams the test above replaces exist under these names, so a rename fails here and not on a live close."""
+    assert callable(vp._script("goal-resolve").resolve)
+    assert callable(vp._script("board-citation-check").load_board_ids)
+
+
+# ─── record mode: the Q2 and Q3 writes, made by the script (item 409) ───────
+
+Q2_MODE = "the count could read 0 from a silent parse failure: checked the byte count beside it"
+
+
+def rec(h, q2=None, q3=None):
+    return vp.record_answers("g-1-1", "world", q2, q3, run=h)
+
+
+def diary_rows(h):
+    return [json.loads(s) for _, s in h.writes("execution-diary.sh")]
+
+
+def test_record_q2_makes_the_keys_and_the_row_the_hand_step_made_and_runs_no_check(tmp_path):
+    h = Harness(tmp_path)
+    r = rec(h, q2=Q2_MODE)
+    assert (r["rc"], r["write_failures"], r["notes"]) == (0, [], [])
+    # The hand step: ONE update with both --set pairs, then the diary row, as typed in the skill.
+    assert [a[2:] for a, _ in h.writes("loop-state-save.sh")] == [
+        ["update", "--set", "phase_progress.q2_passed=true", "--set", f"phase_progress.q2_failure_mode_checked={Q2_MODE}"]]
+    assert diary_rows(h) == [{"entry_type": "finding", "goal_id": "g-1-1", "content": f"Q2 passed: failure-mode={Q2_MODE}"}]
+    # No check ran: the only scripts called are the checkpoint read and the two writes.
+    assert [(n, a[2] if n == "loop-state-save.sh" else None) for n, a, _ in h.calls] == [
+        ("loop-state-save.sh", "read"), ("loop-state-save.sh", "update"), ("execution-diary.sh", None)]
+    out = vp.render_record(r)
+    assert out.startswith("VERIFY RECORD g-1-1 (world): 2 write(s) made") and "no verdict" in out
+    assert "PASS" not in out and "VERIFY PRE-FLIGHT" not in out
+
+
+def test_record_q3_makes_its_key_and_observation_row(tmp_path):
+    for scope in vp.Q3_SCOPES:
+        h = Harness(tmp_path)
+        assert rec(h, q3=scope)["rc"] == 0
+        assert h.checkpoint_sets() == [[f"phase_progress.q3_scope={scope}"]]
+        assert diary_rows(h) == [{"entry_type": "observation", "goal_id": "g-1-1", "content": f"Q3 scope: {scope}"}]
+
+
+def test_both_flags_write_in_the_skills_order(tmp_path):
+    h = Harness(tmp_path)
+    r = rec(h, q2=Q2_MODE, q3="integration")
+    assert r["rc"] == 0 and len(r["wrote"]) == 4
+    order = [(n, (a[a.index("--set") + 1] if "--set" in a else json.loads(s)["content"]))
+             for n, a, s in h.calls if not (n == "loop-state-save.sh" and a[2] == "read")]
+    assert order == [("loop-state-save.sh", "phase_progress.q2_passed=true"),
+                     ("execution-diary.sh", f"Q2 passed: failure-mode={Q2_MODE}"),
+                     ("loop-state-save.sh", "phase_progress.q3_scope=integration"),
+                     ("execution-diary.sh", "Q3 scope: integration")]
+
+
+class _FailUpdate(Harness):
+    """The checkpoint reads, and its update exits nonzero, as a refused key or a failed write does."""
+
+    def __call__(self, argv, stdin=None):
+        if Path(argv[1]).name == "loop-state-save.sh" and argv[2] == "update":
+            self.calls.append(("loop-state-save.sh", list(argv), stdin))
+            return 1, "", "WARN[loop-state-save:update] unknown key phase_progress.q3_scope"
+        return super().__call__(argv, stdin)
+
+
+def test_a_failed_write_is_reported_rc_4_never_a_clean_line_and_the_next_write_still_runs(tmp_path):
+    h = _FailUpdate(tmp_path)
+    r = rec(h, q3="unit")
+    assert r["rc"] == 4 and len(r["write_failures"]) == 1 and "rc=1" in r["write_failures"][0]
+    assert "unknown key" in r["write_failures"][0]
+    assert diary_rows(h) == [{"entry_type": "observation", "goal_id": "g-1-1", "content": "Q3 scope: unit"}]
+    out = vp.render_record(r)
+    assert out.startswith("VERIFY RECORD g-1-1 (world): WRITE FAILED: 1 of 2 write(s) not made")
+    assert "  WRITE FAILED: checkpoint q3_scope=unit: rc=1" in out
+    h = Harness(tmp_path, overrides={"execution-diary.sh": (2, "", "diary unwritable")})
+    r = rec(h, q2=Q2_MODE)
+    assert r["rc"] == 4 and r["wrote"] == [f"checkpoint q2_passed=true q2_failure_mode_checked={Q2_MODE}"]
+    assert "diary unwritable" in r["write_failures"][0]
+    # Control: the same call with every write succeeding is rc 0.
+    assert rec(Harness(tmp_path), q2=Q2_MODE)["rc"] == 0
+
+
+def test_a_checkpoint_anchoring_another_goal_is_left_alone_and_said(tmp_path):
+    """That goal's verify would skip its own Q2 and Q3 on these answers, and its close would copy them as its verdict."""
+    h = Harness(tmp_path, anchor="g-9-9")
+    r = rec(h, q2=Q2_MODE, q3="unit")
+    assert r["rc"] == 0 and h.checkpoint_sets() == [] and len(diary_rows(h)) == 2
+    assert [x.rsplit(": ", 1)[1] for x in r["not_written"]] == ["the checkpoint anchors g-9-9, not g-1-1"] * 2
+    out = vp.render_record(r)
+    assert out.startswith("VERIFY RECORD g-1-1 (world): 2 of 4 write(s) made;")
+    assert "  not written: checkpoint q3_scope=unit: the checkpoint anchors g-9-9, not g-1-1" in out
+
+
+def _missing_checkpoint_warning(tmp_path, capsys):
+    """What the real loop-state-save.py prints for an update against no checkpoint file: about 1,300 characters."""
+    spec = importlib.util.spec_from_file_location("loop_state_save", CORE_SCRIPTS / "loop-state-save.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    mod._warn_checkpoint_missing(tmp_path / "iteration-checkpoint.json",
+                                 argparse.Namespace(set=["phase_progress.q3_scope=unit"]))
+    return capsys.readouterr().err
+
+
+class _NoCheckpoint(Harness):
+    """No checkpoint file: the read exits 1 with null, and the update exits 0 with its warning, persisting nothing."""
+    warning = ""
+
+    def __call__(self, argv, stdin=None):
+        if Path(argv[1]).name == "loop-state-save.sh" and argv[2] == "update":
+            self.calls.append(("loop-state-save.sh", list(argv), stdin))
+            return 0, "", self.warning
+        return super().__call__(argv, stdin)
+
+
+def test_a_missing_checkpoint_still_gets_the_update_and_is_never_counted_as_written(tmp_path, capsys):
+    h = _NoCheckpoint(tmp_path, anchor=None)
+    h.warning = _missing_checkpoint_warning(tmp_path, capsys)
+    assert len(h.warning) > 900
+    r = rec(h, q3="unit")
+    assert r["rc"] == 0 and h.checkpoint_sets() == [["phase_progress.q3_scope=unit"]]
+    assert r["not_written"] == ["checkpoint q3_scope=unit: no iteration checkpoint exists, so the update kept nothing"]
+    assert [x.split()[0] for x in r["wrote"]] == ["diary"]
+    note, = r["notes"]
+    assert "wrote nothing" in note and "init --goal-id" in note    # what happened, and how to re-anchor
+    assert vp.render_record(r).startswith("VERIFY RECORD g-1-1 (world): 1 of 2 write(s) made;")
+
+
+def test_an_unreadable_checkpoint_is_said_and_the_writes_are_still_made(tmp_path):
+    h = Harness(tmp_path)
+    orig = h.__call__
+
+    def runner(argv, stdin=None):
+        if Path(argv[1]).name == "loop-state-save.sh" and argv[2] == "read":
+            return 0, "{not json", ""
+        return orig(argv, stdin)
+
+    r = vp.record_answers("g-1-1", "world", None, "unit", run=runner)
+    assert r["rc"] == 0 and h.checkpoint_sets() == [["phase_progress.q3_scope=unit"]]
+    assert r["notes"] == ["the checkpoint could not be read (rc=0), so its anchor was not checked"]
+
+
+@pytest.mark.parametrize("args", [["--record-q3", "end-to-end"], ["--record-q2", "  "],
+                                  ["--record-q2", "x", "--artifact", "a.md"], ["--record-q3", "unit", "--no-write"],
+                                  ["--record-q3", "unit", "--summary-file", "n.md"],
+                                  ["--record-q2", "x", "--status", "skipped"]])
+def test_record_usage_errors_exit_2_and_write_nothing(args, monkeypatch, capsys):
+    def never(*_a, **_k):
+        raise AssertionError("a usage error ran a script")
+
+    monkeypatch.setattr(vp, "run_script", never)
+    monkeypatch.setattr(vp, "preflight", never)
+    assert vp.main(["--goal", "g-1-1", *args]) == 2
+    assert "VERIFY" not in capsys.readouterr().out
+
+
+def test_the_cli_records_through_the_runner_on_a_worker_with_no_summary_file(tmp_path, monkeypatch, capsys):
+    """Record mode reads no table, so the worker's --summary-file stop does not apply; rc follows the writes."""
+    monkeypatch.setenv("BODY_ROLE", "worker")
+    h = Harness(tmp_path)
+    monkeypatch.setattr(vp, "run_script", h)
+    monkeypatch.setattr(vp, "preflight", lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("ran checks")))
+    assert vp.main(["--goal", "g-1-1", "--record-q2", Q2_MODE, "--record-q3", "unit"]) == 0
+    assert capsys.readouterr().out.startswith("VERIFY RECORD g-1-1 (world): 4 write(s) made")
+    h = Harness(tmp_path, overrides={"execution-diary.sh": (1, "", "boom")})
+    monkeypatch.setattr(vp, "run_script", h)
+    assert vp.main(["--goal", "g-1-1", "--json", "--record-q3", "unit"]) == 4
+    assert json.loads(capsys.readouterr().out)["write_failures"]
+
+
+def test_the_verify_skill_records_q2_and_q3_with_the_flags_and_types_no_hand_write():
+    skill = (PROJECT_ROOT / ".claude" / "skills" / "aspirations-verify" / "SKILL.md").read_text(encoding="utf-8")
+    q2 = skill.split("- **On Q2 PASS**", 1)[1].split("**Q3 INTEGRATION SCOPE**", 1)[0]
+    q3 = skill.split("- **On Q3 assessed**", 1)[1].split("**Q4 ENTITY-FACT PROVENANCE**", 1)[0]
+    # Single quotes: inside double quotes bash drops a backticked or $ word, with rc 0.
+    assert "--record-q2 '<one-liner, no apostrophe>'" in q2 and "--record-q3 <unit|integration>" in q3
+    assert "phase_progress.q2_passed" not in skill and "phase_progress.q3_scope" not in skill
+    assert set(vp.Q3_SCOPES) == {"unit", "integration"}

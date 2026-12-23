@@ -182,11 +182,6 @@ def test_the_hook_fails_open_on_malformed_input(stdin):
     assert done.returncode == 0 and done.stdout.strip() == ""
 
 
-def test_the_hook_touches_its_fire_sentinel():
-    _hook("echo hi")
-    assert (ROOT / "core" / "logs" / "hook-fires" / "tail-devnull-wait-gate").exists()
-
-
 # --------------------------------------------------------------------------- registration: the dispatcher form
 
 

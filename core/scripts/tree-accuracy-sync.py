@@ -28,6 +28,7 @@ from _category_registry import Index, read, registry_path, resolve  # noqa: E402
 from _fileops import locked_modify_yaml  # noqa: E402
 from tree import read_tree, _tree_path, _load_competence_config, _graduate_node_level, _stamp_progression, _stamp_calibration, _propagate_in_memory  # noqa: E402
 from pipeline import read_jsonl, LIVE_PATH, ARCHIVE_PATH  # noqa: E402
+from tree_match import MEASURED_SAMPLE_FLOOR  # noqa: E402
 
 
 def load_pipeline_records():
@@ -89,7 +90,7 @@ def close_enough(old, new, tol=0.01):
     return old == new
 
 
-def plan_updates(groups, index, tree, min_sample_size=1, apply_confidence_min=3):
+def plan_updates(groups, index, tree, min_sample_size=1, apply_confidence_min=5):
     """Find the node of each category and build the update plan.
     Returns (plan, summary). Plan is a list of (node_key, {field: new_value}).
     index holds the category registry. A category that it gives no node for is in
@@ -122,6 +123,41 @@ def plan_updates(groups, index, tree, min_sample_size=1, apply_confidence_min=3)
 
     summary["categories_without_node"] = len(summary["unresolved_categories"])
     summary["nodes_resolved"] = len(node_data)
+
+    #  evidence floor: a category whose own sample is below the floor
+    # pools its counts into the nearest registry parent whose accuracy node is
+    # at the floor. The pooled figure is labelled in the summary.
+    below_floor = {cat: counts for cat, counts in groups.items()
+                   if counts["total"] < apply_confidence_min}
+    summary["below_floor"] = len(below_floor)
+    pooled = []
+    for category, counts in sorted(below_floor.items()):
+        found = resolve(index, category, nodes)
+        if found["answer"] != "node" or found["accuracy_node"] is None:
+            continue
+        own_node = found["accuracy_node"]
+        # Walk up the registry parent chain looking for a node at the floor.
+        parent = index.parent(index.find(category)[0]) if index.find(category)[0] else None
+        walked, hops = set(), 0
+        while parent is not None and parent["id"] not in walked and hops < 10:
+            walked.add(parent["id"])
+            pfound = resolve(index, parent["label"], nodes)
+            if pfound["accuracy_node"] is not None and pfound["accuracy_node"] != own_node:
+                key = pfound["accuracy_node"]
+                # Check the parent's PLANNED sample_size (from node_data), not on-disk.
+                parent_agg = node_data.get(key)
+                planned_total = parent_agg["total"] if parent_agg else 0
+                if planned_total >= apply_confidence_min:
+                    agg = node_data.setdefault(key, {"confirmed": 0, "total": 0, "categories": []})
+                    agg["confirmed"] += counts["confirmed"]
+                    agg["total"] += counts["total"]
+                    agg["categories"].append(category)
+                    pooled.append({"node_key": key, "from_category": category,
+                                   "pooled_total": counts["total"]})
+                    break
+            parent = index.parent(parent)
+            hops += 1
+    summary["pooled"] = pooled
 
     plan = []
     for node_key, agg in sorted(node_data.items()):
@@ -225,7 +261,9 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="Sync hypothesis-category accuracy into tree nodes.")
     ap.add_argument("--dry-run", action="store_true", help="Print planned operations without writing.")
     ap.add_argument("--min-sample", type=int, default=1, help="Minimum records per category to consider (default 1).")
-    ap.add_argument("--confidence-min-sample", type=int, default=3, help="Minimum sample_size to write confidence (default 3).")
+    ap.add_argument("--confidence-min-sample", type=int, default=5,
+                    help="Minimum sample_size to write confidence (default 5, the g-395-14 evidence "
+                         "floor; test_level_basis.py pins it to tree_match.MEASURED_SAMPLE_FLOOR).")
     ap.add_argument("--quiet", action="store_true", help="Suppress summary output unless updates occurred.")
     args = ap.parse_args(argv)
 

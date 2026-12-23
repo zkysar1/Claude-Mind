@@ -147,7 +147,11 @@ After completing a world goal that involves code changes:
    type: a review ask reaches every other agent's board triage unless a bare tag names
    another agent, and a GOAL disposition that files it names the asker in `not_by`
    (g-378-18961). Under another type a goal-id or topic tag narrows it to nobody, and
-   `board-post.sh` warns (`board.md` § Board Triage, Known limit 1)
+   `board-post.sh` warns (`board.md` § Board Triage, Known limit 1). If an OPEN goal of yours
+   waits on this read, also tag `affects:<that goal-id>`, so a read the insight-trigger sweep
+   files from the post (`requires_action_by` plus `action_type`) is raised to that goal's
+   priority when higher than its severity's. Never name a closed goal there: the sweep files
+   nothing for it
 2. Executing agent sets `review_requested` timestamp on the goal
 3. Reviewing agent scans for `review-request` during idle time. Step 2's field is the
    durable queue: `close-review-queue.py list` offers every request no verdict answers
@@ -231,6 +235,13 @@ artifact under the same agent that then closed. Two changes fix it together:
   reachable for solo deployments and the override record carries the `defect` it
   bypassed.
 
+**The reviewer must be independent of EVERY leg of the record, not only the closer
+hand-off (g-306-749).** A goal's `completed_by`, `executed_by`, and `claimed_by` are
+all executor legs. Check A now passes all three to `independence_defect` as `legs=()`,
+so a reviewer who executed the work is `self-review` even when another mind closed it.
+Check C does the same. The queue's two offer paths (`select_requests`, `select_candidates`)
+test the reviewer against every leg via `same_mind_leg()`, not only `completed_by`.
+
 Independence is otherwise the MIND-level rule below, unchanged: a different
 `claimed_by_sid` does NOT satisfy it, and where no other mind is available the request
 stays OPEN.
@@ -280,8 +291,14 @@ that dependency's design).
 **Check C, independent read (g-378-18974).** `.independent_read_enabled` is ON. A goal that
 excludes readers (a `not_by` list, or the `independent-read` tag, which excludes the author
 lane) is refused a close by one of those agents unless the verdict artifact holds a
-releasing verdict whose reviewer is neither the closer nor excluded, at any tier. A close
-by any other agent passes: it is an eligible reader, and its read lives on a PR or the
+releasing verdict whose reviewer is neither the closer nor excluded, at any tier. The
+reviewer name is typed, so the verdict must also carry `written_by`, which the producer
+stamps from the writing session's binding, and that agent must be neither the closer nor
+excluded either; an unstamped verdict does not count there. The closer is read from the
+closing session's binding. With no session ID, a name typed by `--agent` or `MIND_AGENT`
+still has to differ from the verdict's reviewer and writer, but it never makes the closer
+eligible: an unbound close, or one with no closer name at all, is treated as one by an
+excluded agent, and the typed name does not remove anyone from the roster check below. A close by any other bound agent passes: it is an eligible reader, and its read lives on a PR or the
 board far more often than at the artifact path (11 of the 12 completed goals that carried
 an exclusion on 2026-12-17 had no verdict there). Where team-state lists no eligible
 reader (solo, or a `not_by` naming every mind) the close passes with a warning, since
@@ -587,7 +604,7 @@ assuming a directive reached the Body you meant it for.
 | # | Step | Who runs it | Body scope |
 |---|---|---|---|
 | 1 | **Post**: Sender posts directive to coordination channel with relevant tags | sender | any Body |
-| 2 | **Scan**: Receiver's Phase 2.07 (Directive Scan) reads directives since last scan — and, since g-357-94, the all_blocked early-return branch runs the same ACK read before returning; the all-blocked handler's B0 runs it too, because `iteration-open.py` routes an all_blocked selector verdict straight to `Skill(aspirations-all-blocked)` without paging this skill (the dedup receipt makes a double ack impossible) | `aspirations-select` / `aspirations-all-blocked` B0 | **REDUCER ONLY** |
+| 2 | **Scan**: Receiver's Phase 2.07 (Directive Scan) reads directives since last scan — and, since g-357-94, the all_blocked early-return branch runs the same ACK read before returning; the all-blocked handler's B0 runs it too, because `iteration-open.py` routes an all_blocked selector verdict straight to `Skill(aspirations-all-blocked)` without paging this skill (the dedup receipt makes a double ack impossible). All three sites call `bash core/scripts/directive-scan.sh ack` | `aspirations-select` / `aspirations-all-blocked` B0 | **REDUCER ONLY** |
 | 3 | **Score**: `goal-selector.py` reads active directives, applies `directive_boost` as a weighted scoring criterion to matching goals/categories | `goal-selector.py` | **EVERY Body** |
 | 4 | **Acknowledge**: `bash core/scripts/board-ack-directive.sh <directive-id>` posts `--type status --reply-to <directive-id>` with tag `acknowledged,<agent-name>`, and posts NOTHING (it marks the directive HANDLED instead) when the directive's `requires_action_by:` addressee is another agent or another goal's holder (g-370-12239, guard-7970@ayoai-mind) | `aspirations-select` / `aspirations-all-blocked` B0 | **REDUCER ONLY** |
 | 5 | **Expire**: Directives auto-expire per their `expires` tag, or `scope: session` directives expire at session end | mechanical | n/a |

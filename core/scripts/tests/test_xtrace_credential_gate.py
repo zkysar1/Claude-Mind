@@ -448,6 +448,52 @@ def test_every_way_of_reaching_the_kit_before_naming_the_script_is_refused(tmp_p
     assert _off(command, d), f"a cd-led kit script went unseen: {command!r}"
 
 
+# ---- : regression shapes from the one-pass cd context ------------
+#
+# The first one-pass cd context (replacing per-token _cd_dirs rescans) dropped
+# each cd's own argument from the candidate list, so shapes like `(cd a); cd b &&
+# bash -x s.sh` lost `b` and the gate approved the traced script. It also swallowed
+# a cd inside a quoted argument (`cd "$(cd KIT && bash -x s.sh)"`) by matching the
+# whole-text regex over the quoted span. The fix restores every step's argument and
+# uses a word skeleton that masks plain-quote contents but keeps command
+# substitution interiors visible, so the inner cd is matched separately.
+
+
+def test_two_cd_shapes_include_each_steps_own_argument(tmp_path, monkeypatch):
+    """(cd a); cd b && bash -x s.sh must see both 'a' and 'b' in the candidate
+    dirs, not just the cumulative ['a/b']. The old _cd_dirs returned
+    ['a/b', 'b', 'a']; the first one-pass draft returned ['a/b', 'a'],
+    dropping 'b' and letting the traced script through."""
+    d = _tree(tmp_path)
+    kit = _kit(tmp_path)
+    monkeypatch.setenv("WORLD_PATH", str(tmp_path))
+    # Control: cd kits/ && bash -x tools/wait-window.sh — must DENY.
+    assert _off("cd kits/g-115-151 && bash -x tools/wait-window.sh", d), "control: cd kit must deny"
+    # Two-cd: (cd kits); cd  && bash -x tools/wait-window.sh — must DENY.
+    assert _off("(cd kits); cd g-115-151 && bash -x tools/wait-window.sh", d), "two-cd: each step's arg must be in the candidate list"
+
+
+def test_pushd_popd_cd_sequence_denies(tmp_path, monkeypatch):
+    """pushd a; popd; cd b; bash -x s.sh — the pushd/popd leaves the shell at
+    the original dir, then cd b. The candidate list must include 'b' (and the
+    original dir), not just the cumulative state."""
+    d = _tree(tmp_path)
+    kit = _kit(tmp_path)
+    monkeypatch.setenv("WORLD_PATH", str(tmp_path))
+    assert _off("pushd kits; popd; cd g-115-151; bash -x tools/wait-window.sh", d), "pushd-popd-cd: must deny"
+
+
+def test_quoted_cd_with_inner_substitution_denies(tmp_path, monkeypatch):
+    """cd "$(cd KIT && bash -x s.sh)" — the inner cd KIT is inside a command
+    substitution within a quoted argument. The old whole-text regex swallowed
+    it; the fix masks the outer quoted span but keeps $(...) interiors visible,
+    so the inner cd is matched separately and the gate denies."""
+    d = _tree(tmp_path)
+    kit = _kit(tmp_path)
+    monkeypatch.setenv("WORLD_PATH", str(tmp_path))
+    assert _off('cd "$(cd kits/g-115-151 && bash -x tools/wait-window.sh)"', d), "quoted-cd: inner cd must be seen"
+
+
 def test_a_variable_resolves_from_the_hook_env_never_from_the_command_text(tmp_path, monkeypatch):
     """The command's own assignments are PROGRAM, not environment. Honouring them
     would let any text steer the check at a path that holds nothing, and the gate
@@ -727,6 +773,49 @@ def test_the_new_readings_cost_time_in_proportion_to_the_command():
         assert took < 2.0, f"{took:.1f} s on {text[:12]!r}..."
 
 
+def test_credential_scripts_in_cost_time_in_proportion_to_the_word_count():
+    """. The whole call, not just _script_tokens: credential_scripts_in
+    ran _cd_dirs(command[:start]) per token, re-scanning the whole prefix before
+    every .sh word, so its time grew with the SQUARE of the plus-bearing .sh word
+    count (measured: main 0.598/2.290/11.172 s at N=2000/4000/8000 '+a.sh' words;
+    the cd context is now computed once in a forward pass and binary-searched).
+    Doubling N must multiply the time by about 2, not 4, and N=8000 must finish
+    under 2 s -- inside the hook's 15 s budget, which fails open on timeout."""
+    import time
+    with tempfile.TemporaryDirectory() as t:
+        d = _tree(Path(t))
+        root, dirs = str(d.parent), [str(d)]
+        # The plus-bearing shape the measurement used: a word-run reading finds
+        # nothing ('+' is outside its class), so each word reaches credential
+        # lookup only through the whole-word readings.
+        for n in (1000, 2000):
+            text = "bash -x " + "+a.sh " * n
+            best = min(_time_call(pred.credential_scripts_in, text, root, dirs)
+                       for _ in range(3))
+            t0 = time.perf_counter()
+            pred.credential_scripts_in(text, root, dirs)
+            took = time.perf_counter() - t0
+            best = min(best, took)
+            if n == 1000:
+                t_small = best
+            else:
+                t_big = best
+        assert t_big < t_small * 2.6, (
+            f"not linear: {t_small:.3f} s at N=1000 vs {t_big:.3f} s at N=2000 "
+            f"(ratio {t_big / max(t_small, 1e-6):.1f}; near-4 means quadratic)")
+        text = "bash -x " + "+a.sh " * 8000
+        took = min(_time_call(pred.credential_scripts_in, text, root, dirs)
+                   for _ in range(3))
+        assert took < 2.0, f"{took:.3f} s at N=8000 (expected < 2 s)"
+
+
+def _time_call(fn, text, root, dirs):
+    import time
+    t0 = time.perf_counter()
+    fn(text, root, dirs)
+    return time.perf_counter() - t0
+
+
 # ---- : the token regex runs on words, never on the whole command -----
 
 # Reading 1 of _script_tokens is _SCRIPT_TOKEN, whose cost grows with the cube of a run
@@ -794,6 +883,29 @@ def test_the_windowed_token_scan_returns_the_pairs_the_whole_command_scan_return
     assert matched >= 5000, f"only {matched} inputs held a match, so the differential barely ran"
     print(f"g-115-15599 differential: {len(random_texts)} random strings + {len(real_lines)} "
           f"real Bash lines, {matched} holding a match, 0 differences")
+
+
+def test_a_long_word_with_a_slash_then_sh_finishes_in_linear_time():
+    """. A word holding a long middle-class run before a slash and then
+    .sh (e.g. 'a'*40000 + '/b.sh') cost time in the SQUARE of the run's length with
+    the regex (40k: 2.0 s, 100k: 12.6 s on Linux 6.8.0). The linear scanner
+    _script_token_scan replaces _SCRIPT_TOKEN.finditer in reading 1, and this test
+    pins its near-linear timing: 200k characters must finish under 0.5 s. The regex
+    is kept for the differential test above, which compares the two on small inputs."""
+    import time
+    n = 200_000
+    word = 'a' * n + '/b.sh'
+    t0 = time.perf_counter()
+    result = pred._script_token_scan(word)
+    took = time.perf_counter() - t0
+    assert took < 0.5, f"scanner took {took:.3f} s on {n}+5 characters (expected < 0.5 s)"
+    assert result == [(0, n + 5)], f"scanner returned {result[:3]}..., expected [(0, {n+5})]"
+    # Also verify _script_tokens (which now calls the scanner) is fast on the same shape
+    text = 'bash -x ' + word
+    t0 = time.perf_counter()
+    pred._script_tokens(text)
+    took = time.perf_counter() - t0
+    assert took < 1.0, f"_script_tokens took {took:.3f} s on the same shape"
 
 
 _TIMING_CHILD = r'''
@@ -1062,3 +1174,150 @@ def test_gate_id_is_registered_in_the_gate_registry():
     registry = yaml.safe_load((CORE_SCRIPTS.parent / "config" / "gates.yaml").read_text(
         encoding="utf-8"))
     assert gate.GATE_ID in [g["id"] for g in registry["gates"]]
+
+
+# ---- : shapes the two-cd change let through -----------------------
+#
+# The close review of  ran these in real bash with a fake loader: each
+# prints the secret. The code before that change refused them (the nested ones
+# too), the code after it approved them.
+
+import random  # noqa: E402
+import re  # noqa: E402
+import time  # noqa: E402
+
+
+def _b_kit(tmp: Path):
+    """b/s.sh sources the loader one level up and decoy/s.sh is clean. No other
+    s.sh exists, so only the cd context can find the script."""
+    (tmp / "_env.sh").write_text("export SECRET_TOKEN=abc\n", encoding="utf-8")
+    for name, body in (("b", 'source "$(dirname "${BASH_SOURCE[0]}")/../_env.sh"\necho ran\n'),
+                       ("decoy", "echo clean\n")):
+        (tmp / name).mkdir()
+        (tmp / name / "s.sh").write_text(body, encoding="utf-8")
+
+
+_LET_THROUGH = [
+    # a cd target the hook cannot resolve leaves the earlier directory in place
+    ("cd-pwd", 'cd b && cd "$(pwd)" && bash -x s.sh'),
+    ("cd-arg1", 'cd b; cd "$1" 2>/dev/null; bash -x s.sh'),
+    ("cd-unset", 'cd b && cd "$NOPE"; bash -x s.sh'),
+    ("cd-default", 'cd b && cd "${NOPE:-.}" && bash -x s.sh'),
+    ("cd-empty", 'cd b && cd "" && bash -x s.sh'),
+    ("cd-in-subshell", 'cd b && (cd "$NOPE" 2>/dev/null); bash -x s.sh'),
+    ("pushd-popd", 'cd b; pushd "$NOPE" 2>/dev/null; popd 2>/dev/null; bash -x s.sh'),
+    ("dirname-idiom", 'cd b && HERE="$(cd "$(dirname "$0")" && pwd)" && bash -x s.sh'),
+    # a cd inside quoted text that also holds a substitution is still a cd
+    ("bash-c", 'bash -c "true; cd b && echo $(date) && bash -x s.sh"'),
+    ("comment-kit", '# the kit\'s setup\ncd b && echo "at $(date)" && echo \'go\' && bash -x s.sh'),
+    ("comment-dont", '# don\'t skip this\ncd b\necho "$(date)" \'ok\'\nbash -x s.sh'),
+    # a cd written after the script never applies to it
+    ("offsets-decoy", 'cd b; echo "$(date) ' + "a" * 46 + '"; bash -x s.sh; cd ../decoy'),
+    ("offsets-unset", 'cd b && echo "$(date) release notes for the night run" && bash -x s.sh && cd $NOPE'),
+    # inside a substitution, or two quotes deep, the inner cd is still seen
+    ("nested-subst", 'x=$(cd "$(cd b && bash -x s.sh)" && pwd)'),
+    ("nested-echo", 'echo $(cd "$(cd b && bash -x s.sh)")'),
+    ("nested-quoted", 'echo "$(cd "$(cd b && bash -x s.sh)")"'),
+]
+
+
+def _gate_decision(command, root: Path):
+    """The real hook entry point, answering for a project rooted at `root`."""
+    env = dict(os.environ, PROJECT_ROOT=str(root), WORLD_PATH=str(root))
+    proc = subprocess.run([sys.executable, str(GATE)], cwd=str(root), env=env, capture_output=True,
+                          text=True, timeout=60,
+                          input=json.dumps({"tool_name": "Bash", "tool_input": {"command": command}}))
+    assert proc.returncode == 0, "a hook must never exit non-zero"
+    if not proc.stdout.strip():
+        return None
+    return json.loads(proc.stdout)["hookSpecificOutput"]
+
+
+@pytest.mark.parametrize("cmd", [r[1] for r in _LET_THROUGH], ids=[r[0] for r in _LET_THROUGH])
+def test_a_shape_the_two_cd_change_let_through_is_refused(tmp_path, cmd):
+    _b_kit(tmp_path)
+    assert _gate_decision("cd b && bash -x s.sh", tmp_path), "control: the plain form is refused"
+    got = _gate_decision(cmd, tmp_path)
+    assert got and got["permissionDecision"] == "deny", f"approved: {cmd!r}"
+    assert "s.sh" in got["permissionDecisionReason"]
+
+
+def test_a_cd_written_after_the_script_does_not_reach_it(tmp_path):
+    """The second reading's offsets are the command's own: its shorter text once
+    put a later cd ahead of an earlier script."""
+    _b_kit(tmp_path)
+    cmd = 'cd decoy; echo "$(date) ' + "a" * 46 + '"; bash -x s.sh; cd ../b'
+    assert _gate_decision(cmd, tmp_path) is None
+
+
+def test_a_cd_in_quoted_words_beside_a_substitution_does_not_hide_the_real_one(tmp_path):
+    """Only the second reading refuses this: read as raw text, the quoted cd is the
+    latest one and its clean s.sh is found first."""
+    _b_kit(tmp_path)
+    got = _gate_decision('cd b; echo "then cd ../decoy at $(date)"; bash -x s.sh', tmp_path)
+    assert got and got["permissionDecision"] == "deny"
+
+
+# Fragments fuzzed commands are built from; {t} is a script name of its own.
+_CD_FRAGMENTS = (
+    "cd a", "cd b", "cd a=b.sh", "pushd c", "popd", "cd ..", "cd -", "cd -- d", "cd /x",
+    'cd "$NOPE"', 'cd "$(pwd)"', 'cd "$1"', 'cd ""', "cd 'e f'", "(cd a)",
+    'echo "$(date) cd z" \'q\'', "# don't cd g", 'bash -c "cd h && bash -x {t}"',
+    'x=$(cd "$(cd i && bash -x {t})" && pwd)', "bash -x {t}", "source k/{t}", "cd {t}", 'cd "q/{t}"',
+)
+_JOINERS = (" && ", "; ", "\n", " || ", " | ", " ")
+
+
+def test_every_script_gets_the_directory_list_of_its_own_prefix():
+    """The one-pass list must be the one _cd_dirs gives the text before the script,
+    over commands with two or more cds, unresolvable targets and quotes included."""
+    rng = random.Random(19637)
+    tokens = listed = 0
+    for _ in range(4000):
+        parts = [rng.choice(_CD_FRAGMENTS).replace("{t}", f"t{i}.sh") for i in range(rng.randint(3, 8))]
+        cmd = parts[0] + "".join(rng.choice(_JOINERS) + p for p in parts[1:])
+        if len(re.findall(r"\b(?:cd|pushd)\s", cmd)) < 2:
+            continue
+        for start, _path, dirs, _skeleton in pred._token_dirs(cmd, env={}):
+            assert dirs == pred._cd_dirs(cmd[:start], env={}), (cmd, start)
+            tokens += 1
+            listed += bool(dirs)
+    assert tokens > 5000 and listed > 3000, (tokens, listed)
+
+
+@pytest.mark.parametrize("tail", ["bash -x {abs}", "bash -x wrapper.sh"], ids=["absolute", "by-name"])
+def test_ten_thousand_cds_are_refused_inside_the_hook_budget(tmp_path, tail):
+    d = _tree(tmp_path)
+    cmd = "cd a; " * 10_000 + tail.format(abs=(d / "wrapper.sh").as_posix())
+    t0 = time.monotonic()
+    got = _gate_decision(cmd, tmp_path)
+    elapsed = time.monotonic() - t0
+    assert elapsed < 15, f"{elapsed:.1f}s is past the hook's budget (hook-registry.json)"
+    assert got and got["permissionDecision"] == "deny"
+
+
+def test_a_check_that_cannot_finish_refuses(tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location("xcred_gate_budget", GATE)
+    gate = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gate)
+    shared = sys.modules["_xtrace_credential_predicate"]
+    d = _tree(tmp_path)
+    traced = f"bash -x {d.as_posix()}/plain.sh"
+    env = {"PROJECT_ROOT": str(tmp_path)}
+    calls = []
+    monkeypatch.setattr(gate, "_gate_log_write", lambda *a, **k: calls.append((a, k)))
+    run = {"tool_name": "Bash", "tool_input": {"command": traced}}
+    assert gate.evaluate(run, env) == gate.PASS_RESULT, "control: a clean script is approved"
+    monkeypatch.setattr(shared, "CHECK_BUDGET_S", 0)
+    with pytest.raises(shared.CheckIncomplete):
+        shared.offending(traced, str(tmp_path))
+    denied = json.loads(gate.evaluate(run, env)[1])["hookSpecificOutput"]
+    assert denied["permissionDecision"] == "deny"
+    assert "could not finish" in denied["permissionDecisionReason"]
+    assert [a[1] for a, _ in calls] == ["block"]
+    untraced = {"tool_name": "Bash", "tool_input": {"command": f"bash {d.as_posix()}/plain.sh"}}
+    assert gate.evaluate(untraced, env) == gate.PASS_RESULT, "nothing traced, nothing to check"
+    audit_spec = importlib.util.spec_from_file_location("xcred_audit_budget", AUDIT)
+    audit = importlib.util.module_from_spec(audit_spec)
+    audit_spec.loader.exec_module(audit)
+    assert audit._scripts_in(traced, str(tmp_path), []) == ["check-incomplete"], "the detective says so too"

@@ -553,7 +553,7 @@ def _bash_edit_worker_loop(key: str, pending_path: Path) -> None:
 
 def _close_folded_window(kwargs: dict) -> None:
     """A call folded into the queue's last entry gives up its own record() run, and with it the close of its command's window
-    (record() closes that first). Close it here, so an ended command is not read as a running one until its window expires.
+    (record() closes it once its rows are written). Close it here, so an ended command is not read as a running one until its window expires.
     What the command changed is still scanned, by the widened window; it is credited to an open window or to none."""
     try:
         import _bash_edit_record
@@ -965,7 +965,11 @@ def _bash_targets_leave_the_root(payload, root: str) -> bool:
     if not isinstance(cmd, str) or not cmd:
         return False
     _gate_evaluator("bash-path-resolution-hook")
-    for _verb, target in _gate_modules["bash-path-resolution-hook"].extract_targets(cmd):
+    # extract_targets returns (targets, sources) since . A source of rm / mv / git mv feeds only the gate's
+    # world-source ADVISORY, which compares normalized path strings with WORLD_PATH from the agent's local-paths.conf
+    # and reads no temp dir, so this process judges it as the script does: only the targets are checked here.
+    targets, _sources = _gate_modules["bash-path-resolution-hook"].extract_targets(cmd)
+    for _verb, target in targets:
         if not isinstance(target, str) or "$" in target or target.startswith(("~", "\\")) or ":" in target[:3]:
             return True
         if target.startswith("/") and not target.startswith(root.rstrip("/") + "/"):

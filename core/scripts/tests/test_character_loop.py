@@ -13,6 +13,7 @@ test_postcompact_restore_worker_banner.
 from __future__ import annotations
 
 import ast
+import hashlib
 import importlib.util
 import json
 import os
@@ -34,8 +35,11 @@ REPO = SCRIPT_DIR.parent.parent
 sys.path.insert(0, str(SCRIPT_DIR))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import body_manners  # noqa: E402
 import storage_backend  # noqa: E402
 from _bash_helpers import BASH  # noqa: E402
+# The body stub that keeps a record of the aspires it took, and a writer of that record.
+from test_body_manners import RECORDING_VERB, UNITS, keep_aspire  # noqa: E402
 # The worker-banner suite's real-hook tmp repo, reused for the compaction restore (a fixture).
 from test_postcompact_restore_worker_banner import repo  # noqa: E402,F401
 
@@ -549,7 +553,7 @@ def test_agent_state_is_read_again_after_the_wait(mind, capsys, monkeypatch, rc)
 
     def fake_wait(seconds):
         _state(mind, "IDLE\n")
-        return rc
+        return (rc, None)
 
     monkeypatch.setattr(cl, "wait", fake_wait)
     assert _decide(capsys, peek=False) == (0, {"next": "idle"})
@@ -596,15 +600,15 @@ def test_the_wait_runs_with_no_debounce_and_a_wake_reports_woke(mind, capsys, mo
 
     def fake_run(argv, env=None, **kw):
         calls.append((argv, env, kw))
-        return subprocess.CompletedProcess(argv, 2)
+        return subprocess.CompletedProcess(argv, 2, stdout="WAKE_SOURCE perception-received\n")
 
     monkeypatch.setattr(cl.subprocess, "run", fake_run)
-    assert _decide(capsys, peek=False) == (0, {"next": "woke"})
+    assert _decide(capsys, peek=False) == (0, {"next": "woke", "wake_source": "perception-received"})
     argv, env, kw = calls[0]
     assert argv[1].endswith("core/scripts/interruptible-sleep.sh") and argv[2] == "500"
     assert env["WAKE_DEBOUNCE_SECONDS"] == "0"
-    # The wall clock bounds the wait at the same length, and no output pipe is held.
-    assert kw["timeout"] == 500 and kw["stdout"] is subprocess.DEVNULL
+    # The wall clock bounds the wait at the same length, and stdout is captured for the wake source.
+    assert kw["timeout"] == 500 and kw["stdout"] is subprocess.PIPE
 
 
 def test_the_wait_says_what_may_break_it_and_when_the_call_began(monkeypatch):
@@ -677,14 +681,14 @@ def test_a_wake_written_after_the_call_began_breaks_the_real_sleep_though_it_pre
     session = _sleep_agent(tmp_path, monkeypatch)
     wake = _signal(session, "perception-received", 3)
     monkeypatch.setenv("CHARACTER_CALL_START", str(int(time.time()) - 5))
-    assert cl.wait(4) == 2 and not wake.exists()
+    assert cl.wait(4) == (2, "perception-received") and not wake.exists()
 
 
 def test_a_wake_older_than_the_call_is_still_stale_and_is_consumed_without_waking(tmp_path, monkeypatch):
     session = _sleep_agent(tmp_path, monkeypatch)
     old = _signal(session, "perception-received", 10)
     monkeypatch.setenv("CHARACTER_CALL_START", str(int(time.time()) - 5))
-    assert cl.wait(2) == 0 and not old.exists()
+    assert cl.wait(2) == (0, None) and not old.exists()
 
 
 @pytest.mark.parametrize("name", ["board-activity", "goal-claim-released"])
@@ -694,7 +698,20 @@ def test_a_partners_signal_is_consumed_and_never_breaks_the_real_sleep(tmp_path,
     session = _sleep_agent(tmp_path, monkeypatch)
     signal = _signal(session, name, -30)
     monkeypatch.setenv("CHARACTER_CALL_START", str(int(time.time())))
-    assert cl.wait(2) == 0 and not signal.exists()
+    assert cl.wait(2) == (0, None) and not signal.exists()
+
+
+def test_a_pending_member_line_ends_the_loops_wait_as_a_wake(mind, tmp_path, capsys, monkeypatch):
+    """The loop's own decision into the real interruptible-sleep.sh: with its next goal 3 s off and a member's line in
+    the say inbox (g-391-312), the wait ends at once as a wake and leaves the line for the harness. The loop passes
+    nothing that bounds this wake; the vessel's own hold on a line is the only bound (g-306-817)."""
+    _sleep_agent(tmp_path, monkeypatch)
+    monkeypatch.setenv("MIND_AGENT_DIR", str(mind["agent"]))
+    say = tmp_path / ".say"
+    say.write_text("Read me today's note, please.\n", encoding="utf-8")
+    monkeypatch.setenv("MIND_SAY_FILE", str(say))
+    _queue(mind["world"] / "aspirations.jsonl", [_goal(deferred_until="2026-11-14T12:00:03")])
+    assert _decide(capsys, peek=False) == (0, {"next": "woke", "wake_source": "say"}) and say.exists()
 
 
 def test_a_wait_cut_by_the_wall_clock_ends_like_a_quiet_wait(monkeypatch):
@@ -705,13 +722,13 @@ def test_a_wait_cut_by_the_wall_clock_ends_like_a_quiet_wait(monkeypatch):
         raise subprocess.TimeoutExpired(argv, kw["timeout"])
 
     monkeypatch.setattr(cl.subprocess, "run", fake_run)
-    assert cl.wait(37) == 0 and seen["timeout"] == 37
+    assert cl.wait(37) == (0, None) and seen["timeout"] == 37
 
 
 def test_a_stop_raised_during_the_wait_is_reported_as_stop(mind, capsys, monkeypatch):
     def fake_wait(seconds):
         (mind["agent"] / "session" / "stop-requested").write_text("1", encoding="utf-8")
-        return 0
+        return (0, None)
 
     monkeypatch.setattr(cl, "wait", fake_wait)
     assert _decide(capsys, peek=False) == (0, {"next": "stop"})
@@ -720,14 +737,14 @@ def test_a_stop_raised_during_the_wait_is_reported_as_stop(mind, capsys, monkeyp
 def test_after_a_quiet_wait_it_decides_again_in_the_same_call(mind, capsys, monkeypatch):
     clock = iter([NOW, NOW, NOW + timedelta(minutes=10)])
     monkeypatch.setattr(cl, "_now", lambda: next(clock))
-    monkeypatch.setattr(cl, "wait", lambda s: 0)
+    monkeypatch.setattr(cl, "wait", lambda s: (0, None))
     _queue(mind["world"] / "aspirations.jsonl", [_goal(deferred_until="2026-11-14T12:05:00")])
     rc, doc = _decide(capsys, peek=False)
     assert rc == 0 and doc["next"] == "goal" and doc["goal"]["id"] == "g-001-01"
 
 
 def test_a_quiet_wait_with_still_nothing_due_says_wait(mind, capsys, monkeypatch):
-    monkeypatch.setattr(cl, "wait", lambda s: 0)
+    monkeypatch.setattr(cl, "wait", lambda s: (0, None))
     assert _decide(capsys, peek=False) == (0, {"next": "wait", "until": None, "held": {}})
 
 
@@ -742,7 +759,7 @@ def test_the_wait_line_after_the_wait_names_what_is_held_then(mind, capsys, monk
     def fake_wait(seconds):
         path.write_text("", encoding="utf-8")
         _queue(path, before + [_goal("g-001-03", blocked_by="g-001-02")])
-        return 0
+        return (0, None)
 
     monkeypatch.setattr(cl, "wait", fake_wait)
     assert _decide(capsys, peek=False) == (0, {"next": "wait", "until": "2026-11-14T12:20:00",
@@ -841,7 +858,7 @@ def test_a_failure_after_the_wait_is_an_error_decision_after_the_pause(mind, cap
         return got
 
     monkeypatch.setattr(cl, "load_goals", load)
-    monkeypatch.setattr(cl, "wait", lambda s: 0)
+    monkeypatch.setattr(cl, "wait", lambda s: (0, None))
     assert _decide(capsys, peek=False) == (
         1, {"next": "error", "error": "ValueError: the world queue's directory is not resolved"})
     assert slept == [cl.ERROR_WAIT_S]
@@ -861,7 +878,7 @@ def test_a_failure_reading_a_signal_or_starting_the_sleep_is_an_error_decision(m
 
 
 def test_a_failed_sleep_script_pauses_then_reports_error(mind, capsys, monkeypatch, slept):
-    monkeypatch.setattr(cl, "wait", lambda s: 127)
+    monkeypatch.setattr(cl, "wait", lambda s: (127, None))
     assert _decide(capsys, peek=False) == (1, {"next": "error", "error": "interruptible-sleep.sh exited 127"})
     assert slept == [cl.ERROR_WAIT_S]
 
@@ -907,7 +924,7 @@ def test_a_goal_that_comes_due_during_the_wait_is_checked_too(mind, capsys, monk
     """The second place a goal is offered is after the wait: the daemon can go down while the call sleeps."""
     clock = iter([NOW, NOW, NOW + timedelta(minutes=10)])
     monkeypatch.setattr(cl, "_now", lambda: next(clock))
-    monkeypatch.setattr(cl, "wait", lambda s: 0)
+    monkeypatch.setattr(cl, "wait", lambda s: (0, None))
     monkeypatch.setattr(cl, "_daemon_problem", lambda: DAEMON_DOWN)
     _queue(mind["world"] / "aspirations.jsonl", [_goal(deferred_until="2026-11-14T12:05:00")])
     assert _decide(capsys, peek=False) == (1, {"next": "error", "error": DAEMON_DOWN})
@@ -922,7 +939,7 @@ def test_the_daemon_is_asked_only_when_a_goal_is_about_to_be_offered(mind, capsy
     assert _decide(capsys) == (0, {"next": "stop"})
     stop.unlink()
     assert _decide(capsys)[1]["next"] == "wait"
-    monkeypatch.setattr(cl, "wait", lambda s: 2)
+    monkeypatch.setattr(cl, "wait", lambda s: (2, None))
     assert _decide(capsys, peek=False) == (0, {"next": "woke"})
 
 
@@ -1173,6 +1190,23 @@ def test_first_context_leaves_out_a_goal_its_blocked_by_holds(mind, capsys):
     cl.first_context()
     out = capsys.readouterr().out
     assert "- g-001-02 [MEDIUM] Go first " in out and "g-001-01" not in out
+
+
+def test_the_first_context_puts_the_aspire_before_any_listed_goals_skill(mind, capsys):
+    """: the due-first goal names a skill, and the first context still says the aspire comes
+    first — a listed goal's skill runs only in the loop, after the first aspire is recorded. On cycle #338
+    a Mind ran its due-first goal's read-your-body-log skill before its first aspire and the GOALS leg
+    went red; the printed context must not invite that order."""
+    _write_profile(mind, "loop_profile: game-character\n")
+    _queue(mind["world"] / "aspirations.jsonl",
+           [_goal("g-200-01", priority="HIGH", recurring=True, interval_hours=10 / 60,
+                  skill="read-your-body-log")])
+    out = _first(capsys)
+    assert "- g-200-01 [HIGH] " in out and "skill read-your-body-log" in out  # the goal is still listed
+    assert "send ONE aspire and record it before any listed goal's skill" in out  # the ordering is the header's
+    assert out.index("send ONE aspire and record it before any listed goal's skill") < \
+        out.index("YOUR GOALS (due first at the top):")  # the ordering sits above the list it governs
+    assert len(out.encode("utf-8")) < 4096
 
 
 def test_a_goal_another_agent_holds_for_good_is_never_picked_or_shown(mind, capsys):
@@ -1814,24 +1848,17 @@ def test_a_compaction_sends_a_game_character_back_to_its_own_loop(repo):
 
 # --- the /start hand-off and the skill -------------------------------------------------------------
 
-def test_start_hands_a_game_character_to_character_loop_after_the_stop_branch():
+def test_start_makes_its_hand_off_one_short_call_to_the_script_that_chooses():
+    """The choice itself (a pending stop, this loop, or boot) is test_start_handoff.py's."""
     text = (REPO / ".claude" / "skills" / "start" / "SKILL.md").read_text(encoding="utf-8")
     lines = text.splitlines()
-    at = next(n for n, ln in enumerate(lines) if "STOP PENDING" in ln and "RUNNING (autonomous)" in ln)
-    marker = lines[at]
+    (at,) = [n for n, ln in enumerate(lines) if "start-handoff.sh" in ln]
+    # A choice the model has to copy is one it can cut short: two of nine recorded starts ran only its last branch.
+    assert lines[at].strip() == "`bash core/scripts/start-handoff.sh --agent <agent-name>`"
+    assert "/start COMPLETE" not in text and "loop-profile-get.sh" not in text
     # init-mind.sh runs for minutes inside this one call, and zakcode's default timeout is 120 s.
     assert "with a 600000 ms timeout" in lines[at - 1]
-    stop, character, boot = (marker.index(s) for s in (
-        "session-signal-exists.sh stop-requested",
-        '[ "$(MIND_AGENT=<agent-name> bash core/scripts/loop-profile-get.sh)" = game-character ]',
-        "invoke Skill(boot) NOW"))
-    assert stop < character < boot
-    branch = marker[character:boot]
-    # init-mind.sh rewrites profile.yaml on a first boot, so the selector is read again after it.
-    init = branch.index("init-mind.sh <agent-name>")
-    reread = branch.index('[ "$(MIND_AGENT=<agent-name> bash core/scripts/loop-profile-get.sh)" = game-character ]', init)
-    assert init < reread < branch.index("session-persona-set.sh true")
-    assert "invoke Skill(character-loop) NOW, not Skill(boot)" in branch
+    assert "Invoke the Skill the marker names" in lines[at + 1]
     assert len(text.encode("utf-8")) <= 65536, "start/SKILL.md must fit one skill injection"
 
 
@@ -1857,7 +1884,9 @@ def test_the_skill_names_its_scripts_and_has_a_return_protocol():
     # that lineage and the wake-skip sentence (~0.1 KB, the skill at 7836 bytes) were joined, with the skill at 8113 bytes;
     # 8448 from  (findings M4 and M11), which added the refused state and what a learn's detail allows and took
     # out the claim that a later reaction replaces a kept one (~0.1 KB net: the skill at 8169 bytes before it, 8284 after)
-    assert len(text.encode("utf-8")) < 8448, "the skill is re-delivered whole at every refused turn end"
+    # 8704 from , which added the first-aspire-before-any-listed-goal's-skill ordering to Iteration 1
+    # (~0.1 KB: the skill at 8456 bytes after it)
+    assert len(text.encode("utf-8")) < 8704, "the skill is re-delivered whole at every refused turn end"
 
 
 def test_the_skill_has_an_idle_row_that_cancels_the_wakeup_and_ends_the_turn():
@@ -2306,7 +2335,7 @@ def test_the_wait_line_names_the_aspire_that_waits_for_proof(mind, capsys, monke
     assert (rc, doc) == (0, {"next": "wait", "seconds": 500, "until": "2026-11-14T12:25:00", "held": {},
                              "sent": sent})
     # without --peek the line comes from the pick after the wait, and says the same while the aspire waits
-    monkeypatch.setattr(cl, "wait", lambda s: 0)
+    monkeypatch.setattr(cl, "wait", lambda s: (0, None))
     assert _decide(capsys, peek=False) == (0, {"next": "wait", "until": "2026-11-14T12:25:00", "held": {},
                                                "sent": sent})
 
@@ -2996,7 +3025,7 @@ def test_the_line_is_asked_for_only_while_the_daemon_answers_and_is_not_spent_wh
     def broken():
         raise OSError("no such script")
 
-    monkeypatch.setattr(cl, "wait", lambda seconds: 0)
+    monkeypatch.setattr(cl, "wait", lambda seconds: (0, None))
     for daemon, said in ((lambda: DAEMON_DOWN, DAEMON_DOWN), (broken, "OSError: no such script")):
         monkeypatch.setattr(cl, "_daemon_problem", daemon)
         for peek in (False, True):
@@ -3116,7 +3145,9 @@ def test_a_kept_line_goes_to_the_reasoning_bank_and_the_journal_then_one_diary_l
         # set, to none: left out, the daemon fills them from the goal the agent last had in flight
         "source_goal": None, "origin_goal_id": None,
         # the line's own provenance (): --not-an-act, so not-act and measured by no entry
-        "kept_provenance": "not-act", "measured_by": None}
+        "kept_provenance": "not-act", "measured_by": None,
+        # the mark the knowledge bundle publishes it by (): the line is in the Mind's own words
+        "source": "autonomous-research"}
     assert (journal.name, journal.text) == (JOURNAL, None)
     assert journal.args == ["--goal", "kept-line", "--outcome-class", "deep", "--summary", LINE, "--session", "1"]
     assert (diary_call.name, diary_call.args) == (DIARY, ["append"])
@@ -3195,6 +3226,58 @@ def test_a_citation_that_is_not_a_goal_entry_of_the_minds_own_keeps_nothing(mind
     assert cl.learn(LINE, body_entry="rowan-1.a:7") == cl.RC_NO_PROOF
     assert why in _row(capsys)["detail"]
     assert keep.seen == []
+
+
+# the knowledge bundle publishes a kept line (): the projection shows a lesson outside the tree's domain
+# categories only when the record carries the resident's own provenance mark, and a kept line carried none, so ten
+# kept lines over three runs showed as no lesson at all. Only a line in the Mind's own words carries the mark.
+
+def test_the_mark_a_kept_line_carries_is_the_one_the_projection_publishes_by():
+    import knowledge_projection
+    assert cl.LEARN_SOURCE == knowledge_projection.RESIDENT_SOURCE
+
+
+def _published(kept):
+    """What the projection makes of one kept record as the bank holds it: the lesson counts the exporter writes as
+    its exposure gap, and the titles of the bundle's lessons."""
+    import knowledge_projection as kp
+    record = dict(kept, id="rb-7", status="active")
+    counts = kp.exposure_counts(tree_nodes=[], hypotheses=[], guardrails=[], reasoning=[record])["lessons"]
+    bundle = kp.project(tree_nodes=[], reasoning=[record], guardrails=[], hypotheses=[], redactor=kp.Redactor())
+    return counts, [lesson["title"] for lesson in bundle.lessons]
+
+
+@pytest.mark.parametrize("how", ["not an act", "an act", "an act with a reaction"])
+def test_a_line_in_the_minds_own_words_is_published_in_the_knowledge_bundle(mind, keep, monkeypatch, how):
+    _entry_read(monkeypatch, ENTRY)
+    if how == "not an act":
+        assert cl.learn(LINE, not_an_act=True) == 0
+    else:
+        assert cl.learn(LINE, body_entry="rowan-1.a:7", reaction=REACT if how.endswith("reaction") else None) == 0
+    kept = json.loads(keep.seen[0].text)
+    assert kept["source"] == cl.LEARN_SOURCE and cl.LEARN_WITHHELD_FIELD not in kept
+    assert _published(kept) == ({"present": 1, "exported": 1}, [kept["title"]])
+
+
+@pytest.mark.parametrize("line, why", [
+    ('the miller said "come back at dawn"', "quoted"),
+    ("Bob told me the mill opens at dawn", "player-speech"),
+    ("a whispered tip sent me to the mill", "whispered"),
+], ids=["quotes someone", "reports a named person's words", "names a whisper"])
+def test_a_line_not_in_the_minds_own_words_is_kept_but_left_out_of_the_bundle(mind, keep, capsys, line, why):
+    assert cl.learn(line, not_an_act=True) == 0
+    assert _row(capsys)["recorded"] == "learn"  # kept, in both stores, for the Mind's own recall
+    kept = json.loads(keep.seen[0].text)
+    assert "source" not in kept and kept[cl.LEARN_WITHHELD_FIELD] == why
+    assert _published(kept) == ({"present": 1, "exported": 0}, [])
+
+
+def test_the_mark_does_not_override_the_projections_own_cut_of_a_line_that_names_a_goal_id(mind, keep):
+    assert cl.learn("the mill opens once g-12-3 is done", not_an_act=True) == 0
+    kept = json.loads(keep.seen[0].text)
+    assert kept["source"] == cl.LEARN_SOURCE  # in the Mind's own words, so marked
+    counts, lessons = _published(kept)
+    assert lessons == [] and counts["exported"] == 0  # and still never published
 
 
 def test_a_malformed_citation_keeps_nothing(mind, keep, capsys):
@@ -3373,6 +3456,216 @@ def test_a_line_that_names_a_whisper_is_refused_even_with_a_reaction(mind, keep,
     detail = _row(capsys)["detail"]
     assert "whisper" in detail and "own words" in detail
     assert keep.seen == []
+
+
+# --- the reaction-pairing trigger (): the keep is offered when a reaction arrives, not only on the clock ---
+# The clock asked for a line on LEARN_FIRST_MINUTES / LEARN_EVERY_MINUTES, and a reaction could arrive 11 minutes
+# after the act it was a reaction to (,  d8-attempt1: the keep ran at 06:10Z on the acts of
+# 05:58Z). The loop now also offers the keep when a reaction arrives with the wake, and the row carries the
+# reaction's envelope id beside `since`, so the Mind's own record then cites the act's body-log entry and the id
+# together (learn() refuses reaction-without-entry, so the pairing cannot be broken from the record side).
+
+
+def _derive_id(envelope):
+    """The id the inbox derives for an envelope: a producer-supplied envelopeId wins, else the prefix + a hash of
+    the envelope's content (the same way _reaction_envelope_id() reads it)."""
+    supplied = envelope.get("envelopeId")
+    if isinstance(supplied, str) and supplied.strip():
+        return supplied.strip()
+    canonical = json.dumps(envelope, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return cl.ENVELOPE_ID_PREFIX + hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:12]
+
+
+def test_a_reaction_arriving_offers_the_keep_at_once_beyond_the_clock(mind, capsys):
+    """A reaction to an act arrives (the staged envelope carries its id) and the keep is offered now, not at the
+    clock's next due: five minutes into the run, minutes short of LEARN_FIRST_MINUTES, the row goes out with the
+    reaction's id beside `since`."""
+    _began(mind, minutes=5)
+    _did(mind, 4)  # the Mind acted: there is something to pair
+    _deliver(mind, envelopeId=REACT)
+    assert _decide(capsys, peek=False) == (0, {"next": "learn", "since": "2026-11-14T11:55:00", "reaction": REACT})
+    assert _asked(mind) == {"run": "2026-11-14T11:55:00", "reaction_at": "2026-11-14T12:00:00",
+                            "reaction_seen": REACT}
+
+
+def test_the_reaction_offer_carries_the_reaction_id_beside_since(mind, capsys):
+    """The pairing row carries the reaction's envelope id beside `since`: that is the id learn() will keep beside
+    the act's body-log entry. Five minutes in — before the clock's first ask — the offer is the reaction's alone."""
+    _began(mind, minutes=5)
+    _did(mind, 4)
+    _deliver(mind, envelopeId=REACT)
+    assert _decide(capsys, peek=False) == (0, {"next": "learn", "since": "2026-11-14T11:55:00", "reaction": REACT})
+
+
+def test_the_clock_offer_without_a_reaction_is_unchanged(mind, capsys, monkeypatch):
+    """reaction=None keeps the clock's behavior byte for byte: no `reaction` key, and a call before the clock's due
+    offers nothing (the first-ask gate still holds)."""
+    _began(mind, minutes=10)
+    _did(mind, 4)
+    assert _decide(capsys, peek=False) == (0, {"next": "learn", "since": "2026-11-14T11:50:00"})
+    _began(mind, minutes=5)
+    _did(mind, 4)
+    monkeypatch.setattr(cl, "wait", lambda s: (0, None))  # nothing due and no reaction: the call waits, then goes on
+    assert _decide(capsys, peek=False)[1]["next"] == "wait"  # five seconds in: no ask yet, no reaction
+
+
+def test_the_reaction_offer_respects_a_daemon_that_does_not_answer(mind, capsys, monkeypatch, slept):
+    """A reaction does not change the keep's premise: with the daemon down the row is not spent and the call goes
+    on as if nothing were due."""
+    _began(mind, minutes=30)
+    _did(mind, 4)
+    _deliver(mind, envelopeId=REACT)
+    monkeypatch.setattr(cl, "wait", lambda s: (0, None))
+    monkeypatch.setattr(cl, "_daemon_problem", lambda: DAEMON_DOWN)
+    assert _decide(capsys, peek=False)[1]["next"] == "wait"
+    assert _asked(mind) is None
+    monkeypatch.setattr(cl, "_daemon_problem", lambda: None)
+    assert _decide(capsys, peek=False)[1]["next"] == "learn"  # the frame is still staged: one arrival, one offer
+
+
+def test_a_reaction_with_nothing_since_the_last_ask_offers_nothing(mind, capsys, monkeypatch):
+    """The keep needs an act to pair with a reaction. A Mind that did nothing since the last ask has nothing: the
+    reaction is not offered, however it arrived."""
+    _began(mind, minutes=30)
+    _deliver(mind, envelopeId=REACT)
+    monkeypatch.setattr(cl, "wait", lambda s: (0, None))
+    assert _decide(capsys, peek=False)[1]["next"] == "wait"
+    _did(mind, 4)
+    assert _decide(capsys, peek=False)[1]["next"] == "learn"
+
+
+def test_a_reaction_offer_leaves_the_clock_alone(mind, capsys, monkeypatch):
+    """The reaction offer does not spend the clock's `offered_at` (): the timed offer comes due on its own
+    schedule. The reaction is still one offer (`reaction_seen`), stamped `reaction_at`."""
+    _began(mind, minutes=5)
+    _did(mind, 4)
+    frame = _deliver(mind, envelopeId=REACT)
+    assert _decide(capsys, peek=False)[1]["next"] == "learn"
+    assert _asked(mind) == {"run": "2026-11-14T11:55:00", "reaction_at": "2026-11-14T12:00:00",
+                            "reaction_seen": REACT}
+    frame.unlink()  # the harness hands the frame to the model and removes it
+    monkeypatch.setattr(cl, "_now", lambda: NOW + timedelta(minutes=5))  # 12:05, ten minutes into the run
+    assert _decide(capsys, peek=False) == (0, {"next": "learn", "since": "2026-11-14T11:55:00"})
+    assert _asked(mind)["offered_at"] == "2026-11-14T12:05:00"
+
+
+def test_the_timed_offer_still_comes_due_while_reactions_keep_arriving(mind, capsys, monkeypatch):
+    """: a setup run handed out 11 keep offers, every one with a reaction and its frame, and kept nothing;
+    each had moved the clock, so the timed offer never came. With a new reaction on most calls, the timed offer
+    still comes at its time, on the first call whose staged frame is not a new reaction."""
+    _began(mind, minutes=5)
+    monkeypatch.setattr(cl, "wait", lambda s: (0, None))
+
+    def call(minute, reaction=None):
+        monkeypatch.setattr(cl, "_now", lambda: NOW + timedelta(minutes=minute))
+        _did(mind, 1 - minute)  # the Mind acted a minute before this call
+        frame = None if reaction is None else _deliver(mind, envelopeId=reaction)
+        row = _decide(capsys, peek=False)[1]
+        if frame is not None:
+            frame.unlink()  # the harness hands the frame to the model with this call's result
+        return row
+
+    assert call(0, "env-0a1")["reaction"] == "env-0a1"
+    assert call(3, "env-0a2")["reaction"] == "env-0a2"
+    # the clock is due from 12:05: a new reaction still takes the row first, and leaves the clock alone
+    assert call(6, "env-0a3")["reaction"] == "env-0a3"
+    assert call(12, "env-0a4")["reaction"] == "env-0a4"
+    assert call(13) == {"next": "learn", "since": "2026-11-14T11:55:00"}
+    assert call(20, "env-0a5")["reaction"] == "env-0a5"
+    assert call(32)["next"] == "wait"
+    assert call(33) == {"next": "learn", "since": "2026-11-14T12:13:00"}
+
+
+def test_a_second_reaction_needs_something_done_since_the_last_ask(mind, capsys, monkeypatch):
+    """Leaving the clock alone does not loosen the reaction offer: a new reaction with nothing done since the last
+    ask of either kind is not offered."""
+    _began(mind, minutes=5)
+    _did(mind, 4)
+    first = _deliver(mind, envelopeId=REACT)
+    assert _decide(capsys, peek=False)[1]["next"] == "learn"
+    first.unlink()
+    _deliver(mind, envelopeId="env-7c1d2e")
+    monkeypatch.setattr(cl, "wait", lambda s: (0, None))
+    monkeypatch.setattr(cl, "_now", lambda: NOW + timedelta(minutes=2))
+    assert _decide(capsys, peek=False)[1]["next"] == "wait"
+    _did(mind, -1)  # 12:01, after the last ask
+    assert _decide(capsys, peek=False)[1]["reaction"] == "env-7c1d2e"
+
+
+def test_a_moved_run_start_keeps_the_last_reaction_ask(mind, capsys, monkeypatch):
+    """A rewrite of agent-state moves the run start; what the Mind did before the last reaction ask is not new again."""
+    (mind["agent"] / "session" / cl.LEARN_STATE).write_text(json.dumps(
+        {"run": "2026-11-14T08:00:00", "reaction_at": "2026-11-14T11:59:00"}), encoding="utf-8")
+    _began(mind, minutes=5)
+    _did(mind, 4)  # 11:56: before that ask
+    _deliver(mind, envelopeId=REACT)
+    monkeypatch.setattr(cl, "wait", lambda s: (0, None))
+    assert _decide(capsys, peek=False)[1]["next"] == "wait"
+    _did(mind, 0.5)  # 11:59:30: after it
+    assert _decide(capsys, peek=False)[1]["reaction"] == REACT
+
+
+def test_the_derived_reaction_id_is_the_token_the_vessel_prints(mind, capsys):
+    """Without a producer-supplied envelopeId the id is derived the way the inbox derives it, so it is the token
+    learn() accepts and the one the vessel prints on the frame's second line."""
+    _began(mind, minutes=5)
+    _did(mind, 4)
+    envelope = {"envelopeVersion": cl.DELIVERED_ENVELOPE_VERSION, "frame": "[perception - from your vessel]",
+                "observation": {"changesPerception": {"mill": "the door opened on the third knock"}},
+                "droppedSlices": [], "kind": "change"}
+    (mind["root"] / ".observation").write_text(json.dumps(envelope), encoding="utf-8")
+    assert _decide(capsys, peek=False)[1]["reaction"] == _derive_id(envelope)
+    assert _derive_id(envelope).startswith("env-")
+
+
+@pytest.mark.parametrize("envelope", [
+    {"envelopeVersion": cl.DELIVERED_ENVELOPE_VERSION, "frame": "[perception - from your vessel]",
+     "observation": {}, "droppedSlices": [], "kind": "change", "envelopeId": "the member said it again"},
+    {"envelopeVersion": cl.DELIVERED_ENVELOPE_VERSION, "frame": "[perception - from your vessel]",
+     "observation": {}, "droppedSlices": [], "kind": "change", "envelopeId": "x" * 129},
+], ids=["words, not an id", "129 long"])
+def test_a_reaction_id_that_is_not_a_token_leaves_the_wake_row_alone(mind, capsys, monkeypatch, envelope):
+    """An id the reaction rule refuses is no reaction: the wake row goes out as before, and the keep is not offered
+    (the row carries no `reaction` and the loop waits, having offered nothing). Five minutes in, past the wake the
+    clock would have offered: the bad frame leaves the offer untouched, as it did before the pairing."""
+    _began(mind, minutes=5)
+    _did(mind, 4)
+    (mind["root"] / ".observation").write_text(json.dumps(envelope), encoding="utf-8")
+    monkeypatch.setattr(cl.subprocess, "run", lambda argv, env=None, **kw: subprocess.CompletedProcess(argv, 2))
+    assert _decide(capsys, peek=False) == (0, {"next": "woke"})
+    assert _asked(mind) is None
+
+
+def test_the_park_wake_offers_the_keep_when_a_reaction_arrives(mind, capsys, monkeypatch):
+    """The park's wait is a wake too (a dead body's Mind wakes on a respawn or a member's line): with a reaction
+    staged, the keep is offered at the park's rc==2 site instead of the bare woke row."""
+    _began(mind, minutes=90)  # the body went down before the park's clock, so _parked is reached
+    _did(mind, 4)
+    _deliver(mind, envelopeId=REACT)
+    monkeypatch.setattr(cl, "_body_down_read", lambda: NOW - timedelta(minutes=60))
+    monkeypatch.setattr(cl.subprocess, "run", lambda argv, env=None, **kw: subprocess.CompletedProcess(argv, 2))
+    assert _decide(capsys, peek=False) == (0, {"next": "learn", "since": "2026-11-14T10:30:00", "reaction": REACT})
+
+
+def test_the_park_wake_without_a_reaction_keeps_the_wake_row(mind, capsys, monkeypatch):
+    """No reaction staged: the park's rc==2 site answers the woke row as before (the pairing changes nothing here)."""
+    _began(mind, minutes=90)
+    _did(mind, 4)
+    monkeypatch.setattr(cl, "_body_down_read", lambda: NOW - timedelta(minutes=60))
+    monkeypatch.setattr(cl.subprocess, "run", lambda argv, env=None, **kw: subprocess.CompletedProcess(argv, 2))
+    assert _decide(capsys, peek=False) == (0, {"next": "woke"})
+
+
+def test_the_reaction_pairing_never_repeats_before_the_clock_is_due(mind, capsys, monkeypatch):
+    """The reaction offer is one offer: after it, the reaction the frame still holds is not offered again, and a
+    call within LEARN_EVERY_MINUTES of the stamp offers nothing on the clock either."""
+    _began(mind, minutes=30)
+    _did(mind, 4)
+    _deliver(mind, envelopeId=REACT)
+    assert _decide(capsys, peek=False)[1]["next"] == "learn"
+    monkeypatch.setattr(cl, "wait", lambda s: (0, None))
+    monkeypatch.setattr(cl, "_now", lambda: NOW + timedelta(minutes=1))
+    assert _decide(capsys, peek=False)[1]["next"] == "wait"  # 12:01: reaction_seen stands, clock not due
 
 
 @pytest.mark.parametrize("line", [
@@ -4889,7 +5182,7 @@ def test_a_consolidate_row_takes_a_turn_and_the_rows_after_it_name_it(mind, poin
 
 
 def test_a_wait_row_takes_no_turn_and_writes_no_row(mind, point, capsys, monkeypatch):
-    monkeypatch.setattr(cl, "wait", lambda seconds: 0)
+    monkeypatch.setattr(cl, "wait", lambda seconds: (0, None))
     rc, doc = _decide(capsys, peek=False)
     assert doc["next"] == "wait" and _turns(mind) is None and point == []
 
@@ -5436,7 +5729,7 @@ def test_recall_calls_kept_at_the_same_moment_by_several_processes_are_all_kept_
     go.write_text("", encoding="utf-8")
     errors = [proc.communicate(timeout=120)[1] for proc in procs]
     assert [proc.returncode for proc in procs] == [0] * writers, errors
-    assert not "".join(errors), errors  # no call was said lost
+    assert "this recall call was not kept" not in "".join(errors), errors  # _paths may warn that no conf names the agent
     state = json.loads((agent / "session" / cl.RECALL_CALLS_STATE).read_text(encoding="utf-8"))
     assert sorted(c["query"] for c in state["calls"]) == sorted(f"w{w}-{i}" for w in range(writers) for i in range(each))
     for w in range(writers):  # each writer's calls stay in the order it made them
@@ -5977,7 +6270,7 @@ def test_a_body_whose_unit_was_removed_is_parked_from_its_end(mind, vessel, caps
 def test_once_the_ended_log_is_gone_the_saved_moment_keeps_it_parked(mind, vessel, capsys, monkeypatch):
     """The route answers 404 no_body 120 s after `end`: the last read's moment stands."""
     _queue(mind["world"] / "aspirations.jsonl", [_goal()])
-    monkeypatch.setattr(cl, "wait", lambda seconds: 0)
+    monkeypatch.setattr(cl, "wait", lambda seconds: (0, None))
     vessel.pages = [(_filtered_answer([END]), 0)]
     assert _decide(capsys, peek=False)[1] == {"next": "wait", "until": None, "held": {},
                                               "parked": "2026-11-14T11:56:00"}
@@ -5998,7 +6291,7 @@ def test_another_runs_saved_death_does_not_park_a_new_run(mind, vessel, capsys, 
     """Review of PR 65: a run parked on a dead body is stopped; the next run starts before its new body attaches and
     reads no_body. The old run's moment is not this run's, so the new run is not parked for it."""
     _queue(mind["world"] / "aspirations.jsonl", [_goal()])
-    monkeypatch.setattr(cl, "wait", lambda seconds: 0)
+    monkeypatch.setattr(cl, "wait", lambda seconds: (0, None))
     vessel.pages = [(_filtered_answer([END]), 0)]
     assert "parked" in _decide(capsys, peek=False)[1]
     _began(mind, minutes=-60)  # /start rewrites agent-state: a new run
@@ -6019,7 +6312,7 @@ def test_one_unreadable_read_while_parked_lets_the_mind_run(mind, vessel, capsys
     """Fail-open by design (rationale: "Why a Mind parks while its body is dead"): a read that fails is not a dead
     body, so that call hands out goals; the engine's pause is the backstop."""
     _queue(mind["world"] / "aspirations.jsonl", [_goal()])
-    monkeypatch.setattr(cl, "wait", lambda seconds: 0)
+    monkeypatch.setattr(cl, "wait", lambda seconds: (0, None))
     vessel.pages = [(_filtered_answer([DOWN]), 0)]
     assert "parked" in _decide(capsys, peek=False)[1]
     vessel.pages, vessel.seen = [("ERROR: log: no answer from the env server (curl rc 7)\n", 2)], []
@@ -6028,7 +6321,7 @@ def test_one_unreadable_read_while_parked_lets_the_mind_run(mind, vessel, capsys
 
 def test_a_new_body_clears_the_saved_death(mind, vessel, capsys, monkeypatch):
     _queue(mind["world"] / "aspirations.jsonl", [_goal()])
-    monkeypatch.setattr(cl, "wait", lambda seconds: 0)
+    monkeypatch.setattr(cl, "wait", lambda seconds: (0, None))
     vessel.pages = [(_filtered_answer([DOWN]), 0)]
     assert "parked" in _decide(capsys, peek=False)[1]
     vessel.pages, vessel.seen = [(_filtered_answer([], log_id="rowan-2.b"), 0)], []
@@ -6069,7 +6362,7 @@ def test_a_parked_mind_is_asked_for_no_line_to_keep(mind, vessel, capsys, monkey
     _began(mind, minutes=30)
     _did(mind, 4)
     vessel.pages = [(_filtered_answer([DOWN]), 0)]
-    monkeypatch.setattr(cl, "wait", lambda seconds: 0)
+    monkeypatch.setattr(cl, "wait", lambda seconds: (0, None))
     assert "parked" in _decide(capsys, peek=False)[1]
     assert not (mind["agent"] / "session" / cl.LEARN_STATE).exists()
 
@@ -6078,7 +6371,7 @@ def test_a_wake_while_parked_is_handed_over_so_a_respawn_is_answered(mind, vesse
     _queue(mind["world"] / "aspirations.jsonl", [_goal()])
     vessel.pages = [(_filtered_answer([DOWN]), 0)]
     waited = []
-    monkeypatch.setattr(cl, "wait", lambda seconds: waited.append(seconds) or 2)
+    monkeypatch.setattr(cl, "wait", lambda seconds: (waited.append(seconds) or 2, None))
     monkeypatch.setattr(cl, "_recall_point", lambda goal=None: ([], {}))
     assert _decide(capsys, peek=False)[1] == {"next": "woke"}
     assert waited == [cl.MAX_WAIT_S]
@@ -6093,7 +6386,7 @@ def test_a_stop_or_idle_during_the_parked_wait_is_answered(mind, vessel, capsys,
             (mind["agent"] / "session" / "stop-loop").write_text("1", encoding="utf-8")
         else:
             _state(mind, "IDLE\n")
-        return 0
+        return (0, None)
 
     monkeypatch.setattr(cl, "wait", fake_wait)
     assert _decide(capsys, peek=False)[1] == {"next": after}
@@ -6194,3 +6487,350 @@ def test_a_recall_call_made_before_agent_state_is_rewritten_is_counted_as_lost(m
     rows = _points(point)
     assert len(rows) == 2 and rows[1]["run"] != rows[0]["run"]
     assert rows[1].get("calls_lost_n", 0) == 1  # the fix counts the orphaned call in a new field
+
+
+# --- a goal keeps its phrase across bodies (the owner's approval 2026-12-19; rationale: "Why a goal keeps its phrase")
+# The engine files every Mind aspire under one key and tells Mind goals apart only by the phrase sent, so the phrase
+# of a goal's last send is offered on its row whatever became of that send, a death and a new body included.
+
+@pytest.mark.parametrize("goal", [
+    _goal(body_aspire=SENT),  # unproven: the body died before its proof
+    _goal(body_aspire=SENT, deferred_until="2026-11-14T12:25:00"),  # recorded failed when the body went down
+    _goal(body_aspire=SENT, recurring=True, interval_hours=1, lastAchievedAt="2026-11-14T11:58:30"),  # proven
+    _goal(body_aspire=dict(SENT, lapsed_at="2026-11-14T12:30:00"), recurring=True, interval_hours=1,
+          lastAchievedAt="2026-11-14T07:00:00"),  # lapsed
+], ids=["unproven", "failed", "proven", "lapsed"])
+def test_the_goal_row_offers_the_last_phrase_whatever_became_of_its_send(goal):
+    view = cl.goal_view("world", goal)
+    assert view["aspire_phrase"] == "walk to the river"
+    # `sent` still says only whether that send waits for its proof
+    assert ("sent" in view) == (cl._unproven_send(goal) is not None)
+
+
+@pytest.mark.parametrize("value", [None, "walk to the river", {"sent_at": "2026-11-14T11:55:00"},
+                                   {"phrase": "  ", "sent_at": "2026-11-14T11:55:00"}, {"phrase": 7}],
+                         ids=["none", "text", "no phrase", "a blank phrase", "a phrase not text"])
+def test_a_goal_never_sent_has_no_phrase_to_keep(value):
+    goal = _goal() if value is None else _goal(body_aspire=value)
+    assert "aspire_phrase" not in cl.goal_view("world", goal)
+    assert cl._kept_phrase(goal) is None
+
+
+def test_a_goal_sent_in_one_body_is_offered_with_that_phrase_in_the_next(mind, body, capsys, monkeypatch):
+    """Body 1 sends the goal, the body dies before its proof and the Mind records it failed; neither record touches
+    the phrase. Body 2's first row for that goal, and its first context, offer the phrase body 1 sent."""
+    _queue(mind["world"] / "aspirations.jsonl", [_goal()])
+    assert cl.record("g-001-01", "sent", "walk  to the   river", source="world") == 0
+    stored = json.loads(body.seen[0].argv[6])
+    assert stored["phrase"] == "walk  to the   river"
+    capsys.readouterr()
+    body.seen.clear()
+    (mind["world"] / "aspirations.jsonl").unlink()  # the store as the sent write left it
+    _queue(mind["world"] / "aspirations.jsonl", [_goal(body_aspire=stored)])
+    monkeypatch.setattr(cl, "_now", lambda: datetime(2026, 11, 14, 12, 10, 0))
+    assert cl.record("g-001-01", "failed", "my body went down", source="world") == 0
+    assert [c.argv[5] for c in body.seen if c.name == "aspirations-update-goal.sh"] == ["deferred_until"]
+    capsys.readouterr()
+    # body 2, an hour on: the store holds what body 1's records wrote
+    (mind["world"] / "aspirations.jsonl").unlink()
+    _queue(mind["world"] / "aspirations.jsonl", [_goal(body_aspire=stored, deferred_until="2026-11-14T12:40:00")])
+    monkeypatch.setattr(cl, "_now", lambda: datetime(2026, 11, 14, 13, 10, 0))
+    body.answer = (_filtered_answer([]), 0)  # the new body is up
+    rc, row = _decide(capsys)
+    assert rc == 0 and row["next"] == "goal"
+    assert row["goal"]["aspire_phrase"] == "walk to the river"
+    assert cl.first_context() == 0
+    out = capsys.readouterr().out
+    assert '(once, source world, aspire as "walk to the river")' in out
+    assert "aspire as: the phrase your last aspire for that goal sent" in out
+
+
+def test_the_park_writes_no_goal_so_a_dead_bodys_phrase_stays(mind, vessel, capsys, monkeypatch):
+    """While the body is dead the park hands out nothing and runs no goal write: the phrase is there for the next
+    body."""
+    _queue(mind["world"] / "aspirations.jsonl", [_goal(body_aspire=SENT)])
+    before = (mind["world"] / "aspirations.jsonl").read_text(encoding="utf-8")
+    vessel.pages = [(_filtered_answer([DOWN]), 0)]
+    ran = []
+    real = cl._run
+    monkeypatch.setattr(cl, "_run", lambda argv, timeout, text=None, env=None, cwd=None:
+                        ran.append(Path(argv[1]).name) or real(argv, timeout, text=text, env=env, cwd=cwd))
+    monkeypatch.setattr(cl, "wait", lambda seconds: (0, None))
+    assert "parked" in _decide(capsys, peek=False)[1]
+    assert set(ran) <= {"body.sh", "execution-diary.sh"}
+    assert (mind["world"] / "aspirations.jsonl").read_text(encoding="utf-8") == before
+    assert cl.goal_view("world", cl.load_goals()[0][1])["aspire_phrase"] == "walk to the river"
+
+
+def test_a_goal_without_a_phrase_adds_no_line_to_the_first_context(mind, capsys):
+    _queue(mind["world"] / "aspirations.jsonl", [_goal()])
+    assert cl.first_context() == 0
+    out = capsys.readouterr().out
+    assert "aspire as" not in out
+
+
+# --- the first aspire is asked for until the body took one (). The rule is body_manners', shared with the one
+# loop and tested in test_body_manners.py; here is how this loop asks: the aspire row and the first context ---------
+
+@pytest.fixture
+def rowan(mind, tmp_path, monkeypatch):
+    """The Mind on one character's vessel: the instance folder is named <account>+<the character's key>, and the verb
+    beside the workspace keeps the record of the aspires it took. Its log holds no entry. The run began 3 minutes ago."""
+    base = tmp_path / "acct+rowan-1"
+    (base / "mind").mkdir(parents=True)
+    (base / "bin").mkdir()
+    for name, text in (("bin/body.sh", RECORDING_VERB), ("units.txt", UNITS), ("pid.txt", "boot-1:41")):
+        (base / name).write_text(text, encoding="utf-8")
+    monkeypatch.setattr(cl, "PROJECT_ROOT", base / "mind")
+    place = SimpleNamespace(base=base, log=_filtered_answer([]), queue=mind["world"] / "aspirations.jsonl")
+    monkeypatch.setattr(cl, "_run", lambda argv, timeout, text=None, env=None, cwd=None:
+                        (0, place.log if Path(argv[1]).name == "body.sh" else ""))
+    _began(mind, minutes=3)
+    return place
+
+
+def _asks(mind):
+    """How many asks for the run's first aspire are counted; None when nothing was written."""
+    path = mind["agent"] / "session" / body_manners.MANNERS_STATE
+    return json.loads(path.read_text(encoding="utf-8"))["first_asks"] if path.exists() else None
+
+
+def _gone(*_a, **_k):
+    raise OSError("the disk is gone")
+
+
+def test_a_first_aspire_the_body_never_took_is_asked_for_before_any_goal(mind, rowan, capsys, monkeypatch):
+    _queue(rowan.queue, [_goal()])
+    rc, row = _decide(capsys, peek=False)
+    assert rc == 0 and list(row) == ["next", "send", "keys", "goals", "do"] and row["next"] == "aspire"
+    assert row["send"] == 'bash ../bin/body.sh aspire "<key>" "<the goal phrase>"'
+    assert row["keys"] == "well-7 (The well old), lamp-2 (Lamp? rm -rf ?HOME), rowan-1 (Rowan)"
+    assert row["goals"] == ["- g-001-01 [MEDIUM] Check on my body (once, source world)"]
+    assert row["do"].startswith("Your body counts no aspire from you yet") and "with a key from `keys`" in row["do"]
+    assert "character-record.sh --source <its source> <goal-id> sent \"<the goal phrase>\"" in row["do"]
+    assert _turns(mind) is None  # the harness counts no turn for this row, so neither does the loop
+    # again at once, then on the schedule body_manners keeps: the goals go on in between
+    assert _decide(capsys, peek=False)[1]["next"] == "aspire" and _asks(mind) == 2
+    assert _decide(capsys, peek=False)[1]["next"] == "goal" and _asks(mind) == 2
+    monkeypatch.setattr(cl, "_now", lambda: NOW + timedelta(seconds=body_manners.FIRST_EVERY_S))
+    assert _decide(capsys, peek=False)[1]["next"] == "aspire" and _asks(mind) == 3
+
+
+def test_once_the_body_took_an_aspire_the_loop_goes_on_and_remembers_it(mind, rowan, capsys):
+    _queue(rowan.queue, [_goal()])
+    keep_aspire(rowan, now=NOW)
+    assert _decide(capsys, peek=False)[1]["next"] == "goal"
+    for name in ("aspire.last", "aspire.sent"):  # the Mind clears its aspire
+        (rowan.base / name).unlink()
+    assert _decide(capsys, peek=False)[1]["next"] == "goal"
+
+
+def test_a_peek_shows_the_aspire_row_and_writes_nothing(mind, rowan, capsys):
+    _queue(rowan.queue, [_goal()])
+    assert _decide(capsys)[1]["next"] == "aspire" and _asks(mind) is None
+    keep_aspire(rowan, now=NOW)
+    assert _decide(capsys)[1]["next"] == "goal" and _asks(mind) is None
+
+
+def test_a_waiting_aspire_the_body_never_took_is_sent_once_more_and_not_recorded_again(mind, rowan, capsys):
+    """One recorded run wrote `sent` for a goal and sent nothing: the hold then kept every goal back, and the run went on
+    with no aspire. The body keeps one aspire, so of two that wait it is the newest."""
+    _queue(rowan.queue, [_goal("g-001-02", body_aspire=SENT),
+                         _goal(body_aspire={"phrase": "light the lamp", "sent_at": "2026-11-14T11:50:00"})])
+    row = _decide(capsys, peek=False)[1]
+    assert list(row) == ["next", "send", "keys", "goal_id", "source", "do"]
+    assert (row["next"], row["goal_id"], row["source"]) == ("aspire", "g-001-02", "world")
+    assert row["send"] == "bash ../bin/body.sh aspire \"<key>\" 'walk to the river'"
+    assert "Send the one for g-001-02 once more" in row["do"] and "with a key from `keys`" in row["do"]
+    assert "so record nothing" in row["do"] and "character-record.sh" not in row["do"]
+    # kept by the body and refused on the way: the whole command is known, so there is no key to choose
+    keep_aspire(rowan, now=NOW, marked_after=None, goal="walk to the river")
+    row = _decide(capsys, peek=False)[1]
+    assert row["send"] == "bash ../bin/body.sh aspire well-7 'walk to the river'" and "keys" not in row
+    assert "once more: run `send` exactly as it is." in row["do"]
+    keep_aspire(rowan, now=NOW, goal="walk to the river")  # taken: only the wait is left
+    assert _decide(capsys)[1]["next"] == "wait"
+
+
+def test_an_urgent_survival_goal_due_now_goes_before_the_asking(mind, rowan, capsys):
+    wolf = _seeded("g-200-05", "survival", title="Get away from the wolf", created_at="2026-11-14T11:59:00")
+    _queue(rowan.queue, [_seeded("g-200-01", "world", body_aspire=SENT), wolf])
+    row = _decide(capsys, peek=False)[1]
+    assert (row["next"], row["goal"]["id"]) == ("goal", "g-200-05") and _asks(mind) is None
+    out = _first(capsys)
+    assert "g-200-05 (source world) is an urgent survival goal and goes through" in out
+    assert "once more" not in out and "Keys it lists" not in out and _asks(mind) is None
+
+
+@pytest.mark.parametrize("shape", ["no_body", "no_record"])
+def test_a_mind_whose_body_keeps_no_record_gets_no_aspire_row(mind, rowan, capsys, shape):
+    _queue(rowan.queue, [_goal()])
+    verb = rowan.base / "bin" / "body.sh"
+    if shape == "no_body":
+        verb.unlink()
+    else:  # it lists keys to aim at, so only the missing record keeps the row back
+        verb.write_text('#!/bin/bash\n[ "$1" = units ] && cat "$(dirname "$0")/../units.txt"\n', encoding="utf-8")
+    assert _decide(capsys, peek=False)[1]["next"] == "goal"
+
+
+def test_with_nothing_to_aim_at_no_row_is_handed_out_and_no_ask_counted(mind, rowan, capsys):
+    _queue(rowan.queue, [_goal()])
+    (rowan.base / "units.txt").write_text("u-3 | Room | Hall | (none)\n", encoding="utf-8")
+    assert cl.decide(False) == 0
+    out = capsys.readouterr()
+    assert json.loads(out.out)["next"] == "goal" and _asks(mind) is None
+    assert "counts no aspire yet, and its units list names nothing to aim at now" in out.err
+
+
+@pytest.mark.parametrize("name, stand_in, said", [
+    ("stamp_first", lambda *_a: False, ""),  # an ask that could not be counted is not made: it would come at every call
+    ("aspire_ask", _gone, "skipped asking for an aspire (OSError: the disk is gone)"),
+])
+def test_an_ask_that_fails_goes_on_to_the_goals(mind, rowan, capsys, monkeypatch, name, stand_in, said):
+    _queue(rowan.queue, [_goal()])
+    monkeypatch.setattr(body_manners, name, stand_in)
+    assert cl.decide(False) == 0
+    out = capsys.readouterr()
+    assert json.loads(out.out)["next"] == "goal" and said in out.err
+
+
+def test_the_ask_comes_after_the_park_and_before_the_line_to_keep(mind, rowan, capsys, monkeypatch):
+    monkeypatch.setattr(cl, "_ask_to_keep", lambda *_a: cl.emit({"next": "learn"}))
+    assert _decide(capsys)[1]["next"] == "aspire"
+    rowan.log = _filtered_answer([DOWN])  # a dead body takes no aspire
+    assert _decide(capsys)[1]["parked"] == "2026-11-14T11:55:00"
+    rowan.log = _filtered_answer([])
+    keep_aspire(rowan, now=NOW)
+    assert _decide(capsys)[1]["next"] == "learn"
+
+
+def test_the_first_context_names_the_keys_and_the_command_and_is_the_first_ask(mind, rowan, capsys):
+    _queue(rowan.queue, [_goal()])
+    out = _first(capsys)
+    steps = [out.index(said) for said in (
+        "send exactly one aspire", "The aspire's target is a key", "Keys it lists now: well-7 (The well old), lamp-2 ",
+        'Send it like this:  bash ../bin/body.sh aspire "<key>" "<the goal phrase>"', "Then record the goal")]
+    assert steps == sorted(steps) and _asks(mind) == 1
+    keep_aspire(rowan, now=NOW)  # a restart later in the run, with nothing waiting: the keys still help, nothing is owed
+    assert "Keys it lists now: well-7" in _first(capsys) and _asks(mind) == 1
+
+
+def test_a_first_context_that_can_name_no_key_reads_as_it_did(mind, rowan, capsys, monkeypatch):
+    _queue(rowan.queue, [_goal()])
+    (rowan.base / "units.txt").write_text("", encoding="utf-8")
+    plain = _first(capsys)
+    assert "send exactly one aspire" in plain and "Keys it lists" not in plain and "Send it like this" not in plain
+    monkeypatch.setattr(body_manners, "first_aspire", _gone)
+    assert cl.first_context() == 0
+    out = capsys.readouterr()
+    assert out.out.strip() == plain.strip()
+    assert "the first context names no keys (OSError: the disk is gone)" in out.err
+
+
+def test_a_restart_inside_a_wait_sends_the_aspire_the_body_never_took_once_more(mind, rowan, capsys):
+    """The hold's own first context says not to aspire, which is right only when the body has the aspire that waits. Of two
+    that wait it is the newest, as in the aspire row."""
+    _queue(rowan.queue, [_seeded("g-200-01", "world", body_aspire=SENT),
+                         _goal(body_aspire={"phrase": "light the lamp", "sent_at": "2026-11-14T11:50:00"})])
+    out = _first(capsys)
+    assert "Else send the one for g-200-01 once more" in out and "so record nothing" in out
+    assert "Keys it lists now: well-7" in out and "aspire \"<key>\" 'walk to the river'" in out
+    assert "Do NOT aspire now" not in out and "<goal-id> sent" not in out and _asks(mind) == 1
+    keep_aspire(rowan, now=NOW, goal="walk to the river")
+    out = _first(capsys)
+    assert "Do NOT aspire now" in out and "once more" not in out and "Keys it lists" not in out
+
+
+def test_a_refused_first_aspire_is_asked_for_again_and_the_rows_command_ends_the_asking(mind, rowan, capsys, monkeypatch):
+    """Whole: the first context, a refused guess, the next row, and the row's own command typed into a real shell. In
+    recorded runs the loop went on to the next goal here and never asked again."""
+    now = datetime.now().replace(microsecond=0)
+    monkeypatch.setattr(cl, "_now", lambda: now)
+    began = (now - timedelta(minutes=1)).timestamp()
+    os.utime(mind["agent"] / "session" / "agent-state", (began, began))
+    _queue(rowan.queue, [_goal()])
+
+    def typed(command):
+        return subprocess.run([BASH, "-c", command], cwd=str(cl.PROJECT_ROOT), capture_output=True, timeout=60).returncode
+
+    assert "Keys it lists now: well-7" in _first(capsys)
+    assert typed('bash ../bin/body.sh aspire "the-village" "say hello"') != 0  # the usual first guess
+    row = _decide(capsys, peek=False)[1]
+    assert row["next"] == "aspire"
+    assert typed(row["send"].replace("<key>", "well-7").replace("<the goal phrase>", "fill Bob's well")) == 0
+    assert _decide(capsys, peek=False)[1]["next"] == "goal"
+
+
+def test_the_skill_the_convention_and_the_rationale_carry_the_aspire_row():
+    skill = (REPO / ".claude" / "skills" / "character-loop" / "SKILL.md").read_text(encoding="utf-8")
+    row = next(ln for ln in skill.splitlines() if ln.startswith("| `aspire` |"))
+    assert "do what its `do` says" in row and "then run character-next.sh again" in row
+    # Iteration 1 must not tell a Mind to skip the aspire the first context asks it to send once more
+    assert "ONE aspire with the Bash tool (if one waits, do what NOW says)" in skill
+    config = REPO / "core" / "config"
+    convention = (config / "conventions" / "character-loop.md").read_text(encoding="utf-8")
+    assert any(ln.startswith("| `aspire` |") for ln in convention.splitlines())
+    pointer = "core/config/rationale/first-aspire.md"  # one page for the rule both loops share
+    assert (REPO / pointer).is_file()
+    for asks in (SCRIPT_DIR / "character-loop.py", SCRIPT_DIR / "body_manners.py"):
+        assert pointer in asks.read_text(encoding="utf-8"), asks.name
+    assert pointer in convention
+
+
+# --- : wake-source attribution ---------------------------------------------------------------
+
+
+def test_wake_source_from_output_parses_the_named_line():
+    """_wake_source_from_output extracts the signal name from stdout containing a WAKE_SOURCE line."""
+    assert cl._wake_source_from_output("some preamble\nWAKE_SOURCE perception-received\nmore output") == "perception-received"
+    assert cl._wake_source_from_output("WAKE_SOURCE say\n") == "say"
+    assert cl._wake_source_from_output("WAKE_SOURCE blocker-cleared\n") == "blocker-cleared"
+
+
+def test_wake_source_from_output_returns_none_when_absent():
+    """_wake_source_from_output returns None when no WAKE_SOURCE line is present or stdout is empty."""
+    assert cl._wake_source_from_output("") is None
+    assert cl._wake_source_from_output(None) is None
+    assert cl._wake_source_from_output("no signal here\njust output") is None
+
+
+def test_classify_wake_source_passes_through_non_perception_signals():
+    """_classify_wake_source returns the bare signal name for anything that is not perception-received."""
+    assert cl._classify_wake_source("say") == "say"
+    assert cl._classify_wake_source("blocker-cleared") == "blocker-cleared"
+    assert cl._classify_wake_source("pq-resolved") == "pq-resolved"
+    assert cl._classify_wake_source("email-received") == "email-received"
+
+
+def test_classify_wake_source_annotates_perception_with_kind(mind, monkeypatch):
+    """_classify_wake_source reads the staged envelope's kind and returns signal:kind for perception-received."""
+    import json
+    slot = Path(mind["root"]) / ".observation"
+    slot.write_text(json.dumps({"envelopeVersion": 1, "kind": "change", "observation_path": "/tmp/x"}), encoding="utf-8")
+    assert cl._classify_wake_source("perception-received") == "perception-received:change"
+
+
+def test_classify_wake_source_farewell_kind(mind, monkeypatch):
+    """_classify_wake_source also annotates farewell kind."""
+    import json
+    slot = Path(mind["root"]) / ".observation-urgent"
+    slot.write_text(json.dumps({"envelopeVersion": 1, "kind": "farewell", "observation_path": "/tmp/y"}), encoding="utf-8")
+    assert cl._classify_wake_source("perception-received") == "perception-received:farewell"
+
+
+def test_classify_wake_source_bare_name_when_no_envelope(mind, monkeypatch):
+    """_classify_wake_source returns the bare name when no staged envelope is readable."""
+    # Ensure no slots are present
+    for slot_name in cl.DELIVERED_SLOTS:
+        slot = Path(mind["root"]) / slot_name
+        if slot.exists():
+            slot.unlink()
+    assert cl._classify_wake_source("perception-received") == "perception-received"
+
+
+def test_classify_wake_source_bare_name_when_kind_is_other(mind, monkeypatch):
+    """_classify_wake_source returns the bare name when the envelope kind is neither change nor farewell."""
+    import json
+    slot = Path(mind["root"]) / ".observation"
+    slot.write_text(json.dumps({"envelopeVersion": 1, "kind": "update", "observation_path": "/tmp/z"}), encoding="utf-8")
+    assert cl._classify_wake_source("perception-received") == "perception-received"

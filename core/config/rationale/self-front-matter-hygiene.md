@@ -1,6 +1,6 @@
 # Rationale: Self Front-Matter Hygiene — token-density measurements and trim incidents
 
-Referenced from `.claude/rules/self.md` § Front-Matter Hygiene. This file holds
+Referenced from `.claude/rules/self-front-matter-hygiene.md` (moved from `.claude/rules/self.md` § Front-Matter Hygiene). This file holds
 the token-density measurements, the falsified floor, and the trim incidents, so
 the always-loaded rule can carry the imperatives alone.
 
@@ -47,7 +47,7 @@ the agent-identity-file twin of the tree-node guard g-115-1570.)
 
 ## Cross-references
 
-- `.claude/rules/self.md` § Front-Matter Hygiene — the imperatives this file explains
+- `.claude/rules/self-front-matter-hygiene.md` (path-scoped; was `.claude/rules/self.md` § Front-Matter Hygiene) — the imperatives this file explains
 - guard-1478 — the ~25k-TOKEN Read-tool cap (TOKENS, not bytes)
 - guard-4689 — never convert; read the count off a truncation notice
 - g-115-1687, g-115-7060 — the trim incidents

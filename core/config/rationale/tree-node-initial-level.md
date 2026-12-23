@@ -1,7 +1,7 @@
 # Rationale: Initial Level and Confidence for New Tree Nodes
 
-Referenced from `.claude/skills/tree/SKILL.md` (`/tree add` step 3 and `/tree maintain`
-SPROUT step 5). Why a new node gets an explicit `capability_level` + `confidence` pair
+Referenced from `.claude/skills/tree/SKILL.md` (`/tree add` step 3) and
+`core/config/tree-modes/maintain.md` (`/tree maintain` SPROUT step 5). Why a new node gets an explicit `capability_level` + `confidence` pair
 instead of inheriting its parent's level.
 
 ## Why never inherit
@@ -51,4 +51,4 @@ Both fields live in `_tree.yaml` only. Never write them into a node's .md front 
 - guard-6593 — the parent-side twin
 - guard-1195 — `_tree.yaml` is the single source for level and confidence
 - `core/scripts/tree.py` — `cmd_add_child`, `_graduate_node_level`, `_propagate_in_memory`
-- `.claude/skills/tree/SKILL.md` — `/tree add` step 3, `/tree maintain` SPROUT step 5
+- `.claude/skills/tree/SKILL.md` — `/tree add` step 3; `core/config/tree-modes/maintain.md` — `/tree maintain` SPROUT step 5

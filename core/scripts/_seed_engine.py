@@ -147,8 +147,9 @@ def walk_include_entry(entry: dict, source_root: Path) -> list:
     # build-operator-job). Scoped to the .claude/skills/ entry — forged skills
     # live only there. UNION, not replace: the static list legitimately also
     # carries non-forged ephemeral entries (worktrees, .history) AND remains the
-    # fail-safe floor when the registry is unlocatable (_dest_forged_skill_names
-    # returns None -> the union is a no-op and the static list still applies).
+    # fail-safe floor when the registry is unlocatable (the resolver,
+    # _source_forged_skill_names, returns None -> the union is a no-op and the
+    # static list still applies).
     if entry["path"].rstrip("/") == ".claude/skills":
         # Fail-safe: ANY registry-read error (e.g. a non-UTF-8 local-paths.conf
         # raising UnicodeDecodeError past _read_conf_path_key's OSError-only
@@ -157,7 +158,7 @@ def walk_include_entry(entry: dict, source_root: Path) -> list:
         # leak the downstream domain-leak preflight already catches. Mirrors the
         # defensive wrap the scan caller uses (_seed_create_scan.py).
         try:
-            _forged = _dest_forged_skill_names(source_root)
+            _forged = _source_forged_skill_names(source_root)
         except Exception:
             _forged = None
         if _forged:
@@ -826,6 +827,12 @@ _DEPLOYMENT_LOCAL_FILES = {
     # while an overwritten .gitignore silently stops tracking a deployment's only
     # copy of its data.
     ".gitignore",
+    # The list of purges made to a repository's own git history (). It
+    # names that repository's commits, so the seed never carries it (the manifest
+    # excludes it) and a destination that made a purge of its own keeps its list:
+    # history-purge-check.sh reads it from the fetched remote ref, and a list the
+    # orphan sweep removed would leave that destination's clones unable to follow.
+    "core/config/history-purges.tsv",
 }
 
 # Gitignored operational directories that must survive at a living production
@@ -1011,6 +1018,40 @@ def _dest_forged_skill_names(dest_root: Path):
     if not found_any:
         return None
     return names
+
+
+def _source_forged_skill_names(source_root: Path):
+    """Return the forged skill NAMES to keep out of a seed built from
+    *source_root*, or None if no registry can be located.
+
+    The source's own registry (_dest_forged_skill_names: <source>/world/, else
+    the WORLD_PATH of <source>/agents/*/local-paths.conf), UNIONed with the
+    registry of the world the MIND_WORLD variable names. MIND_WORLD is the
+    first rung of _paths.sh's world resolution and the variable it exports to
+    its children, so the engine finds the registry wherever the shell found the
+    world. A git worktree or a fresh clone has no world/ and no
+    local-paths.conf; without the second lookup its registry was unlocatable,
+    the static floor applied, and every forged skill missing from that list
+    went into the seed (a 2026-12-19 plant rehearsal from a worktree planted
+    97; only the downstream gates caught them).
+
+    Reads only the explicit variable, never the running checkout's confs, so a
+    test that builds its own source root sees only what it set.
+    """
+    names = _dest_forged_skill_names(source_root)
+    env_world = os.environ.get("MIND_WORLD", "").strip()
+    if not env_world:
+        return names
+    reg = Path(env_world) / "forged-skills.yaml"
+    if not reg.is_file():
+        return names
+    try:
+        data = yaml.safe_load(reg.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        return names
+    if not (isinstance(data, dict) and isinstance(data.get("skills"), dict)):
+        return names
+    return (names or set()) | set(data["skills"].keys())
 
 
 def _dest_skill_names_with_skillmd(dest_root: Path) -> set:

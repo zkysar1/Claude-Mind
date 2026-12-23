@@ -37,6 +37,7 @@ from test_iteration_push_tick_age_floor import (  # noqa: E402
 
 AGENT = "alpha"
 SID = "0a1b2c3d-1111-4222-8333-444455556666"
+UNBOUND_SID = "99999999-9999-4999-8999-999999999999"  # a session the box holds no binding for
 REF = f"refs/workers/{AGENT}/{SID}"
 NOLOOP = "noloop - no loop runs here: 1 agent(s) configured, none RUNNING"
 MARKER = "iteration-push-assistant-published"
@@ -233,6 +234,56 @@ def test_dry_run_pushes_nothing_and_writes_no_marker(tmp_path):
     _assert_publishes(origin, a, probe_env)
 
 
+def test_a_publish_with_no_agent_says_unbound_once_and_pushes_nothing(tmp_path):
+    """: a session whose binding is gone has no agent to name the carrier ref. The publish reports
+    that state, once per HEAD, and pushes nothing; with the agent named, the same box publishes."""
+    origin, a, _b, probe_env, calls = _fx(tmp_path)
+    _commit_file(a, "work.txt", "w\n", "work")
+
+    first = _publish(a, probe_env, "--worker-ref-agent", "")
+    again = _publish(a, probe_env, "--worker-ref-agent", "")
+
+    assert first.returncode == 1 and first.stdout == "ASSISTANT-PUBLISH-UNBOUND n=1\n", _out(first)
+    assert again.returncode == 1 and again.stdout == "", _out(again)
+    assert _carrier(origin) == "" and not (a / ".git" / MARKER).exists(), _out(first)
+    assert "--pusher" in calls.read_text(encoding="utf-8"), "the box was not asked whether a loop runs"
+    assert "no agent to name the carrier ref" in (a / ".git" / "iteration-push.log").read_text(encoding="utf-8")
+    _commit_file(a, "more.txt", "m\n", "more")
+    assert _publish(a, probe_env, "--worker-ref-agent", "").stdout == "ASSISTANT-PUBLISH-UNBOUND n=2\n"
+    _assert_publishes(origin, a, probe_env)
+
+
+def test_a_bulk_batch_with_no_agent_reads_unbound_not_held(tmp_path):
+    """The bulk hold tells a person to review a batch and then push it; with no agent there is no push to hold."""
+    origin, a, _b, probe_env, _calls = _fx(tmp_path)
+    limit = {"ITERATION_PUSH_BULK_ALARM": "1"}
+    _commit_file(a, "work.txt", "w\n", "work")
+
+    unbound = _publish(a, probe_env, "--worker-ref-agent", "", env_extra=limit)
+    held = _publish(a, probe_env, env_extra=limit)  # control: with the agent named, the same batch is held
+
+    assert unbound.stdout == "ASSISTANT-PUBLISH-UNBOUND n=1\n", _out(unbound)
+    assert held.stdout == "ASSISTANT-PUBLISH-HELD n=1 limit=1\n", _out(held)
+    assert _carrier(origin) == ""
+
+
+def test_a_publish_with_no_agent_stays_silent_where_a_loop_runs(tmp_path):
+    origin, a, _b, noloop_env, _calls = _fx(tmp_path)
+    refusing, _ = _probe(
+        tmp_path,
+        "pusher - alpha is RUNNING here and no worker Body is, so its own close pushes the shared branch",
+        name="refusing",
+    )
+    _commit_file(a, "work.txt", "w\n", "work")
+
+    r = _publish(a, refusing, "--worker-ref-agent", "")
+
+    assert r.returncode == 0 and r.stdout == "", _out(r)
+    control = _publish(a, noloop_env, "--worker-ref-agent", "")
+    assert control.stdout == "ASSISTANT-PUBLISH-UNBOUND n=1\n", _out(control)
+    assert _carrier(origin) == ""
+
+
 # --------------------------------------------------------------------------------------------------
 # the hook, end to end, with the real probe
 # --------------------------------------------------------------------------------------------------
@@ -367,9 +418,8 @@ def test_a_session_its_worker_stop_landed_is_judged_by_its_own_mode(tmp_path, ag
     "not json",
     "",
     json.dumps({"hook_event_name": "Stop"}),
-    _stop_payload("99999999-9999-4999-8999-999999999999"),
-], ids=["garbage", "empty", "no-session-id", "unbound-session"])
-def test_the_hook_fails_open_and_silent_without_a_bound_session(tmp_path, payload):
+], ids=["garbage", "empty", "no-session-id"])
+def test_the_hook_fails_open_and_silent_without_a_session_id(tmp_path, payload):
     origin, box = _box(tmp_path)
     _commit_file(box, "work.txt", "w\n", "work")
 
@@ -379,6 +429,66 @@ def test_the_hook_fails_open_and_silent_without_a_bound_session(tmp_path, payloa
     assert _carrier(origin) == "", _out(r)
     control = _hook(box, _stop_payload())
     assert _carrier(origin) == _tip(box), _out(control)
+
+
+def _unbound(box, **env):
+    r = _hook(box, _stop_payload(UNBOUND_SID), env_extra=env or None)
+    assert r.returncode == 0, _out(r)
+    return r
+
+
+def _told(r):
+    """The text of the one systemMessage an unbound session's hook printed."""
+    assert r.stdout.count("\n") == 1, _out(r)
+    message = json.loads(r.stdout)
+    assert list(message) == ["systemMessage"], "a Stop hook must not decide whether the turn ends"
+    return message["systemMessage"]
+
+
+def test_a_session_with_no_binding_is_told_once_per_head_what_to_publish_by_hand(tmp_path):
+    """: a resumed idle session swept its own binding and ended every turn in silence, because the
+    hook's first exit is the binding check, while its commits stayed on the box. It now says so, once per HEAD,
+    and names the push to run by hand. The box has no loop, as the incident's box had none."""
+    origin, box = _box(tmp_path)
+    assert _real_pusher_verdict(box) == "noloop"
+    _commit_file(box, "work.txt", "w\n", "work")
+
+    first = _unbound(box)
+    again = _unbound(box)
+    _commit_file(box, "more.txt", "m\n", "more")
+    later = _unbound(box)
+
+    text = _told(first)
+    assert f"git push origin HEAD:refs/workers/AGENT_NAME/{UNBOUND_SID}" in text, text
+    assert text.startswith("[assistant-carrier] ") and "1 unpushed commit(s)" in text, text
+    assert again.stdout == "", "the same HEAD was surfaced twice"
+    assert "2 unpushed commit(s)" in _told(later)
+    assert _carrier(origin) == "", "an unbound session published"
+    control = _hook(box, _stop_payload())  # the bound session on the same box still publishes
+    assert _carrier(origin) == _tip(box), _out(control)
+
+
+def test_a_session_with_no_binding_stays_silent_when_nothing_is_unpushed(tmp_path):
+    origin, box = _box(tmp_path)
+
+    r = _unbound(box)
+
+    assert r.stdout == "" and _carrier(origin) == "", _out(r)
+    _commit_file(box, "work.txt", "w\n", "work")
+    # control: a commit at stake is reported
+    assert "git push origin HEAD:refs/workers/AGENT_NAME/" in _told(_unbound(box))
+
+
+def test_a_session_with_no_binding_stays_silent_where_a_loop_runs(tmp_path):
+    origin, box = _box(tmp_path, state="RUNNING")
+    assert _real_pusher_verdict(box) == "pusher"
+    _commit_file(box, "work.txt", "w\n", "work")
+
+    r = _unbound(box)
+
+    assert r.stdout == "" and _carrier(origin) == "", _out(r)
+    (box / "agents" / AGENT / "session" / "agent-state").write_text("IDLE\n", encoding="utf-8")
+    assert "git push origin HEAD:refs/workers/AGENT_NAME/" in _told(_unbound(box))  # control: the same box with no loop
 
 
 def test_the_hooks_pull_flag_write_is_marked_as_the_session_and_passes_the_write_guard(tmp_path):

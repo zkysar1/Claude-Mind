@@ -281,6 +281,18 @@ def test_declared_scope_dirs_resolve(rel_dir):
     )
 
 
+@pytest.mark.tree_scanner
+def test_the_whole_tracked_tree_is_clean():
+    """The pre-commit mode sees only the lines a commit made on a box adds, and no merge runs
+    that hook, neither a clean git merge nor one made on the web. Seven scripts and six tests
+    of merged branches had 18 bare "bash" lists on main by 2026-12-22 (g-353-13777). This is
+    what catches the next one."""
+    r = subprocess.run([sys.executable, str(GATE_PY), "--audit"],
+                       capture_output=True, text=True, cwd=str(REPO), timeout=300)
+    assert r.returncode == 0, r.stderr[-3000:]
+    assert "audit clean" in r.stdout
+
+
 def test_detector_exempts_itself():
     """Else the gate could never be committed once it holds the pattern."""
     src = 'subprocess.run(["bash", "x"])\n'
@@ -364,9 +376,9 @@ def test_precommit_blocks_a_newly_added_violation(tmp_path):
 def test_precommit_ignores_a_preexisting_violation(tmp_path):
     """Added-lines scoping, copied from check-no-python-cli-fallback.sh.
 
-    ~18 bare-bash sites already exist in core/scripts/tests/*.py. Blocking on
-    them would refuse every unrelated commit; the gate's job is to stop NEW
-    introductions. --audit reports the pre-existing set.
+    Blocking on a site that is already there would refuse every unrelated commit;
+    the gate's job is to stop NEW introductions. The whole tree is the audit's
+    (test_the_whole_tracked_tree_is_clean).
     """
     repo = _repo_with(
         tmp_path, "core/scripts/old.py",

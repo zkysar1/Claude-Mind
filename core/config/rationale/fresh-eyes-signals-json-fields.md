@@ -1,8 +1,8 @@
 # Rationale: fresh-eyes-review SIGNALS_JSON Field Derivations
 
 Referenced from `.claude/skills/fresh-eyes-review/SKILL.md` Phase 5.5. The measured
-evidence behind two `SIGNALS_JSON` field specs whose operative rules are stated
-inline at the call site.
+evidence behind two field specs. The second is stated inline at the call site. The first
+left `SIGNALS_JSON` on 2026-12-22: `self-assess-and-decide.sh` never used it.
 
 ## Why `completion_health` excludes single-goal `asp-xw-` imports
 
@@ -13,13 +13,20 @@ such import is one goal wearing an aspiration's clothes: it contributes a hard 0
 carrying the same weight as an 897-goal aspiration, so it does not measure
 portfolio health, it dilutes it.
 
-WHY THE EXCLUSION IS STATED INLINE AND NOT LEFT TO THE GUARDRAIL (guard-1984):
+WHY THE EXCLUSION WAS STATED INLINE AND NOT LEFT TO THE GUARDRAIL, before the script
+below applied it (guard-1984):
 guard-2829 names this exact field verbatim and is retrievable, and two consecutive
 bravo passes (N=20, N=21) still passed the RAW figure, each catching it only
 afterwards by reading the prior pass's handoff. A guardrail cannot outvote the
 instrument it guards — it fires when a reader happens to retrieve it, while the
-inline spec is read by everyone who runs the ritual. Same shape guard-1877 /
+inline spec was read by everyone who ran the ritual. Same shape guard-1877 /
 Phase 2.3b already demonstrated one phase up.
+
+Since 2026-12-18 neither ritual computes the figure: `consolidation-health.sh`
+prints `completion_health` (this exclusion applied, `completion_health_excluded`
+counting what it left out) beside its unchanged `avg_completion`. A review's series
+point that records the figure takes it from there (fresh-eyes-review Phase 2.0), so
+one point compares with the next.
 
 ## Why an affirming partner-belief counts as CONFIRMING
 

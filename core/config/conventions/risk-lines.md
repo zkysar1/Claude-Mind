@@ -27,7 +27,7 @@ then: Move the long test to February and tell the owner the new date in one line
 | Key | Needed | Meaning |
 |---|---|---|
 | `holds` | yes | the condition, as a sentence that is true today, or must be by a date |
-| `protects` | yes | the words of the Program that need it, copied, or `every program` |
+| `protects` | yes | the words of the Program that need it, copied, or `every program`. At least 12 characters after flattening: a shorter quote can match anywhere in the text and reads as coverage without covering, so the list reports it as a problem. |
 | `reads` | yes | how it is read: see below |
 | `limit_because` | with a number | what in the plan makes this the limit |
 | `then` | yes | the answer, as an order somebody can start today without asking anyone; its first sentence becomes the goal's title |

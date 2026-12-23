@@ -17,24 +17,16 @@ Invoked after EVERY goal execution as Phase 8 of the aspirations loop. Accepts `
 
 ## Abbreviation Policy
 
-Mandatory writes for this obligation: see `core/config/obligation-schema.yaml`
-→ `obligations.state`. Abbreviation is permitted only when
-`context_budget.zone == tight`. Zone is distance-to-autocompact, not raw
-usage — see `core/scripts/context-budget-status.py` `classify_zone` for the
-source of truth. Before abbreviating, `Bash: bash
-core/scripts/context-budget-banner.sh` and quote its output; that line is
-the evidence that makes the "tight" claim verifiable. (Routine outcomes
-follow the Steps 1-4 + 7r path below — that is a scope-of-work distinction,
-NOT the abbreviated pattern.) When abbreviating, log TWO lines in the
-journal entry (in this order):
-  `OBLIGATION ABBREVIATED: state — {condition}`
-  `CTX: raw N% | of-autocompact N% | zone tight | to-compact N tokens | env ... | updated ...`
-The banner line must be the actual output captured from the banner script.
-`core/scripts/context-citation-audit.sh` audits the pair. Then satisfy
-`minimum_inline`.
-Otherwise invoke this Skill literally. The learning-gate audit (Phase 9.5d)
-scans those journal lines and logs false claims to
-`agents/<agent>/session/obligation-audit.jsonl`.
+Mandatory writes: `core/config/obligation-schema.yaml` → `obligations.state`.
+Only `context_budget.zone == tight` (distance to autocompact, `context-budget-status.py`
+`classify_zone`) permits it. Routine outcomes follow the Steps 1-4 + 7r path below:
+scope of work, NOT the abbreviated pattern.
+Before abbreviating, `Bash: obligation-abbreviate.sh --obligation state --condition <tight>`.
+It checks the claim against what the learning-gate audit (Phase 9.5d) will read and
+prints the journal lines to write into this iteration's journal entry, in order
+(the claim, then for the tight zone the banner line verbatim), plus `minimum_inline`.
+Exit 3 = not allowed: run this Skill in full.
+Then satisfy `minimum_inline`.
 
 ## Inputs (from orchestrator)
 
@@ -56,15 +48,16 @@ The loop MUST NOT continue to Phase 9 until state update is complete.
 After EVERY goal execution (Steps 1-8, plus Steps 8.5, 8.55, and 8.75 for deep outcomes):
 
 ```
+# Steps 1-4: AD-HOC callers only (/reflect etc.). On the loop path
+# iteration-close.sh do_state_update makes these writes: never repeat them.
 1. UPDATE goal status via Bash: `aspirations-update-goal.sh --source {source} <goal-id> status <status>`
    - `aspirations-update-goal.sh --source {source} <goal-id> completed_date <today>` if completed
    - `aspirations-update-goal.sh --source {source} <goal-id> achievedCount <N+1>`
-   - Update streak counters via additional update-goal calls
-   - If recurring: compute elapsed = hours_since(lastAchievedAt) BEFORE updating.
-     Bash: `aspirations-update-goal.sh --source {source} <goal-id> lastAchievedAt "$(date +%Y-%m-%dT%H:%M:%S)"`
-     If elapsed > streak_mult * interval_hours (SSOT: core/config/aspirations.yaml recurring.streak_mult): new_streak = 1.
-     Otherwise: new_streak = currentStreak + 1.
-     ALWAYS update both: currentStreak = new_streak, longestStreak = max(new_streak, longestStreak).
+   - If recurring: NONE of the above. `aspirations-complete-by.sh <goal-id> $MIND_AGENT --source {source}`
+     is the one writer: it advances lastAchievedAt and achievedCount and derives both
+     streaks from the elapsed hours (streak_mult). It already ran if iteration-close
+     or recurring-close closed this goal, so never run it twice and never hand-write
+     those fields (guard-1604: elapsed collapses to ~0 and the streak never breaks).
 
 1.1. CLEAR iteration-checkpoint — but NOT before `iteration-close.sh --phase
      state-update`: `do_productivity_check()` deletes it AFTER three
@@ -75,7 +68,7 @@ After EVERY goal execution (Steps 1-8, plus Steps 8.5, 8.55, and 8.75 for deep o
      bypasses iteration-close: run it, AFTER the phase work.
      # Rationale (WHY order beats idempotence here, + the misattributing
      # diagnostic): core/config/rationale/iteration-checkpoint-delete-ownership.md
-     Bash: rm -f agents/<agent>/session/iteration-checkpoint.json
+     Bash: loop-state-save.sh clear --if-goal <goal-id>
 
 2. Aspiration progress is updated automatically by update-goal when status changes
 
@@ -102,40 +95,18 @@ After EVERY goal execution (Steps 1-8, plus Steps 8.5, 8.55, and 8.75 for deep o
      --value '{"goal_id":"<goal-id>","title":"<goal.title>","completed_by":"<AGENT_NAME>","completed_at":"<now>","key_finding":"<one-line factual summary of what was produced/discovered>"}'
    Bash: team-state-update.sh --field agent_status.<AGENT_NAME>.last_active --value '"<now>"'
    Bash: team-state-update.sh --field agent_status.<AGENT_NAME>.current_focus --value '"<goal.category or aspiration title>"'
-   # Increment session goal count in working memory (read current, +1)
-   # The actual agent_status.session_goals_completed is updated at consolidation
 
 4. INCREMENT session_count via Bash: `aspirations-meta-update.sh --source {source} session_count <N>`
    (Note: session_count increments once per /aspirations loop invocation,
     NOT once per goal. Goals within the same loop share a session.)
 
 # ── Step 4.5: Outcome-Metrics Cadence Guard (routine outcomes) ─────
-# Step 8.12 fires the outcome-observation hook for non-routine outcomes only.
-# Routine-only sessions would otherwise skip the hook indefinitely and leave
-# outcome-metrics.yaml silently stale (20-day window observed 2026-04-24 to
-# 2026-05-14, see world/conventions/outcome-observation.md "Cadence Guarantee").
-# This guard fires the same wrapper opportunistically when the hook has not
-# run on THIS BOX for > 24h. Wrapper exits 0 unconditionally — fail-open.
-#
-# KEYED ON THE BOX-LOCAL INVOCATION LOG, NOT THE SHARED METRICS FILE (g-115-4879).
-# This gate used to stat $WORLD_DIR/outcome-metrics.yaml — a WORLD-SHARED
-# artifact — to decide whether to run a BOX-LOCAL action. On a multi-box fleet
-# that is structurally dead: partners on other boxes keep the shared file fresh
-# (measured updated_at two minutes before a probe on a box where the hook had
-# NEVER run), so the staleness predicate is permanently FALSE on every box that
-# is not the one collecting, and the guard never fires there. A guard that reads
-# a SHARED artifact to decide a BOX-LOCAL action cannot work on a fleet.
-#
-# core/logs/outcome-observation-runs.jsonl is the right signal because it is
-# box-local by construction (.gitignore'd, written by the wrapper on EVERY
-# invocation), so its absence or age is genuine evidence about THIS box. Absent
-# ⇒ fire: the hook has never run here, which was true on two boxes.
+# Routine-only sessions skip Step 8.12's hook, so fire the same wrapper here when it
+# has not run on THIS BOX in 24h; the flag keys on the box-local invocation log,
+# never the shared metrics file. Fail-open.
+# WHY: core/config/rationale/aspirations-state-update-notes.md § Step 4.5
 IF outcome_class == "routine":
-    Bash: OBS_LOG="core/logs/outcome-observation-runs.jsonl"; \
-          if [ ! -f "$OBS_LOG" ] || \
-             [ $(( ( $(date +%s) - $(stat -c %Y "$OBS_LOG") ) / 3600 )) -ge 24 ]; then \
-              bash core/scripts/outcome-observation-run.sh "{goal.id}" routine; \
-          fi
+    Bash: bash core/scripts/outcome-observation-run.sh --if-stale-hours 24 "{goal.id}" routine
 
 # ── Routine outcome learning path ──────────────────────────────────
 # Principle: we are here to learn. Even routine outcomes deserve operational scrutiny.
@@ -143,11 +114,9 @@ IF outcome_class == "routine":
 IF outcome_class == "routine":
 
     # Step 5r: Lightweight operational reflection (NOT skipped for routine)
-    # Ask ONE question from the routine_lens template, rotating so each
-    # execution of a recurring goal gets a DIFFERENT question over time.
-    Read core/config/reflection-templates.yaml → routine_lens.questions
-    question_index = hash(goal.id + str(goal.achievedCount)) % len(routine_lens.questions)
-    routine_q = routine_lens.questions[question_index]
+    # ONE routine_lens question, rotated per run (reflection-templates.yaml).
+    Bash: bash core/scripts/routine-question-pick.sh --goal-id {goal.id} --achieved-count {goal.achievedCount}
+    routine_q = output.question   # "" on error: 7r with "No new insight."
     Evaluate: {routine_q} applied to this routine goal's outcome
     IF reflection produces a non-trivial insight (not a restatement of known facts):
         # Capture as a lightweight reasoning bank entry
@@ -199,13 +168,12 @@ IF outcome_class == "routine":
     RETURN  # Remaining deep-only steps (5-8.75) still skipped
 # ── End routine outcome learning path ─────────────────────────────
 
-5. CHECK evolution triggers — Read `core/config/evolution-triggers.yaml` (definitions) and `world/evolution-triggers.yaml` (state) and check performance-based triggers (see Phase 9 for full protocol). Fixed session-count trigger is DEPRECATED.
-   # MR-Search exploration mode gating (Priority 3):
-   # Exploration goals are shielded from negative evolution triggers.
-   IF goal.execution_mode == "exploration":
-       SKIP accuracy_drop and consecutive_losses trigger checks
-       Log: "▸ Evolution triggers: SKIPPED (exploration mode — shielded from negative triggers)"
-   # Standard goals: check all triggers normally
+5. CHECK evolution triggers (fixed session-count trigger is DEPRECATED):
+   Bash: bash core/scripts/evolution-trigger-check.sh [--exploration]
+   # Pass --exploration when goal.execution_mode == "exploration": it skips accuracy_drop and
+   # consecutive_losses (exploration goals are shielded from negative triggers). It computes both
+   # per category from the pipeline and lists the three triggers with no data as not_computable.
+   # A fired trigger is the evolution signal: whether to run /aspirations-evolve stays yours.
 
 6. UPDATE readiness gates via Bash: `aspirations-meta-update.sh --source {source} readiness_gates '<JSON>'`
    - Re-run gate checks after any state change
@@ -279,37 +247,23 @@ IF outcome_class == "routine":
    # Apply precision_emphasis_categories, narrative_compression_level,
    # and decision_rule_preference as advisory guidance for tree encoding.
 
-   # ── Investigation encoding obligation ──────────────────────────────
-   # Investigation/research/audit goals produce findings as their PRIMARY output.
-   # Unlike development goals that change external state, investigation goals
-   # produce understanding. The "new insight" gate must account for this:
-   # findings in the execution trace ARE the insight, even if nothing external changed.
-   is_investigation_goal = goal.title starts with (Investigate, Research, Audit, Analyze, Diagnose, Trace, Review)
-                        OR goal.category in ("analysis", "diagnosis", "research")
-   IF is_investigation_goal AND len(result_text) > 500:
-       force_encoding = true
-       Log: "▸ Investigation encoding obligation: forcing insight branch ({len(result_text)} chars)"
-   ELSE:
-       force_encoding = false
-
-   # ── Encoding anti-drift override (set by orchestrator Phase 8.0.6) ──
-   Bash: wm-read.sh force_tree_encoding 2>/dev/null
-   IF force_tree_encoding == "true":
-       force_encoding = true
-       echo '"false"' | Bash: wm-set.sh force_tree_encoding
-       Log: "▸ Step 8: forced encoding from anti-drift safeguard"
-   # ── End encoding obligation checks ─────────────────────────────────
-
-   # ── Encoding decision (default: ENCODE) ─────────────────────────
-   # The default is to ENCODE. Skip ONLY for structural reasons.
-   # "Nothing new learned" is NOT a valid skip reason — the curator gate (c.5) filters quality.
-   skip_encoding = false
-   IF len(result_text) < 100:
-       skip_encoding = true
-       Log: "▸ Step 8: skipping encoding — insufficient output ({len(result_text)} chars)"
-   ELIF goal.status in ("blocked", "skipped"):
-       skip_encoding = true
-       Log: "▸ Step 8: skipping encoding — goal was {goal.status}"
+   # ── Encoding obligation + decision (default: ENCODE) ─────────────
+   # One call makes the mechanical checks that used to sit here:
+   # - investigation obligation: an Investigate/Research/Audit/Analyze/Diagnose/
+   #   Trace/Review title, or an analysis/diagnosis/research category, with
+   #   more than 500 chars of output, forces encoding (findings in the
+   #   execution trace ARE the insight, even if nothing external changed);
+   # - anti-drift override: a true force_tree_encoding sentinel (set by
+   #   orchestrator Phase 8.0.6) forces encoding and is cleared;
+   # - structural skip: under 100 chars of output, or a blocked/skipped goal.
+   #   "Nothing new learned" is NOT a valid skip reason; the curator gate
+   #   (c.5) filters quality;
+   # - E13 chunks: this goal's sensory_buffer entries carrying chunk_idx.
+   decision = Bash: encoding-decision.sh --goal {goal.id} --title "{goal.title}" --category "{goal.category}" --status {goal.status} --result-chars {len(result_text)}
+   force_encoding = decision.force_encoding; skip_encoding = decision.skip_encoding
+   IF decision.investigation: Log: "▸ Investigation encoding obligation: forcing insight branch ({len(result_text)} chars)"
+   IF decision.sentinel: Log: "▸ Step 8: forced encoding from anti-drift safeguard"
+   IF decision.skip_encoding: Log: "▸ Step 8: skipping encoding — {decision.skip_reason} ({len(result_text)} chars, status {goal.status})"
    # ── End encoding decision ──────────────────────────────────────
 
    - If NOT skip_encoding OR force_encoding:
@@ -329,9 +283,7 @@ IF outcome_class == "routine":
      # against the encoding gate so multi-finding executions surface as
      # multiple tree updates instead of one collapsed paragraph. Schema
      # and pipeline: encoding-protocol-digest.md Section F.
-     Bash: wm-read.sh sensory_buffer --json
-     chunks_for_this_goal = [e for e in sensory_buffer
-                             if e.source_goal == goal.id AND e.chunk_idx is defined]
+     chunks_for_this_goal = decision.chunks
      IF chunks_for_this_goal is non-empty:
          Log: "▸ Step 8: E13 found {len(chunks)} chunks for this goal — encoding each independently"
          For each chunk in chunks_for_this_goal:
@@ -352,9 +304,7 @@ IF outcome_class == "routine":
         constant, reference, measurement, config_value. Include ALL numbers, code refs, error codes,
         thresholds, formulas, config values, commit hashes, line numbers. When in doubt, INCLUDE.
         See core/config/conventions/precision-encoding.md for schema and extraction heuristics.
-     b. COMPOSE PRECISION BLOCK: Build candidate "## Verified Values" entries from manifest.
-        Format: - **{label}**: `{value}` {unit} — {context}
-        # DO NOT write to tree yet — the branch below controls when writing happens.
+     b. COMPOSE PRECISION BLOCK: keep the manifest JSON; step d writes it.
      c. COMPOSE NARRATIVE: Compress qualitative insight into candidate "Key Insights" text.
 
      # ══ ENCODING COORDINATION CHECK (multi-agent semantic overwrite prevention) ══
@@ -363,16 +313,14 @@ IF outcome_class == "routine":
      # This prevents semantic overwrites where both agents encode different findings
      # to the same node and the second write silently loses the first agent's insights.
      # (Informed by "LLM Teams as Distributed Systems" Finding 3: concurrent writes.)
+     # The script reads 30m of coordination `encoding` posts; on `write` it posts our
+     # own intent (the other agent sees it in their check) before we write.
      encoding_deferred_by_coordination = false
      IF target node is identified (node.key is known):
-         Bash: board-read.sh --channel coordination --type encoding --since 30m --json
-         IF any message has a tag matching node.key AND author != current agent:
-             Output: "▸ Step 8: ENCODING DEFERRED — {other_agent} recently encoded to {node.key}"
+         Bash: encoding-claim.sh --node {node.key}
+         IF verdict == "defer":
+             Output: "▸ Step 8: ENCODING DEFERRED — {by} recently encoded to {node.key}"
              encoding_deferred_by_coordination = true
-             # Defer encoding to consolidation when another agent recently wrote to same node
-     # Post own encoding intent BEFORE writing (other agent will see this in their check)
-     IF NOT encoding_deferred_by_coordination:
-         echo "Encoding: {node.key}" | Bash: board-post.sh --channel coordination --type encoding --tags {node.key}
 
      # ══ DEEP tree encoding (immediate write) ══════════════════════
      # All non-routine outcomes get immediate tree encoding.
@@ -383,7 +331,7 @@ IF outcome_class == "routine":
      IF outcome_class == "deep" AND NOT encoding_deferred_by_coordination:
          # ── IMMEDIATE TREE WRITE (full inline encoding) ──
          c.5. CURATOR QUALITY GATE (AutoContext-inspired):
-        Read core/config/memory-pipeline.yaml curator_gate section
+        Bash: config-get.sh memory-pipeline curator_gate
         Evaluate the compressed insight (from step c) against the target node:
         CURATOR Q1 (Coverage, 0-1): "What specific info does this add that isn't
           already in the target node?" Vague/reinforcing → 0.2, concrete new info → 0.8+
@@ -391,23 +339,15 @@ IF outcome_class == "routine":
           procedure from this insight?" Exact values → 0.8+, vague feelings → 0.2
         CURATOR Q3 (Actionability, 0-1): "What specific action does this tell me to
           take in similar situations?" "be more careful" → 0.1, "check X before Y" → 0.8
-        # Investigation-aware scoring: reweight for investigation goals
-        # (higher coverage weight, lower actionability — understanding IS the output)
-        IF is_investigation_goal:
-            curator_score = (coverage * 0.50) + (specificity * 0.30) + (actionability * 0.20)
-        ELSE:
-            curator_score = (coverage * 0.40) + (specificity * 0.35) + (actionability * 0.25)
-        IF curator_score < pass_threshold (default 0.45):
-            Output: "▸ CURATOR GATE: REJECTED (score {curator_score:.2f} < {pass_threshold}) — demoted to overflow queue"
-            echo '{"observation": "<insight_text>", "target_node": "<node.key>", "curator_score": <score>, "reason": "below_threshold"}' | py -3 core/scripts/overflow-queue-append.py
-            SKIP steps d through f for this insight (do NOT write to tree)
-            # The item APPENDS to agents/<agent>/session/overflow-queue.yaml — the store
-            # /aspirations-consolidate's Step 0.1 triage + Overflow Queue Management read,
-            # so it gets its second chance at the next consolidation (g-115-11580: the
-            # former single-slot demotion had no reader, was replaced on a second write,
-            # and was age-evicted after 120 min; append never clobbers).
-        ELSE:
-            Output: "▸ CURATOR GATE: PASSED (score {curator_score:.2f})"
+        Bash: curator-gate.sh --coverage C --specificity S --actionability A --goal-title "<goal.title>" --category "<goal.category>" --node <node.key> --insight-file <insight file> --goal <goal.id>
+        # One copy of the weights (investigation set when is_investigation_goal), the
+        # threshold (memory-pipeline.yaml curator_gate) and the demotion. Log its "line".
+        IF verdict == "reject":
+            SKIP steps d through f for this insight (do NOT write to tree). Exit 1 =
+            appended to agents/<agent>/session/overflow-queue.yaml, which consolidation's
+            Step 0.1 triage + Overflow Queue Management re-consider (g-115-11580); exit 3 =
+            the demotion failed too: say so, the insight is not kept anywhere.
+        ELSE:  # verdict == "pass"
             # c.6. MDL PARSIMONY ADVISORY (g-115-1468 / earn-the-keep Phase 1c):
             # Measurable lexical backstop to the curator's semantic coverage check.
             # The curator judges "does this add new info?" by LLM judgment; this adds
@@ -423,23 +363,7 @@ IF outcome_class == "routine":
                   # transient scratch: one JSONL line {id, text} per existing node
                   # insight (id = short tag). Overwritten each close.
                   # MUST be agents/<agent>/temp/, NOT session/ (g-115-3347 second
-                  # site, VERIFIED BLOCKED 2026-08-04 by alpha during
-                  # g-306-183). This line used to say session/, reasoning that
-                  # "session/ always exists (L1-clean)" — true about L1 path
-                  # resolution, and irrelevant, because session-manifest-write-gate
-                  # is a SEPARATE enforcement layer that BLOCKS any unregistered
-                  # file under agents/<agent>/session/ in autonomous mode. The
-                  # observed refusal: "session-manifest-write-gate (block,
-                  # mode=autonomous): unregistered file 'mdl-existing-corpus.jsonl'
-                  # under alpha/session/". So this advisory was structurally
-                  # unreachable in autonomous mode for every agent — the step could
-                  # only ever run by an agent improvising a different path.
-                  # IDENTICAL defect to Step 8.5's, fixed there 2026-08-02 by
-                  # g-115-4607 and left behind here: when you fix a blocked-path
-                  # bug, grep the WHOLE file for the same path shape, because one
-                  # skill can prescribe the same dead location at several steps.
-                  # agents/<agent>/temp/ is the canonical agent temp store
-                  # (core/config/conventions/temp-store.md) and carries no such gate.
+                  # site). WHY: core/config/rationale/aspirations-state-update-notes.md § Step 8 c.6
                 Bash: py -3 core/scripts/mdl_gate.py gate \
                       --candidate "<the compressed insight from step c>" \
                       --existing agents/<agent>/temp/mdl-existing-corpus.raw \
@@ -459,7 +383,8 @@ IF outcome_class == "routine":
                     Output: "▸ MDL ADVISORY: sufficiently novel (sim {max_similarity:.2f}, nov {novelty:.2f}) — proceed"
             # else: node too sparse to be redundant with — skip advisory.
             # Proceed to step d (PRECISION AUDIT).
-     d. PRECISION AUDIT: Re-read node. Verify each manifest item appears in Verified Values.
+     d. PRECISION AUDIT: echo '<manifest>' | Bash: precision-values-append.sh --node-path {node}
+        (appends to Verified Values, re-reads, checks each item; exit 1 → fix it).
      e. EXTRACT DECISION RULES: Bash-enforced via decision-rules-append.sh
         (rb-428 / guard-365). LLM residue: compose the IF clause (observable
         condition) and THEN clause (specific action). The wrapper does the
@@ -502,28 +427,17 @@ IF outcome_class == "routine":
      If Phase 8 wrote new insight above AND executing skill was NOT research-topic or reflect:
        Add {"op": "increment", "key": "<node.key>", "field": "article_count"} to the batch
    - Check growth triggers on the updated node:
-     Read core/config/tree.yaml for split_threshold
-     Decompose is STRUCTURAL, not line-count (g-306-13; board msg-20260619-075228-bravo-086).
-     Do NOT compute a line count and do NOT set growth_state ready_to_decompose:
-     tree.py get_decompose_candidates selects on leaves-under-node >
-     K_max^(D_retrieval-1) and never reads decompose_threshold, so a line-count
-     flag is INERT — it writes a field no reader acts on. Ask the tool instead:
-       bash core/scripts/tree-read.sh --decompose-candidates
-       If the node is listed: Invoke /tree maintain
-     Elif article_count > split_threshold:
-       bash core/scripts/tree-update.sh --set <node.key> growth_state ready_to_split
-       Invoke /tree maintain
+     Bash: tree-growth-check.sh <node.key> --apply   # structural decompose, then split
+     IF action == "maintain": Invoke /tree maintain
    - Propagate changes up parent chain:
-     result=$(bash core/scripts/tree-propagate.sh <node.key>)
-     # Returns: {source_node, ancestors_updated: [...], capability_changes: [...]}
-     IF result.capability_changes is non-empty:
+     bash core/scripts/capability-propagate.sh <node.key>
+     # runs tree-propagate.sh, then logs + announces each RISE (CAPABILITY UNLOCK)
+     IF capability_changes is non-empty:
        For each changed ancestor: update .md body text (capability map table in Key Insights)
-   - If capability_level threshold crossed (check result.capability_changes):
+   - If a change has direction "rise":
      a. bash core/scripts/tree-update.sh --set root summary "<updated domain summary>"
-     b. Log capability event via `echo '{"date":"<today>","event":"capability_unlock","details":"{topic} upgraded from {old_level} to {new_level}"}' | bash core/scripts/evolution-log-append.sh`
-     c. Announce: "CAPABILITY UNLOCK: {topic} → {new_level}"
-     d. Read agents/<agent>/developmental-stage.yaml
-     e. If new level > highest_capability → update highest_capability
+     b. Read agents/<agent>/developmental-stage.yaml
+     c. If new level > highest_capability → update highest_capability
 
    # CRITICAL — set flags at the deep branch level, not inside capability check.
    # Orchestrator drift tracking (Phase 8.0.5) gates on step_8_tree_encoded.
@@ -532,21 +446,12 @@ IF outcome_class == "routine":
    step_8_tree_encoded = true
 
    # ── Knowledge-debt auto-detect fallback (anti-pattern 2) ─────────
-   # A goal may resolve a knowledge_debt without having declared it at
-   # decomposition time. If the node we just wrote matches an entry in
-   # working-memory knowledge_debt[], back-populate closes_knowledge_debt
-   # on the goal so the classifier's semantic override (in the NEXT goal's
-   # Phase 4-post, or in reflection) can see the link. Also log for the
-   # current session's debt-sweep.
-   debt_match = $(bash core/scripts/wm-read.sh knowledge_debt --json | \
-                  jq -r --arg k "<node.key>" '.[] | select(.node_key == $k) | .node_key')
-   IF debt_match is non-empty:
-     existing_field = goal.closes_knowledge_debt or []
-     IF node.key not in existing_field:
-       updated = existing_field + [node.key]
-       bash core/scripts/aspirations-update-goal.sh --source {source} <goal.id> \
-            closes_knowledge_debt "$(jq -c -n --argjson v '<updated_json>' '$v')"
-       Log: "▸ Step 8: auto-detected debt closure — back-populated closes_knowledge_debt=[{node.key}] on {goal.id}"
+   # A goal may resolve a knowledge_debt it never declared at decomposition. If
+   # the node just written matches a working-memory knowledge_debt entry, the
+   # script merges node.key into the goal's closes_knowledge_debt, so the
+   # classifier's semantic override (next Phase 4-post, or reflection) sees it.
+   Bash: debt-backpopulate.sh --goal <goal.id> --node <node.key> --source {source}
+   IF written: Log: "▸ Step 8: auto-detected debt closure — back-populated closes_knowledge_debt=[{node.key}] on {goal.id}"
 
    ELIF encoding_deferred_by_coordination:
      # ── COORDINATION DEFERRAL: queue encoding for consolidation ──────
@@ -604,13 +509,7 @@ IF step_8_wrote_insight:   # True when Step 8 entered "compress into Key Insight
 
     # Write the insight to a temporary file for --insight-file.
     # MUST be agents/<agent>/temp/, NOT session/ (g-115-4607, 2026-08-02).
-    # session-manifest-write-gate BLOCKS any unregistered file under
-    # agents/<agent>/session/ in autonomous mode, and this scratch buffer was
-    # never registered — so the path this step prescribed for its own dispatch
-    # was refused on every deep close, on every agent. agents/<agent>/temp/ is
-    # the canonical agent temp store (core/config/conventions/temp-store.md) and
-    # carries no such gate. The wrapper takes any path via --insight-file, so
-    # the buffer's location was never load-bearing; only session/ was wrong.
+    # WHY: core/config/rationale/aspirations-state-update-notes.md § Step 8.5
     Write agents/<agent>/temp/findings-gate-insight.tmp.md with insight_text
 
     # LLM residue: investigation-override binary. Only answer if
@@ -701,13 +600,8 @@ IF step_8_wrote_insight:
     # (entry_type: procedure) are encoded by Step 8.75b below — a narrow,
     # non-overlapping carve-out (g-306-11).
     #
-    # Positive-state claim discipline (verify-before-assuming.md
-    # Positive File-State Claims): any file-state assertion the reflection
-    # makes ("handoff.yaml reflects N", "X.jsonl was updated to Y") must be
-    # backed by an in-turn Read. Belt-and-suspenders — the verify gate
-    # (aspirations-verify Q1) is the hard check; this note is the advisory
-    # reminder for reflection narratives. If a file-state claim appears
-    # without a supporting Read in this turn, re-read before stating.
+    # Back every file-state claim in the reflection with an in-turn Read
+    # (verify-before-assuming.md). WHY: core/config/rationale/aspirations-state-update-notes.md § Step 8.75
 ```
 
 ```
@@ -730,9 +624,8 @@ IF step_8_wrote_insight:
 
 IF the goal produced a reusable multi-step procedure (ordered steps a future
    similar goal would repeat):
-    # Dedup vs Phase 6.5: if spark already captured this exact procedure this
-    # iteration, strengthen instead of duplicating (same pattern as spark).
-    Bash: reasoning-bank-read.sh --category {goal.category}
+    # Dedup vs Phase 6.5 (spark may have captured it): strengthen, never duplicate.
+    Bash: lesson-dedup-probe.sh --subject "<procedure>" --mechanism "<surface>" --goal {goal.id}
     IF an existing active entry already states this procedure:
         Bash: reasoning-bank-increment.sh {entry.id} utilization.times_helpful
         Log: "PROCEDURE ENCODING: strengthened existing {entry.id} (no duplicate)"
@@ -756,37 +649,10 @@ IF the goal produced a reusable multi-step procedure (ordered steps a future
 # ELSE: no reusable procedure produced — SKIP silently (the common case).
 
 # ── Step 8.76: Skill Quality Assessment ───────────────────────────
-# SkillNet-inspired five-dimension quality scoring for the skill that
-# just executed. Accumulates in meta/skill-quality.yaml as a rolling
-# window of the last 20 evaluations per skill.
-# Skipped by routine outcome early return (same as 8.75).
-# Skipped when goal has no linked skill.
-#
-# Bash-enforced auto-derivation (g-248-34, rb-428 pattern): the wrapper
-# computes 4-of-5 dimensions mechanically from execution signals, and
-# the LLM supplies ONLY cost_awareness (semantic retrieval-proportionality
-# judgment that genuinely cannot be derived from counters).
-#
-#   Mechanical:     safety (from guardrail violations),
-#                   completeness (from outcomes-met/total ratio),
-#                   executability (from episode-chain count),
-#                   maintainability (base → "good"; forged → registry lookup)
-#   LLM residue:    cost_awareness
-#
-# See core/config/conventions/skill-quality.md for dimension definitions
-# and core/scripts/skill-quality-score.py for derivation rules.
-
-# Sampling-bias fix (skill-telemetry-signal-master-plan Layer 3, 2026-05-12):
-# The original gate excluded routine outcomes AND null goal.skill, causing the
-# pipeline to silently dry up when the workload shifted to recurring/infra
-# goals (2026-04-16 silence root cause). Per the master plan, routine outcomes
-# still produce mechanical quality signal — only cost_awareness (LLM judgment)
-# is skipped; everything else fires. Null goal.skill on a non-routine outcome
-# now surfaces as an explicit warning (goal-creation gap upstream).
-#
-# Name canonicalization: skill-quality-score.py strips leading "/", drops
-# post-whitespace, validates against canonical name list. LLM passes goal.skill
-# raw — no pre-normalization needed. See rb-885, guard-535.
+# Scores the skill that just executed (meta/skill-quality.yaml, last 20 per skill).
+# The wrapper derives 4 of the 5 dimensions; you supply only cost_awareness.
+# Routine outcomes still score. Pass goal.skill raw; the script canonicalizes it.
+# WHY, and the derivation detail: core/config/rationale/aspirations-state-update-notes.md § Step 8.76
 
 IF goal.skill is set:
     skill_arg = goal.skill  # raw; script.canonicalize_skill_name handles it

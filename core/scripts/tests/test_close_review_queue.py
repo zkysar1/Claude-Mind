@@ -915,3 +915,84 @@ def test_cli_help_runs_from_a_subprocess():
     res = subprocess.run([sys.executable, str(SCRIPT), "--help"], capture_output=True,
                          text=True, env=env, timeout=60)
     assert res.returncode == 0 and "post-hoc" in res.stdout.lower() or "list" in res.stdout
+
+
+# ─── the reviewer leg on EVERY leg of the record () ──────────────────
+#
+# The incident: only `completed_by` was tested against the reviewer on both offer paths,
+# so a goal `completed_by=bravo, executed_by=alpha` was offered to alpha — the reviewer
+# could review its OWN executed work. Every non-empty leg (completed_by, executed_by,
+# claimed_by) is the same-mind test; the closer hand-off stays executor_of's first-set
+# leg (coordination.md).
+
+def test_a_closure_executed_by_the_reviewer_is_same_mind_even_when_another_mind_closed_it():
+    #  shape: closed by bravo, executed by alpha. alpha must not be offered it.
+    goals = [closure("g-17-1", completed_by="bravo", executed_by="alpha"),
+             closure("g-17-2", completed_by="bravo", claimed_by="alpha"),
+             closure("g-17-3", completed_by="bravo", executed_by=None, claimed_by=None)]
+    res = select(goals, reviewer="alpha")
+    # g-17-3 names alpha on NO leg, so alpha is entitled to it; the other two are not.
+    assert [r["goal_id"] for r in res["candidates"]] == ["g-17-3"]
+    assert res["same_mind"] == ["g-17-1", "g-17-2"]
+    # One variable flipped: a reviewer on no leg is offered all three.
+    res2 = select(goals, reviewer="charlie")
+    assert [r["goal_id"] for r in res2["candidates"]] == ["g-17-1", "g-17-2", "g-17-3"]
+    # A leg matching case-insensitively, as every other name comparison does.
+    res3 = select([closure("g-17-4", completed_by="bravo", executed_by=" Alpha ")],
+                  reviewer="alpha")
+    assert res3["candidates"] == [] and res3["same_mind"] == ["g-17-4"]
+
+
+def test_a_request_executed_by_the_reviewer_is_same_mind_even_when_another_mind_closed_it():
+    res = select_req([request("g-18-1", status="completed", completed_by="bravo",
+                              executed_by="alpha")], reviewer="alpha")
+    assert res["rows"] == [] and res["same_mind"] == ["g-18-1"]
+    # One variable flipped: a reviewer on no leg is offered it, and the closer hand-off
+    # is still executor_of's first-set leg (completed_by=bravo here).
+    res2 = select_req([request("g-18-2", status="completed", completed_by="bravo",
+                               executed_by="alpha")], reviewer="charlie")
+    assert [r["goal_id"] for r in res2["rows"]] == ["g-18-2"]
+    assert res2["rows"][0]["closer"] == "bravo"
+
+
+def test_an_excluded_reviewer_is_never_offered_a_goal_it_may_not_read():
+    # The exclusion set the gate applies (gates.independent_read.excluded_readers):
+    # not_by members, plus the author lane when the goal carries the independent-read
+    # tag. Each fixture's legs name someone OTHER than the reviewer, so the exclusion
+    # is what partitions it out (same-mind is checked first, and would mask it).
+    reqs = [request("g-19-1", executed_by="echo", claimed_by="echo",
+                    not_by=["alpha", "bravo"]),
+            request("g-19-2", executed_by="echo", claimed_by="echo", not_by=["alpha"])]
+    res = select_req(reqs, reviewer="alpha")
+    assert res["rows"] == [] and res["excluded"] == ["g-19-1", "g-19-2"]
+    # One variable flipped: a reviewer the goal does not exclude is offered every one.
+    res3 = select_req(reqs, reviewer="charlie")
+    assert [r["goal_id"] for r in res3["rows"]] == ["g-19-1", "g-19-2"]
+    assert res3["excluded"] == []
+
+
+def test_a_closure_the_goal_excludes_the_reviewer_from_is_never_offered():
+    # The same exclusion set on the closure path: not_by names, and the tag's author lane.
+    closures = [closure("g-19-3", completed_by="bravo", executed_by="echo",
+                        claimed_by="echo", not_by=["alpha"]),
+                closure("g-19-4", completed_by="bravo", executed_by="echo",
+                        tags=["independent-read"])]
+    res = select(closures, reviewer="alpha")
+    assert res["candidates"] == [] and res["excluded"] == ["g-19-3", "g-19-4"]
+    # One variable flipped: a reviewer the goal does not exclude is offered both.
+    res2 = select(closures, reviewer="charlie")
+    assert [r["goal_id"] for r in res2["candidates"]] == ["g-19-3", "g-19-4"]
+
+
+def test_a_same_mind_closure_that_carries_an_exclusion_is_counted_once_and_only_once():
+    # The exclusion set is checked AFTER the same-mind leg, so a row neither reviewer
+    # may read is counted once in same_mind, not double-counted as excluded.
+    goals = [request("g-20-1", not_by=["alpha"]), closure("g-20-2", not_by=["alpha"])]
+    res = select_req(goals, reviewer="alpha")
+    assert res["excluded"] == [] and res["same_mind"] == ["g-20-1"]
+    res2 = select(goals, reviewer="alpha")
+    assert res2["excluded"] == [] and res2["same_mind"] == ["g-20-2"]
+    # A same-mind row with an exclusion the reviewer is NOT in is excluded, not same-mind.
+    res3 = select_req([request("g-20-3", executed_by="alpha", not_by=["bravo"])],
+                      reviewer="bravo")
+    assert res3["excluded"] == ["g-20-3"] and res3["same_mind"] == []

@@ -5,8 +5,12 @@ Returns JSON verdict: FULL (encoding work exists) or FAST (queues empty).
 Called by the aspirations orchestrator and /stop before deciding whether to
 invoke the full /aspirations-consolidate skill or load the housekeeping digest.
 
-IMPORTANT: This logic must match Step 0.1 (CONSOLIDATION TRIAGE GATE) in
-aspirations-consolidate/SKILL.md. If you add a check there, add it here too.
+This is ALSO Step 0.1 (CONSOLIDATION TRIAGE GATE) of
+aspirations-consolidate/SKILL.md: that step runs this script and maps
+verdict FAST -> tier "lean", anything else -> "full" (the `tier` field). It
+used to re-derive the counts by hand from a full working-memory read and
+the whole unreflected-hypothesis array; there is now one copy of the gate,
+and it is this file.
 
 Reads five files directly (no subprocess spawning):
   1. <agent>/session/working-memory.yaml  — micro_hypotheses, encoding_queue,
@@ -15,15 +19,17 @@ Reads five files directly (no subprocess spawning):
      hypotheses (shared _reflectable filter — g-115-6173; matches Step 0.1's
      endpoint-array + count_reflectable form on both corpus and predicate)
   3. <agent>/session/overflow-queue.yaml   — overflow encoding candidates
-  4. <agent>/session/handoff.yaml          — consecutive_lean_sessions (ceiling)
+  4. <agent>/session/consolidation-lean-streak — prior lean-tier streak (ceiling)
 
 Output (stdout): single-line JSON
   {"verdict":"FAST","micro_hypotheses":0,"unreflected":0,"encoding_queue":0,
    "knowledge_debt":0,"conclusions":0,"violations":0,"overflow_queue":0,
-   "sensory_buffer":0,"lean_ceiling_hit":false,"total":0}
+   "sensory_buffer":0,"prior_lean":0,"lean_ceiling_hit":false,"total":0,
+   "tier":"lean"}
 
 "total" = sum of all fields EXCEPT sensory_buffer (journal-only, not encoding).
 verdict = "FULL" if total > 0 OR lean_ceiling_hit.
+tier = "lean" when verdict is FAST, else "full" (the consolidation tier).
 On any error: verdict = "FULL" (safe fallback — never skip encoding due to bug).
 """
 
@@ -49,7 +55,7 @@ try:
     import yaml
 except ImportError:
     # Can't check — safe fallback
-    print(json.dumps({"verdict": "FULL", "error": "PyYAML not installed"}))
+    print(json.dumps({"verdict": "FULL", "tier": "full", "error": "PyYAML not installed"}))
     sys.exit(0)
 
 from _paths import AGENT_DIR, WORLD_DIR
@@ -76,8 +82,10 @@ def main():
         "violations": 0,
         "overflow_queue": 0,
         "sensory_buffer": 0,
+        "prior_lean": 0,
         "lean_ceiling_hit": False,
         "total": 0,
+        "tier": "full",  # safe default, mirrors verdict
     }
 
     if AGENT_DIR is None:
@@ -97,7 +105,7 @@ def main():
         result["micro_hypotheses"] = _safe_len(slots.get("micro_hypotheses"))
         result["knowledge_debt"] = _safe_len(slots.get("knowledge_debt"))
         result["sensory_buffer"] = _safe_len(slots.get("sensory_buffer"))
-        # Must match Step 0.1 in aspirations-consolidate/SKILL.md
+        # Step 0.1 of aspirations-consolidate logs these counts from here
         result["conclusions"] = _safe_len(slots.get("conclusions"))
         result["violations"] = _safe_len(slots.get("recent_violations"))
 
@@ -164,16 +172,20 @@ def main():
             result["overflow_queue"] = _safe_len(items)
 
     # --- 4. Lean ceiling — anti-suppression safety rail ---
-    # Must match Step 0.1 SAFETY RAILS in aspirations-consolidate/SKILL.md
-    handoff_path = AGENT_DIR / "session" / "handoff.yaml"
-    if handoff_path.exists():
-        with open(handoff_path, "r", encoding="utf-8") as f:
-            handoff = yaml.safe_load(f) or {}
-        meta = handoff.get("consolidation_meta", {})
-        if isinstance(meta, dict):
-            prior_lean = meta.get("consecutive_lean_sessions", 0)
-            if isinstance(prior_lean, int) and prior_lean >= 3:
-                result["lean_ceiling_hit"] = True
+    # Source of truth is the standalone streak file that consolidation Step 9
+    # writes (handoff-working-memory.md). This block used to read
+    # handoff.yaml consolidation_meta.consecutive_lean_sessions instead — an
+    # informational copy in a file boot consumes, so at the next session end
+    # it was usually absent and the ceiling could not fire from here.
+    streak_path = AGENT_DIR / "session" / "consolidation-lean-streak"
+    if streak_path.exists():
+        try:
+            prior_lean = int(streak_path.read_text(encoding="utf-8").strip() or 0)
+        except ValueError:
+            prior_lean = 0  # unreadable streak reads as no streak (old default)
+        result["prior_lean"] = max(prior_lean, 0)
+        if prior_lean >= 3:
+            result["lean_ceiling_hit"] = True
 
     # --- Verdict ---
     # sensory_buffer excluded from total (journal-only, not encoding work)
@@ -192,6 +204,7 @@ def main():
         result["verdict"] = "FULL"
     else:
         result["verdict"] = "FAST"
+    result["tier"] = "lean" if result["verdict"] == "FAST" else "full"
 
     print(json.dumps(result))
 
@@ -201,4 +214,4 @@ if __name__ == "__main__":
         main()
     except Exception as e:
         # Safe fallback — never skip encoding due to script bug
-        print(json.dumps({"verdict": "FULL", "error": str(e)}))
+        print(json.dumps({"verdict": "FULL", "tier": "full", "error": str(e)}))

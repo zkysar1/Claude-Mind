@@ -92,7 +92,7 @@ def test_the_entry_finds_the_engine_when_the_interpreter_leaves_its_folder_off_t
 
 
 def test_the_note_marker_is_taken_off_and_the_call_is_answered(rig, tmp_path):
-    scripts = _copied_tree(tmp_path, "hook-dispatch-entry.py", "hook_dispatch.py", "hook_registry.py")
+    scripts = _copied_tree(tmp_path, "hook-dispatch-entry.py", "hook_dispatch.py", "hook_registry.py", "path_scope.py")
     note = scripts.parent / "logs" / hd.PYTHON_NOTE
     registry = rig.registry([("Bash", ["deny"])])
     plain = _slot(scripts / ENTRY.name, rig, registry)
@@ -380,7 +380,7 @@ def test_the_interpreter_is_handed_a_drive_path_however_the_script_was_named(lau
 def _real_tree(rig, tmp_path):
     """A scratch tree holding the real launcher script, entry, engine and registry reader: its note, and one call through it."""
     scripts = _copied_tree(tmp_path, "hook-dispatcher.sh", "_python_launcher.sh", "hook-dispatch-entry.py", "hook_dispatch.py",
-                           "hook_registry.py")
+                           "hook_registry.py", "path_scope.py")
     reg = rig.root / "registry.json"
     reg.write_text(json.dumps(rig.registry([("Bash", ["inject", "adv"])])), encoding="utf-8")
     env = dict(os.environ, CLAUDE_PROJECT_DIR=str(rig.root), HOOK_DISPATCHER_REGISTRY=str(reg), HOOK_DISPATCHER_SEMANTICS="parallel")

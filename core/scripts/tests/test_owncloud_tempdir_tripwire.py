@@ -24,6 +24,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
 from owncloud_backend import OwnCloudBackend  # noqa: E402
 
 
@@ -52,7 +53,7 @@ def test_tripwire_allows_non_tmp_production_path(monkeypatch):
     """A production-shaped world path (NOT under a temp dir) never trips."""
     monkeypatch.delenv("MIND_ALLOW_TMP_OWNCLOUD_PUT", raising=False)
     _guard()._assert_not_tempdir_put(
-        Path("/opt/ayoai-mind/.mind-data/world/aspirations.jsonl"))
+        Path("/opt/acme-mind/.mind-data/world/aspirations.jsonl"))
 
 
 def test_tripwire_fires_on_relocated_pytest_dir(monkeypatch):
@@ -77,9 +78,9 @@ def test_backstop_allows_pytest_named_file_under_governed_dir(monkeypatch):
     branch, never reaching the backstop this test pins."""
     monkeypatch.delenv("MIND_ALLOW_TMP_OWNCLOUD_PUT", raising=False)
     _guard()._assert_not_tempdir_put(
-        Path("/opt/ayoai-mind/.mind-data/world/audit-reports/g-380-23/pytest-final.out"))
+        Path("/opt/acme-mind/.mind-data/world/audit-reports/g-380-23/pytest-final.out"))
     _guard()._assert_not_tempdir_put(
-        Path("/opt/ayoai-mind/.mind-data/world/audit-reports/g-363-215/pytest-runs.txt"))
+        Path("/opt/acme-mind/.mind-data/world/audit-reports/g-363-215/pytest-runs.txt"))
 
 
 def test_backstop_allows_governed_dir_named_pytest(monkeypatch):
@@ -92,7 +93,7 @@ def test_backstop_allows_governed_dir_named_pytest(monkeypatch):
     _guard()._assert_not_tempdir_put(
         Path("/home/runner/agent-tree/site-packages/pytest-9.1.1.dist-info/METADATA"))
     _guard()._assert_not_tempdir_put(
-        Path("/opt/ayoai-mind/.mind-data/world/audit-reports/pytest-evidence/run-1.txt"))
+        Path("/opt/acme-mind/.mind-data/world/audit-reports/pytest-evidence/run-1.txt"))
 
 
 def test_backstop_still_refuses_relocated_bare_numbered_pytest_dir(monkeypatch):

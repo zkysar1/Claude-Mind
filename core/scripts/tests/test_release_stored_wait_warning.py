@@ -96,6 +96,8 @@ def _release(port: int, *, kind: str, reason: str | None = GATE_HOLDS) -> tuple[
     params = {"id": GOAL_ID, "source": "world", "sid": SID, "reason_kind": kind}
     if reason is not None:
         params["reason"] = reason
+    if kind == "role":
+        params["role_act"] = "store-write"  # without an act the entry would read other ()
     req = urllib.request.Request(
         f"http://127.0.0.1:{port}/v1/aspirations/release?{urllib.parse.urlencode(params)}",
         data=b"", method="POST")
@@ -205,6 +207,14 @@ def test_a_wait_the_claim_crossed_is_retired_and_never_named_by_the_warning():
     assert _stored_ids(resp) == [], _stored_ids(resp)
     assert any("retired 1 spent stored wait" in w for w in resp.get("warnings") or []), (
         resp.get("warnings"))
+
+
+def test_a_crossed_box_local_wait_stays_and_is_never_named_by_the_warning():
+    # : a box_local verdict is one box's, so the release keeps the wait; the claim
+    # still crossed it, so it passes by construction and the warning must not name it.
+    resp = _released([dict(CROSSED_WAIT, box_local=True)], "not-due")
+    assert _wait_warning(resp) is None, resp.get("warnings")
+    assert _stored_ids(resp) == ["pc-wait-crossed"], _stored_ids(resp)
 
 
 def test_a_wait_stored_during_the_claim_still_warns_beside_a_crossed_one():

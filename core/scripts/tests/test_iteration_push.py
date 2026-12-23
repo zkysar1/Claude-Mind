@@ -151,7 +151,7 @@ def test_forced_zero_thresholds_push_what_throttling_would_defer(tmp_path):
 
     Deliberately the SAME scenario as test_throttled_below_thresholds directly
     above — one fresh commit, 1 ahead — asserting the OPPOSITE outcome. That
-    pair is the contract aspirations-graceful-stop SKILL.md D6.65 rests on:
+    pair is the contract graceful-stop D6.65 (graceful-stop-teardown.sh) rests on:
     mid-loop batching is correct because another iteration will always follow,
     but at shutdown there is no next iteration, so a deferred batch is stranded
     (observed: 7 commits unpushed ~12h after a stop). g-115-4134.
@@ -181,11 +181,11 @@ def test_graceful_stop_flush_precedes_the_s3_flush():
     never sufficient alone): that one proves the flush flushes, this one proves
     it is wired in at a position where the flush is safe. g-115-4134.
     """
-    skill = (PROJECT_ROOT / ".claude" / "skills"
-             / "aspirations-graceful-stop" / "SKILL.md")
+    # D4.5 to D6.8 run in graceful-stop-teardown.sh, which the skill calls (2026-12-18).
+    skill = PROJECT_ROOT / "core" / "scripts" / "graceful-stop-teardown.sh"
     src = skill.read_text(encoding="utf-8")
 
-    push_idx = src.find("iteration-push.sh --min-commits 0")
+    push_idx = src.find("iteration-push.sh\" --min-commits 0")
     assert push_idx != -1, "D6.65 forced-zero git flush invocation is missing"
     s3_idx = src.find("owncloud-flush.sh")
     assert s3_idx != -1, "D6.7 S3 flush invocation is missing"
@@ -514,6 +514,11 @@ def test_real_repo_union_scope_is_evidence_gated(tmp_path):
         # its integrate on exactly these two paths (merge 3c3c921bac).
         "agents/alpha/aspirations-meta.json": "ayoai-ledger",   # goal_count rewrites
         "agents/alpha/health/.last-check": "ayoai-ledger",      # cadence marker
+        # Documents an agent's scripts keep rewriting (): unrouted, each has
+        # stopped a box from taking main at all.
+        "agents/alpha/experiential-index.yaml": "ayoai-ledger",
+        "agents/alpha/weakness-report.yaml": "ayoai-ledger",
+        "agents/alpha/developmental-stage.yaml": "ayoai-ledger",
         # The six readings/baselines ledgers that carried
         # merge=ayoai-append-ledger here ( routing + 
         # migration) LEFT the tracked tree on 2026-10-22 (): they now

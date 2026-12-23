@@ -68,6 +68,10 @@ source "$SCRIPT_DIR/_daemon_drain_wait.sh"
 # (this file and _runtime.sh rt_spawn): the _protected_root_gate.sh header.
 # shellcheck source=/dev/null
 source "$SCRIPT_DIR/_protected_root_gate.sh"
+# : is this launch beneath a pytest process, env var or not? One definition,
+# two callers (this file and _runtime.sh rt_shared_claim_from_pytest): the _under_pytest.sh header.
+# shellcheck source=/dev/null
+source "$SCRIPT_DIR/_under_pytest.sh"
 
 # B16: RUNTIME_DIR override isolates the daemon's runtime files so a
 # daemon-integration test can spawn a daemon without hijacking the live one's
@@ -553,6 +557,35 @@ if [ -n "$existing_pid" ] && [ -n "$existing_port" ] && \
     exit 0
 fi
 
+# ─── No-autospawn gate () ──────────────────────────────────────────
+# RT_NO_AUTOSPAWN=1 is the caller's promise that nothing may START a daemon
+# here — health probes, daemon-down test suites, CI gates and the scoped-suite
+# monitor all set it. The protected-workspace gate below checks the pin only
+# INSIDE its RT_PROTECTED_ROOT branch, so on any box that does not set that
+# operator var (every CI clone) this launcher's slow path never saw the pin
+# and spawned a detached daemon into the project root despite it — the
+# leftover-daemon defect  ask (c) files. This is the launcher
+# sibling of _runtime.sh rt_ensure_running's UNCONDITIONAL check: fail closed
+# on the pin itself, not on a condition that happens to carry it.
+#
+# Placed AFTER the fast path deliberately, same as the shared-runtime gate:
+# the pin means "do not spawn", not "do not observe" — a live healthy daemon
+# still exits 0 above. Reaching HERE means we are about to kill, clean or
+# spawn, and a caller that said no-autospawn gets a loud refusal instead.
+# rc=1 mirrors the protected-root refusal below and the daemon-down contract:
+# rt_try_autospawn re-emits this stderr and returns 1, so the wrapper reports
+# daemon-down rather than waiting on a spawn that was refused on purpose.
+if [ "${RT_NO_AUTOSPAWN:-0}" = "1" ]; then
+    _log "REFUSED no-autospawn (RT_NO_AUTOSPAWN=1)"
+    {
+        echo "[daemon-start] REFUSED: RT_NO_AUTOSPAWN=1 — this caller asked that no"
+        echo "[daemon-start]   daemon be started here; not spawning, not recycling."
+        echo "[daemon-start]   A live daemon was NOT found healthy on the published"
+        echo "[daemon-start]   port (the fast path above exited 0 otherwise)."
+    } >&2
+    exit 1
+fi
+
 # ─── Shared-runtime claim gate () ───────────────────────────────────
 # Placed AFTER the fast path deliberately: a test that merely pokes a HEALTHY
 # daemon is harmless and must keep working (that is the common case and this
@@ -601,13 +634,15 @@ RT_IS_SHARED=0
 # test_spawn_log_rotation.py keeps cap_log_file within 20 lines of that redirect.
 SCRUB_SPAWN_ENV=0
 if [ -n "${PYTEST_CURRENT_TEST:-}" ] || { [ "$RT_IS_SHARED" = "1" ] && [ "$KEEP_ENV" != "1" ]; }; then SCRUB_SPAWN_ENV=1; fi
-if [ -n "${PYTEST_CURRENT_TEST:-}" ] \
-   && [ "$RT_IS_SHARED" = "1" ] \
-   && [ "${MIND_ALLOW_SHARED_DAEMON_FROM_TEST:-}" != "1" ]; then
-    _log "REFUSED shared-runtime claim from pytest (${PYTEST_CURRENT_TEST})"
+# : "from pytest" is PYTEST_CURRENT_TEST OR a pytest ancestor (under_pytest). A test that
+# runs this launcher with an env= dict has no env var to read, but its parent chain still names pytest.
+if [ "$RT_IS_SHARED" = "1" ] \
+   && [ "${MIND_ALLOW_SHARED_DAEMON_FROM_TEST:-}" != "1" ] \
+   && under_pytest; then
+    _log "REFUSED shared-runtime claim from pytest (${_up_how})"
     {
         echo "[daemon-start] REFUSED: recycle/spawn requested from inside pytest"
-        echo "[daemon-start]   PYTEST_CURRENT_TEST=${PYTEST_CURRENT_TEST}"
+        echo "[daemon-start]   pytest evidence: ${_up_how}"
         echo "[daemon-start]   no runtime isolation -> would claim SHARED $RT_DIR"
         echo "[daemon-start] This would kill the live daemon and repoint every"
         echo "[daemon-start] agent on this box at the test's world resolution."

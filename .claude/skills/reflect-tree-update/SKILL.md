@@ -72,8 +72,7 @@ Behavior depends on whether the target node is a leaf or interior node:
      {type, label, value (VERBATIM), unit, context}
    See core/config/conventions/precision-encoding.md for schema and extraction heuristics.
 3. IF precision items found:
-     Append to "## Verified Values" section (create if missing):
-       For each item: - **{label}**: `{value}` {unit} — {context}
+     echo '<items>' | Bash: precision-values-append.sh --node-path {leaf}
 4. Add compressed qualitative insight to "Key Insights" section (1-3 sentences)
 5. CONSISTENCY SCAN: Re-read the FULL node. If your edit changed a factual claim
    (number, threshold, axis count, status, architecture detail), search the entire
@@ -88,17 +87,8 @@ Behavior depends on whether the target node is a leaf or interior node:
    Do not set accuracy, sample_size or confidence here: `tree-accuracy-sync.sh` recounts them
    from the resolved hypotheses and writes them onto the category's `accuracy_node`.
 7. Check growth triggers:
-   Read core/config/tree.yaml for split_threshold
-   Decompose is STRUCTURAL, not line-count (g-306-13; board msg-20260619-075228-bravo-086).
-   Do NOT compute a line count and do NOT set growth_state ready_to_decompose:
-   tree.py get_decompose_candidates selects on leaves-under-node >
-   K_max^(D_retrieval-1) and never reads decompose_threshold, so a line-count
-   flag is INERT — it writes a field no reader acts on. Ask the tool instead:
-     bash core/scripts/tree-read.sh --decompose-candidates
-     If the node is listed: Invoke /tree maintain
-   Elif article_count crossed split_threshold:
-     bash core/scripts/tree-update.sh --set <node-key> growth_state ready_to_split
-     Invoke `/tree maintain`
+   Bash: tree-growth-check.sh <node-key> --apply   # structural decompose, then split
+   IF action == "maintain": Invoke `/tree maintain`
 8. Check if `capability_level` threshold crossed:
    - EXPLORE (<0.30) → CALIBRATE (0.30-0.60) → EXPLOIT (0.60-0.80) → MASTER (>0.80)
 
@@ -111,9 +101,10 @@ Behavior depends on whether the target node is a leaf or interior node:
 
 If capability_level changed OR major pattern discovered:
 ```
-result=$(bash core/scripts/tree-propagate.sh <node-key>)
-# Returns: {source_node, ancestors_updated, capability_changes}
-IF result.capability_changes is non-empty:
+Bash: bash core/scripts/capability-propagate.sh <node-key>
+# runs tree-propagate.sh, then logs one dated capability_unlock per RISE to the evolution log
+# (a fall is reported, never logged); prints CAPABILITY UNLOCK lines, then capability_changes
+IF capability_changes is non-empty:
   For each changed ancestor: Read ancestor.file (.md), update capability map table in body text
 If propagation reaches root and triggers domain-level shift:
   bash core/scripts/tree-update.sh --set root summary "<updated>"
@@ -121,13 +112,10 @@ If propagation reaches root and triggers domain-level shift:
 
 ## Step 4: Log Capability Events
 
-If a capability level changed:
-```
-Bash: echo '{"date":"<today>","event":"capability_unlock","details":"{topic} upgraded from {old_level} to {new_level}"}' | bash core/scripts/evolution-log-append.sh
-```
+Step 3's call logged them. Check its `log_errors`; report any.
 
 ## Return Protocol
 
 See `.claude/rules/return-protocol.md` — last action must be a tool call, not text.
-The terminal action is `evolution-log-append.sh` (capability unlock) or the last
+The terminal action is `capability-propagate.sh` or the last
 `tree-set.sh` propagation write. Never end with a text summary of the update.

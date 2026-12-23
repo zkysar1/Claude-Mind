@@ -78,6 +78,9 @@
 #     being pushed, before the first push and again before the push-race retry. A break
 #     origin already holds never wedges unrelated work, and the worker carrier ref is exempt.
 #     Fail-open when the check cannot run. Override: TREE_INDEX_PARSE_OVERRIDE="<why>".
+#   - Purged-history migration (): when origin took a path out of its history
+#     (git-history-purge.sh), history-purge-check.sh moves this clone to the same new commits,
+#     after the fetch and before any merge. A purge that cannot be applied yet ends the run.
 #   - Headless-safe: GIT_TERMINAL_PROMPT=0 turns a would-be credential PROMPT into
 #     an immediate failure instead of a hang.
 #   - Auth via the repo's configured credential helper (GCM `manager` over HTTPS);
@@ -184,7 +187,8 @@ Options:
   --fetch-interval-min <m>  Throttle: skip fetch if FETCH_HEAD is younger than
                       this many minutes (default 10, env
                       ITERATION_PUSH_FETCH_INTERVAL_MIN). 0 = always fetch.
-  --no-fetch          Skip the fetch+integrate step entirely (offline/tests).
+  --no-fetch          Skip the fetch (offline/tests). The last-known origin ref is still
+                      merged when it is ahead.
   --no-push           Fetch + integrate, then STOP before the push decision.
                       The inverse of --no-fetch. This is the session-start
                       continuity pull for local-backend deployments: a starting
@@ -236,14 +240,21 @@ Options:
                       remote-tracking ref has and no earlier call here published. No fetch, no merge,
                       HEAD not moved, the shared branch never pushed. A batch of
                       ITERATION_PUSH_BULK_ALARM or more is not pushed (guard-1145). Stdout carries
-                      at most one line, once per HEAD: ASSISTANT-PUBLISH-HELD or
-                      ASSISTANT-PUBLISH-FAILED. Agent and sid come from the two flags above.
+                      at most one line, once per HEAD: ASSISTANT-PUBLISH-HELD,
+                      ASSISTANT-PUBLISH-FAILED, or ASSISTANT-PUBLISH-UNBOUND (g-378-19258: the agent is empty,
+                      so the session has no binding and no ref can be named; nothing is pushed and the bulk hold
+                      does not apply). Agent and sid come from the two flags above.
   --publish-worker    WORKER CLOSE BASELINE (g-115-16427), run by iteration-close.sh at every worker
                       close. The same publish as --publish-assistant with no probe and no bulk hold,
                       counting only non-merge commits that change a path outside agents/: the commits
                       worker-loop Phase 3.8 exists to carry, which that LLM step left behind on 3 of 3
-                      measured. No fetch, no merge, HEAD not moved, the shared branch never pushed.
-                      Stdout carries at most one line, once per HEAD: WORKER-PUBLISH-FAILED.
+                      measured. From any branch; a rebase left behind under an attached HEAD is
+                      cleared with git rebase --quit first (g-378-19205). No fetch, no merge, HEAD not
+                      moved, the shared branch never pushed. Stdout carries at most one line, once per
+                      HEAD: WORKER-PUBLISH-FAILED (the push, or the count of what it would carry,
+                      failed), or WORKER-PUBLISH-HELD naming the git state that
+                      holds the commits (a merge, cherry-pick, revert, am or running rebase, or a
+                      detached HEAD) and its repair.
   --dry-run           Compute + log every decision; do NOT fetch-merge or push.
   --strict            Exit 1 on a genuine push/merge failure (tests). Default: always 0.
   -h, --help          Show this help.
@@ -379,6 +390,11 @@ _IP_ER_WATERMARK="$GITDIR/iteration-push-experience-reconcile-watermark"
 # tip is folded with merge -s ours (recorded as merged, HEAD's tree kept) only when every path a merge
 # would change or leave conflicted is a store path, since a real merge would put the older rows back.
 # A tip that differs anywhere else is refused: worker-own-merge.sh start merges it for real.
+# A fold must not lose a row only that tip carried (research finding 2026-12-17): a reset that drops
+# a published store commit leaves its row on no version of the file on HEAD's side, so merge -s ours
+# would record it as merged and it could never be recovered. Each such line of a .jsonl store file is
+# added back after HEAD's copy, in the fold's own commit; a row HEAD held and then dropped or rewrote
+# stays dropped. Such lines in any other store file refuse the fold, which leaves the tip recoverable.
 # Only a --push-worker-ref run heals, since it merges into HEAD anyway (fetch+integrate). A seat
 # publish (a close never moves HEAD) and the publish-only degrade under a held tree lock never do;
 # they name the branch and the remedy instead. Refused, each with its reason logged and nothing
@@ -387,7 +403,7 @@ _IP_ER_WATERMARK="$GITDIR/iteration-push-experience-reconcile-watermark"
 # (agents/, .mind-data/), and a rewritten tip that differs outside them. A merge git itself refuses
 # (a staged change, a commit-msg hook) is logged in git's words and aborted.
 _ip_heal_own_carrier() {  # $1 = git's words from the refused push; 0 = merged into HEAD, push again
-  local _tip _own _was _rl _br _op _mt _mrc _ch _ns _msg _done _out
+  local _tip _own _was _rl _br _op _mt _mrc _ch _ns _msg _done _out _base _head _p _td _n _nrow _kept _err
   local -a _how
   case "$1" in *"(fetch first)"*|*"(non-fast-forward)"*) ;; *) return 1;; esac
   _tip="$($IP_TMO git -C "$REPO" ls-remote origin "$WREF" 2>/dev/null | awk 'NR==1{print $1}')"
@@ -430,9 +446,79 @@ _ip_heal_own_carrier() {  # $1 = git's words from the refused push; 0 = merged i
       log "--push-worker-ref: heal skipped: origin's tip ${_tip:0:12} is this clone's own earlier HEAD, rewritten since, and merging it would still change $_ns, outside the store paths. That is work $_br lacks: worker-own-merge.sh start merges it for real"
       return 1
     fi
-    _how=(-s ours)
-    _msg="Fold this session's pre-rewrite carrier tip ${_tip:0:12} into $_br (store paths only; $_br's copies kept)"
-    _done="folded origin's $WREF tip ${_tip:0:12} (this clone's own earlier HEAD, rewritten since) into $_br with merge -s ours (its tree unchanged)"
+    # Lines the tip carries that no version of the file on HEAD's side ever held: base's copy plus
+    # every line a commit in base..HEAD added (merges against each parent). Bare SHAs before the ':'
+    # (guard-3456); temp files are read by bash and awk only, never handed to git.
+    _base="$(git -C "$REPO" merge-base HEAD "$_tip" 2>/dev/null | head -1)"
+    _head="$(git -C "$REPO" rev-parse -q --verify HEAD 2>/dev/null)"
+    if [ -z "$_base" ] || [ -z "$_head" ]; then
+      log "--push-worker-ref: heal skipped: could not find where $_br and ${_tip:0:12} part"; return 1
+    fi
+    _td="$(mktemp -d 2>/dev/null)" || { log "--push-worker-ref: heal skipped: no temp dir to compare store rows in"; return 1; }
+    _n=0; _nrow=0; _kept=""
+    while IFS= read -r _p; do
+      git -C "$REPO" cat-file -e "$_tip:$_p" 2>/dev/null || continue   # the tip deleted it: nothing only it carries
+      { git -C "$REPO" show "$_base:$_p" 2>/dev/null
+        git -C "$REPO" log --full-history -m --no-renames --no-ext-diff --format= -p \
+          "$_base..$_head" -- "$_p" 2>/dev/null \
+          | awk '/^\+\+\+ (b\/|\/dev\/null)/ { next } /^\+/ { print substr($0, 2) }'
+      } >"$_td/seen"
+      git -C "$REPO" show "$_tip:$_p" >"$_td/tip" 2>/dev/null \
+        || { rm -rf "$_td"; log "--push-worker-ref: heal skipped: could not read $_p at ${_tip:0:12}"; return 1; }
+      awk 'NR == FNR { s[$0] = 1; next } $0 != "" && !($0 in s) && !($0 in d) { d[$0] = 1; print }' \
+        "$_td/seen" "$_td/tip" >"$_td/lost.$_n"
+      [ -s "$_td/lost.$_n" ] || continue
+      case "$_p" in
+        *.jsonl) ;;
+        *) rm -rf "$_td"
+           log "--push-worker-ref: heal skipped: origin's tip ${_tip:0:12} is this clone's own earlier HEAD, rewritten since, and it carries lines no version of $_p on $_br's side ever held. Folding it would lose them, and only .jsonl rows are added back one by one: worker-own-merge.sh start merges it for real"
+           return 1;;
+      esac
+      if ! git -C "$REPO" diff --quiet HEAD -- "$_p" 2>/dev/null; then
+        rm -rf "$_td"; log "--push-worker-ref: heal skipped: $_p has uncommitted changes, and the fold would add rows to it"; return 1
+      fi
+      printf '%s\n' "$_p" >"$_td/path.$_n"
+      _nrow=$((_nrow + $(awk 'END { print NR }' "$_td/lost.$_n")))
+      _kept="${_kept:+$_kept, }$_p"
+      _n=$((_n + 1))
+    done < <(git -C "$REPO" diff --no-renames --name-only HEAD "$_tip" 2>/dev/null | awk '/^(agents|\.mind-data)\//')
+    if [ "$_n" = 0 ]; then
+      rm -rf "$_td"
+      _how=(-s ours)
+      _msg="Fold this session's pre-rewrite carrier tip ${_tip:0:12} into $_br (store paths only; $_br's copies kept)"
+      _done="folded origin's $WREF tip ${_tip:0:12} (this clone's own earlier HEAD, rewritten since) into $_br with merge -s ours (its tree unchanged)"
+    else
+      _msg="Fold this session's pre-rewrite carrier tip ${_tip:0:12} into $_br ($_br's store copies kept, plus $_nrow row(s) only that tip carried: $_kept)"
+      _done="folded origin's $WREF tip ${_tip:0:12} (this clone's own earlier HEAD, rewritten since) into $_br, keeping its tree and adding back $_nrow store row(s) only that tip carried: $_kept"
+      if ! _out="$(git -C "$REPO" merge -s ours --no-ff --no-commit "$_tip" 2>&1)"; then
+        rm -rf "$_td"
+        log "--push-worker-ref: heal failed: git merge said: $(printf '%s\n' "$_out" | awk 'NF' | head -3 | tr -s ' \n' ' ')"
+        [ -e "$GITDIR/MERGE_HEAD" ] && { git -C "$REPO" merge --abort >/dev/null 2>&1 \
+          || log "--push-worker-ref: heal: git merge --abort FAILED: a merge is still open in $REPO"; }
+        return 1
+      fi
+      _err=""
+      while [ "$_n" -gt 0 ]; do
+        _n=$((_n - 1)); IFS= read -r _p <"$_td/path.$_n"
+        { git -C "$REPO" show "$_head:$_p" 2>/dev/null >"$_td/new" || : >"$_td/new"
+          [ -s "$_td/new" ] && [ -n "$(tail -c 1 "$_td/new")" ] && printf '\n' >>"$_td/new"
+          cat "$_td/lost.$_n" >>"$_td/new"
+          mkdir -p "$(dirname "$REPO/$_p")" && cat "$_td/new" >"$REPO/$_p" && git -C "$REPO" add -- "$_p"
+        } >/dev/null 2>&1 || { _err="could not add the rows back to $_p"; break; }
+      done
+      rm -rf "$_td"
+      if [ -z "$_err" ] && ! _out="$(git -C "$REPO" commit -q --no-edit -m "$_msg" 2>&1)"; then
+        _err="git commit said: ${_out:-nothing}"
+      fi
+      if [ -n "$_err" ]; then
+        log "--push-worker-ref: heal failed: $(printf '%s\n' "$_err" | awk 'NF' | head -3 | tr -s ' \n' ' ')"
+        git -C "$REPO" merge --abort >/dev/null 2>&1 \
+          || log "--push-worker-ref: heal: git merge --abort FAILED: a merge is still open in $REPO"
+        return 1
+      fi
+      log "--push-worker-ref: heal: $_done as $(git -C "$REPO" rev-parse --short HEAD 2>/dev/null); pushing again"
+      return 0
+    fi
   else
     if [ "$_mrc" = 1 ]; then
       log "--push-worker-ref: heal skipped: merging ${_tip:0:12} (local branch $_own) into $_br conflicts"; return 1
@@ -608,8 +694,8 @@ _ip_origin_is_primary() {
     0) return 0;;
     1) log "--push-worker-ref: NOT DELIVERED for $WREF — ${_out}."
        log "  The push reached origin, which keeps an off-box copy, but the reducer never reads it, so"
-       log "  this work cannot land from this box. Point origin at the primary that"
-       log "  core/config/environments/<ENVIRONMENT_ID>.yaml declares (git_primary_remote) and push again."
+       log "  this work cannot land from this box. Point origin's push URL (git remote set-url --push"
+       log "  origin) at the primary that core/config/environments/<ENVIRONMENT_ID>.yaml declares (git_primary_remote) and push again."
        return 1;;
     *) log "--push-worker-ref: origin not checked against the primary (${_out:-no answer})"; return 0;;
   esac
@@ -682,7 +768,8 @@ if [ "$FF_ONLY" = 1 ] && [ "$DRY_RUN" != 1 ]; then trap _ip_publish_host_ref EXI
 # box is behind. Why this shape, and what it does not cover:
 # core/config/rationale/assistant-carrier-publish.md
 # Stdout carries at most one line, once per HEAD, for the hook to surface: ASSISTANT-PUBLISH-HELD
-# (a bulk batch, guard-1145) or ASSISTANT-PUBLISH-FAILED.
+# (a bulk batch, guard-1145), ASSISTANT-PUBLISH-FAILED, or ASSISTANT-PUBLISH-UNBOUND (: no
+# agent, so no carrier ref can be named; on a box with no loop that is a commit nothing will publish).
 #
 # --publish-worker () is the same publish for a worker Body, run by iteration-close.sh at
 # every worker close. The close used to RECORD that worker-loop Phase 3.8 had pushed HEAD, and that
@@ -691,7 +778,8 @@ if [ "$FF_ONLY" = 1 ] && [ "$DRY_RUN" != 1 ]; then trap _ip_publish_host_ref EXI
 # agents/ on no remote ref, one of them the only copy of a closed goal's fix. So it publishes only
 # for those commits (a worker's agents/ bookkeeping reaches the reducer through the stores), with no
 # probe (the close itself says a worker runs here) and no bulk hold (Phase 3.8 pushes the same HEAD
-# with none, and the reducer drains a carrier by review). Stdout: WORKER-PUBLISH-FAILED, once per HEAD.
+# with none, and the reducer drains a carrier by review). Stdout: WORKER-PUBLISH-FAILED, once per HEAD,
+# or WORKER-PUBLISH-HELD when a git state holds the commits (, in the function below).
 _ip_say_once() {  # $1 = the state being reported, $2 = the stdout line, $3 = the seat
   local _f="$GITDIR/iteration-push-${3:-assistant}-said" _prev=""
   if [ -f "$_f" ]; then IFS= read -r _prev <"$_f" || true; fi
@@ -700,17 +788,20 @@ _ip_say_once() {  # $1 = the state being reported, $2 = the stdout line, $3 = th
   printf '%s\n' "$2"
 }
 _ip_seat_publish() {  # $1 = assistant | worker
-  local _seat="$1" _br _op _head _last="" _mark="$GITDIR/iteration-push-$1-published" _new _all _out _py _up
-  local _key _lastc
-  local -a _skip
+  local _seat="$1" _br _op _wop="" _head _last="" _mark="$GITDIR/iteration-push-$1-published" _new _all _out _py _up
+  local _key _lastc _state _fix _stash="" _from=""
+  local -a _skip _tips=(HEAD)
   if [ "$_seat" = worker ]; then _up=WORKER; else _up=ASSISTANT; fi
   _br="$(git -C "$REPO" symbolic-ref -q --short HEAD 2>/dev/null)" || _br=""
-  if [ "$_br" != main ]; then
+  # A worker publishes from any branch, as its unit-end push does (); an assistant seat
+  # publishes main only. A worker's git operation is judged below, once commits are known to be held.
+  if [ "$_seat" = assistant ] && [ "$_br" != main ]; then
     log "${_seat}-publish: HEAD is not on main (${_br:-detached}) — nothing published"
     return 0
   fi
   for _op in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD rebase-merge rebase-apply; do
     if [ -e "$GITDIR/$_op" ]; then
+      if [ "$_seat" = worker ]; then _wop="$_op"; break; fi
       log "${_seat}-publish: a git operation is in progress (${_op}) — nothing published"
       return 0
     fi
@@ -727,19 +818,81 @@ _ip_seat_publish() {  # $1 = assistant | worker
   _lastc="${_last%% *}"
   if [ "$_seat" = worker ] && [ "${_last#* }" != "${WORKER_REF_SID}" ]; then _lastc=""; fi
   if [ -n "$_lastc" ] && git -C "$REPO" cat-file -e "${_lastc}^{commit}" 2>/dev/null; then _skip+=("$_lastc"); fi
+  # A running rebase or a detached HEAD leaves the work where HEAD is not: on the branch the rebase
+  # started from (its head-name), else on main. Count that branch too.
+  if [ "$_seat" = worker ] && [ -z "$_br" ]; then
+    case "$_wop" in rebase-*) _from="$(cat "$GITDIR/$_wop/head-name" 2>/dev/null)";; esac
+    case "$_from" in refs/heads/?*) ;; *) _from=refs/heads/main;; esac
+    if git -C "$REPO" rev-parse --verify -q "$_from" >/dev/null 2>&1; then _tips+=("$_from"); else _from=""; fi
+  fi
   if [ "$_seat" = worker ]; then
     # --full-history: path limiting must not prune a side branch whose merge kept the first parent's tree.
-    _new="$(git -C "$REPO" rev-list --count --no-merges --full-history HEAD "${_skip[@]}" -- . ':(exclude)agents' 2>/dev/null)" || _new=""
+    _new="$(git -C "$REPO" rev-list --count --no-merges --full-history "${_tips[@]}" "${_skip[@]}" -- . ':(exclude)agents' 2>/dev/null)" || _new=""
   else
     _new="$(git -C "$REPO" rev-list --count --no-merges HEAD "${_skip[@]}" 2>/dev/null)" || _new=""
   fi
-  _all="$(git -C "$REPO" rev-list --count HEAD "${_skip[@]}" 2>/dev/null)" || _all=""
+  _all="$(git -C "$REPO" rev-list --count "${_tips[@]}" "${_skip[@]}" 2>/dev/null)" || _all=""
   case "$_new/$_all" in
-    *[!0-9/]*|/*|*/) log "${_seat}-publish: could not count the unpublished commits — nothing published"; return 0;;
+    *[!0-9/]*|/*|*/)
+      log "${_seat}-publish: could not count the unpublished commits — nothing published"
+      [ "$_seat" = worker ] || return 0
+      # A failed count is no answer, so the close must not read as landed (rb-100337, ).
+      _ip_say_once "count-failed $_head" "WORKER-PUBLISH-FAILED n=unknown: the unpublished commits could not be counted (git rev-list failed)" worker
+      return 1;;
   esac
   [ "$_new" -gt 0 ] || return 0   # at most merges of what origin already holds: nothing to deliver
+  # A worker's commits held behind a git state (). Measured on two fleet Bodies on
+  # 2026-12-17/18: one went on closing goals on main for seven hours above the .git/rebase-merge a
+  # stopped `git pull --rebase` had left, and one committed its fix on a branch of its own. Each
+  # close read as landed while this function returned with nothing published and nothing said, and
+  # only a hand repair freed each Body. A branch now publishes as it stands. A rebase left behind
+  # under an attached HEAD is not running (a replay detaches HEAD), so it is cleared with the repair
+  # .claude/rules/git-pull-rebase.md rule 3 names, `git rebase --quit`: HEAD, the index and the
+  # working tree stay as they are, and an autostash goes to the stash list. A `git am` session also
+  # keeps HEAD attached, so its rebase-apply/applying is left alone. Anything else holds the
+  # commits: one WORKER-PUBLISH-HELD line per HEAD, naming the state and its repair.
+  if [ "$_seat" = worker ] && [ -n "$_br" ] && [ "${_wop#rebase-}" != "$_wop" ] \
+     && [ ! -e "$GITDIR/rebase-apply/applying" ]; then
+    [ -e "$GITDIR/$_wop/autostash" ] && _stash="; its autostash is now on the stash list"
+    if [ "$DRY_RUN" = 1 ]; then
+      log "worker-publish (dry-run): would clear the rebase left behind under $_br ($_wop) with git rebase --quit"
+      _wop=""
+    elif _out="$(git -C "$REPO" rebase --quit 2>&1)"; then
+      log "worker-publish: cleared the rebase left behind under $_br ($_wop) with git rebase --quit: HEAD, the index and the working tree unchanged${_stash}"
+      _wop=""
+    else
+      log "worker-publish: git rebase --quit failed: $(printf '%s\n' "$_out" | awk 'NF' | head -2 | tr -s ' \n' ' ')"
+    fi
+  fi
+  if [ "$_seat" = worker ] && { [ -n "$_wop" ] || [ -z "$_br" ]; }; then
+    case "$_wop" in
+      MERGE_HEAD)       _state=merge;       _fix="finish it (git commit --no-edit) or drop it (git merge --abort)";;
+      CHERRY_PICK_HEAD) _state=cherry-pick; _fix="git cherry-pick --continue, or git cherry-pick --abort";;
+      REVERT_HEAD)      _state=revert;      _fix="git revert --continue, or git revert --abort";;
+      rebase-*)
+        if [ -e "$GITDIR/rebase-apply/applying" ]; then
+          _state=am; _fix="git am --continue, or git am --quit"
+        else
+          _state=rebase; _fix="GIT_PULL_REBASE_OVERRIDE=\"<why>\" git rebase --quit (.claude/rules/git-pull-rebase.md rule 3; the gate refuses it without the override)${_from:+, then git switch -f ${_from#refs/heads/}, which still holds the commits the rebase started from}"
+        fi;;
+      *)
+        _state=detached; _fix="git switch -c <name> (HEAD, the index and the working tree stay as they are)"
+        if [ -n "$_from" ] && [ "$(git -C "$REPO" rev-list --count --no-merges --full-history HEAD "${_skip[@]}" -- . ':(exclude)agents' 2>/dev/null)" = 0 ]; then
+          _fix="git switch ${_from#refs/heads/}, which holds the commits HEAD is detached away from"
+        fi;;
+    esac
+    if [ -n "$_wop" ]; then
+      log "worker-publish: a git operation is in progress (${_wop}) — HELD: ${_new} unpublished commit(s) changing a path outside agents/; repair: ${_fix}"
+    else
+      log "worker-publish: HEAD is detached — HELD: ${_new} unpublished commit(s) changing a path outside agents/; repair: ${_fix}"
+    fi
+    _ip_say_once "held $_state $_head" "WORKER-PUBLISH-HELD n=${_new} state=${_state} repair=${_fix}" worker
+    return 1
+  fi
   if [ "$_seat" = assistant ]; then
-    if [ "$_all" -ge "$BULK_ALARM" ]; then
+    # With no agent (an unbound session, ) nothing can be pushed, so a bulk hold that says
+    # "review, then push" has nothing to hold; the UNBOUND line below says it, once the probe agrees.
+    if [ -n "$WORKER_REF_AGENT" ] && [ "$_all" -ge "$BULK_ALARM" ]; then
       log "assistant-publish: HELD — ${_all} unpublished commit(s) >= ${BULK_ALARM}; a bulk publish is never silent (guard-1145)"
       _ip_say_once "held $_head" "ASSISTANT-PUBLISH-HELD n=${_all} limit=${BULK_ALARM}"
       return 0
@@ -757,12 +910,18 @@ _ip_seat_publish() {  # $1 = assistant | worker
       log "assistant-publish: ${_new} unpublished commit(s), but the probe does not read this as a box with no loop (${_out:-no answer}) — nothing published"
       return 0
     fi
+    if [ -z "$WORKER_REF_AGENT" ]; then
+      log "assistant-publish: ${_new} unpublished commit(s) on a box with no loop, and no agent to name the carrier ref (the session has no binding) — nothing published"
+      _ip_say_once "unbound $_head" "ASSISTANT-PUBLISH-UNBOUND n=${_new}"
+      return 1
+    fi
   fi
   # A credential or passphrase prompt would hang the turn end until the hook's timeout: fail at once.
   export GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never
   case "${GIT_SSH_COMMAND:-}" in "ssh -o ServerAliveInterval="*) export GIT_SSH_COMMAND="$GIT_SSH_COMMAND -o BatchMode=yes";; esac
   if [ "$_seat" = worker ]; then
-    log "worker-publish: ${_new} unpublished commit(s) changing a path outside agents/ (${_all} unpublished in all) — publishing on the carrier ref"
+    [ "$_br" = main ] && _br=""
+    log "worker-publish: ${_new} unpublished commit(s) changing a path outside agents/ (${_all} unpublished in all) — publishing on the carrier ref${_br:+ from branch $_br}"
   else
     log "assistant-publish: ${_new} unpublished commit(s) (${_all} with merges) on a box with no loop — publishing on the carrier ref"
   fi
@@ -1011,6 +1170,37 @@ if [ "$NO_PUSH" = 1 ] || [ "$PUSH_WORKER_REF" = 1 ]; then
   fi
 fi
 
+# --- Purged-history migration () -------------------------------------
+# When origin took an oversized path out of its history (git-history-purge.sh), every
+# commit after the one that added it has a new id there. A clone that merged that new
+# line into its old one would join the two histories, and origin refuses the push that
+# carries the purged object back, so the box could never publish again.
+# history-purge-check.sh reads the list of purges from the fetched origin/main, proves
+# from that same ref that origin made the purge, and moves this clone's refs to the same
+# new commits. No file but the purged one changes; unpushed commits and uncommitted work
+# stay.
+#
+# HERE, AND ONLY HERE (rb-102991): below both fetches, so the list and the proof are what
+# origin holds now, and above every fast-forward, merge and push in this script. The paths
+# that promise "HEAD not moved" have all exited above this line: the two seat publishes
+# and the publish-only degrades under a held tree lock. --no-fetch still merges the
+# last-known origin ref, so it is checked like any other run; --dry-run only says what a
+# real run would do.
+# Exit 10 = a purge origin made is still pending here (a git operation in progress, a held
+# lock). A merge now would be the join described above, so the run ends and the next one
+# tries again. Every other outcome, a fault in the check included, lets the run go on.
+if [ -f "$SCRIPT_DIR/history-purge-check.sh" ]; then
+  _hp_args=(--repo "$REPO"); [ "$DRY_RUN" = 1 ] && _hp_args+=(--dry-run)
+  _hp_out="$(bash "$SCRIPT_DIR/history-purge-check.sh" "${_hp_args[@]}" 2>&1)"; _hp_rc=$?
+  while IFS= read -r _hp_line; do
+    [ -n "$_hp_line" ] && log "$_hp_line"
+  done <<<"$_hp_out"
+  if [ "$_hp_rc" -eq 10 ]; then
+    log "history-purge: no merge and no push in this run: this clone still holds history origin purged, and a merge would join it back. Retry next iteration."
+    soft_exit 0
+  fi
+fi
+
 # --- Keep the bytes of an IGNORED local file the merge would replace () ---
 # git merges with --overwrite-ignore: when UPSTREAM newly TRACKS a path this box holds
 # as an untracked file its ignore rules cover, the merge replaces the file with
@@ -1070,151 +1260,13 @@ _ip_setaside_ignored_overwrites() {
   return 0
 }
 
-# --- Untrack-ahead protection (, step 3 of ) ----------------
-# DEFINED HERE, above the tick: the script runs top to bottom and the tick needs all of it.
-# _ip_untrack_upstream_ignored_deletions (, further down) makes a path UPSTREAM deletes AND
-# ignores a deletion on both sides, so the merge leaves its copy on the disk. It gives up in four
-# places, and the merge then ran "as before": git removed every CLEAN tracked candidate from the disk
-# (it refuses a dirty one, all or nothing). The tick's fast-forward never untracked at all.
-#
-# FAILING CLOSED, deferring the merge, was weighed and rejected. Each give-up is a state a box stays in
-# as long as its cause stands (staged entries a session holds, an index lock, a refusing hook), and a
-# merge deferred on it strands the box the way guard-4153 and rb-102215 measured. So the merge runs, and
-# what it removed is put back from the commit it started from: no copy, no backup directory (a fixed
-# one is overwritten, rb-102377), nothing staged. The bytes stay in that commit, so a restore that
-# fails has lost nothing yet: it prints an ESCALATION headline, which worker-loop Phase -0.3 reads
-# (worker-cycle-preamble.sh greps "— ESCALATION REQUIRED (g-").
-# $GITDIR/iteration-push-untrack-protect gets one line per landed merge that had candidates:
-#   <time> why=<give-up> pre=<commit> kept=<on disk before> removed=<gone after> restored=<put back> failed=<not>
-_IP_UC_CANDS=()   # still tracked here: what the merge that follows would remove from the disk
-_IP_UC_WHY=""     # the give-up that left them: staged, update-index, index-held-more, commit-refused, tick
-_IP_UC_PRE=""     # the commit the merge starts from, which the bytes come back from
-_IP_UC_KEPT=()    # of the candidates, the ones on the disk as the merge starts
-_ip_upstream_ignored_subset() {  # NUL-separated paths in -> the subset UPSTREAM's .gitignore files ignore, NUL-separated out; $1 = judge by another ref (HEAD, )
-  local _tmp _up _p _rest _dir
-  local -A _seen=()
-  local -a _paths=()
-  while IFS= read -r -d '' _p; do _paths+=("$_p"); done
-  [ "${#_paths[@]}" -eq 0 ] && return 0
-  # Git Bash rewrites git's argv two ways, and both failures are silent here
-  # (stderr is dropped), so the subset came back empty and untrack-ahead never
-  # ran on Windows ():
-  #  - `origin/main:.gitignore` reads as a POSIX path list and reaches git as
-  #    `origin\main;.gitignore` (guard-3456). A bare SHA before the ':' does not.
-  #  - under MSYS_NO_PATHCONV=1, which _platform.sh exports for the loop's call,
-  #    mktemp's /tmp/... reaches git.exe unconverted and names C:\tmp\..., not
-  #    the directory bash writes to. cygpath -m is one path both read alike.
-  _up="$(git -C "$REPO" rev-parse -q --verify "${1:-$UPSTREAM}" 2>/dev/null)" || return 0
-  _tmp="$(mktemp -d 2>/dev/null)" || return 0
-  command -v cygpath >/dev/null 2>&1 && _tmp="$(cygpath -m "$_tmp")"
-  if git init -q "$_tmp" >/dev/null 2>&1; then
-    : > "$_tmp/.git/info/exclude" 2>/dev/null
-    : > "$_tmp/.no-global-excludes"
-    git -C "$REPO" show "$_up:.gitignore" > "$_tmp/.gitignore" 2>/dev/null || rm -f "$_tmp/.gitignore"
-    for _p in "${_paths[@]}"; do
-      _rest="$_p"; _dir=""
-      while [ "${_rest#*/}" != "$_rest" ]; do
-        _dir="${_dir:+$_dir/}${_rest%%/*}"; _rest="${_rest#*/}"
-        [ -n "${_seen[$_dir]:-}" ] && continue
-        _seen[$_dir]=1
-        mkdir -p "$_tmp/$_dir" 2>/dev/null
-        git -C "$REPO" show "$_up:$_dir/.gitignore" > "$_tmp/$_dir/.gitignore" 2>/dev/null || rm -f "$_tmp/$_dir/.gitignore"
-      done
-    done
-    printf '%s\0' "${_paths[@]}" \
-      | git -C "$_tmp" -c core.excludesFile="$_tmp/.no-global-excludes" check-ignore --no-index -z --stdin 2>/dev/null
-  fi
-  rm -rf "$_tmp"
-  return 0
-}
-
-_ip_untrack_candidates() {  # the paths UPSTREAM deleted AND ignores that HEAD still tracks -> _IP_UC_CANDS; rc 0 only when there are some
-  local _base _p
-  local -A _gone_here=()
-  local -a _deleted=()
-  _IP_UC_CANDS=()
-  _base="$(git -C "$REPO" merge-base HEAD "$UPSTREAM" 2>/dev/null)" || return 1
-  [ -n "$_base" ] || return 1
-  # Deleted upstream and still tracked here: two diffs and a set difference, so no
-  # pathspec list can hit an argv limit. -M on the UPSTREAM side: a path upstream
-  # RENAMED is the merge's to carry, and untracking its old name first would turn
-  # that into a rename/delete conflict that no later run could clear.
-  while IFS= read -r -d '' _p; do _gone_here[$_p]=1; done \
-    < <(git -C "$REPO" diff -z --no-renames --name-only --diff-filter=D "$_base" HEAD 2>/dev/null)
-  while IFS= read -r -d '' _p; do
-    [ -n "${_gone_here[$_p]:-}" ] || _deleted+=("$_p")
-  done < <(git -C "$REPO" diff -z -M --name-only --diff-filter=D "$_base" "$UPSTREAM" 2>/dev/null)
-  [ "${#_deleted[@]}" -eq 0 ] && return 1
-  while IFS= read -r -d '' _p; do _IP_UC_CANDS+=("$_p"); done \
-    < <(printf '%s\0' "${_deleted[@]}" | _ip_upstream_ignored_subset)
-  [ "${#_IP_UC_CANDS[@]}" -gt 0 ]
-}
-
-_ip_untrack_giveup() {  # $1 = which give-up, then the paths it left tracked: the merge that follows puts back what it removes from the disk
-  _IP_UC_WHY="$1"; shift
-  _IP_UC_CANDS=("$@")
-}
-
-_ip_untrack_keep() {  # $1 = the commit a merge starts from: of the candidates, the CLEAN ones on the disk now are the ones it would remove
-  local _p
-  local -A _edited=()
-  _IP_UC_PRE=""; _IP_UC_KEPT=()
-  [ "${#_IP_UC_CANDS[@]}" -gt 0 ] && [ -n "${1:-}" ] || return 0
-  # An edited, staged or deleted candidate is not one a landed merge removes unseen: git refuses to merge over an
-  # edit, and the tick's own copy-aside owns the ones it sets aside.
-  while IFS= read -r -d '' _p; do _edited[$_p]=1; done < <(git --no-optional-locks -C "$REPO" diff -z --name-only "$1" 2>/dev/null)
-  for _p in "${_IP_UC_CANDS[@]}"; do
-    [ -n "${_edited[$_p]:-}" ] && continue
-    if [ -e "$REPO/$_p" ] || [ -L "$REPO/$_p" ]; then _IP_UC_KEPT+=("$_p"); fi
-  done
-  if [ "${#_IP_UC_KEPT[@]}" -gt 0 ]; then _IP_UC_PRE="$1"; fi
-  return 0
-}
-
-_ip_untrack_protect_begin() {  # the tick: nothing here untracks, so its fast-forward removes everything UPSTREAM deletes and ignores
-  _IP_UC_CANDS=(); _IP_UC_WHY=tick; _IP_UC_PRE=""; _IP_UC_KEPT=()
-  _ip_untrack_candidates || return 0
-  _ip_untrack_keep "$(git -C "$REPO" rev-parse --verify -q HEAD 2>/dev/null)"
-  return 0
-}
-
-_ip_untrack_restore() {  # $1 = the merge's rc. After a merge that LANDED, put back what it removed from the disk
-  local _pre="$_IP_UC_PRE" _why="${_IP_UC_WHY:-?}" _p _idx _out="" _cf _nk _nd _r=0 _f=0
-  local -a _kept=() _gone=() _lost=()
-  [ "${1:-1}" -eq 0 ] || return 0   # nothing landed: the record stays, for a retry in this run
-  if [ "${#_IP_UC_KEPT[@]}" -gt 0 ]; then _kept=("${_IP_UC_KEPT[@]}"); fi
-  _IP_UC_CANDS=(); _IP_UC_KEPT=(); _IP_UC_PRE=""; _IP_UC_WHY=""
-  if [ -z "$_pre" ] || [ "${#_kept[@]}" -eq 0 ]; then return 0; fi
-  for _p in "${_kept[@]}"; do
-    if [ ! -e "$REPO/$_p" ] && [ ! -L "$REPO/$_p" ]; then _gone+=("$_p"); fi
-  done
-  _nk="${#_kept[@]}"; _nd="${#_gone[@]}"
-  if [ "$_nd" -gt 0 ]; then
-    log "untrack-ahead: protect (g-115-16944, why=${_why}): the merge landed and removed ${_nd} of ${_nk} path(s) from the disk that $UPSTREAM deletes and ignores — putting them back from ${_pre:0:12}"
-    _idx="$GITDIR/iteration-push-untrack-restore-index.$$"
-    rm -f -- "$_idx"
-    # A throwaway index: HEAD and the real index stay as the merge left them, and nothing is staged.
-    # No -f: a file that is there already is left alone.
-    if _out="$(GIT_INDEX_FILE="$_idx" git -C "$REPO" read-tree "$_pre" 2>&1)"; then
-      _out="$(printf '%s\0' "${_gone[@]}" | GIT_INDEX_FILE="$_idx" git -C "$REPO" checkout-index -z --stdin 2>&1)"
-    fi
-    rm -f -- "$_idx"
-    for _p in "${_gone[@]}"; do
-      if [ -e "$REPO/$_p" ] || [ -L "$REPO/$_p" ]; then _r=$((_r + 1)); else _f=$((_f + 1)); _lost+=("$_p"); fi
-    done
-    if [ "$_f" -gt 0 ]; then
-      _cf="$GITDIR/iteration-push-untrack-lost"
-      { printf 'pre=%s\n' "$_pre"; printf '%s\n' "${_lost[@]}"; } >"$_cf" 2>/dev/null || _cf="(not written)"
-      log "═══ UNTRACK-AHEAD RESTORE FAILED — ESCALATION REQUIRED (g-115-16944) ═══"
-      log "The merge landed and removed ${_nd} path(s) from the disk that $UPSTREAM deletes and ignores; ${_f} could not be put back (why=${_why}; git: $(printf '%s' "$_out" | tail -n 1)). Nothing is gone for good: each is in commit ${_pre}, and the paths are listed in ${_cf}. CALLER MUST ESCALATE NOW: (1) from the repo root put each back with git show ${_pre}:<path> > <path>, then delete ${_cf}; (2) post a coordination-board escalation naming this box and the count (${_f}); (3) worker Body: append an sq-013 observation to spark_capture so the reducer files the Unblock. Then continue the cycle."
-    else
-      log "untrack-ahead: protect (g-115-16944, why=${_why}): put back ${_r} of ${_nd} path(s); they are untracked and ignored, on the disk"
-    fi
-  fi
-  printf '%s why=%s pre=%s kept=%s removed=%s restored=%s failed=%s\n' "$(date +%Y-%m-%dT%H:%M:%S)" "$_why" "${_pre:0:12}" "$_nk" "$_nd" "$_r" "$_f" \
-    >>"$GITDIR/iteration-push-untrack-protect" 2>/dev/null || true
-  return 0
-}
+# --- Shared untrack-ahead machinery () ------------------------------------
+# The untrack-ahead functions (, ) and the post-merge
+# agents/-ignore assert () live in _git_untrack.sh so worker-own-merge.sh
+# and worker-ref-consume.sh can reuse them. Sourcing here, after REPO/GITDIR/
+# UPSTREAM are defined (lines 99/349/1103) and before the tick needs them.
+# shellcheck disable=SC1091
+source "$SCRIPT_DIR/_git_untrack.sh"
 
 # --- FF-ONLY SYNC TICK (, ) ------------------------------
 # The out-of-loop floor. Syncing was a side effect of the loop, so a box running
@@ -3074,196 +3126,6 @@ _ip_defer_exit() {
   soft_exit 1
 }
 
-# --- Untrack-ahead of an upstream delete+ignore (, rb-12266) -------
-# When UPSTREAM deletes a tracked path AND its own .gitignore ignores it, the
-# path has been declared machine-local. A box whose HEAD still tracks it has two
-# outcomes at its next integrate, both measured 2026-09-28 (rb-12266):
-#   (a) the box wrote the file since the merge base: a modify/delete conflict
-#       that no retry clears, because the box keeps writing the file (one box
-#       wedged 15h; another on agents/alpha/experience-stats.spool.last-flush);
-#   (b) the file was clean: the merge deletes it from disk before it drained
-#       (a third box lost a 25-line spool).
-# Untracking it HERE, before the first merge, makes both sides deletions.
-# `git rm --cached` touches the index only, so the file stays on disk, (a)
-# cannot conflict and (b) cannot remove anything. This automates rb-12266's
-# remedy, which was applied by hand on 8 boxes. What each step guards against:
-#   - UPSTREAM's OWN ignore rules decide. They are evaluated in a scratch repo,
-#     so this box's info/exclude and core.excludesFile cannot vouch for a path
-#     upstream never ignored. A path upstream deleted but does NOT ignore is left
-#     alone, and still conflicts as a true conflict.
-#   - Each path also goes into info/exclude. The local .gitignore lacks the new
-#     rule until the merge lands it, and the churn self-heal commits every
-#     UNTRACKED self-namespace file it lists (ls-files --others
-#     --exclude-standard). Without the exclude, the self-heal re-tracks the file
-#     in this same run and the conflict returns. The line is a BRIDGE to the
-#     merge that lands that rule, not a standing one: _ip_prune_redundant_excludes
-#     drops it once HEAD's own .gitignore covers the path ().
-#   - The commit is a plain `git commit`, over an index verified to hold ONLY
-#     these deletions (guard-741). A pathspec commit is wrong here: its --only
-#     mode re-reads the working tree, so `git rm --cached f && git commit -- f`
-#     re-adds f instead of deleting it (measured on a scratch repo, 2026-09-28).
-# Fail-soft: every refusal logs and returns 0 and the merge then runs, but each of the four
-# first hands the paths it left tracked to _ip_untrack_giveup, so that the merge puts back
-# whatever it removes from the disk (, _ip_untrack_restore above the tick).
-# _ip_upstream_ignored_subset is defined above the tick, which needs it too ().
-
-_ip_exclude_locally() {  # paths as args -> one anchored, glob-escaped line each in this repo's info/exclude
-  local _excl _new _add
-  _excl="$(git -C "$REPO" rev-parse --git-path info/exclude 2>/dev/null)"
-  case "$_excl" in /*|[A-Za-z]:*|'') ;; *) _excl="$REPO/$_excl";; esac
-  { [ -n "$_excl" ] && mkdir -p "$(dirname "$_excl")" 2>/dev/null; } || return 0
-  [ "$#" -gt 0 ] || return 0
-  _new="$(mktemp 2>/dev/null)" || return 0
-  _add="$(mktemp 2>/dev/null)" || { rm -f "$_new"; return 0; }
-  # Three processes for the whole list, not two per path: sed escapes and anchors every path, awk drops repeats,
-  # grep drops the lines already in the file. A grep and a sed per path took 12 minutes for 30,000 paths, and the
-  # grep re-read a growing file each time ().
-  printf '%s\n' "$@" | sed 's/[][*?\\]/\\&/g; s|^|/|' | awk '!_seen[$0]++' > "$_new" 2>/dev/null
-  if [ -s "$_excl" ]; then
-    grep -vxFf "$_excl" "$_new" > "$_add" 2>/dev/null
-  else
-    cat "$_new" > "$_add" 2>/dev/null
-  fi
-  cat "$_add" >> "$_excl" 2>/dev/null
-  rm -f "$_new" "$_add"
-  return 0
-}
-
-# The line above bridges ONE window: the untrack until UPSTREAM's own ignore rule
-# is in HEAD (). From then on the committed rule decides, and the line
-# only does harm, because it never expires: when upstream later drops the rule and
-# re-tracks the path, the line still hides the local copy and the merge replaces it
-# without a word. Measured on git 2.43.0 in a scratch repo, through both merge shapes
-# this script uses (a plain fast-forward, and merge-tree + commit-tree + --ff-only):
-#   path ignored by nothing ................ the merge REFUSES (untracked file would be overwritten)
-#   path in info/exclude ................... the merge overwrites it silently
-#   path ignored by a committed rule ....... the merge overwrites it silently
-# So a line is dropped the moment HEAD's rules cover its path, which leaves ONE source
-# of truth for "this path is machine-local": upstream's .gitignore. HEAD's own rules
-# already make the same ignore decision for a path they cover, so pruning needs no
-# record of which run wrote a line, and it also clears the lines boxes wrote before
-# it existed. WHAT THIS DOES NOT STOP: while HEAD's rule still covers the path the
-# merge replaces the local copy all the same (the third row above), so a re-track
-# that lands before the rule is dropped still replaces it. _ip_setaside_ignored_overwrites
-# keeps those bytes first ().
-#   - Candidates are only lines in the exact shape _ip_exclude_locally writes: `/`
-#     plus a literal path whose glob characters are backslash-escaped. A comment, a
-#     glob, or a negation is somebody else's and is never touched.
-#   - A candidate goes only when the COMMITTED files alone ignore it: the scratch
-#     repo has neither info/exclude nor global excludes, so the line cannot vouch
-#     for itself. While the merge has not landed the rule (a defer, a conflict
-#     abort) HEAD does not cover the path, the line stays, and the bridge holds.
-# Fail-soft: every refusal returns 0 and leaves the file as it was. It is a
-# read-modify-write, so a line another run appends within the same few
-# milliseconds is lost, and that run re-derives it at its next integrate.
-_ip_prune_redundant_excludes() {
-  local _excl _p _pat _tmp _rc
-  local -a _paths=() _gone=()
-  _excl="$(git -C "$REPO" rev-parse --git-path info/exclude 2>/dev/null)"
-  case "$_excl" in /*|[A-Za-z]:*|'') ;; *) _excl="$REPO/$_excl";; esac
-  { [ -n "$_excl" ] && [ -f "$_excl" ]; } || return 0
-  # One sed over the file, not two forks per line: it keeps a line only in the shape _ip_exclude_locally writes
-  # (a slash, then a literal path whose glob characters are escaped) and prints that path unescaped ().
-  while IFS= read -r _p || [ -n "$_p" ]; do
-    _paths+=("$_p")
-  done < <(sed -n '/^\/./{s/^\///;h;s/\\[][*?\\]//g;/[][*?\\]/d;g;s/\\\([][*?\\]\)/\1/g;p;}' "$_excl" 2>/dev/null)
-  [ "${#_paths[@]}" -eq 0 ] && return 0
-  while IFS= read -r -d '' _p; do
-    _gone+=("$_p")
-  done < <(printf '%s\0' "${_paths[@]}" | _ip_upstream_ignored_subset HEAD)
-  [ "${#_gone[@]}" -eq 0 ] && return 0
-  _pat="$(mktemp 2>/dev/null)" || return 0
-  _tmp="$(mktemp 2>/dev/null)" || { rm -f "$_pat"; return 0; }
-  # the lines to drop are the ones _ip_exclude_locally writes for those paths
-  printf '%s\n' "${_gone[@]}" | sed 's/[][*?\\]/\\&/g; s|^|/|' > "$_pat"
-  grep -vxFf "$_pat" "$_excl" > "$_tmp" 2>/dev/null
-  _rc=$?
-  # rc 1 = every line was dropped (empty output), which is a result; rc 2 is not.
-  if [ "$_rc" -le 1 ] && cat "$_tmp" > "$_excl" 2>/dev/null; then
-    for _p in "${_gone[@]}"; do
-      log "untrack-ahead: pruned from info/exclude (HEAD's .gitignore now ignores it): $_p (g-306-540)"
-    done
-  fi
-  rm -f "$_pat" "$_tmp"
-  return 0
-}
-
-_ip_unstage_paths() {  # paths as args -> each back to HEAD's index entry, 200 per git call (a Windows command line is 32 KB)
-  local _i=0
-  local -a _all=("$@")
-  while [ "$_i" -lt "$#" ]; do
-    git -C "$REPO" --literal-pathspecs reset -q -- "${_all[@]:_i:200}" >/dev/null 2>&1 \
-      || log "untrack-ahead: git reset failed for the batch of paths from number $((_i + 1)) — read git status before the next commit (guard-3799)"
-    _i=$((_i + 200))
-  done
-}
-
-_ip_untrack_upstream_ignored_deletions() {
-  local _p _out _err _rc _staged_now _want
-  local -a _cands=() _untracked=() _ign=()
-  _IP_UC_CANDS=(); _IP_UC_WHY=""   # : each give-up below hands its paths to the merge
-  [ -f "$GITDIR/MERGE_HEAD" ] && return 0
-  # UNTRACKED files UPSTREAM ignores are excluded first (no index write). The churn
-  # self-heal commits untracked self-namespace files by the LOCAL rules, which lack
-  # UPSTREAM's until this merge lands them, so a box lagging behind an untrack
-  # re-tracks the very file upstream untracked (measured on a fleet box, 2026-09-28:
-  # 782624ecb1 and 790c1000df each re-added an ignored spool).
-  while IFS= read -r -d '' _p; do _untracked+=("$_p"); done \
-    < <(git -C "$REPO" ls-files --others --exclude-standard -z 2>/dev/null)
-  if [ "${#_untracked[@]}" -gt 0 ]; then
-    while IFS= read -r -d '' _p; do _ign+=("$_p"); done \
-      < <(printf '%s\0' "${_untracked[@]}" | _ip_upstream_ignored_subset)
-    if [ "${#_ign[@]}" -gt 0 ]; then
-      _ip_exclude_locally "${_ign[@]}"
-      for _p in "${_ign[@]}"; do
-        log "untrack-ahead: excluded (untracked, kept on disk): $_p — $UPSTREAM ignores it, so the self-heal must not commit it (g-306-536)"
-      done
-    fi
-  fi
-  _ip_untrack_candidates || return 0   # deleted upstream, still tracked here, ignored there: defined above the tick ()
-  _cands=("${_IP_UC_CANDS[@]}"); _IP_UC_CANDS=()
-  if [ -n "$(git -C "$REPO" diff --cached --name-only 2>/dev/null)" ]; then
-    _ip_untrack_giveup staged "${_cands[@]}"
-    log "untrack-ahead: ${#_cands[@]} path(s) $UPSTREAM deleted AND ignores are still tracked here, but the index already holds staged entries — not committing over them (guard-741); the merge proceeds and puts back what it removes from the disk (g-115-16944)"
-    return 0
-  fi
-  _ip_exclude_locally "${_cands[@]}"
-  # The paths go to git on stdin. As arguments the 31,290 paths of one agent-store untrack are 2,242,488 bytes:
-  # over a 2,097,152-byte ARG_MAX git fails with E2BIG, and the merge that follows then deletes every clean path
-  # from the disk (30,000 live files in the hermetic test; a Windows command line is 32 KB). update-index removes
-  # the entries with no pathspec matching: 0.2 s for 31,290 paths where rm --cached took 35 s ().
-  # stderr is kept: an index command's failure has to be visible (guard-3799).
-  _err="$(printf '%s\0' "${_cands[@]}" | git -C "$REPO" update-index --force-remove -z --stdin 2>&1)"
-  _rc=$?
-  _staged_now="$(git -C "$REPO" diff --cached --name-only -z 2>/dev/null | tr '\0' '\n' | LC_ALL=C sort)"
-  _want="$(printf '%s\n' "${_cands[@]}" | LC_ALL=C sort)"
-  if [ "$_rc" -ne 0 ] || [ "$_staged_now" != "$_want" ]; then
-    _ip_unstage_paths "${_cands[@]}"
-    if [ "$_rc" -ne 0 ]; then
-      _ip_untrack_giveup update-index "${_cands[@]}"
-      log "untrack-ahead: git update-index --force-remove failed (rc=${_rc}) — restored the index; the merge proceeds and puts back what it removes from the disk (g-115-16944)"
-      [ -n "$_err" ] && printf '%s\n' "$_err" | while IFS= read -r _p; do log "untrack-ahead:   | ${_p}"; done
-    else
-      _ip_untrack_giveup index-held-more "${_cands[@]}"
-      log "untrack-ahead: the index held more than the untrack — restored it; the merge proceeds and puts back what it removes from the disk (guard-741, g-115-16944)"
-    fi
-    return 0
-  fi
-  _out="$(git -C "$REPO" commit -q -m "chore(${MIND_AGENT:-iteration-push}): untrack ${#_cands[@]} path(s) $UPSTREAM deleted and ignores, kept on disk (iteration-push untrack-ahead, g-306-536)" 2>&1)"
-  _rc=$?
-  if [ "$_rc" -ne 0 ]; then
-    _ip_unstage_paths "${_cands[@]}"
-    _ip_untrack_giveup commit-refused "${_cands[@]}"
-    log "untrack-ahead: commit refused (rc=${_rc}) — restored the index; the merge proceeds and puts back what it removes from the disk (g-115-16944)"
-    [ -n "$_out" ] && printf '%s\n' "$_out" | while IFS= read -r _p; do log "untrack-ahead:   | ${_p}"; done
-    return 0
-  fi
-  for _p in "${_cands[@]}"; do
-    log "untrack-ahead: untracked (kept on disk, now in info/exclude): $_p — $UPSTREAM deleted it and ignores it (g-306-536)"
-  done
-  return 0
-}
-
 # --- Store-regression scan () -------------------------------------
 # A stale whole-file copy committed over newer data removes rows from an
 # append-only store, brings archived rows back, rolls counters backward or
@@ -3467,6 +3329,9 @@ if [ "${_IP_TICK_PUSH:-0}" != 1 ]; then
 # was needed) — clear the consecutive-failure streak (). Skipped in
 # dry-run: nothing was proven, so a real streak must survive it.
 [ "$DRY_RUN" = 1 ] || _ip_defer_streak_reset
+# : post-merge assert — no tracked path may be covered by an agents/ ignore rule.
+# Non-blocking warning: the merge already landed; the next untrack-ahead pass cleans up.
+_ip_assert_no_agents_ignored_tracked || true
 # : the same point is where a merge that landed upstream's ignore rule
 # (this run's, or any other path's) has made untrack-ahead's info/exclude lines
 # redundant. Pruned here, before the push decision, so --no-push runs do it too.
@@ -3671,6 +3536,8 @@ if [ "$NO_FETCH" -eq 0 ] && printf '%s' "$PUSH_OUT" | grep -qiE 'non-fast-forwar
         soft_exit 1
       fi
     fi
+    # : post-merge assert — no tracked path may be covered by an agents/ ignore rule.
+    _ip_assert_no_agents_ignored_tracked || true
     _ip_prune_redundant_excludes
   fi
   # The recovery merge moved the tip: a textual merge of two parseable indexes can be unparseable.

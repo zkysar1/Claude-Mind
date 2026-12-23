@@ -212,9 +212,23 @@ def collect_pipeline_counts() -> dict:
 
 
 def collect_context_zone() -> dict:
-    """Read <agent>/session/context-budget.json. Set by PreCompact-ish hook."""
+    """Read this session's context-budget reading. Set by PreCompact-ish hook.
+
+    g-378-19367: prefer the per-session copy when this session has one, and
+    refuse the agent-wide file's last-writer reading when it is stamped with
+    another session's id. Falls back to the agent-wide file only when the
+    session has no copy of its own.
+    """
     if AGENT_DIR is None:
         return {}
+    try:
+        from _context_budget_read import read_budget as _cb_read
+    except Exception:
+        _cb_read = None
+    if _cb_read is not None:
+        doc = _cb_read(Path(AGENT_DIR), os.environ.get("MIND_SID", ""))
+        if doc is not None:
+            return doc
     path = Path(AGENT_DIR) / "session" / "context-budget.json"
     if not path.exists():
         return {}

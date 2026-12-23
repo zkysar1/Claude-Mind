@@ -29,6 +29,7 @@ import json
 import os
 import pathlib
 import subprocess
+import time
 
 from test_stop_hook_in_flight_integration import (  # noqa: E402
     AGENT,
@@ -71,8 +72,11 @@ def _stage(tmp_path, *, sensor=None, banner_src=None, drop_banner=False,
     def mutate(src: str) -> str:
         root = tmp_path / "hookroot"
         if sensor is not None:
-            (root / "agents" / AGENT / "session" / "context-budget.json"
-             ).write_text(json.dumps(sensor), encoding="utf-8")
+            budget = root / "agents" / AGENT / "session" / "context-budget.json"
+            budget.write_text(json.dumps(sensor), encoding="utf-8")
+            # The banner prints the file's age, and the tests read it twice. A write time in the
+            # future reads "0 s ago" both times; a real one flipped between the reads.
+            os.utime(budget, (time.time() + 3600,) * 2)
         banner = root / "core" / "scripts" / BANNER
         if drop_banner:
             banner.unlink()
@@ -147,7 +151,7 @@ def test_worker_and_reducer_make_the_same_scoped_banner_call():
     assert len(calls) == 2, calls
     assert len({lines[i].strip() for i in calls}) == 1, [lines[i] for i in calls]
     for i in calls:
-        assert lines[i - 1].rstrip().endswith('="$(MIND_AGENT="$HOOK_AGENT" \\'), (
+        assert lines[i - 1].rstrip().endswith('="$(MIND_AGENT="$HOOK_AGENT" MIND_SID="$HOOK_SID" \\'), (
             lines[i - 1])
 
 

@@ -66,7 +66,9 @@ def reload_calls(source: str):
 
 @functools.lru_cache(maxsize=1)
 def _scan():
-    files = sorted(p for root in ROOTS for p in (REPO / root).rglob("*.py"))
+    # Another suite's scratch repo (tests/_tmp_*, gitignored) can vanish mid-walk.
+    files = sorted(p for root in ROOTS for p in (REPO / root).rglob("*.py")
+                   if "/_tmp_" not in p.relative_to(REPO).as_posix())
     found = []
     for path in files:
         try:

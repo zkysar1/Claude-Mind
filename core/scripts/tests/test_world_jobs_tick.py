@@ -1169,6 +1169,22 @@ def test_a_world_can_turn_the_shipped_sweep_on_for_one_box(world, monkeypatch):
     assert TICK.decide(sweep, {}, "alpha", NOW, False, "") == (False, "not-applicable-unknown-box")
 
 
+def test_the_per_box_snapshot_lane_ships_off_unpinned_and_a_world_entry_turns_it_on_everywhere(world, monkeypatch):
+    """: a worker box has no close, so this job is the local lane's only scheduler there."""
+    monkeypatch.setenv("WJT_CORE_REGISTRY", str(SCRIPTS.parent / "config" / "core-tick-jobs.yaml"))
+    jobs, problems = TICK.load_jobs()
+    shipped = next(j for j in jobs if j.name == "cold-snapshot-local-lane")
+    assert problems == [] and shipped.script == (SCRIPTS / "cold-snapshot-tick.py").resolve()
+    assert shipped.args == ("--tick", "--lane", "local")
+    assert not shipped.enabled and shipped.boxes is None                  # off until a world turns it on; names no box
+
+    put_registry(world, [{"name": "cold-snapshot-local-lane", "enabled": True}])
+    jobs, problems = TICK.load_jobs()
+    on = next(j for j in jobs if j.name == "cold-snapshot-local-lane")
+    assert problems == [] and on.enabled and on.args == shipped.args
+    assert TICK.decide(on, {}, "", NOW, False, "") == (True, "due")      # every box, with or without a bound agent
+
+
 # ---------------------------------------------------- a world adjusts a framework job: no script, only what it changes ----
 def test_a_world_entry_without_a_script_adjusts_the_framework_job(world, core_scripts):
     put_core_script(core_scripts)

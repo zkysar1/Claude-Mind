@@ -185,15 +185,16 @@ allowlist:
 
   # `hit_rate` as a local variable name in reflect-on-outcome — computed from
   # outcome_stats.confirmed / outcome_stats.total. The variable is named for
-  # readability; the source fields are correct.
-  - ".claude/skills/reflect-on-outcome/SKILL.md:*:hit_rate"
+  # readability; the source fields are correct. It moved with the Hypothesis
+  # mode's Steps 3-8.5 into the mode file (research item 43, 2026-12-18).
+  - "core/config/reflect-modes/outcome-hypothesis-2.md:*:hit_rate"
 
   # `utility_ratio` is a live tree-node concept (computed by tree.py
   # _recompute_utility_ratio). Separate from the pattern-signatures utility_ratio
   # that was removed. These tree-node references are legitimate.
   - ".claude/skills/aspirations-consolidate/SKILL.md:*:utility_ratio"
   - ".claude/skills/aspirations-execute/SKILL.md:*:utility_ratio"
-  - ".claude/skills/tree/SKILL.md:*:utility_ratio"
+  - "core/config/tree-modes/maintain.md:*:utility_ratio"
   - ".claude/skills/verify-learning/SKILL.md:*:utility_ratio"
 
   # Registry itself contains stale field names in the stale_fields map — not drift.

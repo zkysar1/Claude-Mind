@@ -295,6 +295,34 @@ def test_backfill_dry_run_writes_nothing_and_missing_container_refuses():
         assert _goal_in(_archive(world2)["asp-700"], "g-700-01")["status"] == "pending"
 
 
+def test_a_candidate_recurring_goal_rehomes_landing_pending_not_candidate():
+    """: a recurring goal rehomed from an archived parent must land
+    SELECTABLE (pending), never at whatever status the source copy carried.
+    Measured: g-374-1102 was rehomed at status candidate, landed candidate in
+    the live container, and the starvation detector then read it as merely
+    unpicked for 9 days — a candidate is outside the selector's pool. The source
+    status is preserved for the audit trail; the live copy is pending."""
+    with tempfile.TemporaryDirectory() as tmpd:
+        world = _seed_world(Path(tmpd), live=[
+            _asp(ASP, "active", [_goal("g-900-01", "candidate", recurring=True)]),
+            _asp(HOME, "active", [_goal("g-800-01", "pending", recurring=True)]),
+        ])
+        with DaemonFixture(world):
+            _call("POST", "/v1/aspirations/retire", f"asp_id={ASP}&source=world&force=true")
+        live = _live(world)
+        adopted = _goal_in(live[HOME], "g-900-01")
+        assert adopted is not None, "the candidate recurring goal must be adopted"
+        assert adopted["status"] == "pending", (
+            "a rehomed recurring goal lands pending, not candidate (g-115-16088)")
+        assert adopted["recurring"] is True
+        assert adopted["rehomed_from"] == ASP
+        # The source status is kept for the audit trail, not lost.
+        assert adopted.get("rehome_source_status") == "candidate"
+        # The archived copy is still a superseded pointer.
+        left = _goal_in(_archive(world)[ASP], "g-900-01")
+        assert left["status"] == "superseded" and left["rehomed_to"] == HOME
+
+
 def test_backfill_wrapper_and_route_are_wired():
     scripts = TESTS.parent
     wrapper = (scripts / "aspirations-rehome-recurring-backfill.sh").read_text(encoding="utf-8")

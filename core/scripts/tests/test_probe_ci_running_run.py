@@ -44,9 +44,51 @@ def _probe(monkeypatch, capsys, run: dict) -> dict:
     ],
 )
 def test_run_state_gives_this_verdict(monkeypatch, capsys, status, conclusion, verdict):
-    run = {"status": status, "conclusion": conclusion, "createdAt": "2026-01-01T00:00:00Z",
+    # A fresh run: past the stale threshold a run with no conclusion reads as stuck (below).
+    run = {"status": status, "conclusion": conclusion, "createdAt": _hours_ago(1),
            "name": "build", "displayTitle": "a change"}
     out = _probe(monkeypatch, capsys, run)
     assert out["checked"] == 1
     assert out["workflows"][0]["result"] == verdict
     assert out["status"] == verdict
+
+
+def _hours_ago(hours: float) -> str:
+    from datetime import datetime, timedelta, timezone
+    return (datetime.now(timezone.utc) - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+@pytest.mark.parametrize(
+    "status, conclusion, hours, verdict",
+    [
+        # Still under the stale threshold (24 h by default): an ordinary run in flight.
+        ("queued", "", 1, "ok"),
+        ("in_progress", None, 23, "ok"),
+        # Past it, a run with no conclusion is stuck: it says nothing about CI health, and with
+        # --limit 1 it hides whatever the run before it concluded. 10 and 30 days are the ages the
+        # research desk measured reading "ok" (research PR 1028).
+        ("queued", "", 240, "unverified"),
+        ("waiting", "", 720, "unverified"),
+        ("in_progress", "", 25, "unverified"),
+        # An old run that did finish is still read on its conclusion; staleness alone is not a verdict.
+        ("completed", "success", 720, "ok"),
+        ("completed", "failure", 720, "failed"),
+    ],
+)
+def test_a_run_that_never_ends_is_not_read_as_healthy(monkeypatch, capsys, status, conclusion, hours, verdict):
+    run = {"status": status, "conclusion": conclusion, "createdAt": _hours_ago(hours),
+           "name": "build", "displayTitle": "a change"}
+    out = _probe(monkeypatch, capsys, run)
+    entry = out["workflows"][0]
+    assert entry["result"] == verdict
+    assert out["status"] == verdict
+    if verdict == "unverified":
+        assert entry["reason"] == "stuck_run"
+        assert out["unverified"] == ["acme/widget-service (stuck_run)"]
+
+
+def test_stale_hours_sets_when_a_running_run_counts_as_stuck(monkeypatch, capsys):
+    monkeypatch.setenv("PROBE_STALE_HOURS", "2")
+    run = {"status": "in_progress", "conclusion": "", "createdAt": _hours_ago(3),
+           "name": "build", "displayTitle": "a change"}
+    assert _probe(monkeypatch, capsys, run)["workflows"][0]["result"] == "unverified"

@@ -1,7 +1,7 @@
 # Rationale: dual_classification Storage Shape
 
 Referenced from `.claude/skills/reflect-on-outcome/SKILL.md` Step 2.5 and
-`.claude/skills/review-hypotheses/SKILL.md` Mode 1 Step 4.1. Explains why the
+`core/config/review-hypotheses-modes/resolve.md` Mode 1 Step 4.1. Explains why the
 consumer reads TWO shapes and why the FLAT one is canonical.
 
 ## Why there are two shapes at all
@@ -10,7 +10,10 @@ Two writers, and they do not have the same expressive power.
 
 - **`/review-hypotheses` Mode 1 Step 4.1** composes a whole record at RESOLVE
   time, where a nested object is natural, and writes
-  `process_score: {dual_classification, process_quality}`.
+  `process_score: {dual_classification, process_quality}`. Since its merge moved
+  into `hypothesis-resolve-move.sh` (LLM-reduction item 348) it writes the pair
+  flat as well; the nested copy stays because `goal-selector.py`'s dual score
+  reads only `process_score.dual_classification`.
 - **`/reflect-on-outcome` Step 7.6c** updates an existing record at REFLECT time
   via `pipeline-update-field.sh`, which **rejects dotted paths**
   (`dotted_field_rejected`, g-001-08, 2026-07-12). It therefore *cannot* write

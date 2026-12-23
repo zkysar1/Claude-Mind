@@ -1015,7 +1015,7 @@ def _owning_goals(path, root, tests=(), queues=None):
             cited = [m for m in names_test if _beside_file(hay, m, names_file)]
             if names_file and cited:
                 seen.add(gid)
-                if _all_disclaimed(hay, cited):
+                if _all_disclaimed(hay, cited, names_test, names_file):
                     partial.append(row)
                 else:
                     exact.append(row)
@@ -1084,6 +1084,15 @@ _NOT_MINE_PHRASES = (
     "owned by g-", "owner: g-", "tracked by g-", "unrelated to this",
 )
 _NOT_MINE_WINDOW = 220
+_NOT_MINE_RE = re.compile("|".join(re.escape(p) for p in _NOT_MINE_PHRASES))
+
+# A phrase disowns the test its own list item or paragraph cites (): in
+# "1. a.py::test_x is red; that test is owned by g-1.\n2. a.py::test_y: ..." it is
+# test_x's, yet the window alone handed it to test_y as well. A unit that cites no
+# test, such as a header line over a list, still disowns what follows it.
+_UNIT_START = re.compile(r"\n\n|\n(?=[ \t]*(?:\d{1,3}[.)]|[-*]|\([a-z0-9]{1,3}\))[ \t])")
+# A test cited by name; a token followed by ".py" names a file, not a test.
+_TEST_TOKEN = re.compile(r"(?<![a-z0-9_])test_[a-z0-9_]+(?![a-z0-9_])(?!\.py)")
 
 
 def _narrative_hay(g):
@@ -1130,11 +1139,31 @@ def _beside_file(hay, test, files):
     return False
 
 
-def _all_disclaimed(hay, matches):
-    """True when EVERY citation of a failing test sits in a not-mine sentence."""
+def _all_disclaimed(hay, matches, ours=(), files=()):
+    """True when EVERY citation of a failing test sits in a not-mine sentence.
+
+    ``ours`` is every citation of a failing test and ``files`` every citation of
+    its file: a phrase in another unit (_UNIT_START) that cites a different test,
+    and none of ours, is that test's disclaimer and is not counted here.
+    """
+    starts = [0] + [u.end() for u in _UNIT_START.finditer(hay)]
+    own = [(o.start(), o.end()) for o in (*ours, *files)]
+
+    def unit(pos):
+        return (max(s for s in starts if s <= pos),
+                min((s for s in starts if s > pos), default=len(hay)))
+
+    def about_another_test(start, end):
+        if any(start <= o.start() < end for o in ours):
+            return False
+        return any(not any(a < t.end() and t.start() < b for a, b in own)
+                   for t in _TEST_TOKEN.finditer(hay, start, end))
+
     for m in matches:
-        window = hay[max(0, m.start() - _NOT_MINE_WINDOW):m.end() + _NOT_MINE_WINDOW]
-        if not any(ph in window for ph in _NOT_MINE_PHRASES):
+        home = unit(m.start())
+        lo, hi = max(0, m.start() - _NOT_MINE_WINDOW), m.end() + _NOT_MINE_WINDOW
+        if not any(unit(p.start()) == home or not about_another_test(*unit(p.start()))
+                   for p in _NOT_MINE_RE.finditer(hay, lo, hi)):
             return False
     return bool(matches)
 
@@ -2127,6 +2156,12 @@ def main(argv=None):
                     help="on a contended verdict, re-run the worst-hit file alone to prove it")
     ap.add_argument("--print-out-dir", action="store_true",
                     help="resolve and print the log dir, then exit (for run-full-suite.sh)")
+    ap.add_argument("--halves-only", action="store_true",
+                    help="wrapper flag: run the invisible/deferred/domain halves only, "
+                         "skip the chunked framework half (g-115-16251). Declared here so "
+                         "run-full-suite.sh can forward \"$@\" to --print-out-dir without "
+                         "dying on an unknown argument; this .py never runs the chunked "
+                         "half in that mode because the wrapper never calls it.")
     ap.add_argument("--override-worktree-daemon", metavar="JUSTIFICATION",
                     help="proceed despite worktree+live-daemon (guard-5866). "
                          "Justification is REQUIRED and is echoed into the run "

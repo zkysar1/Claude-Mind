@@ -94,3 +94,13 @@ def emit_ranking_summary(stage: str, rows, stream=None) -> bool:
         except Exception:  # noqa: BLE001 -- the stream itself is gone: nothing is left to say it on
             pass
         return False
+
+
+def recurring_counts(text: str) -> tuple[int, int]:
+    """'R/M' as (R, M): R of the M goals in a whole ranking are recurring. `walk --top` states it on
+    stderr; the scripts that judge the whole ranking take it when they are handed only its first rows."""
+    r, _, m = text.partition("/")
+    r, m = int(r), int(m)
+    if not 0 <= r <= m:
+        raise ValueError(text)
+    return r, m

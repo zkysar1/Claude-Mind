@@ -1,10 +1,11 @@
-"""closure_reread.py - an independent re-read of each MET row at close, ADVISORY ().
+"""closure_reread.py - an independent re-read of each MET row at close: advice, or a hold ().
 
 WHAT IT DOES. A fresh model reads the goal's title, its declared verification outcomes and
 the closing note (text only) and judges every "OUTCOME n: MET" row clause by clause, with the
 BRIEF below. closure-evidence-gate.py records the answer in its JSON line (reread_rows,
 reread_checked, reread_skipped, reread_advisory_error) and prints the rows read as not shown
-to stderr, where the closer reads it. It never changes the gate's verdict or rc.
+to stderr, where the closer reads it. Where THE HOLD (below) applies, a row it flags refuses the
+close until the note settles it; everywhere else it never changes the gate's verdict or rc.
 
 WHY ADVISORY. The BRIEF and the prompt shape are the ones measured over the 812 audited MET
 rows of g-378-17391 (world/audit-reports/g-378-18046/README.md): the reader flagged 50 of the
@@ -14,23 +15,41 @@ supported rows. Clause coverage and note-consistency checks fired on supported r
 often as on contradicted ones. A 14% false-positive rate is far too high to refuse a close,
 so the reader advises. Change BRIEF or prompt_text() and the measurement no longer applies.
 
-CONFIG. world/config/closure-reread.yaml: enabled, endpoint (an OpenAI-compatible
-chat-completions URL), model, connect_timeout_s, timeout_s, max_tokens, mask_patterns
-(regexes masked in the note, as the measured inputs were) and harnesses (the closers' harnesses
-it runs for, named as rt_judge_provenance names them; absent means every harness). No file,
-enabled false or no endpoint skips the check, and the skip is recorded so it never reads as a
-quiet pass.
+THE HOLD (g-378-19326). A flagged row (NOT_SHOWN or CONTRADICTED_BY_NOTE) that the note does
+not settle refuses the close of a goal that is not recurring and declares verification
+outcomes; the config's harnesses key decides whose closes are read. Why hold despite the false
+positives above: the advice went live 2026-12-13 and the next blind review of zakcode closes did
+not move (half still graded PARTIAL), and the audit's gap sits
+in one-off goals (34.5% of zakcode one-off goals contradicted against 7.5% of Claude Code's). A row
+is settled by showing the clause in it (the changed note is read again), by writing it NOT MET, or
+by an answer line after the table,
+    REREAD <n>: "<the note's own words that show the clause>"
+whose quote answer_problem() accepts: it occurs in the note outside REREAD lines, has MIN_QUOTE
+characters, and carries a concrete token (closure_evidence.EVIDENCE_RE) beyond the declared
+outcome's own words. The reader never sees REREAD lines (clean_note drops them and their append
+sentinel), so an answered note replays the verdicts it answers. What re-verifies an answer
+(guard-6244): at the close, only the quote's presence and shape; after it, the per-window blind
+review, which reads the note with its REREAD lines. The retirement criterion is in g-378-19326.
+
+CONFIG. world/config/closure-reread.yaml: endpoint (an OpenAI-compatible chat-completions URL),
+model, connect_timeout_s, timeout_s, max_tokens, mask_patterns (regexes masked in the note, as
+the measured inputs were) and harnesses (the closers' harnesses it runs for, named as
+rt_judge_provenance names them; absent means every harness). No file or no endpoint skips the
+check, and the skip is recorded so it never reads as a quiet pass. It has no on/off key: the
+code runs one way, and stopping it is a revert (guard-8090).
 
 WHERE THE CALL HAPPENS. One answer took 67 s at the median and 106 s at p99 over the 336
 measured calls, so only verify-preflight (aspirations-verify Q1, while the note can still
 change) passes call=True. The close itself (do_verify) reads only an answer cached for the
-same note and waits on no model.
+same note and waits on no model, except where the hold applies: then a close with nothing cached
+reads the note itself, within timeout_s. 56 of 358 zakcode closes in the 2026-12-16..18 window ran
+the gate only at the close, and a hold that waited for the pre-flight would hold those not at all.
 
 CACHE. One answer per sha256 of (model, prompt), in the agent's session directory.
 
 TESTS. Under pytest (PYTEST_CURRENT_TEST set) the check is skipped unless CLOSURE_REREAD_CONFIG
 names a config file, so no suite run calls the live endpoint: the test conftest resolves the
-real world directory, whose config is enabled. The same variable points any run at another file.
+real world directory, whose config names it. The same variable points any run at another file.
 
 reread() never raises: it returns (findings, checked, skipped_reason, error, meta).
 """
@@ -47,7 +66,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from typing import List, Optional, Tuple
 
-from gates.closure_evidence import parse_rows, _outcome_text
+from gates.closure_evidence import (EVIDENCE_RE, EXCERPT_RE, parse_rows, required_outcomes, _outcome_text,
+                                    _strip_outcome_text)
 
 BRIEF = """You review a goal's closing note BEFORE the close is accepted. You get the goal's title, its declared verification outcomes (numbered [1], [2], ...), and the closing note.
 
@@ -71,6 +91,19 @@ FIRES = ("NOT_SHOWN", "CONTRADICTED_BY_NOTE")
 CONFIG_NAME = "closure-reread.yaml"
 CONFIG_ENV = "CLOSURE_REREAD_CONFIG"
 USER_AGENT = "mind-closure-reread/1"
+#: An answer to a held row (), one line each after the table:
+#:     REREAD <n>: "<the note's own words that show the clause>"
+ANSWER_RE = re.compile(r"^[ \t>*-]*REREAD[ \t]+(\d+)[ \t]*:(.*)$")
+#: goal-field-append's marker for an answer block on a stored note. Its sentinel line is dropped
+#: from the reader's input with the answers, so an answered note replays its cached verdicts.
+ANSWER_MARKER = "reread-answer-"
+_ANSWER_SENTINEL_RE = re.compile(r"^\[appended:" + re.escape(ANSWER_MARKER) + r"(\d+)\][ \t]*$", re.MULTILINE)
+#: A quote shorter than this names a word, not the evidence.
+MIN_QUOTE = 20
+#: Answer blocks a stored note takes before the hold stops offering another append: a refusal that
+#: handed over a ready-to-run append got its rows appended unfilled 56 times in 23 minutes on
+#: 2026-11-20 ().
+ANSWER_BLOCKS = 3
 
 
 def load_config(world_dir) -> Tuple[Optional[dict], str]:
@@ -82,8 +115,6 @@ def load_config(world_dir) -> Tuple[Optional[dict], str]:
         return None, "not configured (no %s)" % where
     import yaml  # the framework's YAML reader; imported here so a bare gate run never needs it
     cfg = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    if not cfg.get("enabled"):
-        return None, "disabled in %s" % where
     if not cfg.get("endpoint") or not cfg.get("model"):
         return None, "%s names no endpoint or model" % where
     return cfg, ""
@@ -101,12 +132,28 @@ def closer_harness(environ=None) -> str:
     return ""
 
 
+def hold_applies(goal: dict, note: str) -> bool:
+    """Whether an unsettled fire refuses this close (): the goal is one-off and this
+    close answers its declared verification outcomes, where the audit measured the gap and what
+    the blind review grades against. A close of a shared goal's agent leg answers
+    outcomes_agent_leg instead, while the reader judges each row against the full list, so its
+    verdicts there stay advice."""
+    outcomes, field = required_outcomes(goal, note)
+    return not goal.get("recurring") and field == "outcomes" and bool(outcomes)
+
+
+def _is_answer(line: str) -> bool:
+    """A REREAD answer line or its append sentinel: the reader never reads either ()."""
+    return bool(ANSWER_RE.match(line) or _ANSWER_SENTINEL_RE.match(line))
+
+
 def clean_note(note: str, mask_patterns, mask_token: str = "[masked]") -> str:
-    """The note as the measured inputs carried it: signature lines dropped, masks applied."""
+    """The note as the measured inputs carried it: signature lines dropped, masks applied. The
+    hold's answer lines are dropped too; no measured note had one."""
     masks = [re.compile(p) for p in (mask_patterns or [])]
     lines = []
     for line in (note or "").splitlines():
-        if line.startswith("Auto-signed:"):
+        if line.startswith("Auto-signed:") or _is_answer(line):
             continue
         for rx in masks:
             line = rx.sub(mask_token, line)
@@ -180,8 +227,9 @@ def _cache_path(key: str) -> Optional[Path]:
 def reread(goal: dict, note: str, world_dir, poster=None, call: bool = True):
     """(findings, checked, skipped, error, meta). findings: the MET rows read as not shown,
     each {"row", "verdict", "clause", "why"}; checked: how many MET rows the reader judged.
-    call=False reads only a cached answer and never calls the model. poster defaults to post,
-    looked up at call time so a test can replace it."""
+    call=False reads only a cached answer and never calls the model, unless the hold applies
+    (meta["hold"]): a held close reads the note itself. poster defaults to post, looked up at call
+    time so a test can replace it."""
     poster = poster or post
     met = [r for r in parse_rows(note)["rows"] if r["status"] == "MET"]
     if not met:
@@ -201,7 +249,8 @@ def reread(goal: dict, note: str, world_dir, poster=None, call: bool = True):
             closer_harness() or "unknown-harness", ", ".join(str(h) for h in harnesses)), "", {}
     prompt = prompt_text(goal, note, cfg.get("mask_patterns"), str(cfg.get("mask_token") or "[masked]"))
     key = hashlib.sha256((cfg["model"] + "\n" + prompt).encode("utf-8")).hexdigest()[:32]
-    meta = {"key": key}
+    hold = hold_applies(goal, note)
+    meta = {"key": key, "hold": hold}
     cache = _cache_path(key)
     content = None
     if cache is not None and cache.is_file():
@@ -211,7 +260,7 @@ def reread(goal: dict, note: str, world_dir, poster=None, call: bool = True):
         except Exception:
             content = None
     if content is None:
-        if not call:
+        if not (call or hold):
             return [], 0, "not re-read at the close: no earlier re-read of this note here", "", meta
         # The whole call within timeout_s: a reply trickled byte by byte passes every per-wait
         # socket timeout (guard-3947). The thread is a daemon, so one left waiting dies with
@@ -244,6 +293,10 @@ def reread(goal: dict, note: str, world_dir, poster=None, call: bool = True):
             cache.write_text(json.dumps({"content": content}), encoding="utf-8")
         except OSError:
             pass  # a cache that cannot be written costs one more call, nothing else
+    # The brief asks for one verdict per MET row. A verdict on any other row (one the note concedes
+    # NOT MET, say) judges no claim, and holding it would refuse the settle the hold's remedy names.
+    met_rows = {str(r["n"]) for r in met}
+    verdicts = [v for v in verdicts if _row_key(v.get("row")) in met_rows]
     findings = []
     for v in verdicts:
         verdict = str(v.get("verdict", "")).upper()
@@ -251,6 +304,67 @@ def reread(goal: dict, note: str, world_dir, poster=None, call: bool = True):
             findings.append({"row": str(v.get("row")), "verdict": verdict,
                              "clause": str(v.get("clause") or "")[:300], "why": str(v.get("why") or "")[:300]})
     return findings, len(verdicts), "", "", meta
+
+
+def _squash(text: str) -> str:
+    return " ".join((text or "").split())
+
+
+def _row_key(row) -> str:
+    """A row label as its number ("1" for 1 and for "OUTCOME 1"), else the label as given."""
+    m = re.search(r"\d+", str(row))
+    return str(int(m.group(0))) if m else str(row)
+
+
+def answers(note: str) -> dict:
+    """{row: [quoted spans]} from the note's REREAD lines, in note order. A line that quotes
+    nothing still records its row, with no span."""
+    out: dict = {}
+    for line in (note or "").splitlines():
+        m = ANSWER_RE.match(line)
+        if m:
+            out.setdefault(str(int(m.group(1))), []).extend(
+                next(g for g in x.groups() if g is not None) for x in EXCERPT_RE.finditer(m.group(2)))
+    return out
+
+
+def answer_problem(quote: str, body: str, outcome: str) -> str:
+    """Why a quoted answer does not settle its row, or "" when it does. body is the note outside
+    its answer lines, whitespace squashed; outcome is the declared outcome the row answers."""
+    q = _squash(quote)
+    if len(q) < MIN_QUOTE:
+        return "the quote is under %d characters" % MIN_QUOTE
+    if q not in body:
+        return "the quote is not in the note outside the REREAD lines: copy the note's own words"
+    rest = re.sub(r"(?i)\bOUTCOME[ \t]+\d+\b", " ", _strip_outcome_text(q, outcome))
+    if not EVIDENCE_RE.search(rest):
+        return "the quote has no number, path, command or file name beyond the outcome's own words"
+    return ""
+
+
+def settle(goal: dict, note: str, findings: List[dict]) -> Tuple[List[dict], List[dict]]:
+    """(held, answered) for the rows the re-read flagged (). A flagged row is answered
+    by a REREAD line for its number with a quote answer_problem() accepts. Every other flagged row
+    is held, and carries in "answer" why the answer it was given did not count."""
+    outs = [_outcome_text(o) for o in ((goal.get("verification") or {}).get("outcomes") or [])]
+    body = _squash("\n".join(ln for ln in (note or "").splitlines()
+                             if not (_is_answer(ln) or ln.startswith("Auto-signed:"))))
+    given = answers(note)
+    held: List[dict] = []
+    answered: List[dict] = []
+    for f in findings:
+        key = _row_key(f["row"])
+        n = int(key) if key.isdigit() else 0
+        outcome = outs[n - 1] if 0 < n <= len(outs) else ""
+        why = "the REREAD line quotes nothing: put the note's own words in double quotes" if key in given else ""
+        for q in given.get(key, []):
+            why = answer_problem(q, body, outcome)
+            if not why:
+                answered.append({"row": key, "quote": _squash(q)[:200]})
+                break
+        else:
+            held.append(dict(f, row=key, answer=why) if why else dict(f, row=key))
+    return held, answered
 
 
 def advisory_text(gate_id: str, goal_id: str, findings: List[dict], checked: int) -> str:
@@ -266,3 +380,61 @@ def advisory_text(gate_id: str, goal_id: str, findings: List[dict], checked: int
                  "carrier. It also flags about one in seven rows that do show their clauses, so a row you can "
                  "defend stands as written.")
     return "\n".join(lines)
+
+
+def hold_lines(goal_id: str, held: List[dict], note: str, *, stored: bool, source: str = "world",
+               worker: bool = False) -> List[str]:
+    """How to settle each held row (), the commands filled in for this goal. Commands
+    sit at column 0, where a here-document needs its closing word."""
+    lines = ["  Settle each held row one way, then re-run this same close. An unchanged note reuses "
+             "this re-read; a changed one is read again.",
+             "    1. It is met: show the clause in the row itself, as a measured value, a quoted output "
+             "or a cited artifact that carries it."]
+    if worker:
+        lines += ["    2. It is not met: write the row NOT MET and release the goal instead of closing it "
+                  "(worker-loop Phase 4a, DID NOT FINISH):",
+                  f"bash core/scripts/iteration-close.sh --phase verify --goal {goal_id} --status released "
+                  f"--source {source} --outcome <deep|routine> --summary \"<what this pass did and what is left>\""]
+    else:
+        lines.append("    2. It is not met: write the row NOT MET and name the live goal that carries it.")
+    lines.append("    3. The note already shows it (about one flagged row in four is the reader's miss): "
+                 "answer at the end of the note, after a blank line, with the note's own words that show "
+                 f"the clause in double quotes ({MIN_QUOTE}+ characters, with a number, path, command or "
+                 "file name in them).")
+    rows = [f'REREAD {f["row"]}: "<the note\'s own words that show the clause>"' for f in held[:8]]
+    marks = [int(k) for k in _ANSWER_SENTINEL_RE.findall(note or "")]
+    if stored and len(marks) >= ANSWER_BLOCKS:
+        lines.append(f"  {len(marks)} answer blocks are on the stored note already and none settled the hold: "
+                     "show the clause in the row (1) or write it NOT MET (2).")
+    elif stored:
+        lines += [f"bash core/scripts/goal-field-append.sh --source {source} {goal_id} outcome_note "
+                  f"{ANSWER_MARKER}{1 + max(marks, default=0)} --value-stdin <<'ROWS'"] + rows + ["ROWS"]
+    else:
+        lines += rows
+    lines.append("  --override-closure-evidence does not lift this hold.")
+    return lines
+
+
+def hold_text(gate_id: str, goal_id: str, held: List[dict], note_source: str, lines: List[str]) -> str:
+    """The refusal a held close prints, first on the closer's screen (the  lesson)."""
+    out = [f"{gate_id}: HELD. {goal_id} status was NOT changed: an independent re-read of the closing "
+           f"note reads {len(held)} MET row(s) as not shown, and this close is held until each is settled "
+           "(g-378-19326)."]
+    for f in held[:8]:
+        parts = [f"  - OUTCOME {f['row']}: {f.get('verdict')}."]
+        if f.get("clause"):
+            parts.append(f"Clause: \"{f['clause']}\".")
+        if f.get("why"):
+            parts.append(str(f["why"]))
+        if f.get("answer"):
+            parts.append(f"Your answer did not count: {f['answer']}.")
+        out.append(" ".join(parts))
+    if len(held) > 8:
+        out.append(f"  - ... and {len(held) - 8} more")
+    out.append(f"  Note checked: {note_source}.")
+    return "\n".join(out + list(lines))
+
+
+def answered_text(gate_id: str, goal_id: str, answered: List[dict]) -> str:
+    return (f"{gate_id}: re-read hold settled for {goal_id}: OUTCOME "
+            f"{', '.join(a['row'] for a in answered)} answered by a quote from the note (g-378-19326).")

@@ -28,8 +28,8 @@ from pathlib import Path
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 from hook_helpers import (  # noqa: E402
+    advisory_result,
     approve_no_mutation,
-    emit_advisory,
     emit_deny,
     stdin_json_or_approve,
 )
@@ -56,13 +56,17 @@ def main():
         emit_deny(deny_text(finding))
 
     if find_unbounded_wait(command):
-        emit_advisory(
+        # stdout JSON only: the wrapper appends this gate's stderr to the breakage log, where a
+        # non-empty file marks a broken gate, so an advisory on stderr reads as breakage ().
+        code, out, _err = advisory_result(
             "PGREP-PKILL-WAIT-GATE advisory (goal g-115-3398): a while/until loop in "
             "this call sleeps with no deadline (`date +%s`, `$EPOCHREALTIME`, "
             "`$SECONDS`) and no counter test, so it waits forever if its condition "
             "never becomes true. Bound it: wrap it in `timeout N bash -c '...'`, add a "
             "deadline, or wait on a PID or sentinel the work is certain to produce."
         )
+        sys.stdout.write(out)
+        sys.exit(code)
 
     approve_no_mutation()
 

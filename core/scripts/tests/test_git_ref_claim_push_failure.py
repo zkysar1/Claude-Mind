@@ -22,6 +22,8 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+import pytest  # noqa: E402
+pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
 from git_ref_claim import (  # noqa: E402
     GitRefClaimError,
     GitRefClaimStore,

@@ -76,6 +76,13 @@ TURN_CHECKER_RELPATH = os.path.join("scripts", "dev-turn-check.py")
 TURN_BUDGET_S = 7.0
 CHECK_BUDGET_S = 18.0
 BUDGET_ENV = "MERGE_HOLD_CHECK_BUDGET_S"
+# Overall deadline for the hook process, below the 30 s registry limit. The turn check
+# and the hold check draw from ONE deadline so the hook always ends by itself and prints
+# its text (). Previously the two budgets were independent (7 + 18 + up to 5 s
+# for a killed check = 30 s), leaving no room for interpreter start-up or git reads, and
+# the dispatcher killed the hook before it printed anything.
+OVERALL_DEADLINE_S = 25.0
+DEADLINE_ENV = "MERGE_HOLD_OVERALL_DEADLINE_S"
 MAX_TARGETS = 3
 MAX_HOLDS_SHOWN = 6
 MAX_SCAN_CHARS = 200000
@@ -561,6 +568,30 @@ def check_budget_s():
     return min(max(value, 1.0), 25.0)
 
 
+def overall_deadline_s():
+    """The overall deadline for the hook process, below the registry limit ().
+
+    The turn check and the hold check draw from ONE deadline so the hook always ends
+    by itself and prints its text, even on a loaded box where interpreter start-up and
+    git reads eat into the budget.
+
+    Backward compatibility: an explicitly-set MERGE_HOLD_CHECK_BUDGET_S (the legacy
+    per-check budget env, also used by the test suite to pin a kill budget) IS the
+    deadline and is used as-is, unclamped. Otherwise MERGE_HOLD_OVERALL_DEADLINE_S /
+    OVERALL_DEADLINE_S apply, bounded to [5, 28] s (the registry limit is 30 s)."""
+    budget_raw = os.environ.get(BUDGET_ENV)
+    if budget_raw is not None:
+        try:
+            return float(budget_raw)
+        except (TypeError, ValueError):
+            pass
+    try:
+        value = float(os.environ.get(DEADLINE_ENV, OVERALL_DEADLINE_S))
+    except (TypeError, ValueError):
+        return OVERALL_DEADLINE_S
+    return min(max(value, 5.0), 28.0)
+
+
 def _kill_group(proc):
     try:
         if os.name == "nt":
@@ -620,6 +651,27 @@ def turn_refusal(world_dir, project_root, hit, name, budget_s):
     return out.strip() if rc == 1 and out.startswith("refused: ") else None
 
 
+def turn_outcome(world_dir, project_root, hit, name, budget_s):
+    """(completed, reason): completed=True when the turn checker ran and answered,
+    False when it did not complete (timeout, crash, absent checker).
+
+    reason is the refusal text when the checker said the merge must wait, else None.
+    This is the same check as turn_refusal, but it also tells the caller WHETHER the
+    check completed, so the gate can emit a TURN NOT CHECKED line only when the check
+    truly did not answer (g-378-19130)."""
+    checker = os.path.join(world_dir, TURN_CHECKER_RELPATH)
+    if hit.pr is None or not os.path.isfile(checker):
+        return False, None  # no checker or no readable PR: the check was not expected
+    argv = [sys.executable, checker, "--find-turn", "--repo", name, "--repo-path", hit.cwd]
+    argv += (["--pr", hit.pr] if hit.pr else []) + (["--gh-repo", hit.slug] if hit.slug else [])
+    rc, out, _ = _run(argv, project_root, budget_s)
+    if rc is None:
+        return False, None  # the check did not complete
+    if rc == 1 and out.startswith("refused: "):
+        return True, out.strip()  # the check ran and refused
+    return True, None  # the check ran and did not refuse
+
+
 def check_target(world_dir, project_root, name, budget_s):
     """Run the world's hold checker for one target. NEVER returns CLEAR unless the checker said so."""
     from _runtime_bash import resolve_bash
@@ -646,6 +698,7 @@ def check_target(world_dir, project_root, name, budget_s):
 TURN_HEAD = "BLOCKED (merge-hold-advisory-gate, g-370-12180): this merge was not run, because its turn has not come.\n"
 HEAD = "deploy-hold advisory (merge-hold-advisory-gate, g-115-7811)"
 NOT_BLOCKED = " The command was NOT blocked."
+TURN_NOT_CHECKED_HEAD = "TURN NOT CHECKED (merge-hold-advisory-gate, g-378-19130): the turn check did not complete. This is NOT a clearance."
 
 
 def _holds_of(data):
@@ -698,6 +751,18 @@ def _render_clear(v):
 def _render_unchecked(v):
     return (HEAD + " -- target " + _clip(v.name, 80) + ": NOT CHECKED (" + _clip(v.reason, 200) + "). This is NOT a CLEAR. "
             "Run the world's deploy-hold-check script with --target-only " + _clip(v.name, 80) + " --json by hand before you merge."
+            + NOT_BLOCKED)
+
+
+def _render_turn_unchecked(reason):
+    """The advisory line when the turn check did not complete ().
+
+    Previously a turn check that did not answer inside its budget produced no line at all,
+    so the merge ran with nothing saying the turn was not read. This line makes the absence
+    of a turn decision visible, per the fail-open contract: the check did not complete, so
+    the merge is not denied, but the model is told."""
+    return (TURN_NOT_CHECKED_HEAD + " (" + _clip(reason, 200) + "). The merge was NOT blocked, but the turn "
+            "was not verified. Run the world's dev-turn-check.py --find-turn by hand before you merge."
             + NOT_BLOCKED)
 
 

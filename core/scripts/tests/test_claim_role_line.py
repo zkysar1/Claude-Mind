@@ -29,6 +29,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from _bash_helpers import BASH  # noqa: E402  (guard-580: never a bare "bash" argv[0])
+from reducer_selection_policy import ROLE_RELEASE_ACTS  # noqa: E402
 from test_claim_closed_pipe_effects import PULL_MARKER  # noqa: E402
 from test_claim_start_flag import GOAL, LAUNCHER, _tree  # noqa: E402
 from test_claim_verdict_line import INLINE, LINE, PREVIEW, RUNTIME_STUB, SID, _goal  # noqa: E402
@@ -36,7 +37,8 @@ from test_claim_verdict_line import INLINE, LINE, PREVIEW, RUNTIME_STUB, SID, _g
 ROLE = "[aspirations-claim] ROLE: "
 WORD_STUB = "import os, sys\nsys.stdin.read()\nprint(os.environ.get('STUB_ROLE_WORD', ''))\n"
 REDUCER_ONLY_WORK = ("tree, reasoning bank or guardrails", "resolving a hypothesis",
-                     "draining a capture lane", "consuming worker refs", "pushing main",
+                     "draining a capture lane", "consuming worker refs",
+                     "pushing this Mind repository's own main",
                      "agent-wide working-memory.yaml")
 
 
@@ -77,6 +79,10 @@ def test_an_undetermined_claim_prints_the_role_line_second(tmp_path):
     assert lines[1].startswith(ROLE), lines[1]
     for work in REDUCER_ONLY_WORK:
         assert work in lines[1], work
+    # : each one carries the word its release names, or the release is recorded as other.
+    for act in ROLE_RELEASE_ACTS:
+        assert f"({act})" in lines[1], act
+    assert "--reason-kind role --role-act" in lines[1]
     assert "not a missing skill, executable_by_role or one-unit line" in lines[1]
     out = proc.stdout
     assert out.index(ROLE) < out.index(PULL_MARKER) < out.index('"claimed_by"')
@@ -87,7 +93,8 @@ def test_the_role_line_is_inside_the_preview_of_a_cut_output(tmp_path):
                 pull_pad=3_000)
     assert proc.returncode == 0, proc.stdout[:500]
     assert len(proc.stdout) > INLINE, "the output must be past the cut, or this proves nothing"
-    assert ROLE in proc.stdout[:PREVIEW], proc.stdout[:PREVIEW]
+    line = next(ln for ln in proc.stdout.splitlines() if ROLE in ln)
+    assert line in proc.stdout[:PREVIEW], "the whole line, its acts included, must be in the part a Body reads"
 
 
 def test_a_judged_goal_gets_no_role_line(tmp_path):

@@ -200,6 +200,26 @@ def test_the_pull_counter_starts_at_a_random_phase_and_then_pulls_every_fifth_cy
     assert len(pulls) >= 4
 
 
+def test_a_pull_that_ran_out_of_time_goes_on_after_the_next_sweep(box):
+    """A new box's first pull runs for hours. It gives the thread back at its time limit, the
+    push sweep gets its turn, and the pull goes on in the next cycle, not five cycles later."""
+    project, events = box
+    _bind(project)
+    limits = []
+
+    def pull(be, **kw):
+        events.append("pull")
+        limits.append(kw["budget_s"])
+        return {"stopped_early": len(limits) <= 2}
+
+    sys.modules["owncloud_sync"].pull_sweep = pull
+    _run(project, _Shutdown(stop_after=24))
+
+    pulls = [n for n, pulled in _cycles(events) if pulled]
+    assert [b - a for a, b in zip(pulls, pulls[1:])][:3] == [1, 1, 5]
+    assert set(limits) == {daemon._OWNCLOUD_PULL_BUDGET_S}
+
+
 def test_daemons_do_not_share_the_phase_of_their_first_pull(box, monkeypatch):
     project, events = box
     _bind(project)

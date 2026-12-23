@@ -8,6 +8,7 @@ test reaches a store, a daemon or the live ledger.
 """
 import itertools
 import json
+import importlib.util
 import re
 import subprocess
 import sys
@@ -20,6 +21,8 @@ from _bash_helpers import BASH
 
 AGENT = "alpha"
 KEEP_NOTE = "read g-900 whole; 0 commits name it; the premise at core/x.py:12 still holds (3 hits)"
+# What build-agent-context.sh --role researcher opens with: the two lines the spawn gate reads.
+PRIMER = "=== AGENT CONTEXT ===\nRole: researcher (READ-ONLY - do not write files)\nCategory: candidate-grooming\n"
 
 
 def make_bite(n=6, remaining=2, agent=AGENT):
@@ -55,6 +58,18 @@ class FakeBackend(gk.Backend):
         self.records = {k: dict(v) for k, v in (records or {}).items()}
         self.script = {k: list(v) for k, v in (script or {}).items()}
         self.sent = []
+        self.primer_error = None
+        self.engine = {"rc": 0, "stdout": json.dumps(make_bite(4)), "stderr": ""}  # what groom-bite.sh returns
+        self.scripts_run = []
+
+    def run_script(self, name, args, stdin=None, timeout=300):
+        self.scripts_run.append((name, list(args)))
+        return dict(self.engine)
+
+    def primer(self):
+        if self.primer_error:
+            raise gk.KitError(gk.RC_ERROR, self.primer_error)
+        return PRIMER
 
     def paths(self):
         return "/fx/world", "/fx/meta"
@@ -217,6 +232,54 @@ def test_brief_opens_with_the_closed_section_naming_rule_22_and_rb_13275(tmp_pat
     assert "quotes its deferred_until" in brief          # : a dated keep names its date
 
 
+def spawn_gate():
+    spec = importlib.util.spec_from_file_location("agent_spawn_check", Path(gk.__file__).parent / "agent-spawn-check.py")
+    gate = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gate)
+    return gate
+
+
+def test_each_prompt_passes_the_real_spawn_gate_unedited_and_says_no_kill(tmp_path):
+    manifest_path, fb, out, ids = prepped(tmp_path, n=5, per_slice=2)
+    manifest = json.loads(manifest_path.read_text())
+    gate = spawn_gate()
+    for s in manifest["slices"]:
+        prompt = Path(s["prompt"]).read_text(encoding="utf-8")
+        assert gate._missing_elements(prompt) == []
+        assert "Do not stop, kill or signal any process" in prompt
+        line = next(ln for ln in prompt.splitlines() if ln.startswith("Deliverables:"))
+        assert all(gid in line for gid in s["ids"])
+    # control: the bare pointer the kit wrote before is refused on all three elements
+    assert len(gate._missing_elements("You are a READ-ONLY grooming delegate. First read the brief and obey it.")) == 3
+
+
+def test_brief_carries_the_note_check_the_classes_the_tree_ban_the_bound(tmp_path):
+    manifest_path, fb, out, ids = prepped(tmp_path, n=3)
+    brief = Path(json.loads(manifest_path.read_text())["paths"]["brief"]).read_text(encoding="utf-8")
+    assert "the word none" in brief and "shelve, not a close" in brief
+    for name, meaning in gk.NECESSITY_CLASSES.items():
+        assert "- %s: %s" % (name, meaning) in brief
+    assert "Price of supply" in brief
+    assert "audit-reports" in brief and "grep -c" in brief
+    assert "600 tool calls or 45 minutes" in brief
+
+
+class SilentBuilder(gk.RealBackend):
+    def _run(self, argv, timeout, encoding=None):
+        return subprocess.CompletedProcess(argv, 0, stdout="nothing the spawn gate reads\n", stderr="")
+
+
+def test_a_primer_without_the_agent_context_block_is_refused_and_no_prompt_is_written(tmp_path):
+    with pytest.raises(gk.KitError):
+        SilentBuilder().primer()
+    manifest_path, fb, out, ids = prepped(tmp_path, n=3)
+    fb.primer_error = "no AGENT CONTEXT block"
+    again = parse(["prep", "--bite", str(tmp_path / "bite.json"), "--out", str(tmp_path / "kit2")])
+    with pytest.raises(gk.KitError):
+        gk.cmd_prep(again, fb)
+    assert not list((tmp_path / "kit2").glob("prompt-*.txt"))
+
+
 def test_prep_refuses_a_second_run_a_bad_out_a_duplicate_id_and_an_empty_bite(tmp_path):
     manifest_path, fb, out, ids = prepped(tmp_path)
     again = parse(["prep", "--bite", str(tmp_path / "bite.json"), "--out", str(out)])
@@ -265,6 +328,83 @@ def test_prep_reports_an_unread_record_and_still_writes_its_slice_entry(tmp_path
     assert list(manifest["record_errors"]) == [ids[2]]
     entry = json.loads(Path(manifest["slices"][0]["file"]).read_text())["entries"][2]
     assert entry["id"] == ids[2] and entry["record_read"] is False
+
+
+def from_engine(fb, out, *flags):
+    return gk.cmd_prep(parse(["prep", "--from-engine", "--out", str(out)] + list(flags)), fb)
+
+
+def test_prep_from_engine_runs_groom_bite_as_the_skill_did_and_writes_the_manifest_bite_wrote(tmp_path, capsys):
+    """Item 456: --from-engine runs groom-bite.sh with no arguments (the skill's hand redirect), saves its stdout
+    unedited as <out>/bite.json, and preps exactly as --bite does from the same output."""
+    manifest_path, fb, out, ids = prepped(tmp_path / "by-hand", n=4)
+    capsys.readouterr()
+    engine_out = (tmp_path / "by-hand" / "bite.json").read_text()
+    fb.engine = {"rc": 0, "stdout": engine_out, "stderr": ""}
+    kit = tmp_path / "engine" / "kit"
+    assert from_engine(fb, kit, "--per-slice", "2") == gk.RC_OK
+    assert fb.scripts_run == [("groom-bite.sh", [])]
+    assert (kit / "bite.json").read_text() == engine_out             # unedited
+    by_hand, engine = json.loads(manifest_path.read_text()), json.loads((kit / "manifest.json").read_text())
+    assert engine["bite_input"] == {"path": str(kit / "bite.json"), "bytes": len(engine_out)}
+    same = ("bite_ids", "agent", "source", "header", "entries", "ledger_baseline", "record_errors")
+    assert {k: engine[k] for k in same} == {k: by_hand[k] for k in same}
+    assert [s["ids"] for s in engine["slices"]] == [s["ids"] for s in by_hand["slices"]]
+    assert "prep: promote budget remaining 2" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("engine,said", [
+    ({"rc": 9, "stdout": "", "stderr": "groom-bite.sh: groom.py missing beside this wrapper"}, "groom-bite.sh exited 9: groom-bite.sh: groom.py missing"),
+    ({"rc": 1, "stdout": "{\"partial\": ", "stderr": "[groom] no agent bound (MIND_AGENT unset)"}, "exited 1: [groom] no agent bound"),
+    ({"rc": None, "stdout": "", "stderr": "timeout after 300s"}, "exited on a timeout: timeout after 300s"),
+])
+def test_prep_from_engine_stops_on_a_failed_engine_run_and_writes_no_manifest(tmp_path, engine, said):
+    fb = FakeBackend([ledger_row("g-900-01", "keep", "an earlier note naming 4 files")])
+    fb.engine = engine
+    kit = tmp_path / "kit"
+    with pytest.raises(gk.KitError, match=re.escape(said)) as err:
+        from_engine(fb, kit)
+    assert err.value.rc == gk.RC_ERROR
+    assert not (kit / "manifest.json").exists() and not (kit / "bite.json").exists()
+
+
+@pytest.mark.parametrize("stdout,said", [("", "missing or empty"), ("  \n", "missing or empty"),
+                                         ("not json", "is not JSON"), ('{"agent": "alpha"}', "no bite list")])
+def test_prep_from_engine_refuses_an_unreadable_bite_with_the_bite_refusals(tmp_path, stdout, said):
+    fb = FakeBackend([ledger_row("g-900-01", "keep", "an earlier note naming 4 files")])
+    fb.engine = {"rc": 0, "stdout": stdout, "stderr": ""}
+    with pytest.raises(gk.KitError, match=said):
+        from_engine(fb, tmp_path / "kit")
+    assert not (tmp_path / "kit" / "manifest.json").exists()
+
+
+def test_prep_from_engine_refuses_a_second_run_before_the_engine_runs(tmp_path):
+    fb = FakeBackend([ledger_row("g-900-01", "keep", "an earlier note naming 4 files")],
+                     {"g-900-%02d" % i: {"id": "g-900-%02d" % i} for i in range(1, 5)})
+    kit = tmp_path / "kit"
+    assert from_engine(fb, kit) == gk.RC_OK
+    fb.scripts_run.clear()
+    with pytest.raises(gk.KitError, match="window start"):
+        from_engine(fb, kit)
+    assert fb.scripts_run == []                                       # the window start never moved
+    with pytest.raises(gk.KitError, match="scratch"):
+        from_engine(fb, "/a/sessions/s1/scratch/kit")
+    assert fb.scripts_run == []
+    assert from_engine(fb, kit, "--force") == gk.RC_OK and len(fb.scripts_run) == 1
+
+
+def test_prep_takes_one_bite_source_and_says_when_the_budget_is_unread(tmp_path, capsys):
+    for argv in (["prep", "--out", "o"], ["prep", "--bite", "b.json", "--from-engine", "--out", "o"]):
+        with pytest.raises(SystemExit) as err:
+            parse(argv)
+        assert err.value.code == 2
+    bite = make_bite(2)
+    del bite["promote_budget"]
+    fb = FakeBackend([ledger_row("g-900-01", "keep", "an earlier note naming 4 files")])
+    fb.engine = {"rc": 0, "stdout": json.dumps(bite), "stderr": ""}
+    assert from_engine(fb, tmp_path / "kit") == gk.RC_OK
+    text = capsys.readouterr().out
+    assert "prep: promote budget remaining unread" in text and "remaining 0" not in text
 
 
 def test_show_prints_the_three_note_fields_whole(capsys):
@@ -441,6 +581,31 @@ def test_apply_refuses_a_missing_or_duplicate_bite_id_and_sends_nothing(tmp_path
     assert fb.sent == [] and not (out / "sent.jsonl").exists()
     text = capsys.readouterr().out
     assert "MISSING_ID" in text and "DUPLICATE_ID" in text and "nothing was sent" in text
+
+
+def test_the_dry_run_prints_the_lint_check_prints_refused_or_clean(tmp_path, capsys):
+    """Item 456: check is optional because apply runs the same lint first and prints the same report, on a
+    refusal (the same PROBLEM lines and rc 3) and on a clean file (the warnings line included)."""
+    manifest, fb, out, ids = prepped(tmp_path)
+    bad = write_verdicts(tmp_path, [keep_v(g) for g in ids[:3]] + [keep_v(ids[0], "keep")], "bad.json")
+    capsys.readouterr()
+    assert gk.cmd_check(parse(["check", "--manifest", str(manifest), "--verdicts", str(bad)])) == gk.RC_REFUSED
+    checked = capsys.readouterr().out
+    assert run_apply(manifest, bad, fb, "--dry-run") == gk.RC_REFUSED and fb.sent == []
+    dry = capsys.readouterr().out
+    assert "PROBLEM" in checked and dry.startswith(checked) and dry[len(checked):] == "apply: REFUSED, nothing was sent\n"
+    clean = write_verdicts(tmp_path, [dict(promote_v(ids[0]), cites="")] + [keep_v(g) for g in ids[1:]], "clean.json")
+    assert gk.cmd_check(parse(["check", "--manifest", str(manifest), "--verdicts", str(clean)])) == gk.RC_OK
+    checked = capsys.readouterr().out
+    assert run_apply(manifest, clean, fb, "--dry-run", "--max-calls", "20") == gk.RC_OK
+    dry = capsys.readouterr().out
+    assert "warn    PROMOTE_NO_CITES" in checked and dry.startswith(checked) and "check: OK" in dry
+
+
+def test_the_skill_preps_from_the_engine_and_keeps_check_optional():
+    skill = (Path(gk.__file__).resolve().parents[2] / ".claude/skills/run-grooming-bite-kit/SKILL.md").read_text(encoding="utf-8")
+    assert "groom-kit.sh prep --from-engine --out {out}/kit" in skill and "groom-bite.sh > " not in skill
+    assert "**Check (optional).** The dry run runs this lint first" in skill
 
 
 def test_apply_dry_run_validates_every_verdict_and_writes_no_row(tmp_path, capsys):
@@ -774,13 +939,13 @@ def test_a_zero_byte_ledger_read_is_a_plumbing_error_and_prints_no_result(tmp_pa
 def test_selftest_runs_from_the_command_line():
     script = Path(gk.__file__).resolve()
     p = subprocess.run([sys.executable, str(script), "selftest"], capture_output=True, text=True, timeout=60)
-    assert p.returncode == 0 and "6 of 6 arms as expected" in p.stdout
+    assert p.returncode == 0 and "9 of 9 arms as expected" in p.stdout   # six readback controls and three close arms
 
 
 def test_wrapper_runs_selftest_and_forwards_arguments():
     wrapper = Path(gk.__file__).resolve().parent / "groom-kit.sh"
     ok = subprocess.run([BASH, wrapper.as_posix(), "selftest"], capture_output=True, text=True, timeout=60)
-    assert ok.returncode == 0 and "6 of 6 arms as expected" in ok.stdout
+    assert ok.returncode == 0 and "9 of 9 arms as expected" in ok.stdout
     bad = subprocess.run([BASH, wrapper.as_posix(), "check", "--manifest", "/nonexistent/manifest.json",
                           "--verdicts", "/nonexistent/verdicts.json"], capture_output=True, text=True, timeout=60)
     assert bad.returncode == gk.RC_ERROR and "cannot read manifest" in bad.stderr
@@ -808,3 +973,258 @@ def test_lint_refuses_a_shelve_with_no_or_a_thin_reason(tmp_path, note, code):
     fine = dict(shelve, evidence="asks for a second dashboard view; back when a reader asks for it")
     report, _ = lint(tmp_path, [fine] + [keep_v(g) for g in ids[1:]])
     assert report["ok"] and report["counts"] == {"shelve": 1, "keep": 3}
+
+
+# --- the close: close-file and archive (item 350) ----------------------------------------------------------
+# Every path here is RELATIVE to tmp_path (monkeypatch.chdir): the kit refuses a harness scratch path, and a
+# pytest basetemp can sit under one, so a relative path keeps these tests about the close and nothing else.
+
+GOAL = "g-353-179"
+RID = "exp-g-353-179-groom-firing-44"
+TRACE = "agents/alpha/temp/scratch/s1/trace.md"
+
+
+def script_runner(fb, handlers=None):
+    """Give a FakeBackend the close's run_script: each call is recorded, and a handler per script name answers."""
+    fb.calls = []
+    handlers = dict(handlers or {})
+
+    def run_script(name, args, stdin=None, timeout=300):
+        fb.calls.append((name, list(args), stdin))
+        h = handlers.get(name)
+        return h(args, stdin) if h else {"rc": 0, "stdout": "", "stderr": ""}
+    fb.run_script = run_script
+    return fb
+
+
+def read_back_closed(tmp_path, monkeypatch, outcomes=("bite applied and read back", "ledger notes measured")):
+    monkeypatch.chdir(tmp_path)
+    manifest, vf, fb, out, ids = applied(Path("."))
+    assert readback(manifest, fb, "--verdicts", str(vf)) == gk.RC_OK
+    fb.records[GOAL] = {"id": GOAL, "status": "pending", "recurring": True, "verification": {"outcomes": list(outcomes)}}
+    return manifest, script_runner(fb), out
+
+
+def close_file(manifest, fb, out="close.txt", firing=44):
+    return gk.cmd_close_file(parse(["close-file", "--manifest", str(manifest), "--goal", GOAL, "--firing", str(firing),
+                                    "--out", out]), fb)
+
+
+def fill(path):
+    text = Path(path).read_text()
+    text = text.replace("<fill: the closure paragraph, what this firing did and found>", "firing 44 groomed 4 ids")
+    text = re.sub(r"<fill: MET[^\n]*", "MET - 4 of 4 ids OK. Source: kit/readback-report.json", text)
+    Path(path).write_text(text)
+
+
+def test_close_file_writes_one_stub_per_outcome_and_the_readback_result_line(tmp_path, monkeypatch, capsys):
+    manifest, fb, out = read_back_closed(tmp_path, monkeypatch)
+    printed = result_line(capsys.readouterr().out)
+    assert close_file(manifest, fb) == gk.RC_REMAINING
+    text = Path("close.txt").read_text()
+    report = json.loads((out / "readback-report.json").read_text())
+    assert text.startswith("G353179-F44-CLOSE: <fill")
+    assert re.findall(r"^OUTCOME (\d+): <fill", text, re.M) == ["1", "2"]
+    assert gk.result_line(report["result"]) in text.splitlines() and report["result"] == printed
+    said = capsys.readouterr().out
+    assert "OUTCOME 1 answers: bite applied and read back" in said and "OUTCOME 2 answers: ledger notes measured" in said
+    assert fb.calls == []                                         # no preflight over stubs
+
+
+def test_close_file_with_no_readback_report_exits_1_and_writes_nothing(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    manifest, fb, out, ids = prepped(Path("."))
+    script_runner(fb)
+    with pytest.raises(gk.KitError, match="run readback first") as err:
+        close_file(manifest, fb)
+    assert err.value.rc == gk.RC_ERROR and not Path("close.txt").exists() and fb.calls == []
+
+
+def test_close_file_runs_preflight_only_on_a_filled_file(tmp_path, monkeypatch, capsys):
+    manifest, fb, out = read_back_closed(tmp_path, monkeypatch)
+    assert close_file(manifest, fb) == gk.RC_REMAINING
+    capsys.readouterr()
+    assert close_file(manifest, fb) == gk.RC_REMAINING            # stubs still unfilled: no preflight
+    assert fb.calls == [] and "3 stub(s) still hold" in capsys.readouterr().out   # the label line and two rows
+    fill("close.txt")
+    assert close_file(manifest, fb) == gk.RC_OK
+    assert fb.calls == [("verify-preflight.sh", ["--goal", GOAL, "--source", "world", "--summary-file", "close.txt"], None)]
+    assert "close-file: PASS" in capsys.readouterr().out
+
+
+def test_close_file_refuses_when_preflight_refuses(tmp_path, monkeypatch, capsys):
+    manifest, fb, out = read_back_closed(tmp_path, monkeypatch)
+    script_runner(fb, {"verify-preflight.sh": lambda a, s: {"rc": 3, "stdout": "verdict: FAILED q4\n", "stderr": ""}})
+    close_file(manifest, fb)
+    fill("close.txt")
+    assert close_file(manifest, fb) == gk.RC_REFUSED
+    text = capsys.readouterr().out
+    assert "verdict: FAILED q4" in text and "verify-preflight.sh exited 3" in text
+
+
+@pytest.mark.parametrize("damage,problem", [
+    (lambda t: re.sub(r"RESULT ok=\d+", "RESULT ok=99", t), "is missing or changed"),
+    (lambda t: re.sub(r"\n\nOUTCOME 2:[^\n]*", "", t), "no OUTCOME row for outcome(s) 2"),
+    (lambda t: t.replace("G353179-F44-CLOSE", "G353179-F43-CLOSE"), "does not open with G353179-F44-CLOSE"),
+])
+def test_close_file_refuses_a_changed_result_line_a_lost_row_or_another_firings_label(tmp_path, monkeypatch, capsys, damage, problem):
+    manifest, fb, out = read_back_closed(tmp_path, monkeypatch)
+    close_file(manifest, fb)
+    fill("close.txt")
+    Path("close.txt").write_text(damage(Path("close.txt").read_text()))
+    assert close_file(manifest, fb) == gk.RC_REFUSED
+    assert problem in capsys.readouterr().out and fb.calls == []
+
+
+def archive_fixture(tmp_path, monkeypatch, landed=True, existing=(), archive_rc=0, stored_as=RID, clear_rc=0):
+    """A fake store: experience-read finds an id once the archive landed it (or it pre-existed)."""
+    monkeypatch.chdir(tmp_path)
+    Path(TRACE).parent.mkdir(parents=True)
+    Path(TRACE).write_text("trace of firing 44\n" * 20)
+    Path("anchors.json").write_text(json.dumps({"verbatim_anchors": [{"key": "result", "content": "RESULT ok=4"}]}))
+    store = set(existing)
+    seen = {}
+
+    def archive(args, stdin):
+        seen["trace_at_call"] = Path(args[args.index("--trace-file") + 1]).read_text()
+        seen["original_present"] = Path(TRACE).exists()
+        if archive_rc != 0:
+            return {"rc": archive_rc, "stdout": "", "stderr": '{"error": "validation_failed"}'}
+        Path(args[args.index("--trace-file") + 1]).unlink()      # the daemon removes the file it was given
+        if landed:
+            store.add(stored_as)
+        return {"rc": 0, "stdout": json.dumps({"id": stored_as, "goal_id": GOAL}, indent=2), "stderr": ""}
+
+    def read(args, stdin):
+        rid = args[1]
+        if rid in store:
+            return {"rc": 0, "stdout": json.dumps({"id": rid}), "stderr": ""}
+        return {"rc": 1, "stdout": "", "stderr": '{"error": "not_found", "message": "Record %s not found"}' % rid}
+
+    fb = script_runner(gk.Backend(), {"experience-archive-goal.sh": archive, "experience-read.sh": read,
+                                      "sentinel-clear-guarded.sh": lambda a, s: {"rc": clear_rc, "stdout": "", "stderr": ""}})
+    return fb, seen
+
+
+def archive(fb, *extra, firing=44, trace=TRACE):
+    argv = ["archive", "--goal", GOAL, "--firing", str(firing)]
+    if "--resume" not in extra:
+        argv += ["--trace-file", trace, "--anchors-file", "anchors.json", "--summary", "groom firing 44: 4 verdicts read back"]
+    return gk.cmd_archive(parse(argv + list(extra)), fb)
+
+
+def names(fb):
+    return [c[0] for c in fb.calls]
+
+
+def test_archive_builds_the_id_once_and_consumes_the_trace_only_after_the_record_reads_back(tmp_path, monkeypatch, capsys):
+    fb, seen = archive_fixture(tmp_path, monkeypatch)
+    assert archive(fb) == gk.RC_OK
+    assert names(fb) == ["experience-read.sh", "experience-archive-goal.sh", "experience-read.sh", "sentinel-clear-guarded.sh"]
+    arch = fb.calls[1][1]
+    assert arch[arch.index("--skill-slug") + 1] == "groom-firing-44"
+    assert arch[arch.index("--trace-file") + 1] != TRACE                       # the daemon is handed a copy
+    assert seen["original_present"] and seen["trace_at_call"] == "trace of firing 44\n" * 20
+    assert json.loads(fb.calls[1][2]) == {"verbatim_anchors": [{"key": "result", "content": "RESULT ok=4"}]}
+    assert fb.calls[0][1] == fb.calls[2][1] == ["--id", RID]
+    clear = fb.calls[3][1]
+    assert clear[clear.index("--slot") + 1] == "force_experience_archival"
+    assert clear[clear.index("--verify") + 1] == "bash core/scripts/experience-read.sh --id " + RID
+    assert clear[clear.index("--expect") + 1] == RID and clear[-2:] == ["--", "true"]
+    assert "wm-set.sh" not in names(fb)
+    assert not Path(TRACE).exists() and list(Path(TRACE).parent.iterdir()) == []   # trace and copy both gone
+
+
+def test_archive_keeps_the_trace_and_the_sentinel_when_the_record_does_not_read_back(tmp_path, monkeypatch, capsys):
+    fb, seen = archive_fixture(tmp_path, monkeypatch, landed=False)
+    assert archive(fb) == gk.RC_REFUSED
+    assert "sentinel-clear-guarded.sh" not in names(fb)
+    assert Path(TRACE).exists() and sorted(p.name for p in Path(TRACE).parent.iterdir()) == ["trace.md"]
+    assert "did not read back" in capsys.readouterr().out
+
+
+def test_archive_keeps_the_trace_when_the_archive_refuses(tmp_path, monkeypatch, capsys):
+    fb, seen = archive_fixture(tmp_path, monkeypatch, archive_rc=1)
+    assert archive(fb) == gk.RC_REFUSED
+    assert names(fb) == ["experience-read.sh", "experience-archive-goal.sh"]
+    assert sorted(p.name for p in Path(TRACE).parent.iterdir()) == ["trace.md"]   # the copy is removed, the trace kept
+    assert "validation_failed" in capsys.readouterr().out
+
+
+def test_archive_reads_back_and_clears_the_id_the_daemon_printed(tmp_path, monkeypatch, capsys):
+    fb, seen = archive_fixture(tmp_path, monkeypatch, stored_as=RID + "-20261220")
+    assert archive(fb) == gk.RC_OK
+    assert fb.calls[2][1] == ["--id", RID + "-20261220"] and fb.calls[3][1][fb.calls[3][1].index("--expect") + 1] == RID + "-20261220"
+    assert "not %s (the id was taken)" % RID in capsys.readouterr().out
+
+
+def test_archive_refuses_an_existing_record_and_resume_clears_against_it(tmp_path, monkeypatch, capsys):
+    fb, seen = archive_fixture(tmp_path, monkeypatch, existing={RID})
+    assert archive(fb) == gk.RC_REFUSED
+    assert names(fb) == ["experience-read.sh"] and Path(TRACE).exists()
+    assert "--resume" in capsys.readouterr().out
+    fb.calls.clear()
+    assert archive(fb, "--resume") == gk.RC_OK
+    assert names(fb) == ["experience-read.sh", "sentinel-clear-guarded.sh"] and Path(TRACE).exists()
+
+
+def test_archive_resume_with_no_record_refuses(tmp_path, monkeypatch):
+    fb, seen = archive_fixture(tmp_path, monkeypatch)
+    assert archive(fb, "--resume") == gk.RC_REFUSED and names(fb) == ["experience-read.sh"]
+
+
+def test_archive_leaves_the_sentinel_set_when_the_guarded_clear_fails(tmp_path, monkeypatch, capsys):
+    fb, seen = archive_fixture(tmp_path, monkeypatch, clear_rc=2)
+    assert archive(fb) == gk.RC_REFUSED
+    out = capsys.readouterr().out
+    assert "force_experience_archival is still set" in out and "--resume" in out   # the way back
+
+
+def test_archive_touches_nothing_when_the_pre_read_cannot_answer(tmp_path, monkeypatch):
+    fb, seen = archive_fixture(tmp_path, monkeypatch)
+    script_runner(fb, {"experience-read.sh": lambda a, s: {"rc": 1, "stdout": "", "stderr": "daemon unreachable"}})
+    with pytest.raises(gk.KitError, match="could not say whether the record exists") as err:
+        archive(fb)
+    assert err.value.rc == gk.RC_ERROR and names(fb) == ["experience-read.sh"] and Path(TRACE).exists()
+
+
+@pytest.mark.parametrize("trace,anchors,match", [
+    ("notes/trace.md", None, "outside agents/<agent>/temp/scratch/"),
+    ("/tmp/claude-0/x/scratchpad/agents/a/temp/scratch/s/t.md", None, "harness scratch"),
+    ("agents/alpha/temp/scratch/s1/missing.md", None, "non-empty .md"),
+    (TRACE, {"verbatim_anchors": []}, "every key and content non-empty"),
+    (TRACE, {"verbatim_anchors": [{"key": "k", "content": ""}]}, "every key and content non-empty"),
+])
+def test_archive_refuses_bad_inputs_before_any_call(tmp_path, monkeypatch, trace, anchors, match):
+    fb, seen = archive_fixture(tmp_path, monkeypatch)
+    if anchors is not None:
+        Path("anchors.json").write_text(json.dumps(anchors))
+    with pytest.raises(gk.KitError, match=re.escape(match)):
+        archive(fb, trace=trace)
+    assert fb.calls == [] and Path(TRACE).exists()
+
+
+def test_archive_refuses_a_summary_of_two_lines(tmp_path, monkeypatch):
+    fb, seen = archive_fixture(tmp_path, monkeypatch)
+    with pytest.raises(gk.KitError, match="--summary is one line"):
+        archive(fb, "--summary", "groom firing 44:\n4 verdicts read back")      # the last one wins
+    assert fb.calls == [] and Path(TRACE).exists()
+
+
+def test_archive_refuses_a_firing_that_is_not_positive(tmp_path, monkeypatch):
+    fb, seen = archive_fixture(tmp_path, monkeypatch)
+    with pytest.raises(gk.KitError, match="positive firing number"):
+        archive(fb, firing=0)
+    assert fb.calls == []
+
+
+def test_selftest_arms_for_the_close_go_red_when_the_archive_consumes_early(monkeypatch):
+    """The archive arm is a must-fail arm: an archive that loses the trace before the read-back reads CONSUMED."""
+    real = gk.cmd_archive
+
+    def eager(args, backend=None):
+        Path(args.trace_file).unlink(missing_ok=True)
+        return real(args, backend)
+    monkeypatch.setattr(gk, "cmd_archive", eager)
+    arm = [c for c in gk.close_controls() if c["name"].startswith("archive with no read-back")][0]
+    assert not arm["fired"] and arm["got"].endswith("CONSUMED")

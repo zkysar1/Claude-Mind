@@ -39,6 +39,7 @@ NODE_RELPATH = "knowledge/tree/system/" + NODE_KEY + ".md"
 READINGS_PREFIX = "telemetry/risk-line-readings-"
 EVERY_PROGRAM = "every program"          # "protects" of a line no Program passage is quoted for
 MAX_LINES = 15                           # past this the list is a catalogue, and nobody owns it
+MIN_QUOTE_CHARS = 12                    # a shorter quote can match anywhere: it is a list problem, not coverage
 
 # The id ends at a space, a colon or the end of the heading: "## rl-pile_two: x" is a malformed heading, never the id "rl-pile".
 LINE_HEAD_RE = re.compile(r"^##\s+(rl-[a-z0-9]+(?:-[a-z0-9]+)*)(?=\s|:|$)\s*:?\s*(.*?)\s*$")
@@ -173,6 +174,11 @@ def _line(line_id: str, title: str, raw: Any) -> Tuple[Dict[str, Any], List[str]
     for key in ("holds", "protects", "then"):
         if not (isinstance(raw.get(key), str) and raw[key].strip()):
             bad.append(key + " is missing")
+    protects = str(raw.get("protects") or "").strip()
+    if protects and protects.lower() != EVERY_PROGRAM and len(_flat(protects)) < MIN_QUOTE_CHARS:
+        bad.append("protects is only %d characters; a quote under %d can match anywhere, "
+                   "so it reads as coverage without covering: copy a real passage" % (
+                       len(_flat(protects)), MIN_QUOTE_CHARS))
     status = str(raw.get("status") or "active").strip().lower()
     if status not in ("active", "retired"):
         bad.append("status must be active or retired")

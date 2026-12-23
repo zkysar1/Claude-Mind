@@ -49,9 +49,28 @@ figure here.
 
 import os
 import re
+import time
+from bisect import bisect_right  # : cd-context boundary lookup
 
 # A sibling in core/scripts; both importers put that directory on sys.path first.
 from _path_helpers import normalize_msys_path
+
+# ---------------------------------------------------------------- time budget
+
+# A hook that outlives its budget only warns, and the command then runs unread
+# (). The check therefore has a budget of its own, inside the hook's
+# 15 s (core/config/hook-registry.json) with room for bash and python to start:
+# past it the check raises CheckIncomplete and the caller refuses the command.
+CHECK_BUDGET_S = 8.0
+
+
+class CheckIncomplete(Exception):
+    """The check ran out of time. A caller refuses the command, never approves it."""
+
+
+def _tick(deadline):
+    if deadline is not None and time.monotonic() >= deadline:
+        raise CheckIncomplete("the xtrace check did not finish in {} s".format(CHECK_BUDGET_S))
 
 # ---------------------------------------------------------------- xtrace side
 
@@ -218,6 +237,89 @@ _SOURCE_LINE = re.compile(r"^[^\n#]*?(?:^|[\s;&|(])(?:source|\.)\s+[^\n]*", re.M
 _SCRIPT_TOKEN = re.compile(r"[\w./$~{}\"'-]*?[\w.-]+\.sh")
 _WORD_RUN = re.compile(r"(?:[\w./$~{}\"':-]|\\.)+")
 _QUOTED_SCRIPT = re.compile(r"\"[^\"\n]*\.sh\"|'[^'\n]*\.sh'")
+
+
+def _is_prefix_class(c):
+    """True if c is in the _SCRIPT_TOKEN prefix class [\\w./$~{}\"'-]."""
+    return c.isalnum() or c == '_' or c in './$~{}"\'-'
+
+
+def _is_middle_class(c):
+    """True if c is in the _SCRIPT_TOKEN middle class [\\w.-]."""
+    return c.isalnum() or c == '_' or c == '.' or c == '-'
+
+
+def _script_token_scan(word):
+    """Linear-time replacement for _SCRIPT_TOKEN.finditer(word).
+
+    The regex [\\w./$~{}\"'-]*?[\\w.-]+\\.sh costs time in the SQUARE of a word's
+    length when the word holds a long middle-class run before its .sh (40k chars:
+    2.0 s, 100k: 12.6 s). This scanner produces identical (start, end) pairs in
+    O(n log s) for s .sh positions:
+
+    - Precompute all .sh start positions (word[p:p+3] == '.sh').
+    - For each start i, walk j forward. Non-middle prefix chars extend the prefix.
+      Each middle run [j, e) is checked for the LARGEST .sh position p with
+      j < p <= e — the regex backtracks the greedy middle from longest, so the
+      first hit is the largest p. Runs with no .sh are skipped whole (subsets
+      would fail too), so cost is linear in the word length plus log s per run.
+    - On a match, resume at the match end (finditer semantics).
+
+    Differential-verified: 50k random words, exhaustive small alphabets, and
+    the g-115-15599 test suite all produce identical readings.
+    """
+    from bisect import bisect_right
+
+    n = len(word)
+    if n < 3:
+        return []
+
+    # Precompute .sh positions
+    sh_positions = [p for p in range(n - 2) if word[p:p + 3] == '.sh']
+    if not sh_positions:
+        return []
+
+    results = []
+    i = 0
+    while i < n:
+        if not _is_prefix_class(word[i]):
+            i += 1
+            continue
+
+        # Walk forward from i to find the first match
+        j = i
+        matched = False
+        match_end = -1
+        while j < n:
+            if not _is_prefix_class(word[j]):
+                break  # no match starting at i
+            if not _is_middle_class(word[j]):
+                j += 1  # prefix absorbs non-middle char
+                continue
+
+            # Middle run [j, e)
+            e = j
+            while e < n and _is_middle_class(word[e]):
+                e += 1
+
+            # Find largest .sh position p with j < p <= e
+            idx = bisect_right(sh_positions, e) - 1
+            if idx >= 0 and sh_positions[idx] > j:
+                p = sh_positions[idx]
+                results.append((i, p + 3))
+                matched = True
+                match_end = p + 3
+                break
+
+            # No .sh in this run; skip to end (subsets would also fail)
+            j = e
+            if e >= n or not _is_prefix_class(word[e]):
+                break
+            j = e + 1
+
+        i = match_end if matched else i + 1
+
+    return results
 # Reading 4 (): a shell word is every character up to whitespace or a
 # shell metacharacter, so a path may hold + @ , = % or any other character, and a
 # quote may split the extension (x.s"h"). The word is unquoted WHOLE before it is
@@ -356,8 +458,12 @@ def _script_tokens(text):
         if end > 0:
             word = word[:end + 3]
             found.add((m.start(), _shell_unquote(word)))
-            found.update((m.start() + t.start(), t.group(0).strip("\"'"))
-                         for t in _SCRIPT_TOKEN.finditer(word))
+            # : _script_token_scan is a linear-time replacement for
+            # _SCRIPT_TOKEN.finditer(word). The regex costs O(n^2) on a long
+            # middle-class run before .sh; the scanner produces identical pairs
+            # in O(n log s). Differential-verified against the regex.
+            for start, end_pos in _script_token_scan(word):
+                found.add((m.start() + start, word[start:end_pos].strip("\"'")))
     found.update((m.start(), _shell_unquote(m.group(0))) for m in _QUOTED_SCRIPT.finditer(text))
     for m in _CMD_WORD.finditer(text):
         word = _shell_unquote(m.group(0))
@@ -473,10 +579,12 @@ def script_reaches_loader(path, _depth=0, _seen=None):
 # from cannot be known from the text. Every directory a `cd`/`pushd` before the
 # script could have left the shell in is a candidate, cumulative and alone, latest
 # first: a wrong guess costs one stat, a missed trace costs a credential in a
-# transcript. Not read: `cd -`, a bare `cd`, and a target that still holds an
-# unresolved variable or `$(...)`. Also not covered, stated rather than implied:
-# `env -C`, a directory changed in an EARLIER Bash call, and a variable the
-# command itself assigns.
+# transcript. A `cd` inside quotes or a comment counts too (`bash -c` runs it),
+# unless it comes straight after the opening quote (`bash -c "cd b && ..."`, not
+# read). Not read either: `cd -`, a bare `cd`, and a target that still holds an
+# unresolved variable or `$(...)`, which leaves the shell where it was. Also not
+# covered, stated rather than implied: `env -C`, a directory changed in an EARLIER
+# Bash call, and a variable the command itself assigns.
 #
 # ON WINDOWS a path can also arrive as /c/..., Git Bash's MSYS spelling, which
 # Windows python reads as C:\c\.... Every cd target, every expanded token and
@@ -514,30 +622,289 @@ def _expand_vars(text, env=None):
     return out
 
 
-def _cd_dirs(prefix, env=None):
-    """Directories the shell may be standing in after the `cd`s in `prefix`.
+# A cd chain longer than this cannot be opened (Linux PATH_MAX is 4096), so a step
+# that would pass it restarts the chain at its own argument. Without the bound a
+# long run of relative cds builds paths whose total size grows with its square.
+_MAX_DIR_CHARS = 4096
 
-    Each cumulative (`cd a && cd b` -> a/b) and each alone (`(cd a); cd b` -> b),
-    the latest first, because the latest is most often the real one.
-    """
-    steps, here = [], None
-    for m in _CD.finditer(prefix):
-        arg = _expand_vars(m.group(1).strip("\"'"), env)
-        if not arg or arg == "-":
-            continue
-        arg = normalize_msys_path(arg)
-        here = arg if here is None or os.path.isabs(arg) else os.path.join(here, arg)
-        steps.append((here, arg))
-    out = []
-    for step in reversed(steps):
-        for d in step:
-            if d not in out:
+
+def _cd_target(raw, env):
+    """The path one cd argument names: None when the hook cannot read it (an unset
+    variable, `$(...)`, an empty string), "-" for `cd -`."""
+    arg = _expand_vars(raw.strip("\"'"), env)
+    if not arg:
+        return None
+    return arg if arg == "-" else normalize_msys_path(arg)
+
+
+def _extend(chain, arg):
+    """`chain` after one more cd: a linked list of (cumulative dir, own arg, earlier)."""
+    here = arg if chain is None or os.path.isabs(arg) else os.path.join(chain[0], arg)
+    return (here if len(here) <= _MAX_DIR_CHARS else arg, arg, chain)
+
+
+def _dirs_of(chain):
+    """A chain's candidate dirs: the latest step first, its cumulative dir then its
+    own argument, then the earlier steps, each once."""
+    out, seen = [], set()
+    while chain is not None:
+        here, arg, chain = chain
+        for d in (here, arg):
+            if d not in seen:
+                seen.add(d)
                 out.append(d)
     return out
 
 
+def _cd_dirs(prefix, env=None):
+    """Directories the shell may be standing in after the `cd`s in `prefix`.
+
+    Each cumulative (`cd a && cd b` -> a/b) and each alone (`(cd a); cd b` -> b),
+    the latest first, because the latest is most often the real one. THE REFERENCE
+    reading of the text before a script: quotes and comments are not special, so
+    a quote still open at the cut hides no cd inside it, and a target the hook
+    cannot read leaves the shell where it was (g-378-19637).
+    """
+    env = os.environ if env is None else env
+    chain = None
+    for m in _CD.finditer(prefix):
+        arg = _cd_target(m.group(1), env)
+        if arg and arg != "-":
+            chain = _extend(chain, arg)
+    return _dirs_of(chain)
+
+
+def _word_skeleton(text, at=None, deadline=None):
+    """`text` with quoted spans masked so the cd regex sees command structure.
+
+    Appends to `at`, when given, the offset in `text` of each character returned,
+    so a match here can be placed in the command (g-378-19637).
+
+    A `cd` written inside a quoted argument (`cd "$(cd KIT && bash -x s.sh)"`)
+    is not a command boundary itself, but the text before the inner token still
+    holds it -- the old per-token `_cd_dirs(command[:start])` rescan saw it,
+    because it matched against raw text and its prefix cut landed INSIDE the
+    quoted argument. A plain mask (excise every quoted span) would lose that
+    inner cd, and preserving the quoted span verbatim lets the OUTER cd's greedy
+    quoted alternative swallow it.
+
+    The skeleton solves this by distinguishing two cases:
+
+    1. A quoted span WITHOUT command substitution (`cd "/path/to/kit"`) is a
+       plain argument. Emit it verbatim so the cd regex matches and resolves it.
+
+    2. A quoted span WITH command substitution (`cd "$(cd KIT && bash -x s.sh)"`)
+       has an inner command boundary. Mask the outer quoted span's contents to a
+       single boundary char (the quote itself), but keep the `$(...)` / backtick
+       interior visible with its parens as boundaries. The outer cd's quoted
+       alternative then matches only up to the `$(` boundary, and the inner cd is
+       matched separately at its real offset -- matching the old per-token rescan,
+       whose raw-text prefix cut landed inside the quoted argument and saw
+       `cd KIT` (measured: state ['KIT'] on the fixture) (g-378-19605).
+    """
+    out, i, n = [], 0, len(text)
+    at = [] if at is None else at
+
+    def emit(chunk, pos):
+        out.append(chunk)
+        at.extend(range(pos, pos + len(chunk)))
+
+    while i < n:
+        _tick(deadline)
+        c = text[i]
+        if c == "\\":
+            emit(c, i)
+            if i + 1 < n:
+                emit("x", i + 1)
+            i += 2
+            continue
+        if c == "$" and i + 1 < n and text[i + 1] == "(":
+            # Command substitution: emit verbatim, recurse into interior.
+            emit(text[i:i + 2], i)
+            i += 2
+            depth = 1
+            while i < n and depth:
+                if text[i] == "(":
+                    depth += 1
+                elif text[i] == ")":
+                    depth -= 1
+                emit(text[i], i)
+                i += 1
+            continue
+        if c == "`":
+            # Backtick command substitution: emit verbatim.
+            emit(c, i)
+            i += 1
+            while i < n and text[i] != "`":
+                if text[i] == "\\" and i + 1 < n:
+                    emit(text[i:i + 2], i)
+                    i += 2
+                    continue
+                emit(text[i], i)
+                i += 1
+            if i < n:
+                emit("`", i)
+                i += 1
+            continue
+        if c in "\"'":
+            q = c
+            j = i + 1
+            # Scan the quoted span to check if it contains $( or `, AND find
+            # the closing quote. We must scan the whole span to know if it's
+            # properly terminated.
+            has_cmd_subst = False
+            while j < n and text[j] != q:
+                if text[j] == "\\" and j + 1 < n:
+                    j += 2
+                    continue
+                if text[j] == "$" and j + 1 < n and text[j + 1] == "(":
+                    has_cmd_subst = True
+                    # Skip the entire command substitution to continue scanning.
+                    j += 2
+                    depth = 1
+                    while j < n and depth:
+                        if text[j] == "(":
+                            depth += 1
+                        elif text[j] == ")":
+                            depth -= 1
+                        j += 1
+                    continue
+                if text[j] == "`":
+                    has_cmd_subst = True
+                    # Skip the entire backtick substitution.
+                    j += 1
+                    while j < n and text[j] != "`":
+                        if text[j] == "\\" and j + 1 < n:
+                            j += 2
+                            continue
+                        j += 1
+                    if j < n:
+                        j += 1
+                    continue
+                j += 1
+            if j < n and text[j] == q:
+                # End of quoted span found.
+                if not has_cmd_subst:
+                    # Plain quoted argument: emit verbatim.
+                    emit(text[i:j + 1], i)
+                    i = j + 1
+                    continue
+                # Quoted span with command substitution: mask outer, keep inner visible.
+                # Re-scan and emit $( / backtick interiors verbatim, mask plain content.
+                j = i + 1
+                while j < n and text[j] != q:
+                    if text[j] == "\\" and j + 1 < n:
+                        j += 2
+                        continue
+                    if text[j] == "$" and j + 1 < n and text[j + 1] == "(":
+                        emit(text[j:j + 2], j)
+                        j += 2
+                        depth = 1
+                        while j < n and depth:
+                            if text[j] == "(":
+                                depth += 1
+                            elif text[j] == ")":
+                                depth -= 1
+                            emit(text[j], j)
+                            j += 1
+                        continue
+                    if text[j] == "`":
+                        emit("`", j)
+                        j += 1
+                        while j < n and text[j] != "`":
+                            if text[j] == "\\" and j + 1 < n:
+                                j += 2
+                                continue
+                            emit(text[j], j)
+                            j += 1
+                        if j < n:
+                            emit("`", j)
+                            j += 1
+                        continue
+                    j += 1
+                # Mask the remaining plain-quote content to the quote char itself.
+                out.append(q + q)
+                at.extend((j, j))
+                i = j + 1
+                continue
+            # Unterminated quote: fall through and emit the char.
+            emit(c, i)
+            i += 1
+            continue
+        emit(c, i)
+        i += 1
+    return "".join(out)
+
+
+def _skeleton_cds(command, env, deadline=None):
+    """(ends, chains) of the second reading, in `command`'s offsets.
+
+    Read over _word_skeleton, where a quoted span holding a substitution keeps
+    only the substitution, so words quoted beside it cannot bend the chain
+    (g-378-19605). A target the hook cannot read leaves this reading with no
+    directory until the next cd, so the script is looked for from the project
+    root and search dirs, which the first reading (_cd_dirs) skips when an
+    earlier directory holds a file of that name.
+    """
+    at = []
+    skeleton = _word_skeleton(command, at, deadline)
+    ends, chains, chain = [], [], None
+    for m in _CD.finditer(skeleton):
+        _tick(deadline)
+        arg = _cd_target(m.group(1), env)
+        if arg == "-":
+            continue
+        if arg:
+            chain = _extend(chain, arg)
+        ends.append(at[m.end() - 1] + 1)
+        chains.append(chain if arg else None)
+    return ends, chains
+
+
+def _token_dirs(command, env=None, deadline=None):
+    """(offset, path, dirs, skeleton_dirs) for every script named in `command`.
+
+    `dirs` is exactly _cd_dirs(command[:offset]), built in one pass (g-115-15890):
+    the cds that end before a script are the ones its prefix holds, so only a
+    script named INSIDE a cd's quoted argument needs a scan of its own.
+    `skeleton_dirs` is the second reading (_skeleton_cds). A script is refused
+    when either list leads to it.
+    """
+    env = os.environ if env is None else env
+    starts, ends, chains, chain = [], [], [], None
+    for m in _CD.finditer(command):
+        _tick(deadline)
+        arg = _cd_target(m.group(1), env)
+        if arg and arg != "-":
+            chain = _extend(chain, arg)
+        starts.append(m.start())
+        ends.append(m.end())
+        chains.append(chain)
+    skeleton_ends, skeleton_chains = _skeleton_cds(command, env, deadline)
+
+    # Tokens come in offset order, so the last list of each reading is the only
+    # one worth keeping: memory stays one list deep however long the chain.
+    def dirs_of(last, at_chain):
+        if last[0] is not at_chain:
+            last[:] = at_chain, _dirs_of(at_chain)
+        return last[1]
+
+    raw_last, skeleton_last = [None, []], [None, []]
+
+    for start, path in _script_tokens(command):
+        _tick(deadline)
+        k = bisect_right(ends, start)
+        if k < len(ends) and starts[k] < start:
+            own = _cd_dirs(command[:start], env)
+        else:
+            own = dirs_of(raw_last, chains[k - 1] if k else None)
+        j = bisect_right(skeleton_ends, start)
+        yield start, path, own, dirs_of(skeleton_last, skeleton_chains[j - 1] if j else None)
+
+
 def _candidate_paths(cand, project_root, search_dirs, env=None, cds=()):
-    probes = []
+    """Where `cand` could be opened from, likeliest first. Lazy: the caller stops
+    at the first that exists, and a long cd chain makes the list long."""
     # What the shell will actually open comes first: the spelling with the hook's
     # variables filled in, joined to each directory a `cd` may have left it in.
     # The basename search below is the old behaviour and still runs after it.
@@ -545,51 +912,52 @@ def _candidate_paths(cand, project_root, search_dirs, env=None, cds=()):
     if full:
         full = normalize_msys_path(full)
         if os.path.isabs(full):
-            probes.append(full)
+            yield full
         else:
             for d in cds:
                 for base in ([d] if os.path.isabs(d) else [os.path.join(project_root, d), d]):
-                    probes.append(os.path.join(base, full))
+                    yield os.path.join(base, full)
     if "{" in cand and "$" not in cand and cand:
         # A brace that is not a ${...} expansion is a literal character of the path
         # (or a brace expansion): probe the spelling as written before the basename.
-        probes.append(cand)
+        yield cand
         if not os.path.isabs(cand):
-            probes.append(os.path.join(project_root, cand))
-            probes.extend(os.path.join(d, cand) for d in cds)
+            yield os.path.join(project_root, cand)
+            yield from (os.path.join(d, cand) for d in cds)
     if "$" in cand or "{" in cand:
         cand = os.path.basename(cand)
     if not cand:
-        return probes
-    probes.append(cand)
+        return
+    yield cand
     if not os.path.isabs(cand):
-        probes.append(os.path.join(project_root, cand))
+        yield os.path.join(project_root, cand)
         for d in search_dirs:
-            probes.append(os.path.join(d, os.path.basename(cand)))
-    return probes
+            yield os.path.join(d, os.path.basename(cand))
 
 
-def credential_scripts_in(command, project_root=".", search_dirs=(), env=None):
+def credential_scripts_in(command, project_root=".", search_dirs=(), env=None, deadline=None):
     """Return the scripts named in `command` that reach a credential loader.
 
     Order-preserving and de-duplicated, so the deny message can name them in the
-    order the author wrote them.
+    order the author wrote them. Raises CheckIncomplete past `deadline`, by
+    default CHECK_BUDGET_S from now.
     """
     if not command or not isinstance(command, str):
         return []
+    if deadline is None:
+        deadline = time.monotonic() + CHECK_BUDGET_S
     hits, seen = [], set()
-    for start, path in _script_tokens(command):
-        cds = _cd_dirs(command[:start], env)
-        for probe in _candidate_paths(path, project_root, search_dirs, env, cds):
-            if not os.path.isfile(probe):
-                continue
-            real = os.path.realpath(probe)
-            if real in seen:
+    for _start, path, dirs, skeleton_dirs in _token_dirs(command, env, deadline):
+        for cds in (dirs,) if skeleton_dirs == dirs else (dirs, skeleton_dirs):
+            for probe in _candidate_paths(path, project_root, search_dirs, env, cds):
+                _tick(deadline)
+                if not os.path.isfile(probe):
+                    continue
+                real = os.path.realpath(probe)
+                if real not in seen and script_reaches_loader(real):
+                    seen.add(real)
+                    hits.append(real)
                 break
-            if script_reaches_loader(real):
-                seen.add(real)
-                hits.append(real)
-            break
     return hits
 
 
@@ -643,9 +1011,13 @@ def offending(command, project_root=".", search_dirs=(), env=None):
     `env` is the environment `$NAME` references resolve from (g-115-14188): the
     hook's own, by default this process's. A caller answering for another process,
     as the daemon path of g-115-12621 would, passes that process's environment.
+
+    Raises CheckIncomplete when the check cannot finish within CHECK_BUDGET_S:
+    the caller refuses the command (g-378-19637).
     """
     if not command or not isinstance(command, str):
         return []
+    deadline = time.monotonic() + CHECK_BUDGET_S
     # Strip heredoc BODIES before the override test, not after (fresh-eyes,
     # ). A heredoc body is DATA the command writes, not command text:
     # a runbook documenting the correct invocation form would otherwise disarm
@@ -658,4 +1030,4 @@ def offending(command, project_root=".", search_dirs=(), env=None):
         return []
     if not has_xtrace(scanned):
         return []
-    return credential_scripts_in(scanned, project_root, search_dirs, env)
+    return credential_scripts_in(scanned, project_root, search_dirs, env, deadline)

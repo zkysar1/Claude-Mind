@@ -181,17 +181,46 @@ def test_probe_ignores_rows_for_another_id_or_a_source_that_is_not_a_store(monke
     assert _gsr.probe(G) == ({}, True)
 
 
-def test_probe_leaves_the_prefix_read_alone_when_it_holds_the_goal(monkeypatch):
-    calls = _install_fake(monkeypatch, {"world": [G], "agent": None}, [_row(status="superseded")])
+@pytest.mark.parametrize("holder", ["world", "agent"])
+def test_probe_asks_neither_queue_for_an_aspiration_when_the_goal_query_answers(monkeypatch, holder):
+    """One queue holds asp-006, so a read of it by id in the other queue is a 404. Every phase of
+    every close made that read in a home whose two queues hold different aspirations."""
+    reads = {"world": None, "agent": None, holder: [G]}
+    calls = _install_fake(monkeypatch, reads, [_row(source=holder, asp_id="asp-006")])
     found, answered = _gsr.probe(G)
-    assert answered is True and list(found) == ["world"] and "status" not in found["world"]
-    assert not [c for c in calls if c[0] == "aspirations-query.sh"]
+    assert answered is True and list(found) == [holder]
+    assert [c[0] for c in calls] == ["aspirations-query.sh"]
+
+
+def test_probe_returns_both_rows_when_both_queues_hold_the_id(monkeypatch):
+    """The two aspiration reads showed an id that lives in both queues twice; so does the query."""
+    rows = [_row(source="world", status="pending"), _row(source="agent", status="in-progress")]
+    calls = _install_fake(monkeypatch, {"world": [G], "agent": [G]}, rows)
+    found, answered = _gsr.probe(G)
+    assert answered is True and {s: r["status"] for s, r in found.items()} == {
+        "world": "pending", "agent": "in-progress"}
+    assert [c[0] for c in calls] == ["aspirations-query.sh"]
+
+
+@pytest.mark.parametrize("mark", [{"read_from": "peer-mirror-unverified"}, {"disposition": "archived"}],
+                         ids=["peer-mirror", "archived"])
+def test_probe_does_not_settle_on_a_mirror_or_archived_row(monkeypatch, mark):
+    _install_fake(monkeypatch, {"world": [G], "agent": None}, [_row(status="superseded", **mark)])
+    found, answered = _gsr.probe(G)
+    assert answered is True and "status" not in found["world"]  # the aspiration read's row, not the query's
+    _install_fake(monkeypatch, {"world": None, "agent": None}, [_row(**mark)])
+    assert _gsr.probe(G) == ({}, False)
+
+
+def test_probe_falls_back_to_the_prefix_read_when_the_goal_query_fails(monkeypatch):
+    _install_fake(monkeypatch, {"world": None, "agent": [G]}, 1)
+    found, answered = _gsr.probe(G)
+    assert answered is True and list(found) == ["agent"]
 
 
 def test_probe_stays_fail_open_when_no_store_answers(monkeypatch):
-    calls = _install_fake(monkeypatch, {"world": None, "agent": None}, [_row()])
+    _install_fake(monkeypatch, {"world": None, "agent": None}, 1)
     assert _gsr.probe(G) == ({}, False)
-    assert not [c for c in calls if c[0] == "aspirations-query.sh"]
     assert decide(G, "world", None) == ("world", None, None)  # unknown, not absent: the caller's value stands
 
 

@@ -217,9 +217,13 @@ def build_goal(agent: str, warning: dict, last_goal_hint: str | None, now: datet
         "created_at": now.replace(microsecond=0).isoformat(),
         "verification": {
             "outcomes": [
-                "Root cause skill identified and fix committed (text-ending → tool call)",
-                "skill-branch-terminator-audit.sh reports FAIL=0 after fix",
-                "loop-stall-warnings.jsonl entry marked goal_filed=true",
+                "The closing note names the skill file and the step that ended a turn with text, "
+                "quoted from the stall warning (sid " + warning["sid"] + ", first_block_ts "
+                + warning["first_block_ts"] + ") or from the stop-hook record on the box that "
+                "stalled, or shows that record unrecoverable with the probe that proves it",
+                "The closing note quotes skill-branch-terminator-audit.sh's pre-change FAIL count "
+                "on the tree from before the stall beside the post-change count on the fixed tree; "
+                "FAIL=0 on both sides is reported as no evidence of a fix, not as the outcome met",
             ],
             "checks": [],
         },
@@ -343,7 +347,7 @@ def main() -> int:
             f"stall-warning {tag} for agent {agent}: auto-filed by stall-goal-filer "
             f"because the duplication gate over-fires on stall context keyword overlap "
             f"with recent completions. The stall_tag is unique per (sid, first_block_ts) "
-            f"and not duplicable. See msg-20260509-044142-bravo-875 / g-115-487."
+            f"and not duplicable. See msg-20260509-044142-bravo-875."
         )
         new_gid = file_goal(TARGET_ASP_ID, goal, override_just)
         if not new_gid:

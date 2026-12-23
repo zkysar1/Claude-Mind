@@ -339,8 +339,14 @@ SITES = {
 @pytest.mark.parametrize("rel,calls", sorted(SITES.items()))
 def test_every_ack_site_calls_the_script_and_types_no_receipt(rel, calls):
     text = (REPO / rel).read_text(encoding="utf-8")
-    assert text.count("board-ack-directive.sh {directive.id}") == calls
+    assert text.count("bash core/scripts/directive-scan.sh ack") == calls
+    assert "board-ack-directive.sh {directive.id}" not in text, "the per-directive loop lives in directive-scan.py"
     assert 'echo "Acknowledged directive' not in text, "a hand-typed receipt skips the addressee check"
+
+
+def test_directive_scan_acks_through_this_script():
+    text = (CORE_SCRIPTS / "directive-scan.py").read_text(encoding="utf-8")
+    assert '"board-ack-directive.py"' in text and "bad.run(" in text
 
 
 def test_the_conventions_name_the_script():

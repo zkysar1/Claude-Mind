@@ -44,7 +44,9 @@ fi
 # RE-SEED empty stubs OVER the real S3 state (fresh-own-cloud-box blank-tree
 # failure,  / BLOCKER 9). Pull world/ from S3 FIRST so the gate sees the
 # true initialized state. Runs standalone (no daemon: owncloud_sync talks to S3
-# directly via the AWS SDK), so it works BEFORE the daemon is up.
+# directly via the AWS SDK), so it works BEFORE the daemon is up. Folders over
+# owncloud_sync._BOOTSTRAP_FOLDER_MAX objects are left to the daemon's pull sweep,
+# and .initialized arrives last, so an interrupted pull leaves the gate open.
 # FAIL-LOUD on pull errors (): the previous `|| echo WARN` masked a
 # failed/partial pull, so init fell through to the stub-seed below, wrote
 # .initialized, and permanently closed this gate on a box missing entire
@@ -57,7 +59,7 @@ fi
 # pull retries). Escape hatch for a deliberate degraded init:
 # FORCE_INIT_WITHOUT_PULL=1.
 if [ ! -f "$WORLD/.initialized" ] && [ "${STORAGE_BACKEND:-local}" = "own-cloud" ]; then
-    echo "  own-cloud fresh box: pulling world/ from S3 before init gate..."
+    echo "  own-cloud fresh box: pulling world/ from S3 before init gate (several minutes)..."
     if ! MIND_WORLD="${MIND_WORLD:-$WORLD}" python3 "$CORE_ROOT/scripts/owncloud_sync.py" --pull --root world; then
         if [ "${FORCE_INIT_WITHOUT_PULL:-0}" = "1" ]; then
             echo "  WARN: bootstrap world-pull reported errors — proceeding anyway (FORCE_INIT_WITHOUT_PULL=1)" >&2
@@ -313,6 +315,18 @@ rules: []
 sentinels: []
 EOF
 fi
+if seed_needed "$WORLD/config/release-wait-checks.yaml"; then cat > "$WORLD/config/release-wait-checks.yaml" << 'EOF'
+# Waits that a stored check can watch (WORLD overlay). Read by core/scripts/worker-release.py on a
+# not-due release with no --predicate-file: a gate naming a pull request number and one of a
+# check's words is refused, and the refusal prints the entry to store.
+# pr_checks: {id, words, timeout_seconds, cache_ttl_minutes, command, description}; words are stems
+# matched case-insensitively; {repo} and {pr} are filled from the gate, {goal} is the goal, {now} the
+# release's clock and {net} the earliest clock its wait may open on. repos: word -> owner/name.
+# Empty = nothing is refused.
+pr_checks: []
+repos: {}
+EOF
+fi
 if seed_needed "$WORLD/config/tick-jobs.yaml"; then cat > "$WORLD/config/tick-jobs.yaml" << 'EOF'
 # Scripts this world runs on a wall-clock cadence, per box (WORLD overlay). Read by
 # core/scripts/world-jobs-tick.py, which iteration-close.sh and worker-cycle-preamble.sh tick.
@@ -342,7 +356,8 @@ fi
 # sharing the canonical bootstrap ID by convention — seeded in init-agent.sh.
 # See core/config/conventions/aspirations.md → Dual-Scope Bootstrap IDs.
 if seed_needed "$WORLD/aspirations.jsonl"; then
-    if [ -f "$CONFIG/world-aspirations-initial.jsonl" ]; then
+    # A Mind with a body starts with an empty world queue: no maintenance seeds (, rb-103174).
+    if [ -f "$CONFIG/world-aspirations-initial.jsonl" ] && ! python3 "$CORE_ROOT/scripts/body_manners.py" present; then
         cp "$CONFIG/world-aspirations-initial.jsonl" "$WORLD/aspirations.jsonl"
         python3 "$CORE_ROOT/scripts/aspirations.py" recompute-all-progress "$WORLD/aspirations.jsonl"
         echo "  Seeded world aspirations.jsonl"
@@ -421,19 +436,6 @@ EOF
 fi
 
 # --- 6. Create knowledge support files ---
-
-if seed_needed "$WORLD/knowledge/beliefs.yaml"; then
-cat > "$WORLD/knowledge/beliefs.yaml" << 'EOF'
-last_updated: null
-beliefs: []
-EOF
-fi
-
-if seed_needed "$WORLD/knowledge/transitions.yaml"; then
-cat > "$WORLD/knowledge/transitions.yaml" << 'EOF'
-transitions: []
-EOF
-fi
 
 if seed_needed "$WORLD/knowledge/patterns/_index.yaml"; then
 cat > "$WORLD/knowledge/patterns/_index.yaml" << 'EOF'

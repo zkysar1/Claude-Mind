@@ -9,6 +9,9 @@
 # plus optional stdin JSON are merged into a single JSON body.
 # On success, prints the record JSON (indent=2, ensure_ascii=False) to
 # stdout — byte-compat with the old CLI (experience.py archive-goal).
+# --set-wm-ref instead sets WM active_context.experience_refs to the id the
+# store returned (the endpoint uniquifies a colliding id) and prints one line;
+# rc 4 = stored but slot not set (see _experience_wm_ref.sh).
 #
 # Usage: [echo '{"tree_nodes_related":["x"]}' |] bash core/scripts/experience-archive-goal.sh \
 #          --goal  --skill-slug <run-scoped-slug> \
@@ -25,7 +28,7 @@ PROJECT_ROOT="$(cd "$_RUNTIME_SELF/../.." && pwd)"
 CORE_ROOT="$PROJECT_ROOT/core"
 
 # --- Parse CLI args -------------------------------------------------------
-GOAL=""; SKILL_SLUG=""; CATEGORY=""; SUMMARY=""; TRACE_FILE=""
+GOAL=""; SKILL_SLUG=""; CATEGORY=""; SUMMARY=""; TRACE_FILE=""; SET_WM_REF=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --goal)       GOAL="${2-}";       shift $(( $# >= 2 ? 2 : 1 ));;
@@ -33,6 +36,7 @@ while [[ $# -gt 0 ]]; do
         --category)   CATEGORY="${2-}";   shift $(( $# >= 2 ? 2 : 1 ));;
         --summary)    SUMMARY="${2-}";    shift $(( $# >= 2 ? 2 : 1 ));;
         --trace-file) TRACE_FILE="${2-}"; shift $(( $# >= 2 ? 2 : 1 ));;
+        --set-wm-ref) SET_WM_REF=1; shift;;
         *) shift;;
     esac
 done
@@ -60,6 +64,8 @@ fi
 # --- Daemon path ----------------------------------------------------------
 # shellcheck disable=SC1091
 source "$CORE_ROOT/scripts/_runtime.sh"
+# shellcheck disable=SC1091
+[ "$SET_WM_REF" = "1" ] && source "$CORE_ROOT/scripts/_experience_wm_ref.sh"
 
 # Build JSON body: merge CLI args + optional stdin extra fields.
 BODY="$($(rt_python_launcher) -c "
@@ -89,12 +95,17 @@ print(json.dumps(rec, indent=2, ensure_ascii=False))
 "
 }
 
+_landed() {
+    [ "$SET_WM_REF" = "1" ] && exp_wm_ref_finish "experience-archive-goal" "$1"
+    _print_record "$1"; exit 0
+}
+
 rc=0
 RESPONSE="$(rt_call POST /v1/experience/archive-goal \
     --body-string "$BODY")" || rc=$?
 
 case $rc in
-    0) _print_record "$RESPONSE"; exit 0;;
+    0) _landed "$RESPONSE";;
     2) exit 1;;
     3)
         # DAEMON-ONLY (2026-05-29 cutover): no Python CLI fallback.
@@ -102,7 +113,7 @@ case $rc in
             rc=0
             RESPONSE="$(rt_call POST /v1/experience/archive-goal \
                 --body-string "$BODY")" || rc=$?
-            if [ "$rc" = "0" ]; then _print_record "$RESPONSE"; exit 0; fi
+            if [ "$rc" = "0" ]; then _landed "$RESPONSE"; fi
         fi
         rt_no_daemon_error "experience-archive-goal.sh";;
     *) exit $rc;;

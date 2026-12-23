@@ -1,4 +1,4 @@
-"""Return-Protocol exempt-list parity: verify-learning case/loop <-> return-protocol.md prose
+"""Return-Protocol exempt-list parity: verify-learning case/loop <-> skill-return-protocol-section.md prose
 (g-303-21, zeta allowlist audit site 7a).
 
 The Return-Protocol "hard-exempt user-only skills" allowlist (skills that never
@@ -9,10 +9,11 @@ section) is duplicated across THREE in-repo copies:
      that DRIVES the dynamic RP-presence grep (the authoritative enforcement
      list).
   2. verify-learning/SKILL.md  -- the ``for s in <names>; do grep ...`` loop that
-     asserts each exempt name appears in return-protocol.md (the
+     asserts each exempt name appears in skill-return-protocol-section.md (the
      MISSING_IN_RP_RULE positive invariant).
-  3. return-protocol.md        -- the prose bullet list under "EXCEPT for the
-     hard-exempt user-only skills" (the human-facing source-of-truth).
+  3. skill-return-protocol-section.md -- the prose bullet list under "EXCEPT for
+     the hard-exempt user-only skills" (the human-facing source-of-truth; moved
+     word for word out of return-protocol.md on 2026-12-18).
 
 The audit flagged 7a rot-risk: a skill added to / removed from one copy without
 the others drifts silently. The existing 1295 loop check is ONE-directional
@@ -40,7 +41,7 @@ def _find_repo_root() -> Path:
     here = Path(__file__).resolve()
     needed = (
         (".claude", "skills", "verify-learning", "SKILL.md"),
-        (".claude", "rules", "return-protocol.md"),
+        (".claude", "rules", "skill-return-protocol-section.md"),
     )
     for anc in [here] + list(here.parents):
         if all((anc.joinpath(*p)).exists() for p in needed):
@@ -50,7 +51,7 @@ def _find_repo_root() -> Path:
 
 REPO = _find_repo_root()
 VL = REPO / ".claude" / "skills" / "verify-learning" / "SKILL.md"
-RP = REPO / ".claude" / "rules" / "return-protocol.md"
+RP = REPO / ".claude" / "rules" / "skill-return-protocol-section.md"
 
 
 def _vl_case_names() -> set:
@@ -76,7 +77,7 @@ def _vl_loop_names() -> set:
 
 def _rp_prose_names() -> set:
     """Backtick-wrapped skill names in the bullet block under the
-    'EXCEPT for the hard-exempt user-only skills' header in return-protocol.md.
+    'EXCEPT for the hard-exempt user-only skills' header in skill-return-protocol-section.md.
 
     Scoped to that bullet block so unrelated backtick tokens elsewhere in the
     rule do not leak in: collection starts at the first ``- `` bullet after the
@@ -108,19 +109,19 @@ def test_exempt_lists_three_way_parity():
 
     assert case_names, "parsed no names from the verify-learning case arm -- parser broke"
     assert loop_names, "parsed no names from the verify-learning loop -- parser broke"
-    assert prose_names, "parsed no names from the return-protocol.md prose -- parser broke"
+    assert prose_names, "parsed no names from the skill-return-protocol-section.md prose -- parser broke"
 
     # All three copies must be the SAME set. Report every pairwise drift so a
     # failure names exactly which copy diverged and in which direction
     # ( / zeta audit 7a).
     assert case_names == prose_names, (
-        f"verify-learning `case` enforcement list != return-protocol.md prose. "
+        f"verify-learning `case` enforcement list != skill-return-protocol-section.md prose. "
         f"in case not prose: {case_names - prose_names}; "
         f"in prose not case: {prose_names - case_names}. A skill exempted in one "
         f"but not the other drifts silently (allowlist rot)."
     )
     assert loop_names == prose_names, (
-        f"verify-learning MISSING_IN_RP_RULE loop list != return-protocol.md prose. "
+        f"verify-learning MISSING_IN_RP_RULE loop list != skill-return-protocol-section.md prose. "
         f"in loop not prose: {loop_names - prose_names}; "
         f"in prose not loop: {prose_names - loop_names}."
     )

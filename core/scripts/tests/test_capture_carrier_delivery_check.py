@@ -461,7 +461,7 @@ def test_worker_loop_runs_the_check_after_the_capture_lanes_and_before_closure()
     unit can name a wedge in its own narrative."""
     src = WORKER_LOOP.read_text(encoding="utf-8")
     check = src.find("worker_execute.py check-capture-carrier")
-    last_capture = src.find("wm-append.sh encoding_capture")
+    last_capture = src.find("worker-capture.sh --lane encoding")
     evidence = src.find("closure-evidence-write.sh")
     assert check != -1, "worker-loop no longer runs check-capture-carrier"
     assert last_capture != -1 and evidence != -1, "worker-loop anchors missing"

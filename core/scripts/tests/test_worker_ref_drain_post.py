@@ -758,3 +758,80 @@ def test_the_wrapper_default_for_the_post_module_is_the_real_sibling():
     src = CONSUME.read_text()
     assert 'POST_PY="${WORKER_REF_POST_PY:-$SCRIPT_DIR/worker_ref_drain_post.py}"' in src
     assert POST_PY.is_file()
+
+# --- : the record audit compares the plan's HEAD with the commit the drain's merges produced ---------
+
+JOURNAL = "agents/foxtrot/journal.jsonl"
+DAY3 = '{"date": "2026-12-15", "goals_completed": ["g-1", "g-2", "g-3"]}\n'
+DAY4 = '{"date": "2026-12-15", "goals_completed": ["g-1", "g-2", "g-3", "g-4"]}\n'
+DAY2 = '{"date": "2026-12-15", "goals_completed": ["g-1", "g-2"]}\n'
+# Stands in for merge_record_audit.py: it reads the journal at pre and at the post state it is handed (the working
+# tree's committed state, HEAD, when given none) and calls any changed day row a LOSS, the way the real audit does
+# for a row that is not byte-identical and not a superset it can prove.
+POST_AWARE_AUDIT = (
+    "import json, subprocess, sys\n"
+    "a = sys.argv[1:]\n"
+    "open(%r, 'w').write(' '.join(a))\n"
+    "post = a[a.index('--post') + 1] if '--post' in a else 'HEAD'\n"
+    "def row(ref):\n"
+    "    return subprocess.run(['git', 'show', ref + ':" + JOURNAL + "'], capture_output=True, text=True).stdout\n"
+    "lost = row(a[0]) != row(post)\n"
+    "store = {'path': '" + JOURNAL + "', 'handler': 'journal', 'verdict': 'LOSS' if lost else 'CLEAN',"
+    " 'alarm_count': 0, 'lost_rows': 1 if lost else 0}\n"
+    "print(json.dumps({'scope': {'audited': 1, 'clean': 0 if lost else 1, 'skipped_absent_at_pre': 0,"
+    " 'not_audited_non_jsonl': 0, 'loss': 1 if lost else 0}, 'stores': [store]}))\n"
+    "sys.exit(1 if lost else 0)\n")
+
+
+def _post_aware_rig(rig, tmp_path, later_row, merge_row=None, plan_tree="merge"):
+    """pre has DAY3; the drain's merge commit (rig.head) holds merge_row (default: unchanged); a LATER commit, which
+    the drain did not make, holds later_row. The plan's planned.tree is the merge commit's tree."""
+    argv = (rig.tools / "audit.argv").as_posix()
+    rig._script("audit.py", POST_AWARE_AUDIT % argv, "WORKER_REF_POST_AUDIT_PY")
+    if merge_row is not None:
+        _write_tree(rig.repo, {JOURNAL: merge_row})
+        _git(rig.repo, "add", "-A")
+        _git(rig.repo, "commit", "-q", "--amend", "--no-edit")
+        rig.head = _git(rig.repo, "rev-parse", "HEAD")
+    merged = rig.head
+    tree = _git(rig.repo, "rev-parse", merged + "^{tree}")
+    _write_tree(rig.repo, {JOURNAL: later_row})
+    _git(rig.repo, "add", "-A")
+    _git(rig.repo, "commit", "-q", "--allow-empty", "-m", "origin integrate: the owner extends its row")
+    rig.health([_git(rig.repo, "rev-parse", "HEAD")] * 2)
+    rig.write_plan({"planned": {"pre": rig.pre, "merge": [], "refused": [], "tree": tree if plan_tree == "merge" else plan_tree,
+                                "verify_first": False}})
+    return merged
+
+
+def test_a_row_its_owner_extended_after_the_merges_is_not_a_loss(make, tmp_path):
+    rig = make(pre_files={JOURNAL: DAY3})
+    merged = _post_aware_rig(rig, tmp_path, later_row=DAY4)
+    res = rig.run()
+    assert "record-loss" not in codes(res) and status(res, "record audit") == "CLEAN"
+    assert rig.argv("audit.argv") == "%s --json --post %s" % (rig.pre, merged)
+    assert "landed merge " + merged[:12] in [c for c in res["checks"] if c["name"] == "record audit"][0]["detail"]
+
+
+def test_a_merge_that_drops_a_row_is_still_a_stop(make, tmp_path):
+    rig = make(pre_files={JOURNAL: DAY3})
+    _post_aware_rig(rig, tmp_path, later_row=DAY2, merge_row=DAY2)
+    res = rig.run()
+    assert "record-loss" in codes(res) and status(res, "record audit") == "STOP"
+
+
+def test_a_plan_that_names_no_tree_reads_the_working_tree_as_before(make, tmp_path):
+    rig = make(pre_files={JOURNAL: DAY3})
+    _post_aware_rig(rig, tmp_path, later_row=DAY4, plan_tree=None)
+    res = rig.run()
+    assert rig.argv("audit.argv") == "%s --json" % rig.pre
+    assert "record-loss" in codes(res)
+    assert "working tree" in [c for c in res["checks"] if c["name"] == "record audit"][0]["detail"]
+
+
+def test_a_planned_tree_no_commit_carries_falls_back_to_the_working_tree(make, tmp_path):
+    rig = make(pre_files={JOURNAL: DAY3})
+    _post_aware_rig(rig, tmp_path, later_row=DAY3, plan_tree="e" * 40)
+    rig.run()
+    assert rig.argv("audit.argv") == "%s --json" % rig.pre
+

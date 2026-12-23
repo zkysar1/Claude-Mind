@@ -111,6 +111,8 @@ def test_stamp_returns_a_copy_and_leaves_the_entry_alone():
     (wt(stored="not a time"), CLAIMED, False),                                # an unreadable stamp proves nothing
     (wt(stored="2026-12-12T09:00:00", selector_skip=True), CLAIMED, False),   # the selector never evaluates it
     (wt(stored="2026-12-12T09:00:00", selector_skip=False), CLAIMED, True),   # a falsy flag does not exempt
+    (wt(stored="2026-12-12T09:00:00", box_local=True), CLAIMED, False),       # one box's verdict: retired by id only
+    (wt(stored="2026-12-12T09:00:00", box_local="true"), CLAIMED, True),      # only the JSON boolean counts
     (wt("", stored="2026-12-12T09:00:00"), CLAIMED, False),                   # no usable id to name it
     (wt("   ", stored="2026-12-12T09:00:00"), CLAIMED, False),
     ({"type": "after_time", "stored_at": "2026-12-12T09:00:00"}, CLAIMED, False),
@@ -144,6 +146,14 @@ def test_retire_spent_removes_only_the_spent_in_stored_order_and_keeps_everythin
 def test_retire_spent_returns_the_same_object_when_nothing_is_spent(verification):
     new, ids = SW.retire_spent(verification, CLAIMED)
     assert new is verification and ids == []
+
+
+def test_a_box_local_wait_is_crossed_but_never_retired():
+    pre = ver(wt("pc-1", "2026-12-12T09:00:00"), wt("pc-box", "2026-12-12T09:00:00", box_local=True))
+    new, ids = SW.retire_spent(pre, CLAIMED)
+    assert ids == ["pc-1"] and names(new) == ["pc-box"]
+    assert SW.is_crossed(pre["preconditions"][1], CLAIMED) is True
+    assert len(SW.live_entries(pre, CLAIMED)) == 1, "a kept wait takes room under the cap"
 
 
 def test_live_entries_counts_everything_not_spent_and_a_string_takes_room_too():
@@ -277,6 +287,13 @@ def test_plan_store_refreshes_a_wait_the_current_claim_has_crossed():
     new, action = PCS.plan_store(pre, OLD, NOW, claimed_at="2026-12-12T10:00:00")
     assert action == "refreshed"
     assert new["preconditions"] == [dict(OLD, stored_at=NOW), OTHER]
+
+
+def test_plan_store_refreshes_a_crossed_box_local_wait_stored_again():
+    held = dict(OLD, box_local=True)
+    pre = {"outcomes": [], "checks": [], "preconditions": [dict(held, stored_at="2026-12-12T09:00:00"), OTHER]}
+    new, action = PCS.plan_store(pre, held, NOW, claimed_at="2026-12-12T10:00:00")
+    assert action == "refreshed" and new["preconditions"] == [dict(held, stored_at=NOW), OTHER]
 
 
 def test_retire_ids_removes_the_named_entries_and_reports_the_unknown():
@@ -816,10 +833,13 @@ def test_update_goal_lets_a_verification_write_through_when_the_cap_check_cannot
 # can still have its outcomes edited. A recurring goal's interval IS its gate, so it is exempt.
 # Override: X-Mind-Override-Net-Backoff "<why this clock IS the real gate>".
 
+# The command starts with an allowlisted prefix (predicate.ALLOWED_COMMAND_PREFIXES): since 
+# the update path refuses an introduced command outside it (Layer 0h, after this gate), so a net these
+# tests expect through must be one production could store.
 NB_NET = {"type": "command_succeeds", "id": "pc-net", "timeout_seconds": 120,
-          "command": "bash probe.sh --safety-after 2026-12-11T01:00:00"}
+          "command": "bash core/scripts/probe.sh --safety-after 2026-12-11T01:00:00"}
 # The backoff minimum is (newest release T0-12 h) + 24 h = T0+12 h; one minute past it.
-NB_NET_OK = dict(NB_NET, command="bash probe.sh --safety-after "
+NB_NET_OK = dict(NB_NET, command="bash core/scripts/probe.sh --safety-after "
                    + (T0 + timedelta(hours=12, minutes=1)).strftime("%Y-%m-%dT%H:%M:%S"))
 
 

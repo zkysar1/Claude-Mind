@@ -14,7 +14,11 @@ The steps, in the order /start's worker branch states them:
          live runner's files, and the stop hook routes on them (rb-9643).
   CW-pre delete the three reducer-shaped files from agents/<agent>/session/.
   CW0.5  session-binding-write.sh, then sid-collision-check.sh (rc 0 only).
-  CW0.6  init-mind.sh: a worker never runs /boot (g-115-13654).
+  CW0.6  init-mind.sh: a worker never runs /boot (g-115-13654). On a box whose world and
+         meta .initialized markers are BOTH present the call gets INIT_BACKFILL=0: the
+         seed-backfill walk (init-world.sh) is the reducer /start's job, and on a large
+         world cache the walk outruns the whole-join budget and halts the join at rc 124
+         (g-115-16389). The rc 124 HALT text names INIT_BACKFILL=0 as the remedy.
   CW1a   owncloud-pull.sh --only working-memory.yaml. rc 0 with local_ahead>0 counts as 3; on
          3, wm-mirror-adopt.sh (rc 0 only, g-375-226).
   CW1b   body-manifest.sh write --role worker --reducer-sid remote.
@@ -75,15 +79,16 @@ class Gateway:
         self.budget_s = budget_s
         self.deadline = time.monotonic() + budget_s
 
-    def run(self, script: str, *args: str) -> Ran:
+    def run(self, script: str, *args: str, env_extra: dict[str, str] | None = None) -> Ran:
         """One sibling script, inside what is left of the budget. On timeout the step's WHOLE
         process group is killed: subprocess.run kills only the bash, and a grandchild holding
         the pipe would block the read past the caller's timeout (precheck-deferrable-battery
-        _run_script, the same shape)."""
+        _run_script, the same shape). env_extra overrides the caller's environment for THIS
+        step only (CW0.6's INIT_BACKFILL=0, g-115-16389)."""
         left = self.deadline - time.monotonic()
         if left < 1:
             return Ran(124, f"{script} not started: the join's {self.budget_s:.0f}s budget is spent; re-run the same call")
-        env = dict(os.environ, MIND_AGENT=self.agent, MIND_SID=self.sid)
+        env = dict(os.environ, MIND_AGENT=self.agent, MIND_SID=self.sid, **(env_extra or {}))
         kw = {"start_new_session": True} if os.name != "nt" else {}
         try:
             p = subprocess.Popen(
@@ -145,6 +150,23 @@ def cw1a_rc(ran: Ran) -> int:
     return ran.rc
 
 
+def backfill_skippable() -> bool:
+    """True when the world and meta .initialized markers BOTH exist on this box: the
+    seed-backfill pass is the reducer /start's job, and a worker join that runs it can
+    outrun the whole-join budget on a large world cache (init-world.sh's PRE_FILE_COUNT
+    find walk, g-115-16389). Marker resolution follows init-world.sh/init-meta.sh:
+    MIND_WORLD > WORLD_PATH (world), MIND_META > META_PATH (meta). Any unresolved or
+    unreadable path counts as NOT skippable, so a fresh box still seeds."""
+    try:
+        world = os.environ.get("MIND_WORLD") or os.environ.get("WORLD_PATH") or ""
+        meta = os.environ.get("MIND_META") or os.environ.get("META_PATH") or ""
+        if not world or not meta:
+            return False
+        return (Path(world) / ".initialized").is_file() and (Path(meta) / ".initialized").is_file()
+    except OSError:
+        return False
+
+
 def run(agent: str, sid: str, gw: Gateway, say: Callable[[str], None] = print) -> int:
     wrote = False
     try:
@@ -182,10 +204,19 @@ def run(agent: str, sid: str, gw: Gateway, say: Callable[[str], None] = print) -
         if col.rc != 0:
             raise Halt("CW0.5", f"sid-collision-check rc {col.rc}: {col.out.strip()[-300:]}")
 
-        init = gw.run("init-mind.sh", agent)
+        init_env = {"INIT_BACKFILL": "0"} if backfill_skippable() else None
+        if init_env:
+            say("CW0.6 INIT_BACKFILL=0 (world+meta .initialized present; backfill is the reducer's)")
+        init = gw.run("init-mind.sh", agent, env_extra=init_env)
         say(f"CW0.6 CW06_RC={init.rc}")
         if init.rc != 0:
-            raise Halt("CW0.6", f"init-mind rc {init.rc}: {init.out.strip()[-300:]}")
+            extra = ""
+            if init.rc == 124:
+                extra = ("; the seed-backfill walk is the suspect (init-world.sh's find over the "
+                         "world cache) — a worker join never needs it: re-run with "
+                         "INIT_BACKFILL=0 bash core/scripts/start-join-worker.sh "
+                         f"--agent {agent}")
+            raise Halt("CW0.6", f"init-mind rc {init.rc}: {init.out.strip()[-300:]}{extra}")
 
         pull = gw.run("owncloud-pull.sh", "--agent", agent, "--only", "working-memory.yaml")
         fresh = cw1a_rc(pull)

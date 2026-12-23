@@ -687,8 +687,6 @@ def test_wrapper_advises_in_the_harness_environment(tmp_path):
     assert payload["hookSpecificOutput"]["permissionDecision"] == "allow"
     assert "g-t-held" in payload["hookSpecificOutput"]["additionalContext"]
     assert payload["systemMessage"]
-    sentinel = PROJECT_ROOT / "core" / "logs" / "hook-fires" / "merge-hold-advisory-gate"
-    assert sentinel.exists(), "hook-fire sentinel not written"
 
 
 def test_wrapper_denies_in_the_harness_environment(tmp_path):
@@ -737,3 +735,87 @@ def test_the_internal_budget_is_bounded_by_the_largest_the_grant_allows(monkeypa
     assert P.check_budget_s() == 1.0
     monkeypatch.setenv(P.BUDGET_ENV, "garbage")
     assert P.check_budget_s() == P.CHECK_BUDGET_S
+
+
+# ------------------------------------------------------------------ : shared deadline + turn-not-checked
+
+
+def test_turn_outcome_distinguishes_ran_and_answered_from_did_not_complete():
+    """turn_outcome () tells the gate WHETHER the turn check answered, so the
+    TURN NOT CHECKED line fires only on a check that truly did not complete. turn_refusal
+    cannot make that distinction: it returns None for both 'ran and did not refuse' and
+    'did not complete'."""
+    hit, = P.find_hits(MERGE, CWD)
+    world = "/nonexistent-world"
+    # No checker and no PR: the check was not expected -> completed=False, reason=None.
+    completed, reason = P.turn_outcome(world, str(PROJECT_ROOT), hit, "widget-service", 5)
+    assert completed is False and reason is None
+    # turn_refusal returns None for the same shape (the backward-compat contract).
+    assert P.turn_refusal(world, str(PROJECT_ROOT), hit, "widget-service", 5) is None
+
+
+def test_a_turn_check_that_overruns_is_reported_not_checked_not_a_clear_advisory(tmp_path):
+    """: a turn check that does not complete inside its budget must render a
+    TURN NOT CHECKED line, never a silent green light. Previously the merge ran with
+    nothing saying the turn was not read (the 2026-12-17 owner-desktop incident)."""
+    world = with_turn_checker(make_world(tmp_path), body="time.sleep(30)")
+    message = assert_advisory(MERGE, world=world, budget=1)
+    assert "TURN NOT CHECKED" in message, "the overrun must be visible: %s" % message
+    assert "NOT a clearance" in message
+    assert "NOT blocked" in message, "the merge must not be denied, only told"
+
+
+def test_a_normal_merge_is_not_given_a_turn_not_checked_line(tmp_path):
+    """ regression guard: a merge whose turn checker answered (open turn) must
+    NOT carry a TURN NOT CHECKED line. The flag is set only when the check did not complete."""
+    world = with_turn_checker(make_world(tmp_path), rc=0, out="ok: PR 7 holds a turn")
+    message = assert_advisory(MERGE, world=world, budget=30)
+    assert "TURN NOT CHECKED" not in message, "an answered turn check must not warn: %s" % message
+    assert "NOT blocked" in message
+
+
+def test_a_merge_with_no_turn_checker_is_not_flagged_turn_not_checked(tmp_path):
+    """: a world with no turn checker is the 'check not expected' shape, not a
+    failure. The merge must proceed with the hold advisory only, no TURN NOT CHECKED line."""
+    world = make_world(tmp_path, rc=0, doc=CLEAR_JSON)  # hold checker only, no turn checker
+    message = assert_advisory(MERGE, world=world, budget=30)
+    assert "TURN NOT CHECKED" not in message, "no turn checker is not a failure: %s" % message
+    assert "CLEAR" in message
+
+
+def test_the_shared_deadline_ends_the_hook_when_both_checks_overrun(tmp_path):
+    """: the turn check and the hold check draw from ONE deadline, so the hook
+    always ends by itself even when BOTH checkers sleep past their budgets. Previously
+    TURN_BUDGET_S (7) + CHECK_BUDGET_S (18) + 5 kill = 30 = the registry limit, leaving
+    zero room for start-up; the 2026-12-17 incident timed out 18 times. With the shared
+    deadline the hold check gets whatever the turn check left, so the hook ends inside
+    the limit with the margin stated, and prints its NOT CHECKED text for both checks."""
+    world = with_turn_checker(make_world(tmp_path), body="time.sleep(30)")
+    started = time.monotonic()
+    # budget=3 makes the shared deadline 3 s. BOTH checkers sleep past it: the turn check
+    # overruns first (it runs before the hold check), the hold check then gets the remaining
+    # time and also overruns. The hook must still end by itself, well under the 30 s limit.
+    message = assert_advisory(MERGE, world=world, budget=3)
+    elapsed = time.monotonic() - started
+    # Margin stated: the hook ended with at least 30 - elapsed seconds of headroom.
+    assert elapsed < 20, "the hook must end inside the shared deadline, took %.1f s" % elapsed
+    assert "TURN NOT CHECKED" in message, "the overrun turn check must be visible"
+    # The hold check also did not complete inside the deadline -> NOT CHECKED verdict.
+    assert "NOT CHECKED" in message, "the overrun hold check must be visible too"
+
+
+def test_overall_deadline_s_defaults_below_the_registry_limit(monkeypatch):
+    """: the shared deadline defaults to 25 s, below the 30 s registry limit,
+    leaving 5 s for interpreter start-up and git reads. An explicit MERGE_HOLD_CHECK_BUDGET_S
+    (the legacy per-check budget env) is used as-is for backward compatibility."""
+    monkeypatch.delenv(P.BUDGET_ENV, raising=False)
+    monkeypatch.delenv(P.DEADLINE_ENV, raising=False)
+    assert P.overall_deadline_s() == P.OVERALL_DEADLINE_S == 25.0
+    # The shared deadline is bounded [5, 28] when set explicitly.
+    monkeypatch.setenv(P.DEADLINE_ENV, "999")
+    assert P.overall_deadline_s() == 28.0
+    monkeypatch.setenv(P.DEADLINE_ENV, "1")
+    assert P.overall_deadline_s() == 5.0
+    # An explicit BUDGET_ENV is used as-is (backward compat with the kill-budget tests).
+    monkeypatch.setenv(P.BUDGET_ENV, "3")
+    assert P.overall_deadline_s() == 3.0

@@ -203,15 +203,32 @@ def test_memo_rejects_traversal_sid(tmp_path):
 
 # ── Surface 3: fail-safe agent reuse on transient resolve failure () ──
 
+def _make_conf(root: Path, agent: str) -> None:
+    (root / "agents" / agent).mkdir(parents=True, exist_ok=True)
+    (root / "agents" / agent / "local-paths.conf").write_text("# test\n", encoding="utf-8")
+
+
 def test_resolved_memo_stores_agent_name(tmp_path):
     """The memo now persists the agent NAME so a TRANSIENT resolve failure can
     fail SAFE by reusing it instead of fail-open to the first agent."""
     sid = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+    _make_conf(tmp_path, "bravo")
     assert INJECT._last_resolved_agent(sid, tmp_path) == ""
     INJECT._mark_binding_resolved(sid, tmp_path, "bravo")
     assert INJECT._last_resolved_agent(sid, tmp_path) == "bravo"
     # Presence memo still works for mid-session-disappeared classification.
     assert INJECT._binding_was_resolved(sid, tmp_path) is True
+
+
+def test_last_resolved_agent_needs_the_agents_conf(tmp_path):
+    """Two calls writing two names at once can leave a torn one ("zetaa": "zeta" written over "alpha"). The binding
+    resolver names no agent without agents/<name>/local-paths.conf, so the fail-safe names none either (g-378-18880)."""
+    sid = "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee"
+    _make_conf(tmp_path, "zeta")
+    INJECT._mark_binding_resolved(sid, tmp_path, "zetaa")
+    assert INJECT._last_resolved_agent(sid, tmp_path) == ""
+    INJECT._mark_binding_resolved(sid, tmp_path, "zeta")
+    assert INJECT._last_resolved_agent(sid, tmp_path) == "zeta"
 
 
 def test_last_resolved_agent_empty_without_name(tmp_path):

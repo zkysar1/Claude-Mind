@@ -37,8 +37,9 @@ _SPEC.loader.exec_module(L)
 
 MOVE_WRAPPER = (_SCRIPTS / "pipeline-move.sh").read_text(encoding="utf-8")
 ADD_WRAPPER = (_SCRIPTS / "pipeline-add.sh").read_text(encoding="utf-8")
-REVIEW_SKILL = (_REPO / ".claude" / "skills" / "review-hypotheses"
-                / "SKILL.md").read_text(encoding="utf-8")
+# Mode 1 (resolve) moved out of the skill into its own file (LLM-reduction item 65).
+REVIEW_SKILL = (_REPO / "core" / "config" / "review-hypotheses-modes"
+                / "resolve.md").read_text(encoding="utf-8")
 
 # A minimal index in the real layout: node keys directly under `nodes:`, fields
 # one level deeper. `domain_confidence` precedes `confidence` on purpose: it must
@@ -281,7 +282,14 @@ def test_the_move_capture_fires_only_on_a_move_into_resolved():
 
 
 def test_e10_recalibration_runs_after_the_resolution_move():
-    move = REVIEW_SKILL.index("pipeline-move.sh <id> resolved")
-    recal = REVIEW_SKILL.index('"value": "surprise-recalibration"')
-    assert REVIEW_SKILL.count('"value": "surprise-recalibration"') == 1
+    # Step 4.2's move is hypothesis-resolve-move.sh, which pipes to
+    # pipeline-move.sh <id> resolved (so the calibration capture still fires).
+    # Searched from Step 4.2: Steps 2.6a and 4.0 call the same script earlier with
+    # --expire, which moves to archived and is not the resolution move.
+    move = REVIEW_SKILL.index("hypothesis-resolve-move.sh <id>",
+                              REVIEW_SKILL.index("4.2  ATOMIC MOVE+UPDATE"))
+    assert '"core/scripts/pipeline-move.sh", rec_id, "resolved"' in (
+        _SCRIPTS / "hypothesis-resolve-move.py").read_text(encoding="utf-8")
+    recal = REVIEW_SKILL.index("reflect-bookkeeping.sh surprise-recalibrate")
+    assert REVIEW_SKILL.count("reflect-bookkeeping.sh surprise-recalibrate") == 1
     assert recal > move

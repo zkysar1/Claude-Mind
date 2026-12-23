@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Entry sentinel for hook-fire-audit — FIRST executable line, bash-builtin only.
-{ _HF_DIR="${BASH_SOURCE[0]%/*}/../.." ; mkdir -p "$_HF_DIR/core/logs/hook-fires" 2>/dev/null && : > "$_HF_DIR/core/logs/hook-fires/evolution-record-hook" 2>/dev/null ; unset _HF_DIR ; } 2>/dev/null || true
+{ _HF_DIR="${BASH_SOURCE[0]%/*}/../.." ; [[ -n ${PYTEST_CURRENT_TEST-} ]] || { mkdir -p "$_HF_DIR/core/logs/hook-fires" 2>/dev/null && : > "$_HF_DIR/core/logs/hook-fires/evolution-record-hook" 2>/dev/null ; } ; unset _HF_DIR ; } 2>/dev/null || true
 
 # PostToolUse[Write|Edit|MultiEdit] hook — Phase a of D1, finalization step.
 #

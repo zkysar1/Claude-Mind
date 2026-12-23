@@ -1,6 +1,6 @@
 # Rationale: Gap Tracker Ids Are Queue-Local
 
-Referenced from `.claude/skills/aspirations-spark/SKILL.md` (Phase 6.5 forge awareness, the `deferred-to-goal`
+Referenced from `core/config/spark-forge-digest.md` (spark Phase 6.5 forge awareness, the `deferred-to-goal`
 re-check) and `.claude/skills/aspirations-evolve/SKILL.md` Step 9. Explains why the tracker probe is scoped to an
 owner's queue and fails closed when the row cannot be attributed.
 
@@ -40,5 +40,5 @@ clause in one line, and `test_skill_gaps_hardening.py` drift-checks that both st
 - guard-487 — suppression gates fail closed
 - guard-6166 — a cross-agent read fails silently
 - sig-48 — a rule must reach the moment of the action
-- `.claude/skills/aspirations-spark/SKILL.md` Phase 6.5; `.claude/skills/aspirations-evolve/SKILL.md` Step 9
+- `core/config/spark-forge-digest.md` (spark Phase 6.5); `.claude/skills/aspirations-evolve/SKILL.md` Step 9
 - `core/scripts/tests/test_skill_gaps_hardening.py` — the drift check

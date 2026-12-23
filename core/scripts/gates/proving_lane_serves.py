@@ -122,9 +122,19 @@ def evaluate(goal: Dict[str, Any], *, asp_id: str, world_dir,
         f"it does not, it belongs in the lane that owns the mechanism. "
         f"Filed anyway -- warn-only.")
 
-    _gate_log(GATE_ID, "advisory_proving_lane_without_serves_outcome",
+    # : the advisory is a non-blocking warning, not a fault. It
+    # previously emitted the non-canonical decision string
+    # "advisory_proving_lane_without_serves_outcome", which _gate_log coerced
+    # to "fail_open" (extra._invalid_decision_received kept the original only),
+    # so a warn-only advisory that fired read as a gate fault in gate-stats
+    # (measured 2026-12-13..18: 100 rows, 7.2% of 1383 fail_open rows). Emit a
+    # member of the valid set with the advisory named on decision_path, the
+    # pattern gates/origin_signal.py established for its auto_derive branch
+    # (rb-921 /  coercion class).
+    _gate_log(GATE_ID, "pass",
               caller=caller or None, payload=asp_id or None,
               agent_name=agent_name or None, meta_dir=meta_dir,
               extra={"gated": False, "basis": result["basis"],
-                     "outcomes": ids})
+                     "outcomes": ids,
+                     "decision_path": "advisory_proving_lane_without_serves_outcome"})
     return result

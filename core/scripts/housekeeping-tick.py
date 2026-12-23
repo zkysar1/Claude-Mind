@@ -97,7 +97,10 @@ LANES
      and in the two retired homes, untouched for 14 days (a read counts as a
      touch, a .pin-<name> file keeps one: g-378-18312), move to a graveyard and
      are deleted 7 days later; cited ones are copied into a box-local archive
-     first, which is deleted after 30 days. It deletes and is NOT gated by
+     first, which is deleted after 30 days. Age alone left 350 GiB on 24 boxes
+     (g-378-19263): a marked rebuildable copy goes after 1 idle day, and an agent
+     over its 10 GiB budget loses its largest entries idle 3 days. It deletes and
+     is NOT gated by
      `shadow`: it has its own switch, the MACHINE stamp at
      scratch_sweep_interval_hours (default 12; 0 turns it off), because shadow
      ships true on every box, and a lane gated by it never applied on 27 of the
@@ -211,12 +214,13 @@ if str(SCRIPT_DIR) not in sys.path:
 PROJECT_ROOT = SCRIPT_DIR.parent.parent
 
 try:
-    from _paths import AGENT_DIR, CORE_ROOT, WORLD_DIR, agents_root
+    from _paths import AGENT_DIR, CORE_ROOT, SESSION_DIRNAME, SESSIONS_DIRNAME, WORLD_DIR, agents_root
     from _escalation_target import resolve as _resolve_asp, source_flag as _asp_source
     ASP_ID, _ASP_VIA = _resolve_asp(CORE_ROOT, WORLD_DIR, AGENT_DIR)
     ASP_SOURCE = _asp_source(ASP_ID, WORLD_DIR, AGENT_DIR)
 except Exception:                                    # satellite / test boxes
     AGENT_DIR = WORLD_DIR = None
+    SESSION_DIRNAME = SESSIONS_DIRNAME = None
     agents_root = None
     ASP_ID, _ASP_VIA, ASP_SOURCE = "asp-115", "fallback:import-failed", "world"
 
@@ -1612,6 +1616,15 @@ def run_lane_s(cfg: dict, state_path: Path | None = None,
     moves. `shadow` ships true on every box, so gating this lane kept 27 machines from ever sweeping.
     Off-switch: scratch_sweep_interval_hours set to 0.
 
+    WHAT AGE ALONE DOES NOT REACH (g-378-19263). 24 machines held 350 GiB of scratch, 337 GiB of it
+    younger than the idle window, so the sweep has three more rules: a rebuildable copy (a directory
+    holding .scratch-rebuildable) goes after one idle day wherever it sits; an agent over its 10 GiB
+    budget loses its largest entries idle 3 days or more, archived first when cited; and a listing of
+    scratch (a corpus file naming 100 or more entries) cites none. `over_budget` names each agent a
+    run left over its budget (what stays was touched inside the window, is held or is pinned) and
+    `budget_agents` says how many agents were measured against one: {} beside a count above 0 reads
+    "none over", {} beside 0 reads "no budget measured".
+
     ONE STAMP, at the effect's scope: the MACHINE stamp alone, as in lanes F and G. Only a run that
     did the whole job stamps. A refused or failed run, and a run that left entries unstarted because
     its time budget ran out, retries at the next tick. `partial` stamps: what it left (in use, or
@@ -1683,6 +1696,11 @@ def run_lane_s(cfg: dict, state_path: Path | None = None,
            "live_scan": meta.get("live", {}).get("available"),
            "archive_ok": meta.get("archive", {}).get("ok"),
            "graveyard": meta.get("graveyard"), "archive_gc": meta.get("archive_gc"),
+           "budget_agents": sum(1 for b in (meta.get("budget") or {}).values() if b.get("budget_bytes")),
+           "over_budget": {a: {"after_gib": round(b["after_bytes"] / 2 ** 30, 2),
+                               "budget_gib": round(b["budget_bytes"] / 2 ** 30, 2)}
+                           for a, b in (meta.get("budget") or {}).items()
+                           if b.get("budget_bytes") and b.get("after_bytes", 0) > b["budget_bytes"]},
            "apply": {**{k: ap.get(k) for k in ("planned", "moved", "archived", "moved_files",
                                               "moved_disk_bytes", "unlogged", "deferred")},
                      "empty_roots_removed": len(ap.get("empty_roots_removed") or []),
@@ -2115,7 +2133,11 @@ def run_lane_o(cfg: dict, state_path: Path | None = None,
 
 def _new_files(root: Path, cutoff: float) -> tuple[int, float, str | None]:
     """(files modified after `cutoff`, the newest such mtime, its path) under root.
-    Uses scandir's cached stat, so a big tree costs one listing per directory."""
+    Uses scandir's cached stat, so a big tree costs one listing per directory.
+    A symlink or a junction is ONE entry, judged by its own mtime and never walked:
+    is_dir(follow_symlinks=False) is True for a junction (guard-7887), so walking it
+    counted its target's writes as leaks and missed a new link whose target held only
+    old files."""
     count, newest, sample = 0, 0.0, None
     stack = [root]
     while stack:
@@ -2123,10 +2145,10 @@ def _new_files(root: Path, cutoff: float) -> tuple[int, float, str | None]:
             with os.scandir(stack.pop()) as it:
                 for e in it:
                     try:
-                        if e.is_dir(follow_symlinks=False):
-                            if not _is_junction(e):
-                                stack.append(Path(e.path))
-                        elif e.is_file(follow_symlinks=False):
+                        link = e.is_symlink() or _is_junction(e)
+                        if e.is_dir(follow_symlinks=False) and not link:
+                            stack.append(Path(e.path))
+                        elif link or e.is_file(follow_symlinks=False):
                             m = e.stat(follow_symlinks=False).st_mtime
                             if m > cutoff:
                                 count += 1
@@ -2174,8 +2196,8 @@ def run_lane_l(cfg: dict, scratchpad_root: str | None, agents_root_fn=None,
         if ar is not None:
             for adir in sorted(Path(ar()).iterdir()):
                 if adir.is_dir():
-                    roots += sorted((adir / "sessions").glob("*/scratch"))
-                    roots.append(adir / "session" / "scratch")
+                    roots += sorted((adir / SESSIONS_DIRNAME).glob("*/scratch"))
+                    roots.append(adir / SESSION_DIRNAME / "scratch")
         if scratchpad_root:
             roots += sorted((Path(scratchpad_root) / project_slug()).glob("*/scratchpad"))
         for r in roots:
@@ -2496,15 +2518,16 @@ def _file_future_clock(signal: str, rows_in: str, reader_note: str, reason: str,
         "description": (
             f"housekeeping-tick.py lane M ({filer}) found rows whose text carries a clock time shortly "
             f"after the row's own timestamp (future-clock-scan.py: more than SLACK_S and at most "
-            f"MAX_AHEAD_S ahead, no deadline word before it). The rows, as the lane saw them:\n{detail}\n\n"
+            f"MAX_AHEAD_S ahead, no deadline or schedule word before it). The rows, as the lane saw "
+            f"them:\n{detail}\n\n"
             f"A flag is a hypothesis, not a finding (guard-2028). Triage: (1) for each row, compare the "
             f"clock time with the moment the row was written, which is its timestamp: a time typed from "
             f"estimate instead of `date -u` is a true positive; a time cited from an earlier day without "
             f"its date, a stated schedule or a copied log time is a false positive; (2) a true positive: "
             f"name the authoring path that typed it and put the corrected time where a reader of that row "
-            f"will see it; (3) all false positives: close with each class named, and change DEADLINE_WORDS "
-            f"or MAX_AHEAD_S in future-clock-scan.py only against a replay over a week or more of rows, "
-            f"never on the row in hand. "
+            f"will see it; (3) all false positives: close with each class named, and change DEADLINE_WORDS, "
+            f"SCHEDULE_WORDS or MAX_AHEAD_S in future-clock-scan.py only against a replay over a week or "
+            f"more of rows, never on the row in hand. "
             f"{reader_note} Closing this goal releases the dedup for the next window."
         ),
         "priority": "MEDIUM",

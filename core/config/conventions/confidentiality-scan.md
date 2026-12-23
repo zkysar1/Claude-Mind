@@ -59,7 +59,7 @@ shipped file. Every finding carries a class and a rule:
 | Class | Rules |
 |---|---|
 | named-entity | registry-entry, path-name, derived-name, derived-identifier, derived-address, owner-term, owner-term-path (the optional owner list, below) |
-| network-cloud-id | tailnet-ipv4, tailnet-ipv6, tailnet-name, private-ipv4, cloud account ids, ARNs, resource ids, object-store URIs |
+| network-cloud-id | tailnet-ipv4, tailnet-ipv6, tailnet-name, windows-default-hostname, private-ipv4, cloud account ids, ARNs, resource ids, object-store URIs |
 | personal-id | email |
 | secret | access-key ids, private-key blocks, VCS / chat / API tokens, signed web tokens |
 | compliance-vocab | regulatory acronyms, contract language |
@@ -226,7 +226,9 @@ still ship one at `core/config/fleet-manifest.yaml`. The scan reads BOTH locatio
   `--gate`), naming the location, never a clean tree. An ABSENT one is not an error: a fleet with no manifest has
   none. The scan reads the local copy and does not materialize a file the shared store holds and this box does not.
 - Only a node's `addr` and a qualified `host` (a name with a dot, or an address) are terms. A bare host label is
-  the fleet's provenance idiom in shipped prose and is not one.
+  the fleet's provenance idiom in shipped prose and is not one. The one exception is a Windows default
+  machine name, a `DESKTOP` or `LAPTOP` prefix and a generated suffix of 6 to 9 letters and digits holding a digit:
+  it names one of the owner's own computers, so the `windows-default-hostname` shape rule refuses it (2026-12-19).
 - Built-in canary: every run derives a synthetic source holding the legacy copy and a synthetic world holding the
   current one, each with a node the other lacks, the world passed explicitly so the real one is never read. A
   three-file tree must produce exactly three `derived-address` findings, and a source with no manifest at either

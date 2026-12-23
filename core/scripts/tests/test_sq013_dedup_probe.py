@@ -1749,7 +1749,8 @@ def test_corpus_statuses_flag_prints_the_classified_set_and_reads_no_stdin(
 _REPO_ROOT = CORE_SCRIPTS.parent.parent
 _PRESCRIBED_SITES = {                    # file -> corpus pipelines it carries
     CORE_SCRIPTS / "sq013-dedup-probe.py": 2,
-    _REPO_ROOT / ".claude" / "skills" / "aspirations-spark" / "SKILL.md": 1,
+    _REPO_ROOT / ".claude" / "skills" / "aspirations-spark" / "SKILL.md": 0,
+    _REPO_ROOT / "core" / "config" / "spark-worker-replay-digest.md": 1,   # item 97
 }
 _EXPANSION = '"$(py -3 core/scripts/sq013-dedup-probe.py --corpus-statuses)"'
 
@@ -1848,3 +1849,160 @@ def test_a_corpus_of_only_exempt_owners_still_scores_on_live_idf():
     assert len(corpus) >= sq.MIN_IDF_CORPUS      # live IDF is expected here
     r = sq.decide(ALLCOMMON_SUBJECT, corpus, NOW, SESSION_START)
     assert r["decision"] == "FILE", r
+
+
+# --- : a TERMINAL SELF-OWNER is not a legitimate decline ---------
+#
+# MEASURED INCIDENT (reducer head check, 2026-11-26, on the 32-row sq-013 drain
+# of that firing): rows 0, 19, 25 and 26 — relays whose record goal_id WAS one of
+# , , ,  — returned DECLINE with
+# cited_goal_id equal to the relay's OWN source goal in a terminal status,
+# weak_owner false. Reading each row showed unowned follow-up work behind it. A
+# DECLINE there asserts the relay is a duplicate of its own source, and a source
+# goal closed with follow-up work left unowned makes that assertion false. An
+# OPEN self-owner stays a DECLINE: the source goal is still carrying the work,
+# so there is nothing to read.
+#
+# These rows ride the RELAY-HEADER provenance key (): a capture
+# record whose description carries "from <source goal> at <capture time>" is
+# owned by that goal. The fix is in batch_decide's reading assignment — the
+# self-owner check runs only there, so decide() alone is deliberately untouched.
+
+_SELF_RELAY = ("sq-013 relay observation carried from the source goal below; "
+               "the observation restates its subject")
+_SELF_ITEM_TS = "2026-11-06T01:50:00"
+
+
+def _self_owner(gid, status, title):
+    """A source goal that CARRIES the capture in its own description, the
+    exact shape provenance_matches reads as a relay-header hit."""
+    return {
+        "id": gid,
+        "status": status,
+        "title": title,
+        "description": ("Carried captures: [1] sq-013 relay observation "
+                        "from %s at %s" % (gid, _SELF_ITEM_TS)),
+    }
+
+
+def test_terminal_self_owner_scores_must_read_while_control_still_files():
+    """THE REGRESSION, outcome 1. The relay's OWN source goal, terminal, is a
+    reading assignment -- not a disposition. The control rides the SAME batch
+    against the SAME corpus, so an implementation that flagged every self-owner
+    (or every row) fails on the second row rather than passing silently."""
+    corpus = [_self_owner("g-999-9999", "completed",
+                          "Fix: the measured terminal self-owner case")]
+    res = sq.batch_decide(
+        [{"goal_id": "g-999-9999", "observation": _SELF_RELAY,
+          "_item_ts": _SELF_ITEM_TS},
+         {"observation": UNOWNED}], corpus, NOW)
+    flagged, control = res["rows"]
+    assert flagged["verdict"] == "MUST-READ", flagged
+    assert flagged["must_read"] is True, flagged
+    assert flagged["cited_goal_id"] == "g-999-9999", flagged
+    assert flagged["cited_status"] == "completed", flagged
+    assert "terminal self-owner" in flagged["reason"], flagged
+    assert control["verdict"] == "FILE", control
+    assert control["must_read"] is False, control
+    assert res["must_read_count"] == 1, res
+
+
+def test_open_self_owner_stays_a_plain_decline():
+    """The boundary that keeps the fix surgical: an OPEN source goal still
+    carries its relay's work, so a DECLINE to it is a legitimate one. Only a
+    TERMINAL self-owner becomes a reading assignment."""
+    corpus = [_self_owner("g-999-9998", "pending",
+                          "An open source goal still carrying its relay")]
+    row = sq.batch_decide(
+        [{"goal_id": "g-999-9998", "observation": _SELF_RELAY,
+          "_item_ts": _SELF_ITEM_TS}], corpus, NOW)["rows"][0]
+    assert row["verdict"] == "DECLINE", row
+    assert row["must_read"] is False, row
+    assert row["cited_goal_id"] == "g-999-9998", row
+    assert row["cited_status"] == "pending", row
+
+
+def test_completed_self_owner_must_read_is_the_incident_not_a_green_default(
+        monkeypatch):
+    """MUTATION PROOF (guard-2903). Emptying the terminal set makes the row
+    fall back to the pre-fix verdict -- a plain DECLINE when the owner is still
+    inside the terminal window, a bare FILE once it is outside. Either way the
+    row is NOT a MUST-READ, proving the self-owner check, and not some other
+    path, produced the reading assignment above."""
+    monkeypatch.setattr(sq, "TERMINAL_STATUSES", ())
+    corpus = [_self_owner("g-999-9999", "completed",
+                          "Fix: the measured terminal self-owner case")]
+    row = sq.batch_decide(
+        [{"goal_id": "g-999-9999", "observation": _SELF_RELAY,
+          "_item_ts": _SELF_ITEM_TS}], corpus, NOW)["rows"][0]
+    assert row["verdict"] != "MUST-READ", (
+        "with the terminal set emptied this row should lose its reading "
+        "assignment; it was %s, so the test above passes for some other "
+        "reason" % row["verdict"])
+
+
+# The four measured self-owner rows (2026-11-26, rows 0/19/25/26), pinned from
+# the reducer head check's facts.  and  are the store's
+# own records today (both terminal via the asp-115 retire sweep of
+# 2026-11-06T01:43:14, both carrying their captures in their descriptions);
+#  and  are evicted from the store, so their fixtures use the
+# head check's reading: terminal status completed. The relay subject is the
+# head check's own fact -- a row whose relay is a duplicate of its source -- so
+# these fixtures are CONSTRUCTED to the recorded shape, not copied verbatim.
+_SELF_OWNER_FIXTURES = (
+    ("g-115-11564",
+     "Fix: backpressure rolls back heuristic times_applied/last_applied and "
+     "owner-approved recurring_urgency weight"),
+    ("g-353-59", "Follow-up from source goal g-353-59 (completed)"),
+    ("g-115-10173",
+     "Apply: implement (from echo insight_trigger msg-20260916-170156-echo-5266)"),
+    ("g-353-143", "Follow-up from source goal g-353-143 (completed)"),
+)
+_CONTROL_RELAYS = (
+    # The head check's rows 11 and 23 each shared ONE distinctive token with an
+    # unrelated owner on token overlap (body_wm_path; a Q4 defect). That shared
+    # token is what scores the match here, as in the live rows.
+    ("g-115-11295", "body_wm_path"),
+    ("g-115-11325", "q4_defect_marker"),
+)
+
+
+def test_the_four_measured_self_owner_rows_score_must_read():
+    """Outcome 2, the four rows. Each fixture rides its OWN one-goal corpus --
+    the corpus holds ONLY its completed source goal -- and must score MUST-READ
+    through the relay-header provenance key. The head check's control relays
+    (rows citing UNRELATED owners) ride the same batch: they file, and the four
+    measured rows do not flip them, so the pass is the self-owner check, not a
+    corpus-wide change."""
+    for gid, title in _SELF_OWNER_FIXTURES:
+        corpus = [_self_owner(gid, "completed", title)]
+        rec = {"goal_id": gid,
+               "observation": _SELF_RELAY + " (row from %s)" % gid,
+               "_item_ts": _SELF_ITEM_TS}
+        control = {"goal_id": "g-000-0000",
+                   "observation": UNOWNED + " control for %s" % gid}
+        res = sq.batch_decide([rec, control], corpus, NOW)
+        flagged, ctl = res["rows"]
+        assert flagged["verdict"] == "MUST-READ", (gid, flagged)
+        assert flagged["must_read"] is True, (gid, flagged)
+        assert flagged["cited_goal_id"] == gid, (gid, flagged)
+        assert flagged["cited_status"] == "completed", (gid, flagged)
+        assert "terminal self-owner" in flagged["reason"], (gid, flagged)
+        assert ctl["verdict"] == "FILE", (gid, ctl)
+        assert res["must_read_count"] == 1, (gid, res)
+
+
+def test_other_rows_of_the_measured_batch_keep_their_verdicts():
+    """The head check's rows 11 and 23 cited UNRELATED owners on token overlap
+    and were correct declines; a self-owner fix must not touch them. Both ride
+    one batch against their own unrelated-owner corpus and stay DECLINE."""
+    for gid, tok in _CONTROL_RELAYS:
+        owner = dict(COMPLETED_OWNER, id=gid,
+                     title="An unrelated owner sharing %s" % tok,
+                     description="An unrelated owner sharing %s only." % tok)
+        rec = {"goal_id": "g-999-9990",
+               "observation": "An unrelated relay overlapping %s" % tok}
+        row = sq.batch_decide([rec], [owner], NOW)["rows"][0]
+        assert row["verdict"] == "DECLINE", (gid, row)
+        assert row["must_read"] is False, (gid, row)
+        assert row["cited_goal_id"] == gid, (gid, row)

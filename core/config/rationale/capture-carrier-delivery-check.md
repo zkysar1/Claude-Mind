@@ -90,10 +90,11 @@ and wrong at the other.
 ## Why it never holds the goal open
 
 `check-outputs` rc 1 means that an output cannot reach the reducer, so the goal
-stays in-progress. A wedged fast lane is a different fault. The entries remain
-in the Body WM, evictions are archived, and the staged WM delivers them at
-close. What fails is delivery before close, which is what `load_bearing`
-exists for (guard-6181).
+stays in-progress. A wedged fast lane is a different fault. Entries STILL IN the
+Body WM are carried by the staged WM at close; an EVICTED entry is archived to
+`capture-evictions-archive.jsonl` as a RECORD only — nothing reads that archive,
+so an eviction is a delivery loss, not a deferral (g-115-13886). What fails is
+delivery before close, which is what `load_bearing` exists for (guard-6181).
 
 Holding goals open on a persistent wedge would turn a slower learning relay into
 claims that are never released. So `undelivered` prints its remedy and asks for

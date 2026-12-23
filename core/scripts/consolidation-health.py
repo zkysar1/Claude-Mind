@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Consolidation health snapshot — writer for the consolidation_health WM slot.
 
-Three consumers read this slot every iteration:
-  .claude/skills/aspirations-evolve/SKILL.md:395 — gap-analysis gate
-  .claude/skills/aspirations-select/SKILL.md:247 — near-complete/stalled bias
-  .claude/skills/create-aspiration/SKILL.md:125  — consolidation-gate
+The slot's readers are this script's own --gate mode (create-aspiration
+from-self Phase A.0 and aspirations-evolve Step 3 call it) and iteration-open (skill_stamp_at);
+a fresh-eyes-review series point takes its completion_health from what this script prints. precheck-eval.py `consolidation` applies
+the gap-analysis gate's rule through gate_refuses() below, so the rule and its
+thresholds live in one place: core/config/aspirations.yaml
+`consolidation_health.gates`.
 
 Before this script, the slot was read but never written — consolidation
 gates silently no-op'd (verify-learning signal-lifecycle-gate finding
@@ -24,6 +26,8 @@ Emitted schema:
     "avg_completion": float, # mean completion_ratio across active (0.0 if none)
     "near_complete":  int,   # count where completion_ratio >= 0.75
     "stalled":        int,   # count where completion_ratio < 0.25
+    "completion_health": float,        # avg_completion without single-goal asp-xw- imports
+    "completion_health_excluded": int, # how many imports that left out
     "computed_at":    "ISO-local timestamp",
     "skill_stamp_at": "ISO-local timestamp"  # absent until the skill has run
   }
@@ -39,6 +43,21 @@ Output: JSON to stdout (inspectable) AND piped into wm-set.sh
 
 Modes:
   (none)   print the snapshot only.
+  --gate from-self|gap-analysis [--override "<why>"]
+           read the slot and apply that gate: refuse when active_count >=
+           min_active AND avg_completion < max_avg. Prints {verdict, reason,
+           active_count, avg_completion, thresholds, ...}. A null slot passes
+           (fail_open_no_slot), as does a malformed one (fail_open_malformed_slot).
+           A from-self refusal logs consolidation_gate_fired to the evolution log
+           and names unblock_target (below); --override logs
+           consolidation_gate_override and passes. Exit 0 pass/override, 1
+           refuse, 2 the slot could not be read (never a pass).
+  --per-aspiration
+           every active aspiration's {id, title, source, completion_ratio,
+           sessions_active, band}: band "deepen" when 0.50 < ratio < 1.0, "stuck"
+           when ratio < 0.30 and sessions_active > 2, else null; `skip` is true
+           when every active aspiration is new (sessions_active < 2) or nearly
+           done (ratio > 0.90). create-aspiration from-self Phase D.5's bands.
   --write  the skill's call: write the slot AND set skill_stamp_at.
   --stage  iteration-open's stage call: print one JSON object for the stage
            runner. With --apply it writes the slot, carrying skill_stamp_at
@@ -48,6 +67,7 @@ Modes:
 Exit codes:
   0 — snapshot computed (and written if --write). Empty queues are valid.
   1 — infrastructure error (wm-set failure when --write or --stage --apply).
+  --gate has its own codes (above).
 
 Fail-open boundary: MIND_AGENT being unset is NOT handled here — the only
 caller is aspirations-precheck Phase 0.5, which runs under a bound agent.
@@ -116,6 +136,48 @@ def _load_thresholds() -> tuple[float, float]:
     return near, stalled
 
 
+# Consolidation gates (`--gate <name>`): refuse when active_count >= min_active AND
+# avg_completion < max_avg. Overridden by core/config/aspirations.yaml
+# `consolidation_health.gates.<from_self|gap_analysis>`; these are the values the
+# three prose copies carried before the gate was coded.
+GATES = {
+    "from-self": {"min_active": 6, "max_avg": 0.35},     # create-aspiration from-self Phase A.0
+    "gap-analysis": {"min_active": 3, "max_avg": 0.25},  # aspirations-evolve Step 3; precheck shallow_portfolio
+}
+_LOGGED_GATES = frozenset({"from-self"})  # gates whose refusal is an evolution-log event
+
+
+def _load_gates() -> dict:
+    """{gate name: {min_active, max_avg}} from aspirations.yaml, falling back per
+    field to GATES (same fail-open contract as _load_thresholds)."""
+    gates = {name: dict(cfg) for name, cfg in GATES.items()}
+    try:
+        import yaml
+        data = yaml.safe_load((SCRIPT_DIR.parent / "config" / "aspirations.yaml").read_text(encoding="utf-8"))
+        block = ((data or {}).get("consolidation_health") or {}).get("gates") or {}
+    except Exception:
+        return gates
+    if not isinstance(block, dict):
+        return gates
+    for name, cfg in gates.items():
+        got = block.get(name.replace("-", "_"))
+        if not isinstance(got, dict):
+            continue
+        try:
+            min_active = int(got.get("min_active", cfg["min_active"]))
+            max_avg = float(got.get("max_avg", cfg["max_avg"]))
+        except (TypeError, ValueError):
+            continue
+        if min_active >= 0 and 0.0 <= max_avg <= 1.0:
+            gates[name] = {"min_active": min_active, "max_avg": max_avg}
+    return gates
+
+
+def gate_refuses(active_count, avg_completion, gate: dict) -> bool:
+    """The one consolidation-gate rule: a portfolio this wide and this shallow refuses new work."""
+    return active_count >= gate["min_active"] and avg_completion < gate["max_avg"]
+
+
 def _completion_ratio(asp: dict) -> float:
     progress = asp.get("progress") or {}
     total = progress.get("total_goals") or 0
@@ -123,6 +185,22 @@ def _completion_ratio(asp: dict) -> float:
     if total <= 0:
         return 0.0
     return completed / total
+
+
+def _is_single_goal_import(asp: dict) -> bool:
+    """A cross-world import carrying at most one goal (guard-2829): no completable
+    portfolio work, so completion_health leaves it out (avg_completion keeps it)."""
+    total = (asp.get("progress") or {}).get("total_goals") or 0
+    return str(asp.get("id", "")).startswith("asp-xw-") and total <= 1
+
+
+def completion_health(aspirations: list) -> tuple[float, int]:
+    """fresh-eyes completion_health: the mean progress ratio over active aspirations,
+    excluding single-goal asp-xw- imports. Returns (value, excluded count); value is
+    0.0 when nothing is left. Rationale: core/config/rationale/fresh-eyes-signals-json-fields.md."""
+    kept = [a for a in aspirations if not _is_single_goal_import(a)]
+    value = sum(_completion_ratio(a) for a in kept) / len(kept) if kept else 0.0
+    return round(value, 4), len(aspirations) - len(kept)
 
 
 def _tolerant_decode(source: str, raw: str) -> list:
@@ -160,7 +238,8 @@ def _load_active(source: str) -> list:
     return _tolerant_decode(source, raw)
 
 
-def compute_snapshot() -> dict:
+def _load_all_active() -> list:
+    """[(source, aspiration)] over the world and agent active queues."""
     # Agent-bound required: the snapshot merges world + agent queues.
     # Running unbound would silently return a world-only count that LIES
     # about being a portfolio snapshot. Fail hard here and let the shell
@@ -168,18 +247,25 @@ def compute_snapshot() -> dict:
     if not os.environ.get("MIND_AGENT"):
         print("consolidation-health: ERROR — MIND_AGENT not set; cannot merge agent queue into snapshot", file=sys.stderr)
         sys.exit(1)
-    all_active = _load_active("world") + _load_active("agent")
+    return [("world", a) for a in _load_active("world")] + [("agent", a) for a in _load_active("agent")]
+
+
+def compute_snapshot() -> dict:
+    all_active = [a for _src, a in _load_all_active()]
     ratios = [_completion_ratio(a) for a in all_active]
     active_count = len(all_active)
     avg = sum(ratios) / active_count if active_count else 0.0
     near_t, stalled_t = _load_thresholds()
     near = sum(1 for r in ratios if r >= near_t)
     stalled = sum(1 for r in ratios if r < stalled_t)
+    health, imports_excluded = completion_health(all_active)
     return {
         "active_count": active_count,
         "avg_completion": round(avg, 4),
         "near_complete": near,
         "stalled": stalled,
+        "completion_health": health,
+        "completion_health_excluded": imports_excluded,
         "computed_at": _dt.datetime.now().isoformat(timespec="seconds"),
     }
 
@@ -258,6 +344,117 @@ def _stage(apply: bool) -> int:
     return 0
 
 
+# ── --gate ────────────────────────────────────────────────────────────────
+
+def _read_slot_body() -> str:
+    """The slot's raw JSON body (seam: tests patch it). Raises on a failed read."""
+    return _rt.wm_read("consolidation_health", as_json=True)
+
+
+def _log_event(event: dict) -> tuple[bool, str]:
+    """Append one event through evolution-log-append.sh (seam: tests patch it).
+    `date` is left out: the wrapper fills today (UTC)."""
+    from _runtime_bash import BASH
+    proc = subprocess.run([BASH, (SCRIPT_DIR / "evolution-log-append.sh").as_posix()],
+                          input=json.dumps(event, ensure_ascii=False), capture_output=True,
+                          text=True, timeout=120, check=False)
+    return proc.returncode == 0, proc.stderr.strip()[-300:]
+
+
+_STILL_OPEN = frozenset({"pending", "in-progress"})
+
+
+def unblock_target(aspirations: list):
+    """The aspiration a from-self refusal files its HIGH Unblock goal in: one with an
+    unfinished blocked goal, preferring those whose every unfinished goal is blocked (a
+    zombie candidate), then the highest completion ratio. Recurring goals never count.
+    None when no aspiration has a blocked goal."""
+    best = None
+    for asp in aspirations:
+        if not isinstance(asp, dict):
+            continue
+        goals = [g for g in asp.get("goals") or [] if isinstance(g, dict) and not g.get("recurring")]
+        blocked = sum(1 for g in goals if g.get("status") == "blocked")
+        if not blocked:
+            continue
+        open_ = sum(1 for g in goals if g.get("status") in _STILL_OPEN)
+        key = (open_ == 0, _completion_ratio(asp))
+        if best is None or key > best[0]:
+            best = (key, {"id": asp.get("id"), "title": asp.get("title"),
+                          "completion_ratio": round(key[1], 4), "blocked_goals": blocked,
+                          "all_unfinished_blocked": open_ == 0})
+    return best[1] if best else None
+
+
+def _gate(name: str, override) -> int:
+    gate = _load_gates()[name]
+    thresholds = f"active_count>={gate['min_active']} AND avg_completion<{gate['max_avg']}"
+    out = {"gate": name, "thresholds": thresholds}
+    try:
+        body = _read_slot_body()
+    except Exception as e:  # noqa: BLE001 - an unreadable slot is exit 2, never a pass
+        print(json.dumps({**out, "verdict": "error", "reason": "slot_unreadable",
+                          "error": f"{type(e).__name__}: {e}"[:300]}))
+        return 2
+    try:
+        slot = json.loads(body)
+    except (TypeError, ValueError):
+        slot = "malformed"
+    active = avg = None
+    if slot is None:
+        reason = "fail_open_no_slot"
+    elif not isinstance(slot, dict):
+        reason = "fail_open_malformed_slot"
+    else:
+        active, avg = slot.get("active_count", 0), slot.get("avg_completion", 1.0)
+        reason = None
+        if not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (active, avg)):
+            active = avg = None
+            reason = "fail_open_malformed_slot"
+    refuses = reason is None and gate_refuses(active, avg, gate)
+    out.update({"active_count": active, "avg_completion": avg})
+    if override:
+        ok, err = _log_event({"event": "consolidation_gate_override",
+                              "details": f"{name} override: {override}", "thresholds": thresholds})
+        out.update({"verdict": "override", "reason": reason or "override", "would_refuse": refuses,
+                    "logged": ok, **({} if ok else {"log_error": err})})
+        print(json.dumps(out, ensure_ascii=False))
+        return 0
+    if not refuses:
+        out.update({"verdict": "pass", "reason": reason or "within_thresholds"})
+        print(json.dumps(out, ensure_ascii=False))
+        return 0
+    out.update({"verdict": "refuse", "reason": "consolidation_gate"})
+    if name in _LOGGED_GATES:
+        ok, err = _log_event({"event": "consolidation_gate_fired",
+                              "details": f"{name} refused: active_count={active}, avg_completion={avg}",
+                              "thresholds": thresholds})
+        out.update({"logged": ok, **({} if ok else {"log_error": err})})
+        try:
+            out["unblock_target"] = unblock_target(_load_active("world"))
+        except SystemExit:
+            out["unblock_target"] = None
+            out["unblock_target_error"] = "world aspirations read failed (stderr has the cause)"
+    print(json.dumps(out, ensure_ascii=False))
+    return 1
+
+
+# ── --per-aspiration ──────────────────────────────────────────────────────
+
+def per_aspiration(rows: list) -> dict:
+    """Phase D.5's bands over [(source, aspiration)]."""
+    out, skip = [], True
+    for source, asp in rows:
+        ratio = _completion_ratio(asp)
+        sessions = asp.get("sessions_active") or 0
+        band = "deepen" if 0.50 < ratio < 1.0 else "stuck" if ratio < 0.30 and sessions > 2 else None
+        if not (sessions < 2 or ratio > 0.90):
+            skip = False
+        out.append({"id": asp.get("id"), "title": asp.get("title"), "source": source,
+                    "completion_ratio": round(ratio, 4), "sessions_active": sessions, "band": band})
+    return {"aspirations": out, "skip": skip}
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     mode = ap.add_mutually_exclusive_group()
@@ -265,13 +462,25 @@ def main() -> int:
                       help="Write payload to WM slot consolidation_health and set skill_stamp_at (default: print only)")
     mode.add_argument("--stage", action="store_true",
                       help="iteration-open stage call: JSON report; writes only with --apply, never sets skill_stamp_at")
+    mode.add_argument("--gate", choices=sorted(GATES),
+                      help="Apply a consolidation gate to the slot (exit 0 pass/override, 1 refuse, 2 unreadable)")
+    mode.add_argument("--per-aspiration", action="store_true",
+                      help="Per-aspiration completion bands (create-aspiration from-self Phase D.5)")
     ap.add_argument("--apply", action="store_true", help="With --stage: write the slot")
+    ap.add_argument("--override", metavar="WHY", help="With --gate: pass anyway, logging WHY")
     args = ap.parse_args()
     if args.apply and not args.stage:
         ap.error("--apply only means something with --stage")
+    if args.override is not None and not (args.gate and args.override.strip()):
+        ap.error("--override needs --gate and a non-empty justification")
 
     if args.stage:
         return _stage(args.apply)
+    if args.gate:
+        return _gate(args.gate, args.override)
+    if args.per_aspiration:
+        print(json.dumps(per_aspiration(_load_all_active()), ensure_ascii=False))
+        return 0
 
     snap = compute_snapshot()
     if args.write:

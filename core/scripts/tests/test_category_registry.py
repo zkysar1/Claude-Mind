@@ -479,6 +479,47 @@ def test_a_store_that_cannot_be_read_exits_2_and_answers_nothing(world, run):
     assert (code, out) == (2, []) and "cannot parse" in err
 
 
+# review-hypotheses resolve.md, Tree Steps 2-4 (LLM-reduction item 474): one call, three labels.
+TREE_LABELS = ("performance-tracking", "hypothesis-accuracy")
+
+
+def test_three_labels_in_one_call_are_answered_in_order_each_with_its_own_query(world, run):
+    (world / "config" / "categories.yaml").write_bytes(
+        document(*ROWS, row(4, "performance-tracking", tree_node="loop-hygiene")))
+    code, out, _ = run("resolve", *[a for label in ("loop hygiene", *TREE_LABELS) for a in ("--label", label)])
+    assert code == 0
+    assert [(o["query"], o["answer"]) for o in out] == [
+        ("loop hygiene", "no-node"), ("performance-tracking", "node"), ("hypothesis-accuracy", "no-category")]
+    # each unanswered label says why on its own line; the answered one still names its node
+    assert "a-node-that-is-gone is not in the tree index" in out[0]["reason"]
+    assert out[1]["tree_node"] == "loop-hygiene" and "reason" not in out[1]
+    assert out[2]["reason"] == "no category has this id, label or alias"
+
+
+def test_an_unreadable_tree_index_exits_2_even_after_an_earlier_label_was_answered(world, run):
+    """A label with no category asks the tree index nothing, so it is printed before a later label
+    meets the missing index. The exit, not the lines, says the call failed (resolve.md: exit 2)."""
+    (world / "config" / "categories.yaml").write_bytes(document(*ROWS))
+    (world / "knowledge" / "tree" / "_tree.yaml").unlink()
+    code, out, err = run("resolve", "--label", "mystery", "--label", "release-notes", "--label", TREE_LABELS[1])
+    assert (code, [o["query"] for o in out]) == (2, ["mystery"]) and "tree index" in err
+
+
+def test_resolve_md_tree_steps_2_to_4_ask_the_registry_once_and_each_reads_its_own_line():
+    text = (SCRIPTS.parent / "config" / "review-hypotheses-modes" / "resolve.md").read_text(encoding="utf-8")
+    steps = text[text.index("#### Tree Step 2:"):text.index("#### Tree Step 5:")]
+    step2, step3, step4 = (steps[steps.index(h):] for h in ("Tree Step 2:", "Tree Step 3:", "Tree Step 4:"))
+    calls = re.findall(r"category-resolve\.sh[^\n]*", steps)
+    assert calls == ['category-resolve.sh --label "{category}" --label performance-tracking '
+                     '--label hypothesis-accuracy)']
+    assert "found, perf, acc = $(bash core/scripts/category-resolve.sh" in step2
+    assert "Exit 2" in step2[:step2.index("found, perf, acc")]
+    assert "IF found.accuracy_node is null:" in step2 and "{found.reason}" in step2
+    assert 'IF perf.answer == "node":' in step3 and "Read perf.file" in step3
+    assert 'IF acc.answer == "node":' in step4 and "Read acc.file" in step4
+    assert "Read found.file" not in steps
+
+
 @pytest.mark.parametrize("change", [("set", "--category", "release-notes", "--definition", SAYS),
                                     ("alias", "--category", "release-notes", "--name", "notes")])
 def test_a_change_that_cannot_be_answered_exits_2_and_writes_nothing(world, run, change):

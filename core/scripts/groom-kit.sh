@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # groom-kit.sh - delegate prep, verdict runner and ledger read-back for ONE candidate-grooming bite (gap-353, ).
 #
-#   groom-kit.sh prep     --bite <groom-bite.sh output file> --out <agents/<agent>/temp/scratch/<session>/<name>> [--per-slice 5]
+#   groom-kit.sh prep     --bite <groom-bite.sh output file> | --from-engine  --out <agents/<agent>/temp/scratch/<session>/<name>> [--per-slice 5]
 #   groom-kit.sh show     <goal-id>... [--with-description]
 #   groom-kit.sh check    --manifest <out>/manifest.json --verdicts <verdicts.json> [--partial]
 #   groom-kit.sh apply    --manifest <out>/manifest.json --verdicts <verdicts.json> [--dry-run] [--max-calls 12]
 #   groom-kit.sh readback --manifest <out>/manifest.json [--verdicts <verdicts.json>]
+#   groom-kit.sh close-file --manifest <out>/manifest.json --goal <goal-id> --firing <N> --out <summary-file>
+#   groom-kit.sh archive  --goal <goal-id> --firing <N> --trace-file <trace.md> --anchors-file <anchors.json> --summary "<line>" [--resume]
 #   groom-kit.sh selftest
 #
 # Reads the ledgers and sends verdicts through groom-verdict.sh, the one writer the engine bounds. Every flag, the

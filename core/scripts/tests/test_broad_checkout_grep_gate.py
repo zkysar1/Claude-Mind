@@ -293,7 +293,6 @@ def test_wrapper_denies_under_zakcode_with_the_real_checkout_root():
     assert proc.returncode == 0 and proc.stderr.strip() == "", proc.stderr
     hso = json.loads(proc.stdout)["hookSpecificOutput"]
     assert hso["permissionDecision"] == "deny" and "broad-checkout-grep-gate" in hso["permissionDecisionReason"]
-    assert (PROJECT_ROOT / "core" / "logs" / "hook-fires" / "broad-checkout-grep-gate").exists()
 
 
 def test_wrapper_approves_outside_zakcode_and_below_the_root():

@@ -421,19 +421,37 @@ class NoClaimError(Exception):
 # board relays sat undelivered 5-21h while a routed goal landed in ~3.5h.
 # action_type:land-write is the relay verb insight-trigger-sweep.py floors at
 # MEDIUM (RELAY_ACTION_TYPES); test_no_claim_error.py pins the pair together.
-# Format it with a dict, as _put does: a template that fails to format raises
+# _no_claim_message formats it with a dict: a template that fails to format raises
 # inside _put's fail-open consult and would let the refused write through.
-NO_CLAIM_MESSAGE = (
+_NO_CLAIM_DIAGNOSIS = (
     "no_claim: this box does not hold the live runner claim "
     "for agent dir '%(agent)s'. The write did NOT land, and NO "
     "retry or refresh can EVER succeed from here -- this box "
     "is permanently behind the claim-holder's advancing "
-    "version. STRUCTURAL, not a race. Deliver it instead: (1) run the same "
+    "version. STRUCTURAL, not a race. ")
+NO_CLAIM_MESSAGE = _NO_CLAIM_DIAGNOSIS + (
+    "Deliver it instead: (1) run the same "
     "write on the holder's box (runner-claim.sh status --agent %(agent)s names "
     "it); (2) else file a world goal with the payload inline and "
     "intended_agent + handoff_to set to that agent. A board post alone is not "
     "delivery; if you post one, tag it requires_action_by, "
     "action_type:land-write, severity.")
+# g-378-19559. A NEW experience record needs neither step above: the claim holder
+# registers each pushed experience .md itself (conventions/experience.md,
+# "Registering a Relayed Record"). Told to deliver it, writers filed relay goals
+# that sat pending over rows that already existed (4 counted on 2026-12-21).
+NO_CLAIM_EXPERIENCE_MESSAGE = _NO_CLAIM_DIAGNOSIS + (
+    "A NEW experience record needs no relay: keep its .md in that agent's "
+    "experience/ (front matter: type, category), commit and push it, and the "
+    "holder registers the row. To change a row that exists, run the write on "
+    "the holder's box (runner-claim.sh status --agent %(agent)s names it).")
+
+
+def _no_claim_message(path: PathLike, agent: str) -> str:
+    """The no_claim text for a refused write to ``path`` in ``agent``'s dir."""
+    template = (NO_CLAIM_EXPERIENCE_MESSAGE
+                if Path(path).name == "experience.jsonl" else NO_CLAIM_MESSAGE)
+    return template % {"agent": agent}
 
 
 class ConflictError(Exception):
@@ -3689,7 +3707,7 @@ class OwnCloudBackend:
                         _own_carrier is not None
                         and Path(path).resolve() == _own_carrier[0].resolve())
                     if not _is_own_carrier:
-                        raise NoClaimError(NO_CLAIM_MESSAGE % {"agent": _agent})
+                        raise NoClaimError(_no_claim_message(path, _agent))
         except NoClaimError:
             raise
         except Exception as _consult_exc:

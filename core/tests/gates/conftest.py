@@ -35,6 +35,8 @@ os.environ["STORAGE_BACKEND"] = "local"
 os.environ.pop("GATE_FIRINGS_SEGMENTED", None)
 os.environ.pop("TREE_RETRIEVAL_SPOOLED", None)
 os.environ.pop("RETRIEVAL_TRACE_SEGMENTED", None)
+os.environ.pop("RT_NO_AUTOSPAWN", None)
+os.environ.pop("RT_PORT_FILE", None)
 os.environ["MIND_LOCK_LEASE_RENEW"] = "0"
 os.environ["MIND_API_DESIGNATED_MINTER"] = ""
 os.environ["MIND_EMBEDDING_INDEX_DIR"] = str(

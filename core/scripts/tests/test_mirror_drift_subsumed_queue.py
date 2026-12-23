@@ -153,6 +153,52 @@ def test_a_goal_the_store_has_evicted_does_not_hold_the_copy_back(box):
     assert p.read_bytes() == store
 
 
+def test_a_v1_shape_origin_bucket_does_not_block_the_adopt(box):
+    """: a store carrying a v1-shape evicted_origin_signals bucket (a
+    message-id key, not an ISO day) used to make the heal lane refuse a copy that
+    held nothing the store lacks. The lane's merge test merges each side INTO the
+    other, and the merge handler re-applies prune_origin_signal_days, which drops
+    the bucket; compared against the RAW store records the pruned result never
+    equalled them, so the copy was refused although it held nothing extra. The
+    comparison is now against the handler's own view (handler(store, store)), so
+    the bucket's shape cannot matter. The bucket is carried on both the store
+    version and the sync baseline, so the raw comparison is the only thing that
+    can reject the copy; the local copy is a reorder-only variant of that store,
+    which is what holds nothing the store lacks."""
+    census = {"evicted_ids": {"completed": ["g-001-00"]},
+              "evicted_origin_signals": {"msg-abc123": ["board_post:msg-old"]}}
+    store = _queue(_goal("g-001-01", 3, "2026-12-03T01:00:00"))
+    store = (json.dumps(dict(json.loads(store), archived_census=census)) + "\n").encode()
+    # The store's own bytes in another key order: every record, census and all.
+    local = _queue(_goal("g-001-01", 3, "2026-12-03T01:00:00"), reorder=True)
+    local = (json.dumps(dict(json.loads(local), archived_census=census)) + "\n").encode()
+    p = _wedge(box, local=local)
+    box["s3"].put_object(Bucket=BUCKET, Key=box["be"]._s3_key(p), Body=store)
+
+    res = md.heal_stale_copy(box["be"], p)
+    assert res["verdict"] == md.HEALED, res
+    assert p.read_bytes() == store
+    assert _baseline(box, p) == _md5(store)
+    assert (_archive_dir() / f"{_md5(local)}.bin").read_bytes() == local
+
+
+def test_the_v1_bucket_control_still_refuses_a_copy_holding_more(box):
+    """The paired control for the test above: the same v1-shape bucket does NOT
+    license a copy that holds a write the store lacks. A local copy with a NEWER
+    achievedCount on the shared goal must still be left alone, so the fix cannot
+    be read as a blanket accept whenever the census carries the old shape."""
+    census = {"evicted_ids": {"completed": ["g-001-00"]},
+              "evicted_origin_signals": {"msg-abc123": ["board_post:msg-old"]}}
+    store = _queue(_goal("g-001-01", 3, "2026-12-03T01:00:00"))
+    store = (json.dumps(dict(json.loads(store), archived_census=census)) + "\n").encode()
+    local = _queue(_goal("g-001-01", 4, "2026-12-04T01:00:00"), reorder=True)
+    p = _wedge(box, local=local)
+    box["s3"].put_object(Bucket=BUCKET, Key=box["be"]._s3_key(p), Body=store)
+
+    res = md.heal_stale_copy(box["be"], p)
+    _left_alone(box, p, local, res, "something the store lacks")
+
+
 def test_the_claim_holder_box_is_left_alone(box, monkeypatch):
     p = _wedge(box)
     monkeypatch.setattr(ocs, "_owned_agents_with_provenance",

@@ -179,6 +179,31 @@ def test_a_real_conflict_is_still_a_conflict(repo, tmp_path):
     assert git(wt, "rev-parse", "-q", "--verify", "CHERRY_PICK_HEAD", check=False) == ""
 
 
+def test_a_conflicted_pick_whose_patch_is_already_on_target_is_a_noop(repo, tmp_path):
+    """: a landed unit's originals stay ahead of the target by SHA for good, so a
+    later close selects them again; the pick can then CONFLICT on drifted context even
+    though the target already carries the same patch under another SHA. The gate must
+    read that as NOOP (the patch is carried), not a refusal. The fixture makes the pick
+    conflict for real: the target's copy of the file has an extra line ABOVE the hunk, so
+    the pick's context no longer matches — but the changed lines are identical, so
+    git cherry (patch-id, context-blind) says the patch is carried."""
+    git(repo, "checkout", "-q", "target")
+    commit_file(repo, "core/z.py", "line1\nline2\nline3\n", "target base")
+    git(repo, "checkout", "-q", "work")
+    commit_file(repo, "core/z.py", "line1\nline2\nline3\n", "work base")  # same base
+    git(repo, "checkout", "-q", "work")
+    local = commit_file(repo, "core/z.py", "line1\nX\nline3\n", "local original")
+    # Target makes the SAME change (same patch-id) plus context drift above the hunk.
+    git(repo, "checkout", "-q", "target")
+    commit_file(repo, "core/z.py", "line0\nline1\nX\nline3\n", "landed variant")
+    git(repo, "checkout", "-q", "work")
+    wt = _detached_worktree(repo, tmp_path, "target")
+    verdict, detail, tip = gate._land_commits(str(repo), str(wt), "target", [local])
+    assert verdict == gate.NOOP, detail
+    assert tip is None
+    assert local[:10] in detail  # reported as already on target, not as a conflict
+
+
 def test_dry_run_selects_only_the_units_own_commit(repo, tmp_path):
     _hand_resolved_merge(repo)
     commit_file(repo, "core/a.py", "a\n", "feat(g-111-11): another goal's work")

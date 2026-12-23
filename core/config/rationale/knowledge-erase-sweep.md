@@ -310,7 +310,15 @@ Each of these is counted or pinned, never reported as erased:
   nothing else, so the apply does not refresh it and the erase neither refreshes nor touches it: an item leaves all
   three at the next successful export after the apply (the projection drops a forgotten hypothesis, a retired rule and
   a page whose index entry is gone). A failed or oversized publish keeps the previous saved copy, and a failed export
-  keeps the previous files. Read in `knowledge_projection.py` (`_exposed_knowledge`), `knowledge-export.sh` sections
+  keeps the previous files. The wrapper also refuses a new bundle although the exporter itself succeeded: when the new
+  bundle is marked degraded (a tree index it could not read), has fewer tree nodes than the live one, and the live one is
+  not degraded (or the read names an index the live one did not name), the tick exits 1 and keeps the previous bundle, the
+  wiki and the stamp. So a page the member forgets while one layout's index is unreadable stays in all three until that
+  index reads again, the index file is gone, or the node count grows back to the kept bundle's (probes S14, S17 and S15
+  of the independent read of PR 1205; `ops/mind-sidecar/README.md` lines 506 to 526 and `knowledge-export.sh` lines
+  239 to 251, read at Mind-Environment-Server dev `2433b72c41e3`). What the erase promises is that an item leaves at the
+  next export the wrapper ACCEPTS, and a refused tick counts as a failed export; how often a home is in that state is not
+  established. Read in `knowledge_projection.py` (`_exposed_knowledge`), `knowledge-export.sh` sections
   1-3 and the sidecar timer and stop hook (Mind-Environment-Server `ops/mind-sidecar`); the daemon that serves the
   file was not read. Found by g-335-1726 u8 (2026-10-03).
 - **Earlier saved versions.** The bucket behind that saved copy (`vinheim-data`) is versioned, so a replaced copy is

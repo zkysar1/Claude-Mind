@@ -5,6 +5,8 @@ user-invocable: true
 triggers: [curate-memory, curate-guardrails, curate-rb, daily-curation, curation-sweep, retire-low-evidence]
 tools_used: [Bash, Read]
 companion_scripts:
+  - core/scripts/curate-memory.py
+  - core/scripts/curate-memory.sh
   - core/scripts/utilization-stats.py
   - core/scripts/utilization-stats.sh
   - core/scripts/guardrails-update-field.sh
@@ -47,159 +49,93 @@ to whatever has aged out (14d for zero-evidence, 30d for positive).
 
 Bash: `load-conventions.sh reasoning-guardrails learning-routing` (no-op if already loaded).
 
-### Phase 1 — Pull candidates
+### Phase 1 — Triage
 
 ```
-Bash: bash core/scripts/utilization-stats.sh guardrails candidates --limit 15
+Bash: bash core/scripts/curate-memory.sh triage --limit 15
 ```
 
-Parse JSON. Each candidate item carries:
-- `id`, `evidence` (composite score, see utilization-stats.py)
-- `retrieval_count`, `times_helpful`, `times_inferred_helpful`, `times_active`,
-  `times_cited`, `times_skipped`, `times_inferred_unknown`
-- `age_days`, `created`
-- `next_review_eligible_at`, `auto_flagged_for_review`
-- `category`, `rule` (truncated to 140 chars)
+`curate-memory.sh triage` pulls both candidate lists (guardrails, then rb;
+sorted evidence asc, age desc, exposure desc), attaches each entry's FULL
+record (`rule` or `title`, `trigger_condition`, `source`, `tags`), and adds:
 
-If `candidate_count == 0`: skip to Phase 4. Routine close — population is
-caught up.
+- `doc_refs` — live framework docs naming the id exactly (CLAUDE.md,
+  `.claude/skills`, `.claude/rules`, `core/config`; never `.history/`).
+- `default_retire` — true when `evidence == 0`, `retrieval_count >= 200`,
+  `age_days >= 60` and there is no doc reference.
+- `decision` — pre-filled for the two fixed cases, `null` otherwise:
+  a live doc reference → `KEEP` with `reviewed_valid: true` (guard-707:
+  doc-referenced entries are load-bearing regardless of counters); auto-flagged
+  with positive evidence → `KEEP` (the flag fired because --infer could not
+  classify, but the evidence shows it IS used).
 
-### Phase 2 — Per-item decision
+If both counts are 0: go to Phase 3 with an empty list (routine close —
+population is caught up).
 
-For each candidate (process in returned order — already sorted by evidence asc,
-age desc, exposure desc):
+### Phase 2 — Decide each `null` entry
 
-1. **Read the full record** — Bash: `bash core/scripts/guardrails-read.sh --id <candidate-id>`
-   Look at: full `rule` text, `trigger_condition`, `source`, `category`, `tags`,
-   `created`, all evidence counters.
+For each item with `decision: null`, read the full record in the triage output
+and decide RETIRE | KEEP | REVISE | SKIP. A pre-filled decision may be
+overridden when the record shows it is wrong.
 
-2. **Decide RETIRE | KEEP | REVISE | SKIP**:
+**Default RETIRE** when `default_retire` is true AND there is no recent journal
+or board citation of the rule's source or trigger keyword AND the rule is not
+a hard safety invariant.
 
-   **Default RETIRE if all of:**
-   - `evidence == 0` (no helpful, inferred, active, or cited across all exposures)
-   - `retrieval_count >= 200` (enough exposures to have proven value)
-   - `age_days >= 60` (enough time)
-   - No recent journal/board citation of the rule's source or trigger keyword
+**KEEP if any of:**
+- `times_cited > 0` or `times_active > 0` in the last 14 days
+- The rule encodes a hard safety invariant (deletion / push to main /
+  destructive-op gate) — even unused safety rules are kept (low-cost insurance)
+- The rule is auto-flagged but the record still describes a real,
+  currently-relevant invariant — agent judgment overrides the flag
 
-   **KEEP if any of:**
-   - `times_cited > 0` in the last 14 days
-   - `times_active > 0` in the last 14 days
-   - The rule encodes a hard safety invariant (deletion / push to main /
-     destructive-op gate) — even unused safety rules are kept (low-cost insurance)
-   - The rule is auto-flagged but the underlying record still describes a
-     real, currently-relevant invariant — the flag fired because --infer
-     couldn't classify; agent judgment overrides
+Set `reviewed_valid: true` on a KEEP only when you read the full record AND
+judged it durably valid: a live doc reference, or content that is a stable
+framework-engineering invariant certain to stay relevant (an OS/shell gotcha,
+a parser/subprocess-contract discipline, an architecture principle). A KEEP
+that is merely "couldn't confidently retire" is provisional: leave it false.
+(Why: evidence tracking counts retrieval-session citations, not the
+background value of framework lessons, so a valid-but-uncited entry keeps
+evidence 0 forever; a reviewed-valid KEEP earns the long window. g-115-2081.)
 
-   **Reviewed-valid vs provisional KEEP (selects the exemption window below):**
-   a KEEP is *reviewed-valid* (`reviewed_durably_valid=yes` → 90d window) when
-   the agent read the full record AND affirmatively judged it durably-valid via
-   EITHER (a) a grep of CLAUDE.md + .claude/skills + .claude/rules + core/config
-   for the entry ID that found a LIVE doc-reference (guard-707 — doc-referenced
-   entries are load-bearing regardless of counters; EXCLUDE `.history/`), OR
-   (b) content that is a stable framework-engineering invariant certain to stay
-   relevant (an OS/shell gotcha, a parser/subprocess-contract discipline, an
-   architecture principle). A KEEP that is merely "couldn't confidently retire,
-   holding provisionally" is NOT reviewed-valid — it stays at the 14d window.
+**REVISE** when the rule is correct but `trigger_condition` is wrong (too
+narrow, too broad, names retired skills): give `reason` and `new_trigger`.
 
-   **REVISE if:**
-   - The rule is correct but `trigger_condition` is wrong (too narrow, too
-     broad, references retired skill names) — file a Maintain goal and KEEP
+**SKIP** only if you genuinely can't decide in <60s; the entry resurfaces in
+the next batch.
 
-   **SKIP only if:**
-   - The agent genuinely can't decide in <60s — defer to next cycle (no
-     window write; record stays at top of next batch)
+### Phase 3 — Apply
 
-3. **Apply the decision**:
-
-   **RETIRE** (use the appropriate update-field script):
-   ```
-   Bash: bash core/scripts/guardrails-update-field.sh <id> status retired
-   Bash: bash core/scripts/guardrails-update-field.sh <id> retirement_date $(date +%Y-%m-%d)
-   Bash: bash core/scripts/guardrails-update-field.sh <id> retirement_reason "<one-line: why>"
-   ```
-
-   For rb: substitute `bash core/scripts/reasoning-bank-update-field.sh <id> ...`.
-   (Use the .sh wrapper, not the .py directly — the wrapper sources `_paths.sh`
-   which sets up the python shim PATH that redirects `python3` to `py -3` on
-   Windows. Calling `python3 core/scripts/reasoning-bank.py ...` without the
-   wrapper can hit the Microsoft Store stub on Windows and fail with exit 49.)
-
-   **KEEP** (write the exemption window):
-   ```
-   # Window tiers (agent selects based on the KEEP decision above):
-   #   90d — a zero-evidence entry the agent CONTENT-REVIEWED and affirmatively
-   #         judged durably-valid (reviewed_durably_valid; see KEEP criteria).
-   #         Rationale: evidence-tracking counts retrieval-session citations, NOT
-   #         the background-reasoning value of framework lessons, so a valid-but-
-   #         uncited entry keeps evidence=0 across hundreds of retrievals forever;
-   #         a 14d re-review is then perpetual low-value churn AND the entry would
-   #         wrongly trip the retrieval>=200 auto-RETIRE default. A reviewed-valid
-   #         KEEP earns the long window. (g-115-2081)
-   #   14d — zero-evidence, PROVISIONAL keep (couldn't fully judge — more suspect)
-   #   30d — positive-evidence (proven, lower priority)
-   if [ "$reviewed_durably_valid" = "yes" ] && [ "$evidence" = "0" ]; then
-       exemption_days=90
-   elif [ "$evidence" = "0" ]; then
-       exemption_days=14
-   else
-       exemption_days=30
-   fi
-   eligible_date=$(date -d "+${exemption_days} days" +%Y-%m-%d)
-   Bash: bash core/scripts/guardrails-update-field.sh <id> next_review_eligible_at $eligible_date
-   ```
-
-   If `auto_flagged_for_review == true`, also clear it on KEEP (the agent has
-   reviewed it; the flag has served its purpose):
-   ```
-   Bash: bash core/scripts/guardrails-update-field.sh <id> auto_flagged_for_review false
-   ```
-
-   **REVISE**:
-   - File a Maintain goal under asp-115 with corrected trigger:
-     ```
-     echo '{"title":"Maintain: revise <id> trigger_condition","priority":"MEDIUM","participants":["agent"],"category":"framework-maintenance","origin_signal":"maintain:","description":"Curation review found <id> trigger_condition needs revision: <reason>. Correct to: <new trigger>"}' | bash core/scripts/aspirations-add-goal.sh asp-115
-     ```
-   - Then KEEP with 30-day exemption (the Maintain goal will fix the trigger).
-
-   **SKIP**: no action — the entry will resurface in tomorrow's candidate list.
-
-### Phase 3 — Repeat for rb
+Pass every decision, pre-filled ones included, as one JSON object on stdin:
 
 ```
-Bash: bash core/scripts/utilization-stats.sh rb candidates --limit 15
+Bash: bash core/scripts/curate-memory.sh apply <<'JSON'
+{"decisions": [
+  {"kind": "guardrails", "id": "guard-NNN", "decision": "RETIRE", "reason": "<one line: why>"},
+  {"kind": "rb", "id": "rb-NNN", "decision": "KEEP", "reviewed_valid": true},
+  {"kind": "guardrails", "id": "guard-NNN", "decision": "REVISE", "reason": "<why>", "new_trigger": "<corrected trigger>"},
+  {"kind": "rb", "id": "rb-NNN", "decision": "SKIP"}]}
+JSON
 ```
 
-Same per-item flow as Phase 2, with these substitutions:
-- Field name: `title` instead of `rule`
-- Update commands route through `bash core/scripts/reasoning-bank-update-field.sh <id> <field> <value>` (same .sh-wrapper rule as Phase 2)
-- Same RETIRE/KEEP/REVISE rules; same exemption windows
+The script refuses (exit 2, nothing written) a decision left `null`, a RETIRE
+or REVISE without `reason`, a REVISE without `new_trigger`, an id decided
+twice, or an id that is not an ACTIVE record of its kind. Then it writes:
 
-### Phase 4 — Append batch entry to curation-log
+| decision | writes |
+|---|---|
+| RETIRE | `status retired`, `retirement_date` today, `retirement_reason` |
+| KEEP | `next_review_eligible_at` = today + 90d (reviewed-valid, evidence 0) / 14d (provisional, evidence 0) / 30d (positive evidence, from the live record); clears `auto_flagged_for_review` when set |
+| REVISE | a Maintain goal under asp-115 (`Maintain: revise <id> trigger_condition`, the reason and corrected trigger in the description), then the 30-day KEEP |
+| SKIP | nothing |
 
-```
-Bash: source core/scripts/_paths.sh && WORLD_DIR="$WORLD_DIR" python3 -c '
-import json, os
-from datetime import datetime
-batch = {
-    "date": datetime.now().strftime("%Y-%m-%d"),
-    "batch_id": datetime.now().strftime("%Y%m%dT%H%M%S"),
-    "agent": os.environ.get("MIND_AGENT", "unknown"),
-    "kind_breakdown": {
-        "guardrails": {"retired": [...], "kept": [...], "revised": [...], "skipped": [...]},
-        "rb":         {"retired": [...], "kept": [...], "revised": [...], "skipped": [...]},
-    },
-}
-with open(os.environ["WORLD_DIR"] + "/curation-log.jsonl", "a") as f:
-    f.write(json.dumps(batch) + "\n")
-'
-```
-
-Pattern follows guard-165 (env-var injection, single-quoted python source): the
-`WORLD_DIR="$WORLD_DIR"` prefix is required because `_paths.sh` does not export
-it. `MIND_AGENT` is injected by the PreToolUse[Bash] hook and needs no prefix.
-
-If `world/curation-log.jsonl` doesn't exist, the open-with-append creates it.
-The file is append-only audit trail — never edit existing entries.
+and finally appends the batch to `world/curation-log.jsonl` and writes the
+journal line (`Curation sweep <date>: guard(retired N, kept M, revised K,
+skipped S), rb(...). Auto-flagged cleared: F.`; "caught up — no candidates."
+for an empty sweep) via `journal-append.sh --goal g-115-348` (`--goal` overrides
+the id). `--dry-run` validates and returns the plan without writing. Exit 1
+names each failed write; treat a store-lock message as advisory and re-run
+next cadence.
 
 `world/curation-log.jsonl` is MACHINE-LOCAL (per box): `_is_machine_local` in
 `core/scripts/owncloud_sync.py` matches it through the world-root `*-log.jsonl`
@@ -207,14 +143,7 @@ rule, so the sync neither pushes nor pulls it. `backend-cat.sh head` therefore
 reports `[DRIFT — local mirror differs from store]` for it permanently (the
 remote copy is a frozen leftover): expected, not a fault, nothing to reconcile.
 A box's log never shows a peer's sweep; the fleet-visible record is the
-`progress_note` on g-115-348.
-
-### Phase 5 — Journal entry
-
-Bash: `journal-append.sh` with a one-line summary:
-```
-Curation sweep <date>: guard(retired N, kept M, revised K, skipped S), rb(retired N, kept M, revised K, skipped S). Auto-flagged cleared: F.
-```
+`progress_note` on g-115-348. The file is an append-only audit trail.
 
 ### Phase 6 — Done
 
@@ -224,22 +153,21 @@ Return to caller (g-115-348 completion path). The recurring goal closes via
 
 ## Edge cases
 
-- **Empty candidate list** — Phase 1 returns 0 candidates. Phases 2-3 are skipped.
-  Phase 4 appends an empty batch (still useful audit trail showing the cadence
-  fired). Phase 5 journals "Curation sweep: caught up — no candidates."
+- **Empty candidate list** — Phase 1 returns 0 candidates. Phase 2 is skipped;
+  Phase 3 with `{"decisions": []}` still appends an empty batch (audit trail
+  showing the cadence fired) and journals "caught up — no candidates."
 
 - **Lock contention on guardrails.jsonl / reasoning-bank.jsonl** — `_atomic_write`
   retries 8 times then falls through to in-place rewrite. Treat any write failure
   message in stderr as advisory, not fatal. Re-run the cycle next cadence.
 
 - **All 15 candidates SKIP** — possible if the agent is context-poor and can't
-  reliably judge any item. Log the skip count in Phase 5; do not retry within
+  reliably judge any item. Phase 3 logs the skip count; do not retry within
   the same fire. Tomorrow's batch will surface the same items.
 
 - **Auto-flagged item with positive evidence** — appears in candidate list because
-  C.3 forces inclusion regardless of evidence. Default decision: KEEP (the flag
-  fired because --infer couldn't classify, but the evidence shows it IS being
-  used). Clear the flag on KEEP per Phase 2.
+  C.3 forces inclusion regardless of evidence. Triage pre-fills KEEP; apply
+  clears the flag.
 
 ## Mode requirement
 
@@ -250,15 +178,16 @@ all of those.
 ## Chaining
 
 - Called by: g-115-348 (daily recurring goal under asp-115); user via `/aspirations-curate-memory`
-- Calls: `utilization-stats.sh`, `guardrails-update-field.sh`, `reasoning-bank.py`,
-  `aspirations-add-goal.sh`, `journal-append.sh`
+- Calls: `curate-memory.sh`, which calls `utilization-stats.sh`, `guardrails-read.sh`,
+  `reasoning-bank-read.sh`, `guardrails-update-field.sh`, `reasoning-bank-update-field.sh`,
+  `aspirations-add-goal.sh` and `journal-append.sh`
 - Does NOT call: `/aspirations`, `/aspirations-execute`, `/reflect` (those run
   outside this skill's scope; curate-memory is bounded by design)
 
 ## Return Protocol
 
 See `.claude/rules/return-protocol.md` — last action must be a tool call, not text.
-The terminal action is the journal-append.sh call in Phase 5, OR a `Bash: echo`
+The terminal action is the `curate-memory.sh apply` call in Phase 3, OR a `Bash: echo`
 acknowledging completion when this skill is invoked from /aspirations during
 g-115-348 execution. When called from inside the autonomous loop, control returns
-to the orchestrator after the journal write.
+to the orchestrator after the apply call.

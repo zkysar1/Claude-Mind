@@ -364,6 +364,232 @@ def test_surprise_range_validates_like_its_sibling():
     assert "0..1" in out["error"]
 
 
+# ── micro-void: an exit that is not a score () ────────────────────
+#
+# The slot's bound (measured for this goal): cap 30, FIFO eviction, and age
+# pruning that touches ONLY settled micros — so an unsettled micro whose
+# resolver goal is terminal-and-gone sat pending forever. micro-void gives such
+# a micro a recorded exit. These pins hold the two invariants that make a void
+# safe: (1) voided is its OWN bucket — never confirmed/corrected, never in the
+# accuracy denominator, never in pending_now; (2) the two branches are
+# mutually exclusive and dry-run writes nothing.
+
+import copy as _copy
+from datetime import datetime, timedelta
+
+
+def _run_void(monkeypatch, items, older_than_days=None, resolvers_gone=False,
+              dry_run=False, goal_status=None):
+    """Invoke cmd_micro_void with the store seams patched. Returns
+    (payload, rc, written_slots, state). `written_slots` records every slot
+    write the (non-dry) path attempted; `state['items']` is what a read-back
+    would see."""
+    import argparse
+    written = []
+    state = {"items": items}
+    monkeypatch.setattr(MOD, "_read_micro_hypotheses", lambda: list(state["items"]))
+
+    def fake_write(new_items, token):
+        written.append(_copy.deepcopy(new_items))
+        state["items"] = new_items
+        return "ok"
+
+    monkeypatch.setattr(MOD, "_write_micro_slot", fake_write)
+    monkeypatch.setattr(MOD, "_micro_slot_update_count", lambda: 1)
+    if goal_status is not None:
+        monkeypatch.setattr(MOD, "_goal_status", goal_status)
+    out, code = {}, {}
+
+    def fake_emit(payload, rc):
+        out.update(payload)
+        code["rc"] = rc
+        raise SystemExit(rc)
+
+    monkeypatch.setattr(MOD, "_emit", fake_emit)
+    ns = argparse.Namespace(older_than_days=older_than_days,
+                            resolvers_gone=resolvers_gone, dry_run=dry_run)
+    with pytest.raises(SystemExit):
+        MOD.cmd_micro_void(ns)
+    return out, code.get("rc", 0), written, state
+
+
+def _aged(days):
+    return (datetime.now() - timedelta(days=days)).isoformat()
+
+
+def test_age_branch_voids_only_the_old_unsettled_micros(monkeypatch):
+    items = [
+        {"claim": "old-pending", "outcome": None, "confidence": 0.5,
+         "_item_ts": _aged(30)},
+        {"claim": "new-pending", "outcome": None, "confidence": 0.5,
+         "_item_ts": _aged(2)},
+        {"claim": "old-but-settled", "outcome": "confirmed",
+         "_item_ts": _aged(30)},
+    ]
+    out, rc, written, state = _run_void(monkeypatch, items, older_than_days=7)
+    assert rc == 0, out
+    assert out["branch"] == "age >7 d"
+    assert [v["claim"] for v in out["voided"]] == ["old-pending"]
+    assert len(written) == 1
+    stamped = {m["claim"]: m for m in written[0]}
+    assert stamped["old-pending"]["outcome"] == MOD.VOIDED_OUTCOME
+    assert stamped["old-pending"]["voided_via"] == MOD.VOID_VIA
+    assert "age" in stamped["old-pending"]["void_reason"]
+    assert stamped["old-pending"].get("voided_at")
+    # The settled and the young micro are untouched.
+    assert stamped["new-pending"]["outcome"] is None
+    assert stamped["old-but-settled"]["outcome"] == "confirmed"
+
+
+def test_age_branch_dry_run_writes_nothing(monkeypatch):
+    items = [{"claim": "old-pending", "outcome": None, "_item_ts": _aged(30)}]
+    out, rc, written, state = _run_void(
+        monkeypatch, items, older_than_days=7, dry_run=True)
+    assert rc == 0, out
+    assert out["dry_run"] is True
+    assert written == []                      # the slot was never written
+    assert out["voided"][0]["outcome"] == MOD.VOIDED_OUTCOME   # preview stamped
+    assert state["items"][0]["outcome"] is None                # slot unchanged
+
+
+def test_resolvers_gone_branch_voids_only_gone_or_terminal_resolvers(monkeypatch):
+    statuses = {"g-115-900": (0, "expired"),      # terminal-and-gone -> void
+                "g-115-901": (0, None),           # gone (no row)      -> void
+                "g-115-902": (0, "completed"),    # NOT gone           -> keep
+                "g-115-903": (0, "active")}       # NOT gone           -> keep
+    monkeypatch.setattr(MOD, "_goal_status", lambda gid: statuses.get(gid, (0, None)))
+    items = [
+        {"claim": "expired-resolver", "outcome": None,
+         "resolves_when": "signal when g-115-900 closes"},
+        {"claim": "gone-resolver", "outcome": None,
+         "resolves_when": "g-115-901 lands"},
+        {"claim": "completed-resolver", "outcome": None,
+         "resolves_when": "g-115-902 done"},
+        {"claim": "live-resolver", "outcome": None,
+         "resolves_when": "g-115-903 done"},
+        {"claim": "no-ids", "outcome": None, "resolves_when": "a score rises"},
+        {"claim": "settled", "outcome": "confirmed",
+         "resolves_when": "g-115-900 closes"},
+    ]
+    out, rc, written, state = _run_void(monkeypatch, items, resolvers_gone=True)
+    assert rc == 0, out
+    assert out["branch"] == "resolvers gone"
+    assert sorted(v["claim"] for v in out["voided"]) == ["expired-resolver", "gone-resolver"]
+    stamped = {m["claim"]: m for m in written[0]}
+    assert stamped["expired-resolver"]["outcome"] == MOD.VOIDED_OUTCOME
+    assert "g-115-900=expired" in stamped["expired-resolver"]["void_reason"]
+    assert "g-115-901=gone" in stamped["gone-resolver"]["void_reason"]
+    # completed / active resolvers and the id-less micro stay pending.
+    for claim in ("completed-resolver", "live-resolver", "no-ids"):
+        assert stamped[claim]["outcome"] is None
+
+
+def test_resolvers_gone_keeps_a_micro_when_the_query_is_unreadable(monkeypatch):
+    # rc != 0 is UNKNOWN, not gone: the micro is kept, not voided on a guess.
+    monkeypatch.setattr(MOD, "_goal_status", lambda gid: (1, None))
+    items = [{"claim": "unknown-resolver", "outcome": None,
+              "resolves_when": "g-115-900 lands"}]
+    out, rc, written, state = _run_void(monkeypatch, items, resolvers_gone=True)
+    assert rc == 2 and out["error"] == "no_candidates"
+    assert written == []
+
+
+def test_micro_void_refuses_no_branch_both_branches_and_bad_age():
+    import argparse
+
+    def _run(ns):
+        out, code = {}, {}
+
+        def fake_emit(payload, rc):
+            out.update(payload)
+            code["rc"] = rc
+            raise SystemExit(rc)
+
+        real = MOD._emit
+        MOD._emit = fake_emit
+        try:
+            MOD.cmd_micro_void(ns)
+        except SystemExit:
+            pass
+        finally:
+            MOD._emit = real
+        return out, code.get("rc", 0)
+
+    out, rc = _run(argparse.Namespace(older_than_days=None, resolvers_gone=False,
+                                      dry_run=False))
+    assert rc == 2 and out["error"] == "no_branch"
+    out, rc = _run(argparse.Namespace(older_than_days=7, resolvers_gone=True,
+                                      dry_run=False))
+    assert rc == 2 and out["error"] == "both_branches"
+    out, rc = _run(argparse.Namespace(older_than_days=0, resolvers_gone=False,
+                                      dry_run=False))
+    assert rc == 2 and out["error"] == "older_than_days_invalid"
+
+
+MICROS_WITH_VOIDED = [
+    {"claim": "settled-yes", "confidence": 0.8, "outcome": "confirmed",
+     "category": "cat-a"},
+    {"claim": "settled-no", "confidence": 0.6, "outcome": "corrected",
+     "category": "cat-a"},
+    {"claim": "still-pending", "confidence": 0.5, "outcome": None,
+     "category": "cat-b"},
+    {"claim": "voided-one", "confidence": 0.7, "outcome": "voided",
+     "category": "cat-b", "voided_via": "micro-void"},
+]
+
+
+def test_batch_micro_counts_voided_in_its_own_bucket(tmp_path, monkeypatch):
+    out = _run_batch(tmp_path, monkeypatch, MICROS_WITH_VOIDED)
+    assert out["voided"] == 1
+    # The buckets always sum to total: voided is NOT folded into unrecognised.
+    assert out["unrecognised"] == 0
+    d = out["stats_delta"]
+    assert d["voided_delta"] == 1
+    assert d["pending_now"] == 1          # voided is not pending
+    # A voided micro leaves the slot with the settled rows, never in writeback.
+    assert [m["claim"] for m in out["micro_hypotheses_writeback"]] == ["still-pending"]
+    # Accuracy is unchanged by the void: 1 confirmed / (1 + 1 corrected).
+    assert out["accuracy_pct"] == 50.0
+
+
+def test_next_micro_stats_grows_voided_all_time_and_leaves_accuracy_alone():
+    payload = {"total": 4, "confirmed": 1, "corrected": 0, "voided": 1,
+               "accuracy_pct": None, "promoted_to_encoding": 0,
+               "by_category": {},
+               "stats_delta": {"confirmed_delta": 1, "corrected_delta": 0,
+                               "voided_delta": 1, "pending_now": 1}}
+    settled = [("claimA\x1fts1\x1fconfirmed", "confirmed"),
+               ("claimV\x1fts2\x1fvoided", "voided")]
+    # A stats object that PREDATES the voided key is grown from 0, not refused.
+    stats = {"confirmed_all_time": 2, "corrected_all_time": 1,
+             "sessions_with_micros": 1}
+    new, info = MOD._next_micro_stats(stats, payload, settled, "alpha", "cyc-1", False)
+    assert new["voided_all_time"] == 1
+    assert new["confirmed_all_time"] == 3
+    assert new["corrected_all_time"] == 1
+    # total_all_time is DERIVED and does NOT include voided.
+    assert new["total_all_time"] == 3 + 1 + 1
+    # accuracy stays confirmed/(confirmed+corrected): voided never enters it.
+    assert new["accuracy_all_time"] == round(3 / 4, 3)
+    assert info["counted_now"] == {"confirmed": 1, "corrected": 0, "voided": 1}
+    assert new["last_session_stats"]["voided"] == 1
+    # Idempotency: the same settled list again counts nothing twice.
+    new2, info2 = MOD._next_micro_stats(new, payload, settled, "alpha", "cyc-1", False)
+    assert new2["voided_all_time"] == 1
+    assert info2["counted_now"] == {"confirmed": 0, "corrected": 0, "voided": 0}
+
+
+def test_next_micro_stats_refuses_a_corrupt_voided_counter():
+    payload = {"total": 1, "confirmed": 0, "corrected": 0, "voided": 0,
+               "accuracy_pct": None, "promoted_to_encoding": 0,
+               "by_category": {}, "stats_delta": {"pending_now": 0}}
+    stats = {"confirmed_all_time": 0, "corrected_all_time": 0,
+             "sessions_with_micros": 0, "voided_all_time": -1}
+    with pytest.raises(MOD._ApplyError) as excinfo:
+        MOD._next_micro_stats(stats, payload, [], "alpha", "cyc-1", False)
+    assert excinfo.value.code == "stats_counter_unreadable"
+
+
 def test_dual_classification_keeps_its_half_default_after_the_sentinel_change():
     # The --confidence parser default became None so `surprise` can tell
     # omitted from explicit-0.5. dual-classification's historical 0.5 default
@@ -383,3 +609,58 @@ def test_dual_classification_keeps_its_half_default_after_the_sentinel_change():
         MOD._emit = real
     assert out["confidence"] == 0.5
     assert out["dual_classification"] == "lucky_confirmed"
+
+
+# -- : which goals resolve a micro, and how an evicted one reads -----
+
+def _census_row(goal_id, terminal_status):
+    """The row aspirations-query returns for an evicted goal: no `status` key."""
+    return {"disposition": "evicted", "goal_id": goal_id, "asp_id": "asp-115",
+            "terminal_status": terminal_status, "source": "world", "census": {}}
+
+
+def test_resolvers_gone_reads_an_evicted_goal_from_its_census_row(monkeypatch):
+    rows = {"g-115-905": _census_row("g-115-905", "completed"),
+            "g-115-906": _census_row("g-115-906", "skipped")}
+
+    def fake_wrapper(name, *argv, stdin=None):
+        return 0, json.dumps([rows[argv[2]]]), ""     # --goal-field id <id> --full
+
+    monkeypatch.setattr(MOD, "_run_wrapper", fake_wrapper)
+    items = [
+        {"claim": "resolver-completed", "outcome": None, "resolves_when": "g-115-905 closes"},
+        {"claim": "resolver-skipped", "outcome": None, "resolves_when": "g-115-906 closes"},
+    ]
+    out, rc, written, state = _run_void(monkeypatch, items, resolvers_gone=True)
+    assert rc == 0, out
+    assert [v["claim"] for v in out["voided"]] == ["resolver-skipped"]
+    stamped = {m["claim"]: m for m in written[0]}
+    assert "g-115-906=skipped" in stamped["resolver-skipped"]["void_reason"]
+    assert stamped["resolver-completed"]["outcome"] is None
+
+
+def test_a_goal_named_only_by_the_consumer_is_no_resolver(monkeypatch):
+    monkeypatch.setattr(MOD, "_goal_status", lambda gid: (0, "expired"))
+    items = [
+        {"claim": "consumer-only", "outcome": None,
+         "resolves_when": "the next report shows a rise", "consumer": "g-115-902 uses the verdict"},
+        {"claim": "resolver-gone", "outcome": None,
+         "resolves_when": "g-115-903 closes", "consumer": "the weekly report"},
+    ]
+    out, rc, written, state = _run_void(monkeypatch, items, resolvers_gone=True)
+    assert rc == 0, out
+    assert [v["claim"] for v in out["voided"]] == ["resolver-gone"]
+    stamped = {m["claim"]: m for m in written[0]}
+    assert stamped["consumer-only"]["outcome"] is None
+
+
+def test_a_live_consumer_goal_keeps_a_micro_whose_resolver_is_gone(monkeypatch):
+    statuses = {"g-115-904": (0, "expired"), "g-115-905": (0, "in-progress")}
+    monkeypatch.setattr(MOD, "_goal_status", lambda gid: statuses[gid])
+    items = [{"claim": "gone-resolver-live-consumer", "outcome": None,
+              "resolves_when": "g-115-904 closes", "consumer": "g-115-905 uses the verdict"}]
+    out, rc, written, state = _run_void(monkeypatch, items, resolvers_gone=True)
+    assert rc == 2 and out["error"] == "no_candidates", out
+    # kept because a resolver reads live, not because the micro was skipped before any lookup
+    assert [s["why"] for s in out["skipped"]] == ["names a live or completed resolver"]
+    assert written == []

@@ -48,6 +48,34 @@ from pathlib import Path
 # `target:<agent>` tag must NOT name a goal.
 _GID_RE = re.compile(r"g-\d+-\d+(?:-[a-z])?")
 
+# : a PLANE-QUALIFIED goal token — g-<asp>-<n>-<alias> with a
+# MULTI-character lowercase suffix (measured 2026-12-20: PR 1487's TURN carried
+# `target:-<alias>`; the legacy shape above admitted only a single
+# letter, so the target resolved to no goal, the goal never entered
+# open_turn_ids, and both the open-turn floor () and the
+# precondition bypass () missed it — handoff-watch cause 'open').
+# A single-letter suffix is a REAL goal id (-a is live in the
+# store) and stays under _GID_RE alone; two-or-more letters is a qualifier,
+# and its resolution emits the token AND its g-<asp>-<n> base, because every
+# consumer tests membership against the ids the store holds and either shape
+# may be the one stored.
+_GID_QUALIFIED_RE = re.compile(r"g-\d+-\d+-[a-z]{2,}")
+
+
+def _resolve_gids(cand):
+    """The goal ids a tag candidate names (): the candidate itself
+    when it is a goal id (legacy shape, single-letter suffix included), plus
+    its g-<asp>-<n> base when the candidate is plane-qualified (multi-letter
+    suffix). Empty for anything else — a `target:pr-<n>` or `target:<agent>`
+    tag names no goal."""
+    if _GID_RE.fullmatch(cand):
+        return {cand}
+    m = _GID_QUALIFIED_RE.fullmatch(cand)
+    if m:
+        base = m.group(0).rsplit("-", 1)[0]
+        return {cand, base}
+    return set()
+
 
 def _tags_of(post):
     tags = post.get("tags")
@@ -59,13 +87,20 @@ def _tags_of(post):
 
 
 def _target_gid(tags):
-    """First goal-shaped `target:` tag, or None."""
+    """First goal-shaped `target:` tag's resolved goal ids, or an empty set.
+
+    g-370-12463: a plane-qualified tag (multi-letter suffix, `target:g-X-Y-alias`)
+    resolves to BOTH the suffixed token and its g-<asp>-<n> base; the legacy
+    single-goal shape still resolves to itself. The caller takes the FIRST tag
+    that names any goal, exactly as before — the first goal-shaped tag wins, it
+    is only resolved through _resolve_gids now."""
     for t in tags:
-        if t.startswith("target:"):
-            cand = t[len("target:"):]
-            if _GID_RE.fullmatch(cand):
-                return cand
-    return None
+        if not t.startswith("target:"):
+            continue
+        gids = _resolve_gids(t[len("target:"):])
+        if gids:
+            return gids
+    return set()
 
 
 def _started_ids(posts):
@@ -91,15 +126,17 @@ def _started_ids(posts):
         rt = str(p.get("reply_to") or "")
         if rt:
             started.add(rt)
-            target_gid = posts_by_id.get(rt)
-            if target_gid:
-                started.add(target_gid)
+            target_gids = posts_by_id.get(rt)
+            if target_gids:
+                started |= set(target_gids)
         for t in _tags_of(p):
-            if _GID_RE.fullmatch(t):
-                started.add(t)
+            cand = t[len("target:"):] if t.startswith("target:") else t
+            started |= _resolve_gids(cand)
         text = str(p.get("text") or "")
         for m in _GID_RE.finditer(text):
             started.add(m.group(0))
+        for m in _GID_QUALIFIED_RE.finditer(text):
+            started |= _resolve_gids(m.group(0))
     return started
 
 
@@ -110,8 +147,9 @@ def parse_open_turns(posts, now=None):
     `turn-open` tag, it names a goal via a goal-shaped `target:` tag, its
     `expires:` start-by (when present and parseable) has NOT passed, and no
     `TURN STARTED` reply or tag closes it. A TURN with no `expires:` tag is
-    treated as still open. An expired TURN is NOT open (handoff-watch records
-    it as a miss; flooring a lapsed goal would hoist work whose turn is over).
+    treated as still open. An expired TURN is NOT open (handoff-watch, per
+    g-370-12354, records it as a miss; flooring a lapsed goal would hoist work
+    whose turn is over).
     """
     now = now or datetime.now()
     started = _started_ids(posts)
@@ -136,15 +174,17 @@ def parse_open_turns(posts, now=None):
                     continue  # lapsed, not open
             except (ValueError, TypeError):
                 pass  # unparseable start-by: treat as still open (selector parity)
-        gid = _target_gid(tags)
-        if gid is None:
+        gids = _target_gid(tags)
+        if not gids:
             continue
-        if gid in started:
+        live = gids - started
+        if not live:
+            continue  # every id this target names has a TURN STARTED: the turn is taken
+        if all(g in seen for g in live):
             continue
-        if gid in seen:
-            continue
-        seen.add(gid)
-        out.append((gid, p))
+        seen |= live
+        for g in sorted(live):
+            out.append((g, p))
     return out
 
 

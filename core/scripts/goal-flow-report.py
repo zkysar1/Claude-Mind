@@ -29,15 +29,18 @@ For the whole world queue and for the strategic-focus lanes, over each window (d
              continuation when the parent entered through a vetted door, carrier when its door
              was unvetted or the parent cannot be read),
              high (a tier head filed HIGH), tier_other, fail_open. Promoted: groomer,
-             starvation, drain, priority-raise, claimed (a free-form promoted_by), bare (a raw
-             status write). `unvetted` is the inflow through UNVETTED_DOORS, the doors no second
-             reader stands behind, and `unvetted_by_door` names them: the scope-creep indicator
-             this report exists for. The bucket reads the filer's label and the door reads what
-             happened, so a carrier filed under decomposition: is exempt by bucket and unvetted by
-             door (UNVETTED_DEF 4 reads a carrier whose parent entered through a vetted door as
-             continuation, g-115-16777; 3 added user_unproven, P7 2026-11-30; 2 named the doors
-             and booked every carrier unvetted; definition 1 counted every non-exempt filing plus
-             a groomer promote naming no class)
+             starvation (the §4 fail-safe with the reason its note names: a NECESSITY line or
+             PRIORITY HIGH), starvation_unreasoned (the same stamp with no reason), intake (the
+             candidate-intake lane, oldest first), drain, priority-raise, claimed (a free-form
+             promoted_by), bare (a raw status write). `unvetted` is the inflow through
+             UNVETTED_DOORS, the doors no second reader stands behind, and `unvetted_by_door`
+             names them: the scope-creep indicator this report exists for. The bucket reads the
+             filer's label and the door reads what happened, so a carrier filed under
+             decomposition: is exempt by bucket and unvetted by door (UNVETTED_DEF 5 reads a
+             starvation stamp as vetted only beside its reason, g-353-13767; 4 reads a carrier
+             whose parent entered through a vetted door as continuation, g-115-16777; 3 added
+             user_unproven, P7 2026-11-30; 2 named the doors and booked every carrier unvetted;
+             definition 1 counted every non-exempt filing plus a groomer promote naming no class)
 
 plus a snapshot of the queue now (committed open, candidates, the shared intake-pressure
 reading) and `reverted`: goals a promote row moved to pending that read candidate again with no
@@ -118,15 +121,22 @@ NECESSITY_RE = re.compile(r"NECESSITY ([a-z]+) cites")
 UNCAPPED = {"starvation-failsafe": "starvation", "kill-switch-drain": "drain",
             "priority-raise": "priority-raise"}
 GROOM_NOTE_RE = re.compile(r"GROOM promote\b")
+# : the starvation stamp is not its own reason. Its promote reads vetted only beside the
+# reason precheck-eval.py writes on the companion (a NECESSITY line, or PRIORITY HIGH); the
+# candidate-intake lane rides the same stamp and opens its companion with INTAKE_NOTE_RE.
+STARVATION_HIGH_RE = re.compile(r"^PRIORITY HIGH$", re.M)
+INTAKE_NOTE_RE = re.compile(r"INTAKE candidate-intake:")
 UNVETTED_DOORS = frozenset({"carrier", "high", "tier_other", "fail_open",   # filed
                             "user_unproven",
-                            "bare", "claimed", "priority-raise"})            # promoted
+                            "bare", "claimed", "priority-raise",             # promoted
+                            "starvation_unreasoned", "intake"})
 # Origin heads of a carrier (a goal filed to carry undone work). One filed as a candidate is
 # "parked": a free-text follow-up that reaches the committed queue only through the groomer.
 CARRIER_HEADS = frozenset({"residual", "decomposition"})
 # 3 is P7's user_unproven door (2026-11-30). 4 is 's continuation reading (a carrier
-# whose parent entered through a vetted door), which reached main after P7.
-UNVETTED_DEF = 4      # bump when the unvetted reading changes; every recorded row carries it
+# whose parent entered through a vetted door), which reached main after P7. 5 is 's
+# starvation reading (the stamp vetted only beside its reason; intake its own unvetted door).
+UNVETTED_DEF = 5      # bump when the unvetted reading changes; every recorded row carries it
 DEFAULT_WINDOWS = ("1h", "24h", "7d")
 TOP = 8
 LEDGER_TARGET = 20   # the weekly net committed growth the owner wants ( dialectic addendum)
@@ -210,9 +220,18 @@ def filed_tier(goal, rows):
 def promoter(row):
     """Who moved a candidate to pending: an uncapped door, by its stamp; the groomer (a necessity
     class, or its GROOM note alone for a HIGH goal, which names no class); claimed (a free-form
-    promoted_by that nothing verifies); bare (a raw status write: no stamp, no class, no note)."""
+    promoted_by that nothing verifies); bare (a raw status write: no stamp, no class, no note).
+    A starvation stamp splits three ways on its companion (g-353-13767): intake (the
+    candidate-intake lane), starvation (a NECESSITY line or PRIORITY HIGH), starvation_unreasoned."""
     ev = row.get("evidence") or {}
     by = ev.get("promoted_by")
+    if by == "starvation-failsafe":
+        note = str(ev.get("progress_note") or "")
+        if INTAKE_NOTE_RE.match(note):
+            return "intake"
+        if necessity(row) or STARVATION_HIGH_RE.search(note):
+            return "starvation"
+        return "starvation_unreasoned"
     if by in UNCAPPED:
         return UNCAPPED[by]
     if by:
@@ -442,19 +461,20 @@ def snapshot(goals, ledger, scope, active_ids, now=None):
 def read_ledger_rows(world_dir):
     from gates import candidate_transition as ct
     rows = []
-    try:
-        with open(ct.ledger_path(Path(world_dir)), encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if line:
-                    try:
-                        r = json.loads(line)
-                    except ValueError:
-                        continue
-                    if isinstance(r, dict):
-                        rows.append(r)
-    except FileNotFoundError:
-        pass
+    for path in ct.ledger_paths(Path(world_dir)):  # the single file and its day segments
+        try:
+            with open(path, encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if line:
+                        try:
+                            r = json.loads(line)
+                        except ValueError:
+                            continue
+                        if isinstance(r, dict):
+                            rows.append(r)
+        except FileNotFoundError:
+            continue
     return rows
 
 

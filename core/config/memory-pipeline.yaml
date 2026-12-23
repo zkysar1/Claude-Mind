@@ -46,8 +46,9 @@ encoding_gate:
   encode_threshold: 0.40
   skip_threshold: 0.15
   review_range: [0.15, 0.40]
-  # Category-class multiplier — applied to encoding_score AFTER precision bonus,
-  # BEFORE threshold comparison. Class lookup: goal.category → _tree.yaml node
+  # Category-class multiplier — applied to the weighted score BEFORE the precision
+  # bonus and BEFORE the threshold comparison (reflect-bookkeeping.py encoding-score
+  # is the one implementation). Class lookup: goal.category → _tree.yaml node
   # → node.domain_class. Unknown category → 1.00 (neutral).
   #
   # SPLIT: core holds framework-scoped entries and neutral defaults only.
@@ -468,6 +469,10 @@ reasoning_bank_routing:
 curator_gate:
   score_formula: "(coverage * 0.40) + (specificity * 0.35) + (actionability * 0.25)"
   pass_threshold: 0.45
+  # Read by core/scripts/curator-gate.py: the standard set, and the set for an
+  # investigation goal (understanding is its output, so coverage weighs more).
+  standard_weights: {coverage: 0.40, specificity: 0.35, actionability: 0.25}
+  investigation_weights: {coverage: 0.50, specificity: 0.30, actionability: 0.20}
   dimensions:
     coverage: "Does this add information the target node doesn't already contain?"
     specificity: "Is this concrete enough to reproduce/verify? (exact values, steps, conditions)"

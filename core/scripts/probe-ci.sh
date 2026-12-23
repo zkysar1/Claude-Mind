@@ -129,8 +129,15 @@ def probe_one(spec):
         result = "ok"
     elif concl in FAIL_CONCLUSIONS:
         result = "failed"
-    elif not concl and rstatus in RUNNING_STATUS:
+    elif not concl and rstatus in RUNNING_STATUS and not is_stale:
         result = "ok"  # in-flight run is not a failure; gh prints its conclusion as ""
+    elif not concl and rstatus in RUNNING_STATUS:
+        # Still queued or running past the stale threshold: the run is stuck. It says nothing
+        # about CI health, and with --limit 1 it hides the run before it, so it must not read ok.
+        result = "unverified"
+        entry.update(reason="stuck_run",
+                     detail="run {} for {}h, past the {}h stale threshold".format(
+                         rstatus, age_hours, stale_hours))
     else:
         result = "unverified"
     entry.update(result=result, run_status=rstatus, conclusion=concl,

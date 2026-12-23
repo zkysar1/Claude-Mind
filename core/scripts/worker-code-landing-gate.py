@@ -321,6 +321,30 @@ def _already_on_target(worktree: str) -> bool:
             and _git(worktree, "diff", "--cached", "--quiet")[0] == 0)
 
 
+def _patch_carried(repo: str, worktree: str, target_ref: str, sha: str) -> bool:
+    """True when the pick conflicted but the target already carries this commit's patch
+    under another SHA (g-306-816): a landed unit's originals stay ahead of the target by
+    SHA for good, so a later close selects them again, and the pick can conflict on
+    drifted context even when the change is already on the target (an empty pick is
+    `_already_on_target`; this is the conflicted twin). git cherry compares PATCHES, not
+    SHAs: with <limit> = the commit itself, a '-' line for `sha` means a target commit
+    carries the same change. 'no' (not carried) and 'unknown' (cherry cannot say) both
+    stay a conflict — the fail-safe direction, same contract as commit-reachability.py.
+    A merge limit is refused (g-353-02's merge-pick lesson): a merge's patch spans both
+    parents, so its equivalence is meaningless here."""
+    rc, parents, _ = _git(repo, "rev-list", "--parents", "-n", "1", sha)
+    if rc != 0 or len(parents.split()) != 2:
+        return False
+    rc, out, _ = _git(repo, "cherry", target_ref, sha)
+    if rc != 0:
+        return False
+    for ln in out.splitlines():
+        sign, _, listed = ln.strip().partition(" ")
+        if listed.startswith(sha):
+            return sign == "-"
+    return False
+
+
 def _land_commits(repo: str, worktree: str, target_ref: str,
                   shas: list[str]) -> tuple[str, str, str | None]:
     """Cherry-pick `shas` onto the worktree (at target tip). Returns
@@ -335,6 +359,11 @@ def _land_commits(repo: str, worktree: str, target_ref: str,
                 skipped.append(sha)
                 continue
             _git(worktree, "cherry-pick", "--abort")
+            if _patch_carried(repo, worktree, target_ref, sha):
+                # The target already carries this patch under another SHA; the conflict
+                # is drifted context, not a missing change ().
+                skipped.append(sha)
+                continue
             return (CONFLICT,
                     f"cherry-pick {sha[:10]} conflicted (rc={rc}): {err or out}",
                     None)

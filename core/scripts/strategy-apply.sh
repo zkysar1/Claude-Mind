@@ -13,8 +13,12 @@
 # body is emitted verbatim (no translation).
 #
 # Usage:
+#   strategy-apply.sh --goal <id> [--source world|agent] \
+#                     [--phase selection|generation|any] [--increment]
 #   strategy-apply.sh --goal-category <cat> --goal-keywords "kw1,kw2,..." \
 #                     [--phase selection|generation|any] [--increment]
+#   (--goal: the daemon tokenizes the goal record itself; exit 1 if unreadable)
+#   strategy-apply.sh --all [--phase selection|generation|any]   (every heuristic, whole text)
 #   strategy-apply.sh --migrate
 set -euo pipefail
 
@@ -24,13 +28,16 @@ PROJECT_ROOT="$(cd "$_RUNTIME_SELF/../.." && pwd)"
 CORE_ROOT="$PROJECT_ROOT/core"
 
 # --- Parse args -----------------------------------------------------------
-GOAL_CATEGORY=""; GOAL_KEYWORDS=""; PHASE=""; INCREMENT=0; MIGRATE=0
+GOAL_CATEGORY=""; GOAL_KEYWORDS=""; GOAL_ID=""; SOURCE=""; PHASE=""; INCREMENT=0; ALL=0; MIGRATE=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --goal-category) GOAL_CATEGORY="${2-}"; shift $(( $# >= 2 ? 2 : 1 ));;
         --goal-keywords) GOAL_KEYWORDS="${2-}"; shift $(( $# >= 2 ? 2 : 1 ));;
+        --goal)          GOAL_ID="${2-}";       shift $(( $# >= 2 ? 2 : 1 ));;
+        --source)        SOURCE="${2-}";        shift $(( $# >= 2 ? 2 : 1 ));;
         --phase)         PHASE="${2-}";         shift $(( $# >= 2 ? 2 : 1 ));;
         --increment)     INCREMENT=1; shift;;
+        --all)           ALL=1; shift;;
         --migrate)       MIGRATE=1; shift;;
         --json)          shift;;  # accepted for compat, no-op (CLI always outputs JSON)
         *) shift;;
@@ -72,12 +79,17 @@ gc = sys.argv[1]
 gk = sys.argv[2]
 ph = sys.argv[3]
 inc = sys.argv[4]
+gid = sys.argv[5]
+src = sys.argv[6]
 if gc: body['goal_category'] = gc
 if gk: body['goal_keywords'] = gk
+if gid: body['goal_id'] = gid
+if src: body['source'] = src
 if ph: body['phase'] = ph
 if inc == '1': body['increment'] = True
+if sys.argv[7] == '1': body['all'] = True
 print(json.dumps(body))
-" "$GOAL_CATEGORY" "$GOAL_KEYWORDS" "$PHASE" "$INCREMENT")"
+" "$GOAL_CATEGORY" "$GOAL_KEYWORDS" "$PHASE" "$INCREMENT" "$GOAL_ID" "$SOURCE" "$ALL")"
 
     rc=0
     rt_call POST "$ROUTE" --body-string "$BODY" || rc=$?

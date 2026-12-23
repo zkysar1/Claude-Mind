@@ -276,7 +276,7 @@ def _emit(report: dict, as_json: bool) -> None:
 
 
 def run(as_json: bool, check_runner=None, counter_store=None,
-        threshold=None) -> int:
+        threshold=None, count: bool = True) -> int:
     """Run every registered cadence gate check, report the FIRE set, and escalate
     SUSTAINED starvation (g-115-6564).
 
@@ -287,6 +287,10 @@ def run(as_json: bool, check_runner=None, counter_store=None,
                    _FileCounterStore; tests inject an in-memory store so the
                    suite never touches disk.
     threshold:     escalation trigger; defaults to _escalation_threshold().
+    count:         False for a report-only run (--no-count): the counters are
+                   read but NEVER written, so a diagnostic pass cannot advance
+                   the consecutive-FIRE counters (g-115-15339). The deferrable
+                   battery passes it via the lane's dry_args.
     """
     runner = check_runner or _run_bash
     report: dict = {"checked_at": _now_iso(), "registered": 0, "fired": [],
@@ -342,7 +346,16 @@ def run(as_json: bool, check_runner=None, counter_store=None,
             for k in [k for k in counters if k not in reg_set]:
                 del counters[k]
 
-        counters = store.modify(_mutate)
+        if count:
+            counters = store.modify(_mutate)
+        else:
+            # Report-only (--no-count, ): read the persisted counters
+            # WITHOUT mutating or writing them, so a diagnostic pass cannot advance
+            # the consecutive-FIRE counters. The file store's reader is load(); an
+            # injected test store may lack it, so fall back to an empty read rather
+            # than crashing a fail-open path.
+            read = getattr(store, "load", None)
+            counters = read() if callable(read) else {}
         oldest = _pick_oldest_starved(counters, n, registry_names)
         if oldest is not None:
             fired_by_name = {e["name"]: e for e in report["fired"]}
@@ -374,8 +387,12 @@ def run(as_json: bool, check_runner=None, counter_store=None,
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--json", action="store_true", help="emit one JSON object")
+    parser.add_argument("--no-count", action="store_true",
+                        help="report-only: do NOT advance the consecutive-FIRE "
+                             "counters (g-115-15339); the deferrable battery "
+                             "passes this in dry mode via the lane's dry_args")
     args = parser.parse_args()
-    return run(args.json)
+    return run(args.json, count=not args.no_count)
 
 
 if __name__ == "__main__":

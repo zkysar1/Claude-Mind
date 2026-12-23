@@ -62,7 +62,26 @@ You are not the parent; do only this; write only these files.
 ```
 
 and then still carries elements 1 and 2 (the primer is waived — a fork
-inherits the parent's conversation). A refusal names the missing element(s)
+inherits the parent's conversation).
+
+A **tool-restricted** brief (`subagent_type: web-fetch`, g-306-795) carries
+element 2 only. The harness gives that type no tool that can read or write
+this repo, so the role line and the primer have nothing to govern:
+
+```
+Deliverables: a summary of <URL>, returned as your final reply
+```
+
+The list is `TOOL_RESTRICTED_TYPES` in the hook, and the test for joining it
+is the tool set, never the name. A project- or user-level agent definition
+that reuses the name gets no waiver: the hook reads every file under the
+project's `.claude/agents`, the config dir's `agents` and `~/.claude/agents`,
+and a file that declares the name, a folder there reached through a link, or
+anything it cannot read means the full contract, with a line in the refusal
+that says so. It cannot see a definition that reaches the harness another way
+(a session flag, a plugin).
+
+A refusal names the missing element(s)
 and the builder command that fixes them. A genuinely unprimed throwaway
 spawn may bypass with a written justification:
 `AGENT_SPAWN_CHECK_OVERRIDE="<why>"` — logged to the gate-firings telemetry
@@ -143,7 +162,7 @@ note, its post, its report) are one source, not corroboration (guard-6737@ayoai-
 The parent makes the report checkable by briefing the durable home of every
 artifact (guard-7561@ayoai-mind) and a script for every figure (rb-12871@ayoai-mind).
 
-The primer prints the rule for both roles in three lines. Their one source is
+The primer prints the rule for both roles in four lines. Their one source is
 `SPAWN_RULE_LINES` in `core/scripts/build-agent-context.py`; this section
 quotes them verbatim, and `core/scripts/tests/test_spawn_rule_lines.py` pins
 the primer for both roles and this quote, so a reword lands in one place:
@@ -153,6 +172,7 @@ the primer for both roles and this quote, so a reword lands in one place:
 1. Your parent keeps the claim, the verification and the close: never claim, close or mark a goal complete, and never post to the board.
 2. Your report is a claim, not a write receipt: your parent re-derives what it uses from the stores before relying on it, and your own writes are one source, not corroboration (guard-7624@ayoai-mind, guard-6737@ayoai-mind).
 3. Make it checkable: name the durable home of every artifact and the command that printed every figure, and say what you did not check (guard-7561@ayoai-mind, rb-12871@ayoai-mind).
+4. Do not stop, kill or signal any process; if one looks stale, report it instead (guard-7937@ayoai-mind).
 ```
 
 **Worked example** — `msg-20261015-094548-bravo-155` (coordination board,

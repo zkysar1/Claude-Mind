@@ -168,11 +168,9 @@ After escalation completes, the retrieval manifest should include:
 - `escalation_reasons`: why each additional tier was needed
 - `sufficient`: whether the combined result was sufficient
 
-This metadata feeds into the retrieval gate (Phase 9.5b) for escalation quality checks.
-
 ## Consumers
 
 This convention is referenced by:
 - `/respond` Step 4 (Knowledge Search)
 - `/aspirations-execute` Phase 4 Step 5 (Sufficiency Evaluation)
-- `/aspirations-learning-gate` Phase 9.5b (Retrieval Gate — escalation quality check)
+- `/aspirations-learning-gate` Phase 9.5b (Retrieval Gate — retroactive retrieval)

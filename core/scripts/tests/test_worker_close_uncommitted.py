@@ -356,6 +356,40 @@ def test_worker_own_fails_open_when_no_claim_time_can_be_read(tmp_path):
     assert p.returncode == 0 and "fail-open" in _err(p), p.stderr
 
 
+def test_worker_own_checks_a_record_whose_claim_time_was_popped_by_a_terminal_write(monkeypatch,
+                                                                                     tmp_path, capsys):
+    """: the claim-clearing invariant pops `claimed_at` on a terminal-status write
+    (aspirations.py:3590 and the four aspiration_write sites), so a RETRIED close of a goal whose
+    first close attempt already landed the status write reads claimed_at=None — while `started`,
+    which survives every terminal write, still bounds this unit's window. The gate must CHECK
+    through the started fallback, not fail open; only a record with neither reads as no window."""
+    repo = _repo(tmp_path)
+    started = _iso(time.time() - 600)
+    _write(repo, "core/scripts/base.py", "x = 2\n")
+    rc, recs = _cli_with_record(monkeypatch, tmp_path, {
+        "id": "g-999-01", "source": "world", "status": "completed",
+        "started": started, "claimed_at": None,
+        "claimed_by_sid": ME, "executed_by_sid": ME,
+    }, "--goal-id", "g-999-01", "--repo-path", str(repo), "--worker-own")
+    assert rc == 3 and len(recs) == 1, recs
+    assert (recs[0]["gate_id"], recs[0]["decision"]) == (GATE_ID, "block"), recs
+    err = capsys.readouterr().err
+    assert "REFUSED" in err and "core/scripts/base.py" in err, err
+
+
+def test_worker_own_still_fails_open_when_neither_claim_time_nor_started_survives(monkeypatch,
+                                                                                    tmp_path, capsys):
+    """The fallback does not widen the fail-open: a record gone or never started (an evicted
+    record, an agent-queue goal that never claimed, rb-10907) still reads as no window."""
+    repo = _repo(tmp_path)
+    _write(repo, "core/scripts/base.py", "x = 2\n")
+    rc, recs = _cli_with_record(monkeypatch, tmp_path, {
+        "id": "g-999-01", "source": "world", "status": "pending",
+    }, "--goal-id", "g-999-01", "--repo-path", str(repo), "--worker-own")
+    assert rc == 0 and [(r["gate_id"], r["decision"]) for r in recs] == [(GATE_ID, "fail_open")], recs
+    assert "fail-open" in capsys.readouterr().err
+
+
 def test_an_override_sets_aside_the_files_it_names_and_no_others(tmp_path):
     """The  shape (2026-12-15): the text named two leftovers of earlier units, and the
     waiver also passed the files holding the unit's own fix, which were never committed."""
@@ -421,6 +455,32 @@ def test_a_check_that_could_not_run_logs_a_fail_open_firing(monkeypatch, tmp_pat
     rc, recs = _cli_in_process(monkeypatch, tmp_path, "--goal-id", "not-a-goal-id", "--repo-path",
                                str(repo), "--worker-own")
     assert rc == 0 and [(r["gate_id"], r["decision"]) for r in recs] == [(GATE_ID, "fail_open")], recs
+
+
+def _cli_with_record(monkeypatch, tmp_path, record: dict, *argv: str):
+    """main() here with claim_record() returning `record` (None when the record is gone), so the
+    claim-time read path is exercised without a live store. Returns (rc, firing rows)."""
+    import _gate_log
+    meta = tmp_path / "meta"
+    meta.mkdir()
+    monkeypatch.setenv("GATE_LOG_ALLOW_PYTEST", "1")
+    monkeypatch.setenv("MIND_AGENT", "nobody-test-agent")
+    monkeypatch.delenv("MIND_SID", raising=False)
+    monkeypatch.setattr(_gate_log, "META_DIR", meta)
+    monkeypatch.setattr(sys, "argv", ["uncommitted-work-gate.py", *argv])
+    cli = _load_cli()
+    real = cli._load_domain_suite_gate
+
+    def with_record():
+        dsg = real()
+        dsg.claim_record = lambda goal, source: record
+        return dsg
+
+    monkeypatch.setattr(cli, "_load_domain_suite_gate", with_record)
+    rc = cli.main()
+    recs = [json.loads(ln) for f in meta.glob("gate-firings*.jsonl")
+            for ln in f.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    return rc, recs
 
 
 def _cli_with_ledger(monkeypatch, ledger: Path, *argv: str, closer: str) -> int:

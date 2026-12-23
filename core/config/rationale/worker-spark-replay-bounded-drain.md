@@ -154,14 +154,48 @@ So the fix was a call-site migration plus an ordering guarantee, not new
 machinery — no new abstraction was built for this
 (`implementation-discipline.md` rule 3).
 
-## The `goal_id: null` residue
+## The `goal_id: null` residue — and the sentinel stamp (g-306-714)
 
 162 of 3,187 entries carried no goal_id and so can never appear in the drain's
-goal-id set. They are excluded from the batch deliberately: the drain then makes
-monotonic progress on what it CAN subtract, and the residue stays countable
-instead of being silently re-handled every close. Their drain site is a separate
-fix. Since g-115-10348, an entry carrying `goal` but no `goal_id` is NOT residue:
-the residue is entries carrying neither key.
+goal-id set. They were excluded from the batch deliberately: the drain then made
+monotonic progress on what it CAN subtract, and the residue stayed countable
+instead of being silently re-handled every close. Since g-115-10348, an entry
+carrying `goal` but no `goal_id` is NOT residue: the residue is entries carrying
+neither key.
+
+**The drain-site fix shipped as g-306-714 (2026-12-21, alpha).** Measured live
+at selection: 6 entries with no `goal_id` and no `goal`, aged to 206 h,
+`load_bearing: true` (so eviction-exempt and the cap cannot remove them either).
+The bounded drain subtracts by goal id inside the write lock (guard-3881), so a
+key-less entry belongs to no batch forever. The fix is a **producer-side
+sentinel stamp**, not a drain-site change: `_normalize_spark_capture_entry` in
+BOTH twins (`mind_api/src/endpoints/wm_write.py`, `core/scripts/wm.py`,
+guard-742) stamps `goal_id: "UNATTRIBUTED"` and `unattributed: true` on a
+spark_capture entry that carries no routing key, after alias resolution and
+before the observation early-return. The sentinel is an ORDINARY goal id, so the
+replay batch selects it and the drain subtracts it with **no change to the
+in-lock predicate** (guard-3881) or to `drain_goals` / `choose()`'s matcher.
+
+Three properties that keep it honest:
+
+- **Never a guess.** No g-token is ever inferred from prose. The measured residue
+  holds 2 entries with no token and 1 with three distinct tokens in its text —
+  only a constant reaches all of them. `UNATTRIBUTED_GOAL_ID` is a literal in
+  both twins, pinned by `test_live_producer_keys_are_enumerated`.
+- **Never shadows a real routing key.** The stamp runs AFTER the `goal` /
+  `source_goal` alias step, so a real value wins and the entry is NOT flagged
+  `unattributed`. Pinned by `test_stamp_never_shadows_a_real_routing_key` and
+  `test_a_keyed_entry_is_never_stamped`.
+- **Provenance survives.** `unattributed: true` records that the entry was never
+  really attributed, so a later reader can tell a sentinel-stamped entry from a
+  real goal. The consumer (`spark-capture-batch.py`) names these in its payload
+  (`unattributed: [...]`) so a survivor is never mistaken for a real goal.
+
+Legacy key-less entries (written before this stamp) stay as named survivors: they
+carry no `unattributed` flag and no `goal_id`, so `choose()` still counts them as
+`residue` and never batches them. The stamp reaches only entries written from
+2026-12-21 onward; the pre-stamp residue is drained by a separate one-shot
+backfill goal, not by this change.
 
 ## What a second box showed
 

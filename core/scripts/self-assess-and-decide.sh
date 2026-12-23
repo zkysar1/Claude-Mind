@@ -13,11 +13,13 @@
 # refine with evidence.
 #
 # CLI:
-#   bash self-assess-and-decide.sh --review-type <type>
+#   bash self-assess-and-decide.sh --review-type <type> [--target self|program]
+#   --target names the file the review weighs: the bound agent's self.md, or the
+#   world's program.md. The helper then reads that file's front-matter
+#   `last_updated` and computes the age itself (inputs.self_last_updated_days).
 #
 # STDIN (JSON, all fields 0..1 unless noted):
 #   portfolio_drift_score        — degree work has drifted from Self/Program
-#   completion_health            — average completion ratio across active aspirations
 #   self_evolution_signals_count — int — recent sq-012 / ABC-chain / pattern self-evolution signals
 #   confirming_signal_fraction   — 0..1 — fraction of the counted self-evolution
 #                                  signals that CONFIRM the current lane (team consensus
@@ -33,7 +35,11 @@
 #                                  typed. When absent the count is recovered from the
 #                                  fraction by half-up rounding, which agrees with it at
 #                                  every value a real integer ratio can produce.
-#   self_last_updated_days       — int — days since target md was last touched
+#   self_last_updated_days       — int — days since target md was last touched. With
+#                                  --target the file's own date wins; this is used only
+#                                  when the file cannot be read. With neither, the age is
+#                                  UNREAD: reported, and the stale axis is not evaluated
+#                                  (it used to read as 0, a silent "fresh").
 #   partner_alignment_score      — 0..1 — only for fresh-eyes-program; cross-agent alignment
 #   explicit_user_directive      — bool — true if user has asked about purpose/portfolio
 #   signal_actionable_score      — 0..1 — how clearly signals map to a specific edit
@@ -45,7 +51,8 @@
 #     "recommended_action": "<short string suggesting what to do next>",
 #     "review_type": "<echoed from --review-type>",
 #     "program": {"verdict": "refocus" | "look" | "hold", "why": [..], "do": "<what to do now>"},
-#     "version": "v1-2026-12-15"
+#     "inputs": {"self_last_updated_days": {"value": <int|null>, "source": "file" | "envelope" | "unread", ..}},
+#     "version": "v1-2026-12-22"
 #   }
 # "decision" is about the text the review reads. "program" is about the plan: whether something the Program depends
 # on is in trouble. It is read here, from the risk list, never taken from the envelope: a caller cannot forget it.
@@ -56,7 +63,7 @@
 # Decision rules (v0):
 #   act_now    — signal_actionable_score >= 0.7 AND
 #                  (explicit_user_directive=true OR portfolio_drift_score >= 0.6
-#                   OR self_last_updated_days >= 60)
+#                   OR self_last_updated_days >= 60, never when that age is UNREAD)
 #   act_later  — signal_actionable_score >= 0.4 OR
 #                  effective_evo_count (= self_evolution_signals_count MINUS the
 #                    confirming count — an INTEGER difference, ) >= 2 OR
@@ -71,6 +78,7 @@
 set -euo pipefail
 
 REVIEW_TYPE=""
+TARGET=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --review-type)
@@ -78,8 +86,14 @@ while [[ $# -gt 0 ]]; do
             REVIEW_TYPE="$2"
             shift $(( $# >= 2 ? 2 : 1 ))
             ;;
+        --target)
+            case "${2:-}" in
+                self|program) TARGET="$2"; shift 2 ;;
+                *) echo "self-assess-and-decide: --target must be self or program" >&2; exit 2 ;;
+            esac
+            ;;
         --help|-h)
-            sed -n '2,40p' "$0"
+            sed -n '2,45p' "$0"
             exit 0
             ;;
         *)
@@ -103,6 +117,15 @@ if [[ -f "$SCRIPT_DIR/_paths.sh" ]]; then
 fi
 PY="${PY_CMD:-python3}"
 
+# --target: the file whose age the stale axis weighs, resolved here through _paths
+# ($AGENT_DIR honours the MIND_AGENT_DIR test seam). Empty = not resolvable.
+TARGET_FILE=""
+if [[ "$TARGET" == "self" && -n "${AGENT_DIR:-}" ]]; then
+    TARGET_FILE="$AGENT_DIR/self.md"
+elif [[ "$TARGET" == "program" && -n "${WORLD_DIR:-}" ]]; then
+    TARGET_FILE="$WORLD_DIR/program.md"
+fi
+
 # Read stdin BEFORE the heredoc — otherwise the heredoc body replaces
 # Python's stdin and the piped JSON is invisible to the script.
 SIGNALS_JSON="$(cat)"
@@ -115,13 +138,15 @@ ESCALATION_ASP="$(bash "$SCRIPT_DIR/escalation-target.sh" --asp)" || ESCALATION_
 
 # Hand off to Python via env vars (rb-774-class lesson: never interpolate
 # bash variables into a python heredoc; pass via env, single-quote source).
-export SIGNALS_JSON REVIEW_TYPE ESCALATION_ASP SCRIPT_DIR
+export SIGNALS_JSON REVIEW_TYPE ESCALATION_ASP SCRIPT_DIR TARGET TARGET_FILE
 
 "$PY" - <<'PYEOF'
 import json
 import math
 import os
+import re
 import sys
+from datetime import date
 
 review_type = os.environ.get("REVIEW_TYPE", "")
 raw = os.environ.get("SIGNALS_JSON", "")
@@ -136,7 +161,7 @@ except Exception as exc:
         "rationale": f"input error: {exc}",
         "recommended_action": "fix the signals envelope and re-run",
         "review_type": review_type,
-        "version": "v1-2026-12-15",
+        "version": "v1-2026-12-22",
         "error": True,
     }
     json.dump(err, sys.stdout)
@@ -163,7 +188,6 @@ def boolean(field, default=False):
 
 actionable = num("signal_actionable_score")
 drift = num("portfolio_drift_score")
-health = num("completion_health")
 evo_count = int(num("self_evolution_signals_count"))
 # : confirming-vs-drift direction discriminator. A high count of
 # CONFIRMING self-evolution signals (team consensus the agent is on-lane) is
@@ -219,7 +243,55 @@ effective_evo_count = evo_count - confirming_count
 # with the verdict the counts produced.
 if evo_count > 0:
     confirming_fraction = confirming_count / evo_count
-stale_days = int(num("self_last_updated_days"))
+# The target's age. A missing age used to read as 0 through num()'s default: a
+# confident "fresh" that silently disabled the stale axis. Now it is the file's own
+# date (--target), else the envelope's number, else UNREAD, said in the rationale.
+def file_age(target, path):
+    """(days, last_updated, why-unread) from the target file's front matter."""
+    if not path:
+        return None, None, f"no {target} file resolved"
+    try:
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+    except (OSError, UnicodeDecodeError) as exc:
+        return None, None, f"{path} unreadable: {type(exc).__name__}"
+    front = re.match(r"---[ \t]*\r?\n(.*?)\r?\n---", text, re.S)
+    found = front and re.search(r"^last_updated:[ \t]*[\"']?([^\"'\s]+)", front.group(1), re.M)
+    if not found:
+        return None, None, f"{path} has no front-matter last_updated"
+    try:
+        day = date.fromisoformat(found.group(1)[:10])
+    except ValueError:
+        return None, found.group(1), f"{path} last_updated is not a date"
+    return (date.today() - day).days, str(day), None
+
+
+env_days, env_why = None, "no self_last_updated_days in the envelope"
+if "self_last_updated_days" in signals:
+    try:
+        env_days = int(float(signals["self_last_updated_days"]))
+    except (TypeError, ValueError, OverflowError):
+        env_why = f"envelope self_last_updated_days {signals['self_last_updated_days']!r} is not a number"
+target = os.environ.get("TARGET", "")
+age, age_note = {"value": env_days, "source": "envelope"}, ""
+if target:
+    file_days, last_updated, file_why = file_age(target, os.environ.get("TARGET_FILE", ""))
+    age.update(target=target, last_updated=last_updated)
+    if file_days is not None:
+        age.update(value=file_days, source="file")
+        if env_days is not None and env_days != file_days:
+            age["envelope_value"] = env_days
+            age_note = f"; envelope said {env_days}d, {target} file says {file_days}d (file used)"
+    elif env_days is not None:
+        age["file_unread"] = file_why
+        age_note = f"; target age from the envelope ({file_why})"
+    else:
+        env_why = file_why + "; " + env_why
+if age["value"] is None:
+    age.update(source="unread", why=env_why if target else env_why + ", and no --target")
+    age_note = f"; target age UNREAD ({age['why']}): stale axis not evaluated"
+stale_days = age["value"]
+stale = stale_days is not None and stale_days >= 60
 user_says = boolean("explicit_user_directive")
 partner_align = num("partner_alignment_score", default=1.0)
 
@@ -227,7 +299,7 @@ partner_align = num("partner_alignment_score", default=1.0)
 if actionable >= 0.7 and (
     user_says
     or drift >= 0.6
-    or stale_days >= 60
+    or stale
 ):
     decision = "act_now"
     triggers = []
@@ -235,11 +307,12 @@ if actionable >= 0.7 and (
         triggers.append("explicit user directive")
     if drift >= 0.6:
         triggers.append(f"portfolio drift {drift:.2f}")
-    if stale_days >= 60:
+    if stale:
         triggers.append(f"target stale {stale_days}d")
     rationale = (
         f"actionable={actionable:.2f}, "
         + "+".join(triggers)
+        + age_note
     )
     recommended = "apply the edit inline via Edit tool; finalize via evolution-complete.sh"
 # act_later — meaningful signal but not strong enough to auto-edit
@@ -264,7 +337,7 @@ elif (
         triggers.append(f"drift={drift:.2f}")
     if review_type == "fresh-eyes-program" and partner_align <= 0.4:
         triggers.append(f"partner_align={partner_align:.2f}")
-    rationale = "weak-but-present signal: " + ", ".join(triggers)
+    rationale = "weak-but-present signal: " + ", ".join(triggers) + age_note
     recommended = (
         "file an Idea goal under "
         + os.environ.get("ESCALATION_ASP", "asp-115")
@@ -278,7 +351,8 @@ else:
         f"evo={evo_count}"
         + (f" net={effective_evo_count}@{confirming_fraction:.0%}conf"
            if confirming_fraction > 0 else "")
-        + f", stale={stale_days}d)"
+        + (f", stale={stale_days}d)" if stale_days is not None else ", stale=UNREAD)")
+        + age_note
     )
     recommended = "silent no-op; cadence will re-fire at next interval"
 
@@ -312,7 +386,8 @@ out = {
     "recommended_action": recommended,
     "review_type": review_type,
     "program": {"verdict": verdict, "why": why, "do": DO[verdict]},
-    "version": "v1-2026-12-15",
+    "inputs": {"self_last_updated_days": age},
+    "version": "v1-2026-12-22",
 }
 json.dump(out, sys.stdout)
 sys.stdout.write("\n")

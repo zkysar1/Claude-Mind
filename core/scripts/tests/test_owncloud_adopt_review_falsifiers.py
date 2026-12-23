@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
 import owncloud_sync as ocs  # noqa: E402
 from test_owncloud_sync import _new_stats  # noqa: E402,F401
 from test_owncloud_version_identity_adopt import (  # noqa: E402,F401

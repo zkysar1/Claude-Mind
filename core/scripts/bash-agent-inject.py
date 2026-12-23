@@ -214,7 +214,9 @@ def _last_resolved_agent(sid: str, project_root: Path) -> str:
     agent for its session lifetime, so reusing the last-known name routes the
     call to the CORRECT agent rather than fail-open to the first agent. The
     name is strictly validated before any caller injects it into a shell
-    export clause (defense vs a tampered memo). Fail-open '' on any error.
+    export clause (defense vs a tampered memo), and must name an agent with a
+    local-paths.conf: the resolver binds no other, so a name without one is a
+    torn or stale memo (g-378-18880). Fail-open '' on any error.
     """
     try:
         if not sid or any(c in sid for c in ("/", "\\", "\n", "\r", " ")) or ".." in sid:
@@ -223,7 +225,9 @@ def _last_resolved_agent(sid: str, project_root: Path) -> str:
         if not p.exists():
             return ""
         name = p.read_text(encoding="utf-8").strip()
-        return name if re.fullmatch(r"[A-Za-z0-9._-]+", name or "") else ""
+        if not re.fullmatch(r"[A-Za-z0-9._-]+", name or ""):
+            return ""
+        return name if (_agent_dir(project_root, name) / "local-paths.conf").is_file() else ""
     except Exception:
         return ""
 

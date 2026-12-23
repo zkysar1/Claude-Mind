@@ -86,6 +86,7 @@ from _dependency_graph import (  # noqa: E402
     find_cycles,
 )
 import _rt  # noqa: E402  canonical Python -> daemon client
+import _lane_routing as _lr  # noqa: E402  shared breadcrumb + cooldown (item 329)
 
 SOURCES = ("world", "agent")
 
@@ -254,6 +255,16 @@ def _build_edge_kinds(blocked_edges, precon_edges):
     return kinds
 
 
+def _describe(hit, lane):
+    if hit.get("ring"):
+        what = "is in dependency cycle %s -> %s" % (" -> ".join(hit["ring"]), hit["ring"][0])
+    else:
+        what = "depends on %s, absent from live AND archived queues" % hit.get("missing_target")
+    return ("Dependency-cycle sweep (0.5b.16): [%s] %s — routing to lane %s. Resolve "
+            "by reading the goals, not by breaking the cheapest edge. Detective-only: "
+            "no goal was mutated. %s" % (hit.get("goal_id"), what, lane, hit.get("title") or ""))
+
+
 def main():
     ap = argparse.ArgumentParser(
         description="Detect dependency cycles in the dependency graph "
@@ -264,6 +275,7 @@ def main():
                     help="exit 1 when any cycle is found (for gates/CI); "
                          "default exits 0 so a precheck sweep never blocks "
                          "the loop on a detection")
+    _lr.add_arguments(ap)
     args = ap.parse_args()
 
     goal_index = {}
@@ -312,6 +324,8 @@ def main():
                 "source": (goal_index.get(gid) or {}).get("_source"),
                 "title": ((goal_index.get(gid) or {}).get("title") or "")[:90],
                 "blocked_by": (goal_index.get(gid) or {}).get("blocked_by"),
+                "intended_agent": (goal_index.get(gid) or {}).get("intended_agent"),
+                "claimed_by": (goal_index.get(gid) or {}).get("claimed_by"),
             } for gid in cyc],
             "edges": cycle_edges,
         })
@@ -332,6 +346,21 @@ def main():
         "verdict": ("cycles-detected" if cycles else
                     "clean" if goal_index else "skipped-empty-population"),
     }
+
+    if args.post_routing:
+        # One breadcrumb per goal another agent owns, never an edge edit: which
+        # edge is wrong is a judgment about intent (guard-1007 family).
+        hits = [{**g, "ring": [x["goal_id"] for x in d["goals"]]}
+                for d in detail for g in d["goals"]]
+        hits += [{"goal_id": d["goal_id"], "missing_target": d["missing_target"],
+                  "intended_agent": (goal_index.get(d["goal_id"]) or {}).get("intended_agent"),
+                  "claimed_by": (goal_index.get(d["goal_id"]) or {}).get("claimed_by")}
+                 for d in payload["dangling_edges"]]
+        payload.update(_lr.route_hits(
+            hits, lane="dependency-cycle", owner_of=_lr.owner_of_goal,
+            describe=_describe, cooldown_hours=args.cooldown_hours, post=True,
+            board_log_path=args.board_routing_log, no_board=args.no_board,
+            who="dependency-cycle-check"))
 
     if args.output == "json":
         print(json.dumps(payload, indent=2))
@@ -363,6 +392,8 @@ def main():
             print(f"  DANGLING ({d.get('kind', 'blocked_by')}): "
                   f"{d['goal_id']} -> {d['missing_target']} "
                   f"(absent from live AND archived queues)")
+        if args.post_routing:
+            print(f"  {_lr.summary(payload)}")
 
     return 1 if (cycles and args.exit_on_cycles) else 0
 

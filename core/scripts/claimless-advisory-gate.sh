@@ -3,7 +3,7 @@
 # Entry sentinel for hook-fire-audit () — FIRST executable line,
 # bash-builtin only, fail-open. mtime of core/logs/hook-fires/claimless-advisory-gate
 # = last fire of this hook.
-{ _HF_DIR="${BASH_SOURCE[0]%/*}/../.." ; mkdir -p "$_HF_DIR/core/logs/hook-fires" 2>/dev/null && : > "$_HF_DIR/core/logs/hook-fires/claimless-advisory-gate" 2>/dev/null ; unset _HF_DIR ; } 2>/dev/null || true
+{ _HF_DIR="${BASH_SOURCE[0]%/*}/../.." ; [[ -n ${PYTEST_CURRENT_TEST-} ]] || { mkdir -p "$_HF_DIR/core/logs/hook-fires" 2>/dev/null && : > "$_HF_DIR/core/logs/hook-fires/claimless-advisory-gate" 2>/dev/null ; } ; unset _HF_DIR ; } 2>/dev/null || true
 
 # PreToolUse[Bash|Read|Grep|task|Task|Agent] ADVISORY (): a worker Body that has held no unit for a
 # while after its own close or release is pointed at worker-loop Phase 1. The decision, the measured class and
@@ -57,5 +57,7 @@ _CAG_DIR="$PROJECT_ROOT/${_CAG_DIR#"$_HOOK_DIR/../../"}"
 
 # The gate's own stderr goes to a breakage log rather than /dev/null (as in parked-body-gate.sh): a module-load
 # failure would otherwise fail open silently. A non-empty core/logs/hook-fires/claimless-advisory-gate.err marks it.
-CLAIMLESS_SESSION_DIR="$_CAG_DIR" python3 "$SCRIPT_PATH" <<<"$_CAG_PAYLOAD" 2>>"$_HOOK_DIR/../logs/hook-fires/claimless-advisory-gate.err"
+_HF_ERR="$_HOOK_DIR/../logs/hook-fires/claimless-advisory-gate.err"
+[[ -z ${PYTEST_CURRENT_TEST-} ]] || _HF_ERR=/dev/null  # a test run is not a fire: no breakage log ()
+CLAIMLESS_SESSION_DIR="$_CAG_DIR" python3 "$SCRIPT_PATH" <<<"$_CAG_PAYLOAD" 2>>"$_HF_ERR"
 exit 0

@@ -24,6 +24,13 @@ Scenarios:
  18. origin/main already merged → exit 0, carrier pushed (no "nothing to commit" failure)
  19. The slot moves again during the fold → exit 1 naming the next step; the next start lands it
  20. A fold that would drop append-only ledger rows → exit 1 before anything is merged
+ 21. A dirty-tree overlap on a shared store with a merge driver wired → names ONLY the blocking path, prints a
+     pathspec-limited commit in the git-drift probe's self-heal subject; following it lets start go through (g-115-14936)
+ 22. The same overlap on an UNTRACKED store file origin also added: committed when a driver is wired, escalated when none is
+ 23. A custom driver counts as wired only when both legs (attribute and .git/config) are present
+ 24. A non-store overlap routes to clear-leftovers, never to the store commit
+ 25. A dirty experiential index origin/main also rewrote (g-378-19573): the printed commit lets start finish with the
+     newer copy; without the route start offers only the escalation
 
 Guards exercised:
   - guard-1023: merge, never rebase (verified: no 'rebase' in any test stdout/stderr)
@@ -32,6 +39,7 @@ Guards exercised:
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -46,6 +54,7 @@ for _p in (str(CORE_SCRIPTS), str(SCRIPT_DIR)):
         sys.path.insert(0, _p)
 
 from _bash_helpers import BASH  # noqa: E402
+from git_attributes_block import release_lines  # noqa: E402
 
 OWN_MERGE_SH = CORE_SCRIPTS / "worker-own-merge.sh"
 
@@ -377,6 +386,178 @@ def test_dirty_tree_overlap_names_the_blocking_files_and_the_remedy(tmp_path):
 
 
 # --------------------------------------------------------------------------- #
+# 3c. Dirty-tree overlap: the remedy by path class ()
+# --------------------------------------------------------------------------- #
+def _self_heal_subject_grep() -> str:
+    """The git-drift probe's non-work subject grep (a git BASIC regex), read from its one definition."""
+    src = (CORE_SCRIPTS / "agent-watchdog.py").read_text(encoding="utf-8")
+    m = re.search(r'^_SELF_HEAL_SUBJECT_GREP = r"([^"\n]+)"', src, re.M)
+    assert m, "the git-drift probe's self-heal subject grep moved: update this reader"
+    return m.group(1)
+
+
+# The store commit start prints. The other remedy's `git add -- <path> && git commit -m '<message>'` line never opens its
+# subject with chore(, so this does not match it.
+_SELF_HEAL_COMMIT = re.compile(
+    r"git add -- (?P<add>\S.*?) && git commit -m '(?P<msg>chore\([^']*)' -- (?P<spec>\S.*?)\s*$", re.M)
+
+
+def _follow_printed_commit(worker: Path, stderr: str):
+    """Run the store commit exactly as start printed it. Returns its subject."""
+    m = _SELF_HEAL_COMMIT.search(stderr)
+    assert m, f"start printed no store commit:\n{stderr}"
+    assert m.group("add") == m.group("spec"), "the add and the commit pathspec must name the same paths"
+    done = subprocess.run([BASH, "-c", m.group(0)], cwd=worker, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    return m.group("msg")
+
+
+def _store_ledger_overlap(tmp_path, attributes):
+    """An own ledger that is tracked and dirty on a file origin/main also changed, plus a partner ledger that is
+    dirty but untouched upstream. attributes: the .gitattributes text that routes the ledgers, or None."""
+    origin, worker = _setup_repos(tmp_path)
+    if attributes is not None:
+        _commit_file(worker, ".gitattributes", attributes, "worker: merge attributes")
+    _commit_file(worker, "agents/test-agent/aspirations.jsonl", '{"id":"g-1"}\n', "worker: own ledger")
+    _commit_file(worker, "agents/partner/aspirations.jsonl", '{"id":"p-1"}\n', "worker: partner ledger")
+    _must(worker, "push", "-q", "origin", "main")
+    _advance_main_on_origin(origin, tmp_path, "agents/test-agent/aspirations.jsonl",
+                            '{"id":"g-1"}\n{"id":"g-up"}\n', "main: own ledger row")
+    (worker / "agents/test-agent/aspirations.jsonl").write_text('{"id":"g-1"}\n{"id":"g-local"}\n', encoding="utf-8", newline="\n")
+    (worker / "agents/partner/aspirations.jsonl").write_text('{"id":"p-1"}\n{"id":"p-local"}\n', encoding="utf-8", newline="\n")
+    return origin, worker
+
+
+def _untracked_store_clash(tmp_path, attributes):
+    """origin/main adds a store file this checkout also holds, untracked: git's 'untracked working tree files would be
+    overwritten' class. attributes: the .gitattributes text, or None."""
+    origin, worker = _setup_repos(tmp_path)
+    if attributes is not None:
+        _commit_file(worker, ".gitattributes", attributes, "worker: merge attributes")
+        _must(worker, "push", "-q", "origin", "main")
+    _advance_main_on_origin(origin, tmp_path, "agents/test-agent/health/2026-12-01.jsonl", '{"row":"up"}\n', "main: health row")
+    p = worker / "agents/test-agent/health/2026-12-01.jsonl"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text('{"row":"local"}\n', encoding="utf-8", newline="\n")
+    return origin, worker
+
+
+def test_dirty_overlap_names_only_the_blocking_store_path_and_following_the_remedy_lets_start_go_through(tmp_path):
+    origin, worker = _store_ledger_overlap(tmp_path, "agents/*/aspirations.jsonl merge=union\n")
+    r = _run_own_merge(worker, "start")
+    assert r.returncode == 1, f"expected REFUSED (rc=1), got rc={r.returncode}\nstderr: {r.stderr}"
+    assert "dirty-tree overlap" in r.stderr, r.stderr
+    assert "agents/test-agent/aspirations.jsonl" in r.stderr, r.stderr
+    # The named refusal takes the generic arm's place (outcome 1 of : "instead of the generic arm").
+    assert "no unmerged paths reported" not in r.stderr, r.stderr
+    # A store path is offered the commit and never the clear route: clear-leftovers refuses agents/**, and a clear drops a
+    # partner's state. The refusal ends on the step that follows the remedy.
+    assert "clear-leftovers" not in r.stderr, r.stderr
+    assert "Then run start again" in r.stderr, r.stderr
+    # The partner's ledger is dirty too, but the merge does not touch it: it is no part of the blocking set or the remedy.
+    assert "agents/partner/aspirations.jsonl" not in r.stderr, r.stderr
+    assert not (_gitdir(worker) / "MERGE_HEAD").exists()
+
+    subject = _follow_printed_commit(worker, r.stderr)
+    # The commit holds the one blocking path and nothing else; the partner's edit is still uncommitted.
+    shown = [ln for ln in _must(worker, "show", "--name-only", "--format=%s", "HEAD").splitlines() if ln]
+    assert shown == [subject, "agents/test-agent/aspirations.jsonl"], shown
+    assert "agents/partner/aspirations.jsonl" in _must(worker, "status", "--porcelain")
+    # The printed subject is one the git-drift probe counts as no work.
+    counted = _must(worker, "log", "--format=%s", f"--grep={_self_heal_subject_grep()}", "-n", "5").splitlines()
+    assert subject in counted, (subject, counted)
+
+    r2 = _run_own_merge(worker, "start")
+    assert r2.returncode == 0 and "OWN-MERGE CLEAN" in r2.stderr, r2.stderr
+    rows = (worker / "agents/test-agent/aspirations.jsonl").read_text(encoding="utf-8")
+    assert '"g-local"' in rows and '"g-up"' in rows, rows
+    assert '"p-local"' in (worker / "agents/partner/aspirations.jsonl").read_text(encoding="utf-8")
+
+
+def test_untracked_store_file_origin_also_added_is_committed_when_a_driver_is_wired(tmp_path):
+    origin, worker = _untracked_store_clash(tmp_path, "agents/*/health/*.jsonl merge=union\n")
+    r = _run_own_merge(worker, "start")
+    assert r.returncode == 1, f"expected REFUSED (rc=1), got rc={r.returncode}\nstderr: {r.stderr}"
+    assert "agents/test-agent/health/2026-12-01.jsonl" in r.stderr, r.stderr
+    _follow_printed_commit(worker, r.stderr)
+    r2 = _run_own_merge(worker, "start")
+    assert r2.returncode == 0 and "OWN-MERGE CLEAN" in r2.stderr, r2.stderr
+    rows = (worker / "agents/test-agent/health/2026-12-01.jsonl").read_text(encoding="utf-8")
+    assert '"local"' in rows and '"up"' in rows, rows
+
+
+def test_untracked_store_file_origin_also_added_is_escalated_when_no_driver_is_wired(tmp_path):
+    origin, worker = _untracked_store_clash(tmp_path, None)
+    r = _run_own_merge(worker, "start")
+    assert r.returncode == 1, f"expected REFUSED (rc=1), got rc={r.returncode}\nstderr: {r.stderr}"
+    assert "agents/test-agent/health/2026-12-01.jsonl" in r.stderr, r.stderr
+    assert "NO merge driver wired" in r.stderr and "merge-wedge" in r.stderr, r.stderr
+    # Neither a commit (it would meet an add/add start refuses on a store) nor a clear (it drops a partner's state).
+    assert _SELF_HEAL_COMMIT.search(r.stderr) is None, r.stderr
+    assert "clear-leftovers" not in r.stderr, r.stderr
+    assert (worker / "agents/test-agent/health/2026-12-01.jsonl").read_text(encoding="utf-8") == '{"row":"local"}\n'
+
+
+@pytest.mark.parametrize("driver_in_config", [False, True])
+def test_a_custom_merge_driver_counts_as_wired_only_when_both_legs_are_present(tmp_path, driver_in_config):
+    origin, worker = _store_ledger_overlap(tmp_path, "agents/*/aspirations.jsonl merge=ayoai-ledger\n")
+    if driver_in_config:
+        _must(worker, "config", "merge.ayoai-ledger.driver", "true")
+    r = _run_own_merge(worker, "start")
+    assert r.returncode == 1, f"expected REFUSED (rc=1), got rc={r.returncode}\nstderr: {r.stderr}"
+    assert (_SELF_HEAL_COMMIT.search(r.stderr) is not None) == driver_in_config, r.stderr
+    assert ("NO merge driver wired" in r.stderr) == (not driver_in_config), r.stderr
+
+
+@pytest.mark.parametrize("routed", [True, False])
+def test_a_dirty_experiential_index_main_also_rewrote_no_longer_stops_the_worker(tmp_path, routed):
+    """, the shape that left one box 564 commits behind: its experiential index is dirty and origin/main holds
+    another rewrite of it. On the release's own routes and the real driver, the commit start prints lets the next start
+    finish with the newer copy, whole. Unrouted (the control), start has nothing to offer but the escalation."""
+    def index(total, correct):
+        return (f'last_updated: "2026-12-21"\nsummary:\n  total_resolved: {total}\n  total_correct: {correct}\n')
+
+    rel = "agents/test-agent/experiential-index.yaml"
+    route = "agents/*/experiential-index.yaml merge=ayoai-ledger"
+    lines = release_lines(PROJECT_ROOT)
+    assert route in lines, "the release no longer routes the experiential index"
+    if not routed:
+        lines = [ln for ln in lines if ln != route]
+    origin, worker = _setup_repos(tmp_path)
+    driver = (CORE_SCRIPTS / "git-merge-ayoai-ledger.sh").as_posix()
+    _must(worker, "config", "merge.ayoai-ledger.driver", f"bash {driver} %O %A %B %P")
+    _commit_file(worker, ".gitattributes", "\n".join(lines) + "\n", "worker: the release's merge attributes")
+    _commit_file(worker, rel, index(1790, 1080), "worker: experiential index")
+    _must(worker, "push", "-q", "origin", "main")
+    _advance_main_on_origin(origin, tmp_path, rel, index(1807, 1092), "main: another box's rewrite")
+    newer = index(1808, 1087)
+    (worker / rel).write_text(newer, encoding="utf-8", newline="\n")
+
+    r = _run_own_merge(worker, "start")
+    assert r.returncode == 1 and "dirty-tree overlap" in r.stderr and rel in r.stderr, r.stderr
+    if not routed:
+        assert _SELF_HEAL_COMMIT.search(r.stderr) is None and "NO merge driver wired" in r.stderr, r.stderr
+        return
+    _follow_printed_commit(worker, r.stderr)
+    r2 = _run_own_merge(worker, "start")
+    assert r2.returncode == 0 and "OWN-MERGE CLEAN" in r2.stderr, r2.stderr
+    assert _is_ancestor(worker, _origin_main_sha(origin), "HEAD"), "origin/main was not merged"
+    assert (worker / rel).read_text(encoding="utf-8") == newer
+
+
+def test_overlap_on_a_non_store_path_routes_to_clear_leftovers_not_to_the_store_commit(tmp_path):
+    origin, worker = _setup_repos(tmp_path)
+    _advance_main_on_origin(origin, tmp_path, "core/scripts/new_tool.py", "landed\n", "main: add new_tool")
+    (worker / "core/scripts").mkdir(parents=True, exist_ok=True)
+    (worker / "core/scripts/new_tool.py").write_text("local draft\n", encoding="utf-8", newline="\n")
+    r = _run_own_merge(worker, "start")
+    assert r.returncode == 1, f"expected REFUSED (rc=1), got rc={r.returncode}\nstderr: {r.stderr}"
+    assert "clear-leftovers core/scripts/new_tool.py" in r.stderr, r.stderr
+    assert _SELF_HEAL_COMMIT.search(r.stderr) is None, r.stderr
+    assert (worker / "core/scripts/new_tool.py").read_text(encoding="utf-8") == "local draft\n"
+
+
+# --------------------------------------------------------------------------- #
 # 4. Abort cancels an in-progress merge
 # --------------------------------------------------------------------------- #
 def test_abort_cancels_merge(tmp_path):
@@ -657,6 +838,10 @@ def test_continue_commits_when_scoped_tests_inconclusive(tmp_path):
     script_copy = scripts / "worker-own-merge.sh"
     script_copy.write_text(OWN_MERGE_SH.read_text(encoding="utf-8"),
                            encoding="utf-8", newline="\n")
+    # Copy the shared lib the script sources ( extraction).
+    (scripts / "_git_untrack.sh").write_text(
+        (CORE_SCRIPTS / "_git_untrack.sh").read_text(encoding="utf-8"),
+        encoding="utf-8", newline="\n")
     stub = scripts / "run-scoped-suite.sh"
     stub.write_text(
         "#!/usr/bin/env bash\n"
@@ -988,6 +1173,8 @@ def test_fold_that_would_drop_ledger_rows_is_refused_before_merging(tmp_path):
     sdir = tmp_path / "scripts-with-stand-in"
     sdir.mkdir()
     shutil.copy(OWN_MERGE_SH, sdir / "worker-own-merge.sh")
+    # Copy the shared lib the script sources ( extraction).
+    shutil.copy(CORE_SCRIPTS / "_git_untrack.sh", sdir / "_git_untrack.sh")
     (sdir / "row-loss-guard.py").write_text(
         "import sys\nprint('agents/test-agent/journal.jsonl: 3 row(s) would be dropped')\nsys.exit(3)\n",
         encoding="utf-8", newline="\n")
@@ -1000,3 +1187,120 @@ def test_fold_that_would_drop_ledger_rows_is_refused_before_merging(tmp_path):
     assert "OWN-MERGE FOLDED" not in r.stderr
     assert not (_gitdir(worker) / "MERGE_HEAD").exists()
     assert _tip(worker) == head_before and _carrier_sha(origin) == foreign
+
+
+# --------------------------------------------------------------------------- #
+# : untrack-ahead before merge + post-merge agents/-ignore assert
+# --------------------------------------------------------------------------- #
+def test_untrack_ahead_prevents_modify_delete_conflict_in_own_merge(tmp_path):
+    """ outcome 1+2: worker-own-merge.sh calls untrack-ahead BEFORE
+    merging, so when origin/main deletes and ignores a path the worker still
+    tracks (the modify/delete wedge shape, g-306-536), the merge does not
+    conflict. The path is kept on disk, untracked and ignored.
+
+    Mutation-proven: without the untrack-ahead call, this test FAILS with a
+    modify/delete conflict (the merge aborts, rc=1, MERGE CONFLICT in stderr).
+    With the call, the merge lands clean (rc=0, OWN-MERGE CLEAN)."""
+    import hashlib
+    origin, worker = _setup_repos(tmp_path)
+
+    # Worker tracks a spool file on main (so origin/main has it) and pushes.
+    spool_rel = "agents/test-agent/stats.spool"
+    _commit_file(worker, spool_rel, "s1\n", "worker: initial spool")
+    _must(worker, "push", "-q", "origin", "main")
+    _push_carrier(worker, origin)
+
+    # Origin untracks the spool AND ignores it (the  shape: git rm +
+    # .gitignore line in one change). A fresh clone advances main.
+    _advance_main_on_origin(origin, tmp_path, ".gitignore", "**/stats.spool\n", "upstream: add ignore rule")
+    import tempfile
+    scratch = Path(tempfile.mkdtemp(prefix="upstream-untrack-", dir=tmp_path))
+    subprocess.run(
+        ["git", "clone", "-q", str(origin), str(scratch)],
+        capture_output=True, text=True, check=True,
+    )
+    _must(scratch, "config", "user.name", "upstream")
+    _must(scratch, "config", "user.email", "upstream@test.local")
+    _must(scratch, "rm", "-q", "--", spool_rel)
+    _must(scratch, "commit", "-q", "-m", "upstream: untrack the spool")
+    _must(scratch, "push", "-q", "origin", "main")
+
+    # Worker writes new content to the spool (the dirty-side shape: the worker
+    # committed churn after the merge base, so the merge would hit modify/delete).
+    _commit_file(worker, spool_rel, "s1\ns2-local\n", "worker: spool churn")
+
+    # Record the worker's spool md5 BEFORE the merge (the file must survive on disk).
+    spool_path = worker / spool_rel
+    md5_before = hashlib.md5(spool_path.read_bytes()).hexdigest()
+
+    # Run own-merge start. Pre-fix: modify/delete conflict, rc=1, MERGE CONFLICT.
+    # Post-fix: untrack-ahead untracks the spool, merge lands clean, rc=0.
+    r = _run_own_merge(worker, "start")
+    assert r.returncode == 0, f"expected clean merge (rc=0), got rc={r.returncode}\nstderr: {r.stderr}"
+    assert "OWN-MERGE CLEAN" in r.stderr, r.stderr
+    assert "MERGE CONFLICT" not in r.stderr, r.stderr
+
+    # The spool file survives on disk with its content unchanged (untracked + ignored).
+    assert spool_path.exists(), "spool file was removed from disk"
+    md5_after = hashlib.md5(spool_path.read_bytes()).hexdigest()
+    assert md5_after == md5_before, f"spool content changed: {md5_before} -> {md5_after}"
+
+    # The spool is now untracked (not in ls-files) and ignored (check-ignore matches).
+    assert _git(worker, "ls-files", "--error-unmatch", "--", spool_rel).returncode != 0, \
+        "spool is still tracked"
+    assert _git(worker, "check-ignore", "-q", "--", spool_rel).returncode == 0, \
+        "spool is not ignored"
+
+    # The post-merge assert ran and found no tracked paths covered by agents/ ignore rules.
+    # (The assert is non-blocking, so its absence does not fail the test; this just
+    # confirms it ran by checking that no WARNING line appeared.)
+    assert "post-merge assert found tracked paths" not in r.stderr, \
+        "post-merge assert found a violation"
+
+
+def test_untrack_ahead_keeps_clean_copy_on_disk_in_own_merge(tmp_path):
+    """ outcome 3 (the clean-side shape): the worker never touched the
+    spool since the merge base, so the merge is a plain fast-forward. Pre-fix,
+    the merge would DELETE the file from disk before it drained (the rb-12266
+    shape). Post-fix, untrack-ahead keeps it on disk, untracked and ignored."""
+    origin, worker = _setup_repos(tmp_path)
+
+    # Worker tracks a spool file and pushes its carrier.
+    spool_rel = "agents/test-agent/stats.spool"
+    _commit_file(worker, spool_rel, "undrained-line\n", "worker: initial spool")
+    _must(worker, "push", "-q", "origin", "main")
+    _push_carrier(worker, origin)
+
+    # Origin untracks the spool AND ignores it.
+    import tempfile
+    scratch = Path(tempfile.mkdtemp(prefix="upstream-untrack-", dir=tmp_path))
+    subprocess.run(
+        ["git", "clone", "-q", str(origin), str(scratch)],
+        capture_output=True, text=True, check=True,
+    )
+    _must(scratch, "config", "user.name", "upstream")
+    _must(scratch, "config", "user.email", "upstream@test.local")
+    _must(scratch, "rm", "-q", "--", spool_rel)
+    (scratch / ".gitignore").write_text("**/stats.spool\n", encoding="utf-8", newline="\n")
+    _must(scratch, "add", ".gitignore")
+    _must(scratch, "commit", "-q", "-m", "upstream: untrack the spool")
+    _must(scratch, "push", "-q", "origin", "main")
+
+    # Worker does NOT touch the spool (the clean-side shape).
+    # Run own-merge start. Pre-fix: fast-forward DELETES the spool from disk.
+    # Post-fix: untrack-ahead keeps it on disk, untracked and ignored.
+    r = _run_own_merge(worker, "start")
+    assert r.returncode == 0, f"expected clean merge (rc=0), got rc={r.returncode}\nstderr: {r.stderr}"
+    assert "OWN-MERGE CLEAN" in r.stderr, r.stderr
+
+    # The spool file survives on disk with its content unchanged.
+    spool_path = worker / spool_rel
+    assert spool_path.exists(), "spool file was removed from disk"
+    assert spool_path.read_text(encoding="utf-8") == "undrained-line\n", \
+        "spool content changed"
+
+    # The spool is now untracked and ignored.
+    assert _git(worker, "ls-files", "--error-unmatch", "--", spool_rel).returncode != 0, \
+        "spool is still tracked"
+    assert _git(worker, "check-ignore", "-q", "--", spool_rel).returncode == 0, \
+        "spool is not ignored"

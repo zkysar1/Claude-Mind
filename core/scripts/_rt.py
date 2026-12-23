@@ -361,13 +361,21 @@ def store_increment(store, rec_id, field, expect_key=None):
     return json.loads(rt_call("POST", "/v1/store/increment", query=query))
 
 
-def store_set_field(store, rec_id, field, value):
+def store_set_field(store, rec_id, field, value, expect_key=None):
     """POST /v1/store/set-field. Contract copied verbatim from
     reasoning-bank-update-field.sh / guardrails-update-field.sh
-    (store=<key>&id=<id>&field=<field>&value=<value>). Returns the parsed
-    daemon response."""
+    (store=<key>&id=<id>&field=<field>&value=<value>[&expect_key=<16 hex>]). Returns the
+    parsed daemon response.
+
+    expect_key (g-306-784) is the content key of the record the caller means, for an id that a
+    cross-box merge re-identified another record off (daemon: g-115-11557). Leave it None unless
+    the daemon refused the plain call as displaced_id_unasserted. A caller that sends one must
+    require the answer's precondition echo, because a daemon that predates the parameter ignores
+    it and answers 200 (guard-5505)."""
     query = "store=%s&id=%s&field=%s&value=%s" % (
         _q(store), _q(rec_id), _q(field), _q(value))
+    if expect_key is not None:
+        query += "&expect_key=%s" % _q(expect_key)
     return json.loads(rt_call("POST", "/v1/store/set-field", query=query))
 
 

@@ -36,6 +36,19 @@ Usage:
   ... --agent <name>   override self (default $MIND_AGENT)
   ... --stdin          read the --unreflected array from stdin instead of
                        shelling out to pipeline-read.sh
+  ... --worklist       review-hypotheses Mode 2's work list (below)
+
+--worklist IS MODE 2's STEP 1 AND 1.6 BOOKKEEPING (LLM-reduction item 351).
+Mode 2 read the whole --unreflected queue into context (384 records at the
+_reflectable measurement, ~6 of them reflectable), sorted it by surprise, picked
+out horizon == "micro" by hand and then ran this script, which reads the same
+queue again. The list prints only what the model acts on: `actionable` (mine,
+unowned and reclaimable, by surprise descending with no surprise last; `path` is
+`micro-direct` for a micro record, which /reflect --on-hypothesis aborts on, else
+`reflect`), `held` (id, owner and the liveness verdict that held it, so each
+abstention is reported with its evidence) and `reclaim_line` (the board text
+announcing a reclaim, or null). A failed read prints the same degraded object
+as the JSON mode.
 """
 from __future__ import annotations
 
@@ -94,6 +107,58 @@ def _liveness(owners, self_agent):
     return out
 
 
+def _surprise_key(entry):
+    s = entry.get("surprise")
+    if isinstance(s, (int, float)) and not isinstance(s, bool):
+        return (0, -s)
+    return (1, 0)
+
+
+def build_worklist(records, split, liveness):
+    """Mode 2's work list from a split_by_owner result. Pure: liveness and
+    the buckets are passed in, so it is testable without a fleet."""
+    bucket_of = {}
+    for b in ("mine", "unowned", "reclaimable", "held"):
+        for rid in split.get(b, []):
+            bucket_of.setdefault(rid, b)
+    actionable, held, reclaimed, seen = [], [], [], set()
+    for r in records if isinstance(records, list) else []:
+        if not R.is_reflectable(r):
+            continue
+        rid = r.get("id")
+        b = bucket_of.get(rid)
+        if b is None or rid in seen:
+            continue
+        seen.add(rid)
+        owner = str(r.get("resolved_by") or "").strip()
+        if b == "held":
+            held.append({"id": rid, "resolved_by": owner,
+                         "liveness": (liveness or {}).get(owner) or "unknown"})
+            continue
+        horizon = r.get("horizon")
+        actionable.append({
+            "id": rid, "bucket": b, "outcome": r.get("outcome"),
+            "surprise": r.get("surprise"), "horizon": horizon,
+            "path": "micro-direct" if horizon == "micro" else "reflect"})
+        if b == "reclaimable":
+            reclaimed.append((rid, owner))
+    actionable.sort(key=_surprise_key)
+    reclaim_line = None
+    if reclaimed:
+        owners = []
+        for _, o in reclaimed:
+            tag = f"{o}:{(liveness or {}).get(o) or 'unknown'}"
+            if tag not in owners:
+                owners.append(tag)
+        reclaim_line = (
+            f"Reclaiming {len(reclaimed)} stranded reflectable record(s) (owner "
+            f"dormant or retired, or alive past {R.STRANDED_HOURS}h since "
+            f"resolved_at): {', '.join(str(i) for i, _ in reclaimed)} "
+            f"(owners: {', '.join(owners)})")
+    return {"actionable": actionable, "held": held,
+            "reclaim_line": reclaim_line}
+
+
 def main(argv):
     use_stdin = "--stdin" in argv
     nudge = "--nudge" in argv
@@ -144,6 +209,13 @@ def main(argv):
             print(f"INFO: 0 reflectable hypotheses are yours — "
                   f"{len(out['held'])} held by a live owner ({held_by}); "
                   f"abstaining per guard-5623")
+        return 0
+
+    if "--worklist" in argv:
+        wl = build_worklist(records, out, live)
+        wl["self_agent"] = self_agent
+        wl["degraded"] = False
+        print(json.dumps(wl))
         return 0
 
     print(json.dumps(out))

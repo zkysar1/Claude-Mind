@@ -405,3 +405,163 @@ def test_world_goal_still_takes_the_fleet_pool(monkeypatch, tmp_path):
     starved, stats = rsc.scan(3.0)
     assert starved == []
     assert stats["basis_suppressed"] == 1
+
+
+# ── Cadence-edit close must not silence a goal that has not fired ─────────
+# . The episode key is anchor(lastAchievedAt)-qualified, and a
+# close by CADENCE EDIT does not fire the goal: the anchor never moved, so the
+# old any-status match silenced a live stall forever. The key now carries a
+# cadence digest, so an edited cadence mints a fresh episode.
+
+class _Filer:
+    """Stands in for _rt.aspirations_add_goal: captures payloads, mints ids."""
+
+    def __init__(self):
+        self.payloads = []
+
+    def __call__(self, asp_id, payload, *a, **k):
+        self.payloads.append(payload)
+        return {"id": f"g-DRYRUN-{len(self.payloads):03d}"}
+
+
+def _run_main(monkeypatch, argv):
+    """Run main() with patched argv, returning its exit code."""
+    monkeypatch.setattr(sys, "argv", ["recurring-starvation-check.py"] + argv)
+    return rsc.main()
+
+
+def _install_live(monkeypatch, goal_getter):
+    """A stateful _read_active over a MUTABLE goal dict (edit between phases)."""
+    monkeypatch.setattr(
+        rsc, "_read_active",
+        lambda source: ([{"id": "asp-999", "goals": [goal_getter()]}]
+                        if source == "world" else []))
+
+
+def test_cadence_edit_mints_a_new_episode_key(monkeypatch):
+    """The episode key changes when the cadence changes ()."""
+    _install(monkeypatch, [_goal()])
+    starved, _ = rsc.scan(3.0, breaks={})
+    row = starved[0]
+    old = rsc._origin_signal(row["goal_id"], row["source"],
+                             anchor=row.get("anchor"))
+    new = rsc._origin_signal(row["goal_id"], row["source"],
+                             anchor=row.get("anchor"),
+                             cadence=rsc._cadence_token(row))
+    assert new != old
+    assert new.startswith(old + "-"), new
+
+
+def test_cadence_token_is_stable_and_cadence_sensitive():
+    row = {"interval_hours": 6, "basis_hours": 6.0, "anchor": "2026-12-18T00:00:00"}
+    tok = rsc._cadence_token(row)
+    assert tok == rsc._cadence_token(dict(row))
+    edited = dict(row, interval_hours=72)
+    assert rsc._cadence_token(edited) != tok
+
+
+def test_cadence_edit_close_does_not_silence_unfired_goal(monkeypatch):
+    """The goal's verification outcome, end to end through main().
+
+    A starved recurring goal (anchor 300h back, declared 6h) gets its Unblock
+    filed. The closer "resolves" it by EDITING the cadence to 72h and
+    completing the Unblock — the goal has NOT fired, so its anchor never moved.
+    The detector must still report it while its age exceeds the CORRECTED
+    threshold (300h > 3*72h=216h) and file a fresh episode instead of
+    inheriting the closed one's key; and stay quiet once the age is under the
+    corrected threshold. On pre-fix bytes the completed blocker's any-status
+    key matches and the second run files nothing: the stall goes invisible.
+    """
+    filer = _Filer()
+    monkeypatch.setattr(rsc._rt, "aspirations_add_goal", filer)
+    monkeypatch.setattr(rsc, "_parked_store_path", lambda: None)
+    # Keep the sweep hermetic: no real streak-break sources are read.
+    monkeypatch.setattr(rsc, "_load_break_actuals",
+                        lambda stats=None, by_agent=None: {})
+
+    # The starved goal itself. The Unblock holder is modelled as the goal's
+    # own origin_signal field once filed: _existing_origin_signals() collects
+    # every origin_signal in the queue at ANY status, which is exactly the
+    # match the fix must survive.
+    goal = {"interval_hours": 6, "lastAchievedAt": _ago(300),
+            "origin_signal": None}
+
+    def _getter():
+        g = _goal(**goal)
+        if goal["origin_signal"]:
+            g["origin_signal"] = goal["origin_signal"]
+        return g
+
+    _install_live(monkeypatch, _getter)
+
+    # Run 1: file the Unblock for the starved goal (300h vs an 18h bar).
+    assert _run_main(monkeypatch, ["--apply", "--output", "json"]) == 0
+    assert len(filer.payloads) == 1
+    sig = filer.payloads[0]["origin_signal"]
+    assert sig.startswith("unblock:recurring-starved-g-999-01-")
+    assert rsc._cadence_token({"interval_hours": 6, "basis_hours": 6.0,
+                               "anchor": goal["lastAchievedAt"]}) in sig
+
+    # The closer "resolves" it by editing the cadence — the goal has NOT
+    # fired, so the anchor stays put.
+    goal["interval_hours"] = 72
+    goal["origin_signal"] = sig
+
+    # The detector must still see it: 300h is over the corrected 216h bar.
+    starved, stats = rsc.scan(3.0, breaks={})
+    assert [r["goal_id"] for r in starved] == ["g-999-01"]
+    assert stats["examined"] == 1
+
+    # Run 2: a fresh episode must be filed despite the completed pre-edit
+    # blocker — the cadence change minted a new key.
+    assert _run_main(monkeypatch, ["--apply", "--output", "json"]) == 0
+    assert len(filer.payloads) == 2
+    assert filer.payloads[1]["origin_signal"] != sig
+
+    # Run 3: the goal finally runs (anchor advances under the corrected bar) —
+    # the detector goes quiet and files nothing more.
+    goal["lastAchievedAt"] = _ago(5)
+    starved, _ = rsc.scan(3.0, breaks={})
+    assert starved == []
+    assert _run_main(monkeypatch, ["--apply", "--output", "json"]) == 0
+    assert len(filer.payloads) == 2
+
+
+# ── Candidate-tier skip () ────────────────────────────────────
+
+
+def test_candidate_status_recurring_goal_is_skipped(monkeypatch):
+    """A candidate-tier recurring goal is NOT selectable by design (goal-selector
+    drops it as candidate_tier), so filing an Unblock against it is always a
+    false positive. The scan must skip it via SKIP_STATUSES (g-115-15678)."""
+    cand = _goal(status="candidate", lastAchievedAt=None,
+                 created_at=_ago(200))  # old enough to look starved
+    _install(monkeypatch, [cand])
+    starved, stats = rsc.scan(3.0, breaks={})
+    assert starved == [], (
+        f"a candidate-tier recurring goal must not be reported as starved, "
+        f"got {starved}"
+    )
+    assert stats["examined"] == 0, (
+        "a candidate goal must be skipped before the examined count, not "
+        "counted as examined-and-not-starved"
+    )
+
+
+def test_candidate_skip_disposition_is_recorded_in_trace(monkeypatch):
+    """With --explain tracing, the skip disposition names the status so a
+    reader can tell WHY the row was skipped (mirrors the skip-status trace
+    every other SKIP_STATUSES member gets)."""
+    cand = _goal(status="candidate", lastAchievedAt=None,
+                 created_at=_ago(200))
+    _install(monkeypatch, [cand])
+    trace: dict = {}
+    # scan() accepts a trace dict via the _why hook; call the underlying
+    # disposition path directly to pin the trace record.
+    rsc._record_disposition = None  # not a real attr; use the trace param
+    starved, stats = rsc.scan(3.0, breaks={}, trace=trace)
+    assert starved == []
+    key = "world:g-999-01"
+    assert key in trace, f"trace missing the candidate row: {trace}"
+    assert trace[key]["disposition"] == "skip-status"
+    assert trace[key].get("status") == "candidate"

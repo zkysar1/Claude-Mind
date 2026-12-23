@@ -36,6 +36,11 @@ agents/*/aspirations-meta.json text eol=lf
 agents/*/aspirations-meta.json merge=ayoai-ledger
 agents/*/health/.last-check merge=ayoai-ledger
 
+# Documents an agent's scripts keep rewriting: merged by field where git's text merge gives no sound result.
+agents/*/experiential-index.yaml merge=ayoai-ledger
+agents/*/weakness-report.yaml merge=ayoai-ledger
+agents/*/developmental-stage.yaml merge=ayoai-ledger
+
 # The narrative daily journal: section-level union.
 agents/*/journal/**/*.md merge=ayoai-journal-md
 

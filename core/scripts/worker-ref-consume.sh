@@ -216,6 +216,16 @@ if command -v cygpath >/dev/null 2>&1; then
   REPO="$(cygpath -m "$REPO" || printf '%s' "$REPO")"
 fi
 
+# --- Shared untrack-ahead machinery () ------------------------------
+# The post-merge agents/-ignore assert () lives in _git_untrack.sh so
+# this script and iteration-push.sh / worker-own-merge.sh share the same
+# implementation. Sourcing here, after REPO is defined (the assert defaults to
+# $REPO) and before the merge paths below.
+GITDIR="$(git -C "$REPO" rev-parse --git-dir 2>/dev/null || echo "")"
+UPSTREAM="origin/main"
+# shellcheck disable=SC1091
+source "$SCRIPT_DIR/_git_untrack.sh"
+
 DO_FETCH=1
 AS_JSON=0
 MERGE_REF=""
@@ -500,6 +510,8 @@ if [ -n "$MERGE_REF" ]; then
   fi
   log "merging $merge_label into $(git -C "$REPO" rev-parse --abbrev-ref HEAD)"
   if git -C "$REPO" merge --no-edit "$merge_what"; then
+    # : post-merge assert — no tracked path may be covered by an agents/ ignore rule.
+    _ip_assert_no_agents_ignored_tracked || true
     log "merged $merge_label"; exit 0
   fi
   # A merge git REFUSED to start (dirty tree it would overwrite) leaves no

@@ -8,7 +8,9 @@
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/context-reads-gate.sh",
-            "timeout": 20
+            "timeout": 20,
+            "in_process": "context-reads-gate",
+            "answers_on": []
           },
           {
             "type": "command",
@@ -197,6 +199,14 @@
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/git-hook-bypass-gate.sh",
+            "timeout": 15,
+            "needles": [
+              "git"
+            ]
+          },
+          {
+            "type": "command",
+            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/git-pull-rebase-gate.sh",
             "timeout": 15,
             "needles": [
               "git"
@@ -414,6 +424,14 @@
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/ground-truth-citation-gate.sh",
             "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/bare-bash-world-write-gate.sh",
+            "timeout": 15,
+            "path_needles": [
+              "scripts/.*\\.py$"
+            ]
           }
         ]
       },
@@ -483,6 +501,14 @@
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/ground-truth-citation-gate.sh",
             "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/bare-bash-world-write-gate.sh",
+            "timeout": 15,
+            "path_needles": [
+              "scripts/.*\\.py$"
+            ]
           }
         ]
       },
@@ -552,6 +578,14 @@
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/ground-truth-citation-gate.sh",
             "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/bare-bash-world-write-gate.sh",
+            "timeout": 15,
+            "path_needles": [
+              "scripts/.*\\.py$"
+            ]
           }
         ]
       },
@@ -625,7 +659,9 @@
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/presence-tick.sh",
             "timeout": 5,
-            "min_interval_s": 60
+            "min_interval_s": 60,
+            "in_process": "presence-tick",
+            "answers_on": []
           }
         ]
       },
@@ -688,7 +724,9 @@
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/context-reads-record.sh",
-            "timeout": 5
+            "timeout": 5,
+            "in_process": "context-reads-record",
+            "answers_on": []
           },
           {
             "type": "command",
@@ -734,6 +772,16 @@
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/owncloud-push-on-write.sh",
             "timeout": 30
+          },
+          {
+            "type": "command",
+            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/write-time-lint.sh",
+            "timeout": 15,
+            "path_needles": [
+              "\\.claude/skills/[^/]+/skill\\.md$",
+              "(^|/)self\\.md$",
+              "\\.claude[^/]*/plans/[^/]+\\.md$"
+            ]
           }
         ]
       },
@@ -769,6 +817,16 @@
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/owncloud-push-on-write.sh",
             "timeout": 30
+          },
+          {
+            "type": "command",
+            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/write-time-lint.sh",
+            "timeout": 15,
+            "path_needles": [
+              "\\.claude/skills/[^/]+/skill\\.md$",
+              "(^|/)self\\.md$",
+              "\\.claude[^/]*/plans/[^/]+\\.md$"
+            ]
           }
         ]
       },
@@ -804,6 +862,16 @@
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/owncloud-push-on-write.sh",
             "timeout": 30
+          },
+          {
+            "type": "command",
+            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/write-time-lint.sh",
+            "timeout": 15,
+            "path_needles": [
+              "\\.claude/skills/[^/]+/skill\\.md$",
+              "(^|/)self\\.md$",
+              "\\.claude[^/]*/plans/[^/]+\\.md$"
+            ]
           }
         ]
       },
@@ -819,7 +887,9 @@
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/bash-edit-record.sh",
-            "timeout": 15
+            "timeout": 15,
+            "in_process": "bash-edit-record",
+            "answers_on": []
           },
           {
             "type": "command",
@@ -893,11 +963,16 @@
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/presence-tick.sh",
             "timeout": 5,
-            "min_interval_s": 60
+            "min_interval_s": 60,
+            "in_process": "presence-tick",
+            "answers_on": []
           },
           {
             "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/retrieval-pulse-hook.sh"
+            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/retrieval-pulse-hook.sh",
+            "per_step": true,
+            "in_process": "retrieval-pulse",
+            "answers_on": ["posix"]
           }
         ]
       }

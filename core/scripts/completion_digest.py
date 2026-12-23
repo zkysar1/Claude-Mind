@@ -51,6 +51,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 from _paths import WORLD_DIR, PROJECT_ROOT, agents_root  # noqa: E402
+import _hyp_window as hyp_window  # noqa: E402  the hypothesis window rule, shared with the pipeline read
 import _pending_question_goal as pqg  # noqa: E402  a question is a goal (); it is listed as a question
 
 # The owner-decided park exemption () — the SAME predicate the 72h
@@ -640,30 +641,52 @@ def gather(world: Path, agent: str, since: datetime | None, now: datetime, max_i
             hyp = {}
     win_conf = win_corr = win_unplaceable = 0
     corrected = []
-    r = _bash(str(HERE / "pipeline-read.sh"), "--stage", "resolved", timeout=60)
+    # The window's population is the live+archive union (pipeline-read.sh --resolved-since, LLM-reduction item 67):
+    # the live file alone misses every hypothesis archived inside the window. The live-only read below stays as
+    # the fallback while a daemon has not been restarted onto the selector, and for a lifetime digest (no since).
+    window_source = "live_only"
+    r = _bash(str(HERE / "pipeline-read.sh"), "--resolved-since", since.isoformat(), timeout=60) if since else None
+    if r and r.returncode == 0:
+        try:
+            w = json.loads(r.stdout)
+            counts = w["counts"]
+            unpl = counts.get("unplaceable_by_outcome") or {}
+            win_unplaceable = int(unpl.get("CONFIRMED", 0)) + int(unpl.get("CORRECTED", 0))
+            for rec in w["records"]:
+                o = str(rec.get("outcome") or "").upper()
+                if o == "CONFIRMED":
+                    win_conf += 1
+                elif o == "CORRECTED":
+                    win_corr += 1
+                    od = _ts(rec.get(rec.get("placed_by") or "resolved_at"))
+                    corrected.append({"id": rec.get("id"), "title": rec.get("title") or "",
+                                      "at": (od.isoformat() if od else "")[:10]})
+            window_source = "resolved_since"
+        except Exception:
+            win_conf = win_corr = win_unplaceable = 0
+            corrected = []
+    r = (_bash(str(HERE / "pipeline-read.sh"), "--stage", "resolved", timeout=60)
+         if window_source == "live_only" else None)
     if r and r.returncode == 0:
         try:
             for rec in json.loads(r.stdout):
                 o = str(rec.get("outcome") or "").upper()
                 if o not in ("CONFIRMED", "CORRECTED"):
                     continue
-                # Window on resolved_at (writer-stamped, to the second); outcome_date is date-only and caller-supplied, so it
-                # is the fallback only. A date-only key is placed when its whole day is on one side of `since`; a record the
-                # window cannot place (since's own day, or no date at all) is counted apart, never folded into either side.
-                # No one-day widening (pipeline.md "Resolution Timestamps", guard-6828).
+                # Window on resolved_at, outcome_date as the date-only fallback, never widened: the ONE rule lives in
+                # _hyp_window.place, shared with the pipeline read's resolved_since= selector (pipeline.md "Resolution
+                # Timestamps", guard-6828). A record the window cannot place is counted apart.
+                where, _ = hyp_window.place(rec, since)
+                if where == "out":
+                    continue
+                if where == "unplaceable":
+                    win_unplaceable += 1
+                    continue
                 key = rec.get("resolved_at")
                 od = _ts(key) if key else None
                 if not od:
                     key = rec.get("outcome_date")
                     od = _ts(key) if key else None
-                if since and not od:
-                    win_unplaceable += 1
-                    continue
-                if since and od < since:
-                    if len(str(key)) > 10 or od + timedelta(days=1) <= since:
-                        continue
-                    win_unplaceable += 1
-                    continue
                 if o == "CONFIRMED":
                     win_conf += 1
                 else:
@@ -674,7 +697,7 @@ def gather(world: Path, agent: str, since: datetime | None, now: datetime, max_i
             pass
     corrected.sort(key=lambda c: c["at"], reverse=True)
     hyp.update({"window_confirmed": win_conf, "window_corrected": win_corr, "window_unplaceable": win_unplaceable,
-                "corrected": corrected[:5]})
+                "corrected": corrected[:5], "window_source": window_source})
 
     # ---- fleet pulse -----------------------------------------------------------
     pulse = []
@@ -1572,13 +1595,14 @@ def main(argv=None) -> int:
         return 0
     notes = Path(args.notes_file).read_text(encoding="utf-8", errors="replace") if args.notes_file and Path(args.notes_file).exists() else ""
     md = render(data, agent=args.agent, since=since, now=now, notes=notes, max_items=args.max_items)
+    # Sizes are read back from disk: len() of the str counts characters, not bytes (, 2026-12-19).
     if args.html_out:
         hp = render_html(data, agent=args.agent, since=since, now=now, notes=notes, max_items=args.max_items)
         Path(args.html_out).write_text(hp, encoding="utf-8")
-        print(f"[completion-digest] wrote {args.html_out} ({len(hp)} bytes)")
+        print(f"[completion-digest] wrote {args.html_out} ({Path(args.html_out).stat().st_size} bytes)")
     if args.out:
         Path(args.out).write_text(md, encoding="utf-8")
-        print(f"[completion-digest] wrote {args.out} ({len(md)} bytes)")
+        print(f"[completion-digest] wrote {args.out} ({Path(args.out).stat().st_size} bytes)")
     else:
         sys.stdout.write(md)
     return 0

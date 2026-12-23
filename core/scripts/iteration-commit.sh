@@ -24,7 +24,8 @@ PYLAUNCH="$(rt_python_launcher)" || PYLAUNCH=python3
 usage() {
   cat <<'EOF'
 Usage: iteration-commit.sh --goal-id <id> --title "<title>" --outcome <routine|deep> --repo <path>
-                           [--type <type>] [--message "<body>"] [--dry-run] [-h|--help]
+                           [--type <type>] [--message "<body>"] [--trailer "<line>"]
+                           [--dry-run] [-h|--help]
 
 Compose and execute a conventional-format git commit for the current iteration.
 
@@ -40,6 +41,10 @@ Optional:
                         Investigate:→docs, Verify:→test, Idea:→feat, Forge:→feat.
                         Defaults to "chore" if no prefix matches.
   --message "<body>"    Additional commit body (multi-line OK).
+  --trailer "<line>"    Append <line> as the message's last line, after the
+                        Co-Authored-By line (which stays). For a session told
+                        to end commit messages with an attribution line
+                        (encode-session Final.5, g-378-19406).
   --dry-run             Print commit message + planned action, do NOT commit.
   --include-untracked   Disable the cross-agent uncommitted-file filter (g-248-87
                         extended for M-status, 38fb983 incident). Despite the
@@ -98,7 +103,13 @@ Behavior:
     dirs are discovered (test repos, fresh installs). Override the
     filter explicitly with --no-namespace-filter when committing
     legitimate cross-agent edits (rare).
-  - Co-Authored-By signed with $MIND_AGENT (or "agent" if unset).
+  - Oversize filter (g-378-19263): a file the size gate would refuse
+    (check-staged-blob-size.py: 100 MiB or more, or a NEW file of 50 MiB
+    or more) is left out and named, also when it sits inside a new
+    directory, and the rest of the commit lands. The output JSON lists
+    it as oversize_skipped.
+  - Co-Authored-By signed with $MIND_AGENT (or "agent" if unset);
+    --trailer adds one line after it.
   - Outputs JSON on success: {commit_sha, files_committed, repo}.
 
 Exit codes:
@@ -115,12 +126,14 @@ OUTCOME=""
 REPO=""
 TYPE=""
 EXTRA_MSG=""
+TRAILER=""
 DRY_RUN=0
 NO_NAMESPACE_FILTER=0
 INCLUDE_UNTRACKED=0
 STASH_OVERRIDE=""
 SESSION_SID=""
 SESSION_SCOPE=0
+WORKER_STOP_SCOPE=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -130,11 +143,13 @@ while [[ $# -gt 0 ]]; do
     --repo) REPO="${2:-}"; shift $(( $# >= 2 ? 2 : 1 )) ;;
     --type) TYPE="${2:-}"; shift $(( $# >= 2 ? 2 : 1 )) ;;
     --message) EXTRA_MSG="${2:-}"; shift $(( $# >= 2 ? 2 : 1 )) ;;
+    --trailer) TRAILER="${2:-}"; shift $(( $# >= 2 ? 2 : 1 )) ;;
     --dry-run) DRY_RUN=1; shift ;;
     --no-namespace-filter) NO_NAMESPACE_FILTER=1; shift ;;
     --include-untracked) INCLUDE_UNTRACKED=1; shift ;;
     --override-stash-overlap) STASH_OVERRIDE="${2:-}"; shift $(( $# >= 2 ? 2 : 1 )) ;;
     --session-sid) SESSION_SID="${2:-}"; SESSION_SCOPE=1; shift $(( $# >= 2 ? 2 : 1 )) ;;
+    --worker-stop) WORKER_STOP_SCOPE=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "[$SCRIPT_NAME] ERROR: unknown arg '$1'" >&2; usage >&2; exit 1 ;;
   esac
@@ -164,6 +179,86 @@ if [[ $SESSION_SCOPE -eq 1 ]]; then
     echo "[$SCRIPT_NAME] ERROR: --session-sid needs MIND_AGENT to find this agent's edit records (agents/<agent>/session/uncommitted-edits.jsonl)." >&2
     exit 1
   fi
+fi
+
+# Worker-stop guard (). A stop/flush commit carries a synthetic
+# --goal-id (worker-stop) and MUST NOT sweep the whole dirty tree: that is how
+# a9448042c9 carried 's unfinished owncloud_backend.py change (22 red
+# tests) onto origin/main via merge 17c18f859b. When --worker-stop is set WITHOUT
+# --session-sid, staging is restricted to this agent's own g-* diary work: a path
+# is staged only when the execution diary ties it to a g-* goal. A path the diary
+# does not name is left uncommitted and listed, never swept. With no diary-named
+# dirty path at all, the commit refuses (nothing of this unit's is ready to ship).
+if [[ $WORKER_STOP_SCOPE -eq 1 && $SESSION_SCOPE -eq 0 ]]; then
+  if [[ -z "${MIND_AGENT:-}" ]]; then
+    echo "[$SCRIPT_NAME] ERROR: --worker-stop needs MIND_AGENT to find this agent's diary (agents/<agent>/session/execution-diary.jsonl)." >&2
+    exit 1
+  fi
+  declare -A worker_stop_paths=()
+  ws_log="$REPO/agents/$MIND_AGENT/session/execution-diary.jsonl"
+  if [[ -f "$ws_log" ]]; then
+    while IFS= read -r ws_path; do
+      # CR strip, as in the log readers below: print on Windows ends lines \r\n.
+      ws_path="${ws_path%$'\r'}"
+      [[ -z "$ws_path" ]] && continue
+      worker_stop_paths["$ws_path"]=1
+    done < <(XAGENT_SCRIPTS="$REPO/core/scripts" XAGENT_ROOT="$REPO" WS_LOG="$ws_log" $PYLAUNCH - <<'PYEOF' || true
+import json, os, re, sys
+sys.path.insert(0, os.environ.get("XAGENT_SCRIPTS", ""))
+try:
+    from _cross_agent_attribution_filter import _normalize_rel_path
+except Exception:
+    def _normalize_rel_path(p, root):
+        return p
+proot = os.environ.get("XAGENT_ROOT", "")
+# A g-* goal id, anywhere in the diary entry. The worker-stop flush's own goal-id
+# (worker-stop) never matches, so it cannot pull paths in.
+GOAL_RE = re.compile(r"\bg-\d[\w-]*\b")
+paths = set()
+try:
+    with open(os.environ.get("WS_LOG", ""), "r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not (isinstance(entry, dict)):
+                continue
+            # Collect every g-* id this entry names (goal_id field + content text).
+            ids = set()
+            gid = entry.get("goal_id") or ""
+            if isinstance(gid, str) and GOAL_RE.fullmatch(gid.strip()):
+                ids.add(gid.strip())
+            content = entry.get("content") or ""
+            if isinstance(content, str):
+                for m in GOAL_RE.finditer(content):
+                    ids.add(m.group(0))
+            if not ids:
+                continue
+            # A diary entry that names a g-* goal: treat its file field (if any)
+            # as a path this unit's work touched, and ALSO scan the content for
+            # path-like tokens (e.g. "changed core/scripts/foo.py") so a stop
+            # flush can commit the file its unit actually edited.
+            fp = entry.get("file")
+            if isinstance(fp, str) and fp:
+                paths.add(_normalize_rel_path(fp, proot))
+            for m in re.finditer(r"(?:core|\.claude|agents|world|meta)/[\w./-]+", content):
+                paths.add(_normalize_rel_path(m.group(0), proot))
+except OSError:
+    pass
+for p in sorted(paths):
+    print(p)
+PYEOF
+)
+  fi
+  if [[ ${#worker_stop_paths[@]} -eq 0 ]]; then
+    echo "[$SCRIPT_NAME] ERROR: --worker-stop with no --session-sid found no dirty path this agent's execution diary ties to a g-* goal, so there is nothing of this unit's to ship. Refusing a whole-tree sweep (g-378-18178: a9448042c9 carried an unfinished change onto origin/main). Commit the unit's own paths by pathspec, or pass --session-sid to scope to the invoking session." >&2
+    exit 1
+  fi
+  echo "[$SCRIPT_NAME] INFO: --worker-stop scoping to ${#worker_stop_paths[@]} diary-named path(s) for agent $MIND_AGENT (g-378-18178). A dirty path outside this set is left uncommitted, not swept." >&2
 fi
 
 if [[ ! -d "$REPO" ]]; then
@@ -254,10 +349,51 @@ if [[ $lock_acquired -eq 0 ]]; then
   exit 2
 fi
 
-# Lock acquired — record holder, register release trap
-echo "$agent_name" > "$LOCK_HOLDER"
+# Lock acquired — record holder, register release trap, start liveness refresher.
+# The holder is a per-run token, NOT the agent name (): the exit trap
+# and the refresher below both need to tell "still mine" from "somebody stole it",
+# and two runs of the SAME agent are indistinguishable by name. A stale holder
+# file (an older build that wrote the agent name) never matches a fresh token,
+# so a crash-recovered lock is released by its rightful owner only.
+LOCK_TOKEN="$$-$(date +%s)-${RANDOM:-0}"
+printf '%s' "$LOCK_TOKEN" > "$LOCK_HOLDER"
 date +%s > "$LOCK_TIMESTAMP_FILE"
-trap 'rm -rf "$LOCK_DIR" 2>/dev/null || true' EXIT INT TERM
+
+# Liveness refresher ( lever 2a): a long stage (the session-scan
+# ancestry walk, a large commit) must not let the timestamp age past
+# LOCK_STALE_S, or a concurrent run force-releases a LIVE lock. The refresher
+# rewrites the timestamp only while (a) THIS run's main process is still alive
+# and (b) the holder file still carries THIS run's token. Guard (a) matters:
+# a SIGKILLed main script never runs its trap, and an orphaned refresher left
+# unguarded would keep refreshing a DEAD holder's timestamp forever — an
+# immortal lock, worse than the defect being fixed. kill -0 on the baked-in
+# main PID fails once the main process is gone (reaped or not, bash's kill
+# distinguishes a live PID), so the refresher exits and the lock goes stale
+# on the normal threshold, exactly as if no refresher had existed.
+LOCK_MAIN_PID=$$
+(
+  while [[ -d "$LOCK_DIR" ]]; do
+    kill -0 "$LOCK_MAIN_PID" 2>/dev/null || break
+    [[ "$(cat "$LOCK_HOLDER" 2>/dev/null || echo '')" == "$LOCK_TOKEN" ]] || break
+    sleep "$LOCK_TICK_S"
+    kill -0 "$LOCK_MAIN_PID" 2>/dev/null || break
+    [[ "$(cat "$LOCK_HOLDER" 2>/dev/null || echo '')" == "$LOCK_TOKEN" ]] || break
+    date +%s > "$LOCK_TIMESTAMP_FILE" 2>/dev/null || break
+  done
+) &
+LOCK_REFRESHER_PID=$!
+
+# Owner-verified release trap ( lever 2b): remove the lock ONLY when
+# this run still owns it. A run whose lock was force-released mid-flight (an
+# older build with no refresher, or a holder that genuinely went stale) must not
+# rm -rf the NEW holder's lock on exit — that was the second half of the
+# steal: run A's trap deleting run B's freshly-taken lock.
+_iteration_commit_release_lock() {
+  if [[ "$(cat "$LOCK_HOLDER" 2>/dev/null || echo '')" == "$LOCK_TOKEN" ]]; then
+    rm -rf "$LOCK_DIR" 2>/dev/null || true
+  fi
+}
+trap '_iteration_commit_release_lock' EXIT INT TERM
 
 # --- Discover known agent dirs ( namespace filter) -------------------
 # Dirs under $REPO/agents/ containing self.md are agent dirs (Phase 2.5.D
@@ -520,7 +656,8 @@ import json, os, sys
 # committer's edit; on the own (RETAIN) side a stale own entry suppressing the
 # exemption would cause MORE drops (over-exclusion), the very failure mode this
 # fix removes. So the retain side intentionally keeps the exemption regardless
-# of age. Do NOT "symmetrize" by adding staleness here.
+# of age. Do NOT "symmetrize" by adding staleness here. The one narrowing is not
+# an age test and sits at the decision site: _partner_with_live_edit.
 sys.path.insert(0, os.environ.get("XAGENT_SCRIPTS", ""))
 try:
     from _cross_agent_attribution_filter import _normalize_rel_path
@@ -575,6 +712,51 @@ fi
 # A record older than the file's last commit is already in HEAD and counts for
 # nothing, so the stale rows a ledger keeps for files committed by pathspec do
 # not block later commits.
+
+# --- Status snapshot + dirty-path list ( lever 1) ------------------
+# Computed BEFORE the session-scope scan so the scan can restrict itself to
+# paths this run actually reports dirty. The session maps are consumed ONLY for
+# dirty paths in the status-parse loop below, so restricting the scan to dirty
+# paths cannot change any verdict — it only skips the expensive last_landing
+# ancestry walk (up to 300 HEAD reflog entries each) for clean paths. Measured
+# 2026-12-22: a 28021-row ledger (7608 distinct paths, 1037 contested) with a
+# clean tree took 253.9s end to end, 97% of it in the scan over paths that the
+# status loop never reads. Empty-status skip moved here with it ():
+# filter our own lock dir from status output so its presence never influences
+# the empty-status decision or downstream parse. Session scope lists untracked
+# files ONE BY ONE (); default mode stays byte-identical.
+if [[ $SESSION_SCOPE -eq 1 ]]; then
+  status_output=$(git -C "$REPO" status --porcelain --untracked-files=all 2>&1 | grep -vE '^.. \.iteration-commit-lock(/|$)' || true)
+else
+  status_output=$(git -C "$REPO" status --porcelain 2>&1 | grep -vE '^.. \.iteration-commit-lock(/|$)' || true)
+fi
+if [[ -z "$status_output" ]]; then
+  echo "[$SCRIPT_NAME] skip: no uncommitted changes in $REPO"
+  exit 0
+fi
+
+# Dirty paths the session-scan consumer can ask about: those outside agents/<agent>/
+# (the consumer's own guard at the session-scope branch below). Quoted-newline
+# separated for the scan's Python; rename lines keep the pre-rename source path.
+session_dirty_paths=()
+while IFS= read -r _sline; do
+  _spath="${_sline:3}"
+  # Strip quotes around paths with special chars (porcelain quotes them).
+  if [[ "$_spath" == \"*\" ]]; then
+    _spath="${_spath%\"}"; _spath="${_spath#\"}"
+  fi
+  # Renames show as "old -> new"; the consumer keys on the post-rename path.
+  if [[ "$_spath" == *" -> "* ]]; then
+    _spath="${_spath#* -> }"
+    if [[ "$_spath" == \"*\" ]]; then
+      _spath="${_spath%\"}"; _spath="${_spath#\"}"
+    fi
+  fi
+  [[ -z "$_spath" ]] && continue
+  [[ "$_spath" == "${MIND_AGENT:-}"/* || "$_spath" == agents/"${MIND_AGENT:-}"/* ]] && continue
+  session_dirty_paths+=("$_spath")
+done <<< "$status_output"
+
 declare -A session_authored_paths=()
 declare -A session_contested_paths=()
 if [[ $SESSION_SCOPE -eq 1 ]]; then
@@ -589,17 +771,38 @@ if [[ $SESSION_SCOPE -eq 1 ]]; then
       else
         session_authored_paths["$recorded_path"]=1
       fi
-    done < <(LOG_PATH="$session_log" SESSION_SID_E="$SESSION_SID" XAGENT_SCRIPTS="$REPO/core/scripts" XAGENT_ROOT="$REPO" $PYLAUNCH - <<'PYEOF' || true
-import json, os, subprocess, sys
-# Same path normalizer as the two log consumers above (rb-1405 SSOT).
+    done < <(LOG_PATH="$session_log" SESSION_SID_E="$SESSION_SID" XAGENT_SCRIPTS="$REPO/core/scripts" XAGENT_ROOT="$REPO" SESSION_DIRTY="$(printf '%s\n' "${session_dirty_paths[@]:-}")" $PYLAUNCH - <<'PYEOF' || true
+import json, os, sys
+# Same path normalizer as the two log consumers above (rb-1405 SSOT), and the
+# same "is this row newer than the file's last commit here" test as the
+# partner-log filter below.
 sys.path.insert(0, os.environ.get("XAGENT_SCRIPTS", ""))
 try:
-    from _cross_agent_attribution_filter import _normalize_rel_path
+    from _cross_agent_attribution_filter import _normalize_rel_path, last_landing, row_is_live
 except Exception:
     def _normalize_rel_path(p, root):  # fail-open: identity if import fails
         return p
+
+    def last_landing(root, path):
+        return None, False
+
+    def row_is_live(mtime, since, strict):  # commits unreadable: contested, so listed and not staged
+        return True
 proot = os.environ.get("XAGENT_ROOT", "")
 sid = os.environ.get("SESSION_SID_E", "")
+#  lever 1: the session maps are consumed ONLY for paths this run's
+# status reports dirty, so the expensive last_landing ancestry walk (up to 300
+# HEAD reflog entries) is needed only for those. A clean path never reaches the
+# consumer, so skipping its ancestry walk cannot change any verdict. SESSION_DIRTY
+# is the dirty-path set (outside agents/<agent>/), newline-joined; empty means
+# "no dirty paths" -> no ancestry walk at all.
+dirty = set()
+_raw = os.environ.get("SESSION_DIRTY", "")
+if _raw:
+    for _p in _raw.split("\n"):
+        _p = _p.strip()
+        if _p:
+            dirty.add(_normalize_rel_path(_p, proot))
 own, others = set(), {}
 try:
     with open(os.environ.get("LOG_PATH", ""), "r", encoding="utf-8") as f:
@@ -628,84 +831,20 @@ except OSError:
     pass
 
 
-def last_commit(path):
-    """Time of the last commit touching path; None when never committed or unreadable."""
-    try:
-        r = subprocess.run(["git", "-C", proot, "log", "-1", "--format=%ct", "--", path],
-                           capture_output=True, text=True, timeout=30)
-        return int(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip() else None
-    except Exception:
-        return None
-
-
-_REFLOG = []
-
-
-def reflog_entries():
-    """HEAD's reflog as (unix time, commit), oldest first; [] when unreadable."""
-    if _REFLOG:
-        return _REFLOG
-    try:
-        r = subprocess.run(["git", "-C", proot, "reflog", "--date=unix", "--format=%gd%x09%H", "HEAD"],
-                           capture_output=True, text=True, timeout=30)
-        for ln in (r.stdout.splitlines() if r.returncode == 0 else []):
-            gd, _, sha = ln.partition("\t")
-            ts = gd[gd.find("{") + 1:gd.find("}")]
-            if ts.isdigit() and sha:
-                _REFLOG.append((int(ts), sha))
-        _REFLOG.reverse()
-    except Exception:
-        pass
-    return _REFLOG
-
-
-def landing_time(path, made):
-    """When the path's last commit reached THIS checkout (g-115-15993): the time of
-    the earliest HEAD reflog entry, at or after the commit's own time `made`, whose
-    commit contains it. %ct is when the commit was MADE, often on another box; a
-    merge that lands it here later rewrites the file then, and the Bash recorder
-    logs that mtime (rb-102013). Returns `made` when nothing is found or readable."""
-    try:
-        r = subprocess.run(["git", "-C", proot, "log", "-1", "--format=%H", "--", path],
-                           capture_output=True, text=True, timeout=30)
-        commit = r.stdout.strip()
-        if r.returncode != 0 or not commit:
-            return made
-        checked = 0
-        for ts, sha in reflog_entries():
-            if ts < made:
-                continue
-            checked += 1
-            if checked > 300:
-                break
-            if sha == commit or subprocess.run(
-                    ["git", "-C", proot, "merge-base", "--is-ancestor", commit, sha],
-                    capture_output=True, timeout=30).returncode == 0:
-                return ts
-    except Exception:
-        pass
-    return made
-
-
 # One line per path this session recorded: A = stage it, C = contested.
+# Only DIRTY paths get the ancestry walk; a clean own-path with no other writer
+# rows is still A (no walk needed), and a clean contested own-path is skipped
+# entirely because the consumer never reads it.
 for path in sorted(own):
     rows = others.get(path)
     if rows:
-        since = last_commit(path)
-        # Same-second or undatable counts as live: a wrongly kept path is
-        # listed, a wrongly staged one ships another writer's change.
-        strict = False
-        if since is not None:
-            landed = landing_time(path, since)
-            if landed > since:
-                # The commit landed here after it was made. git refuses a merge
-                # over a dirty path it must update, so the landing write is the
-                # file's merged content and its mtime sits at or before the
-                # reflog second: that second is NOT another writer's change,
-                # only a row AFTER it is (the tie rule for the landing case).
-                since, strict = landed, True
-        live = sorted({who for m, who in rows
-                       if since is None or m is None or (m > since if strict else m >= since)})
+        if path not in dirty:
+            # Clean path: consumer never reads it, skip the ancestry walk.
+            continue
+        # In doubt a row counts as live: a wrongly kept path is listed, a
+        # wrongly staged one ships another writer's change.
+        since, strict = last_landing(proot, path)
+        live = sorted({who for m, who in rows if row_is_live(m, since, strict)})
         if live:
             print(f"C\t{path}\t{', '.join(live)}")
             continue
@@ -769,23 +908,30 @@ _committer_authored_hit() {
   return 1
 }
 
-# --- Empty status skip -------------------------------------------------------
-# Filter our own lock dir from status output so its presence never influences
-# the empty-status decision or downstream parse (). .gitignore handles
-# this in real repos; defense-in-depth covers test repos without .gitignore.
-# Session scope lists untracked files ONE BY ONE (): porcelain
-# otherwise collapses a new directory to one entry while the edit records name
-# files, so a directory two sessions wrote into would be staged whole on the
-# strength of one session's record. Default mode stays byte-identical.
-if [[ $SESSION_SCOPE -eq 1 ]]; then
-  status_output=$(git -C "$REPO" status --porcelain --untracked-files=all 2>&1 | grep -vE '^.. \.iteration-commit-lock(/|$)' || true)
-else
-  status_output=$(git -C "$REPO" status --porcelain 2>&1 | grep -vE '^.. \.iteration-commit-lock(/|$)' || true)
-fi
-if [[ -z "$status_output" ]]; then
-  echo "[$SCRIPT_NAME] skip: no uncommitted changes in $REPO"
-  exit 0
-fi
+# --- Whose edit a double-recorded path carries () -------------------
+# Prints the partner whose uncommitted edit the path carries when no own row still
+# proves the committer made it; prints nothing otherwise. The rule and its reasons:
+# partner_with_live_edit in _cross_agent_attribution_filter.py. A lookup that fails
+# keeps the own-log exemption, and says so.
+_partner_with_live_edit() {
+  local _ple_out
+  if _ple_out=$(CAND_PATH="$1" XAGENT_SCRIPTS="$REPO/core/scripts" XAGENT_ROOT="$REPO" $PYLAUNCH - 2>/dev/null <<'PYEOF'
+import os, sys
+sys.path.insert(0, os.environ.get("XAGENT_SCRIPTS", ""))
+from _cross_agent_attribution_filter import partner_with_live_edit
+print(partner_with_live_edit(os.environ["CAND_PATH"], os.environ["MIND_AGENT"], os.environ["XAGENT_ROOT"]) or "")
+PYEOF
+  ); then
+    printf '%s' "${_ple_out%$'\r'}"
+  else
+    echo "[iteration-commit] WARN: could not tell whose edit $1 carries; the own-log row decides" >&2
+  fi
+}
+
+# (Empty-status skip moved ABOVE the session-scope scan —  lever 1.
+# The scan now runs only over paths this run's status reports dirty, so the
+# status snapshot must exist before the scan. See the block just above the
+# session-scope scan.)
 
 # --- Auto-derive type from title prefix --------------------------------------
 if [[ -z "$TYPE" ]]; then
@@ -829,6 +975,11 @@ if [[ -n "$EXTRA_MSG" ]]; then
 fi
 body_lines+=("")
 body_lines+=("Co-Authored-By: $agent_name <noreply@anthropic.com>")
+# --trailer (): one more line after the agent's, so the message ends
+# with the attribution line the session was told to end it with.
+if [[ -n "$TRAILER" ]]; then
+  body_lines+=("$TRAILER")
+fi
 
 commit_msg="$summary"$'\n\n'"$(printf '%s\n' "${body_lines[@]}")"
 
@@ -872,6 +1023,7 @@ declare -a committer_authored_exempt=()  # : files retained despite partner in_f
 declare -a committer_authored_log_exempt=()  # : files retained despite a partner ALSO recording them in uncommitted-edits.jsonl, because the committer's OWN log proves first-person authorship (the own-log check the  partner-log filter previously lacked — asymmetry with the  concurrent-partner filter)
 declare -a session_excluded=()  # : under --session-sid, paths outside agents/<agent>/ that no record ties to this session
 declare -a session_contested=()  # : under --session-sid, this session's paths that another writer also changed since their last commit ("path|who")
+declare -a worker_stop_excluded=()  # : under --worker-stop (no --session-sid), paths outside agents/<agent>/ that no g-* diary entry ties to this unit
 
 while IFS= read -r line; do
   [[ -z "$line" ]] && continue
@@ -1029,6 +1181,18 @@ while IFS= read -r line; do
       else
         session_excluded+=("$path")
       fi
+      continue
+    fi
+  fi
+
+  # Worker-stop scope (; the map and why are above the loop). A stop
+  # flush without --session-sid stages ONLY paths this agent's execution diary
+  # ties to a g-* goal; anything else is left uncommitted and listed, never
+  # swept onto main. Runs after the session scope so an explicitly-scoped stop
+  # (which already allowlists) is not double-filtered.
+  if [[ $WORKER_STOP_SCOPE -eq 1 && $SESSION_SCOPE -eq 0 && "$path" != agents/"$MIND_AGENT"/* ]]; then
+    if [[ -z "${worker_stop_paths["$path"]:-}" ]]; then
+      worker_stop_excluded+=("$path")
       continue
     fi
   fi
@@ -1273,8 +1437,18 @@ PYEOF
     # stamped with this session's sid (measured: 10 files this session never edited, one
     # committed in 9076209ba1). A partner's own record of the same path then decides:
     # the path falls to the drop branch below and is listed, not committed. Callers with
-    # no --session-sid keep the  exemption unchanged.
+    # no --session-sid keep the  exemption, except where every own row is
+    # stale, or a scan of that partner's own write (, below).
+    pl_live_partner=""
     if [[ $SESSION_SCOPE -eq 0 ]] && _committer_authored_hit "$path"; then
+      # : an own row can be older than the path's last commit here, or a Bash
+      # scan of the partner's own write. Neither says who made what is dirty NOW. A
+      # directory candidate has no rows of its own.
+      [[ "$_CAP_HIT" == "exact" ]] && pl_live_partner="$(_partner_with_live_edit "$path")"
+      if [[ -n "$pl_live_partner" ]]; then
+        cross_agent_partner_uncommitted_log+=("$path|$pl_live_partner; no own row proves $MIND_AGENT made this edit, if it did, commit the file by path")
+        continue
+      fi
       # : the committer's OWN uncommitted-edits.jsonl ALSO recorded
       # this path — first-person authorship proof overrides the partner-log
       # signal, mirroring the  own-log check in the concurrent-partner
@@ -1302,7 +1476,7 @@ if [[ ${#staged_files[@]} -eq 0 && ${#rm_only_files[@]} -eq 0 && ${#staged_del_f
   # AND aggregate the totals. Replaces the prior mutually-exclusive branches
   # which dropped the partner-uncommitted-log message when other filters also
   # fired ().
-  total=$(( ${#cross_agent_uncommitted[@]} + ${#cross_agent_concurrent_partner[@]} + ${#cross_agent_partner_uncommitted_log[@]} + ${#cross_agent_files[@]} + ${#skipped_files[@]} + ${#session_excluded[@]} + ${#session_contested[@]} ))
+  total=$(( ${#cross_agent_uncommitted[@]} + ${#cross_agent_concurrent_partner[@]} + ${#cross_agent_partner_uncommitted_log[@]} + ${#cross_agent_files[@]} + ${#skipped_files[@]} + ${#session_excluded[@]} + ${#session_contested[@]} + ${#worker_stop_excluded[@]} ))
   if [[ $total -eq 0 ]]; then
     echo "[$SCRIPT_NAME] skip: no uncommitted changes for $MIND_AGENT (after filters)"
   else
@@ -1323,6 +1497,7 @@ if [[ ${#staged_files[@]} -eq 0 && ${#rm_only_files[@]} -eq 0 && ${#staged_del_f
       IFS='|' read -r sc_path sc_by <<< "$entry"
       echo "  filtered (also-changed-by-another): $sc_path (other: $sc_by)" >&2
     done
+    for f in "${worker_stop_excluded[@]}"; do echo "  filtered (worker-stop-not-diary-named): $f" >&2; done
   fi
   exit 0
 fi
@@ -1390,6 +1565,10 @@ fi
 if [[ ${#session_excluded[@]} -gt 0 ]]; then
   echo "[$SCRIPT_NAME] WARN: session scope left ${#session_excluded[@]} path(s) UNCOMMITTED — no edit record ties them to session $SESSION_SID (committer=$MIND_AGENT). Each is another session's work in progress, or a change no recorder sees (a deletion, a command-made edit outside core/ and .claude/):" >&2
   for f in "${session_excluded[@]}"; do echo "  filtered (not-this-session): $f" >&2; done
+fi
+if [[ ${#worker_stop_excluded[@]} -gt 0 ]]; then
+  echo "[$SCRIPT_NAME] WARN: worker-stop scope left ${#worker_stop_excluded[@]} path(s) UNCOMMITTED — no g-* execution-diary entry ties them to this unit (committer=$MIND_AGENT). They are not swept onto the stop flush (g-378-18178):" >&2
+  for f in "${worker_stop_excluded[@]}"; do echo "  filtered (worker-stop-not-diary-named): $f" >&2; done
 fi
 if [[ ${#session_contested[@]} -gt 0 ]]; then
   echo "[$SCRIPT_NAME] WARN: session scope left ${#session_contested[@]} path(s) UNCOMMITTED — session $SESSION_SID changed each one, but another writer also changed it after its last commit, and a file is staged whole (committer=$MIND_AGENT):" >&2
@@ -1703,6 +1882,76 @@ if [[ -n "${MIND_AGENT:-}" && "$(_resolve_storage_backend)" == "local" ]]; then
   fi
 fi
 
+# --- Oversize-file filter () --------------------------------------
+# A file the size gate would refuse (pre-commit Gate 18, check-staged-blob-size.py)
+# is LEFT OUT of this commit and named, and the rest commits. Without this the
+# gate refuses the whole commit and leaves the index staged, which strands the
+# box (guard-6555). The filter also looks INSIDE a new directory: porcelain shows
+# an untracked directory as ONE entry, so on 2026-12-18 a 124 MiB listing rode
+# into commit e23e119826 as one of 175 files under a single "?? <dir>/" line.
+# A file that is its own entry is dropped from staged_files (rb-1187 shape). A
+# file inside a directory entry cannot be dropped that way, so an exclude
+# pathspec keeps it out of every git call below that takes staged_files; a
+# directory left with nothing else is dropped whole, because a pathspec commit
+# aborts on a pathspec that matches no file git knows. The gate's own script
+# decides, so the two cannot disagree; a fault of its own lists nothing, and the
+# gate still stands behind the sweep.
+declare -a oversize_skipped=()  # "bytes|tier|path" for each file left out
+declare -a size_excludes=()     # ":(exclude,literal)<path>" for a file inside a directory entry
+_os_gate="$(dirname "${BASH_SOURCE[0]}")/check-staged-blob-size.py"
+if [[ -f "$_os_gate" ]] && [[ ${#staged_files[@]} -gt 0 || ${#temp_force_files[@]} -gt 0 ]]; then
+  if command -v cygpath >/dev/null 2>&1; then _os_gate="$(cygpath -m "$_os_gate")"; fi
+  _os_out="$($PYLAUNCH "$_os_gate" --list-worktree --repo "$REPO" -- "${staged_files[@]+"${staged_files[@]}"}" "${temp_force_files[@]+"${temp_force_files[@]}"}")" || _os_out=""
+  if [[ -n "$_os_out" ]]; then
+    declare -A _os_big=()    # every oversize file
+    declare -A _os_drop=()   # a directory entry left with nothing to commit
+    declare -A _os_entry=()  # an oversize file that is an entry of its own
+    while IFS=$'\t' read -r _os_bytes _os_tier _os_path; do
+      [[ -n "$_os_path" ]] || continue
+      if [[ "$_os_tier" == "dir-empty" ]]; then
+        _os_drop["$_os_path"]=1
+      else
+        _os_big["$_os_path"]=1
+        oversize_skipped+=("$_os_bytes|$_os_tier|$_os_path")
+      fi
+    done <<< "$_os_out"
+    for i in "${!staged_files[@]}"; do
+      sf="${staged_files[$i]}"
+      if [[ -n "${_os_big[$sf]:-}" ]]; then
+        _os_entry["$sf"]=1
+        unset 'staged_files[i]'
+      elif [[ -n "${_os_drop[$sf]:-}" ]]; then
+        unset 'staged_files[i]'
+      fi
+    done
+    staged_files=("${staged_files[@]}")
+    for i in "${!temp_force_files[@]}"; do
+      sf="${temp_force_files[$i]}"
+      if [[ -n "${_os_big[$sf]:-}" ]]; then
+        _os_entry["$sf"]=1
+        unset 'temp_force_files[i]'
+      fi
+    done
+    temp_force_files=("${temp_force_files[@]}")
+    for _os_path in "${!_os_big[@]}"; do
+      [[ -n "${_os_entry[$_os_path]:-}" ]] || size_excludes+=(":(exclude,literal)$_os_path")
+    done
+    unset _os_big _os_drop _os_entry
+    if [[ ${#oversize_skipped[@]} -gt 0 ]]; then
+      echo "[$SCRIPT_NAME] WARN: ${#oversize_skipped[@]} file(s) too large for git LEFT OUT of this commit. Each stays in the working tree, uncommitted, and is left out again at every commit until it is dealt with:" >&2
+      for entry in "${oversize_skipped[@]}"; do
+        IFS='|' read -r _os_bytes _os_tier _os_path <<< "$entry"
+        echo "  left out (oversize, $_os_tier): $_os_path ($_os_bytes bytes)" >&2
+      done
+      echo "[$SCRIPT_NAME] HINT: compress the file, keep only the part you need, or move it under agents/<agent>/temp/ (git-ignored). The two limits and the one override are in core/scripts/check-staged-blob-size.py." >&2
+    fi
+    if [[ ${#staged_files[@]} -eq 0 && ${#rm_only_files[@]} -eq 0 && ${#staged_del_files[@]} -eq 0 && ${#temp_force_files[@]} -eq 0 ]]; then
+      echo "[$SCRIPT_NAME] INFO: every candidate file was left out as too large for git — nothing to commit" >&2
+      exit 0
+    fi
+  fi
+fi
+
 # --- Dry-run output ----------------------------------------------------------
 if [[ $DRY_RUN -eq 1 ]]; then
   echo "[$SCRIPT_NAME] DRY-RUN — would commit in $REPO:"
@@ -1722,6 +1971,13 @@ if [[ $DRY_RUN -eq 1 ]]; then
   if [[ ${#staged_del_files[@]} -gt 0 ]]; then
     echo "files already staged for deletion (git rm --cached, idempotent):"
     for f in "${staged_del_files[@]}"; do echo "  $f"; done
+  fi
+  if [[ ${#oversize_skipped[@]} -gt 0 ]]; then
+    echo "left out as too large for git (not staged):"
+    for entry in "${oversize_skipped[@]}"; do
+      IFS='|' read -r _os_bytes _os_tier _os_path <<< "$entry"
+      echo "  $_os_path ($_os_bytes bytes, $_os_tier)"
+    done
   fi
   exit 0
 fi
@@ -1810,7 +2066,11 @@ CRPYEOF
 # The judgement lives in _git_index_lock.py, shared with iteration-push.sh and the
 # watchdog (). ITERATION_COMMIT_GIT_LOCK_STALE_S overrides its bound.
 clear_stale_git_lock_if_dead() {
-  [[ -f "$REPO/.git/index.lock" ]] || return 1     # no index.lock -- nothing to clear
+  # In a linked worktree .git is a file and the lock lives under the main repo's
+  # .git/worktrees/<name>/, so ask git where the git dir is (PR 72 follow-up).
+  local gitdir
+  gitdir="$(git -C "$REPO" rev-parse --absolute-git-dir 2>/dev/null)" || gitdir="$REPO/.git"
+  [[ -f "$gitdir/index.lock" ]] || return 1        # no index.lock -- nothing to clear
   local lib out repo="$REPO"
   local -a bound=()
   lib="$(dirname "${BASH_SOURCE[0]}")/_git_index_lock.py"
@@ -1862,14 +2122,14 @@ fi
 
 # --- Stage + commit ----------------------------------------------------------
 if [[ ${#staged_files[@]} -gt 0 ]]; then
-  add_output=$(git -C "$REPO" add -A -- "${staged_files[@]}" 2>&1) || {
+  add_output=$(git -C "$REPO" add -A -- "${staged_files[@]}" "${size_excludes[@]+"${size_excludes[@]}"}" 2>&1) || {
     # Stale-lock auto-recovery (): if the add failed on an index.lock
     # collision and the lock is verifiably stale, clear it and retry ONCE. The
     # commit retry's own predicate decides what a collision is, so the two paths
     # cannot disagree ().
     if _commit_failure_is_transient "$add_output" \
        && clear_stale_git_lock_if_dead; then
-      git -C "$REPO" add -A -- "${staged_files[@]}" 2>&1 || {
+      git -C "$REPO" add -A -- "${staged_files[@]}" "${size_excludes[@]+"${size_excludes[@]}"}" 2>&1 || {
         echo "[$SCRIPT_NAME] ERROR: git add failed in $REPO (after stale-lock clear+retry)" >&2
         exit 2
       }
@@ -2058,14 +2318,14 @@ while [[ $commit_attempt -lt $MAX_RETRIES ]]; do
       _h0="$(git -C "$REPO" rev-parse HEAD)" \
         && rm -f "$commit_private_index" \
         && GIT_INDEX_FILE="$commit_private_index" git -C "$REPO" read-tree HEAD \
-        && GIT_INDEX_FILE="$commit_private_index" git -C "$REPO" add -A -f -- "${staged_files[@]}" \
+        && GIT_INDEX_FILE="$commit_private_index" git -C "$REPO" add -A -f -- "${staged_files[@]}" "${size_excludes[@]+"${size_excludes[@]}"}" \
         && GIT_INDEX_FILE="$commit_private_index" git -C "$REPO" update-index --chmod=+x -- "${_xbit_new[@]}" \
         && { [[ "$(git -C "$REPO" rev-parse HEAD)" == "$_h0" ]] \
              || { echo "Another git process moved HEAD while the private index was built"; false; }; } \
         && echo "$commit_msg" | GIT_INDEX_FILE="$commit_private_index" git -C "$REPO" commit -F -
     ) || commit_rc=$?
   else
-    commit_last_output=$(echo "$commit_msg" | git -C "$REPO" commit -F - -- "${staged_files[@]}" 2>&1) || commit_rc=$?
+    commit_last_output=$(echo "$commit_msg" | git -C "$REPO" commit -F - -- "${staged_files[@]}" "${size_excludes[@]+"${size_excludes[@]}"}" 2>&1) || commit_rc=$?
   fi
   if [[ $commit_rc -eq 0 ]]; then
     commit_success=1
@@ -2242,5 +2502,16 @@ if [[ -n "$STASH_OVERRIDE" ]]; then
   stash_override_json="{\"justification\":\"$esc\",\"files_overridden\":${#stash_filtered_files[@]}}"
 fi
 
-printf '{"commit_sha":"%s","files_committed":[%s],"stash_filtered_files":[%s],"stash_override":%s,"repo":"%s","goal_id":"%s","outcome":"%s","type":"%s"}\n' \
-  "$commit_sha" "$files_json" "$stash_filtered_json" "$stash_override_json" "$REPO" "$GOAL_ID" "$OUTCOME" "$TYPE"
+# oversize_skipped (): the files the oversize filter left out of this
+# commit, so a caller can see that the filter fired.
+oversize_skipped_json=""
+for entry in "${oversize_skipped[@]}"; do
+  IFS='|' read -r _os_bytes _os_tier _os_path <<< "$entry"
+  if [[ -n "$oversize_skipped_json" ]]; then oversize_skipped_json="$oversize_skipped_json,"; fi
+  esc="${_os_path//\\/\\\\}"
+  esc="${esc//\"/\\\"}"
+  oversize_skipped_json="$oversize_skipped_json\"$esc\""
+done
+
+printf '{"commit_sha":"%s","files_committed":[%s],"stash_filtered_files":[%s],"stash_override":%s,"oversize_skipped":[%s],"repo":"%s","goal_id":"%s","outcome":"%s","type":"%s"}\n' \
+  "$commit_sha" "$files_json" "$stash_filtered_json" "$stash_override_json" "$oversize_skipped_json" "$REPO" "$GOAL_ID" "$OUTCOME" "$TYPE"

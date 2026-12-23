@@ -509,11 +509,15 @@ def _open_window(session_dir, command, timeout_ms, env=None):
                     pass
         key = _sha1(command.encode("utf-8", "surrogatepass")).hexdigest()[:20]
         body = '{"start": %s, "expires": %s}' % (_jfloat(now), _jfloat(now + _timeout_s(timeout_ms, env) + INFLIGHT_SLACK_S))
-        fd = os.open(d + "/" + key, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o666)
+        # Written whole in one rename, never in place: a compare that reads this file while a second same-key call rewrites it ()
+        # must see a complete window, not the half-emptied one O_TRUNC leaves between the truncate and the write.
+        tmp = "%s/.tmp.%d.%d" % (d, os.getpid(), now)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o666)
         try:
             os.write(fd, body.encode("utf-8"))
         finally:
             os.close(fd)
+        os.replace(tmp, d + "/" + key)
     except Exception:
         pass
 
@@ -607,6 +611,9 @@ def decide(data, script, env):
     worker = forked and not landed
     body_clause = ('export BODY_WM_PATH="%s"; export BODY_ROLE=worker; ' % wm) if worker else ""
     goal_clause = "" if landed else (_goal_clause(sdir) if worker else _goal_clause(agent_dir + "/" + _SESSION_DIRNAME, sid))
+    # The checkpoint the clause was built from, so unlike() can tell whether a call beside this one moved it between the two reads
+    # ( class 2): the clause is gone from the child's answer and the window is the sibling's, and the pair proves nothing.
+    ck_path = (sdir if worker else agent_dir + "/" + _SESSION_DIRNAME) + "/iteration-checkpoint.json"
     # a subagent's call carries its parent's session id, and names the subagent beside it ()
     sub_id = doc.get("agent_id")
     sub_clause = ("export MIND_SUBAGENT_ID=%s; " % sub_id) if type(sub_id) is str and 1 <= len(sub_id) <= 64 and _SAFE_ID.issuperset(sub_id) else ""
@@ -637,7 +644,7 @@ def decide(data, script, env):
         _write_memo(root, sid, agent)
         _open_window(sdir, new_command, tool_input.get("timeout"), env)
 
-    def unlike():
+    def unlike(_child=None):
         # Spelled out here once more, not shared with commit(): a path or a key that is wrong in one of the two then shows on the first call.
         off = []
         memo_path = root + "/core/logs/bash-inject-resolved/" + sid
@@ -651,6 +658,14 @@ def decide(data, script, env):
         lasts = _timeout_s(tool_input.get("timeout"), env) + INFLIGHT_SLACK_S
         if window is None or window[0] < began or abs(window[1] - window[0] - lasts) > 1:
             off.append("window")
+        # The goal clause decide() built is gone or changed because a call beside this one moved the checkpoint ( class 2):
+        # an iteration close removed it between the answerer's read and this one. Only when the clause was there to move.
+        if goal_clause:
+            try:
+                if _goal_clause(os.path.dirname(ck_path)) == "":
+                    off.append("checkpoint")
+            except Exception:
+                off.append("checkpoint")
         try:
             ticked = os.stat(_tick_stamp(agent_dir, sid, root)).st_mtime
         except Exception:         # no stamp, or a session id no tick goes by

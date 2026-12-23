@@ -226,10 +226,64 @@ def test_precondition_status_a_failure_that_ran_outranks_a_skipped_probe():
     assert mod._precondition_status(g) == "still_unmet"
 
 
+# ── _precondition_status: box_local split () ────────────────────
+#
+# A predicate declaring `box_local: true` has a verdict that depends on WHICH
+# box evaluates it. This lane runs on one box, so it must set those aside before
+# evaluation (precondition-defer-recheck.py _split_box_local, the SSOT): a goal
+# ready except for a pin to another box reads "ready", not "still_unmet"
+# (genuine drift), and a goal whose preconditions are ALL box-local reads
+# "box_pinned" — this box judged nothing, so neither drift nor ready.
+
+def test_precondition_status_box_local_pin_set_aside_reads_ready():
+    """THE outcome case: a genuine pc passes, the only failing pc is a box_local
+    pin to another box -> set aside, so the goal reads ready (merely stale)."""
+    mod = _import()
+    g = _goal_with(_pc(True), _pc(False, box_local=True))
+    assert mod._precondition_status(g) == "ready"
+
+
+def test_precondition_status_all_box_local_is_box_pinned_not_ready():
+    """Every structured pc is box_local: this box judges nothing. evaluate_all
+    over an empty list would return [] and all([]) is True — a vacuous "ready"
+    this guard must never produce."""
+    mod = _import()
+    g = _goal_with(_pc(False, box_local=True))
+    assert mod._precondition_status(g) == "box_pinned"
+
+
+def test_precondition_status_genuine_failure_outranks_a_box_local_pin():
+    """A genuine (non-box_local) failure is still genuine drift even when a
+    box_local pin is also set aside."""
+    mod = _import()
+    g = _goal_with(_pc(False), _pc(False, box_local=True))
+    assert mod._precondition_status(g) == "still_unmet"
+
+
+def test_precondition_status_loose_box_local_marker_stays_ordinary():
+    """Only a JSON `true` marks a predicate box_local (the sibling's rule,
+    g-115-11190): "true"/1/"yes" leave an ordinary predicate, so its failure is
+    still_unmet, not set aside."""
+    mod = _import()
+    g = _goal_with(_pc(False, box_local="true"))
+    assert mod._precondition_status(g) == "still_unmet"
+
+
+def test_classify_drift_carries_box_pinned_status():
+    """The classification ladder carries the new status through to the drift
+    entry, so the audit listing shows pc=box_pinned for an all-box_local goal."""
+    mod = _import()
+    g = _goal_with(_pc(False, box_local=True))
+    entry = mod._classify_drift(g, NOW)
+    assert entry is not None
+    assert entry["classification"] == "drift"
+    assert entry["precondition_status"] == "box_pinned"
+
+
 def test_investigate_text_names_an_action_for_each_pc_status_it_can_carry():
     mod = _import()
     desc = mod._build_investigate([mod._classify_drift(_goal(), NOW)])["description"]
-    for status in ("prose", "ready", "still_unmet", "skipped_heavy"):
+    for status in ("prose", "ready", "still_unmet", "skipped_heavy", "box_pinned"):
         assert f"pc={status} ->" in desc
 
 

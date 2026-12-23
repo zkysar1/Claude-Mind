@@ -164,10 +164,11 @@ _gate check-no-ownership-flag bash "$REPO/core/scripts/check-no-ownership-flag.s
 # rescoping the guardrail — correctly-scoped rule + freshly read + actively
 # fixing that class = still reintroduced. Hence Layer B.
 #
-# STAGED-ADDED-LINES scoped (Gate 1's precedent): 19 pre-existing sites live in
-# core/scripts/tests/*.py, so whole-tree blocking would refuse every unrelated
-# commit. This refuses NEW introductions only; `--audit` reports the backlog
-# (tracked by its own goal). Detection is AST-based, not grep, so `#`-comment
+# STAGED-ADDED-LINES scoped (Gate 1's precedent): one old site must not refuse
+# every unrelated commit, so this refuses NEW introductions only. No merge runs
+# this hook, neither a clean `git merge` nor one made on the web, so
+# test_check_no_bare_bash.py runs `--audit` over the whole tree (clean since
+# 2026-12-22). Detection is AST-based, not grep, so `#`-comment
 # and docstring prose mentions are structurally excluded rather than
 # heuristically stripped — see the .py module docstring for why grep cannot.
 # Escape for a genuinely POSIX-only path: `# allow-bare-bash: <reason>`.
@@ -236,6 +237,54 @@ _gate check-framework-origin-writes $PY "$REPO/core/scripts/check-framework-orig
 # Override: TREE_INDEX_PARSE_OVERRIDE="<why>" (logged as an override firing).
 if git diff --cached --name-only | grep -qE '(^|/)knowledge/tree/_tree\.yaml$'; then
     _gate check-tree-index-parses $PY "$REPO/core/scripts/check-tree-index-parses.py" --staged --repo "$REPO"
+fi
+
+# Gate 18: no NEW file that GitHub refuses (g-378-19263, measured 2026-12-18).
+# GitHub rejects a push that carries a blob of 100 MiB or more and checks every
+# object the push adds, so one oversized file committed anywhere in main's
+# history blocks the rack-to-GitHub mirror of main and of every ref that
+# descends from it; deleting or splitting the file afterwards changes nothing.
+# Commit e23e119826 added a 124 MiB listing and nothing on the commit path
+# looked at size. The gate refuses a staged blob at or over the limit unless
+# that object is already in HEAD's tree (or, concluding a merge, MERGE_HEAD's):
+# refusing a rename or an incoming merge cannot take the object back out, and
+# would wedge every box that merges main while one such file is in it. A fault
+# of its own exits 0 (guard-4349). NOT covered: a clean `git merge` (git runs
+# no pre-commit hook), where a union-merged append store can cross the limit.
+_gate check-staged-blob-size $PY "$REPO/core/scripts/check-staged-blob-size.py"
+
+# Gate 19: no NEW bare store id in staged framework prose (g-115-15980,
+# 2026-12-19; merged idea g-378-19097). guard-NNN / rb-NNN ids are minted per
+# world, so a bare citation in .claude/rules/*.md or
+# core/config/conventions/*.md names an unrelated record on every other Mind
+# and resolves cleanly so nothing errors (the rb-11787 collision-reid class).
+# check-bare-store-ids.py already refuses them on the PROMOTION path
+# (promotion-preflight.sh) and in its own test; this is the COMMIT-time
+# backstop — six recurrences measured (2026-11-23 c357b0f717, 2026-11-30
+# 693515d3d6, 2026-12-10..12 22d2475a1a/682a90f793/99dafc4540/9a68d8752e/
+# 23847164e0, 2026-12-13 65616e2fb2) all landed unrefused because nothing on
+# the commit path ran the checker (core/githooks named it 0 times, grep
+# 2026-12-19).
+#
+# STAGED-SCOPED (Gate 13's --staged precedent): the checker reads the INDEX
+# blob (`git show :<path>`) of the staged paths, not the working tree — on a
+# core.filemode=false or dirty checkout the working tree and the index diverge
+# exactly where this bug lives (g-115-6640's measured lesson). Conditional on
+# a staged framework .md (Gate 5/9/17 no-op-unless-staged precedent) so an
+# ordinary commit pays nothing. The tree read 0 bare ids at HEAD (measured
+# 2026-12-19), so this refuses NEW introductions only and never blocks an
+# unrelated commit; the promotion-preflight whole-tree sweep stays the
+# promotion-time backstop for landed prose.
+#
+# Linked-worktree constraint (g-378-18506, measured 2026-12-19): a QUALIFIED
+# id (guard-6621@ayoai-mind) passes the commit-msg domain-leak gate (CLEAN on
+# a staged qualified line) and this checker (0 citations); the advisory
+# domain-leak --staged scanner flags the world-token substring, advisory only,
+# so there is no "no accepted form" wedge. Block-only telemetry like every
+# other gate here.
+_STAGED_FW_MD="$(git diff --cached --name-only --diff-filter=d | grep -E '^(\.claude/rules|core/config/conventions)/.*\.md$' || true)"
+if [ -n "$_STAGED_FW_MD" ]; then
+    _gate check-bare-store-ids $PY "$REPO/core/scripts/check-bare-store-ids.py" --staged --root "$REPO" <<< "$_STAGED_FW_MD"
 fi
 
 # ADVISORY 16 (NOT a _gate): a PEER Body holds this working tree, so this commit
@@ -309,4 +358,16 @@ if [ -f "$REPO/core/scripts/tree-lock.sh" ]; then
       "  NOT BLOCKING — your commit proceeds. If the work can ride the next cycle," \
       "  consider deferring it (worker-loop Phase 3.8 does this automatically)." >&2
   fi
+fi
+
+# ADVISORY: exit-1-as-verdict scan of staged core/scripts/*.py (g-306-741, g-378-18999).
+# One line per hit, nothing when clean; never blocks. No python when none is staged.
+if git diff --cached --name-only --diff-filter=d | grep -qE '^core/scripts/.*\.py$'; then
+  for _e1f in $(git diff --cached --name-only --diff-filter=d | grep -E '^core/scripts/.*\.py$'); do
+    case "$($PY "$REPO/core/scripts/exit1-verdict-check.py" --file "$REPO/$_e1f" 2>&1 || true)" in
+      "Found "*) echo "[pre-commit] ADVISORY: $_e1f documents exit 1 as a verdict, which a crash also returns (details: $PY core/scripts/exit1-verdict-check.py --file $_e1f)" >&2 ;;
+      "No scripts found"*) ;;
+      *) echo "[pre-commit] ADVISORY: exit1-verdict-check.py did not run on $_e1f" >&2 ;;
+    esac
+  done
 fi

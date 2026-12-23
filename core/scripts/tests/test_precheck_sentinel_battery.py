@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -318,3 +319,40 @@ def test_fail_open_reports_blind_rather_than_clean(tmp_path):
     assert itopen._findings_from("sentinel-battery", report) == [], (
         "and it must not manufacture findings it never computed"
     )
+
+
+def test_phase_0_pre_0d_keeps_the_count_rule_and_moves_its_design_notes():
+    """The skill keeps what the model acts on; the registry design text lives in
+    the phase notes (LLM-reduction item 424). No literal is lost in the move."""
+    repo = SCRIPTS_DIR.parents[1]
+    skill = (repo / ".claude" / "skills" / "aspirations-precheck" / "SKILL.md").read_text(encoding="utf-8")
+    phase = skill[skill.index("## Phase 0-pre.0d:"):skill.index("## Phase 0-pre.0e:")]
+    assert "Bash: bash core/scripts/precheck-sentinel-battery.sh" in phase
+    assert "core/scripts/_sentinel_registry.py" in phase
+    assert "Read the COUNT in the all-clear line" in phase
+    assert "g-115-3678" in phase
+    assert "§ 0-pre.0d REGISTERED" in phase
+    for moved in ("enumerated by ONE script call", "Origin g-115-2302",
+                  "Adding a new sentinel gate =", "REGISTERED is load-bearing"):
+        assert moved not in phase, moved
+    notes = (repo / "core" / "config" / "rationale"
+             / "aspirations-precheck-phase-notes.md").read_text(encoding="utf-8")
+    section = notes[notes.index("## 0-pre.0d REGISTERED\n"):notes.index("## 0-pre verified clears\n")]
+    for kept in ("enumerated by ONE script call", "(Origin g-115-2302: a",
+                 "3 iterations.) Adding a new sentinel gate = one registry entry + its consumer",
+                 "REGISTERED is load-bearing", "it IS what makes the gate exist",
+                 "read the COUNT,"):
+        assert kept in section, kept
+
+
+def test_the_experience_gate_line_asks_one_question_that_finds_a_record_under_any_id():
+    """The line said: FIRST run experience-read.sh --id exp-<goal-id>. That id is normally not there
+    (404), and experience-gate.sh stores exp-<goal-id>-recovery, so a resident guessed ids: 17 such
+    reads in one start (2026-12-23). The endpoint half is test_a_recovery_record_is_found_by_goal."""
+    text = " ".join(s["skill_section"] for s in registry.SENTINELS if s["slot"] == "force_experience_archival")
+    command = re.search(r"FIRST run `bash (core/scripts/[\w-]+\.sh) (--[\w-]+) <goal-id> (--[\w-]+)`", text)
+    assert command, text
+    script = (SCRIPTS_DIR.parent.parent / command.group(1)).read_text(encoding="utf-8")
+    assert command.group(2) == "--goal" and all(f in script for f in command.groups()[1:])
+    assert "--id exp-<goal-id>" not in text
+    assert "ARCHIVED" in text and "YYYYMMDDHHMMSS" in text, "an archived id is refused too"

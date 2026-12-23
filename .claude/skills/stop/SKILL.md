@@ -521,23 +521,15 @@ printf '%s\n' "$XJ" | bash core/scripts/experience-add.sh; grep -c "$XI" agents/
    ELSE (target_mode == "reader"):
      "Mode set to reader (read-only). `/start <agent-name> --mode assistant` to make
      edits; `/start <agent-name>` to resume autonomous."
-3.5. **Finalize session telemetry** (session-telemetry WP2, 2026-06-03): write the
-   durable close record for THIS (non-runner) session. The IDLE branch handles
-   `/stop` of an assistant/reader/observer session — it never reaches the
-   graceful-stop D6.6 close (that's the autonomous runner's path), so without
-   this step assistant/reader sessions would have an open WP1 record that never
-   closes. status=completed, ended_reason=user-stop, mode_at_end=<target_mode>.
-   The record lives at world/telemetry/session-records/<agent-name>/$MIND_SID.json;
-   the own-cloud sweep carries it to S3. Pure library module via `py -3 -c`
-   (no .sh wrapper / no daemon dependency — works even if the daemon is dead).
-   guard-165: SID/agent/mode pass through ENV VARS, python source single-quoted.
-   $MIND_SID and $MIND_AGENT are present here — the hook auto-injects
-   MIND_AGENT and the binding is not cleaned until Step 4 below. Fire-and-forget
-   (|| true): telemetry must never block the stop.
-   Skipped when this session is bound to ANOTHER agent (`/stop <other-agent>` typed from it):
-   closing here would end a live session's record under the wrong name (g-378-18892,
-   measured 2026-12-16). An unreadable binding closes as before.
-   Bash: `_B="$(bash core/scripts/session-binding-read.sh "$MIND_SID" --field agent 2>/dev/null | tr -d '\r\n')"; { [ -n "$_B" ] && [ "$_B" != "<agent-name>" ]; } || TSID="$MIND_SID" TAGENT="$MIND_AGENT" TMODE="<target_mode>" $(command -v py >/dev/null && echo "py -3" || echo python3) -c 'import os,sys; sys.path.insert(0,"core/scripts"); from _session_telemetry import write_close; write_close(sid=os.environ["TSID"], agent=os.environ["TAGENT"], status="completed", ended_reason="user-stop", mode_at_end=(os.environ.get("TMODE") or None))' >/dev/null 2>&1 || true`
+3.5. **Finalize session telemetry** (session-telemetry WP2, 2026-06-03): close THIS
+   (non-runner) session's record. The IDLE branch never reaches graceful-stop's D6.6
+   close (the runner's path), so without this an assistant/reader/observer record stays
+   open. It writes status=completed, ended_reason=user-stop, mode_at_end=<target_mode>,
+   and skips when this session is bound to ANOTHER agent (`/stop <other-agent>` typed
+   from it would end a live session's record under the wrong name, g-378-18892); an
+   unreadable binding closes. Run it before step 4 removes the binding. It never blocks
+   the stop: whatever it prints, go on.
+   Bash: `bash core/scripts/session-telemetry.sh close --agent "$MIND_AGENT" --mode "<target_mode>" --only-if-bound-to "<agent-name>"`
 3.6. **Tidy up, by yourself** (g-378-18892, owner directive 2026-12-16).
    Bash, with a 600000 ms timeout: `bash core/scripts/stop-closeout.sh --agent <agent-name> --path chat || true`
    It commits and pushes this session's work, deletes what it can prove is spent (gone refs,

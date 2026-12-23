@@ -125,8 +125,8 @@ JSON output:
     "routing_breadcrumbs_seen": N,
     "routing_suppressed_count": N,           # already routed inside the window
     "routing_eligible_count": N,
-    "routing_posted": [{goal_id, detail}],   # only with --post-routing
-    "routing_post_failed": [{goal_id, detail}],
+    "routing_posted": [{goal_id, lane, detail}],   # only with --post-routing
+    "routing_post_failed": [{goal_id, lane, detail}],
     "now": iso
   }
   entry = {goal_id, source, aspiration_id, intended_agent, title, verdict,
@@ -148,8 +148,6 @@ Reference: g-115-3241.
 import argparse
 import datetime as dt
 import json
-import math
-import subprocess
 import sys
 from pathlib import Path
 
@@ -165,7 +163,6 @@ from _dependency_graph import (  # noqa: E402  SSOT (guard-547)
     resolve_dependency,
     supersession_target,
 )
-from _runtime_bash import bash_cmd  # noqa: E402   Windows-safe bash resolution
 import _rt  # noqa: E402  canonical Python -> daemon client
 
 # : this reader resolves TWO KINDS of referent -- goals and pending
@@ -191,37 +188,22 @@ from _pending_question_status import discharges_a_blocker as pq_discharges  # no
 import _pending_question_goal as pqg  # noqa: E402  a question filed through pending-questions-add.sh is a GOAL ()
 
 # ── Routing cooldown () ────────────────────────────────────────────
-# The tag written by `_post_routing_breadcrumb`, and the primary marker read
-# back by `_read_recent_routings`. The two LEGACY markers are the tags the
-# hand-written LLM routing posts actually carried during the measured
-# duplication (see this goal's record: "msg tags blocked-signal,foxtrot,..." and
-# "blocked-signal-sweep,foxtrot,..."). Recognising them costs nothing and lets
-# the cooldown honour a pre-existing manual post instead of re-routing over it.
-#
-# A legacy post that never tagged its goal_id simply does not register, because
-# `_read_recent_routings` keys on the `g-` tag — that is FAIL-OPEN (it does not
-# suppress), which is the safe direction for a cooldown.
-ROUTING_TAG = "blocked-signal-routed"
+# The breadcrumb and its cooldown live in `_lane_routing` (LLM-reduction item
+# 329), shared with lanes 0.5b.13 and 0.5b.15-0.5b.23. This lane keeps its tag
+# and the two LEGACY markers the hand-written routing posts carried during the
+# measured duplication ("msg tags blocked-signal,foxtrot,..." and
+# "blocked-signal-sweep,foxtrot,..."), so the cooldown honours a pre-existing
+# manual post instead of re-routing over it. A legacy post that never tagged its
+# goal_id does not register: FAIL-OPEN, the safe direction for a cooldown.
+import _lane_routing as _lr  # noqa: E402
+from _lane_routing import (  # noqa: E402,F401  re-exported for the tests
+    DEFAULT_ROUTING_COOLDOWN_HOURS,
+    ROUTING_CLOCK_SKEW_TOLERANCE_HOURS,
+)
+
+_ROUTING_LANE = "blocked-signal"
+ROUTING_TAG = _lr.routing_tag(_ROUTING_LANE)  # "blocked-signal-routed"
 _ROUTING_MARKERS = (ROUTING_TAG, "blocked-signal", "blocked-signal-sweep")
-
-# Tolerance for a breadcrumb stamped AHEAD of `now` (). A post whose
-# age is negative beyond this band came from a box whose clock is skewed, and it
-# must not suppress: a negative age is unconditionally `< cooldown_hours`, so the
-# caller would read it as maximally fresh and the suppression would last ~the
-# skew rather than ~the cooldown. Inside the band it is ordinary inter-box
-# jitter and IS honoured — dropping every negative age would weaken the cooldown
-# into re-routing duplicates on routine jitter.
-# NOT HYPOTHETICAL HERE (rb-3741): fleet peers are TZ-split by up to 4h, and
-# CLAUDE.md notes a long-lived process keeps the TZ it started with.
-ROUTING_CLOCK_SKEW_TOLERANCE_HOURS = 0.5
-
-# Default cooldown window. The measured duplication spanned ~29h with 7 posts
-# from 3 agents on UNCHANGED goals, so a window shorter than a day would not
-# have suppressed it. Deliberately a CLI arg with a documented default rather
-# than a new `core/config/aspirations.yaml` block: this goal did not ask for
-# per-deployment tuning, and guard-348 asks for a natural gate before adding
-# config surface. Promote it to config only when a second consumer needs it.
-DEFAULT_ROUTING_COOLDOWN_HOURS = 24.0
 
 # Board references are recognised but deliberately NOT resolved: a coordination
 # post is prose, and "was it answered" is a judgment the checker must not fake.
@@ -550,7 +532,7 @@ def _classify_ref(ref_id, goal_index, pq_index, pq_complete=True):
         # whole initiative archived is a STRONGER fact than one merely completed
         # in the live queue, and collapsing the three into one message is what
         # hid the sibling defect for 37 days. The archived case reaches this
-        # branch at all only because main() folds the archive into goal_index.
+        # branch at all only because load_goal_index() folds the archive into goal_index.
         _where = ("an ARCHIVED aspiration" if _g.get("_archived")
                   else "the live queue")
         # SUPERSESSION-AWARE (). A goal closed `skipped`/`superseded`
@@ -831,7 +813,7 @@ def _classify(goal, goal_index, pq_index, now, pq_complete=True):
     """Pure eligibility test for ONE goal. Returns an entry dict or None.
 
     Pure (no I/O, no daemon) so the whole verdict ladder is unit-testable with
-    synthetic goals — the daemon reads in main() are the only impure part.
+    synthetic goals — the daemon reads (load_goal_index, _load_pq_index) are the only impure part.
     """
     if goal.get("status") != "blocked":
         return None
@@ -907,200 +889,38 @@ def _classify(goal, goal_index, pq_index, now, pq_complete=True):
 
 
 def _routing_window_str(cooldown_hours):
-    """board-read --since needs an int+unit duration. Round up + 1h margin so
-    the read window safely covers the whole cooldown window (mirrors
-    inbox-alert-age-check._escalate_window_str)."""
-    return "%dh" % (int(math.ceil(cooldown_hours)) + 1)
+    """board-read --since window covering the whole cooldown (see _lane_routing)."""
+    return _lr.window_str(cooldown_hours)
 
 
 def _read_recent_routings(now, cooldown_hours, board_log_path=None):
-    """Return ({goal_id: most_recent_age_hours}, read_ok) for routing breadcrumbs
-    on the coordination board within the scan window — from ANY agent.
-
-    `read_ok` is returned SEPARATELY from the dict, and that is the point: an
-    empty dict has two causes that are otherwise indistinguishable — nothing was
-    routed recently (clean), or the read failed and fail-open emptied it
-    (degraded). Deriving the flag from the dict's truthiness cannot tell them
-    apart and would report a healthy quiet board as a failure. Same
-    discrimination `archive_degraded` provides for the archive read (rb-245:
-    a zero whose provenance is unknown is not a measurement).
-
-    THE SHARED, DURABLE COOLDOWN (g-115-3414), mirroring the pattern
-    inbox-alert-age-check (g-115-1533) and handoff-aging-check (g-115-1531)
-    already use, rather than inventing a second one. The board breadcrumb IS the
-    cooldown record because it is the only store with BOTH properties this needs:
-
-      - SHARED  — every agent reads the same coordination board, so agent B sees
-                  that agent A already routed this hit. A per-agent WM slot
-                  cannot do this, and that is exactly why 0.5b.2 abandoned
-                  `proactive_escalation_log` (g-115-1531).
-      - DURABLE — board posts persist in world/board/; a WM reset between
-                  iterations would re-arm a WM-based cooldown and re-fire.
-
-    Returns the SMALLEST age (most-recent post) per goal_id so the caller
-    compares against the freshest evidence, not the oldest.
-
-    `board_log_path` (tests only): read a JSON list of post dicts directly,
-    bypassing the daemon/subprocess board scan.
-
-    FAIL-OPEN: any read failure yields an empty dict -> no cooldown -> every hit
-    is eligible to route. That direction is deliberate. A cooldown that
-    fail-CLOSED would silence routing whenever the board is unreachable, which
-    converts a transient board fault into invisible blocked work — the exact
-    failure class 0.5b.12 exists to surface. A duplicate post is cheap; a
-    suppressed-and-forgotten hit is not.
-    """
-    posts = []
-    read_ok = True
-    if board_log_path is not None:
-        try:
-            with open(board_log_path, "r", encoding="utf-8") as fh:
-                data = json.load(fh)
-            posts = data if isinstance(data, list) else []
-        except Exception:
-            posts = []
-            read_ok = False
-    else:
-        try:
-            proc = subprocess.run(
-                bash_cmd(SCRIPT_DIR / "board-read.sh",
-                         "--channel", "coordination",
-                         "--type", "status",
-                         "--since", _routing_window_str(cooldown_hours),
-                         "--json"),
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=30,
-            )
-            if proc.returncode == 0:
-                for line in (proc.stdout or "").splitlines():
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        posts.append(json.loads(line))
-                    except Exception:
-                        continue
-            else:
-                read_ok = False
-                sys.stderr.write(
-                    "blocked-signal-resolution-check: board-read.sh exit=%d "
-                    "stderr=%s — fail-open (no cooldown this sweep)\n"
-                    % (proc.returncode, (proc.stderr or "").strip()[:200]))
-        except Exception as exc:
-            read_ok = False
-            sys.stderr.write(
-                "blocked-signal-resolution-check: board-read.sh exception (%s) "
-                "— fail-open (no cooldown this sweep)\n" % exc)
-
-    recent = {}
-    for p in posts:
-        if not isinstance(p, dict):
-            continue
-        tags = p.get("tags") or []
-        if not any(m in tags for m in _ROUTING_MARKERS):
-            continue
-        age = _age_hours_from(p.get("timestamp") or p.get("ts"), now)
-        if age is None:
-            continue
-        if age < -ROUTING_CLOCK_SKEW_TOLERANCE_HOURS:
-            # Future-stamped beyond clock skew: DROP, never clamp to 0 —
-            # clamping still yields `age < cooldown_hours` and still suppresses.
-            # Dropping fails OPEN, the direction this function's docstring
-            # already commits to ("A duplicate post is cheap; a
-            # suppressed-and-forgotten hit is not"). Silent by construction
-            # otherwise: read_ok stays True because the READ succeeded, so no
-            # field reported the suppression (guard-1760 shape).
-            continue
-        for t in tags:
-            # The breadcrumb tags the goal_id (`g-*`); lane/agent tags never do.
-            if isinstance(t, str) and t.startswith("g-"):
-                if t not in recent or age < recent[t]:
-                    recent[t] = age
-    return recent, read_ok
+    """({goal_id: most_recent_age_hours}, read_ok) for this lane's breadcrumbs,
+    from ANY agent; FAIL-OPEN on a read failure. The shared, durable cooldown is
+    `_lane_routing.read_recent_routings`; this keeps the lane's own markers.
+    `board_log_path` (tests only) reads a JSON list of post dicts directly."""
+    return _lr.read_recent_routings(now, cooldown_hours, _ROUTING_MARKERS,
+                                    board_log_path=board_log_path,
+                                    who="blocked-signal-resolution-check")
 
 
-def _age_hours_from(ts, now):
-    """Hours between `ts` and `now`, or None when unparseable."""
-    parsed = _parse_iso(ts)
-    if parsed is None:
-        return None
-    return (now - parsed).total_seconds() / 3600.0
+def _routing_message(entry, lane):
+    """The breadcrumb body (board-post.sh reads it on STDIN, guard-1531)."""
+    days = entry.get("days_blocked")
+    return ("Blocked-signal sweep (0.5b.12): [%s] verdict=%s basis=%s "
+            "blocked %s — routing to lane %s. Detective-only: no goal status "
+            "was mutated. %s"
+            % (entry.get("goal_id") or "?", entry.get("verdict"),
+               entry.get("resolution_basis"),
+               ("%sd" % days) if days is not None else "?d",
+               lane, entry.get("title") or ""))
 
 
-def _post_routing_breadcrumb(entry, no_board=False):
-    """Post the shared+durable routing breadcrumb. Returns (ok, detail).
-
-    Body goes on STDIN via `input=` — board-post.sh reads it with `BODY="$(cat)"`
-    and has NO --body flag (guard-1531 / guard-1036). Passing it as an argument
-    silently posts an empty body.
-    """
-    if no_board:
-        return True, "no_board"
-    gid = entry.get("goal_id") or "?"
-    lane = entry.get("intended_agent") or "unknown"
-    try:
-        tags = "%s,%s,lane:%s" % (ROUTING_TAG, gid, lane)
-        msg = ("Blocked-signal sweep (0.5b.12): [%s] verdict=%s basis=%s "
-               "blocked %s — routing to lane %s. Detective-only: no goal status "
-               "was mutated. %s"
-               % (gid, entry.get("verdict"), entry.get("resolution_basis"),
-                  ("%sd" % entry["days_blocked"]) if entry.get("days_blocked") is not None else "?d",
-                  lane, entry.get("title") or ""))
-        proc = subprocess.run(
-            bash_cmd(SCRIPT_DIR / "board-post.sh",
-                     "--channel", "coordination",
-                     "--type", "status",
-                     "--tags", tags),
-            input=msg,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=30,
-        )
-        if proc.returncode == 0:
-            return True, "posted"
-        sys.stderr.write(
-            "blocked-signal-resolution-check: board-post.sh exit=%d stderr=%s\n"
-            % (proc.returncode, (proc.stderr or "").strip()[:300]))
-        return False, "board_post_nonzero:%d" % proc.returncode
-    except Exception as exc:
-        sys.stderr.write(
-            "blocked-signal-resolution-check: board-post.sh exception (%s) — "
-            "skipping post\n" % exc)
-        return False, "board_post_exception:%s" % exc.__class__.__name__
-
-
-def main():
-    ap = argparse.ArgumentParser(
-        description=("Flag status=blocked goals whose block signals "
-                     "(blocked_by / blocker_ref) have ALL resolved. Detective "
-                     "only — never mutates. Complement of "
-                     "reason-less-blocked-check.py."),
-    )
-    ap.add_argument("--output", choices=["json", "human"], default="json")
-    # --post-routing, deliberately NOT named --apply (). Every sibling
-    # sweep in this family uses --apply to mean "MUTATE GOALS", and this sweep's
-    # detective-only posture is load-bearing and documented at its phase header.
-    # Reusing the family's mutation verb for a board post would invite exactly
-    # the misreading the header warns against. The flag posts a breadcrumb and
-    # touches no goal.
-    ap.add_argument("--post-routing", action="store_true",
-                    help=("Post the shared coordination-board routing breadcrumb "
-                          "for each non-suppressed hit. Never mutates a goal."))
-    ap.add_argument("--cooldown-hours", type=float,
-                    default=DEFAULT_ROUTING_COOLDOWN_HOURS,
-                    help="Routing-breadcrumb cooldown window (default: %(default)s).")
-    ap.add_argument("--board-routing-log", default=None,
-                    help=argparse.SUPPRESS)  # tests only: read posts from a JSON file
-    ap.add_argument("--no-board", action="store_true",
-                    help=argparse.SUPPRESS)  # tests only: skip the post subprocess
-    args = ap.parse_args()
-
-    now = dt.datetime.now()
+def load_goal_index():
+    """(all_goals, goal_index, archive_read_failed): every live goal of both
+    queues, and the id -> (source, goal) index that reference resolution reads,
+    live and archive. Shared with felt-sense-ownership.py --signals, which
+    resolves its rows' block signals against this same index. Exits 1 on a
+    live-read error (guard-383, `_read_goals`)."""
     all_goals = _read_goals("world") + _read_goals("agent")
     goal_index = {g.get("id"): (g.get("_source"), g) for g in all_goals if g.get("id")}
 
@@ -1134,6 +954,28 @@ def main():
             _gid = _g.get("id")
             if _gid and _gid not in goal_index:
                 goal_index[_gid] = (_g.get("_source"), _g)
+    return all_goals, goal_index, archive_read_failed
+
+
+def main():
+    ap = argparse.ArgumentParser(
+        description=("Flag status=blocked goals whose block signals "
+                     "(blocked_by / blocker_ref) have ALL resolved. Detective "
+                     "only — never mutates. Complement of "
+                     "reason-less-blocked-check.py."),
+    )
+    ap.add_argument("--output", choices=["json", "human"], default="json")
+    # --post-routing, deliberately NOT named --apply (). Every sibling
+    # sweep in this family uses --apply to mean "MUTATE GOALS", and this sweep's
+    # detective-only posture is load-bearing and documented at its phase header.
+    # Reusing the family's mutation verb for a board post would invite exactly
+    # the misreading the header warns against. The flag posts a breadcrumb and
+    # touches no goal.
+    _lr.add_arguments(ap)
+    args = ap.parse_args()
+
+    now = dt.datetime.now()
+    all_goals, goal_index, archive_read_failed = load_goal_index()
 
     pq_index, pq_missing = _load_pq_index()
     pq_complete = not pq_missing
@@ -1165,27 +1007,18 @@ def main():
     # stdout surfacing below is untouched by design (this goal's CAVEAT: the
     # stdout line is how the RUNNING agent learns the state, and suppressing it
     # would hide the finding from the one agent positioned to act on it).
-    recent_routings, routing_read_ok = _read_recent_routings(
-        now, args.cooldown_hours,
-        Path(args.board_routing_log) if args.board_routing_log else None)
-    routing_suppressed = 0
-    routing_eligible = 0
-    routing_posted = []
-    routing_post_failed = []
-    for name in ("all_resolved", "disagreement", "dangling_ref", "undecidable"):
-        for e in buckets[name]:
-            age = recent_routings.get(e["goal_id"])
-            suppressed = age is not None and age < args.cooldown_hours
-            e["already_routed_age_hours"] = round(age, 2) if age is not None else None
-            e["routing_suppressed"] = suppressed
-            if suppressed:
-                routing_suppressed += 1
-                continue
-            routing_eligible += 1
-            if args.post_routing:
-                ok, detail = _post_routing_breadcrumb(e, no_board=args.no_board)
-                (routing_posted if ok else routing_post_failed).append(
-                    {"goal_id": e["goal_id"], "detail": detail})
+    # Every hit routes (foreign_only=False): this lane posted for every
+    # unsuppressed hit before the move, its own lane's included.
+    routing = _lr.route_hits(
+        [e for name in ("all_resolved", "disagreement", "dangling_ref", "undecidable")
+         for e in buckets[name]],
+        lane=_ROUTING_LANE, markers=_ROUTING_MARKERS,
+        owner_of=lambda e: e.get("intended_agent") or "unknown",
+        describe=_routing_message, now=now, cooldown_hours=args.cooldown_hours,
+        post=args.post_routing,
+        board_log_path=Path(args.board_routing_log) if args.board_routing_log else None,
+        no_board=args.no_board, foreign_only=False, annotate=True,
+        who="blocked-signal-resolution-check")
 
     result = {
         "scanned": len(all_goals),
@@ -1212,14 +1045,7 @@ def main():
         # recently (clean), or the board read failed and fail-open emptied it
         # (degraded). A reader must be able to tell those apart — the same
         # discrimination `archive_degraded` above provides for the archive read.
-        "routing_cooldown_hours": args.cooldown_hours,
-        "routing_cooldown_read_ok": routing_read_ok,
-        "routing_cooldown_degraded": not routing_read_ok,
-        "routing_breadcrumbs_seen": len(recent_routings),
-        "routing_suppressed_count": routing_suppressed,
-        "routing_eligible_count": routing_eligible,
-        "routing_posted": routing_posted,
-        "routing_post_failed": routing_post_failed,
+        **routing,
         "now": now.isoformat(timespec="seconds"),
     }
 

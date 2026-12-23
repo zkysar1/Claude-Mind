@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import datetime
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
@@ -814,7 +815,9 @@ def test_score_goal_emits_locus_release_boxes_only_for_a_recent_locus_release():
     released = emit(release_negatives=[{"box": "box-a", "agent": "alpha",
                                         "kind": "locus", "reason": "r", "at": recent}])
     assert released["locus_release_boxes"] == ["box-a"]
-    assert set(released) - set(plain) == {"locus_release_boxes"}
+    # : e8911fa148 () added the sparse durable key; this goal has no
+    # last_modified, so the hold applies fail-open and both keys appear (guard-4223).
+    assert set(released) - set(plain) == {"locus_release_boxes", "locus_durable_boxes"}
     assert set(plain) - set(released) == set()
 
     for extra in ({},
@@ -1313,3 +1316,42 @@ def test_the_banner_says_when_role_released_rows_competed(monkeypatch, _pinned_r
     gs.emit_reducer_only_floor_banner(picked, status)
     assert "1 row(s) a worker Body handed back on role grounds" in (
         capsys.readouterr().err)
+
+
+# ─── the record the claim gate checks () ───
+
+def _floor_in(monkeypatch, tmp_path, rows, body_role=None, prior_hoist=True):
+    """The floor as alpha's reducer over an existing agent dir, so it writes its record."""
+    agent_dir = tmp_path / "alpha"
+    agent_dir.mkdir()
+    monkeypatch.setattr(gs, "_agent_is_resident", lambda: True)
+    monkeypatch.setattr(gs, "_reducer_policy_inputs", lambda d: (body_role, SID, SID))
+    monkeypatch.setattr(gs, "_load_team_state_cached",
+                        lambda: _team_state(*[("a", f"s{i}", 1) for i in range(4)]))
+    monkeypatch.setattr(gs, "REDUCER_SELECTION_CONFIG", dict(R.DEFAULTS))
+    picked, status = gs.apply_reducer_only_floor(rows, agent_dir,
+                                                 prior_hoist_fired=prior_hoist, now=NOW)
+    return picked, status, agent_dir / "sessions" / SID / "reducer-policy.json"
+
+
+def test_a_yield_records_the_nominees_the_claim_gate_accepts(monkeypatch, tmp_path,
+                                                            _pinned_roster, capsys):
+    rows = _rows(("g-1-1", None, None), ("g-2-2", None, "reducer"))
+    picked, status, record = _floor_in(monkeypatch, tmp_path, rows)
+    assert picked is None and status["yielded"] is True
+    doc = json.loads(record.read_text(encoding="utf-8"))
+    assert (doc["branch"], doc["nominees"], doc["yielded"], doc["sid"]) == (
+        R.BRANCH_PREFER_REDUCER_ONLY, ["g-2-2"], True, SID)
+    # Round trip: the gate accepts the code for the nominee against this very record.
+    svg = _load("scorer_verdict_gate_rsp", "scorer-verdict-gate.py")
+    verdict = {"top_goal_id": "g-1-1", "ts": NOW.strftime(svg.TS_FMT)}
+    assert svg._classify(verdict, "g-2-2", "reducer-policy", NOW,
+                         reducer_policy=doc)[0] == "reducer_policy_pick"
+    gs.emit_reducer_only_floor_banner(picked, status)
+    assert "--deviation reducer-policy" in capsys.readouterr().err
+
+
+def test_a_worker_writes_no_policy_record(monkeypatch, tmp_path):
+    _, _, record = _floor_in(monkeypatch, tmp_path, _rows(("g-1-1", None, "reducer")),
+                             body_role="worker")
+    assert not record.exists()

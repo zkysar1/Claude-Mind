@@ -13,6 +13,8 @@ import re
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = ROOT / "core" / "scripts" / "completed-not-closed-slate.py"
 PRECHECK = ROOT / ".claude" / "skills" / "aspirations-precheck" / "SKILL.md"
@@ -333,7 +335,7 @@ def test_precheck_peer_leg_is_liveness_gated():
     assert "liveness-check.sh --agent <peer> --json" in block
     assert "completed-not-closed-slate.sh --agent <peer> --min-age-hours 48" in block
     assert "NEVER on `alive` or `unknown`" in block, (
-        "the peer leg must act only on dormant/retired — draining an alive peer's "
+        "the peer leg must act only on dormant or retired (item 369) — draining an alive peer's "
         "units races its own Phase 4a; `unknown` is not evidence of absence")
 
 
@@ -729,3 +731,348 @@ def test_main_fails_closed_when_the_verdicts_cannot_be_read(tmp_path, monkeypatc
     assert [r["goal_id"] for r in out["slate"]] == ["g-7-02"]
     assert out["population"]["review_held_goal_ids"] == ["g-7-01"]
     assert "queue module did not load" in out["review_hold_error"]
+
+
+# ---------------------------------------------------------------------------
+# MEMBERSHIP PROBE (gap-375, ). The run-39 slip this pins: a probe
+# that took the FIRST match of a label in a note holding several lists read
+# run 35's 114-id baseline and reported 8 departures / 30 arrivals instead of
+# 14 / 8. Every test below is written so the FIRST-match parser fails it.
+# ---------------------------------------------------------------------------
+
+# The three measured shapes of a membership list ( progress_note,
+# runs 86/90/97 + bravo 2026-12-12), transcribed from the real note. Shape 1
+# ends with a prose line — the continuation stops there, so a LATER block's
+# header is never swallowed into an earlier list.
+_NOTE_SHAPE1 = (
+    "run 86 drain. UNDRAINABLE_IDS(2) at run 86 (zeta vantage). For run 87:\n"
+    "g-115-1515 g-115-3215\n"
+    "all drained, moving on\n"
+    "run 97 drain. UNDRAINABLE_IDS(3) at run 97 (foxtrot vantage): "
+    "g-115-1515 g-115-9567 g-318-190\n"
+)
+# run-39 shape: an OLD 114-id list first (truncated here), the REAL last list
+# second — a first-match parser reads the old baseline and reports the wrong
+# diff (the measured slip).
+_NOTE_RUN39 = (
+    "run 35. UNDRAINABLE_IDS(2) at run 35:\n"
+    "g-115-0001 g-115-0002\n"
+    "drain continued, more ids left\n"
+    "run 44. UNDRAINABLE_IDS(3) at run 44 (bravo vantage): "
+    "g-115-1515 g-115-3215 g-115-9567\n"
+)
+# shape 3: inline after "undrainable N:" — one list per LINE, as the real
+# note writes it (two markers on one line is not a measured shape).
+_NOTE_INLINE = (
+    "note head. undrainable 2: g-115-4001 g-115-4002. tail\n"
+    "recount. undrainable 4: g-115-1515 g-115-3215 g-115-9567 g-318-190. tail\n"
+)
+
+
+def test_parse_membership_lists_finds_every_shape_in_order():
+    m = _load()
+    lists = m.parse_membership_lists(_NOTE_SHAPE1 + _NOTE_INLINE)
+    assert [x["declared"] for x in lists] == [2, 3, 2, 4]
+    assert lists[0]["ids"] == ["g-115-1515", "g-115-3215"]
+    assert lists[1]["ids"] == ["g-115-1515", "g-115-9567", "g-318-190"]
+    assert lists[2]["ids"] == ["g-115-4001", "g-115-4002"]
+    assert lists[3]["ids"] == ["g-115-1515", "g-115-3215", "g-115-9567", "g-318-190"]
+
+
+def test_last_membership_takes_the_LAST_not_the_first():
+    """The run-39 slip: first-match reads run 35's old baseline. last_membership
+    must read run 44's list — the measured 8-departure/30-arrival defect."""
+    m = _load()
+    got = m.last_membership(_NOTE_RUN39)
+    assert got["declared"] == 3
+    assert got["ids"] == ["g-115-1515", "g-115-3215", "g-115-9567"]
+
+
+def test_last_membership_refuses_a_declared_vs_parsed_mismatch():
+    """A list whose declared count disagrees with its body is the run-39 class
+    (truncated or mis-cut read): REFUSE rather than diff against it."""
+    m = _load()
+    bad = "UNDRAINABLE_IDS(9) at run 99: g-115-1515 g-115-3215\n"
+    with pytest.raises(SystemExit) as exc:
+        m.last_membership(bad)
+    assert "run-39" in str(exc.value) or "declares 9" in str(exc.value)
+
+
+def test_last_membership_refuses_a_note_with_no_list():
+    m = _load()
+    with pytest.raises(SystemExit):
+        m.last_membership("no membership lists here at all\njust prose\n")
+
+
+def test_live_undrainable_ids_uses_the_same_predicate_as_the_slate():
+    """One source of truth: the live set is built from is_drain_candidate +
+    holder_of, never re-derived by a second regex."""
+    m = _load()
+    rows = [
+        # claimed -> attributed to a holder -> OUT (not unattributed)
+        _row("g-9-01", age_h=100),
+        # no claim, no executed_by -> "(unattributed)" -> IN
+        {"goal_id": "g-9-02", "id": "g-9-02", "asp_id": "asp-115",
+         "source": "world", "status": "in-progress", "claimed_by": None,
+         "claimed_by_sid": None, "claimed_at": "",
+         "outcome_note": "DONE. measured 3/3.", "title": "t g-9-02"},
+        # no outcome_note -> not a drain candidate -> out
+        _row("g-9-03", note="", age_h=90),
+        # pending with NO claim -> unattributed + drain candidate -> IN
+        {"goal_id": "g-9-04", "id": "g-9-04", "asp_id": "asp-115",
+         "source": "world", "status": "pending", "claimed_by": None,
+         "claimed_by_sid": None, "claimed_at": "",
+         "outcome_note": "x", "title": "t"},
+    ]
+    assert m.live_undrainable_ids(rows) == ["g-9-02", "g-9-04"]
+
+
+def test_resolve_departures_reads_goal_resolve_and_flags_rehomed_twins():
+    """The default resolver is injectable; a superseded pointer on a rehomed
+    row surfaces as `twin` so the drain Body reads the LIVE record there."""
+    m = _load()
+    table = {
+        "g-115-11844": {"disposition": "evicted", "status": "evicted",
+                        "superseded_by": "g-115-1515"},
+        "g-001-171": {"disposition": "unknown", "status": None},
+    }
+    out = m.resolve_departures(list(table), resolver=lambda gid: table[gid])
+    assert out["g-115-11844"]["twin"] == "g-115-1515"
+    assert out["g-115-11844"]["disposition"] == "evicted"
+    assert out["g-001-171"]["twin"] == ""
+    assert out["g-001-171"]["disposition"] == "unknown"
+
+
+def test_resolve_departures_one_bad_lookup_does_not_kill_the_probe():
+    m = _load()
+
+    def _half_broken(gid):
+        if gid == "g-bad":
+            raise RuntimeError("store hiccup")
+        return {"disposition": "live", "status": "completed"}
+
+    out = m.resolve_departures(["g-bad", "g-ok"], resolver=_half_broken)
+    assert out["g-bad"]["disposition"] == "lookup-failed"
+    assert "store hiccup" in out["g-bad"]["error"]
+    assert out["g-ok"]["disposition"] == "live"
+
+
+def test_main_probe_end_to_end_json(monkeypatch, capsys):
+    """The wiring: --probe reads the note goal, diffs against the live set,
+    resolves departures, and emits the report — without needing --agent."""
+    m = _load()
+    monkeypatch.setattr(
+        m, "_load_one",
+        lambda gid, timeout: {"id": gid, "progress_note": _NOTE_RUN39})
+    # UNATTRIBUTED live rows (the fleet lane the probe diffs against): the
+    # claimed-by rows a `_row` default would produce attribute to a holder and
+    # drop out of the live set, making every baseline id a departure.
+    def _live_row(gid):
+        return {"goal_id": gid, "id": gid, "asp_id": "asp-115", "source": "world",
+                "status": "in-progress", "claimed_by": None, "claimed_by_sid": None,
+                "claimed_at": "", "outcome_note": "DONE. measured 3/3.",
+                "title": f"title {gid}"}
+    live_rows = [_live_row("g-115-1515"), _live_row("g-115-3215"),
+                 _live_row("g-115-NEW")]
+    monkeypatch.setattr(m, "_load_rows", lambda timeout: live_rows)
+    # The live set has 1515 + 3215 + NEW; the baseline (run 44's list) has
+    # 1515 + 3215 + 9567. So the ONLY departure is 9567, the ONLY arrival is
+    # NEW. Make 9567 evicted-with-superseded so the rehomed-twin path fires.
+    table = {
+        "g-115-9567": {"disposition": "evicted", "status": "evicted",
+                       "superseded_by": "g-115-9999"},
+    }
+    monkeypatch.setattr(m, "resolve_departures",
+                        lambda ids, resolver=None:
+                        {gid: {"disposition": table[gid]["disposition"],
+                               "status": table[gid]["status"],
+                               "twin": table[gid].get("superseded_by", "")}
+                         for gid in ids})
+    monkeypatch.setattr("sys.argv", ["cnc", "--probe", "--json"])
+    assert m.main() == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["baseline"]["declared"] == 3
+    assert out["departures"] == ["g-115-9567"]
+    assert out["arrivals"] == ["g-115-NEW"]
+    assert out["rehomed_twins"] == {"g-115-9567": "g-115-9999"}
+
+
+def test_main_probe_refuses_when_the_note_goal_is_missing(monkeypatch, capsys):
+    m = _load()
+    monkeypatch.setattr(m, "_load_one", lambda gid, timeout: None)
+    monkeypatch.setattr("sys.argv", ["cnc", "--probe"])
+    assert m.main() == 3
+    assert "REFUSING" in capsys.readouterr().err
+
+
+# ── LLM-reduction item 369: the 0.5g.7 peer leg runs in the slate (--peers) ──
+# The reducer used to gate each stale peer through liveness-check.sh by hand,
+# re-read the whole store per dormant peer, and keep every lane inside
+# per_iteration by counting. These pin the code that does it now.
+
+def _leg(m, rows, verdicts, *, limit=3, calls=None):
+    own = m.build_slate(rows, "alpha", limit=limit, min_age_hours=6, now=NOW)
+
+    def _live(peer):
+        if calls is not None:
+            calls.append(peer)
+        v = verdicts[peer]
+        return v if isinstance(v, tuple) else (v, "")
+
+    return own, m.build_peer_leg(rows, own, liveness=_live, now=NOW)
+
+
+def test_peer_leg_drains_only_a_dormant_peer_inside_the_shared_bound():
+    m = _load()
+    rows = [_row("g-8-01", age_h=100),                          # own, one row
+            _row("g-8-02", agent="echo", age_h=300),            # dormant peer, 3 rows
+            _row("g-8-03", agent="echo", age_h=200),
+            _row("g-8-04", agent="echo", age_h=150),
+            _row("g-8-05", agent="bravo", age_h=400)]           # alive peer
+    own, leg = _leg(m, rows, {"echo": "dormant", "bravo": "alive"})
+    assert [r["goal_id"] for r in own["slate"]] == ["g-8-01"]
+    by = {p["peer"]: p for p in leg["peers"]}
+    assert "slate" not in by["bravo"], "an alive peer drains its own (would race its Phase 4a)"
+    # own 1 + echo 2 == per_iteration 3: the third echo row is dropped, not served
+    assert [r["goal_id"] for r in by["echo"]["slate"]] == ["g-8-02", "g-8-03"]
+    assert by["echo"]["dropped"] == 1
+    assert leg["budget_left"] == 0
+    assert [p["peer"] for p in leg["peers"]] == ["bravo", "echo"], "oldest peer first"
+
+
+def test_peer_leg_drains_retired_never_unknown_and_skips_fresh_peers():
+    m = _load()
+    rows = [_row("g-8-11", agent="echo", age_h=300),
+            _row("g-8-12", agent="zeta", age_h=300),
+            _row("g-8-13", agent="kilo", age_h=30)]             # oldest under 48h
+    calls = []
+    _, leg = _leg(m, rows, {"echo": "unknown", "zeta": "retired"}, calls=calls)
+    by = {p["peer"]: p for p in leg["peers"]}
+    assert "slate" not in by["echo"], "an `unknown` verdict is never drained"
+    assert [r["goal_id"] for r in by["zeta"]["slate"]] == ["g-8-12"], (
+        "a retired holder's finished work has no other drainer (rationale § Why the peer leg exists)")
+    assert sorted(calls) == ["echo", "zeta"], "a peer under 48h is never probed"
+    assert not leg["liveness_errors"], "a READ `unknown` verdict is not an unreadable one"
+
+
+def test_peer_leg_unreadable_liveness_is_unknown_and_recorded():
+    m = _load()
+    rows = [_row("g-8-21", agent="echo", age_h=300)]
+    _, leg = _leg(m, rows, {"echo": ("unknown", "liveness-check.sh rc=2: boom")})
+    (p,) = leg["peers"]
+    assert p["verdict"] == "unknown" and "slate" not in p
+    assert leg["liveness_errors"] == ["echo: liveness-check.sh rc=2: boom"]
+
+
+def test_liveness_verdict_reads_only_a_recognised_verdict():
+    m = _load()
+    ok = lambda peer, t: (0, json.dumps({"verdict": "dormant", "reason": "x"}), "")
+    assert m.liveness_verdict("echo", 5, runner=ok) == ("dormant", "")
+    for runner in (lambda p, t: (2, "", "usage"),
+                   lambda p, t: (0, "not json", ""),
+                   lambda p, t: (0, json.dumps({"verdict": "gone"}), ""),
+                   lambda p, t: (0, json.dumps(["dormant"]), "")):
+        v, err = m.liveness_verdict("echo", 5, runner=runner)
+        assert v == "unknown" and err, runner
+
+    def _raises(p, t):
+        raise TimeoutError("liveness-check.sh timed out")
+
+    v, err = m.liveness_verdict("echo", 5, runner=_raises)
+    assert v == "unknown" and "timed out" in err
+
+
+def test_liveness_probe_is_the_canonical_wrapper_call(monkeypatch):
+    m = _load()
+    seen = {}
+
+    class _P:
+        returncode, stdout, stderr = 0, '{"verdict": "alive"}', ""
+
+    def _run(argv, **kw):
+        seen["argv"] = [str(a) for a in argv]
+        return _P()
+
+    monkeypatch.setattr(m.subprocess, "run", _run)
+    assert m.liveness_verdict("echo", 5) == ("alive", "")
+    assert seen["argv"][-3:] == ["--agent", "echo", "--json"]
+    assert seen["argv"][-4].endswith("liveness-check.sh")
+    assert "--threshold-hours" not in seen["argv"], "same default threshold the prose used"
+
+
+def test_unattributed_comes_last_and_shares_the_bound():
+    m = _load()
+    rows = [_released("g-8-31", executed_by=None, age_h=900),   # oldest of all
+            _row("g-8-32", agent="echo", age_h=300),
+            _row("g-8-33", agent="echo", age_h=250)]
+    _, leg = _leg(m, rows, {"echo": "dormant"}, limit=2)
+    by = {p["peer"]: p for p in leg["peers"]}
+    assert "(unattributed)" not in by, "(unattributed) has no holder to probe"
+    assert [r["goal_id"] for r in by["echo"]["slate"]] == ["g-8-32", "g-8-33"]
+    assert leg["unattributed"]["slate"] == [] and leg["unattributed"]["dropped"] == 1
+
+
+def test_peers_are_not_probed_once_the_bound_is_spent():
+    m = _load()
+    rows = [_row("g-8-41", age_h=100), _row("g-8-42", age_h=90),
+            _row("g-8-43", agent="echo", age_h=300)]
+    calls = []
+    _, leg = _leg(m, rows, {"echo": "dormant"}, limit=2, calls=calls)
+    assert calls == [] and leg["peers"][0]["verdict"] == "not-probed"
+
+
+def _main_peers(m, monkeypatch, tmp_path, rows, verdicts, argv):
+    monkeypatch.setenv("MIND_AGENT", "alpha")
+    monkeypatch.setenv("MIND_SID", "cd5fd3b9")
+    monkeypatch.setattr(m, "holds_path", lambda agent: tmp_path / f"ledger-{agent}.jsonl")
+    monkeypatch.setattr(m, "review_held_ids", lambda rows: set())
+    reads = []
+
+    def _load_rows(timeout):
+        reads.append(timeout)
+        return rows
+
+    monkeypatch.setattr(m, "_load_rows", _load_rows)
+    monkeypatch.setattr(m, "_run_liveness_check", lambda peer, t: verdicts[peer])
+    monkeypatch.setattr("sys.argv", ["cnc", "--limit", "3", "--peers"] + argv)
+    return m.main(), reads
+
+
+def test_main_peers_reads_the_store_once_and_reports_json(tmp_path, monkeypatch, capsys):
+    m = _load()
+    rows = [_row("g-8-51", age_h=100), _row("g-8-52", agent="echo", age_h=300)]
+    rc, reads = _main_peers(m, monkeypatch, tmp_path, rows,
+                            {"echo": (0, '{"verdict": "dormant"}', "")}, ["--json"])
+    assert rc == 0 and len(reads) == 1, "one store read for own + peer lanes"
+    out = json.loads(capsys.readouterr().out)
+    (p,) = out["peer_leg"]["peers"]
+    assert p["verdict"] == "dormant" and [r["goal_id"] for r in p["slate"]] == ["g-8-52"]
+
+
+def test_main_peers_exits_3_when_liveness_cannot_be_read(tmp_path, monkeypatch, capsys):
+    m = _load()
+    rows = [_row("g-8-61", agent="echo", age_h=300), _row("g-8-62", agent="bravo", age_h=300)]
+    rc, _ = _main_peers(m, monkeypatch, tmp_path, rows,
+                        {"echo": (1, "", "Traceback"), "bravo": (0, '{"verdict": "alive"}', "")},
+                        [])
+    out = capsys.readouterr().out
+    assert rc == 3
+    assert "PEER LEG INCOMPLETE (exit 3)" in out and "echo" in out
+    assert "peers=bravo:alive:0 echo:unknown:0" in out
+
+
+def test_main_peers_text_names_the_cross_agent_drain(tmp_path, monkeypatch, capsys):
+    m = _load()
+    rows = [_row("g-8-71", agent="echo", age_h=300)]
+    rc, _ = _main_peers(m, monkeypatch, tmp_path, rows,
+                        {"echo": (0, '{"verdict": "dormant"}', "")}, [])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert 'cross-agent drain of dormant echo' in out and "g-8-71" in out
+    assert "peers=echo:dormant:<consumed of 1>" in out
+
+
+def test_precheck_runs_the_slate_with_the_peer_leg():
+    src = PRECHECK.read_text(encoding="utf-8")
+    l = src.find("## Phase 0.5g.7"); block = src[l:l + 12000]
+    assert "Bash: bash core/scripts/completed-not-closed-slate.sh --peers" in block

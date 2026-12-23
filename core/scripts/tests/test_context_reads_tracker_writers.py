@@ -2,8 +2,8 @@
 
 Every Read starts its own recorder process, and one message of parallel Reads starts them at the same moment. Two recorders that
 both found no tracker each wrote a whole new one, and a writer dropping a stale entry wrote back only the lines it had read, so
-another process's entry was gone. The first three tests start real processes that wait for one moment and then call the engine,
-and count what the tracker holds afterwards. The others need no second process.
+another process's entry was gone. The first four tests start real processes that wait for one moment and then call the engine,
+and count what the tracker or its stamps file holds afterwards. The others need no second process.
 """
 import builtins
 import errno
@@ -118,6 +118,17 @@ def test_an_entry_dropped_while_others_are_added_costs_no_other_entry(tmp_path):
         assert _held(root) == (HEADER, _names(nodes + docs[:1]), [])        # the control: tree nodes are recorded
         _together(root, [("invalidate", [path]) for path in nodes] + [("full", [path]) for path in docs[1:]])
         assert _held(root) == (HEADER, _names(docs), []), attempt
+
+
+def test_reads_that_start_together_each_leave_a_stamp(tmp_path):
+    """The stamps file is read, changed and written whole, so the recorders take turns at it too ()."""
+    root = _root(tmp_path, "stamps")
+    docs = _docs(root, PROCESSES * 4)
+    docs[0].parent.mkdir(parents=True)
+    for path in docs:
+        path.write_text(path.name, encoding="utf-8")                        # a file that is not there gets no stamp
+    _together(root, [("full", docs[n::PROCESSES]) for n in range(PROCESSES)])
+    assert sorted(engine._read_stamps(engine.stamp_path(_scope(root), SID), SID)) == _names(docs)
 
 
 def test_no_writer_opens_the_tracker_in_a_way_that_empties_it(tmp_path, monkeypatch):

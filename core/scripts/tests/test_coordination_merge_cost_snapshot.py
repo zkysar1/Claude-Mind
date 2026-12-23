@@ -26,6 +26,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR.parent))
 sys.path.insert(0, str(SCRIPT_DIR))
 
+pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
 import coordination_merge as cm  # noqa: E402
 import owncloud_sync as _mod  # noqa: E402
 from test_owncloud_sync import _md5, _new_stats  # noqa: E402

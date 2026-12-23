@@ -141,9 +141,13 @@ fi
 # of context" over a verdict that had disclaimed exactly that. The sensor has an
 # independent writer (statusLine hook, guard-6255). Fail-open: an absent or
 # unparseable sensor file passes no flag and the reason says "unrecorded".
-BUDGET_ZONE="$("${PYRUN[@]}" -c \
-    "import json,sys;print((json.load(open(sys.argv[1],encoding='utf-8')).get('zone') or '').strip())" \
-    "$SESSION_DIR/context-budget.json" 2>/dev/null || true)"
+# : read THIS session's own copy when it has one, not the agent-wide
+# file's last-writer reading. _context_budget_read.read_zone refuses another
+# session's stamped reading and returns "" (empty) when there is none.
+BUDGET_ZONE="$(CB_AGENT_DIR="$(dirname "$SESSION_DIR")" HOOK_SID_FOR_BUDGET="${HOOK_SID:-}" \
+    "${PYRUN[@]}" -c \
+    "import os,sys; sys.path.insert(0, '$SCRIPT_DIR'); from _context_budget_read import read_zone; print(read_zone(os.environ['CB_AGENT_DIR'], os.environ.get('HOOK_SID_FOR_BUDGET') or os.environ.get('MIND_SID','')) or '')" \
+    2>/dev/null || true)"
 ZONE_ARGS=()
 [ -n "$BUDGET_ZONE" ] && ZONE_ARGS=(--budget-zone "$BUDGET_ZONE")
 
@@ -173,7 +177,7 @@ case "$VERDICT" in
         # (guard-6380) beside the harness token marker it falsifies.  Fail-open: a failed write
         # is reported on stderr (the hook routes that to its log) and changes nothing.  A pause
         # verdict implies a session id (compute_streak holds without one), so none is checked here.
-        CTX_LINE="$(MIND_AGENT="$AGENT" bash "$SCRIPT_DIR/context-budget-banner.sh" 2>/dev/null || true)"
+        CTX_LINE="$(MIND_AGENT="$AGENT" MIND_SID="${HOOK_SID:-}" bash "$SCRIPT_DIR/context-budget-banner.sh" 2>/dev/null || true)"
         printf '%s' "$VERDICT_JSON" \
             | LOOP_STALL_CTX_LINE="$CTX_LINE" "${PYRUN[@]}" "$SCRIPT_DIR/loop_stall_notice.py" write \
                 --session-dir "$SESSION_DIR" --sid "${HOOK_SID:-}" >/dev/null \

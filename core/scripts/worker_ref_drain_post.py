@@ -185,13 +185,35 @@ def _loss_line(s):
     return "%s (%s): %s" % (s.get("path"), s.get("handler"), "; ".join(bits) or s.get("reason") or "no detail")
 
 
+def landed_merge(ctx):
+    """The first commit on HEAD's first-parent line between pre and HEAD whose tree is the plan's planned tree: the
+    commit the drain's own merges produced (g-306-729). None when the plan names no tree or no commit carries it
+    (the merges landed other than as planned), and the audit then reads the working tree as before."""
+    tree = getattr(ctx, "planned_tree", None)
+    if not (isinstance(tree, str) and OID_RE.match(tree)):
+        return None
+    rc, out, _ = git(ctx.repo, "rev-list", "--first-parent", "--reverse", "%s..%s" % (ctx.pre, ctx.head))
+    if rc != 0:
+        return None
+    for sha in out.split():
+        rc, t, _ = git(ctx.repo, "rev-parse", "--verify", "--quiet", sha + "^{tree}")
+        if rc == 0 and t.strip() == tree and OID_RE.match(sha):
+            return sha
+    return None
+
+
 def check_record_audit(ctx):
     name = "record audit"
     audit = _tool("WORKER_REF_POST_AUDIT_PY", "merge_record_audit.py")
     if not os.path.isfile(audit):
         return _done(name, [_r("audit-missing", "UNMEASURED",
                                "the record audit %s does not exist: no ledger was compared" % audit)], "not run")
-    rc, out, err = _run([sys.executable, audit, ctx.pre, "--json"], cwd=ctx.repo, timeout=AUDIT_TIMEOUT_S)
+    # The audit's default post state is the working tree, which also holds every commit integrated after the
+    # drain's merges (an owner extending its own day row): that reads as LOSS. Compare with the commit the merges
+    # produced when the plan lets us find it ().
+    merged = landed_merge(ctx)
+    argv = [sys.executable, audit, ctx.pre, "--json"] + (["--post", merged] if merged else [])
+    rc, out, err = _run(argv, cwd=ctx.repo, timeout=AUDIT_TIMEOUT_S)
     if rc is None:
         return _done(name, [_r("audit-unrun", "UNMEASURED", "the record audit did not run to an exit: %s" % err)],
                      "not run")
@@ -203,9 +225,10 @@ def check_record_audit(ctx):
                                "compared" % (rc, _tail(err or out)))], "unreadable")
     losses = [s for s in stores if isinstance(s, dict) and s.get("verdict") == "LOSS"]
     clean = _int(scope.get("clean"))
-    detail = "%s store file(s) audited: %d clean, %s skipped (absent at pre), %s not audited (non-JSONL), %s loss" % (
+    detail = "%s store file(s) audited: %d clean, %s skipped (absent at pre), %s not audited (non-JSONL), %s loss; %s" % (
         scope.get("audited"), clean, scope.get("skipped_absent_at_pre"), scope.get("not_audited_non_jsonl"),
-        scope.get("loss"))
+        scope.get("loss"), ("against the drain's landed merge %s" % merged[:12]) if merged else
+        "against the working tree (no commit in the range carries the planned tree)")
     reasons = []
     if rc == 1 or losses or _int(scope.get("loss")) > 0:
         reasons.append(_r("record-loss", "STOP",
@@ -464,7 +487,7 @@ def post(repo, doc):
         reasons.append(_r("nothing-merged", "UNMEASURED", "HEAD equals the plan's HEAD %s: nothing landed since the "
                           "plan, so no post-merge check ran" % pre[:12]))
         return finish()
-    ctx = SimpleNamespace(repo=repo, pre=pre, head=head, env=hermetic_env())
+    ctx = SimpleNamespace(repo=repo, pre=pre, head=head, env=hermetic_env(), planned_tree=pl.get("tree"))
     for check in CHECKS:
         try:
             c = check(ctx)

@@ -218,6 +218,27 @@ def test_gate_fails_open_on_garbage_stdin():
         assert r.returncode == 0, "fail-open: a malformed payload must never block a write"
 
 
+def test_gate_warns_on_a_folded_spelling_of_a_knowledge_node():
+    """ outcome 5: the retrieval floor gate applies the SAME canonicalisation as the tree-write
+    fence, so a knowledge node opened under a folded spelling (upper case, a name ending in a dot, an NTFS
+    ::$DATA stream, a \\\\?\\ prefix) still draws the warning. Before this goal the gate judged the path by
+    its words as written, so a folded spelling of a real node slipped past the floor silently. The gate stays
+    advisory (always exits 0); what changes is that the warning now fires for the folded spelling too."""
+    node = PROJECT_ROOT / "world" / "knowledge" / "tree" / "system" / "example-node.md"
+    folded_spellings = [
+        str(node)[:-3] + ".MD",                    # upper-case suffix
+        node.as_posix().replace("knowledge/tree", "KNOWLEDGE/TREE"),  # upper-case directories
+        str(node) + ".",                           # trailing dot on the file name
+        str(node)[:-3] + ".md::$DATA",             # NTFS stream suffix
+        "\\\\?\\" + str(node)[2:].replace("/", "\\"),  # extended-length prefix
+    ]
+    with _throwaway_agent() as env:
+        for spelling in folded_spellings:
+            rc, out, err = _gate(spelling, env)
+            assert rc == 0, "ADVISORY: must always exit 0, got rc=%s for %r" % (rc, spelling)
+            assert _fired(out, err), "gate must warn on a folded spelling of a knowledge node: " + repr(spelling)
+
+
 # ── producer wiring (structural: a consumer says nothing about the writer) ──
 
 def test_retrieve_sh_records_the_consultation():

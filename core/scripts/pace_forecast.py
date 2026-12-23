@@ -36,6 +36,11 @@ whose pace-yield sanction the claim gate reads:
     it can take and never forecasts one, because no faster worker could take it, and it
     forecasts a HIGH row only when the goal is marked for a worker: most goals carry no mark,
     and leaving unmarked reducer-only work to the workers would leave it to nobody.
+    That pick asks for `walk --top N`: the same forecast and census, but stdout shows only the
+    first N rows kept, compact (brief_rows), with a count of the whole kept list on stderr.
+    `rows --ids A,B` then says which of those goals the walk kept, shown or not.
+    `walk --top N --partner-filter` also runs `partner-held-goals.sh filter --from-walk` on the
+    rows shown and prints its verdict on stderr (partner_filter_line), stdout unchanged.
     The all-blocked handler's queue re-checks run the same pipe, so a queue that holds only
     yields reads as all-blocked there too (all_yielded_report). A session's first action, which
     the session before it took from a bare selector run (aspirations-consolidate), is not
@@ -150,6 +155,7 @@ import json
 import os
 import statistics
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -654,7 +660,242 @@ def _announce_ranking(rows) -> None:
               file=sys.stderr)
 
 
-def walk_main(raw: bytes) -> int:
+# `walk --top N`: the bounded view aspirations-select Phase 2 reads. The full ranking runs about
+# 2.2 KB a row (goal-selector's `select --top` comment measured 2,578 rows / 6,923,586 bytes) and
+# the reducer's tool output keeps 30,000 chars, so the pick read the first dozen rows anyway.
+# _BRIEF_KEYS are the fields the select phases and their batch read; title and why are cut as
+# goal-selector's _brief_rows cuts them.
+_BRIEF_KEYS = ("goal_id", "aspiration_id", "source", "title", "category", "skill", "score",
+               "recurring", "routed_to_me", "intended_agent", "cross_world_origin")
+_BRIEF_TITLE_CHARS = 160
+_BRIEF_WHY_TERMS = 3
+
+
+def _badge(row: dict) -> tuple:
+    """(badge, note) for a row, each None when it has none. The select skill appends the badge
+    as printed wherever it names the goal by title (research item 427):
+      - `[foreign: <cross_world_origin>]` when that field is non-null: the goal was injected by
+        a cross-world INFLUENCE grant, so it is another world's intent (g-336-12);
+      - `[routed to YOU (owner: <owner>)]` when routed_to_me is true and source reads
+        `cross-agent:<owner>`: the goal is this agent's own work (g-115-2940);
+      - both, space-joined, when both hold.
+    A field that holds something else gets no badge and a note naming it, never a guessed badge.
+    """
+    parts, unread = [], []
+    origin = row.get("cross_world_origin")
+    if isinstance(origin, str) and origin.strip():
+        parts.append(f"[foreign: {origin}]")
+    elif origin is not None:
+        unread.append(f"cross_world_origin is {origin!r:.80}, not '<identity>@<origin-world>'")
+    routed, source = row.get("routed_to_me"), row.get("source")
+    if routed is True:
+        owner = (source.split(":", 1)[1] if isinstance(source, str)
+                 and source.startswith("cross-agent:") else "")
+        if owner:
+            parts.append(f"[routed to YOU (owner: {owner})]")
+        else:
+            unread.append(f"routed_to_me is true but source is {source!r:.80}, "
+                          f"not 'cross-agent:<owner>'")
+    elif routed not in (False, None):
+        unread.append(f"routed_to_me is {routed!r:.80}, neither true nor false")
+    return " ".join(parts) or None, "; ".join(unread) or None
+
+
+def brief_rows(rows: list, n: int) -> list:
+    """The first n rows, each projected to _BRIEF_KEYS plus its priority, its hoist markers and
+    `why` (its largest breakdown terms), and, only on a row that has one, its `badge` and
+    `badge_note` (_badge). A row with neither carries neither key, so it reads as before.
+
+    Slices and NEVER re-sorts (guard-5135): index 0 is the scorer's chosen pick, which a hoist can
+    place above a higher-scoring row, and the marker the hoist stamped (`<name>_pick: true`) is
+    kept so the select phases can still see it. A row that is not a dict raises, and the caller
+    then prints the full rows.
+    """
+    brief = []
+    for row in rows[:n]:
+        item = {k: row.get(k) for k in _BRIEF_KEYS}
+        title = item["title"] or ""
+        if len(title) > _BRIEF_TITLE_CHARS:
+            item["title"] = title[:_BRIEF_TITLE_CHARS - 3] + "..."
+        item["priority"] = _priority(row)
+        item.update({k: True for k, v in row.items() if k.endswith("_pick") and v is True})
+        terms = sorted(((k, v) for k, v in (row.get("breakdown") or {}).items()
+                        if isinstance(v, (int, float)) and not isinstance(v, bool) and v),
+                       key=lambda kv: -abs(kv[1]))[:_BRIEF_WHY_TERMS]
+        item["why"] = ", ".join(f"{k} {v:+g}" for k, v in terms)
+        badge, note = _badge(row)
+        if badge:
+            item["badge"] = badge
+        if note:
+            item["badge_note"] = note
+        brief.append(item)
+    return brief
+
+
+# The rows past the cut. Later phases ask about goals by id: the always-run pin (Phase 2.03) and
+# the goals a directive targets (Phase 2.07, guard-1310). Such a goal can rank past the cut, and
+# "not among the rows shown" must not read as "not a candidate". So `walk --top N` also saves the
+# brief of every row it kept, in this session's own directory (machine-local, never synced), with
+# its N. `rows --ids` answers from it, and so do the select filters that take ids or the rows shown
+# instead of an echo of them (partner-held-goals.sh filter --from-walk, select-batch-plan.sh
+# --ranked-ids), through load_kept_rows.
+KEPT_ROWS_FILENAME = "pace-walk-rows.json"
+KEPT_ROWS_MAX_AGE_S = 600
+
+
+def _own_session_dir():
+    """This session's directory, or None when no agent or session is bound or it does not exist."""
+    agent, sid = os.environ.get("MIND_AGENT") or "", os.environ.get("MIND_SID") or ""
+    if not (agent and sid):
+        return None
+    from _paths import agent_session_dir
+    path = Path(agent_session_dir(agent, sid))
+    return path if path.is_dir() else None
+
+
+def _save_kept(rows, top=None) -> None:
+    """Save the brief of every kept row, and the walk's `top`, for load_kept_rows; None drops the
+    last walk's. Fail-open: a save that fails costs those lookups, which then say "unknown", and
+    never the pick."""
+    try:
+        session_dir = _own_session_dir()
+        if session_dir is None:
+            return
+        target = session_dir / KEPT_ROWS_FILENAME
+        target.unlink(missing_ok=True)
+        if rows is None:
+            return
+        tmp = session_dir / f".{KEPT_ROWS_FILENAME}.{os.getpid()}"
+        tmp.write_text(json.dumps({"ts": time.time(), "top": top,
+                                   "rows": brief_rows(rows, len(rows))},
+                                  ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, target)
+    except Exception as exc:  # noqa: BLE001 -- never cost the pick
+        print(f"[pace-walk] WARNING: the kept rows are not saved ({type(exc).__name__}: {exc}); "
+              f"`rows --ids` and the select filters cannot answer for this walk", file=sys.stderr)
+
+
+def load_kept_rows():
+    """(rows, top) the last `walk --top` of this session kept: every kept row's brief in the
+    scorer's order, and the N it showed (None in a file written before `top` was saved).
+
+    Raises when this session has no such walk in the last KEPT_ROWS_MAX_AGE_S seconds (no agent
+    or session bound, no file, an unreadable one, or an old one): every caller reads that as
+    "unknown", never as an empty ranking.
+    """
+    session_dir = _own_session_dir()
+    if session_dir is None:
+        raise FileNotFoundError("no agent and session bound, or no session directory")
+    doc = json.loads((session_dir / KEPT_ROWS_FILENAME).read_text(encoding="utf-8"))
+    age, rows = time.time() - doc["ts"], doc["rows"]
+    if not 0 <= age <= KEPT_ROWS_MAX_AGE_S:
+        raise ValueError(f"the last walk was {age:.0f} s ago")
+    if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+        raise ValueError("the saved rows are not a list of rows")
+    return rows, doc.get("top")
+
+
+def rows_main(ids: list) -> int:
+    """`rows --ids A,B`: the brief rows of those goals the last `walk --top` of this session kept,
+    in the scorer's order; `[]` when it kept none of them.
+
+    Exit 3 with nothing on stdout when this session has no such walk in the last
+    KEPT_ROWS_MAX_AGE_S seconds: that is "unknown", never "not a candidate".
+    """
+    try:
+        rows, _top = load_kept_rows()
+    except Exception as exc:  # noqa: BLE001 -- every failure is the one answer "unknown"
+        print(f"[pace-walk] UNKNOWN: no kept rows to look in ({type(exc).__name__}: {exc}). "
+              f"Re-run goal-selector.sh | pace_forecast.py walk --top N.", file=sys.stderr)
+        return 3
+    wanted = [r for r in rows if r.get("goal_id") in set(ids)]
+    _write(("[\n" + ",\n".join(json.dumps(r, ensure_ascii=False) for r in wanted) + "\n]\n"
+            if wanted else "[]\n").encode("utf-8"))
+    missing = [i for i in ids if i not in {r.get("goal_id") for r in wanted}]
+    if missing:
+        print(f"[pace-walk] not kept by the walk (not a candidate, or left to faster sessions): "
+              f"{', '.join(missing)}", file=sys.stderr)
+    return 0
+
+
+def _top_view(rows: list, full: bytes, top):
+    """What the walk prints for `rows`: (stdout bytes, the rows they hold, stderr slice line).
+
+    Without `top`, the full bytes and rows, unchanged. With it, the brief of the first `top` rows
+    as one compact JSON row per line (still a list with the pick at index 0) and a line that says
+    it is a slice, with the whole list's size and recurring count: the Self-Alignment trigger
+    counts the whole list, and a view that does not say it is cut reads as the whole queue
+    (guard-3211). If the projection raises, the full rows print with a warning: never an empty
+    or partial list. The brief of every row is saved too, for `rows --ids`.
+    """
+    if top is None:
+        return full, rows, None
+    _save_kept(rows, top)
+    try:
+        brief = brief_rows(rows, top)
+        recurring = sum(1 for r in rows if r.get("recurring") is True)
+        text = ("[\n" + ",\n".join(json.dumps(r, ensure_ascii=False) for r in brief) + "\n]\n"
+                if brief else "[]\n")
+    except Exception as exc:  # noqa: BLE001 -- the brief must never cost the pick
+        print(f"[pace-walk] WARNING: --top {top}: no brief ({type(exc).__name__}: {exc}); "
+              f"every row is shown in full, with no `badge`: name a row with a non-null "
+              f"cross_world_origin as [foreign: <it>] and one with a true routed_to_me as "
+              f"[routed to YOU (owner: <source after 'cross-agent:'>)]", file=sys.stderr)
+        return full, rows, None
+    note = (f"[pace-walk] --top {top}: showing {len(brief)} of {len(rows)} rows in the scorer's "
+            f"order (index 0 is the pick); {recurring} of {len(rows)} recurring "
+            f"(--recurring {recurring}/{len(rows)}). Is a goal past the cut a candidate? "
+            f"pace_forecast.py rows --ids <goal-id>. To see more, re-run with a larger --top, "
+            f"or none for every full row.")
+    return text.encode("utf-8"), brief, note
+
+
+# `walk --top N --partner-filter`: select Phase 2's partner-claim hint, which read back the rows
+# this walk had just saved with a second call (partner-held-goals.sh filter --from-walk). The walk
+# now makes that call itself, after _top_view saved the rows, and prints its verdict as one line.
+PARTNER_FILTER_TIMEOUT_S = 120  # partner-held-goals.py's own _run timeout
+
+
+def _partner_filter_run():
+    """(rc, stdout, stderr) of `partner-held-goals.sh filter --from-walk`. Tests replace it."""
+    import subprocess
+
+    from _runtime_bash import bash_cmd  # guard-580: never a bare "bash"
+    proc = subprocess.run(bash_cmd(_HERE / "partner-held-goals.sh", "filter", "--from-walk"),
+                          capture_output=True, text=True, encoding="utf-8", errors="replace",
+                          timeout=PARTNER_FILTER_TIMEOUT_S)
+    return proc.returncode, proc.stdout, proc.stderr
+
+
+def partner_filter_line() -> str:
+    """One `[pace-walk] partner-held:` line from the filter's own JSON: the ids it dropped with
+    their holders and how many of the rows shown it kept, or its `error` (it then keeps every
+    row). A run that fails, times out or prints no such JSON is `NOT RUN (...)`, never "dropped
+    none": the caller then runs the filter itself. Never raises."""
+    head = "[pace-walk] partner-held:"
+    try:
+        rc, out, err = _partner_filter_run()
+    except Exception as exc:  # noqa: BLE001 -- the filter must never cost the pick
+        return f"{head} NOT RUN ({type(exc).__name__}: {str(exc)[:200]})"
+    try:
+        res = json.loads(out or "") if rc == 0 else None
+    except ValueError:
+        res = None
+    if (not isinstance(res, dict) or not isinstance(res.get("dropped"), list)
+            or not (isinstance(res.get("kept"), list) or res.get("error"))):
+        first = next((ln.strip() for ln in (err or "").splitlines() if ln.strip()),
+                     "no filter JSON on stdout")
+        return f"{head} NOT RUN (rc {rc}: {first[:200]})"
+    if res.get("error"):
+        return f"{head} error {str(res['error'])[:200]}: every row kept"
+    dropped = [f"{d.get('goal_id')} ({d.get('holder')})" if isinstance(d, dict) else repr(d)
+               for d in res["dropped"]]
+    kept = len(res["kept"])
+    return (f"{head} dropped {', '.join(dropped) or 'none'}; "
+            f"kept {kept} of {kept + len(dropped)} shown")
+
+
+def walk_main(raw: bytes, top=None, partner_filter=False) -> int:
     """`walk`, the reducer's pace pass (aspirations-select Phase 2).
 
     stdin is goal-selector.sh's output; stdout is that same output less the HIGH rows faster
@@ -667,7 +908,15 @@ def walk_main(raw: bytes) -> int:
     On stderr, ahead of the list, it prints a short summary of the order it emits
     (_ranking_summary), because a Body's harness shows only the first 2,000 characters of a long
     output (g-353-13582). A pass-through and the all-blocked report get none: they are not rankings.
+
+    With `top`, the forecast, the census and the log are the same, but a ranking prints as the
+    brief of its first `top` rows (_top_view); a pass-through and the all-yielded report do not.
+    With `partner_filter` (only beside `top`), a ranking also gets partner_filter_line on stderr,
+    last before the list; the exit code and stdout are the same as without it.
     """
+    # A walk that fails, keeps nothing or runs without --top (it saves no rows) must not leave the
+    # last walk's rows behind: the select filters would then read rows this walk did not show.
+    _save_kept(None)
     text = raw.decode("utf-8", errors="replace")
     if not text.strip():
         print("[pace-walk] FATAL: no selector output on stdin. goal-selector.sh's own message "
@@ -695,16 +944,25 @@ def walk_main(raw: bytes) -> int:
             out = (json.dumps(report, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
             shown = kept if kept else None
     except Exception as exc:  # noqa: BLE001 -- the forecast must never cost the pick
-        # Every row is shown, as before the forecast existed, and no census is written. Only a
-        # census an earlier walk wrote, for the same scorer top and inside the claim gate's
-        # freshness window, can then sanction a claim past that top.
-        _announce_ranking(ranked)
+        # Every row is kept (in full, or in the --top brief), as before the forecast existed,
+        # and no census is written. Only a census an earlier walk wrote, for the same scorer top
+        # and inside the claim gate's freshness window, can then sanction a claim past that top.
+        out, shown, note = _top_view(ranked, raw, top)
+        _announce_ranking(shown)
+        if note:
+            print(note, file=sys.stderr)
         print(f"[pace-walk] WARNING: the HIGH-goal pace forecast failed "
-              f"({type(exc).__name__}: {exc}); every row is shown", file=sys.stderr)
-        _write(raw)
+              f"({type(exc).__name__}: {exc}); "
+              f"{'every row is shown' if top is None else 'no row was dropped'}", file=sys.stderr)
+        if partner_filter and top is not None:
+            print(partner_filter_line(), file=sys.stderr)
+        _write(out)
         return 0
     if shown is not None:
+        out, shown, note = _top_view(shown, out, top)
         _announce_ranking(shown)
+        if note:
+            print(note, file=sys.stderr)
     if pace.basis is not None:
         # The forecast ran on a HIGH row: say what it decided and why, BEFORE
         # the ranking, which can run long enough for a reader's view to cut what follows it.
@@ -714,6 +972,8 @@ def walk_main(raw: bytes) -> int:
               f"shown and not yours to claim (g-375-157)", file=sys.stderr)
     if census["pace_yielded"] and not kept:
         _mark_all_blocked()
+    if partner_filter and top is not None and shown is not None:
+        print(partner_filter_line(), file=sys.stderr)
     _write(out)
     if pace.basis is not None:
         pace.record(census["forecasts"])
@@ -733,8 +993,25 @@ def walk_main(raw: bytes) -> int:
     return 0
 
 
+def _cli_top(argv: list):
+    """`walk` gives (None, False), `walk --top N` gives (N, False) (N 1 or more), and
+    `walk --top N --partner-filter` gives (N, True); anything else raises ValueError."""
+    if argv == ["walk"]:
+        return None, False
+    partner = argv[3:] == ["--partner-filter"]
+    if len(argv) == 3 + partner and argv[:2] == ["walk", "--top"] and int(argv[2]) >= 1:
+        return int(argv[2]), partner
+    raise ValueError(argv)
+
+
 if __name__ == "__main__":
-    if sys.argv[1:] != ["walk"]:
-        print("usage: goal-selector.sh | pace_forecast.py walk", file=sys.stderr)
+    if len(sys.argv) == 4 and sys.argv[1:3] == ["rows", "--ids"] and sys.argv[3].strip(", "):
+        raise SystemExit(rows_main([i.strip() for i in sys.argv[3].split(",") if i.strip()]))
+    try:
+        _top, _partner = _cli_top(sys.argv[1:])
+    except ValueError:
+        print("usage: goal-selector.sh | pace_forecast.py walk [--top N [--partner-filter]]"
+              "  (N >= 1)\n"
+              "       pace_forecast.py rows --ids <goal-id>[,<goal-id>...]", file=sys.stderr)
         raise SystemExit(2)
-    raise SystemExit(walk_main(sys.stdin.buffer.read()))
+    raise SystemExit(walk_main(sys.stdin.buffer.read(), top=_top, partner_filter=_partner))

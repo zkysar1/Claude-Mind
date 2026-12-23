@@ -373,6 +373,57 @@ def test_a_write_from_before_the_claim_is_not_this_units_even_when_the_file_is_n
     assert rc == 0 and doc["decision"] == "noop" and not marker.exists()
 
 
+# --- take-over window () -----------------------------------------
+
+def test_a_takeover_opens_the_window_at_the_takeover_moment(monkeypatch, tmp_path, capsys):
+    """A take-over record (displaced_claims) narrows the window to the take-over
+    moment: the displaced session's writes (older than the take-over) are not
+    charged to this unit, so the suite does NOT run for them."""
+    monkeypatch.setenv("MIND_SID", SID)
+    marker = tmp_path / "ran.marker"
+    g = _gate(monkeypatch, tmp_path)
+    root, world, _scripts = _tree(tmp_path, marker)
+    now = datetime.now().replace(microsecond=0)
+    # started = the FIRST claim (40 days ago); claimed_at = the take-over (20 min ago).
+    # A row by the taker 30 min ago predates the take-over, so it is not this unit's.
+    taken_over_at = (now - timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M:%S")
+    g.claim_record = lambda goal, source: {
+        "id": goal, "started": (now - timedelta(days=40)).strftime("%Y-%m-%dT%H:%M:%S"),
+        "claimed_at": taken_over_at, "claimed_by_sid": SID, "executed_by_sid": SID,
+        "displaced_claims": [{"sid": "99999999-9999-4999-8999-999999999999",
+                              "claimed_at": (now - timedelta(days=40)).strftime("%Y-%m-%dT%H:%M:%S")}],
+    }
+    ledger = _ledger(tmp_path / "ledger.jsonl",
+                     [_row("pkg/config.py", SID, time.time() - 30 * 60)])
+    rc, doc, err = _evaluate(g, world, root, ledger, capsys, since=None)
+    assert rc == 0 and doc["decision"] == "noop", doc
+    assert "take-over" in doc["reason"], doc["reason"]
+    assert not marker.exists(), "the suite ran for a write made before the take-over"
+
+
+def test_a_takeover_counts_writes_the_taker_made_after_taking_over(monkeypatch, tmp_path, capsys):
+    """The window opens at the take-over moment and INCLUDES the taker's own
+    later writes: a row stamped after the take-over is this unit's, and the
+    suite runs for it."""
+    monkeypatch.setenv("MIND_SID", SID)
+    marker = tmp_path / "ran.marker"
+    g = _gate(monkeypatch, tmp_path)
+    root, world, _scripts = _tree(tmp_path, marker)
+    now = datetime.now().replace(microsecond=0)
+    taken_over_at = (now - timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M:%S")
+    g.claim_record = lambda goal, source: {
+        "id": goal, "started": (now - timedelta(days=40)).strftime("%Y-%m-%dT%H:%M:%S"),
+        "claimed_at": taken_over_at, "claimed_by_sid": SID, "executed_by_sid": SID,
+        "displaced_claims": [{"sid": "99999999-9999-4999-8999-999999999999",
+                              "claimed_at": (now - timedelta(days=40)).strftime("%Y-%m-%dT%H:%M:%S")}],
+    }
+    ledger = _ledger(tmp_path / "ledger.jsonl",
+                     [_row("pkg/config.py", SID, time.time() - 10 * 60)])
+    rc, doc, err = _evaluate(g, world, root, ledger, capsys, since=None)
+    assert rc == 0 and doc["decision"] == "pass", doc
+    assert marker.exists(), "the suite did not run for the taker's post-take-over write"
+
+
 @pytest.mark.parametrize("blind", ["no-session-id", "no-log", "world-outside-root-unproven"])
 def test_every_blind_spot_the_gate_can_see_keeps_the_wide_trigger_and_says_why(monkeypatch, tmp_path, capsys, blind):
     marker = tmp_path / "ran.marker"
@@ -810,4 +861,105 @@ def test_pre_suite_exit_still_says_the_suite_would_run_when_the_unit_did_write(m
     assert rc == g.PRE_SUITE_EXIT == 4, err
     assert "the domain suite would run for g-999-01" in err
     assert out.strip() == "" and not marker.exists()
+
+
+# ─── 5. a DIFFERENT session re-claims and closes () ─────────────
+# The claim record's two ids name only the LAST claimant: the claim endpoint overwrites
+# executed_by_sid at every claim. So when Body A edits under the goal, releases, and Body
+# B re-claims and closes, Body A's sid is in neither set and its edit-log rows read as a
+# peer's — the gate skips with "this unit's sessions wrote none of them" for a unit that
+# did write. The fix widens unit_sessions() with the body_sid of every claim breadcrumb
+# for the goal (the execution diary is the record that carries every claimant), and the
+# per-session timeline still drops a claimant's rows made under ANOTHER goal.
+
+SID_A = "dddddddd-4444-4444-8444-dddddddddddd"   # the earlier claimant: edited the goal, released
+SID_B = "eeeeeeee-5555-5555-8555-eeeeeeeeeeee"   # the re-claimer and closer
+
+
+def test_unit_sessions_takes_the_body_sid_of_every_breadcrumb_for_the_goal(monkeypatch, tmp_path):
+    # The fix's unit: unit_sessions now reads the goal's claim breadcrumbs, not just the record's two ids.
+    g = _gate(monkeypatch, tmp_path)
+    monkeypatch.setenv("MIND_SID", SID_B)
+    diary = _ledger(tmp_path / DIARY, [_crumb(GOAL, SID_A, SINCE + timedelta(hours=1)),
+                                       _crumb(GOAL, SID_B, CLAIM),
+                                       _crumb(OTHER_GOAL, SID_A, SINCE + timedelta(hours=3))])
+    rec = {"claimed_by_sid": SID_B, "executed_by_sid": SID_B}
+    sids = g.unit_sessions(rec, goal_id=GOAL, diary=diary)
+    assert sids == {SID_B, SID_A}                      # the earlier claimant is in, the OTHER_GOAL crumb's sid is not
+    assert g.unit_sessions(rec, goal_id=None, diary=diary) == {SID_B}   # no goal id: the record's ids alone
+    assert g.unit_sessions(rec, goal_id=GOAL, diary=tmp_path / "missing.jsonl") == {SID_B}   # unreadable diary: nothing added
+
+
+def test_unit_sessions_drained_close_still_counts_the_diary_claimants(monkeypatch, tmp_path):
+    # : a drained close excludes the CLOSER, but the unit's claimants are still its sessions ().
+    g = _gate(monkeypatch, tmp_path)
+    monkeypatch.setenv("MIND_SID", SID_B)
+    diary = _ledger(tmp_path / DIARY, [_crumb(GOAL, SID_A, SINCE + timedelta(hours=1)),
+                                       _crumb(GOAL, SID_B, CLAIM)])
+    rec = {"claimed_by_sid": SID_A, "executed_by_sid": SID_B}
+    assert g.unit_sessions(rec, drained=True, goal_id=GOAL, diary=diary) == {SID_A, SID_B}
+    assert g.unit_sessions(rec, drained=True, goal_id=None, diary=diary) == {SID_A, SID_B}
+
+
+def test_a_different_session_re_claims_and_closes_and_the_gate_runs_the_suite(monkeypatch, tmp_path, capsys):
+    # Outcome 1, the specimen: Body A (SID_A) edits under the goal and releases; Body B (SID_B) re-claims and
+    # closes. MIND_SID is the closer's. Before the fix Body A's row was invisible and the gate skipped; now the
+    # breadcrumb widens the sid set and the suite runs.
+    monkeypatch.setenv("MIND_SID", SID_B)
+    marker = tmp_path / "ran.marker"
+    g = _gate(monkeypatch, tmp_path)
+    root, world, _scripts = _tree(tmp_path, marker)
+    claimed = (datetime.now() - timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M:%S")
+    # `started` is the FIRST claim (Body A's), kept across the release — the window opens there ().
+    started = (datetime.now() - timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%S")
+    g.claim_record = lambda goal, source: {"id": goal, "started": started, "claimed_at": claimed,
+                                           "claimed_by_sid": SID_B, "executed_by_sid": SID_B}
+    diary = _ledger(tmp_path / DIARY, [_crumb(GOAL, SID_A, datetime.now() - timedelta(hours=2)),
+                                       _crumb(GOAL, SID_B, datetime.now() - timedelta(minutes=30))])
+    ledger = _ledger(tmp_path / "ledger.jsonl", [_row("pkg/config.py", SID_A, time.time() - 3600)])
+    rc, doc, err = _evaluate(g, world, root, ledger, capsys, since=None)
+    assert rc == 0 and doc["decision"] == "pass", doc
+    assert marker.exists(), "the runner hook did not run: an earlier claimant's edit must run the suite"
+    assert [t[0] for t in doc["touched"]] == ["pkg/config.py"]
+    assert not [ln for ln in err.splitlines() if ln.startswith("[domain-suite-gate] not running")]
+
+
+def test_a_peer_unrelated_edit_still_skips_when_no_claimant_wrote(monkeypatch, tmp_path, capsys):
+    # The positive control: a session that never claimed the goal and wrote nothing under it still skips.
+    monkeypatch.setenv("MIND_SID", SID_B)
+    marker = tmp_path / "ran.marker"
+    g = _gate(monkeypatch, tmp_path)
+    root, world, _scripts = _tree(tmp_path, marker)
+    claimed = (datetime.now() - timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M:%S")
+    g.claim_record = lambda goal, source: {"id": goal, "claimed_at": claimed,
+                                           "claimed_by_sid": SID_B, "executed_by_sid": SID_B}
+    diary = _ledger(tmp_path / DIARY, [_crumb(GOAL, SID_B, datetime.now() - timedelta(minutes=30))])
+    ledger = _ledger(tmp_path / "ledger.jsonl", [_row("pkg/config.py", SID_PEER, time.time() - 3600)])
+    rc, doc, err = _evaluate(g, world, root, ledger, capsys, since=None)
+    assert rc == 0 and doc["decision"] == "noop", doc
+    assert not marker.exists(), "the runner hook ran: a peer's unrelated edit must not run the suite"
+    assert "none written by this unit's sessions" in doc["reason"]
+    assert "pkg/config.py" in doc["peer_touched"]
+
+
+def test_an_earlier_claimants_rows_made_under_another_goal_still_drop(monkeypatch, tmp_path, capsys):
+    # The over-attribution guard ( / ): widening the sid set must NOT credit a claimant's
+    # rows made while it was on ANOTHER goal. Body A claimed the goal, then ran OTHER_GOAL and edited there;
+    # its other-goal row is dropped by the per-session timeline even though SID_A is now in the sid set.
+    monkeypatch.setenv("MIND_SID", SID_B)
+    marker = tmp_path / "ran.marker"
+    g = _gate(monkeypatch, tmp_path)
+    root, world, _scripts = _tree(tmp_path, marker)
+    claimed = (datetime.now() - timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M:%S")
+    g.claim_record = lambda goal, source: {"id": goal, "claimed_at": claimed,
+                                           "claimed_by_sid": SID_B, "executed_by_sid": SID_B}
+    diary = _ledger(tmp_path / DIARY, [_crumb(GOAL, SID_A, datetime.now() - timedelta(hours=3)),
+                                       _crumb(OTHER_GOAL, SID_A, datetime.now() - timedelta(hours=2)),
+                                       _crumb(GOAL, SID_B, datetime.now() - timedelta(minutes=30))])
+    # SID_A's edit lands inside its OTHER_GOAL claim window (between the two crumbs), before SID_B's claim.
+    ledger = _ledger(tmp_path / "ledger.jsonl", [_row("pkg/config.py", SID_A, time.time() - 2.5 * 3600)])
+    rc, doc, err = _evaluate(g, world, root, ledger, capsys, since=None)
+    assert rc == 0 and doc["decision"] == "noop", doc
+    assert not marker.exists(), "the runner hook ran: another goal's edit was charged to this unit"
+    assert "none written by this unit's sessions" in doc["reason"]
 

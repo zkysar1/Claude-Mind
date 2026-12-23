@@ -59,9 +59,12 @@ wrong conclusion. What IS redundant is the constant tree prefix and the `.md`
 suffix, stripped here.
 """
 
+import argparse
 import json
+import os
 from pathlib import Path
 import sys
+import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -210,11 +213,68 @@ def build_summary(raw, budget=None, summary_max=SUMMARY_MAX):
     return envelope, stats
 
 
+# Exit code of `--out` when the file already held exactly the new projection.
+UNCHANGED = 3
+
+
+def write_if_changed(path, text):
+    """Write `text` to `path` unless the file already holds exactly these bytes (item 359).
+
+    Returns True when it wrote, False when the bytes were identical. A counter-only
+    tree write (retrieval_count, times_helpful) changes no projected field, so the
+    projection comes out byte for byte the same; rewriting it would tell the loader
+    to invalidate the tracker and the model to re-read a file it already holds
+    (up to default_budget() bytes).
+    On identical bytes the mtime is advanced instead, so the loader's `-nt` test
+    stops regenerating until the next tree write; the mtime is a staleness hint
+    only, read by nothing but that test. A changed projection is written to a temp
+    file in the same folder and renamed over the old one, so a reader never meets
+    a half-written file and two writers never share a temp file; the rename also
+    gives the file a new inode, which is what `invalidate --keep-if-stamped` keys on.
+    """
+    path = Path(path)
+    data = text.encode("utf-8")
+    try:
+        if path.read_bytes() == data:
+            try:
+                os.utime(str(path))
+            except OSError:
+                pass  # the next call regenerates again; nothing is wrong
+            return False
+    except OSError:
+        pass  # missing or unreadable: write it
+    try:
+        mode = path.stat().st_mode & 0o7777
+    except OSError:
+        umask = os.umask(0)
+        os.umask(umask)
+        mode = 0o666 & ~umask
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".",
+                               suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        os.chmod(tmp, mode)
+        os.replace(tmp, str(path))
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    return True
+
+
 def main(argv=None):
-    """Read generator JSON on stdin (or a path argv[1]); write bounded JSON."""
-    argv = list(sys.argv[1:] if argv is None else argv)
-    if argv:
-        raw_text = Path(argv[0]).read_text(encoding="utf-8")
+    """Read generator JSON on stdin (or a path); write bounded JSON to stdout,
+    or with --out to that file: exit 0 written, 3 unchanged, 1 refused."""
+    parser = argparse.ArgumentParser(prog="_tree_summary.py")
+    parser.add_argument("source", nargs="?",
+                        help="generator JSON file (default: stdin)")
+    parser.add_argument("--out", help="write here only if the bytes changed")
+    args = parser.parse_args(list(sys.argv[1:] if argv is None else argv))
+    if args.source:
+        raw_text = Path(args.source).read_text(encoding="utf-8")
     else:
         raw_text = sys.stdin.read()
     try:
@@ -227,7 +287,17 @@ def main(argv=None):
                          "generator output: %s\n" % exc)
         return 1
     obj, stats = build_summary(raw)
-    sys.stdout.write(json.dumps(obj, ensure_ascii=False))
+    text = json.dumps(obj, ensure_ascii=False)
+    rc = 0
+    if args.out is None:
+        sys.stdout.write(text)
+    else:
+        try:
+            rc = 0 if write_if_changed(args.out, text) else UNCHANGED
+        except OSError as exc:
+            sys.stderr.write("[tree-summary] could not write %s: %s\n"
+                             % (args.out, exc))
+            return 1
     if stats["nodes_omitted"]:
         sys.stderr.write(
             "[tree-summary] %d of %d nodes omitted to stay under the "
@@ -235,7 +305,7 @@ def main(argv=None):
             "in the payload.\n" % (
                 stats["nodes_omitted"], stats["nodes_total"],
                 stats["bytes"], stats["budget"], stats["cap"]))
-    return 0
+    return rc
 
 
 if __name__ == "__main__":

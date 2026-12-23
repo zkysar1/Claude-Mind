@@ -2,6 +2,9 @@
 
 POSITIVE: the 2026-11-04 groom evidence strings (probe times 10:35 to 10:41Z while date -u read 10:33:56Z) must flag.
 NEGATIVE: a deadline phrase (slots free 11-04 14:00:33, resolves_by 2026-11-09T23:59:59) must not.
+SCHEDULE WORDS (g-115-16874): each adopted word hides the time right after it and a paired control with "at" in its
+place flags; a longer word or a clause further back hides nothing. DATES: a date after the time on another day skips it,
+and a date naming the row's own day keeps the time from wrapping past midnight.
 """
 from __future__ import annotations
 
@@ -48,7 +51,7 @@ def test_stated_schedules_do_not_flag(ts, text):
 
 
 def test_a_longer_word_or_a_record_phrase_does_not_hide_a_typed_time():
-    for t in ("unplanned restart seen 10:41Z", "extends by 10:41Z", "an unexpected exit at 10:41Z",
+    for t in ("unplanned restart seen 10:41Z", "an unexpected exit at 10:41Z",
               "net re-armed at 10:41Z", "read it about 10:41Z"):
         assert fcs.future_clock_tokens(t, NOW) == ["10:41"], t
 
@@ -118,6 +121,109 @@ def test_a_hit_carries_the_text_around_the_token_and_the_row_identity():
     assert hits[0]["tokens"] == ["10:41"] and hits[0]["goal_id"] == "g-1-1"
     assert hits[0]["ts"] == "2026-11-04T10:33:56"
     assert "Probe 10:41Z" in hits[0]["context"] and len(hits[0]["context"]) <= 145
+
+
+# ── schedule words and date guards () ────────────────────────────
+
+# (word, a row text that states a schedule with it, the same text with "at" in the word's place). NOW is 10:33:56, so
+# 10:41 is 7 minutes ahead: the control shows the time itself flags and only the word hides it.
+_SCHEDULE_CASES = [
+    ("by", "hold the lane by 10:41Z", "hold the lane at 10:41Z"),
+    ("before", "do not merge before 10:41Z", "do not merge at 10:41Z"),
+    ("floor", "time floor 10:41Z", "time at 10:41Z"),
+    ("ends", "the run ends 10:41Z", "the run at 10:41Z"),
+    ("start", "billed run start 10:41Z", "billed run at 10:41Z"),
+    ("starts", "the probe starts 10:41Z", "the probe at 10:41Z"),
+    ("cap", "time cap 10:41Z", "time at 10:41Z"),
+    ("ceiling", "teardown ceiling 10:41Z", "teardown at 10:41Z"),
+    ("opens", "the gate opens 10:41Z", "the gate at 10:41Z"),
+    ("expires", "the hold expires 10:41Z", "the hold at 10:41Z"),
+    ("owed", "the reply is owed 10:41Z", "the reply is at 10:41Z"),
+    ("waiting for", "still waiting for 10:41Z", "still at 10:41Z"),
+    ("waits for", "the sweep waits for 10:41Z", "the sweep at 10:41Z"),
+]
+
+
+@pytest.mark.parametrize("word, stated, control", _SCHEDULE_CASES, ids=[c[0] for c in _SCHEDULE_CASES])
+def test_a_schedule_word_hides_the_time_after_it_and_the_control_flags(word, stated, control):
+    assert word in fcs.SCHEDULE_WORDS
+    assert not any(w in stated.lower() for w in fcs.DEADLINE_WORDS), "an older word would hide it, not this one"
+    assert fcs.future_clock_tokens(stated, NOW) == [], stated
+    assert fcs.future_clock_tokens(control, NOW) == ["10:41"], control
+
+
+@pytest.mark.parametrize("text", ["ends about 10:41Z", "by ~10:41Z", "start-by 10:41Z", "waiting for the 10:41Z tick",
+                                  "Start-By 10:41Z"])
+def test_a_schedule_word_reaches_over_an_approximation_or_an_article(text):
+    assert fcs.future_clock_tokens(text, NOW) == [], text
+
+
+@pytest.mark.parametrize("text", [
+    "the run started 10:41Z", "it showed 10:41Z", "on standby 10:41Z", "restart 10:41Z",
+    "the sweep depends 10:41Z", "capped at 10:41Z", "bypass 10:41Z", "claimed_by 10:41Z", "beforehand 10:41Z",
+    "the gate reopens 10:41Z",
+])
+def test_a_longer_word_does_not_hide_a_typed_time(text):
+    # whole words only: started, showed, standby, restart, depends, capped, bypass, claimed_by, beforehand, reopens
+    assert fcs.future_clock_tokens(text, NOW) == ["10:41"], text
+
+
+def test_the_reach_of_a_schedule_word_is_a_few_characters_not_a_clause():
+    reach = fcs.SCHEDULE_REACH
+    assert fcs.future_clock_tokens("by" + " " * reach + "10:41Z", NOW) == []
+    assert fcs.future_clock_tokens("by" + " " * (reach + 1) + "10:41Z", NOW) == ["10:41"]
+    # the agent of a sentence is not a deadline
+    assert fcs.future_clock_tokens("verified by hand at 10:41Z", NOW) == ["10:41"]
+    assert fcs.future_clock_tokens("written by zeta at 10:41Z", NOW) == ["10:41"]
+
+
+def test_bare_at_about_to_and_tilde_are_not_schedule_words():
+    # each also introduces a time typed from estimate: the 21-day replay found typed-ahead rows after "at" 6, "to" 3
+    # and "about" 1 ()
+    assert not {"at", "about", "to", "~"} & set(fcs.SCHEDULE_WORDS)
+
+
+@pytest.mark.parametrize("text", [
+    "milestone 10:41Z: probe read the queue",
+    "10:41Z gate: read the queue",
+    "owner seat 10:41Z: reply posted",
+    "heartbeat 10:41Z: alive",
+    "still-mine read at 10:41 held",
+    "gate unchanged at 10:41Z",
+    "still holding at ~10:41Z",
+    "unit 10:35Z to 10:41Z",
+    "milestone 3 (about 10:41Z)",
+])
+def test_typed_ahead_shapes_from_the_replay_still_flag(text):
+    # the shapes the 21-day replay classified as typed from estimate (): none may end up hidden
+    assert "10:41" in fcs.future_clock_tokens(text, NOW), text
+
+
+def test_a_date_after_the_time_that_names_another_day_does_not_flag():
+    ts = datetime(2026, 12, 12, 12, 25, 0)
+    assert fcs.future_clock_tokens("the unpatched sequencer rebuilt at 12:41Z 2026-12-10 reproduces", ts) == []
+    assert fcs.future_clock_tokens("the unpatched sequencer rebuilt at 12:41Z reproduces", ts) == ["12:41"]
+
+
+def test_a_date_after_the_time_naming_the_rows_own_day_pins_it_to_that_day():
+    # a row written 23:59:44 citing a read at 01:13 that morning: without the date the time wraps to 73 minutes ahead
+    ts = datetime(2026, 11, 30, 23, 59, 44)
+    assert fcs.future_clock_tokens("saved with Disabled=true (read 01:13Z)' on 2026-11-30.", ts) == []
+    assert fcs.future_clock_tokens("saved with Disabled=true (read 01:13Z)'.", ts) == ["01:13"]
+    # on that day and later in it, a date after the time hides nothing
+    assert fcs.future_clock_tokens("rebuilt at 12:41Z 2026-12-10", datetime(2026, 12, 10, 12, 30, 0)) == ["12:41"]
+
+
+def test_a_date_before_the_time_naming_the_rows_own_day_pins_it_to_that_day():
+    ts = datetime(2026, 11, 19, 23, 50, 0)
+    assert fcs.future_clock_tokens("Probe 2026-11-19 00:10Z read the queue", ts) == []
+    assert fcs.future_clock_tokens("Probe 00:10Z read the queue", ts) == ["00:10"]
+    assert fcs.future_clock_tokens("Kept 2026-11-19 23:57Z: note", ts) == ["23:57"]
+
+
+def test_a_short_date_after_the_time_is_not_read_as_a_date():
+    # "10:41 05-10 min" is a count range: only a full ISO date after a time qualifies it
+    assert fcs.future_clock_tokens("read at 10:41 05-10 min later", NOW) == ["10:41"]
 
 
 # ── Lane M: the cadence call site () ─────────────────────────────

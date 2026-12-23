@@ -91,7 +91,8 @@ cross_repo_commit_product() {
         [[ -z "$write_root" || ! -d "$write_root" ]] && continue
         for repo_dir in "$write_root"/*/; do
             repo_dir="${repo_dir%/}"
-            [[ ! -d "$repo_dir/.git" ]] && continue
+            # -e, not -d: in a linked worktree .git is a file (PR 72 follow-up).
+            [[ ! -e "$repo_dir/.git" ]] && continue
             local out
             # iteration-commit.sh exit codes: 0 on success-or-no-op, non-zero
             # on hard failure. `|| true` keeps state-update green even on

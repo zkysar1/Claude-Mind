@@ -1,5 +1,6 @@
 """The uncommitted-work gate tests an override's ATTRIBUTION claim against the
-evidence, instead of taking the free-text reason at face value (g-378-18695).
+evidence, instead of taking the free-text reason at face value (g-378-18695,
+g-378-19131).
 
 THE DEFECT: a worker Body wrote two SKILL.md files, then closed 72 goals with
 --override-uncommitted saying they "belong to another session" — one of them
@@ -8,14 +9,17 @@ files" (false). The gate refused each close and the free-text reason waived
 every refusal. The mtime evidence alone falsified the FIRST waiver: the files
 changed on 2026-12-13 and the Body started on 2026-12-11.
 
-THE CONTRACT PINNED HERE (the goal's two verification outcomes):
-  1. A close whose --override-uncommitted reason calls a dirty path another
-     session's (or says this unit changed no files) is REFUSED when that path
-     changed AFTER the closing Body's started_at and no other session's edit
-     record names it. The refusal prints the path, its mtime and the Body's
-     start. This reproduces the g-370-12220 shape.
-  2. A real other-session attribution still passes: the path changed before the
-     Body started, OR another session's edit record names it.
+THE CONTRACT PINNED HERE (g-378-19131 redesign):
+  1. CONTRADICTED: an edit record names THIS Body's session after the Body
+     started → REFUSED (the claim is provably false).
+  2. CORROBORATED: an edit record names a FOREIGN session → PASS (the claim is
+     positively supported).
+  3. UNATTRIBUTED: no edit record proves self-authorship (empty ledger,
+     empty-sid row, or no row at all) → PASS with recorded waive (the closer's
+     override attests to the evidence gap; absence is never proof, rb-1794,
+     rb-12528).
+  4. PRE_EXISTING: mtime ≤ started_at → PASS (not this Body's work).
+  5. Ordinary override (no attribution claim) → not evidence-checked.
 
 Hermetic: a tmp repo with a committed framework file, a tmp agent dir with a
 body-manifest.yaml and an edit ledger, and a monkeypatched delivery-repo list.
@@ -92,6 +96,18 @@ def _write_ledger(agent_dir: Path, rows: list) -> Path:
     return ledger
 
 
+def _write_peer_ledger(tmp_path: Path, peer_name: str, rows: list) -> Path:
+    """Write another agent's agent-level ledger (for cross-agent tests)."""
+    agent_dir = tmp_path / "repo" / "agents" / peer_name
+    sess_dir = agent_dir / "session"
+    sess_dir.mkdir(parents=True, exist_ok=True)
+    ledger = sess_dir / "uncommitted-edits.jsonl"
+    with open(ledger, "w", encoding="utf-8") as fh:
+        for r in rows:
+            fh.write(json.dumps(r) + "\n")
+    return ledger
+
+
 def _set_mtime(path: Path, dt: datetime) -> None:
     epoch = dt.timestamp()
     os.utime(path, (epoch, epoch))
@@ -110,7 +126,7 @@ def _run(repo, tmp_path, override, started_at, ledger_rows=None, sid=CLOSING_SID
     if ledger_rows is not None:
         _write_ledger(agent_dir, ledger_rows)
     return evaluate(
-        goal_id="g-test-18695",
+        goal_id="g-test-19131",
         override=override,
         repo_path=repo,
         world_dir=tmp_path,          # tmp world: override ledger writes land here
@@ -120,45 +136,61 @@ def _run(repo, tmp_path, override, started_at, ledger_rows=None, sid=CLOSING_SID
     )
 
 
-def test_the_g370_12220_shape_is_refused(repo_no_delivery, tmp_path):
-    """OUTCOME 1: the file changed AFTER the Body started, no other session's
-    edit record names it, and the reason says another session owns it — REFUSED,
-    with the path, its mtime and the Body's start printed."""
+# ---------------------------------------------------------------------------
+# CONTRADICTED: self-sid after started_at → REFUSED
+# ---------------------------------------------------------------------------
+
+def test_self_sid_after_start_is_refused(repo_no_delivery, tmp_path):
+    """OUTCOME 1 (): an edit record names THIS Body's session after
+    the Body started — the claim is CONTRADICTED, REFUSED."""
     repo = _make_repo(tmp_path)
     dirty = repo / DIRTY_REL
     body_start = datetime(2026, 12, 11, 13, 57, 12, tzinfo=timezone.utc)
     file_mtime = datetime(2026, 12, 13, 3, 28, 0, tzinfo=timezone.utc)
     _set_mtime(dirty, file_mtime)
 
+    ledger = [{
+        "file": DIRTY_REL,
+        "mtime": file_mtime.timestamp(),
+        "edit_ts": _iso(file_mtime),
+        "goal_id": "g-self-1",
+        "sid": CLOSING_SID,  # THIS session
+    }]
     res = _run(repo, tmp_path,
-               override="the two dirty SKILL.md files belong to another session",
-               started_at=body_start,
-               ledger_rows=[])  # empty ledger: no other session names the file
+               override="the dirty file belongs to another session",
+               started_at=body_start, ledger_rows=ledger)
 
-    assert res["would_block"] is True, "a falsified attribution override must be refused"
+    assert res["would_block"] is True, "a contradicted attribution override must be refused"
     assert res.get("override_refused") is True
-    assert res["override_applied"] is None, "a refused override is not applied"
+    assert res["override_applied"] is None
     ev = res.get("override_evidence") or {}
     assert ev.get("falsified") is True
     joined = "\n".join(ev.get("evidence", []))
-    # The refusal must print the path, its mtime, and the Body's start.
     assert DIRTY_REL in joined
-    assert "2026-12-13" in joined          # the file's mtime date
-    assert "2026-12-11" in joined          # the Body's start date
     assert "FALSIFIED" in joined
+    assert "2026-12-13" in joined  # the file's mtime date
+    assert "2026-12-11" in joined  # the Body's start date
 
 
-def test_this_unit_changed_no_files_is_refused(repo_no_delivery, tmp_path):
-    """OUTCOME 1 (second false-waiver shape): the reason says the unit changed no
-    files, but the dirty file changed after the Body started — REFUSED."""
+def test_this_unit_changed_no_files_with_self_sid_is_refused(repo_no_delivery, tmp_path):
+    """OUTCOME 1 (second shape): the reason says the unit changed no files, but
+    the ledger proves self-authorship — REFUSED."""
     repo = _make_repo(tmp_path)
     dirty = repo / DIRTY_REL
     body_start = datetime(2026, 12, 11, 13, 57, 12, tzinfo=timezone.utc)
-    _set_mtime(dirty, datetime(2026, 12, 13, 3, 28, 0, tzinfo=timezone.utc))
+    file_mtime = datetime(2026, 12, 13, 3, 28, 0, tzinfo=timezone.utc)
+    _set_mtime(dirty, file_mtime)
 
+    ledger = [{
+        "file": DIRTY_REL,
+        "mtime": file_mtime.timestamp(),
+        "edit_ts": _iso(file_mtime),
+        "goal_id": "g-self-2",
+        "sid": CLOSING_SID,
+    }]
     res = _run(repo, tmp_path,
                override="this unit changed no files; the dirty files are pre-existing",
-               started_at=body_start, ledger_rows=[])
+               started_at=body_start, ledger_rows=ledger)
 
     assert res["would_block"] is True
     assert res.get("override_refused") is True
@@ -166,28 +198,73 @@ def test_this_unit_changed_no_files_is_refused(repo_no_delivery, tmp_path):
     assert ev.get("falsified") is True
 
 
-def test_real_attribution_path_changed_before_body_start_passes(repo_no_delivery, tmp_path):
-    """OUTCOME 2a: the dirty file changed BEFORE the Body started, so it is not
-    this Body's work — the attribution stands and the override WAIVES (no block)."""
+# ---------------------------------------------------------------------------
+# UNATTRIBUTED: no record proves self-authorship → PASS with recorded waive
+# ---------------------------------------------------------------------------
+
+def test_empty_ledger_is_unattributed_waive(repo_no_delivery, tmp_path):
+    """OUTCOME 3 ( Decision 2): the file changed after the Body
+    started but no edit record exists — UNATTRIBUTED. The closer's override
+    attests to the evidence gap: PASS with recorded waive, not refuse."""
     repo = _make_repo(tmp_path)
     dirty = repo / DIRTY_REL
-    body_start = datetime(2026, 12, 14, 0, 0, 0, tzinfo=timezone.utc)
-    _set_mtime(dirty, datetime(2026, 12, 10, 0, 0, 0, tzinfo=timezone.utc))  # before start
+    body_start = datetime(2026, 12, 11, 13, 57, 12, tzinfo=timezone.utc)
+    file_mtime = datetime(2026, 12, 13, 3, 28, 0, tzinfo=timezone.utc)
+    _set_mtime(dirty, file_mtime)
 
     res = _run(repo, tmp_path,
-               override="the dirty file belongs to another session's earlier work",
-               started_at=body_start, ledger_rows=[])
+               override="the dirty file belongs to another session",
+               started_at=body_start,
+               ledger_rows=[])  # empty ledger: no record at all
 
-    assert res["would_block"] is False, "a true attribution (file predates the Body) waives"
+    assert res["would_block"] is False, "UNATTRIBUTED waives (Decision 2, rb-1794)"
     assert res["override_applied"] is not None
     ev = res.get("override_evidence") or {}
     assert ev.get("falsified") is False
-    assert ev.get("checked") is True
+    assert ev.get("waived") is True
+    assert ev.get("waive_verdict") == "unattributed-waive"
+    joined = "\n".join(ev.get("evidence", []))
+    assert "UNATTRIBUTED" in joined
+    assert DIRTY_REL in joined
 
 
-def test_real_attribution_other_session_edit_record_passes(repo_no_delivery, tmp_path):
+def test_empty_sid_row_is_unattributed_waive(repo_no_delivery, tmp_path):
+    """OUTCOME 3 (Bash-recorder gap): the newest edit record names no session
+    (empty sid) — the recorder could not attribute the write (rb-1761).
+    UNATTRIBUTED: PASS with recorded waive."""
+    repo = _make_repo(tmp_path)
+    dirty = repo / DIRTY_REL
+    body_start = datetime(2026, 12, 11, 13, 57, 12, tzinfo=timezone.utc)
+    file_mtime = datetime(2026, 12, 13, 3, 28, 0, tzinfo=timezone.utc)
+    _set_mtime(dirty, file_mtime)
+
+    ledger = [{
+        "file": DIRTY_REL,
+        "mtime": file_mtime.timestamp(),
+        "edit_ts": _iso(file_mtime),
+        "goal_id": "",
+        "sid": "",  # Bash-recorder row: no session
+    }]
+    res = _run(repo, tmp_path,
+               override="the dirty file belongs to another session",
+               started_at=body_start, ledger_rows=ledger)
+
+    assert res["would_block"] is False, "empty-sid row is UNATTRIBUTED, waives"
+    ev = res.get("override_evidence") or {}
+    assert ev.get("falsified") is False
+    assert ev.get("waived") is True
+    joined = "\n".join(ev.get("evidence", []))
+    assert "UNATTRIBUTED" in joined
+    assert "names no session" in joined
+
+
+# ---------------------------------------------------------------------------
+# CORROBORATED: foreign sid → PASS
+# ---------------------------------------------------------------------------
+
+def test_foreign_sid_corroborates_attribution(repo_no_delivery, tmp_path):
     """OUTCOME 2b: the dirty file changed after the Body started, BUT another
-    session's edit record names it — the attribution is proven, override WAIVES."""
+    session's edit record names it — CORROBORATED, PASS."""
     repo = _make_repo(tmp_path)
     dirty = repo / DIRTY_REL
     body_start = datetime(2026, 12, 11, 13, 57, 12, tzinfo=timezone.utc)
@@ -209,9 +286,75 @@ def test_real_attribution_other_session_edit_record_passes(repo_no_delivery, tmp
     assert res["override_applied"] is not None
     ev = res.get("override_evidence") or {}
     assert ev.get("falsified") is False
+    assert ev.get("waived") is not True  # not a waive — positively proven
     joined = "\n".join(ev.get("evidence", []))
     assert OTHER_SID in joined
+    assert "OK" in joined
 
+
+def test_peer_agent_ledger_corroborates(repo_no_delivery, tmp_path):
+    """OUTCOME 2b (cross-agent): a peer agent's ledger names the file with a
+    foreign sid — CORROBORATED, PASS (g-378-19131 cross-agent wiring)."""
+    repo = _make_repo(tmp_path)
+    dirty = repo / DIRTY_REL
+    body_start = datetime(2026, 12, 11, 13, 57, 12, tzinfo=timezone.utc)
+    file_mtime = datetime(2026, 12, 13, 3, 28, 0, tzinfo=timezone.utc)
+    _set_mtime(dirty, file_mtime)
+
+    # Create the closing agent dir and peer ledger FIRST, then call evaluate
+    # directly (not _run, which would re-create the agent dir and collide).
+    agent_dir = _make_agent(tmp_path, body_start, CLOSING_SID)
+    _write_ledger(agent_dir, [])  # empty closing-agent ledger
+    peer_sid = "pppp1111qqqq2222rrrr3333ssss4444"
+    _write_peer_ledger(tmp_path, "peeragent", [{
+        "file": DIRTY_REL,
+        "mtime": file_mtime.timestamp(),
+        "edit_ts": _iso(file_mtime),
+        "goal_id": "g-peer-1",
+        "sid": peer_sid,
+    }])
+
+    res = evaluate(
+        goal_id="g-test-19131",
+        override="the dirty file belongs to another session",
+        repo_path=repo, world_dir=tmp_path, agent_name=AGENT,
+        body_role="worker", sid=CLOSING_SID)
+
+    assert res["would_block"] is False, "peer agent's foreign sid corroborates"
+    ev = res.get("override_evidence") or {}
+    assert ev.get("falsified") is False
+    joined = "\n".join(ev.get("evidence", []))
+    assert peer_sid in joined
+
+
+# ---------------------------------------------------------------------------
+# PRE_EXISTING: mtime ≤ started_at → PASS
+# ---------------------------------------------------------------------------
+
+def test_pre_existing_file_passes(repo_no_delivery, tmp_path):
+    """OUTCOME 4: the dirty file changed BEFORE the Body started — not this
+    Body's work, PASS."""
+    repo = _make_repo(tmp_path)
+    dirty = repo / DIRTY_REL
+    body_start = datetime(2026, 12, 14, 0, 0, 0, tzinfo=timezone.utc)
+    _set_mtime(dirty, datetime(2026, 12, 10, 0, 0, 0, tzinfo=timezone.utc))
+
+    res = _run(repo, tmp_path,
+               override="the dirty file belongs to another session's earlier work",
+               started_at=body_start, ledger_rows=[])
+
+    assert res["would_block"] is False, "a pre-existing file passes"
+    assert res["override_applied"] is not None
+    ev = res.get("override_evidence") or {}
+    assert ev.get("falsified") is False
+    assert ev.get("checked") is True
+    joined = "\n".join(ev.get("evidence", []))
+    assert "BEFORE the Body started" in joined
+
+
+# ---------------------------------------------------------------------------
+# Ordinary override: not evidence-checked
+# ---------------------------------------------------------------------------
 
 def test_ordinary_override_is_not_evidence_checked(repo_no_delivery, tmp_path):
     """A reason that names no attribution claim (e.g. 'PR #N open') is not the
@@ -242,7 +385,7 @@ def test_no_body_start_fails_open(repo_no_delivery, tmp_path):
     (agent_dir / "sessions" / CLOSING_SID).mkdir(parents=True)
 
     res = evaluate(
-        goal_id="g-test-18695",
+        goal_id="g-test-19131",
         override="the dirty file belongs to another session",
         repo_path=repo, world_dir=tmp_path, agent_name=AGENT,
         body_role="worker", sid=CLOSING_SID)
@@ -261,8 +404,9 @@ def test_no_body_start_fails_open(repo_no_delivery, tmp_path):
 # written each carried a newest edit record with no session (two sessions of the
 # closing agent had a shell call in flight, so the shell-call recorder listed both
 # under `candidates`). The refusal read "it is this Body's work" and told the closer
-# to commit the files or revert them. The close is still refused; these tests pin
-# what the refusal and its audit row say.
+# to commit the files or revert them. With the recorded waive (), the
+# unattributed case now PASSES with an unattributed-waive verdict instead of
+# refusing; these tests pin what the evidence and the audit row say.
 
 def _run_with_row(repo, tmp_path, row, override="the dirty file belongs to another session"):
     """One dirty file changed after the Body started, with `row` as its newest edit
@@ -278,41 +422,41 @@ def _run_with_row(repo, tmp_path, row, override="the dirty file belongs to anoth
     return _run(repo, tmp_path, override=override, started_at=body_start, ledger_rows=rows)
 
 
-def test_a_record_that_lists_candidates_is_unattributed_and_still_refused(
+def test_a_record_that_lists_candidates_is_unattributed_and_waived(
         repo_no_delivery, tmp_path, capsys):
     """The newest record names no writer and lists two sessions with a shell call in
-    flight, the closing one among them: REFUSED as before, read as UNATTRIBUTED, and
-    never called this Body's work."""
+    flight, the closing one among them: the close PASSES with a recorded
+    unattributed-waive, and the file is never called this Body's work."""
     repo = _make_repo(tmp_path)
     res = _run_with_row(repo, tmp_path, {"sid": "", "candidates": [OTHER_SID, CLOSING_SID]})
 
-    assert res["would_block"] is True, "no record names another writer: the claim stays refused"
-    assert res.get("override_refused") is True
-    assert res["override_applied"] is None
+    assert res["would_block"] is False, "unattributed: the recorded waive passes the close"
+    assert res.get("override_refused") is not True
     ev = res.get("override_evidence") or {}
     assert ev.get("unattributed") == [DIRTY_REL]
     assert ev.get("falsified") is False, "the records name no writer, so nothing is falsified"
     assert ev.get("dirty_files") == res["dirty_framework_files"] == [DIRTY_REL]
+    assert ev.get("waived") is True and ev.get("waive_verdict") == "unattributed-waive"
     joined = "\n".join(ev.get("evidence", []))
     assert "UNATTRIBUTED " + DIRTY_REL in joined
     assert "FALSIFIED" not in joined and "this Body's work" not in joined
     assert OTHER_SID[:8] in joined and CLOSING_SID[:8] in joined
     assert "the closing session is one of them" in joined
     err = capsys.readouterr().err
-    assert "is not shown by the evidence on this box" in err
+    assert "UNATTRIBUTED-WAIVE" in err
     assert "so they are this unit's work" not in err
-    assert "Never commit or revert a file this unit did not write" in err
 
 
 def test_a_record_that_names_no_session_is_unattributed(repo_no_delivery, tmp_path):
     """A newest record with no session and no candidates is UNATTRIBUTED too, and the
-    close stays refused."""
+    close passes with the recorded waive."""
     repo = _make_repo(tmp_path)
     res = _run_with_row(repo, tmp_path, {"sid": ""})
 
-    assert res["would_block"] is True and res.get("override_refused") is True
+    assert res["would_block"] is False
     ev = res.get("override_evidence") or {}
     assert ev.get("unattributed") == [DIRTY_REL] and ev.get("falsified") is False
+    assert ev.get("waived") is True
     joined = "\n".join(ev.get("evidence", []))
     assert "names no session" in joined and "this Body's work" not in joined
 
@@ -329,7 +473,7 @@ def test_a_record_that_names_the_closing_session_is_falsified(
     assert ev.get("falsified") is True and ev.get("unattributed") == []
     assert "FALSIFIED " + DIRTY_REL in "\n".join(ev.get("evidence", []))
     err = capsys.readouterr().err
-    assert "is falsified by the evidence on this box" in err
+    assert "is CONTRADICTED by the evidence on this box" in err
     assert "so they are this unit's work" in err
     assert "Never commit or revert a file this unit did not write" in err
 
@@ -374,3 +518,41 @@ def test_the_gate_firing_label_follows_the_verdict(monkeypatch):
     assert [k["trigger_matched"] for _, k in seen] == ["unattributed-override",
                                                       "falsified-override"]
     assert all(a[:2] == ("uncommitted-work-gate", "block") for a, _ in seen)
+
+
+# ---------------------------------------------------------------------------
+# Broadened patterns ( Decision 3)
+# ---------------------------------------------------------------------------
+
+def test_broadened_foreign_pattern_triggers_check(repo_no_delivery, tmp_path):
+    """A reason using a broadened foreign-attribution pattern ('concurrent
+    session') triggers the evidence check. The token appears exactly once in the
+    gate source, so a single-site sabotage of that alternative reddens this test."""
+    repo = _make_repo(tmp_path)
+    dirty = repo / DIRTY_REL
+    body_start = datetime(2026, 12, 11, 13, 57, 12, tzinfo=timezone.utc)
+    _set_mtime(dirty, datetime(2026, 12, 13, 3, 28, 0, tzinfo=timezone.utc))
+
+    res = _run(repo, tmp_path,
+               override="a concurrent session wrote this file",
+               started_at=body_start, ledger_rows=[])
+
+    ev = res.get("override_evidence") or {}
+    assert ev.get("checked") is True, "broadened pattern 'concurrent session' must trigger check"
+
+
+def test_broadened_self_denial_pattern_triggers_check(repo_no_delivery, tmp_path):
+    """A reason using a broadened self-denial pattern ('did not touch') triggers
+    the evidence check. The token appears exactly once in the gate source, so a
+    single-site sabotage of that alternative reddens this test."""
+    repo = _make_repo(tmp_path)
+    dirty = repo / DIRTY_REL
+    body_start = datetime(2026, 12, 11, 13, 57, 12, tzinfo=timezone.utc)
+    _set_mtime(dirty, datetime(2026, 12, 13, 3, 28, 0, tzinfo=timezone.utc))
+
+    res = _run(repo, tmp_path,
+               override="this unit did not touch the dirty files",
+               started_at=body_start, ledger_rows=[])
+
+    ev = res.get("override_evidence") or {}
+    assert ev.get("checked") is True, "broadened pattern 'did not touch' must trigger check"

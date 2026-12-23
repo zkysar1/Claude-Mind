@@ -64,6 +64,12 @@ EXCEPTIONS = {
     ("MIND_WORLD", RUNNER):
         "the runner sources _paths.sh, which exports the live world, and each file pins "
         "its own tmp world (guard-708); an unset above that source would be undone",
+    ("RT_NO_AUTOSPAWN", RUNNER):
+        "kept as the launcher set it: these files have no pytest ancestor, so the guard that "
+        "keeps a test from claiming the shared runtime dir (_under_pytest.sh) cannot see them; "
+        "deployment-shaped-run.py sets it and then starts this runner, so an unset here would "
+        "let that run start a daemon; and none of them starts one (0 of 87 name mind-api-start "
+        "or rt_spawn, 2026-12-22; two need one that is already up, and say so)",
     ("MIND_META", RUNNER):
         "pinned to a per-run meta dir seeded with copies of the live config instead of "
         "removed (g-115-11649)",

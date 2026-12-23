@@ -1924,6 +1924,20 @@ def test_lane_s_the_ledger_keeps_only_a_few_unmoved_entries(tmp_path):
     assert len(out["apply"]["not_moved"]) == 5 and out["apply"]["not_moved_total"] == 40
 
 
+def test_lane_s_names_the_agents_a_run_left_over_budget_and_counts_those_it_measured(tmp_path):
+    gib = 2 ** 30
+    budget = {"alpha": {"budget_bytes": 10 * gib, "disk_bytes": 30 * gib, "after_bytes": 12 * gib, "pressed": 3},
+              "bravo": {"budget_bytes": 10 * gib, "disk_bytes": 30 * gib, "after_bytes": 10 * gib, "pressed": 5},
+              "echo": {"budget_bytes": 0, "disk_bytes": 99 * gib, "after_bytes": 99 * gib, "pressed": 0}}
+    doc = dict(SWEEP_DOC, meta=dict(SWEEP_DOC["meta"], budget=budget))
+    out = HK.run_lane_s(SCFG, state_path=tmp_path / "s.json", sweep_cmd=_stub_sweep_doc(doc))
+    assert out["over_budget"] == {"alpha": {"after_gib": 12.0, "budget_gib": 10.0}}, "bravo fits exactly; echo has no budget"
+    assert out["budget_agents"] == 2, "a clean row says how many agents it measured (guard-3489)"
+    (tmp_path / "plain").mkdir()
+    plain = HK.run_lane_s(SCFG, state_path=tmp_path / "plain" / "s.json", sweep_cmd=_stub_sweep_doc(SWEEP_DOC))
+    assert plain["over_budget"] == {} and plain["budget_agents"] == 0
+
+
 def test_lane_s_refused_apply_reads_as_a_skip_and_does_not_stamp(tmp_path):
     why = "the citation scan could not be verified (control token not found)"
     out = HK.run_lane_s(SCFG, state_path=tmp_path / "s.json",
@@ -2155,6 +2169,112 @@ def test_lane_l_window_bounds_an_old_stamp(tmp_path):
     out = _lane_l(tmp_path, now, since=now - 72 * 3600)
     assert out["new_files"] == 1
     assert out["where"][0]["sample"].endswith("new.log")
+
+
+def _junction_stand_in(monkeypatch):
+    """A real directory named link that _is_junction reports as a junction: what os.scandir
+    shows for a Windows junction (is_dir with follow_symlinks=False true, is_symlink false),
+    reproduced on any platform. The real junction is the Windows-only test below."""
+    monkeypatch.setattr(HK, "_is_junction", lambda e: e.name == "link")
+
+
+def test_new_files_never_walks_into_a_junction(tmp_path, monkeypatch):
+    _junction_stand_in(monkeypatch)
+    now = time.time()
+    root = tmp_path / "scratch"
+    _write(root / "link" / "inner" / "target-new.log", now - 60)
+    os.utime(root / "link", (now - 9000, now - 9000))            # the link itself is old
+    assert HK._new_files(root, now - 3600) == (0, 0.0, None)
+
+
+def test_new_files_counts_a_new_junction_as_one_entry(tmp_path, monkeypatch):
+    _junction_stand_in(monkeypatch)
+    now = time.time()
+    root = tmp_path / "scratch"
+    _write(root / "link" / "a.log", now - 9000)
+    _write(root / "link" / "b.log", now - 9000)
+    os.utime(root / "link", (now - 60, now - 60))                # the link itself is new
+    n, newest, sample = HK._new_files(root, now - 3600)
+    assert n == 1 and sample == str(root / "link")
+
+
+def test_new_files_counts_a_symlink_as_one_entry_and_never_follows_it(tmp_path):
+    now = time.time()
+    target = tmp_path / "elsewhere"
+    _write(target / "deep" / "new.log", now - 60)
+    root = tmp_path / "scratch"
+    root.mkdir()
+    link = root / "link"
+    try:
+        link.symlink_to(target, target_is_directory=True)
+        os.utime(link, (now - 9000, now - 9000), follow_symlinks=False)
+    except (OSError, NotImplementedError):
+        pytest.skip("this platform cannot create or age a symlink here")
+    assert HK._new_files(root, now - 3600) == (0, 0.0, None)     # an old link: its target is not read
+    os.utime(link, (now - 60, now - 60), follow_symlinks=False)
+    n, newest, sample = HK._new_files(root, now - 3600)
+    assert n == 1 and sample == str(link)                        # a new link: one entry
+
+
+def test_is_junction_reads_the_reparse_tag(monkeypatch):
+    """The predicate itself, on any platform: only the mount-point tag is a junction. Off
+    Windows the stat module has no such constant (g-115-14901 read the AttributeError on Linux, Python 3.12.3),
+    so the test supplies the Windows SDK values [UNVERIFIED -- model prior]."""
+    import stat as _stat
+    mount_point = getattr(_stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
+    symlink = getattr(_stat, "IO_REPARSE_TAG_SYMLINK", 0xA000000C)
+    monkeypatch.setattr(HK.stat, "IO_REPARSE_TAG_MOUNT_POINT", mount_point, raising=False)
+
+    class _Entry:
+        def __init__(self, st):
+            self._st = st
+
+        def stat(self, follow_symlinks=True):
+            assert follow_symlinks is False
+            return self._st
+
+    def tagged(tag):
+        return _Entry(type("St", (), {"st_reparse_tag": tag})())
+
+    assert HK._is_junction(tagged(mount_point)) is True
+    assert HK._is_junction(tagged(symlink)) is False
+    assert HK._is_junction(tagged(0)) is False
+    assert HK._is_junction(tagged(None)) is False
+    assert HK._is_junction(_Entry(object())) is False            # no tag at all: any non-Windows stat
+
+
+WINDOWS_ONLY = pytest.mark.skipif(os.name != "nt", reason="directory junctions exist only on Windows")
+
+
+@WINDOWS_ONLY
+def test_new_files_on_a_real_junction(tmp_path):
+    """The real thing, made as the sweep tests make one. A junction's own time is its creation
+    time: a cutoff after it leaves the link out, and a target file newer than that cutoff shows
+    whether the walk went in."""
+    import _winapi
+    now = time.time()
+    target = tmp_path / "target"
+    _write(target / "deep" / "future.log", now + 7200)
+    root = tmp_path / "scratch"
+    root.mkdir()
+    _winapi.CreateJunction(str(target), str(root / "link"))
+    assert HK._new_files(root, now + 3600) == (0, 0.0, None)     # never walked
+    n, newest, sample = HK._new_files(root, now - 3600)
+    assert n == 1 and sample == str(root / "link")               # one entry, by its own time
+
+
+def test_lane_l_reads_the_layout_names_from_the_constants(tmp_path, monkeypatch):
+    """Rename the layout and lane L follows the constants, not the old spelling."""
+    monkeypatch.setattr(HK, "SESSIONS_DIRNAME", "runs")
+    monkeypatch.setattr(HK, "SESSION_DIRNAME", "state")
+    now = time.time()
+    _write(tmp_path / "agents/a1/runs/sid1/scratch/run.log", now - 600)
+    _write(tmp_path / "agents/a2/state/scratch/x.json", now - 600)
+    _write(tmp_path / "agents/a3/sessions/sid1/scratch/old-name.log", now - 600)   # no longer a home
+    out = _lane_l(tmp_path, now, since=now - 7200)
+    assert out["verdict"] == "leak" and out["new_files"] == 2
+    owners = sorted(Path(w["dir"]).relative_to(tmp_path / "agents").parts[0] for w in out["where"])
+    assert owners == ["a1", "a2"]
 
 
 def test_lane_l_disabled_when_window_zero(tmp_path):

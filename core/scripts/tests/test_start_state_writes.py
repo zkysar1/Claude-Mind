@@ -40,6 +40,9 @@ STUB_NAMES = [
     "team-state-update.sh", "body-manifest.sh",
     "session-signal-clear.sh", "wm-set.sh", "heartbeat-tick.sh",
     "execution-diary.sh",
+    # --open / --tidy only (item 341): the daemon start, the continuity pull,
+    # and _session_telemetry.py (the telemetry open is imported from the stub dir).
+    "mind-api-start.sh", "owncloud-pull.sh",
 ]
 
 # The exact invocation sequence the autonomous path must produce.
@@ -71,6 +74,9 @@ def _make_stubs(tmp_path: Path) -> tuple[Path, Path]:
     # so copying is side-effect-free.
     shutil.copy(ROOT / "core" / "scripts" / "_paths.sh",
                 fake_root / "core" / "scripts" / "_paths.sh")
+    # --open resolves its python launcher from here (python3 on Linux).
+    shutil.copy(ROOT / "core" / "scripts" / "_python_launcher.sh",
+                fake_root / "core" / "scripts" / "_python_launcher.sh")
     order_file = tmp_path / "order.log"
 
     def stub_script(name: str, body: str) -> None:
@@ -102,9 +108,18 @@ cat "$AGENT_STATE_FILE" 2>/dev/null || true
         "wm-set.sh": 'cat > /dev/null; echo "wm-set.sh $*" >> "$ORDER_FILE"',
         "heartbeat-tick.sh": 'echo "heartbeat-tick.sh $*" >> "$ORDER_FILE"',
         "execution-diary.sh": 'cat > /dev/null; echo "execution-diary.sh $*" >> "$ORDER_FILE"',
+        "mind-api-start.sh": 'echo "mind-api-start.sh $*" >> "$ORDER_FILE"',
+        "owncloud-pull.sh": 'echo "owncloud-pull.sh $*" >> "$ORDER_FILE"',
     }
     for name, body in simple.items():
         stub_script(name, body)
+    # The telemetry open's module, imported by --open from $START_SCRIPTS_DIR.
+    (stub / "_session_telemetry.py").write_text(
+        "import os\n"
+        "def write_open(sid, agent, mode, started_by):\n"
+        "    with open(os.environ['ORDER_FILE'], 'a') as f:\n"
+        "        f.write(f'telemetry write_open sid={sid} agent={agent} mode={mode} started_by={started_by}\\n')\n"
+    )
 
     # Verdict stub: the word and the acquire rc come from env; --reducer-only
     # flips refuse->join-as-worker the way the real verdict wrapper does not
@@ -281,3 +296,148 @@ def test_empty_sid_halts_the_claim_with_code_4(tmp_path):
     assert r.returncode == 4
     assert "EMPTY_MIND_SID" in r.stderr
     assert "runner-claim.sh" not in _order(order_file)
+
+# ── --open / --tidy (LLM-reduction item 341) ──────────────────────────────────
+# The /start IDLE branch's fixed calls around Step 2 (body manifest, telemetry
+# open, the two stop-signal clears, the continuity pull, and for reader/assistant
+# the daemon start and the session_start seed) run inside the script behind two
+# opt-in flags. Without the flags the order above is unchanged.
+
+OPEN_PREFIX_OBSERVER = ["mind-api-start.sh", "body-manifest.sh", "telemetry"]
+TIDY_OBSERVER = ["session-signal-clear.sh", "session-signal-clear.sh",
+                 "owncloud-pull.sh", "wm-set.sh"]
+TIDY_AUTONOMOUS = ["session-signal-clear.sh", "session-signal-clear.sh",
+                   "owncloud-pull.sh"]
+
+
+def _lines(order_file: Path) -> list[str]:
+    return order_file.read_text().splitlines() if order_file.exists() else []
+
+
+@pytest.mark.parametrize("mode", ["assistant", "reader"])
+def test_open_runs_daemon_manifest_and_telemetry_before_write_1(tmp_path, mode):
+    stub, fake_root, order_file = _make_stubs(tmp_path)
+    r = _run(stub, fake_root, order_file, ["--agent", "fakeagent", "--mode", mode, "--open"])
+    assert r.returncode == 0, r.stderr
+    assert _order(order_file) == OPEN_PREFIX_OBSERVER + ASSISTANT_EXPECTED_ORDER
+    lines = _lines(order_file)
+    assert lines[1] == "body-manifest.sh write --sid test-sid-0001 --agent fakeagent --role observer"
+    assert lines[2] == (f"telemetry write_open sid=test-sid-0001 agent=fakeagent "
+                        f"mode={mode} started_by=claude-code")
+    for step in ("daemon", "observer body-manifest", "telemetry"):
+        assert f"open: {step} ok" in r.stdout
+
+
+def test_open_autonomous_writes_no_observer_manifest(tmp_path):
+    stub, fake_root, order_file = _make_stubs(tmp_path)
+    r = _run(stub, fake_root, order_file, ["--agent", "fakeagent", "--mode", "autonomous", "--open"])
+    assert r.returncode == 0, r.stderr
+    assert _order(order_file) == ["mind-api-start.sh", "telemetry"] + AUTONOMOUS_EXPECTED_ORDER
+    manifests = [ln for ln in _lines(order_file) if ln.startswith("body-manifest.sh")]
+    assert manifests == ["body-manifest.sh write --sid test-sid-0001 --agent fakeagent --role reducer"]
+    assert "mode=autonomous" in _lines(order_file)[1]
+
+
+@pytest.mark.parametrize("mode", ["assistant", "reader"])
+def test_tidy_clears_pulls_and_seeds_after_the_observer_writes(tmp_path, mode):
+    stub, fake_root, order_file = _make_stubs(tmp_path)
+    r = _run(stub, fake_root, order_file, ["--agent", "fakeagent", "--mode", mode, "--tidy"])
+    assert r.returncode == 0, r.stderr
+    assert _order(order_file) == ASSISTANT_EXPECTED_ORDER + TIDY_OBSERVER
+    assert _lines(order_file)[4:] == [
+        "session-signal-clear.sh stop-requested",
+        "session-signal-clear.sh stop-loop",
+        "owncloud-pull.sh --agent fakeagent",
+        "wm-set.sh session_start",
+    ]
+
+
+def test_tidy_autonomous_clears_after_the_running_flip_and_does_not_reseed(tmp_path):
+    stub, fake_root, order_file = _make_stubs(tmp_path)
+    r = _run(stub, fake_root, order_file, ["--agent", "fakeagent", "--mode", "autonomous", "--tidy"])
+    assert r.returncode == 0, r.stderr
+    assert _order(order_file) == AUTONOMOUS_EXPECTED_ORDER + TIDY_AUTONOMOUS
+    lines = _lines(order_file)
+    flip = lines.index("session-state-set.sh RUNNING")
+    assert lines.index("session-signal-clear.sh stop-requested") > flip
+    assert lines.index("session-signal-clear.sh stop-requested") < lines.index("session-signal-clear.sh stop-loop")
+    # The script's own intermediate seed is the only one.
+    assert sum(ln.startswith("wm-set.sh session_start") for ln in lines) == 1
+
+
+def test_open_and_tidy_together_wrap_the_writes(tmp_path):
+    stub, fake_root, order_file = _make_stubs(tmp_path)
+    r = _run(stub, fake_root, order_file,
+             ["--agent", "fakeagent", "--mode", "assistant", "--open", "--tidy"])
+    assert r.returncode == 0, r.stderr
+    assert _order(order_file) == OPEN_PREFIX_OBSERVER + ASSISTANT_EXPECTED_ORDER + TIDY_OBSERVER
+
+
+def test_failed_open_and_tidy_steps_never_change_the_exit_code(tmp_path):
+    stub, fake_root, order_file = _make_stubs(tmp_path)
+    for name in ("mind-api-start.sh", "body-manifest.sh", "owncloud-pull.sh"):
+        (stub / name).write_text(f'#!/usr/bin/env bash\necho "{name} $*" >> "$ORDER_FILE"\nexit 1\n')
+    # A clear the live-stop guard refuses exits 1; the refusal must not stop the rest.
+    (stub / "session-signal-clear.sh").write_text(
+        '#!/usr/bin/env bash\necho "session-signal-clear.sh $*" >> "$ORDER_FILE"\n'
+        '[ "$1" = stop-requested ] && { echo REJECTED >&2; exit 1; }\nexit 0\n')
+    (stub / "_session_telemetry.py").write_text("raise ImportError('no telemetry here')\n")
+    r = _run(stub, fake_root, order_file,
+             ["--agent", "fakeagent", "--mode", "assistant", "--open", "--tidy"])
+    assert r.returncode == 0, r.stderr
+    assert _order(order_file) == ["mind-api-start.sh", "body-manifest.sh"] + ASSISTANT_EXPECTED_ORDER + TIDY_OBSERVER
+    for line in ("open: daemon failed (rc=1", "open: observer body-manifest failed (rc=1",
+                 "open: telemetry failed (rc=1", "tidy: clear stop-requested failed (rc=1",
+                 "tidy: pull failed (rc=1", "[owncloud-pull] WARN: continuity pull returned non-zero"):
+        assert line in r.stderr, line
+    assert "tidy: clear stop-loop ok" in r.stdout
+    assert "tidy: session_start seed ok" in r.stdout
+
+
+@pytest.mark.parametrize("verdict,expected_rc", [("join-as-worker", 10), ("refuse", 11), ("halt", 5)])
+def test_tidy_does_not_run_when_the_writes_stop_early(tmp_path, verdict, expected_rc):
+    stub, fake_root, order_file = _make_stubs(tmp_path)
+    r = _run(stub, fake_root, order_file,
+             ["--agent", "fakeagent", "--mode", "autonomous", "--tidy"], verdict=verdict)
+    assert r.returncode == expected_rc, r.stderr
+    seq = _order(order_file)
+    assert "owncloud-pull.sh" not in seq and "session-signal-clear.sh" not in seq
+
+
+def test_tidy_does_not_run_after_a_failed_write(tmp_path):
+    stub, fake_root, order_file = _make_stubs(tmp_path)
+    (stub / "session-persona-set.sh").write_text("#!/usr/bin/env bash\nexit 0\n")
+    r = _run(stub, fake_root, order_file, ["--agent", "fakeagent", "--mode", "assistant", "--tidy"])
+    assert r.returncode == 3
+    assert "owncloud-pull.sh" not in _order(order_file)
+
+
+def test_no_flags_runs_none_of_the_open_or_tidy_steps(tmp_path):
+    stub, fake_root, order_file = _make_stubs(tmp_path)
+    for mode, expected in (("assistant", ASSISTANT_EXPECTED_ORDER),
+                           ("autonomous", AUTONOMOUS_EXPECTED_ORDER)):
+        order_file.unlink(missing_ok=True)
+        (fake_root / "fake-agent-state").unlink(missing_ok=True)
+        r = _run(stub, fake_root, order_file, ["--agent", "fakeagent", "--mode", mode])
+        assert r.returncode == 0, r.stderr
+        assert _order(order_file) == expected
+        assert "open:" not in r.stdout + r.stderr and "tidy:" not in r.stdout + r.stderr
+
+
+def test_start_skill_idle_branch_hands_the_six_calls_to_the_flags():
+    """The IDLE branch makes the one Step 2 call with both flags and no longer
+    types the moved calls by hand."""
+    text = (ROOT / ".claude" / "skills" / "start" / "SKILL.md").read_text(encoding="utf-8")
+    idle = text[text.index("### IDLE (agent-state"):text.index("**Autonomous mode:**", text.index("### IDLE (agent-state"))]
+    calls = [ln for ln in idle.splitlines() if "start-state-writes.sh --agent" in ln]
+    assert len(calls) == 1 and "--open --tidy" in calls[0]
+    step2 = idle.index("2. Land the mode, claim")
+    for moved in ("session-signal-clear.sh stop-", "wm-set.sh session_start",
+                  "owncloud-pull.sh --agent", "write_open", "body-manifest.sh write --sid"):
+        assert moved not in idle, moved
+    # The only daemon start left in the IDLE text before the autonomous branch is
+    # the ex-worker fork guard's, above the bind ().
+    assert [i for i in range(len(idle)) if idle.startswith("mind-api-start.sh ||", i)] == \
+        [idle.index("mind-api-start.sh ||")]
+    assert idle.index("mind-api-start.sh ||") < idle.index("0. **Rebind Agent to Session**") < step2
+    assert "2.5. Clear stale stop signals" in idle and "--tidy" in idle[idle.index("2.5."):]

@@ -501,17 +501,16 @@ def _skill_payload(name, sid="sid-1", key="name", tool="Skill"):
     return {"tool_name": tool, "tool_input": {key: name}, "session_id": sid}
 
 
-def test_wrapper_denies_a_bare_wait_under_zakcode_touches_its_sentinel_and_keeps_its_error_log_clean(ledger):
-    hooks = PROJECT_ROOT / "core" / "logs" / "hook-fires"
-    err_log = hooks / "idle-sleep-research-gate.err"
-    before = err_log.stat().st_size if err_log.exists() else 0
+def test_wrapper_denies_a_bare_wait_under_zakcode_and_the_gates_own_stderr_stays_empty(ledger):
     proc = run_wrapper(_bash_payload(sl(600)), ledger)
     assert proc.returncode == 0 and proc.stderr.strip() == "", proc.stderr
     hso = json.loads(proc.stdout)["hookSpecificOutput"]
     assert hso["permissionDecision"] == "deny" and "idle-sleep-research-gate" in hso["permissionDecisionReason"]
-    assert (hooks / "idle-sleep-research-gate").exists()
-    after = err_log.stat().st_size if err_log.exists() else 0
-    assert after == before, "the gate's own stderr grew: a broken gate fails open and looks like approval"
+    # The wrapper appends the gate's stderr to its breakage log, and under pytest to nothing (), so the
+    # gate's own stderr is read from the gate itself, on the same call in the same environment.
+    gate = subprocess.run([sys.executable, str(GATE)], input=json.dumps(_bash_payload(sl(600))), capture_output=True,
+                          text=True, timeout=30, env=_env(IDLE_RESEARCH_LEDGER_DIR=str(ledger), **HARNESS["zak"]))
+    assert gate.returncode == 0 and gate.stderr == "", "the gate's own stderr is not empty: a broken gate fails open: %r" % gate.stderr
 
 
 def test_wrapper_records_a_research_skill_call_and_then_lets_the_wait_through(ledger):

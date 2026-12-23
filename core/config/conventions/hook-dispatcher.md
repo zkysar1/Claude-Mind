@@ -242,8 +242,10 @@ same words in an edit's body are not a path.
   characters, which bounds the backtracking of a `.*`); a lone surrogate. The child then runs. A hook
   that declares `needles` too is left out when either says it cannot act. A repeated key resolves as
   the hooks' own python line resolves it (the last wins).
-- Why it saves most on the Windows desktop. The wrapper's bash front-end (`_hook_payload.sh`) serves only
-  a path with no backslash, control or non-ASCII character, and every Windows path has backslashes. An
+- Why it saved most on the Windows desktop when it was declared. The wrapper's bash front-end (`_hook_payload.sh`) then
+  served only a path with no backslash, control or non-ASCII character, and every Windows path has backslashes. Since
+  2026-12-17 it serves a Windows payload whose only escape is the doubled backslash (g-378-18696 took it in the path,
+  g-378-18700 in the prefix before it), so an unserved call is the exception on that host too. An
   unserved call pays a python line, a session-binding read and a second python before
   `tree_write_fence.py` answers `not_scoped`: 9 or 10 process creations against 2 for a served path
   (`strace -f` of the wrapper, one Linux box, counts only). Through the whole dispatcher event for an
@@ -291,6 +293,31 @@ windows.
   about a day of sessions.
 - Reading the effect. Presence records about a minute apart in a busy session are this window, not a slow
   writer (guard-4146@ayoai-mind). `test_hook_dispatch_throttle.py` pins the behaviour.
+
+### Steps: a counter that counts scripts, not the commands a script runs
+
+A hook entry may carry `"per_step": true`: in a session that runs its tools from scripts, the dispatcher then starts that
+child for a script and not for the commands the script runs, and never for a wait (`hook_dispatch.off_step`, 2026-12-19,
+g-306-795).
+
+- Why. In such a session the model's tool is the script (`REPL`), and every shell command, read, edit or agent call a
+  script makes reaches the hooks as a call of its own. A child that counts calls then counts commands. The zero-retrieval
+  pulse, set to speak after 15 calls with no consultation, spoke on nearly every script of one session, twice within
+  three scripts of two real retrievals.
+- How. Every `REPL` call leaves `core/logs/hook-scripted/<session>` at its first hook, the one before the script runs,
+  so the stamp is there before the script's first command. A `REPL` call starts the child. From then on no other call of
+  that session starts it. A `Poll` call, the wait for a script, never starts it. A session that has made no script call is not
+  held back at all, so a session whose model calls Bash, Read and Edit itself counts as it always did.
+- Which hooks. `retrieval-pulse-hook.sh` only. Its count, its threshold and its reset are unchanged: the filter decides
+  which calls reach it, ahead of both its launcher and its `in_process` answerer.
+- Only for a child that advises or records. A gate behind this key would let every command of a script through unjudged,
+  so the key is ignored on a child that declares `needles`, `path_needles` or `silent_when`, the rule `min_interval_s`
+  follows: that child is judged on every call.
+- What it will not decide. Any value but the literal `true`; no session id, or one that is not a plain name; no
+  `core/logs` folder; a stamp it cannot read or write, or a stamp path that is not a file. The child then runs.
+- A stamp no script has touched for a day is removed when the next new stamp is made.
+- Reading the effect. In a scripted session the pulse's "N tool calls" are N scripts. `test_hook_dispatch_per_step.py`
+  pins the behaviour.
 
 ### Silent checks: leaving out a child whose launcher would exit at once
 
@@ -360,10 +387,19 @@ for this call. Where `answers_on` names the kind of box the call is on, that ans
   first Windows count (2026-12-15 and 2026-12-16, 2 in 5,844 compared calls, both `files unlike: memo` beside an identical
   answer) are read as readers in that gap. That is a reading, not a measurement: the rows recorded neither the session nor
   what the memo held, and at that rate a later count with no mismatch does not by itself confirm it. The same gap could leave
-  a sibling call with no agent to fall back on, which is why the writers changed.
+  a sibling call with no agent to fall back on, which is why the writers changed. (g-378-19320, 2026-12-20: the same class of
+  reader-in-the-gap reached the compare itself. `_open_window` wrote the command's window with `O_TRUNC` and a full write, so a
+  sibling call that rewrote the window between the answerer's read and the compare's child's read left the child half an answer
+  and the pair read `mismatch` though the answer was right; and a sibling call that removed the goal checkpoint the answerer had
+  read left the child re-deriving from a checkpoint that was gone, so the two answers part at the clause and the pair read
+  `mismatch` again. The window is now written whole in one rename (`os.replace`), so the window a compare reads is never the
+  half-emptied one a sibling leaves; and when a goal clause the answerer built is gone by the compare's read, `unlike()` names
+  `checkpoint` and the pair is counted `unpaired`, never claimed as a mismatch. The version is raised to 3 so the tally starts
+  again at the new verdict semantics.)
 - The tally. An asked call adds one byte to `core/logs/hook-soak/<name>.v<version>.<kind>.<verdict>`, so
   `ls -l core/logs/hook-soak` reads it: `answered`, `declined` and `failed`; `commit-failed` beside an `answered`; and for a
-  compared call `match`, `mismatch` or `unpaired` (the child gave no verdict to compare with). An entry nothing answers for is
+  compared call `match`, `mismatch` or `unpaired` (the child gave no verdict to compare with, or the answerer says that the
+  calls beside this one moved what both were worked out from). An entry nothing answers for is
   a `failed` of the name `unknown`. The anomaly log describes the first 200 calls of each `failed`, `commit-failed` and
   `mismatch` tally, and none where the tally cannot be written. A mismatch says both lengths, the byte where the two part and
   which file is unlike, never the text, because a command can hold a secret. For the memo it adds in brackets what the memo
@@ -385,6 +421,122 @@ for this call. Where `answers_on` names the kind of box the call is on, that ans
 - Changing the launcher, `bash-agent-inject.py` or `decide()`. They change together. `test_hook_inprocess.py` runs the answerer
   beside the real launcher over the whole corpus of `test_bash_agent_inject_fast_path.py`, on Windows too, and compares the
   answers and the files both leave. It caught each of 78 bugs planted on Windows and 69 on Linux.
+- The two Read hooks (`context-reads-gate`, `context-reads-record`; `_context_reads_fast.py`), compare-only on every kind of box
+  until their tallies allow more. Each speaks only for a payload the launchers read in bash (`served()` restates
+  `hook_payload_try partial_sid_fp`; `test_context_reads_fast.py` sends a named set of payloads and a generated set through
+  both). Until 2026-12-17 that reader served no real payload of a Windows box: the transcript path and the working folder in the
+  prefix of a payload carry doubled backslashes and the prefix took none, so both answerers declined every call there (all 836
+  gate calls and 795 record calls of one desktop). The prefix now takes that one escape, as the file path does (g-378-18700),
+  and the tallies start again at version 2. On that desktop, the same Read sent through the real dispatcher in the form the
+  reader takes and in a form it refuses (20 rounds, interleaved): the PreToolUse event a median 0.59 s against 2.19 s, the
+  PostToolUse event 1.89 s against 2.27 s. In its first eight minutes the gate answerer matched the child on 39 of 39 calls and
+  the recorder on 20 of the 39 it was asked (it declined the other 19, most of them before its scope memo was a minute old).
+  - The gate answers where its launcher leaves before it loads anything: an empty path, a ranged read, a path its scope hint
+    turns away. The hint turns away only an absolute path whose every name is written plainly, read in lower case: no doubled
+    separator, no name that ends in a dot or a space (the dot segments are two of those), no `~` and no colon past the drive.
+    `context-reads.py` judges the resolved path, and each of those can spell a path in scope without the words the hint looks
+    for: a Windows host opens the same file for every one of them (measured 2026-12-17), and a relative path depends on the
+    folder it is read from. `_hinted` restates the rule; `test_context_reads_fast.py` runs it beside the launcher's own function
+    over one set of paths, both ways, and `test_hook_scope_hint_forms.py` holds the gate, `context-reads-invalidate.sh` and
+    `pre-edit-context-gate.sh` to it on every kind of box. A link whose own name hides the words is beyond a check of the text.
+    Its `commit` leaves the `core/logs/hook-fires/context-reads-gate` file as the launcher's first line does, and
+    like that line goes on where the file cannot be left. Compared, the file must be empty and carry a time no earlier than
+    the call itself (less two seconds). Every other read is declined, so a refusal and the deleted-path advisory are always
+    the child's own.
+  - The recorder answers from a scope memo, `core/logs/context-reads-scope/<session id>`: one line that a `gate` or `record`
+    start of `context-reads.py` leaves when all of these hold: the dispatcher told it to (below), the start was given a
+    session id of the usual form, the session has one `binding.yaml` and it is under the agent the start ran as, and the memo
+    on disk is a minute old or more (a younger one is left as it is). It holds the scope that start built, the session's
+    folder, and a length and a checksum (never the text) of every watched place: the names in the agents folder, each agent's
+    `local-paths.conf`, this session's `binding.yaml` under each agent, the names in the `.mind-data` folder and its
+    `.env.local`, and the code that works a scope out (each module the start had loaded from `core/scripts/` by then, and the
+    shell files its launcher goes through; a module loaded later in the start is not on the list). The line also carries a
+    checksum of itself: starts that write at once can leave a file that mixes their lines, and such a file is no memo.
+  - A start works its scope out first and looks at the watched places afterwards, so one start cannot show that nothing
+    changed between the two. A memo is therefore served only once it is confirmed: the memo it replaced was left a minute or
+    more before by a start that built the same scope from places that read the same. No hook lives a minute, so one change
+    cannot fall into that gap of both starts (a wall clock set forward between two starts can make them look a minute apart;
+    the 15 minutes below bound that). A new session, and any change at a watched place, is left to the child until two starts
+    a minute apart agree.
+  - The answerer reads each watched place again and declines unless the memo is confirmed, all places read the same, the
+    session's folder and the world folder the scope names are still there and the memo is under 15 minutes old. Those 15
+    minutes bound what the list does not show: a link in one of the scope's paths that is pointed elsewhere, a write root
+    that is removed. Answering, it makes the engine call the child makes (`run_record`). Compared, it reads the tracker once
+    the child has ended and names what is unlike: `tracker(<missing, header, lacks-full, lacks-partial or
+    has-unexpected>,<first 8 characters of the session id>)`. A ranged entry beside a whole one is not unlike: a ranged and a
+    whole read of one file in one message can leave both. A tracker that reads unlike is read once more after a short pause,
+    because the calls of one message write it side by side.
+  - The memo is written and trusted only for a call whose dispatcher had none of `PATH_ENV_NAMES` (`hook_dispatch.py`) in its
+    environment; it tells its children so with `HOOK_PATHS_FROM_FILES=1`. A session started with a name on that list set is
+    therefore always left to the child. `WORLD_DIR`, `META_DIR`, `AGENT_DIR` and `PROJECT_ROOT` are not on it: the shell
+    resolver sets each before it reads it, and `test_context_reads_fast.py` holds a launcher run with all four set against one
+    with none.
+  - What an answered recorder does not leave: the launcher's try at the service hop and its count, compiled-module files, and
+    a renewed memo. A memo past 15 minutes is not trusted, so that call is left to the child, whose start renews the memo and,
+    where nothing changed, confirms it. Where the service hop answers the recorder that script does not start, and only the
+    gate's starts renew it.
+- The zero-retrieval pulse (`retrieval-pulse`; `_retrieval_pulse_fast.py`), compared on every kind of box until its tally
+  allowed more (g-378-18700, 2026-12-17), answered on `posix` since 2026-12-19 (g-378-19207: each of six `posix` seats read
+  5,877 to 12,933 `match` at version 2, 62,665 in all, and none had a `mismatch`, `unpaired` or `failed` file) and still
+  compared on every other kind. `retrieval-pulse-hook.sh` runs after every call of every tool, and almost every call
+  is a silent tick: one more in `body-context-reads-pulse.txt` beside the session's tracker, and nothing printed. The answerer
+  speaks for that tick and leaves every other call to the child.
+  - Whom it answers for. A payload whose first key is a plain session id, from a dispatcher with none of `PATH_ENV_NAMES` in
+    its environment, for a session with exactly one flat `binding.yaml`, under an agent that has a `local-paths.conf`. The
+    binding is read as the injector reads it (`_flat_binding`).
+  - What it leaves to the child. A call the held-goal news is due on, or may fall due on within three seconds: the launcher
+    reads the clock after the answer was worked out, and the child then writes the stamp and starts an interpreter. A tick
+    that fires: the child also writes to stderr and to the gate log. A session whose counter has no place to be kept.
+  - What it answers with nothing to leave. A loop session with no news due, whose launcher leaves at once, and a pulse
+    switched off by `RETRIEVAL_PULSE_THRESHOLD`.
+  - The count is the engine's, written once. `context_reads.retrieval_pulse_step` says what a tick says and the state it
+    leaves, and writes nothing; `run_retrieval_pulse` is that step and its write; the answerer's `commit` is the same write.
+  - Compared, nothing is allowed for by number. Calls of one session run side by side and each rewrites the counter. The
+    first version allowed for six calls beside one; within half an hour of its start nine ended together, one child fired
+    where the answer said nothing, and the tally held two mismatches that were none (2026-12-17). The answerer is handed
+    the child's result and reads the counter back. A `match` is a child that said nothing and a counter that reads exactly
+    what the answer would have left. A `mismatch` is a counter nobody has written since the answer was worked out, one
+    that cannot be read, one that holds a count no recorded retrieval explains, or a child that said anything but this
+    pulse's own advisory at this threshold. Everything else is what the calls beside it leave: `unpaired`. What is unlike
+    is named in numbers only: `pulse state (expected <count>:<streak>, found <count>:<streak>)`, or `not written`.
+  - `test_retrieval_pulse_fast.py` runs the answerer beside the real launcher over a table of sessions, on Windows too, and
+    compares what both say and every file both leave. On Linux it and `test_hook_inprocess.py` caught each of 86 bugs
+    planted in the answerer, the engine, the comparison and the registry entry.
+  - What it costs where it runs. In a fresh `python -S` with `json` loaded, as the dispatcher has it, loading the answerer
+    and working out one tick took a median of 58 ms on a Windows desktop (5 starts, 2026-12-17). The child it stands for
+    is a `bash` start and a `python` start.
+- The Bash edit recorder (`bash-edit-record`; `_bash_edit_record_fast.py`), compared on every kind of box until its tally
+  allows more (g-378-19178). `bash-edit-record.sh` runs after every shell call and prints nothing: what it does is on disk, so
+  what is compared is what the child left. The engine has two halves, which both sides call: `find_rows` works out the rows
+  and writes nothing, and `write_rows` appends them and only then closes the window of the command (a scan beside it reads the
+  windows before the log, so it finds the window still open or the rows). The window is closed only while it is the one that
+  was there before the scan: a command of the same text started during a slow scan keeps its own.
+  - Whom it answers for. A payload whose first key is a plain session id, from a dispatcher with none of `PATH_ENV_NAMES` in
+    its environment, for a session with exactly one flat `binding.yaml`, a cursor that holds plain digits and no scan a daemon
+    still owes (`.bash-edit-pending`). `commit` leaves what the launcher leaves, in its order: the cursor, the rows, the window
+    closed. A row a call beside this one logged since the walk is not appended again, nor one the Write/Edit recorder of another
+    agent logged.
+  - Compared, nothing is allowed for by number. All calls of an agent share one cursor and one log, so a difference is a
+    `mismatch` only where no call beside this one can have made it: a file found here with no row, where it has not moved since
+    and no other window is or was open; a row credited otherwise, where no window that could count for that change has opened
+    or closed and the row names no session seen at neither read of the windows; a row of the recorder (the Write and Edit
+    recorder marks its own `rec`) for a file not found here, where the file keeps that time before and after the same walk
+    against an empty log and that walk does not name it either (a Windows listing can lag behind a file a writer holds open);
+    a cursor not moved, or the window still open, where no other window is or was. A log rewritten beside the call (a prune,
+    a commit) and a daemon scan still to run are `unpaired`: the daemon replies before it scans, so the compare waits up to a
+    second for `.bash-edit-pending` to go. It asks the walk again only with time left in its two seconds, since a compare that
+    overruns is tallied as a `mismatch`. A change that the log or windows of another agent say otherwise about than they did to the
+    walk is not compared either: the engine leaves out what their Write/Edit recorders logged and names nobody where a command of
+    theirs can have made a change (g-378-17490), and `find_rows` hands the compare what it read of them.
+  - Where it reads less. A window left by a refused command stays until it expires, and while one is open the missing-row,
+    cursor and window checks read `unpaired`. Two calls of one session with the same command text at once share one window,
+    so a compare of such a pair can read `mismatch`.
+  - A window is read by every recorder beside its command. Windows refuses to delete a file another process has open, and in a
+    run of 40 sessions at once three windows stayed behind (`PermissionError`), so `close_window` now tries again for a moment.
+  - `test_bash_edit_record_inprocess.py` runs the answer beside the real launcher over a table of sessions, on Windows and
+    Linux, and the 33 bugs planted in the answerer, the engine and the close were each caught on both.
+  - What it costs where it runs. On a Windows desktop an answer took 73 to 111 ms on the real checkout (3 calls, 2026-12-21),
+    and while it is compared the child starts after it, so every shell call waits that much longer until a kind is answered.
 
 ## Reading the hook list
 

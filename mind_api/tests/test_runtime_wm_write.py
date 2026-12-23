@@ -383,6 +383,35 @@ def test_append_accepts_omitted_load_bearing(running_daemon):
     assert "load_bearing" not in mine[-1], mine[-1]
 
 
+# : one micro appended with a TEXT confidence ("0.85", from a tab-separated file) made
+# every later batch-micro raise before any write, so the write refuses anything but a number.
+@pytest.mark.parametrize("value", ["0.85", "high", True])
+def test_append_refuses_a_non_number_micro_confidence(running_daemon, value):
+    _, port = running_daemon
+    try:
+        _post(port, "/v1/wm/append", {"slot": "micro_hypotheses"},
+              json.dumps({"claim": "g-999-06 claim", "confidence": value}))
+    except urllib.error.HTTPError as e:
+        assert e.code == 400
+        payload = json.loads(e.read())
+        assert payload["error"] == "validation_failed", payload
+        assert "confidence" in payload["detail"] and type(value).__name__ in payload["detail"], payload
+    else:
+        raise AssertionError("expected 400 for a non-number micro confidence")
+
+
+@pytest.mark.parametrize("extra", [{"confidence": 0.85}, {"confidence": 1}, {"confidence": None}, {}])
+def test_append_accepts_a_numeric_or_omitted_micro_confidence(running_daemon, extra):
+    """POSITIVE CONTROL for the refusal above."""
+    project_root, port = running_daemon
+    status, body = _post(port, "/v1/wm/append", {"slot": "micro_hypotheses"},
+                         json.dumps({"claim": "g-999-07 claim", **extra}))
+    assert status == 200, body
+    entries = _read_wm(project_root / "agents" / "alpha")["slots"]["micro_hypotheses"]
+    mine = [e for e in entries if e.get("claim") == "g-999-07 claim"]
+    assert mine and mine[-1].get("confidence") == extra.get("confidence"), entries
+
+
 def test_append_heals_int_in_goals_completed_list_slot(running_daemon):
     """2026-08-16 worker-loop Phase 4b outage: the TOP-LEVEL
     goals_completed_this_session (a LIST of hand-off rows) had been collapsed
@@ -1083,3 +1112,127 @@ def test_append_promotion_advisory_is_emitted_on_the_daemon_path(running_daemon,
         f"the daemon path emitted no promotion advisory — F1's defect is "
         f"back: the CLI twin logs, the LIVE path does not. stderr: {err!r}")
     assert "promoted 'lesson' -> 'observation'" in err, err
+
+
+# ---------------------------------------------------------------------------
+# Replay-facing exclusion (): a world-declared list of goal ids
+# whose capture entries a replay must neither READ nor DRAIN.
+# ---------------------------------------------------------------------------
+
+def _declare_excluded(project_root, goal_ids):
+    """Plant the world declaration the read/drain consult."""
+    conv = project_root / "world" / "conventions"
+    conv.mkdir(parents=True, exist_ok=True)
+    (conv / "replay-excluded-goal-ids.json").write_text(
+        json.dumps({"schema": 1, "goal_ids": goal_ids,
+                    "note": "test declaration"}),
+        encoding="utf-8")
+
+
+def test_replay_read_excludes_a_declared_goal_and_keeps_the_unflagged(
+        running_daemon):
+    """Outcome 1: a replay-facing read of a capture slot planted with entries
+    for a flagged goal and an unflagged goal prints only the unflagged entry.
+    Synthetic goal ids only."""
+    project_root, port = running_daemon
+    _declare_excluded(project_root, ["g-sealed-01"])
+    _seed(port, "spark_capture", [
+        {"goal_id": "g-sealed-01", "observation": "sealed content"},
+        {"goal_id": "g-open-02", "observation": "replayable content"},
+    ])
+    status, body = _get(port, "/v1/wm/read",
+                        {"slot": "spark_capture", "json": "1",
+                         "exclude_replay": "1"})
+    assert status == 200, body
+    entries = json.loads(body)
+    assert [e["goal_id"] for e in entries] == ["g-open-02"], entries
+    assert "sealed content" not in body, "the sealed entry reached stdout"
+
+
+def test_replay_read_without_the_flag_is_unchanged(running_daemon):
+    """The exclusion is a read FLAG, not a new default: a plain read still
+    prints every entry (the worker-loop close reads are untouched)."""
+    project_root, port = running_daemon
+    _declare_excluded(project_root, ["g-sealed-01"])
+    _seed(port, "spark_capture", [
+        {"goal_id": "g-sealed-01", "observation": "sealed content"},
+        {"goal_id": "g-open-02", "observation": "replayable content"},
+    ])
+    status, body = _get(port, "/v1/wm/read",
+                        {"slot": "spark_capture", "json": "1"})
+    assert status == 200, body
+    assert len(json.loads(body)) == 2, body
+
+
+def test_replay_read_fails_open_with_no_declaration(running_daemon):
+    """No declaration file = this world declares nothing: the flagged read
+    answers unfiltered, exactly the pre-fix behavior."""
+    project_root, port = running_daemon
+    _seed(port, "spark_capture", [
+        {"goal_id": "g-sealed-01", "observation": "sealed content"},
+    ])
+    status, body = _get(port, "/v1/wm/read",
+                        {"slot": "spark_capture", "json": "1",
+                         "exclude_replay": "1"})
+    assert status == 200, body
+    assert len(json.loads(body)) == 1, body
+
+
+def test_drain_never_subtracts_a_declared_goal_even_when_named(running_daemon):
+    """Outcome 2: the drain leaves the flagged goal's entries in place when
+    the batch names its id. The unflagged goal drains normally."""
+    project_root, port = running_daemon
+    _declare_excluded(project_root, ["g-sealed-01"])
+    _seed(port, "spark_capture", [
+        {"goal_id": "g-sealed-01", "observation": "sealed content"},
+        {"goal_id": "g-open-02", "observation": "replayable content"},
+    ])
+    status, body = _post(port, "/v1/wm/drain-goals", {"slot": "spark_capture"},
+                         json.dumps(["g-sealed-01", "g-open-02"]))
+    assert status == 200, body
+    verdict = json.loads(body)
+    assert (verdict["removed"], verdict["kept"]) == (1, 1), verdict
+    assert verdict.get("excluded_kept") == 1, verdict
+    survivors = _read_wm(project_root / "agents" / "alpha")["slots"]["spark_capture"]
+    assert [e["goal_id"] for e in survivors] == ["g-sealed-01"], survivors
+
+
+def test_drain_fails_open_with_no_declaration(running_daemon):
+    """No declaration file: the drain subtracts everything the batch names,
+    exactly the pre-fix behavior (no excluded_kept field)."""
+    project_root, port = running_daemon
+    _seed(port, "spark_capture", [
+        {"goal_id": "g-1-01", "note": "a"},
+        {"goal_id": "g-2-02", "note": "b"},
+    ])
+    status, body = _post(port, "/v1/wm/drain-goals", {"slot": "spark_capture"},
+                         json.dumps(["g-1-01"]))
+    assert status == 200, body
+    verdict = json.loads(body)
+    assert (verdict["removed"], verdict["kept"]) == (1, 1), verdict
+    assert "excluded_kept" not in verdict, verdict
+    survivors = _read_wm(project_root / "agents" / "alpha")["slots"]["spark_capture"]
+    assert [e["goal_id"] for e in survivors] == ["g-2-02"], survivors
+
+
+def test_replay_exclusion_matcher_prefers_goal_id_like_the_drain(running_daemon):
+    """The read filter and the drain classify an entry identically (
+    alias rule): an entry carrying both keys is classified by `goal_id`, so an
+    entry the read lets through cannot be subtracted unread."""
+    project_root, port = running_daemon
+    _declare_excluded(project_root, ["g-drain-02"])
+    _seed(port, "spark_capture", [
+        {"goal_id": "g-keep-01", "goal": "g-drain-02",
+         "observation": "conflicting keys"},
+    ])
+    status, body = _get(port, "/v1/wm/read",
+                        {"slot": "spark_capture", "json": "1",
+                         "exclude_replay": "1"})
+    assert status == 200, body
+    assert len(json.loads(body)) == 1, "goal_id must outrank the alias here too"
+    # And the drain, naming the alias, removes nothing.
+    status, body = _post(port, "/v1/wm/drain-goals", {"slot": "spark_capture"},
+                         json.dumps(["g-drain-02"]))
+    assert status == 200, body
+    assert json.loads(body)["removed"] == 0, body
+

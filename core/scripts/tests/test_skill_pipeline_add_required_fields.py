@@ -24,7 +24,7 @@ CLI_SOURCE = ROOT / "core" / "scripts" / "pipeline.py"
 DAEMON_SOURCE = ROOT / "mind_api" / "src" / "world" / "pipeline_write.py"
 # The skills whose numbered step tells a reader to build the pipeline-add payload.
 SKILLS = [
-    ROOT / ".claude" / "skills" / "aspirations-spark" / "SKILL.md",
+    ROOT / "core" / "config" / "spark-handlers" / "sq-009.md",  # aspirations-spark's sq-009 handler
     ROOT / ".claude" / "skills" / "decompose" / "SKILL.md",
 ]
 STEP_OPENER = "1. Create pipeline record:"

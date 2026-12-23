@@ -249,11 +249,9 @@ def test_interpreter_heredoc_redirected_to_py_reports_once():
 
 
 def test_route_b_write_tool_remains_uncovered_by_design():
-    """HONEST-GAP PIN. The Write tool never reaches a PreToolUse[Bash] hook —
-    payload.tool_name is 'Write', so main() approves at the early return. This
-    is documented in extract_heredoc_to_py_file's docstring rather than
-    implied-covered. If a future PreToolUse[Write] matcher lands, this test is
-    the one that should change."""
+    """HONEST-GAP PIN. A Write outside ``$WORLD_PATH/scripts`` is not this gate's:
+    the Write route (g-378-17797) covers world scripts only, which have no commit
+    gate; repo files are check-no-bare-bash.py's at commit."""
     payload = {"tool_name": "Write",
                "tool_input": {"file_path": "x.py",
                               "content": "import subprocess\nsubprocess.run([\"bash\", \"a.sh\"])\n"}}

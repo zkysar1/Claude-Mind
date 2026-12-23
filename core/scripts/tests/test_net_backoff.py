@@ -22,6 +22,8 @@ import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import pytest
+
 SCRIPT_DIR = Path(__file__).resolve().parent
 CORE_SCRIPTS = SCRIPT_DIR.parent
 for _p in (CORE_SCRIPTS, SCRIPT_DIR):
@@ -154,6 +156,39 @@ def test_a_non_dict_and_a_timeless_entry_have_no_nets():
     assert NB.net_times(None) == []
     assert NB.net_times({"type": "command_succeeds", "id": "w", "command": "bash probe.sh"}) == []
     assert NB.net_times({"type": "pr_merged", "id": "w"}) == []
+
+
+# --- net_after_release: the net a wait stored with this release may carry () --
+
+NOW = D(2026, 12, 20, 12, 0, 0)
+
+
+def _handed_back(n: int) -> list:
+    """n earlier not-due hand-backs, a day apart, the newest the day before NOW."""
+    return _rel(*[("not-due", (NOW - timedelta(days=n - i)).isoformat()) for i in range(n)])
+
+
+@pytest.mark.parametrize("earlier, hours", [(0, 25), (1, 25), (2, 49), (3, 49), (4, 97), (8, 97)])
+def test_the_net_counts_this_release_and_leaves_an_hour(earlier, hours):
+    assert NB.net_after_release(_handed_back(earlier), NOW) == NOW + timedelta(hours=hours)
+
+
+@pytest.mark.parametrize("minutes", [0, 1, 59])
+@pytest.mark.parametrize("earlier", range(9))
+def test_the_writer_takes_that_net_once_the_release_has_landed(earlier, minutes):
+    landed = _handed_back(earlier) + _rel(("not-due", (NOW + timedelta(minutes=minutes)).isoformat()))
+    for net in (NB.net_after_release(_handed_back(earlier), NOW), NB.net_after_release(None, NOW)):
+        verdict = NB.evaluate_net_backoff(_cmd(net.isoformat()), landed, goal_id="g-1")
+        assert verdict["decision_path"] == "within-backoff" and verdict["refuse"] is False
+
+
+def test_a_history_nobody_could_read_takes_the_longest_net():
+    assert NB.net_after_release(None, NOW) == NOW + timedelta(hours=97)
+
+
+def test_a_progress_entry_shortens_the_net_again():
+    rows = _handed_back(6) + _rel(("progress", (NOW - timedelta(hours=1)).isoformat()))
+    assert NB.net_after_release(rows, NOW) == NOW + timedelta(hours=25)
 
 
 # --- evaluate_net_backoff -------------------------------------------------------------

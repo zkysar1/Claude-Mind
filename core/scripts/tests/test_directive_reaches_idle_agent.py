@@ -18,28 +18,31 @@ SELECT = REPO / ".claude/skills/aspirations-select/SKILL.md"
 ALL_BLOCKED = REPO / ".claude/skills/aspirations-all-blocked/SKILL.md"
 COORD = REPO / "core/config/conventions/coordination.md"
 
-# --unhandled-only, not --unread-only (): the ACK read must filter on the HANDLED
-# receipt (an ack posted with --reply-to, or an explicit handled mark), because --mark-read
-# alone only records that a directive was SHOWN, and a shown-but-unacked directive must come back.
-ACK_READ = "--type directive --since 24h --unhandled-only --mark-read --json"
+# Both reads and the ack loop live in core/scripts/directive-scan.py (research item 16); the
+# skills call it. --unhandled-only, not --unread-only (): the ACK read must filter on the
+# HANDLED receipt, because --mark-read alone only records that a directive was SHOWN, and a
+# shown-but-unacked directive must come back. test_directive_scan.py pins the exact argv.
+SCAN = REPO / "core/scripts/directive-scan.py"
 # 96h, NOT 24h (). A directive declares its own lifetime in an `expires:` tag
 # (observed to 72h), so an honor read bounded at 24h goes blind for most of that life while
-# reporting a clean empty set. The ACK read above stays at 24h on purpose — it asks "have I
+# reporting a clean empty set. The ACK read stays at 24h on purpose — it asks "have I
 # answered this?", and widening it re-acks old directives (the 5x-spam  fixed). The
 # asymmetry is the contract; test_honor_and_ack_windows_stay_asymmetric pins it.
 HONOR_READ = "board-read.sh --channel coordination --type directive --since 96h --json"
 ALL_BLOCKED_RETURN = 'RETURN (goal = None, selection_reason = "all_blocked", selection_context = parsed_output)'
-# The ack is core/scripts/board-ack-directive.sh, never a typed post (): the script owns the
-# receipt's shape and declines a directive addressed to someone else. test_board_ack_directive.py pins it.
-ACK_CALL = "board-ack-directive.sh {directive.id}"
+# The ack is core/scripts/board-ack-directive.sh, never a typed post (), run per directive by
+# directive-scan.sh ack. test_board_ack_directive.py pins both.
+ACK_CALL = "bash core/scripts/directive-scan.sh ack"
+# Phase 2.07 runs both reads in one call (research item 401); the reads stay two, with their own
+# scopes and windows, inside directive-scan.py (test_directive_scan.py pins the ack --honor halves).
+HONOR_CALL = "bash core/scripts/directive-scan.sh ack --honor"
 
 
 def test_select_acks_and_hands_off_directives_before_the_all_blocked_return():
     text = SELECT.read_text(encoding="utf-8")
     ret = text.index(ALL_BLOCKED_RETURN)
     branch = text[text.index('"all_blocked": true'):ret]
-    assert ACK_READ in branch, "the all_blocked branch must run the dedup ACK read before returning"
-    assert ACK_CALL in branch, "the all_blocked branch must ack through the same script as Phase 2.07"
+    assert ACK_CALL in branch, "the all_blocked branch must run the dedup ACK, through the same script as Phase 2.07"
     assert "parsed_output.active_directives = " + HONOR_READ in branch, \
         "the active set must be handed to the all-blocked handler on selection_context"
 
@@ -47,8 +50,8 @@ def test_select_acks_and_hands_off_directives_before_the_all_blocked_return():
 def test_phase_2_07_still_carries_both_reads_with_different_scopes():
     text = SELECT.read_text(encoding="utf-8")
     p207 = text[text.index("### Phase 2.07"):]
-    assert "all_directives = " + HONOR_READ in p207          # HONOR: no --unread-only, no --mark-read
-    assert "new_directives = board-read.sh --channel coordination " + ACK_READ in p207  # ACK: dedup
+    assert ACK_CALL in p207                                   # ACK: dedup read, receipts
+    assert HONOR_CALL in p207                                 # HONOR: the wider, unmarked read, same call
     assert "g-115-2990" in p207
 
 
@@ -69,7 +72,10 @@ def test_honor_and_ack_windows_stay_asymmetric():
             "it cannot see a directive its writer declared live for longer"
         )
         # The ACK read keeps its 24h bound; widening it is the regression  fixed.
-        assert ACK_READ in text, f"{path.name}: the ACK read must stay at --since 24h"
+        assert ACK_CALL in text, f"{path.name}: the ACK must go through directive-scan.sh ack"
+    scan = SCAN.read_text(encoding="utf-8")
+    assert 'ACK_WINDOW = "24h"' in scan and 'HONOR_WINDOW = "96h"' in scan, \
+        "directive-scan.py must keep the ACK read at 24h and the HONOR read at 96h"
     # The window is only half the fix: something must drop the already-expired.
     all_blocked = ALL_BLOCKED.read_text(encoding="utf-8")
     assert "not past(d.tags expires:)" in all_blocked, \
@@ -86,7 +92,6 @@ def test_all_blocked_handler_reads_directives_as_generation_scope():
     b0 = text[text.index("## Step B0"):text.index("## Step B1")]
     # The handler acks too (dedup read, same shape) — a digest may route all_blocked here
     # without paging aspirations-select, and the sender must still be answered.
-    assert "new_directives = board-read.sh --channel coordination " + ACK_READ in b0
     assert ACK_CALL in b0
     assert "selection_context.active_directives or " + HONOR_READ in b0
     assert '"directive_type:veto" not in d.tags' in b0

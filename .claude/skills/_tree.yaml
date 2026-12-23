@@ -174,7 +174,7 @@ audit:
   parent: null
   children:
   - verify-learning-staleness
-  - junit-xml-testcount
+  - assert-tests-actually-executed
   type: family
   summary: Health and correctness checks on framework artifacts.
   user-invocable: false
@@ -435,8 +435,8 @@ generate-domain-goals:
   user-invocable: true
   minimum_mode: assistant
   status: active
-junit-xml-testcount:
-  file: .claude/skills/junit-xml-testcount/SKILL.md
+assert-tests-actually-executed:
+  file: .claude/skills/assert-tests-actually-executed/SKILL.md
   parent: audit
   children: []
   type: utility

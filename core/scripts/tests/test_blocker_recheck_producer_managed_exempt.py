@@ -45,6 +45,7 @@ import importlib.util
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 SCRIPT_DIR = Path(__file__).resolve().parent.parent
 if str(SCRIPT_DIR) not in sys.path:
@@ -98,7 +99,10 @@ def real_streak_blocker():
 
 
 class _Harness:
-    """Stub the three I/O boundaries and drive the real main()."""
+    """Stub every I/O boundary and drive the real main(). The goal read counts: left real, it asks
+    this box's live daemon, so the counts depended on the live queue and no daemon meant exit 1.
+    So do the memo and the blocker-cleared signal: left real, a run emptied the agent's own memo
+    and woke its idle sleep."""
 
     def __init__(self, blockers):
         self.blockers = blockers
@@ -107,10 +111,11 @@ class _Harness:
         self._saved = {}
 
     def __enter__(self):
-        for name in ("_wm_read_blockers", "_wm_set_blockers", "_run_gate",
-                     "_add_investigate_goal"):
+        for name in ("_wm_read_blockers", "_read_goal_blocker_refs", "_wm_set_blockers", "_run_gate",
+                     "_add_investigate_goal", "_memo_load", "_memo_save", "subprocess"):
             self._saved[name] = getattr(M, name)
         M._wm_read_blockers = lambda: self.blockers
+        M._read_goal_blocker_refs = lambda: []
         M._wm_set_blockers = self._capture_write
         # The MEASURED gate verdict from the live incident. The gate genuinely
         # matches — the fix must not depend on the gate returning no match.
@@ -120,6 +125,8 @@ class _Harness:
             "matches": [{"skill": "access-roblox-studio", "matched_keyword": "connect"}],
         }
         M._add_investigate_goal = self._capture_goal
+        M._memo_load, M._memo_save = dict, lambda memo: None
+        M.subprocess = SimpleNamespace(run=lambda *a, **k: None, DEVNULL=None)
         return self
 
     def __exit__(self, *exc):

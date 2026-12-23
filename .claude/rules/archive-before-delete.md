@@ -63,10 +63,10 @@ retention clock. Steps 1 and 6 still apply to the change that applies it.
 4. **Verify the archive against the enumeration**: object count, total
    bytes, and per-object checksums must ALL match. A sampled spot-check is
    not verification.
-5. **Only then delete.** Prefer tombstone/move-aside over hard delete when
-   the storage layer supports it. Batch delete APIs may be permission-denied
-   where single deletes succeed (observed in the canonical incident) —
-   degrade to sequential deletes, never to broader-permission workarounds.
+5. **Only then delete.** For world tree files use
+   `core/scripts/world-delete.sh` — it IS steps 1-6 (archive-and-verify,
+   record, delete, RECEIPT). Batch delete APIs may be permission-denied where
+   single deletes succeed — degrade to sequential deletes, never broader.
 6. **Write a RECEIPT stored WITH the archive**: what was deleted, why, when,
    by whom, the enumeration with checksums, and step-by-step restore
    instructions — including where NOT to restore to (restoring into live
@@ -101,10 +101,4 @@ retention clock. Steps 1 and 6 still apply to the change that applies it.
 
 ## Cross-references
 
-- rb-2859@ayoai-mind — agent-retirement (graft/kill) checklist; carries the 2026-07-07
-  incident trace, the archive location, and the receipt path
-- `.claude/rules/verify-before-assuming.md` — "versioned = archived" was an
-  unverified positive claim; recovery-layer capability requires reading the
-  config, not assuming it
-- `core/config/conventions/coordination.md` — multi-agent claim/registry
-  surfaces that must be purged (not orphaned) at agent retirement
+Moved to `core/config/rule-cross-references.md` § `archive-before-delete.md` (loaded on demand).

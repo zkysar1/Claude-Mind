@@ -229,15 +229,17 @@ def test_cmd_set_still_replaces_a_record_with_its_own_id():
 
 
 def test_forge_gap_read_back_checks_content_in_both_skills():
-    """Both forge-gap lanes read a new gap back by content, never by id presence
-    (guard-2159): an id-presence probe passes on a colliding record."""
-    for rel in (".claude/skills/encode-session/SKILL.md", ".claude/skills/aspirations-spark/SKILL.md"):
+    """Both forge-gap lanes write through skill-gap-record.sh, which reads a new gap
+    back by content, never by id presence (guard-2159): an id-presence probe passes
+    on a colliding record. The script's own behavior is pinned in
+    test_skill_gap_record.py; this pins that neither lane drifts back to prose."""
+    for rel in ("core/config/encode-session-lanes/full-pass.md", ".claude/skills/aspirations-spark/SKILL.md"):
         text = (PROJECT_ROOT / rel).read_text(encoding="utf-8")
-        assert "exactly one gap carries the id" in text, rel
-        assert "procedure_name is yours" in text, rel
-        # The refusal is handled where the failure lands: inside the rc != 0 branch.
-        branch = text.index("IF meta-set.sh exit code != 0:")
-        assert "duplicate_id or id_mismatch" in text[branch:branch + 400], rel
+        assert "skill-gap-record.sh" in text, rel
+        assert 'meta-set.sh skill-gaps.yaml "gaps[' not in text, rel
+    script = (PROJECT_ROOT / "core/scripts/skill-gap-record.py").read_text(encoding="utf-8")
+    assert "_registered_by_content" in script
+    assert '_REFUSALS = ("duplicate_id", "id_mismatch")' in script
 
 
 # ---------------------------------------------------------------------------
@@ -356,6 +358,18 @@ def test_terminal_set_matches_declared_vocabulary():
     assert v[cm._SKILL_GAP_DEFERRED]["terminal"] is False
 
 
+# spark's forge filters and tracker re-check load on demand from this file
+# (LLM-reduction item 407), so spark's text is its SKILL.md plus the digest.
+_SPARK_FORGE_DIGEST = "core/config/spark-forge-digest.md"
+
+
+def _skill_text(rel):
+    body = (PROJECT_ROOT / rel).read_text(encoding="utf-8")
+    if rel == ".claude/skills/aspirations-spark/SKILL.md":
+        body += (PROJECT_ROOT / _SPARK_FORGE_DIGEST).read_text(encoding="utf-8")
+    return body
+
+
 def test_forge_filters_name_every_declared_suppressing_status():
     """The two SKILL.md forge filters are prose copies of the same set. A status
     absent from one re-qualifies its gap as forge-ready on every evolve pass.
@@ -379,10 +393,11 @@ def test_forge_filters_name_every_declared_suppressing_status():
     suppressing = {k for k, s in v.items() if s["suppresses_forge"]}
     for rel in (".claude/skills/aspirations-evolve/SKILL.md",
                 ".claude/skills/aspirations-spark/SKILL.md"):
-        body = (PROJECT_ROOT / rel).read_text(encoding="utf-8")
+        body = _skill_text(rel)
         missing = sorted(s for s in suppressing
                          if not re.search(r"[`\"']" + re.escape(s) + r"[`\"']", body))
-        assert not missing, f"{rel} does not name suppressing status {missing} as a delimited token"
+        assert not missing, (f"{rel} (spark: with {_SPARK_FORGE_DIGEST}) does not name suppressing "
+                             f"status {missing} as a delimited token")
 
 
 _QUEUE_LOCAL_TOKENS = ("QUEUE-LOCAL IDS", "MIND_AGENT=<gap.registered_by>")
@@ -404,9 +419,31 @@ def test_tracker_recheck_carries_queue_local_ids_clause_in_both_skills():
     assert _missing_queue_local_tokens("a body with no such clause") == list(_QUEUE_LOCAL_TOKENS)
     for rel in (".claude/skills/aspirations-evolve/SKILL.md",
                 ".claude/skills/aspirations-spark/SKILL.md"):
-        body = (PROJECT_ROOT / rel).read_text(encoding="utf-8")
+        body = _skill_text(rel)
         missing = _missing_queue_local_tokens(body)
         assert not missing, f"{rel} lost the tracker queue-local-ids clause: missing {missing}"
+
+
+def test_spark_keeps_the_gap_write_inline_and_loads_the_forge_digest_after_it():
+    """Spark carries the forge gate, the lookup, both gap writes and the `type` rule,
+    then names the digest; the verdict handling and the forge criteria check live only
+    in the digest (item 407). Order matters: the pointer must come after the register
+    call, where the verdict prints, and before the next Phase 6.5 handler."""
+    skill = (PROJECT_ROOT / ".claude/skills/aspirations-spark/SKILL.md").read_text(encoding="utf-8")
+    digest = (PROJECT_ROOT / _SPARK_FORGE_DIGEST).read_text(encoding="utf-8")
+    start = skill.index("# Forge awareness:")
+    block = skill[start:skill.index("# -- Pattern-Outcome Recording", start)]
+    for token in ('{"find":', '"gap_id":', '"procedure_name":', "g-115-3131"):
+        assert token in block, f"spark's forge block lost {token}"
+    pointer = block.index("Read core/config/spark-forge-digest.md")
+    assert pointer > block.rindex("skill-gap-record.sh"), "the digest pointer precedes the gap write"
+    # At the IF/ELSE level: one level deeper, only a newly registered gap would reach the forge check.
+    indent = {len(ln) - len(ln.lstrip()) for ln in block.splitlines()
+              if ln.lstrip().startswith(("Read core/config/spark-forge-digest.md", "IF gap already exists"))}
+    assert len(indent) == 1, "the digest pointer sits inside one branch of the gap lookup"
+    for token in ("forge-ready-file.sh", "skill-gap-deferral-recheck.sh", "guard-1578"):
+        assert token in digest, f"the forge digest lost {token}"
+        assert token not in skill, f"{token} is back in spark's always-loaded text"
 
 
 # ---------------------------------------------------------------------------

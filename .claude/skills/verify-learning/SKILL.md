@@ -41,7 +41,7 @@ when they enumerate discovered checks — the previous `^\s*Check:`-only regex
 treated them as zero. Real rot looks like a 23-line stub; populated prose
 contributes either format and should PASS.
 
-   Check: domain-overlay verification checklists are not rotted to placeholder content. Bash: `py -3 -c "import sys,re,pathlib,json; sys.path.insert(0,'core/scripts'); from _paths import WORLD_DIR; files=[('core/config/verification-checklist-domain-specific.md',pathlib.Path('core/config/verification-checklist-domain-specific.md')),('world/verification-checklist.md',WORLD_DIR/'verification-checklist.md')]; total=0; asp=WORLD_DIR/'aspirations.jsonl'; total = sum(sum(1 for g in __import__('json').loads(L).get('goals',[]) if g.get('status')=='completed') for L in asp.read_text(encoding='utf-8').splitlines() if L.strip()) if asp.exists() else 0; warns=[f'{label} loaded but 0 content lines (Check: or numbered-discovery) (deployment has {total} completed goals - likely rotted)' for label,p in files if p.exists() and sum(1 for L in p.read_text(encoding='utf-8').splitlines() if re.match(r'^\s*Check:|^\s*\d+\.\s',L))==0 and total>=10]; print('WARN: '+'; '.join(warns)) if warns else print(f'PASS: all loaded overlay checklists contribute content lines (deployment has {total} completed goals)')"`
+   Check: domain-overlay verification checklists are not rotted to placeholder content. Bash: `bash core/scripts/verify-starter-checks.sh overlay-rot`
 
 ## Step 2: Evaluate Each Section
 
@@ -97,7 +97,8 @@ is the failure this extraction exists to remove.**
 
    Stdout is exactly what used to sit inline — `Check:` lines to evaluate,
    `Bash (name):` and `Bash:` commands to run, and the `#` comments explaining
-   why each check exists. Execute them as written.
+   why each check exists. Evaluate the `Check:` lines and run the bare `Bash:`
+   commands as written; step 3 runs the `Bash (name):` rows for you.
 
    **Read stderr.** When a section exceeds the cap the footer says so and gives
    the next offset:
@@ -111,7 +112,21 @@ is the failure this extraction exists to remove.**
    pages, `CG` 141,048 B, `SC` 75,889 B. A single unpaged read of any of those
    would truncate exactly the way the old inline corpus did.
 
-3. Report PASS / FAIL / N/A per check, aggregated per section.
+3. Run the section's `Bash (name):` rows with one command instead of pasting
+   each one:
+
+   Bash: `bash core/scripts/verify-check-registry.sh run --section <CODE>`
+
+   Each of those rows prints its own PASS or FAIL line, so `run` executes them
+   one at a time from the repo root and reports the verdict per row (FAIL if any
+   output line starts FAIL, PASS if one starts PASS, otherwise OTHER; a row past
+   `--timeout`, default 60s, is TIMEOUT). It prints only the rows that did not
+   pass, each with its last output lines; exit 1 means a FAIL or TIMEOUT. Do not
+   re-run a row it reported PASS. Judge by hand every `Check:` line, every bare
+   `Bash:` command (`run` never executes those) and every row it reported FAIL,
+   OTHER or TIMEOUT.
+
+4. Report PASS / FAIL / N/A per check, aggregated per section.
 
 #### Choosing the slices
 
@@ -180,6 +195,14 @@ Provide a summary table:
 - Total PASS / FAIL / N/A per section
 - List of any FAIL items that need attention
 
+## Return Protocol
+
+See `.claude/rules/return-protocol.md` — the last action of any turn must be a
+tool call, not text. This skill is hybrid (user-invocable AND agent-callable):
+when invoked mid-loop, end with the Bash call that produced the summary report
+(the Step-4 registry read or `verify-check-registry.sh count`), never with a
+text summary after it.
+
 ## Chaining
 - Calls: nothing
-- Called by: User only. NEVER by Claude.
+- Called by: User and agent (hybrid skill — agent-callable per CLAUDE.md).

@@ -81,6 +81,10 @@ from gates.user_leg_scope import VALID_USER_LEG_SCOPES  # noqa: E402
 # SSOT for "is this goal an owner question": the reader, the closer, the digest and the
 # defer join all recognise one through this predicate ().
 import _pending_question_goal as pqg  # noqa: E402
+# SSOT for deliberate user routing (): this audit and precheck-eval's
+# user-goals lane share ONE definition (_deliberate_user_routing.py) so they cannot
+# drift — the lane once flagged owner-kept goals the audit declined.
+from _deliberate_user_routing import is_deliberate_user_goal  # noqa: E402
 # Receipt ledger for actions taken under a standing grant (--record-drop writes it).
 import grant_use  # noqa: E402
 
@@ -182,8 +186,9 @@ def _find_user_participant_goals(source_label: str, asp_path: Path) -> list:
             # indistinguishable from a clean sweep -- the exact failure this
             # whole audit lane exists to correct. A tagged record shows up in
             # the count and states why it was left alone.
-            deliberate = (g.get("origin_signal") or "").strip().lower().startswith(
-                ("user_directive", "user-directed"))
+            # Predicate lives in _deliberate_user_routing.py () so
+            # precheck-eval's user-goals lane honors the same routing.
+            deliberate = is_deliberate_user_goal(g)
             # An owner question filed as a goal (pending-questions-add.sh) is tagged, never
             # skipped, for the reason `deliberate` is: a silent skip reads as a clean sweep.
             # It always carries ['agent', 'user'], so it lands in the drop lane, where the

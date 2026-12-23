@@ -6,6 +6,7 @@ progress shape, inflection points, and stagnation.
 
 Usage:
     python aspiration-trajectory.py <asp-id> [asp-id ...]
+    python aspiration-trajectory.py --with-shapes <asp-id> [asp-id ...]
 
     Single ID:  outputs a flat JSON trajectory object (backward compatible).
     Multiple IDs: loads shared data once, outputs {"asp-id": trajectory, ...}.
@@ -16,6 +17,9 @@ Output: JSON object with trajectory data including:
     - Inflection points (goals that produced significant learning)
     - Current learning velocity
     - Plateau and diminishing returns detection
+    - Trajectory shape (front-loaded, back-loaded, uniform, spike-and-plateau,
+      no-learning; null below 4 settled goals). --with-shapes wraps the keyed
+      output as {trajectories, shapes}, shapes = summarize_shapes()
     - Credit-pending classification (g-306-518): a worker-closed goal whose
       learning has not reached the stores yet is reported, not scored 0
 """
@@ -615,6 +619,71 @@ def detect_diminishing_returns(goal_artifacts, config):
     # Ensure it's actually declining (not just flat at zero)
     return yields[0] > yields[-1]
 
+# Trajectory shape (reflect-on-self Step 3): a classification of the SETTLED
+# per-goal yield series (total_artifacts), so the shape reads the same on every
+# pass instead of being judged by eye. Halves by position; an odd middle goal is
+# left out. Order: no-learning, spike-and-plateau, front-loaded, back-loaded,
+# uniform.
+SHAPE_MIN_GOALS = 4
+SHAPE_EDGE_SHARE = 0.65      # first-half share >= this: front-loaded; <= 1 - this: back-loaded
+SHAPE_SPIKE_ZERO_SHARE = 0.5  # >= this share of zero-yield goals, with 2+ yielding goals: spikes
+
+
+def classify_trajectory_shape(settled):
+    """Return {shape, first_half_share, zero_yield_share, goals} for a settled
+    series. shape is None below SHAPE_MIN_GOALS goals."""
+    yields = [ga.get("total_artifacts", 0) or 0 for ga in settled]
+    n = len(yields)
+    out = {"shape": None, "first_half_share": None, "zero_yield_share": None, "goals": n}
+    if n < SHAPE_MIN_GOALS:
+        return out
+    zeros = sum(1 for y in yields if y == 0)
+    out["zero_yield_share"] = round(zeros / n, 3)
+    half = n // 2
+    first, second = sum(yields[:half]), sum(yields[n - half:])
+    if first + second == 0:
+        out["shape"] = "no-learning" if sum(yields) == 0 else "spike-and-plateau"  # only the odd middle goal yields
+        return out
+    share = first / (first + second)
+    out["first_half_share"] = round(share, 3)
+    if zeros / n >= SHAPE_SPIKE_ZERO_SHARE and n - zeros >= 2:
+        out["shape"] = "spike-and-plateau"
+    elif share >= SHAPE_EDGE_SHARE:
+        out["shape"] = "front-loaded"
+    elif share <= 1 - SHAPE_EDGE_SHARE:
+        out["shape"] = "back-loaded"
+    else:
+        out["shape"] = "uniform"
+    return out
+
+
+def summarize_shapes(trajectories):
+    """Group trajectories by shape: {by_shape, best_shape, sample_size}. A
+    shape's mean_yield_per_goal is the mean over its aspirations of settled
+    artifacts per settled goal. best_shape needs 2+ learning shapes to compare
+    (None otherwise); sample_size is how many aspirations carry it."""
+    by_shape = {}
+    for asp_id, t in trajectories.items():
+        sh = (t.get("trajectory_shape") or {}).get("shape")
+        if not sh:
+            continue
+        settled = [g for g in t.get("goals", []) if not g.get("credit_pending")]
+        per_goal = (sum(g.get("total_artifacts", 0) or 0 for g in settled) / len(settled)
+                    if settled else 0.0)
+        by_shape.setdefault(sh, {"aspirations": [], "_y": []})
+        by_shape[sh]["aspirations"].append(asp_id)
+        by_shape[sh]["_y"].append(per_goal)
+    for v in by_shape.values():
+        ys = v.pop("_y")
+        v["mean_yield_per_goal"] = round(sum(ys) / len(ys), 3)
+    learning = {k: v for k, v in by_shape.items() if k != "no-learning"}
+    best = None
+    if len(learning) >= 2:
+        best = max(sorted(learning), key=lambda k: learning[k]["mean_yield_per_goal"])
+    return {"by_shape": by_shape, "best_shape": best,
+            "sample_size": len(by_shape[best]["aspirations"]) if best else 0}
+
+
 def load_shared_data():
     """Load data stores shared across all aspirations (load once, use many).
 
@@ -789,6 +858,7 @@ def build_trajectory(asp_id, shared=None):
         "plateau_detected": is_plateau,
         "diminishing_returns": is_diminishing,
         "plateau_exempt": plateau_exempt,
+        "trajectory_shape": classify_trajectory_shape(settled),
         "credit_pending_count": len(pending),
         "credit_pending_goal_ids": [ga["goal_id"] for ga in pending],
         "capture_slots_readable": pending_capture_ids is not None,
@@ -802,9 +872,16 @@ def main():
         print("Usage: aspiration-trajectory.py <asp-id> [asp-id ...]", file=sys.stderr)
         sys.exit(1)
 
-    asp_ids = sys.argv[1:]
+    with_shapes = "--with-shapes" in sys.argv[1:]
+    asp_ids = [a for a in sys.argv[1:] if a != "--with-shapes"]
 
-    if len(asp_ids) == 1:
+    if with_shapes:
+        # {trajectories: {asp-id: trajectory}, shapes: summarize_shapes(...)}
+        shared = load_shared_data()
+        results = {a: build_trajectory(a, shared=shared) for a in asp_ids}
+        print(json.dumps({"trajectories": results, "shapes": summarize_shapes(results)},
+                         indent=2, default=str))
+    elif len(asp_ids) == 1:
         # Single ID — backward-compatible flat JSON object
         result = build_trajectory(asp_ids[0])
         print(json.dumps(result, indent=2, default=str))

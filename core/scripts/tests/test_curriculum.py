@@ -270,18 +270,30 @@ def test_terminal_shape_parity_cli_vs_daemon():
 
 
 def test_precheck_dispatch_branches_on_terminal_stage():
-    """The consuming pseudocode must carry the terminal branch ().
+    """The consuming code must carry the terminal branch ().
 
-    Prose is not type-checked; this is the only thing that pins it. Same shape as
-    the CLI/daemon parity guard above — an assertion on source text, because the
-    artifact IS text.
+    The precheck curriculum dispatch moved from skill pseudocode into
+    curriculum-cadence.py; the skill now only calls its wrapper. Pin both: the
+    skill's call, and the script's terminal branch and gates-derived counts.
+    Behaviour is covered in test_curriculum_cadence.py; this keeps the source
+    pin the original test held.
     """
-    skill = (PROJECT_ROOT / ".claude" / "skills" / "aspirations-precheck"
-             / "SKILL.md").read_text(encoding="utf-8")
-    assert "IF eval_json.terminal_stage == true:" in skill, (
-        "precheck curriculum dispatch lost its terminal_stage branch — a "
+    # LLM-reduction item 70 moved the dispatch body word for word into
+    # core/config/precheck-modes/curriculum-dispatch.md, which precheck reads
+    # on a curriculum fire; the skill keeps a pointer to it.
+    precheck = (PROJECT_ROOT / ".claude" / "skills" / "aspirations-precheck"
+                / "SKILL.md").read_text(encoding="utf-8")
+    assert "core/config/precheck-modes/curriculum-dispatch.md" in precheck
+    skill = (PROJECT_ROOT / "core" / "config" / "precheck-modes"
+             / "curriculum-dispatch.md").read_text(encoding="utf-8")
+    assert "Bash: bash core/scripts/curriculum-cadence.sh" in skill, (
+        "precheck curriculum dispatch no longer calls curriculum-cadence.sh")
+    script = (PROJECT_ROOT / "core" / "scripts" / "curriculum-cadence.py"
+              ).read_text(encoding="utf-8")
+    assert 'd.get("terminal_stage") is True' in script, (
+        "curriculum-cadence.py lost its terminal_stage branch — a "
         "terminal-stage agent will render 'None/None gates pass (not yet "
         "promotable)' again")
     # Counts derived from `gates`, not read from the branch-local scalars.
-    assert "gates_total        = len(eval_json.gates)" in skill
-    assert "count of eval_json.gates where passed == true" in skill
+    assert "total = len(gates)" in script
+    assert 'g.get("passed") is True' in script

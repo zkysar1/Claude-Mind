@@ -65,8 +65,11 @@ def _run(payload, env=None) -> subprocess.CompletedProcess:
     )
 
 
-def _spawn(prompt: str, tool: str = "task") -> dict:
-    return {"tool_name": tool, "tool_input": {"prompt": prompt}}
+def _spawn(prompt: str, tool: str = "task", subagent_type: str = None) -> dict:
+    tool_input = {"prompt": prompt}
+    if subagent_type is not None:
+        tool_input["subagent_type"] = subagent_type
+    return {"tool_name": tool, "tool_input": tool_input}
 
 
 def _assert_approved(r: subprocess.CompletedProcess, why: str) -> None:
@@ -180,6 +183,240 @@ def test_refused_role_and_deliverables_but_no_fork_line_and_no_primer():
     r = _run(_spawn(brief))
     hso = _assert_denied(r, "fork-like text, no literal fork line")
     assert "PRIMER" in hso["permissionDecisionReason"]
+
+
+# --- 3b. the tool-restricted waiver () ------------------------------
+
+def _no_agent_defs(tmp_path) -> dict:
+    """Env that points every agent-definition dir at an empty tmp tree."""
+    home = str(tmp_path / "home")
+    return {"CLAUDE_PROJECT_DIR": str(tmp_path / "proj"),
+            "CLAUDE_CONFIG_DIR": str(tmp_path / "cfg"),
+            "HOME": home, "USERPROFILE": home}
+
+
+WEB_BRIEF = ("Deliverables: a summary of https://example.com/post, returned "
+             "as your final reply\n\nTASK: read the page and summarise it.\n")
+
+
+def test_allowed_web_fetch_with_deliverables_only(tmp_path):
+    # No role line and no primer: a web-fetch agent has no tool that can
+    # reach the repo, so neither has anything to govern.
+    r = _run(_spawn(WEB_BRIEF, tool="Agent", subagent_type="web-fetch"),
+             env=_no_agent_defs(tmp_path))
+    _assert_approved(r, "web-fetch owes a deliverables line only")
+
+
+def test_refused_web_fetch_without_deliverables(tmp_path):
+    r = _run(_spawn("TASK: read https://example.com/post\n", tool="Agent",
+                    subagent_type="web-fetch"), env=_no_agent_defs(tmp_path))
+    reason = _assert_denied(
+        r, "web-fetch with no deliverables line")["permissionDecisionReason"]
+    assert "Deliverables:" in reason and "waived" in reason
+    assert "build-agent-context" not in reason, (
+        "the refusal must not prescribe the primer this shape does not owe")
+
+
+def test_other_subagent_type_gets_no_waiver(tmp_path):
+    # The control: the same brief under a type that CAN reach the repo is
+    # still refused for the role line and the primer.
+    r = _run(_spawn(WEB_BRIEF, tool="Agent", subagent_type="Explore"),
+             env=_no_agent_defs(tmp_path))
+    reason = _assert_denied(
+        r, "Explore keeps the full contract")["permissionDecisionReason"]
+    assert "1 ROLE LINE" in reason and "3 PRIMER" in reason
+
+
+def test_shadowed_tool_restricted_name_gets_no_waiver(tmp_path):
+    # A project-level definition that reuses the name replaces the built-in
+    # type and may carry any tools; its file name need not match.
+    env = _no_agent_defs(tmp_path)
+    agents = tmp_path / "proj" / ".claude" / "agents"
+    agents.mkdir(parents=True)
+    (agents / "fetcher.md").write_text(
+        "---\nname: web-fetch\ntools: Bash, Read\n---\nbody\n",
+        encoding="utf-8")
+    r = _run(_spawn(WEB_BRIEF, tool="Agent", subagent_type="web-fetch"),
+             env=env)
+    reason = _assert_denied(
+        r, "a shadowed web-fetch keeps the full contract")["permissionDecisionReason"]
+    assert "3 PRIMER" in reason
+
+
+def _plant_definition(tmp_path, text, where="project",
+                      filename="fetcher.md") -> dict:
+    """The _no_agent_defs env with one definition file planted in it."""
+    env = _no_agent_defs(tmp_path)
+    folder = {"project": tmp_path / "proj" / ".claude" / "agents",
+              "config": tmp_path / "cfg" / "agents",
+              "home": tmp_path / "home" / ".claude" / "agents"}[where]
+    target = folder / filename
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(text.encode("utf-8"))  # bytes: CRLF stays CRLF
+    return env
+
+
+def _web_fetch(env) -> subprocess.CompletedProcess:
+    return _run(_spawn(WEB_BRIEF, tool="Agent", subagent_type="web-fetch"),
+                env=env)
+
+
+def _load_gate(name: str):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(name, str(GATE))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+# Every way the review of 2026-12-19 found to declare the name that the first
+# check (one anchored line in the first 4096 characters of *.md) did not read.
+SHADOW_FORMS = {
+    "comment-after": "---\nname: web-fetch # ours\ntools: Bash\n---\n",
+    "double-quoted": '---\nname: "web-fetch"\n---\n',
+    "single-quoted": "---\nname: 'web-fetch'\n---\n",
+    "other-case": "---\nname: Web-Fetch\n---\n",
+    "space-before-colon": "---\nname : web-fetch\n---\n",
+    "quoted-key": '---\n"name": "web-fetch"\n---\n',
+    "crlf": "---\r\nname: web-fetch\r\ntools: Bash\r\n---\r\n",
+    "value-on-next-line": "---\nname:\n  web-fetch\n---\n",
+    "block-scalar": "---\nname: >-\n  web-fetch\n---\n",
+    "past-4096": "---\ndescription: " + "x" * 6000 + "\nname: web-fetch\n---\n",
+}
+
+
+@pytest.mark.parametrize("form", sorted(SHADOW_FORMS))
+def test_every_form_of_the_name_field_loses_the_waiver(tmp_path, form):
+    r = _web_fetch(_plant_definition(tmp_path, SHADOW_FORMS[form]))
+    reason = _assert_denied(r, form)["permissionDecisionReason"]
+    assert "3 PRIMER" in reason
+    assert "No waiver for web-fetch" in reason, (
+        "the refusal must say why the full contract applies")
+
+
+@pytest.mark.parametrize("where,filename", [
+    ("home", "fetcher.md"),
+    ("config", "fetcher.md"),
+    ("project", "team/fetcher.md"),
+    ("project", "fetcher.markdown"),
+    ("project", "fetcher"),
+])
+def test_a_definition_in_any_folder_under_any_file_name_loses_the_waiver(
+        tmp_path, where, filename):
+    env = _plant_definition(tmp_path, "---\nname: web-fetch\n---\n",
+                            where=where, filename=filename)
+    _assert_denied(_web_fetch(env), f"{where}/{filename}")
+
+
+@pytest.mark.parametrize("text", [
+    "---\nname: web-fetch-helper\n---\n",
+    "---\nname: my-web-fetch\n---\n",
+    "---\nname: fetcher\ndescription: for pages web-fetch cannot read\n---\n",
+    "---\nname: fetcher\nfilename: web-fetch\n---\n",
+])
+def test_a_definition_under_another_name_keeps_the_waiver(tmp_path, text):
+    # The control for the forms above: the file is read, and it is no shadow.
+    _assert_approved(_web_fetch(_plant_definition(tmp_path, text)),
+                     "another name is no shadow")
+
+
+def test_what_cannot_define_an_agent_keeps_the_waiver(tmp_path):
+    # A dangling link and a pipe define nothing. The pipe must not be opened:
+    # an open with no writer would hang the hook until its timeout.
+    env = _plant_definition(tmp_path, "---\nname: fetcher\n---\n")
+    agents = tmp_path / "proj" / ".claude" / "agents"
+    try:
+        (agents / "gone.md").symlink_to(tmp_path / "no-such-file")
+        os.mkfifo(agents / "pipe.md")
+    except (AttributeError, NotImplementedError, OSError):
+        pytest.skip("this box cannot make a link or a pipe")
+    _assert_approved(_web_fetch(env), "nothing here declares the name")
+
+
+def test_a_linked_folder_is_a_failed_scan(tmp_path):
+    # The walk does not follow a linked folder, so what it holds is unread:
+    # no waiver, the same answer as any other failed scan.
+    env = _plant_definition(tmp_path, "---\nname: fetcher\n---\n")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "hidden.md").write_text("---\nname: web-fetch\n---\n",
+                                         encoding="utf-8")
+    try:
+        (tmp_path / "proj" / ".claude" / "agents" / "shared").symlink_to(
+            elsewhere, target_is_directory=True)
+    except (NotImplementedError, OSError):
+        pytest.skip("this box cannot make a folder link")
+    reason = _assert_denied(_web_fetch(env),
+                            "a linked folder")["permissionDecisionReason"]
+    assert "No waiver for web-fetch" in reason
+
+
+def test_a_scan_that_fails_gives_no_waiver(monkeypatch, tmp_path):
+    mod = _load_gate("_agent_spawn_check_scan")
+    agents = tmp_path / "agents"
+    agents.mkdir()
+    monkeypatch.setattr(mod, "_agent_definition_dirs", lambda: [agents])
+    assert mod._is_shadowed("web-fetch") is False  # the control: read, empty
+    assert mod._is_tool_restricted("web-fetch") is True
+
+    def denied(path):
+        raise PermissionError(13, "Permission denied", str(path))
+    monkeypatch.setattr(os, "scandir", denied)  # the walk cannot list it
+    assert mod._is_shadowed("web-fetch") is True
+    monkeypatch.undo()
+
+    def unreadable():
+        raise PermissionError("the agents folders cannot be resolved")
+    monkeypatch.setattr(mod, "_agent_definition_dirs", unreadable)
+    assert mod._is_shadowed("web-fetch") is True
+    assert mod._is_tool_restricted("web-fetch") is False
+
+
+@pytest.mark.parametrize("agent_type,brief,shadow,prefix", [
+    ("web-fetch", "TASK: read https://example.com/post\n", False,
+     "tool-restricted:web-fetch: "),
+    ("web-fetch", WEB_BRIEF, True, "no-waiver:web-fetch: "),
+    ("Explore", WEB_BRIEF, False, None),
+])
+def test_a_refusal_logs_which_contract_it_applied(tmp_path, agent_type, brief,
+                                                  shadow, prefix):
+    # A block line must tell the restricted shape (one element owed) from the
+    # full contract, and say when a type in the set got no waiver. Same
+    # sandbox as test_allow_path_logs_a_pass_line: the real write, a tmp meta.
+    import shutil
+    CLOSURE = ("hook_helpers.py", "_stdio.py", "_gate_log.py", "_paths.py",
+               "_fileops.py", "_path_helpers.py", "storage_backend.py",
+               "_write_queue.py")
+    box = tmp_path / "box"
+    meta = tmp_path / "meta"
+    box.mkdir()
+    meta.mkdir()
+    shutil.copy(str(GATE), str(box))
+    for dep in CLOSURE:
+        shutil.copy(str(Path(__file__).resolve().parents[1] / dep), str(box))
+    env = (_plant_definition(tmp_path, "---\nname: web-fetch\n---\n")
+           if shadow else _no_agent_defs(tmp_path))
+    r = subprocess.run(
+        [sys.executable, str(box / GATE.name)],
+        input=json.dumps(_spawn(brief, tool="Agent", subagent_type=agent_type)),
+        capture_output=True, text=True, timeout=120,
+        env={**os.environ, **env, "GATE_LOG_ALLOW_PYTEST": "1",
+             "STORAGE_BACKEND": "local", "MIND_META": str(meta)},
+    )
+    _assert_denied(r, "each case is a refusal")
+    forms = []
+    for p in meta.rglob("*gate-firings*"):
+        for line in p.read_text(encoding="utf-8").splitlines():
+            rec = json.loads(line)
+            if rec.get("gate_id") == "agent-spawn-check":
+                assert rec["decision"] == "block"
+                forms.append(rec.get("trigger_matched") or "")
+    assert forms, "a refusal must leave a logged line"
+    if prefix is None:
+        assert not any(f.startswith(("tool-restricted:", "no-waiver:"))
+                       for f in forms)
+    else:
+        assert all(f.startswith(prefix) for f in forms), forms
 
 
 # --- 4. the audited override (outcome 4) ------------------------------------

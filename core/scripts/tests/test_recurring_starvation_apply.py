@@ -54,6 +54,17 @@ _spec.loader.exec_module(rsc)
 
 SIG = "unblock:recurring-starved-{}".format
 
+
+def _signal_of(row):
+    """The exact key the real payload builder mints for `row`.
+
+    The key carries the anchor and cadence digests (g-115-15745), so tests
+    that must pin an EXACT key compute it here instead of hand-writing it.
+    """
+    return rsc._origin_signal(
+        row["goal_id"], row["source"], anchor=row.get("anchor"),
+        cadence=rsc._cadence_token(row))
+
 # Captured at import, BEFORE any fixture replaces it, so the agent-queue test
 # below can opt back into the real implementation.
 _real_existing = rsc._existing_origin_signals
@@ -104,7 +115,10 @@ def _stub_filer(monkeypatch, fail_ids=()):
     def _fake(asp_id, payload, source=None):
         captured.append({"aspiration_id": asp_id, "payload": payload,
                          "source": source})
-        if payload.get("origin_signal", "").rsplit("-", 1)[-1] in fail_ids:
+        # The goal id is not the key's suffix (anchor + cadence digests are
+        # appended — ), so match on containment.
+        sig = payload.get("origin_signal", "")
+        if any(f"-{fid}-" in sig or sig.endswith(f"-{fid}") for fid in fail_ids):
             raise RuntimeError("simulated daemon failure")
         return {"id": f"g-115-{900 + len(captured)}"}
 
@@ -189,7 +203,7 @@ def test_no_apply_files_nothing(monkeypatch, capsys):
 def test_dedup_skips_already_filed_signal(monkeypatch, capsys):
     """An existing Unblock for this goal suppresses a second one."""
     monkeypatch.setattr(rsc, "_existing_origin_signals",
-                        lambda: {SIG("g-999-00")})
+                        lambda: {_signal_of(_row(goal_id="g-999-00"))})
     captured = _stub_filer(monkeypatch)
     out = _run(monkeypatch, capsys, [_row(goal_id="g-999-00")],
                ["--apply", "--max-file", "1"])
@@ -226,10 +240,11 @@ def test_dedup_consults_the_agent_queue_not_just_world(monkeypatch, capsys):
     and a duplicate Unblock is filed.
     """
     monkeypatch.setenv("MIND_AGENT", "zeta")
+    marker = _signal_of(_row(goal_id="g-999-00"))
     monkeypatch.setattr(
         rsc, "_read_active",
         lambda source: ([{"id": "asp-001", "goals": [
-            {"id": "g-001-99", "origin_signal": SIG("g-999-00")}]}]
+            {"id": "g-001-99", "origin_signal": marker}]}]
             if source == "agent" else []))
     # Opt back into the REAL implementation over the fixture's empty-set stub.
     monkeypatch.setattr(rsc, "_existing_origin_signals", _real_existing)
@@ -244,7 +259,8 @@ def test_dedup_consults_the_agent_queue_not_just_world(monkeypatch, capsys):
 def test_dedup_ignores_unrelated_signals(monkeypatch, capsys):
     """A different goal's starvation Unblock must not suppress this one."""
     monkeypatch.setattr(rsc, "_existing_origin_signals",
-                        lambda: {SIG("g-999-77"), "investigate:something-else"})
+                        lambda: {_signal_of(_row(goal_id="g-999-77")),
+                                 "investigate:something-else"})
     captured = _stub_filer(monkeypatch)
     out = _run(monkeypatch, capsys, [_row(goal_id="g-999-00")],
                ["--apply", "--max-file", "1"])
@@ -268,7 +284,8 @@ def test_filed_payload_carries_the_exact_dedup_signal(monkeypatch, capsys):
     assert len(out["filed"]) == 1
     # guard-1639: assert non-empty before reading into the collection.
     assert captured, "filer was never called — the assertion below would be vacuous"
-    assert captured[0]["payload"]["origin_signal"] == SIG("g-999-00")
+    assert captured[0]["payload"]["origin_signal"] == _signal_of(
+        _row(goal_id="g-999-00"))
     assert captured[0]["source"] == "world"
     assert captured[0]["aspiration_id"] == "asp-999"
 
@@ -285,7 +302,7 @@ def test_dedup_does_not_consume_the_cap(monkeypatch, capsys):
     highest-ratio goal.
     """
     monkeypatch.setattr(rsc, "_existing_origin_signals",
-                        lambda: {SIG("g-999-00")})
+                        lambda: {_signal_of(_row(goal_id="g-999-00"))})
     captured = _stub_filer(monkeypatch)
     out = _run(monkeypatch, capsys, _rows(3), ["--apply", "--max-file", "1"])
 

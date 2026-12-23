@@ -29,7 +29,13 @@ execution_history:
 Produces the verdict artifact the close-review gate reads. The gate
 (`close-review-gate.py`, g-357-40) refuses a tier-2 close without an APPROVE
 verdict; this skill is what writes one — or, more often and more usefully,
-what writes the REJECT that sends the work back.
+what writes the REJECT that sends the work back. That refusal is the gate's
+check A, which runs only while `close_review_gate.enabled` in
+`core/config/aspirations.yaml` is true or a run exports
+`CLOSE_REVIEW_GATE_ENABLED=1`. Read that flag before telling anyone a close
+will wait for a review: while check A is off it refuses nothing, so a tier-2
+close with no verdict can land (g-306-790 did, 2026-12-19). The comment above
+the flag records what must land before it is armed.
 
 ## Step 0: Load Conventions
 
@@ -165,42 +171,42 @@ fetch, so q4 fails that file whatever the closure says.
 **Delivery is part of traceability** (g-375-107). Evidence that never reached the
 target branch does not meet an outcome, and a closed goal is not a landed one
 (`guard-4638`). Probe every commit the closure names, plus every commit the goal
-id finds:
+id finds. close-review-inputs.py above already probes the second set: it fetches
+the target and the worker refs first (its FETCH line; a stale origin/main reads
+landed work as stranded, guard-5797), and each COMMIT line gives the verdict
+(commit-reachability.py) and, for one not LANDED, `patch-equivalent-on-target`
+(git cherry), then `content-on-target` (its added lines in the target's files:
+present, absent or partial:k/n) and `on-closer-head`, with its landing path below.
+Probe a commit the closure names that the search missed the same way:
 
 ```bash
-# Delivery probe. Fetch first: the probe mirrors worker refs but never refreshes the
-# target, and a stale origin/main reads landed work as stranded (guard-5797).
-git -C <repo> fetch --prune origin '+refs/heads/*:refs/remotes/origin/*' \
-  '+refs/workers/*:refs/remotes/_reach_workers/*'
-# The goal's own commits. The digit guard stops g-375-10 matching g-375-100, and
-# refs/stash is left out because a churn stash quotes the HEAD commit's subject.
-git -C <repo> log --exclude=refs/stash --all --format=%H -E --grep='<goal-id>([^0-9]|$)'
-# Each sha. Read `verdict`, never the exit code: exit 0 only says the probe ran.
+# Delivery probe. Read `verdict`, never the exit code: exit 0 only says it ran.
 py -3 core/scripts/commit-reachability.py --repo <repo> --target-ref origin/main --sha <sha>
-# A non-LANDED sha: a leading `-` means a patch-equivalent commit is on the target.
+# A leading `-` means a patch-equivalent commit is on the target.
 git -C <repo> cherry origin/main <sha> <sha>^
 ```
 
-- Every commit the closure names is probed. Leave out a commit the search finds
-  only when its message shows it is another goal's work that cites this id, as
-  a precedent or a measurement source, and name it in the `--check`
-  (`guard-3541`: read the citation context first).
+- Leave out a commit the search finds (its CITES lines) only when its message
+  shows it is another goal's work that cites this id, as a precedent or a
+  measurement source, and name it in the `--check` (`guard-3541`: read the
+  citation context first).
 - `LANDED` passes.
 - Any other verdict is not yet a miss (`guard-3541`): a worker-ref carry lands the
-  same change under a new sha. The `cherry` line printing `- <sha>` shows it on
-  the target by content. Failing that, look for the commit's added lines in
-  `git show origin/main:<path>` for each path it touches, since a carry may merge
-  or adjust hunks. Present by content passes, and the `--check` says how.
+  same change under a new sha. `patch-equivalent-on-target=yes` shows it on the
+  target by patch, and `content-on-target=present` by content, since a carry may
+  merge or adjust hunks. Either passes, and the `--check` says how. `partial` is
+  not present: read the missing lines in `git show origin/main:<path>`.
 - A commit on the target by neither test is STRANDED. Record a `--finding` naming
-  the sha, the verdict, the containing ref and the probe's `landing_path`, and
-  never write a plain APPROVE:
+  the sha, the verdict, the containing ref and the landing path, and never write
+  a plain APPROVE:
   - **APPROVE_WITH_NOTES** when something will still carry it: a worker carrier
-    ref awaiting the reducer, a pushed branch or open PR, or a local commit on the
-    closer's HEAD (`git merge-base --is-ancestor <sha> HEAD`) that the close's
-    own push phase sends. A close-time review runs before that phase, so the
-    close's own commit can be local-only for a few minutes (`guard-3541`).
-  - **REJECT** when nothing will: `ABSENT`, or `STRANDED_LOCAL_ONLY` on a branch
-    no push phase sends. The goal then has a step of its own left undone.
+    ref awaiting the reducer, a pushed branch or open PR, or `on-closer-head=yes`,
+    a local commit the close's own push phase sends. A close-time review runs
+    before that phase, so the close's own commit can be local-only for a few
+    minutes (`guard-3541`).
+  - **REJECT** when nothing will: `ABSENT`, or `STRANDED_LOCAL_ONLY` with
+    `on-closer-head=no` on a branch no push phase sends. The goal then has a step
+    of its own left undone.
   - A row `close-review-queue.py list` marks **STRANDED** is a worker closure whose
     sha has waited 36 h or more for origin/main to contain it (g-306-558). `list`
     holds a worker closure back until then, because 96 measured closures waited a
@@ -347,6 +353,11 @@ Four refusals are deliberate and must not be worked around:
   attesting a replaced identity as a "citation" would launder the founding defect.
 - **Self-review is REFUSED** when `--closer` equals `--reviewer`. Producing the
   artifact anyway would only add a record the gate will reject.
+- **The writer is stamped, not typed.** Every verdict carries `written_by`, the agent
+  this session is bound to. On a goal that excludes readers (`not_by`, or the
+  `independent-read` tag), an approval written by the closer's session, by an excluded
+  agent's session, or by an unbound session is REFUSED: the gate's check C would not
+  count it. Run the producer from the eligible reader's own session.
 - **No verdict is invented.** Without `--approve` or `--reject` nothing is
   written, so "the reviewer did not say" stays distinguishable from "the
   reviewer said no".

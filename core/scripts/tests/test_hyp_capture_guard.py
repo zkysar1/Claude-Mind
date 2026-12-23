@@ -158,7 +158,9 @@ def test_cli_surfaces_slot_read_on_every_verdict():
 # two-call shape -> false; one-call shape -> true.
 
 PROJECT_ROOT = CORE_SCRIPTS.parent.parent
-SKILL = PROJECT_ROOT / ".claude" / "skills" / "review-hypotheses" / "SKILL.md"
+# The resolve procedure, which carries the guard's call site, moved out of the skill
+# into its own mode file (LLM-reduction item 65); the skill routes --resolve there.
+SKILL = PROJECT_ROOT / "core" / "config" / "review-hypotheses-modes" / "resolve.md"
 WRAPPER = CORE_SCRIPTS / "hyp-capture-guard.sh"
 
 
@@ -200,7 +202,7 @@ def test_call_site_routes_through_the_wrapper_and_still_exists():
     passing check had looked identical."""
     calls = [ln for ln in _bash_directives(SKILL.read_text(encoding="utf-8"))
              if "hyp-capture-guard.sh" in ln or "hyp_capture_guard.py" in ln]
-    assert calls, "no Bash: directive in review-hypotheses/SKILL.md invokes the guard at all"
+    assert calls, "no Bash: directive in the review-hypotheses resolve mode file invokes the guard at all"
     bad = [ln for ln in calls if "hyp_capture_guard.py" in ln]
     assert not bad, (
         "SKILL.md must invoke the wrapper; a direct .py call site is what forced "
@@ -222,3 +224,114 @@ def test_wrapper_does_not_launder_a_failed_read_into_an_empty_one():
                  if "wm-read.sh" in ln and not ln.strip().startswith("#")
                  and ("2>/dev/null" in ln or "|| echo" in ln)]
     assert not offenders, f"failed read laundered into an empty slot: {offenders}"
+
+
+# --- --with-record: the verdict contract in the same call (item 441) -------
+# resolve.md Step 2 used to read the record with `pipeline-read.sh --id` and then
+# call this guard, two fixed calls per due hypothesis. --with-record makes the
+# guard run that same reader and carry the record. These pin the three ways it
+# could go wrong quietly: a cut record, an unread record standing in as an empty
+# contract, and the plain call's output changing under callers that never asked.
+
+import contextlib  # noqa: E402
+import io  # noqa: E402
+
+RECORD = {"id": HID, "stage": "active", "author": "alpha",
+          "resolution_criteria": "CONFIRMED if " + "x" * 5000 + " ; UNRESOLVABLE if no read",
+          "nested": {"control_window": ["2026-08-10", "2026-08-12"], "n": 3}}
+
+
+class _Reader:
+    def __init__(self, rc=0, out=None, err="", exc=None):
+        self.rc, self.err, self.exc, self.calls = rc, err, exc, []
+        self.out = json.dumps(RECORD, indent=2) if out is None else out
+
+    def __call__(self, argv, env):
+        self.calls.append(argv)
+        if self.exc:
+            raise self.exc
+        return self.rc, self.out, self.err
+
+
+def _main(args, runner):
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        rc = g.main(args, runner=runner)
+    return rc, out.getvalue(), err.getvalue()
+
+
+BASE = ["--hypothesis-id", HID, "--slot-json", json.dumps([_e(goal="g-1")])]
+
+
+def test_with_record_embeds_the_record_whole_through_pipeline_read():
+    reader = _Reader()
+    rc, out, _ = _main(BASE + ["--with-record"], reader)
+    assert rc == 0
+    v = json.loads(out)
+    assert v["record_read"] == "ok"
+    assert v["record"] == RECORD, "the record must arrive whole, never cut"
+    assert len(reader.calls) == 1
+    argv = reader.calls[0]
+    assert argv[-3:-2][0].endswith("/pipeline-read.sh") and argv[-2:] == ["--id", HID], (
+        f"the contract must come from the same reader the step used: {argv}")
+
+
+def test_with_record_leaves_the_guard_verdict_unchanged():
+    _, plain, _ = _main(BASE, _Reader())
+    _, withr, _ = _main(BASE + ["--with-record"], _Reader())
+    v = json.loads(withr)
+    v.pop("record"), v.pop("record_read")
+    assert v == json.loads(plain)
+    assert v["has_evidence"] is True and v["slot_read"] == "ok"
+
+
+def test_failed_record_read_is_named_unreadable_never_an_empty_contract():
+    reader = _Reader(rc=1, out="", err='{"error": "not_found", "message": "Record %s not found"}' % HID)
+    rc, out, err = _main(BASE + ["--with-record"], reader)
+    assert rc == 0, "advisory contract: the guard still exits 0"
+    v = json.loads(out)
+    assert v["record_read"].startswith("unreadable (rc 1: ")
+    assert "not found" in v["record_read"]
+    assert "record" not in v, "an unread record must not appear as an empty or default one"
+    assert "not_found" in err, "the reader's own message still reaches the caller"
+    assert v["has_evidence"] is True, "a failed record read must not change the guard verdict"
+
+
+def test_rc0_output_that_is_not_this_record_is_unreadable():
+    for out in ("", "not json", "[]", "null", json.dumps({"id": "2026-08-10_retry"})):
+        rc, text, _ = _main(BASE + ["--with-record"], _Reader(out=out))
+        v = json.loads(text)
+        assert rc == 0
+        assert v["record_read"].startswith("unreadable (rc 0, "), (out, v["record_read"])
+        assert "record" not in v
+
+
+def test_reader_that_cannot_run_is_unreadable_and_exits_zero():
+    rc, text, _ = _main(BASE + ["--with-record"], _Reader(exc=OSError("no bash")))
+    v = json.loads(text)
+    assert rc == 0 and v["record_read"] == "unreadable (reader did not run: no bash)"
+    assert "record" not in v
+
+
+def test_unreadable_detail_is_one_line_and_bounded():
+    rc, text, _ = _main(BASE + ["--with-record"], _Reader(rc=3, out="", err="a\nb " + "y" * 500))
+    detail = json.loads(text)["record_read"]
+    assert "\n" not in detail and detail.startswith("unreadable (rc 3: a b y")
+    assert len(detail) <= len("unreadable (rc 3: )") + g.RECORD_DETAIL_CHARS
+
+
+def test_without_the_flag_the_reader_never_runs_and_the_keys_are_unchanged():
+    reader = _Reader()
+    rc, out, err = _main(BASE, reader)
+    assert rc == 0 and reader.calls == [] and err == ""
+    assert set(json.loads(out)) == {"hypothesis_id", "has_evidence", "count",
+                                    "goal_ids", "entries", "slot_read"}
+
+
+def test_call_site_reads_the_contract_through_the_guard():
+    calls = [ln for ln in _bash_directives(SKILL.read_text(encoding="utf-8"))
+             if "hyp-capture-guard.sh" in ln]
+    assert calls and all("--with-record" in ln for ln in calls), calls
+    body = WRAPPER.read_text(encoding="utf-8")
+    assert 'hyp_capture_guard.py" --slot-json "$SLOT" "$@"' in body, (
+        "the wrapper must pass --with-record through to the module")

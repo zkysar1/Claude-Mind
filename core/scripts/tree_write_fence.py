@@ -120,11 +120,19 @@ def _now():
     return datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
 
 
+# The fence's ONE spelling of a path lives in path_scope.py () — the same module the
+# dispatcher port (hook_registry) reads, so the scope test, the ledger key and the dispatcher needle
+# cannot drift apart. Literal ops only (rb-3499: never os.path.abspath), filesystem-free, and shared
+# with the launcher's bash hint via test_hook_dispatch_path_needles.py's parity assertion.
+from path_scope import canonical_path  # noqa: E402
+
+
 def in_scope(path):
-    """True for a knowledge-tree node body (.md under knowledge/tree/)."""
+    """True for a knowledge-tree node body (.md under knowledge/tree/). Canonicalised first so every
+    spelling the file system folds (upper case, trailing dot, stream suffix) of the same node agrees."""
     if not path:
         return False
-    p = str(path).replace("\\", "/")
+    p = canonical_path(path)
     return p.endswith(".md") and (_TREE_MARKER.replace("\\", "/") in p)
 
 
@@ -219,11 +227,17 @@ def fence_hash(path):
 
 
 def _key(path):
-    """Stable identity for a node across cwd differences."""
-    try:
-        return str(Path(path).resolve())
-    except Exception:
-        return str(path)
+    """Stable identity for a node across cwd differences AND across the spellings the file system folds
+    (g-378-19075 outcome 2): a read recorded under one spelling must satisfy a check under another.
+
+    The canonical form (canonical_path) folds case, trailing dots/spaces and stream suffixes, so the same
+    node spelled differently yields ONE key. It stays filesystem-free (rb-3499: never os.path.abspath), so
+    it does NOT collapse `..` or symlinks the way Path.resolve() did — that is deliberate: a relative path
+    and its absolute equivalent are the same node only when they resolve, but the scope test is a literal
+    one, and mixing a resolved key with a literal scope verdict would let a node's record land under a key
+    the check never looks up. The canonical form keeps key and scope on the SAME literal footing.
+    """
+    return canonical_path(path)
 
 
 # --------------------------------------------------------------------------

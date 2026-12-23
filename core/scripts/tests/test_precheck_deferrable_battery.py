@@ -1067,6 +1067,25 @@ def test_unexpected_rc_is_blind_a_spec_rc_is_a_finding_an_ok_rc_is_clean(capsys)
     assert any("REGRESSED" in d for d in names["goal-field-census-ratchet"])
 
 
+def test_check_stderr_json_merge_rc1_is_a_finding_not_blind(capsys):
+    """ half two: the detector returns 1 when it flags sites and 0 when clean,
+    so its spec must name rc=1 as a finding. Without the rcs entry _judge reads the
+    positive as "unexpected rc=1" — a BLIND row that ends the lane's streak and lets the
+    kill window drop it, turning a real stderr-merge positive into a crash reading."""
+    spec = db._FINDS["check-stderr-json-merge"]
+    assert spec.get("rcs") == (1,), spec
+    rep = _run(capsys, runner=Rec(responses={
+        "check-stderr-json-merge.py": (1, json.dumps({"scanned": 770, "flagged": [
+            {"file": "core/scripts/some.sh", "var": "OUT", "line": 42}]}), None, ""),
+    }))
+    assert [b["name"] for b in rep["blind"]] == [], rep["blind"]
+    f = {x["name"]: x["detail"] for x in rep["findings"]}
+    assert "check-stderr-json-merge" in f
+    assert any("rc=1 (a finding for this lane)" in d for d in f["check-stderr-json-merge"])
+    # the non-empty `flagged` list is still read as a finding on its own
+    assert any("flagged" in d for d in f["check-stderr-json-merge"])
+
+
 def test_guardrail_pair_audit_fires_on_novel_not_findings(capsys):
     """: the lane predicate must key on the audit's NOVEL field, not on
     findings_total. A fully-adjudicated slate (findings=14 novel=0 adjudicated=14) is
@@ -1597,6 +1616,62 @@ def test_a_worker_body_skips_and_persists_nothing(capsys, tmp_path):
     assert rep["sig_diff"] is None
 
 
+# -- in a Mind with a body the tier runs at most every 30 minutes () -------
+
+def _whole_run(minutes_ago, **kw):
+    """The end row of a run of the whole tier on this box, one lane of it blind."""
+    names = list(BY_NAME)
+    return _end_row(**{"executed": names[1:], "killed": names[:1], "host": platform.node(),
+                       "ts": int((time.time() - minutes_ago * 60) * 1000), **kw})
+
+
+def _run_after(row, capsys, ag, monkeypatch, body=True, **kw):
+    """(did it skip, did any lane or meter call run) for an apply after `row`."""
+    _seed_log(ag, [row])
+    monkeypatch.setattr(db.body_manners, "body_present", lambda root=None: body)
+    rec = Rec(agent_dir=ag)
+    rep = _run(capsys, apply=True, runner=rec, env={"MIND_AGENT_DIR": str(ag)}, **kw)
+    return "skipped" in rep, bool(rec.calls)
+
+
+@pytest.mark.parametrize("why, minutes_ago, kw, skips", [
+    ("it ran 12 minutes ago", 12, {}, True),
+    ("it ran 29 minutes ago", 29, {}, True),
+    ("it ran 31 minutes ago", 31, {}, False),
+    ("that run was of one lane", 12, {"executed": list(BY_NAME)[:1], "killed": []}, False),
+    ("that run was a dry run", 12, {"mode": "dry_run"}, False),
+    ("that run was on another box", 12, {"host": "another-box"}, False),
+])
+def test_with_a_body_a_whole_run_holds_the_next_one_back_for_30_minutes(
+        capsys, tmp_path, monkeypatch, why, minutes_ago, kw, skips):
+    # The row is built here, not in the list above: a long suite reaches this test minutes after it loads it.
+    row = _whole_run(minutes_ago, **kw)
+    assert _run_after(row, capsys, tmp_path / "alpha", monkeypatch) == (skips, not skips), why
+
+
+def test_without_a_body_the_tier_runs_every_time(capsys, tmp_path, monkeypatch):
+    assert _run_after(_whole_run(1), capsys, tmp_path / "alpha", monkeypatch, body=False) == (False, True)
+
+
+@pytest.mark.parametrize("pick", ["only", "skip"])
+def test_with_a_body_a_run_of_named_lanes_is_never_held_back(capsys, tmp_path, monkeypatch, pick):
+    lane = next(n for n, l in BY_NAME.items() if not l["hold"])
+    assert _run_after(_whole_run(1), capsys, tmp_path / "alpha", monkeypatch, **{pick: {lane}}) == (False, True)
+
+
+def test_with_a_body_the_second_run_says_so_in_one_line_and_writes_no_row(capsys, tmp_path, monkeypatch):
+    ag = tmp_path / "alpha"
+    env = {"MIND_AGENT_DIR": str(ag)}
+    monkeypatch.setattr(db.body_manners, "body_present", lambda root=None: True)
+    assert _run(capsys, apply=True, runner=Rec(agent_dir=ag), env=env)["executed"]
+    log = ag / "session" / "precheck-drops.jsonl"
+    before = log.read_bytes()
+    db.run(apply=True, runner=Rec(agent_dir=ag), env=env)
+    out = capsys.readouterr().out
+    assert out.count("\n") == 1 and "SKIPPED" in out and "at most every 30 min" in out
+    assert log.read_bytes() == before, "a skip must not push the next run back"
+
+
 def test_an_unwritable_drop_log_is_an_error_line_not_a_crash(capsys, tmp_path, monkeypatch):
     """Fail-open: persist failure is an ERROR LINE (), never a
     raised exception and never a blocked loop; the report still carries the
@@ -1797,7 +1872,15 @@ def test_every_lane_that_can_fire_files_a_fingerprint_with_its_finding():
         elif name in _TEXT_FIRES:
             out, rc = _TEXT_FIRES[name], 0
         elif spec.get("rcs"):
-            out, rc = "a line the lane printed\n", spec["rcs"][0]
+            # A lane with rcs AND JSON keys (: check-stderr-json-merge) prints
+            # JSON at its finding rc, so the sample must be a finding-state payload there
+            # too — a text line would read as unparseable and the pin would fire on the
+            # sample, not on the lane.
+            if any(k in spec for k in JSON_KINDS) or "--json" in lane["args"] or (
+                    "--output" in lane["args"] and "json" in lane["args"]):
+                out, rc = json.dumps(_spec_finding_payload(spec)), spec["rcs"][0]
+            else:
+                out, rc = "a line the lane printed\n", spec["rcs"][0]
         else:
             out, rc = json.dumps(_spec_finding_payload(spec)), 0
         fp = _fp_of(name, out, rc=rc)

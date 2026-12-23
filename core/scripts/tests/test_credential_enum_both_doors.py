@@ -207,8 +207,11 @@ def test_all_four_call_sites_guarded():
         # `(?<!def )` excludes the definition; equality (not >=) means a deleted
         # call cannot be masked by the surviving one.
         guard_calls = len(re.findall(r"(?<!def )_credential_enum_guard\(", text))
-        assert validate_sites == 2, \
-            f"{path.name}: expected 2 inbound validate() sites, found {validate_sites}"
+        # The daemon has THREE inbound sites (update-goal pre-lock, update-goal
+        # in-lock, add-goal born-defer, ); the CLI twin has two.
+        expected = {"aspirations_write.py": 3, "aspirations.py": 2}[path.name]
+        assert validate_sites == expected, \
+            f"{path.name}: expected {expected} inbound validate() sites, found {validate_sites}"
         assert guard_calls == validate_sites, \
             f"{path.name}: {validate_sites} validate() sites but {guard_calls} guard CALLS"
 
@@ -230,7 +233,10 @@ def test_validate_runs_before_the_guard():
                    if re.search(r"_validate_blocker_ref\(\s*ref_", ln)]
         g_lines = [i for i, ln in enumerate(lines)
                    if re.search(r"(?<!def )_credential_enum_guard\(", ln)]
-        assert len(v_lines) == len(g_lines) == 2, (
+        # The daemon has THREE inbound sites (update-goal pre-lock, update-goal
+        # in-lock, add-goal born-defer, ); the CLI twin has two.
+        expected = {"aspirations_write.py": 3, "aspirations.py": 2}[path.name]
+        assert len(v_lines) == len(g_lines) == expected, (
             f"{path.name}: {len(v_lines)} validate sites vs {len(g_lines)} guard calls")
         # Window sized from measurement, not guessed: the real gaps are 8-11
         # lines (validate, its 4-line error return, the comment, the guard) and

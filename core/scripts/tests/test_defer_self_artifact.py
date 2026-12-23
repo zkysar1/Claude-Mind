@@ -338,6 +338,52 @@ def test_the_seat_turn_wait_the_refusal_points_to_is_allowed():
     assert evaluate_precondition("g-374-2064", OR_CHAIN, goal_record=G2064_RECORD)["refuse"] is False
 
 
+def _printed_command(**names):
+    """The command the refusal prints, its placeholders filled."""
+    reason = evaluate_precondition("g-374-2064", WAIT_1222, goal_record=G2064_RECORD)["reason"]
+    command = reason.split("whose command is '", 1)[1].split("'. Keep the second half", 1)[0]
+    for name, value in (("<time of your READY post>", "2026-12-08T08:30:00"), ("<net>", "2026-12-09T08:30:00"),
+                        ("<n>", "1222"), ("<owner>/<name>", "example-owner/example-repo")):
+        assert name in command, name
+        command = command.replace(name, value)
+    assert "<" not in command
+    return command
+
+
+def test_the_command_the_refusal_prints_is_one_the_gate_takes():
+    entry = dict(SEAT_TURN, command=_printed_command())
+    assert evaluate_precondition("g-374-2064", entry, goal_record=G2064_RECORD)["refuse"] is False
+
+
+@pytest.mark.parametrize("turn_rc, state, want", [
+    (0, "OPEN", 0),       # the turn is posted, or the net has passed
+    (1, "MERGED", 0),     # a batch merged it and posted no TURN ()
+    (1, "CLOSED", 0),     # closed without a merge: the goal has to look
+    (1, "OPEN", 1),       # control: neither has happened
+    (1, None, 1),         # the code host gave no answer: never read as merged
+    (2, None, 1),         # neither side could be read
+])
+def test_the_printed_command_ends_on_the_turn_the_merge_or_the_close(tmp_path, turn_rc, state, want):
+    """Run the printed text itself in a shell, with the board check and the code host stubbed."""
+    import os
+    import subprocess
+    (tmp_path / "core" / "scripts").mkdir(parents=True)
+    (tmp_path / "world" / "scripts").mkdir(parents=True)
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "core/scripts/_paths.sh").write_text(f'WORLD_PATH="{tmp_path}/world"\n', encoding="utf-8")
+    (tmp_path / "world/scripts/dev-sequencer-waits-gate.sh").write_text(
+        f'[ "$1 $2 $3" = "check --goal g-374-2064" ] || exit 9\nexit {turn_rc}\n', encoding="utf-8")
+    gh = tmp_path / "bin" / "gh"
+    gh.write_text("#!/usr/bin/env bash\n"
+                  '[ "$*" = "pr view 1222 --repo example-owner/example-repo --json state -q .state" ] || exit 9\n'
+                  + (f"echo {state}\n" if state else "echo 'no such pull request' >&2; exit 1\n"), encoding="utf-8")
+    gh.chmod(0o755)
+    env = dict(os.environ, PATH=f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
+    res = subprocess.run(["bash", "-c", _printed_command()], cwd=tmp_path, env=env,  # allow-bare-bash: a POSIX-only shell test
+                         capture_output=True, text=True, timeout=30)
+    assert res.returncode == want, (res.stdout, res.stderr)
+
+
 def test_a_lone_merge_probe_command_on_the_goals_own_pr_is_refused():
     r = evaluate_precondition("g-374-2064", LONE_PROBE, goal_record=G2064_RECORD)
     assert r["refuse"] is True and r["bindings"][0]["key"] == "1222"
@@ -448,6 +494,169 @@ def test_the_goals_own_words_are_named_first_when_both_lanes_bind():
     assert len(r["bindings"]) == 1 and r["bindings"][0]["field"] == "progress_note"
 
 
+# ── The evidence-path exclusion () ──────────────────────────────────
+# The  defer named PR 1105 — 's — and was refused because its
+# progress_note held the PR number beside audit-reports//unit-restack-
+# measure-20261119, an evidence folder, which counted as a path-shaped own-token.
+# An audit-reports/<own-goal-id>/ path is a record of work already done, never an
+# artifact waiting to land.
+
+EVIDENCE_DEFER = ("precondition_unmet: PR #1105 (Vinheim-Web-App) is open and "
+                  "unmerged; evidence: audit-reports/g-374-1707/unit-restack-measure-20261119")
+EVIDENCE_RECORD = {
+    "progress_note": (
+        "PR #1105 opened against Vinheim-Web-App; deposited evidence at "
+        "audit-reports/g-374-1707/unit-restack-measure-20261119."),
+}
+
+
+def test_a_clause_naming_another_goals_pr_beside_an_evidence_folder_is_allowed():
+    r = evaluate("g-374-1707", EVIDENCE_DEFER, goal_record=EVIDENCE_RECORD)
+    assert r["refuse"] is False
+    # the evidence path is not an own-token at all, in either lane's view
+    assert own_artifact_tokens("g-374-1707", EVIDENCE_DEFER) == []
+    assert own_artifact_tokens("g-374-1707", EVIDENCE_RECORD["progress_note"]) == []
+    # a bare evidence reference under the world dir is excluded too
+    assert own_artifact_tokens(
+        "g-374-1707", "see world/audit-reports/g-374-1707/census.md for the measure") == []
+
+
+def test_the_evidence_exclusion_does_not_overreach():
+    # a REAL own branch token beside the evidence path is still lane 1's artifact
+    r = evaluate("g-374-1707",
+                 "still open and unmerged: branch g-374-1707-self-fix; "
+                 "evidence audit-reports/g-374-1707/unit-restack-measure-20261119",
+                 goal_record=None)
+    assert r["refuse"] is True
+    assert r["artifacts"][0]["token"] == "g-374-1707-self-fix"
+    # another goal's evidence folder is that goal's token, not this goal's own
+    assert own_artifact_tokens("g-374-1707", "audit-reports/g-374-1194/other-evidence") == []
+
+
+# ── The awaited landing under a precondition_unmet gate () ────────────────
+#  (2026-12-21T15:06Z): a worker hand-back through worker-release.py wrote this defer,
+# verbatim. The branch held the goal's 2 commits and no pull request had it as head, so the
+# defer waited on the goal's OWN unlanded PR, and evaluate() passed it: its UNLANDED test read
+# "exists and is merged" as history. After the prefix the first clause is the gate, so a landing
+# STATE there is the awaited one, as "until X is merged" already was. The record half is a
+# fixture of the shape that record had: its branch named, its commits counted, no PR open.
+
+G398_07_DEFER = ("precondition_unmet: PR for alpha/g-398-07-body-tree exists and is merged to "
+                 "origin/dev (not machine-checkable)")
+G398_07_RECORD = {"progress_note": "Built on branch alpha/g-398-07-body-tree: 2 commits. "
+                                   "No pull request is open for it yet."}
+
+
+def test_the_awaited_landing_after_a_precondition_prefix_is_refused():
+    for rec in (G398_07_RECORD, None, {}):
+        r = evaluate("g-398-07", G398_07_DEFER, goal_record=rec)
+        assert r["refuse"] is True, rec
+        a = r["artifacts"][0]
+        assert a["token"] == "alpha/g-398-07-body-tree" and a["awaited"] is True
+    # the message says what the clause means, so the writer is not told "unlanded" over "merged"
+    assert "states what is still awaited" in r["reason"]
+    assert "LAND IT" in r["reason"] and "--force-defer" in r["reason"]
+    # the outright wording is refused as before and carries no awaited flag
+    outright = evaluate("g-398-07", G398_07_DEFER.replace("is merged", "is not yet merged"))
+    assert outright["refuse"] is True and "awaited" not in outright["artifacts"][0]
+
+
+def test_the_awaited_arm_reads_only_the_gate_clause_of_a_precondition_defer():
+    plain = G398_07_DEFER.replace("precondition_unmet: ", "")
+    second = ("precondition_unmet: the launch window is shut; PR for alpha/g-398-07-body-tree "
+              "exists and is merged to origin/dev.")
+    for text in (plain, second, "human_blocked: " + plain):
+        assert evaluate("g-398-07", text, goal_record=G398_07_RECORD)["refuse"] is False, text
+    # ownership still decides: the same words about another goal's branch wait on someone else
+    assert evaluate("g-398-08", G398_07_DEFER, goal_record=G398_07_RECORD)["refuse"] is False
+
+
+@pytest.mark.parametrize("state", [
+    "is merged", "are merged", "be merged", "gets merged", "get merged",
+    "is landed", "is deployed", "is released", "is pushed"])
+def test_every_copular_landing_state_in_the_gate_clause_is_awaited(state):
+    text = "precondition_unmet: branch alpha/g-398-07-body-tree " + state + " to origin/dev"
+    assert evaluate("g-398-07", text)["refuse"] is True, state
+
+
+@pytest.mark.parametrize("clause", [
+    "PR for alpha/g-398-07-body-tree is merged at 4bf785a4 (deploy run success)",
+    "PR for alpha/g-398-07-body-tree is merged at 2026-12-20T10:00Z",
+    "PR for alpha/g-398-07-body-tree is merged, deploy run success",
+    "PR for alpha/g-398-07-body-tree merged 4bf785a4, deploy run success",
+    "PR for alpha/g-398-07-body-tree was merged and is deployed (run 2026-12-20 succeeded)",
+    "PR for alpha/g-398-07-body-tree has been merged",
+    "PR for alpha/g-398-07-body-tree is already merged",
+    # one kind of evidence each, so every arm of the evidence test has a case only it clears
+    "PR for alpha/g-398-07-body-tree is merged at 4bf785a4",
+    "PR for alpha/g-398-07-body-tree is merged on 2026-12-20",
+    "PR for alpha/g-398-07-body-tree is merged at 10:00Z",
+    "PR for alpha/g-398-07-body-tree is merged and the run succeeded",
+    "PR for alpha/g-398-07-body-tree is merged and deployed successfully",
+], ids=["copula-sha", "copula-time", "copula-run-result", "bare-past-sha", "past-then-run",
+        "perfect", "already", "sha-only", "date-only", "time-only", "succeeded-only",
+        "successfully-only"])
+def test_a_landing_recounted_with_evidence_or_in_the_past_is_history_not_awaited(clause):
+    text = "precondition_unmet: " + clause
+    assert evaluate("g-398-07", text, goal_record=G398_07_RECORD)["refuse"] is False, text
+
+
+def test_the_evidence_must_follow_the_landing_word_not_precede_it():
+    # a sha BEFORE the word is the PR's head, not a recorded merge
+    head_first = ("precondition_unmet: PR (head 7be4a21c, branch alpha/g-398-07-body-tree) "
+                  "is merged to origin/dev")
+    assert evaluate("g-398-07", head_first)["refuse"] is True
+    after = head_first.replace("is merged to origin/dev", "is merged at 4bf785a4")
+    assert evaluate("g-398-07", after)["refuse"] is False
+
+
+def test_the_awaited_arm_binds_a_pr_number_through_the_goals_record():
+    record = {"progress_note": "PR 576 open (example-repo, branch fix/g-378-18467-smoke-fix, "
+                               "head b6b7f363)."}
+    text = ("precondition_unmet: Example-repo PR 576 (drops a smoke step) is merged; the cleanup "
+            "has no gate yet")
+    r = evaluate("g-378-18467", text, goal_record=record)
+    assert r["refuse"] is True
+    b = r["bindings"][0]
+    assert (b["ref"], b["token"], b["awaited"]) == ("PR #576", "fix/g-378-18467-smoke-fix", True)
+    assert "states what is still awaited" in r["reason"]
+    # a PR the record ties to no branch of this goal, or to another goal's, is not its own
+    sibling = {"progress_note": "PR 576 is a sibling's work."}
+    other = {"progress_note": "PR 576 (branch fix/g-378-99999-other, head 12ab34cd)."}
+    for rec in (sibling, other, None):
+        assert evaluate("g-378-18467", text, goal_record=rec)["refuse"] is False, rec
+    # the gate position binds a PR number as it binds a branch: no prefix, or a later clause,
+    # is history
+    plain = text.replace("precondition_unmet: ", "")
+    later = ("precondition_unmet: the launch window is shut; Example-repo PR 576 (drops a smoke "
+             "step) is merged.")
+    for t in (plain, later):
+        assert evaluate("g-378-18467", t, goal_record=record)["refuse"] is False, t
+
+
 if __name__ == "__main__":
     import pytest
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+# ── Lane 2b: a PR and the goal's own branch in different sentences of one paragraph () ──
+PARA_DEFER = "precondition_unmet: PR #1409 must be merged into dev and deployed"
+PARA_NOTE = ("PR 1409 is open and carries VERDICT: CHANGES with one blocking finding. "
+             "Its head branch is fix/g-374-16949-env-cache and only this goal can move it.")
+
+
+def test_a_pr_and_the_own_branch_in_different_sentences_of_one_paragraph_bind():
+    r = evaluate("g-374-16949", PARA_DEFER, goal_record={"progress_note": PARA_NOTE})
+    assert r["refuse"] is True
+    assert r["bindings"][0]["token"] == "fix/g-374-16949-env-cache"
+
+
+def test_the_paragraph_lane_does_not_overreach():
+    assert evaluate("g-374-16949", PARA_DEFER, goal_record={
+        "progress_note": PARA_NOTE.replace(". Its", ".\n\nIts")})["refuse"] is False  # blank line = two paragraphs
+    assert evaluate("g-374-16949", PARA_DEFER, goal_record={
+        "progress_note": PARA_NOTE + " Base is alpha/g-374-2842-foundation."})["refuse"] is False  # rival goal token
+    assert evaluate("g-374-16949", PARA_DEFER, goal_record={
+        "progress_note": PARA_NOTE + " PR 1500 is the base."})["refuse"] is False  # two PRs: no guess
+    assert evaluate("g-374-16949", "precondition_unmet: PR #1500 must be merged",
+                    goal_record={"progress_note": PARA_NOTE})["refuse"] is False  # another PR

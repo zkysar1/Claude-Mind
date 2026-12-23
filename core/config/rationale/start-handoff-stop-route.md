@@ -1,7 +1,8 @@
 # Rationale: The /start Hand-Off Stop Route
 
 Referenced from `.claude/skills/start/SKILL.md` (IDLE branch, autonomous path —
-the terminal hand-off marker). Explains why that marker is a script echo, why it
+the terminal hand-off marker) and `core/scripts/start-handoff.sh`, which prints it.
+Explains why that marker is a script echo, why a script chooses it, why it
 branches on `stop-requested`, and why the branch is not the enforcement.
 
 ## Why the marker is a script echo, not only prose
@@ -16,6 +17,17 @@ Autonomous `/start` from IDLE has no confirmation step. Only UNINITIALIZED
 first-boot gates, on Self confirmation (`start-phase-c.md` C1.9). A turn that ends
 on a summary or a question after the state flip leaves the agent RUNNING with no
 loop.
+
+## Why the choice is a script
+
+Until 2026-12-22 the choice between the three markers was one 1,300-character shell
+line in `start/SKILL.md`, which the mind had to copy whole. In two of nine recorded
+runs it copied only the last branch. The profiles of those Minds name the
+game-character loop, the marker they printed named `Skill(boot)`, and their model
+calls were refused to the end of the run because their bodies got no aspire
+(`first-aspire.md`). A choice the mind has to retype is a choice it can cut short, so
+the skill makes one short call and `start-handoff.sh` chooses. The marker texts did not
+change, and they are still the last thing printed.
 
 ## Why the marker branches on a pending stop
 

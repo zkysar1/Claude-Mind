@@ -14,6 +14,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import pytest  # noqa: E402
+pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
 import owncloud_backend  # noqa: E402
 from _frontier_world import requires_frontier_world  # noqa: E402
 
@@ -78,21 +80,66 @@ def test_put_to_unowned_agent_dir_raises_no_claim():
         "ownership consult must come AFTER _assert_not_tempdir_put")
 
 
-def test_no_claim_message_names_the_delivery_first_order():
-    """. The refusal told every refused writer to relay on the
-    coordination board, and board relays sat undelivered 5-21h. It must name the
-    delivery-first order -- the holder's box, then a routed world goal -- plus
-    the tags a board relay needs, and all of it must survive server.py's
-    str(e)[:600]."""
-    import inspect
-    # _put must raise THIS text, formatted with a dict. A template and call that
-    # disagree raise inside _put's fail-open consult, which lets the write through.
-    assert 'NO_CLAIM_MESSAGE % {"agent": ' in inspect.getsource(
-        owncloud_backend.OwnCloudBackend._put), "_put must raise THIS text"
-    # Formatted exactly as _put formats it, with a long agent name for margin.
-    msg = owncloud_backend.NO_CLAIM_MESSAGE % {"agent": "a-sixteen-char-x"}
+def _refusal(monkeypatch, tmp_path, store):
+    """The text _put itself raises for a write to agents/<agent>/<store> on a box
+    that provably holds no claim. A bare backend: the refusal comes before the
+    first store access, so a consult that failed open instead would end in an
+    AttributeError, never in this text. The agent name is long, for margin."""
+    import _paths
+    import owncloud_sync
+    agents = tmp_path / "agents"
+    monkeypatch.setattr(_paths, "agents_root", lambda: agents)
+    monkeypatch.setattr(owncloud_sync, "_owned_agents_with_provenance",
+                        lambda *a, **k: (set(), "live-claims"))
+    monkeypatch.setattr(owncloud_sync, "_own_sid_carrier_path", lambda be: None)
+    cls = owncloud_backend.OwnCloudBackend
+    monkeypatch.setattr(cls, "_machine_local", lambda self, p: False)
+    monkeypatch.setattr(cls, "_assert_not_tempdir_put", lambda self, p: None)
+    monkeypatch.setattr(cls, "_assert_script_parses", lambda self, p, b: None)
+    with pytest.raises(owncloud_backend.NoClaimError) as refused:
+        object.__new__(cls)._put(agents / "a-sixteen-char-x" / store, b"{}\n")
+    return str(refused.value)
+
+
+def _assert_the_diagnosis(msg):
     assert msg.startswith("no_claim:")
     assert len(msg) <= 600, len(msg)   # server.py returns str(e)[:600]
+    # Other files quote these diagnosis sentences; they stay verbatim.
+    for quoted in ("does not hold the live runner claim",
+                   "permanently behind the claim-holder's advancing version",
+                   "STRUCTURAL, not a race"):
+        assert quoted in msg, quoted
+
+
+def test_a_refused_experience_record_is_told_to_push_its_md(monkeypatch, tmp_path):
+    """. The claim holder registers every pushed experience .md itself
+    (conventions/experience.md, "Registering a Relayed Record"), so a new record
+    needs no relay goal and no add on the holder's box. The text named both, and
+    writers filed goals over rows that already existed."""
+    msg = _refusal(monkeypatch, tmp_path, "experience.jsonl")
+    _assert_the_diagnosis(msg)
+    assert "A NEW experience record needs no relay" in msg
+    for word in ("experience/", "type, category", "commit and push it",
+                 "the holder registers the row"):
+        assert word in msg, word
+    for relay in ("world goal", "handoff_to", "board post"):
+        assert relay not in msg, relay
+    # Changing a row that exists has no .md to travel in: the holder's box.
+    assert msg.index("change a row that exists") < msg.index(
+        "runner-claim.sh status --agent a-sixteen-char-x")
+
+
+@pytest.mark.parametrize("store", ["journal.jsonl", "aspirations.jsonl",
+                                   "experience-archive.jsonl"])
+def test_no_claim_message_names_the_delivery_first_order(monkeypatch, tmp_path, store):
+    """. The refusal told every refused writer to relay on the
+    coordination board, and board relays sat undelivered 5-21h. For a store that
+    nothing registers on the holder's side it must name the delivery-first order
+    -- the holder's box, then a routed world goal -- plus the tags a board relay
+    needs, and all of it must survive server.py's str(e)[:600]."""
+    msg = _refusal(monkeypatch, tmp_path, store)
+    _assert_the_diagnosis(msg)
+    assert "needs no relay" not in msg
     # --agent: the refused dir can belong to an agent other than the writer's own.
     holder = msg.index("runner-claim.sh status --agent a-sixteen-char-x")
     goal = msg.index("world goal")
@@ -102,11 +149,6 @@ def test_no_claim_message_names_the_delivery_first_order():
                  "action_type", "severity"):
         assert word in msg, word
     assert "Relay instead" not in msg
-    # Other files quote these diagnosis sentences; they stay verbatim.
-    for quoted in ("does not hold the live runner claim",
-                   "permanently behind the claim-holder's advancing version",
-                   "STRUCTURAL, not a race"):
-        assert quoted in msg, quoted
 
 
 def test_the_relay_verb_the_message_names_is_one_the_sweep_floors():

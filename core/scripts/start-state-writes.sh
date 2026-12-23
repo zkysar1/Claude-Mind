@@ -35,13 +35,30 @@
 #
 # Usage:
 #   bash core/scripts/start-state-writes.sh --agent <name> --mode <mode> \
-#        [--reducer-only]
+#        [--reducer-only] [--open] [--tidy]
 #
 #   --agent        required; the agent to write state for (also exported as
 #                  MIND_AGENT for the child wrappers).
 #   --mode         required; the target mode (reader|assistant|autonomous).
 #                  Validation belongs to session-mode-set.sh.
 #   --reducer-only forwarded to runner-claim-acquire-verdict.sh.
+#   --open         BEFORE write 1 (the skill's IDLE Steps 0.4-0.5): start the
+#                  daemon (mind-api-start.sh) so the writes below need no wrapper
+#                  auto-spawn; for reader/assistant, the observer body manifest
+#                  (--role observer; autonomous writes its reducer manifest after
+#                  the acquire, below); the session-telemetry open record.
+#   --tidy         AFTER the last write, only when every write landed (the skill's
+#                  IDLE Steps 2.5-2.6): clear stop-requested then stop-loop, pull
+#                  the continuity files (owncloud-pull.sh), and for reader/assistant
+#                  seed the WM session_start slot (autonomous seeds it below).
+#                  The clears stay /start's: only /start calls this script, and
+#                  clearing is not one of the signal writes stop-signal-writers.md
+#                  catalogs. A clear the live-stop guard REFUSES (rc 1) is printed.
+#
+#   Every --open / --tidy step is fail-open: it prints one `open: <step> ok` or
+#   `tidy: <step> ok` line (stdout), or `... failed (rc=N, non-fatal)` (stderr),
+#   and never changes the exit code. Without the two flags the script does
+#   exactly what it did before them.
 #
 # TEST INJECTION: every child wrapper and read-back is resolved through
 # $START_SCRIPTS_DIR when that variable is non-empty (falling back to this
@@ -87,11 +104,15 @@ _cw() { bash "$CALL_DIR/$1" "${@:2}"; }
 AGENT=""
 MODE=""
 REDUCER_ONLY=""
+OPEN=""
+TIDY=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --agent)        AGENT="${2-}";        shift $(( $# >= 2 ? 2 : 1 ));;
         --mode)         MODE="${2-}";         shift $(( $# >= 2 ? 2 : 1 ));;
         --reducer-only) REDUCER_ONLY="--reducer-only"; shift;;
+        --open)         OPEN=1; shift;;
+        --tidy)         TIDY=1; shift;;
         *) echo "[start-state-writes] unknown arg: $1" >&2; exit 1;;
     esac
 done
@@ -111,6 +132,49 @@ _fail() {  # _fail <code> <step> <why>
     exit "$1"
 }
 
+_step() {  # _step <open|tidy> <step> <rc> — one fail-open status line
+    if [ "$3" = 0 ]; then echo "[start-state-writes] $1: $2 ok"
+    else echo "[start-state-writes] $1: $2 failed (rc=$3, non-fatal)" >&2; fi
+}
+
+# ── --tidy: the skill's Steps 2.5-2.6, after the last write (fail-open) ──────
+_tidy() {
+    [ -n "$TIDY" ] || return 0
+    local rc
+    rc=0; _cw session-signal-clear.sh stop-requested || rc=$?; _step tidy "clear stop-requested" "$rc"
+    rc=0; _cw session-signal-clear.sh stop-loop || rc=$?; _step tidy "clear stop-loop" "$rc"
+    rc=0; _cw owncloud-pull.sh --agent "$AGENT" || rc=$?; _step tidy "pull" "$rc"
+    [ "$rc" = 0 ] || echo "[owncloud-pull] WARN: continuity pull returned non-zero — resuming from local state (may be stale on a just-moved machine; the periodic sweep reconciles next tick)" >&2
+    case "$MODE" in
+    reader|assistant)
+        rc=0; date +%Y-%m-%dT%H:%M:%S | _cw wm-set.sh session_start || rc=$?; _step tidy "session_start seed" "$rc"
+        ;;
+    esac
+}
+
+# ── --open: the skill's Steps 0.4-0.5, before write 1 (fail-open) ────────────
+if [ -n "$OPEN" ]; then
+    rc=0; _cw mind-api-start.sh || rc=$?; _step open "daemon" "$rc"
+    case "$MODE" in
+    reader|assistant)
+        # Observer-class Body (FORK-BODY Phase 1B, ): never forks, INERT
+        # for routing. Autonomous is skipped here on purpose: its reducer manifest
+        # is written after the acquire, where running-session-id is fresh.
+        rc=0; _cw body-manifest.sh write --sid "$SID" --agent "$AGENT" --role observer >/dev/null || rc=$?
+        _step open "observer body-manifest" "$rc"
+        ;;
+    esac
+    PYLAUNCH=python3
+    if source "$CORE_ROOT/scripts/_python_launcher.sh" 2>/dev/null; then
+        PYLAUNCH="$(rt_python_launcher)" || PYLAUNCH=python3
+    fi
+    # _session_telemetry is imported from $CALL_DIR, so the test stub dir can
+    # stand in for it (see TEST INJECTION above).
+    rc=0
+    TDIR="$CALL_DIR" TSID="$SID" TAGENT="$AGENT" TMODE="$MODE" $PYLAUNCH -c 'import os,sys; sys.path.insert(0,os.environ["TDIR"]); from _session_telemetry import write_open; write_open(sid=os.environ["TSID"], agent=os.environ["TAGENT"], mode=os.environ["TMODE"], started_by="claude-code")' >/dev/null 2>&1 || rc=$?
+    _step open "telemetry" "$rc"
+fi
+
 # ── write 1: agent-mode (all modes) ──────────────────────────────────────────
 _cw session-mode-set.sh "$MODE" \
     || _fail 2 "agent-mode" "session-mode-set.sh exited non-zero"
@@ -126,6 +190,7 @@ reader|assistant)
     got="$(_cw session-persona-get.sh)"
     [ "$got" = "true" ] || _fail 3 "persona-active" "read-back mismatch: want 'true', got '$got'"
     echo "[start-state-writes] persona-active <- true (read-back ok)"
+    _tidy
     echo "[start-state-writes] DONE: $AGENT -> $MODE (observer-class: no runner claim, no state flip)"
     exit 0
     ;;
@@ -205,5 +270,6 @@ printf '%s' '{"entry_type":"state_update","content":"loop start: /start flipped 
     | _cw execution-diary.sh append \
     || echo "WARN: diary baseline append failed (non-fatal)" >&2
 
+_tidy
 echo "[start-state-writes] DONE: $AGENT -> autonomous (mode, claim, RUNNING all confirmed)"
 exit 0

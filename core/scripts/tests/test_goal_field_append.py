@@ -1506,6 +1506,61 @@ def test_an_ambiguous_pair_is_still_refused(monkeypatch, capsys, rows_of):
     assert "expected exactly 1 record for g-1-1, got 2" in capsys.readouterr().err
 
 
+# ── 10c. One id in two queues: --source names the one to read () ──────
+# Ids repeat across queues (guard-5887), and the read sees both. A caller who named
+# the queue was refused as ambiguous all the same. The write goes to that queue, so
+# the read takes that queue's record. A caller who named none is still refused: the
+# default is only a default, and the other goal must not get the text.
+
+def _two_queues(world_status="pending", second="agent"):
+    return [{"goal_id": "g-1-1", "source": "world", "status": world_status, "priority": "MEDIUM",
+             "progress_note": "the world's"},
+            {"goal_id": "g-1-1", "source": second, "status": "in-progress", "priority": "MEDIUM",
+             "progress_note": "the agent's"}]
+
+
+@pytest.mark.parametrize("source, note", [("agent", "the agent's"), ("world", "the world's")])
+def test_one_id_in_two_queues_reads_the_named_queues_record(monkeypatch, source, note):
+    for rows in (_two_queues(), _two_queues()[::-1]):
+        _serve_rows(monkeypatch, rows)
+        assert GFA.read_goal("g-1-1", source)["progress_note"] == note
+
+
+def test_two_live_records_in_the_named_queue_are_still_refused(monkeypatch, capsys):
+    _serve_rows(monkeypatch, _two_queues(second="world"))
+    with pytest.raises(SystemExit) as exc:
+        GFA.read_goal("g-1-1", "world")
+    assert exc.value.code == GFA.RC_READ_UNSAFE
+    assert "expected exactly 1 record for g-1-1, got 2" in capsys.readouterr().err
+
+
+def test_with_no_queue_named_one_id_in_two_queues_is_refused_before_any_write(monkeypatch, capsys):
+    calls = []
+
+    def fake_run(argv, **kw):
+        calls.append(" ".join(str(a) for a in argv))
+        return _Res(stdout=json.dumps(_two_queues()))
+
+    monkeypatch.setattr(GFA, "_run", fake_run)
+    with pytest.raises(SystemExit) as exc:
+        GFA.main(["g-1-1", "progress_note", "m1", "text"])
+    assert exc.value.code == GFA.RC_READ_UNSAFE and "got 2" in capsys.readouterr().err
+    assert len(calls) == 1 and "aspirations-query.sh" in calls[0]
+
+
+@pytest.mark.parametrize("typed, passed", [
+    ([], []), (["--source", "agent"], ["--source", "agent"]), (["--source=world"], ["--source", "world"])])
+def test_the_wrapper_passes_a_queue_only_when_one_was_typed(tmp_path, typed, passed):
+    stub = tmp_path / "python3"
+    stub.write_text('#!/bin/sh\ncase "$1" in */goal-field-append.py) shift; printf "%s\\n" "$@"; exit 0;; esac\n'
+                    f'exec "{sys.executable}" "$@"\n', encoding="utf-8")
+    stub.chmod(0o755)
+    env = dict(os.environ, PATH=f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    res = subprocess.run(bash_cmd(WRAPPER, *typed, "g-1-1", "progress_note", "m1", "text"),
+                         capture_output=True, text=True, env=env, timeout=60)
+    assert res.stdout.splitlines() == passed + ["g-1-1", "progress_note", "m1", "text"], res.stderr
+
+
 # ── 11. The idempotency key is a whole LINE, not a substring () ──────
 # compose() writes the sentinel alone on the last line of its block. A note that
 # only MENTIONS a sentinel inside a sentence is text, not a landed write. A
@@ -1845,3 +1900,54 @@ def test_an_outcome_note_write_prints_no_advisory(monkeypatch, capsys):
     assert GFA.main(["g-391-12", "outcome_note", "m-out",
                      "waits on g-391-06 to land"]) == GFA.RC_OK
     assert "ADVISORY [g-353-13660]" not in capsys.readouterr().err
+
+
+# ── 7. --skip-if-present: a reproduction is not news (strategic-scan S2a attach) ──
+
+def test_skip_if_present_appends_nothing_when_every_token_is_in_the_field(monkeypatch, capsys):
+    pre = "S2a fresh count: STRUCTURAL: 9, keys alpha-node beta-node, host box-1\n" + GFA.sentinel_for("old")
+    _stub_read(monkeypatch, {"goal_id": "g-1", "priority": "MEDIUM", "progress_note": pre})
+    # _stub_read raises on any write, so reaching the write fails this test.
+    assert GFA.main(["--skip-if-present", "STRUCTURAL: 9", "--skip-if-present", "alpha-node",
+                     "--skip-if-present", "box-1", "g-1", "progress_note", "new", "text"]) == GFA.RC_OK
+    out = json.loads(capsys.readouterr().out)
+    assert out["changed"] is False and out["reason"].startswith("reproduction")
+
+
+def test_skip_if_present_still_appends_when_one_token_is_new(monkeypatch, capsys):
+    pre = "S2a fresh count: STRUCTURAL: 9, host box-1\n" + GFA.sentinel_for("old")
+    _stub_read(monkeypatch, {"goal_id": "g-1", "priority": "MEDIUM", "progress_note": pre})
+    with pytest.raises(AssertionError, match="a write was attempted"):
+        GFA.main(["--skip-if-present", "STRUCTURAL: 10", "--skip-if-present", "box-1",
+                  "g-1", "progress_note", "new", "text"])
+
+
+def test_an_empty_skip_token_is_refused(monkeypatch):
+    def fake_run(argv, **kw):
+        raise AssertionError("nothing should be read")
+
+    monkeypatch.setattr(GFA, "_run", fake_run)
+    with pytest.raises(SystemExit) as exc:
+        GFA.main(["--skip-if-present", " ", "g-1", "progress_note", "m", "text"])
+    assert exc.value.code == GFA.RC_USAGE
+
+
+def test_the_wrapper_passes_skip_if_present_through():
+    sh = (Path(__file__).resolve().parent.parent / "goal-field-append.sh").read_text(encoding="utf-8")
+    assert '--skip-if-present)   SKIP+=(--skip-if-present "${2-}")' in sh
+    assert '${SKIP[@]+"${SKIP[@]}"}' in sh
+
+
+def test_strategic_scan_s2a_attach_uses_skip_if_present():
+    skill = (Path(__file__).resolve().parents[3] / ".claude" / "skills" /
+             "aspirations-strategic-scan" / "SKILL.md").read_text(encoding="utf-8")
+    s2 = skill[skill.index("## Phase S2"):skill.index("## Phase S3")]
+    assert "goal-field-append.sh" in s2 and "--skip-if-present" in s2
+    # Item 442: the attach's full call and stop condition moved to an on-demand file that
+    # Phase S2 reads on a COMPUTED pass; the skill keeps the trigger and the Read.
+    assert "Read\n# core/config/strategic-scan-owned-signals.md § S2a" in s2
+    owned = (Path(__file__).resolve().parents[3] / "core" / "config" /
+             "strategic-scan-owned-signals.md").read_text(encoding="utf-8")
+    s2a = owned[owned.index("## § S2a"):]
+    assert "goal-field-append.sh g-115-5198 progress_note" in s2a and "--skip-if-present" in s2a
+    assert "STOP CONDITION ON THE ATTACH" in s2a

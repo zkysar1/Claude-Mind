@@ -234,6 +234,80 @@ def test_a_blank_line_ends_a_row():
                              "source (an output excerpt, a path, a sha, timestamps)"]
 
 
+# ─── a row in the middle of a line () ─────────────────────────────
+#
+# Measured 2026-12-22: a goal's closing note answered both outcomes on ONE line. The
+# gate read the first row only, "OUTCOME 2 has no row", and refused six closes of a
+# finished goal. ONE_LINE is that note with its names replaced; every word around the
+# two headers is as it was. Replayed over 4,971 real notes on the same day: 2 verdicts
+# change, both from refused to passed, and both notes state every outcome that way.
+
+G_FIRST = {"id": "g-1-1", "verification": {"outcomes": [
+    "the three documents were each read, and what each one says is noted in the journal",
+    "one finding that serves my purpose was written"]}}
+ONE_LINE = ("OUTCOME 1: MET — All three documents' contents were recorded in the journal. Source: "
+            "journal entry for g-1-1 in the entry of 2026-12-22, session 2. OUTCOME 2: MET — first "
+            "finding was posted. Source: the reply env-7d279f7c2818 reports 1100 bytes and landed "
+            "unit 54f794cd; the response before it confirmed status 200.")
+
+
+def _rows(note):
+    return [(r["n"], r["status"]) for r in parse_rows(note)["rows"]]
+
+
+def test_two_rows_on_one_line_are_two_rows():
+    assert _rows(ONE_LINE) == [(1, "MET"), (2, "MET")]
+    r = _eval(ONE_LINE, goal=G_FIRST)
+    assert (r["decision"], r["problems"]) == ("pass", [])
+
+
+def test_a_row_inside_a_line_lends_the_row_before_it_no_evidence():
+    r = _eval("OUTCOME 1: MET. OUTCOME 2: MET — 1100 bytes landed.", goal=G_FIRST)
+    assert r["decision"] == "block"
+    assert [p.split(".")[0] for p in r["problems"]] == ["OUTCOME 1 (MET): MET with no measured value"]
+
+
+def test_a_not_met_row_inside_a_line_needs_its_carrier_like_any_other():
+    base = "OUTCOME 1: MET — replayed log 1790139089616.jsonl. OUTCOME 2: NOT MET — no vessel was free"
+    r = _eval(base + ".")
+    assert r["decision"] == "block"
+    (p,) = r["problems"]
+    assert p.startswith("OUTCOME 2 (NOT MET): a NOT MET row on a completed close must say")
+    assert _eval(base + "; deferred to g-373-130.")["decision"] == "pass"
+
+
+@pytest.mark.parametrize("said", [
+    "Then append OUTCOME 2: MET row citing the summary, and close.",
+    "Read the outcome_note of g-1-2 (1458 chars): OUTCOME 2: MET — told on the board, 3 posts.",
+    "The gate wants a row. OUTCOME 2: MET needs a value, 1 per outcome.",
+    "The unit is done. Outcome 2: met - 5 files.",
+    'REREAD 2: "OUTCOME 2: MET — each of the 3 doors has a test."',
+    'REREAD 2: "the note says so. OUTCOME 2: MET — each of the 3 doors has a test."',
+    'A 5" pipe.\nREREAD 2: "the note says so. OUTCOME 2: MET — each of the 3 doors has a test."',
+    "The form is `the first row. OUTCOME 2: MET - 5 files`.",
+    "It read \u201cthe first row. OUTCOME 2: MET - 5 files\u201d.",
+    "```\nThe other note. OUTCOME 2: MET - 5 files.\n```",
+], ids=["mid-sentence", "after-a-colon", "a-word-after", "lower-case", "quoted", "quoted-sentence",
+        "quoted-after-a-stray-quote", "backticks", "curly-quotes", "fenced"])
+def test_a_sentence_that_only_mentions_a_row_is_not_one(said):
+    """The first five are the shapes real notes hold. Each still reads "no row"."""
+    note = "OUTCOME 1: MET — replayed log 1790139089616.jsonl.\n\n" + said
+    assert _rows(note) == [(1, "MET")]
+    r = _eval(note)
+    assert r["decision"] == "block"
+    assert r["problems"][0].startswith("OUTCOME 2 has no row")
+
+
+def test_a_complete_table_reads_as_it_did_whatever_a_later_line_repeats():
+    """Real shape: a later paragraph restates the rows of an earlier unit in one line."""
+    table = ("OUTCOME 1: MET — replayed log 1790139089616.jsonl.\n\n"
+             "OUTCOME 2: MET — POST 08:50:29, seen 08:50:33.")
+    note = table + "\nRows after unit 1. OUTCOME 1: NOT MET (unchanged). OUTCOME 2: NOT MET (no run)."
+    assert _rows(note) == [(1, "MET"), (2, "MET")]
+    assert "OUTCOME 2: NOT MET (no run)." in parse_rows(note)["rows"][1]["text"]
+    assert _eval(note)["decision"] == "pass"
+
+
 # ─── : a restated row's own figures are not a measured value ──
 #
 # MEASURED 2026-11-18 on 's close (three read-only runs, 19:47Z):
@@ -1050,6 +1124,29 @@ def test_cli_fails_open_when_the_goal_record_is_unavailable(tmp_path):
     assert "g-1-1 closure evidence NOT checked, fail-open" in proc.stderr
 
 
+@pytest.mark.parametrize("flag", ["--summary-file", "--outcome-note-file"])
+def test_cli_refuses_a_named_note_file_it_cannot_read_and_judges_it_once_written(tmp_path, flag):
+    """: a missing note file read as a gate fault, so the table check was skipped, logged fail_open."""
+    note = tmp_path / "narrative.md"
+    rc, doc, err, _ = _cli(tmp_path, GOAL1, flag, str(note))
+    assert (rc, doc["decision"]) == (3, "block"), doc
+    assert doc["unreadable_note"] == str(note) and str(note) in doc["problems"][0]
+    assert "REFUSED. g-1-1 status was NOT changed" in err and f"write {note} first" in err
+    # Control: the same path, written, is read and judged.
+    note.write_text("OUTCOME 1: MET — 42 lines written.", encoding="utf-8")
+    rc, doc, _, _ = _cli(tmp_path, GOAL1, flag, str(note))
+    assert (rc, doc["decision"]) == (0, "pass"), doc
+
+
+def test_the_pre_pass_refuses_a_missing_note_file_and_an_override_lifts_it(tmp_path):
+    """The pre-pass runs before the domain suite, so this is where a wrong path must stop a close."""
+    gone = str(tmp_path / "gone.md")
+    rc, doc, _, _ = _cli(tmp_path, GOAL1, "--pre-pass", "--outcome-note-file", gone)
+    assert (rc, doc["decision"]) == (3, "block"), doc
+    rc, doc, _, _ = _cli(tmp_path, GOAL1, "--summary-file", gone, "--override", "the file is elsewhere")
+    assert (rc, doc["decision"]) == (0, "override"), doc
+
+
 def test_a_gate_that_cannot_run_exits_1_never_the_refusal_code(tmp_path):
     """guard-5430: tests and Bodies stage scripts without their siblings. A staged
     gate cannot import, and that crash must not read as a refusal of every close."""
@@ -1228,6 +1325,14 @@ def test_open_claims_ignores_other_goals_quotes_and_superseded_rows(note):
     assert open_claims(note, "g-383-21") == []
 
 
+def test_open_claims_reads_a_row_that_stands_inside_a_superseded_rows_line():
+    """parse_rows keeps the second row standing, so its words are read ()."""
+    note = ("OUTCOME 1: MET — 4 files. OUTCOME 2: MET — 5 files, but this goal remains open.\n\n"
+            "OUTCOME 1 (corrected): MET — 6 files.")
+    assert [(r["n"], r["corrected"]) for r in parse_rows(note)["rows"]] == [(2, False), (1, True)]
+    assert [h["match"] for h in open_claims(note, "g-1-1")] == ["this goal remains open"]
+
+
 def test_a_release_summary_is_history_but_the_same_words_elsewhere_are_not():
     said = "Released after one unit; the goal stays open: outcome 2 is not met."
     rows = "OUTCOME 1: MET \u2014 sha 1a2b3c4d green."
@@ -1272,6 +1377,45 @@ def test_cli_override_lets_an_open_claim_through_and_logs_it(tmp_path):
     assert len(rows) == 1 and json.loads(rows[0])["goal_id"] == "g-383-21"
 
 
+
+# ─── : the note-internal-consistency ADVISORY ──────────────────
+#
+# The audit () measured an `internal` contradiction kind: a closing note
+# that says the outcome is NOT MET / NOT DONE / NOT PROVEN somewhere while a row is
+# headed MET. Over its 817 rows the negation-cue check catches 19.7% of contradicted
+# rows but fires on 23.2% of supported ones, so it is an ADVISORY (a warning), never a
+# refusal. These two tests pin that: it warns on the contradicted shape and stays quiet
+# on the supported shape, and the decision is never block because of it.
+
+G18046 = {"id": "g-378-18046", "verification": {"outcomes": [
+    "A measured value for outcome one", "A measured value for outcome two"]}}
+
+
+def test_neg_cue_advisory_warns_on_an_internal_contradiction_and_never_blocks():
+    # The contradicted shape (#1): a row headed MET while the note says
+    # "NOT DONE" / "NOT PROVEN" elsewhere. The advisory must WARN, and the decision
+    # must still be pass (the advisory never refuses).
+    note = ("OUTCOME 1: MET — measured at core/scripts/gates/closure_evidence.py:700, "
+            "2026-12-12T00:00:00Z -> 2026-12-12T00:01:00Z.\n\n"
+            "OUTCOME 2: MET — 3 rows, 12 tests, path core/scripts/tests/x.py.\n\n"
+            "Residual: outcome 2 remains NOT DONE until the next firing; the claim is "
+            "NOT PROVEN end to end.")
+    r = _eval(note, goal=G18046)
+    assert r["decision"] == "pass", r["problems"]  # advisory never blocks
+    neg = [w for w in r["warnings"] if "also says" in w and "NOT" in w]
+    assert neg, r["warnings"]  # the advisory fired
+    assert any("rb-13318" in w for w in neg)  # names the clause-splitting discipline
+
+
+def test_neg_cue_advisory_is_silent_on_a_clean_supported_note():
+    # The control: the same goal, a note with no negation cue anywhere. No advisory.
+    note = ("OUTCOME 1: MET — measured at core/scripts/gates/closure_evidence.py:700, "
+            "2026-12-12T00:00:00Z -> 2026-12-12T00:01:00Z.\n\n"
+            "OUTCOME 2: MET — 3 rows, 12 tests, path core/scripts/tests/x.py.")
+    r = _eval(note, goal=G18046)
+    assert r["decision"] == "pass"
+    neg = [w for w in r["warnings"] if "also says" in w and "NOT" in w]
+    assert not neg, r["warnings"]  # no advisory on a clean note
 
 
 # ─── quoted values must occur in the files the row cites () ──────

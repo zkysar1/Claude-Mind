@@ -241,6 +241,7 @@ def _all_lines(data: bytes):
 def test_push_lane_unions_registered_store(tmp_path):
     # The sync_file lane exactly: no baseline, multi_machine=False -> the old
     # code blind-pushed the stale tail over the newer S3 head.
+    pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
     be, full, _ = _incident_files(tmp_path)
     stats = {"scanned": 1, "in_sync": 0, "pushed": 0, "would_push": 0,
              "conflicts": 0, "errors": 0, "push_paths": []}
@@ -277,6 +278,7 @@ def test_push_lane_torn_local_self_heals(tmp_path, monkeypatch, capsys):
     # the wedge persisted until a manual pre-filter (the  heal).
     # Now: pre-merge snapshot fires, the union proceeds, the torn line is
     # dropped LOUDLY, and every parseable record from both sides survives.
+    pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
     be, full, local = _incident_files(tmp_path)
     full.write_bytes(local + b'{"ts": "2026-07-15T23:59:59", "gate_id": "to')
     snapshots = []
@@ -321,6 +323,7 @@ def test_push_lane_s3_absent_stays_plain_put(tmp_path):
 
 def test_diverged_lane_merges_registered_store(tmp_path):
     # baseline set, BOTH sides moved -> old behavior: diverged_skipped forever.
+    pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
     be, full, local = _incident_files(tmp_path)
     baseline = _md5(_dump([SHARED]))  # both sides appended since this
     stats = {"scanned": 1, "in_sync": 0, "pushed": 0, "would_push": 0,
@@ -352,6 +355,7 @@ def test_nobaseline_owncloud_lane_merges_registered_store(tmp_path, monkeypatch)
     # No baseline + multi-machine + own-cloud authority: the old deterministic
     # reconcile PULLED S3 wholesale, dropping the locally-authored tail (the
     # cc-02 franken-copy heal path). Registered stores must union instead.
+    pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
     monkeypatch.setattr(_mod, "_snapshot_before_pull", lambda p, **kw: None)
     be, full, _ = _incident_files(tmp_path)
     stats = {"scanned": 1, "in_sync": 0, "pushed": 0, "would_push": 0,
@@ -380,6 +384,7 @@ def test_nobaseline_owncloud_lane_unregistered_still_pulls(tmp_path, monkeypatch
 def test_merge_put_failure_counts_error_not_blind_push(tmp_path):
     # A failed union must NOT fall back to the blind PUT (that would be the
     # clobber this change removes) — count the error, skip, retry next sweep.
+    pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
     be, full, _ = _incident_files(tmp_path)
 
     def _boom(path, content):
@@ -461,6 +466,7 @@ def _capture_snapshot_summaries(monkeypatch):
 def test_merge_lane_snapshot_label_names_the_lane_and_not_a_nobaseline_overwrite(
     tmp_path, monkeypatch, sync_kwargs, expected_lane
 ):
+    pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
     seen = _capture_snapshot_summaries(monkeypatch)
     be, full, _ = _incident_files(tmp_path)
     stats = {"scanned": 1, "in_sync": 0, "pushed": 0, "would_push": 0,

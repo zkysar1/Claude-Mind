@@ -21,9 +21,19 @@ Sources of truth (read live):
 Usage:
   agent-capability-sheet.py [<agent>]        # default: $MIND_AGENT
   agent-capability-sheet.py --list-sources   # print the SoT file list + presence, exit 0
+  agent-capability-sheet.py [<agent>] --workspace
 
 Output: the capability sheet (Markdown) to stdout. Exit 0 on success, 1 if the
 named agent has no self.md, 2 on an unreadable core source.
+
+--workspace (/respond Tier 2, which used to Read the whole self.md for one
+section) prints only the self.md `Primary Workspace` section, whole, then
+`AGENT_WRITE_PATH roots: <r1>; <r2>` from agents/<agent>/local-paths.conf. It
+reads no core source. A readable self.md without the section prints
+"no Primary Workspace section in agents/<agent>/self.md" (a reading of the file,
+not "no workspace"). An unreadable self.md or local-paths.conf prints
+`unknown (<why>)` for that part, names it on stderr and exits 1. Without the
+flag the output is what it was before the flag existed.
 """
 import os
 import re
@@ -221,6 +231,41 @@ def render_provisionable(agent):
     return "\n".join(out) + "\n"
 
 
+def _read_why(rel):
+    """(text, None) or (None, why) for a file under ROOT."""
+    try:
+        with open(os.path.join(ROOT, rel), encoding="utf-8") as fh:
+            return fh.read(), None
+    except Exception as exc:
+        return None, f"{rel} unreadable ({getattr(exc, 'strerror', None) or type(exc).__name__})"
+
+
+def render_workspace(agent):
+    """--workspace: (text, [whys]). The Primary Workspace section, uncapped, then the roots."""
+    whys = []
+    rel = f"agents/{agent}/self.md"
+    text, why = _read_why(rel)
+    if text is None:
+        whys.append(why)
+        out = [f"Primary Workspace: unknown ({why})"]
+    else:
+        work = extract_section(text, r"Primary Workspace")
+        while work and not work[-1].strip():
+            work.pop()
+        out = work or [f"no Primary Workspace section in {rel}"]
+    conf = f"agents/{agent}/local-paths.conf"
+    conf_text, why = _read_why(conf)
+    if conf_text is None:
+        whys.append(why)
+        out.append(f"AGENT_WRITE_PATH roots: unknown ({why})")
+    else:
+        from _path_roots import read_paths_conf  # only --workspace parses the conf
+        value = read_paths_conf(os.path.join(ROOT, conf))["AGENT_WRITE_PATH"] or ""
+        roots = [r.strip() for r in value.split(";") if r.strip()]
+        out.append("AGENT_WRITE_PATH roots: " + ("; ".join(roots) if roots else f"not set in {conf}"))
+    return "\n".join(out) + "\n", whys
+
+
 def build_sheet(agent):
     prov = render_provisionable(agent)
     if prov is None:
@@ -257,6 +302,12 @@ def main(argv):
     if not agent:
         sys.stderr.write("agent-capability-sheet: no agent given and MIND_AGENT unset\n")
         return 1
+    if "--workspace" in argv:
+        text, whys = render_workspace(agent)
+        for why in whys:
+            sys.stderr.write(f"agent-capability-sheet: {why}\n")
+        sys.stdout.write(text)
+        return 1 if whys else 0
     for rel in SOURCES.values():
         if _read(rel) is None:
             sys.stderr.write(f"agent-capability-sheet: core source unreadable: {rel}\n")

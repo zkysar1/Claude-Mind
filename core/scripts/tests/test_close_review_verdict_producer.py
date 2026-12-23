@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -1117,6 +1118,168 @@ def test_an_artifact_naming_its_own_goal_cannot_hide_a_substitution():
     assert fid["self_reference"] == "g-012-90" and "g-012-90" not in fid["invented"]
 
 
+# ─── : the closer's own Body sid is a self-reference, not invented ──
+#
+# Every worker close appends 'Auto-signed: <agent> worker Body <sid8>, hostname
+# <host>' to its outcome note, so the artifact carries the closer's own session
+# id. Under the  predicate it counted as invented, and with one hex
+# citation the source never carried, the two hex kinds balanced into a whole
+# substitution signature and vetoed every approval of a sound close. The live
+# case  (zeta, cc-02, 2026-11-29): missing [20237597, ],
+# invented [bd98eded, ] — none of the four a replaced identity.
+
+# The  source: the two identities the close's own artifact never
+# carries — the Search Console message type (hex) and alert-sweep's
+# address-redaction placeholder (g id) — plus the goal's own id.
+_16192_SOURCE = (
+    "Forwarded email: Search Console message type 20237597 (WNC-20237597) under "
+    "the redaction placeholder g-115-12959. Close g-115-16192 once both are "
+    "handled."
+)
+# The artifact: a different inbox drain id (the one the note names) and the
+# closer's own Auto-signed line — the 8-hex Body id of the worker that closed.
+_16192_ARTIFACT = (
+    "OUTCOME NOTE of g-115-16192: OUTCOME 1: MET — inbox drain g-115-1538 run.\n"
+    "Auto-signed: alpha worker Body bd98eded, hostname cc-15."
+)
+_CLOSER_SID = "bd98eded-f469-42b6-bf1d-5ae1000bf3e8"
+
+
+def test_closer_sid_prefix_in_the_artifact_is_not_invented(tmp_path):
+    """The live case, measured: with the closer's sid supplied, the Auto-signed
+    hex token leaves ``invented`` and the whole-profile signature no longer
+    fires — while the founding fixture (same kind profile, no closer sid) still
+    fires, so the exemption cannot be a general narrowing."""
+    crv = _crv()
+    # Without closer_sids the shipped shape, the brief's measured diff: one hex
+    # missing (20237597) and one g-id missing () against one hex
+    # invented (bd98eded) and one g-id invented () — kinds balanced,
+    # so the signature fires.
+    base = crv.source_fidelity(_16192_SOURCE, _16192_ARTIFACT,
+                               goal_id="g-115-16192")
+    assert sorted(base["missing"]) == ["20237597", "g-115-12959"]
+    assert sorted(base["invented"]) == ["bd98eded", "g-115-1538"]
+    assert base["substitution_signature"] is True
+
+    # With the closer's sid: bd98eded is the closer's own Body id in the note,
+    # recorded under closer_self_reference, out of invented. The profile is then
+    # {hex 1, g 1} missing against {g 1} invented — unbalanced, no signature.
+    fid = crv.source_fidelity(_16192_SOURCE, _16192_ARTIFACT,
+                              goal_id="g-115-16192", closer_sids=[_CLOSER_SID])
+    assert sorted(fid["missing"]) == ["20237597", "g-115-12959"]
+    assert sorted(fid["invented"]) == ["g-115-1538"]
+    assert fid["closer_self_reference"] == ["bd98eded"]
+    assert fid["substitution_signature"] is False
+    # The founding fixture — same kind profile, but the invented hex is NOT a
+    # closer self-reference — still fires. The exemption is per-token.
+    founder = crv.source_fidelity(COACH_SOURCE, " ".join(ARTIFACT_ENTITIES),
+                                  closer_sids=[_CLOSER_SID])
+    assert founder["substitution_signature"] is True
+
+
+def test_closer_sid_exemption_matches_both_directions_and_normalises():
+    """Matching is a plain prefix relation between token and sid in EITHER
+    direction, case- and whitespace-insensitive on the sid side — the same
+    normalisation the diff applies everywhere else."""
+    crv = _crv()
+    # Source carries the hex citation and the g id; the artifact carries the g id
+    # plus the closer's token, so the only invented tokens are hex. (The entity
+    # regex is lowercase-only, so the ARTIFACT token is lower; the normalisation
+    # under test is on the closer_sids side: upper and padded.)
+    src = "cut 20237597 and g-115-1538"
+    fid = crv.source_fidelity(src, "closed g-115-1538 and bd98eded",
+                              closer_sids=["  " + _CLOSER_SID.upper() + "  "])
+    assert fid["closer_self_reference"] == ["bd98eded"]
+    assert fid["invented"] == [] and fid["missing"] == ["20237597"]
+    # A SUFFIX of the sid is not a prefix relationship and stays invented.
+    fid2 = crv.source_fidelity(src, "closed g-115-1538 and 5ae1000bf3e8",
+                               closer_sids=[_CLOSER_SID])
+    assert "5ae1000bf3e8" in fid2["invented"]
+    assert "closer_self_reference" not in fid2
+    # The other direction: the sid arrives abbreviated and the ARTIFACT token
+    # holds it as a prefix (t.startswith(s)). Same identity, exempted.
+    fid3 = crv.source_fidelity(src, "closed g-115-1538 and bd98edab",
+                               closer_sids=["bd98ed"])
+    assert fid3["closer_self_reference"] == ["bd98edab"]
+    assert fid3["invented"] == []
+
+
+# The  raw diff as stored (reviewed 2026-10-16): the artifact named
+# its own goal (self_reference), one sibling goal (), one ledger hex
+# (dc7944efc850…) and the closer's Body id as an 8-hex prefix (c2503cad); the
+# source carried one hex citation (f24f293101) and one goal id ()
+# neither of which is a deliverable, plus the closer's full 40-hex sid — the
+# identity that makes c2503cad the signer's own, not a produced one. The raw
+# diff to the signature is then missing [f24f293101 (hex),  (g)]
+# against invented [c2503cad (hex), dc7944efc850… (hex),  (g)] —
+# kind profiles {hex:1, g:1} against {hex:2, g:1}, unbalanced, so the shipped
+# predicate reads False (and the stored verdict agrees). But c2503cad is a
+# prefix of the closer's own 40-hex Body sid, so the exemption records it under
+# closer_self_reference and the post-exemption invented becomes
+# {dc7944efc850… (hex),  (g)} — exactly the missing profile, which
+# would MANUFACTURE a substitution signature the raw diff never had.
+_10655_SOURCE = (
+    "Precedent: the sibling fix cited commit f24f293101 and goal g-115-8060 for "
+    "the all-peers-unreachable measurement. Goal g-115-4442 also appears. "
+    "guard-1006, guard-1041, guard-4425 and guard-6701 all clear. "
+    "Close g-115-10655."
+)
+_10655_ARTIFACT = (
+    "OUTCOME NOTE of g-115-10655: OUTCOME 1: MET — goal g-115-3329's gap closed; "
+    "guard-1006, guard-1041, guard-4425 and guard-6701 all clear; g-115-4442 "
+    "verified.\n"
+    "Auto-signed: alpha worker Body c2503cad, hostname zc-08. "
+    "Ledger row dc7944efc850561ea57fc55faa9a6979a2239e03 recorded."
+)
+_10655_CLOSER_SID = "c2503cad7f0b4ce6aaddff50b4dce84a"
+
+
+def test_the_closer_sid_exemption_never_manufactures_a_signature():
+    """The residual edge, measured on  (stored 2026-10-16): the
+    closer's own Body sid is exempted per token, and that exemption must never
+    be able to CREATE a substitution signature. The raw diff is kind-unbalanced
+    ({hex:1, g:1} missing vs {hex:2, g:1} invented); removing the signer's own
+    hex token would balance the profiles into a whole signature that never
+    existed. The signature therefore requires the balance to be ROBUST to the
+    self-reference treatment — the kind profile of missing matches BOTH the
+    post-exemption invented AND the raw invented (the signing id counted)."""
+    crv = _crv()
+    # No closer sid: the raw diff, exactly as the shipped predicate reads it.
+    # The source carries no c2503cad-family token, so the 8-hex c2503cad in the
+    # Auto-signed line is invented with no sha partner to resolve it: raw
+    # invented = {c2503cad (hex), dc7944… (hex),  (g)} against raw
+    # missing = {f24f293101 (hex),  (g)} — kind-unbalanced
+    # {hex:2, g:1} vs {hex:1, g:1}, so the shipped predicate reads False (and
+    # the stored verdict agrees).
+    raw = crv.source_fidelity(_10655_SOURCE, _10655_ARTIFACT,
+                              goal_id="g-115-10655")
+    assert sorted(raw["missing"]) == ["f24f293101", "g-115-8060"]
+    assert sorted(raw["invented"]) == ["c2503cad",
+                                       "dc7944efc850561ea57fc55faa9a6979a2239e03",
+                                       "g-115-3329"]
+    assert raw["substitution_signature"] is False
+
+    # With the closer's sid: c2503cad is the closer's own Body id (a prefix of
+    # the 40-hex sid), recorded under closer_self_reference and out of
+    # invented. The post-exemption invented becomes {dc7944… (hex),
+    #  (g)} — exactly the missing profile {hex:1, g:1} — but the
+    # signature still does not fire, because the balance only appears once the
+    # signer's own token is removed (the raw diff was unbalanced).
+    fid = crv.source_fidelity(_10655_SOURCE, _10655_ARTIFACT,
+                              goal_id="g-115-10655",
+                              closer_sids=[_10655_CLOSER_SID])
+    assert fid["closer_self_reference"] == ["c2503cad"]
+    assert sorted(fid["invented"]) == ["dc7944efc850561ea57fc55faa9a6979a2239e03",
+                                       "g-115-3329"]
+    assert fid["substitution_signature"] is False
+
+    # Control (guard-4166): a genuine substitution whose post-exemption profile
+    # balances STILL fires — the robustness check is not a general narrowing.
+    one = crv.source_fidelity("Close g-900-02.", "Closed g-900-09.",
+                              {"g-900-02": "only a citation"})
+    assert one["substitution_signature"] is True
+
+
 # ─── : a REJECT of a sanctioned deferral is told so (guard-7517) ─────
 #
 # guard-7517 sanctions a completed close whose row reads `OUTCOME n: NOT MET —
@@ -1256,3 +1419,28 @@ def test_text_json_refuses_a_shape_it_would_drop_silently(tmp_path, body):
 
     assert proc.returncode == 2 and "--text-json" in proc.stderr
     assert not _verdict_file(tmp_path, "g-9-1").exists()
+
+
+def test_an_included_node_leaves_no_id_fragment_in_the_record(tmp_path):
+    """: an included tree node's front matter carries session,
+    account and run ids. The record keeps none of their pieces, and the diff
+    reads the same as with placeholders in their place."""
+    ids = ("session_id: 1a2b3c4d-5e6f-4a1b-9c8d-0e1f2a3b4c5d\n"
+           "account: 123456789012\nrun: 1797954963016\n")
+    rows = "\n".join(f"- {e}: done" for e in ARTIFACT_ENTITIES)
+    payloads = {}
+    for name, front in (("ids", ids), ("plain", "session_id: X\naccount: X\nrun: X\n")):
+        out = tmp_path / name
+        out.mkdir()
+        art = out / "node.md"
+        art.write_text(f"---\n{front}---\n{rows}\n", encoding="utf-8")
+        r = _run(out, "--goal", "coach", "--reviewer", "peer",
+                 "--source-file", str(_source(tmp_path)),
+                 "--artifact-file", str(art), "--reject", "--write")
+        assert r.returncode == 3, r.stdout + r.stderr
+        payloads[name] = (out / "audit-reports" / "close-reviews"
+                          / "coach.json").read_text(encoding="utf-8")
+    with_ids, control = (json.loads(payloads[n])[-1]["fidelity"]
+                         for n in ("ids", "plain"))
+    assert with_ids == control
+    assert not re.search(r"1a2b3c4d|0e1f2a3b4c5d|\d{10,}", payloads["ids"])

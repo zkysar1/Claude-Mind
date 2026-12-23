@@ -256,6 +256,129 @@ def test_dead_counter_without_the_fix_reads_fresh(tmp_path):
     )
 
 
+# --- exact usage split (measured 2026-12-18) ---------------------------------------
+#
+# A live payload on a 600000-token effective window inside a 1000000-token model
+# window. input_tokens is the uncached remainder (2); the bulk sits in
+# cache_read_input_tokens. The API usage for the same call summed to 330105 tokens:
+# 55.0 percent of 600000 but 33.0 percent of 1000000, so used_percentage (55) is
+# relative to the EFFECTIVE window and used_percentage * context_window_size (550000)
+# overstated usage 1.67x. A second instant read 59 percent against 356800 tokens.
+MEASURED_SPLIT_PAYLOAD = {
+    "context_window": {
+        "used_percentage": 55,
+        "remaining_percentage": 45,
+        "context_window_size": 1000000,
+        "current_usage": {
+            "input_tokens": 2,
+            "output_tokens": 520,
+            "cache_creation_input_tokens": 2674,
+            "cache_read_input_tokens": 327429,
+        },
+    }
+}
+
+
+def _split_payload(used_percentage, cache_read, cache_creation=0, input_tokens=2):
+    return {
+        "context_window": {
+            "used_percentage": used_percentage,
+            "remaining_percentage": 100 - used_percentage,
+            "context_window_size": 1000000,
+            "current_usage": {
+                "input_tokens": input_tokens,
+                "output_tokens": 0,
+                "cache_creation_input_tokens": cache_creation,
+                "cache_read_input_tokens": cache_read,
+            },
+        }
+    }
+
+
+def test_cache_split_reads_the_real_count_not_pct_times_model_window():
+    """The measured defect: 330105 real tokens read as 550000, tight with 0 headroom."""
+    proc = _run(MEASURED_SPLIT_PAYLOAD)
+    assert proc.returncode == 0, proc.stderr
+    used_pct, pct_to_autocompact, zone = _parse_status_line(proc.stdout)
+    assert used_pct == 55
+    # 330105 / 480000 (600000 * 80%) = 68.8, printed 69. The pre-fix reading was 100.
+    assert pct_to_autocompact == 69, (
+        "the split sum is the real count; 55% of the 1M model window is not "
+        f"(got {pct_to_autocompact})"
+    )
+    assert zone == "normal", f"expected normal, got {zone}"
+
+
+def test_cache_split_with_zero_counters_derives_from_the_effective_window():
+    """The split is present but empty: the percentage is the only signal, and it is
+    relative to the effective window (51% of 600000 = 306000, not 510000)."""
+    proc = _run(_split_payload(51, cache_read=0, input_tokens=0))
+    assert proc.returncode == 0, proc.stderr
+    _, pct_to_autocompact, zone = _parse_status_line(proc.stdout)
+    assert pct_to_autocompact == 64, f"306000 / 480000 = 63.75; got {pct_to_autocompact}"
+    assert zone == "normal", f"expected normal, got {zone}"
+
+
+def test_cache_split_still_reaches_tight_near_the_trigger():
+    """Truthful is not blind: 420000 real tokens is 87.5% of the 480000 trigger."""
+    proc = _run(_split_payload(70, cache_read=419000, cache_creation=998))
+    assert proc.returncode == 0, proc.stderr
+    _, pct_to_autocompact, zone = _parse_status_line(proc.stdout)
+    assert pct_to_autocompact >= 87, f"got {pct_to_autocompact}"
+    assert zone == "tight", f"expected tight, got {zone}"
+
+
+def test_cache_split_counts_even_when_the_percentage_is_zero():
+    """The exact sum stands on its own: no percentage to derive from, 306002 real
+    tokens still read 64% of the trigger."""
+    proc = _run(_split_payload(0, cache_read=306000))
+    assert proc.returncode == 0, proc.stderr
+    _, pct_to_autocompact, zone = _parse_status_line(proc.stdout)
+    assert pct_to_autocompact == 64, f"got {pct_to_autocompact}"
+    assert zone == "normal", f"expected normal, got {zone}"
+
+
+def _mutant(tmp_path, needle, replacement):
+    source = SCRIPT.read_text(encoding="utf-8")
+    assert needle in source, (
+        "a line this mutation twin targets moved; update the twin so it keeps testing something"
+    )
+    mutant = tmp_path / "context-budget-status-mutant.py"
+    mutant.write_text(source.replace(needle, replacement), encoding="utf-8")
+    return mutant
+
+
+def test_effective_window_base_without_the_fix_reproduces_the_overstated_reading(tmp_path):
+    """MUTATION TWIN: point the derivation back at the model window and reproduce the
+    reading measured in production (100% of the trigger, zone tight, on 69% real use)."""
+    mutant = _mutant(
+        tmp_path,
+        '            pct_base = _int_env("CLAUDE_CODE_AUTO_COMPACT_WINDOW") or window_size',
+        "            pct_base = window_size  # mutated: pre-fix derivation",
+    )
+    proc = _run(MEASURED_SPLIT_PAYLOAD, script=mutant)
+    assert proc.returncode == 0, proc.stderr
+    _, pct_to_autocompact, zone = _parse_status_line(proc.stdout)
+    assert pct_to_autocompact == 100 and zone == "tight", (
+        f"the mutant must reproduce the measured defect; got {pct_to_autocompact} {zone}"
+    )
+
+
+def test_exact_sum_removed_reads_the_uncached_remainder_only(tmp_path):
+    """MUTATION TWIN: drop the split sum and the 306002 real tokens read as 2."""
+    mutant = _mutant(
+        tmp_path,
+        '        input_tokens = sum(int(usage.get(k) or 0) for k in ("input_tokens",) + cache_keys)',
+        "        input_tokens = input_tokens  # mutated: exact count removed",
+    )
+    proc = _run(_split_payload(0, cache_read=306000), script=mutant)
+    assert proc.returncode == 0, proc.stderr
+    _, pct_to_autocompact, zone = _parse_status_line(proc.stdout)
+    assert pct_to_autocompact == 0 and zone == "fresh", (
+        f"the mutant must read only the uncached remainder; got {pct_to_autocompact} {zone}"
+    )
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-v"]))
 

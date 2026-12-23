@@ -138,7 +138,7 @@ def test_preinit_import_subprocess():
         _paths.WORLD_DIR = None
         import retrieve
         for name in ("TREE_PATH", "RB_PATH", "GUARD_PATH", "SIGS_PATH",
-                     "BELIEFS_PATH", "FRAMEWORK_WORLD_CONVENTIONS_DIR"):
+                     "FRAMEWORK_WORLD_CONVENTIONS_DIR"):
             v = getattr(retrieve, name)
             assert v is None, f"{{name}} should be None pre-init, got {{v!r}}"
         src = list(retrieve._framework_file_sources())

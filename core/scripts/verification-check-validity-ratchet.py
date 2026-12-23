@@ -127,6 +127,8 @@ REQUIRED_FIELDS: dict = {
     "pr_merged": ("repo", "pr"),
     # same hard-required bail-out as pr_merged
     "pr_ready": ("repo", "pr"),
+    # "missing required field: goal_id"
+    "review_verdict": ("goal_id",),
     # "must specify since_goal_last_achieved or after_ref" (repo/min_count default)
     "vcs_commits_since": (frozenset({"since_goal_last_achieved", "after_ref"}),),
 }

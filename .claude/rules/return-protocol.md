@@ -45,30 +45,9 @@ FIRST". Rationale: `core/config/rationale/deadman-switch.md`.
 
 ## Required SKILL.md section
 
-Every skill under `.claude/skills/*/SKILL.md` MUST:
-
-1. Include a `## Return Protocol` section pointing to this file, AND
-2. End its final procedural step with a Bash or Skill tool call — never with a
-   text summary, `Output:` block, or `✶ Insight` paragraph as the last output.
-3. For the orchestrator (`/aspirations`), that final tool call MUST be
-   `Skill(aspirations)` with `args='loop'` once `iteration-close.sh
-   --phase productivity-check` OR `recurring-close.sh` has printed the
-   `═══ ITERATION COMPLETE ═══` imperative. For every other skill, it is Bash.
-
-EXCEPT for the hard-exempt user-only skills that never run inside the aspirations
-loop:
-
-- `start`, `stop`, `open-questions` — user control commands
-- `tree-reader` — portable read-only viewer, not invoked from the loop
-- `verify-learning` — called by user only per its Chaining section
-- `init`, `review`, `security-review` — Claude Code built-in commands (not in
-  this repo but listed here for completeness)
-
-Do NOT rely on `user_invocable` / `user-invocable` front matter as the
-discriminator — it is spelled inconsistently across the repo (underscore on
-forged skills, hyphen on base skills) and is not the field `/verify-learning`
-checks. Hybrid skills (agent-completion-report, backlog-report, priority-review)
-are NOT exempt — they can be invoked mid-loop and so need the section.
+Every SKILL.md needs a `## Return Protocol` section and must end its final step
+on a Bash or Skill call. The full requirement and its exempt list load when a
+skill is edited: `.claude/rules/skill-return-protocol-section.md` (path-scoped).
 
 ## Decision Procedure Before Terminating a Turn
 
@@ -111,9 +90,9 @@ Before the final tool call of any turn, ask:
 ## Verification and enforcement (summary)
 
 `/verify-learning` enforces the `## Return Protocol` section requirement with a
-dynamic grep over every SKILL.md minus the exempt list above (edit the exempt
-list in `.claude/skills/verify-learning/SKILL.md` if a genuinely new user-only
-skill is added). At runtime
+dynamic grep over every SKILL.md minus the exempt list in
+`.claude/rules/skill-return-protocol-section.md` (edit the exempt
+list there if a genuinely new user-only skill is added). At runtime
 `iteration-close.sh` / `recurring-close.sh` print the `═══ ITERATION COMPLETE
 ═══` imperative, and the Stop hook restates the next action at BLOCK time.
 Layered defense against the Explanatory-style collision (rb-629@ayoai-mind, guard-454@ayoai-mind):

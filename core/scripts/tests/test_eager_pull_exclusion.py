@@ -58,9 +58,8 @@ def test_hot_files_are_not_eager_pull_excluded():
 def test_agents_root_is_out_of_scope():
     """agents/<name>/experience-archive.jsonl is per-agent CONTINUITY that a cold
     box needs and experience-read.sh actually opens (largest measured 656 KB, vs
-    changelog-archive.jsonl at 231 MB). pull_bootstrap's prefix guard admits
-    "agents", so without this scoping one future caller would silently un-sync
-    every agent's experience archive."""
+    changelog-archive.jsonl at 231 MB). Without this scoping a future caller that
+    pulls agents/ would silently un-sync every agent's experience archive."""
     for name in ("experience-archive.jsonl", "aspirations-archive.jsonl"):
         assert ocs._is_eager_pull_excluded(name, "agents") is False, name
 
@@ -106,7 +105,7 @@ def test_both_eager_pull_sites_call_the_predicate():
     """Code-review assertion (guard-919: a green fake-backend test is not proof at
     this boundary, so pin the real call sites textually as a second signal)."""
     src = Path(ocs.__file__).read_text(encoding="utf-8")
-    # 1 def + 2 call sites (_materialize_tree cold-start, pull_sweep periodic).
+    # 1 def + 2 call sites (_materialize_tree firmware, pull_sweep).
     assert src.count("_is_eager_pull_excluded(") >= 3
     assert "skipped_eager_excluded" in src
 
@@ -203,7 +202,7 @@ def test_pull_sweep_really_skips_the_archive(tmp_path, monkeypatch):
 
 
 def test_materialize_tree_really_skips_the_archive(tmp_path, monkeypatch):
-    """_materialize_tree call site (cold-start bootstrap)."""
+    """_materialize_tree call site (firmware)."""
     monkeypatch.setenv("STORAGE_BACKEND", "own-cloud")
     seen = _record_pull_one(monkeypatch)
     # Same counter shape pull_sweep builds — _materialize_tree uses bare `+=`

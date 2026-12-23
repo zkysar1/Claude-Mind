@@ -43,6 +43,8 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR.parent))
 sys.path.insert(0, str(SCRIPT_DIR))
 
+import pytest  # noqa: E402
+pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
 import mirror_health  # noqa: E402
 import owncloud_sync as _mod  # noqa: E402
 from owncloud_backend import ConflictError  # noqa: E402

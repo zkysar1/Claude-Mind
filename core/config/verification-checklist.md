@@ -40,10 +40,10 @@ Use this after running a fresh `/start` → `/stop` test cycle. Read the state f
 
 1. `retrieve.sh --category <cat> --depth medium` returns JSON with tree_nodes, reasoning_bank, guardrails, pattern_signatures, experiences, beliefs, experiential_index
 2. `core/config/hypothesis-conventions.md` / `core/config/knowledge-conventions.md` context manifest has `context_quality` sub-section with 4 fields (usefulness, most_valuable_source, least_valuable_source, chain_note)
-3. `review-hypotheses` Step 4.1 initializes `context_quality: pending` on resolved records
+3. `hypothesis-resolve-move.sh` (`review-hypotheses` Step 4.2) initializes `context_quality: pending` on resolved short/long records
 4. `review-hypotheses` Step 4.5 rates context quality after resolution
 5. `reflect-on-outcome` (Hypothesis mode) Step 7.7d finalizes pending context quality ratings
-6. `reflect-on-outcome` (Hypothesis mode) Step 7.7e aggregates quality data into experiential index (runs AFTER 7.7d)
+6. `reflect-on-outcome` (Hypothesis mode) Step 7.7f aggregates quality data into experiential index (runs AFTER 7.7d)
 7. `core/config/evolution-triggers.yaml` has 6th trigger `context_retrieval_ineffectiveness`
 8. `world/evolution-triggers.yaml` has matching initial state entry for trigger #6
 9. `aspirations` Phase 9 comments list trigger #6 with `gap_frequency` + `usefulness_rate` checks
@@ -86,7 +86,7 @@ Use this after running a fresh `/start` → `/stop` test cycle. Read the state f
 7. `core/config/hypothesis-conventions.md` / `core/config/knowledge-conventions.md` / `core/config/conventions/reasoning-guardrails.md` has Utilization Tracking section with full schema (retrieval_count, times_helpful, times_noise, times_active, times_skipped, utilization_score)
 8. `core/config/hypothesis-conventions.md` / `core/config/knowledge-conventions.md` / `core/config/conventions/reasoning-guardrails.md` reasoning bank entry types include `contrastive`
 9. `reflect` Step 2.6 contrasts CONFIRMED/CORRECTED pairs in same category to create contrastive rb entries
-10. `reflect` Step 7.7e Part 2 updates utilization scores based on context_quality and deliberation
+10. `reflect` Step 7.7f Part 2 updates utilization scores based on context_quality and deliberation
 11. **Runtime**: If any rb entries were created, check via `reasoning-bank-read.sh --id <id>` that they have `when_to_use` and `utilization` fields
 
 ---
@@ -100,7 +100,7 @@ Use this after running a fresh `/start` → `/stop` test cycle. Read the state f
 7. `reflect` Step 2.5 has dual_classification modulation logic (defers if not yet computed)
 8. `reflect` Step 7.6c computes `process_quality = confidence if CONFIRMED else (1.0 - confidence)` and `dual_classification` via confidence >= 0.60 threshold
 9. `reflect` Step 7.6c computes `dual_classification` (earned_confirmed/lucky_confirmed/unlucky_corrected/deserved_corrected)
-10. `review-hypotheses` Step 4.1 initializes `process_score` with all null fields including `dual_classification`
+10. `hypothesis-resolve-move.sh` (`review-hypotheses` Step 4.2) writes `dual_classification` and `process_quality` from `reflect-bookkeeping.sh dual-classification`, flat and under `process_score`, on resolved short/long records
 11. **Runtime**: If any hypotheses were resolved and reflected, check resolved records for `process_score` section
 
 ---
@@ -128,11 +128,11 @@ Use this after running a fresh `/start` → `/stop` test cycle. Read the state f
 
 1. `core/config/tree.yaml` has `_tree_entry_node` generic template with `article_count` and `growth_state`
 2. `core/config/tree.yaml` has `decompose_threshold` in config and modifiable sections
-3. `tree/SKILL.md` has DECOMPOSE operation (triggers on monolithic leaves > decompose_threshold lines)
-4. `tree/SKILL.md` has REDISTRIBUTE operation (triggers on interior nodes with body > decompose_threshold — fixes content left behind when SPROUT creates children)
+3. the `/tree maintain` procedure (`core/config/tree-modes/maintain.md`) has DECOMPOSE operation (triggers on monolithic leaves > decompose_threshold lines)
+4. the `/tree maintain` procedure (`core/config/tree-modes/maintain.md`) has REDISTRIBUTE operation (triggers on interior nodes with body > decompose_threshold — fixes content left behind when SPROUT creates children)
 5. `aspirations-consolidate/SKILL.md` step 6 lists all 8 ops: DECOMPOSE, REDISTRIBUTE, DISTILL, SPLIT, SPROUT, MERGE, PRUNE, RETIRE (omitting DISTILL/RETIRE prevents utility-based tree curation)
 6. `tree/SKILL.md` SPLIT computes paths from `_tree.yaml` parent, not hardcoded domain
-7. `tree/SKILL.md` SPLIT has depth guard (`parent.depth + 1 > D_max` → abort)
+7. the `/tree maintain` procedure (`core/config/tree-modes/maintain.md`) SPLIT has depth guard (`parent.depth + 1 > D_max` → abort)
 8. `reflect/SKILL.md` Tree Update Protocol creates child articles at leaf nodes (not append to L2)
 9. `reflect/SKILL.md` Tree Update Protocol propagates recursively up parent chain
 10. `core/config/knowledge-conventions.md` documents interior vs leaf invariant
@@ -140,11 +140,11 @@ Use this after running a fresh `/start` → `/stop` test cycle. Read the state f
 12. **Runtime**: `_tree.yaml` has `article_count` and `growth_state` on all nodes
 13. **Runtime**: L3+ nodes exist (directories created under L2 nodes that were decomposed)
 14. **Runtime**: No hardcoded depth references remain: `grep -r "L2 topic\|L3 subtopic\|parent L1\|L2/L3\|depth: medium (L" .claude/skills/ core/config/` returns 0
-15. **Runtime**: Growth is structural, not line-count (`tree/SKILL.md` step "Check structural growth trigger" retired the `decompose_threshold` line trigger): `tree-read.sh --validate` reports `locality.k_violations.count` 0, or every node it lists carries `growth_state: ready_to_decompose`. A flagged node with K_max or fewer children (`core/config/tree.yaml`) is a stale flag to reset, never a requirement
+15. **Runtime**: Growth is structural, not line-count (the `decompose_threshold` line trigger is retired, and `/tree edit` sets no `growth_state`: `ready_to_decompose` is read by nothing): `tree-read.sh --validate` reports `locality.k_violations.count` 0, or each node it lists has a REGROUP entry in `tree_growth_log` or carries `redistribute` in `maintain_exempt`
 16. **Runtime**: Tree depth stats show L3+ nodes after research sessions (`tree-read.sh --stats` → `by_depth.3` > 0)
 17. **Runtime**: `tree-read.sh --decompose-candidates` returns empty (all leaves under threshold), OR `tree_growth_log` includes DECOMPOSE entries for oversized leaves
 18. **Runtime**: `tree-read.sh --redistribute-candidates` returns empty (all interior bodies under threshold), OR `tree_growth_log` includes REDISTRIBUTE entries for oversized interiors
-19. `tree/SKILL.md` has "Completion Criteria" section with 5 success conditions and 3 failure states (structural enforcement against identify-without-executing)
+19. the `/tree maintain` procedure (`core/config/tree-modes/maintain.md`) has "Completion Criteria" section with 5 success conditions and 3 failure states (structural enforcement against identify-without-executing)
 20. `core/config/tree.yaml` has `max_decompose_per_invocation: 7` in config and modifiable sections
 21. `core/config/tree.yaml` has `max_redistribute_per_invocation: 5` in config and modifiable sections
 
@@ -184,7 +184,6 @@ Use this after running a fresh `/start` → `/stop` test cycle. Read the state f
 26. `core/config/conventions/tree-retrieval.md` documents Batch Update, Propagate, and Find Node APIs with usage examples
 27. All 6 skill files reference `tree-find-node.sh` instead of `Read _tree.yaml` + `find_best_node()` for node lookup
 28. All 4 skill files with propagation loops reference `tree-propagate.sh` instead of manual ancestor walk
-29. `category-suggest.py` imports `build_concept_index` from `tree_match.py` (single source of truth — no duplicate matching logic)
 
 ---
 
@@ -278,7 +277,7 @@ Use this after running a fresh `/start` → `/stop` test cycle. Read the state f
 41. `core/scripts/goal-selector.py` WEIGHTS dict includes `context_coherence: 1.0`
 42. `core/scripts/goal-selector.py` output includes `context_coherence` in breakdown and raw for each goal
 44. `core/scripts/wm.py` TOP_LEVEL_KEYS includes `last_goal_category`; cmd_init and cmd_reset include `last_goal_category: ""`
-45. `aspirations-state-update/SKILL.md` Step 3 writes `last_goal_category` via wm-set.sh
+45. `aspirations-state-update/SKILL.md` Step 3 writes `last_goal_category` via wm-set.sh (ad-hoc callers); on the loop path `iteration-close.sh` `do_state_update` writes it beside `aspiration_touched_last`, skipping "uncategorized"
 46. `core/scripts/precompact-checkpoint.py` saves `last_goal_category` in checkpoint
 47. **Runtime**: With `last_goal_category` set, same-category goals show context_coherence > 0 in breakdown
 48. **Runtime**: Status line output shows `CTX: {pct}% [{zone}]` after each assistant message
@@ -305,7 +304,7 @@ No intermediate snapshot file is used — `/prime` and `retrieve.sh` read source
 5. `aspirations/SKILL.md` Handoff schema includes `knowledge_debts_pending`
 6. `boot/SKILL.md` loads carried debts in Step 0.5
 7. `respond/SKILL.md` has Step 6 user correction encoding
-8. `reflect/SKILL.md` has Step 8.25 post-reflection reconciliation
+8. `core/config/reflect-modes/outcome-hypothesis-2.md` (read by `/reflect-on-outcome --on-hypothesis`) has Step 8.25 post-reflection reconciliation
 9. `replay/SKILL.md` Step 4 (Reconsolidation) has source freshness check (item 5)
 10. `core/config/conventions/infrastructure.md` documents `last_update_trigger` types
 11. **Runtime**: When an aspiration is completed with skipped goals, all "TBD" entries in referenced knowledge tree nodes are resolved (not left as placeholders)
@@ -414,7 +413,7 @@ No intermediate snapshot file is used — `/prime` and `retrieve.sh` read source
 39. `reflect/SKILL.md` Step 7.7f updates experience retrieval_stats
 40. `replay/SKILL.md` updates experience retrieval_stats
 41. `aspirations/SKILL.md` session-end Step 2.6 adjusts encoding weights from utility data
-42. `aspirations/SKILL.md` reconciliation checks `experience-read.sh --most-retrieved` for freshness prioritization
+42. `aspirations-execute/SKILL.md` Phase 4.5 reconciliation runs `high-retrieval-nodes.sh` (which reads `experience-read.sh --most-retrieved`) for freshness prioritization, only when a reconciliation branch fires
 43. `reflect/SKILL.md` curate-memory checks `experience-read.sh --least-retrieved` for curation candidates
 44. **Runtime**: After multiple sessions, experience records show varied retrieval_counts
 45. **Runtime**: High-retrieval + aging tree nodes get priority reconciliation (knowledge_debt: HIGH)
@@ -581,10 +580,10 @@ No intermediate snapshot file is used — `/prime` and `retrieve.sh` read source
 
 ### R8. Decision Validity Checking (world_claim differential expiry)
 42. `core/config/conventions/handoff-working-memory.md` documents `kind` ("strategy"|"world_claim") and `evidence_strength` ("weak"|"moderate"|"strong") fields
-43. `boot/SKILL.md` Step 0.5.3 has world_claim challenge logic: weak expires after 1 session, moderate after 2
+43. `boot/SKILL.md` Step 0.5.3 calls `handoff-resume.sh`, whose `split_decisions` expires a weak world_claim after 1 session and a moderate one after 2 (pinned by `test_handoff_resume.py`)
 44. `aspirations-consolidate/SKILL.md` Step 9 has classification instruction for `kind` and `evidence_strength`
-45. `reflect-maintain/SKILL.md` (Aspirations mode) Step 1 has criterion 1e (orphaned deferral — defer_reason not backed by active decision)
-46. `reflect-maintain/SKILL.md` (Aspirations mode) Step 2 UNBLOCK decision covers orphaned deferrals (clear deferred_until + defer_reason)
+45. `core/config/reflect-maintain-modes/curate-aspirations.md` (the Aspirations mode of `reflect-maintain`) Step 1 has criterion 1e (orphaned deferral — defer_reason not backed by active decision)
+46. `core/config/reflect-maintain-modes/curate-aspirations.md` (the Aspirations mode of `reflect-maintain`) Step 2 UNBLOCK decision covers orphaned deferrals (clear deferred_until + defer_reason)
 47. **Runtime**: Weak world_claim in handoff.yaml expires after 1 session (not 3)
 48. **Runtime**: Boot clears goal deferred_until/defer_reason when invalidating the supporting decision
 49. All `decisions_locked` entries have `kind` field — no entries without it (no fallback, single source of truth)
@@ -738,7 +737,7 @@ _(Domain-specific items live in `world/verification-checklist.md`, seeded from `
 5. Phase 6.5 comment distinguishes execution-time learning from `/reflect`'s hypothesis-resolution learning
 6. Phase 6.5 has forge awareness block: detects recurring manual procedures that should be skills
 7. Phase 6.5 forge awareness registers/increments gaps in `agents/<agent>/skill-gaps.yaml`, checks forge criteria, creates forge goals via `aspirations-add-goal.sh`
-8. Phase 6.5 forge awareness has `gap.status == "forged"` guard (prevents re-forging already-forged skills)
+8. Phase 6.5 forge awareness has `gap.status == "forged"` guard (prevents re-forging already-forged skills; in `core/config/spark-forge-digest.md`, which the skill reads on demand)
 
 ### X2. Batch-Micro Actionable Discoveries
 6. `reflect/SKILL.md` batch-micro has Step 6 (Actionable Work Check) before Step 7 (Return Batch Result)
@@ -996,9 +995,9 @@ Verifies the aspirations and reflect skills were correctly decomposed into orche
 
 ### AI3b. Merged Skill Structure (mode sections present)
 
-27. `reflect-on-outcome/SKILL.md` has exactly 3 `## Mode:` sections (Hypothesis, Execution, Batch Micro)
+27. `reflect-on-outcome/SKILL.md` routes exactly 3 modes (Hypothesis, Execution, Batch Micro) to their files in `core/config/reflect-modes/` (`outcome-hypothesis-1.md` + `outcome-hypothesis-2.md`, `outcome-execution.md`, `outcome-batch-micro.md`)
 28. `reflect-on-self/SKILL.md` has exactly 2 `## Mode:` sections (Extract Patterns, Calibration)
-29. `reflect-maintain/SKILL.md` has exactly 2 `## Mode:` sections (Curate Memory, Curate Aspirations)
+29. `reflect-maintain/SKILL.md` has exactly 2 `## Mode:` sections (Curate Memory, Curate Aspirations), each pointing to its file in `core/config/reflect-maintain-modes/`
 30. Each `## Mode:` section header name matches the router's `Mode:` dispatch name exactly
 
 ### AI4. Settings Deny List
@@ -1089,7 +1088,7 @@ Verifies the improved retrieval pipeline returns relevant nodes via multiple mat
 
 ### AK1. Retrieval Accuracy
 
-3. All goals in `aspirations.jsonl` have non-null `category` fields (set via `category-suggest.sh`)
+3. All goals in `aspirations.jsonl` have a non-null `category` (`uncategorized` when nobody named one)
 4. Multi-category query works: `retrieve.sh --category "<cat1>,<cat2>" --depth shallow` returns nodes from both categories
 
 ### AK2. Output Fields
@@ -1100,9 +1099,9 @@ Verifies the improved retrieval pipeline returns relevant nodes via multiple mat
 
 ### AK3. Category System
 
-8. `category-suggest.sh --text "<domain-specific query>"` returns a relevant tree node key as top match
-9. `goal-selector.py` `_resolve_category` uses goal.category first, falls back to category-suggest subprocess
-10. `create-aspiration/SKILL.md` Step 4b includes `category` field with `category-suggest.sh` determination
+8. No code guesses a goal's category from its text: `mind_api/tests/test_runtime_aspirations_pipeline.py` `test_goal_without_a_category_is_stored_as_uncategorized` passes
+9. `goal-selector.py` `_resolve_category` uses goal.category first, then the first aspiration tag, then `uncategorized`
+10. `create-aspiration/SKILL.md` Step 4b includes a `category` field and names `category-resolve.sh` as the check of the label
 11. `core/config/aspirations.yaml` `_common_fields` includes `category: null` field
 
 ### AK4. Invocation Coverage
@@ -1110,7 +1109,7 @@ Verifies the improved retrieval pipeline returns relevant nodes via multiple mat
 12. `aspirations/SKILL.md` Phase 2.5 metacognitive assessment runs without separate pre-fetch (Phase 4 intelligent retrieval handles all context)
 13. `decompose/SKILL.md` has Step 3.5 calling `retrieve.sh` for goal category before decomposing
 14. `aspirations-spark/SKILL.md` Phase 6.5 checks existing reasoning-bank/guardrails by category before creating new entries
-15. `aspirations-spark/SKILL.md` sq-009 calls `retrieve.sh` + pipeline-read before forming hypotheses
+15. `core/config/spark-handlers/sq-009.md` (the sq-009 handler) calls `retrieve.sh` + pipeline-read before forming hypotheses
 16. `aspirations-evolve/SKILL.md` gap analysis calls `retrieve.sh --category intelligence` (NOT `root` — root has no file/content)
 
 ## AM. Intelligent Retrieval Protocol
@@ -1129,7 +1128,7 @@ Verifies Phase 4 uses LLM-driven retrieval instead of mechanical depth-based ret
 
 6. `aspirations-execute/SKILL.md` Phase 4 reads tree via `load-tree-summary.sh` (Step 1), convention-style cached
 7. `aspirations-execute/SKILL.md` Phase 4 calls `retrieve.sh --supplementary-only` (Step 4)
-8. `aspirations-execute/SKILL.md` Phase 4 increments `retrieval_count` via `tree-update.sh` per node (Step 3)
+8. `execute-protocol-digest.md` Step 4's `execute-retrieve.sh` call bumps `retrieval_count` on Step 3's loaded nodes in one `tree-retrieval-bump.sh` call
 9. `aspirations-execute/SKILL.md` has no references to `retrieval-cache.yaml`, `cache_hit`, or `depth_map`
 10. `aspirations/SKILL.md` Phase 2.25 loads tree summary via `load-tree-summary.sh` for goal selection context (convention-style cached, context for Phase 2.5's rules)
 11. `aspirations/SKILL.md` effort_level values are `full`, `standard`, `skip` only (no `light`)
@@ -1145,7 +1144,7 @@ Verifies Phase 4 uses LLM-driven retrieval instead of mechanical depth-based ret
 ### AM4. Observability
 
 17. `aspirations-execute/SKILL.md` emits `▸ Intelligent retrieval: scanning knowledge tree...` before Step 1
-18. `aspirations-execute/SKILL.md` emits `▸ Tree nodes: {keys} ({N} loaded)` after Step 3 listing loaded node keys
+18. `core/config/execute-protocol-digest.md` emits `▸ Tree nodes: {keys} ({N} loaded)` after Step 3 listing loaded node keys
 19. `aspirations-execute/SKILL.md` emits `▸ Supplementary: {N} reasoning, {N} guardrails, {N} patterns, {N} experiences` after Step 4
 20. `core/config/status-output.md` Context Retrieval section matches the intelligent retrieval output format
 21. **Runtime**: Phase 4 execution produces visible `▸ Intelligent retrieval:` and `▸ Tree nodes:` lines in agent output
@@ -1254,10 +1253,10 @@ Verifies the hybrid skill pattern: user-invocable AND agent-callable. Currently 
 ### AN6. Backlog Report Behavior
 
 26. `/backlog-report` SKILL.md writes to `agents/<agent>/BACKLOG.md` (not repo root)
-27. Phase 1 uses only framework scripts + pending-questions-read.sh (no direct JSONL reads)
-28. Phase 2 step 4: null `lastAchievedAt` treated as infinitely overdue (never-completed recurring goals)
-29. Phase 2 step 5: null/missing `resolves_no_earlier_than` treated as testable (no time gate)
-30. Phase 5 terminal summary includes absolute path to `agents/<agent>/BACKLOG.md`
+27. `core/scripts/backlog-report.py` `gather()` reads only through framework scripts + pending-questions-read.sh (no direct JSONL reads)
+28. `backlog-report.py` `build()`: null `lastAchievedAt` treated as infinitely overdue (never-completed recurring goals)
+29. `backlog-report.py` `build()`: null/missing `resolves_no_earlier_than` treated as testable (no time gate)
+30. The terminal summary `backlog-report.sh` prints includes the absolute path to `agents/<agent>/BACKLOG.md`
 31. `/backlog-report` mutates NO JSONL, NO state files — only writes `agents/<agent>/BACKLOG.md`
 32. `/backlog-report` has NO timer mechanism (unlike `/agent-completion-report` which updates g-001-04)
 
@@ -1347,7 +1346,7 @@ Verifies the `goal-selector.sh blocked` subcommand and `/open-questions` blocked
 
 ### AQ5. Blocker Resolution
 17. Phase 0.5b checks unblocking_goal completion as PRIMARY resolution path
-18. Phase 0.5b still checks: user goal completion, 3-session expiry, infra-health success
+18. Phase 0.5b still checks (`blocker-escalation-due.sh --resolve`): user goal completion, `no_probe_expiry_hours` expiry, infra-health success
 19. known_blockers schema has: type, unblocking_goal, diagnostic_context fields
 
 ### AQ6. Cognitive Primitives (Three Types)
@@ -1361,7 +1360,7 @@ Verifies the `goal-selector.sh blocked` subcommand and `/open-questions` blocked
 
 ### AQ7. Spark + Evolve Integration
 27. Spark question pool has at least one idea-generating spark ("Is there a better way?")
-28. /aspirations-evolve gap analysis checks for accumulated idea goals as aspiration signals
+28. /aspirations-evolve gap analysis checks for accumulated idea goals as aspiration signals (`idea-clusters.sh`)
 29. /respond routes user ideas ("What if...?") to idea goals in relevant aspiration
 
 ### AQ8. /respond Discovery Pipeline
@@ -1394,7 +1393,7 @@ Verifies that cognitive core conventions are demand-loaded via `core/config/conv
 
 1. `core/config/conventions/` directory contains exactly 15 `.md` files
 2. Required files: `aspirations.md`, `pipeline.md`, `experience.md`, `reasoning-guardrails.md`, `pattern-signatures.md`, `spark-questions.md`, `journal.md`, `tree-retrieval.md`, `goal-schemas.md`, `goal-selection.md`, `session-state.md`, `infrastructure.md`, `secrets.md`, `handoff-working-memory.md`, `working-memory.md`
-3. `CLAUDE.md` has "Convention Index" table listing all 15 files with topics
+3. `core/config/convention-index.md` holds the Convention Index table (moved out of CLAUDE.md 2026-12-18; CLAUDE.md keeps a pointer paragraph)
 
 ### AP2. Always-Loaded Files Are Slim
 
@@ -1460,7 +1459,7 @@ Verifies that encoding state is preserved across autocompact cycles and processe
 12. Both hooks have `timeout: 10` (seconds)
 13. Hooks are in settings (session-level), NOT in skill front matter (which is skill-scoped)
 
-### AR3. Aspirations Loop Integration
+### AR3. Aspirations Loop Integration (items 15-20b: core/config/orchestrator-branches/entry-file-dispatches.md)
 14. `aspirations/SKILL.md` has Phase -0.5c between Phase -0.5 and Phase -1.5
 15. Phase -0.5c checks for `agents/<agent>/session/compact-checkpoint.yaml` existence
 16. Phase -0.5c restores encoding queue from checkpoint if working memory queue was lost
@@ -1569,9 +1568,9 @@ persistently and the stop hook allows graceful idle-waiting instead of forced lo
 
 ### ARa3. Aspirations Loop Integration
 14. `aspirations/SKILL.md` has Phase -0.5a between Phase -0.5 and Phase -0.5c
-15. Phase -0.5a checks for `agents/<agent>/session/pending-agents.yaml` existence
-16. Phase -0.5a calls `pending-agents.sh list --json` to enumerate pending agents
-17. Phase -0.5a deregisters agents whose results are available in context
+15. `core/config/orchestrator-branches/entry-file-dispatches.md` § Phase -0.5a checks for `agents/<agent>/session/pending-agents.yaml` existence (moved from `aspirations/SKILL.md`, which keeps a pointer naming the file; LLM-reduction item 463)
+16. `core/config/orchestrator-branches/entry-file-dispatches.md` § Phase -0.5a calls `pending-agents.sh list --json` to enumerate pending agents
+17. `core/config/orchestrator-branches/entry-file-dispatches.md` § Phase -0.5a deregisters agents whose results are available in context
 18. Phase -0.5a calls `has-pending` at end to prune stale and clean up
 19. `aspirations/SKILL.md` post-Phase 9.7 calls `pending-agents.sh deregister-team` after team shutdown
 20. `aspirations-execute/SKILL.md` calls `pending-agents.sh register` BEFORE each `Agent()` dispatch (crash-safe ordering)
@@ -1645,12 +1644,12 @@ Recurring goals that find nothing to do (empty inbox, all healthy) skip expensiv
 28c. Counter increments by 1 every state-update via `iteration-close.sh` → `tree-encoding-drift-gate.sh` (bash single-writer; g-248-75)
 28d. Counter resets to 0 by the gate when threshold crosses, OR by mid-session encoding-queue drain (Phase 11) when an item is encoded
 28e. When counter >= `tree_encoding_drift_threshold` (config; default 3): bash gate sets `force_tree_encoding = "true"` in WM and resets counter (was LLM-residue Phase 8.0.6 — now bash; g-248-75)
-28f. `aspirations-state-update` Step 8 reads `force_tree_encoding` from WM BEFORE the "new insight" gate
+28f. `aspirations-state-update` Step 8 reads `force_tree_encoding` from WM (via `encoding-decision.sh`) BEFORE the "new insight" gate
 28g. When `force_tree_encoding` is true: `force_encoding = true`, flag cleared from WM, "new insight" gate bypassed
 28h. Curator quality gate still runs on forced encodings — garbage is rejected even when force is active
 
 ### AS5b. Investigation Encoding Obligation (aspirations-state-update/SKILL.md)
-28i. `is_investigation_goal` detection: title starts with (Investigate, Research, Audit, Analyze, Diagnose, Trace, Review) OR category in (analysis, diagnosis, research)
+28i. Investigation detection (`encoding-decision.sh`, field `investigation`): title starts with (Investigate, Research, Audit, Analyze, Diagnose, Trace, Review) OR category in (analysis, diagnosis, research)
 28j. Title matching uses word-start (no colon required) — matches both "Audit web app..." and "Investigate: why..."
 28k. Investigation goals with >500 chars output get `force_encoding = true` — bypasses "new insight" gate
 28l. Investigation-aware curator weights: coverage 0.50, specificity 0.30, actionability 0.20 (vs default 0.40/0.35/0.25)
@@ -1701,14 +1700,14 @@ Recurring goals that find nothing to do (empty inbox, all healthy) skip expensiv
 ### AS6e. Spark Question Broadening (spark-questions.yaml)
 30l. sq-009 text includes "user experience, system quality, emergent patterns, and domain outcomes"
 30m. sq-c09 candidate exists with category `experiential_hypothesis`
-30n. `aspirations-spark/SKILL.md` sq-009 handler has Step 0.1 category steering: steers away from saturated categories (3+ hypotheses in same category)
+30n. `core/config/spark-handlers/sq-009.md` (the sq-009 handler) has Step 0.1 category steering: steers away from saturated categories (3+ hypotheses in same category)
 
 ### AS7. Runtime
 31. **Runtime**: After a recurring inbox check with no emails, journal shows `"Routine: Check inbox..."` (not full goal entry)
 32. **Runtime**: After a recurring inbox check that FINDS an email, full experience trace is archived
 33. **Runtime**: After 5 consecutive routine outcomes for a recurring goal, the 6th runs full pipeline (spark, tree, evolution)
 33a. **Runtime**: After 4 consecutive goals without tree update, next state update reads `force_tree_encoding` from WM and bypasses "new insight" gate
-33b. **Runtime**: An "Audit..." goal with >500 chars output produces `is_investigation_goal = true` and forces encoding
+33b. **Runtime**: An "Audit..." goal with >500 chars output produces `investigation: true` from `encoding-decision.sh` and forces encoding
 33c. **Runtime**: When encoding queue reaches 3 items, Phase 11 drains 1 item to tree and resets drift counter
 33d. **Runtime**: Every 3rd routine outcome fires a routine spark that evaluates only hypothesis-generating questions
 33e. **Runtime**: When >80% of session goals are routine (after 6+ goals), ratio anti-drift forces deep pipeline
@@ -1774,8 +1773,8 @@ Verifies that the hook-based context deduplication system prevents redundant fil
 
 ### AT5. Tree Summary Caching
 25. `core/scripts/load-tree-summary.sh` exists — generates `_summary.json` from `_tree.yaml` if stale, outputs path if not tracked
-26. `load-tree-summary.sh` uses temp file + mv pattern (no corrupt cache on `tree-read.sh` failure)
-27. `load-tree-summary.sh` calls `invalidate` after regeneration (clears stale tracker entry so agent re-Reads new content)
+26. `load-tree-summary.sh` never corrupts the cache on `tree-read.sh` failure: the generator runs to completion first, and `_tree_summary.py --out` writes a temp file and renames it in (temp file + mv pattern)
+27. `load-tree-summary.sh` calls `invalidate` after a regeneration that changed the projection (clears stale tracker entry so agent re-Reads new content); an unchanged one (`_tree_summary.py` exit 3) calls `invalidate --keep-if-stamped`, which keeps the entry only while the file is the copy `check-file --stamp` handed this session (item 359)
 28. `load-tree-summary.sh` uses `check-file` (not `check`) to test if `_summary.json` is tracked
 29. `_summary.json` is under `world/knowledge/tree/` — in TRACKED_PREFIXES scope, hooks handle it automatically
 30. `core/config/conventions/tree-retrieval.md` script table includes `load-tree-summary.sh` entry
@@ -1798,8 +1797,8 @@ Verifies that the hook-based context deduplication system prevents redundant fil
 40c. `core/scripts/consolidation-precheck.sh` exists — sources `_platform.sh` BEFORE deriving paths
 40d. `core/scripts/load-consolidation-housekeeping.sh` exists — uses `check-file` (same as execute digest)
 40e. `consolidation-precheck.py` checks: micro_hypotheses, encoding_queue, knowledge_debt, conclusions, violations (recent_violations), unreflected, overflow_queue, lean_ceiling (from handoff.yaml)
-40f. `consolidation-precheck.py` has sync comment: "must match Step 0.1 (CONSOLIDATION TRIAGE GATE)"
-40g. `aspirations-consolidate/SKILL.md` Step 0.1 has sync comment: "duplicated in consolidation-precheck.py"
+40f. `consolidation-precheck.py` docstring says it is Step 0.1 (CONSOLIDATION TRIAGE GATE) and reads the lean ceiling from `consolidation-lean-streak`
+40g. `aspirations-consolidate/SKILL.md` Step 0.1 runs `consolidation-precheck.sh` and takes `consolidation_tier` from its `tier` (one copy of the gate)
 40h. `aspirations/SKILL.md` Session-End Consolidation calls `consolidation-precheck.sh` before routing
 40i. `stop/SKILL.md` Step 4 calls `consolidation-precheck.sh` before routing
 40j. `consolidation-housekeeping.md` handoff schema includes `consolidation_meta.consecutive_lean_sessions`
@@ -1819,7 +1818,7 @@ Verifies that the hook-based context deduplication system prevents redundant fil
 46. **Runtime**: After autocompact, tracker is cleared and all files can be re-read
 47. **Runtime**: `agents/<agent>/session/working-memory.yaml` reads are never tracked (out of scope)
 48. **Runtime**: `load-tree-summary.sh` first call outputs path; second call outputs nothing (cached)
-49. **Runtime**: After `tree-update.sh --set` modifies `_tree.yaml`, `load-tree-summary.sh` regenerates and outputs path
+49. **Runtime**: After `tree-update.sh --set` modifies `_tree.yaml`, `load-tree-summary.sh` regenerates and outputs path when the write changed a projected field (`_tree_summary.py` PROJECTED_FIELDS); after a counter-only `--increment`, or a `--set` of a field it does not project, it outputs nothing and leaves `_summary.json` byte-identical
 
 ---
 
@@ -1909,7 +1908,7 @@ Verifies the agent always runs `goal-selector.sh` before claiming goals are bloc
 2. `aspirations/SKILL.md` conventions list includes `goal-selection`
 3. `aspirations/SKILL.md` Phase 2 ELSE block has assertion comment referencing `core/config/conventions/goal-selection.md`
 4. `core/scripts/postcompact-restore.py` output includes "MANDATORY: Phase 2 requires `goal-selector.sh`"
-5. `CLAUDE.md` Convention Index table includes `goal-selection.md` row
+5. `core/config/convention-index.md` has a `goal-selection.md` row (the table moved out of CLAUDE.md 2026-12-18)
 
 ### AV2. Knowledge & Memory
 
@@ -1971,7 +1970,7 @@ Verifies the Self-anchored alignment check replaces binary boredom, `--plan` fla
 4. `self_priorities` are extracted from `agents/<agent>/self.md` numbered items and `##` headers
 5. `covered_priorities` uses term matching (50% of 3+ char terms) against active aspiration titles, descriptions, and goal titles
 6. `hours_since_novel_goal` uses `firstAchievedAt` for recurring goals with any achievedCount (not just achievedCount==1)
-7. `recurring_ratio` is null when `--ranked-goals` is not provided, otherwise a 0.0–1.0 float
+7. `recurring_ratio` is null when neither `--recurring R/M` nor `--ranked-goals` is provided, otherwise a 0.0–1.0 float
 8. Script outputs raw metrics only — no boolean decisions, no "should plan" field
 
 ### AY2. Config
@@ -2001,9 +2000,9 @@ Verifies the Self-anchored alignment check replaces binary boredom, `--plan` fla
 
 ### AY5. De-Duplication
 
-25. `aspirations-spark/SKILL.md` aspiration-level spark does NOT invoke `/create-aspiration` (removed lines 313-317)
-26. Aspiration-level spark STILL has the 3 reflective questions (lines 305-311)
-27. Replacement text says "handled by Phase 7 archival" — points to the single generation site
+25. The aspiration-level spark (`core/config/spark-aspiration-level.md`, read from `aspirations-spark/SKILL.md`) does NOT invoke `/create-aspiration`
+26. Aspiration-level spark (`core/config/spark-aspiration-level.md`) STILL has the 3 reflective questions
+27. Replacement text in `core/config/spark-aspiration-level.md` says "handled by Phase 7 archival" — points to the single generation site
 28. Aspiration completion triggers ONE `/create-aspiration` call (Phase 7), not two
 
 ### AY6. Evolve Integration
@@ -2110,7 +2109,7 @@ Verifies the cross-platform bash wrapper pattern that prevents Git Bash on Windo
 ### AG1. Infrastructure
 1. `.claude/skills/reflect-maintain/SKILL.md` (Aspirations mode) exists with `user-invocable: false`, `parent-skill: reflect`
 2. `.claude/skills/reflect/SKILL.md` has `--curate-aspirations` mode entry
-3. `.claude/skills/reflect/SKILL.md` `--full-cycle` includes step 1.75 curate-aspirations
+3. `core/config/reflect-modes/full-cycle.md` (`/reflect --full-cycle`) includes step 1.75 curate-aspirations
 
 ### AG2. Candidate Detection
 4. Grooming detects goals with `started` set but `achievedCount == 0` (stuck)
@@ -2143,11 +2142,9 @@ Verifies that Claude Code's built-in auto-memory is disabled. All persistent kno
 1. `.claude/settings.local.json` has `"autoMemoryEnabled": false` — platform-level kill switch
 2. `.claude/settings.local.json` deny array has `"Edit(*/.claude/projects/*/memory/*)"` — permission-level block (an Edit rule covers every file-editing tool; a `Write(...)` twin is dead weight, guard-6856)
 
-### BA2. Rule File
+### BA2. Rule File (retired)
 
-3. `.claude/rules/no-auto-memory.md` exists — instruction-level override
-4. Rule file lists 4 persistence destinations: guardrails (`guardrails-add.sh`), knowledge tree (`/tree add`), reasoning bank (`reasoning-bank-add.sh`), working memory
-5. Rule file explicitly says "NEVER write to the platform auto-memory directory"
+3-5. Retired 2026-12-19 with `.claude/rules/no-auto-memory.md`: BA1's setting and deny rule enforce this mechanically, and `core/config/conventions/learning-routing.md` holds the routing the rule listed.
 
 ### BA3. Respond Skill
 
@@ -2215,7 +2212,7 @@ Verifies the aspirations compact cache reduces repeated context loading from `as
 ### BE3. Skill File Migration
 
 11. 16+ skill files use `load-aspirations-compact.sh` instead of `aspirations-read.sh --active`
-12. `aspirations/SKILL.md` Phase 2.9 calls `aspirations-read.sh --id <asp-id>` after goal selection — provides full detail (description, verification) for Phase 3-5
+12. `aspirations-select/SKILL.md` Phase 2.9 calls `worker_execute.py entry-brief <goal-id>` after goal selection (`aspirations-read.sh --id <asp-id>` for a cross-agent pick) — provides full detail (description, verification) for Phase 3-5
 13. Phase 2.9 comment says "do NOT remove this or execution runs blind"
 14. `boot/SKILL.md` dashboard display (Step 2) KEEPS `aspirations-read.sh --active` (full detail needed)
 15. `backlog-report/SKILL.md` KEEPS `aspirations-read.sh --active` (full detail user report)
@@ -2227,7 +2224,7 @@ Verifies the aspirations compact cache reduces repeated context loading from `as
 18. **Runtime**: `load-aspirations-compact.sh` first call returns path; after Read, second call returns empty (dedup working)
 19. **Runtime**: After `aspirations-update-goal.sh`, next `load-aspirations-compact.sh` regenerates cache (staleness detected)
 20. **Runtime**: After autocompact, compact cache file is re-read (tracker cleared by PreCompact hook)
-21. **Runtime**: Phase 2.9 `--id` call provides goal with `description` and `verification` fields for execution
+21. **Runtime**: Phase 2.9 `entry-brief` call provides goal with `description` and `verification` fields for execution
 21a. **Runtime**: `aspirations-compact.json` stays under Read-tool 256KB cap. bravo g-115-194 found pretty-print `indent=2` inflated the file from 234KB → 335KB via whitespace alone — 30% of the file was structural spaces. Fix g-115-196 (2026-04-24): `core/scripts/aspirations.py` uses `indent=None, separators=(",", ":")`. Guard against regression to indent=2 or looser separators.
    Bash: for agent in alpha bravo; do f="$HOME/../.../$agent/session/aspirations-compact.json"; [ -f "$f" ] && python3 -c "import os,sys; s=os.path.getsize(sys.argv[1]); assert s < 262144, f'{sys.argv[1]}: {s} bytes > 256KB cap'; print(f'OK: {sys.argv[1]} {s} bytes')" "$f" || echo "$f: missing (cache may not yet be populated — re-run load-aspirations-compact.sh)"; done
    Bash: grep -n 'json.dumps(compact' core/scripts/aspirations.py — verify indent=None separators=(",", ":") present; indent=2 is a regression
@@ -2285,7 +2282,7 @@ Verifies the dedicated working memory script layer (`wm-*.sh`) with slot_meta ti
 
 19. `core/config/conventions/working-memory.md` exists with schema, script API, pruning rules
 20. `core/config/conventions/session-state.md` has Working Memory Scripts section with `wm-*.sh` table
-21. `CLAUDE.md` Convention Index has `working-memory.md` entry
+21. `core/config/convention-index.md` has a `working-memory.md` row (the table moved out of CLAUDE.md 2026-12-18)
 22. `CLAUDE.md` Tool Usage section mentions `wm-*.sh` for working memory access
 
 ### WM6. Integration (Existing Scripts)
@@ -2327,13 +2324,13 @@ Verifies the dedicated working memory script layer (`wm-*.sh`) with slot_meta ti
 14. Phase -0.5 initializes `aspirations_touched_this_session = set()`
 15. Phase 7.6 (Maturity Check) adds depth goals when aspiration completes too quickly for scope
 16. Phase 2 ambition check counts small aspirations, logs to evolution-log when >= 3
-17. Phase 8.1 increments `sessions_active` via read-modify-pipe (once per aspiration per session)
+17. Phase 8.1 increments `sessions_active` once per aspiration per session; `iteration-close.sh` `do_state_update` owns the write (g-001-217)
 18. `add` sub-command: sprint → /decompose, project+ → `/create-aspiration from-self --plan`
 
 ### BF4. Evolution & Spark Integration
 19. `aspirations-evolve/SKILL.md` Step 2 merge check: clusters sprint-scope aspirations by category
 20. `aspirations-evolve/SKILL.md` Step 3 passes `default_scope: "project"` for gap analysis
-21. `aspirations-spark/SKILL.md` sq-013 Step 5.5 quality gate for project+ aspirations (fix/dependency exempt)
+21. `core/config/spark-handlers/sq-013.md` (the sq-013 handler) Step 5.5 quality gate for project+ aspirations (fix/dependency exempt)
 
 ### BF5. Runtime
 22. **Runtime**: New aspirations have `scope` field set (default: project)
@@ -2353,17 +2350,17 @@ Verifies the dedicated working memory script layer (`wm-*.sh`) with slot_meta ti
 5. Verification gap signal writes to `wm-append.sh sensory_buffer` with `verification_gap` key
 
 ### BG2. Reflect-Execution Verification Gap Signal
-6. `reflect-on-outcome/SKILL.md` (Execution mode) Step 0.5 header says "Four structural checks" (not Three)
+6. `core/config/reflect-modes/outcome-execution.md` (Execution mode) Step 0.5 header says "Four structural checks" (not Three)
 7. Signal #4 `verification_gap` exists in the notability gate after signal #3
 8. Signal #4 reads sensory_buffer for Phase 5 escalation flags
 9. Signal #4 also fires independently when code edits occur without test execution
 
 ### BG3. Integration Path Spark Question (sq-015)
 10. `spark-questions-read.sh --active` returns sq-015 with status "active"
-11. `aspirations-spark/SKILL.md` has "Integration Path Coverage Spark Handler" section for sq-015
+11. `core/config/spark-handlers/sq-019.md` holds the "Integration Path Coverage Spark Handler" for sq-019, and `aspirations-spark/SKILL.md`'s Question handlers table points to it
 12. sq-015 handler step 1 skips non-code goals immediately
 13. sq-015 handler uses IF/ELIF/ELSE: create investigation goal / create idea goal / no spark
-14. `sparks_generated` increments ONLY when step 3 or 4 creates a goal (not unconditionally)
+14. sq-019 is counted as fired only when step 3 or 4 creates a goal
 
 ### BG4. Goal Template Verification Hints
 15. `core/config/aspirations.yaml` — all templates with `checks: []` have `verification_hint` field
@@ -2392,11 +2389,11 @@ Verifies the dedicated working memory script layer (`wm-*.sh`) with slot_meta ti
 10. `aspirations-execute/SKILL.md` Phase 4.26 has tree node utilization feedback loop (increments `times_helpful` or `times_noise`)
 11. `core/config/execute-protocol-digest.md` Step 3 has effort-gated retrieval (`--active-content` for minimal/standard effort)
 12. `tree/SKILL.md` has `/tree distill <key>` sub-command
-13. `tree/SKILL.md` maintain has operation 1.75 DISTILL (low-utility nodes) and 5.5 RETIRE (never-retrieved nodes)
+13. the `/tree maintain` procedure (`core/config/tree-modes/maintain.md`) has operation 1.75 DISTILL (low-utility nodes) and 5.5 RETIRE (never-retrieved nodes)
 14. `aspirations-consolidate/SKILL.md` Step 6 lists all 8 ops: DECOMPOSE, REDISTRIBUTE, DISTILL, SPLIT, SPROUT, MERGE, PRUNE, RETIRE
 15. `aspirations-state-update/SKILL.md` Step 8 has step 8e Decision Rules extraction
 16. `aspirations-consolidate/SKILL.md` Step 2 has step 2d.5 Decision Rules during encoding
-17. `reflect-maintain/SKILL.md` (Memory mode) has Step 2.5 (Decision Rule auto-promotion to guardrails) and Step 2.6 (tree node utility curation)
+17. `core/config/reflect-maintain-modes/curate-memory.md` (the Memory mode of `reflect-maintain`) has Step 2.5 (Decision Rule auto-promotion to guardrails) and Step 2.6 (tree node utility curation)
 18. `core/config/conventions/decision-rules.md` documents format, when to write, auto-promotion criteria
 19. `world/knowledge/archive/` directory exists for distilled/retired node content
 20. `core/scripts/tree.py` front matter parser uses counter (not toggle) — body `---` separators do not misfire
@@ -2443,11 +2440,11 @@ Verifies the dedicated working memory script layer (`wm-*.sh`) with slot_meta ti
 21. `core/config/meta.yaml` `reflection_strategy` initial state has `reflection_quality_log: []`
 22. `core/config/meta.yaml` `reflection_quality_log` comment says entries are `{reflection_id, downstream_goal, helpful}` (matches what Phase 4.26 writes)
 23. `core/config/meta.yaml` `reflection_strategy` has `reflection_effectiveness_by_type` with execution/hypothesis/spark keys, each with `total`, `effective`, `rate`
-24. `aspirations-spark/SKILL.md` Phase 6.5 reasoning bank creation includes `source_reflection_id` field
-25. `aspirations-spark/SKILL.md` Phase 6.5 guardrail creation includes `source_reflection_id` field
+24. `core/config/spark-lesson-digest.md` § reasoning-bank (aspirations-spark Phase 6.5 reasoning bank creation) includes `source_reflection_id` field
+25. `core/config/spark-lesson-digest.md` § guardrail (aspirations-spark Phase 6.5 guardrail creation) includes `source_reflection_id` field
 26. `aspirations-execute/SKILL.md` Phase 4.26 has reflection quality tracking block that reads `source_reflection_id` from items
 27. `aspirations-execute/SKILL.md` Phase 4.26 reflection quality write uses read → append → `meta-set.sh` pattern (NOT `--append` flag which doesn't exist)
-28. `reflect/SKILL.md` Step 0.3 has reflection quality-driven depth allocation with `total >= 3` guard (prevents penalizing types with no data)
+28. `reflect/SKILL.md` Step 0.3 has reflection quality-driven depth allocation; `reflect-triggers.py` `types_with_data` keeps the `total >= 3` guard (prevents penalizing types with no data)
 29. `reflect/SKILL.md` Step 5.8 consolidation uses `helpful` field (NOT `led_to_improvement`) and derives type from `reflection_id`
 30. `core/config/conventions/meta-strategies.md` integration table includes Step 5.8 and Phase 4.26 rows
 31. **Runtime**: IF any reasoning bank entry was created AND later retrieved as helpful:
@@ -2462,7 +2459,7 @@ Verifies the dedicated working memory script layer (`wm-*.sh`) with slot_meta ti
 36. `aspirations-execute/SKILL.md` Phase 4.25 experience JSON includes `enabled_by: []` and `temporal_credit: 0.0` fields
 37. `aspirations-state-update/SKILL.md` Step 8.9 propagates credit with `gamma = 0.9` discount per temporal distance unit
 38. `aspirations-state-update/SKILL.md` Step 8.9 has minimum credit threshold (`> 0.01`) to avoid noise
-39. `reflect-on-self/SKILL.md` (Patterns mode) Step 3 has "Enabling Strategy Detection" subsection that filters experiences by `temporal_credit > 0.1`
+39. `reflect-on-self/SKILL.md` (Patterns mode) Step 3 has "Enabling Strategy Detection" subsection; its `enabling-experiences.py` filters experiences by `temporal_credit > 0.1`
 40. `reflect-on-self/SKILL.md` (Patterns mode) enabling strategies have `strategy_type: "enabling"` (distinct from direct strategies)
 41. **Runtime**: IF a goal succeeded using retrieved items from a prior goal's execution:
     Check: experience record has `enabled_by` with at least one entry
@@ -2477,11 +2474,11 @@ Verifies the dedicated working memory script layer (`wm-*.sh`) with slot_meta ti
 
 ### Adaptive Reflection Depth (Priority 6)
 45. `core/config/meta.yaml` `reflection_strategy` has `adaptive_depth` with `scale_on_surprise`, `scale_on_chain_length`, `scale_on_importance`, `max_depth_multiplier`
-46. `reflect/SKILL.md` Step 0.3 adaptive depth block has explicit guard: `AND goal context is available` (skipped in `--full-cycle`)
-47. `reflect/SKILL.md` Step 0.3 adaptive depth uses `min()` to cap at `max_depth_multiplier` for each scaling factor
+46. `reflect-triggers.py` reports the adaptive depth multiplier as `no_goal_context` without goal flags (skipped in `--full-cycle`)
+47. `reflect-triggers.py` adaptive depth uses `min()` to cap at `max_depth_multiplier` for each scaling factor
 
 ### Known Design Limitations (verify these are NOT bugs)
-48. `reflection_effectiveness_by_type` only tracks spark reflections (Phase 6.5 tags artifacts). Hypothesis and execution reflection sub-skills do not yet tag their artifacts with `source_reflection_id` — this is a known limitation, not a bug. Step 0.3 guards against this with `total >= 3`.
+48. `reflection_effectiveness_by_type` only tracks spark reflections (Phase 6.5 tags artifacts). Hypothesis and execution reflection sub-skills do not yet tag their artifacts with `source_reflection_id` — this is a known limitation, not a bug. Step 0.3 (via `reflect-triggers.py`) guards against this with `total >= 3`.
 49. Episode chaining only fires on `"failed"` outcomes. Infrastructure failures (`INFRASTRUCTURE_UNAVAILABLE`, `RESOURCE_BLOCKED`) are explicitly excluded — Phase 4.0's blocker protocol handles those.
 50. Episode chaining's runtime max is `context_zone_override[zone]` read live from `context-budget.json` each iteration. `max_episodes_per_goal: 3` in the same config section is currently unread at runtime (retained only as an evolution-modifiable bound at `modifiable.max_episodes_per_goal`).
 
@@ -2518,8 +2515,8 @@ Verifies the dedicated working memory script layer (`wm-*.sh`) with slot_meta ti
 6. `core/config/meta.yaml` improvement instructions first-principles section has "Apply when System 2 is active" guard
 7. `aspirations-execute/SKILL.md` episode chain mini-reflection says "four questions" (not "three")
 8. `aspirations-execute/SKILL.md` question 4 mentions "Strip to ground truth and rebuild approach"
-9. `reflect-on-outcome/SKILL.md` (Hypothesis mode) Step 7 has first-principles escalation gated by `root cause is "model-error" or "overconfidence"`
-10. `reflect-on-outcome/SKILL.md` (Hypothesis mode) first-principles escalation step 4 says "this becomes the guardrail/reasoning bank content"
+9. `core/config/reflect-modes/outcome-hypothesis-2.md` (Hypothesis mode) Step 7 has first-principles escalation gated by `root cause is "model-error" or "overconfidence"`
+10. `core/config/reflect-modes/outcome-hypothesis-2.md` (Hypothesis mode) first-principles escalation step 4 says "this becomes the guardrail/reasoning bank content"
 11. **Runtime**: IF `meta/improvement-instructions.md` exists (agent has booted):
     Check: file retains "First-Principles Analysis" section (not removed by agent evolution)
 12. **Runtime**: IF any hypothesis was reflected with root cause "model-error" or "overconfidence":
@@ -2559,7 +2556,7 @@ Verifies the dedicated working memory script layer (`wm-*.sh`) with slot_meta ti
 23. `core/config/meta.yaml` `initial_state` has `skill_quality_strategy` with `dimension_weights` summing to 1.0
 24. `core/scripts/meta-init.py` `FILE_MAP` has `skill_quality_strategy` entry
 25. `core/scripts/init-meta.sh` creates `meta/skill-quality.yaml` with `{last_updated: null, skills: {}}`
-26. CLAUDE.md Convention Index has `skill-quality.md` entry
+26. `core/config/convention-index.md` has a `skill-quality.md` row (the table moved out of CLAUDE.md 2026-12-18)
 27. `core/config/architecture-reference.md` Core Systems table has `Skill quality` row (moved out of CLAUDE.md by g-353-151)
 
 ### BL3. Skill Quality Integration in Aspirations Loop
@@ -2593,14 +2590,14 @@ Verifies the dedicated working memory script layer (`wm-*.sh`) with slot_meta ti
 45. `core/config/meta.yaml` `initial_state.goal_selection_strategy.weights` has `skill_affinity: 0.4`
 46. Bash: `goal-selector.sh select 2>/dev/null | python3 -c "import sys,json; d=json.load(sys.stdin); print('OK' if not d or 'skill_affinity' in d[0].get('raw',{}) else 'MISSING')"` → verify skill_affinity appears in raw output
 47. `decompose/SKILL.md` has "Skill Inference Refinement (Relation Graph)" section after Skill Inference Table
-48. `decompose/SKILL.md` refinement calls `skill-relations.sh read --composable` and `--similar`
-49. `decompose/SKILL.md` refinement calls `skill-evaluate.sh read --all --summary` for quality comparison
+48. `decompose/SKILL.md` refinement calls `skill-relations.sh read --composable` and `skill-substitute.sh --skill`
+49. `core/scripts/skill-substitute.py` reads `skill-relations.sh read --similar` and `skill-evaluate.sh read --all --summary` for the quality comparison
 
 ### BL7. Co-Invocation Logging
 
 50. `aspirations-execute/SKILL.md` has Phase 4.28 (Skill Co-Invocation Logging) between Phases 4.27 and 4.5
-51. `aspirations-execute/SKILL.md` Phase 4.28 calls `skill-relations.sh co-invoke` with goal and skills args
-52. `aspirations-execute/SKILL.md` Phase 4.28 only logs when 2+ skills were involved
+51. `aspirations-execute/SKILL.md` Phase 4.28 calls `skill-coinvoke-goal.sh` with goal and skill args, and the script calls `skill-relations.sh co-invoke` with goal and skills args
+52. `skill-coinvoke-goal.py` (Phase 4.28) only logs when 2+ skills were involved
 
 ### BL8. Forge-Skill Dedup Enhancement
 
@@ -2668,7 +2665,7 @@ Verifies the dedicated working memory script layer (`wm-*.sh`) with slot_meta ti
 ### BN2. Integration Points
 3. `.claude/skills/aspirations/SKILL.md` has Step B7.1 with "Notify the user" BEFORE `interruptible-sleep.sh` (not after)
 4. `.claude/skills/aspirations/SKILL.md` Phase 5.5 circuit breaker has "Notify the user" AFTER board-post and BEFORE defer
-5. `.claude/skills/aspirations-precheck/SKILL.md` Phase 0.5b.1 has blocker age notification AFTER reprobe loop, BEFORE `wm-set.sh known_blockers`
+5. `.claude/skills/aspirations-precheck/SKILL.md` Phase 0.5b.1: `blocker-escalation-due.sh --resolve` ages blockers for notification AFTER its resolution pass and single `known_blockers` write
 6. All three "Notify the user:" invocations use `category: blocker` (not a different category)
 
 ### BN3. Cooldown Tracking
@@ -2972,7 +2969,7 @@ The four 2026-04-23 ships wire existing orphaned infrastructure into consumers: 
 ### BR6A. Boredom Signal Surfaced on Prime + Precheck
 
 19. **Static**: `grep -q "wm-read.sh loop_state" .claude/skills/prime/SKILL.md` AND `grep -q "routine_streak_global" .claude/skills/prime/SKILL.md` — Phase 2 step 9 reads the counter. Without both greps, /prime has no boredom surface.
-20. **Static**: `grep -q "Phase 0-pre.0b" .claude/skills/aspirations-precheck/SKILL.md` AND `grep -q "⚠ BOREDOM" .claude/skills/aspirations-precheck/SKILL.md` — the pre-selection observability phase is wired with the near-threshold warning (>=6).
+20. **Static**: `grep -q "Phase 0-pre.0b" .claude/skills/aspirations-precheck/SKILL.md` AND `grep -q "boredom-surface.sh" .claude/skills/aspirations-precheck/SKILL.md` AND `grep -q "⚠ BOREDOM" core/scripts/boredom-surface.py` — the pre-selection observability phase is wired, and the script that computes its line carries the near-threshold warning (`routine_streak_global=4`). The line used to be computed in the skill's prose; `core/scripts/tests/test_boredom_surface.py` pins it.
 
 ### BR6B. Insights Surfaced on Prime, Drained by Felt-Sense
 
@@ -3178,7 +3175,7 @@ same anchoring trap check 50 describes).
 
 52. **Static**: `grep -qE '^[[:space:]]+Iterate parsed\.blocked_goals\. Group by the external_id CLASS PREFIX' .claude/skills/aspirations-all-blocked/SKILL.md && ! grep -vE '^[[:space:]]*#' .claude/skills/aspirations-all-blocked/SKILL.md | grep -qE 'Group by blocker_ref\.external_id'` — B6.7 Target 1 must group by the external_id CLASS PREFIX and must NOT carry the full-external_id form on any non-comment line. Both halves run and verified green 2026-08-04 (bravo, uname -r 6.8.0-136-generic); the positive pattern occurs exactly once in the file, on the executable line. MUTATION-PROVEN the same day against a temp copy, three cases: rewriting the key to `blocker_ref.type` turns it red; appending the old full-external_id form on an executable line turns it red independently; appending that same form inside a `#` comment leaves it GREEN — the third case is the one worth running, because it proves the comment filter works rather than asserting it, and this file's own prose documents the defect it must not match. Verified by g-115-4923.
 
-53. **Static**: `grep -qE '^[[:space:]]*Bash: bash core/scripts/fresh-eyes-series-n\.sh$' .claude/skills/fresh-eyes-review/SKILL.md && grep -qE 'sort -n \| tail -1' core/scripts/fresh-eyes-series-n.sh && grep -qE 'directive-lane-series-' core/scripts/fresh-eyes-series-n.sh && ! grep -vE '^[[:space:]]*#' .claude/skills/fresh-eyes-review/SKILL.md | grep -qE "sed -n '1,140p'|match\(" && ! grep -qE '\$[0-9]|\$@|\$\*' .claude/skills/fresh-eyes-review/SKILL.md` — fresh-eyes-review Phase 2.0(a) must CALL the series-index probe script (`core/scripts/fresh-eyes-series-n.sh`), the script must derive N as the MAX over the shard's own indices (order-independent), and the SKILL.md must NOT carry the old positional top-entry read or an inline awk `match(` on any non-comment line, nor ANY positional parameter (`$0`-`$9`, `$@`, `$*`) anywhere, because a skill body is rewritten with the invocation arguments before it is read (g-115-10980, guard-5508).
+53. **Static**: `grep -qE '^[[:space:]]*Bash: bash core/scripts/fresh-eyes-series-n\.sh( --prior)?$' .claude/skills/fresh-eyes-review/SKILL.md && grep -qE 'sort -n \| tail -1' core/scripts/fresh-eyes-series-n.sh && grep -qE 'directive-lane-series-' core/scripts/fresh-eyes-series-n.sh && ! grep -vE '^[[:space:]]*#' .claude/skills/fresh-eyes-review/SKILL.md | grep -qE "sed -n '1,140p'|match\(" && ! grep -qE '\$[0-9]|\$@|\$\*' .claude/skills/fresh-eyes-review/SKILL.md` — fresh-eyes-review Phase 2.0(a) must CALL the series-index probe script (`core/scripts/fresh-eyes-series-n.sh`, bare or with `--prior`, which adds the prior point from the same read: LLM-reduction item 395), the script must derive N as the MAX over the shard's own indices (order-independent), and the SKILL.md must NOT carry the old positional top-entry read or an inline awk `match(` on any non-comment line, nor ANY positional parameter (`$0`-`$9`, `$@`, `$*`) anywhere, because a skill body is rewritten with the invocation arguments before it is read (g-115-10980, guard-5508).
 
 **Updated 2026-10-03 (g-115-10980).** The probe moved out of the SKILL.md into `core/scripts/fresh-eyes-series-n.sh`, because the harness rewrites a positional parameter in a skill body with the invocation arguments: under `--cadence` the inline awk read `match(--cadence, ...)`, which is valid awk, exits 0 and prints nothing, so the table-row branch vanished and a table-only shard read 34 against a true 202. The paragraphs below were measured on the INLINE form and are kept as history; the contract they defend (an order-independent MAX, never a positional top-entry read) is unchanged. The check now pins the call, the script's MAX pipeline and shard path, the absence of an inline `match(` or the old head read on any executable line, and the absence of ANY positional parameter in the file (comments included, since injection does not read comments). MUTATION-PROVEN the same day against temp copies, each `&&` conjunct also run alone to attribute the failure: the live files are GREEN on all five; deleting the call fails conjunct 1 only; `sort -n | tail -1` turned into `head -1` fails conjunct 2 only; a positional token inside a `#` comment fails conjunct 5 only; an inline `match(` on an executable line and the old `sed -n '1,140p'` read both fail conjunct 4 only; removing the shard path from the script fails conjunct 3 only; and `match(` appended inside a `#` comment leaves the check GREEN, which is the case worth running because it proves the comment filter works rather than asserting it. The first run of this proof returned rc=127 on every case, including the GREEN control, from a relative path the harness no longer resolved after `cd` — the control is what exposed it.
 

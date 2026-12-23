@@ -76,6 +76,14 @@ MUST_STILL_WORK = [
     ("bench-call-shape", ["--goal-status", "pending", "--title-contains", "encoding"], 0),
 ]
 WORK_IDS = [c[0] for c in MUST_STILL_WORK]
+# : every case but the two --help ones queries the live store through the
+# daemon. The scoped CI clone runs none (RT_NO_AUTOSPAWN=1), so CI deselects those;
+# the --help cases need no daemon and keep running there.
+WORK_CASES = [
+    case if case[0].startswith("help-")
+    else pytest.param(*case, marks=pytest.mark.daemon_integration)
+    for case in MUST_STILL_WORK
+]
 
 
 def _run(*argv):
@@ -170,7 +178,7 @@ def test_refusal_enumerates_accepted_flags(name, argv):
     )
 
 
-@pytest.mark.parametrize("name,argv,want_rc", MUST_STILL_WORK, ids=WORK_IDS)
+@pytest.mark.parametrize("name,argv,want_rc", WORK_CASES, ids=WORK_IDS)
 def test_non_refused_paths_still_work(name, argv, want_rc):
     """guard-2680: enumerate the arm's blast radius and pin what must still work."""
     r = _run(*argv)
@@ -181,6 +189,7 @@ def test_non_refused_paths_still_work(name, argv, want_rc):
     )
 
 
+@pytest.mark.daemon_integration  # : the base query (--goal-status completed) goes through the daemon; the scoped CI clone runs no daemon (RT_NO_AUTOSPAWN=1), and the marker is the goal's named remedy — CI deselects it, a configured box runs it.
 def test_goal_field_narrows_rather_than_empties():
     """'s PREMISE, pinned as FALSE.
 

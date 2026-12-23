@@ -179,9 +179,9 @@ def test_execute_skill_reads_checkpoint_through_wrapper():
     """CLAIM and EXECUTE are both WORKER_PHASES.
 
     A hardcoded agents/<a>/session/ read here would miss the body-keyed file
-    the claim just wrote, and the surrounding `|| echo ""` fallback renders
-    that miss as "not a cross-agent execution" — so the goal would be written
-    back to the wrong queue, silently. Pin the wrapper call.
+    the claim just wrote and read that miss as "not a cross-agent execution",
+    so the goal would be written back to the wrong queue, silently. Pin the
+    wrapper call.
     """
     skill = CORE_SCRIPTS.parent.parent / ".claude" / "skills" / "aspirations-execute" / "SKILL.md"
     src = skill.read_text(encoding="utf-8")

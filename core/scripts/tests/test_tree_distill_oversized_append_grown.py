@@ -477,7 +477,8 @@ class TestReadCapArmRouting(unittest.TestCase):
     MEASURED_MAX_CHARS_PER_TOKEN = 2.61
 
     def _skill_src(self):
-        skill = CORE_SCRIPTS.parent.parent / ".claude" / "skills" / "tree" / "SKILL.md"
+        # /tree maintain (DISTILL step 2.a0) lives in its own mode file since LLM-reduction item 68.
+        skill = CORE_SCRIPTS.parent.parent / "core" / "config" / "tree-modes" / "maintain.md"
         return skill.read_text(encoding="utf-8")
 
     def test_split_gate_threshold_stays_derived_from_chars_per_token(self):

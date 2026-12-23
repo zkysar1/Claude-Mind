@@ -34,16 +34,16 @@ and creates `session/`. It NEVER writes `agent-state`/`agent-mode` (those stay
   case. (The earlier reader-first default for bare transplant-resume was removed
   2026-06-04: it forced a two-step `/start` dance — first call landed reader,
   a second was needed to actually run — which the user found annoying. The
-  dual-runner risk it guarded against is covered by the ownership warning below
-  plus the own-cloud write lock.)
+  dual-runner risk it guarded against is covered by the runner claim (a live
+  runner elsewhere makes this box a worker) plus the own-cloud write lock.)
 
-  IF the resume mode is `autonomous`, FIRST print this ownership warning, then
-  proceed:
-  "⚠ One machine per agent: starting `<agent-name>`'s autonomous loop here. If
-  `<agent-name>` is still RUNNING on its origin machine, `/stop` it there NOW —
-  two runners of the SAME agent on one own-cloud world claim and release each
-  other's goals (the DDB lock prevents file corruption, not this semantic
-  collision). Also confirm `.env.local` is configured for own-cloud (the one
+  IF the resume mode is `autonomous`, FIRST print this notice, then proceed:
+  "Starting `<agent-name>`'s autonomous loop here. If `<agent-name>` is already
+  running on another machine that shares this own-cloud world, this box joins it
+  as a second body (a worker) that picks its own work: nothing needs stopping
+  there. To move the agent here instead, `/stop` it on that machine first. For a
+  seat you drive by hand, with no loop, use `/start <agent-name> --mode
+  assistant`. Also confirm `.env.local` is configured for own-cloud (the one
   manual step — secrets never travel in git)."
 
   **Prerequisites check (ALL resume modes — transplant gap fix, g-115-1334).**

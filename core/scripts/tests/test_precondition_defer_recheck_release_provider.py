@@ -360,6 +360,18 @@ def test_a_keep_verdict_is_reported_and_writes_nothing(monkeypatch, capsys, tmp_
     assert [d["action"] for d in result["details"] if d["goal_id"] == "g-9-1" and d["action"].startswith("release")] == ["release_keep"]
 
 
+def test_run_summary_carries_the_lane_wall_s(monkeypatch, capsys, tmp_path):
+    """: the defer-recheck lane's wall on its own run_summary row.
+    The ring reader in iteration-open reads cleared from this row; wall_s makes
+    the lane's wall a read too, never a re-derivation. Monotonic-rounded, >= 0."""
+    result, daemon, rows, _ = run(monkeypatch, capsys, tmp_path, [goal()], [], stub=None)
+    summary = [r for r in rows if r["type"] == "run_summary"][0]
+    assert "wall_s" in summary, "the run_summary row must carry the lane wall"
+    wall = summary["wall_s"]
+    assert isinstance(wall, (int, float)) and wall >= 0, \
+        "wall_s is a monotonic-rounded elapsed seconds, never null/negative"
+
+
 def test_the_result_names_every_release_key_the_battery_and_readers_rely_on(monkeypatch, capsys, tmp_path):
     result, _, _, _ = run(monkeypatch, capsys, tmp_path, [goal()], [], stub=None)
     assert set(result["release_provider"]) == {"status", "error", "would_clear", "cleared", "would_note", "noted", "kept", "failed", "refused"}

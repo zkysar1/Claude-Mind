@@ -9,6 +9,20 @@ The imperative of each block stays in the skill, beside a one-line pointer to it
 
 ## 0-pre.0d REGISTERED
 
+Skill: ## Phase 0-pre.0d: Sentinel Battery (g-115-2303 — ONE call replaces th, lines 281-289 at 4d80e56841.
+
+```text
+The force-gate/pending sentinel gates below (Phases 0-pre..0-pre6) are
+enumerated by ONE script call. The script owns the slot list
+(`core/scripts/_sentinel_registry.py` — shared with `stale-sentinel-canary.py`,
+single source of truth), so a REGISTERED phase can never silently fall out of the
+protocol: post-autocompact, "run the battery" is the only line that must survive
+summarization; the output re-derives the full battery. (Origin g-115-2302: a
+reconstructed protocol carried 3 of 6 phases and a set sentinel sat unread for
+3 iterations.) Adding a new sentinel gate = one registry entry + its consumer
+phase section below.
+```
+
 Skill: ## Phase 0-pre.0d: Sentinel Battery (g-115-2303 — ONE call replaces th, lines 401-414 at dcfa8896f6.
 
 ```text
@@ -136,6 +150,19 @@ iterations" Investigate. Stamp FIRST for interrupt safety (mirrors Phase
 0-pre / Phase 0-pre3).
 ```
 
+## 0.5b pre-probe retrieval
+
+Skill: ## Phase 0.5b: Blocker Resolution Check, lines 638-643 at 8785d295f5.
+
+```text
+Pre-probe retrieval (G5 / R7): load prior probe-attempt RB before
+firing the canonical companion script. Without this, repeated
+blocker re-probes use the same synthetic shape session after session
+and miss the canonical-probe lesson encoded in rb-246 / guard-147.
+Per .claude/rules/retrieve-before-deciding.md decision point 4
+("re-probing a blocker") and .claude/rules/probe-with-canonical-code-path.md.
+```
+
 ## 0.5b.0.5 no precondition
 
 Skill: ## Phase 0.5b: Blocker Resolution Check, lines 1193-1203 at dcfa8896f6.
@@ -152,6 +179,41 @@ the script never ran, so widening what it can SEE would have shipped inert
 The script now enumerates both populations itself and is cheap + safe when both
 are empty (it exits reporting total_blockers: 0), so the precondition belongs
 inside the script, not here. Meter tier `medium` still gates it under pressure.
+```
+
+## 0.5b.1 legacy blocker shape
+
+Skill: ## Phase 0.5b: Blocker Resolution Check (0.5b.1), lines 700-713 at 8785d295f5.
+
+```text
+LEGACY-SHAPE TOLERANCE (g-115-3348). The documented schema
+(handoff-working-memory.md) names these `blocker_id` and
+`detected_at`, and both writers now emit them. But blockers
+created BEFORE that fix are live in working memory carrying
+create-blocker.py's `id`/`created_at` instead. Normalize ONCE
+here so every read below keys on one name -- previously
+blocker.detected_at was absent for those, so age_hours was
+undefined and this entire escalation could never fire, while
+blocker.blocker_id was None so the cooldown lookup could never
+match the real id string /notify-user Step 3 writes.
+Do NOT "fix" this by flipping the reads to id/created_at:
+infra-health.py streak blockers correctly use blocker_id and
+would break. Bounded migration shim -- removable once fleet
+blockers have cycled.
+```
+
+## 0.5b.1 re-send cooldown
+
+Skill: ## Phase 0.5b: Blocker Resolution Check (0.5b.1), lines 718-724 at 8785d295f5.
+
+```text
+Re-send cooldown uses re_escalation_hours (default 24), NOT blocker_age_hours
+(first-fire age only). Before g-115-2400 blocker_age_hours served both roles,
+so the protocol letter demanded a repeat email every 2h (effective 1h with the
+meta override) for a standing human-gated blocker — a cadence no session obeyed,
+producing the silent-skip-judgment pattern instead. Coverage entries appended by
+/notify-user Step 3 (any outbound notification naming the blocker_id, e.g. a
+completion-report digest) count as escalations here — newest sent_at wins.
 ```
 
 ## 0.5b.1c why it exists
@@ -294,6 +356,86 @@ summarization; the battery's output re-derives the full cadence set from
 out of the protocol.
 ```
 
+Skill: ## Phase 0.5e: Skill-Invocation Cadence Battery (g-115-2984, fix for g, lines 632-634 at e411424f65.
+
+```text
+The battery's output
+re-derives the full cadence set from `core/scripts/_cadence_registry.py` (SSOT)
+so a cadence can never silently fall out of the protocol;
+```
+
+Note added at move time (LLM-reduction item 440): the skill keeps the first sentence, which lists the seven cadences and is pinned by test_cadence_registry_dispatch.py, and the post-autocompact line.
+
+## 0.5e battery scope
+
+Skill: ## Phase 0.5e: Skill-Invocation Cadence Battery (g-115-2984, fix for g, lines 639-643 at e411424f65.
+
+```text
+l1-skew self-acts (posts findings to
+the board inside its own script, so it cannot starve via the skill-skip mode);
+health-regression has a multi-step verify/verdict/revert flow that does not fit
+the uniform "gate → exit 0 → invoke one skill" shape. Both sit outside the
+skill-invocation-skip starvation class this fix targets.
+```
+
+Skill: ## Phase 0.5e: Skill-Invocation Cadence Battery (g-115-2984, fix for g, lines 645-652 at e411424f65.
+
+```text
+This paragraph
+read "health-regression is DORMANT (collect-only)" until 2026-07-30; that premise
+expired on 2026-07-14 when `health_regression.mode` advanced to `full` under
+explicit user authorization (verified: `health-regression-check.sh --json` returns
+`"mode": "full", "calibrated": true`). The exclusion never rested on dormancy —
+it rests on the multi-step SHAPE above, which is unchanged and still true. The
+trap is that a reader who notices the subsystem is live may read the stale reason
+as lapsed and add it to the battery, where its three-call flow does not fit.
+```
+
+Note added at move time (LLM-reduction item 440): the skill keeps the scope sentence ("are NOT in the battery — they keep their own phases below") and the bold "Do NOT re-derive health-regression's exclusion from its mode." that opened the second paragraph, so "This paragraph" above is that one, and "the multi-step SHAPE above" is health-regression's flow in the first block. The verify-learning check health-regression-mode-vs-prose reads this file for its unretracted-DORMANT scan.
+
+## 0.5e dispatch notes
+
+Skill: ## Phase 0.5e: Skill-Invocation Cadence Battery (g-115-2984, fix for g, lines 662-666 at e411424f65. Comment on the SKIP condition.
+
+```text
+It read
+"all 6" here until 2026-08-02 (g-115-4691 added a 7th) — a hardcoded count
+in the SKIP condition silently stops matching the moment the registry
+grows, which is guard-1715 (an enumerator's all-clear is bounded by the
+population IT declares, not the one the reader remembers).
+```
+
+Skill: ## Phase 0.5e: Skill-Invocation Cadence Battery (g-115-2984, fix for g, lines 686-693 at e411424f65. Comment on the strategic-scan row.
+
+```text
+whichever fires first
+stamps it (Phase S5, the single writer per guard-155)
+and the other sees a fresh stamp and no-ops. Same
+pairing evolution uses with Phase 8.8.
+Phase 1.5
+keeps goal_cadence + recurring_settling, which can
+only fire SOONER — so the 4h bound enforced here is
+what makes starvation structurally impossible.
+```
+
+Skill: ## Phase 0.5e: Skill-Invocation Cadence Battery (g-115-2984, fix for g, lines 696-699 at e411424f65. Comment on the evolution row.
+
+```text
+its MANDATORY final write stamps last_evolution_at_time +
+bumps evolutions_this_session (loop-state-bump-counters
+--evolution-fired), keeping it idempotent with Phase 8.8
+and respecting global.max_evolutions_per_session
+```
+
+Skill: ## Phase 0.5e: Skill-Invocation Cadence Battery (g-115-2984, fix for g, lines 704-705 at e411424f65. Comment on the curriculum row.
+
+```text
+Moved there by LLM-reduction item 70, since only a
+curriculum FIRE needs them.
+```
+
+Note added at move time (LLM-reduction item 440): these were comments in the dispatch block, so the comment markers are removed, and the line above each block names the row it annotated. In the strategic-scan block the stamp is last_strategic_scan; in the curriculum block "there" is core/config/precheck-modes/curriculum-dispatch.md and "them" is the curriculum-cadence.sh call and its /curriculum-gates routing. The skill keeps, for the count, that `<N>` is the registered count and is read, never carried; for strategic-scan, the idempotence with orchestrator Phase 1.5 via last_strategic_scan and that the gate is the TIME trigger only. The evolution comment moved whole, because the per-cadence ritual list under the dispatch block already says evolution is idempotent with 8.8 via the shared `last_evolution_at_time` stamp.
+
 ## 0.5e cadence rituals
 
 Skill: ## Phase 0.5e: Skill-Invocation Cadence Battery (g-115-2984, fix for g, lines 1829-1846 at dcfa8896f6.
@@ -342,5 +484,5 @@ still lands here (crashed Bodies, pre-fix backlog, Phase 3.7 STRANDED holds).
 ## Cross-references
 
 - `.claude/skills/aspirations-precheck/SKILL.md` — the skill these blocks were moved from.
-- `core/config/aspirations-precheck-digest.md` — the deferrable phase bodies (`load-precheck-digest.sh`).
+- `core/config/aspirations-precheck-digest.md`, `-2.md` and `-3.md` — the phase bodies, in three parts that each fit one Read (`load-precheck-digest.sh <N>`).
 - `core/config/rationale/precheck-gates.md`, `core/config/rationale/always-run-battery.md`, `core/config/rationale/owed-close-sentinel.md` — sibling rationale for the gates and batteries above.

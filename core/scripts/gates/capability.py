@@ -1602,6 +1602,38 @@ def _trust_attestation_governs(tok: str, text: str) -> bool:
     return False
 
 
+# g-115-16446: goal-record field names that must NOT qualify as capability
+# identifiers. The compound-token branch below ("-" or "_" qualifies) was
+# written for infra identifiers (backend-cat, s3, zeta_deploy) but goal-record
+# field names are snake_case and ride the same branch. A defer_reason naming
+# progress_note (a goal-record field) false-matched the CloudFormation READS
+# row — whose prose merely mentions progress_note — forcing --force-defer on an
+# honest defer. Reproduction: capability-gate.py --failure-reason "precondition_
+# unmet: the stored wait is recorded in progress_note and clears on a reply"
+# returned would_block=true on sole keyword progress_note.
+#
+# EXCLUSION RULE: a member is a goal-record field name from the goal schema
+# (_goal_fields.py), NOT a capability identifier. Add a member only when a
+# measured FP shows the field name false-matching a capability row. Recall is
+# preserved: (1) these tokens still count inside multi-token overlaps (the
+# >=2-hit path never reaches this predicate), and (2) no capability-routing.md
+# grant-row identifier cell is a snake_case field name — grant rows use
+# descriptive names (Bridge server, CloudFormation READS) or hyphenated
+# script names, never field-name-shaped identifiers. The guard-958
+# adversarial control still fires via the identifier-parts branch (its token
+# has no underscore, so it never reaches this exclusion).
+_GOAL_RECORD_FIELD_NAMES = frozenset({
+    "progress_note", "outcome_note", "outcome_notes", "defer_reason",
+    "release_negatives", "origin_signal", "deferred_until",
+    "deferred_outcomes", "blocker_ref", "verification_notes",
+    "executed_by_sid", "claimed_by_sid", "goal_source", "work_class",
+    "discovery_type", "executable_by_role", "completed_by_role",
+    "skip_reason", "skip_justification", "skip_kind",
+    "key_finding", "evidence_note", "coordination_note",
+    "execution_note", "verify_verdict", "verify_summary",
+})
+
+
 def _single_token_qualifies(tok: str, entry: dict, text: str = "") -> bool:
     """g-248-105: is a SOLE shared token discriminative enough to match?
 
@@ -1618,7 +1650,14 @@ def _single_token_qualifies(tok: str, entry: dict, text: str = "") -> bool:
     hardcoded-list-under-coverage FPs this closes (each forced an --override
     3x in one session). NOT more stopwords by design: extraction is
     untouched, so these tokens still count inside multi-token overlaps —
-    zero recall loss for any 2+-token match."""
+    zero recall loss for any 2+-token match.
+
+    g-115-16446: goal-record field names (progress_note, outcome_note, and
+    the like) are EXCLUDED from the compound-token branch. They are snake_case
+    schema identifiers, not capability names; a defer_reason citing a field
+    name must not force --force-defer. See _GOAL_RECORD_FIELD_NAMES above."""
+    if tok in _GOAL_RECORD_FIELD_NAMES:
+        return False
     if "-" in tok or "_" in tok or any(c.isdigit() for c in tok):
         return True
     if tok in _IMPERATIVE_VERBS:

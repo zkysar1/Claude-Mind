@@ -385,6 +385,10 @@ def test_audit_classifies_holder_own_commits_as_artifacts(tmp_path, monkeypatch)
     which is the safe direction for a number whose job is catching noise.
     """
     import subprocess
+    # A runner that exports a git identity (GIT_AUTHOR_*, GIT_COMMITTER_*) outranks the repo-local
+    # user.name below and would author the holder's commit as someone else ().
+    for var in ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"):
+        monkeypatch.delenv(var, raising=False)
     repo = tmp_path / "r"; repo.mkdir()
 
     def run(*a):

@@ -49,6 +49,7 @@ Public API:
     net_times(entry) -> [(label, naive datetime)]
     required_net_hours(release_negatives) -> float
     last_not_due_release_at(release_negatives) -> naive datetime | None
+    net_after_release(release_negatives, at) -> naive datetime
     evaluate_net_backoff(entry, release_negatives, *, recurring=False, goal_id=None) -> dict
 """
 from __future__ import annotations
@@ -171,6 +172,20 @@ def last_not_due_release_at(release_negatives: Any) -> Optional[datetime.datetim
         if newest is None or ts > newest:
             newest = ts
     return newest
+
+
+def net_after_release(release_negatives: Any, at: datetime.datetime) -> datetime.datetime:
+    """The net a wait stored together with a not-due release made at `at` may carry ().
+
+    The writer measures the backoff from that release, so it counts here as one more hand-back;
+    the extra hour covers the minutes until it lands. None (a history nobody could read) takes
+    the ladder's longest step, which no history exceeds."""
+    if release_negatives is None:
+        hours = max(step for _count, step in LADDER)
+    else:
+        this = {"kind": NOT_DUE_KIND, "at": at.isoformat(timespec="seconds")}
+        hours = required_net_hours([*_rows(release_negatives), this])
+    return at + datetime.timedelta(hours=hours + 1)
 
 
 def evaluate_net_backoff(entry: Any, release_negatives: Any, *,

@@ -39,7 +39,7 @@ full blob) is written every `DEFAULT_ANCHOR_INTERVAL` (20) saves, bounding
 restore latency by capping patch-chain depth.
 
 A patch payload is gzip'd JSON in one of three formats, chosen at save time:
-`lines_v1` (difflib line opcodes: files up to `DEFAULT_FULL_BLOB_MAX_SIZE`,
+`lines_v1` (line opcodes from a linear-time match: files up to `DEFAULT_FULL_BLOB_MAX_SIZE`,
 5 MB, when it is under half the full gzip), `suffix_v1` (a pure append's tail,
 any size) and `splice_v1` (an in-place edit's replaced byte ranges, one per
 changed place, found by splitting the changed span at unchanged blocks: files

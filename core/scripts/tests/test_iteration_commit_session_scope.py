@@ -135,6 +135,10 @@ def _setup_repo(tmp: Path) -> Path:
         p = repo / rel
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text("# base\n")
+    # The script reads its path normalizer and its last-commit test from the
+    # committing repo's own core/scripts.
+    for mod in ("_cross_agent_attribution_filter.py", "_stdio.py"):
+        (repo / "core" / "scripts" / mod).write_bytes((CORE_SCRIPTS / mod).read_bytes())
     # The real repo ignores every agent's session/ dir, which is where the
     # edit log and commit-refused.json live.
     (repo / ".gitignore").write_text("**/session/\n__pycache__/\n")
@@ -203,21 +207,27 @@ def _final5_section() -> str:
 
 
 def _final5_args() -> list[str]:
-    """The argv Final.5 hands iteration-commit.sh, parsed from the skill."""
+    """The argv Final.5 hands iteration-commit.sh: the goal id and title come from the
+    skill's session-close-flush.sh call, and the rest from session-close-flush.py
+    itself, run with a recording runner, so the production call shape is what runs."""
+    import importlib.util
     lines = _final5_section().splitlines()
-    for i, line in enumerate(lines):
-        if line.lstrip().startswith("Bash:") and "iteration-commit.sh" in line:
-            parts = []
-            j = i
-            while True:
-                cur = lines[j].rstrip()
-                cont = cur.endswith("\\")
-                parts.append(cur[:-1] if cont else cur)
-                if not cont:
-                    break
-                j += 1
-            return shlex.split(" ".join(parts).split("iteration-commit.sh", 1)[1])
-    raise AssertionError("Final.5 has no `Bash: ... iteration-commit.sh` invocation")
+    call = next((ln for ln in lines if ln.lstrip().startswith("Bash:") and "session-close-flush.sh" in ln), None)
+    assert call, "Final.5 has no `Bash: ... session-close-flush.sh` invocation"
+    argv = shlex.split(call.split("session-close-flush.sh", 1)[1], comments=True)
+    goal, title = argv[argv.index("--goal-id") + 1], argv[argv.index("--title") + 1]
+    spec = importlib.util.spec_from_file_location("session_close_flush", CORE_SCRIPTS / "session-close-flush.py")
+    scf = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(scf)
+    seen = []
+
+    def rec(cmd, timeout=0):
+        seen.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    scf.flush(goal, title, readback=False, run=rec, sid="$MIND_SID", repo="$PROJECT_ROOT")
+    commit = next(c for c in seen if c[0] == "iteration-commit.sh")
+    return commit[1:]
 
 
 def _bind(args: list[str], repo: Path, sid: str) -> list[str]:
@@ -373,9 +383,12 @@ def test_a_file_another_writer_also_changed_is_left_out_and_named(other_sid, can
         assert f"also-changed-by-another): core/config/arch.md (other: {label})" in r.stderr, r.stderr
 
 
-def test_a_row_older_than_the_files_last_commit_does_not_contest():
+@pytest.mark.parametrize("module_loads", [True, False])
+def test_a_row_older_than_the_files_last_commit_does_not_contest(module_loads):
     """The other writer's change is already in HEAD, so it does not block this
-    session's later change: a ledger keeps rows for files committed by pathspec."""
+    session's later change: a ledger keeps rows for files committed by pathspec.
+    Without the module that reads the commits the row's age is unknown, so the path
+    is contested: listed, and left dirty."""
     PROJECT_TMP.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=PROJECT_TMP) as td:
         tmp = Path(td)
@@ -385,11 +398,17 @@ def test_a_row_older_than_the_files_last_commit_does_not_contest():
         _record(repo, "core/config/arch.md", SID_B, mtime=committed_at - 100)
         _write(repo, "core/config/arch.md", "# base\nmine\n")
         _record(repo, "core/config/arch.md", SID_A)
+        if not module_loads:
+            _write(repo, "core/scripts/_stdio.py", "raise ImportError\n")
 
         r = _run_commit(shim, _bind(_final5_args(), repo, SID_A))
 
         assert r.returncode == 0, r.stderr
-        assert _committed(repo) == {"core/config/arch.md"}, r.stderr
+        if module_loads:
+            assert _committed(repo) == {"core/config/arch.md"}, r.stderr
+        else:
+            assert "core/config/arch.md" in _dirty(repo), r.stderr
+            assert "also-changed-by-another): core/config/arch.md" in r.stderr, r.stderr
 
 
 # --------------------------------------------------------------------------- #
@@ -669,6 +688,7 @@ def test_edit_recorder_stamps_the_payload_session_id():
         recs = [x for x in _log_records(repo) if x.get("file") == "core/scripts/edited.py"]
         assert recs, f"edit not recorded: {_log_records(repo)}"
         assert recs[-1].get("sid") == SID_A, recs
+        assert recs[-1].get("rec") == 2, recs  # what _witness in _cross_agent_attribution_filter.py reads
 
 
 def test_bash_recorder_stamps_the_session_whose_command_was_running():
@@ -691,6 +711,7 @@ def test_bash_recorder_stamps_the_session_whose_command_was_running():
         recs = [x for x in _log_records(repo) if x.get("file") == "core/scripts/made-by-command.py"]
         assert recs, f"command-made file not recorded: {_log_records(repo)}"
         assert recs[-1].get("sid") == SID_A, recs
+        assert "rec" not in recs[-1], recs  # a scan is a weaker witness than the edit tool
 
 
 if __name__ == "__main__":
@@ -761,3 +782,120 @@ def test_positive_control_the_misattributed_file_is_retained_without_the_scope()
 
         assert r.returncode == 0, r.stderr
         assert foreign in _committed(repo), f"seed no longer reaches the g-115-1620 exemption:\n{r.stderr}"
+
+
+# --------------------------------------------------------------------------- #
+#  — a worker-stop flush stages only the unit's own diary-named paths
+# --------------------------------------------------------------------------- #
+
+def _diary(repo: Path, entries: list[dict]) -> None:
+    """Append execution-diary entries shaped as execution-diary.sh writes them."""
+    log = repo / "agents" / "alpha" / "session" / "execution-diary.jsonl"
+    with log.open("a", encoding="utf-8") as fh:
+        for e in entries:
+            fh.write(json.dumps(e, separators=(",", ":")) + "\n")
+
+
+def _worker_stop_args() -> list[str]:
+    """A stop/flush commit's argv: synthetic goal-id, deep outcome, NO session scope."""
+    return ["--goal-id", "worker-stop", "--title", "session-close worker stop flush",
+            "--outcome", "deep", "--type", "chore", "--repo", "$PROJECT_ROOT",
+            "--worker-stop"]
+
+
+def _ws_run(shim: Path, repo: Path, extra: list[str] | None = None) -> subprocess.CompletedProcess:
+    args = _worker_stop_args()
+    if extra:
+        args = args + extra
+    return _run_commit(shim, _bind(args, repo, SID_A))
+
+
+def test_worker_stop_flush_commits_only_the_unit_own_diary_named_path():
+    """The a9448042c9 shape: a dirty tree holds the unit's own finished file AND
+    another unit's unfinished change. A --worker-stop flush (no --session-sid)
+    stages only the path this agent's diary ties to a g-* goal; the unfinished
+    change is left uncommitted, never swept onto the flush."""
+    PROJECT_TMP.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=PROJECT_TMP) as td:
+        tmp = Path(td)
+        repo = _setup_repo(tmp)
+        shim = _shim_iteration_commit(tmp)
+        # The unit's own finished file, named by a g-* diary entry.
+        _write(repo, "core/scripts/mine.py", "print('mine')\n")
+        _diary(repo, [{"entry_type": "decision", "goal_id": "g-378-15917",
+                       "content": "finished core/scripts/mine.py, tests green",
+                       "timestamp": "2026-12-11T00:00:00", "body_sid": SID_A}])
+        # Another unit's unfinished change, NOT named by any g-* diary entry.
+        _write(repo, "core/scripts/unfinished.py", "raise NotImplementedError\n")
+
+        r = _ws_run(shim, repo)
+
+        assert r.returncode == 0, f"rc={r.returncode}\n{r.stderr}"
+        committed = _committed(repo)
+        assert "core/scripts/mine.py" in committed, f"own file missing:\n{r.stderr}"
+        assert "core/scripts/unfinished.py" not in committed, (
+            f"the unfinished change was swept onto the stop flush: {sorted(committed)}\n{r.stderr}")
+        assert "core/scripts/unfinished.py" in _dirty(repo), "the unfinished change was lost from the tree"
+        assert "worker-stop-not-diary-named): core/scripts/unfinished.py" in r.stderr, r.stderr
+
+
+def test_worker_stop_flush_refuses_when_no_diary_named_path_is_dirty():
+    """Nothing of this unit's is ready to ship: a --worker-stop flush with no
+    diary-named dirty path REFUSES (exit 1) instead of sweeping the tree."""
+    PROJECT_TMP.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=PROJECT_TMP) as td:
+        tmp = Path(td)
+        repo = _setup_repo(tmp)
+        shim = _shim_iteration_commit(tmp)
+        # Only an unrelated dirty file, no g-* diary entry naming it.
+        _write(repo, "core/scripts/other.py", "print('other')\n")
+        head0 = _git(repo, "rev-parse", "HEAD").strip()
+
+        r = _ws_run(shim, repo)
+
+        assert r.returncode == 1, f"rc={r.returncode}\n{r.stderr}"
+        assert "--worker-stop" in r.stderr, r.stderr
+        assert _git(repo, "rev-parse", "HEAD").strip() == head0, "HEAD moved on a refused flush"
+        assert not _staged(repo), f"staged left behind on a refused flush: {sorted(_staged(repo))}"
+
+
+def test_worker_stop_guard_is_a_noop_with_session_scope():
+    """--worker-stop alongside --session-sid does not double-filter: the session
+    scope already allowlists, so the guard stands down."""
+    PROJECT_TMP.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=PROJECT_TMP) as td:
+        tmp = Path(td)
+        repo = _setup_repo(tmp)
+        shim = _shim_iteration_commit(tmp)
+        _write(repo, "core/scripts/mine.py", "print('mine')\n")
+        _record(repo, "core/scripts/mine.py", SID_A)
+        _write(repo, "core/scripts/unfinished.py", "raise NotImplementedError\n")
+
+        # session-sid present => the worker-stop guard must not engage.
+        r = _ws_run(shim, repo, extra=["--session-sid", SID_A])
+
+        assert r.returncode == 0, f"rc={r.returncode}\n{r.stderr}"
+        assert "core/scripts/mine.py" in _committed(repo), r.stderr
+        # The session scope leaves the unrecorded file out (its own allowlist).
+        assert "core/scripts/unfinished.py" not in _committed(repo), r.stderr
+
+
+def test_worker_stop_guard_does_not_fire_on_an_ordinary_commit():
+    """Without --worker-stop the commit is unchanged: an ordinary deep close
+    still sweeps the agent's dirty tree (the pre-g-378-18178 behavior)."""
+    PROJECT_TMP.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=PROJECT_TMP) as td:
+        tmp = Path(td)
+        repo = _setup_repo(tmp)
+        shim = _shim_iteration_commit(tmp)
+        _write(repo, "core/scripts/mine.py", "print('mine')\n")
+        _write(repo, "core/scripts/unfinished.py", "raise NotImplementedError\n")
+        args = ["--goal-id", "g-378-18178", "--title", "ordinary close",
+                "--outcome", "deep", "--type", "fix", "--repo", "$PROJECT_ROOT"]
+
+        r = _run_commit(shim, _bind(args, repo, SID_A))
+
+        assert r.returncode == 0, f"rc={r.returncode}\n{r.stderr}"
+        committed = _committed(repo)
+        assert "core/scripts/mine.py" in committed and "core/scripts/unfinished.py" in committed, (
+            f"ordinary commit no longer sweeps: {sorted(committed)}\n{r.stderr}")

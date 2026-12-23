@@ -22,6 +22,21 @@ when goal-selector.sh ALSO lists the goal as a candidate, so a blocked, deferred
 or precondition-gated goal stays gated. The lane replaces the SCORE, never the
 gates.
 
+A HELD GOAL DOES NOT HOLD THE GOALS BEHIND IT (g-306-810). The fields above do not
+show a stored precondition or a deferred_until, so the most-overdue due goal can be
+one the selector holds back. Until --candidates-only the lane returned it anyway:
+nothing was pinned while its gate stayed shut, every other due goal went back to the
+draw, and --advance counted a displacement that never happened. Seen by three agents
+on 2026-12-20 and 12-21, once with 4 due goals waiting behind the held one. With the
+flag, which aspirations-select passes, the pin is the most-overdue due goal in
+`candidate_ids`, the list goal-selector writes to session/scorer-verdict.json in the
+same run. The ids come from that record, not from the command line: those 4 goals
+ranked 106 to 398 of 412, so a list copied by hand and cut short would lose exactly
+the goals this lane is for. The record counts only if THIS session wrote it (every
+Body of an agent on a box writes the one file, guard-6591) at most
+CANDIDATES_MAX_AGE_S ago. Otherwise the lane pins as it does without the flag and
+says why.
+
 IT YIELDS TO HIGH REDUCER-ONLY WORK (g-115-12962). The lane sorts by overdue
 multiple alone, so enough opted-in goals take every reducer slot and a HIGH goal
 only the reducer can run waits behind them. Measured by three agents: 10
@@ -61,6 +76,8 @@ Exit 0 always (fail-open). Stdout is one JSON object:
      "due": [...], "error": <str, only on failure>}
 With `--top` it also carries "yield", "consecutive", "yield_after", "top_qualifies"
 and, on a yield, "yield_to", "yielded_pin", "yielded_overdue_x" (pin is then null).
+With `--candidates-only` it also carries "held", the due goals the selector did not
+list, or "candidates_error" when the record could not be used.
 A lane failure must never block selection -- the scorer path is the fallback, and a
 failure of the yield step alone leaves the pin standing, as before it existed.
 """
@@ -83,6 +100,8 @@ TS_FMT = "%Y-%m-%dT%H:%M:%S"
 YIELD_AFTER_PINS = 3
 YIELD_OVERDUE_CEILING = 2.0
 STATE_FILE = "always-run-lane-state.json"
+VERDICT_FILE = "scorer-verdict.json"
+CANDIDATES_MAX_AGE_S = 600
 DISPATCH_WHEN_TIMEOUT_S = 15
 
 
@@ -150,13 +169,17 @@ def run_dispatch_when(goal: dict, timeout: int = DISPATCH_WHEN_TIMEOUT_S) -> boo
         return False
 
 
-def decide(goals: list[dict], now: _dt.datetime, agent: str, predicate=None) -> dict:
+def decide(goals: list[dict], now: _dt.datetime, agent: str, predicate=None,
+           candidates=None) -> dict:
     """Pure: pick the one goal the lane pins, plus the due set for the log.
 
     `predicate(goal) -> bool` (main passes run_dispatch_when) lets a goal that carries
     `dispatch_when` become due BEFORE its interval elapses, at overdue 1.0x. It is asked
     only of a goal that is otherwise eligible and not yet due, so a goal already past its
-    interval never pays for the call, and no predicate ever removes a due goal."""
+    interval never pays for the call, and no predicate ever removes a due goal.
+
+    `candidates` (the ids goal-selector listed) limits the PIN to a goal in it; "due" still
+    names every due goal and "held" those not in it. None applies no limit."""
     due = []
     for g in goals:
         opted, owner = lane_owner(g.get("dispatch_lane"))
@@ -179,8 +202,8 @@ def decide(goals: list[dict], now: _dt.datetime, agent: str, predicate=None) -> 
             continue
         due.append({"id": g.get("id"), "source": g.get("source"), "overdue_x": x})
     due.sort(key=lambda d: d["overdue_x"], reverse=True)
-    top = due[0] if due else None
-    return {
+    top = next((d for d in due if candidates is None or d["id"] in candidates), None)
+    out = {
         "pin": top["id"] if top else None,
         "source": top["source"] if top else None,
         "overdue_x": (None if not top else
@@ -188,6 +211,28 @@ def decide(goals: list[dict], now: _dt.datetime, agent: str, predicate=None) -> 
                        else round(top["overdue_x"], 2))),
         "due": [d["id"] for d in due],
     }
+    if candidates is not None:
+        out["held"] = [d["id"] for d in due if d["id"] not in candidates]
+    return out
+
+
+def read_candidates(path, sid: str, now: _dt.datetime):
+    """(ids, None): the goal ids this session's last goal-selector run listed. (None, why)
+    when the record is not that list: unreadable, another session's, or too old."""
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            rec = json.load(fh)
+        ids, writer = rec["candidate_ids"], rec["sid"]
+        if not isinstance(ids, list) or not ids:  # never read as "nothing is listed"
+            raise ValueError("candidate_ids is not a non-empty list")
+        age = (now - _dt.datetime.strptime(rec["ts"], TS_FMT)).total_seconds()
+    except Exception as exc:
+        return None, f"no usable candidate list ({type(exc).__name__}: {exc})"
+    if not sid or writer != sid:
+        return None, "candidate list is not from this session"
+    if not 0 <= age <= CANDIDATES_MAX_AGE_S:
+        return None, f"candidate list is {age:.0f} s old"
+    return set(ids), None
 
 
 def apply_yield(result: dict, top_id, top_qualifies: bool, state,
@@ -377,6 +422,8 @@ def main(argv=None) -> int:
     ap.add_argument("--now", default=None, help="ISO timestamp (tests)")
     ap.add_argument("--top", default=None,
                     help="goal_id at ranked_goals[0]: enables the yield rule")
+    ap.add_argument("--candidates-only", action="store_true",
+                    help="pin only a goal this session's last goal-selector run listed")
     ap.add_argument("--advance", action="store_true",
                     help="persist the yield streak (aspirations-select only; a plain "
                          "call is a pure read)")
@@ -393,8 +440,16 @@ def main(argv=None) -> int:
             if key not in seen:
                 seen.add(key)
                 uniq.append(g)
-        result = decide(uniq, now, args.agent, predicate=run_dispatch_when)
+        candidates, why = None, None
+        if args.candidates_only:  # the record's ts is the writer's local clock
+            candidates, why = read_candidates(
+                _state_path(args.agent).with_name(VERDICT_FILE),
+                os.environ.get("MIND_SID", ""), now if args.now else _dt.datetime.now())
+        result = decide(uniq, now, args.agent, predicate=run_dispatch_when,
+                        candidates=candidates)
         result["scanned"] = len(uniq)
+        if why:
+            result["candidates_error"] = why
         if args.top:
             try:
                 result = _yield_step(result, args.top, args.agent, now, args.advance)

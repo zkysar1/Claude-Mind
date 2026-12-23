@@ -250,7 +250,7 @@ def test_reducer_end_keeps_the_metering_window_open(table, monkeypatch):
     """: the `end` MUST carry --keep-state.
 
     A BARE `end` unlinks the agent-wide state file. The 23 deferrable
-    `meter check` calls that consult it live in aspirations-precheck-digest.md
+    `meter check` calls that consult it live in aspirations-precheck-digest*.md
     and execute in the LLM's own turns, AFTER run() has returned -- so a bare
     end closes the window before any of them can read the zone, and every one
     fails open to `run`. That is the defect this goal names: the meter's only
@@ -1707,7 +1707,13 @@ def test_the_real_runner_carries_the_real_selectors_remedy(tmp_path, monkeypatch
     that was measured broken, so it is the one worth pinning end to end."""
     meta = tmp_path / "meta"
     meta.mkdir()
+    world = tmp_path / "world"
+    world.mkdir()
     monkeypatch.setenv("MIND_META", str(meta))
+    # guard-708: the selector joins WORLD_DIR at import, so a checkout with no configured
+    # world (a fresh clone, the scoped CI clone) died on a TypeError before it could reach
+    # the meta check this test pins. The test owns a world instead of borrowing the ambient one.
+    monkeypatch.setenv("MIND_WORLD", str(world))
     monkeypatch.setenv("MIND_AGENT", "testagent")
     monkeypatch.setenv("STORAGE_BACKEND", "local")   # guard-955
 

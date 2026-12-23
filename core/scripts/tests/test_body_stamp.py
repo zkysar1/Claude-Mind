@@ -348,10 +348,13 @@ def _close(tmp_path, worker, with_helper=True, narrative=NARRATIVE, **record):
 def test_a_worker_narrative_is_signed_and_anyone_elses_is_byte_exact(tmp_path):
     proc, value = _close(tmp_path / "worker", worker=True)
     assert proc.returncode == 0, proc.stderr
-    assert value == NARRATIVE + "\n\n" + NOTE_LINE
+    # : the writer appends the one-shot auto-mark AFTER the signature
+    # (, "Stamp provenance LAST"); the narrative+signature contract
+    # this test pins is the value minus that trailing block.
+    assert cew._unmarked(value) == NARRATIVE + "\n\n" + NOTE_LINE
     proc, value = _close(tmp_path / "other", worker=False)
     assert proc.returncode == 0, proc.stderr
-    assert value == NARRATIVE
+    assert cew._unmarked(value) == NARRATIVE
 
 
 def test_a_narrative_already_ending_with_its_line_is_not_signed_again(tmp_path):
@@ -359,12 +362,12 @@ def test_a_narrative_already_ending_with_its_line_is_not_signed_again(tmp_path):
     mine = NARRATIVE + "\n\n" + NOTE_LINE
     proc, value = _close(tmp_path / "mine", worker=True, narrative=mine + "  \n")
     assert proc.returncode == 0, proc.stderr
-    assert value == mine + "  "
+    assert cew._unmarked(value) == mine + "  "
     # Positive control: a narrative ending with ANOTHER Body's line gets this Body's after it.
     other = NARRATIVE + "\n\nAuto-signed: agent-x worker Body ffffffff, hostname box-9."
     proc, value = _close(tmp_path / "other", worker=True, narrative=other)
     assert proc.returncode == 0, proc.stderr
-    assert value == other + "\n\n" + NOTE_LINE
+    assert cew._unmarked(value) == other + "\n\n" + NOTE_LINE
 
 
 def test_a_narrative_carrying_its_line_above_the_end_is_stored_with_one(tmp_path):
@@ -374,11 +377,11 @@ def test_a_narrative_carrying_its_line_above_the_end_is_stored_with_one(tmp_path
     above = "OUTCOME 1: MET. measured.\n" + NOTE_LINE + "\n[appended:m]\n\nsecond paragraph"
     proc, value = _close(tmp_path / "above", worker=True, narrative=above)
     assert proc.returncode == 0, proc.stderr
-    assert value == "OUTCOME 1: MET. measured.\n[appended:m]\n\nsecond paragraph\n\n" + NOTE_LINE
+    assert cew._unmarked(value) == "OUTCOME 1: MET. measured.\n[appended:m]\n\nsecond paragraph\n\n" + NOTE_LINE
     # Positive control: anyone else's narrative carrying the same line stays byte-exact.
     proc, value = _close(tmp_path / "other", worker=False, narrative=above)
     assert proc.returncode == 0, proc.stderr
-    assert value == above
+    assert cew._unmarked(value) == above
 
 
 def test_a_retry_of_a_narrative_that_lost_a_copied_line_stays_idempotent(tmp_path):
@@ -426,7 +429,7 @@ def test_a_helper_failure_is_said_aloud_and_the_narrative_still_lands(tmp_path):
     proc, value = _close(tmp_path / "nohelper", worker=True, with_helper=False)
     assert proc.returncode == 0, proc.stderr
     assert "could not sign this worker narrative" in proc.stderr
-    assert value == NARRATIVE
+    assert cew._unmarked(value) == NARRATIVE
 
 
 # ── 5. aspirations-add-goal.sh signs a worker's filing ──────────────────────

@@ -218,16 +218,46 @@ def _payload_from_goal_id(goal_id: str, args) -> dict:
     gone, so there is nothing on disk to recover the earlier stamp from, and
     claiming otherwise would be worse than being explicit."""
     from datetime import datetime
+    source = getattr(args, "source", None) or "world"
     payload = {
         "goal_id": goal_id,
-        "source": getattr(args, "source", None) or "world",
+        "source": source,
         "phase": getattr(args, "phase", None) or "selected",
         "selected_at": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
     }
-    asp = _infer_aspiration_id(goal_id)
+    # Cross-agent source translation ( Option 3), moved here from the
+    # aspirations-select Phase 2.95 prose (research LLM-reduction item
+    # 71): the selector stamps source='cross-agent:<sib>' on a goal pulled from
+    # a sibling's queue, but `source` stays strict world/agent, so split it into
+    # source='agent' + cross_agent_owner='<sib>'. The owner's SCHEMA pattern
+    # still validates it below, so a malformed owner is REFUSED, not written.
+    if source.startswith("cross-agent:"):
+        payload["source"] = "agent"
+        payload["cross_agent_owner"] = source.split(":", 1)[1]
+    asp = getattr(args, "aspiration_id", None) or _infer_aspiration_id(goal_id)
     if asp:
         payload["aspiration_id"] = asp
+    # Selection's richer anchor (Phase 2.95): optional, written only when given.
+    score = getattr(args, "score", None)
+    if score is not None:
+        payload["selector_score"] = score
+    skill = getattr(args, "skill", None)
+    if skill:
+        payload["skill"] = skill
     return payload
+
+
+def _optional_score(raw: str):
+    """--score parser. The caller fills the flag from a template ("{goal.score}"),
+    so a goal with no score renders as an empty string, "None" or "null": omit the
+    field rather than lose the whole anchor to an argparse error. Any other
+    non-number is still an error."""
+    if raw.strip().lower() in ("", "none", "null"):
+        return None
+    try:
+        return float(raw)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"--score must be a number, got {raw!r}")
 
 
 def _set_dotted(data: dict, path: str, value) -> None:
@@ -384,7 +414,9 @@ def cmd_init(args) -> int:
         return 1
 
     _atomic_write(_checkpoint_path(), payload)
-    print(f"iteration-checkpoint anchored: {payload.get('goal_id', '?')} phase={payload.get('phase', '?')}")
+    owner = payload.get("cross_agent_owner")
+    print(f"iteration-checkpoint anchored: {payload.get('goal_id', '?')} phase={payload.get('phase', '?')}"
+          f" source={payload.get('source', '?')}" + (f" cross_agent_owner={owner}" if owner else ""))
     return 0
 
 
@@ -635,15 +667,108 @@ def cmd_clear(args) -> int:
     return 0
 
 
+# Fields an age is read from, freshest first: last_updated is refreshed every
+# phase; selected_at is the init stamp; started_at predates the schema.
+AGE_FIELDS = ("last_updated", "selected_at", "started_at")
+
+
+def _age_hours(data, now=None):
+    """(hours since the freshest parseable stamp, field name), or (None, None).
+    Stamps are naive UTC (CLAUDE.md timestamp posture); an aware stamp is
+    converted to UTC first."""
+    from datetime import datetime, timezone
+    now = now or datetime.now(timezone.utc).replace(tzinfo=None)
+    for field in AGE_FIELDS:
+        raw = (data or {}).get(field)
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        try:
+            ts = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if ts.tzinfo is not None:
+            ts = ts.astimezone(timezone.utc).replace(tzinfo=None)
+        return round((now - ts).total_seconds() / 3600.0, 3), field
+    return None, None
+
+
+def _read_field(key: str) -> int:
+    """`read --field <key>`: print the one line `<key>=<value>`, empty for an
+    absent or null key, so aspirations-execute's Phase 4 Setup stops piping the
+    whole checkpoint through a typed json.load one-liner (LLM-reduction item 435).
+
+    Exit 0 read, 1 no checkpoint (as plain `read`). Exit 3 when the checkpoint
+    cannot be read or is not a JSON object: the line is still printed empty, so
+    the caller's fail-open path is unchanged, and the fault is named on stderr
+    so an unreadable file is never taken for "no value". A key outside SCHEMA
+    exits 2: a typo would otherwise read as a confident empty."""
+    if key not in SCHEMA:
+        print(f"ERROR: --field {key!r} is not a checkpoint key", file=sys.stderr)
+        return 2
+    line = f"{key}="
+    try:
+        path = _checkpoint_path()
+        if not path.exists():
+            print(line)
+            return 1
+        data = json.loads(path.read_text(encoding="utf-8"))
+    # SystemExit: _agent_dir() exits 2 when MIND_AGENT is unset; that is a read
+    # fault here too, not a missing checkpoint.
+    except (Exception, SystemExit) as exc:
+        print(line)
+        print(f"FAULT: iteration checkpoint could not be read ({type(exc).__name__}: {exc});"
+              f" {key} printed empty", file=sys.stderr)
+        return 3
+    if not isinstance(data, dict):
+        print(line)
+        print(f"FAULT: iteration checkpoint is not a JSON object (got {type(data).__name__});"
+              f" {key} printed empty", file=sys.stderr)
+        return 3
+    val = data.get(key)
+    if val is None:
+        val = ""
+    elif not isinstance(val, str) or "\n" in val or "\r" in val:
+        val = json.dumps(val, ensure_ascii=False)
+    print(line + val)
+    return 0
+
+
 def cmd_read(args) -> int:
     """Print the checkpoint as JSON to stdout. Exit 1 if missing (so callers
     can branch on presence). Used by graceful-stop, postcompact-restore,
-    obligation-audit."""
+    obligation-audit.
+
+    --with-age wraps it as {"checkpoint": <obj|null>, "age_hours": <float|null>,
+    "age_from": <field|null>} so graceful-stop's staleness test is not clock
+    arithmetic done by hand. Exit codes are unchanged; an unparseable file
+    prints checkpoint null with "unreadable": true and exits 1.
+
+    --field <key> prints one `<key>=<value>` line instead (see _read_field);
+    it cannot be combined with --with-age (exit 2)."""
+    with_age = getattr(args, "with_age", False)
+    field = getattr(args, "field", None)
+    if field is not None:
+        if with_age:
+            print("ERROR: read --field cannot be combined with --with-age", file=sys.stderr)
+            return 2
+        return _read_field(field)
     path = _checkpoint_path()
     if not path.exists():
-        print("null")
+        print(json.dumps({"checkpoint": None, "age_hours": None, "age_from": None})
+              if with_age else "null")
         return 1
-    print(path.read_text(encoding="utf-8"), end="")
+    text = path.read_text(encoding="utf-8")
+    if not with_age:
+        print(text, end="")
+        return 0
+    try:
+        data = json.loads(text)
+    except ValueError:
+        print(json.dumps({"checkpoint": None, "age_hours": None, "age_from": None,
+                          "unreadable": True}))
+        return 1
+    age, field = _age_hours(data if isinstance(data, dict) else {})
+    print(json.dumps({"checkpoint": data, "age_hours": age, "age_from": field}))
     return 0
 
 
@@ -658,10 +783,20 @@ def main():
     p_init.add_argument("--json", help="JSON payload (alternative to stdin)")
     p_init.add_argument("--goal-id", dest="goal_id", default=None,
                         help="Self-sufficient form: infer the whole payload from this goal id")
-    p_init.add_argument("--source", default=None, choices=("world", "agent"),
-                        help="Queue the goal came from (default: world). Only with --goal-id.")
+    p_init.add_argument("--source", default=None,
+                        help="Queue the goal came from: world (default), agent, or "
+                             "cross-agent:<owner>, which is written as source=agent + "
+                             "cross_agent_owner. Only with --goal-id.")
     p_init.add_argument("--phase", default=None,
                         help="Phase to anchor at (default: selected). Only with --goal-id.")
+    p_init.add_argument("--aspiration-id", dest="aspiration_id", default=None,
+                        help="Owning aspiration (default: inferred from the goal id). "
+                             "Only with --goal-id.")
+    p_init.add_argument("--score", type=_optional_score, default=None,
+                        help="selector_score to record (empty, None or null = omit). "
+                             "Only with --goal-id.")
+    p_init.add_argument("--skill", default=None,
+                        help="skill to record (omitted when empty). Only with --goal-id.")
     p_init.set_defaults(func=cmd_init)
 
     p_update = sub.add_parser("update", help="Merge-update fields on existing checkpoint")
@@ -678,6 +813,11 @@ def main():
     p_clear.set_defaults(func=cmd_clear)
 
     p_read = sub.add_parser("read", help="Print checkpoint JSON or 'null' if absent")
+    p_read.add_argument("--with-age", dest="with_age", action="store_true",
+                        help="Wrap as {checkpoint, age_hours, age_from}")
+    p_read.add_argument("--field", default=None, metavar="KEY",
+                        help="Print one KEY=value line (empty if absent); exit 3 "
+                             "when the checkpoint is unreadable or not an object")
     p_read.set_defaults(func=cmd_read)
 
     args = p.parse_args()

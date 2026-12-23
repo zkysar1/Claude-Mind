@@ -320,6 +320,34 @@ def scope_text_to_lines(text: str, allowed: set) -> str:
     return "\n".join(out)
 
 
+def _names_tree_node(token: str, key: str) -> bool:
+    """Does the cited token name the tree node 'key'? ()
+
+    A '#prov: node' row is the key of one node that a tree-read call fetched
+    (g-357-43), so it vouches for that node and no other. Containment is the wrong
+    test for it: with 'key in token', a row for 'directive-lane-series-zeta' vouched
+    for an archive file and its RECEIPT twin that no call had read, because their
+    names contain the key (measured on g-115-14971, 2026-11-17; a same-shape control
+    file read False).
+
+    The test is identity of the trailing path components: the token, less a
+    trailing '.md', must END in the key's own components. That covers the bare key,
+    a slash-joined tree key and the node's own file path, and nothing else. A path
+    through 'knowledge/' must go through 'knowledge/tree/', so an archive file named
+    exactly '<key>.md' is not the node either.
+    """
+    want = [p for p in str(key).replace("\\", "/").split("/") if p]
+    have = [p for p in str(token).replace("\\", "/").split("/") if p]
+    if not want or not have:
+        return False
+    if have[-1].endswith(".md"):
+        have[-1] = have[-1][:-3]
+    if have[-len(want):] != want:
+        return False
+    return all(have[i + 1] == "tree"
+               for i in range(len(have) - 1) if have[i] == "knowledge")
+
+
 def retrieved_predicate(session_id: Optional[str]) -> Optional[Callable]:
     """(kind, value) -> retrieved this session? None when unanswerable.
 
@@ -402,20 +430,31 @@ def retrieved_predicate(session_id: Optional[str]) -> Optional[Callable]:
                 partial_paths = set()
     except Exception:
         return None
-    values = [str(e[2] if isinstance(e, (tuple, list)) and len(e) >= 3 else e)
-              for e in entries]
+    # A '#prov: node' row is the key of a tree node that a tree-read call fetched.
+    # It is matched by identity (_names_tree_node), never as a substring of a cited
+    # name, so it stays out of the substring list below ().
+    node_keys, values = set(), []
+    for e in entries:
+        row = isinstance(e, (tuple, list)) and len(e) >= 3
+        if row and e[0] == "node":
+            node_keys.add(str(e[2]))
+        else:
+            values.append(str(e[2] if row else e))
     values += [str(p) for p in paths]
     values = [v for v in values if v]
+    node_keys.discard("")
     # UNCHANGED GATE: an empty FULL set still returns None (skip), so a session
     # whose manifest holds only partials behaves exactly as before rather than
     # flagging every citation. Partials refine a message; they never open one.
-    if not values:
+    if not values and not node_keys:
         return None
     partial_values = [str(x) for x in (partial_paths or set()) if x]
 
     def _retrieved(kind, value):
         v = str(value).rstrip("/.,);")
         if any(v in got or got in v for got in values):
+            return True
+        if any(_names_tree_node(v, key) for key in node_keys):
             return True
         if any(v in got or got in v for got in partial_values):
             return PARTIAL

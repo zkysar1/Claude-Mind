@@ -173,7 +173,8 @@ def test_cli_exits_2_without_a_verdict(tmp_path, stdin, node_name):
 def test_sweep_texts_use_the_predicate_and_drop_the_date_only_rule():
     digest = (REPO / "core" / "config" / "encoding-protocol-digest.md").read_text(encoding="utf-8")
     consolidate = (REPO / ".claude" / "skills" / "aspirations-consolidate" / "SKILL.md").read_text(encoding="utf-8")
-    encode = (REPO / ".claude" / "skills" / "encode-session" / "SKILL.md").read_text(encoding="utf-8")
+    # encode-session's Lane 1.6 moved to its maintenance lanes file (LLM-reduction item 63).
+    encode = (REPO / "core" / "config" / "encode-session-lanes" / "maintenance.md").read_text(encoding="utf-8")
     step1 = digest[digest.index("1. AUTO-RESOLVE"):digest.index("2. NULL-KEY LANE")]
     assert "debt-attribution.sh" in step1 and "debt-reconciliation" in step1
     assert "IF node was updated AFTER debt was created" not in consolidate

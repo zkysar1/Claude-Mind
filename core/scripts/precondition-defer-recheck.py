@@ -137,6 +137,7 @@ import os
 import re
 # import subprocess  # removed with _run/_py ()
 import sys
+import time  # : wall_s on the run_summary row (lane wall, monotonic)
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -719,6 +720,11 @@ def main():
                     help="Actually clear defer_reason + defer_reason_set_at "
                          "(default: dry-run, reports would_clear list).")
     ap.add_argument("--output", choices=["json", "human"], default="json")
+    ap.add_argument("--goal", default=None,
+                    help="Recheck only this goal, with every filter and guard of the full sweep "
+                         "(close-review-verdict.py runs it when a verdict lands).")
+    ap.add_argument("--source", choices=["world", "agent"], default=None,
+                    help="With --goal: the queue that holds it (ids repeat across queues).")
     ap.add_argument("--metrics-log", default=None,
                     help=("Path to JSONL metrics log. Default: "
                           "<WORLD_PATH>/precondition-defer-recheck-metrics.jsonl. "
@@ -728,9 +734,14 @@ def main():
                           "(default %d); 1 evaluates one goal at a time."
                           % DEFAULT_WORKERS))
     args = ap.parse_args()
+    # : wall_s on the run_summary row (lane wall, monotonic).
+    _t0 = time.monotonic()
     metrics_path = _resolve_metrics_log(args.metrics_log)
 
     all_goals = _read_goals("world") + _read_goals("agent")
+    if args.goal:
+        all_goals = [g for g in all_goals if g.get("id") == args.goal
+                     and args.source in (None, g.get("_source"))]
 
     # Gather the eligible goals, evaluate their predicates (overlapped), then
     # decide and apply below in queue order ().
@@ -946,6 +957,10 @@ def main():
         "apply": args.apply,
         "max_age_hours": args.max_age_hours,
         "agent": os.environ.get("MIND_AGENT", "") or None,
+        # : lane wall of THIS run (monotonic, rounded to ms). The
+        # ring reader in iteration-open computes per-lane walls; this makes the
+        # defer-recheck lane's wall a read instead of a re-derivation.
+        "wall_s": round(time.monotonic() - _t0, 3),
     })
 
     result = {
