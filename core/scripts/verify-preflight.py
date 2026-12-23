@@ -16,6 +16,13 @@ keeps its own semantics and its own ledger rows:
   deferred-outcomes aspirations-query.sh --goal-field id <id> --full, then gates.deferred_outcomes.evaluate
                     on the record: the check the daemon runs when the status is written, read here before
                     the write and never making it (g-115-15631)
+  cited-commits     the same record read, then gates.cited_commit_landing.evaluate on the note: each MET
+                    row's product-repo commit, read against that repo's published refs and its forge;
+                    FAIL only when both say it is on no remote ref (g-378-19397)
+  promise-ids       the same note and each .md file it cites, read by gates.promise_ids: a phrase saying a goal
+                    is not filed yet or an ask is on the board must have its goal or board post id in the same
+                    sentence. FAIL only on one this unit wrote with no id; an id the store lacks is a warning
+                    (g-378-19396)
   artifact          each --artifact is a file on this box, last modified at or after this
                     unit's claim (a warning when not, never a refusal)
   positive-state    positive-state-gate.py --claim --evidence    (only with --claim)
@@ -27,17 +34,21 @@ keeps its own semantics and its own ledger rows:
 Every check runs even when an earlier one failed, so one verdict lists every
 finding and the closer fixes them all before a single re-run.
 
-A SKIPPED CLOSE (g-378-18265). iteration-close.sh hands the gate the status it is about
-to write, and a skipped close runs only the gate's open-goal check (g-115-14972): a moot
-goal has no outcome to evidence, so it owes no table. This pre-flight judged every note
-as a completed close, so a moot goal's NOT MET rows read FAIL, q1 read "not
-established", and the fix printed was a release (measured on g-374-1432, 2026-12-11:
-rc 3 here, rc 0 from the gate under --status skipped). --status skipped passes that
-status on. The table line then reads SKIPPED with the gate's own reason and never PASS:
-no table was checked, so Q1 stays OPEN for the closer to judge and nothing records a Q1
-pass for a goal that did not succeed. No table fix and no NOT MET release is printed.
-The one refusal a skipped close can draw (the note says the goal itself is still open)
-is a FAIL, and its fix is the release.
+A CLOSE THAT IS NOT COMPLETED (g-378-18265, g-378-18780). iteration-close.sh hands the
+closure-evidence gate the status it is about to write: a skipped close runs only the
+gate's open-goal check (g-115-14972), since a moot goal has no outcome to evidence, and
+a blocked close runs no closure-evidence gate at all. The daemon checks
+deferred_outcomes, and close-review (whose entity diff is the fidelity line) judges a
+close, only when the status is completed. A pre-flight that judged every note as a
+completed close read FAIL on a moot goal's NOT MET rows and on a short blocked note, and
+printed a release as the fix (measured on g-374-1432, 2026-12-11: rc 3 here, rc 0 from
+the gate under --status skipped). So pass --status with the status the close will write.
+skipped passes it to the gate: the table line reads SKIPPED with the gate's own reason,
+and the one refusal left (the note says the goal itself is still open) is a FAIL whose
+fix is the release. blocked calls no gate and reads SKIPPED. Under both,
+deferred-outcomes, cited-commits and fidelity read SKIPPED. SKIPPED is never PASS: no
+table was checked, so Q1 stays OPEN for the closer to judge and nothing records a Q1
+pass for a goal that did not succeed.
 
 STATE WRITES. guard-1867: a step replaced by a script keeps every write the step
 made. So this makes the writes the replaced skill steps made, through the same
@@ -52,6 +63,15 @@ goal is left alone, since those keys would land on that goal's record, and
 you are not closing). This writes NO goal status: the
 status is the closer's judgement, and its write belongs to
 iteration-close.sh --phase verify (guard-2523).
+
+RECORD MODE (--record-q2 "<failure mode>" / --record-q3 unit|integration). Q2 and Q3
+are the closer's judgement, but their two writes each were typed by hand: the
+phase_progress keys (q2_passed + q2_failure_mode_checked, q3_scope) and the diary
+row ("Q2 passed: failure-mode=...", "Q3 scope: ..."). Either flag makes those
+writes through the Writer, in the skill's order, and runs no check, so it prints no
+verdict. A checkpoint anchoring another goal is left alone here too, and a missing
+one keeps nothing: both read "not written", never "wrote", and the diary row is made
+either way. rc 4 = a write failed.
 
 ARTIFACT CURRENCY. Q1's artifact is copied onto the goal verbatim as
 verify_verdict.q1_artifact, and a file left by an EARLIER run (the previous
@@ -87,6 +107,8 @@ contract, guard-5430).
 from __future__ import annotations
 
 import argparse
+import functools
+import importlib.util
 import json
 import os
 import socket
@@ -100,11 +122,59 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
 # No fallbacks on these imports (guard-391): a failed import is a crash, rc 1.
-from _paths import PROJECT_ROOT, resolve_file_path  # noqa: E402
+from _paths import PROJECT_ROOT, WORLD_DIR, agent_dir, resolve_file_path  # noqa: E402
+from _path_roots import read_paths_conf  # noqa: E402
 from _runtime_bash import bash_cmd  # noqa: E402  guard-580/581: never a bare "bash"
+from gates import cited_commit_landing, closure_evidence, promise_ids  # noqa: E402
 from gates.deferred_outcomes import (  # noqa: E402  the carrier-side completion check has one home
     evaluate as deferred_outcomes_evaluate, remedy_lines as deferred_outcomes_remedy,
     unaddressed_lines as deferred_outcomes_lines)
+
+
+def _crv():
+    """close-review-verdict.py, loaded by path (its filename is hyphenated), so the
+    fidelity check CALLS the review-time engine instead of keeping a second copy of
+    its entity extractor. One definition each of named_entities and source_fidelity is
+    the whole point of outcome 3."""
+    cached = sys.modules.get("close_review_verdict")
+    if cached is not None:
+        return cached
+    spec = importlib.util.spec_from_file_location(
+        "close_review_verdict", SCRIPT_DIR / "close-review-verdict.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["close_review_verdict"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _cri():
+    """close-review-inputs.py, loaded by path, for the same reason: source_text is
+    ONE definition of how a close builds its source, and this check reads that same
+    source rather than re-assembling it."""
+    cached = sys.modules.get("close_review_inputs")
+    if cached is not None:
+        return cached
+    spec = importlib.util.spec_from_file_location(
+        "close_review_inputs", SCRIPT_DIR / "close-review-inputs.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["close_review_inputs"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _gate():
+    """close-review-gate.py, loaded by path, to read the goal record (load_goal) and
+    the closer's sid (CLOSER_FIELDS) exactly as the review does — so a fidelity diff
+    at close time and the same diff at review time agree on who signed the note."""
+    cached = sys.modules.get("close_review_gate")
+    if cached is not None:
+        return cached
+    spec = importlib.util.spec_from_file_location(
+        "close_review_gate", SCRIPT_DIR / "close-review-gate.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["close_review_gate"] = mod
+    spec.loader.exec_module(mod)
+    return mod
 
 PASS, FAIL, SKIPPED, OPEN, ERROR = "PASS", "FAIL", "SKIPPED", "OPEN", "ERROR"
 RC_FAIL, RC_ERROR, RC_USAGE = 3, 4, 2
@@ -248,8 +318,14 @@ def skipped_fix(goal_id: str, source: str, summary_file: Optional[str]) -> str:
 
 def check_closure_evidence(goal_id: str, source: str, summary_file: Optional[str], run: Runner,
                            status: str = "completed") -> dict:
+    if status == "blocked":
+        # iteration-close.sh asks the gate for completed and skipped closes only, and the gate takes no blocked
+        # status: a blocked close owes no table ().
+        return verdict("closure-evidence", SKIPPED, "did not apply: a blocked close runs no closure-evidence gate "
+                       "(iteration-close.sh asks it for completed and skipped closes only)")
     # --reread-call: the independent re-read () calls its model here, while the note
-    # can still change; the close's own run of the gate reads only the answer cached for it.
+    # can still change; the close's own run of the gate reads only the answer cached for it,
+    # unless the re-read's hold applies ().
     argv = [sys.executable, str(SCRIPT_DIR / "closure-evidence-gate.py"), "--goal", goal_id,
             "--source", source, "--reread-call"]
     if summary_file:
@@ -299,11 +375,17 @@ def check_closure_evidence(goal_id: str, source: str, summary_file: Optional[str
             clause = f" Clause: \"{r.get('clause')}\"." if r.get("clause") else ""
             reread.append(f"warning: an independent re-read reads OUTCOME {r.get('row')} as "
                           f"{r.get('verdict')}.{clause} {r.get('why') or ''}".rstrip())
+        for a in d.get("reread_answered") or []:
+            reread.append(f"warning: OUTCOME {a.get('row')} is answered by a quote from the note, which "
+                          f"settles its hold: \"{a.get('quote')}\"")
     except (AttributeError, TypeError) as e:
         reread = ["warning: the re-read's rows could not be read "
                   f"({type(e).__name__}: {e}), so they are not shown"]
     else:
-        if reread:
+        if reread and d.get("reread_hold_on"):
+            reread.append("warning: the re-read HOLDS this close while a row it flags is not shown in the "
+                          "row, written NOT MET or answered by a REREAD line quoting the note (g-378-19326)")
+        elif reread:
             reread.append("warning: the re-read advises and never refuses. Where it is right, show the "
                           "clause in the row or write the row NOT MET with its carrier; it also flags "
                           "about one in seven rows that do show their clauses (g-378-18046)")
@@ -322,9 +404,21 @@ def check_closure_evidence(goal_id: str, source: str, summary_file: Optional[str
         # here-document needs its closing word at column 0.
         fix = d.get("remedy")
         fix = [x for x in fix if isinstance(x, str)] if isinstance(fix, list) else []
-        return verdict("closure-evidence", FAIL, f"refused. Note checked: {note}",
-                       list(d.get("problems") or []) + warns,
-                       "\n".join([table_fix(note, summary_file)] + fix))
+        # A re-read hold () refuses on its own: its settle lines are the fix, and the
+        # table's fix leads only when the table refused too.
+        hold = d.get("reread_hold") if isinstance(d.get("reread_hold"), list) else []
+        held = [f"OUTCOME {h.get('row')} is held: the independent re-read reads it {h.get('verdict')}"
+                + (f"; the answer given did not count: {h.get('answer')}" if h.get("answer") else "")
+                for h in hold if isinstance(h, dict)]
+        hold_fix = d.get("hold_remedy")
+        hold_fix = [x for x in hold_fix if isinstance(x, str)] if isinstance(hold_fix, list) else []
+        problems = list(d.get("problems") or [])
+        # A note file that cannot be read has no rows to correct, so the gate's own fix leads alone ().
+        lead = fix if d.get("unreadable_note") else (
+            [table_fix(note, summary_file)] + fix if problems or not held else [])
+        what = "held by the independent re-read" if held and not problems else "refused"
+        return verdict("closure-evidence", FAIL, f"{what}. Note checked: {note}",
+                       problems + held + warns, "\n".join(lead + hold_fix))
     if rc == 0 and d["decision"] == "pass":
         if status == "skipped":
             # Not a PASS: no table was checked, so "every outcome row is evidenced" would be false, and a PASS would
@@ -345,15 +439,19 @@ def check_closure_evidence(goal_id: str, source: str, summary_file: Optional[str
 FULL_RECORD_CANARIES = ("priority", "created_at", "participants", "verification", "description")
 
 
-def check_deferred_outcomes(goal_id: str, source: str, run: Runner) -> dict:
+def check_deferred_outcomes(goal_id: str, source: str, run: Runner, status: str = "completed") -> dict:
     """The verification other goals pushed INTO this goal, read before the close is asked to answer for it.
 
     Built on gates.deferred_outcomes.evaluate, the very check the daemon runs when the status is written, so a
     FAIL here is the refusal the close would print and the two cannot disagree. It READS the record and nothing
-    else: the status write is iteration-close.sh --phase verify's alone (guard-2523). SKIPPED means the goal
-    holds no entries, or is recurring and so is not checked at its close: not evidence either way (guard-5501).
+    else: the status write is iteration-close.sh --phase verify's alone (guard-2523). SKIPPED means the close is
+    not completed (the daemon checks no other), the goal holds no entries, or it is recurring and so is not
+    checked at its close: not evidence either way (guard-5501).
     """
     name = "deferred-outcomes"
+    if status != "completed":
+        return verdict(name, SKIPPED, f"a {status} close is not checked: the daemon reads deferred_outcomes only when "
+                       "the status written is completed (not evidence)")
     rc, out, err = run(bash_cmd(SCRIPT_DIR / "aspirations-query.sh", "--goal-field", "id", goal_id, "--full"), None)
     rows = parse_json(out)
     if rc != 0 or not isinstance(rows, list):
@@ -388,6 +486,196 @@ def check_deferred_outcomes(goal_id: str, source: str, run: Runner) -> dict:
         return verdict(name, FAIL, f"{n} of {count} {plural} unaddressed, so the close is refused",
                        deferred_outcomes_lines(result), fix, entries=count, unaddressed=n)
     return verdict(name, PASS, f"every one of {count} {plural} has its disposition", entries=count, unaddressed=0)
+
+
+def product_roots() -> List[str]:
+    """The product checkouts the cited-commits check reads: AGENT_WRITE_PATH from the environment, else the
+    bound agent's local-paths.conf. It is a ;-separated list (g-321-05)."""
+    raw = os.environ.get("AGENT_WRITE_PATH")
+    if raw is None:
+        agent = os.environ.get("MIND_AGENT", "").strip()
+        raw = read_paths_conf(agent_dir(agent) / "local-paths.conf").get("AGENT_WRITE_PATH") if agent else ""
+    return [p.strip() for p in (raw or "").split(";") if p.strip()]
+
+
+def closure_note(goal_id: str, summary_file: Optional[str], run: Runner) -> Tuple[str, Optional[tuple]]:
+    """(the closure note, None), or ("", (rc, out, err)) when the record could not be read.
+
+    The note the closure-evidence gate judges (its pick_note): the record's outcome_note, else the --summary-file;
+    "" when neither holds one yet."""
+    rc, out, err = run(bash_cmd(SCRIPT_DIR / "aspirations-query.sh", "--goal-field", "id", goal_id, "--full"), None)
+    rows = parse_json(out)
+    if rc != 0 or not isinstance(rows, list):
+        return "", (rc, out, err)
+    live = [r for r in rows if isinstance(r, dict) and r.get("status") != "superseded"]
+    note = str(live[0].get("outcome_note") or "") if len(live) == 1 else ""
+    if not note.strip() and summary_file:
+        try:
+            note = Path(summary_file).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            note = ""
+    return note, None
+
+
+def check_cited_commits(goal_id: str, summary_file: Optional[str], run: Runner, status: str = "completed",
+                        evaluate: Optional[Callable] = None, roots: Optional[List[str]] = None) -> dict:
+    """A product-repo commit a MET row cites, read where it should have landed ().
+
+    The note is the one the closure-evidence gate judges (its pick_note: the record's outcome_note, else the
+    --summary-file). gates.cited_commit_landing places each cited sha in a product clone on this box, fetches
+    that repo's published namespaces and asks its forge. FAIL only when both say no remote ref and no pull
+    request holds it; a read that could not settle it is a warning and never a FAIL (a failed fetch stays
+    advisory). It writes nothing.
+    """
+    name = "cited-commits"
+    if status != "completed":
+        return verdict(name, SKIPPED, f"a {status} close claims no landed work (not evidence)")
+    note, failed = closure_note(goal_id, summary_file, run)
+    if failed:
+        return unreadable(name, *failed, why=", so the cited commits were not read")
+    if not note.strip():
+        return verdict(name, SKIPPED, "no closure note to read yet (not evidence)")
+    clones = cited_commit_landing.product_clones(product_roots() if roots is None else roots)
+    r = (evaluate or cited_commit_landing.evaluate)(note, clones=clones, mind_root=str(PROJECT_ROOT))
+    counts = {k: len(r[k]) for k in ("on_ref", "flagged", "warn", "not_commit", "unplaced")}
+    said = (f"{counts['on_ref']} landed, {counts['flagged']} on no remote ref, {counts['warn']} unsettled, "
+            f"{counts['not_commit']} not commits, {counts['unplaced']} not placed, {r['mind']} Mind commits")
+    # Not placed is counted, never warned: the closing box holds its own commits, so a token no clone here
+    # holds is mostly no commit at all (116 of 547 tokens in the replay over 641 closes).
+    warns = [f"warning: OUTCOME {w['row']}: {w['sha']} ({w['repo']}): {w['why']}" for w in r["warn"]]
+    if r["flagged"]:
+        found = [f"OUTCOME {f['row']}: {f['sha']} in {f['repo']}: {f['why']}, as of {r.get('read_at')}"
+                 for f in r["flagged"]]
+        fix = "\n".join(dict.fromkeys(f["landing_path"] for f in r["flagged"]))
+        return verdict(name, FAIL, f"a cited product-repo commit is on no remote ref ({said})", found + warns,
+                       fix, **counts)
+    if r["on_ref"]:
+        return verdict(name, PASS, f"every cited product-repo commit read is on a remote ref or a pull request "
+                       f"({said})", warns, **counts)
+    return verdict(name, SKIPPED, f"no cited product-repo commit was settled ({said}; not evidence)", warns,
+                   **counts)
+
+
+PROMISE_FILES = 20              # cited .md files read per note
+PROMISE_FILE_BYTES = 2_000_000  # a cited file larger than this is not read
+PROMISE_GOAL_IDS = 10           # goal ids looked up per note: each lookup reads both goal stores whole (~0.6 s)
+PROMISE_FIX = ("file the goal and put its id in the same sentence as the phrase, or cite the board post (msg-...) "
+               "that carries the ask; a worker that may not file relays it (worker-goal-filing.md, case B) and says "
+               "relayed beside the phrase. Then re-run this once")
+
+
+@functools.lru_cache(maxsize=None)
+def _script(name: str):
+    """A hyphenated script in this directory, imported by its path."""
+    spec = importlib.util.spec_from_file_location(name.replace("-", "_"), SCRIPT_DIR / f"{name}.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def promise_reads(said: List[str]) -> dict:
+    """The two lookups promise_ids.evaluate takes, reading this world's goal stores (goal-resolve) and its board
+    (board-citation-check). A lookup that fails, or a goal id past PROMISE_GOAL_IDS, answers None (not read) and says
+    why in said, so it never reads as an id the store lacks."""
+    asked: List[str] = []
+
+    def resolve_goal(gid: str) -> Optional[str]:
+        if not WORLD_DIR:
+            said.append("no world is configured, so no goal id was looked up")
+            return None
+        if len(asked) >= PROMISE_GOAL_IDS:
+            said.append(f"goal ids past the first {PROMISE_GOAL_IDS} were not looked up")
+            return None
+        asked.append(gid)
+        try:
+            return _script("goal-resolve").resolve(gid, str(WORLD_DIR)).get("disposition")
+        except Exception as e:  # a lookup that could not run is "not read", never "not held"
+            said.append(f"goal-resolve did not read {gid} ({type(e).__name__}: {e})")
+            return None
+
+    def board_ids() -> Optional[set]:
+        try:
+            ids = _script("board-citation-check").load_board_ids(Path(WORLD_DIR)) if WORLD_DIR else set()
+        except Exception as e:  # as above: an unread board holds no verdict on any id
+            said.append(f"the board was not read ({type(e).__name__}: {e})")
+            return None
+        if not ids:
+            said.append("the board read returned no post ids")
+        return ids or None
+
+    return {"resolve_goal": resolve_goal, "board_ids": board_ids}
+
+
+def check_promise_ids(goal_id: str, summary_file: Optional[str], run: Runner, claimed_at: Optional[datetime],
+                      unchecked_why: str, evaluate: Optional[Callable] = None) -> dict:
+    """A promised follow-up goal or board ask, with the id that carries it ().
+
+    gates.promise_ids reads the closure note (closure_note) and each .md file the note cites that this box holds.
+    FAIL only on a promise this unit wrote that cites no id of its kind: one in the note, or in a cited file modified
+    at or after this unit's claim. The same promise in a cited file not modified since the claim is a warning, since
+    this closer did not write it, and so is a cited id the store does not hold or did not read (an agent-queue goal,
+    a peer deployment's post). It runs on a skipped close too: a moot goal can hand its work on. It writes nothing.
+    """
+    name = "promise-ids"
+    note, failed = closure_note(goal_id, summary_file, run)
+    if failed:
+        return unreadable(name, *failed, why=", so the closure note was not read for promises")
+    if not note.strip():
+        return verdict(name, SKIPPED, "no closure note to read yet (not evidence)")
+    sources, authored, warns, absent = [("the note", note)], {"the note"}, [], 0
+    cited = [t for t in closure_evidence.path_tokens(note) if t.lower().endswith(".md")]
+    if len(cited) > PROMISE_FILES:
+        warns.append(f"warning: {len(cited) - PROMISE_FILES} cited .md file(s) past the first {PROMISE_FILES} "
+                     "were not read")
+    for tok in cited[:PROMISE_FILES]:
+        try:
+            p = resolve(tok)
+            if not p.is_file():
+                absent += 1
+                continue
+            st = p.stat()
+            if st.st_size > PROMISE_FILE_BYTES:
+                warns.append(f"warning: {tok} is over {PROMISE_FILE_BYTES} bytes and was not read")
+                continue
+            sources.append((tok, p.read_text(encoding="utf-8", errors="replace")))
+        except Exception as e:  # an unconfigured world/ or meta/, an unreadable file: said, never a crash
+            warns.append(f"warning: {tok} was not read ({e})")
+            continue
+        if claimed_at is not None and (datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).replace(tzinfo=None)
+                                       >= claimed_at):
+            authored.add(tok)
+    said: List[str] = []
+    promises = (evaluate or (lambda s: promise_ids.evaluate(s, **promise_reads(said))))(sources)
+    live = [p for p in promises if not p["relayed"]]
+    need = {"filing": "goal id or board post id", "ask": "board post id (a goal id does not back an ask)"}
+
+    def at(p: dict) -> str:
+        return f"{p['source']}, line {p['line']}: \"{p['phrase']}\""
+
+    bare = [p for p in live if not p["ids"] and p["source"] in authored]
+    elsewhere = ("modified before this unit's claim" if claimed_at is not None
+                 else f"not attributed to this unit, as its claim time was not read ({unchecked_why})")
+    warns += [f"warning: {at(p)} cites no {need[p['kind']]}, in a cited file {elsewhere}"
+              for p in live if not p["ids"] and p["source"] not in authored]
+    for p in live:
+        for i, held in p["found"].items():
+            if held is False:
+                warns.append(f"warning: {at(p)} cites {i}, which is not in this world's "
+                             f"{'board' if i.startswith('msg-') else 'goal stores'} (an agent-queue goal or a peer "
+                             "deployment's post is not read here)")
+            elif held is None:
+                warns.append(f"warning: {at(p)} cites {i}, which was not looked up")
+    warns += [f"warning: {s}" for s in dict.fromkeys(said)]
+    counts = {"promises": len(live), "unbacked": len(bare), "relayed": len(promises) - len(live),
+              "sources": len(sources), "cited_absent": absent}
+    said_line = (f"{len(live)} promise(s) in {len(sources)} source(s) read, {len(bare)} this unit wrote with no id, "
+                 f"{counts['relayed']} relayed" + (f", {absent} cited .md file(s) not on this box" if absent else ""))
+    if bare:
+        return verdict(name, FAIL, f"a promised follow-up cites no id that carries it ({said_line})",
+                       [f"{at(p)} cites no {need[p['kind']]}" for p in bare] + warns, PROMISE_FIX, **counts)
+    if any(p["source"] in authored for p in live):
+        return verdict(name, PASS, f"each promise this unit wrote cites an id ({said_line})", warns, **counts)
+    return verdict(name, SKIPPED, f"no promise this unit wrote to read ({said_line}; not evidence)", warns, **counts)
 
 
 def resolve(path: str) -> Path:
@@ -505,7 +793,7 @@ def check_q4(goal_id: str, paths: List[str], source_file: Optional[str], run: Ru
                    f"({sum(c['kept_lines'] for c in code)} of {sum(c['total_lines'] for c in code)} lines kept)")
     extra = [f"unreadable artifact: {m}" for m in d.get("artifacts_missing") or []]
     if v == "fail":
-        found = [f"L{f.get('start_line')}-{f.get('end_line')} {f.get('kind')}: {f.get('detail')}"
+        found = [f"{f.get('artifact')}: L{f.get('start_line')}-{f.get('end_line')} {f.get('kind')}: {f.get('detail')}"
                  for f in d.get("findings") or []]
         # One remedy per finding kind, because missing- and decorative-citation are
         # fixed in opposite ways (guard-6180) and one shared line produced repeat
@@ -530,10 +818,77 @@ def check_q4(goal_id: str, paths: List[str], source_file: Optional[str], run: Ru
     return verdict("q4", PASS, f"sampled {counts}, no finding", extra, verdict=v, counts=counts)
 
 
-def derive_q1(ce: dict, art: dict, ps: dict) -> dict:
+def check_fidelity(goal_id: str, source: str, summary_file: Optional[str], run: Runner,
+                   status: str = "completed") -> dict:
+    """The close-review entity diff, run at close time (). The review of a
+    closure diffs the goal's source entities against the artifact that answers it and
+    FAILs when a source entity is missing from the artifact — the founding incident's
+    defect, which used to surface two days later at review. This runs that same engine
+    on the note this close is about to write, so a closer sees a missing source entity
+    immediately instead of at review.
+
+    It CALLS close-review-verdict.source_fidelity (loaded by path, its filename is
+    hyphenated) and close-review-inputs.source_text, so there is ONE entity extractor
+    and ONE source builder, never a second copy (outcome 3). SKIPPED — not PASS — when
+    the inputs cannot be built (no goal record, no artifact text), because a check that
+    could not run is not evidence, and for a close that is not completed: close-review
+    judges completed closes only, so a moot or blocked note owes no entity list."""
+    if status != "completed":
+        return verdict("fidelity", SKIPPED, "skipped, NOT a pass: the close-review entity diff judges a completed "
+                       f"close, not a {status} one")
+    try:
+        gate = _gate()
+        goal = gate.load_goal(goal_id, source)
+        if not goal or not isinstance(goal, dict):
+            return verdict("fidelity", SKIPPED,
+                           f"skipped, NOT a pass: no live goal record for {goal_id}")
+        source_text = _cri().source_text(goal)
+        # The artifact is the note this close is about to write: the --summary-file when
+        # given (a worker keeps its table there), else the goal record's outcome_note.
+        if summary_file:
+            try:
+                artifact_text = Path(summary_file).read_text(encoding="utf-8", errors="replace")
+            except OSError as e:
+                return verdict("fidelity", SKIPPED,
+                               f"skipped, NOT a pass: cannot read --summary-file {summary_file} ({e})")
+        else:
+            artifact_text = str(goal.get("outcome_note") or "")
+            if not artifact_text.strip():
+                return verdict("fidelity", SKIPPED,
+                               "skipped, NOT a pass: the record has no outcome_note and this run passed "
+                               "no --summary-file, so there is no artifact to diff. Write the closure "
+                               "narrative to a file (worker-loop Phase 3.9) and re-run with --summary-file "
+                               "<that file>")
+        closer_sids = [goal.get(f) for f in ("completed_by_sid", "claimed_by_sid") if goal.get(f)]
+        fid = _crv().source_fidelity(source_text, artifact_text, goal_id=goal_id,
+                                     closer_sids=closer_sids)
+        findings = _crv().fidelity_findings(fid)
+        counts = (f"{len(fid['source_entities'])} source, {len(fid['artifact_entities'])} artifact "
+                  f"entit{'y' if len(fid['source_entities']) == 1 else 'ies'}")
+        if fid.get("passed"):
+            return verdict("fidelity", PASS, f"every source entity is named in the artifact ({counts})",
+                           findings, counts=counts)
+        return verdict("fidelity", FAIL,
+                       f"{len(fid['missing'])} source entit"
+                       f"{'y' if len(fid['missing']) == 1 else 'ies'} missing from the artifact ({counts})",
+                       findings,
+                       "add the missing id(s) to the closure note, or the artifact this close names, so "
+                       "the note answers every entity the source enumerated. A missing entity is the "
+                       "founding incident's defect: the work named under a different identity, or not done "
+                       "at all. Re-run this with --summary-file after correcting the note",
+                       counts=counts, missing=fid["missing"], invented=fid["invented"])
+    except Exception as e:  # a fidelity check that could not run is not a pass, never a crash
+        return verdict("fidelity", SKIPPED,
+                       f"skipped, NOT a pass: the fidelity engine could not run ({type(e).__name__}: {e})")
+
+
+def derive_q1(ce: dict, art: dict, ps: dict, fid: dict | None = None) -> dict:
     """Q1's mechanical half: the closure table is its evidence, so Q1 stands when
-    the table passed and no artifact or file-state claim failed."""
-    failed = [c["check"] for c in (ce, art, ps) if c["state"] == FAIL]
+    the table passed and no artifact or file-state claim failed. The fidelity check
+    (g-306-761) is part of that: a missing source entity is the founding incident's
+    defect, so a fidelity FAIL fails Q1 too, and the closer sees it at close time."""
+    checks = [ce, art, ps] + ([fid] if fid is not None else [])
+    failed = [c["check"] for c in checks if c["state"] == FAIL]
     if failed:
         return verdict("q1", FAIL, f"not established: {', '.join(failed)} failed")
     if ce["state"] != PASS:
@@ -547,8 +902,10 @@ def derive_q1(ce: dict, art: dict, ps: dict) -> dict:
 class Writer:
     """The skill's state writes, through the same wrappers the skill named."""
 
-    def __init__(self, goal_id: str, run: Runner, checkpoint: dict):
+    def __init__(self, goal_id: str, run: Runner, checkpoint: dict, absent: bool = False):
         self.goal_id, self.run, self.done, self.failed, self.held = goal_id, run, [], [], []
+        self.warned: List[str] = []  # stderr of a write that exited 0
+        self.absent = absent  # no checkpoint file: the update warns, exits 0 and keeps nothing
         # The checkpoint is ONE slot reused across goals, and iteration-close copies
         # its phase_progress onto whichever goal it anchors. So a key written while it
         # anchors another goal lands on THAT goal's record as its verdict. Absent is
@@ -560,6 +917,8 @@ class Writer:
         rc, _out, err = self.run(argv, stdin)
         if rc == 0:
             self.done.append(what)
+            if (err or "").strip():
+                self.warned.append(f"{what}: {err.strip()[:700]}")  # its head says what happened, then the remedy
         else:
             self.failed.append(f"{what}: rc={rc} {(err or '').strip()[-160:]}")
 
@@ -570,6 +929,8 @@ class Writer:
             return
         args = [x for k, v in kv.items() for x in ("--set", f"phase_progress.{k}={v}")]
         self._do(what, bash_cmd(SCRIPT_DIR / "loop-state-save.sh", "update", *args))
+        if self.absent and self.done[-1:] == [what]:
+            self.held.append(self.done.pop() + ": no iteration checkpoint exists, so the update kept nothing")
 
     def diary(self, entry_type: str, content: str) -> None:
         row = {"entry_type": entry_type, "goal_id": self.goal_id, "content": content}
@@ -611,25 +972,81 @@ def record(results: Dict[str, dict], w: Writer) -> None:
                 w.gap("q4", f)
 
 
+def _no_checkpoint(rc: int, out: Optional[str]) -> bool:
+    """loop-state-save.sh read exits 1 and prints null when there is no checkpoint file."""
+    return rc == 1 and (out or "").strip() == "null"
+
+
+Q3_SCOPES = ("unit", "integration")
+
+
+def record_answers(goal_id: str, source: str, q2: Optional[str] = None, q3: Optional[str] = None,
+                   run: Runner = run_script) -> dict:
+    """Record mode (--record-q2 / --record-q3): the writes the skill's On Q2 PASS and On Q3 assessed steps made by
+    hand, the same keys, rows and order through the same wrappers. It runs no check, so it prints no verdict.
+
+    The hand step wrote onto whichever goal the checkpoint anchored, and that goal's own verify then skipped its Q2
+    and Q3 on these answers. So such a checkpoint is left alone, as the pre-flight leaves it; that, and a missing one,
+    is a "not written" line. A failed write is rc 4 and its own WRITE FAILED line, never a clean line."""
+    rc, out, _err = run(bash_cmd(SCRIPT_DIR / "loop-state-save.sh", "read"), None)
+    cp = parse_json(out) if rc == 0 else None
+    absent, notes = _no_checkpoint(rc, out), []
+    if not isinstance(cp, dict):
+        cp = {}
+        if not absent:
+            notes.append(f"the checkpoint could not be read (rc={rc}), so its anchor was not checked")
+    w = Writer(goal_id, run, cp, absent)
+    if q2 is not None:
+        w.checkpoint(q2_passed="true", q2_failure_mode_checked=q2)
+        w.diary("finding", f"Q2 passed: failure-mode={q2}")
+    if q3 is not None:
+        w.checkpoint(q3_scope=q3)
+        w.diary("observation", f"Q3 scope: {q3}")
+    return {"goal_id": goal_id, "source": source, "mode": "record", "wrote": w.done,
+            "write_failures": w.failed, "not_written": w.held, "notes": notes + w.warned,
+            "rc": RC_ERROR if w.failed else 0}
+
+
+def render_record(r: dict) -> str:
+    made, bad, held = len(r["wrote"]), len(r["write_failures"]), len(r["not_written"])
+    n = made + bad + held
+    head = (f"WRITE FAILED: {bad} of {n} write(s) not made; make each again" if bad
+            else f"{made} of {n} write(s) made" if held
+            else f"{n} write(s) made") + "; record mode runs no check, so this is no verdict"
+    lines = [f"VERIFY RECORD {r['goal_id']} ({r['source']}): {head}",
+             "  wrote: " + ("; ".join(r["wrote"]) or "nothing")]
+    lines += [f"  WRITE FAILED: {f}" for f in r["write_failures"]]
+    lines += [f"  not written: {f}" for f in r["not_written"]]
+    lines += [f"  note: {x}" for x in r["notes"]]
+    return "\n".join(lines)
+
+
 def preflight(goal_id: str, source: str, artifacts: List[str], *, source_file=None, claim=None,
               evidence="", override_ps=None, summary_file=None, write=True,
-              authored_against=None, status="completed", run: Runner = run_script) -> dict:
+              authored_against=None, status="completed", run: Runner = run_script,
+              cited_evaluate: Optional[Callable] = None, cited_roots: Optional[List[str]] = None,
+              promise_evaluate: Optional[Callable] = None) -> dict:
     results: Dict[str, dict] = {}
     results["checks"] = check_structured(goal_id, run)
     results["closure-evidence"] = check_closure_evidence(goal_id, source, summary_file, run, status)
-    results["deferred-outcomes"] = check_deferred_outcomes(goal_id, source, run)
-    # One read of the checkpoint serves the artifact's claim time and the Writer's anchor.
+    results["deferred-outcomes"] = check_deferred_outcomes(goal_id, source, run, status)
+    results["cited-commits"] = check_cited_commits(goal_id, summary_file, run, status, cited_evaluate, cited_roots)
+    # One read of the checkpoint serves the claim time (promise-ids, artifact) and the Writer's anchor.
     rc, out, _err = run(bash_cmd(SCRIPT_DIR / "loop-state-save.sh", "read"), None)
     cp = parse_json(out) if rc == 0 else None
-    checkpoint = cp if isinstance(cp, dict) else {}
-    results["artifact"] = check_artifacts(artifacts, *claim_time(checkpoint, goal_id))
+    checkpoint, absent = cp if isinstance(cp, dict) else {}, _no_checkpoint(rc, out)
+    claimed = claim_time(checkpoint, goal_id)
+    results["promise-ids"] = check_promise_ids(goal_id, summary_file, run, *claimed, promise_evaluate)
+    results["artifact"] = check_artifacts(artifacts, *claimed)
     results["positive-state"] = check_positive_state(claim, evidence, override_ps, run)
     results["q4"] = check_q4(goal_id, results["artifact"]["data"].get("paths") or [], source_file, run,
                              authored_against)
-    results["q1"] = derive_q1(results["closure-evidence"], results["artifact"], results["positive-state"])
+    results["fidelity"] = check_fidelity(goal_id, source, summary_file, run, status)
+    results["q1"] = derive_q1(results["closure-evidence"], results["artifact"], results["positive-state"],
+                              results["fidelity"])
     wrote, failures, held = [], [], ["every write (--no-write)"]
     if write:
-        w = Writer(goal_id, run, checkpoint)
+        w = Writer(goal_id, run, checkpoint, absent)
         record(results, w)
         wrote, failures, held = w.done, w.failed, w.held
     states = [r["state"] for r in results.values()]
@@ -696,16 +1113,36 @@ def main(argv=None) -> int:
     ap.add_argument("--override-positive-state", default=None, help="justification for a false positive")
     ap.add_argument("--summary-file", default=None,
                     help="the closure note, when the goal record does not hold one yet")
-    ap.add_argument("--status", default="completed", choices=("completed", "skipped"),
+    ap.add_argument("--status", default="completed", choices=("completed", "skipped", "blocked"),
                     help="the status the close will write. skipped, for a moot goal, passes it to the closure-evidence "
-                         "gate, whose skipped close runs only the open-goal check and owes no evidence table")
+                         "gate, whose skipped close runs only the open-goal check and owes no evidence table. blocked "
+                         "runs no closure-evidence gate, as iteration-close.sh runs none. Either skips the "
+                         "completed-only checks")
     ap.add_argument("--no-write", action="store_true",
                     help="run and report only: for a reader, a reviewer, or a goal you are not closing")
     ap.add_argument("--json", action="store_true", help="print the full result as JSON")
+    ap.add_argument("--record-q2", default=None, metavar="FAILURE_MODE",
+                    help="record mode: Q2 passed, naming the failure mode checked. Runs no check")
+    ap.add_argument("--record-q3", default=None, choices=Q3_SCOPES, help="record mode: Q3's scope. Runs no check")
     try:
         args = ap.parse_args(argv)
     except SystemExit as e:
         return RC_USAGE if e.code else 0
+    if args.record_q2 is not None or args.record_q3 is not None:
+        checks_only = [f for f, v in (("--artifact", args.artifact), ("--source-file", args.source_file),
+                                      ("--authored-against", args.authored_against), ("--claim", args.claim),
+                                      ("--evidence", args.evidence),
+                                      ("--override-positive-state", args.override_positive_state),
+                                      ("--summary-file", args.summary_file), ("--no-write", args.no_write),
+                                      ("--status", args.status != "completed")) if v]
+        if checks_only or (args.record_q2 is not None and not args.record_q2.strip()):
+            print("verify-preflight: --record-q2/--record-q3 run no check and take only --goal, --source and --json"
+                  + (f" (not {', '.join(checks_only)})" if checks_only else "; --record-q2 names the failure mode")
+                  + ". Nothing was written.", file=sys.stderr)
+            return RC_USAGE
+        r = record_answers(args.goal, args.source, args.record_q2, args.record_q3, run=run_script)
+        print(json.dumps(r, ensure_ascii=False, indent=2) if args.json else render_record(r))
+        return r["rc"]
     if args.evidence and not args.claim:
         print("verify-preflight: --evidence backs a --claim; pass both", file=sys.stderr)
         return RC_USAGE

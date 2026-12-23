@@ -480,4 +480,4 @@ evidence (experience), pipeline, tree, or goal.
 - `core/config/memory-pipeline.yaml` — encoding-gate formulas, consolidation priorities
 - `.claude/rules/encode-stable-facts.md` — three-probe threshold for locators
 - `.claude/rules/knowledge-freshness.md` — when to reconcile tree nodes after world-changing actions
-- `.claude/rules/no-auto-memory.md` — do not write to platform auto-memory
+- `.claude/settings.local.json` — `autoMemoryEnabled: false` and an Edit deny on the auto-memory directory (the job of the retired `no-auto-memory.md` rule)

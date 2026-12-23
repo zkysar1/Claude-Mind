@@ -135,8 +135,10 @@ def _plant(root: Path, path: Path, *, agent: str = "alpha") -> Path:
 
 
 def _env(root: Path, extra: dict | None = None) -> dict:
+    # PYTEST_CURRENT_TEST out: the staged root is a scratch tree, so its wrapper counts as a real call would
+    # (under pytest it counts nothing into a runtime it was not pointed at, ).
     env = {k: v for k, v in os.environ.items()
-           if not k.startswith(("MIND_", "RT_", "HOOK", "MIND_API_")) and k != "TMPDIR"}
+           if not k.startswith(("MIND_", "RT_", "HOOK", "MIND_API_")) and k not in ("TMPDIR", "PYTEST_CURRENT_TEST")}
     env.update(STUB_OUT=str(root / "stub-out.bin"), TMPDIR=str(root / "tmp"))
     env.update(extra or {})
     return env

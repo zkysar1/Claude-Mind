@@ -59,6 +59,26 @@ def run_hook(project_root: str, command: str = CMD) -> dict | None:
     return json.loads(out) if out else None
 
 
+def can_make_symlink() -> tuple[bool, str]:
+    """: a symlink needs a privilege on some Windows boxes
+    (g-376-373 met WinError 1314), so the symlink tests skip, naming why,
+    where one cannot be made."""
+    probe = tempfile.mkdtemp(prefix="strayroot-symlink-probe-")
+    try:
+        target = Path(probe) / "target"
+        target.mkdir()
+        link = Path(probe) / "link"
+        try:
+            link.symlink_to(target, target_is_directory=True)
+            return True, ""
+        except OSError as exc:
+            return False, f"{type(exc).__name__}: {exc}"
+    finally:
+        import shutil
+
+        shutil.rmtree(probe, ignore_errors=True)
+
+
 def make_root(world_conf: str | None, with_stray_world: bool) -> str:
     root = tempfile.mkdtemp(prefix="strayroot-")
     agent_dir = Path(root) / "agents" / AGENT
@@ -109,6 +129,61 @@ class StrayRootAdvisory(unittest.TestCase):
         self.assertIsNotNone(res)
         self.assertNotEqual(
             res.get("hookSpecificOutput", {}).get("permissionDecision"), "deny"
+        )
+
+    def test_world_symlink_resolving_to_configured_root_is_silent(self):
+        # : the vessel recipe links world -> knowledge with
+        # WORLD_PATH = <root>/knowledge. The lexical compare read that link as
+        # a stray; the realpath guard must keep it silent.
+        ok, why = can_make_symlink()
+        if not ok:
+            self.skipTest(f"cannot create a symlink on this box: {why}")
+        root = make_root(world_conf=None, with_stray_world=False)
+        knowledge = Path(root) / "knowledge"
+        knowledge.mkdir()
+        os.symlink(knowledge, Path(root) / "world", target_is_directory=True)
+        conf = Path(root) / "agents" / AGENT / "local-paths.conf"
+        conf.write_text(
+            f"WORLD_PATH={knowledge}\nMETA_PATH={root}/external-meta\n",
+            encoding="utf-8",
+        )
+        self.assertIsNone(
+            run_hook(root),
+            "world/ symlink resolving to WORLD_PATH must not fire the advisory",
+        )
+
+    def test_meta_symlink_resolving_to_configured_root_is_silent(self):
+        # Same guard for META_PATH (the remedy covers both labels).
+        ok, why = can_make_symlink()
+        if not ok:
+            self.skipTest(f"cannot create a symlink on this box: {why}")
+        root = make_root(world_conf=None, with_stray_world=False)
+        meta_target = Path(root) / "meta-store"
+        meta_target.mkdir()
+        os.symlink(meta_target, Path(root) / "meta", target_is_directory=True)
+        conf = Path(root) / "agents" / AGENT / "local-paths.conf"
+        conf.write_text(
+            f"WORLD_PATH={root}/external-world\nMETA_PATH={meta_target}\n",
+            encoding="utf-8",
+        )
+        self.assertIsNone(
+            run_hook(root),
+            "meta/ symlink resolving to META_PATH must not fire the advisory",
+        )
+
+    def test_real_stray_still_fires_with_the_symlink_guard_present(self):
+        # The other direction (): a REAL stray directory whose
+        # realpath differs from the configured root must still fire — the
+        # guard must not swallow genuine strays.
+        ok, why = can_make_symlink()
+        if not ok:
+            self.skipTest(f"cannot create a symlink on this box: {why}")
+        root = make_root(world_conf=None, with_stray_world=True)
+        res = run_hook(root)
+        self.assertIsNotNone(res, "a real stray must still fire the advisory")
+        self.assertIn(
+            "stray-root-advisory",
+            str(res.get("hookSpecificOutput", {}).get("permissionDecisionReason", "")),
         )
 
     def test_a_stray_does_not_switch_off_the_denies(self):

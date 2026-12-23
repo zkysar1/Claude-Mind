@@ -638,3 +638,70 @@ def test_fetch_row_stamp_fails_open(tmp_path):
     with open(os.path.join(d, "broken.yaml"), "w", encoding="utf-8") as fh:
         fh.write("{[not valid yaml")
     assert fetch_row_stamp("broken", world) is None          # unparseable
+
+
+# --- PEER NAME COLLISION () -------------------------------------
+#
+# A local retirement tombstone under a name that is ALSO a registered peer
+# deployment's author is a NAME COLLISION, not a decommission of the peer.
+# The peer classification is consulted via the shared peer registry
+# (_peer_registry.classify_agent_name); when it says "peer", the tombstone is
+# suppressed and the verdict reflects freshness only.
+
+def test_peer_with_local_tombstone_is_not_retired(tmp_path, capsys, monkeypatch):
+    """Outcome 1: omni has a local tombstone AND is a peer on acme-mind.
+
+    The tombstone must be suppressed, and the verdict must reflect freshness.
+    This is the measured bug: liveness-check --agent omni returned retired.
+    """
+    monkeypatch.setenv("STORAGE_BACKEND", "local")
+    import liveness_check as lc
+
+    # Force peer classification to return ("peer", "acme-mind")
+    monkeypatch.setattr(lc, "fetch_peer_classification", lambda agent: ("peer", "acme-mind"))
+
+    world = str(tmp_path / "world")
+    _write_shard(world, "omni", {
+        "retired": True, "retired_at": "2026-09-14T05:24:20", "retired_by": "alpha",
+        "last_active": "2026-08-10T01:00:00",
+    })
+    out = _run_main(capsys, world, "omni", last_active="2026-08-10T01:00:00")
+    assert out["verdict"] != "retired", "peer with local tombstone must NOT read retired"
+    assert out.get("peer_collision") is not None, "collision must be surfaced structurally"
+    assert "acme-mind" in out["peer_collision"]
+
+
+def test_local_retired_agent_still_reads_retired(tmp_path, capsys, monkeypatch):
+    """Outcome 2: meta-tiebreaker is genuinely retired and NOT in any peer's
+    known_agents. The tombstone must still apply."""
+    monkeypatch.setenv("STORAGE_BACKEND", "local")
+    import liveness_check as lc
+
+    # Force peer classification to return ("local", None) — not a peer
+    monkeypatch.setattr(lc, "fetch_peer_classification", lambda agent: ("local", None))
+
+    world = str(tmp_path / "world")
+    _write_shard(world, "meta-tiebreaker", {
+        "retired": True, "retired_at": "2026-07-28T17:08:19", "retired_by": "alpha",
+        "last_active": "2026-07-28T17:08:19",
+    })
+    out = _run_main(capsys, world, "meta-tiebreaker", last_active="2026-07-28T17:08:19")
+    assert out["verdict"] == "retired", "genuinely retired local agent must still read retired"
+    assert out.get("peer_collision") is None
+
+
+def test_peer_with_fresh_last_active_is_alive(tmp_path, capsys, monkeypatch):
+    """Outcome 3: a peer with no tombstone and fresh last_active reads alive."""
+    monkeypatch.setenv("STORAGE_BACKEND", "local")
+    import liveness_check as lc
+
+    # Force peer classification to return ("peer", "acme-mind")
+    monkeypatch.setattr(lc, "fetch_peer_classification", lambda agent: ("peer", "acme-mind"))
+
+    world = str(tmp_path / "world")
+    _write_shard(world, "zeta", {
+        "last_active": "2026-08-10T01:00:00",
+    })
+    out = _run_main(capsys, world, "zeta", last_active="2026-08-10T01:00:00")
+    assert out["verdict"] == "alive"
+    assert out.get("peer_collision") is None

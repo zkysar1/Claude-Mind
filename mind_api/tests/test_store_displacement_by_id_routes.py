@@ -261,13 +261,16 @@ def test_an_asserted_increment_leaves_the_spool_lane_and_is_checked(running_daem
     assert _landed("increment", _by_id(path, "rb-700")), "it lands in the content record"
 
 
-def test_an_unasserted_increment_on_the_spool_lane_is_still_spooled_unchecked(
+def test_an_unasserted_increment_on_the_spool_lane_credits_a_displaced_id_no_record(
         running_daemon, monkeypatch):
-    """THE KNOWN LIMIT, pinned. The lane appends to a local spool without reading the store (that
-    read is the whole-object GET it exists to remove), so it cannot see that rb-700 was displaced.
-    Closing this needs a displacement index that costs no read; until one exists a spooled box is
-    protected only where the caller asserts. If this starts failing, the limit was changed on
-    purpose or by accident: read store.py increment() before editing the expectation."""
+    """The known limit at test time is CLOSED AT FLUSH (). The spool lane still appends
+    without reading the store, so it still cannot see the displacement at the door — but
+    utilization-flush.py now checks every aggregated id against the content store's displaced_from
+    stamps before writing the sidecar, and skips a displaced id's delta: it is credited to NO
+    record, not to whichever record holds the id now. This test pins the door half (spool is
+    taken, content store untouched); the flush half is pinned in
+    core/scripts/tests/test_utilization_spool.py. If this fails, read store.py increment()
+    before editing the expectation."""
     monkeypatch.setenv("UTILIZATION_COUNTERS_SPOOLED", "1")
     port, path, _, _ = _rb_pair(running_daemon)
     before = path.read_bytes()
@@ -277,3 +280,39 @@ def test_an_unasserted_increment_on_the_spool_lane_is_still_spooled_unchecked(
     assert status == 200, resp
     assert resp.get("spooled") is True, resp
     assert path.read_bytes() == before, "the spool lane never touches the content store"
+
+
+def test_a_flush_skips_a_displaced_id_and_logs_it(running_daemon, monkeypatch):
+    """The flush half of : a spool delta on an id another record was re-id'd off is
+    skipped and logged — the sidecar gains NO entry for the ambiguous id and NO credit lands on
+    the record that holds it. Control: the non-displaced id in the same spool flushes normally.
+    The fixture already displaces rb-701 off rb-700, so the deltas go on BOTH ids: rb-700
+    (displaced off) must be skipped; rb-701 (the successor, its own id) must land."""
+    import importlib.util
+    from pathlib import Path as _Path
+    monkeypatch.setenv("UTILIZATION_COUNTERS_SPOOLED", "1")
+    port, path, _, _ = _rb_pair(running_daemon)
+    world = path.parent
+
+    repo_root = _Path(__file__).resolve().parents[2]
+    spec = importlib.util.spec_from_file_location(
+        "uflush_g16178", str(repo_root / "core" / "scripts" / "utilization-flush.py"))
+    uf = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(uf)
+    us = uf.us
+
+    us.record_increment("reasoning-bank", "rb-700", "times_helpful", world_dir=world)
+    us.record_increment("reasoning-bank", "rb-701", "times_helpful", world_dir=world)
+
+    class _Args:
+        min_interval_seconds = 0
+        burst_records = 500
+        force = True
+        dry_run = False
+
+    rc = uf.flush_kind("reasoning-bank", str(world), ["times_helpful"], None, _Args())
+    assert rc == 1, "only the non-displaced id should have changed a record"
+    counters = us.load_counters("reasoning-bank", world)
+    assert "rb-700" not in counters, "the displaced id was credited to a record"
+    assert counters.get("rb-701", {}).get("times_helpful") == 1, (
+        "the successor's own delta was lost")

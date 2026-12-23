@@ -105,13 +105,4 @@ Incident traces and sweep-tooling map: `core/config/conventions/defer-routing.md
 
 ## Cross-references
 
-- `core/config/conventions/defer-routing.md` §5 — incident traces, the
-  sweep-tooling map (lane P/B/Q auditors, the PREMISE-axis recheck family,
-  the scope SSOTs) and the rb/guard entries behind each rule
-- `.claude/rules/capability-before-user.md` — gates the routing decision at
-  creation; this rule governs the accumulated backlog it leaves behind
-- `.claude/rules/probe-before-defer.md` — gates the defer at write time; its
-  rule 4 (re-probe on re-entry) is the PREMISE axis of this rule
-- `.claude/rules/verify-before-assuming.md` — a stale routing decision is an
-  unverified negative claim about the agent's own capability
-- `core/config/conventions/learning-routing.md` — where reclaim findings go
+Moved to `core/config/rule-cross-references.md` § `reclaim-routed-work.md` (loaded on demand).

@@ -193,9 +193,11 @@ def test_bridge_is_clean_on_the_live_table():
 
 
 def test_gap_reported_for_noncanonical_stage(monkeypatch):
+    """: the skill bridge now checks against disposition rows, not
+    canonical stages. A stage with no disposition row is the gap."""
     monkeypatch.setitem(we.SKILL_LIFECYCLE_STAGE, "/bogus", "no-such-stage")
     gaps = we.lifecycle_gaps()
-    assert any("/bogus" in g and "not canonical" in g for g in gaps), gaps
+    assert any("/bogus" in g and "no disposition row" in g for g in gaps), gaps
 
 
 def test_gap_reported_for_unnormalized_key(monkeypatch):

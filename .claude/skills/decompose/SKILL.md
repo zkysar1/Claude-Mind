@@ -19,6 +19,7 @@ execution_history:
   reconsolidation_trigger: "After 10 invocations with declining success rate, trigger skill review"
 conventions: [aspirations, goal-schemas, tree-retrieval, pipeline]
 minimum_mode: assistant
+companion_scripts: [core/scripts/decompose-prep.sh]
 revision_id: "skill-bootstrap-decompose-b06641"
 previous_revision_id: null
 ---
@@ -40,39 +41,40 @@ Breaks compound goals into primitive, executable sub-goals using a recursive HTN
 ## Step 1: Load Goal Context
 
 ```
-Bash: aspirations-read.sh --active
-Find goal by ID in the output (search all aspirations' goals for the goal_id)
-Read any files listed in goal.context_needed
+Bash: decompose-prep.sh {goal_id} --source {goal.source}
+# One JSON object, so the whole aspirations-read.sh --active dump never enters
+# context. The script reads aspirations-read.sh --active, finds the goal, and
+# falls back to a per-id read of the goal's aspiration (aspirations-read.sh --id
+# <asp-id>, the asp-id from the goal-id prefix: g-336-04 -> asp-336) when that
+# aspiration is not active: --active filters to status==active (g-115-2604), so
+# a goal or child parked in a PAUSED aspiration is invisible to the dump.
+# Returns: goal, aspiration, route, children, live_children, dependents,
+# context_reads, context_needed, signals, failures (exit 1 on a read failure).
+IF route == "not_found": the goal id is wrong or the goal is archived. Say so in a
+    terminal Bash echo and RETURN.
+Read any files listed in context_needed.
 ```
 
 ## Step 1.5: Idempotency Check (fast exit for already-decomposed goals)
 
-Before Step 2's primitiveness test, check whether this goal was decomposed in
-a prior session. Re-decomposing would duplicate work.
+Re-decomposing a goal decomposed in a prior session would duplicate work. The
+script already decided it. Children are the goals whose parent_goal is this
+goal, or, with no parent_goal, whose origin_signal is exactly
+"decomposition:<goal-id>"; live means pending, in-progress or blocked.
 
 ```
-IF goal.status == "decomposed":
-    # Verify at least one child is still live. Children are the goals whose
-    # parent_goal == this goal's id (Step 6.4 names them in the parent's progress_note).
-    Bash: aspirations-read.sh --active  (locate children by parent_goal)
-    # --active filters to status==active aspirations (g-115-2604 parity fix) —
-    # a child parked in a PAUSED aspiration is invisible to this dump. Before
-    # concluding a child is gone, fall back to a per-id read of its parent
-    # aspiration (derive asp-id from the goal-id prefix: g-336-04 -> asp-336):
-    #   Bash: aspirations-read.sh --id <asp-id>  (finds paused/any-status parents)
-    # Only children found in NEITHER read count as missing/terminal.
-    live_children = [c for c in children if c.status in {pending, in-progress, blocked}]
-    IF live_children is non-empty:
-        # No-op — prior decomposition is intact and children are actionable.
-        # Emit a terminal Bash call and RETURN. Do NOT output any text,
-        # insight block, table, or summary paragraph after this call.
-        # Return-protocol rule (.claude/rules/return-protocol.md): text after
-        # the final Bash kills the autonomous session.
-        Bash: echo "decompose no-op — g-{id} already decomposed into {N} live children: {child-ids}"
-        RETURN
-    # If all children are terminal (completed/expired/skipped), fall through
-    # to Step 2 for fresh primitiveness evaluation — parent may warrant
-    # re-decomposition under new constraints.
+IF route == "noop_live_children":
+    # No-op — prior decomposition is intact and children are actionable.
+    # Emit a terminal Bash call and RETURN. Do NOT output any text,
+    # insight block, table, or summary paragraph after this call.
+    # Return-protocol rule (.claude/rules/return-protocol.md): text after
+    # the final Bash kills the autonomous session.
+    Bash: echo "{noop_line}"
+    RETURN
+# route == "redecompose": decomposed, but every child is terminal
+# (completed/expired/skipped) — fall through to Step 2 for fresh primitiveness
+# evaluation; the parent may warrant re-decomposition under new constraints.
+# route == "evaluate": not yet decomposed — go on to Step 2.
 ```
 
 ## Step 2: Primitiveness Test
@@ -84,6 +86,11 @@ A goal is **primitive** (does NOT need decomposition) if ALL five criteria are m
 3. **Clear completion**: Has a machine-checkable `verification` field (or legacy `desiredEndState`/`completion_check`)
 4. **No hidden decisions**: Doesn't require choosing between approaches mid-execution
 5. **Concrete output**: Produces a specific artifact (file, record, index update)
+
+Facts from Step 1's `signals` (never a verdict): `has_verification` (criterion 3),
+`participants` (criterion 1), `blocked_by_open` (Sub-Goal Generation Rule 6: no
+speculative decomposition of a goal still blocked), and for Step 3
+`title_has_and` and `vague_verbs`. The judgment on each criterion is yours.
 
 ```
 IF ALL five met → goal is primitive:
@@ -121,7 +128,7 @@ IF goal.category exists and != "uncategorized":
 
 ## Step 4: Context Selection
 
-Before decomposing, load the minimum context needed. Map goal keywords to files:
+Before decomposing, load the minimum context needed. Step 1's `context_reads` lists the rows of this table whose keywords appear in the goal's title or description, with their reads; load those, and add a row by judgment when the goal's wording misses a keyword it plainly means:
 
 | Keyword Pattern | Files to Read |
 |---|---|
@@ -148,58 +155,27 @@ function decompose(goal, depth=0):
     # Generate 3-5 sub-goals that TOGETHER achieve the parent goal
     sub_goals = generate_sub_goals(goal)
 
-    # Each sub-goal gets:
+    # The model writes each sub-goal's content: title, description, category,
+    #   skill = infer_skill(sg), and the unified verification field
+    #   {outcomes: [infer_end_state(sg)], checks: [infer_completion_check(sg)],
+    #    preconditions: [infer_preconditions(sg)]}
+    #   (participants only when a user action is needed; blocked_by only to
+    #   override the sequential chain). HARDENING (g-115-2786 / rb-4371): a
+    #   {type:goal_completed_after} precondition MUST carry after_ref, or express
+    #   the dependency via blocked_by -- a bare one perma-blocks the sub-goal.
+    # One command stamps the rest: id "{parent_id}-{letter}" (g-003-01-a, ...),
+    # depth, parent_goal, participants [agent] by default, status pending,
+    # origin_signal "decomposition:<parent_goal_id>" (REQUIRED -- the
+    # origin-signal gate rejects unsigned goals at aspirations-add-goal.sh), the
+    # three streak counters at 0 (no scheduleType: the allowlist refuses it),
+    # blocked_by on the previous sibling with --sequential, and
+    # closes_knowledge_debt from working-memory knowledge_debt[] (anti-pattern 2;
+    # goal-schemas.md "Knowledge-Debt Closure Field"). It refuses more than 5
+    # sub-goals, a missing skill, empty verification, or a bare
+    # goal_completed_after (exit 1: fix and re-run).
+    echo '<sub_goals JSON>' | Bash: bash core/scripts/decompose-stamp.sh --parent {goal.id} --depth {depth + 1} [--sequential]
     result = []
-    for sg in sub_goals:
-        sg.id = "{parent_id}-{letter}"  # e.g., g-003-01-a, g-003-01-b
-        sg.depth = depth + 1
-        sg.parent_goal = goal.id
-        sg.participants = [agent]  # default, override if user action needed
-        sg.status = "pending"
-        # origin-signal gate: child goal cites the parent it decomposes from.
-        # REQUIRED — core/scripts/origin-signal-gate.py rejects unsigned goals
-        # at aspirations-add-goal.sh time. "decomposition:<parent_goal_id>"
-        # is the canonical signal for HTN decomposition children.
-        sg.origin_signal = "decomposition:{parent_id}"
-        sg.achievedCount = 0
-        sg.currentStreak = 0
-        sg.longestStreak = 0
-        # No scheduleType: the goal-field allowlist refuses it as a known stray.
-
-        # Assign appropriate skill
-        sg.skill = infer_skill(sg)
-
-        # Define unified verification field (replaces desiredEndState + completion_check)
-        sg.verification = {
-            outcomes: [infer_end_state(sg)],       # human-readable success criteria
-            checks: [infer_completion_check(sg)],   # machine-verifiable conditions
-            preconditions: [infer_preconditions(sg)] # what must be true before execution
-        }
-        # HARDENING (g-115-2786 / rb-4371): if infer_preconditions emits a
-        # structured {type:goal_completed_after, goal_id} precondition, it MUST
-        # also carry after_ref. A missing after_ref silently perma-blocks the
-        # sub-goal (predicate.py returns False forever; goal-selector excludes it
-        # while status stays pending — the g-115-2688-b/-c shape). validate_verification
-        # (aspirations.py) now REFUSES such a precondition at filing, so either emit
-        # after_ref or express the dependency via blocked_by (below), never a bare
-        # goal_completed_after.
-
-        # Set dependencies (sequential sub-goals block each other)
-        sg.blocked_by = [prev_sg.id] if sequential else []
-
-        # Knowledge-debt cross-reference (anti-pattern 2): if the sub-goal's
-        # description or category references a node_key that currently appears
-        # in working-memory knowledge_debt[], pre-populate the
-        # closes_knowledge_debt field so the classifier's semantic override
-        # can force deep treatment on completion.
-        # See goal-schemas.md "Knowledge-Debt Closure Field" and
-        # aspirations-execute/SKILL.md Phase 4-post SEMANTIC OVERRIDE.
-        debts = Bash: wm-read.sh knowledge_debt --json  # list of entries
-        sg.closes_knowledge_debt = [
-            d.node_key for d in debts
-            if d.node_key appears in sg.title, sg.description, or sg.category
-        ]
-
+    for sg in stamped:
         # Recurse
         result.extend(decompose(sg, depth + 1))
 
@@ -246,14 +222,11 @@ IF sg.skill is null OR confidence is low:
         sg.skill = matched_composable_skill
 
 IF sg.skill is set:
-    # Check for similar alternatives with better quality scores
-    Bash: skill-relations.sh read --similar {sg.skill}
-    IF similar skills found:
-        Bash: skill-evaluate.sh read --all --summary
-        FOR EACH similar_skill:
-            IF similar_skill.quality.overall > sg_skill.quality.overall + 0.15:
-                sg.skill = similar_skill
-                Log: "SKILL ROUTING: Substituted {similar_skill} for {original} (quality delta +{delta})"
+    # A similar_to skill whose evaluated overall beats this one by > 0.15 (unevaluated = no evidence)
+    Bash: skill-substitute.sh --skill {sg.skill}
+    IF substitute is not null:
+        Log: "SKILL ROUTING: Substituted {substitute} for {sg.skill} (quality delta +{delta})"
+        sg.skill = substitute
 ```
 
 ### Verification Inference
@@ -358,17 +331,13 @@ ELIF plan.applicable == true AND plan.solvable == false:
 When decomposing a goal, check: does this goal's work naturally produce a testable prediction?
 
 If yes, create a companion hypothesis goal alongside the sub-goals:
-1. Create pipeline record: `echo '<record-json>' | bash core/scripts/pipeline-add.sh` (stage defaults to discovered)
-   Add refuses a record missing any of the 9 `id` (YYYY-MM-DD_slug), `title`, `stage`, `horizon`, `type`,
-   `confidence`, `position` (YES/NO or a multi-word claim, never a stage or type name), `formed_date`,
-   `category` (REQUIRED_FIELDS, core/scripts/pipeline.py; guard-851, rb-8127).
-2. Add hypothesis goal to the same aspiration with:
-   - `participants: [agent]`
-   - `skill: "/review-hypotheses --hypothesis {hypothesis_id}"`
-   - `blocked_by: [prerequisite sub-goal IDs]` (the research/work that informs the prediction)
-   - `hypothesis_id`, `horizon`, `resolves_no_earlier_than`, `resolves_by`
-3. Move to active: `bash core/scripts/pipeline-move.sh <id> active`
-4. This is optional — only create when a genuine testable prediction exists. Do not force hypotheses.
+1. Create pipeline record: the formation JSON of `core/config/spark-handlers/sq-009.md` steps 1-2
+   (the script sets `id` from `slug`, `stage` and `formed_date`; you give `title`, `horizon`,
+   `type`, `confidence`, `position`, `category` and the active-stage contract; no `experience`).
+2. Form it with that handler's `hypothesis-form.sh` call, adding `--blocked-by <prerequisite
+   sub-goal IDs>` (the work that informs the prediction), `--origin "idea:decompose-hypothesis-<slug>"`
+   and `--no-spark-log`. It adds the record, the goal and the move to active.
+3. This is optional — only create when a genuine testable prediction exists. Do not force hypotheses.
 
 ### Step 5.7: Children Carry The Parent
 
@@ -413,8 +382,8 @@ Keep the last line of the output (it starts PLAN-CHECK:) and each withdrawn reas
    echo '<sub-goal-json>' | bash core/scripts/aspirations-add-goal.sh <aspiration-id> --source {goal.source} --override-duplication "decomposition child of <parent-goal-id> — distinct deliverable that legitimately shares parent+sibling vocabulary; structural_overlap expected (g-115-1446 backstop preserved via this audit-logged override; g-115-2702)"
 2. Re-point the parent's dependents FIRST. goal-selector.py counts a
    `decomposed` goal as done, so any goal with the parent in blocked_by
-   unblocks the moment step 3 lands, before any child has run. Find those
-   goals (blocked_by contains <parent-goal-id>) and set each one's blocked_by
+   unblocks the moment step 3 lands, before any child has run. Step 1's
+   `dependents` lists those goals (blocked_by contains <parent-goal-id>); set each one's blocked_by
    to the child that delivers what it waits on, then read it back (guard-4868):
    Bash: aspirations-update-goal.sh --source {goal.source} <dependent-id> blocked_by '["<child-id>"]'
    Step 3's write backstops a skipped re-point (g-115-10977): it re-points any

@@ -54,7 +54,7 @@ script — it finds references INBOUND TO a goal id; this one audits references
 OUTBOUND FROM a goal description.
 
 MEASURED COVERAGE LIMIT — READ BEFORE TRUSTING A CLEAN TEMPORAL RESULT. The
-temporal half needs a git commit date, so it covers ONLY git-tracked paths
+temporal half needs git history, so it covers ONLY git-tracked paths
 (`core/`, `.claude/`, `mind_api/`, `CLAUDE.md`). `world/` and `meta/` are
 EXTERNAL and gitignored in this deployment, so a citation into them gets
 temporal verdict `no-history` — NOT `unchanged`. Those two roots hold the
@@ -243,6 +243,57 @@ def git_last_commit_iso(rel: str) -> str | None:
         return None
 
 
+def git_filing_anchor(created: datetime) -> str | None:
+    """The mainline commit in force when the goal was filed: the newest
+    first-parent ancestor of HEAD whose COMMIT date is not later than
+    `created` (naive UTC per project convention, re-qualified here).
+
+    WHY AN ANCESTRY RANGE AND NOT A COMMIT-DATE COMPARISON (g-115-14568).
+    The old verdict compared the path's last commit DATE against created_at
+    and read `unchanged` when the date was older. That is blind in the
+    dangerous direction: a commit DATED before the filing that LANDED on
+    main after it (a worker-ref landing, a merge, a push) reads as 'nothing
+    happened'. Measured case g-363-277: commit 7afed3354a is dated
+    2026-10-29T21:33:41 against a filing of 2026-10-30T02:19:33, and was
+    an ancestor of origin/main only on 2026-11-08. Commit dates are merge
+    and push times — far less skewed than authoring dates — but they are
+    still not landing order (rb-100446, guard-4539). The anchor is the
+    mainline SHA at filing time; `git log X..HEAD -- <rel>` then asks the
+    ancestry question directly. A path last touched BEFORE the anchor must
+    still read `unchanged` — the range is empty for it.
+
+    Returns None when git could not be consulted at all (the honest
+    `no-history` fallback); an EMPTY string when the repo's history starts
+    after the filing (every commit then landed after it).
+    """
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(PROJECT_ROOT), "rev-list", "-1",
+             "--first-parent", f"--before={created.isoformat()}+00:00", "HEAD"],
+            capture_output=True, text=True, timeout=30,
+        )
+    except Exception:  # noqa: BLE001
+        return None
+    return (out.stdout or "").strip()
+
+
+def git_changed_since(anchor: str, rel: str) -> bool:
+    """True when any commit between the filing-time mainline `anchor` and
+    HEAD touched `rel` — the ancestry-range question (g-115-14568). On a
+    git failure this reports True: temporal hits are an upper bound by
+    design and never set a non-zero exit, and a false CHANGED-SINCE says
+    'read the file', never the lie 'nothing happened'."""
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(PROJECT_ROOT), "log", f"{anchor}..HEAD",
+             "--format=%cI", "--", rel],
+            capture_output=True, text=True, timeout=30,
+        )
+    except Exception:  # noqa: BLE001
+        return True
+    return bool((out.stdout or "").strip())
+
+
 def parse_iso(s: str) -> datetime | None:
     if not s:
         return None
@@ -380,6 +431,11 @@ def audit_goal(goal: dict) -> dict:
                 entry["spatial"] = "TOKEN-ABSENT"
 
         # --- TEMPORAL: changed since the goal was written? ---
+        # An ANCESTRY RANGE, not a commit-date comparison ():
+        # anchor on the mainline SHA in force at filing, then ask whether
+        # any commit in anchor..HEAD touched this path. A commit DATED
+        # before the filing that LANDED after it reads changed, not
+        # 'unchanged' (the dangerous silence; rb-100446, guard-4539).
         if root_class == "git" and exists:
             iso = git_last_commit_iso(cited)
             entry["last_commit"] = iso
@@ -388,10 +444,18 @@ def audit_goal(goal: dict) -> dict:
                 entry["temporal"] = "no-history"
             elif created is None:
                 entry["temporal"] = "no-goal-date"
-            elif lc > created:
-                entry["temporal"] = "CHANGED-SINCE(needs-hand-read)"
             else:
-                entry["temporal"] = "unchanged"
+                anchor = git_filing_anchor(created)
+                if anchor is None:
+                    # git could not be consulted at all — honest fallback.
+                    entry["temporal"] = "no-history"
+                elif not anchor:
+                    # History starts after the filing: everything landed after.
+                    entry["temporal"] = "CHANGED-SINCE(needs-hand-read)"
+                elif git_changed_since(anchor, cited):
+                    entry["temporal"] = "CHANGED-SINCE(needs-hand-read)"
+                else:
+                    entry["temporal"] = "unchanged"
         else:
             # External/gitignored roots carry no commit history. This is
             # `no-history`, NOT `unchanged` — see the coverage limit above.

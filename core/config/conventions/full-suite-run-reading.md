@@ -146,6 +146,55 @@ Stop-hook Gate 2.6 then BLOCKs the turn-end and the loop busy-spins.
 ALLOWs the turn-end and the sleep paces its full duration. Never pace a mid-goal
 external wait with a bare sleep.
 
+### The 2 h REPL cap and the `--halves-only` split (g-115-16251)
+
+A full-suite run launched from a REPL-driven unit is **capped at 2 h** by that
+unit's turn budget, and the chunked framework half alone measures ~3.5-4 h
+(see the imperative banner's COST block). A run that hits the cap records
+NOTHING for the framework half and never reaches the invisible, deferred or
+domain halves below it — a capped run is worse than no run, because it looks
+like a partial green.
+
+The limit is the **whole REPL script's turn budget**: a launcher awaited in the
+REPL's foreground is killed WITH the script at the hard wall-clock (measured: 7,200,000
+ms — "REPL execution exceeded hard wall-clock limit", 2026-11-24, g-115-11649), and
+the halves below it never start. A capped run records nothing for what died; the log
+stops mid-half ("domain-tests: INCOMPLETE ... did NOT certify the remaining 128").
+
+**THE SHORT-TIMEOUT BACKGROUND LAUNCH survives it** — the shape measured working for
+the re-run of the domain half (1,407 s; 2026-11-24):
+
+1. Start the launcher with a SHORT timeout (~5 s). The harness moves the command to a
+   background task that OUTLIVES the script; the run then runs to completion on its own.
+2. Watch from short scripts and Poll; stay in the turn; hold the tree lock.
+3. When the completion notification arrives, read the LOG (not the task's exit code)
+   before accepting the verdict (guard-1431@ayoai-mind).
+
+This complements the Bash-tool shapes above — auto-background of >2min commands,
+`nohup` detach — and does NOT repeal either. The nohup route still commits you to
+the two things it binds (the `< /dev/null`; forfeiting the completion notification);
+the short-timeout route commits you to staying in the turn until the log is read.
+**A WORKER MUST NOT DETACH** (above): the short-timeout background task is NOT a
+detach — it stays harness-tracked and the notification still arrives.
+
+**`--halves-only` is the split for that case.** It runs the invisible-suite,
+deferred-testpath and domain halves only; the chunked framework half is SKIPPED
+loudly and recorded `ran=false` in `halves.jsonl` (so a later `--triage` reads
+DID NOT RUN, not silence), the tree lock is still taken, and the exit contract
+is decided by the three halves. Use it when a unit cannot finish the full tier
+and still owes a record of the three shell halves:
+
+```
+bash core/scripts/run-full-suite.sh --halves-only
+```
+
+It is NOT a substitute for the full tier: it proves nothing about the chunked
+pytest half. When a deep-code closure needs the framework half, run the full
+tier on a box where it can finish (a quiet box, or the batch-offload route).
+`--halves-only` and `--triage` contradict each other (triage reads the chunk
+logs of a half this mode does not run) and the runner refuses the combination
+rc=3.
+
 A true hang is bounded by `faulthandler_timeout = 600` +
 `faulthandler_exit_on_timeout = true` in `pytest.ini` (g-115-1496), but the abort
 half holds ONLY where the installed pytest declares the second option
@@ -176,6 +225,53 @@ two discriminators first:**
 (a single process cannot recover the handles; the manual recipe is in the
 rationale). Or wait for a quiet window with the fleet stopped. Enforced by
 `guard-1448@ayoai-mind`.
+
+### The second axis: ENVIRONMENT (guard-1515@ayoai-mind)
+
+Everything below this point is about breadth of TEST SELECTION. A regression can
+satisfy that axis completely and still ship, because a suite result is a claim
+about **one box's environment**, not about the code (g-335-264: a full Gradle
+suite green on a box with a populated API key, red wherever it is unset).
+
+**When a change reads any environment input — env var, credential, locale, TZ,
+`$HOME`, a file outside the repo — a green suite on your box is not evidence
+until you re-run the affected tests with that input ABSENT:**
+
+```bash
+env -u OPENAI_API_KEY -u GROQ_API_KEY ./gradlew cleanTest test --no-daemon  # not a bare test: UP-TO-DATE (guard-2621@ayoai-mind)
+```
+
+Generalise per input, not per name: `env -u <VAR>` for each var the diff reads.
+The unset case is the one CI runs and the one your box hides. This axis is
+ORTHOGONAL to test selection: a closure claiming "all tests pass" on an
+env-reading change owes both.
+
+### The tree-scanner set (g-306-811)
+
+The fast tier selects tests by name reference to the changed files, so a test
+that reads the WHOLE test or script tree at collection is never selected and a
+fast-tier PASS is silent about it. `run-scoped-suite.py` now carries a
+maintained `tree_scanner` marker (registered in `pytest.ini`); every test that
+reads the whole tree declares it with `@pytest.mark.tree_scanner` (or
+`pytestmark = [pytest.mark.tree_scanner]`), and the runner ADDS the whole set
+to any selection whose change set holds a source file under a scanner root
+(`core/scripts/`, `mind_api/src/`, `core/tests/`, `world/scripts/`). The
+verdict prints the count as its own line (`TREE-SCANNER SET: +N ...`) so a PASS
+says what it covered. The two whole-tree readers that seeded the set are
+`test_no_import_time_clock_read.py` (the import-clock ratchet) and
+`test_daemon_import_surface.py` (the daemon import-surface pin) — both are
+marked. A fast-tier PASS that did NOT add the scanner set over a source change
+is INCOMPLETE: re-run it, or run the full suite, before claiming the change is
+verified.
+
+Measured cost (a fleet box, 2026-12-22): the marker-driven set is 3 files / 75.78 s
+(`STORAGE_BACKEND=local`, `-m "not daemon_integration"`), against the 33-file
+name-heuristic set that motivated the goal at 180 s — 2.4× cheaper and exact.
+The set fits the fast tier: the runner's own hard bound is 1800 s (30 min), and
+75.78 s is ~4% of it. Discovery is marker-driven, not a name heuristic:
+`_find_tree_scanners()` regexes the test index for `pytest.mark.tree_scanner`,
+so a test that does not declare the marker stays invisible to the fast tier —
+new whole-tree readers must be marked.
 
 ## Advisory Enforcement
 

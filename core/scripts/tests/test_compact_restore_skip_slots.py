@@ -105,7 +105,7 @@ def run() -> int:
         # _paths.py reads MIND_AGENT to resolve AGENT_DIR; fast path is to
         # monkey-patch the module's AGENT_DIR after import. Do that directly.
 
-        import importlib
+        import importlib.util
 
         # Force reimport in case earlier tests cached _paths
         for mod in ("_paths", "wm", "compact_restore_slots"):

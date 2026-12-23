@@ -111,6 +111,79 @@ def parse_local():
     return values
 
 
+# --- Registry fallback () ----------------------------------------
+# The environment registry (core/config/environments/<ENVIRONMENT_ID>.yaml) is
+# the source of truth for the five storage keys.  The daemon derives them in
+# mind_api/src/__main__.py::_apply_environment_registry and the bare-Python lane
+# in core/scripts/storage_backend.py::_apply_registry_defaults.  This module's
+# `value` and `has` subcommands historically read ONLY .env.local, so a box
+# configured the registry-native way — ENVIRONMENT_ID only — left them unable to
+# resolve any of the five storage keys.  Fill the gaps from the registry using
+# the SAME canonical map (storage_backend.REGISTRY_KEY_TO_ENV) so the two lanes
+# cannot drift; held in lockstep by
+# core/scripts/tests/test_env_registry_fallback_lockstep.py.
+#
+# setdefault semantics: an explicit env var — a test pin (guard-955), a launch-
+# env override, or a .env.local value — WINS; only the unset ones take the
+# registry's.  FAIL-OPEN: a missing, path-shaped, or unparseable registry simply
+# returns no value and changes no exit code, because this module is reached from
+# thin wrappers that must never become the thing that breaks them.
+
+def _registry_env_value(env_var: str) -> str:
+    """Resolve one storage env var from the environment registry, or "" if absent.
+
+    Returns the value only when ALL of these hold:
+      - ENVIRONMENT_ID is set and is a bare id (not path-shaped)
+      - core/config/environments/<ENVIRONMENT_ID>.yaml exists and parses
+      - the registry maps a key that corresponds to *env_var*
+    Otherwise returns "" (fail-open, silent — this is a read-only lookup).
+    """
+    from pathlib import Path as _P
+    import os as _os
+
+    env_id = _os.environ.get("ENVIRONMENT_ID", "").strip()
+    if not env_id:
+        return ""
+
+    # Path-shaped guard: "../environments/real" would load another environment's
+    # registry.  Same check as storage_backend._apply_registry_defaults.
+    if env_id != _P(env_id).name or env_id in (".", ".."):
+        return ""
+
+    # The map and the registry live in the CODE root (where core/ lives).  Use
+    # PROJECT_ROOT from _paths (already imported at module top).
+    reg_file = PROJECT_ROOT / "core" / "config" / "environments" / f"{env_id}.yaml"
+    if not reg_file.is_file():
+        return ""
+
+    try:
+        from _yaml_load import safe_load as _safe_load
+        data = _safe_load(reg_file.read_text(encoding="utf-8")) or {}
+    except Exception:
+        return ""
+
+    if not isinstance(data, dict):
+        return ""
+
+    # Import the canonical map — the SAME dict the daemon and storage_backend
+    # use.  Re-declaring it here would be a third divergent copy.
+    try:
+        from storage_backend import REGISTRY_KEY_TO_ENV
+    except Exception:
+        return ""
+
+    # Find the registry key whose value matches the requested env var.
+    for reg_key, mapped_env in REGISTRY_KEY_TO_ENV.items():
+        if mapped_env != env_var:
+            continue
+        val = data.get(reg_key)
+        if val is None or str(val).strip() == "":
+            continue  # registry omits this key (a local backend has no bucket)
+        return str(val).strip()
+
+    return ""
+
+
 # --- Subcommands ---
 
 def cmd_status(_args):
@@ -142,9 +215,18 @@ def cmd_missing(_args):
 
 
 def cmd_has(args):
-    """Check if key exists and is non-empty."""
+    """Check if key exists and is non-empty.
+
+    Resolution order (setdefault semantics, g-115-16295):
+      1. .env.local value (parse_local)
+      2. environment registry (via REGISTRY_KEY_TO_ENV)
+    An explicit env var is NOT consulted here — this subcommand answers
+    "is this key configured for this box?", not "what is the process env?".
+    """
     local = parse_local()
     val = local.get(args.key, "")
+    if not val:
+        val = _registry_env_value(args.key)
     if val:
         print("true")
         sys.exit(0)
@@ -154,14 +236,23 @@ def cmd_has(args):
 
 
 def cmd_value(args):
-    """Return raw value for a key."""
+    """Return raw value for a key.
+
+    Resolution order (setdefault semantics, g-115-16295):
+      1. .env.local value (parse_local)
+      2. environment registry (via REGISTRY_KEY_TO_ENV)
+    An explicit env var is NOT consulted here — this subcommand answers
+    "what is configured for this box?", not "what is the process env?".
+    """
     local = parse_local()
     val = local.get(args.key, "")
+    if not val:
+        val = _registry_env_value(args.key)
     if val:
         print(val)
         sys.exit(0)
     else:
-        print(f"ERROR: Key {args.key} not found or empty in .env.local", file=sys.stderr)
+        print(f"ERROR: Key {args.key} not found or empty in .env.local or registry", file=sys.stderr)
         sys.exit(1)
 
 

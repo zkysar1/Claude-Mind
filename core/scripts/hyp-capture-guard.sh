@@ -2,7 +2,7 @@
 #  — call-site wrapper for the reducer's no-double-resolution guard.
 #
 # WHY THIS WRAPPER EXISTS AT ALL. The call site it replaces was two Bash:
-# directives in review-hypotheses/SKILL.md:
+# directives in review-hypotheses-modes/resolve.md:
 #     Bash: slot=$(bash core/scripts/wm-read.sh hyp_capture --json)
 #     Bash: py -3 core/scripts/hyp_capture_guard.py --hypothesis-id <id> --slot-json "$slot"
 # Shell state does not survive across Bash tool calls — each is a fresh shell
@@ -23,6 +23,24 @@
 # started (guard-3001). The fix has to move the read to where the value cannot
 # be lost — here — which is also what guard-350 asks for independently (route
 # SKILL.md python invocations through a .sh wrapper).
+#
+# KEEP THE CALL SITE ONE CALL. review-hypotheses-modes/resolve.md Step 2 calls
+# this wrapper once per due hypothesis. Do not "simplify" it back into a wm-read
+# line plus a `--slot-json "$slot"` line: the guard then reads an empty string
+# and reports has_evidence:false against a populated slot, silently, on every
+# hypothesis.
+#
+# --with-record (LLM-reduction item 441) adds the hypothesis's pipeline record,
+# the verdict contract guard-870 says to read before any probe or move, through
+# the same `pipeline-read.sh --id` call the resolve step used to make by hand.
+# hyp_capture_guard.py runs that reader and adds `record` (whole) and
+# `record_read` ("ok", or "unreadable (...)" with no `record`). Without the
+# flag the output is unchanged.
+#
+# ADVISORY, NOT A VETO. Evidence never blocks resolution, and
+# suggested_resolution is the worker's non-binding read. A guard that blocked
+# would trade an under-informed resolution for a hypothesis nobody may ever
+# close, which is worse: evidence can be weighed, a stuck hypothesis cannot.
 set -euo pipefail
 source "$(cd "$(dirname "$0")" && pwd)/_paths.sh"
 cd "$PROJECT_ROOT"

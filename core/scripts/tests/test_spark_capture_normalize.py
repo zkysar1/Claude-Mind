@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import ast
 import copy
+import importlib.util
 import re
 import sys
 from pathlib import Path
@@ -51,6 +52,7 @@ DAEMON_TWIN = PROJECT_ROOT / "mind_api" / "src" / "endpoints" / "wm_write.py"
 WANTED = {
     "_SPARK_CAPTURE_META_KEYS",
     "_SPARK_CAPTURE_MIN_CONTENT",
+    "UNATTRIBUTED_GOAL_ID",
     "_normalize_spark_capture_entry",
 }
 
@@ -213,14 +215,17 @@ def test_non_dict_item_is_ignored(normalize):
 # alias it into `goal_id` and enumerate it here; both are pinned below.
 
 LIVE_PRODUCER_KEYS = {
-    "goal_id",      # REQUIRED -- body-merge dedups on content hash without it
+    "goal_id",        # REQUIRED -- body-merge dedups on content hash without it
     "category",
     "observation",
-    "sq_trigger",   # ROUTING key on the reducer side, never content
-    "load_bearing", # the ONE documented optional field ()
-    "_item_ts",     # stamped by BOTH append endpoints, not by the writer
-    "goal",         # improvised alias enumerated by  (measured)
-    "source_goal",  # improvised alias enumerated by  (measured)
+    "sq_trigger",     # ROUTING key on the reducer side, never content
+    "premise_carry",  # origin goal id whose defer premise this carry names ()
+    "load_bearing",   # the ONE documented optional field ()
+    "_item_ts",       # stamped by BOTH append endpoints, not by the writer
+    "goal",           # improvised alias enumerated by  (measured)
+    "source_goal",    # improvised alias enumerated by  (measured)
+    "unattributed",   # : the flag stamped beside the sentinel goal_id on
+                      # a key-less entry, so the missing key stays visible
 }
 # The two ALIAS keys are the pin's teeth against regression to the
 # pre- behavior: they are absent from the producer's documented
@@ -231,20 +236,29 @@ _ALIASES = frozenset({"goal", "source_goal"})
 
 
 def _documented_producer_keys():
-    """Read the live producer's own documented key set from worker-loop
-    SKILL.md, so this test's literal cannot drift from the spec silently."""
+    """Read the live producer's own documented key set, so this test's literal
+    cannot drift from the spec silently. worker-loop SKILL.md Phase 3.5 calls
+    worker-capture.sh, documenting the content keys in the call's comment; the
+    script fills goal_id and category itself and checks the same lane shape."""
     skill = (PROJECT_ROOT / ".claude" / "skills" / "worker-loop" / "SKILL.md").read_text(encoding="utf-8")
-    m = re.search(r"echo '(\{.*?\})' \| bash core/scripts/wm-append\.sh spark_capture", skill)
-    assert m, ("worker-loop SKILL.md's Phase 3.5 spark_capture echo line moved or "
+    m = re.search(r"worker-capture\.sh --lane spark .*?# (\{.*\})", skill)
+    assert m, ("worker-loop SKILL.md's Phase 3.5 worker-capture.sh spark line moved or "
                "was removed -- update _documented_producer_keys() with the new "
                "shape deliberately")
-    template = m.group(1).replace('\\"', '"')
-    doc_keys = set(re.findall(r'"([A-Za-z_][A-Za-z0-9_]*)"\s*:', template))
-    assert "goal_id" in doc_keys, (
-        f"documented shape lost its REQUIRED goal_id: {sorted(doc_keys)}")
-    # goal_id is REQUIRED (see the set comment above): a template that stops
-    # naming it is a spec change this pin must be updated for, not pass.
-    return doc_keys
+    doc_keys = set(re.findall(r'"([A-Za-z_][A-Za-z0-9_]*)"\s*:', m.group(1)))
+    spec = importlib.util.spec_from_file_location(
+        "worker_capture", PROJECT_ROOT / "core" / "scripts" / "worker-capture.py")
+    wc = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(wc)
+    assert doc_keys == set(wc.LANES["spark"][1]), (
+        f"the skill's documented spark keys {sorted(doc_keys)} and worker-capture.py's "
+        f"lane shape {sorted(wc.LANES['spark'][1])} disagree")
+    written = set(wc.build_entry("spark", "g-1-01", "c", {"observation": "x"}))
+    assert "goal_id" in written, (
+        f"worker-capture.py's spark entry lost its REQUIRED goal_id: {sorted(written)}")
+    # goal_id is REQUIRED (see the set comment above): a producer that stops
+    # writing it is a spec change this pin must be updated for, not pass.
+    return written | doc_keys
 
 
 def test_live_producer_keys_are_enumerated():
@@ -278,15 +292,16 @@ def test_live_producer_keys_are_enumerated():
     # out from under it either. The documented template names the keys the
     # WRITER emits; `load_bearing` is the one documented OPTIONAL key
     # (worker-loop SKILL.md "load_bearing" section) the template does not
-    # carry; `_item_ts` is stamped by the append endpoints, not the writer;
-    # and the two improvised ALIASES are measured deviations, not documented
-    # producer keys. Everything else must match the literal exactly.
+    # carry; `_item_ts` and `unattributed` are stamped by the append endpoints /
+    # normalizer, not the writer; and the two improvised ALIASES are measured
+    # deviations, not documented producer keys. Everything else must match the
+    # literal exactly.
     doc = _documented_producer_keys()
     derived = doc | {"load_bearing"} | set(_ALIASES)
-    assert derived == allowed - {"_item_ts"}, (
+    assert derived == allowed - {"_item_ts", "unattributed"}, (
         f"this test's literal drifted from worker-loop SKILL.md's documented "
         f"shape: documented+optional+aliases={sorted(derived)}, "
-        f"literal minus endpoint-stamped={sorted(allowed - {'_item_ts'})}. "
+        f"literal minus endpoint-stamped={sorted(allowed - {'_item_ts', 'unattributed'})}. "
         f"Update LIVE_PRODUCER_KEYS deliberately.")
 
 
@@ -366,8 +381,104 @@ def test_goal_alias_and_content_promotion_compose(normalize):
 def test_blank_goal_key_is_not_aliased(normalize):
     item = _goal_keyed(goal="   ", observation=LONG)
     assert normalize(item) is None
-    assert "goal_id" not in item
+    # : a blank `goal` is NOT a routing key, so the entry is still
+    # key-less and the sentinel is stamped. The alias path must not fire.
+    assert item["goal_id"] == wm.UNATTRIBUTED_GOAL_ID
+    assert item["unattributed"] is True
     assert "goal_id_normalized_from" not in item
+
+
+# --- : the UNATTRIBUTED sentinel on a key-less entry ---------------
+# The bounded drain subtracts by goal id inside the write lock (guard-3881), so
+# an entry carrying NEITHER `goal_id` NOR `goal` belongs to no replay batch and
+# is never subtracted — measured live 2026-12-21 (alpha): 6 entries, none
+# subtractable, aged to 206 h, and load_bearing entries are eviction-exempt so
+# the cap cannot remove them either. The producer side stamps the sentinel at
+# the write chokepoint: it is an ORDINARY goal id, so the replay batch selects
+# it and the drain subtracts it with NO change to the in-lock predicate. It is a
+# constant, never a guess — no g-token is ever inferred from prose (the measured
+# residue holds 2 entries with no token and 1 with three distinct tokens, so a
+# text rule attributes at most 3 of 6; only a stamp reaches all of them).
+
+SENTINEL = wm.UNATTRIBUTED_GOAL_ID
+assert SENTINEL == "UNATTRIBUTED"
+
+
+def _keyless(**extra) -> dict:
+    """The residue shape: no `goal_id`, no `goal`, no `source_goal`."""
+    item = _entry()
+    del item["goal_id"]
+    item.update(extra)
+    return item
+
+
+@IMPLS
+def test_keyless_entry_is_stamped_with_the_sentinel(normalize):
+    """Outcome 1's first disjunct, literally: a key-less entry is GIVEN a goal
+    key at append time — the sentinel — and flagged so provenance survives."""
+    item = _keyless(observation=LONG)
+    assert normalize(item) is None  # observation present: no content promotion
+    assert item["goal_id"] == SENTINEL
+    assert item["unattributed"] is True
+    assert item["observation"] == LONG
+
+
+@IMPLS
+def test_keyless_entry_is_stamped_even_without_observation(normalize):
+    """The stamp runs BEFORE the observation early-return, so a key-less entry
+    with no content is stamped too (the shape the cap could never evict)."""
+    item = _keyless()
+    assert normalize(item) is None
+    assert item["goal_id"] == SENTINEL
+    assert item["unattributed"] is True
+    assert "observation" not in item
+
+
+@IMPLS
+def test_stamp_never_shadows_a_real_routing_key(normalize):
+    """The stamp runs AFTER aliasing: a real `goal`/`source_goal` value wins and
+    is NOT replaced by the sentinel, and the entry is NOT flagged unattributed."""
+    for key in ("goal", "source_goal"):
+        item = _keyless(**{key: "g-306-777", "observation": LONG})
+        assert normalize(item) is None
+        assert item["goal_id"] == "g-306-777", f"sentinel shadowed a real {key}"
+        assert "unattributed" not in item
+        assert item[key] == "g-306-777", "a writer's key must be copied, not dropped"
+
+
+@IMPLS
+def test_a_keyed_entry_is_never_stamped(normalize):
+    """An entry that already carries a routing key is never given the sentinel —
+    the stamp only reaches the key-less residue. An alias rewrite (`goal` ->
+    `goal_id`) is a SEPARATE normalizer step and is allowed; what this pins is
+    that the sentinel goal_id and the unattributed flag never appear on a keyed
+    entry."""
+    for extra in ({"goal_id": "g-306-999"}, {"goal": "g-306-777"}, {"source_goal": "g-306-888"}):
+        item = _keyless(**extra, observation=LONG)
+        assert normalize(item) is None
+        assert item["goal_id"] != SENTINEL, f"sentinel stamped on a keyed entry: {extra}"
+        assert "unattributed" not in item, f"unattributed flag on a keyed entry: {extra}"
+
+
+@IMPLS
+@pytest.mark.parametrize("shape", ["sq_trigger_text_only", "insight_title", "content_tags"])
+def test_the_three_measured_residue_shapes_are_all_given_a_key(normalize, shape):
+    """Outcome 1, all three measured shapes, shape-agnostic. Each is a real
+    residue shape from the live slot; none carries a routing key; after the
+    normalizer every one is given the sentinel goal key. The producing goal id
+    hides in the text/title/tags of each — the stamp never reads it."""
+    if shape == "sq_trigger_text_only":
+        # (a) sq_trigger relay, producing goal id only inside the observation
+        item = _keyless(sq_trigger="sq-013", observation="found work: g-378-9999 needs an unblock")
+    elif shape == "insight_title":
+        # (b) normalised insight with a title, goal id at the start of the title
+        item = _keyless(title="g-378-8888 lesson about detector rows", observation=LONG)
+    else:
+        # (c) normalised content with tags, goal id in the tags and at text start
+        item = _keyless(tags=["g-374-7777", "spark"], observation="g-374-7777 relay text " + LONG)
+    assert normalize(item) is None
+    assert item["goal_id"] == SENTINEL, f"shape {shape} was not given a key"
+    assert item["unattributed"] is True
 
 
 # --- Anti-vacuity: the fixtures must actually discriminate ------------------
@@ -394,6 +505,11 @@ def test_twins_agree_on_every_fixture():
         _goal_keyed(observation=LONG), _goal_keyed(lesson=LONG),
         _goal_keyed(goal=GOAL_LIKE_LONG), _goal_keyed(goal="   ", observation=LONG),
         _entry(goal="g-306-777", observation=LONG),
+        #  sentinel cases: key-less (stamped), keyed (untouched), and
+        # each real routing alias (never shadowed by the sentinel)
+        _keyless(observation=LONG), _keyless(), _keyless(sq_trigger="sq-013"),
+        _keyless(goal="g-306-777", observation=LONG),
+        _keyless(source_goal="g-306-888", observation=LONG),
     ]
     for case in cases:
         a, b = copy.deepcopy(case), copy.deepcopy(case)
@@ -550,6 +666,48 @@ def test_append_path_aliases_goal_into_goal_id(monkeypatch):
             )
             assert stored[0]["goal_id_normalized_from"] == "goal"
             assert stored[0]["goal"] == "g-306-777"
+        finally:
+            if original is None:
+                os.environ.pop("BODY_WM_PATH", None)
+            else:
+                os.environ["BODY_WM_PATH"] = original
+
+
+@pytest.mark.parametrize("shape", ["sq_trigger_text_only", "insight_title", "content_tags"])
+def test_the_three_residue_shapes_are_gived_a_key_through_the_append_path(
+        monkeypatch, shape):
+    """Outcome 1, end to end through the REAL path: each of the three measured
+    residue shapes appended to a scratch slot is given the sentinel goal key at
+    append time, and the pre-fix control -- a `goal`-keyed entry appended to the
+    same slot -- is NOT given the sentinel. Asserts the STORED entries, so this
+    fails if the cmd_append gate stops reaching the normalizer."""
+    original = os.environ.get("BODY_WM_PATH")
+    with tempfile.TemporaryDirectory() as tmpd:
+        try:
+            _init_tmp_wm(Path(tmpd))
+            if shape == "sq_trigger_text_only":
+                # (a) sq_trigger relay, producing goal id only inside the text
+                item = _keyless(sq_trigger="sq-013",
+                                observation="found work: g-378-9999 needs an unblock")
+            elif shape == "insight_title":
+                # (b) normalised insight with a title, goal id at the start
+                item = _keyless(title="g-378-8888 lesson about detector rows", observation=LONG)
+            else:
+                # (c) normalised content with tags, goal id in the tags and text
+                item = _keyless(tags=["g-374-7777", "spark"],
+                                observation="g-374-7777 relay text " + LONG)
+            _cli_append("spark_capture", item, monkeypatch)
+            # Pre-fix control: a `goal`-keyed entry appended to the same slot.
+            _cli_append("spark_capture", _goal_keyed(observation=LONG), monkeypatch)
+            stored = _slot("spark_capture")
+            assert len(stored) == 2
+            residue, control = stored
+            assert residue["goal_id"] == SENTINEL, (
+                f"shape {shape} was not given a key through the append path")
+            assert residue["unattributed"] is True
+            assert control["goal_id"] == "g-306-777", (
+                "pre-fix control: a goal-keyed entry must NOT be sentinel-stamped")
+            assert "unattributed" not in control
         finally:
             if original is None:
                 os.environ.pop("BODY_WM_PATH", None)

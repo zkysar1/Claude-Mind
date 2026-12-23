@@ -25,8 +25,20 @@ documented bypass that already carried two prior incidents.
 Both share a shape: SUBJECT feels necessary, MECHANISM is what would have
 fired. Honor-system: no gate counts these.
 
+## Why the rule is path-scoped (g-306-795, 2026-12-19)
+
+The rule carries `paths:` front matter (`core/**`, `.claude/**`,
+`mind_api/**`, `CLAUDE.md`), so it loads when one of those files is read, not
+on every turn: reviewing and fixing framework files is what steps 1-3 and 5-8
+govern. Step 4 reaches further, to product-repo merges, infrastructure
+operations and `world/conventions/` edits, and no glob in this repo can see
+them (`world/` is an external path). `retrieve-before-deciding.md` point 7,
+which loads every turn, names those cases and points to step 4. Widening step
+4's scope means widening point 7 too.
+
 ## Cross-references
 
 - rb-1212 — the product-repo merge incident (ZDS)
 - g-115-9291 — the infrastructure invocation incident
 - `.claude/rules/code-review-protocol.md` — the rule this rationale supports
+- `.claude/rules/retrieve-before-deciding.md` point 7 — the always-loaded pointer to step 4

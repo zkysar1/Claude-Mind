@@ -2,7 +2,7 @@
 """crit3 SHAPE-FORK measurement: heading map -> per-section BYTE spans -> distribution.
 
 Mechanizes the measurement half of the MANDATORY shape fork at
-`.claude/skills/tree/SKILL.md` Step 1.6 (guard-2109 / rb-6055), which must run
+`core/config/tree-modes/distill.md` Step 1.6 (guard-2109 / rb-6055), which must run
 before ANY destructive reduction of an over-cap knowledge-tree node. Until now
 that step was hand-work: grep the headings, derive per-section spans by eye,
 compare halves for inversion.
@@ -252,7 +252,7 @@ def profile(path, thresholds):
             "(c) inverted-bloat / (d) one-section-dominates needs judgment this tool "
             "does not have: whether early sections are REFERENCED BY later ones, and "
             "whether a dominant section is a mis-nested series or the node's "
-            "quantitative index. See tree/SKILL.md Step 1.6."
+            "quantitative index. See core/config/tree-modes/distill.md Step 1.6."
         ),
     }
 

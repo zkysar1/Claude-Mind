@@ -142,6 +142,26 @@ def test_cli_writes_out_file_and_wrapper_exists(world, tmp_path):
     assert (SCRIPTS / "completion-digest.sh").exists()
 
 
+def test_cli_printed_sizes_are_the_bytes_on_disk(world, tmp_path, capsys):
+    # The "wrote ... (N bytes)" line is the number a reader sets beside `wc -c`. It
+    # printed len() of the str, which counts CHARACTERS: 19,981 and 65,698 against
+    # 20,272 and 65,944 bytes on disk ( alpha, 2026-12-19), and the gap was
+    # first read as a rewrite of the files. The notes carry a multi-byte character so
+    # the two quantities differ whatever the digest body holds.
+    import re
+    _write(world, [{"id": "asp-7", "title": "Bytes", "status": "active", "goals": [
+        _goal("g-7-1", "completed", completed_at=(NOW - timedelta(hours=1)).isoformat(), completed_by="echo")]}])
+    notes = tmp_path / "notes.md"
+    notes.write_text("caf\u00e9 note", encoding="utf-8")
+    md, html = tmp_path / "digest.md", tmp_path / "digest.html"
+    rc = cd.main(["--agent", "echo", "--since", SINCE.isoformat(), "--world", str(world),
+                  "--notes-file", str(notes), "--out", str(md), "--html-out", str(html)])
+    assert rc == 0
+    assert md.stat().st_size > len(md.read_text(encoding="utf-8"))  # control: bytes differ from characters here
+    printed = {Path(p).name: int(n) for p, n in re.findall(r"wrote (\S+) \((\d+) bytes\)", capsys.readouterr().out)}
+    assert printed == {"digest.md": md.stat().st_size, "digest.html": html.stat().st_size}
+
+
 def test_skill_wiring_sends_user_digest_through_the_dispatcher():
     root = SCRIPTS.parent.parent
     skill = (root / ".claude" / "skills" / "agent-completion-report" / "SKILL.md").read_text(encoding="utf-8")
@@ -1475,3 +1495,64 @@ def test_a_grant_off_the_table_is_labelled_and_an_unreadable_table_is_said(world
     md, html = _both(world)
     assert "**grant-099** — NOT IN THE STANDING-GRANT TABLE (1)" in md
     assert "NOT IN THE STANDING-GRANT TABLE</span>" in html and "scope labels are omitted" not in md
+
+
+# ---- the window's population is the live+archive union (LLM-reduction item 67) -----------------------
+# With a since, the digest asks pipeline-read.sh --resolved-since, so a hypothesis archived inside the window
+# is counted. The live-only --stage resolved read is the fallback (a daemon not yet serving the selector) and
+# the lifetime read (no since).
+
+def _union_gather(world, monkeypatch, *, union=None, live=None, since=SINCE):
+    import subprocess as sp
+    calls = []
+
+    def fake_bash(script, *args, timeout=60):
+        calls.append(args)
+        if script.endswith("pipeline-read.sh") and "--resolved-since" in args:
+            if union is None:
+                return sp.CompletedProcess(args, 1, "", "unknown selector")
+            return sp.CompletedProcess(args, 0, json.dumps(union), "")
+        if script.endswith("pipeline-read.sh") and "--stage" in args and live is not None:
+            return sp.CompletedProcess(args, 0, json.dumps(live), "")
+        return None
+    monkeypatch.setattr(cd, "_bash", fake_bash)
+    return cd.gather(world, "alpha", since, NOW, 10), calls
+
+
+def _row(rid, outcome, stage="archived", hours_ago=5):
+    at = (NOW - timedelta(hours=hours_ago)).isoformat()
+    return {"id": rid, "stage": stage, "outcome": outcome, "resolved_at": at, "outcome_date": None,
+            "placed_by": "resolved_at", "title": f"title {rid}"}
+
+
+def test_window_counts_come_from_the_union_read_including_archived(world, monkeypatch):
+    union = {"since": SINCE.isoformat(),
+             "counts": {"unplaceable_by_outcome": {"CONFIRMED": 1, "CORRECTED": 1, "EXPIRED": 4}},
+             "records": [_row("a1", "CONFIRMED"), _row("a2", "CORRECTED", hours_ago=2),
+                         _row("l1", "CONFIRMED", stage="resolved"), _row("x1", "EXPIRED")]}
+    data, calls = _union_gather(world, monkeypatch, union=union)
+    hyp = data["hyp"]
+    assert (hyp["window_confirmed"], hyp["window_corrected"], hyp["window_unplaceable"]) == (2, 1, 2)
+    assert hyp["window_source"] == "resolved_since"
+    assert [c["id"] for c in hyp["corrected"]] == ["a2"] and hyp["corrected"][0]["title"] == "title a2"
+    assert ("--resolved-since", SINCE.isoformat()) in calls
+    assert not any("--stage" in a for a in calls)  # the live-only read is not made when the union read answered
+
+
+def test_window_falls_back_to_the_live_read_when_the_selector_fails(world, monkeypatch):
+    live = [{"id": "h1", "outcome": "CONFIRMED", "resolved_at": (NOW - timedelta(hours=5)).isoformat()}]
+    data, calls = _union_gather(world, monkeypatch, union=None, live=live)
+    assert (data["hyp"]["window_confirmed"], data["hyp"]["window_source"]) == (1, "live_only")
+    assert any("--stage" in a for a in calls)
+
+
+def test_window_falls_back_when_the_union_read_is_malformed(world, monkeypatch):
+    live = [{"id": "h1", "outcome": "CORRECTED", "resolved_at": (NOW - timedelta(hours=5)).isoformat()}]
+    data, _ = _union_gather(world, monkeypatch, union={"unexpected": True}, live=live)
+    assert (data["hyp"]["window_corrected"], data["hyp"]["window_source"]) == (1, "live_only")
+
+
+def test_lifetime_digest_does_not_ask_for_a_window(world, monkeypatch):
+    data, calls = _union_gather(world, monkeypatch, union={"counts": {}, "records": []}, live=[], since=None)
+    assert not any("--resolved-since" in a for a in calls)
+    assert data["hyp"]["window_source"] == "live_only"

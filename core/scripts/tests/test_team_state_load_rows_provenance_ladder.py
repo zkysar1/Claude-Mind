@@ -38,6 +38,8 @@ import os
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -110,6 +112,7 @@ def test_local_backend_is_authoritative_not_mirror(tmp_path, monkeypatch):
 
 def test_backend_init_error_is_all_local_mirror(tmp_path, monkeypatch):
     """Backend never constructed: every row is the mirror's, roster included."""
+    pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
     _no_overlay(monkeypatch)
     _seed_local_rows(tmp_path, LOCAL_ROWS)
     _own_cloud_init_raises(monkeypatch)
@@ -126,6 +129,7 @@ def test_roster_list_error_degrades_roster_but_not_rows(tmp_path, monkeypatch):
     The rows ARE authoritative; what is unknown is whether the peer SET is
     complete. Exactly the case per-agent provenance alone cannot express.
     """
+    pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
     _no_overlay(monkeypatch)
     _seed_local_rows(tmp_path, LOCAL_ROWS)
     fresh = {"alpha": {"last_active": "2026-08-03T22:00:00", "in_flight": None},
@@ -143,6 +147,7 @@ def test_mixed_per_shard_provenance(tmp_path, monkeypatch):
 
     This is what makes a scalar return wrong rather than merely coarse.
     """
+    pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
     _no_overlay(monkeypatch)
     _seed_local_rows(tmp_path, LOCAL_ROWS)
     fresh = {"alpha": {"last_active": "2026-08-03T22:00:00", "in_flight": None},
@@ -163,6 +168,7 @@ def test_discovered_on_s3_but_unreadable_is_none(tmp_path, monkeypatch):
     from rows, so a caller cannot mistake "I could not read echo" for
     "echo has nothing in flight".
     """
+    pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
     _no_overlay(monkeypatch)
     _seed_local_rows(tmp_path, {"alpha": LOCAL_ROWS["alpha"]})
     fresh = {"alpha": {"last_active": "2026-08-03T22:00:00", "in_flight": None},
@@ -176,6 +182,7 @@ def test_discovered_on_s3_but_unreadable_is_none(tmp_path, monkeypatch):
 
 def test_by_agent_is_total_over_rows(tmp_path, monkeypatch):
     """Every row carries a label — no row can be provenance-less."""
+    pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
     _no_overlay(monkeypatch)
     _seed_local_rows(tmp_path, LOCAL_ROWS)
     fresh = {"alpha": {"last_active": "2026-08-03T22:00:00", "in_flight": None}}
@@ -331,6 +338,7 @@ def test_core_only_peer_is_not_a_verified_clear(tmp_path, monkeypatch):
 
 def test_wrapper_contract_is_byte_identical(tmp_path, monkeypatch):
     """The provenance-blind wrapper returns exactly element 0 (rb-2148)."""
+    pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
     _no_overlay(monkeypatch)
     _seed_local_rows(tmp_path, LOCAL_ROWS)
     fresh = {"alpha": {"last_active": "2026-08-03T22:00:00", "in_flight": None},

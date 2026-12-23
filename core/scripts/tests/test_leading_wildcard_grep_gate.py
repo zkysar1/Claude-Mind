@@ -305,8 +305,6 @@ def test_wrapper_denies_in_the_harness_environment():
     assert proc.returncode == 0 and proc.stderr.strip() == "", proc.stderr
     hso = json.loads(proc.stdout)["hookSpecificOutput"]
     assert hso["permissionDecision"] == "deny" and "guard-7453" in hso["permissionDecisionReason"]
-    sentinel = PROJECT_ROOT / "core" / "logs" / "hook-fires" / "leading-wildcard-grep-gate"
-    assert sentinel.exists(), "hook-fire sentinel not written"
 
 
 def test_wrapper_approves_the_positive_control():

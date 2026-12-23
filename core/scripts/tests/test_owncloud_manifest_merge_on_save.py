@@ -402,6 +402,11 @@ def test_no_bulk_writer_saves_the_manifest_wholesale():
         "_stamp_manifest_baseline"}
     assert _callers(SCRIPTS / "owncloud_sync.py", "_fold_manifest_journal") == {
         "_append_manifest_changes"}
-    assert _callers(SCRIPTS / "owncloud_sync.py", "_commit_manifest") == {
+    bulk_writers = {
         "sweep", "pull_continuity", "pull_temp", "materialize_firmware",
-        "pull_bootstrap", "pull_sweep", "pull_agent_stores"}
+        "pull_sweep", "pull_agent_stores"}
+    #  brings pull_agent_scheduled on a branch of its own: required where
+    # the function is in the file, absent where it is not.
+    if "def pull_agent_scheduled(" in (SCRIPTS / "owncloud_sync.py").read_text(encoding="utf-8"):
+        bulk_writers.add("pull_agent_scheduled")
+    assert _callers(SCRIPTS / "owncloud_sync.py", "_commit_manifest") == bulk_writers

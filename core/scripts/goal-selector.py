@@ -91,7 +91,7 @@ import yaml  # Required — tree.py already depends on PyYAML
 
 from _paths import (WORLD_DIR, AGENT_DIR, META_DIR, CONFIG_DIR, CORE_ROOT,
                     ENVIRONMENT_ID, agents_root as _agents_root,
-                    agent_state_dir)
+                    agent_state_dir, SESSIONS_DIRNAME)
 from _fileops import locked_modify_yaml  # noqa: E402  ( applications_log)
 from wm import read_wm  # noqa: E402
 # : the pull_signal liveness arithmetic lives in
@@ -132,6 +132,13 @@ from _drain_title import is_drain_action_title  # noqa: E402  ( owner-scope drai
 # defer-recheck.py, which could not import it from this hyphenated file. Keep the
 # local name: collect_candidates and collect_blocked call it, and tests pin both.
 from _deferred_until import has_future_deferred_until as _has_future_deferred_until  # noqa: E402
+# The hypothesis time gate (resolves_no_earlier_than) is shared the same way: the
+# parse and the one "is it still gated?" predicate live in _hypothesis_gate.py, so a
+# reader outside this hyphenated file asks the same question. Keep both local names:
+# collect_candidates and collect_blocked call _hypothesis_gate_until, path (c) of
+# _synth_blocker_ref_from_structured_defer calls _parse_rne_dt, and tests pin both.
+from _hypothesis_gate import (parse_rne_dt as _parse_rne_dt,  # noqa: E402
+                              hypothesis_gate_until as _hypothesis_gate_until)
 import reducer_selection_policy  # noqa: E402  ( reducer selection policy)
 import compaction_primer  # noqa: E402  ( unit 2: the reducer's boundary-primer flag, read through live_flag only)
 import recheck_marker  # noqa: E402  ( owned-redetection recheck predicate, SSOT)
@@ -568,30 +575,6 @@ def _is_handoff_gated_defer(goal):
     return bool(str(goal.get("handoff_to") or "").strip())
 
 
-def _parse_rne_dt(rne):
-    """Parse resolves_no_earlier_than into a datetime, or None on failure.
-
-    The field arrives in TWO shapes: date-only ("2026-07-20") from older
-    records, and full datetime ("2026-07-20T00:00:00") from the sq-009
-    hypothesis template. date.fromisoformat RAISES on the datetime shape
-    (verified Python 3.12.3), so the prior per-site try/except silently
-    no-opped the hypothesis time gate for every template-filed goal —
-    g-115-2507 incident: a 3-days-future hypothesis goal top-ranked at 8.57.
-    Same inert-gate class as rb-3830/rb-3834 (swallowed-parse gates).
-    """
-    if not rne:
-        return None
-    s = str(rne)
-    try:
-        return datetime.fromisoformat(s)
-    except (ValueError, TypeError):
-        pass
-    try:
-        return datetime.fromisoformat(f"{s}T00:00:00")
-    except (ValueError, TypeError):
-        return None
-
-
 def _synth_blocker_ref_from_structured_defer(goal):
     """For quiescence-gate compatibility (, extended ): when a
     goal is structurally deferred/blocked but lacks a valid typed blocker_ref,
@@ -960,7 +943,19 @@ def _agent_is_resident():
     restores the pre-fix behaviour rather than silently disabling a real agent's
     scorer verdict. Suppressing a write nobody asked for is cheap; suppressing a
     resident agent's claim-gate input would wedge its next claim.
+
+    g-115-15747: an explicit `--probe` (env `MIND_GOAL_SELECTOR_PROBE=1`)
+    returns False UNCONDITIONALLY, before the residence check. The residence
+    guard above only suppresses a write when the probed agent has NO
+    local-paths.conf — so a fleet-vantage probe of a RESIDENT partner still
+    fabricated its drain-lane-state / scorer-verdict / applications_log entries
+    (the exact class g-115-5850 set out to stop, but only for the non-resident
+    case). `--probe` is the caller's explicit "measure, do not mutate" signal,
+    so it must hold for ANY agent. Defaults OFF: a normal select keeps the
+    residence-gated behaviour unchanged.
     """
+    if os.environ.get("MIND_GOAL_SELECTOR_PROBE") == "1":
+        return False
     if AGENT_DIR is None:
         return True
     try:
@@ -3365,6 +3360,63 @@ def hours_since(timestamp_str):
         return None
 
 
+# : the longest declared window the passed-wait pull honors. A window is a NOTICE clock
+# measured in minutes; the day ladder in score_goal already owns anything a day or longer.
+_PASSED_WAIT_WINDOW_MAX_MINUTES = 24 * 60
+
+
+def _wait_pass_stamp(pc):
+    """When a stored wait entry PASSED, as a timestamp string ``hours_since`` reads, or None.
+
+    ``passed_at`` when a producer stamped one; else the wake marker a handoff-watch wake
+    writes onto a woken wait: a zero ``delay_seconds`` beside an ``anchor`` that is the wake
+    time, the signature predicate.py honors as "this wait is ended". An entry carrying
+    neither has no readable pass time.
+    """
+    stamp = pc.get("passed_at")
+    if stamp:
+        return stamp
+    delay = pc.get("delay_seconds")
+    if isinstance(delay, (int, float)) and not isinstance(delay, bool) and delay == 0:
+        return pc.get("anchor") or None
+    return None
+
+
+def _deadline_from_passed_wait(goal):
+    """Urgency pull from a stored wait that PASSED with a declared window ().
+
+    Reads the goal's own ``verification.preconditions`` for an entry that declares a window
+    (``deadline_after_pass_minutes``, in minutes) and carries a pass time
+    (``_wait_pass_stamp``). Returns 3, the day ladder's own maximum (guard-5601), while
+    that window is live, and 0 once it has lapsed: a lapsed window gains nothing. The term
+    reads and writes no deadline of the goal, so it can neither expire nor hide it. A window
+    longer than a day is read as a day; the day ladder owns anything longer.
+
+    Hour granularity is the point: ``days_until`` slices the date part, so the day ladder
+    cannot see a NOTICE clock of tens of minutes inside one day, and a goal admitted by a
+    place-opening cue scored 0 while its place passed unseen (the g-374-1623 relay).
+    Folded into the existing ``deadline_urgency`` raw key (guard-760: no new WEIGHTS key).
+    The g-115-11004 floor reads the goal's OWN resolves_by/deadline and never this term, so a
+    live window lifts the weighted score and never holds a row.
+    """
+    ver = goal.get("verification")
+    if not isinstance(ver, dict):
+        return 0
+    pcs = ver.get("preconditions")
+    if not isinstance(pcs, list):
+        return 0
+    for pc in pcs:
+        if not isinstance(pc, dict):
+            continue
+        window = pc.get("deadline_after_pass_minutes")
+        if not isinstance(window, (int, float)) or isinstance(window, bool) or window <= 0:
+            continue
+        h = hours_since(_wait_pass_stamp(pc))
+        if h is not None and h * 60.0 < min(window, _PASSED_WAIT_WINDOW_MAX_MINUTES):
+            return 3
+    return 0
+
+
 # ---------------------------------------------------------------------------
 # FILTER + COLLECT
 # ---------------------------------------------------------------------------
@@ -3557,6 +3609,24 @@ def _eval_precondition_lists(pcs_lists):
         return {key: res for key, res in pool.map(_one, todo.items()) if res is not None}
 
 
+def _body_manners_filter():
+    """The filter a Mind that has a body applies to candidates (, body_manners.py): the framework's seed
+    aspirations are left out, and every goal is left out while the body is down (the park). A waiting aspire is NOT
+    a goal-level block (g-391-352): the hold is advisory — act and status render its HOLD tail — so a body Mind
+    whose aspire waits keeps its other goals selectable. None for a Mind without a body (the vessel's verb absent:
+    inert) and on any fault (fail-open). Built from BOTH queues on each collection, because a send recorded in one
+    queue holds the goals of the other."""
+    try:
+        import body_manners
+        root = CORE_ROOT.parent
+        if not body_manners.body_present(root):
+            return None
+        both = read_jsonl(WORLD_ASP_PATH) + (read_jsonl(AGENT_ASP_PATH) if AGENT_ASP_PATH else [])
+        return body_manners.candidate_filter(both, root, agent_dir=AGENT_ASP_PATH.parent if AGENT_ASP_PATH else None)
+    except Exception:
+        return None
+
+
 def collect_candidates(aspirations, known_blockers=None, source="world",
                        global_done_ids=None, claim_timeout_hours=None,
                        reallocation_hours=None,
@@ -3617,9 +3687,15 @@ def collect_candidates(aspirations, known_blockers=None, source="world",
                 for cat in b.get("affected_categories", []):
                     blocked_categories.add(cat)
 
+    # Body manners (): None unless the vessel's body verb sits beside the workspace, so a Mind without a
+    # body is offered exactly what it was offered before.
+    body_filter = _body_manners_filter()
+
     for asp in aspirations:
         if asp.get("status") != "active":
             continue
+        if body_filter is not None and body_filter.skip_aspiration(asp):
+            continue  # a framework maintenance seed stays out of a Mind that has a body (rb-103174)
 
         # Cooldown check. Reads last_selected, NOT last_worked ():
         # `last_worked` has ZERO writers in core/scripts or mind_api and is absent
@@ -3900,9 +3976,9 @@ def collect_candidates(aspirations, known_blockers=None, source="world",
                         ):
                             continue
 
-            # Hypothesis time gate (datetime-form safe — , _parse_rne_dt)
-            rne_dt = _parse_rne_dt(goal.get("resolves_no_earlier_than"))
-            if rne_dt is not None and datetime.now() < rne_dt:
+            # Hypothesis time gate (datetime-form safe — ; the shared
+            # predicate in _hypothesis_gate.py, the complement of collect_blocked's)
+            if _hypothesis_gate_until(goal) is not None:
                 continue
 
             # Defer reason: textual deferral blocks the goal.
@@ -4115,6 +4191,19 @@ def collect_candidates(aspirations, known_blockers=None, source="world",
     # old inline order produced.
     verdicts = _eval_staged_preconditions([pcs for _, _, pcs in staged])
     for (goal, asp, _pcs), passed in zip(staged, verdicts):
+        # : an OPEN merge TURN overrides an unmet precondition.
+        # The sequencer posts a TURN when it wants a goal started NOW; the
+        # precondition (a freeze lift, a reviewer approval, a wait) is the
+        # goal's own stored gate, not the seat's. Without this bypass a goal
+        # whose precondition is unmet never enters the scored pool, so
+        # apply_open_turn_floor never sees it and the TURN lapses unstarted
+        # (measured 2026-12-15: PR 1438 / , TURN alpha-1170
+        # opened 22:10Z, lapsed 22:40Z, goal hidden by precondition
+        # pc-g378-18344-pr1438-unrefused). The bypass is the same pattern as
+        # the pull-signal bypass above (L3864) and the early-claim retry on
+        # the claim walk (L3229): the TURN is the signal to act now.
+        if not passed and goal_record_id(asp, goal) in open_turn_ids:
+            passed = True
         if not passed:
             continue
         # Lane-pin skip (): drop goals the CLAIM-TIME lane-pin gate
@@ -4133,6 +4222,13 @@ def collect_candidates(aspirations, known_blockers=None, source="world",
         # reader is never offered the read. LAST filter; collect_blocked branch
         # 9 is its inverse, so the goal is visible in one direction (guard-1698).
         if _independent_read_excluded(goal) is not None:
+            continue
+        # Body manners (, body_manners.py): the filter leaves out the framework's seeds
+        # and, while the body is down (the park), every goal. A waiting aspire is NOT a goal-level
+        # block (): the hold is advisory, and the HOLD tail renders it. LAST filter;
+        # collect_blocked branch 10 is its inverse, so the goal is visible in exactly one
+        # direction (guard-1698). body_filter is None for a Mind without a body: inert.
+        if body_filter is not None and body_filter.skip_goal(goal):
             continue
         results.append({"goal": goal, "aspiration": asp, "source": source})
 
@@ -4332,7 +4428,7 @@ def collect_cross_agent_candidates(project_root, agent_dir, agent_name,
 # caller that consumes NONE of these can have branch 6 skipped outright; see
 # the `only_reasons` kwarg below and the COST SKIP comment at the branch.
 BLOCKED_TAIL_REASONS = frozenset({
-    "precondition_unmet", "routed_to_agent", "not_my_lane",
+    "precondition_unmet", "routed_to_agent", "not_my_lane", "send_hold", "body_down",
 })
 
 
@@ -4377,6 +4473,14 @@ def collect_blocked(aspirations, known_blockers=None, global_done_ids=None,
       not_my_lane      — this runner cannot take the goal: it lacks a capability the
                          goal requires, or the lane-pin gate refuses the goal for
                          this agent (guard-2900, g-115-10973)
+      send_hold        — a Mind with a body sent an aspire that still waits for its proof
+                         (body_manners.py, g-391-336). ADVISORY since g-391-352: a waiting
+                         aspire is NOT a goal-level block — the other goals stay selectable and
+                         act/status render the HOLD tail. Declared for manual marks only. Never
+                         emitted for a Mind without a body
+      body_down        — a Mind with a body has a body that has been down past the park's grace
+                         (body_manners.py, g-391-336): no goal is offered until it is back.
+                         Never emitted for a Mind without a body
 
     The last three were emitted but UNDOCUMENTED until 2026-08-30, and
     routed_to_agent is the DOMINANT reason — measured that day, 842 of 1058
@@ -4436,6 +4540,9 @@ def collect_blocked(aspirations, known_blockers=None, global_done_ids=None,
     idle_agents = _get_idle_agents(reallocation_hours)
     # Same accessor as collect_candidates' lane-pin skip, for branch 8's complement.
     lane_pin_check = _lane_pin_check()
+    # The body filter (), the complement of collect_candidates' last filter.
+    # send_hold and body_down are tail reasons, so it is read only when the tail runs.
+    body_filter = None if _skip_tail else _body_manners_filter()
 
     # Map skill -> blocker info for infrastructure blocks
     blocker_by_skill = {}
@@ -4737,12 +4844,12 @@ def collect_blocked(aspirations, known_blockers=None, global_done_ids=None,
                         continue
                 # else: has deferred_until — handled by time gate at L864-877
 
-            # 5. Hypothesis time gate (datetime-form safe — , _parse_rne_dt)
-            rne = goal.get("resolves_no_earlier_than")
-            rne_dt = _parse_rne_dt(rne)
-            if rne_dt is not None and datetime.now() < rne_dt:
+            # 5. Hypothesis time gate (datetime-form safe — ; the shared
+            # predicate in _hypothesis_gate.py, the complement of collect_candidates')
+            if _hypothesis_gate_until(goal) is not None:
                 entry["block_reason"] = "hypothesis_gate"
-                entry["block_detail"] = "Not before {date}".format(date=rne)
+                entry["block_detail"] = "Not before {date}".format(
+                    date=goal.get("resolves_no_earlier_than"))
                 blocked.append(entry)
                 continue
 
@@ -5012,6 +5119,20 @@ def collect_blocked(aspirations, known_blockers=None, global_done_ids=None,
                 blocked.append(entry)
                 continue
 
+            # 10. Body send hold and park (): the INVERSE of collect_candidates' last filter --
+            # the same body_filter.skip_goal predicate in the same last position, so a goal is a
+            # candidate XOR blocked (guard-1698). Only the proof of the aspire, the end of its wait or
+            # the body's return lifts it, and the agent cannot: a synthesized type=resource ref lets
+            # quiescence sleep through it, like branches 7 to 9.
+            if body_filter is not None and body_filter.skip_goal(goal):
+                entry["block_reason"] = body_filter.block_reason()
+                entry["block_detail"] = body_filter.block_detail()
+                if not isinstance(entry.get("blocker_ref"), dict):
+                    entry["blocker_ref"] = _synth_block_ref(
+                        body_filter.block_reason().replace("_", "-"), goal_id)
+                blocked.append(entry)
+                continue
+
             # Recurring cooldown is NOT a block — goal is just "not yet due"
 
     # Dependency chain compression: mark head vs downstream
@@ -5211,69 +5332,19 @@ def evidence_score(asp, resolved):
 # Category resolution
 # ---------------------------------------------------------------------------
 
-def _suggest_category(text):
-    """Category suggestion for free text. Returns a category key or None.
-
-    Calls gates.category_suggest.evaluate IN-PROCESS rather than spawning
-    category-suggest.py. The CLI is a thin shim over this same function, so the
-    result is identical; what is removed is one interpreter startup per lookup.
-
-    MEASURED (g-115-6972, echo, 2026-08-21) — and the first two fixes
-    tried were both wrong, so the reasoning is recorded here:
-      * a MEMO on (title, description) buys NOTHING: instrumented over a real
-        select, category lookups were hits=0 / misses=5 — five uncategorized
-        goals, five distinct texts, each resolved exactly once. There is
-        nothing to memoize.
-      * BATCHING the subprocess was the other candidate, and it addresses the
-        smaller half: of the 3.8s per spawn, only ~1.7s is process startup.
-      * The dominant 2.1s was INSIDE evaluate, which re-parsed a 1.53 MB
-        _tree.yaml and rebuilt the concept index on every call. That is fixed
-        in gates/category_suggest.py::_load_tree_cached.
-    In-process is what makes that cache reachable at all — a fresh subprocess
-    per lookup can never hit an in-process cache, so the two changes only work
-    together.
-
-    Import is lazy and inside the try: it costs 0.03s, is needed only on the
-    uncategorized path, and a failure here must degrade to the tags fallback
-    exactly as the subprocess failure did — never raise into scoring.
-    """
-    try:
-        from gates.category_suggest import evaluate as _cat_eval
-        matches = _cat_eval(text, top_n=1, world_dir=WORLD_DIR)
-        if matches and matches[0].get("score", 0) > 0:
-            return matches[0]["key"]
-    except Exception:
-        pass
-    return None
-
-
 def _resolve_category(goal, asp):
-    """Resolve goal category: direct field > suggest from text > aspiration tag.
+    """The category of a goal: its own field, else the first aspiration tag, else "uncategorized".
 
-    Falls back through three strategies:
-    1. goal.category if set and not "uncategorized"
-    2. gates.category_suggest.evaluate on title+description — called IN-PROCESS,
-       NOT memoized here. A per-(title,description) memo was tried and measured
-       useless (hits=0/misses=5: every lookup is a distinct goal text); the win
-       came from the parsed-tree cache INSIDE category_suggest. See
-       _suggest_category.
-    3. First aspiration tag, then "uncategorized"
+    Never guessed from the text. The tree-node match that used to sit between the first two
+    named the label a person had chosen in 0 to 1% of 616 cases and sent 96 to 98% of its
+    picks to two nodes (2026-12-17, g-378-19078).
     """
     cat = goal.get("category")
     if cat and cat != "uncategorized":
         return cat
 
-    # Derive from title+description via category-suggest
-    text = "{title}. {desc}".format(
-        title=goal.get("title", ""),
-        desc=goal.get("description", ""),
-    )
-    suggested = _suggest_category(text)
-    if suggested:
-        return suggested
-
     tags = _ensure_list(asp.get("tags"))
-    return tags[0] if tags else "uncategorized"
+    return (tags[0] if tags else None) or "uncategorized"
 
 
 # ---------------------------------------------------------------------------
@@ -5862,6 +5933,72 @@ def emit_strategic_focus_banner(scored, agent_name, agent_dir=None):
     return [warn]
 
 
+def directive_directed_at(d, agent_name, known_agents, self_env):
+    """True when the admitted directive *d* (a parse_directive_admission record)
+    is directed at *agent_name*. The one addressee predicate (g-115-2870,
+    g-115-4188, g-115-8827): emit_directive_honor_banner and
+    directive-scan.py honor (the select skill's honor set) both call it, so the
+    banner and the honor set cannot disagree on who a directive binds.
+    *known_agents* is the roster for bare-name routing tags; *self_env* is this
+    world's ENVIRONMENT_ID (None fails open toward visibility)."""
+    tags = d["tags"]
+    text = d["text"]
+    # : an explicit routing tag takes PRECEDENCE over a loose
+    # prose mention. A directive routed to agent X (requires_action_by:X or
+    # a bare agent-name tag) but naming agent Y in an exclusionary prose
+    # clause ("X please claim; Y cannot do it") must NOT flag Y — the
+    # prose-mention fallback fires ONLY when the directive carries no
+    # explicit routing tag. Live incident msg-20260721-211141-bravo-5456
+    # (routed requires_action_by:alpha, prose "bravo cannot deploy it well")
+    # false-flagged bravo on every selection; self-authored directives
+    # (author names self in prose) hit the identical trap.
+    # : BOTH predicates route through peer_surface's tag rule so
+    # the @env-qualified form the cross-deployment convention recommends is
+    # seen here. The third clause below is not redundant with the second: a
+    # bare QUALIFIED tag (`zeta@ayoai-mind`, no requires_action_by prefix)
+    # fails the plain known_agents membership, so without the agent-part
+    # check has_routing_tag would stay False and the prose fallback would
+    # fire -- re-opening the  false-flag the fallback gate closed.
+    has_routing_tag = (
+        any(t.startswith("requires_action_by:") for t in tags)
+        or any(t in known_agents for t in tags)
+        or any(parse_routing_tag(t)[0] in known_agents
+               for t in tags if "@" in str(t)))
+    # : board-post.sh stamps the AUTHOR's own name into every
+    # post's tags, so EVERY directive an agent writes carries its own bare
+    # name. The bare-name disjunct therefore matched the AUTHOR, and an
+    # agent was compelled to honor directives it wrote FOR SOMEONE ELSE.
+    # The severity is INVERTED from an ordinary false positive: this banner
+    # forbids a silent skip, so the louder it shouts the more likely a
+    # reader complies rather than investigates -- and complying means doing
+    # a peer's assigned work. Measured 2026-09-03 on a fleet box,
+    # msg-20260903-065244-alpha-5364: tags ['requires_action_by:foxtrot',
+    # 'target:', 'action_type:restart-daemon-and-sweep', 'alpha',
+    # 'sprint-planning'], text opening '@foxtrot -  needs one leg
+    # on YOUR box', banner read "(directed at alpha, UNACKED)".
+    #
+    # AN EXPLICIT ADDRESSEE IS THE WHOLE ADDRESSEE SET. requires_action_by:
+    # is a deliberate routing decision, so the bare-name form must not
+    # widen it. With NO such tag the bare form still routes -- that is the
+    #  path (test_fires_on_unacked_directive_targeting_scored_goal)
+    # and it must not regress; note the prose fallback below is gated on
+    # has_routing_tag, which is unchanged, so a directive with an addressee
+    # tag still suppresses the fallback for everyone it does not name.
+    #
+    # The startswith selects the tag KIND, never the agent: the agent
+    # comparison stays component-wise inside routing_tag_targets_agent, so
+    # guard-2860 ("not a pattern match") still holds. Same idiom as
+    # has_routing_tag immediately above.
+    addressee_tags = [t for t in tags
+                      if str(t).startswith("requires_action_by:")]
+    explicitly_directed = any(
+        routing_tag_targets_agent(t, agent_name, self_env)
+        for t in (addressee_tags or tags))
+    directed = explicitly_directed or (
+        not has_routing_tag and agent_name.lower() in text.lower())
+    return directed
+
+
 def emit_directive_honor_banner(scored, agent_name, board_path=None):
     """Emit a LOUD stderr DIRECTIVE-HONOR banner (guard-1310, ) for each
     active directive DIRECTED AT agent_name that targets a goal PRESENT in the
@@ -5937,62 +6074,7 @@ def emit_directive_honor_banner(scored, agent_name, board_path=None):
             # a MUST-SELECT banner for it would contradict the author. Read as
             # a FIELD, not re-derived here -- see parse_directive_admission.
             continue
-        tags = d["tags"]
-        text = d["text"]
-        # : an explicit routing tag takes PRECEDENCE over a loose
-        # prose mention. A directive routed to agent X (requires_action_by:X or
-        # a bare agent-name tag) but naming agent Y in an exclusionary prose
-        # clause ("X please claim; Y cannot do it") must NOT flag Y — the
-        # prose-mention fallback fires ONLY when the directive carries no
-        # explicit routing tag. Live incident msg-20260721-211141-bravo-5456
-        # (routed requires_action_by:alpha, prose "bravo cannot deploy it well")
-        # false-flagged bravo on every selection; self-authored directives
-        # (author names self in prose) hit the identical trap.
-        # : BOTH predicates route through peer_surface's tag rule so
-        # the @env-qualified form the cross-deployment convention recommends is
-        # seen here. The third clause below is not redundant with the second: a
-        # bare QUALIFIED tag (`zeta@ayoai-mind`, no requires_action_by prefix)
-        # fails the plain known_agents membership, so without the agent-part
-        # check has_routing_tag would stay False and the prose fallback would
-        # fire -- re-opening the  false-flag the fallback gate closed.
-        has_routing_tag = (
-            any(t.startswith("requires_action_by:") for t in tags)
-            or any(t in known_agents for t in tags)
-            or any(parse_routing_tag(t)[0] in known_agents
-                   for t in tags if "@" in str(t)))
-        # : board-post.sh stamps the AUTHOR's own name into every
-        # post's tags, so EVERY directive an agent writes carries its own bare
-        # name. The bare-name disjunct therefore matched the AUTHOR, and an
-        # agent was compelled to honor directives it wrote FOR SOMEONE ELSE.
-        # The severity is INVERTED from an ordinary false positive: this banner
-        # forbids a silent skip, so the louder it shouts the more likely a
-        # reader complies rather than investigates -- and complying means doing
-        # a peer's assigned work. Measured 2026-09-03 on a fleet box,
-        # msg-20260903-065244-alpha-5364: tags ['requires_action_by:foxtrot',
-        # 'target:', 'action_type:restart-daemon-and-sweep', 'alpha',
-        # 'sprint-planning'], text opening '@foxtrot -  needs one leg
-        # on YOUR box', banner read "(directed at alpha, UNACKED)".
-        #
-        # AN EXPLICIT ADDRESSEE IS THE WHOLE ADDRESSEE SET. requires_action_by:
-        # is a deliberate routing decision, so the bare-name form must not
-        # widen it. With NO such tag the bare form still routes -- that is the
-        #  path (test_fires_on_unacked_directive_targeting_scored_goal)
-        # and it must not regress; note the prose fallback below is gated on
-        # has_routing_tag, which is unchanged, so a directive with an addressee
-        # tag still suppresses the fallback for everyone it does not name.
-        #
-        # The startswith selects the tag KIND, never the agent: the agent
-        # comparison stays component-wise inside routing_tag_targets_agent, so
-        # guard-2860 ("not a pattern match") still holds. Same idiom as
-        # has_routing_tag immediately above.
-        addressee_tags = [t for t in tags
-                          if str(t).startswith("requires_action_by:")]
-        explicitly_directed = any(
-            routing_tag_targets_agent(t, agent_name, self_env)
-            for t in (addressee_tags or tags))
-        directed = explicitly_directed or (
-            not has_routing_tag and agent_name.lower() in text.lower())
-        if not directed:
+        if not directive_directed_at(d, agent_name, known_agents, self_env):
             continue
         did = d["id"]
         if did in acked:
@@ -6079,6 +6161,16 @@ def score_goal(cand, wm, resolved, session_completions, epsilon=0.85, noise_scal
         1 if remaining is not None and remaining <= 7 else
         0.5 if remaining is not None and remaining <= 30 else
         0.25 if remaining is not None and remaining <= 90 else 0)
+    # : a stored wait that PASSED with a declared window carries that window's
+    # pull for its rest, at HOUR granularity. The day-granular ladder above cannot see it:
+    # a 60-minute NOTICE clock is inside one day, so a goal admitted by a place-opening
+    # cue scored 0 and its place passed unseen (the  relay; two more lapsed
+    # openings measured 2026-12-04, progress_note). Folded into the SAME raw key, not a
+    # new WEIGHTS key (guard-760), and capped at the day ladder's own maximum of 3
+    # (guard-5601: size a new corrective term against the penalties live on its target
+    # population). A lapsed window contributes 0 — it neither expires nor hides the goal.
+    raw["deadline_urgency"] = max(
+        raw["deadline_urgency"], _deadline_from_passed_wait(goal))
     # : the goal's OWN deadline only, never the aspiration's inherited one
     # ( gives a whole lane a gentle pull; flooring it would lift all of it).
     # Read by apply_deadline_floor through the sparse row key `deadline_floor_days`.
@@ -6396,9 +6488,10 @@ def score_goal(cand, wm, resolved, session_completions, epsilon=0.85, noise_scal
     # 11. context_coherence — same-category bonus. Context-pressure agnostic:
     # reusing already-primed category knowledge is always cheaper, regardless
     # of zone. Do not re-introduce zone modulation without profiling evidence.
+    # Two goals nobody labelled share no subject, so "uncategorized" earns nothing.
     last_cat = wm.get("last_goal_category", "")
     category = _resolve_category(goal, asp)
-    raw["context_coherence"] = 2.0 if category and last_cat and category == last_cat else 0
+    raw["context_coherence"] = 2.0 if category == last_cat and category != "uncategorized" else 0
 
     # 12. skill_affinity (quality-weighted skill preference)
     # Reads meta/skill-quality.yaml for aggregate quality of the goal's linked skill.
@@ -6805,6 +6898,12 @@ def score_goal(cand, wm, resolved, session_completions, epsilon=0.85, noise_scal
     # window, so a worker's select walk on one of THOSE boxes skips it. Sparse too.
     _locus_release_boxes = reducer_selection_policy.locus_release_boxes(
         goal.get("release_negatives"), datetime.now())
+    # : the box whose locus release is the goal's NEWEST release entry and
+    # whose record has not changed since — a one-box-per-pass goal's unit is DONE there,
+    # and the windowed hold above expires at 24 h while the unit stays done. Sparse too.
+    _locus_durable_boxes = reducer_selection_policy.locus_release_boxes_durable(
+        goal.get("release_negatives"), datetime.now(),
+        last_modified=goal.get("last_modified"))
     # The newest kind=not-due entry inside its 12 h window, unless the goal is recurring with
     # no live pull_signal (its schedule decides then; a live one bypasses it, )
     # or its deferred_until is the releaser's own later time, so a worker's walk on ANY
@@ -6861,6 +6960,10 @@ def score_goal(cand, wm, resolved, session_completions, epsilon=0.85, noise_scal
         # the only evidence a Body declined the goal on role grounds. Sparse key.
         **({"role_release_at": _role_release_at} if _role_release_at else {}),
         **({"locus_release_boxes": _locus_release_boxes} if _locus_release_boxes else {}),
+        # : sparse. The box whose unit is DONE (its locus release is the
+        # goal's newest entry and the record has not changed since); a walk skips it
+        # there until the goal's text changes, not only inside the 24 h window.
+        **({"locus_durable_boxes": _locus_durable_boxes} if _locus_durable_boxes else {}),
         **({"not_due_release_at": _not_due_release_at} if _not_due_release_at else {}),
         **({"other_release_boxes": _other_release_boxes} if _other_release_boxes else {}),
         # Outcome ledger: which OPEN outcome this row proves or is gated by. Sparse.
@@ -8978,6 +9081,37 @@ def _reducer_policy_inputs(agent_dir):
     return (os.environ.get("BODY_ROLE"), os.environ.get("MIND_SID"), running_sid)
 
 
+# The claim gate reads this name; test_scorer_verdict_gate.py pins the two equal.
+REDUCER_POLICY_RECORD_FILENAME = "reducer-policy.json"
+
+
+def _write_reducer_policy_record(status, agent_dir):
+    """Record THIS session's reducer-policy run for the claim gate ().
+
+    The gate accepts `--deviation reducer-policy` only for a row this record names, so a
+    reducer can take its policy nominee over a hoisted top without force-override.
+    Per SESSION, not in the scorer-verdict sidecar: every Body of this agent on a box
+    overwrites that one file (guard-6591), and a sibling's run would drop the nominees.
+    FAIL-OPEN: with no record the gate refuses the code, as it did before there was one.
+    """
+    sid = status.get("sid")
+    if agent_dir is None or not sid or not agent_dir.is_dir() or not _agent_is_resident():
+        return
+    try:
+        target = agent_dir / SESSIONS_DIRNAME / sid / REDUCER_POLICY_RECORD_FILENAME
+        target.parent.mkdir(parents=True, exist_ok=True)
+        record = {k: status.get(k) for k in
+                  ("ts", "sid", "branch", "nominees", "picked", "yielded", "live_workers")}
+        fd, tmp = tempfile.mkstemp(dir=str(target.parent), prefix=".reducer-policy-",
+                                   suffix=".tmp")
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(record, fh, ensure_ascii=False)
+        os.replace(tmp, target)
+    except Exception as e:  # pragma: no cover - defensive; write must never block
+        print(f"[goal-selector] reducer-policy record write error "
+              f"({type(e).__name__}: {e})", file=sys.stderr)
+
+
 def load_compaction_primer(agent_dir):
     """The reducer's live boundary-primer flag for this selector run, or {} ( unit 2).
 
@@ -9079,12 +9213,14 @@ def apply_reducer_only_floor(scored, agent_dir, prior_hoist_fired=False,
               "reducer_only_rows": 0, "role_released_rows": 0,
               "reducer_only_rows_unclaimable": 0,
               "unclaimable": [], "picked": None, "yielded": False,
-              "own_live_workers": None, "agent_only_nominees": 0}
+              "own_live_workers": None, "agent_only_nominees": 0,
+              "nominees": [], "sid": None, "ts": None}
 
     try:
         body_role, sid, running_sid = _reducer_policy_inputs(agent_dir)
         role = reducer_selection_policy.role_of(body_role, sid, running_sid)
         status["role"] = role
+        status["sid"] = sid
 
         cfg = REDUCER_SELECTION_CONFIG
         # `now` is INJECTABLE and defaults to the wall clock ( follow-up).
@@ -9102,6 +9238,7 @@ def apply_reducer_only_floor(scored, agent_dir, prior_hoist_fired=False,
         # module's own pattern, not a new one.
         team_state = _load_team_state_cached() or {}
         at = now or datetime.now()
+        status["ts"] = at.strftime("%Y-%m-%dT%H:%M:%S")
         fresh_hours = cfg.get("claim_fresh_hours", 6.0)
         detail = reducer_selection_policy.live_worker_count(
             team_state, at, fresh_hours, exclude_sid=sid)
@@ -9183,6 +9320,9 @@ def apply_reducer_only_floor(scored, agent_dir, prior_hoist_fired=False,
             status["agent_only_nominees"] = len(agent_only)
             keep = {id(r) for r in nominees + agent_only}
             nominees = [r for r in scored if id(r) in keep]  # scored order
+        # Recorded before the yield: on a yield they stay claimable over the hoist with
+        # --deviation reducer-policy ().
+        status["nominees"] = [r.get("goal_id") for r in nominees]
         if not nominees:
             return None, status  # nothing the floor may promote -- the inert case
         if prior_hoist_fired:
@@ -9212,6 +9352,7 @@ def apply_reducer_only_floor(scored, agent_dir, prior_hoist_fired=False,
         # READ EVERY VALUE OFF `status`, NEVER OFF A LOCAL: on an early raise the
         # locals do not exist, while `status` still carries its initialised Nones.
         if status.get("role") == reducer_selection_policy.ROLE_REDUCER:
+            _write_reducer_policy_record(status, agent_dir)
             _append_policy_diary({
                 "entry_type": "decision",
                 "content": (f"reducer_selection_policy: {status['branch']} "
@@ -9245,6 +9386,10 @@ def emit_reducer_only_floor_banner(picked, status):
     WITHOUT a deviation code, and a hoist the LLM reads as an anomaly gets
     re-litigated into a deviation that is not needed (guard-2331 direction B)."""
     if picked is None:
+        if status.get("yielded") and status.get("nominees"):
+            print("[goal-selector] REDUCER-ONLY FLOOR: yielded to a prior hoist. To take "
+                  "{ids} over the top, claim it with --deviation reducer-policy.".format(
+                      ids=", ".join(status["nominees"][:3])), file=sys.stderr)
         return
     own = ""
     if status.get("agent_only_nominees"):
@@ -9389,8 +9534,8 @@ def emit_strategic_focus_inert_banner(status):
 # ---------------------------------------------------------------------------
 
 def write_scorer_verdict(scored, agent_dir):
-    """Atomically record the scorer's top pick + top-5 to the per-agent session
-    verdict sidecar (Scorer Sovereignty Layer B, g-115-2812).
+    """Atomically record the scorer's top pick, top-5 and every candidate id to the
+    per-agent session verdict sidecar (Scorer Sovereignty Layer B, g-115-2812).
 
     The claim chokepoint (aspirations-claim.sh -> scorer_verdict_gate.py) reads
     this file to refuse unsanctioned divergence from the scorer's top pick. This
@@ -9420,10 +9565,16 @@ def write_scorer_verdict(scored, agent_dir):
             "top_goal_id": top.get("goal_id"),
             "top_score": round(float(top.get("score") or 0.0), 4),
             "ts": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
+            # Every Body of this agent on this box writes this one file, so the
+            # record names the session that wrote it (guard-6591).
+            "sid": BODY_SID,
             "top_5": [
                 {"goal_id": s.get("goal_id"), "score": round(float(s.get("score") or 0.0), 4)}
                 for s in scored[:5]
             ],
+            # The whole list, in rank order: always-run-lane.py --candidates-only
+            # pins only a goal named here ().
+            "candidate_ids": [s.get("goal_id") for s in scored],
         }
         target = session_dir / "scorer-verdict.json"
         fd, tmp = tempfile.mkstemp(
@@ -9452,9 +9603,9 @@ def write_scorer_verdict_banners(banners, agent_dir):
     writer runs BEFORE both emitters deliberately ("so it can never disturb the
     pinned emit_directive_honor_banner call site", g-115-2807), and the banners
     do not exist yet at that point. Reordering would move the pinned call site;
-    an additive second write does not. The sidecar is already fail-open and its
-    only consumer reads just top_goal_id + ts, so an extra key is tolerated and
-    a failure here cannot affect selection or the claim gate.
+    an additive second write does not. The sidecar is already fail-open and each
+    reader takes named keys, so an extra key is tolerated and a failure here
+    cannot affect selection or the claim gate.
 
     THE TWO EMITTERS RETURN DIFFERENT SHAPES, AND THAT IS PRESERVED RATHER THAN
     NORMALISED. emit_directive_honor_banner returns structured records
@@ -9561,6 +9712,9 @@ def _brief_rows(scored, n):
             **({"role_release_at": row["role_release_at"]} if row.get("role_release_at") else {}),
             # The walk reads only this brief: a box named here skips the row ().
             **({"locus_release_boxes": row["locus_release_boxes"]} if row.get("locus_release_boxes") else {}),
+            # A box named here has its unit DONE on a one-box-per-pass goal ():
+            # the walk skips it there until the goal's text changes, not only 24 h.
+            **({"locus_durable_boxes": row["locus_durable_boxes"]} if row.get("locus_durable_boxes") else {}),
             # Every box's walk skips a row released not-due inside its window.
             **({"not_due_release_at": row["not_due_release_at"]} if row.get("not_due_release_at") else {}),
             # A box named here released the row kind=other inside the hour and skips it.
@@ -10006,7 +10160,7 @@ def cmd_select(args):
     # preference and a re-detection nudge, and the yield ends when the answer is claimed or
     # the line reads inside its limit. The reducer-only floor is NOT handed it: a reducer
     # with live workers keeps its own work, and a worker's ranking lifts the answer.
-    _ra_held = bool(scored) and bool(scored[0].get("risk_answer_floor_held"))
+    _ra_held = any(s.get("risk_answer_floor_held") for s in scored)
 
     # STRATEGIC-FOCUS FLOOR (). Runs AFTER the drain lane so it can yield
     # to a live lane pick rather than re-starve it (guard-2331 direction B), and
@@ -10458,7 +10612,23 @@ def main():
              "skill, executable_by_role, recurring, routed_to_me, why), in the "
              "scorer's order. For a context-limited reader such as a worker Body "
              "(g-375-06). Omit for every row with its full breakdown.")
+    p_select.add_argument(
+        "--probe", action="store_true",
+        help="Read-only probe (g-115-15747): score and rank exactly as a normal "
+             "select, but write NOTHING to the probed agent's session or to any "
+             "predicate cache — no drain-lane-state, no scorer-verdict, no "
+             "applications_log entry, no command-result/pr-merge-state cache. "
+             "The residence guard (g-115-5850) only suppresses writes when the "
+             "probed agent has NO local-paths.conf, so a fleet-vantage probe of a "
+             "RESIDENT partner still fabricated its selector state; --probe "
+             "suppresses those writes for ANY agent. Defaults off — a normal "
+             "select is unchanged.")
     p_blocked = sub.add_parser("blocked", help="List all blocked goals with reasons")
+    p_blocked.add_argument(
+        "--probe", action="store_true",
+        help="Read-only probe (g-115-15747): list blocked goals as normal but "
+             "write NOTHING to the probed agent's session or any predicate cache "
+             "(see select --probe). Defaults off.")
     # The help text is %-formatted AGAIN by argparse's HelpFormatter, so every
     # literal percent must survive as `%%` in the FINAL string — hence an
     # f-string for the interpolation and `85%%` written out. Building it with a
@@ -10475,6 +10645,19 @@ def main():
     args = parser.parse_args()
     if getattr(args, "top", None) is not None and args.top < 1:
         parser.error("--top must be at least 1")
+    # : --probe is a READ-ONLY measurement. The residence guard
+    # () suppresses the selector's session writes only when the probed
+    # agent has NO local-paths.conf, so a fleet-vantage probe of a RESIDENT
+    # partner still fabricated drain-lane-state / scorer-verdict /
+    # applications_log entries, and the predicate caches were never guarded at
+    # all. Setting the env var here is the single transport both chokepoints
+    # read: _agent_is_resident() returns False (suppressing all four
+    # session-write sites through the existing guards) and predicate.
+    # _session_cache_path() returns None (suppressing every predicate-cache
+    # write AND its read, so a probe always evaluates live). One var, no flag
+    # threading through the 3 evaluate_all call sites or the thread pool.
+    if getattr(args, "probe", False):
+        os.environ["MIND_GOAL_SELECTOR_PROBE"] = "1"
     # One parse of each goal queue per run, however many preconditions resolve a goal
     # referent (predicate.goal_store_memo, ).
     from predicate import goal_store_memo

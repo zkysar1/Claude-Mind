@@ -456,14 +456,66 @@ def goal_asks(goal_text, me):
             if m.group(1).lower() == me_lower}
 
 
-def claim_replies(posts, me, goal_text):
+def short_form_seqs(goal_text, me):
+    """The author-sequence numbers *goal_text* cites in SHORT form
+    (``alpha-464``, not the minted id): the agent-sequence part of a board post
+    id, written without its date.  A short cite inside a full id does not count
+    (the lookbehind drops it), so a record that already names the ask fully is
+    not double-counted.  Returns the sequence numbers as strings."""
+    me_lower = (me or "").strip().lower()
+    if not me_lower:
+        return set()
+    pat = re.compile(
+        r"(?<![A-Za-z0-9_-])" + re.escape(me_lower) + r"-(\d+)(?!\d)",
+        re.IGNORECASE)
+    return {m.group(1) for m in pat.finditer(goal_text or "")}
+
+
+def resolve_short_form(seqs, me, posts):
+    """The full ids the short-form author-sequence cites in *seqs* resolve to,
+    counting only cites that resolve to EXACTLY ONE post of *me*'s in *posts*.
+    A sequence number recurs across days (guard-7651: suffixes collide), so a
+    cite with no candidate, or with two, is refused rather than guessed
+    (g-115-14195).  *posts* is the unhandled read; an ask outside the window is
+    simply unresolvable, which is the safe direction (no banner, no false hit)."""
+    me_lower = (me or "").strip().lower()
+    resolved = set()
+    if not me_lower or not seqs:
+        return resolved
+    by_seq = {}
+    for p in posts:
+        if not isinstance(p, dict):
+            continue
+        full = str(p.get("id") or "").strip()
+        m = _MSG_ID_RE.fullmatch(full)
+        if not m or m.group(1).lower() != me_lower:
+            continue
+        seq = re.search(r"-(\d+)$", full)
+        if seq:
+            by_seq.setdefault(seq.group(1), set()).add(full)
+    for seq in seqs:
+        hits = by_seq.get(str(seq), set())
+        if len(hits) == 1:
+            resolved.update(hits)
+    return resolved
+
+
+def claim_replies(posts, me, goal_text, resolution_posts=None):
     """Posts, oldest first, that reply to an ask of *me*'s that *goal_text* names
     and that *goal_text* does not itself name (a reply the record carries has
     been read).  *posts* must be the unhandled read, as for ``scan``.  The
     reply_to is the address: no tag, first-line address or post type is asked of
     the reply.  A reply from another seat of *me*'s own name is left out, as
-    ``scan`` leaves it out: nothing disposes it, so it would list on every claim."""
+    ``scan`` leaves it out: nothing disposes it, so it would list on every claim.
+    Asks named in SHORT form (``alpha-464``) join the full-id asks when they
+    resolve to exactly one post of *me*'s in *resolution_posts* (the unhandled
+    *posts* by default; the caller may pass a wider read, because the ask behind
+    a short cite may already be handled and so absent from the unhandled read);
+    ambiguous cites are refused, never guessed (g-115-14195, guard-7651)."""
     asks = goal_asks(goal_text, me)
+    asks = asks | resolve_short_form(short_form_seqs(goal_text, me), me,
+                                     posts if resolution_posts is None
+                                     else resolution_posts)
     if not asks:
         return []
     me_lower = me.strip().lower()
@@ -1112,6 +1164,9 @@ def _build_parser():
                     help="The claimed goal record as JSON, or - for stdin")
     cr.add_argument("--since", type=int, default=72,
                     help="Hours to look back (default: 72)")
+    cr.add_argument("--wide-since", type=int, default=168,
+                    help="Hours for the wider resolution read used when a "
+                         "goal note cites short-form ids (default: 168)")
 
     return p
 
@@ -1257,15 +1312,30 @@ def _cmd_claim_replies(args, agent):
     if not isinstance(goal, dict):
         goal = resp if isinstance(resp, dict) else {}
     text = json.dumps(goal, ensure_ascii=False)
-    if not goal_asks(text, agent):
-        return
+    full_asks = goal_asks(text, agent)
+    seqs = short_form_seqs(text, agent)
+    if not full_asks and not seqs:
+        return  # names no ask of this agent's: no board read
     try:
         posts = _board_read(args.channel, args.since, unhandled_only=True)
     except DisposeError as exc:
         print("[board-triage] claim-replies: {}; the replies to this goal's "
               "asks were not checked".format(exc), file=sys.stderr)
         return
-    hits = claim_replies(posts, agent, text)
+    # A short-form cite ("alpha-464") may name an ask that is already handled,
+    # so it is absent from the unhandled read: resolve it against a wider read
+    # of this agent's own posts before giving up ().
+    resolution_posts = posts
+    if not full_asks and seqs:
+        try:
+            resolution_posts = _board_read(
+                args.channel, args.wide_since, unhandled_only=False) + posts
+        except DisposeError as exc:
+            print("[board-triage] claim-replies: the wider read failed ({}); "
+                  "short-form cites resolve against the unhandled read only"
+                  .format(exc), file=sys.stderr)
+    hits = claim_replies(posts, agent, text,
+                         resolution_posts=resolution_posts)
     if not hits:
         return
     shown = hits[-CLAIM_REPLIES_LIMIT:]

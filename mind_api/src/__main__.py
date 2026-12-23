@@ -61,6 +61,10 @@ _OWNCLOUD_SYNC_DEFAULT_INTERVAL = 120
 # a stale alert-sweep.sh ran in production, a false OHS-drift verdict).
 # Override via OWNCLOUD_PULL_EVERY_N; 0 disables the pull half.
 _OWNCLOUD_PULL_DEFAULT_EVERY_N = 5
+# A pull stops after this many seconds of fetching and goes on right after the next push
+# sweep: the two share a thread, and a new box has hours of files to fetch. One box pushed
+# nothing for 2 h 17 min behind its first pull (measured 2026-12-22).
+_OWNCLOUD_PULL_BUDGET_S = 600
 
 # Every Nth push sweep asks each file for its mtime; the passes between take "unchanged" from the folder listings
 # (owncloud_sync._walk). On a Windows box whose store holds 239k files a pass that asks every file cost 99 s of CPU, so
@@ -823,7 +827,10 @@ def _start_owncloud_sync_thread(project_root: Path, shutdown: "threading.Event")
             cycle += 1
             if pull_every and cycle % pull_every == 0:
                 try:
-                    pstats = owncloud_sync.pull_sweep(get_backend())
+                    pstats = owncloud_sync.pull_sweep(get_backend(),
+                                                      budget_s=_OWNCLOUD_PULL_BUDGET_S)
+                    if pstats.get("stopped_early"):
+                        cycle = pull_every - 1  # the rest follows on the next cycle
                     if pstats.get("pulled") or pstats.get("errors"):
                         print(f"[owncloud-pull] pulled {pstats.get('pulled', 0)}, "
                               f"in-sync {pstats.get('in_sync', 0)}, "
@@ -1347,7 +1354,39 @@ def main(argv=None) -> int:
                     break
                 time.sleep(0.01)
 
-            if not lifecycle.is_daemon_alive(project_root):
+            # : the readiness loop above breaks on is_daemon_alive, which
+            # reads WHICHEVER pid is on the root — so a start whose OWN publish failed
+            # (write_pid_and_port_atomic raised) passed the loop when ANOTHER daemon's
+            # pair sat on the root, and the sweep thread started for a daemon that never
+            # published as itself ( bounded the exit but not this; guard-7940
+            # forbids a second sweeper on one mirror). The gate must name THIS process,
+            # but it must also be HONEST about what it saw:
+            #   * exit 2 = POSITIVE evidence another daemon owns the root (a pid file
+            #     naming a different, still-alive pid, or a foreign-host hold) — that
+            #     pair is not ours to touch, so shut down without clearing it;
+            #   * exit 1 = we could not verify ownership (no pid file, unreadable pair,
+            #     our own publish failed). Never blame a phantom daemon for it.
+            # Both fail CLOSED before the sweep starts: the outcome requires the gate to
+            # name THIS daemon before _start_owncloud_sync_thread runs.
+            if not lifecycle.owns_published_pair(project_root):
+                foreign_pid = lifecycle.read_pid(project_root)
+                foreign_hold = lifecycle.foreign_host_hold(project_root)
+                foreign_evidence = (
+                    (foreign_pid is not None and foreign_pid != os.getpid())
+                    or foreign_hold is not None
+                )
+                if foreign_evidence and lifecycle.is_daemon_alive(project_root):
+                    # A live, DIFFERENT daemon owns this root (or a foreign host holds
+                    # the files). This start never published as itself, so its sweep
+                    # thread must NOT start beside the live one.
+                    print(f"[runtime] the published daemon pair is another daemon's"
+                          f" (pid {foreign_pid}); refusing to serve or sweep this root",
+                          file=sys.stderr)
+                    server.stop()
+                    return 2
+
+                # No positive foreign owner: our own bind/publish did not land, or the
+                # pair is unreadable. server_thread_error names the cause when present.
                 if server_thread_error:
                     print(f"[runtime] failed to bind: {server_thread_error[0]!r}",
                           file=sys.stderr)
@@ -1406,6 +1445,13 @@ def main(argv=None) -> int:
         # asymmetry, not the safety.
         if not server_thread.is_alive():
             print("[runtime] server thread exited unexpectedly; shutting down",
+                  file=sys.stderr)
+            break
+        # A linked worktree removed after a wrapper or a test had started this daemon in it
+        # leaves a daemon nobody can reach (guard-7518, rb-9893). It stops, before anything
+        # below reads or writes the state dir.
+        if lifecycle.checkout_deleted():
+            print("[runtime] the checkout this daemon was started in was deleted; shutting down",
                   file=sys.stderr)
             break
         # : heartbeat. A launcher on another host sharing this state dir reads

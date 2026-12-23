@@ -24,7 +24,7 @@ bsc = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(bsc)
 
 ROSTER = ["alpha", "bravo", "echo", "foxtrot", "zeta"]
-ENV = "ayoai-mind"
+ENV = "acme-mind"
 
 # --- live fixtures ---------------------------------------------------------
 
@@ -262,3 +262,109 @@ def test_a_failed_team_state_read_falls_back_visibly(monkeypatch):
     roster, source = bsc._roster()
     assert roster == ["echo"]
     assert source.startswith("local-conf-only")
+
+
+# --- --with-text: the posts the reader judges, whole (LLM-reduction 433) ----
+
+LONG_TEXT = ("A fleet-wide observation about the framework.\n\n" + "detail " * 3000
+             + "\nlast line, which a cut would lose")
+
+
+def _mixed():
+    return [
+        BRAVO_5885,  # directed, partner-authored -> subject test
+        {"id": "own", "author": "alpha", "tags": ["self_evolution", "alpha"],
+         "text": "Own followup about alpha's lane."},  # directed, own -> no text
+        {"id": "r", "author": "alpha", "tags": ["self_evolution", "alpha"],
+         "text": "Fresh-eyes N=147 (alpha)."},  # receipt -> no text
+        {"id": "x", "author": "zeta", "tags": ["self_evolution", "foxtrot"],
+         "text": "@foxtrot — note."},  # another agent's -> no text
+        {"id": "u", "author": "zeta@acme-mind", "tags": ["self-drift"],
+         "text": LONG_TEXT},  # untagged -> text
+        {"id": "n", "author": "zeta", "tags": ["coordination"], "text": "hi"},
+    ]
+
+
+def test_with_text_returns_whole_texts_for_the_posts_the_reader_judges_only():
+    got = bsc.classify(_mixed(), "alpha", ENV, ROSTER, with_text=True)
+    assert sorted(got["texts"]) == sorted([BRAVO_5885["id"], "u"])
+    assert got["texts"]["u"] == {"author": "zeta@acme-mind", "text": LONG_TEXT}
+    assert got["texts"][BRAVO_5885["id"]] == {"author": "bravo",
+                                              "text": BRAVO_5885["text"]}
+    # The buckets themselves are the same with and without the flag.
+    plain = bsc.classify(_mixed(), "alpha", ENV, ROSTER)
+    assert "texts" not in plain
+    assert {k: v for k, v in got.items() if k != "texts"} == plain
+
+
+def test_a_repeated_id_keeps_both_texts():
+    rows = [{"id": "d", "author": "zeta", "tags": ["self-drift"], "text": "one"},
+            {"id": "d", "author": "echo", "tags": ["self-drift"], "text": "two"}]
+    got = bsc.classify(rows, "alpha", ENV, ROSTER, with_text=True)
+    assert got["texts"] == {"d": {"author": "zeta", "text": "one"},
+                            "d#2": {"author": "echo", "text": "two"}}
+
+
+def _run_main(monkeypatch, capsys, data, *flags):
+    import io
+    import json
+    monkeypatch.setattr(bsc, "_roster", lambda: (ROSTER, "test"))
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(data),
+                                                       encoding="utf-8"))
+    monkeypatch.setattr(sys, "argv", ["board-signal-classify.py", "--agent",
+                                      "alpha", "--self-env", ENV, *flags])
+    assert bsc.main() == 0
+    out = capsys.readouterr().out
+    return out, json.loads(out)
+
+
+def _jsonl(rows):
+    import json
+    return "".join(json.dumps(r, ensure_ascii=True) + "\n" for r in rows
+                   ).encode("utf-8")
+
+
+def test_main_without_the_flag_prints_neither_texts_nor_input_bytes(
+        monkeypatch, capsys):
+    import json
+    out, got = _run_main(monkeypatch, capsys, _jsonl(_mixed()))
+    expected = bsc.classify(_mixed(), "alpha", ENV, ROSTER)
+    expected["roster_source"] = "test"
+    assert out == json.dumps(expected, indent=2, sort_keys=True) + "\n"
+    assert "texts" not in got and "input_bytes" not in got
+
+
+def test_input_bytes_is_zero_on_empty_stdin(monkeypatch, capsys):
+    """A blind read shows as 0 bytes beside `total: 0`, not as a measured zero."""
+    _, got = _run_main(monkeypatch, capsys, b"", "--with-text")
+    assert got["input_bytes"] == 0 and got["total"] == 0 and got["texts"] == {}
+
+
+def test_input_bytes_counts_raw_bytes_and_non_jsonl_shows_as_bytes_without_rows(
+        monkeypatch, capsys):
+    import json
+    data = _jsonl(_mixed())
+    _, got = _run_main(monkeypatch, capsys, data, "--with-text")
+    assert got["input_bytes"] == len(data) and got["total"] == len(_mixed())
+    assert got["texts"]["u"]["text"] == LONG_TEXT
+    # An empty channel answers in plain text: bytes, but no rows.
+    plain = "Channel 'findings' is empty or does not exist.".encode("utf-8")
+    _, got = _run_main(monkeypatch, capsys, plain, "--with-text")
+    assert got["input_bytes"] == len(plain) and got["total"] == 0
+    # Non-ASCII text is counted in bytes, not characters.
+    row = {"id": "m", "author": "zeta", "tags": ["self-drift"], "text": "é ⚠"}
+    data = json.dumps(row, ensure_ascii=False).encode("utf-8") + b"\n"
+    _, got = _run_main(monkeypatch, capsys, data, "--with-text")
+    assert got["input_bytes"] == len(data) and got["texts"]["m"]["text"] == "é ⚠"
+
+
+def test_skill_2_3b_reads_texts_and_input_bytes_not_the_raw_board():
+    skill = (SCRIPTS.parent.parent / ".claude" / "skills" / "fresh-eyes-review"
+             / "SKILL.md").read_text(encoding="utf-8")
+    start = skill.index("# 2.3b ")
+    block = skill[start:skill.index("# 2.4 ", start)]
+    assert ('| py -3 core/scripts/board-signal-classify.py --agent "$MIND_AGENT"'
+            ' --with-text') in block
+    # The raw 30-day dump is gone: the only board read is the piped one.
+    assert block.count("board-read.sh --channel findings") == 1
+    assert "`input_bytes: 0`" in block and "`texts`" in block

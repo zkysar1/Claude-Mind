@@ -273,6 +273,31 @@ def test_an_entry_that_passes_now_is_written_with_a_warning(monkeypatch, capsys)
     assert "does not withhold" in err
 
 
+# ── : a selector_skip entry is never evaluated by the selector ─────
+
+SKIP_ENTRY = dict(NEW, selector_skip=True)
+
+
+def test_a_selector_skip_entry_reports_holds_now_false_and_warns(monkeypatch, capsys):
+    """ outcome 1: selector_skip true -> holds_now false + warning naming it,
+    even when the live evaluation says the predicate fails (the selector drops the entry
+    before evaluating, so it cannot withhold the goal)."""
+    store = _Store()
+    rc, out, err = _main(monkeypatch, capsys, store, SKIP_ENTRY, passed=False)
+    assert rc == 0, out
+    assert json.loads(out)["holds_now"] is False
+    assert "selector_skip" in err
+
+
+def test_an_entry_without_selector_skip_reports_holds_now_unchanged(monkeypatch, capsys):
+    """ outcome 2: no selector_skip key -> holds_now tracks the evaluation
+    exactly as before (failing evaluation -> holds_now true)."""
+    store = _Store()
+    rc, out, _ = _main(monkeypatch, capsys, store, NEW, passed=False)
+    assert rc == 0, out
+    assert json.loads(out)["holds_now"] is True
+
+
 # ── 4b. positive control: the defer sweep reads what this writer stores ──────
 
 def _load_recheck():
@@ -460,6 +485,19 @@ def test_a_wait_on_the_goals_own_pr_is_refused_and_nothing_is_written(monkeypatc
     assert "[precondition-self-artifact] REFUSED g-001-01" in err and "PR #1222" in err
     assert "dev-sequencer-waits-gate.sh" in err and "--force-defer" in err
     assert store.writes == [] and store.update_argv == [] and out == ""
+
+
+def test_the_refusal_says_how_to_keep_a_wait_on_a_pr_the_seat_lands(monkeypatch, capsys):
+    """ outcome 4. A batch merge posts no TURN for its members, so a goal whose pull
+    request the seat lands keeps the typed wait and names who lands it. The two forms agents stored
+    instead are named as wrong: nothing re-reads the first, the second ends without the merge."""
+    rc, _, err = _main(monkeypatch, capsys, _OwnPrStore(), OWN_PR_WAIT)
+    text = " ".join(err.split())
+    assert rc == PCS.RC_USAGE
+    assert "keep the wait as type pr_merged (repo, pr) and say who lands it" in text
+    assert "send the same entry again with --force-defer" in text
+    assert "Never store that wait as not_machine_checkable" in text
+    assert "a command that reads a window of the board" in text
 
 
 def test_the_refusal_covers_dry_run_too(monkeypatch, capsys):
@@ -657,7 +695,8 @@ def test_rekeying_a_wait_of_unknown_age_does_not_restart_the_age(monkeypatch, ca
     assert "held_since" not in _written_entry(store, "pc-slot")
 
 
-@pytest.mark.parametrize("clock", ["blocked_since", "defer_reason_set_at", "deferred_at"])
+@pytest.mark.parametrize("clock", ["blocked_since", "defer_reason_set_at", "deferred_at",
+                                   "defer_first_set_at"])
 def test_a_wait_that_replaces_a_defer_keeps_the_date_it_was_held_from(monkeypatch, capsys, clock):
     store = _Store()
     store.goal["verification"]["preconditions"] = []
@@ -833,3 +872,15 @@ def test_refreshing_a_spent_wait_keeps_the_date_it_was_held_from(monkeypatch, ca
     written = _written_entry(store, "pc-slot")
     assert written["held_since"] == "2026-10-05T00:00:00"
     assert written["stored_at"] != "2026-10-06T00:00:00"
+
+
+def test_a_key_only_the_selector_reads_stays_on_the_stored_entry(monkeypatch, capsys):
+    """: the sequencer's seat wait declares deadline_after_pass_minutes, and goal-selector pulls on it for that long
+    after the wait passes. The writer keeps an entry as given, so a key it does not read itself is stored and read back as given."""
+    store = _Store()
+    entry = dict(NEW, deadline_after_pass_minutes=30)
+    rc, out, err = _main(monkeypatch, capsys, store, entry)
+    assert rc == 0, err
+    [kept] = [p for p in store.goal["verification"]["preconditions"] if p["id"] == entry["id"]]
+    assert kept["deadline_after_pass_minutes"] == 30
+    assert json.loads(out)["confirm_read"] == "agreed"

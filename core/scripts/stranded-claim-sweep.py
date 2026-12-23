@@ -219,6 +219,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import _rt  # canonical Python -> daemon client  # noqa: E402
+import body_manners  # noqa: E402  (body_present: is this a Mind with a body, )
 from _paths import agent_dir  # type: ignore  # noqa: E402
 from _goal_wait_waits import encode_command as _encode_command  # noqa: E402  ()
 from _goal_wait_waits import find_named_waits as _find_named_waits  # noqa: E402  ()
@@ -3503,6 +3504,14 @@ def main() -> int:
     # Lazily fetched on the first world-source candidate (cheap single read;
     # skipped entirely when no world orphans exist).
     live_in_flight: Optional[set] = None
+    # : in a Mind with a body, a diary line from before this run began keeps nothing.
+    # Measured 2026-12-22: one run left its only goal of substance in-progress with no claim and
+    # wrote a line about it as it stopped; the next run read that line at each of three sweeps and
+    # was never offered the goal. Such a Mind runs one session at a time, so the line's writer is
+    # gone. The fleet keeps the old test (None): there the line can come from this agent's other
+    # session on another box, still at work, and releasing its goal is the costly direction.
+    run_began = (body_manners._run_started(agent_dir(agent))
+                 if body_manners.body_present() else None)
     for entry in no_claim:
         goal_id = entry.get("goal_id", "")
         asp_id = entry.get("asp_id", "")
@@ -3532,7 +3541,8 @@ def main() -> int:
             summary["kept"] += 1
             continue
 
-        has_recent_diary = _diary_has_entry_after(agent, goal_id, lm_iso)
+        since_iso = run_began.isoformat() if run_began and run_began > lm else lm_iso
+        has_recent_diary = _diary_has_entry_after(agent, goal_id, since_iso)
         age = now - lm
 
         if has_recent_diary:
@@ -3620,13 +3630,13 @@ def main() -> int:
         # self-scoped probe returned `hit=False, provenance=authoritative`: a
         # CONFIDENT miss licensing the flip of work a partner was doing.
         auth_hit, auth_prov, auth_detail = _authoritative_diary_probe(
-            agent, goal_id, lm_iso, fleet=(source == "world"))
+            agent, goal_id, since_iso, fleet=(source == "world"))
         _record_auth_check(summary, record, auth_hit, auth_prov, auth_detail)
         if auth_hit:
             record["verdict"] = "kept"
             record["reason"] = (
                 f"CACHE-COLD FALSE STRAND: the box-local diary showed no entry "
-                f"for {goal_id} after {lm_iso}, but the STORE OF RECORD does — "
+                f"for {goal_id} after {since_iso}, but the STORE OF RECORD does — "
                 f"a live worker is mid-execution and its entries had not synced "
                 f"to this box yet (g-306-193 / guard-980). Holder per the "
                 f"store of record: {auth_detail.get('hit_agent') or 'unknown'} "

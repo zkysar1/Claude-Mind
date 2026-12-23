@@ -67,6 +67,14 @@ RUNTIME_SUITE = REPO_ROOT / "mind_api" / "tests" / "test_runtime_tree_write.py"
 # coverage for their base op.
 BYTE_COMPAT_PREFIX = "test_byte_compat_"
 
+# Ops that exist ONLY in the daemon (: rename). New endpoints are
+# daemon-only from day 1 (.claude/rules/no-python-cli-fallback.md rule 3), so such
+# an op has no CLI twin to compare bytes with and test_byte_compat_<op> cannot be
+# written for it. It skips the pairing below ONLY while that holds, and a direct
+# runtime test of the handler pins it instead; the last test in this file keeps
+# the list honest.
+DAEMON_ONLY_OPS = {"rename"}
+
 
 # --- ast helpers (no import of either module) -------------------------------
 
@@ -145,7 +153,7 @@ def test_byte_compat_suite_introspectable():
 def test_every_dispatched_op_has_byte_compat_test():
     ops = _valid_ops()
     names = _byte_compat_test_names()
-    uncovered = _uncovered_ops(ops, names)
+    uncovered = _uncovered_ops(ops - DAEMON_ONLY_OPS, names)
     assert not uncovered, (
         "daemon tree write-op(s) with NO paired byte-compat runtime test: "
         f"{uncovered}. Each op in VALID_OPS (mind_api/src/world/tree_write.py) "
@@ -185,3 +193,23 @@ def test_op_token_boundary_prevents_prefix_collision():
     # candidate were a longer-op test, the boundary must reject it.
     assert _uncovered_ops({"set"}, ["test_byte_compat_setx_roundtrip"]) == ["set"]
     assert _uncovered_ops({"set"}, ["test_byte_compat_set_field"]) == []
+
+
+def test_daemon_only_ops_stay_daemon_only_and_have_runtime_tests():
+    """The exemption above is honest only while the op has no CLI twin and a direct
+    runtime test. A twin that appears later owes test_byte_compat_<op> and must leave
+    DAEMON_ONLY_OPS; a daemon-only op with no test of its own is an uncovered op again."""
+    ops = _valid_ops()
+    cli_defs = {n.name for n in ast.walk(_module(REPO_ROOT / "core" / "scripts" / "tree.py"))
+                if isinstance(n, ast.FunctionDef)}
+    suite_defs = {n.name for n in ast.walk(_module(RUNTIME_SUITE))
+                  if isinstance(n, ast.FunctionDef)}
+    for op in sorted(DAEMON_ONLY_OPS):
+        tok = _op_token(op)
+        assert op in ops, (
+            f"{op!r} is exempt but is no longer a dispatched op: drop it from DAEMON_ONLY_OPS")
+        assert f"cmd_{tok}" not in cli_defs, (
+            f"{op!r} now has a CLI twin (cmd_{tok} in tree.py): pair it with "
+            f"test_byte_compat_{tok} and drop it from DAEMON_ONLY_OPS")
+        assert any(n.startswith(f"test_{tok}_") for n in suite_defs), (
+            f"{op!r} is daemon-only and has no test_{tok}_* runtime test in {RUNTIME_SUITE.name}")

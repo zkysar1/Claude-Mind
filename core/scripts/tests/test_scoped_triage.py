@@ -987,23 +987,23 @@ def test_the_fail_verdict_is_printed_before_the_triage_starts(one_selected, monk
 
 # --- normalize: the tree's MSYS spellings () ----------------------
 
-LIVE_TREE = "C:/DevTree/GitHub/Ayoai-Mind"
+LIVE_TREE = "C:/DevTree/GitHub/Acme-Mind"
 COPY_TREE = "C:/Users/u/AppData/Local/Temp/ayoai-sb-q1/t"
 
 
 @pytest.fixture
 def msys_trees(monkeypatch):
     """cygpath as Git Bash answers it on Windows: /tmp is a mount of the temp dir."""
-    answers = {LIVE_TREE: "/c/DevTree/GitHub/Ayoai-Mind", COPY_TREE: "/tmp/ayoai-sb-q1/t"}
+    answers = {LIVE_TREE: "/c/DevTree/GitHub/Acme-Mind", COPY_TREE: "/tmp/ayoai-sb-q1/t"}
     monkeypatch.setattr(ST, "_cygpath_u", answers.get)
     monkeypatch.setattr(ST, "_TREE_FORMS", {})
 
 
 @pytest.mark.parametrize("message", [
-    r"E | open 'C:\DevTree\GitHub\Ayoai-Mind\core\scripts\gate.py'",
-    r"E | open 'C:\\DevTree\\GitHub\\Ayoai-Mind\\core\\scripts\\gate.py'",
-    r"E | open '/c/DevTree/GitHub/Ayoai-Mind/core/scripts/gate.py'",
-    r"E | open 'C:\\c\\DevTree\\GitHub\\Ayoai-Mind\\core\\scripts\\gate.py'",
+    r"E | open 'C:\DevTree\GitHub\Acme-Mind\core\scripts\gate.py'",
+    r"E | open 'C:\\DevTree\\GitHub\\Acme-Mind\\core\\scripts\\gate.py'",
+    r"E | open '/c/DevTree/GitHub/Acme-Mind/core/scripts/gate.py'",
+    r"E | open 'C:\\c\\DevTree\\GitHub\\Acme-Mind\\core\\scripts\\gate.py'",
 ], ids=["windows", "repr-doubled", "msys", "msys-read-by-windows-python"])
 def test_normalize_takes_every_spelling_of_the_tree_out(msys_trees, message):
     assert ST.normalize(message, Path(LIVE_TREE)) == "E | open '<ROOT>/core/scripts/gate.py'"
@@ -1013,7 +1013,7 @@ def test_a_red_in_the_live_tree_and_in_a_temp_copy_reads_the_same(msys_trees):
     """The  pair: Windows python read each tree's MSYS path as
     drive-root-relative, and the JUnit message doubled the backslashes. Unequal,
     preexisting() stopped at head-vs-live and never compared head with base."""
-    live = r"E | can't open file 'C:\\c\\DevTree\\GitHub\\Ayoai-Mind\\core\\scripts\\gate.py'"
+    live = r"E | can't open file 'C:\\c\\DevTree\\GitHub\\Acme-Mind\\core\\scripts\\gate.py'"
     copy = r"E | can't open file 'C:\\tmp\\ayoai-sb-q1\\t\\core\\scripts\\gate.py'"
     assert ST.normalize(live, Path(LIVE_TREE)) == ST.normalize(copy, Path(COPY_TREE))
 
@@ -1028,7 +1028,7 @@ def test_preexisting_reaches_head_versus_base_once_the_paths_agree(msys_trees):
     head-vs-live, and a red that fails differently without the change is still
     not pre-existing."""
     msg = r"E | can't open file '{}\\core\\scripts\\gate.py': [Errno {}]"
-    live_spelling = r"C:\\c\\DevTree\\GitHub\\Ayoai-Mind"
+    live_spelling = r"C:\\c\\DevTree\\GitHub\\Acme-Mind"
     copy_spelling = r"C:\\tmp\\ayoai-sb-q1\\t"
     live = ("failure", ST.normalize(msg.format(live_spelling, 2), Path(LIVE_TREE)))
     head = ("failure", ST.normalize(msg.format(copy_spelling, 2), Path(COPY_TREE)))

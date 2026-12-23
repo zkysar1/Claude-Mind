@@ -12,6 +12,13 @@ Query parameters (mutually exclusive — exactly one):
     meta=1
     narrative=1   — composes with `id=` (one record) or `stage=` (filtered);
                    alone it covers the live+archive union. See NARRATIVE_CHAIN.
+    resolved_since=<ISO date or timestamp>
+                 — every resolved or archived record WITH an outcome, over the
+                   live+archive union (live wins, as narrative=), placed against
+                   the window by core/scripts/_hyp_window.place: compact rows for
+                   the records inside it plus counts, including the ones the
+                   window cannot place. Built for the completion report's Phase 2
+                   Step 4, which used to load both full stores to count them.
 
 `stage=archived` does NOT mean the same thing to `narrative=1` as it does to the
 bare `stage` branch, and the difference is load-bearing. The bare branch reads the
@@ -60,7 +67,13 @@ REPLAY_WINDOW_DAYS = 7
 # says nothing about the code it claims to describe).
 SELECTOR_PRECEDENCE = ("narrative", "stage", "id", "summary", "counts",
                        "accuracy", "unreflected", "replay_candidates",
-                       "archive", "meta")
+                       "archive", "meta", "resolved_since")
+
+#: Selectors that carry a VALUE rather than a `=1` flag.
+_VALUE_SELECTORS = ("stage", "id", "resolved_since")
+
+#: Title characters kept on each resolved_since row: enough to name the record.
+_RESOLVED_SINCE_TITLE_CHARS = 120
 
 # The outcome narrative is NOT always in `outcome_detail`. Ordered fallback chain,
 # canonical source for every reader (gap-062). Measured 2026-08-04 over the 351-record
@@ -153,7 +166,7 @@ def read(ctx) -> "Response":  # type: ignore[name-defined]
     # strictly better than the silent wrong answer it replaces: the caller
     # learns, in the response, which selector won and which were discarded.
     selectors = [n for n in SELECTOR_PRECEDENCE
-                 if (q.get(n) if n in ("stage", "id") else flag(q, n))]
+                 if (q.get(n) if n in _VALUE_SELECTORS else flag(q, n))]
     if len(selectors) > 1:
         # narrative= is the ONE sanctioned composition -- it refines `id=` (a
         # single record) or `stage=` (a filtered set), per the docstring. Three
@@ -460,10 +473,86 @@ def read(ctx) -> "Response":  # type: ignore[name-defined]
             return Response.error(500, "meta_read_failed", str(e))
         return json_response_pretty(data)
 
+    resolved_since = q.get("resolved_since")
+    if resolved_since:
+        return _resolved_since(ctx, jc, resolved_since, Response)
+
     return missing_flag_error([
         "stage", "id", "summary", "counts", "accuracy",
         "unreflected", "replay_candidates", "archive", "meta", "narrative",
+        "resolved_since",
     ])
+
+
+def _resolved_since(ctx, jc, since_raw, Response):
+    """The resolved_since= selector: one window read over the live+archive union.
+
+    The completion report's Phase 2 Step 4 needs the hypotheses resolved since
+    its window opened. It used to fetch `stage=resolved` (live) AND
+    `stage=archived` (the whole archive file, every record in full) and have the
+    model filter the union by resolved_at, so the archive's full text was loaded
+    at every /stop to produce a few counts. This answers the same question from
+    the same union in one compact response, with the window rule the completion
+    digest already uses (core/scripts/_hyp_window.place).
+    """
+    import _hyp_window  # core/scripts is on sys.path via the file_locks import (rb-3868)
+
+    since = _hyp_window.parse_ts(since_raw)
+    if since is None:
+        return Response.error(400, "invalid_since",
+                              f"resolved_since must be an ISO date or timestamp: {since_raw}")
+    by_id: dict = {}
+    # live iterates second → the live copy wins the dedup (same ordering as narrative=).
+    for r in list(jc.get(_archive_path(ctx))) + list(jc.get(_live_path(ctx))):
+        rid = r.get("id")
+        if rid is not None:
+            by_id[rid] = r
+    rows = []
+    by_outcome: dict = {}
+    unplaceable_by_outcome: dict = {}
+    by_key = {"resolved_at": 0, "outcome_date": 0}
+    no_outcome = 0
+    for r in by_id.values():
+        if r.get("stage") not in ("resolved", "archived"):
+            continue
+        outcome = str(r.get("outcome") or "").strip().upper()
+        if not outcome:
+            no_outcome += 1
+            continue
+        where, key = _hyp_window.place(r, since)
+        if where == "unplaceable":
+            unplaceable_by_outcome[outcome] = unplaceable_by_outcome.get(outcome, 0) + 1
+            continue
+        if where == "out":
+            continue
+        by_outcome[outcome] = by_outcome.get(outcome, 0) + 1
+        if key:
+            by_key[key] += 1
+        title = str(r.get("title") or r.get("claim") or "")
+        rows.append({
+            "id": r.get("id"),
+            "stage": r.get("stage"),
+            "outcome": outcome,
+            "resolved_at": r.get("resolved_at"),
+            "outcome_date": r.get("outcome_date"),
+            "placed_by": key,
+            "title": title[:_RESOLVED_SINCE_TITLE_CHARS],
+        })
+    rows.sort(key=lambda x: (str(x.get("resolved_at") or x.get("outcome_date") or ""), str(x.get("id"))))
+    return json_response_pretty({
+        "since": since.isoformat(),
+        "counts": {
+            "in_window": len(rows),
+            "by_outcome": by_outcome,
+            "scoreable": by_outcome.get("CONFIRMED", 0) + by_outcome.get("CORRECTED", 0),
+            "still_in_resolved_stage": sum(1 for x in rows if x["stage"] == "resolved"),
+            "placed_by": by_key,
+            "unplaceable": sum(unplaceable_by_outcome.values()),
+            "unplaceable_by_outcome": unplaceable_by_outcome,
+            "skipped_without_outcome": no_outcome,
+        },
+        "records": rows,
+    })
 
 
 def register(routes) -> None:

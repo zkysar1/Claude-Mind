@@ -66,6 +66,7 @@ KEPT_FILES = (
     "core/scripts/real-tool.py",
     ".claude/skills/example/SKILL.md",
     "core/config/logs/notes.md",          # `logs` below config/, not core/logs
+    "core/config/.platform-memo.sh",      # the memo's name where no rule names it
     "core/scripts/tests/test_real.py",    # tests/ is tracked; only _tmp_* inside it is ignored
     ".mind-data/world/scripts/w.py",      # outside the scan roots: domain-suite-gate reads these rows
     "/abs/legacy/core/logs/x.log",        # an absolute path is not proof of a skipped tree
@@ -76,6 +77,7 @@ JUNK_FILES = (
     "core/.pycache/core/scripts/a.cpython-312.pyc",
     "core/scripts/tests/_tmp_case/x.py",
     "core/scripts/__pycache__/m.cpython-312.pyc",
+    "core/scripts/.platform-memo.sh",     # the one file rule: the memo the launchers write
     ".claude/.history/skills/x.md",
     ".claude/worktrees/w1/f.txt",
     "core\\logs\\win.log",                # a legacy row written with backslashes
@@ -84,7 +86,7 @@ JUNK_FILES = (
 ODD_KEPT_ROWS = (b"not json at all", b'["a","list"]', b'{"mtime":1}', b'{"file":5}', b'{"file":null}', b"")
 
 EXPECTED_BY_PREFIX_PER_COPY = {
-    "core/logs": 3, "core/.pycache": 1, "core/scripts": 2, ".claude/.history": 1, ".claude/worktrees": 1,
+    "core/logs": 3, "core/.pycache": 1, "core/scripts": 3, ".claude/.history": 1, ".claude/worktrees": 1,
 }
 
 

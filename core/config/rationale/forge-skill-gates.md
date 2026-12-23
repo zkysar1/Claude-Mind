@@ -60,6 +60,52 @@ forge BELOW the real bar. Caught live: `npc-intelligence` reads confidence 0.742
 / capability_level CALIBRATE; the stale `>= 0.60` gloss said PASS for an
 analytical gap, the real EXPLOIT threshold (0.75) said BLOCK, by 0.0071.
 
+## The suppressing statuses and the registry cross-check (evolve Step 9, spark Phase 6.5)
+
+aspirations-evolve Step 9 and aspirations-spark Phase 6.5 used to carry the
+history below inline; the gate owns the checks now, so the history lives here.
+
+**Test the whole set.** Four statuses suppress forging: three terminal ones
+(`forged`, `dismissed`, `satisfied-by-extension`) and the non-terminal
+`deferred-to-goal`. A filter that tests `status != "forged"` alone lets every
+other suppressing status re-qualify its gap on every evolve pass: the forge goal
+is re-filed, the duplication gate blocks it on the completed original via
+`origin_signal_completed`, and the pass burns the same dead-end investigation
+again. Observed 2026-07-27 on gap-026, whose `satisfied-by-extension` status
+(the capability shipped as an extension to `tree-body-presence-audit.py` under
+g-115-3237) was invisible to the one-value test.
+
+**Why `deferred-to-goal` exists (g-115-4457, 2026-08-01).** gap-028's
+description carried a DO-NOT-FILE directive naming its tracker (g-115-3767), and
+a forge goal was filed anyway: every suppression gate read status or goal
+records, none read the description. No status fit "resolution decided, tracker
+still open", so the decision had no field. A decision no gate reads must be a
+field, or it does not exist. The status carries a re-check obligation, which
+`skill-gap-deferral-recheck.sh` runs (rules in its docstring; queue-local ids:
+`gap-tracker-queue-local-ids.md`).
+
+**Declared once (g-115-3517, 2026-08-02).** The vocabulary is
+`core/config/skill-gaps.yaml` `gap_statuses`; `forge-gate-check.py` reads the
+suppressing set from it, and `skill-gaps-validate.py` refuses an undeclared
+status. The other readers keep pinned copies: the two skills (guard-426: a copy
+with a pointer and a drift check, `test_forge_filters_name_every_declared_suppressing_status`)
+and `coordination_merge.py` `_SKILL_GAP_TERMINAL` / `_gap_status_rank`
+(`test_terminal_set_matches_declared_vocabulary`). Until g-115-4457 both skills
+claimed to be "the only readers"; the merge handler was found only by grepping
+the value, and a status missing there is reverted on merge when a peer box holds
+the old value (guard-2283: a document's claim about its own completeness is an
+unverified claim). Verify readers by grep, not by a list.
+
+**Registry cross-check (g-326-09, 2026-07-16).** A gap's store status can lag:
+gap-006 read `registered` for 11 days after another agent forged it, so evolve
+filed a duplicate forge goal. `world/forged-skills.yaml` is the authoritative
+cross-agent registry, so a row naming the gap in `gap_ref` BLOCKs it (reason
+`registry`), and a registry that cannot be read BLOCKs every gap
+(`registry-unreadable`, fail closed as for the contract). The skills used to grep
+`gap_ref: {gap.id}`, which also matched a longer id with the same prefix and
+treated a missing file as no match; the gate parses the rows and compares ids
+exactly. The check is not waived for a user request.
+
 ## Typeless default — why utility (CALIBRATE), not analytical (EXPLOIT)
 
 Decided g-115-3131 (2026-07-25, bravo): a gap with no `type` defaults to

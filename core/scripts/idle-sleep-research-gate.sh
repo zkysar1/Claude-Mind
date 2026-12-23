@@ -3,7 +3,7 @@
 # Entry sentinel for hook-fire-audit () — FIRST executable line,
 # bash-builtin only, fail-open. mtime of core/logs/hook-fires/idle-sleep-research-gate
 # = last fire of this hook.
-{ _HF_DIR="${BASH_SOURCE[0]%/*}/../.." ; mkdir -p "$_HF_DIR/core/logs/hook-fires" 2>/dev/null && : > "$_HF_DIR/core/logs/hook-fires/idle-sleep-research-gate" 2>/dev/null ; unset _HF_DIR ; } 2>/dev/null || true
+{ _HF_DIR="${BASH_SOURCE[0]%/*}/../.." ; [[ -n ${PYTEST_CURRENT_TEST-} ]] || { mkdir -p "$_HF_DIR/core/logs/hook-fires" 2>/dev/null && : > "$_HF_DIR/core/logs/hook-fires/idle-sleep-research-gate" 2>/dev/null ; } ; unset _HF_DIR ; } 2>/dev/null || true
 
 # PreToolUse[Bash|Skill] hook (). Refuses an idle sleep (a bare or DRY_SLEEP interruptible-sleep.sh, or
 # a plain sleep) taken before any research has started under the Zak-Code harness, and records the research-topic
@@ -43,5 +43,7 @@ SCRIPT_PATH="$PROJECT_ROOT/core/scripts/idle-sleep-research-gate.py"
 # module-load failure escapes the in-main try/except and would otherwise vanish
 # into /dev/null while `exit 0` fails open -- a dead gate that silently approves.
 # A non-empty core/logs/hook-fires/idle-sleep-research-gate.err marks a broken gate.
-python3 "$SCRIPT_PATH" 2>>"$PROJECT_ROOT/core/logs/hook-fires/idle-sleep-research-gate.err"
+_HF_ERR="$PROJECT_ROOT/core/logs/hook-fires/idle-sleep-research-gate.err"
+[[ -z ${PYTEST_CURRENT_TEST-} ]] || _HF_ERR=/dev/null  # a test run is not a fire: no breakage log ()
+python3 "$SCRIPT_PATH" 2>>"$_HF_ERR"
 exit 0

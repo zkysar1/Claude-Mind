@@ -55,114 +55,40 @@ Default (no args): equivalent to `--sharp-wave --reverse`
 ## Step 1: Select Replay Candidates
 
 ```
-Bash: pipeline-read.sh --replay-candidates → resolved hypotheses eligible for replay
-Bash: wm-read.sh encoding_queue --json  (if --selective mode)
-Read core/config/memory-pipeline.yaml → replay_priority_order, max_replay_items
+# The draw is a script (replay-batch.py; its docstring holds the rules and the
+# measured reasons behind each). Save the pool: Step 3.6 sweeps the FULL pool,
+# not only the batch. The script refuses empty or non-JSON input (rc=1) rather
+# than reporting an empty batch, so a failed read cannot pass for a calm week.
+Bash: pipeline-read.sh --replay-candidates > <scratch>/replay-pool.json
+Bash: replay-batch.sh --pool <scratch>/replay-pool.json [--category <cat>] [--n <max_replay_items>]
+Bash: wm-read.sh encoding_queue --json  (if --selective mode: replay those instead)
 
-Priority selection (most learning signal first). THE FIELD IS `surprise` — read
-it by that exact name, NOT `surprise_level` (g-001-05, measured 2026-08-10):
-`surprise_level` is a WRITE-SIDE ALIAS that `core/scripts/pipeline.py:442`
-normalizes to `surprise` at write time, so it survives on almost no record. Live
-counts over the 464 replay candidates: `surprise` present on 425,
-`surprise_level` on 1. The canonical field is seeded `"surprise": None` in
-DEFAULT_FIELDS (pipeline.py:79) and documented in
-`core/config/conventions/pipeline.md`.
-Keying on the alias is SILENT and self-concealing: rules 1 and 2 below both go
-to zero, so selection falls through to rule 5 and returns a batch of routine
-CONFIRMED fillers that looks like a perfectly normal replay. There is no error
-and no empty result — the only symptom is a batch with no violations in it,
-which is also what a genuinely calm week looks like. Sanity check before
-trusting a zero: `surprise>=5` matched 104 of 464 and violations 56 of 464 on
-the run that found this.
-1. Violations: hypotheses where outcome contradicted expectation (`surprise` >= 5)
-2. High-impact outcomes: hypotheses with `surprise` >= 7 or significant consequences
-3. Pattern signature mismatches: hypotheses where a pattern was matched but outcome differed
-4. EXPLORE/CALIBRATE categories: hypotheses in categories where we're still learning
-5. Random sample: 2-3 routine hypotheses (prevents overfitting to extremes)
+The output's `picks` are the batch, each with the rule that chose it:
+  rule2_high_impact (surprise >= 7) > rule1_violation_s6, _s5 (surprise 5-6)
+  > rule4_still_learning (type calibration/exploration, surprise < 5);
+  rule5_routine (`--routine`, default 2, surprise < 5) is reserved first.
+  Rule 3 (pattern-signature mismatch) has no record field and is not ranked.
+Only CONFIRMED/CORRECTED records with a `surprise` are drawn (never the alias
+`surprise_level`). The 7-day skip is the endpoint's, exclusive: a record replayed
+exactly 7 days ago is eligible. `encoded_via_chronic` and replay_count >= 5 are
+excluded at the endpoint and again here (the replay_count cap). A large band is
+STRATIFIED across replay_count in proportion, never sorted by it. `left_out`
+counts every record not drawn and why; `short_by` says how far below N the
+batch fell. Do not re-rank or re-filter the picks by hand.
 
-Apply spaced repetition filter:
-  For each candidate, check replay_metadata.last_replayed
-  Skip if replayed within last 7 days
-  Skip if replay_metadata.encoded_via_chronic == true
-    # Chronic-CORRECTED items already encoded as a calibration guardrail by
-    # Step 3.6 — re-replaying them yields zero new learning (g-115-1104).
-    # As of g-115-1421 pipeline.py's replay_candidates endpoint ALSO excludes
-    # these at the source, so they no longer appear in the candidate list;
-    # this LLM-side skip remains as defense-in-depth.
-  IF replay_metadata.replay_count >= 5:
-    # Hard cap (encoded or not): stop infinite cycling. Move to archived,
-    # never delete (CLAUDE.md pipeline rule), then drop from candidates.
-    Bash: pipeline-move.sh {candidate.id} archived
-    Log: "REPLAY CAP: archived {candidate.id} (replay_count >= 5)"
-    Skip
-  Prefer hypotheses never replayed (replay_count == 0)
+The seed is today plus your agent name, so a rerun gives the same batch. Rows
+another agent drew today but has not stamped can still appear: Step 4.5's
+per-record read-back before the stamp stays the guard.
+Batch rates are violation-enriched (rule 1 runs about 40pp above the corpus
+corrected-rate), so re-measure any rate against the corpus (guard-2129).
 
-  ⚠ THIS PREFERENCE AND THE PRIORITY ORDER ABOVE ARE ANTI-CORRELATED, AND
-  NOTHING HERE SAYS WHICH DOMINATES. Resolving it rc-first costs the entire
-  violation enrichment. Measured 2026-08-19 (zeta, uname -r
-  6.8.0-137-generic, 588-record pool), replay_count x surprise:
-
-      rc   surp>=6   surp==5   surp<5
-       0         1        12      194
-       1        67        25      110
-       2        31         4       49
-
-  The never-replayed stratum is surprise-POOR (194 of 207 below 5; exactly ONE
-  record at rc==0 AND surprise>=6), because spaced repetition is WORKING — a
-  high-surprise record gets replayed, so it accumulates rc and leaves the rc==0
-  stratum. The two preferences therefore pull apart by construction and will
-  keep doing so.
-  Cost, measured on the same run: sorting (rc asc, surprise desc) and taking the
-  top 8 produced a batch at 30% CORRECTED — the corpus BASE rate of 29.2% — while
-  rule 1's own population (surprise>=5) runs 69.0% CORRECTED, a +39.8pp
-  enrichment. Sorting rc-first did not weaken the enrichment; it discarded ALL of
-  it, and the resulting batch looks perfectly normal.
-  RESOLUTION: order by the PRIORITY RULES first and use replay_count only to
-  break ties WITHIN a priority band. The spaced-repetition filter (7-day skip +
-  `next_review_date`) already prevents re-replaying anything recent, so rc==0 is
-  not needed as a freshness guard — it is a tiebreak, and promoting it to the
-  primary key silently inverts what this step selects for.
-
-  ⚠ THAT RESOLUTION IS NOT SUFFICIENT WHEN THE BAND IS COARSE, and "within a
-  priority band" is exactly where it hides. `surprise` is a small integer, so
-  band 1's top tie group is large and the "tiebreak" ends up doing most of the
-  selecting — reproducing the rc-first failure through the back door while
-  looking like compliance. A `surprise` ceiling of 5-6 is routine IN THE POOL, so
-  rule 2 (`surprise >= 7`) usually contributes nothing and rule 1's top tie group
-  is most of the band. Read that ceiling as a POOL fact, never a corpus one
-  (guard-6131): the corpus reaches surprise 10 — high-surprise records are
-  replayed, encoded and drained OUT of the pool, which is what creates the ceiling.
-
-  ⚠ DO NOT CHOOSE A SORT DIRECTION FROM A MEASURED rc-VS-CORRECTED GRADIENT — THE
-  DIRECTION IS NOT STABLE ACROSS MEASUREMENTS. This block prescribed stratifying
-  because "an rc-asc tiebreak selects the band's LEAST-enriched corner", measured
-  inside `surprise == 6` as rc=0 50.0% / rc=1 70.4% / rc=2 93.9%. Re-measured
-  2026-09-15 over the resolved+archived corpus, same band, the gradient REVERSES —
-  rc=0 is the HIGHEST of the first three — and across all bands it is
-  non-monotonic. THE PRESCRIPTION SURVIVES; ITS STATED REASON DOES NOT, and the
-  replacement reason is the stronger one: because the sign flips between
-  measurements, any FIXED sort direction is a coin flip on an unknown sign, and
-  stratifying is the only choice that does not bet on it. FIX: when the top band
-  is larger than N, STRATIFY across replay_count rather than sorting by it —
-  PROPORTIONAL allocation, never equal/round-robin, which weights strata by COUNT
-  and so places the same bet (2026-09-25 reading) — and
-  stratify on the TIEBREAK axis — never on `outcome`, which is the variable every
-  rate below is computed over (selecting on it makes the reported rate circular).
-  Both readings: `world/readings/replay-instrument-readings.md`.
-
-  (Do not read this as contradicting guard-2129: rule 1 IS enriched for
-  corrections, by 39.8pp, so every batch-scoped corrected-rate remains
-  upward-biased and still must be re-measured against the corpus.)
-
-Select top N candidates (N = max_replay_items from config, default 10)
-
-   # Add experience-backed candidates
-   IF agents/<agent>/experience.jsonl exists:
-       Bash: experience-read.sh --type goal_execution
-       Bash: experience-read.sh --type hypothesis_formation
-       Include experiences with high retrieval_count as additional replay candidates
-       Experience candidates complement pipeline-based candidates — they provide
-       full-fidelity traces that pipeline summaries may have compressed away
+   # Add experience-backed candidates: top 10 by retrieval_count, id and summary
+   Bash: experience-read.sh --type goal_execution --most-retrieved 10 --summary
+   Bash: experience-read.sh --type hypothesis_formation --most-retrieved 10 --summary
+   Judge which to replay beside the pipeline picks (full-fidelity traces
+   pipeline summaries may have compressed away); a pick's whole record:
+   `experience-read.sh --id <id>`. Nothing printed = none; a non-zero
+   exit = store unreadable, never "no candidates": say so.
 ```
 
 ## Step 1.5: Load Current Strategy State
@@ -305,10 +231,9 @@ Example (violation):
 
    # Dereference experience content for full-fidelity replay
    For each replay candidate that has an experience_ref (pipeline record) or is itself an experience:
-       Bash: experience-read.sh --id {experience_id}
-         # BOUND agent's store only: a ref another agent wrote -> not_found, rc=1
-         # (most pool refs: readings file, Occurrence 138). Read the owner's
-         # with MIND_AGENT=<owner>; never write retrieval_stats cross-agent.
+       Bash: experience-ref-resolve.sh --ref {experience_id} [--hypothesis {pipeline_id}]
+         # finds the owner's store; a bare experience-read.sh --id reads only yours
+         # (most pool refs: readings file, Occurrence 138). Read-only.
        Read the content .md file at content_path
        Use verbatim_anchors for precise CONDITION/ACTION/OUTCOME replay:
        - Anchors provide exact text rather than compressed summaries
@@ -342,25 +267,20 @@ destroyed a finding here; skipping one yields a confident number with no meaning
    `measurement_channel` carry a verdict token on roughly one record in five; `title` on
    about one in a hundred. If a marker must use a contaminated field, strip verdict tokens
    or drop contaminated records from BOTH arms and report the reduced n.
-2. **De-circularize** — exclude the batch from both arms before computing anything. Not
-   only a small-n corrective: it has removed 70% of an effect at a comfortable n=18, where
-   3 of 18 group members were batch rows and nothing about the group size warned of it. If
-   the marker has no members outside the batch, it is a pure selection artifact; encode
-   nothing.
-3. **Compute the floor by permutation at the marker's OWN group size** — not balanced, and
-   never a single fixed "meaningless" split. A batch-discovered marker is NOT rare by
-   construction: its corpus n has ranged 7 to 902 (readings, Run 86). A rare group's
-   floor is several times the balanced one, so size the floor from the MEASURED n.
-4. **Report the EXCEEDANCE PROBABILITY** — the fraction of permutations with
-   `|perm_delta| >= |delta|` — not a p95 comparison, which degenerates at small n where the
-   delta is quantized and the test resolves on a tie. Treat anything above ~5% as nothing,
-   whatever the p95 says. Print the MEDIAN alongside it: a marker below the median is not
-   close, which is what stops the next cycle relitigating it.
-5. **Run the controls in the same call.** The date-free `id[11:]` checksum — `id[11:]`,
-   NOT `id`: record ids begin `YYYY-MM-DD_`, date is the strongest predictor of CORRECTED
-   in this corpus, and ~96% of the full-id "floor" was those ten characters. Plus a
-   size-matched common-word-in-title split. Then compare the marker against the date-only
-   `id[:10]` control directly — one line, and faster to read than any permutation table.
+Steps 2-5 are one call, which prints each number below:
+`replay-marker-floor.sh --regex '<title marker>' --batch <ids>` (`--fields` takes only
+title, position and claim; anything else exits 2).
+2. **De-circularize** — drop the batch from both arms. It has removed 70% of an effect at
+   n=18, with nothing about the group size warning of it. A marker with no members
+   outside the batch is a pure selection artifact; encode nothing.
+3. **Floor by permutation at the marker's OWN measured n** — never balanced or a fixed
+   split; corpus n has ranged 7 to 902 (Run 86), and a rare group's floor is several
+   times the balanced one.
+4. **Read the EXCEEDANCE PROBABILITY**, not p95 (it degenerates on ties at small n).
+   Above ~5% is nothing. A marker below the printed MEDIAN is not close.
+5. **Controls run in the same call:** `id[11:]`, NOT `id` (ids begin `YYYY-MM-DD_`; date
+   predicts CORRECTED and was ~96% of the full-id "floor"), a size-matched title word,
+   and the date-only `id[:10]` line to compare the marker against directly.
 
 ⚠ **THE 10pp THRESHOLD IN ITEMS 1-2 BELOW IS *BELOW* THE SIZE-MATCHED FLOOR FOR EVERY
 GROUP UNDER ~100, SO "OVER 10pp" IS NOT EVIDENCE OF ANYTHING.** It is conservative in one
@@ -372,7 +292,7 @@ probability decides. Measured on two corpora at two base rates, agreeing: the fl
 **Do not hand-roll the batch-vs-corpus comparison — invoke `/compare-batch-vs-corpus-rate`**
 (forged; its SKILL.md already declares `Called by: /replay --sharp-wave`). It does NOT
 supply the size-matched permutation floor this section requires, and treating its output
-as that floor drops the control (g-115-6627). Build the floor yourself.
+as that floor drops the control (g-115-6627); the floor is `replay-marker-floor.sh`.
 
 📎 **The dated evidence behind every claim above — per-box readings, the floor tables, the
 superseded corrections and what falsified each — lives in
@@ -539,24 +459,15 @@ chronic-corrected hypothesis is encoded here, the flag stops re-processing here
 AND makes Step 1's spaced-repetition filter skip it. Dotted field names are
 rejected by the pipeline update-field endpoint (pipeline_write.py
 `dotted_field_rejected`), so the flag is written via the whole-object pattern
-(read replay_metadata, merge, write the whole object back) — the same pattern
-Step 4 uses for experience `retrieval_stats`.
+(read replay_metadata, merge, write the whole object back).
 
 ```
-# g-115-1421: iterate the FULL Step 1 replay-candidate pool (the output of
-# `pipeline-read.sh --replay-candidates`), NOT only the top-N batch selected
-# for compressed replay above. Chronic rc>=3 CORRECTED items that rank below
-# the batch cut never reached this step, so they were never encoded and
-# re-surfaced every cycle (~3-5 wasted cycles each until the rc>=5 archive
-# cap). Sweeping the full pool encodes each chronic-CORRECTED hypothesis
-# exactly once; pipeline.py's replay_candidates filter then excludes it at
-# the source on subsequent cycles (defense-in-depth with Step 1's L72 skip).
-# SCHEMA: replay_count is stored as a string on some records — coerce to int
-# before the >= 3 comparison (int(replay_metadata.replay_count)).
-FOR EACH candidate hypothesis in the FULL Step 1 replay-candidate pool
-                              WHERE int(replay_metadata.replay_count) >= 3
-                              AND outcome == "CORRECTED"
-                              AND replay_metadata.encoded_via_chronic is not true:
+# The FULL Step 1 pool, not only the batch (g-115-1421: chronic items below the
+# batch cut otherwise re-surface every cycle). The command coerces the
+# string-stored replay_count to int and lists replay_count >= 3, CORRECTED and
+# not yet encoded_via_chronic, plus any count it could not read.
+Bash: bash core/scripts/replay-chronic.sh candidates
+FOR EACH hypothesis in its `candidates`:
 
     # The chronic-CORRECTED hypothesis has no strategy to reinforce/revise.
     # Encode the wrong-prediction shape as a calibration guardrail instead.
@@ -599,16 +510,16 @@ FOR EACH candidate hypothesis in the FULL Step 1 replay-candidate pool
           tags: ["chronic-re-replay", "calibration"]
         Log: "CHRONIC-CORRECTED ENCODING: nucleated new guardrail from {hypothesis.id} (replay_count {rc})"
 
-    # Mark encoded so this step + Step 1 stop re-selecting it. WHOLE-OBJECT
-    # write — dotted field names are rejected by pipeline-update-field; merge
-    # encoded_via_chronic into the existing replay_metadata object.
-    updated_rm = {**hypothesis.replay_metadata, "encoded_via_chronic": true}
-    Bash: pipeline-update-field.sh {hypothesis.id} replay_metadata '<updated_rm JSON>'
+    # Mark encoded so this step + Step 1 stop re-selecting it. The command does
+    # the WHOLE-OBJECT write (dotted field names are rejected by
+    # pipeline-update-field) and fails unless the flag reads back.
+    Bash: bash core/scripts/replay-chronic.sh mark {hypothesis.id}
     Log: "CHRONIC-CORRECTED ENCODING: marked {hypothesis.id} encoded_via_chronic=true"
 ```
 
-The replay_count >= 5 archive cap lives in Step 1's spaced-repetition filter —
-the safety net that hard-stops cycling even if this encoding step is skipped.
+The replay_count >= 5 cap is applied at the `replay_candidates` endpoint (and
+again by replay-batch.py) — the safety net that hard-stops cycling even if this
+encoding step is skipped.
 
 ## Step 4: Reconsolidation Window
 
@@ -684,32 +595,12 @@ For each strategy referenced during replay:
                   newer evidence from {outcome_date}"
            echo '{"node_key":"<key>","reason":"<reason>","source":"replay-staleness"}' | wm-append.sh knowledge_debt
 
-   # Update experience retrieval stats for replayed experiences.
-   #
-   # experience-update-field.sh rejects dotted-path syntax (g-115-529 / g-115-928
-   # fail-loud rejection per experience.py:549). Use whole-object JSON: read
-   # current retrieval_stats, mutate, write the whole object back in one call.
-   For each experience record consulted during replay:
-       # Step 1: read current retrieval_stats subobject (may be null/absent for
-       # records added before retrieval_stats was a tracked field — default to {}).
-       current = $(bash core/scripts/experience-read.sh --id {exp-id} \
-                   | py -3 -c "import sys,json; r=json.load(sys.stdin); \
-                       print(json.dumps((r if not isinstance(r,list) else (r[0] if r else {})).get('retrieval_stats') or {}))")
-       # Step 2: mutate the relevant subkeys.
-       useful_flag = "true" if experience content contributed to strategy reinforcement or revision else "false"
-       updated = $(echo "$current" | py -3 -c "
-import json, sys
-s = json.load(sys.stdin) or {}
-s['retrieval_count'] = s.get('retrieval_count', 0) + 1
-s['last_retrieved']  = '{today}'
-if '$useful_flag' == 'true':
-    s['times_useful'] = s.get('times_useful', 0) + 1
-else:
-    s['times_noise']  = s.get('times_noise', 0) + 1
-print(json.dumps(s))")
-       # Step 3: write whole-object JSON back. experience.py auto-recomputes
-       # utility_ratio when retrieval_stats is updated.
-       bash core/scripts/experience-update-field.sh {exp-id} retrieval_stats "$updated"
+   # Update experience retrieval_stats for every experience consulted during replay, in
+   # one call: retrieval_count +1, last_retrieved today, times_useful or times_noise.
+   echo '[{"id": "{exp-id}", "useful": true|false}, ...]' \
+     | bash core/scripts/reflect-bookkeeping.sh experience-usefulness --retrieved
+   # useful = the content contributed to strategy reinforcement or revision.
+   # Exit 1: log each not_delivered and not_bumped id with its reason, go on.
 ```
 
 ## Step 4.5: Stamp Replayed Candidates (g-115-1604)
@@ -828,12 +719,10 @@ any unverified stamp, which is what guard-409 actually prescribes.
 Find patterns in the strongest domain that could bootstrap weaker domains.
 
 ```
-leaves_json=$(bash core/scripts/tree-read.sh --leaves)
-# Each entry has key, depth, capability_level — extract domain-level capability info
-Read agents/<agent>/developmental-stage.yaml → exploration budget allocation
+Bash: tree-read.sh --stats --by-l1   # by_l1.<L1>.capability_mass: level counts per domain
 
-strongest = leaf with highest capability_level (strong domain, EXPLOIT or MASTER level)
-weakest = leaf with lowest capability_level (weak domain, EXPLORE or CALIBRATE level)
+strongest = L1 weighted to EXPLOIT or MASTER (strong domain)
+weakest = L1 weighted to EXPLORE or CALIBRATE (weak domain)
 
 For each validated pattern/strategy in strongest domain:
   Extract core principle (abstract from domain-specific details):
@@ -851,7 +740,6 @@ For each validated pattern/strategy in strongest domain:
 
   If plausible transfer:
     Bash: echo "SCAFFOLDING: {strong domain} -> {weak domain}: {hypothesis} (Log spark for aspirations: Test {pattern} transfer to {domain})"
-    echo '<transfer-json>' | wm-set.sh cross_domain_transfer
 Bash: echo "replay phase documented"
 ```
 
@@ -893,10 +781,10 @@ Next replay due: {date based on 7-day interval}
 | Calls | `/research-topic` | When domain transfer generates research question |
 | Updates | Pattern signatures via `pattern-signatures-record-outcome.sh` | Outcome stats, new separation markers |
 | Updates | Knowledge tree node articles | Reconsolidation updates |
-| Updates | Working memory (via `wm-set.sh`) | Cross-domain transfer slot, pattern cache |
+| Updates | Working memory (via `wm-append.sh`) | `knowledge_debt` (staleness) |
 
 ## Return Protocol
 
 See `.claude/rules/return-protocol.md` — last action must be a tool call, not text.
 The terminal action is `pattern-signatures-record-outcome.sh`, a tree-node write,
-or `wm-set.sh`. Never end with a text summary of the replay.
+or a Bash echo. Never end with a text summary of the replay.

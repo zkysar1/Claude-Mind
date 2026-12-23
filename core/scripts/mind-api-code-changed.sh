@@ -57,6 +57,18 @@
 #                                            core/scripts/booked_run.py
 #                                            core/scripts/reducer_selection_policy.py
 #                                            core/scripts/turn_open.py
+#                                            core/scripts/generation_phase_gate.py
+#                                            core/scripts/board.py
+#                                            core/scripts/body_manners.py
+#
+#      body_manners.py added 2026-12-23 (). core/scripts/gates/intake_route.py, which the pathspec covers as a gate,
+#      imports it to ask whether this Mind has a body, so the daemon holds it in-process while its own path was not in the
+#      pathspec. Another instance of guard-7548's shape; test_daemon_import_surface.py was red on it in the scoped run.
+#
+#      generation_phase_gate.py + board.py added 2026-12-21 ( item 2). peer_surface.py, which is in the list,
+#      imports DEFAULT_ACTIONABLE_TYPES from the first at module top (since bfdd809238), and the first imports board inside
+#      a function (since 09e476dc1e), so the daemon can hold both while neither path was in the pathspec. The next
+#      instance of guard-7548@ayoai-mind's shape; test_daemon_import_surface.py was red on it from 2026-12-18.
 #
 #      turn_open.py added 2026-12-15 (bravo; the import landed with ). mind_api/src/endpoints/aspirations_write.py
 #      imports its open-merge-TURN recogniser at module top for claim()'s early admission, so the daemon holds it
@@ -409,6 +421,11 @@ DAEMON_PATHSPEC=(
     core/scripts/reducer_selection_policy.py
     # claim() admits an early recurring claim whose merge TURN is open through it, imported at module top ()
     core/scripts/turn_open.py
+    # peer_surface.py imports the first at module top; the first imports board inside a function ()
+    core/scripts/generation_phase_gate.py
+    core/scripts/board.py
+    # the intake gate asks it whether this Mind has a body ()
+    core/scripts/body_manners.py
 )
 
 # --print-pathspec: emit the boundary, one entry per line, exit 0. For consumers

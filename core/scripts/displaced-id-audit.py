@@ -84,9 +84,15 @@ def _roots():
             pathlib.Path(PROJECT_ROOT), agents_root())
 
 
-def _skip(p: pathlib.Path) -> bool:
-    return (not p.is_file() or ".history" in p.parts
-            or "__pycache__" in p.parts or "temp" in p.parts)
+def _skip(p: pathlib.Path, root: pathlib.Path) -> bool:
+    # The excluded names count only BELOW the scanned root (). Read
+    # on the absolute path they also matched the root's own ancestors, so a
+    # root under any folder named temp (an agent's scratch home, where pytest's
+    # tmp_path sits when TMPDIR points there) lost every file and the run
+    # printed "no displacement events found".
+    parts = p.relative_to(root).parts
+    return (not p.is_file() or ".history" in parts
+            or "__pycache__" in parts or "temp" in parts)
 
 
 def _snippet(rec: dict) -> str:
@@ -461,7 +467,7 @@ def collect(world, meta, agents=None, evicted=None):
         if not root.is_dir():
             continue
         for p in sorted(root.rglob("*.jsonl")):
-            if _skip(p):
+            if _skip(p, root):
                 continue
             # : under the agents root, only the per-agent queue
             # (aspirations.jsonl) can hold a reid-merged record.
@@ -555,7 +561,7 @@ def surfaces(world, repo, agents=None):
             continue
         for pat in pats:
             for p in root.rglob(pat):
-                if _skip(p) or p in seen:
+                if _skip(p, root) or p in seen:
                     continue
                 seen.add(p)
                 try:

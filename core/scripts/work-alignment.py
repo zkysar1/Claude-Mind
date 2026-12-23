@@ -9,11 +9,28 @@ Three core metrics:
   hours_since_novel_goal: hours since the last novel completion (a non-recurring goal that
                           reached status completed, or a recurring goal's first achievement)
   recurring_ratio: fraction of ranked goals that are recurring
+
+`check` also counts sprint-scope aspirations (select's ambition check rule) over
+both active queues; a failed queue read sets sprint_scope to {"error": ...} with
+no count. `coverage` reports the Self priorities the active work of both queues
+does and does not match, for strategic-scan S3b, and exits 2 with {"error": ...},
+never a list, when self.md or a queue read is unreadable. Both read the queues
+through aspirations-read.sh --active-compact.
+
+`check --reset-alignment --program` folds select's Self-Alignment calls into one
+(LLM-reduction item 443). --reset-alignment first runs loop-state-bump-counters.py
+--reset-alignment, the counter's single writer (this script never writes the
+counter), and adds reset_alignment {rc, applied, stderr}: that writer exits 0 on
+every failure, so applied is true only on its own "reset-alignment applied" line.
+--program then adds program, the text world-cat.sh program.md prints, or
+program_error "<rc>: <stderr>", never empty text. Both land in the error JSON too,
+and neither changes check's exit code. Without them the output is unchanged.
 """
 
 import argparse
 import json
 import re
+import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -30,6 +47,15 @@ except ImportError:
     sys.exit(1)
 
 from _paths import WORLD_DIR, AGENT_DIR, CONFIG_DIR
+from _ranking_summary import recurring_counts
+from _runtime_bash import bash_cmd
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+SCRIPT_DIR = Path(__file__).resolve().parent
+QUEUE_READS = (
+    ("world", "aspirations-read.sh"),
+    ("agent", "agent-aspirations-read.sh"),
+)
 
 # Per-agent identity
 SELF_PATH = AGENT_DIR / "self.md" if AGENT_DIR else None
@@ -185,7 +211,7 @@ def compute_category_distribution(aspirations):
     return dist
 
 
-def recurring_ratio_of(ranked_goals_json, aspirations):
+def recurring_ratio_of(ranked_goals_json, aspirations, counts=None):
     """Fraction of the ranked goals that are recurring, or None when it cannot be computed.
 
     ``--ranked-goals`` is goal-selector's ranked array (entries carry ``goal_id`` +
@@ -195,7 +221,12 @@ def recurring_ratio_of(ranked_goals_json, aspirations):
     clause below did not name, so the check died with a traceback instead of degrading.
     Ids resolve against the active aspirations; an element that is neither a goal object
     nor a known id is left out of the ratio, and nothing here raises.
+
+    ``--recurring R/M`` (``counts``) is the whole ranking's own count and outranks the list, which
+    may be only the first rows of it (pace_forecast.py walk --top).
     """
+    if counts and counts[1]:
+        return round(counts[0] / counts[1], 2)
     if not ranked_goals_json:
         return None
     try:
@@ -222,13 +253,183 @@ def recurring_ratio_of(ranked_goals_json, aspirations):
     return round(sum(1 for g in goals if g.get("recurring", False)) / len(goals), 2)
 
 
-def cmd_check(args):
-    """Run alignment check and output JSON metrics."""
+class ReadError(Exception):
+    pass
+
+
+def default_run(cmd):
+    p = subprocess.run(cmd, capture_output=True, text=True, cwd=str(PROJECT_ROOT))
+    return p.returncode, p.stdout, p.stderr
+
+
+def read_active_queues(run):
+    """[(source, asp), ...] for both active queues, read through the compact reader.
+
+    Raises ReadError on a reader that fails or prints anything but a JSON list, so a
+    blind read never becomes an empty queue.
+    """
+    out = []
+    for source, script in QUEUE_READS:
+        try:
+            rc, so, se = run(bash_cmd("core/scripts/" + script, "--active-compact"))
+        except Exception as e:  # noqa: BLE001 - reported, never swallowed
+            raise ReadError("%s queue read could not run: %s" % (source, e))
+        if rc != 0:
+            raise ReadError("%s queue read rc=%s: %s" % (source, rc, (se or so or "").strip()[:200]))
+        try:
+            data = json.loads(so or "")
+        except ValueError:
+            raise ReadError("%s queue read: output is not JSON" % source)
+        if not isinstance(data, list):
+            raise ReadError("%s queue read: expected a list, got %s" % (source, type(data).__name__))
+        out.extend((source, a) for a in data if isinstance(a, dict))
+    return out
+
+
+def sprint_scope(queued):
+    """Select's ambition-check rule: scope == "sprint", or scope null and <= 4 goals."""
+    ids = []
+    for source, asp in queued:
+        scope = asp.get("scope")
+        if scope == "sprint" or (scope is None and len(asp.get("goals") or []) <= 4):
+            ids.append("%s:%s" % (source, asp.get("id")))
+    return {"count": len(ids), "ids": ids}
+
+
+# Goals that are no active work: finished, or parked by intake.
+NOT_ACTIVE = frozenset(("completed", "skipped", "expired", "superseded", "decomposed", "candidate"))
+# Words that say nothing about a priority's subject.
+COMMON_WORDS = frozenset(
+    "the and for with from into that this across every all our not are its any one own what how "
+    "why who when over per has have can will must each".split())
+
+
+def text_words(text):
+    return set(re.findall(r"\w+", str(text or "").lower()))
+
+
+def priority_words(priority):
+    """The words a match needs half of: 3+ letters, common ones left out unless nothing else is left."""
+    words = [w for w in re.findall(r"\w+", priority.lower()) if len(w) >= 3]
+    return [w for w in words if w not in COMMON_WORDS] or words
+
+
+def coverage_texts(asp):
+    """The word sets a priority is matched against ONE AT A TIME: title, motivation, and each open
+    goal's title and category (the compact has no description). Joined into one text, a catch-all
+    aspiration with hundreds of goals holds half the words of any priority, invented ones included."""
+    goals = [g for g in asp.get("goals") or []
+             if isinstance(g, dict) and g.get("status") not in NOT_ACTIVE]
+    texts = [asp.get("title"), asp.get("motivation")]
+    texts += [g.get(k) for g in goals for k in ("title", "category")]
+    return [text_words(t) for t in texts if t]
+
+
+def text_covers(words, texts):
+    return bool(words) and any(sum(w in t for w in words) * 2 >= len(words) for t in texts)
+
+
+def read_self_strict():
+    """self.md body, or ReadError: missing, unreadable, empty, or no priority shape."""
+    if SELF_PATH is None:
+        raise ReadError("no agent bound: <agent>/self.md has no path")
+    try:
+        text = SELF_PATH.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        raise ReadError("self.md unreadable at %s: %s" % (SELF_PATH, e))
+    if text.startswith("---"):
+        end = text.find("---", 3)
+        if end != -1:
+            text = text[end + 3:]
+    if not text.strip():
+        raise ReadError("self.md is empty at %s" % SELF_PATH)
+    priorities = extract_priorities(text.strip())
+    if not priorities:
+        raise ReadError("self.md has no numbered bold items or ## headers to read priorities from")
+    return priorities
+
+
+def _fail(msg):
+    print(json.dumps({"error": msg}, indent=2, ensure_ascii=False))
+    sys.exit(2)
+
+
+def cmd_coverage(args, run=default_run):
+    """S3b's hint: which Self priorities share half their words with one text of the active work."""
+    try:
+        priorities = read_self_strict()
+        queued = read_active_queues(run)
+    except ReadError as e:
+        _fail(str(e))
+    views = [(source, asp.get("id"), coverage_texts(asp)) for source, asp in queued]
+    covered_by = {}
+    uncovered = []
+    for p in priorities:
+        words = priority_words(p)
+        hit = next(("%s:%s" % (src, aid) for src, aid, texts in views if text_covers(words, texts)), None)
+        if hit:
+            covered_by[p] = hit
+        else:
+            uncovered.append(p)
+    print(json.dumps({
+        "self_priorities": priorities,
+        "covered_by": covered_by,
+        "uncovered_priorities": uncovered,
+        "uncovered_count": len(uncovered),
+        "active_aspiration_count": len(queued),
+        "active_titles": {"%s:%s" % (src, asp.get("id")): asp.get("title") for src, asp in queued},
+    }, indent=2, ensure_ascii=False))
+
+
+def reset_alignment(run):
+    """Zero the alignment counter through its single writer, which exits 0 on every failure."""
+    try:
+        rc, _so, se = run([sys.executable, str(SCRIPT_DIR / "loop-state-bump-counters.py"),
+                           "--reset-alignment"])
+    except Exception as e:  # noqa: BLE001 - reported, never swallowed
+        return {"rc": None, "applied": False, "stderr": "could not run: %s" % e}
+    se = (se or "").strip()
+    return {"rc": rc, "applied": rc == 0 and "reset-alignment applied" in se, "stderr": se[-500:]}
+
+
+def read_program(run):
+    """{"program": text} or {"program_error": "<rc>: <why>"}; an unread program is never ""."""
+    try:
+        rc, so, se = run(bash_cmd("core/scripts/world-cat.sh", "program.md"))
+    except Exception as e:  # noqa: BLE001 - reported, never swallowed
+        return {"program_error": "None: could not run: %s" % e}
+    if rc != 0:
+        return {"program_error": "%s: %s" % (rc, (se or so or "").strip()[:500])}
+    if not (so or "").strip():
+        return {"program_error": "0: world-cat.sh program.md printed nothing"}
+    return {"program": so}
+
+
+def cmd_check(args, run=default_run):
+    """Run alignment check and output JSON metrics, with the reset and program first and last."""
+    extras = {}
+    if getattr(args, "reset_alignment", False):
+        extras["reset_alignment"] = reset_alignment(run)
+    try:
+        result, rc = check_result(args, run)
+    except Exception as e:
+        if not (extras or getattr(args, "program", False)):
+            raise
+        result, rc = {"error": "check failed: %s: %s" % (type(e).__name__, e)}, 1
+    if getattr(args, "program", False):
+        extras.update(read_program(run))
+    result.update(extras)
+    print(json.dumps(result, indent=2, ensure_ascii=False))
+    if rc:
+        sys.exit(rc)
+
+
+def check_result(args, run):
+    """(the check's JSON object, its exit code)."""
     # Read Self
     self_text = read_self()
     if not self_text:
-        print(json.dumps({"error": "Self not found at <agent>/self.md"}, indent=2))
-        sys.exit(1)
+        return {"error": "Self not found at <agent>/self.md"}, 1
 
     # Extract priorities from Self
     self_priorities = extract_priorities(self_text)
@@ -236,6 +437,10 @@ def cmd_check(args):
     # Read active aspirations
     all_aspirations = read_jsonl(ASP_PATH)
     active = [a for a in all_aspirations if a.get("status") == "active"]
+    try:
+        sprint = sprint_scope(read_active_queues(run))
+    except ReadError as e:
+        sprint = {"error": str(e)}  # no count: the other fields and the exit code stand
 
     # Read archive for novelty history. The eager pull never re-pulls an
     # archive, so refresh it first ().
@@ -255,8 +460,8 @@ def cmd_check(args):
     # Compute hours since novel goal
     hours_since_novel = compute_hours_since_novel(active, archive)
 
-    # Compute recurring ratio from ranked goals (if provided via --ranked-goals)
-    recurring_ratio = recurring_ratio_of(args.ranked_goals, active)
+    # Compute recurring ratio from the ranking (--recurring or --ranked-goals, if provided)
+    recurring_ratio = recurring_ratio_of(args.ranked_goals, active, args.recurring)
 
     # Category distribution
     category_dist = compute_category_distribution(active)
@@ -282,9 +487,9 @@ def cmd_check(args):
         "active_aspiration_count": len(active),
         "goal_category_distribution": category_dist,
         "config_thresholds": thresholds,
+        "sprint_scope": sprint,
     }
-
-    print(json.dumps(result, indent=2, ensure_ascii=False))
+    return result, 0
 
 
 def main():
@@ -294,11 +499,21 @@ def main():
     p_check = subparsers.add_parser("check", help="Run alignment check")
     p_check.add_argument("--ranked-goals", type=str, default=None,
                          help="JSON from goal-selector: its ranked array, the whole document, or a list of goal ids")
+    p_check.add_argument("--recurring", type=recurring_counts, default=None, metavar="R/M",
+                         help="recurring and total goals of the whole ranking; outranks --ranked-goals")
+    p_check.add_argument("--reset-alignment", action="store_true",
+                         help="first run loop-state-bump-counters.py --reset-alignment; adds reset_alignment")
+    p_check.add_argument("--program", action="store_true",
+                         help="last read world-cat.sh program.md; adds program or program_error")
+
+    subparsers.add_parser("coverage", help="Self priorities matched and unmatched by active work (S3b)")
 
     args = parser.parse_args()
 
     if args.command == "check":
         cmd_check(args)
+    elif args.command == "coverage":
+        cmd_coverage(args)
 
 
 if __name__ == "__main__":

@@ -20,9 +20,9 @@ finished encoding.
 
 ## What to do
 
-Read the gate before the briefing is staged and carry what it printed. The skill makes two such reads, Phase 1 (the fire
-decision) and Phase 2.7 (`--verbose`, the goal-count context); both precede staging, so neither can reconcile from this pass's
-own report. Make no gate read from Phase 4 until the Phase 8 tick, and do not re-run it to "check" the cadence. After
+Read the gate before the briefing is staged and carry what it printed. The skill makes at most two such reads, Phase 1 (the fire
+decision) and Phase 2.7 (`--verbose`, the goal-count context, only when Phase 1's fire line is no longer in context); both
+precede staging, so neither can reconcile from this pass's own report. Make no gate read from Phase 4 until the Phase 8 tick, and do not re-run it to "check" the cadence. After
 `fresh-eyes-record-tick.sh` has written the stamp, the confirming re-run that guard-3494 prescribes is a different read
 (the gate then reports noop) and stays.
 
@@ -39,5 +39,5 @@ truncated tail is its Return Protocol. The skill keeps a one-line pointer; the e
 - rb-9608 — the pattern behind the extraction: the imperative stays inline, the evidence moves to rationale
 - rb-1432 — the auto-reconcile for a stamp lost to autocompact
 - `core/scripts/fresh-eyes-cadence-check.sh` — the gate
-- `.claude/skills/fresh-eyes-review/SKILL.md` Phase 8 Step 1 — the stamp write that closes the ritual
+- `.claude/skills/fresh-eyes-review/SKILL.md` Phase 8 — the `fresh-eyes-finish.sh finish` call, whose first step writes the stamp
 - `core/config/conventions/hot-path-size-budget.md` — the ceiling that forced the extraction

@@ -383,6 +383,7 @@ def test_put_admits_own_sid_carrier_when_agent_not_owned(env, monkeypatch):
     """THE regression. Before  this raised NoClaimError, which is why
     a worker Body's carrier never reached S3 and `fresh-correct` was
     unreachable on every box."""
+    pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
     import owncloud_backend
     p = _carrier(env["agents"], "alpha", MY_SID)
     slf = _put_env(env, monkeypatch, {"bravo"})
@@ -402,6 +403,7 @@ def test_put_still_refuses_peer_carrier_in_unowned_dir(env, monkeypatch):
     tree is a read-through cache, so a PEER's carrier legitimately sits on this
     disk as pulled bytes. A `body-heartbeat-*.json` predicate would admit it
     and push stale bytes over the peer's newer write."""
+    pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
     import owncloud_backend
     _carrier(env["agents"], "alpha", MY_SID)          # ours exists
     peer = _carrier(env["agents"], "alpha", PEER_SID)  # theirs, pulled here
@@ -413,6 +415,7 @@ def test_put_still_refuses_peer_carrier_in_unowned_dir(env, monkeypatch):
 def test_put_still_refuses_same_sid_under_other_agent(env, monkeypatch):
     """LOAD-BEARING. The sid alone must not authorise a write — the agent dir
     is half of the identity."""
+    pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
     import owncloud_backend
     _carrier(env["agents"], "alpha", MY_SID)
     other = _carrier(env["agents"], "bravo", MY_SID)
@@ -423,6 +426,7 @@ def test_put_still_refuses_same_sid_under_other_agent(env, monkeypatch):
 
 def test_put_still_refuses_non_carrier_in_unowned_dir(env, monkeypatch):
     """LOAD-BEARING. The exemption is ONE computed path, not a directory."""
+    pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
     import owncloud_backend
     _carrier(env["agents"], "alpha", MY_SID)
     other = env["agents"] / "alpha" / "session" / "handoff.yaml"
@@ -435,6 +439,7 @@ def test_put_still_refuses_non_carrier_in_unowned_dir(env, monkeypatch):
 def test_put_unaffected_when_agent_is_owned(env, monkeypatch):
     """CONTROL — green before AND after. An owned dir never consulted the
     exemption; the change must not alter that path."""
+    pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
     p = _carrier(env["agents"], "alpha", MY_SID)
     slf = _put_env(env, monkeypatch, {"alpha"})
     with pytest.raises(_ReachedPut):
@@ -522,6 +527,7 @@ def test_identity_still_refuses_a_pulled_peer_carrier(env, monkeypatch):
 def test_identity_reaches_the_put_layer(env, monkeypatch):
     """guard-2783: an exemption holds only if EVERY refusing layer honours it.
     _put's ownership consult is the third, and it reads the same SSOT helper."""
+    pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
     import owncloud_backend
     mine = _carrier(env["agents"], "alpha", MY_SID)
     peer = _carrier(env["agents"], "alpha", PEER_SID)

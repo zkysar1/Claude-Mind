@@ -268,7 +268,7 @@ def test_a_live_worker_body_is_not_an_assistant(fake_repo):
     "verdict",
     [
         pytest.param(None, id="no-verdict-handed-in"),
-        pytest.param("", id="check-silent-own-cloud-or-current"),
+        pytest.param("", id="check-silent-current"),
         pytest.param(
             "⚠ LOCAL-BACKEND STALENESS: NOT MEASURED — could not reach 'origin'.",
             id="not-measured-is-not-behind",
@@ -406,7 +406,7 @@ def _git_ready() -> bool:
 needs_git = pytest.mark.skipif(not _git_ready(), reason="needs git and a GNU-style timeout in bash")
 
 
-def _git(cwd, *args, email="me@box-a"):
+def _git(cwd, *args, email="me@box-a", date=None):
     env = dict(
         os.environ,
         GIT_CONFIG_GLOBAL=os.devnull,
@@ -414,6 +414,8 @@ def _git(cwd, *args, email="me@box-a"):
         GIT_AUTHOR_NAME="t", GIT_COMMITTER_NAME="t",
         GIT_AUTHOR_EMAIL=email, GIT_COMMITTER_EMAIL=email,
     )
+    if date is not None:
+        env.update(GIT_AUTHOR_DATE=date, GIT_COMMITTER_DATE=date)
     r = subprocess.run(["git", *args], cwd=str(cwd), env=env, capture_output=True,
                        encoding="utf-8", errors="replace", timeout=60)
     assert r.returncode == 0, (args, r.stdout, r.stderr)
@@ -423,6 +425,19 @@ def _git(cwd, *args, email="me@box-a"):
 @pytest.fixture
 def behind_clone(tmp_path):
     """A clone whose origin has 3 commits it lacks, authored by a different box."""
+    return _make_behind_clone(tmp_path)
+
+
+@pytest.fixture
+def stale_behind_clone(tmp_path):
+    """The same, but the newest commit the clone holds from origin is three days old.
+    Its own subdirectory, so one test can hold both clones."""
+    (tmp_path / "stale").mkdir()
+    return _make_behind_clone(tmp_path / "stale",
+                              base_date="@%d +0000" % (int(time.time()) - 3 * 86400))
+
+
+def _make_behind_clone(tmp_path, base_date=None):
     origin, seed, clone = tmp_path / "origin.git", tmp_path / "seed", tmp_path / "clone"
     _git(tmp_path, "init", "--bare", str(origin))
     _git(origin, "symbolic-ref", "HEAD", "refs/heads/main")
@@ -430,7 +445,7 @@ def behind_clone(tmp_path):
     _git(seed, "checkout", "-b", "main")
     (seed / "f.txt").write_text("0\n", encoding="utf-8")
     _git(seed, "add", "f.txt")
-    _git(seed, "commit", "-m", "base")
+    _git(seed, "commit", "-m", "base", date=base_date)
     _git(seed, "push", "-u", "origin", "main")
     _git(tmp_path, "clone", str(origin), str(clone))
     _git(clone, "config", "user.email", "me@box-a")
@@ -441,7 +456,7 @@ def behind_clone(tmp_path):
     return _install(clone)
 
 
-def _real_check(root, threshold):
+def _real_check(root, threshold, backend="local", **extra_env):
     # cwd is the clone root, as in the production hook (the harness runs it from the
     # project dir). It is load-bearing: the check builds FETCH_HEAD from `git -C
     # <root> rev-parse --git-dir`, which prints a RELATIVE `.git`, so its fetch
@@ -452,7 +467,8 @@ def _real_check(root, threshold):
     r = subprocess.run(
         [BASH, (root / "core" / "scripts" / "local-backend-staleness-check.sh").as_posix()],
         cwd=str(root), capture_output=True, encoding="utf-8", errors="replace", timeout=60,
-        env=_env(STORAGE_BACKEND="local", LOCAL_STALENESS_BEHIND_THRESHOLD=str(threshold)),
+        env=_env(STORAGE_BACKEND=backend, LOCAL_STALENESS_BEHIND_THRESHOLD=str(threshold),
+                 **extra_env),
     )
     return r
 
@@ -478,6 +494,52 @@ def test_a_check_below_its_threshold_leaves_the_imperative_silent(behind_clone):
     assert check.returncode == 0, (check.returncode, check.stderr)
     assert "commit(s) BEHIND" not in check.stdout, check.stdout
     _assert_silent(behind_clone, staleness=check.stdout)
+
+
+@needs_git
+def test_an_own_cloud_clone_days_behind_triggers_the_imperative(stale_behind_clone):
+    """Own-cloud syncs the stores through the cloud, never the framework code: a clone
+    whose newest commit from origin is three days old prints the BEHIND line, and the
+    imperative follows it. The check used to return before measuring on own-cloud."""
+    check = _real_check(stale_behind_clone, threshold=2, backend="own-cloud")
+    assert check.returncode == 0, (check.returncode, check.stderr)
+    assert "FRAMEWORK STALENESS" in check.stdout, (check.stdout, check.stderr)
+    assert "3 commit(s) BEHIND" in check.stdout, check.stdout
+    _assert_fires(stale_behind_clone, staleness=check.stdout)
+
+
+@needs_git
+def test_an_own_cloud_clone_that_merged_recently_stays_silent(behind_clone, stale_behind_clone):
+    """The control: the same 3 commits behind at the same threshold, but the newest commit
+    the clone holds is minutes old, the state of a loop box between two merges. The stale
+    clone fires in the same run, so the silence is the age gate and not a dead check."""
+    assert "commit(s) BEHIND" in _real_check(stale_behind_clone, threshold=2, backend="own-cloud").stdout
+    check = _real_check(behind_clone, threshold=2, backend="own-cloud")
+    assert check.returncode == 0, (check.returncode, check.stderr)
+    assert check.stdout.strip() == "", check.stdout
+    _assert_silent(behind_clone, staleness=check.stdout)
+
+
+@needs_git
+def test_the_own_cloud_age_gate_reads_the_age(stale_behind_clone):
+    """Three days stale, the age gate raised to five days: silent. Read against the case
+    above, it is the age of the newest held commit that decides, not the backend alone."""
+    assert "commit(s) BEHIND" in _real_check(stale_behind_clone, threshold=2, backend="own-cloud").stdout
+    check = _real_check(stale_behind_clone, threshold=2, backend="own-cloud",
+                        LOCAL_STALENESS_OWN_CLOUD_LAG_MIN=str(5 * 24 * 60))
+    assert check.returncode == 0, (check.returncode, check.stderr)
+    assert check.stdout.strip() == "", check.stdout
+
+
+@needs_git
+def test_own_cloud_never_reports_a_peer_push(behind_clone):
+    """On own-cloud every box pushes all day, so another machine's recent commits are the
+    normal state. Positive control first: the local backend reports the same clone's."""
+    local = _real_check(behind_clone, threshold=10)
+    assert "ANOTHER MACHINE HAS PUSHED" in local.stdout, (local.stdout, local.stderr)
+    check = _real_check(behind_clone, threshold=10, backend="own-cloud")
+    assert check.returncode == 0, (check.returncode, check.stderr)
+    assert "ANOTHER MACHINE" not in check.stdout, check.stdout
 
 
 # ───────────────────────── static pins on the wiring ───────────────────────────

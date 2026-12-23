@@ -14,7 +14,7 @@ from _bash_helpers import BASH  # noqa: E402  (bare "bash" can hit the WSL launc
 
 SCRIPT = SCRIPTS / "decision-rules-coverage.py"
 INCREMENT = SCRIPTS / "decision-rules-increment.py"
-SKILL = SCRIPTS.parents[1] / ".claude" / "skills" / "reflect-maintain" / "SKILL.md"
+SKILL = SCRIPTS.parents[1] / "core" / "config" / "reflect-maintain-modes" / "curate-memory.md"  # moved out of reflect-maintain/SKILL.md (item 55)
 
 _spec = importlib.util.spec_from_file_location("decision_rules_coverage", SCRIPT)
 M = importlib.util.module_from_spec(_spec)

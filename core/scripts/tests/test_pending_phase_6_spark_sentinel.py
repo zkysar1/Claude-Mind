@@ -64,6 +64,31 @@ _DEDUP_SPEC = _ilu.spec_from_file_location(
 spark_fire_dedup = _ilu.module_from_spec(_DEDUP_SPEC)
 _DEDUP_SPEC.loader.exec_module(spark_fire_dedup)
 
+# LLM-reduction item 384: orchestrator-entry-battery.py decides Phase -0.5c.2 itself (decide()
+# above, called from _spark_decision), and the old by-hand pseudocode lives in BY_HAND, read only
+# on decision unknown. The WIRING pins below check both sides: the by-hand pipeline still
+# forwards every flag, and the battery forwards the same sentinel field into decide().
+_OEB_SPEC = _ilu.spec_from_file_location(
+    "orchestrator_entry_battery", CORE_SCRIPTS / "orchestrator-entry-battery.py"
+)
+oeb = _ilu.module_from_spec(_OEB_SPEC)
+_OEB_SPEC.loader.exec_module(oeb)
+ASPIRATIONS_SKILL = CORE_SCRIPTS.parent.parent / ".claude" / "skills" / "aspirations" / "SKILL.md"
+BY_HAND = CORE_SCRIPTS.parent / "config" / "orchestrator-branches" / "pending-spark-by-hand.md"
+
+
+def _by_hand_invocation(width):
+    """The by-hand `check` pipeline and the next `width` characters of the moved body."""
+    body = BY_HAND.read_text(encoding="utf-8")
+    idx = body.find("spark-fire-dedup.py check")
+    assert idx != -1, "the by-hand body must still call spark-fire-dedup.py check"
+    return body[idx:idx + width]
+
+
+def _battery_says(signal, fired=None, diary=None, now="2026-08-05T05:30:00"):
+    """The battery's (decision, why) for one sentinel, as run() computes it."""
+    return oeb._spark_decision(signal, fired, diary, now)
+
 
 def _build_sentinel_payload(goal_id: str, outcome: str, source: str, summary: str) -> dict:
     """Reproduces the sentinel-payload construction from recurring-close.sh.
@@ -264,6 +289,9 @@ def test_aspirations_skill_md_has_consumer_block():
     # Must dispatch to aspirations-spark on deep
     assert "aspirations-spark" in body, \
         "aspirations/SKILL.md consumer must dispatch /aspirations-spark on deep"
+    # item 384: the by-hand body is one Read away, and the file it names exists
+    assert "core/config/orchestrator-branches/pending-spark-by-hand.md" in body
+    assert BY_HAND.is_file()
 
 
 def test_sentinel_payload_is_valid_json():
@@ -488,15 +516,17 @@ def test_sentinel_set_at_precedes_expires_at_by_window():
 def test_consumer_phase_minus_0_5c_2_has_dedup_check():
     """aspirations/SKILL.md Phase -0.5c.2 deep branch must call the dedup
     `check` before firing — the fix for the fast-stdout double-fire."""
-    skill_md = (
-        SCRIPT_DIR.parent.parent.parent
-        / ".claude" / "skills" / "aspirations" / "SKILL.md"
-    )
-    body = skill_md.read_text(encoding="utf-8")
+    body = BY_HAND.read_text(encoding="utf-8")
     assert "spark-fire-dedup.py check" in body, \
         "Phase -0.5c.2 must call spark-fire-dedup.py check before firing (g-115-1203)"
     assert "dedup-skip" in body, \
         "Phase -0.5c.2 must have a dedup-skip branch that clears without re-firing"
+    # item 384: the battery asks the same verdict, and a recorded fire is a skip
+    src = (CORE_SCRIPTS / "orchestrator-entry-battery.py").read_text(encoding="utf-8")
+    assert "dedup.decide(" in src
+    sig = {"goal_id": "g-x", "outcome": "deep", "set_at": "2026-08-05T05:21:32"}
+    assert _battery_says(sig, {"g-x": "2026-08-05T05:25:00"})[0] == "skip"
+    assert _battery_says(sig, {})[0] == "fire"
 
 
 def test_consumer_passes_sentinel_set_at():
@@ -511,13 +541,15 @@ def test_consumer_passes_sentinel_set_at():
     dedup was structurally dead on that path; whether it read this phrasing is
     not recorded — the observation is only that both stated the same retired
     test.)"""
-    skill_md = (
-        SCRIPT_DIR.parent.parent.parent
-        / ".claude" / "skills" / "aspirations" / "SKILL.md"
-    )
-    body = skill_md.read_text(encoding="utf-8")
-    assert "--sentinel-set-at" in body, \
+    assert "--sentinel-set-at" in _by_hand_invocation(200), \
         "Phase -0.5c.2 must pass --sentinel-set-at to spark-fire-dedup.py check (g-115-1404)"
+    # item 384: the battery forwards set_at. A fire 30 min after it skips; with no set_at
+    # the 60-min fallback window runs from the battery's clock instead, so a fire from
+    # well over an hour before that clock fires.
+    fired = {"g-x": "2026-08-05T04:00:00"}
+    assert _battery_says({"goal_id": "g-x", "outcome": "deep", "set_at": "2026-08-05T03:50:00"},
+                         fired)[0] == "skip"
+    assert _battery_says({"goal_id": "g-x", "outcome": "deep"}, fired)[0] == "fire"
 
 
 def test_spark_skill_records_firing():
@@ -746,9 +778,14 @@ def test_write_site_gate_precedes_the_wm_set():
 
 def test_consumer_passes_producer_flag():
     """The read-side backstop only engages if the consumer forwards `producer`."""
-    skill_md = (CORE_SCRIPTS.parent.parent / ".claude" / "skills" / "aspirations" / "SKILL.md")
-    text = skill_md.read_text(encoding="utf-8", errors="replace")
-    assert "--producer" in text, "Phase -0.5c.2 no longer forwards --producer to the dedup check"
+    assert "--producer" in _by_hand_invocation(300), \
+        "Phase -0.5c.2 no longer forwards --producer to the dedup check"
+    # item 384: omni's 19-minute gap skips only when the battery forwards the producer
+    sig = {"goal_id": "g-029-84", "outcome": "deep", "set_at": "2026-07-30T00:54:30"}
+    fired = {"g-029-84": "2026-07-30T00:35:29"}
+    assert _battery_says(sig, fired, now="2026-07-30T01:00:00")[0] == "fire"
+    sig["producer"] = spark_fire_dedup.NONRECURRING_PRODUCER
+    assert _battery_says(sig, fired, now="2026-07-30T01:00:00")[0] == "skip"
 
 
 # ---------------------------------------------------------------- already_fired
@@ -1236,15 +1273,25 @@ def test_phase_0_5c_2_passes_diary_file_to_the_check():
     """WIRING (guard-3448 /  class: a gate is only as broad as its
     entry points). The corroboration is inert unless the one live consumer
     actually passes the flag, and a passing unit test says nothing about that."""
-    body = (Path(__file__).resolve().parents[3]
-            / ".claude" / "skills" / "aspirations" / "SKILL.md").read_text(encoding="utf-8")
-    idx = body.find("spark-fire-dedup.py check")
-    assert idx != -1, "Phase -0.5c.2 must call spark-fire-dedup.py check"
-    invocation = body[idx:idx + 400]
+    invocation = _by_hand_invocation(400)
     assert "--diary-file" in invocation, \
         "Phase -0.5c.2 must pass --diary-file so an ABSENT record can be corroborated (g-115-4201)"
     assert "execution-diary.jsonl" in invocation, \
         "the --diary-file argument must name the execution diary"
+    src = (CORE_SCRIPTS / "orchestrator-entry-battery.py").read_text(encoding="utf-8")
+    assert 'state_dir / "execution-diary.jsonl"' in src, "the battery must read the agent's own diary"
+
+
+def test_the_battery_corroborates_an_absent_record_from_the_diary(tmp_path):
+    """item 384: the same flip as test_cli_absent_record_IS_corroborated_by_the_diary,
+    through the battery. Without the diary the echo incident fires; with a replay row it skips."""
+    sig = {"goal_id": ECHO_GOAL, "outcome": "deep", "set_at": ECHO_SET_AT,
+           "producer": spark_fire_dedup.NONRECURRING_PRODUCER}
+    fired = json.loads(ECHO_MAP)
+    assert _battery_says(sig, fired, diary=tmp_path / "absent.jsonl")[0] == "fire"
+    diary = _diary(tmp_path, [_replay_row(ECHO_GOAL, "2026-08-05T04:53:40")])
+    decision, why = _battery_says(sig, fired, diary=diary)
+    assert decision == "skip" and "execution diary" in why
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -1457,13 +1504,16 @@ def test_the_writer_survives_a_missing_goal_or_queue(tmp_path):
 def test_phase_0_5c_2_passes_the_occurrence_floor_to_the_check():
     """WIRING (guard-3448): the floor is inert unless the one live consumer
     forwards the sentinel's field to the check."""
-    body = (Path(__file__).resolve().parents[3]
-            / ".claude" / "skills" / "aspirations" / "SKILL.md").read_text(encoding="utf-8")
-    idx = body.find("spark-fire-dedup.py check")
-    assert idx != -1, "Phase -0.5c.2 must call spark-fire-dedup.py check"
-    invocation = body[idx:idx + 500]
+    invocation = _by_hand_invocation(500)
     assert "--occurrence-start" in invocation and "occurrence_started_at" in invocation, \
         "Phase -0.5c.2 must forward the sentinel's occurrence_started_at (g-115-9998)"
+    # item 384: the battery forwards it. A stamp 25 min before set_at is outside the bounded
+    # recurring window, and inside the occurrence once the floor is passed.
+    gid, stamp, set_at, _label = OCCURRENCE_FALSE_FIRES[0]
+    sig = {"goal_id": gid, "outcome": "deep", "set_at": set_at}
+    assert _battery_says(sig, {gid: stamp}, now=set_at)[0] == "fire"
+    sig["occurrence_started_at"] = _floor_before(stamp)
+    assert _battery_says(sig, {gid: stamp}, now=set_at)[0] == "skip"
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -1685,7 +1735,8 @@ def test_an_unusable_consumed_at_keeps_the_legacy_bound():
 
 def _consumer_block(text):
     start = text.index("# Phase -0.5c.2:")
-    return text[start:text.index("# Phase -0.5e.0:", start)]
+    end = text.find("# Phase -0.5e.0:", start)
+    return text[start:end if end != -1 else len(text)]
 
 
 def _consumer_order_violation(text):
@@ -1741,21 +1792,35 @@ def test_the_order_pin_has_teeth():
 
 
 def test_phase_0_5c_2_asks_the_dedup_record_before_the_ttl_can_clear_a_deep_sentinel():
-    body = (Path(__file__).resolve().parents[3]
-            / ".claude" / "skills" / "aspirations" / "SKILL.md").read_text(encoding="utf-8")
+    """The by-hand body keeps the order (it is what runs on decision unknown), and the battery,
+    which decides every other entry, asks decide() for an expired deep sentinel: the clock
+    never clears it (guard-2620). The slow-close fixture is 62 min past set_at."""
+    body = BY_HAND.read_text(encoding="utf-8")
     assert _consumer_order_violation(body) is None, _consumer_order_violation(body)
+    sig = {"goal_id": "g-001-08", "outcome": "deep", "set_at": _iso(_SLOW_SET_AT),
+           "expires_at": _iso(_SLOW_SET_AT + timedelta(minutes=60)),
+           "occurrence_started_at": _iso(_SLOW_FLOOR)}
+    now = _iso(_SLOW_CONSUMED)
+    assert _battery_says(sig, {}, now=now)[0] == "fire", "an expired deep sentinel with no record owes its spark"
+    inside = {"g-001-08": _iso(_SLOW_SET_AT + timedelta(minutes=30))}
+    assert _battery_says(sig, inside, now=now)[0] == "skip"
+    routine = dict(sig, outcome="routine")
+    assert _battery_says(routine, {}, now=now)[0] == "clear-expired"
 
 
 def test_phase_0_5c_2_forwards_the_moment_of_consumption_from_the_shell_clock():
     """WIRING (guard-3448): the flag is inert unless the one live consumer passes it, and
     the time must come from the shell, not from a value the model types."""
-    body = (Path(__file__).resolve().parents[3]
-            / ".claude" / "skills" / "aspirations" / "SKILL.md").read_text(encoding="utf-8")
-    idx = body.find("spark-fire-dedup.py check")
-    assert idx != -1, "Phase -0.5c.2 must call spark-fire-dedup.py check"
-    invocation = body[idx:idx + 600]
-    assert '--consumed-at "$(date +' in invocation, \
+    assert '--consumed-at "$(date +' in _by_hand_invocation(600), \
         "Phase -0.5c.2 must pass --consumed-at from the shell clock (g-115-13639)"
+    # item 384: the battery passes its own clock. A spark stamped when a slow close ends
+    # (past set_at + 60 min) skips only because that clock lifts the upper bound.
+    sig = {"goal_id": "g-001-08", "outcome": "deep", "set_at": _iso(_SLOW_SET_AT),
+           "occurrence_started_at": _iso(_SLOW_FLOOR)}
+    stamp = {"g-001-08": _iso(_SLOW_SET_AT + timedelta(minutes=61, seconds=30))}
+    assert _battery_says(sig, stamp, now=_iso(_SLOW_CONSUMED))[0] == "skip"
+    assert _battery_says(sig, stamp, now=_iso(_SLOW_SET_AT))[0] == "fire", \
+        "control: a clock inside the TTL keeps the legacy bound"
 
 
 def test_the_battery_label_does_not_teach_the_old_order():

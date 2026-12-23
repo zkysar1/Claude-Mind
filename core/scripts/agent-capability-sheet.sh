@@ -5,7 +5,7 @@
 # l1-skew-check.sh idiom). See the .py header for sources + the  design
 # invariant (no second hand-maintained permission list).
 #
-# Usage: agent-capability-sheet.sh [<agent>|--list-sources]   (default agent: $MIND_AGENT)
+# Usage: agent-capability-sheet.sh [<agent>|--list-sources] [--workspace]   (default agent: $MIND_AGENT)
 set -euo pipefail
 source "$(cd "$(dirname "$0")" && pwd)/_paths.sh"
 cd "$PROJECT_ROOT"

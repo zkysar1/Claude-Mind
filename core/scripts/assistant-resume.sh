@@ -102,16 +102,16 @@ MODE=$(MIND_AGENT="$AGENT" MIND_SID="$SID" bash "$CORE_ROOT/scripts/session-mode
 [ "$MODE" = "assistant" ] || exit 0
 
 # ─── Step 1: re-sync imperative () ───────────────────────────────
-# Keyed on the staleness check's BEHIND line ("... N commit(s) BEHIND <upstream>").
-# The NOT MEASURED and ANOTHER MACHINE lines do not contain it, and an own-cloud
-# box prints nothing at all, so each of those leaves this step silent.
+# Keyed on the staleness check's BEHIND line ("... N commit(s) BEHIND <upstream>"),
+# which an own-cloud box prints too once its framework code is hours old. The NOT
+# MEASURED and ANOTHER MACHINE lines do not contain it, so each leaves this step silent.
 case "${ASSISTANT_RESUME_STALENESS_OUT:-}" in
     *"commit(s) BEHIND"*) ;;
     *) exit 0 ;;
 esac
 
 echo "═══ RE-SYNC REQUIRED BEFORE YOUR NEXT EDIT (assistant session, SessionStart source: ${SOURCE}) ═══"
-echo "The LOCAL-BACKEND STALENESS warning above says this clone is BEHIND its upstream. Your context"
+echo "The STALENESS warning above says this clone is BEHIND its upstream. Your context"
 echo "continued across this ${SOURCE}, so the Session-Start Sync in core/config/modes/assistant.md will not"
 echo "run again by itself. BEFORE you Edit, Write or commit anything, run:"
 echo "    (cd \"${PROJECT_ROOT}\" && bash core/scripts/iteration-push.sh --no-push)"

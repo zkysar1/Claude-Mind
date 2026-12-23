@@ -8,7 +8,7 @@ triggers:
   - "felt sense checkin"
   - "seven lane sweep"
 tools_used: [Bash, Read, Write, Edit, Skill]
-companion_scripts: [core/scripts/felt-sense-cadence-check.sh]
+companion_scripts: [core/scripts/felt-sense-cadence-check.sh, core/scripts/felt-sense-ownership.sh]
 conventions: [aspirations, session-state, working-memory]
 minimum_mode: assistant
 execution_history:
@@ -69,7 +69,7 @@ Write each. Report count per store in the final summary.
 
 `Bash: insights-read.sh --count`. On `0`, report `insights=examined=0/0 curated=0 dropped=0 cleared_queue=0` and SKIP. The queue fills only when a session emits `✶ Insight` blocks: `capture-insights.py`, called from the Stop hook, extracts them from the last assistant message. A deployment whose output style does not emit them never fills the queue.
 
-On a nonzero count: `Bash: insights-read.sh` (a JSON array in FILE order, so sort by timestamp desc yourself), take the newest 30, and route each by `core/config/conventions/learning-routing.md` § "Phase 1b Classification — Worked Examples" (tree / reasoning_bank / guardrails / experience / drop; in doubt, drop), writing through the store's own script (`/tree add`, `reasoning-bank-add.sh` with `applies_to`, `guardrails-add.sh`, `experience-add.sh`). Then `Bash: insights-read.sh --mark-processed`: it marks EVERY entry processed, including entries beyond the 30 (cleared unreviewed) and any appended since your read, so compare `--count` before and after. Report line: `insights=examined={len(window)}/{unprocessed_count} curated={tree+rb+guards+exp} dropped={dropped} cleared_queue={unprocessed_count}`.
+On a nonzero count: `Bash: insights-read.sh --newest 30` (newest first), and route each by `core/config/conventions/learning-routing.md` § "Phase 1b Classification — Worked Examples" (tree / reasoning_bank / guardrails / experience / drop; in doubt, drop), writing through the store's own script (`/tree add`, `reasoning-bank-add.sh` with `applies_to`, `guardrails-add.sh`, `experience-add.sh`). Then `Bash: insights-read.sh --mark-processed`: it marks EVERY entry processed, including entries beyond the 30 (cleared unreviewed) and any appended since your read, so compare `--count` before and after. Report line: `insights=examined={len(window)}/{unprocessed_count} curated={tree+rb+guards+exp} dropped={dropped} cleared_queue={unprocessed_count}`.
 
 ## Phase 2: Out-of-Cycle Completions
 
@@ -78,9 +78,18 @@ work done inline during another goal's execution, framework edits done
 reflexively, blockers resolved mid-turn.
 
 ```
-Bash: aspirations-query.sh --goal-status in-progress --full
-Bash: aspirations-query.sh --goal-status pending --goal-field participants agent --full
+Bash: felt-sense-ownership.sh --phase 2 --json
+# Runs exactly these two queries and applies the Multi-Agent Safety Rule below to every row:
+#   aspirations-query.sh --goal-status in-progress --full
+#   aspirations-query.sh --goal-status pending --goal-field participants agent --full
 ```
+
+The script prints the mandatory tally and census lines and a capped projection
+of each row the ownership gates leave open (`claimed_by`, `executed_by`,
+`outcome_note`, `verification`, block fields). The partner-claimed majority never
+enters your context; ask for one record whole with `aspirations-query.sh
+--goal-field id <goal-id> --full` when the projection is not enough. An unread
+or empty query exits 1 rather than printing a clean zero tally.
 
 **`--full` is MANDATORY here, not cosmetic.** The default projection returns
 exactly SIX keys — `asp_id, category, goal_id, source, status, title` — and
@@ -266,95 +275,32 @@ partner work mid-execution, NOT orphan state. Before any mutation:
    A safety fix that silently disables the phase it protects is not a safety fix.
 
 ```
-FOR each goal in the in-progress / pending-with-agent-participants query:
-    # Both fields are present ONLY because the query above passed --full.
-    # Measured: --full gives claimed_by 33/33 and claimed_by_sid 18/33 (the 15
-    # absent are absent FROM THE RECORD, not stripped by the projection); the
-    # SIX-KEY default gives claimed_by_sid 0/33, which would make this whole
-    # rule read "null → safe to mutate" on every row (guard-1424 / guard-2467).
-    claimed_by     = goal.claimed_by
-    claimed_by_sid = goal.claimed_by_sid
-    n_candidates += 1
+Bash: felt-sense-ownership.sh --phase 2 --json   # the call above; read its output
+# The script applies rules 1, 3 and 4 row by row, plus two holds measured since
+# (evidence in the script, beside each branch):
+#   - a NULL claimed_by beside a FOREIGN claimed_by_sid is a claim -> foreign sid
+#   - origin_signal chat-goal: with last_modified absent, unparseable or < 24 h
+#     -> partner (stranded-claim-sweep.py holds it that long)
+# It cannot check rule 2 or whether the goal is done. Those stay with you:
+FOR each row in its "mutable" list:
+    # claimed_by null does NOT make a worker-delivered goal free to close:
+    # read executed_by and outcome_note first (consequence (c) above, guard-2931).
+    IF outcomes satisfied AND no partner changelog activity on this goal-id in the last 5m:
+        # Never `aspirations-update-goal.sh <id> status completed` here: it can silently
+        # no-op the status (guard-5066). Dependents first (guard-4609), then read the goal back.
+        Bash: dependent-unblock.sh --goal <goal-id> --summary "<what completed>"
+        Bash: aspirations-complete-by.sh <goal-id> $MIND_AGENT --source <source> --key-finding "<evidence>"
+        mutated += 1
 
-    IF claimed_by is not null AND claimed_by != "$MIND_AGENT":
-        skipped_partner += 1;  SKIP — partner work; do not mutate.
-
-    IF "$MIND_SID" is empty:
-        skipped_absent_sid += 1;  SKIP — unresolvable identity fails CLOSED,
-                                  never falls back to the name test.
-
-    IF claimed_by == "$MIND_AGENT":
-        IF claimed_by_sid is null:
-            skipped_absent_sid += 1;  SKIP — legacy claim, indistinguishable
-                                      from a live peer Body of myself.
-        ELIF claimed_by_sid != "$MIND_SID":
-            skipped_foreign_sid += 1; SKIP — MY AGENT NAME, ANOTHER LIVE
-                                      SESSION. This is the peer-Body branch the
-                                      name test cannot see.
-
-    # A NULL NAME BESIDE A LIVE SID IS A CLAIM, NOT AN ABSENCE OF ONE. The two
-    # branches above both require claimed_by to be SET, so a record whose NAME
-    # was cleared while its SID survived falls straight through to the final IF
-    # and is authorized for mutation by the `claimed_by is null` disjunct.
-    # Measured 2026-08-19 (echo, uname -r 6.8.0-137-generic,
-    # own-cloud) on the pending+agent query: 11 rows carry claimed_by_sid and 2
-    # of them carry NO claimed_by — g-326-281 (sid 0a35f258, claimed_at
-    # 2026-08-15T16:59:30, executed_by bravo) and g-335-1264 (sid 2d2bbb96,
-    # claimed_at 2026-08-17T20:55:09, executed_by foxtrot). On both,
-    # executed_by_sid == claimed_by_sid, so the surviving sid still names its
-    # holder exactly; only the human-readable half is gone.
-    # NOTE WHICH FIELD SURVIVED THE CLEAR — that is the whole finding. The
-    # ownership predicate keys on the field that gets cleared and ignores the
-    # one that does not, so the safety test weakens precisely as the claim ages
-    # (reclaim-routed-work.md rule 7: a predicate narrower than the population's
-    # own creator reports clean forever). guard-2889 cannot cover this: its
-    # trigger_condition says "on a goal whose claimed_by is set", verbatim.
-    # This is NOT the terminal-clear path in aspirations.py — that branch pops
-    # claimed_by, claimed_at AND claimed_by_sid together (lines 2583/2584/2628,
-    # read 2026-08-19), and claimed_at is still present on both records here.
-    # WHICH writer produces this state is unmeasured; do not assert one.
-    IF claimed_by is null AND claimed_by_sid is not null AND claimed_by_sid != "$MIND_SID":
-        skipped_foreign_sid += 1; SKIP — a residual foreign sid outranks the
-                                  missing name. Counted as foreign-sid rather
-                                  than a fifth reason, because that is what it
-                                  is; the mandated tally line stays four-wide.
-
-    # An ABSENT or unparseable last_modified HOLDS the row too (g-391-201 carried none on 2026-12-15): the sweep keeps
-    # such a row ("cannot age", stranded-claim-sweep.py lines 3515-3523), and the clause below reads false on a null.
-    IF goal.origin_signal starts with "chat-goal:" AND (goal.last_modified is absent, unparseable, or under 24 h old):
-        skipped_partner += 1;  SKIP — an interactive seat's live work. It carries no claim,
-                               so the claim tests cannot see it; stranded-claim-sweep.py
-                               holds it 24 h from last_modified (INTERACTIVE_HOLD_MINUTES,
-                               rb-102703@ayoai-mind). Counted as partner, so the
-                               four-wide tally still sums to n.
-
-    IF (claimed_by is null) OR (claimed_by == "$MIND_AGENT" AND claimed_by_sid == "$MIND_SID"):
-        # Safe to consider for out-of-cycle close. Verify the goal is
-        # actually done (verification.outcomes satisfied) before marking.
-        IF outcomes satisfied AND no partner changelog activity in last 5m:
-            # Never `aspirations-update-goal.sh <id> status completed` here: it can silently
-            # no-op the status (guard-5066). Dependents first (guard-4609), then read the goal back.
-            Bash: dependent-unblock.sh --goal <goal-id> --summary "<what completed>"
-            Bash: aspirations-complete-by.sh <goal-id> $MIND_AGENT --source <goal.source> --key-finding "<evidence>"
-            mutated += 1
-
-# MANDATORY, even when every counter is zero (rule 4):
+# MANDATORY, even when every counter is zero (rule 4): the script's "tally" line
+# with MUTABLE replaced by {mutated}, then its "fields" line verbatim.
 Output: "{n_candidates} candidates — {mutated} mutated, {skipped_foreign_sid} skipped (foreign sid), {skipped_absent_sid} skipped (absent sid), {skipped_partner} skipped (partner)"
-
-# ALSO MANDATORY, and it is a DIFFERENT measurement (g-115-5766 window,
-# 2026-08-19): print the field-presence census beside the tally.
 Output: "  fields: claimed_by {n_name}/{n_candidates}, claimed_by_sid {n_sid}/{n_candidates}, name-less-sid {n_sid_no_name}"
-# WHY A SECOND LINE. The tally above reports the PREDICATE'S VERDICT; this one
-# reports its COVERAGE, and only the second can expose a population the branches
-# do not look at. Following the rule correctly produces an identical, clean-looking
-# tally whether or not the predicate spans its population — so rule-following is
-# not self-checking here, and this sweep has run many times without surfacing the
-# name-less-sid rows the branch above now catches. What surfaced them was printing
-# `claimed_by 9/1980` beside `claimed_by_sid 11/1980` and noticing the two do not
-# reconcile. That is guard-2298's move (print the SHAPE beside the count) applied
-# to an ownership predicate instead of to a zero, and reclaim-routed-work.md rule 7
-# is the general law: a predicate narrower than its population reports clean forever.
-# A mismatch between the two counts is a finding EVERY TIME — investigate before
+# The tally reports the predicate's VERDICT, the fields line its COVERAGE; only
+# the second can expose a population the branches do not look at (it is how the
+# name-less-sid rows were found: claimed_by 9/1980 beside claimed_by_sid 11/1980).
+# guard-2298 applied to an ownership predicate; reclaim-routed-work.md rule 7.
+# A mismatch between the two counts is a finding EVERY TIME: investigate before
 # mutating anything, and do not assume the surviving field is the safe one to ignore.
 ```
 
@@ -388,7 +334,9 @@ apply the `claimed_by` check above before mutating goal state.
 Scan blocked goals whose premise may have resolved during the window:
 
 ```
-Bash: aspirations-query.sh --goal-status blocked --full
+Bash: felt-sense-ownership.sh --phase 3 --json --grants --signals
+# Runs exactly this query and applies Gate 1 below to every row:
+#   aspirations-query.sh --goal-status blocked --full
 ```
 
 `--full` is required for the same reason as Phase 2: the default six-key
@@ -398,8 +346,8 @@ zero-signal probe, not evidence — and it silently contradicts the
 authoritative `reason-less-blocked-check.sh` sweep (rb-245: verify the field
 is in the schema before believing a zero-count).
 
-For each goal whose blocker is agent-provisionable, re-probe with the
-canonical script (per `.claude/rules/probe-before-defer.md`). If the
+For each row in the script's `mutable` list whose blocker is
+agent-provisionable, re-probe with the canonical script (per `.claude/rules/probe-before-defer.md`). If the
 probe succeeds, apply BOTH gates below before mutating anything.
 
 ### Step 3.0 — check the RULE axis BEFORE re-probing (guard-1783)
@@ -409,19 +357,19 @@ still true? That axis alone can never free a goal whose blocker was retired by
 a *permission change* rather than by the world changing — the probe keeps
 returning "yes, still true" and correctly re-blocks, forever.
 
-So before (or alongside) the canonical re-probe, read the standing-grant table
-and check whether any grant has retired this blocker's stated reason:
+So before (or alongside) the re-probe, read the call's `grants`: it reads the
+standing-grant table (`conventions/capability-routing.md`) once and lists, per
+mutable row and `external_id` condition, up to three grants that quote its
+reason, key its `user_leg_scope` or share rare words. A candidate is not a
+verdict and an empty list is not proof: read the scope cell, and grep the rest of
+that file for the reason's nouns (the call matches the grant table only, not the
+agent-provisionable list). rc 1 (`grants.error`) means the table went unread: the
+RULE axis is unchecked.
 
-```
-Bash: bash core/scripts/world-cat.sh conventions/capability-routing.md | grep -n -i -E '<two or three distinctive words of each blocker reason>' | cut -c1-700; echo "bytes-read: $(bash core/scripts/world-cat.sh conventions/capability-routing.md | wc -c)"
-# Filter inside the pipe: the file is 280 KB. Zero hits with bytes-read > 0 is ONE signal: repeat with a second keyword set before concluding no grant applies.
-```
-
-Look for a grant whose scope names the blocker's condition. Grants sometimes say
-so verbatim — grant-009 reads *"'DEV env-server is DOWN' / 'no running
-env-server' is no longer a valid `defer_reason` — the correct response is to
-start one."* A blocker citing that condition is invalid the moment the grant is
-recorded, regardless of what the probe measures.
+Grants may say it verbatim — grant-009 reads *"'DEV env-server is DOWN' / 'no
+running env-server' is no longer a valid `defer_reason` — the correct response
+is to start one."* A blocker citing that condition is invalid the moment the
+grant is recorded, regardless of what the probe measures.
 
 **Decompose a multi-condition blocker before judging it.** An `external_id` like
 `a+b+c` names three conditions; a grant may retire one and leave two. Do NOT
@@ -445,8 +393,10 @@ catch it — because the lane had a premise step and no rule step. guard-1783's
 ### Gate 1 — Phase 2's Multi-Agent Safety Rule applies here too
 
 This phase mutates goal status exactly as Phase 2 does, so the same guard
-applies — **written out here rather than inherited by reference**, for the
-reason the Origin note below gives:
+applies. `felt-sense-ownership.sh --phase 3` applies every clause below, plus
+Phase 2's name-less-sid and chat-goal holds, to every row before you see it, and
+its tests pin each clause. The clauses stay **written out here rather than
+inherited by reference**, for the reason the Origin note below gives:
 
 1. If `claimed_by` is set AND `claimed_by != $MIND_AGENT` → SKIP (partner work).
 2. Ownership is the CONJUNCTION: mutate only when `claimed_by == $MIND_AGENT`
@@ -457,15 +407,16 @@ reason the Origin note below gives:
    fails CLOSED too rather than falling back to the name test.
 4. Report the per-reason skip tally on every run, exactly as Phase 2 rule 4
    requires: `N candidates — M mutated, F skipped (foreign sid), A skipped
-   (absent sid), P skipped (partner)`. A silent gate and an idle gate are
-   indistinguishable.
+   (absent sid), P skipped (partner)` (the script's `tally` line with MUTABLE
+   replaced by what you mutated), then its `fields` line. A silent gate and an
+   idle gate are indistinguishable.
 5. Additionally check `intended_agent` — a goal routed to one named partner
    (e.g. `intended_agent: foxtrot`; `either` is a pool, not a partner) is that
    partner's work whether or not it is currently claimed, and unblocking it
    hands them a pending goal they did not re-open. Same g-115-683 race class.
    Count it as `skipped (partner)`.
 
-The query feeding this phase MUST pass `--full`; the six-key default omits both
+The query feeding this phase MUST pass `--full` (the script does); the six-key default omits both
 `claimed_by` and `claimed_by_sid`, which inverts every clause above to "null →
 safe to mutate" silently (guard-1424 / guard-2467).
 
@@ -477,175 +428,42 @@ incident behind it. A guard on one scan and absent from its twin reads as
 covered, which is why it survived two audits. **That is also why the clauses
 above are written out instead of inheriting Phase 2 "verbatim": a guard carried
 by REFERENCE is precisely the shape that keeps going missing in this file**
-(g-115-5147, 2026-08-07).
+(g-115-5147, 2026-08-07). Since 2026-12-18 both phases call the same script, so
+the predicate itself can no longer be present in one phase and absent in its twin.
 
 ### Gate 2 — one resolved signal does not authorize an unblock
 
-A blocked goal can carry THREE independent block signals: `blocked_by` (a
-dependency edge on another goal), `blocker_ref` (a structural blocker with
-its own `type` / `expires_at`), and `defer_reason` (a narrative defer). They
-are ANDed, not ORed. Resolving one leaves the others live, so confirm ALL
-THREE are clear before flipping status — and prefer clearing the single
-stale signal over unblocking the goal.
-
-⚠ `blocked_by` IS POLYMORPHIC (list | bare str) — isinstance-check it before
-iterating, exactly as Gate 3 below mandates for `blocker_ref`. Iterating a bare
-string yields per-character pseudo-ids that resolve to nothing, so an
-"every dependency is terminal" test is silently TRUE and releases a
-correctly-blocked goal. Full measurement + the normalizer: **guard-5479**,
-whose trigger names THIS phase. Written here because the guard predicted its
-own recurrence "one field over" and it recurred here on 2026-09-01 (zeta)
-— the guard was read only afterward, at pre-apply consult.
-
-Measured the same window: `g-250-03-c` had `blocked_by: ['g-250-127']` where
-g-250-127 was `completed` — a genuinely stale dependency edge — while its
-`blocker_ref` (resource-contention, two named unmet conditions, `expires_at`
-2026-07-28) was still live. "Dependency resolved → set pending" would have
-released a correctly-blocked goal into the selection pool. Same shape as
-guard-1540: a check watching a SUB-PART of what the block constrains returns
-a false all-clear.
+A blocked goal can carry three independent block signals: `blocked_by` (a
+dependency edge), `blocker_ref` (a structural blocker with its own `type` /
+`expires_at`) and `defer_reason` (a narrative defer). They are ANDed, not ORed.
+The call's `signals` reads all three per mutable row through
+`blocked-signal-resolution-check.py`'s own normalizers and goal index (both
+fields are polymorphic, guard-5479) and gives each row one `verdict`:
+`KEEP BLOCKED (Gate 2)` when any dependency is not terminal or the ref is live
+or dangling. Prefer clearing the single stale signal over unblocking the goal.
+`NO SIGNAL` rows are reason-less-blocked-check's population. rc 1
+(`signals.error`) means the goal index went unread: no row is a candidate.
 
 ### Gate 3 — an UNREADABLE block signal is not a CLEAR one
 
-Gate 2 says confirm all three signals are clear. A signal read through a
-canonical accessor can come back `None` for two completely different reasons:
-the block genuinely is not there, or the stored record predates the validator
-and spells its keys differently. Both present as `None`, and Gate 2 as written
-authorizes the unblock in both cases.
-
-So `blocker_ref` is CLEAR only when it is absent or empty. A `blocker_ref` that
-is present and non-empty but yields no recognized `type` is UNREADABLE — treat
-it as a LIVE block and skip the goal. Failing closed here is the same posture
-`quiescence-gate.py` C3 already takes on a missing `expires_at` (guard-487:
-absent is not "not yet expired"), and the read-side twin of guard-961, which
-requires `blocker_ref` to be a dict before any block-classification branch acts
-on it.
-
-Measured this window: `g-335-262` (echo's, `credentials-required`, a live IAM
-`CreateTable` denial with `blocking_goal: g-115-3452`) read as
-`blocked_by=None, blocker_ref→type=None, defer_reason=None` — all three
-signals clear, an unblock candidate by Gate 2. The accessor was right; the
-RECORD is non-canonical. `goal-schemas.md` closed the `blocker_ref` key
-vocabulary in g-115-3532 and REFUSES `blocker_type` / `blocking_goal` /
-`denied_action`, but only on the WRITE path — stored refs are never
-re-validated on read, and this one predates the fix. It is already itemized in
-**g-115-3543** ("g-335-262 has NO `type` key at all, plus 8 unrecognized
-keys"), so a hit here needs no new goal — confirm it is on that list and move
-on.
-
-UNREADABLE HAS TWO SUB-SHAPES AND THEY HAVE DIFFERENT TRACKERS. "Confirm it is
-on that list" is right, but the list above is scoped to `blocker_ref` DICTS. The
-other sub-shape is a bare STRING where a dict belongs, and it is tracked
-separately by **g-115-3843**, whose own text says it sits OUTSIDE g-115-3543's
-dict-scoped enumeration. So a reader who meets a string ref, follows the single
-pointer above, and finds only dict work can go wrong in either direction — file
-a duplicate, or read g-115-3543's eventual close as having covered a record it
-never enumerated.
-
-Measured 2026-07-29 (bravo): of 12 blocked goals, `blocker_ref` types were 9
-dict / 1 str / 2 None. The lone string was `g-335-228` carrying
-`'pq-fox-vinheim-chardef-authoring'` — a pointer to a partner's private
-pending-question. Note the detector shape that makes this visible at all:
-`isinstance(br, dict) and br.get('type')` correctly returns `None` for a string,
-so Gate 3 fires and the goal is skipped as LIVE, which is the safe outcome. But
-a naive `br.get('type')` raises `AttributeError` on a string and a naive
-`br.get('type') if br else None` inside a try/except reads it as absent — both
-of which convert a fail-closed skip into a crash or a false all-clear. Keep the
-`isinstance` form.
-
-A STRING REF IS NOT A WEDGE, AND UNREADABLE-HERE IS NOT MALFORMED-IN-THE-STORE.
-This gate's verdict describes THIS lane's reading, not the record's validity —
-and because the posture is deliberately pessimistic, promoting it into a defect
-claim manufactures false-POSITIVE repair work. Measured 2026-08-07 (alpha,
-`uname -r` 6.8.0-136-generic): `g-335-902` carried
-`blocker_ref: 'g-335-935'` — a bare string duplicating its own `blocked_by[0]`.
-Gate 3 correctly skipped it. The next three inferences were all FALSE, and one
-probe killed all three: `blocked-signal-resolution-check.py` declares the field
-`dict | bare str | absent` in its module docstring, `_norm_blocker_ref` returns
-`kind='str'` as a first-class case, and `_classify_ref` resolves the bare id
-against the goal index LOOKUP-FIRST — so the ref auto-clears when its referent
-goes terminal. It is a supported polymorphic shape, `guard-961` (a WRITE-path
-rule for `goal-selector.collect_blocked`) is not violated by it, and nothing is
-permanently blocked. The tell was already on screen and unread: that same sweep
-had scanned this goal (`blocked_with_signal: 1`) and reported `dangling_ref: []`,
-`undecidable: []`, `naive_would_unblock: []` — a purpose-built auditor calling
-the record clean. Before filing a repair goal off ANY gate verdict, read the
-normalizer in the module that OWNS the field, not the lane that merely consumes
-it. (`guard-3010`; inverse error-direction of `guard-2345`.)
+`blocker_ref` is clear only when absent or empty. A non-empty dict with no
+`type`, a value of another type, or a ref the checker cannot decide reads
+`UNREADABLE, skip (Gate 3)`: treat it as live. That verdict is this lane's
+reading, not a store defect: a bare string ref is a supported shape the checker
+resolves against the goal index, so read the normalizer in the module that owns
+the field before filing repair work (guard-3010).
 
 ### Gate 3.5 — an EXPIRED block signal is not a RESOLVED one
 
-Gate 2 covers a signal that is partly clear; Gate 3 covers one that is present
-but unreadable. The third shape is a signal that is present, readable, and
-simply **expired** — and it is the only one of the three whose false all-clear
-is manufactured by an automated sweep *reporting success*, so it arrives
-pre-endorsed and reads as diligence rather than as a claim needing a probe.
-
-When precheck 0.5b.12 (`blocked-signal-resolution-check`) reports
-`all_resolved` with basis `ttl_expired`, that basis establishes only that the
-RECORD aged out. It says nothing about whether the premise cleared. So:
-
-1. **Re-probe the premise with the canonical script before flipping status**,
-   and frame the probe FORWARD from the previous probe's timestamp —
-   `--since <prior-probe>`, not "newest N". Those are different sampling
-   frames and only the first answers *has anything changed since* (rb-5170).
-2. **If the premise still holds, do not unblock and do not merely re-gate the
-   TTL.** RE-STATE the block in terms that are still true
-   (`reclaim-routed-work.md` rule 5). A lapsed `external_id` usually names a
-   condition one level DOWNSTREAM of the real wall, because it was written when
-   its author assumed a nearer obstacle — the re-statement is where the finding
-   is, not the re-gate.
-3. **Set the new `expires_at` from the PREMISE's expected lifetime**, never a
-   reflex window (guard-2427): a short re-gate schedules the next false
-   positive rather than resolving anything.
-
-Measured 2026-08-04 (zeta): `g-250-124` carried `blocked_by: []` and
-`defer_reason: None`, so its infrastructure `blocker_ref` was the SOLE signal;
-it expired at 12:27 and precheck reported `all_resolved / ttl_expired` ten
-minutes later. The canonical re-probe returned 12 of 12 sessions non-clean
-(`normal: 0`, `control_failed: 0`) — premise measurably still true five days
-on, and the real wall one level upstream of what the `external_id` named. Under
-Gates 1-3 alone this goal was an unblock candidate. Encoded as `guard-2620`;
-`guard-2427` covers the narrower case where the expiry conflicts with a
-`human_blocked:` defer.
-
-FOLLOW-UP, same goal, 7 days on (2026-08-11, echo, `uname -r`
-**6.8.0-137-generic**, own-cloud) — folded here rather than given its own block,
-because a reader who meets the goal today will not find the shape described
-above. As of that date **`g-250-124` carried `blocked_by: ['g-250-345']`**, with
-`g-250-345` at `status=in-progress` (claimed by alpha) — so the sole-signal
-`blocked_by: []` condition was GONE and rule 2's re-statement is what replaced
-it. The block was re-stated in terms that are still true, not re-gated, which is
-the remedy this section prescribes observed landing on the case that motivated it.
-
-⚠ **THIS BLOCK CALLED THAT READING THE "END STATE" UNTIL 2026-08-30, AND IT WAS
-NOT ONE.** Re-measured that day (bravo, `uname -r` 6.8.0-137-generic) with
-the canonical reader (`aspirations-query.sh --goal-field id g-250-124 --full`,
-guard-5460): `blocked_by: []`, `blocker_ref: None`, and a single
-`precondition_unmet:` defer set 2026-08-29T23:27:06 naming a checkable premise
-(outcome 2 needs a session with R>0 reaction opportunities). So the goal has now
-cycled through THREE shapes — `blocker_ref`-only → `blocked_by` edge → defer-only
-— and the 08-11 reading was a waypoint that this block asserted in the PRESENT
-TENSE, which is the rb-5818 expired-reason class this very file corrects twice
-elsewhere (the health-regression header, and the cadence-battery count). A worked
-example is a dated reading like any other; never label one an end state.
-Two things survive the correction, and they are the load-bearing ones. The
-section's own warning — *do not read this as the defect class being retired* — is
-now doubly earned: the instance did not stay repaired, it kept moving. And rule
-2's argument is UNCHANGED, because the current shape is also a re-statement onto
-a cheaper signal: a `precondition_unmet:` defer is re-probed every 2h by precheck
-0.5b.3, whereas the original expired-`external_id` shape had no sweep that could
-check it at all.
-
-Two things that changes for a successor. **Do not read this as the defect class
-being retired** — one instance was repaired by hand; nothing structural stops the
-next `blocker_ref`-only goal from reaching `ttl_expired` the same way, which is
-why `guard-2620` stays live. And **the re-stated form is CHEAPER to audit than the
-original**, which is the practical argument for rule 2: a `blocked_by` edge to a
-live goal is falsifiable in one query (probe the dependency's status), whereas the
-expired-`external_id` shape required running the domain's canonical session probe
-to learn anything at all. Re-stating a block does not merely make it honest — it
-moves the premise onto a signal the next sweep can check in one call.
+`ttl_expired` (precheck 0.5b.12's `all_resolved` basis too) says only that the
+record aged out, so the lane reads `RE-PROBE PREMISE (Gate 3.5: ttl_expired)`;
+a set `defer_reason` reads `RE-PROBE PREMISE (defer_reason)`. Re-probe with the
+canonical script, framed forward from the prior probe (`--since <prior-probe>`,
+rb-5170). If the premise holds, re-state the block in terms that are still true
+(`reclaim-routed-work.md` rule 5) rather than re-gating the TTL, and set the new
+`expires_at` from the premise's expected lifetime (guard-2427). Only a
+`CANDIDATE` row has every signal clear on a terminal referent. Measured cases for
+all three gates: `core/config/rationale/felt-sense-block-signal-gates.md`.
 
 ```
 Bash: aspirations-update-goal.sh --source <goal.source> <goal-id> status pending
@@ -769,16 +587,14 @@ the lane is made of. So before writing a finding:
 
 - **Asserting a TREND about your own behavior** (drifting, concentrating,
   slipping, improving, "N consecutive X") → COUNT THE WINDOW first:
-  `Bash: wm-read.sh goals_completed_this_session --json` — the TOP-LEVEL slot,
-  a LIST of dict rows `{goal_id, aspiration_id, recurring, work_class,
-  _item_ts}`, one row per CLOSE — then keep rows with `_item_ts` after the last
-  stamp and tally by `aspiration_id`. **NOT `loop_state.counted_goals_this_session`:**
-  that is the g-115-664 bump-idempotency list, DISTINCT goals only (rb-12619),
-  so a recurring goal's second close is absent from it. Measured 2026-11-01
-  (alpha): a window of 7 closes read n=1 from it; the session read 118 ids
-  against 243 distinct goals and 617 closes in the close log.
-  `loop_state.goals_completed_this_session` is an INT counter (rb-3517): the
-  same slot NAME one level down, not the list.
+  `Bash: bash core/scripts/felt-sense-window.sh` — it reads the TOP-LEVEL
+  `goals_completed_this_session` list (one row per CLOSE), keeps the rows after
+  the last stamp, and prints the split by aspiration and work_class beside the
+  run at the tail. Not `loop_state.counted_goals_this_session` (distinct goals
+  only, rb-12619; measured 2026-11-01, alpha: a 7-close window read n=1 from it)
+  nor `loop_state.goals_completed_this_session` (an int, rb-3517). When it says
+  the window was cut at the session start, it covers less than the time since
+  the last sweep.
 - **…but that tally answers only "was the perceived run real?" — it is NOT
   the directive-lane metric, and substituting it is a 20pp error.** The
   moment the trend you are about to assert is *directive-lane compliance*
@@ -868,7 +684,7 @@ Classify your answer:
   # forged-skill invocation that prior versions of this lane used; see bible
   # §2.4.3 — 4 mirror sites collapsed in Phase 7b).
   Bash: bash core/scripts/evolution-complete.sh \
-      --revision-id <stub-rev-from-self-evolution.jsonl> \
+      --latest-stub agent_self \
       --reasoning "<>=80-char rationale citing the felt-sense Material finding and the Self drift it addresses>" \
       --signal-source felt-sense-material \
       --signal-evidence '[{"type":"felt_sense_finding","id":"<finding-summary-or-id>","outcome":"applied"}]'
@@ -884,74 +700,27 @@ Classify your answer:
 
 ## Phase 8: Record the Tick
 
-Update the WM slot so the next cadence check fires at the right moment,
-write the report, and journal the sweep.
-
-**Critical invariant**: the stamp write is LOAD-BEARING. The cadence gate
-reads `last_felt_sense_checkin` to decide whether to fire again. If this
-step silently fails, the gate re-fires every iteration. Use the
-`fresh-eyes-record-tick.sh` wrapper (NOT raw `printf | wm-set.sh`) — the
-wrapper has `set -euo pipefail`, writes the slot atomically, AND verifies
-the slot is non-null after the write (exits 1 on silent write failure).
-
-Same failure-mode lesson as fresh-eyes-review and fresh-eyes-program (see
-g-240-60 incident family in fresh-eyes-program SKILL.md Phase 8). The
-2026-04-23 → 2026-04-25 felt-sense window produced 4 archived reports,
-each claiming "first-fire last=0" — confirming the raw `printf | wm-set.sh`
-path was silently dropping ticks. g-001-189 reproduces and documents.
+The stamp is LOAD-BEARING: the cadence gate reads `last_felt_sense_checkin` to
+decide whether to fire again, so a stamp that silently fails re-fires the gate
+every iteration. `felt-sense-record.sh` runs `fresh-eyes-record-tick.sh
+last_felt_sense_checkin` (still the slot's only writer), creates
+`agents/<agent>/temp/drained/` and prints both paths from one clock read.
 
 ```
-Bash: bash core/scripts/fresh-eyes-record-tick.sh last_felt_sense_checkin
-Bash: mkdir -p agents/<agent>/temp/drained
-Write: agents/<agent>/temp/drained/felt-sense-<YYYY-MM-DDTHH-MM-SS>.md  # full 7-lane summary — written STRAIGHT to the drained/ archive (g-115-1838): the 7 lanes already wrote all durable value to the 6 stores + Self DURING the sweep, so this summary is archival-by-design and must NOT enter the /drain-temp queue as already-encoded slush
-  # TIMESTAMP, not date-only. Use `date +%Y-%m-%dT%H-%M-%S` (hyphens, not colons —
-  # Windows filesystem compatibility). The cadence is goal-COUNT based, not daily,
-  # so a productive day crosses it more than once and the later sweep's Write
-  # silently CLOBBERS the earlier sweep's report. Observed 2026-07-26, which
-  # carried THREE fires: 02:38 (diff=146 catch-up), 13:17 (diff=77), and 14:42
-  # (diff=75). Only the Write tool's read-before-write guard caught it.
-  # /fresh-eyes-review Phase 4 already carries this exact fix ("Timestamp includes
-  # HH-MM-SS so multiple same-day invocations do not collide"), and
-  # felt-sense-2026-07-19T18-36-00.md already used the form — so the convention
-  # existed and Phase 8 simply never adopted it.
-  # Worth keeping the same-day pair: it is exactly when the two reports are most
-  # worth comparing. The 14:42 sweep's Lane 7 finding was a RECURRENCE of the
-  # 13:17 sweep's, and that recurrence was the signal a single report cannot carry.
-  # (g-115-3320. Found and fixed independently by two agents within hours — the
-  # merge conflict between the two fixes is what surfaced the 07-19 precedent.)
+Bash: bash core/scripts/felt-sense-record.sh
+  # stamp: ok | stamp: FAILED (rc=N: ...)
+  # report: agents/<agent>/temp/drained/felt-sense-{YYYY-MM-DDTHH-MM-SS}.md
+  # journal_file: {agent}/journal/YYYY/MM/YYYY-MM-DD.md
+Write: <printed report path>  # full 7-lane summary, straight to drained/ (g-115-1838): the lanes already wrote all durable value to the 6 stores + Self, so it must NOT enter the /drain-temp queue
 Bash: cat <<'JSON' | bash core/scripts/journal-add.sh
-  {"journal_file": "{agent}/journal/YYYY/MM/YYYY-MM-DD.md", "key_events": [...], "tags": [...]}
+  {"journal_file": "<printed journal_file>", "key_events": [...], "tags": [...]}
   JSON
-  # NOTE: journal-add.sh actual API is stdin-JSON only — no --kind / --summary
-  # flags, AND no positional either. This line read `journal-add.sh stdin JSON {...}`
-  # until 2026-08-11 (g-115-5880 sweep): the script REFUSES a bare `stdin` argument
-  # ("'stdin' is not a CLI flag for this script"), so every sweep that copied the
-  # call line burned a failed call before falling back to the plain pipe. The
-  # correcting NOTE directly below it was already there and already right — a
-  # correct comment beside an incorrect executable line loses, every time, because
-  # the executable line is what gets copied. Confirm with `journal-add.sh --help`:
-  # "the record is JSON on STDIN; there are NO field flags." The .md narrative file is written separately (see journal.md
-  # convention). This skill writes both: the 7-lane summary at
-  # agents/<agent>/temp/drained/felt-sense-*.md AND the index entry via journal-add.sh.
-  # journal_file is AGENT-RELATIVE: the bound agent's name followed by
-  # `/journal/YYYY/MM/YYYY-MM-DD.md`, carrying NO `agents/` prefix. The `{agent}`
-  # placeholder form matches core/config/conventions/journal.md, which states the
-  # same contract; the angle-bracket form is deliberately avoided here because
-  # check-no-bare-agent-prefix.sh Class 1 has no backtick exemption (Class 2 does)
-  # and reads it as a filesystem path reference — which this field VALUE is not.
-  # That asymmetry is a real gate gap, filed as g-115-3496; this wording is the
-  # local workaround, not the fix.
-  # The daemon validator (mind_api/src/store_registry.py STORE_REGISTRY["journal"]
-  # + _journal_validate) is ground truth, NOT this doc — rb-130 / g-001-53.
-  # This line carried the `agents/` prefix until 2026-07-27 (g-335-311
-  # felt-sense), the same drift already fixed in core/config/conventions/journal.md
-  # and guarded by verify-learning Section JDV.
-  # Measured while writing this sweep's own entry: an input of bare
-  # `journal/YYYY/...` is ACCEPTED and NORMALIZED — it stored as
-  # `zeta/journal/2026/07/2026-07-27.md`. So the bare form is not an error, but
-  # the canonical stored shape carries the agent name; write it explicitly rather
-  # than relying on normalization.
 ```
+
+Exit 1: the stamp did not land, and the gate fires again until one does; still
+write the report and the journal entry. Exit 3: `drained/` could not be created,
+so the Write fails too. `journal-add.sh` takes the record as JSON on stdin, with
+no flags and no positional. History: `core/config/rationale/felt-sense-record-tick.md`.
 
 ## Relationship to Existing Mechanisms
 
@@ -972,7 +741,7 @@ check as one atomic pass.
 
 - **Called by**: User (`/felt-sense-checkin`), `/aspirations-precheck`
   Phase 0.5f (`/felt-sense-checkin --cadence`)
-- **Calls**: `felt-sense-cadence-check.sh`, `insights-read.sh`
+- **Calls**: `felt-sense-cadence-check.sh`, `felt-sense-record.sh`, `insights-read.sh`
   (default + `--count` + `--mark-processed` — Phase 1b curation pass),
   `aspirations-query.sh`, `aspirations-update-goal.sh`,
   `aspirations-add-goal.sh`, `reasoning-bank-add.sh`,

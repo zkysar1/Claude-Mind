@@ -131,7 +131,59 @@ def unresolvable_ids(raw, known_hypothesis_ids: Iterable[str]) -> list:
     return out
 
 
-def main(argv=None) -> int:
+# How much of a failed read's message `record_read` carries. The reader's own
+# stderr is passed through whole as well, so nothing is lost by the cut.
+RECORD_DETAIL_CHARS = 200
+
+
+def _run_reader(argv, env):
+    import subprocess
+    p = subprocess.run(argv, capture_output=True, text=True, timeout=120, env=env)
+    return p.returncode, p.stdout, p.stderr
+
+
+def _unreadable(why, text) -> str:
+    detail = " ".join(str(text or "").split())[:RECORD_DETAIL_CHARS]
+    return f"unreadable ({why}: {detail})" if detail else f"unreadable ({why})"
+
+
+def read_record(hypothesis_id: str, runner=None) -> dict:
+    """--with-record: the verdict contract, read by `pipeline-read.sh --id`.
+
+    The due lines omit `resolution_criteria` and `author`; only this reader prints
+    them (guard-870). Same reader the resolve step called by hand, run here so the
+    contract arrives in the guard's one call. Returns {"record_read": "ok",
+    "record": <the record, whole>} or {"record_read": "unreadable (...)"} with NO
+    `record` key: a record that could not be read is named as unread, never
+    stood in for by an empty or default contract. Never raises, so the guard's
+    always-exit-0 contract holds on this path too.
+    """
+    import os
+    import subprocess
+    import sys
+    try:
+        from _runtime_bash import bash_cmd
+        script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pipeline-read.sh")
+        rc, out, err = (runner or _run_reader)(bash_cmd(script, "--id", hypothesis_id),
+                                               dict(os.environ))
+    except (ImportError, OSError, ValueError, subprocess.SubprocessError) as exc:
+        return {"record_read": _unreadable("reader did not run", exc)}
+    if err:
+        # The reader's own warnings reach the caller as they did when it was a
+        # separate call.
+        sys.stderr.write(err if err.endswith("\n") else err + "\n")
+    if rc != 0:
+        return {"record_read": _unreadable(f"rc {rc}", err or out)}
+    try:
+        rec = json.loads(out)
+    except (ValueError, TypeError):
+        return {"record_read": _unreadable("rc 0, not JSON", out)}
+    if not isinstance(rec, dict) or rec.get("id") != hypothesis_id:
+        return {"record_read": _unreadable("rc 0, not the record for this id", out)}
+    return {"record_read": "ok", "record": rec}
+
+
+def main(argv=None, runner=None) -> int:
     import argparse
 
     p = argparse.ArgumentParser(
@@ -146,6 +198,10 @@ def main(argv=None) -> int:
                         "exists to prevent.")
     p.add_argument("--known-ids-json", default=None,
                    help="optional JSON array of pipeline hypothesis ids, for the linkage check")
+    p.add_argument("--with-record", action="store_true",
+                   help="also read the hypothesis's pipeline record (pipeline-read.sh "
+                        "--id) and add it whole as `record`, with `record_read` "
+                        "ok or unreadable (...)")
     a = p.parse_args(argv)
 
     raw, slot_read = parse_slot(a.slot_json)
@@ -157,6 +213,8 @@ def main(argv=None) -> int:
         except (ValueError, TypeError):
             known = []
         verdict["unresolvable_ids"] = unresolvable_ids(raw, known)
+    if a.with_record:
+        verdict.update(read_record(a.hypothesis_id, runner))
     print(json.dumps(verdict, indent=2))
     # Always 0: this is an ADVISORY read, not a gate. A non-zero exit would invite
     # a caller to treat "evidence exists" as "do not resolve", which is the stuck

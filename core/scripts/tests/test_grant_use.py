@@ -86,6 +86,17 @@ def test_unknown_grant_is_recorded_but_flagged_unresolved(world):
     assert len(_rows(world)) == 1
 
 
+def test_a_scope_cell_keeps_the_pipes_it_escapes_or_quotes(tmp_path):
+    """A cell cut at a pipe in its own command lost the rest of what the grant says."""
+    (tmp_path / "conventions").mkdir()
+    (tmp_path / "conventions" / "capability-routing.md").write_text(
+        "## Standing User Grants\n\n| ID | Scope | Quote |\n|---|---|---|\n"
+        "| grant-001 | Run `a | b` or c \\| d freely. | \"their words\" |\n"
+        "| grant-002 | Plain scope. | \"q | r\" |\n", encoding="utf-8")
+    rows = {k: v.strip() for k, v in grant_use.grant_rows(tmp_path).items()}
+    assert rows == {"grant-001": "Run `a | b` or c | d freely.", "grant-002": "Plain scope."}
+
+
 def test_unreadable_table_yields_null_not_false(tmp_path):
     row = grant_use.record("grant-014", "did a thing", "somewhere", world_dir=tmp_path)
     assert row["grant_resolved"] is None, "no table is no verdict, never 'dangling'"
@@ -409,3 +420,12 @@ def test_the_skill_records_only_after_the_merge_and_not_at_intent():
 def test_ledger_is_registered_for_cross_box_merge():
     import coordination_merge
     assert coordination_merge._HANDLERS.get("grant-use.jsonl") is coordination_merge.merge_append_only_jsonl
+
+
+def test_grant_rows_returns_whole_scope_cells_and_heads_read_through_it(world, tmp_path):
+    # felt-sense-ownership.py --grants matches against the unclipped cell (item 374).
+    rows = grant_use.grant_rows(world)
+    assert set(rows) == {"grant-001", "grant-014"}
+    assert rows["grant-014"].strip() == "**Merge approval.** Agent may merge a ready change."
+    assert grant_use.grant_heads(world)["grant-014"] == "Merge approval. Agent may merge a ready change."
+    assert grant_use.grant_rows(tmp_path / "absent") is None

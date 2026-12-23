@@ -248,6 +248,8 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = SCRIPT_DIR.parent.parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
+import body_manners  # noqa: E402  (body_present: is this a Mind with a body, )
+
 _METER = "aspirations-precheck-budget-meter.sh"
 # Total wall budget for the lane phase. iteration-open kills a stage at 180 s; this
 # leaves room for the meter calls and the report under that cap.
@@ -261,6 +263,10 @@ _MIN_START_S = 3
 # runs just before dropped over budget (): they lead this run, and a streak of
 # drops is counted over these rows, so it reads at most this many runs back.
 _ROTATION_ROWS = 24
+# How long a whole run holds back the next one in a Mind with a body (). Its loop entry
+# runs again after every compaction: 13 and 15 full entry checks in two runs of about 50 minutes
+# (measured 2026-12-22), a quarter and a third of the run, most of it this tier.
+_BODY_EVERY_MIN = 30
 # A row with this many lanes blind at once is a box-wide stall, so a kill window in it says
 # nothing about the lane: `_lane_needs` does not read it ().
 _BOX_STALL_BLIND = 3
@@ -408,9 +414,11 @@ LANES = (
     # The cadence battery owns its own seven-ritual registry and its own stateful
     # consecutive-FIRE counters, so it is ONE lane here that accounts for the seven
     # tier-table rows. It deliberately does not read the meter (its checks are cheap;
-    # the meter gates the expensive SKILL invocation at dispatch time).
+    # the meter gates the expensive SKILL invocation at dispatch time). --no-count is
+    # the lane's dry_args (): a report-only pass must not advance the
+    # consecutive-FIRE counters, so it is appended OUTSIDE --apply only.
     _lane("cadence-battery", "0.5e", "precheck-cadence-battery.sh", "--json", group="A",
-          meter=False,
+          meter=False, dry_args=("--no-count",),
           covers=("fresh-eyes-cadence", "fresh-eyes-program-cadence",
                   "fresh-eyes-tree-cadence", "strategic-scan-cadence",
                   "felt-sense-cadence", "curriculum-cadence", "evolution-cadence")),
@@ -425,16 +433,20 @@ LANES = (
     _lane("blocked-signal-resolution-check", "0.5b.12",
           "blocked-signal-resolution-check.sh", "--post-routing", "--output", "json",
           est_s=5),
-    _lane("reclaim-defer-audit", "0.5b.13", "audit-deferred-defers.sh", "--output", "json"),
+    # --post-routing (item 329): the shared breadcrumb + cooldown of 0.5b.12 for each
+    # hit another agent owns. A board post, so only under --apply, like --post-board.
+    _lane("reclaim-defer-audit", "0.5b.13", "audit-deferred-defers.sh", "--output", "json",
+          apply_args=("--post-routing",)),
     _lane("reclaim-user-participant-audit", "0.5b.14", "audit-user-to-agent.sh",
           "--output", "json"),
     _lane("human-blocked-defer-join", "0.5b.15", "human-blocked-defer-join.sh",
-          "--output", "json"),
+          "--output", "json", apply_args=("--post-routing",)),
     _lane("dependency-cycle-check", "0.5b.16", "dependency-cycle-check.sh",
-          "--output", "json"),
+          "--output", "json", apply_args=("--post-routing",)),
     _lane("hypothesis-terminal-goal-check", "0.5b.17", "hypothesis-terminal-goal-check.sh",
-          "--output", "json"),
-    _lane("locus-sweep", "0.5b.18", "locus-sweep.sh", "--output", "json"),
+          "--output", "json", apply_args=("--post-routing",)),
+    _lane("locus-sweep", "0.5b.18", "locus-sweep.sh", "--output", "json",
+          apply_args=("--post-routing",)),
     _lane("self-blocked-defer-sweep", "0.5b.19", "self-blocked-defer-sweep.py", "--json"),
     _lane("phantom-goal-audit", "0.5b.20", "phantom-goal-audit.py", "audit"),
     _lane("hardcoded-scope-audit", "0.5b.21", "hardcoded-scope-audit.py", "--json"),
@@ -443,7 +455,7 @@ LANES = (
     # --apply releases only rows the lane marks RELEASABLE, each re-read first
     # (claim take-back change 2: a dead holder's claim comes back from ANY agent).
     _lane("abandoned-claim-check", "0.5b.23", "abandoned-claim-check.sh",
-          apply_args=("--apply",)),
+          apply_args=("--apply", "--post-routing")),
     _lane("detector-audit-resolution-sweep", "0.5b.24",
           "detector-audit-resolution-sweep.sh", "--output", "json", group="A",
           apply_args=("--apply",),
@@ -517,6 +529,8 @@ LANES = (
           timeout=60, est_s=2, apply_only=True),
     _lane("domain-leak-hostname-ratchet", "0.5k.23", "domain-leak-hostname-ratchet.sh",
           timeout=240, est_s=12, apply_only=True),
+    _lane("override-text-goal-id-check", "0.5k.24", "override-text-goal-id-check.py", "--json",
+          est_s=4),
 )
 
 # Per-lane finding specs, kept apart from the invocation registry so adding a spec is a
@@ -547,7 +561,11 @@ _FINDS: dict = {
                   "naive_would_unblock", "pq_unreadable_agents", "archive_read_failed"),
         "true": ("archive_degraded", "routing_cooldown_degraded"),
         "false": ("pq_corpus_complete",)},
-    "check-stderr-json-merge": {"lists": ("flagged",)},
+    # rc=1 means "flagged sites found" (the script returns 1 if flagged else 0), so a
+    # real positive must read as a FINDING, not BLIND: without an rcs entry the spec's
+    # clean set is just (0,), _judge reports "unexpected rc=1", the lane's streak ends
+    # and the kill window drops it ().
+    "check-stderr-json-merge": {"lists": ("flagged",), "rcs": (1,)},
     # blockers_*: the expired credentials-required blocker_ref population ().
     # blockers_unprobeable is left out on purpose: a ref naming no probeable key keeps today's
     # clock behaviour, and counting it would put a standing, unactionable find in every sweep.
@@ -575,14 +593,20 @@ _FINDS: dict = {
                   "pipeline_read_failed", "goal_read_failed"),
         "true": ("degraded",)},
     "locus-sweep": {"census": True},
+    # rc=1 = a filer's fixed override text names a goal id (guard-7472).
+    "override-text-goal-id-check": {
+        "lists": ("findings", "roots_skipped"), "zero": ("sites",), "rcs": (1,),
+        "project": ("verdict", "sites", "findings", "roots_skipped")},
     "parent-supersession-sweep": {"lists": ("candidates",)},
     "phantom-goal-audit": {"counts": ("live_phantoms",), "lists": ("flags", "phantoms"),
                            "false": ("schema_verified",)},
     "reason-less-blocked-check": {"counts": ("reason_less_count",),
                                   "lists": ("reason_less", "uncovered_ids")},
     # category c is "the actionable finding" in the lane's own words; unknown is a lane
-    # that could not classify a defer.
-    "reclaim-defer-audit": {"counts": ("by_category.c", "by_category.unknown")},
+    # that could not classify a defer. A stale-structured defer is category b, so it
+    # counts by its own key: before it, lane B's body loaded for one only beside a c row.
+    "reclaim-defer-audit": {"counts": ("by_category.c", "by_category.unknown",
+                                       "stale_structured_count")},
     # `actionable` / `candidates` are the lanes' own "work waiting" counters; the rest of
     # each lane dict is bookkeeping that is non-empty every iteration.
     "reclaim-user-participant-audit": {
@@ -685,8 +709,9 @@ def _text_view(keep=(), strip=()):
 
 def _reclaim_defer_view(payload):
     """reclaim-defer-audit lists every deferred goal beside its category counts, and its finding
-    reads only category c and unknown (`_FINDS`). The a and b population moves whenever a goal is
-    deferred or resumed, so it stays out; any other category, and a record with none, stays in."""
+    reads only category c, unknown and `stale_structured_count` (`_FINDS`). The a and b population
+    moves whenever a goal is deferred or resumed, so it stays out; any other category, a record with
+    none, and the top-level stale count stay in."""
     if not isinstance(payload, dict) or not isinstance(payload.get("records"), list):
         return payload
     by = payload.get("by_category")
@@ -1243,6 +1268,23 @@ def _recent_battery_ends(drop_log, limit):
     return list(reversed(newest))
 
 
+def _minutes_since_whole_run(rows, mode, host):
+    """Minutes since this box last ran the whole tier in `mode`, or None when `rows` (as
+    `_recent_battery_ends` returns them) hold no such run.
+
+    Whole: every registered lane is accounted for in the row, so an `--only` run does not
+    count. A blind or dropped lane is accounted for; a dropped one leads the next run."""
+    names = {l["name"] for l in LANES}
+    for row in rows:
+        seen = set(row.get("executed") or [])
+        for key in ("dropped", "blind", "held"):
+            seen.update(d.get("name") for d in row.get(key) or [] if isinstance(d, dict))
+        if (row.get("mode") == mode and row.get("host") == host and names <= seen
+                and isinstance(row.get("ts"), (int, float))):
+            return (time.time() * 1000 - row["ts"]) / 60000
+    return None
+
+
 def _drop_streaks(rows):
     """Per lane, in how many runs in a row (newest first, `rows` as `_recent_battery_ends`
     returns them) it was dropped over budget (g-115-13278).
@@ -1503,6 +1545,16 @@ def run(as_json=False, apply=False, runner=None, only=None, skip=None, budget_s=
     # The earlier runs' end rows are read BEFORE the clock starts, so the read is not
     # charged to the lane budget: they are the signature diff's base AND the rotation's input.
     recent = _recent_battery_ends(_drop_log_path(env), _ROTATION_ROWS)
+    if not only and not skip and body_manners.body_present():
+        ago = _minutes_since_whole_run(recent, report["mode"], report["host"])
+        if ago is not None and 0 <= ago < _BODY_EVERY_MIN:
+            # No end row is written, so a skip does not push the next run back.
+            report["skipped"] = (f"it last ran {ago:.0f} min ago, and in a Mind with a body it runs "
+                                 f"at most every {_BODY_EVERY_MIN} min. Nothing ran; this is NOT a "
+                                 "clean report.")
+            report["completeness"], report["status"] = "partial", "clean"
+            _emit(report, as_json)
+            return 0
     streaks = _drop_streaks(recent)
     needs = _lane_needs(recent, report["mode"], report["host"], budget)
     t_start = clock()

@@ -622,7 +622,7 @@ NOT_A_CLOSE = {
     # The recorded 2026-11-08T09:58:16Z false fire: the quoted alternation ends in a
     # bare OUTCOME= fragment that the old env-assignment regex read as `OUTCOME=" `.
     "recorded-grep-alternation-ending-in-OUTCOME=": (
-        r'cd /opt/ayoai-mind && grep -n "ITERATION COMPLETE\|Skill(\|imperative'
+        r'cd /opt/acme-mind && grep -n "ITERATION COMPLETE\|Skill(\|imperative'
         r'\|NEXT ACTION\|OUTCOME=" core/scripts/recurring-close.sh | head -40 | cut -c1-240'
     ),
     "one-pattern-grep-with-a-bar-in-the-pattern": (
@@ -671,7 +671,7 @@ REAL_CLOSE = {
     "env-value-quotes-joined-by-an-escaped-quote": (
         "NOTE='it'\\''s' bash core/scripts/iteration-close.sh --phase productivity-check"
     ),
-    "and-chained": "cd /opt/ayoai-mind && bash core/scripts/recurring-close.sh g-001-02 deep",
+    "and-chained": "cd /opt/acme-mind && bash core/scripts/recurring-close.sh g-001-02 deep",
     "after-a-quoted-semicolon": (
         'echo "a; b"; bash core/scripts/recurring-close.sh g-001-02 routine'
     ),

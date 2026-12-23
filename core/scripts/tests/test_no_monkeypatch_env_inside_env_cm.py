@@ -107,8 +107,10 @@ def inversions(tree, managers):
 
 
 def test_no_monkeypatch_env_write_inside_an_env_writing_manager():
+    # Another suite's scratch repo (tests/_tmp_*, gitignored) can vanish mid-walk.
     sources = {p: p.read_text(encoding="utf-8")
-               for root in TEST_ROOTS for p in sorted((REPO / root).rglob("*.py"))}
+               for root in TEST_ROOTS for p in sorted((REPO / root).rglob("*.py"))
+               if "/_tmp_" not in p.relative_to(REPO).as_posix()}
     # Only a file that writes the env can define a manager, and only a test file that
     # calls setenv or delenv can hold an inversion, so parse just those.
     managers = env_writing_managers(

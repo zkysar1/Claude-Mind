@@ -33,7 +33,7 @@ SECOND DAMAGE CLASS — DOUBLE (gap-061, g-115-5936, 2026-08-22):
 Everything above is SET algebra, which is structurally blind to a resolution
 that keeps BOTH sides: duplicating a line leaves every line in exactly the set
 it was already in, so the drop predicates see a clean merge. Only the COUNT
-moves — hence `_blob_line_counts` alongside `_blob_lines`. The predicate is
+moves — hence `_blob_line_counts` and not a plain line set. The predicate is
 deliberately strict (MORE copies than ANY input held), so no input justifies
 the multiplicity and there is no "a branch meant it" reading; that keeps the
 recurring evil-merge audit (g-115-2473) from getting noisier, which matters
@@ -95,31 +95,50 @@ def _git(repo: Path, *args: str) -> str:
     return res.stdout
 
 
-def _blob_lines(repo: Path, rev: str, path: str) -> set[str]:
-    """Line SET of path at rev; empty set when absent. Whitespace-stripped so
-    indentation-only conflicts don't mask a dropped payload line."""
-    try:
-        out = _git(repo, "show", f"{rev}:{path}")
-    except subprocess.CalledProcessError:
-        return set()
-    return {ln.strip() for ln in out.splitlines() if ln.strip()}
+class _BlobReader:
+    """One `git cat-file --batch` kept open for a whole scan's blob reads.
+
+    A `git show` per read cost about 450 process spawns a merge (8 per changed
+    file) and put the 3-day timer scan over its 600 s limit (g-378-19014).
+    read() returns None when rev:path is not a blob."""
+
+    def __init__(self, repo: Path):
+        self._proc = subprocess.Popen(["git", "cat-file", "--batch"],
+                                      cwd=str(repo), stdin=subprocess.PIPE,
+                                      stdout=subprocess.PIPE)
+
+    def read(self, rev: str, path: str) -> str | None:
+        self._proc.stdin.write(f"{rev}:{path}\n".encode("utf-8"))
+        self._proc.stdin.flush()
+        head = self._proc.stdout.readline().rstrip(b"\n")
+        if head.endswith((b" missing", b" ambiguous")):
+            return None
+        _sha, kind, size = head.split()
+        body = self._proc.stdout.read(int(size) + 1)[:int(size)]
+        if kind != b"blob":
+            return None
+        return body.decode("utf-8", errors="replace")
+
+    def __enter__(self) -> "_BlobReader":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self._proc.stdin.close()
+        self._proc.wait()
 
 
-def _blob_line_counts(repo: Path, rev: str, path: str) -> Counter:
-    """Line MULTISET of path at rev; empty Counter when absent.
+def _blob_line_counts(blobs: _BlobReader, rev: str, path: str) -> Counter:
+    """Line MULTISET of path at rev; empty Counter when absent. Lines are
+    whitespace-stripped, blanks dropped, so indentation-only conflicts don't
+    mask a dropped payload line.
 
-    Same normalization as _blob_lines (strip, drop blanks) so the two agree
-    line-for-line. The multiplicity is the whole point: _blob_lines returns a
-    SET, and a set cannot see the DOUBLE shape (gap-061) at all — a conflict
-    resolution that keeps BOTH sides leaves every line present in exactly the
-    same set it was already in, so set algebra reports a clean merge. Only the
-    COUNT moves. Kept as a separate helper rather than converting _blob_lines,
-    because every existing drop-class predicate is set algebra and would be
-    silently re-typed by a swap.
+    The drop predicates use this Counter's KEY SET. The multiplicity is what
+    the DOUBLE shape (gap-061) needs: a conflict resolution that keeps BOTH
+    sides leaves every line present in exactly the same set it was already in,
+    so set algebra reports a clean merge and only the COUNT moves.
     """
-    try:
-        out = _git(repo, "show", f"{rev}:{path}")
-    except subprocess.CalledProcessError:
+    out = blobs.read(rev, path)
+    if out is None:
         return Counter()
     return Counter(ln.strip() for ln in out.splitlines() if ln.strip())
 
@@ -152,7 +171,7 @@ def _token_hits(line: str) -> list[str]:
     return hits
 
 
-def inspect_merge(repo: Path, merge_sha: str,
+def inspect_merge(repo: Path, merge_sha: str, blobs: _BlobReader,
                   prefixes: tuple[str, ...] = FRAMEWORK_PREFIXES) -> dict:
     """Analyze one merge commit; returns {sha, parents, flags: [...]}.
     Octopus merges (>2 parents) are reported skipped — rare, and the
@@ -170,10 +189,11 @@ def inspect_merge(repo: Path, merge_sha: str,
         return rec
     for path in sorted(_changed_framework_files(repo, merge_sha, p1, p2,
                                                 base, prefixes)):
-        l_m = _blob_lines(repo, merge_sha, path)
-        l_p1 = _blob_lines(repo, p1, path)
-        l_p2 = _blob_lines(repo, p2, path)
-        l_b = _blob_lines(repo, base, path)
+        c_m = _blob_line_counts(blobs, merge_sha, path)
+        c_p1 = _blob_line_counts(blobs, p1, path)
+        c_p2 = _blob_line_counts(blobs, p2, path)
+        c_b = _blob_line_counts(blobs, base, path)
+        l_m, l_p1, l_p2, l_b = set(c_m), set(c_p1), set(c_p2), set(c_b)
         dropped = []
         for ln in (l_p1 | l_p2) - l_m:
             if ln in l_p1 and ln in l_p2:
@@ -201,10 +221,6 @@ def inspect_merge(repo: Path, merge_sha: str,
         # justifies the multiplicity and there is no "a branch meant it"
         # reading. Encounter 2 () is exactly this shape: one
         # conflict hunk in LlmAPIService.java kept both sides, tests green.
-        c_m = _blob_line_counts(repo, merge_sha, path)
-        c_p1 = _blob_line_counts(repo, p1, path)
-        c_p2 = _blob_line_counts(repo, p2, path)
-        c_b = _blob_line_counts(repo, base, path)
         duplicated = []
         for ln, n_m in c_m.items():
             ceiling = max(c_p1[ln], c_p2[ln], c_b[ln])
@@ -228,7 +244,8 @@ def scan(repo: Path, rev_args: list[str],
          prefixes: tuple[str, ...] = FRAMEWORK_PREFIXES) -> dict:
     shas = [s for s in _git(repo, "log", "--merges", "--format=%H",
                             *rev_args).splitlines() if s.strip()]
-    results = [inspect_merge(repo, s, prefixes) for s in shas]
+    with _BlobReader(repo) as blobs:
+        results = [inspect_merge(repo, s, blobs, prefixes) for s in shas]
     flagged = [r for r in results if r["flags"]]
     skipped = [r for r in results if r["skipped"]]
     return {

@@ -2079,8 +2079,7 @@ class MirrorWedgeProbe(Probe):
                 "MirrorWedgeProbe owns exact box-scoped dedup via "
                 "open_goal_exists(origin_signal); the goal-dup-gate keyword "
                 "check false-positives on generic owncloud/mirror tokens during "
-                "incident-heavy windows, silently defeating the wedge auto-file "
-                "(g-115-2803).")
+                "incident-heavy windows, silently defeating the wedge auto-file.")
             proc = subprocess.run(
                 [_bash, "core/scripts/aspirations-add-goal.sh", ESCALATION_ASP,
                  "--source", ESCALATION_SOURCE,
@@ -2217,6 +2216,268 @@ def mh_threshold() -> int:
         return mirror_health.DEFAULT_THRESHOLD
     except Exception:  # noqa: BLE001
         return 3
+
+
+class PointerLossProbe(Probe):
+    """Daemon.log pointer-loss visibility (): counts the
+    pointers-republished / pointers-write-failed events lifecycle.PointerWatch
+    writes to mind_api/state/daemon.log in a trailing window, and files a deduped
+    Investigate goal when the count is nonzero.
+
+    WHY IT EXISTS. Once a daemon carries PointerWatch (>= 2.12.129) a lost
+    pointer file heals in about 20 s and nothing else records that it happened —
+    the four pointer losses of 2026-11-29..12-02 were found only by sessions
+    reading the log. This probe makes the condition visible: a report-only count
+    (goal verification outcome 1) plus an Investigate goal so the cause is
+    chased, not just healed (outcome 2).
+
+    VERSION FLOOR. A daemon that predates PointerWatch CANNOT write these
+    events, so a quiet log from an old daemon is not health: the scan reports
+    "unable-to-write" and this probe announces it WITHOUT filing and WITHOUT
+    claiming a clean reading (outcome 2, second clause). Same posture as
+    LockStaleBreakProbe's blind state: absence of signal is not health
+    (guard-980 class).
+
+    EPISODE SEMANTICS (state-deduped, mirrors MirrorWedgeProbe): a count > 0
+    files ONE box-scoped Investigate goal, deduped by origin_signal via
+    open_goal_exists. When the window empties, the filed goal is retired as
+    `skipped` (the condition resolved on its own; the investigation did not
+    happen — calling that completion would buy a completion-rate point with a
+    false claim). Heavy logic lives in pointer_loss.py, lazy-imported inside
+    check() so a syntax error there can never crash the tick (FreshnessProbe
+    convention).
+    """
+
+    name = "pointer-loss"
+
+    def __init__(self, ctx: WatchdogContext) -> None:
+        super().__init__(ctx)
+        self.fired = False          # a pointer-loss episode has been filed/deduped
+        self.unable_announced = False  # the unable-to-write state has been announced once
+
+    def _log_path(self) -> Path:
+        rt = os.environ.get("RUNTIME_DIR")
+        base = Path(rt) if rt else self.ctx.project_root_path / "mind_api" / "state"
+        return base / "daemon.log"
+
+    def _origin_signal(self) -> str:
+        """Dedup key for this probe's escalation goal — BOX-scoped, one builder
+        for the file and close paths (guard-3419: the take and the release of a
+        single lease must not disagree)."""
+        return (f"investigate:pointer-loss-"
+                f"{self.ctx.agent_name}-on-{_box_id()}")
+
+    def check(self) -> list[Event]:
+        try:
+            import pointer_loss  # type: ignore
+        except Exception as e:  # noqa: BLE001 — import failure must not kill the tick
+            sys.stderr.write(
+                f"agent-watchdog: pointer-loss probe import failed: "
+                f"{type(e).__name__}: {e}\n"
+            )
+            return []
+        try:
+            result = pointer_loss.scan(self._log_path())
+        except Exception as e:  # noqa: BLE001 — a scan error must not kill the tick
+            sys.stderr.write(f"[pointer-loss] scan error (skipped): {e}\n")
+            return []
+        events: list[Event] = []
+        v = result.get("verdict")
+        if v == pointer_loss.VERDICT_POINTER_LOSS:
+            count = result.get("count", 0)
+            goal = self._file_pointer_loss_goal(result)
+            if goal.get("filed") or goal.get("dedup"):
+                self.fired = True
+            events.append(Event(
+                probe=self.name, event="pointer_loss", severity="info",
+                payload={"count": count,
+                         "events": [{k: ev.get(k) for k in ("ts", "event", "version")}
+                                    for ev in result.get("events", [])][:10],
+                         "goal": goal},
+                summary=(f"pointer-loss: {count} pointer event(s) in the last "
+                         f"{pointer_loss.WINDOW_SECONDS // 3600} h of daemon.log "
+                         f"({goal.get('goal_id') or goal.get('error')})"),
+            ))
+        elif v == pointer_loss.VERDICT_CLEAN:
+            if self.fired:
+                closed = self._close_pointer_loss_goal()
+                events.append(Event(
+                    probe=self.name, event="pointer_loss_cleared", severity="info",
+                    payload={"closed": closed},
+                    summary=("pointer-loss window empty — daemon.log quiet again"
+                             + (f" ({closed.get('detail')})" if closed.get("detail") else "")),
+                ))
+            self.fired = False
+        elif v == pointer_loss.VERDICT_UNABLE_TO_WRITE:
+            if not self.unable_announced:
+                self.unable_announced = True
+                events.append(Event(
+                    probe=self.name, event="pointer_loss_unable", severity="info",
+                    payload={"latest_version": result.get("latest_version")},
+                    summary=(f"pointer-loss: daemon.log carries no PointerWatch-era "
+                             f"version (latest {result.get('latest_version')!r}) — "
+                             f"unable to read pointer health; no goal filed"),
+                ))
+        # VERDICT_NO_LOG: nothing to read yet — no event, no state change.
+        else:
+            self.unable_announced = False
+        return events
+
+    def _file_pointer_loss_goal(self, result: dict) -> dict:
+        """File one deduped Investigate goal. Fail-open ({filed: False, error}).
+        Mirrors LockStaleBreakProbe._file_storm_goal (box pin, intended_agent,
+        work_surface, --override-duplication with the probe's own dedup reason).
+        """
+        origin_signal = self._origin_signal()
+        box = _box_id()
+        try:
+            from _paths import WORLD_DIR
+            import importlib
+            pf = importlib.import_module("pointer_freshness")
+            if pf.open_goal_exists(origin_signal, WORLD_DIR, self.ctx.agent_dir):
+                return {"filed": False, "dedup": True, "goal_id": None,
+                        "error": "open goal exists (dedup)"}
+            import pointer_loss
+            events = result.get("events", [])
+            listing = "; ".join(
+                f"{ev.get('event', '?')}@{ev.get('ts', '?')}"
+                f"{'' if not ev.get('damaged') else ' damaged=' + ','.join(ev.get('damaged', []))}"
+                for ev in events[:8])
+            body = {
+                "title": (f"Investigate: daemon pointer-loss events on "
+                          f"{self.ctx.agent_name}'s box [{box}] — pointers went "
+                          f"missing/wrong and were republished"),
+                "priority": "MEDIUM",
+                "participants": ["agent"],
+                "description": (
+                    f"The watchdog pointer-loss probe on {self.ctx.agent_name}'s box "
+                    f"[{box}] counted {result.get('count')} pointer event(s) in the "
+                    f"last {pointer_loss.WINDOW_SECONDS // 3600} h of "
+                    f"mind_api/state/daemon.log ({listing}). PointerWatch "
+                    f"(lifecycle.py) republishes daemon.pid/port/parent.pid/host "
+                    f"when they go missing or wrong; the events mean the pointers "
+                    f"were lost and the daemon healed them within ~20 s, so the "
+                    f"underlying cause (a stale pointer, a restart race, a "
+                    f"filesystem hiccup) is uninvestigated. ON BOX {box}: (1) read "
+                    f"the event lines (grep -a -E 'pointers-(republished|write-failed)' "
+                    f"mind_api/state/daemon.log); (2) check whether the damaged "
+                    f"pointers name files that should not have gone missing "
+                    f"(daemon.pid deleted by a cleanup? port file rewritten?); "
+                    f"(3) correlate with spawn.log and the daemon's uptime at the "
+                    f"event; (4) where events are 'pointers-write-failed', the "
+                    f"daemon could NOT repair — that is the urgent variant. "
+                    f"Auto-filed by agent-watchdog PointerLossProbe (g-115-16989); "
+                    f"the probe retires this goal as skipped when the window "
+                    f"empties."
+                ),
+                "category": "framework-infrastructure",
+                "origin_signal": origin_signal,
+                "intended_agent": self.ctx.agent_name,
+            }
+            surface = _lane_pin_box_local_surface(self.ctx.agent_name, WORLD_DIR)
+            if surface:
+                body["work_surface"] = surface
+            if box != "unknown":
+                body["verification"] = {"preconditions": [
+                    {"id": f"pc-host-{box}", "type": "host_is", "host": box,
+                     "box_local": True}]}
+            from _runtime_bash import BASH as _bash
+            _override_reason = (
+                "PointerLossProbe owns exact box-scoped dedup via "
+                "open_goal_exists(origin_signal); the goal-dup-gate keyword check "
+                "false-positives on generic daemon/pointer tokens already in the "
+                "queue and would silently defeat the auto-file.")
+            proc = subprocess.run(
+                [_bash, "core/scripts/aspirations-add-goal.sh", ESCALATION_ASP,
+                 "--source", ESCALATION_SOURCE,
+                 "--override-duplication", _override_reason],
+                input=json.dumps(body, ensure_ascii=True),
+                capture_output=True, text=True,
+                cwd=str(self.ctx.project_root_path), timeout=60,
+            )
+            if proc.returncode != 0:
+                return {"filed": False, "goal_id": None,
+                        "error": (proc.stderr or proc.stdout or "non-zero exit").strip()[:200]}
+            try:
+                goal_id = json.loads(proc.stdout).get("id")
+            except (json.JSONDecodeError, AttributeError):
+                goal_id = None
+            return {"filed": True, "goal_id": goal_id, "error": None}
+        except Exception as e:  # noqa: BLE001 — filing failure must not kill the event
+            return {"filed": False, "goal_id": None, "error": f"{type(e).__name__}: {e}"}
+
+    def _close_pointer_loss_goal(self) -> dict:
+        """Retire the goal THIS probe filed, once the window empties. Mirrors
+        MirrorWedgeProbe._close_wedge_goal: origin_signal equality + is_retirable
+        guard, status `skipped` with an observation-worded note, fail-open."""
+        origin_signal = self._origin_signal()
+        try:
+            from _paths import WORLD_DIR
+            import importlib
+            pf = importlib.import_module("pointer_freshness")
+            open_goals = pf.open_goal_records(origin_signal, WORLD_DIR, self.ctx.agent_dir)
+            if not open_goals:
+                return {"attempted": False, "detail": None}
+            closed, held = [], []
+            from _runtime_bash import BASH as _bash
+            for g in open_goals:
+                gid = g.get("id")
+                if not gid:
+                    continue
+                if not pf.is_retirable(g):
+                    held.append(f"{gid}:{g.get('status')}"
+                                f"{'/claimed' if g.get('claimed_by') else ''}")
+                    continue
+                note = (f"agent-watchdog PointerLossProbe observed a clean pointer-loss "
+                        f"window on {self.ctx.agent_name}'s box (no pointer events in "
+                        f"the trailing {pointer_loss_window_hours()} h), so the "
+                        f"condition this goal was filed for is gone. No investigation "
+                        f"was performed — the window emptied on its own. The probe is "
+                        f"retiring this goal as `skipped`; if the status still reads "
+                        f"open, that write did not land and the goal is safe to close "
+                        f"by hand.")
+                ok = True
+                for field, value in (("outcome_note", note), ("status", "skipped")):
+                    proc = subprocess.run(
+                        [_bash, "core/scripts/aspirations-update-goal.sh", gid,
+                         field, value, "--source", g.get("_source", "world")],
+                        capture_output=True, text=True,
+                        cwd=str(self.ctx.project_root_path), timeout=60,
+                    )
+                    if proc.returncode != 0:
+                        held.append(f"{gid}:close-failed")
+                        ok = False
+                        break
+                if ok:
+                    closed.append(gid)
+            parts = []
+            if closed:
+                parts.append("closed " + ",".join(closed))
+            if held:
+                parts.append("held " + ",".join(held))
+            return {"attempted": True, "closed": closed, "held": held,
+                    "detail": "; ".join(parts) or None}
+        except Exception as e:  # noqa: BLE001 — a close failure must not kill the tick
+            return {"attempted": True, "closed": [], "held": [],
+                    "detail": f"error: {type(e).__name__}: {e}"}
+
+    def to_dict(self) -> dict:
+        return {"fired": self.fired, "unable_announced": self.unable_announced}
+
+    def from_dict(self, state: dict) -> None:
+        if isinstance(state, dict):
+            self.fired = bool(state.get("fired"))
+            self.unable_announced = bool(state.get("unable_announced"))
+
+
+def pointer_loss_window_hours() -> int:
+    """Window hours for goal text — import-guarded so a pointer_loss import
+    error degrades to the documented default rather than crashing."""
+    try:
+        import pointer_loss
+        return pointer_loss.WINDOW_SECONDS // 3600
+    except Exception:  # noqa: BLE001
+        return 24
 
 
 class LockStaleBreakProbe(Probe):
@@ -2589,7 +2850,7 @@ class LockStaleBreakProbe(Probe):
                 "LockStaleBreakProbe owns exact box-scoped dedup via "
                 "open_goal_exists(origin_signal); the goal-dup-gate keyword check "
                 "false-positives on generic own-cloud/lock tokens already in the "
-                "queue and would silently defeat the storm auto-file (g-115-11695).")
+                "queue and would silently defeat the storm auto-file.")
             proc = subprocess.run(
                 [_bash, "core/scripts/aspirations-add-goal.sh", ESCALATION_ASP,
                  "--source", ESCALATION_SOURCE,
@@ -3815,8 +4076,21 @@ class GitDriftProbe(Probe):
         patch-equivalent upstream either (rb-11701). None = unreadable, and the
         caller falls back to the raw count, the direction that keeps the alarm
         audible."""
+        return self._work_commits(root, f"{base}..HEAD")
+
+    def _work_commits(self, root: Path, rng: str) -> Optional[int]:
+        """Work commits in `rng`: non-merge, and not iteration-push's own
+        pre-merge self-heal commits (g-115-13951; the class docstring has the
+        measurement). The ONE count both thresholded axes use — ahead (g-115-13951)
+        and carrier depth (g-378-18314, which measured raw 96 against a work depth
+        of 1 on one live carrier). `git cherry` is no substitute: a self-heal commit
+        has no patch-equivalent upstream either (rb-11701). None = unreadable, and
+        the caller falls back to the raw count, the direction that keeps the alarm
+        audible. `rng` is the FULL rev-list range (`origin/main..HEAD` for the ahead
+        axis, `origin/main..<carrier ref>` for the carrier axis); the ahead axis
+        builds it from its base."""
         rc, cnt, _ = _git(root, "rev-list", "--count", "--no-merges", "--invert-grep",
-                          "--grep", _SELF_HEAL_SUBJECT_GREP, f"{base}..HEAD")
+                          "--grep", _SELF_HEAL_SUBJECT_GREP, rng)
         return int(cnt) if rc == 0 and cnt.isdigit() else None
 
     def _carrier_depths(self, root: Path) -> dict:
@@ -3847,10 +4121,22 @@ class GitDriftProbe(Probe):
             rc2, cnt, _ = _git(root, "rev-list", "--count", f"origin/main..{refname}")
             if rc2 != 0 or not cnt.isdigit():
                 continue
+            # : the axis thresholds WORK commits, not raw ones. A live
+            # carrier read raw 96 against a work depth of 1 (measured 2026-12-11;
+            # churn share 84-99%), so the raw count fired false drift alarms while
+            # moving no work. The raw count stays a reported field (unconsumed_raw)
+            # so nothing becomes invisible; an unreadable work count falls back to
+            # the raw count, the direction that keeps the alarm audible.
+            raw = int(cnt)
+            work = self._work_commits(root, f"origin/main..{refname}")
             refs.append({"ref": refname, "sid": sid, "agent": parts[-2],
-                         "unconsumed": int(cnt)})
+                         "unconsumed": raw if work is None else work,
+                         "unconsumed_raw": raw,
+                         "unconsumed_work": work})
         return {"skipped": False, "reason": None, "refs": refs,
-                "max_unconsumed": max((r["unconsumed"] for r in refs), default=0)}
+                "max_unconsumed": max((r["unconsumed"] for r in refs), default=0),
+                "max_unconsumed_raw": max((r["unconsumed_raw"] for r in refs),
+                                          default=0)}
 
     # ---- probe -----------------------------------------------------------
 
@@ -3943,10 +4229,19 @@ class GitDriftProbe(Probe):
         # with it. None (no such mount) adds nothing, so other boxes are unchanged.
         if (host_drive_free_gib is not None
                 and host_drive_free_gib < cfg["disk_free_floor_gib"]):
+            # : the old text said the drive was "not reclaimable from
+            # inside WSL" flatly, and part of it IS:  measured on this
+            # host class that compact.exe over Windows files older than 7 days
+            # (reachable under /mnt/c) raised C: free from 10.6 to 18.7 GiB with
+            # nothing deleted (procedure rb-102141). What really needs the user's
+            # wsl --shutdown is only the slack inside the WSL disk file itself.
             breaches.append(
                 f"host-drive /mnt/c={host_drive_free_gib}GiB free "
                 f"(<{cfg['disk_free_floor_gib']}GiB); the Windows drive that bounds "
-                f"this box's WSL disk file, not reclaimable from inside WSL")
+                f"this box's WSL disk file. Windows files under /mnt/c ARE "
+                f"reclaimable from inside WSL (NTFS-compress files older than 7 "
+                f"days, rb-102141); only the slack inside the WSL disk file itself "
+                f"needs the user's wsl --shutdown")
             high = True
 
         # Every field a reader needs to act is in the payload, including the
@@ -4205,8 +4500,17 @@ class GitDriftProbe(Probe):
                     out.update({"goal_id": raised[0] if raised else None,
                                 "raised": raised, "raise_failed": failed})
                 return out
-            refs = "; ".join(f"{r['ref']} ({r['unconsumed']} unconsumed)"
-                             for r in payload.get("carrier_refs") or []) or "none live"
+            # : print BOTH counts per ref — the work count the axis
+            # thresholds and the raw count it reports — so a reader re-measuring
+            # from the filed goal sees the decomposition (raw = merges + self-heal
+            # + work) instead of hand-deriving it.
+            refs = "; ".join(
+                f"{r['ref']} ({r['unconsumed']} work"
+                + (f", {r['unconsumed_raw']} raw"
+                   if r.get("unconsumed_raw") is not None
+                   and r["unconsumed_raw"] != r["unconsumed"] else "")
+                + " unconsumed)"
+                for r in payload.get("carrier_refs") or []) or "none live"
             # : the remedy depends on WHO reads it. A worker Body never
             # publishes the shared branch (its loop runs `iteration-push --no-push`),
             # so "push the shared branch" handed it a step it must not take and the
@@ -4305,7 +4609,7 @@ class GitDriftProbe(Probe):
                 "GitDriftProbe owns exact box-scoped dedup via "
                 "open_goal_exists(origin_signal) plus a close path; the "
                 "goal-dup-gate's keyword check false-positives on the generic "
-                "git/drift/push tokens that every fleet-git goal shares (g-115-6128).")
+                "git/drift/push tokens that every fleet-git goal shares.")
             proc = subprocess.run(
                 [_bash, "core/scripts/aspirations-add-goal.sh", ESCALATION_ASP,
                  "--source", ESCALATION_SOURCE,
@@ -4452,7 +4756,13 @@ class GitDriftProbe(Probe):
                 depths = []
                 for refname in refs_by_sid.get(sid, []):
                     rc2, cnt, _ = _git(root, "rev-list", "--count", f"origin/main..{refname}")
-                    depths.append(int(cnt) if rc2 == 0 and cnt.isdigit() else None)
+                    raw = int(cnt) if rc2 == 0 and cnt.isdigit() else None
+                    # : the clear mark reads the SAME work count the
+                    # carrier axis thresholds; an unreadable work count falls back
+                    # to the raw reading, which keeps the lease (the audible
+                    # direction, same as the axis).
+                    work = self._work_commits(root, f"origin/main..{refname}")
+                    depths.append(raw if work is None else work)
                 if None in depths or (depths and max(depths) > clear_mark):
                     kept.append(f"{sid[:8]}="
                                 f"{'unreadable' if None in depths else max(depths)}")
@@ -5016,7 +5326,7 @@ class ReleaseTrainProbe(Probe):
                 "ReleaseTrainProbe owns exact fleet-wide dedup via its origin_signal "
                 "(one per stalled tag) plus a retire path; the goal-dup-gate's keyword "
                 "check false-positives on the release/tag/promotion tokens every "
-                "release-train goal shares (g-115-11017).")
+                "release-train goal shares.")
             proc = subprocess.run(
                 [_bash, "core/scripts/aspirations-add-goal.sh", ESCALATION_ASP,
                  "--source", ESCALATION_SOURCE,
@@ -6009,7 +6319,7 @@ class GitIndexLockProbe(Probe):
             from _runtime_bash import BASH as _bash
             reason = ("GitIndexLockProbe owns exact box-scoped dedup via "
                       "open_goal_exists(origin_signal); the keyword duplication check "
-                      "would match unrelated git/lock goals (g-115-16245).")
+                      "would match unrelated git/lock goals.")
             proc = subprocess.run(
                 [_bash, "core/scripts/aspirations-add-goal.sh", ESCALATION_ASP,
                  "--source", ESCALATION_SOURCE, "--override-duplication", reason],
@@ -6075,6 +6385,11 @@ WORKER_SAFE_PROBES = frozenset({
     # git-index-lock: the lock is in this box's checkout, and a worker box that
     # does not commit is where it sat unnoticed ().
     "git-index-lock",
+    # pointer-loss joins for the same reason as lock-stale-break: it reads the
+    # BOX-local daemon.log (where PointerWatch writes its repair events) and
+    # keeps a box-scoped goal lease, and a lost pointer is suffered by whichever
+    # Body holds the daemon on this box, reducer or not ().
+    "pointer-loss",
 })
 
 
@@ -6601,7 +6916,7 @@ class BodyHoldCapProbe(Probe):
                 "(holder-scoped origin_signal); the prose-overlap dup gate would "
                 "refuse this goal against the goal it is about, whose vocabulary it "
                 "shares, and an unattended filer has no reader to surface that "
-                "refusal (guard-1173, g-115-12671, g-353-254).")
+                "refusal (guard-1173).")
             proc = subprocess.run(
                 [_bash, "core/scripts/aspirations-add-goal.sh", ESCALATION_ASP,
                  "--source", ESCALATION_SOURCE,
@@ -6882,6 +7197,31 @@ class StoreOvercapProbe(Probe):
         filing that FAILED to the next poll, because the ratchet has already
         marked the store and will never surface it again (the g-115-2803
         lesson, as GitDriftProbe's `fired`).
+      - GATED on the sweep goal's own cadence (g-115-15114): a store over cap
+        between HEALTHY sweeps is the normal state of a store that bounds by
+        lines -- the sweep cuts it back every cycle -- so a filing there is a
+        cry-wolf, not an alarm. Measured (progress note 2026-12-15): g-115-1651
+        lands every ~16.5-17.3h, yet world/board/coordination-reads.jsonl grows
+        ~1000-2575 rows/day against a 5000-line bound, so it crosses 1.25x
+        mid-cycle and the probe filed HIGH g-378-18231 and HIGH g-378-18505 in
+        three days -- each costing a Body pass to investigate a store the next
+        sweep was already about to cut back. The gate keys on the sweep goal's
+        OWN record, not on this probe's state: it files only when the sweep goal
+        g-115-1651 is overdue past the recorded p50 of its recent
+        actual_elapsed_hours gaps (recurring-starvation-check._load_break_actuals
+        -- the same basis rule, max(declared interval, demonstrated p50), that
+        the starvation sweep uses so a chronically-late cadence is not read as
+        starved), or when the goal is `blocked` (visibly stalled), or when the
+        sweep cannot act on the store at all (a `refused-no-recovery-layer`
+        store, which no sweep cadence can fix). Unreadable / never-landed /
+        unreadable-cadence bases FAIL OPEN to filing, matching the probe's
+        existing posture that an unclassifiable store is filed, not assumed
+        local. The ratchet still marks a suppressed store, so when the sweep
+        later genuinely falls behind the store is already a repeat offender and
+        files on the first poll past the basis -- the alarm is delayed, never
+        lost. A suppressed filing emits an `info` event (never `critical`, which
+        would page) carrying the basis, so the log answers "was it suppressed
+        and why".
       - closed when no shared store is over cap, LEVEL-triggered and not gated
         on `unfiled` or any episode flag (guard-3437).
       - no board post: the board channel is itself one of the stores this alarm
@@ -6910,6 +7250,12 @@ class StoreOvercapProbe(Probe):
     # Stores named in the goal title before it elides the rest; the description
     # always names them all.
     TITLE_STORES = 3
+    # The sweep goal whose cadence gates filing (): the ONLY
+    # store-hygiene recurring goal (guard-1067), so naming it here is naming the
+    # single process the alarm is about. A store over cap while this goal is
+    # between its own cycles is the normal state of a line-bounded store, not a
+    # sweep that is falling behind.
+    SWEEP_GOAL_ID = "g-115-1651"
 
     def __init__(self, ctx: WatchdogContext) -> None:
         super().__init__(ctx)
@@ -6951,14 +7297,29 @@ class StoreOvercapProbe(Probe):
         # the store, so `surfaced` will never name it again. Retried only while
         # the store is still over cap.
         retry = [p for p in self.unfiled if p in shared_over and p not in shared_new]
+        # THE CADENCE GATE (). A store over cap between HEALTHY
+        # sweeps is the normal state of a line-bounded store -- the sweep cuts
+        # it back every cycle -- so filing there is a cry-wolf. The gate keys
+        # on the sweep goal's OWN record (freshness + its demonstrated p50 gap),
+        # not on this probe's state, and FAILS OPEN: an unreadable or
+        # never-landed sweep goal, or an unreadable cadence basis, files. A
+        # `refused-no-recovery-layer` store is exempt too -- no sweep cadence
+        # can fix a store the sweep is structurally unable to act on.
+        gate = self._sweep_gate(sorted(set(shared_new + retry)), rep)
+        gate_ok = bool(gate["ok"])
         goal = None
-        if shared_new or retry:
+        if gate_ok and (shared_new or retry):
             goal = self._file_overcap_goal(sorted(shared_new + retry), rep)
             # Forget the stores only once the goal LANDED or an open one already
             # covers them; a genuine failure retries next poll.
             self.unfiled = ([] if goal.get("filed") or goal.get("dedup")
                             else sorted(shared_new + retry))
         else:
+            # Gate suppressed the filing, or nothing to file. The ratchet has
+            # already marked any suppressed store, so it stays a repeat offender
+            # and files on the first poll past the basis -- the alarm is delayed,
+            # never lost. A gate-suppressed store is NOT carried in `unfiled`
+            # (that is for FAILED filings only), so it cannot be double-counted.
             self.unfiled = []
         # Level-triggered and never gated on `unfiled` or any episode flag
         # (guard-3437): that state is box-local and ephemeral, and the box that
@@ -6973,6 +7334,10 @@ class StoreOvercapProbe(Probe):
         if (not surfaced and not cleared and not retry
                 and not (closed or {}).get("closed")):
             return []
+
+        # A gate-suppressed filing is an `info` event, never `critical`: it is
+        # the log answering "was a filing held back, and why", not a page.
+        suppressed = (not gate_ok) and bool(shared_new or retry)
 
         payload = {
             "surfaced": surfaced,
@@ -7000,7 +7365,21 @@ class StoreOvercapProbe(Probe):
             "unfiled": list(self.unfiled),
             "goal": goal,
             "closed": closed,
+            # The cadence gate (): why a filing was held back, or
+            # the basis it keyed on when it was not.
+            "sweep_gate": gate,
+            "suppressed": suppressed,
         }
+        if suppressed:
+            return [Event(
+                probe=self.name, event="store_overcap_suppressed", severity="info",
+                payload=payload,
+                summary=("store-overcap: %s over cap but the sweep goal %s is "
+                         "between its own cycles (basis %s); no goal filed -- "
+                         "the ratchet marks the store and files on the first poll "
+                         "past the basis"
+                         % (", ".join(sorted(set(shared_new + retry))) or "(none)",
+                            self.SWEEP_GOAL_ID, gate.get("basis") or "n/a")))]
         if surfaced or retry:
             detail = ", ".join(
                 "%s(%.2fx)%s" % (p, (over_now.get(p) or {}).get("ratio") or 0.0,
@@ -7031,6 +7410,163 @@ class StoreOvercapProbe(Probe):
             payload=payload,
             summary="store-overcap cleared: %s%s" % (
                 what, " (%s)" % close_note if close_note else ""))]
+
+    def _sweep_gate(self, stores: list, rep: dict) -> dict:
+        """Should a surfaced/retried store file? The cadence gate ().
+
+        A store over cap BETWEEN healthy sweeps is the normal state of a
+        line-bounded store -- the sweep cuts it back every cycle -- so filing
+        there is a cry-wolf (measured: HIGH g-378-18231 + g-378-18505 in three
+        days, each a Body pass to investigate a store the next sweep was about
+        to cut back). The gate keys on the sweep goal's OWN record, not on this
+        probe's state, so it cannot be defeated by a state reset.
+
+        Files (ok=True) when ANY of:
+          - the sweep goal g-115-1651 is `blocked` (visibly stalled, not between
+            cycles);
+          - a `refused-no-recovery-layer` store is in the set -- no sweep cadence
+            can fix a store the sweep is structurally unable to act on;
+          - the sweep goal record is unreadable, never-landed, or its cadence
+            basis is unreadable -- FAIL OPEN, matching the probe's posture that
+            an unclassifiable store is filed, not assumed local.
+
+        Suppresses (ok=False) only when the sweep goal is readable, has landed at
+        least once, has a readable p50 of its recent actual_elapsed_hours gaps,
+        and is NOT overdue past max(declared interval_hours, that p50) -- i.e. it
+        is between its own cycles, which is the healthy case.
+
+        The p50 basis is the SAME rule recurring-starvation-check uses
+        (max(declared interval, demonstrated p50), BASIS_WINDOW=5,
+        BASIS_MIN_SAMPLES=3) so a chronically-late cadence is not read as
+        starved. Fail-open on every error: a gate that cannot answer files.
+        """
+        if not stores:
+            return {"ok": True, "basis": None, "reason": "no stores to gate"}
+        over_now = rep.get("over_now") or {}
+        refused = sorted(p for p in stores
+                         if (over_now.get(p) or {}).get("action")
+                         == "refused-no-recovery-layer")
+        if refused:
+            return {"ok": True, "basis": None,
+                    "reason": "refused-no-recovery-layer store(s): %s -- no sweep "
+                              "cadence can fix these" % ", ".join(refused)}
+        try:
+            from _paths import WORLD_DIR
+            goal = self._read_sweep_goal(WORLD_DIR)
+            if goal is None:
+                return {"ok": True, "basis": None,
+                        "reason": "sweep goal %s unreadable/never-landed -- "
+                                  "fail-open (file)" % self.SWEEP_GOAL_ID}
+            if goal.get("status") == "blocked":
+                return {"ok": True, "basis": None,
+                        "reason": "sweep goal %s is blocked -- visibly stalled"
+                                  % self.SWEEP_GOAL_ID}
+            last = goal.get("lastAchievedAt")
+            if not last:
+                return {"ok": True, "basis": None,
+                        "reason": "sweep goal %s has never landed -- fail-open "
+                                  "(file)" % self.SWEEP_GOAL_ID}
+            interval = goal.get("interval_hours")
+            interval = float(interval) if isinstance(interval, (int, float)) else None
+            p50 = self._sweep_goal_p50(self.SWEEP_GOAL_ID)
+            if p50 is None and interval is None:
+                return {"ok": True, "basis": None,
+                        "reason": "sweep goal %s has no readable cadence basis -- "
+                                  "fail-open (file)" % self.SWEEP_GOAL_ID}
+            basis = max(x for x in (interval, p50) if x is not None)
+            from _dt import parse_naive_iso
+            last_dt = parse_naive_iso(last)
+            if last_dt is None:
+                return {"ok": True, "basis": None,
+                        "reason": "sweep goal %s lastAchievedAt unparseable -- "
+                                  "fail-open (file)" % self.SWEEP_GOAL_ID}
+            age_h = (datetime.now() - last_dt).total_seconds() / 3600.0
+            if age_h >= basis:
+                return {"ok": True, "basis": basis,
+                        "reason": "sweep goal %s is %.1fh old, past its %.1fh "
+                                  "basis (interval %s, p50 %s) -- overdue, file"
+                                  % (self.SWEEP_GOAL_ID, age_h, basis,
+                                     interval, p50)}
+            return {"ok": False, "basis": basis,
+                    "reason": "sweep goal %s is %.1fh old, inside its %.1fh "
+                              "basis (interval %s, p50 %s) -- between healthy "
+                              "cycles, suppress"
+                              % (self.SWEEP_GOAL_ID, age_h, basis, interval, p50)}
+        except Exception as e:  # noqa: BLE001 -- a gate that cannot answer files
+            return {"ok": True, "basis": None,
+                    "reason": "gate error %s: %s -- fail-open (file)"
+                              % (type(e).__name__, e)}
+
+    def _read_sweep_goal(self, world_dir):
+        """The sweep goal record, or None when unreadable/never-landed.
+
+        Direct JSONL read of the world queue (the same daemon-free posture
+        pointer_freshness.open_goal_records takes), matching the goal's shape:
+        `find_goal_in_aspirations` over the parsed queue, first non-superseded
+        copy. Fail-open to None on any read error -- the caller treats None as
+        "file".
+        """
+        path = Path(world_dir) / "aspirations.jsonl"
+        if not path.exists():
+            return None
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return None
+        for ln in lines:
+            ln = ln.strip()
+            if not ln:
+                continue
+            try:
+                rec = json.loads(ln)
+            except json.JSONDecodeError:
+                continue
+            for goal in (rec.get("goals") or []):
+                if goal.get("id") == self.SWEEP_GOAL_ID:
+                    return goal
+        return None
+
+    @staticmethod
+    def _sweep_goal_p50(goal_id: str):
+        """Median of the last 5 actual_elapsed_hours gaps for goal_id, or None.
+
+        Fleet-wide (every agent's session/streak-breaks.jsonl), the same source
+        recurring-starvation-check._load_break_actuals reads, so a world goal
+        closed by whichever agent picks it is not undercounted. None below 3
+        samples (BASIS_MIN_SAMPLES) or on any read error -- the caller fails open.
+        """
+        import statistics
+        try:
+            from _paths import agents_root
+            root = agents_root()
+        except Exception:
+            return None
+        vals: list[float] = []
+        try:
+            agent_dirs = sorted(p for p in root.iterdir() if p.is_dir())
+        except OSError:
+            return None
+        for adir in agent_dirs:
+            path = adir / "session" / "streak-breaks.jsonl"
+            try:
+                lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                continue
+            for ln in lines:
+                ln = ln.strip()
+                if not ln:
+                    continue
+                try:
+                    rec = json.loads(ln)
+                except json.JSONDecodeError:
+                    continue
+                if rec.get("goal_id") == goal_id:
+                    val = rec.get("actual_elapsed_hours")
+                    if isinstance(val, (int, float)) and not isinstance(val, bool) and val > 0:
+                        vals.append(float(val))
+        if len(vals) < 3:
+            return None
+        return statistics.median(vals[-5:])
 
     def _file_overcap_goal(self, stores: list, rep: dict) -> dict:
         """File one deduped Investigate goal. Fail-open ({filed: False, error})."""
@@ -7109,8 +7645,7 @@ class StoreOvercapProbe(Probe):
                 "open_goal_exists(origin_signal) plus a close path; the "
                 "prose-overlap dup gate would refuse this goal against the "
                 "store-hygiene goals that share its vocabulary, and an unattended "
-                "filer has no reader to surface that refusal (guard-1173, "
-                "g-115-11717).")
+                "filer has no reader to surface that refusal (guard-1173).")
             proc = subprocess.run(
                 [_bash, "core/scripts/aspirations-add-goal.sh", ESCALATION_ASP,
                  "--source", ESCALATION_SOURCE,
@@ -7393,7 +7928,7 @@ class EvolutionCollisionProbe(Probe):
                 "open_goal_exists(origin_signal); the prose-overlap dup gate would refuse "
                 "this goal against the evolution-stream goals that share its vocabulary, "
                 "and an unattended filer has no reader to surface that refusal "
-                "(guard-1173, g-115-8256).")
+                "(guard-1173).")
             proc = subprocess.run(
                 [_bash, "core/scripts/aspirations-add-goal.sh", ESCALATION_ASP,
                  "--source", ESCALATION_SOURCE,
@@ -7515,9 +8050,11 @@ class CapabilityAlertProbe(Probe):
         try:
             # Lazy imports, the FreshnessProbe convention: an error in either
             # module must never crash the tick that carries every other probe.
+            import body_manners
             import box_capabilities as bc
             import worker_stall as ws
             from _paths import WORLD_DIR, agents_root
+            has_body = body_manners.body_present(self.ctx.project_root_path)
             rows, meta = ws.enumerate_carriers(Path(agents_root()))
             open_goals = bc.open_capability_goals(
                 self.ctx.agent_name, WORLD_DIR, self.ctx.agent_dir)
@@ -7567,6 +8104,11 @@ class CapabilityAlertProbe(Probe):
                 continue
             signal = bc.signal_for(key, agent, slug)
             if open_goals.get(signal):
+                continue
+            if has_body:
+                # : this Mind's queue is its own, and the fix (an index, a library) is the
+                # work of whoever builds its box. Filed HIGH here, the goal ranked first in a new
+                # resident's queue. The closes below still run, so one already open can end.
                 continue
             if self._clock() - t0 >= self.FILE_BUDGET_SHARE * budget:
                 deferred += 1  # still off with no goal, so the next poll files it
@@ -7743,7 +8285,7 @@ class CapabilityAlertProbe(Probe):
                 "CapabilityAlertProbe owns exact per-box dedup via the open goals it "
                 "reads by origin_signal, plus a close path; the prose-overlap gate "
                 "would refuse one box's goal against another box's goal that differs "
-                "only in the host (g-115-13675).")
+                "only in the host.")
             proc = subprocess.run(
                 [_bash, "core/scripts/aspirations-add-goal.sh", ESCALATION_ASP,
                  "--source", ESCALATION_SOURCE,
@@ -8290,6 +8832,7 @@ def build_probes(ctx: WatchdogContext) -> list[Probe]:
         ClockSkewProbe(ctx),
         FreshnessProbe(ctx),
         MirrorWedgeProbe(ctx),
+        PointerLossProbe(ctx),
         LockStaleBreakProbe(ctx),
         GitIndexLockProbe(ctx),
         MemoryHeadroomProbe(ctx),

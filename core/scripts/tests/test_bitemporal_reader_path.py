@@ -324,24 +324,4 @@ def test_pattern_signatures_as_of_created_floor(tmp_path):
     assert at_t1 == {"sig-early"}, at_t1
 
 
-# --- load_beliefs as_of -----------------------------------------------------
-
-def test_beliefs_as_of_point_in_time(tmp_path):
-    import yaml
-    p = tmp_path / "beliefs.yaml"
-    p.parent.mkdir(parents=True, exist_ok=True)
-    data = {"beliefs": [
-        {"id": "bel-old", "status": "weakened",
-         "valid_from": "2026-06-01T00:00:00", "valid_to": _TCUT, "last_observed": "2026-06-01T00:00:00"},
-        {"id": "bel-new", "status": "active",
-         "valid_from": _TCUT, "valid_to": None, "last_observed": _TCUT},
-    ]}
-    with open(p, "w", encoding="utf-8") as f:
-        yaml.safe_dump(data, f)
-    _retrieve.BELIEFS_PATH = p
-    at_t1 = {b["id"] for b in _retrieve.load_beliefs([], as_of=_T1)}
-    at_t3 = {b["id"] for b in _retrieve.load_beliefs([], as_of=_T3)}
-    current = {b["id"] for b in _retrieve.load_beliefs([])}
-    assert at_t1 == {"bel-old"}, at_t1
-    assert at_t3 == {"bel-new"}, at_t3
-    assert current == {"bel-old", "bel-new"}, current   # both active/weakened now
+# --- (beliefs/transition lanes retired, ) ---------------------------

@@ -132,6 +132,63 @@ def test_scan_reports_a_real_conflict(tmp_path):
     assert hits[0]["likely_compliance"] is False
 
 
+def test_scan_reads_the_core_config_protocol_a_skill_loads(tmp_path):
+    """A step body moved out of SKILL.md into core/config still runs every time.
+
+    The 2026-12-18 LLM-reduction moves put step bodies in digests and phase
+    files a SKILL.md names; a SKILL.md-only scan lost 26 hits (g-353-13773).
+    Markdown beside the SKILL.md is the skill's own bundle and is read too.
+    Reference text (conventions/, rationale/) and a prose glob are not loads.
+    Mutations, each RED: scan only the SKILL.md; skip the skill's own directory;
+    drop the conventions/rationale skip; drop the placeholder-to-glob step; drop
+    the literal-`*` skip.
+    """
+    world, root = _corpus(
+        tmp_path,
+        [{"id": "guard-x", "status": "active",
+          "rule": "Never run 'sweep.py --apply' before checking for a second instance."}],
+        ["Phase 1: read `core/config/demo-digest.md` and run it.",
+         "Phase 2: the handler is core/config/handlers/sq-<id>.md.",
+         "Background: core/config/conventions/demo.md and core/config/rationale/demo.md.",
+         "Leak check: flag any file matching core/config/*.md."],
+    )
+    for rel in ("core/config/demo-digest.md", "core/config/handlers/sq-7.md",
+                "core/config/conventions/demo.md", "core/config/rationale/demo.md",
+                "core/config/other.md", ".claude/skills/demo/demo-steps.md"):
+        f = root / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("Bash: `py -3 core/scripts/sweep.py --apply`\n", encoding="utf-8")
+    hits = gpcc.scan(root, gpcc.build_index(gpcc.load_guardrails(world)))
+    assert sorted((h["file"], h["skill"], h["line"]) for h in hits) == [
+        (".claude/skills/demo/demo-steps.md", "demo", 1),
+        ("core/config/demo-digest.md", "demo", 1),
+        ("core/config/handlers/sq-7.md", "demo", 1),
+    ]
+
+
+def test_a_loaded_file_two_skills_name_is_scanned_once(tmp_path):
+    """Two skills naming one digest yield one row, under the first skill.
+
+    Mutation: drop the seen-set check -> the row appears twice -> RED.
+    """
+    world, root = _corpus(
+        tmp_path,
+        [{"id": "guard-x", "status": "active",
+          "rule": "Never run 'sweep.py --apply' before checking for a second instance."}],
+        ["Read core/config/shared-steps.md first."],
+        skill_name="beta",
+    )
+    alpha = root / ".claude" / "skills" / "alpha"
+    alpha.mkdir(parents=True)
+    (alpha / "SKILL.md").write_text("Then core/config/shared-steps.md.\n", encoding="utf-8")
+    cfg = root / "core" / "config"
+    cfg.mkdir(parents=True)
+    (cfg / "shared-steps.md").write_text(
+        "Bash: `py -3 core/scripts/sweep.py --apply`\n", encoding="utf-8")
+    hits = gpcc.scan(root, gpcc.build_index(gpcc.load_guardrails(world)))
+    assert [(h["file"], h["skill"]) for h in hits] == [("core/config/shared-steps.md", "alpha")]
+
+
 def test_scan_allow_case_different_flag_is_not_a_conflict(tmp_path):
     """guard-531 shape: the FIELD argument discriminates, not the flag.
 
@@ -524,3 +581,37 @@ def test_cadence_status_reports_each_state_and_writes_nothing(monkeypatch, capsy
     assert (got["state"], got["due"], got["slot_set"]) == (state, due, last is not None)
     assert got["last_count"] == (last["goals_count_at_last_fire"] if last else None)
     assert writes == []
+
+
+def _cadence_fire(monkeypatch, n_hits, posted, argv=("--cadence", "--post-board")):
+    """One due fire over n_hits novel rows, one guardrail id per row."""
+    writes = _cadence_inputs(monkeypatch, 150, {"goals_count_at_last_fire": 100})
+    hits = [{"file": "SKILL.md", "line": i, "script": "tool.sh", "args": ["--x"], "text": "t",
+             "guardrails": [f"guard-{i:02d}"], "likely_compliance": False, "reconciled": []}
+            for i in range(1, n_hits + 1)]
+    monkeypatch.setattr(gpcc, "load_guardrails", lambda world: [])
+    monkeypatch.setattr(gpcc, "build_index", lambda guardrails: {})
+    monkeypatch.setattr(gpcc, "scan", lambda root, index: hits)
+    posts = []
+    monkeypatch.setattr(gpcc, "_post_board", lambda message: posts.append(message) or posted)
+    assert gpcc.main(list(argv)) == 0
+    return writes[-1][1]["seen_guardrails"], posts
+
+
+def test_rows_past_the_slate_cap_stay_unseen(monkeypatch):
+    """Only the posted slate is marked seen, so rows 11 and 12 post next fire ()."""
+    seen, posts = _cadence_fire(monkeypatch, 12, True)
+    assert "Showing 10 of 12" in posts[0]
+    assert seen == [f"guard-{i:02d}" for i in range(1, 11)]
+
+
+def test_a_failed_post_marks_nothing_seen(monkeypatch):
+    """A post that returns False leaves every row to fire again ()."""
+    seen, posts = _cadence_fire(monkeypatch, 3, False)
+    assert len(posts) == 1 and seen == []
+
+
+def test_a_fire_without_posting_still_records_every_row(monkeypatch):
+    """That fire's own output listed every row; the cap bounds only the post."""
+    seen, posts = _cadence_fire(monkeypatch, 12, True, argv=("--cadence",))
+    assert posts == [] and len(seen) == 12

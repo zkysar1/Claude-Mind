@@ -13,12 +13,19 @@ it always names the age of the ref it compared against.
 WHAT IT DROPS, stated because a narrowed predicate hides its gaps (guard-4031):
 a path reached only through a variable, a `cd` in an earlier call, or a glob that
 expands in the shell is not seen; a delegated agent that finds its own repo is not
-seen; a command that is not read-shaped is not judged. The loop-level reporter
+seen; a command that is not read-shaped is not judged; a path that begins with two
+slashes is not judged either: it is what follows the colon of a web address, or a network
+share, and on Windows resolving one waits on the network for longer than this hook is given
+(22 s for one host, g-378-18700). On Windows a path is also read when it begins with a drive
+letter (`C:/ws/x`, or the same with backslashes) and as Git Bash writes it (`/c/ws/x`); one on a
+drive that holds no enumerated repo is not judged, because a mapped network drive can wait the
+same way. The loop-level reporter
 (`product-repo-freshness.py --pull`, worker-loop Phase -0.25) and the explicit
 `--check-read` remain the actuating checks; this is the reader at the point of use.
 """
 import hashlib
 import importlib.util
+import ntpath
 import os
 import re
 import shlex
@@ -31,7 +38,15 @@ _READ_SHAPE = re.compile(
     r"(?:^|[\s;&|(`'\"])(?:grep|egrep|fgrep|rg|ag|find|ls|tree|cat|head|tail|less|"
     r"sed|awk|wc|diff|stat|file|xargs|"
     r"git(?:\s+-C\s+\S+)?\s+(?:grep|show|ls-files|ls-tree|log|diff|blame|cat-file|rev-parse))\b")
-_ABS = re.compile(r"(?<![\w.])((?:/|~/)[^\s'\"`;|&<>()]+)")
+_TAIL = r"[^\s'\"`;|&<>()]+"
+# A candidate never begins with two slashes: WHAT IT DROPS, above.
+_ABS = re.compile(r"(?<![\w./])((?:/(?!/)|~/)" + _TAIL + ")")
+# On Windows a path may also begin with a drive letter, and Git Bash writes that drive as /c/.
+_WINDOWS = os.name == "nt"
+_DRIVE = r"[A-Za-z]:[\\/](?![\\/])"
+_DRIVE_HEAD = re.compile(_DRIVE)
+_ABS_WIN = re.compile(r"((?<![\w./\\:])" + _DRIVE + _TAIL + r"|(?<![\w./])(?:/(?!/)|~/)" + _TAIL + ")")
+_MSYS = re.compile(r"^/([A-Za-z])/")
 
 
 def ensure_agent(payload, resolver=None, project_root=None):
@@ -74,9 +89,10 @@ def load_freshness(scripts_dir=None):
 def candidate_paths(tool_name, tool_input, cwd):
     """Absolute paths a read could touch, in the order they appear. Never raises."""
     out = []
+    scan = _ABS_WIN if _WINDOWS else _ABS
     if tool_name in ("Agent", "Task", "task"):
         text = " ".join(str(tool_input.get(k) or "") for k in ("prompt", "description"))
-        out = [m.group(1) for m in _ABS.finditer(text)]
+        out = [m.group(1) for m in scan.finditer(text)]
     else:
         cmd = tool_input.get("command") if isinstance(tool_input, dict) else None
         if not isinstance(cmd, str) or not _READ_SHAPE.search(cmd):
@@ -86,14 +102,17 @@ def candidate_paths(tool_name, tool_input, cwd):
         except ValueError:
             toks = cmd.split()
         for t in toks:
-            if t.startswith(("/", "~/")):
+            posix = t.startswith(("/", "~/")) and not t.startswith("//")
+            if posix or (_WINDOWS and _DRIVE_HEAD.match(t)):
                 out.append(t)
-        out += [m.group(1) for m in _ABS.finditer(cmd)]
+        out += [m.group(1) for m in scan.finditer(cmd)]
         if cwd:
             out.append(cwd)
     seen, uniq = set(), []
     for p in out:
         p = os.path.expanduser(p.rstrip(",:"))
+        if _WINDOWS:
+            p = _MSYS.sub(lambda m: m.group(1).upper() + ":/", p)
         if p not in seen:
             seen.add(p)
             uniq.append(p)
@@ -142,7 +161,11 @@ def evaluate(tool_name, tool_input, cwd, enumerated=None, state_dir=None, prf=No
     prf = prf or load_freshness()
     enumerated = prf.enumerate_repos() if enumerated is None else enumerated
     states, seen = [], set()
+    # A drive that holds no enumerated repo may be a mapped network drive: never resolve a path on one.
+    drives = {ntpath.splitdrive(str(r))[0].lower() for r in enumerated} | {""} if _WINDOWS else None
     for p in paths:
+        if drives is not None and ntpath.splitdrive(p)[0].lower() not in drives:
+            continue
         repo = prf._repo_for_path(p, enumerated)
         if repo is None or str(repo) in seen:
             continue

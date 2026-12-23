@@ -60,10 +60,33 @@ trap '_fail_open' ERR
 # sends file_path natively, so a backslashed path matches none of these globs and
 # every Windows edit would silently fall through — a false reject on 100% of one
 # platform, which is the one outcome this pre-filter must never produce.
+# Canonicalisation (): the SAME folding tree_write_fence.in_scope and the
+# tree-write-fence.sh hint apply, via path_scope.canonical_path — a Windows host opens
+# the SAME node under spellings the file system folds (upper case, a name ending in a
+# dot, an NTFS ::$DATA stream, a \\?\ prefix), and this gate must warn on those too, not
+# only on the literal lowercase spelling. Measured over the parity corpus: 7 newly-admitted
+# (all real defect forms), 0 real nodes lost — the only strings it stops warning on are
+# degenerate directory-only paths that were never a .md node (no fail-closed regression).
 # A function so the payload front-end below and the slow path share ONE copy of the globs.
 _in_scope_hint() {
-    local _fp_norm="${1//\\//}"
-    case "$_fp_norm" in
+    local _p="${1//\\//}"                          # every backslash becomes a slash
+    case "$_p" in
+        "//"?/*) _p="${_p#//?/}" ;;               # \\?\ extended-length prefix
+        "//."/*) _p="${_p#//./}" ;;               # \\. device prefix
+    esac
+    case "$_p" in
+        *::*) _p="${_p%%::*}" ;;                  # strip an NTFS ::stream suffix
+    esac
+    local _out="" _seg
+    local _oldIFS="$IFS"; IFS='/'
+    for _seg in $_p; do
+        _seg="${_seg%"${_seg##*[!. ]}"}"          # rstrip trailing dots/spaces (Win32 fold)
+        [ -n "$_seg" ] || continue
+        _out="${_out:+$_out/}$_seg"
+    done
+    IFS="$_oldIFS"
+    _out="${_out,,}"
+    case "$_out" in
         *knowledge/tree/*|*/conventions/*) return 0 ;;
     esac
     return 1

@@ -97,9 +97,9 @@ kinds of content:
 
 | Property | `temp/` (top level) | `temp/scratch/<SID>/` |
 |---|---|---|
-| Content | Working documents with reuse value that DRAIN to the tree: analyses, briefings, audits, design docs, snapshots | Session scratch with no reuse value: probe dumps, redirect targets, JSON staging, suite logs, one-shot work files |
+| Content | Working documents with reuse value that DRAIN to the tree: analyses, briefings, audits, design docs, snapshots | Session scratch meant to have no reuse value (a later session did read 0.62% of entries, g-378-18076; a read counts as use, see "A read counts as use" below): probe dumps, redirect targets, JSON staging, suite logs, one-shot work files |
 | Scope | Agent-wide | One session (`$MIND_SID`) |
-| Lifetime | Until a review decides it (`/drain-temp`; § The decision log), or, on a machine that does not run the agent's main session, until housekeeping-tick lane R moves it into that machine's local archive after 7 untouched days (§ Unreviewed items) | Until housekeeping-tick lane S reclaims it, on every box and for every agent: untouched for 7 days and held by no running process (below) |
+| Lifetime | Until a review decides it (`/drain-temp`; § The decision log), or, on a machine that does not run the agent's main session, until housekeeping-tick lane R moves it into that machine's local archive after 7 untouched days (§ Unreviewed items) | Until housekeeping-tick lane S reclaims it, on every box and for every agent: untouched for 14 days (a read by a tool call counts as use) and held by no running process (below) |
 | Drain target | Knowledge tree / reasoning bank / guardrails / experience; scripts to `world/scripts/` or `core/scripts/`; a receipted archive | Nowhere — ephemeral by definition |
 | Sync | Synced to S3, pull opt-in (above) | **Machine-local**: `owncloud_sync` never pushes or pulls it, so a long-running writer can log there safely (guard-5206@ayoai-mind) |
 | Git | Gitignored (`agents/*/temp/*`, g-115-1765) | Gitignored (the same rule) |
@@ -192,6 +192,31 @@ marker, shows them as `keep-pinned`, and lets go when the marker is removed. A p
 one standing exemption from "no scratch files left behind", so it stays visible in the
 sweep's totals.
 
+**Three rules for what age alone does not reach (g-378-19263).** On 2026-12-18, 24 boxes held 350 GiB
+of scratch, and 337 GiB of it was younger than the 14-day window. One agent's box held 66 GiB in 2.9
+million files, and 84 of them were copies of a repository export (24 GiB, 1.75 million files) inside
+a working folder that was touched every day, so the folder's own clock never ran out.
+
+- **A rebuildable copy goes after one idle day, wherever it sits.** A directory holding a file named
+  `.scratch-rebuildable` is a copy its maker can make again from what is recorded beside it (an
+  export of a commit, a variant of an export). Whatever makes such a copy writes the marker, and
+  nothing else should carry one. With nothing inside it touched for `--rebuild-age-days` (1), no
+  process inside it and no unsaved git work, the copy leaves an entry that stays and goes to a
+  `scratch-rebuild-<agent>-<stamp>` graveyard run, deleted 2 days later. It is never archived and no
+  citation is looked up for it. The marker's own times, and the times of the directory that holds
+  it, count as no use. A pin keeps the copies inside the pinned entry too.
+- **A size budget per agent and box.** When what an agent keeps after a run is over `--budget-gib`
+  (10), its largest entries idle `--pressure-age-days` (3) or more are judged as old ones, largest
+  first, until the rest fits. The live-process, citation and git checks still apply, and each such
+  entry goes to the same graveyard and archive as an old one. An entry touched inside the pressure
+  window, a held one and a pinned one are never taken, so an agent can stay over: the report says
+  STILL OVER, and the `lane_s` row carries `over_budget` (each agent a run left over, with what stays
+  and the budget) and `budget_agents` (how many agents were measured against a budget).
+- **A listing of scratch is not a citation.** A `find` or `ls` of scratch that was kept in a store
+  names every entry it walked. One such file named 613 of the 690 "cited" entries on one box, and each
+  then waited for an archive copy nobody would read. A corpus file read in loose mode that names 100
+  entries or more cites none, and the report names it. The narrative stores are never treated so.
+
 Four things keep it from stalling or hiding:
 
 - **The archive is box-local and expires.** An archive is deleted after 30 days and is
@@ -218,7 +243,7 @@ Four things keep it from stalling or hiding:
   6.26 GB entry on one container) is kept and reported.
 
 To see what lane S did on a box, read its last record in
-`core/logs/housekeeping-<agent>.jsonl` (`lane_s`: `verdict`, `totals`, `agents`,
+`core/logs/housekeeping-<agent>.jsonl` (`lane_s`: `verdict`, `totals`, `agents`, `over_budget`,
 `apply`) and the run receipts under `core/logs/scratch-graveyard/`.
 
 **Lane O** runs `core/scripts/temp-orphan-archive.py --all-agents --apply` for EVERY
@@ -406,6 +431,15 @@ the knowledge tree, reasoning bank, guardrails or experience archive, or its
 code in a scripts folder — the temp copy moves to `temp/drained/` with its
 original name (no-clobber: `mv -n`, guard-1032@ayoai-mind). drained/ is a 30-day audit
 copy; the decision log is the permanent record of what went where and why.
+
+**A note a script already saved skips the review.** `iteration-close.sh
+--summary-file` (after a verify that returned) and `goal-field-append.sh
+--value-file` call `temp-saved-note.py record`: when the file is a top-level
+item of the bound agent's `temp/` and the goal record reads back with its text,
+it records an `encode` decision (where = the goal id). The file stays put, so a
+re-run of the close still finds it; `/drain-temp` Phase 1 runs
+`temp-saved-note.sh move-decided`, which moves each such file into `drained/`
+once it is out of flight and unchanged since the decision.
 `temp/drained/` contents older than 30 days carry zero retrieval value (their
 knowledge is in its store). As of g-115-2948 this GC is **automated** —
 `temp-drain-purge.sh` **Lane 2** (`gc_drained_archive`) prunes `drained/` files
@@ -556,7 +590,7 @@ cannot read it — deletion is downstream of review, never a substitute for it.
 
 **Raw command-output dumps** (redirecting `goal-selector.sh`, `retrieve.sh`, a
 `/tree` summary, or any script's stdout to a file for inspection) are IO buffers
-with no reuse value — per the one-temp-home table above they belong in
+with next to no reuse value (g-378-18076) — per the one-temp-home table above they belong in
 `temp/scratch/<SID>/`, not at the top of `temp/`. When convenience lands one there,
 name it with a `.raw` or `.out` extension (`selector.raw`, NOT `selector.json`)
 so the review's bulk-junk pass **decides it by name**, rather than a reviewer
@@ -589,7 +623,7 @@ that actually accumulates.** Everything above says "output" — dumps, stdout,
 "for inspection" — so a JSON body written to be piped INTO a script
 (`cat goal.json | aspirations-add-goal.sh`) reads as a legitimate `.json` working
 doc, and the rule above then converts it into permanent residue. An input payload
-is an IO buffer with no reuse value on exactly the same grounds as an output dump:
+is an IO buffer with next to no reuse value (g-378-18076) on exactly the same grounds as an output dump:
 once the command has run, the store holds the effect and the buffer holds nothing.
 Write it to `temp/scratch/<SID>/`, or name it `.raw` (bulk junk decides it once aged).
 

@@ -119,8 +119,31 @@ def box(tmp_path):
 
 
 ROW = re.compile(
-    r"^\s+(?P<agent>[\w.-]+): (?P<dots>\d+) dot-name\(s\) of (?P<tot>\d+) depth-1 entr(?:y|ies)$", re.M
+    r"^\s+(?P<agent>[\w.-]+): (?P<dots>\d+) dot-name\(s\) of (?P<tot>\d+) depth-1 entr(?:y|ies)"
+    r"; (?P<nondot>\d+) non-dot name\(s\), (?P<nondot_readable>\d+) readable on this box for the content lane$",
+    re.M,
 )
+# The content lane reads a scanned file's CONTENT (only to COUNT key-shape lines,
+# never to print them). The name-lane vacuity guard below must still flag anything
+# that could PRINT a byte of a scanned file's content.
+#
+# A grep is judged by whether it can PRINT a scanned file's content. Two forms are
+# exempt: (a) it is PIPED (`... | grep ...`), so it reads a listing STRING, not a file
+# on disk — every name-lane grep is this shape; or (b) it carries a flag that suppresses
+# matched-line output — -c (count only), -q / -Iq (quiet). The content lane's
+# `grep -c -I -E` and the binary probe's `grep -Iq ''` are both (b) even though they take
+# a file path. A grep with neither a pipe before it nor such a flag is a leak and stays
+# flagged. The positive controls below pin both ends so the exemption cannot widen into a
+# hole; the behavioural no-leak tests (the KEY literal absent from every stream) are the
+# runtime guard.
+_GREP = r"(^|[^a-z_-])(?<!\| )grep (?!(?:-\S*)*[cIq])(?![^\n]*\|\s*grep)[^\n]*\S"
+CONTENT_READERS = re.compile(
+    r"(^|[^a-z_-])(cat|head|awk|sed|od|strings)([^a-z_-]|$)|git |\$\(<"
+    r"|" + _GREP
+)
+# Per-file content-lane report rows ().
+KEY_SHAPES = re.compile(r"^  KEY-SHAPES (?P<path>agents/\S+?)\|(?P<count>\d+) key-shape line\(s\).*$", re.M)
+SKIP_ROW = re.compile(r"^  (?P<verdict>SKIP-OVER-CAP|SKIP-BINARY|SKIP-ERROR) (?P<path>agents/\S+?)\|.*$", re.M)
 HIT = re.compile(r"^  (?P<verdict>CRED-SHAPED|EMPTY-CRED-NAME) (?P<path>agents/\S+?)\|(?P<rest>.*)$", re.M)
 
 
@@ -258,18 +281,24 @@ def _untracked_block():
     return text[start:end], text[:start] + text[end:]
 
 
-CONTENT_READERS = re.compile(r"(^|[^a-z_-])(cat|head|awk|sed|od|strings)([^a-z_-]|$)|git |\$\(<")
-
-
 def test_untracked_block_has_no_command_that_could_read_a_scanned_file():
     block, rest = _untracked_block()
     code = [ln for ln in block if not ln.strip().startswith("#")]
     assert code, "extracted an empty block -- the extraction is broken, not the scanner clean"
+    # Every grep in the block is a form that cannot print a matched line: the content
+    # lane's `grep -c -I -E` (count only), the binary probe's `grep -Iq ''` (quiet),
+    # the name lanes' `grep -qiE` (quiet), and the store-lane `grep -c .` / `grep -v`
+    # (count / listing-filter, never a scanned file). A leak-shaped grep is caught.
     offenders = [ln for ln in code if CONTENT_READERS.search(ln)]
-    assert offenders == []
-    # Positive control: the same pattern DOES fire on the rest of the script, whose staged and
+    assert offenders == [], offenders
+    # Positive control 1: the same pattern DOES fire on the rest of the script, whose staged and
     # head modes read content by design. A pattern that matched nothing anywhere proves nothing.
     assert any(CONTENT_READERS.search(ln) for ln in rest if not ln.strip().startswith("#"))
+    # Positive control 2: the exemption is narrow — grep forms that PRINT matches are caught.
+    assert CONTENT_READERS.search("x=$(grep -E 'pat' f)")
+    assert CONTENT_READERS.search("x=$(grep -n 'pat' f)")
+    assert not CONTENT_READERS.search("x=$(grep -c -I -E 'pat' f)")
+    assert not CONTENT_READERS.search("x=$(grep -Iq '' f)")
 
 
 def test_every_lister_call_in_the_block_is_a_list_call():
@@ -281,6 +310,150 @@ def test_every_lister_call_in_the_block_is_a_list_call():
     ]
     assert len(sites) >= 1, sites           # the single _store_list helper is the one door
     assert all('"$store_lister" list ' in ln for ln in sites), sites
+
+
+# ── : the content lane for NON-dot names ──
+#
+# Both name lanes judge a depth-1 entry by its NAME, and `agents/*/temp/` is dominated
+# by NON-dot names (measured 0.72% dot-names of 25,184 store entries). A credential in
+# a non-dot file was structurally invisible. The content lane reads content ONLY to
+# COUNT key-shape lines and prints NO matched text. These tests pin: the count, the
+# no-leak guarantee, the judged-vs-present coverage line, and that an un-judgeable file
+# is NAMED skipped and never folded into a clean count.
+
+# A realistic classic-PAT shape, built in the test (never a real credential). The
+# literal must not appear in any scanner output — the no-leak assertion checks exactly
+# this string.
+KEY = "ghp_" + "A1b2C3d4" * 5          # ghp_ + 40 chars -> matches ghp_[A-Za-z0-9]{20,}
+
+
+def _content_local(box, agent="alpha", *files):
+    """Write (name, bytes) pairs into agents/<agent>/temp and return the names."""
+    d = box.repo / "agents" / agent / "temp"
+    d.mkdir(parents=True, exist_ok=True)
+    for name, data in files:
+        (d / name).write_bytes(data)
+    return [n for n, _ in files]
+
+
+def test_a_non_dot_file_with_one_key_shape_line_is_counted_and_the_text_never_leaks(box):
+    """Outcome 1, positive: a non-dot file holding ONE key-shape line is reported with
+    count 1, and the matched token appears NOWHERE in stdout or stderr."""
+    _fleet_fixture(box)
+    box.local("alpha", ".gitkeep")
+    _content_local(box, "alpha", ("notes.txt", b"config line\nTOKEN=%s\nmore\n" % KEY.encode()))
+    r = box.scan()
+    # rc 1: the name lane already hit .tok/.probe-pw, and the content lane adds a file.
+    assert r.returncode == 1, (r.stdout, r.stderr)
+    ks = {m["path"]: int(m["count"]) for m in KEY_SHAPES.finditer(r.stdout)}
+    assert ks == {"agents/alpha/temp/notes.txt": 1}, r.stdout
+    assert "KEY-SHAPES agents/alpha/temp/notes.txt|1 key-shape line(s)" in r.stdout
+    # No-leak: the matched token is absent from both streams.
+    assert KEY not in r.stdout and KEY not in r.stderr, "the matched token leaked into output"
+    assert "COUNT ONLY" in r.stdout
+
+
+def test_a_non_dot_file_without_key_shapes_is_not_reported(box):
+    """Outcome 1, control: the same file WITHOUT a key-shape line produces no KEY-SHAPES
+    row — the count is not invented for a clean file."""
+    _fleet_fixture(box)
+    box.local("alpha", ".gitkeep")
+    _content_local(box, "alpha", ("clean.txt", b"just a normal line\nnothing secret\n"))
+    r = box.scan()
+    assert KEY_SHAPES.findall(r.stdout) == [], r.stdout
+    assert "KEY-SHAPES" not in r.stdout
+
+
+def test_an_over_cap_file_is_named_skipped_and_never_counted_clean(box):
+    """Outcome 3: a file above the per-file size cap is named SKIP-OVER-CAP with its
+    size, and is NOT folded into the judged/clean count."""
+    _fleet_fixture(box)
+    box.local("alpha", ".gitkeep")
+    _content_local(box, "alpha", ("big.txt", b"x" * 500))
+    r = box.scan(env_extra={"SECRET_SCAN_UNTRACKED_MAX_BYTES": "64"})
+    skips = {m["verdict"]: m["path"] for m in SKIP_ROW.finditer(r.stdout)}
+    assert skips == {"SKIP-OVER-CAP": "agents/alpha/temp/big.txt"}, r.stdout
+    assert "SKIP-OVER-CAP agents/alpha/temp/big.txt|500B|over the 64B cap" in r.stdout
+    assert "NOT judged, not clean" in r.stdout
+    # It is not counted as judged: the coverage line shows it among the skipped, not judged.
+    assert "over-cap 1" in r.stdout
+
+
+def test_a_binary_file_is_named_skipped_and_never_counted_clean(box):
+    """Outcome 3: a binary file (NUL bytes) is named SKIP-BINARY, not judged, not clean."""
+    _fleet_fixture(box)
+    box.local("alpha", ".gitkeep")
+    _content_local(box, "alpha", ("blob.bin", b"\x00\x01\x02binary\x00" + KEY.encode() + b"\n"))
+    r = box.scan()
+    skips = {m["verdict"]: m["path"] for m in SKIP_ROW.finditer(r.stdout)}
+    assert skips == {"SKIP-BINARY": "agents/alpha/temp/blob.bin"}, r.stdout
+    assert "SKIP-BINARY agents/alpha/temp/blob.bin" in r.stdout
+    assert "NOT judged, not clean" in r.stdout
+    assert "binary 1" in r.stdout
+    # Even a binary file carrying a key line must not leak it.
+    assert KEY not in r.stdout and KEY not in r.stderr
+
+
+def test_coverage_line_states_judged_versus_present_for_the_content_lane(box):
+    """Outcome 2: the report carries a per-lane judged-vs-present line for the content
+    lane, readable as a coverage share."""
+    _fleet_fixture(box)
+    box.local("alpha", ".gitkeep")
+    _content_local(
+        box, "alpha",
+        ("a.txt", b"one line\n"),
+        ("b.txt", b"two lines\n"),
+    )
+    r = box.scan()
+    cov = [ln for ln in r.stdout.splitlines() if ln.startswith("  Content lane")]
+    assert len(cov) == 1, r.stdout
+    assert "judged 2 of 2 depth-1 file(s)" in cov[0], cov[0]
+    assert "key-shape files 0" in cov[0]
+    assert "skipped 0" in cov[0]
+
+
+def test_a_content_hit_outranks_an_inconclusive_store_lane(box):
+    """A content-lane hit is a real finding: it drives rc 1 even when the store lane
+    is unavailable (the hits branch outranks INCONCLUSIVE, as for a name hit)."""
+    _fleet_fixture(box)
+    box.local("alpha", ".gitkeep")
+    _content_local(box, "alpha", ("notes.txt", b"TOKEN=%s\n" % KEY.encode()))
+    box.lister.unlink()          # store lane unavailable -> would be INCONCLUSIVE alone
+    r = box.scan()
+    assert r.returncode == 1, (r.stdout, r.stderr)
+    assert {m["path"] for m in KEY_SHAPES.finditer(r.stdout)} == {"agents/alpha/temp/notes.txt"}
+    assert "content lane" in r.stdout
+
+
+def test_content_lane_judged_nothing_while_non_dot_present_is_inconclusive(box):
+    """Outcome 1, the vacuity arm: if the content lane could not judge ANY non-dot file
+    while some were present, the run is INCONCLUSIVE, never CLEAN — a blind instrument
+    is not an all-clear. The fixture carries NO credential-shaped NAME (only benign dot
+    names), so the only way to a non-zero content population is the over-cap skip."""
+    box.store_listing("agents", ["alpha"])
+    box.store_listing("agents/alpha/temp", [".gitkeep", ".cadence-ts"])   # benign dot names only
+    box.local("alpha", ".gitkeep")
+    _content_local(box, "alpha", ("only.txt", b"line\n"))
+    # Over-cap with a 0-byte limit: the one non-dot file is present but NOT judged.
+    r = box.scan(env_extra={"SECRET_SCAN_UNTRACKED_MAX_BYTES": "0"})
+    assert r.returncode == 2, (r.stdout, r.stderr)
+    assert "INCONCLUSIVE" in r.stderr and "NOT a clean result" in r.stderr
+    assert "content lane judged 0 of 1 non-dot depth-1 file(s)" in r.stderr
+    assert "CLEAN" not in r.stdout + r.stderr
+
+
+def test_store_lane_reports_non_dot_coverage_per_agent(box):
+    """The store lane enumerates non-dot names too and reports how many are readable on
+    this box for the content lane — coverage, not a content count it cannot supply."""
+    _fleet_fixture(box)          # alpha temp: a.md, b.json non-dot; bravo: x.json
+    box.local("alpha", ".gitkeep", "a.md")   # a.md readable on this box
+    r = box.scan()
+    rows = {m["agent"]: m for m in ROW.finditer(r.stdout)}
+    assert int(rows["alpha"]["nondot"]) == 2, r.stdout     # a.md + b.json in the store listing
+    assert int(rows["alpha"]["nondot_readable"]) == 1, r.stdout  # only a.md exists locally
+    assert int(rows["bravo"]["nondot"]) == 1, r.stdout
+    assert int(rows["bravo"]["nondot_readable"]) == 0, r.stdout
+    assert "Store-lane non-dot coverage:" in r.stdout
 
 
 # ── outcome 4: the bare `session` token, both directions, on both lanes ──

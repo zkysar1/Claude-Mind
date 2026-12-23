@@ -81,10 +81,14 @@ def _isolate(monkeypatch):
 
 
 def _filer(monkeypatch, refuse_suffixes=()):
-    """Refuse any goal whose origin_signal ends with a listed suffix."""
+    """Refuse any goal whose origin_signal names a listed goal id.
+
+    (g-115-15745: the key now carries the anchor and cadence digests, so
+    the goal id is no longer the key's suffix — match on containment instead.)
+    """
     def _fake(asp_id, payload, source=None):
         sig = payload.get("origin_signal", "")
-        if any(sig.endswith(s) for s in refuse_suffixes):
+        if any(s in sig for s in refuse_suffixes):
             err = RuntimeError("refused")
             err.body = REFUSAL
             raise err
@@ -213,7 +217,12 @@ def test_json_keeps_int_file_failures_and_adds_details(monkeypatch, capsys):
 
 
 def test_file_unblock_errors_param_is_optional(monkeypatch):
-    """Existing call sites pass no `errors` — that must keep working."""
+    """Existing call sites pass no `errors` — that must keep working.
+
+    (g-115-15745: rows now carry `anchor` and a cadence digest, so both
+    filings mint real origin_signal keys; suffix matching still keys on the
+    goal_id at the end of the key, which is unchanged.)
+    """
     _filer(monkeypatch, refuse_suffixes=("g-999-AA",))
     assert rsc._file_unblock(_row("g-999-AA", 50.0)) is None
     assert rsc._file_unblock(_row("g-999-BB", 40.0)) == "g-115-9001"

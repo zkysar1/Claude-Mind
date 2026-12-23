@@ -351,7 +351,7 @@ def _file_investigate(cadence: str, stuck: int, cadence_dict: dict, dry_run: boo
             f"cadence-stale-canary: origin_signal "
             f"investigate:cadence-stale-canary:{cadence} already dedup'd upstream "
             f"(_recent_investigate_exists, fail-closed); dup-gate prose-overlap on "
-            f"canary vocabulary is a structural false-positive (mirrors g-115-2504)"
+            f"canary vocabulary is a structural false-positive"
         )
         try:
             result = _run_add(["--override-duplication", reason])

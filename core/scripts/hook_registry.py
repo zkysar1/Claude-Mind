@@ -21,6 +21,8 @@ need not start it (see "needles" below). It may carry ``"path_needles"`` too: ex
 call's ``tool_input.file_path`` must match one for the gate to act (see "path needles" below).
 A hook whose answer is always silent may carry ``"min_interval_s"``: the dispatcher then starts it at
 most once per that many seconds for one session and tool event (``hook_dispatch.throttled``).
+A hook that counts steps may carry ``"per_step": true``: in a session that runs its tools from scripts the dispatcher
+then starts it for a script and not for the commands the script runs, and never for a wait (``hook_dispatch.off_step``).
 A hook whose launcher has a cheap exit may carry ``"silent_when"``: the name of the check in hook_silent.py
 that reads that exit in the dispatcher's own process, so the child is not started for a call it would pass in
 silence (``hook_dispatch.passes_in_silence``).
@@ -43,6 +45,11 @@ import math
 import os
 import re
 import sys
+
+# The ONE canonical scope spelling of a path (), shared with tree_write_fence.py and the
+# launcher's bash hint so the dispatcher port, the python fence and the bash front-end cannot drift
+# apart. test_hook_dispatch_path_needles.py asserts they give the same verdict for every path.
+from path_scope import canonical_path  # noqa: E402
 
 # argparse (the CLI) and importlib.util (the builder) are imported where they are used: the dispatcher imports this
 # module on every tool call and needs neither.
@@ -129,7 +136,7 @@ def select_children(hooks_obj, event, tool_name, aliases=False):
                 continue
             seen.add(command)
             row = {"command": command, "timeout": hook.get("timeout")}
-            for key in ("needles", "path_needles", "min_interval_s", "silent_when", "in_process", "answers_on"):
+            for key in ("needles", "path_needles", "min_interval_s", "per_step", "silent_when", "in_process", "answers_on"):
                 if key in hook:
                     row[key] = hook[key]
             out.append(row)
@@ -348,7 +355,10 @@ def _lacks_path_needle(path_needles, payload, tool_name=None):
         path = tool_input.get("file_path") if isinstance(tool_input, dict) else None
     if not isinstance(path, str) or not path or len(path) > PATH_LIMIT:
         return False
-    text = path.replace("\\", "/").encode("utf-8").decode("latin-1")
+    # Canonicalise first (): the same literal folding tree_write_fence.in_scope and the
+    # launcher's bash hint apply, so a node spelled in a form the file system folds (upper case,
+    # trailing dot, stream suffix) matches the lowercase needle here exactly as it does in the fence.
+    text = canonical_path(path).encode("utf-8").decode("latin-1")
     return not any(pattern.search(text) for pattern in patterns)
 
 

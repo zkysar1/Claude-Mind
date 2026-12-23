@@ -31,12 +31,36 @@ trap '_fail_open' ERR
 
 op="${1:-check}"
 
-# Scope filter (pure bash). tree_write_fence.in_scope is ".md under knowledge/tree" on the raw path with separators normalised, and
-# record/check return at once, silently and with no side effect, for anything else; this is that test, so it is exact rather than
-# a superset. test_hook_payload_fast_path.py compares it with in_scope over a set of paths.
+# Scope filter (pure bash). tree_write_fence.in_scope is ".md under knowledge/tree" on the CANONICAL
+# path (path_scope.canonical_path), and record/check return at once, silently and with no side effect,
+# for anything else; this is that test, so it is exact rather than a superset. test_hook_payload_fast_path.py
+# and test_hook_dispatch_path_needles.py compare it with in_scope over a set of paths, so the folding below
+# must match path_scope.py step for step (): separators normalised, a \\?\ prefix dropped, a
+# ::stream suffix stripped, trailing dots/spaces folded per segment, ASCII case folded to lower. A Windows
+# host opens the SAME node under spellings a literal glob misses (upper case, a name ending in a dot, a
+# ::$DATA stream); without this the fence silently skips them.
 _in_scope_hint() {
-    local _fp_norm="${1//\\//}"
-    case "$_fp_norm" in
+    local _p="${1//\\//}"                          # every backslash becomes a slash
+    case "$_p" in
+        "//"?/*) _p="${_p#//?/}" ;;               # \\?\ extended-length prefix (literal ? — guarded below)
+        "//."/*) _p="${_p#//./}" ;;               # \\. device prefix
+    esac
+    case "$_p" in
+        *::*) _p="${_p%%::*}" ;;                  # strip an NTFS ::stream suffix
+    esac
+    # fold trailing dots/spaces per segment and drop empty segments (Win32 folding), then ASCII-lower.
+    # split on / via IFS; consecutive slashes yield empty fields, skipped by the -n guard, matching
+    # path_scope's "drop empty segments". ${,,} lowercases; the scope marker is ASCII so the fold is ASCII-only in effect.
+    local _out="" _seg
+    local _oldIFS="$IFS"; IFS='/'
+    for _seg in $_p; do
+        _seg="${_seg%"${_seg##*[!. ]}"}"          # rstrip trailing dots/spaces
+        [ -n "$_seg" ] || continue
+        _out="${_out:+$_out/}$_seg"
+    done
+    IFS="$_oldIFS"
+    _out="${_out,,}"
+    case "$_out" in
         *knowledge/tree*.md) return 0 ;;
     esac
     return 1

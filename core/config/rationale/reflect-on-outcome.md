@@ -80,6 +80,66 @@ no signature can see. Verified with a guard-4166 positive control on 2026-09-05
 (row count 2 before the fix and 2 after, while controls guard-3980 x replay and
 guard-3572 stayed static). Do not "fix" the row; it is already dispositioned.
 
+## Why CORRECTED is exempt from the surprise gate (Step 0.5, g-001-01, 2026-08-08)
+
+Moved word for word from `core/config/reflect-modes/outcome-hypothesis-1.md`, where it
+followed the Step 0.5 Horizon Gate block; "the surprise gate above" is that block's
+session-horizon skip of Step 2.5.
+
+`surprise` cannot observe whether the METHOD was well-formed. That is the same
+defect guard-2724 names one level in — it says `unlucky_corrected` is derived from
+`confidence` ALONE and is "a CONFIDENCE PROXY [that] cannot observe whether the
+METHOD was well-formed." The surprise gate above was making the identical proxy
+error one level OUT, and the thing it gated away was guard-2724's override itself:
+that override lives at Step 2.5's CORRECTED branch, so `surprise < 7` on this path
+made the one check designed to catch what a proxy cannot see **structurally
+unreachable**. A rail that only fires when someone reaches past their own path is
+not a rail.
+
+Measured, two independent instances, both session-horizon CORRECTED under the gate:
+2026-08-04 (surprise 4) produced an amendment to rb-5422, recorded at the time as
+coming from "discretionary judgment, not the path"; 2026-08-06
+`sidecar-internal-docs-are-a-seed-property` (surprise 6) produced guard-2876 +
+rb-6931 only because the agent applied guard-2724's override **from inside a Step
+the path had already skipped** (alpha journal 2026-08-06 L217-234). Both would have
+terminated at a violations entry plus a journal note had the agent not reached
+outside. The second instance is what met the "repeatedly" bar the originating
+micro-hypothesis set for its own consumer.
+
+Cheap by construction, so the lightweight path stays lightweight: the exemption is
+scoped to CORRECTED (the branch that can extract a preventive guardrail), and
+guard-2724's four discriminators read three fields already on the record —
+`outcome_detail`, `resolution_method`, `measurement_channel`. Note Step 7.6c is
+still skipped here, so `dual_classification` arrives UNSET; that is the safe
+direction and needs no second edit — Step 2.5's CORRECTED branch routes `unclassified`
+to "Otherwise", which runs the Preventive Guardrail step outright rather than
+consulting an override it has no input for. Trace: rb entry cited in the Maintain
+goal for this change.
+
+## Why Step 2.6b's experience template carries goal_id (Step 2.6b goal_id)
+
+The field's full comment as it stood in `core/config/reflect-modes/outcome-hypothesis-1.md`
+Step 2.6b, moved word for word; the template keeps the field line and the live rules.
+
+```
+    goal_id: "{goal.id}"   # CANONICAL join key (experience.md schema) — the id of the
+      # ENCLOSING loop goal whose iteration invoked this reflection, NOT the hypothesis.
+      # experience-read --goal and the recurring-close Phase 4.25 canary match on THIS
+      # field (recurring-close.sh ~L894), so a record without it is invisible to both:
+      # the canary then false-fires force_experience_archival on the deep close and
+      # precheck Phase 0-pre2 tells the next agent to compose a DUPLICATE of a record
+      # that already exists. Measured live 2026-07-31 (echo, g-001-08): the record was
+      # written, `experience-read.sh --goal g-001-08` returned 5 rows and none was it;
+      # adding goal_id by hand made it the 6th. Two prior fixes cannot cover this site
+      # (g-115-4226): g-115-2511 fixed only aspirations-spark, and g-115-1917's derive
+      # rule reads a `g-NNN-NN` prefix off the record id — Step 2.6b ids are shaped
+      # `exp-reflect-{hypothesis_id}`, so derivation structurally never fires here.
+      # The canary also accepts legacy `source_goal`; this template carried NEITHER.
+      # NO enclosing goal (a bare /reflect outside a goal iteration)? OMIT the field.
+      # Do not fabricate one — the canary only runs at goal close, so an absent
+      # goal_id is correct there, while a wrong one would satisfy a gate falsely.
+```
+
 ## Why counterfactual rollout is gated (Step 2.6c)
 
 Decoupled-simulator extraction (transfer from Qwen-AgentWorld, arXiv
@@ -104,6 +164,32 @@ Step 3 means the alternatives can enrich the textual reflection (`divergent_cont
 passed forward) rather than being generated in retrospect and having no effect
 on what gets encoded.
 
+## Why Step 7.5b is retired (Step 7.5b, g-115-2047)
+
+Moved word for word from `core/config/reflect-modes/outcome-hypothesis-2.md` Step 7.5b,
+which keeps its heading and the skip rule.
+
+**RETIRED 2026-07-12.** This step formerly prescribed "Write updated entity_index
+back to _tree.yaml" via a direct Edit — but `_tree.yaml` is script-governed and
+direct edits are permission-DENIED, and no script/daemon endpoint exposes an
+entity_index write (`reflect-bookkeeping.sh entity-normalize` is normalize-only:
+it tokenizes entities to stdout, it does not persist). The write therefore never
+succeeded, and `entity_index` stayed `{}` fleet-wide for ~100+ sessions.
+
+Decision (g-115-2047): **retire, do not implement.** The manual LLM-maintained
+entity-index channel is superseded by the automated `embedding` retrieval channel
+(g-306-83; `CHANNEL_SCORES["embedding"] = 2.5` in `tree_match.py`), which supplies
+semantic / entity-style cross-linking automatically from a persisted embedding
+index — no per-session LLM upkeep. A manual entity_index write path would duplicate
+that capability at higher maintenance cost.
+
+Retrieval-side readers of `entity_index` (`tree_match.py` Strategy 2, `retrieve.py`,
+`tree-accuracy-sync.py`, `build-agent-context.py`, `coordination_merge.py`) all
+default to `tree.get("entity_index", {})` and no-op gracefully on the empty index.
+They are LEFT IN PLACE as harmless, forward-compatible dormant infrastructure: if
+entity cross-linking is ever wanted, add a write endpoint and they light up — no
+reader change needed. **Skip this step; do not attempt an entity_index write.**
+
 ## Why depth calibration runs for every notable outcome (Execution Step 0.75)
 
 Compare the pre-execution depth estimate (Phase 3.95 of aspirations-execute)
@@ -112,12 +198,15 @@ are logged to `meta/depth-calibration.jsonl` so bias drift can be surfaced in
 later reflect-on-self passes.
 
 This step runs for EVERY notable outcome (it's cheap — no retrieval, just a
-comparison and a file append). Over time the JSONL produces a per-category
-calibration signal: "recurring goals in category X tend to be deeper than
-estimated — default to standard" becomes an advisory in
-`meta/goal-selection-strategy.yaml`. Running unconditionally ensures the signal
-accumulates steadily rather than being skipped on routine outcomes where the
-bias is most likely to hide.
+comparison and a file append). Over time the JSONL holds a per-category
+calibration signal ("recurring goals in category X tend to be deeper than
+estimated"). `core/scripts/depth-calibration.py` makes the comparison and the
+append. Running unconditionally ensures the signal accumulates steadily rather
+than being skipped on routine outcomes where the bias is most likely to hide.
+The step used to also write a per-category `depth_bias_advisories:` entry to
+`meta/goal-selection-strategy.yaml` every tenth mismatch; nothing read it, so it
+was dropped (2026-12-18), and a reader added later can compute the bias from the
+ledger.
 
 ## Why auto-settle requires `resolves_when` and runs before Step 2 (Batch Step 1.5)
 
@@ -237,6 +326,20 @@ any record the read could not see" is true of its SCOPE and not of its success.
 The counter is advisory, so Step 7.7f logs "not delivered" and goes on: no relay
 goal and no remote write, because either costs more than the counter is worth
 (the `rb-101613` posture for `experience-add.sh`).
+
+Spooled since the experience-usefulness subcommand (Step 7.7f, one call for
+the whole cycle): the bump no longer reads the record and rewrites
+`retrieval_stats` through `experience-update-field.sh` per record. It appends
+to the machine-local spool beside the OWNER's store
+(`_experience_stats_spool.record`, the path utilization-feedback's experience
+writer already takes), and one rate-limited flush per touched store folds the
+deltas in a single locked write. Owner scoping is unchanged in substance:
+each record names its owner, and the spool sits beside that owner's
+`experience.jsonl`. The no-claim exception above holds at flush time instead of
+write time (the flush drops the batch loudly with status `no_claim`). One
+contract moves to utilization-feedback's: a record with no `retrieval_stats`
+block is skipped, where the old inline code made one holding a single noise or
+useful count with no retrieval behind it.
 
 ## Cross-references
 

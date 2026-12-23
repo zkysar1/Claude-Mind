@@ -83,15 +83,7 @@ def _make_world(tmp: Path, *, target_supports: list[str] | None = None,
 
 
 def _make_supported_asp(asp_id: str, completed: int, total: int) -> dict:
-    """Build a supporting aspiration with given completion fraction.
-
-    g-115-887 note: every goal carries `category: "test"` so the goal-
-    selector's category-suggest subprocess fallback (~2s per uncategorized
-    pending goal on Windows) does NOT fire. test_supports_early (9 pending
-    goals × ~2s = ~18s) was timing out at the 20s test budget without
-    this. Pre-categorizing keeps the test under 5s and removes the
-    subprocess-startup-time flake.
-    """
+    """Build a supporting aspiration with given completion fraction."""
     goals = []
     for i in range(total):
         status = "completed" if i < completed else "pending"

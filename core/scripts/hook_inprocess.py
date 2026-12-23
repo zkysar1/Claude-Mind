@@ -8,8 +8,9 @@ starting it. Where starting a process is slow, that start is most of what the ch
 
 An answerer is a function ``(payload, project_dir, env) -> None | (stdout bytes, commit, unlike)``:
   - It only reads. ``commit`` (or None) leaves on disk what the child would have left, and is called only when the answer is used.
-  - ``unlike`` (or None) is called only where the answer is compared, once the child has ended: it names what the child left on disk
-    that ``commit`` would not have left so, or says "".
+  - ``unlike`` (or None) is called only where the answer is compared, once the child has ended, with the child's result: it names what
+    the child left on disk that ``commit`` would not have left so, or says "". None says that the calls beside this one moved what both
+    were worked out from, so that the two cannot be held against each other.
   - None declines the call and the child is started. An answerer declines whatever it cannot show to be the child's own answer.
   - It speaks for a child that exits 0 and writes nothing to stderr, and for one exact command string: the one beside it in
     ANSWERERS. The same script with an argument is another command.
@@ -25,7 +26,7 @@ Every asked call adds one byte to core/logs/hook-soak/<name>.v<version>.<kind>.<
   mismatch        compared: not the same. The anomaly log says how long both were, where they part and which file is unlike, never the text
   declined        the answerer left the call to the child
   failed          the answerer raised, overran or gave no answer; under the name "unknown", nothing answers for the entry
-  unpaired        compared with a child that failed to start, timed out or exited with neither 0 nor 2
+  unpaired        compared with a child that failed to start, timed out or exited with neither 0 nor 2, or where ``unlike`` said None
 The anomaly log describes the first ROWS of every commit-failed, mismatch and failed tally. Where no tally can be kept it describes none of
 them: nothing would end the rows. On Windows two calls that end in one moment can add one byte between them.
 A call made by a test run (PYTEST_CURRENT_TEST in its environment) is answered and compared like any other and counted nowhere: the tally
@@ -55,9 +56,44 @@ def _bash_agent_inject(payload, project_dir, env):
         return None
 
 
+def _context_reads_gate(payload, project_dir, env):
+    import _context_reads_fast as fast
+
+    return fast.gate(payload, project_dir, env)
+
+
+def _context_reads_record(payload, project_dir, env):
+    import _context_reads_fast as fast
+
+    return fast.record(payload, project_dir, env)
+
+
+def _retrieval_pulse(payload, project_dir, env):
+    import _retrieval_pulse_fast as fast
+
+    return fast.pulse(payload, project_dir, env)
+
+
+def _bash_edit_record_hook(payload, project_dir, env):
+    import _bash_edit_record_fast as fast
+
+    return fast.record(payload, project_dir, env)
+
+
+def _presence_tick(payload, project_dir, env):
+    import _presence_tick_fast as fast
+
+    return fast.tick(payload, project_dir, env)
+
+
 # name -> (the one command it answers for, the answerer, its version)
 ANSWERERS = {
-    "bash-agent-inject": (_SCRIPTS + "bash-agent-inject.sh", _bash_agent_inject, 2),
+    "bash-agent-inject": (_SCRIPTS + "bash-agent-inject.sh", _bash_agent_inject, 3),
+    "context-reads-gate": (_SCRIPTS + "context-reads-gate.sh", _context_reads_gate, 2),
+    "context-reads-record": (_SCRIPTS + "context-reads-record.sh", _context_reads_record, 2),
+    "retrieval-pulse": (_SCRIPTS + "retrieval-pulse-hook.sh", _retrieval_pulse, 2),
+    "bash-edit-record": (_SCRIPTS + "bash-edit-record.sh", _bash_edit_record_hook, 1),
+    "presence-tick": (_SCRIPTS + "presence-tick.sh", _presence_tick, 1),
 }
 
 
@@ -164,7 +200,19 @@ class Ask:
             self._count("unpaired")
             return
         mine, its, errors = self.stdout.strip(), res.stdout.strip(), res.stderr.strip()
-        files, problem = _bounded(self.unlike) if self.unlike is not None else ("", None)
+        files, problem = _bounded(lambda: self.unlike(res)) if self.unlike is not None else ("", None)
+        if files is None and not problem:
+            self._count("unpaired")
+            return
+        if res.code == 0 and not errors and not problem and "checkpoint" in (files or "").split():
+            # The goal checkpoint a call beside this one moved between the answerer's read and the compare's ( class 2):
+            # unlike() named it, and the child re-derived its answer from the checkpoint that was gone, so the two answers part at
+            # the clause. rb-103072: the pair proves nothing, so it is counted unpaired, never claimed as a mismatch. The window race
+            # of class 1 ('s identical-length rows) is fixed upstream — _open_window writes whole in one rename, so the
+            # window a compare reads is never the half-emptied one a sibling leaves — and a wrong answer with nothing moved names no
+            # checkpoint and reads mismatch below.
+            self._count("unpaired")
+            return
         if res.code == 0 and mine == its and not errors and not files and not problem:
             self._count("match")
         else:

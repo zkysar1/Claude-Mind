@@ -153,7 +153,7 @@ def main(argv=None) -> int:
         if result["skip_reason"]:
             print(f"  skipped: {result['skip_reason']}")
         for f in result["findings"][:10]:
-            print(f"  L{f['start_line']}-{f['end_line']} {f['kind']}: {f['detail']}")
+            print(f"  {f['artifact']}: L{f['start_line']}-{f['end_line']} {f['kind']}: {f['detail']}")
             print(f"      > {f['sample']}")
         if len(result["findings"]) > 10:
             print(f"  ... and {len(result['findings']) - 10} more finding(s).")

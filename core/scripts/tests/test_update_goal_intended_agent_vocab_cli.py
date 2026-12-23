@@ -49,13 +49,18 @@ def test_cli_gate_sits_before_the_store_write():
 
 
 @pytest.mark.parametrize("clearing", ["null", ""])
-def test_cli_clearing_never_reaches_the_vocabulary_check(clearing, monkeypatch):
+def test_cli_clearing_never_reaches_the_vocabulary_check(clearing, monkeypatch, tmp_path):
     """Clearing is the unstick path: the gate must not evaluate it. The call may still
-    exit later (no such goal in this fixture); only the gate's silence is asserted."""
+    exit later (no such goal in this fixture); only the gate's silence is asserted.
+    The store is the test's own: this call gets past the gate, so it takes the store's lock."""
     seen = []
+    (tmp_path / "aspirations.jsonl").write_text("", encoding="utf-8")
+    monkeypatch.setattr(aspirations, "LIVE_PATH", tmp_path / "aspirations.jsonl")
+    monkeypatch.setattr(aspirations, "ARCHIVE_PATH", tmp_path / "aspirations-archive.jsonl")
     monkeypatch.setattr(aspirations, "_intended_agent_vocab_evaluate",
                         lambda goal, **kw: seen.append(goal) or {"would_block": True, "message": "x"})
     with pytest.raises(SystemExit) as ei:
         aspirations.cmd_update_goal(_args(clearing))
     assert seen == [], "the vocabulary check ran on a clearing write"
     assert ei.value.code == 1  # the missing-goal exit, not the gate's message path
+    assert (tmp_path / "aspirations.jsonl").read_text(encoding="utf-8") == ""

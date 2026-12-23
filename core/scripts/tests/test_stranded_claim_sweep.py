@@ -670,6 +670,66 @@ def test_keeps_no_claim_with_recent_diary(tmp_agent, monkeypatch, capsys):
     assert summary["released"] == 0
 
 
+def _last_runs_goal(tmp_agent, monkeypatch, line_minutes_ago, body=True, run_minutes_ago=2):
+    """The measured case (): a world goal in-progress with no claim, last changed 55 minutes
+    ago, and one diary line about it. This run began 2 minutes ago (/start writes agent-state)."""
+    agent_name, agent_dir, diary = tmp_agent
+    mod, fake = _import_and_patch_rt(monkeypatch)
+    _patch_agent_dir(monkeypatch, mod, agent_dir)
+    _patch_no_bg(monkeypatch, mod)
+    monkeypatch.setattr(mod.body_manners, "body_present", lambda root=None: body)
+    now = dt.datetime.now().replace(microsecond=0)
+    state = agent_dir / "session" / "agent-state"
+    state.write_text("RUNNING", encoding="utf-8")
+    began = (now - dt.timedelta(minutes=run_minutes_ago)).timestamp()
+    os.utime(state, (began, began))
+    _write_diary_entry(diary, "g-001-01", (now - dt.timedelta(minutes=line_minutes_ago)).isoformat())
+    # The store of record holds the same diary, so both of the sweep's reads see the line.
+    _patch_authoritative_diary(monkeypatch, lambda _agent: (diary.read_text(encoding="utf-8"), "authoritative"))
+    fake.set_query_response([])
+    fake.set_all_agent_status({})
+    fake.set_active_aspirations([{
+        "id": "asp-001",
+        "goals": [_no_claim_goal("g-001-01", (now - dt.timedelta(minutes=55)).isoformat())],
+    }], source="world")
+    return mod, fake
+
+
+def _flips(fake):
+    return [json.loads(c["body"]) for c in fake.calls if c["path"] == "/v1/aspirations/update-goal"]
+
+
+def test_a_line_from_the_run_before_keeps_no_goal_in_a_mind_with_a_body(tmp_agent, monkeypatch, capsys):
+    """The newest line is 30 minutes old and this run is 2 minutes old: back to pending."""
+    mod, fake = _last_runs_goal(tmp_agent, monkeypatch, line_minutes_ago=30)
+    summary = _run_main(mod, ["--apply"], capsys)
+    assert (summary["scanned_no_claim"], summary["released"], summary["kept"]) == (1, 1, 0)
+    assert _flips(fake) == ["pending"]
+
+
+def test_a_line_from_this_run_still_keeps_the_goal(tmp_agent, monkeypatch, capsys):
+    mod, fake = _last_runs_goal(tmp_agent, monkeypatch, line_minutes_ago=1)
+    summary = _run_main(mod, ["--apply"], capsys)
+    assert (summary["scanned_no_claim"], summary["released"], summary["kept"]) == (1, 0, 1)
+    assert _flips(fake) == []
+
+
+def test_a_line_older_than_the_goals_last_change_keeps_nothing_as_before(tmp_agent, monkeypatch, capsys):
+    """A run older than the goal's last change does not widen the window back to its own start."""
+    mod, fake = _last_runs_goal(tmp_agent, monkeypatch, line_minutes_ago=60, run_minutes_ago=120)
+    summary = _run_main(mod, ["--apply"], capsys)
+    assert (summary["released"], summary["kept"]) == (1, 0)
+    assert _flips(fake) == ["pending"]
+
+
+def test_without_a_body_a_line_from_before_this_run_keeps_the_goal(tmp_agent, monkeypatch, capsys):
+    """The fleet: the line may be another session's, on another box, that is still at work."""
+    mod, fake = _last_runs_goal(tmp_agent, monkeypatch, line_minutes_ago=30, body=False)
+    summary = _run_main(mod, ["--apply"], capsys)
+    assert (summary["scanned_no_claim"], summary["released"], summary["kept"]) == (1, 0, 1)
+    assert _flips(fake) == []
+
+
 def test_apply_flips_no_claim_to_pending(tmp_agent, monkeypatch, capsys):
     """--apply flips a stranded no-claim goal to pending via update-goal; NO
     release call (nothing to release for a never-claimed goal)."""

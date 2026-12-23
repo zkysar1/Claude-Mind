@@ -313,6 +313,7 @@ LP_FLAG=""; [[ $LIVING_PROD -eq 1 ]] && { LP_FLAG="--living-prod"; say "living-p
 # --- Dry-run stops here (no mutation of the target) ------------------------
 if [[ $DRY -eq 1 ]]; then
   [[ $DO_PR -eq 1 ]] && say "[dry-run] would: add an ISOLATED WORKTREE for PR branch '$BRANCH' FIRST and plant into it (the plant commits there; the live checkout at $TARGET never switches branch), then tear the worktree down after the push"
+  [[ $DO_PR -eq 1 ]] && say "[dry-run] would: refuse the PR unless every root commit of the branch it pushes is a root of origin/main (fetched fresh, without tags)"
   [[ $LIVING_PROD -eq 1 ]] && say "[dry-run] would: seed-transplant.sh \"$TARGET\" --living-prod --plan  (read-only blast-radius report FIRST — g-306-90/guard-1056)"
   say "[dry-run] would: seed-transplant.sh \"$TARGET\" ${LP_FLAG:+$LP_FLAG }--force --commit  (domain-strip + transforms + verify${LP_FLAG:+; living-prod: deployment-local + dest forged skills preserved})"
   say "[dry-run] would: seed-purity-gate.sh --gate inside that plant (fail-closed: exit 14 when any domain term's count would grow above the target's HEAD, or with --pr above the commit the PR branch forked from / 15 no verdict; nothing is committed either way)"
@@ -366,6 +367,27 @@ _wt_teardown() {
     || say "WARNING: worktree teardown reported a problem for $WT_DIR — remove it by hand (git -C \"$TARGET\" worktree remove --force \"$WT_DIR\")"
 }
 if [[ $DO_PR -eq 1 ]]; then
+  # SHARED-HISTORY GUARD (2026-12-19, after an upstream history rewrite). The branch below is cut
+  # from the clone's HEAD, or re-uses '$BRANCH', and Step 6 pushes every commit it holds that
+  # origin lacks. A clone made BEFORE a history rewrite still holds the history the rewrite
+  # removed; pushed as a new branch it is accepted, and a PR opened from it keeps its refs for
+  # good. So every root commit of what will be pushed must already be a root of origin/main,
+  # fetched fresh and without tags (a rewritten tag name clashes with the clone's old one). A
+  # merge base is not enough: a clone that merged the new history with
+  # --allow-unrelated-histories has one, and still carries the old root. A clone with no
+  # 'origin' cannot push at all, and Step 6 already warns about that.
+  if git -C "$TARGET" remote get-url origin >/dev/null 2>&1; then
+    git -C "$TARGET" fetch --no-tags --quiet origin "+refs/heads/main:refs/remotes/origin/main" \
+      || fail "could not fetch 'main' from origin in $TARGET (origin is unreachable, or holds no 'main' branch yet), so there is no proof the PR branch shares origin's history. Nothing was pushed"
+    _origin_roots="$(git -C "$TARGET" rev-list --max-parents=0 refs/remotes/origin/main | LC_ALL=C sort)" \
+      || fail "could not read the root commits of origin/main in $TARGET. Nothing was pushed"
+    for _base in HEAD "refs/heads/$BRANCH"; do
+      git -C "$TARGET" rev-parse --verify --quiet "$_base^{commit}" >/dev/null || continue
+      _foreign="$(git -C "$TARGET" rev-list --max-parents=0 "$_base" | LC_ALL=C sort | LC_ALL=C comm -23 - <(printf '%s\n' "$_origin_roots"))"
+      [[ -z "$_foreign" ]] || fail "'$_base' in $TARGET holds history that origin/main does not: a root commit origin lacks (the upstream history was rewritten, or the clone is foreign). Pushing it would upload that history again. Nothing was pushed. Move the clone aside and clone it again: mv \"$TARGET\" \"$TARGET.pre-rewrite\" && gh repo clone <owner>/<repo> \"$TARGET\""
+    done
+    say "the PR branch's history is origin/main's history (every root commit is one of origin's)"
+  fi
   _wt_base="${TMPDIR:-/tmp}"
   command -v cygpath >/dev/null 2>&1 && _wt_base="$(cygpath -m "$_wt_base")"
   WT_DIR="$(mktemp -d "$_wt_base/promote-wt-XXXXXX")" \

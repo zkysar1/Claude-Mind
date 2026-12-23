@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -23,18 +23,24 @@ _spec.loader.exec_module(SGC)
 NOW = datetime(2026, 12, 16, 12, 0, 0)
 
 
-def _at(hours_ago: float) -> str:
-    return (NOW - timedelta(hours=hours_ago)).strftime("%Y-%m-%dT%H:%M:%S")
+def _wall_now() -> datetime:
+    """The clock main() reads. A test that goes through main() builds its rows against this,
+    never against NOW: a fixed date ages past STARVE_H and turns MOVING into STARVED (guard-4364)."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
-def _rel(kind, box="box-a", hours_ago=100.0, reason=""):
+def _at(hours_ago: float, now: datetime = NOW) -> str:
+    return (now - timedelta(hours=hours_ago)).strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def _rel(kind, box="box-a", hours_ago=100.0, reason="", now=NOW):
     return {"box": box, "agent": "agent-a", "kind": kind, "role": "worker",
-            "reason": reason, "at": _at(hours_ago)}
+            "reason": reason, "at": _at(hours_ago, now)}
 
 
-def _goal(gid="g-1", status="pending", priority="HIGH", age_h=10.0, rel=(), pre=(), **kw):
+def _goal(gid="g-1", status="pending", priority="HIGH", age_h=10.0, rel=(), pre=(), now=NOW, **kw):
     g = {"id": gid, "goal_id": gid, "asp_id": "asp-1", "status": status, "priority": priority,
-         "title": f"title of {gid}", "created_at": _at(age_h), "release_negatives": list(rel)}
+         "title": f"title of {gid}", "created_at": _at(age_h, now), "release_negatives": list(rel)}
     if pre:
         g["verification"] = {"preconditions": list(pre)}
     g.update(kw)
@@ -173,9 +179,10 @@ def test_main_refuses_an_empty_read(tmp_path, capsys):
 
 
 def test_main_prints_the_table_and_alarms_from_files(tmp_path, capsys):
-    rows = [_goal("g-orph", pre=[PIN], rel=[_rel("role", box="box-a")]),
-            _goal("g-paused", rel=[_rel("not-due")] * 3, asp_id="asp-2"),
-            _goal("g-new", age_h=1)]
+    t = _wall_now()
+    rows = [_goal("g-orph", pre=[PIN], rel=[_rel("role", box="box-a", now=t)], now=t),
+            _goal("g-paused", rel=[_rel("not-due", now=t)] * 3, asp_id="asp-2", now=t),
+            _goal("g-new", age_h=1, now=t)]
     f = _write(tmp_path, "pending.json", rows)
     s = _write(tmp_path, "summary.txt", "asp-1: A [ACTIVE] (1 pending)\nasp-2: B [PAUSED] (1 pending)\n")
     assert SGC.main(["--from", f, "--asp-summary", s]) == 0
@@ -191,7 +198,8 @@ def test_main_prints_the_table_and_alarms_from_files(tmp_path, capsys):
 
 
 def test_main_reads_each_queues_summary_from_its_own_file(tmp_path, capsys):
-    rows = [_goal("g-1", source="world", age_h=1), _goal("g-1", source="agent", age_h=1)]
+    t = _wall_now()
+    rows = [_goal("g-1", source="world", age_h=1, now=t), _goal("g-1", source="agent", age_h=1, now=t)]
     f = _write(tmp_path, "pending.json", rows)
     w = _write(tmp_path, "world.txt", "asp-1: World work [ACTIVE] (1 pending)\n")
     ag = _write(tmp_path, "agent.txt", "asp-1: Agent work [PAUSED] (1 pending)\n")

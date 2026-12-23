@@ -796,9 +796,9 @@ MUTANTS = {
     "the window key is hashed from nothing": {ENGINE: [('return command_key((doc.get("tool_input") or {}).get("command") or "")', 'return command_key("")')]},
     "a session id outside the charset is used": {ENGINE: [('return sid if all(c in _SID_CHARS for c in sid) else ""', "return sid")]},
     "the log tail is read before any candidate": {ENGINE: [("    seen = None\n    now_iso", "    seen = _logged_rows(logp)\n    now_iso")]},
-    "the log tail is read once per candidate": {ENGINE: [("                if seen is None:\n                    seen = _logged_rows(logp)", "                seen = _logged_rows(logp)")]},
+    "the log tail is read once per candidate": {ENGINE: [("        if seen is None:\n            seen = _logged_rows(logp)", "        seen = _logged_rows(logp)")]},
     "the whole log is read, not its tail": {ENGINE: [("f.seek(max(0, f.tell() - TAIL_BYTES))", "f.seek(0)")]},
-    "rows already logged are recorded again": {ENGINE: [("if (rel, m) in seen:\n                    continue", "if False:\n                    continue")]},
+    "rows already logged are recorded again": {ENGINE: [("if (rel, m) in seen:\n            continue", "if False:\n            continue")]},
 }
 
 

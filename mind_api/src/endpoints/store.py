@@ -20,6 +20,7 @@ Design + rationale: zeta/reports/phase3-h2-wave-plan.md, HARDENING sec17.4.
 """
 from __future__ import annotations
 
+import datetime
 import json
 import os
 import re
@@ -845,6 +846,61 @@ def _backend_is_local() -> bool:
         return False
 
 
+# ISO 8601 timestamp — the shape _ts_key (coordination_merge.py) and the
+# amendment-stamp writers produce. The WHOLE value must be a real date, with an
+# optional time (T or space), fraction and UTC offset: a real date followed by
+# prose sorts above the real stamps of that date, so a prefix match is not enough.
+_ISO_STAMP_RE = re.compile(
+    r"(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}:\d{2})(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})?)?")
+
+
+def _is_iso_stamp(value) -> bool:
+    """True iff `value` is wholly an ISO 8601 timestamp naming a real date and time."""
+    if not isinstance(value, str):
+        return False
+    m = _ISO_STAMP_RE.fullmatch(value)
+    if m is None:
+        return False
+    try:
+        datetime.datetime.strptime(m.group(1), "%Y-%m-%d")
+        if m.group(2):
+            datetime.datetime.strptime(m.group(2), "%H:%M:%S")
+    except ValueError:
+        return False
+    return True
+
+
+def _amend_stamp_value_error(value, field_name):
+    """Return (code, message) when a value written to a store's amendment-stamp
+    field is not an ISO 8601 timestamp, else None.
+
+    The per-field recency tier reads these values as timestamps. A dict of
+    per-field stamps must carry a real timestamp for every entry; a bare string
+    must itself be a real timestamp. Prose sorts above timestamps in ASCII and
+    would invert amendment order at cross-box merge. g-115-16081."""
+    if isinstance(value, dict):
+        for sub_field, sub_val in value.items():
+            if not _is_iso_stamp(sub_val):
+                return (
+                    "amend_stamp_not_iso",
+                    f"amendment-stamp field '{field_name}' entry '{sub_field}' is not an ISO 8601 "
+                    f"timestamp (got {type(sub_val).__name__}: {sub_val!r}). The per-field recency "
+                    f"tier reads these as timestamps; write a timestamp like "
+                    f"'2026-12-18T10:00:00' or leave the entry absent.")
+        return None
+    if isinstance(value, str):
+        if not _is_iso_stamp(value):
+            return (
+                "amend_stamp_not_iso",
+                f"amendment-stamp field '{field_name}' must be an ISO 8601 timestamp "
+                f"(got {value!r}). Write a timestamp like '2026-12-18T10:00:00'.")
+        return None
+    return (
+        "amend_stamp_not_iso",
+        f"amendment-stamp field '{field_name}' must be a dict of per-field timestamps or an "
+        f"ISO 8601 string (got {type(value).__name__}: {value!r}).")
+
+
 def set_field(ctx) -> "Response":  # type: ignore[name-defined]
     """POST /v1/store/set-field?store=&id=&field=&value=
 
@@ -933,6 +989,18 @@ def set_field(ctx) -> "Response":  # type: ignore[name-defined]
                 return Response.error(
                     409, "erase_not_retired",
                     f"{spec.id_field} {key} is not retired, so it is not erased.")
+            # Amendment-stamp field values must be ISO 8601 timestamps. The
+            # per-field recency tier (coordination_merge.py _ts_key) reads them
+            # as timestamps: a prose value ("supersession note: ...") sorts
+            # ABOVE real timestamps (letters > digits in ASCII) and inverts
+            # amendment order at merge time. The stamp block below never runs
+            # for the stamp field itself (an explicit backfill stays
+            # authoritative), which is exactly how prose got in — refuse it at
+            # the boundary instead. .
+            if field_name == spec.amend_stamp_field:
+                bad = _amend_stamp_value_error(value, spec.amend_stamp_field)
+                if bad is not None:
+                    return Response.error(400, bad[0], bad[1])
             rec[field_name] = value
             # Amendment recency stamp ( / guard-1703, redesigned
             # per-field by ). Cross-box merge resolves content fields

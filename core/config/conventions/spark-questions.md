@@ -28,7 +28,8 @@ The LLM NEVER reads or edits `meta/spark-questions.jsonl` directly. All operatio
 | `spark-questions-read.sh --active` | All active questions | — |
 | `spark-questions-read.sh --candidates` | All candidate questions | — |
 | `spark-questions-read.sh --id <id>` | Single question by ID | — |
-| `spark-questions-read.sh --category <cat>` | Questions by category | — |
+| `spark-questions-read.sh --category <a,b,...>` | Records in those categories; narrows `--active`/`--candidates`, alone filters all. Unknown category or unreadable store: exit 1 | — |
+| `spark-questions-read.sh --brief` | With a list flag: only `id`, `category`, `text` per record | — |
 | `spark-questions-read.sh --summary` | Compact one-liner per question | — |
 | `spark-questions-add.sh` | Validate + append new question or candidate; prints `content_key` (the key of `text`) right after `id` | JSON |
 | `spark-questions-update-field.sh <id> <field> <value>` | Update single field | — |

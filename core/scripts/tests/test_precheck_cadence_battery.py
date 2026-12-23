@@ -104,6 +104,41 @@ class _MemCounterStore:
         return counters
 
 
+def test_report_only_no_count_leaves_counters_untouched(capsys, tmp_path):
+    # : a report-only run (--no-count / count=False) must NOT advance
+    # the consecutive-FIRE counters. The verification outcome is byte-identity of
+    # the persisted file, so this drives the REAL _FileCounterStore against a temp
+    # path (no subprocess: the runner is injected) and asserts the file is
+    # unchanged while the report still names the same fires.
+    counter_file = tmp_path / "cadence-fire-counters.json"
+    counter_file.write_text(json.dumps({"fresh-eyes-review": 2, "felt-sense": 1}),
+                            encoding="utf-8")
+    before = counter_file.read_bytes()
+    store = battery._FileCounterStore(path=counter_file)
+    rc = battery.run(True, check_runner=_runner_from(fire_names={"felt-sense"}),
+                     counter_store=store, count=False)
+    assert rc == 0
+    assert counter_file.read_bytes() == before  # byte-identical: nothing written
+    rep = json.loads(capsys.readouterr().out.splitlines()[0])
+    assert [f["name"] for f in rep["fired"]] == ["felt-sense"]  # report still fires
+
+
+def test_count_run_advances_counters(capsys, tmp_path):
+    #  control: the DEFAULT (count=True) run DOES persist the advance,
+    # so the report-only guarantee above is not satisfied by a battery that never
+    # writes at all. Drives the REAL _FileCounterStore against a temp path.
+    counter_file = tmp_path / "cadence-fire-counters.json"
+    counter_file.write_text(json.dumps({"fresh-eyes-review": 2, "felt-sense": 1}),
+                            encoding="utf-8")
+    store = battery._FileCounterStore(path=counter_file)
+    rc = battery.run(True, check_runner=_runner_from(fire_names={"felt-sense"}),
+                     counter_store=store)  # count defaults True
+    assert rc == 0
+    persisted = json.loads(counter_file.read_text(encoding="utf-8"))
+    assert persisted["felt-sense"] == 2  # 1 -> 2 on the fire
+    assert persisted["fresh-eyes-review"] == 0  # noop (not in fire_names) resets to 0
+
+
 def _run_json(capsys, runner, store=None):
     rc = battery.run(
         True, check_runner=runner,

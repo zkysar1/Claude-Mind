@@ -79,8 +79,13 @@ if [ "${BODY_ROLE:-}" = "worker" ]; then
             echo "      1. the scoped tier, self-serve and safe from a worker:  bash core/scripts/run-scoped-suite.sh"
             echo "      2. the full run IN THE FOREGROUND of the unit that needs it (no nohup, no setsid), paced with"
             echo "         EXTERNAL_WAIT=1 bash core/scripts/interruptible-sleep.sh <seconds>, and finished BEFORE the"
-            echo "         unit's carrier push or the next preamble"
-            echo "      3. a genuine exception: RUN_FULL_SUITE_ALLOW_WORKER_DETACH=\"<why>\" bash core/scripts/run-full-suite.sh ..."
+            echo "         unit's carrier push or the next preamble. NOTE: a REPL-launched run is CAPPED AT 2 h and the"
+            echo "         chunked framework half alone measures ~3.5-4 h, so a capped run records nothing and never"
+            echo "         reaches the three halves below -- see g-115-16251 and the --halves-only split below."
+            echo "      3. the three shell halves only, when the unit cannot finish the full tier:  bash core/scripts/run-full-suite.sh --halves-only"
+            echo "         (g-115-16251: skips the chunked framework half, records it ran=false, still takes the tree"
+            echo "         lock; NOT a substitute for the full tier -- it proves nothing about the chunked pytest half)"
+            echo "      4. a genuine exception: RUN_FULL_SUITE_ALLOW_WORKER_DETACH=\"<why>\" bash core/scripts/run-full-suite.sh ..."
             echo "    Nothing ran."
             echo "run-full-suite: REFUSED (worker Body, $_RFS_HOW launch); the reason is on stdout" >&2
             exit 3
@@ -134,6 +139,38 @@ for _rfs_a in "$@"; do
         -h|--help|--print-out-dir) exec python3 "$SCRIPT_DIR_NATIVE/run-full-suite.py" "$@" ;;
     esac
 done
+
+# ── --halves-only () ─────────────────────────────────────────────
+# A run launched from a REPL-driven unit is capped at 2 h and the chunked
+# framework half alone can exceed that, so a capped run records NOTHING for the
+# framework half while the three halves below it never get reached.
+# --halves-only runs the invisible-suite, deferred-testpath and domain halves
+# only: the chunked framework half is SKIPPED (loudly, and recorded as not run),
+# the tree lock is still taken, and each half is still recorded via
+# _record_half so a later --triage reads the record instead of silence.
+# The flag is parsed here because the framework block below must not run the
+# .py, and the --print-out-dir record call forwards "$@" to the .py, which
+# declares the flag so the forward does not die on an unknown argument.
+_RFS_HALVES_ONLY=0
+for _rfs_a in "$@"; do
+    case "$_rfs_a" in --halves-only) _RFS_HALVES_ONLY=1 ;; esac
+done
+if [ "$_RFS_HALVES_ONLY" -eq 1 ]; then
+    for _rfs_a in "$@"; do
+        case "$_rfs_a" in
+            --triage)
+                # --triage re-reads the chunk logs a PRIOR framework run wrote;
+                # with the framework half skipped there is nothing new to
+                # triage and the early exit below would report a triage verdict
+                # this invocation never produced. The combination is refused.
+                echo "run-full-suite: --halves-only and --triage contradict --" >&2
+                echo "  triage reads the chunk logs of a framework half this mode" >&2
+                echo "  does not run. Drop one flag (nothing ran)." >&2
+                exit 3
+                ;;
+        esac
+    done
+fi
 
 # ── Working-tree lock () ──────────────────────────────────────────
 #
@@ -379,7 +416,19 @@ _FRAMEWORK_TRIAGE=0
 for _arg in "$@"; do
     if [ "$_arg" = "--triage" ]; then _FRAMEWORK_TRIAGE=1; fi
 done
-if [ "$_FRAMEWORK_TRIAGE" -eq 0 ] && [ -n "${WORLD_PATH:-}" ] && [ -f "$WORLD_PATH/scripts/batch-job.sh" ]; then
+if [ "$_RFS_HALVES_ONLY" -eq 1 ]; then
+    # : the chunked half does NOT run in this mode. FRAMEWORK_RC=0 is
+    # not a pass claim -- the framework half ran nothing, and the record written
+    # below (_record_half framework ... false) plus this banner say so. The exit
+    # contract is decided by the three halves below, exactly as when the framework
+    # half is clean.
+    echo "=== framework half: SKIPPED (--halves-only, g-115-16251) ==="
+    echo "    The chunked pytest half did NOT run. Only the invisible-suite,"
+    echo "    deferred-testpath and domain halves below are evidence about this"
+    echo "    invocation. For the framework half, run without --halves-only on a"
+    echo "    box where the full run can finish."
+    FRAMEWORK_RC=0
+elif [ "$_FRAMEWORK_TRIAGE" -eq 0 ] && [ -n "${WORLD_PATH:-}" ] && [ -f "$WORLD_PATH/scripts/batch-job.sh" ]; then
     _BATCH_ENV="STORAGE_BACKEND=local"
     [ -n "${MIND_AGENT:-}" ] && _BATCH_ENV="$_BATCH_ENV MIND_AGENT=\"$MIND_AGENT\""
     [ -n "${MIND_SID:-}" ] && _BATCH_ENV="$_BATCH_ENV MIND_SID=\"$MIND_SID\""
@@ -533,6 +582,14 @@ with open(path, "a", encoding="utf-8") as fh:
                          "summary": summary[:400]}) + "\n")
 PYEOF
 }
+
+# : in --halves-only mode the chunked framework half did NOT run.
+# Record that as ran=false so a later --triage reads DID NOT RUN instead of
+# silence, and so the record cannot be mistaken for the framework half passing.
+# The three halves below record themselves as usual; this is the framework row.
+if [ "$_RFS_HALVES_ONLY" -eq 1 ]; then
+    _record_half framework 0 false "NOT RUN: --halves-only mode (g-115-16251); run without the flag for the framework half"
+fi
 
 # Pytest-invisible suites (). run-full-suite.py drives pytest, which
 # by construction collects NEITHER main()-style .py files (no `def test_`) NOR

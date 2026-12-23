@@ -31,6 +31,7 @@ sys.path.insert(0, str(SCRIPTS))
 from goal_close_risk_tier import (  # noqa: E402
     classify,
     count_named_entities,
+    named_entities,
     touches_framework,
 )
 
@@ -1008,3 +1009,11 @@ def test_do_verify_pipes_the_summary_and_forwards_the_note_file(tmp_path, note_f
     assert ("--outcome-note-file" in argv) is bool(note_file), argv
     assert not note_file or repr(note_file) in argv, argv
     assert (tmp_path / "stdin.txt").read_text(encoding="utf-8") == summary
+
+
+def test_uuids_and_long_digit_runs_are_not_entities():
+    text = (
+        "session 1a2b3c4d-5e6f-4a1b-9c8d-0e1f2a3b4c5d, cut 1a2b3c4d-5e6f-4a1b-9c, "
+        "account 123456789012, run 1797954963016, goal g-115-10759, sha 89358922fc"
+    )
+    assert named_entities(text) == {"g-115-10759", "89358922fc"}

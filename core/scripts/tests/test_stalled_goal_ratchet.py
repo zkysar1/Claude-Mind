@@ -85,6 +85,35 @@ def test_rewriting_the_defer_reason_cannot_reset_the_clock():
     assert sgr.classify(laundered, _ids(laundered), NOW) == "stalled"
 
 
+def test_a_restatement_cannot_reset_a_sticky_first_defer_stamp():
+    """ — THE THIRD REASON THIS MODULE EXISTS.
+
+    The first property above needed a durable sibling (`blocked_since`) to win.
+    12 of the 23 counted rows on 2026-11-08 had NO `blocked_since`: their only
+    clock was `defer_reason_set_at`, and that field re-stamps on every defer
+    write. A re-affirmation sweep or a guard-7853 reason rewrite therefore reset
+    those rows to ~0 days and dropped them out of `drift_total` with the block
+    unchanged.
+
+    `defer_first_set_at` — stamped once by both writer doors, cleared only when
+    the defer clears — is now consulted, so on a row whose `defer_reason_set_at`
+    was just re-stamped the OLDER clock still wins. If this test fails, the
+    restate hole is open again.
+    """
+    restated = _goal("g-1f",
+                     defer_first_set_at=_iso(30),    # sticky, written once
+                     defer_reason_set_at=_iso(1),   # re-stamped by a re-affirmation
+                     defer_reason="precondition_unmet: re-affirmed today")
+    age, basis = sgr.stall_age_days(restated, NOW)
+    assert round(age) == 30, f"restatement reset the clock: {age}d via {basis}"
+    assert basis == "defer_first_set_at"
+    assert sgr.classify(restated, _ids(restated), NOW) == "stalled"
+    # And the row stays counted: the census, not just the bucket.
+    c = sgr.census([restated], _ids(restated), NOW)
+    assert c["drift_total"] == 1
+    assert c["rows"]["stalled"][0]["goal_id"] == "g-1f"
+
+
 def test_relabelling_as_human_blocked_moves_debt_it_does_not_delete_it():
     """THE SECOND REASON THIS MODULE EXISTS.
 
@@ -568,6 +597,15 @@ def test_a_question_that_is_not_human_blocked_is_aged_like_any_goal():
     q = _question("q-old", defer_reason="precondition_unmet: waiting on a dependency",
                   blocked_since=_iso(30))
     assert sgr.classify(q, _ids(q), NOW) == "stalled"
+
+
+def test_an_unclocked_question_that_is_not_human_blocked_reads_its_block_reason():
+    """The unclocked case of the sentence above: with no stall clock the block reason names the
+    bucket, as it does for any goal. Widening the `human_blocked:` branch to take an unclocked
+    question in would label it `owner_question` instead."""
+    q = _question("q-bare", defer_reason="precondition_unmet: waiting on a dependency")
+    assert sgr.classify(q, {"q-bare": "precondition_unmet"}, NOW) == "no_clock"
+    assert sgr.classify(q, {"q-bare": "routed_to_agent"}, NOW) == "runner_relative"
 
 
 def test_a_closed_or_unblocked_question_is_not_counted():

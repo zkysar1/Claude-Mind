@@ -139,6 +139,15 @@ promote's progress_note block as one NECESSITY line, so the §5 row's evidence.p
 carries them too and a reader counts promotes by class without a schema change. HIGH is exempt,
 as it is from the cap (owner 2026-10-28: HIGH is never parked).
 
+A CITE NAMES A RECORD THAT EXISTS (g-353-13765). The shape rule alone took a made-up goal id, so
+the door resolves every cited id before it counts a slot: a goal or aspiration in the live or the
+archived queue, a board message in a channel, an rb or guard id in its live store or its archive
+(live_cite_resolver). An id that resolves nowhere exits 6 and is named. A store that could not be
+read, or an id older than the board's live files, exits 1: a read that could not look is no
+verdict. That proves the id EXISTS, not that the record shows the need; the class tests above
+decide that. check_necessity takes resolve= and stays shape-only without one, so precheck-eval's
+supply test is unchanged.
+
 A FUTURE-DEFERRED CANDIDATE IS NOT PROMOTED (g-353-13519). The selector leaves a goal out while
 now < deferred_until (_deferred_until.has_future_deferred_until), so promoting such a candidate
 spends a promote slot on a pending goal nothing can collect before the date. The verdict door
@@ -262,6 +271,12 @@ _MSG_AT_RE = re.compile(r"msg-(\d{8})-(\d{6})-([a-z][a-z0-9-]*)-\d+\Z")
 #: what --cites accepts: goal, aspiration, board-message, rb and guard ids
 CITE_RE = re.compile(r"(g-\d+-\d+(?:-[a-z0-9]+)*|asp-\d+"
                      r"|msg-\d{8}-\d{6}-[a-z][a-z0-9-]*-\d+|rb-\d+|guard-\d+)\Z")
+#: a board channel keeps its last 10 days in live files and moves the rest to its archive
+#: (board-segments-retain.py). A JSON read of the archive tail cannot say whether it covered the id
+#: asked for, so a miss on an id older than this is unread, never unresolved ()
+BOARD_LIVE_DAYS = 9
+#: the channels a cited message is looked for in first, so a park post is found on the first read
+_BOARD_FIRST = ("coordination", "findings", "general", "decisions", "events", "reasoning", "turn")
 #: the one status a demote moves a goal from
 DEMOTE_FROM = "pending"
 #: §8 values, used only while the candidate_tier block is absent (B2 adds it).
@@ -991,8 +1006,14 @@ def ledger_path():
 
 
 def read_ledger():
-    """(rows, malformed_count) — every parseable §5 row, in file order."""
-    return _read_ledger_file(ledger_path())
+    """(rows, malformed_count) — every parseable §5 row of the world store, in file order: the
+    single file, then its day segments (ct.ledger_paths)."""
+    rows, malformed = [], 0
+    for path in ct.ledger_paths(Path(WORLD_DIR)):
+        part, bad = _read_ledger_file(path)
+        rows += part
+        malformed += bad
+    return rows, malformed
 
 
 def _read_ledger_file(path):
@@ -1242,6 +1263,206 @@ def validate_rb(rb_id):
         raise GroomError(RC_INVALID, f"reasoning-bank read did not return {rb_id}")
 
 
+# --- cite resolution () ---------------------------------------------
+# check_necessity proves a cite's SHAPE; the promote door hands it live_cite_resolver, which proves the
+# id names a stored row. Each helper returns (unresolved, unread): unresolved ids no store holds, unread
+# (id, why) pairs for ids a store could not be read to answer. A store that could not be read is never
+# a verdict, because a channel-incomplete read gives a confident wrong "never existed" ().
+
+def _queue_ids(asps):
+    """Every aspiration id and goal id in a queue read, a superseded pointer included: a pointer
+    is a row the id was real in."""
+    ids = set()
+    for a in asps:
+        ids.add(a.get("id"))
+        ids.update(g.get("id") for g in (a.get("goals") or []) if isinstance(g, dict))
+    return ids
+
+
+def _read_queue_archive(source):
+    """A queue's archived aspirations: a bare list, where the live read is an envelope. A goal inside a
+    completed, archived aspiration is absent from every live read (guard-1555). An empty answer is an
+    unreadable store, not an empty archive, so it raises. json.loads, because tolerant_decode_* exits
+    the process on bad JSON."""
+    try:
+        raw = _rt.aspirations_read(source=source, archive=True)
+    except _rt.RtError as e:
+        raise GroomError(RC_ERROR, f"{source} archive read failed: {e.body or e}")
+    data = json.loads(raw)
+    asps = data.get("aspirations") if isinstance(data, dict) else data
+    asps = [a for a in (asps or []) if isinstance(a, dict)]
+    if not asps:
+        raise GroomError(RC_ERROR, f"{source} archive read returned no aspirations")
+    return asps
+
+
+def _resolve_queue_ids(ids, source, asps):
+    """(unresolved, unread) for goal and aspiration ids: the live queue the door already read, then the
+    other queue live, then each queue's archive, each read only while an id is still unplaced. A goal id
+    in one agent's queue can repeat in another's, so this proves an id names SOME row, not which."""
+    other = "agent" if source == "world" else "world"
+    left = [i for i in ids if i not in _queue_ids(asps)]
+    failed = []
+    for label, load in ((f"{other} queue", lambda: read_aspirations(other)),
+                        (f"{source} archive", lambda: _read_queue_archive(source)),
+                        (f"{other} archive", lambda: _read_queue_archive(other))):
+        if not left:
+            break
+        try:
+            known = _queue_ids(load())
+        except (GroomError, ValueError) as e:
+            failed.append(f"{label}: {e}")
+            continue
+        left = [i for i in left if i not in known]
+    if failed:
+        return [], [(i, "; ".join(failed)) for i in left]
+    return left, []
+
+
+def _board_channels():
+    """The board's real channels, the ones a post sits in: its channel list less the read-tracking
+    sidecars and the archives (a read of a channel reaches that channel's own archive when its window
+    calls for it). The channels a cite is usually on come first."""
+    body = json.loads(_rt.rt_call("GET", "/v1/board/channels"))
+    names = [c.get("name") for c in body["channels"] if isinstance(c, dict)]
+    real = [n for n in names if n and not re.search(r"-(reads|archive)$", n)]
+    first = [n for n in _BOARD_FIRST if n in real]
+    return first + sorted(set(real) - set(first))
+
+
+def _board_row_ids(body):
+    """(ids, rows, readable) for one channel read: the id of each JSONL row. The daemon answers a
+    channel with no live file in prose ("Channel 'x' is empty or does not exist."), which is zero
+    rows; any other line that is not a JSON object makes the read unreadable."""
+    ids, rows = set(), 0
+    for line in str(body).splitlines():
+        line = line.strip()
+        if not line or line.startswith("Channel '"):
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            return ids, rows, False
+        if not isinstance(row, dict):
+            return ids, rows, False
+        rows += 1
+        ids.add(row.get("id"))
+    return ids, rows, True
+
+
+def _resolve_board_ids(ids, now):
+    """(unresolved, unread) for board message ids. An id carries its UTC time, so one read per channel
+    from a little before the oldest cited id finds them all. A miss is a verdict only when every real
+    channel read, the board answered with rows at all, and the id is younger than BOARD_LIVE_DAYS."""
+    at = {}
+    for i in ids:
+        m = _MSG_AT_RE.match(i)
+        try:
+            at[i] = datetime.datetime.strptime(m.group(1) + m.group(2), "%Y%m%d%H%M%S")
+        except (AttributeError, ValueError):
+            at[i] = None       # not a real time, so no post can carry this id
+    unresolved = [i for i, t in at.items() if t is None]
+    want = {i: t for i, t in at.items() if t is not None}
+    if not want:
+        return unresolved, []
+    hours = max(3, math.ceil((now - min(want.values())).total_seconds() / 3600) + 3)
+    try:
+        channels = _board_channels()
+    except (_rt.RtError, ValueError, KeyError, TypeError) as e:
+        why = f"the board channel list could not be read: {getattr(e, 'body', None) or e}"
+        return unresolved, [(i, why) for i in want]
+    found, failed, rows = set(), [], 0
+    for channel in channels:
+        if not set(want) - found:
+            break
+        try:
+            body = _rt.rt_call("GET", "/v1/board/read",
+                               query={"channel": channel, "since": f"{hours}h", "json": "1"})
+        except _rt.RtError as e:
+            if e.status != 400:      # 400 is a name no post can be made in: nothing sits there
+                failed.append(channel)
+            continue
+        got, n, readable = _board_row_ids(body)
+        if not readable:
+            failed.append(channel)
+            continue
+        rows += n
+        found |= got & set(want)
+    unread = []
+    for i, t in want.items():
+        if i in found:
+            continue
+        if failed:
+            unread.append((i, f"{len(failed)} board channel read(s) failed"))
+        elif not rows:
+            unread.append((i, "the board read returned no rows at all"))
+        elif now - t > datetime.timedelta(days=BOARD_LIVE_DAYS):
+            unread.append((i, f"older than {BOARD_LIVE_DAYS} days, past the board's live files"))
+        else:
+            unresolved.append(i)
+    return unresolved, unread
+
+
+#: the live reader and the archive shard of each id kind the door resolves from a store of its own
+_RECORD_STORES = {"rb": ("/v1/rb/read", "reasoning-bank-archive.jsonl"),
+                  "guard": ("/v1/guard/read", "guardrails-archive.jsonl")}
+
+
+def _read_archive_rows(name):
+    """The rows of a world archive shard, the store copy refreshed first. The canonical readers answer
+    not_found for an archived id (rb-7159), so an id the live read misses is looked up here."""
+    from _fresh_read import read_jsonl_fresh
+    return read_jsonl_fresh(Path(WORLD_DIR) / name, label="groom")
+
+
+def _resolve_records(ids):
+    """(unresolved, unread) for rb and guard ids: the live store by id, and on a 404 the archive shard.
+    An empty shard cannot tell an absent id from a store that did not load, so that is unread."""
+    unresolved, unread, shards = [], [], {}
+    for i in ids:
+        path, shard = _RECORD_STORES[i.split("-", 1)[0]]
+        try:
+            rec = json.loads(_rt.rt_call("GET", path, query="id=" + i))
+        except _rt.RtError as e:
+            if e.status != 404:
+                unread.append((i, f"the store read failed: {e.body or e}"))
+                continue
+            if shard not in shards:
+                try:
+                    shards[shard] = _read_archive_rows(shard)
+                except OSError:
+                    shards[shard] = []
+            if not shards[shard]:
+                unread.append((i, f"{shard} read returned no rows"))
+            elif not any(isinstance(r, dict) and r.get("id") == i for r in shards[shard]):
+                unresolved.append(i)
+            continue
+        except ValueError:
+            unread.append((i, "the store read did not parse"))
+            continue
+        if not (isinstance(rec, dict) and rec.get("id") == i):
+            unresolved.append(i)
+    return unresolved, unread
+
+
+def live_cite_resolver(source, asps, now=None):
+    """The resolver the promote door gives check_necessity: resolve(ids) -> (unresolved, unread).
+    Goal and aspiration ids resolve in the queues, a message id on the board, an rb or guard id in its
+    store or archive. asps is the live queue the door already read, so a live goal costs no read."""
+    def resolve(ids):
+        ids = list(dict.fromkeys(ids))
+        queue = [i for i in ids if i.startswith(("g-", "asp-"))]
+        board = [i for i in ids if i.startswith("msg-")]
+        records = [i for i in ids if i.startswith(("rb-", "guard-"))]
+        parts = (_resolve_queue_ids(queue, source, asps) if queue else ([], []),
+                 _resolve_board_ids(board, now or _now()) if board else ([], []),
+                 _resolve_records(records) if records else ([], []))
+        bad = {i for unresolved, _ in parts for i in unresolved}
+        why = {i: w for _, unread in parts for i, w in unread}
+        return [i for i in ids if i in bad], [(i, why[i]) for i in ids if i in why]
+    return resolve
+
+
 def plan_rehome(asps, holder, goal, verdict, rehome_to):
     """None when nothing moves; else {"to": asp-id, "lane": how} or
     {"deferred": why}. Move-on-touch (I6) is for a verdict that writes the goal
@@ -1398,13 +1619,17 @@ def _cite_ids(cites):
     return [c.strip() for c in (cites or "").split(",") if c.strip()]
 
 
-def check_necessity(goal, necessity, cites, asps, now=None):
+def check_necessity(goal, necessity, cites, asps, now=None, resolve=None):
     """The NECESSITY line a promote carries, or None for a HIGH goal that names no class.
     Raises INVALID when a non-HIGH promote names no class, a class outside the list, no
     cite or a malformed one, or cites the goal itself; a blocker must cite a live open
     goal, and a closing promote a live aspiration. A supply promote cites a park post no
     older than SUPPLY_PARK_MAX_AGE_HOURS, its goal is not reducer-only, and a goal routed
-    to an agent needs a park post by that agent."""
+    to an agent needs a park post by that agent. With resolve (live_cite_resolver at the
+    promote door, g-353-13765) every class also needs each cited id to name a stored record:
+    an id that resolves nowhere raises INVALID naming it, and an id a store could not be read
+    to answer raises ERROR. Without resolve the check is shape-only, which precheck-eval's
+    supply test and the direct callers rely on."""
     if not necessity:
         if str(goal.get("priority") or "").upper() == "HIGH":
             return None
@@ -1460,6 +1685,18 @@ def check_necessity(goal, necessity, cites, asps, now=None):
         if routed not in ("", "either", "any") and routed not in parked:
             raise GroomError(RC_INVALID, f"--necessity supply: the goal is routed to {routed} "
                                          f"and no cited park post is that agent's")
+    if resolve is not None:
+        unresolved, unread = resolve(ids)
+        if unread:
+            raise GroomError(RC_ERROR, "--cites could not be checked against the stores: "
+                                       + "; ".join(f"{i} ({why})" for i, why in unread)
+                                       + ". Nothing was written; run the promote again")
+        if unresolved:
+            raise GroomError(RC_INVALID, f"--cites {unresolved} name no stored record in this world: "
+                                         f"goal and aspiration ids are looked up in the live and "
+                                         f"archived queues, board messages in every channel, rb and "
+                                         f"guard ids in their store and its archive. A cite shows the "
+                                         f"need, so it names a record that exists")
     return f"NECESSITY {necessity} cites {','.join(ids)}"
 
 
@@ -1534,7 +1771,8 @@ def cmd_verdict(args):
         validate_survivor(asps, args.survivor, goal_id)
     if verdict == "rb-route":
         validate_rb(args.rb_id)
-    necessity = (check_necessity(goal, args.necessity, args.cites, asps)
+    necessity = (check_necessity(goal, args.necessity, args.cites, asps,
+                                 resolve=live_cite_resolver(source, asps))
                  if verdict == "promote" else None)
     if necessity:
         evidence = f"{necessity}. {evidence}"
@@ -1799,6 +2037,37 @@ def cmd_tiers(args):
     return RC_OK
 
 
+def _demote_resume_row(goal, goal_id, evidence):
+    """True when a demote's status write already landed but its §5 row never did.
+
+    A client timeout on a demote that committed leaves the goal a candidate
+    carrying its own demote sentinel and no ledger row; the retry then answers
+    rc 4 because demote_refusal admits only a pending goal (g-353-13565). This
+    branch completes that row instead: the ledger row IS the groom_touched_at
+    stamp, so no second goal-field write is owed (g-115-12913). Returns True only
+    when a resume row was appended or already present — a parked goal carrying a
+    DIFFERENT marker is still refused."""
+    if not goal or goal.get("status") != "candidate":
+        return False
+    marker = f"groom-demote-{goal_id}"
+    if not _gfa().has_sentinel_line(goal.get("progress_note") or "",
+                                    _gfa().sentinel_for(marker)):
+        return False
+    rows, _ = read_ledger()
+    if any(r.get("goal_id") == goal_id and r.get("verdict") == "demote" for r in rows):
+        return False  # the row already exists; a plain refusal is the honest answer
+    agent = _agent()
+    if not ct.append_ledger(Path(WORLD_DIR), goal_id=goal_id, new_status="candidate",
+                            agent=agent, verdict="demote", from_status=DEMOTE_FROM,
+                            evidence={"note": evidence, "groom_touched_at": _stamp(_now()),
+                                      "resumed": "g-353-13565"}):
+        raise GroomError(RC_ERROR, f"{goal_id}: the resume ledger row was not appended")
+    print(json.dumps({"goal_id": goal_id, "verdict": "demote", "agent": agent,
+                      "resumed": True,
+                      "note": "the status write had already landed; the §5 row is completed here"}))
+    return True
+
+
 def cmd_demote(args):
     """Park ONE pending goal back in the candidate tier, with its own §5 row."""
     agent = _agent()
@@ -1817,6 +2086,10 @@ def cmd_demote(args):
         raise GroomError(RC_ERROR, f"{goal_id}: store of record unreachable; the local mirror "
                                    f"cannot prove the goal is still pending")
     asps = read_aspirations(source)
+    # : a demote whose status write landed but whose §5 row never did (a
+    # client timeout between the two) is completed here instead of answering rc 4.
+    if _demote_resume_row(goal, goal_id, evidence):
+        return RC_OK
     why = demote_refusal(goal, asps, route_cfg.get("exempt_origins") or frozenset())
     if why:
         stale = bool(goal) and goal.get("status") != DEMOTE_FROM

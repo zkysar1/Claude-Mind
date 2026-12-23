@@ -671,3 +671,89 @@ def test_tracked_names_reads_depth_one_tracked_files(tmp_path):
     (repo / "temp" / "untracked.md").write_text("x\n", encoding="utf-8")
     _git("add", "temp/t.md", "temp/sub/deep.md", cwd=repo)
     assert td.tracked_names(repo / "temp") == {"t.md"}
+
+
+# ── move: /drain-temp Phase 5 for one item ───────────────────────────────────
+
+def _move(temp, argv, capsys, monkeypatch):
+    rc, out, _ = _run(temp, ["move"] + list(argv), capsys, monkeypatch)
+    return rc, json.loads(out)
+
+
+def test_move_takes_a_recorded_encode_into_drained(temp, capsys, monkeypatch):
+    _write(temp, "notes.md", "lesson\n")
+    assert _decide(temp, [{"item": "notes.md", "decision": "encode", "why": "w", "where": "tree:x"}],
+                   capsys, monkeypatch)[0] == 0
+    rc, out = _move(temp, ["notes.md"], capsys, monkeypatch)
+    assert rc == 0 and out["result"] == "moved" and out["where"] == "temp/drained/notes.md"
+    assert not (temp / "notes.md").exists()
+    assert (temp / "drained" / "notes.md").read_text(encoding="utf-8") == "lesson\n"
+
+
+def test_move_refuses_without_a_matching_decision(temp, capsys, monkeypatch):
+    _write(temp, "a.md")
+    rc, out = _move(temp, ["a.md"], capsys, monkeypatch)
+    assert rc == 1 and "no encode or promote decision in force (found: none)" in out["why"]
+    _decide(temp, [{"item": "a.md", "decision": "keep", "why": "w"}], capsys, monkeypatch)
+    rc, out = _move(temp, ["a.md"], capsys, monkeypatch)
+    assert rc == 1 and "(found: keep)" in out["why"]
+    # an encode is not an archive
+    _decide(temp, [{"item": "a.md", "decision": "encode", "why": "w", "where": "t"}], capsys, monkeypatch)
+    rc, out = _move(temp, ["a.md", "--into", "runs"], capsys, monkeypatch)
+    assert rc == 1 and "no archive decision" in out["why"]
+    assert (temp / "a.md").exists()
+
+
+def test_move_refuses_an_item_edited_after_its_decision(temp, capsys, monkeypatch):
+    p = _write(temp, "a.md", "one\n")
+    _decide(temp, [{"item": "a.md", "decision": "promote", "why": "w", "where": "core/scripts"}],
+            capsys, monkeypatch)
+    p.write_text("two\n", encoding="utf-8")
+    rc, out = _move(temp, ["a.md"], capsys, monkeypatch)
+    assert rc == 1 and "changed since its decision" in out["why"]
+    assert p.exists()
+
+
+def test_move_never_overwrites_identical_twin_records_discard(temp, capsys, monkeypatch):
+    _write(temp, "drained/n.md", "same\n")
+    _write(temp, "n.md", "same\n")
+    _decide(temp, [{"item": "n.md", "decision": "encode", "why": "w", "where": "t"}], capsys, monkeypatch)
+    rc, out = _move(temp, ["n.md"], capsys, monkeypatch)
+    assert rc == 0 and out["result"] == "identical, discard recorded"
+    assert (temp / "n.md").exists()                      # the purge removes it, not move
+    cur = td.current_decisions(_rows(temp))["n.md"]
+    assert cur["decision"] == "discard" and cur["why"] == "identical to drained/n.md"
+
+
+def test_move_puts_a_different_copy_under_a_dated_name(temp, capsys, monkeypatch):
+    _write(temp, "drained/n.md", "old\n")
+    _write(temp, "n.md", "new\n")
+    _decide(temp, [{"item": "n.md", "decision": "encode", "why": "w", "where": "t"}], capsys, monkeypatch)
+    rc, out = _move(temp, ["n.md"], capsys, monkeypatch)
+    assert rc == 0 and out["result"].startswith("moved under a dated name")
+    assert (temp / "drained" / "n.md").read_text(encoding="utf-8") == "old\n"
+    dated = Path(out["where"]).name
+    assert dated.startswith("n-") and dated.endswith(".md") and len(dated) == len("n-20261219T093000.md")
+    assert (temp / "drained" / dated).read_text(encoding="utf-8") == "new\n"
+
+
+def test_move_archives_a_folder_into_its_slug(temp, capsys, monkeypatch):
+    d = temp / "run-1"
+    _write(temp, "run-1/out.json", "{}\n")
+    _age(d)
+    _decide(temp, [{"item": "run-1", "decision": "archive", "why": "w", "where": "temp/runs/run-1"}],
+            capsys, monkeypatch)
+    rc, out = _move(temp, ["run-1", "--into", "runs"], capsys, monkeypatch)
+    assert rc == 0 and out["where"] == "temp/runs/run-1"
+    assert (temp / "runs" / "run-1" / "out.json").exists() and not d.exists()
+
+
+def test_same_content_compares_folders_by_bytes_not_mtimes(tmp_path):
+    a, b = tmp_path / "a", tmp_path / "b"
+    for root in (a, b):
+        (root / "s").mkdir(parents=True)
+        (root / "s" / "f.txt").write_text("x", encoding="utf-8")
+    _age(a, 5)
+    assert td._same_content(a, b, "dir")
+    (b / "s" / "g.txt").write_text("y", encoding="utf-8")
+    assert not td._same_content(a, b, "dir")

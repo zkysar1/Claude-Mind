@@ -155,17 +155,8 @@ Edit the node's .md file (NEVER Write — file already exists):
   - Update entities list if new entities discovered
 
 After writing content, check growth triggers:
-  Read core/config/tree.yaml for split_threshold
-  Decompose is STRUCTURAL, not line-count (g-306-13; board msg-20260619-075228-bravo-086).
-  Do NOT compute a line count and do NOT set growth_state ready_to_decompose:
-  tree.py get_decompose_candidates selects on leaves-under-node >
-  K_max^(D_retrieval-1) and never reads decompose_threshold, so a line-count
-  flag is INERT — it writes a field no reader acts on. Ask the tool instead:
-    bash core/scripts/tree-read.sh --decompose-candidates
-    If the node is listed: Invoke /tree maintain
-  Elif article_count > split_threshold:
-    bash core/scripts/tree-update.sh --set <node-key> growth_state ready_to_split
-    Invoke /tree maintain
+  Bash: tree-growth-check.sh <node-key> --apply   # structural decompose, then split
+  IF action == "maintain": Invoke /tree maintain
 ```
 
 ### If creating new node (SPROUT):
@@ -212,27 +203,22 @@ After writing content, check growth triggers:
 
 ### Archive Research Results as Experience
 ```
-experience_id = "exp-research-{topic-slug}-{date}"
-Write agents/<agent>/experience/{experience_id}.md with:
-    - Complete web fetch results and source evaluations
-    - Key findings with full context (not just compressed insights)
-    - Source URLs, reliability assessments, contradictions found
-    - What was novel vs what confirmed existing knowledge
-echo '<experience-json>' | bash core/scripts/experience-add.sh
-Experience JSON:
-    id: "{experience_id}"
-    type: "research"
-    created: "{ISO timestamp}"
-    category: "{topic-category}"
-    summary: "Research on {topic}: {key finding summary}"
-    goal_id: "{goal.id if available}"
-    tree_nodes_related: ["{target-node-key}"]
-    verbatim_anchors:
-        - key: "key-finding-1"
-          content: "exact quote or data point from source"
-        - key: "key-finding-2"
-          content: "exact quote or data point from source"
-    content_path: "agents/<agent>/experience/{experience_id}.md"
+# One call makes the id, writes the .md, adds the row via experience-add.sh and reads
+# it back. Each --anchor names a body section holding a verbatim quote (verbatim anchors).
+# Exit 0 landed (stdout "id" is the experience_id); 4 no_claim: the .md travels, do no
+# more; 3 not landed: say so. Drop --goal when there is no goal.
+Bash: experience-record.sh --type research --slug "{topic}" --category "{topic-category}" \
+        --summary "Research on {topic}: {key finding summary}" --goal "{goal.id}" \
+        --nodes "{target-node-key}" --anchor key-finding-1 --anchor key-finding-2 --body-file - <<'EXP'
+## Findings
+{complete web fetch results, source evaluations, key findings in full context}
+## key-finding-1
+{exact quote or data point from source}
+## key-finding-2
+{exact quote or data point from source}
+## Sources
+{URLs, reliability assessments, contradictions; what was novel vs confirmed}
+EXP
 
 # Add experience_refs to tree node front matter
 Read target tree node .md file
@@ -243,13 +229,11 @@ Edit the tree node to include the updated front matter
 ### Entity Extraction
 ```
 Extract named entities from findings (people, orgs, concepts, metrics, events)
-Normalize to lowercase-kebab-case
-Bash: world-cat.sh knowledge/tree/_tree.yaml  # entity_index
-  If entity exists: add this node's path, increment mention_count
-  If entity is new AND total_entities < max_entities: create entry
-  If entity is new AND over cap: skip
-Update node front matter entities list
-Write updated entity_index back to _tree.yaml
+Bash: printf '%s\n' <entities> | reflect-bookkeeping.sh entity-normalize
+Add each `normalized` token not already there to the node's front matter
+`entities` list (tree_match's concept index reads it).
+# No _tree.yaml read and no entity_index write: no endpoint writes that index
+# (retired in reflect-on-outcome Step 7.5b, g-115-2047).
 ```
 
 ### Return to Caller

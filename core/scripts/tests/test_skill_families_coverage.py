@@ -32,7 +32,7 @@ restructure = _load("skill_tree_restructure", "skill-tree-restructure.py")
 fam = restructure.fam
 
 NINE = [
-    "character-loop", "drain-temp", "fresh-eyes-close", "generate-domain-goals", "junit-xml-testcount",
+    "character-loop", "drain-temp", "fresh-eyes-close", "generate-domain-goals", "assert-tests-actually-executed",
     "sprint-planning", "transplant", "update-framework", "worker-loop",
 ]
 

@@ -632,6 +632,7 @@ def test_a_restore_row_must_be_newer_than_the_delete_it_lifts(env):
 
 
 def test_fetch_archived_reads_the_pinned_version_and_checks_it():
+    pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
     data, calls = b"A\n", []
 
     class S3:
@@ -653,6 +654,7 @@ def test_fetch_archived_reads_the_pinned_version_and_checks_it():
 def test_the_archive_reads_back_the_very_bytes_it_wrote():
     """ColdArchive writes raw, so it reads raw: a file whose own bytes begin with the gzip
     magic is archived, verified and fetched unchanged (a decode would gunzip it)."""
+    pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
     data, objs = gzip.compress(b"A\n", mtime=0), {}
 
     class S3:
@@ -674,6 +676,7 @@ def test_the_archive_verifies_and_fetches_when_the_target_denies_version_reads()
     """The pinned read is tried first; a target that denies it (guard-2464: PUT and a plain GET
     work, a read naming a VersionId is AccessDenied) is read at the key's current version, and
     the md5 check still decides."""
+    pytest.importorskip("botocore")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
     from botocore.exceptions import ClientError
     data, objs, calls = b"A\n", {}, []
 
@@ -701,6 +704,7 @@ def test_the_archive_verifies_and_fetches_when_the_target_denies_version_reads()
 
 
 def test_a_read_error_other_than_a_denied_version_is_not_retried_unpinned():
+    pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
     from botocore.exceptions import ClientError
     calls = []
 
@@ -718,6 +722,7 @@ def test_a_read_error_other_than_a_denied_version_is_not_retried_unpinned():
 def test_the_live_store_reads_the_plaintext_the_backend_reads(encoded):
     """An object the codec wrote () is gzip in the store. LiveStore hands back its
     plaintext, as the backend does, or containment and the md5 re-check read gzip."""
+    pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
     import _owncloud_codec as codec
     plain, calls = b"---\ntitle: a\n---\n# A\n", []
     resp = dict(codec.put_kwargs(plain)) if encoded else {"Body": plain}

@@ -115,6 +115,19 @@ twin of the write endpoints, which already treat `status != superseded` as the
 live copy. A daemon older than this change still lists the stub first, so a
 reader that must be right against one selects by status (rb-13077).
 
+A STRANDED ARCHIVE ROW DOES NOT OUTRANK THE CENSUS (g-115-16664).
+A retire-time disposition writes `stranded_on_retire: true` and a non-completed
+status (usually "skipped") while the goal was still open — bookkeeping, never a
+decision (g-115-2860). When the eviction census records the id as COMPLETED,
+the archived row is only OLDER: the identity lookup falls through to the census
+tombstone and answers {disposition: evicted, terminal_status: completed} instead
+of the stale archived row. Measured 2026-12-19: g-374-380 answered status
+skipped / disposition archived while asp-374's census held it evicted-completed.
+Only a census "completed" changes the answer; every other archived row and every
+other census status returns exactly as before. This is the third read path to
+apply `_goal_census.resolve_stranded_archive_status` (goal-resolve.py,
+predicate.py::_resolve_goal_referent were the first two, g-115-15782).
+
 What this endpoint does NOT do (Phase B scope-cut, same as aspirations/read):
   - Call `_log_goal_read` for each returned goal. The CLI logged reads to power
     the stale-read gate, which was retired g-115-2107 — so this logging is not
@@ -150,6 +163,7 @@ if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
 from _goal_census import census_evicted_ids as _census_evicted_ids  # noqa: E402
+from _goal_census import resolve_stranded_archive_status as _resolve_stranded_archive_status  # noqa: E402
 from _goal_fields import is_known as _goal_field_is_known  # noqa: E402
 
 
@@ -274,8 +288,12 @@ def _answers_identity(sources, status_filter, field_filter, title_substr,
 
 
 def _archive_scan(ctx, jc, goal_value, full_mode):
-    """(record, aspiration, source_name) for `goal_value` in the
-    aspirations-archive.jsonl stores, or (None, None, None).
+    """(record, raw_goal, aspiration, source_name) for `goal_value` in the
+    aspirations-archive.jsonl stores, or (None, None, None, None).
+
+    `raw_goal` is the UNPROJECTED archive record — the caller needs it for the
+    stranded-row check (g-115-16664), because the default projection drops
+    `stranded_on_retire`. Read-only, same contract as `record`.
 
     ONLY the identity-lookup path calls this, and only after the live scan
     came back empty (g-115-7310). Whole-aspiration archival re-homes the
@@ -311,8 +329,8 @@ def _archive_scan(ctx, jc, goal_value, full_mode):
                             "status": goal.get("status", ""),
                             "category": goal.get("category", ""),
                         }
-                    return record, asp, source_name
-    return None, None, None
+                    return record, goal, asp, source_name
+    return None, None, None, None
 
 
 def _evicted_tombstone(items, goal_value):
@@ -636,16 +654,43 @@ def query(ctx) -> "Response":  # type: ignore[name-defined]
     if identity_lookup and not results:
         # Step 1: the record may simply have moved with a WHOLE-aspiration
         # archival (unlike per-goal eviction, which re-homes nothing).
-        record, asp, src = _archive_scan(ctx, jc, raw_field_value, full_mode)
+        record, raw_goal, asp, src = _archive_scan(ctx, jc, raw_field_value,
+                                                  full_mode)
         if record is not None:
-            row = {**record, "asp_id": asp.get("id", ""), "source": src,
-                   "disposition": "archived"}
-            if src == "agent" and unverified_agent is not None:
-                row["read_from"] = UNVERIFIED
-            return Response.text(
-                json.dumps([row], indent=2, ensure_ascii=True),
-                content_type="application/json",
-            )
+            # A STRANDED ARCHIVE ROW DOES NOT OUTRANK THE CENSUS ().
+            # A retire-time disposition writes `stranded_on_retire: true` and a
+            # non-completed status (usually "skipped") while the goal was still
+            # open — bookkeeping, never a decision (). The live store
+            # may have kept running the goal and later completed it; when the
+            # census records that completion, the archived row is only OLDER and
+            # answering with it tells the reader the goal was skipped. The
+            # SSOT rule lives in _goal_census.resolve_stranded_archive_status
+            # and is applied by goal-resolve.py:133 and predicate.py's
+            # _resolve_goal_referent () — this endpoint was the third
+            # read path that did not. Measured 2026-12-19:  answered
+            # status skipped / disposition archived while asp-374's census held
+            # it evicted-completed. Only a census "completed" changes the answer;
+            # every other archived row and every other census status returns
+            # exactly as before.
+            census_items: List[Dict[str, Any]] = []
+            for _name, _asps in sources:
+                census_items.extend(_asps)
+                _base = ctx.paths.world if _name == "world" else ctx.paths.agent
+                census_items.extend(jc.get(_base / "aspirations-archive.jsonl"))
+            if _resolve_stranded_archive_status(raw_goal, census_items,
+                                               raw_field_value) is not None:
+                # The census holds the later outcome — fall through to Step 2,
+                # which answers {disposition: evicted, terminal_status: completed}.
+                pass
+            else:
+                row = {**record, "asp_id": asp.get("id", ""), "source": src,
+                       "disposition": "archived"}
+                if src == "agent" and unverified_agent is not None:
+                    row["read_from"] = UNVERIFIED
+                return Response.text(
+                    json.dumps([row], indent=2, ensure_ascii=True),
+                    content_type="application/json",
+                )
         # Step 2: no record in any store — the census is the tombstone store.
         # Consult per leg so the row names the leg it came from; world first.
         by_source = {name: aspirations for name, aspirations in sources}

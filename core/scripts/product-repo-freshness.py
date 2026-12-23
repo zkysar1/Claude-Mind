@@ -1049,6 +1049,31 @@ def _off_default_measure(repo, target):
     return rc_a == 0, (int(bm) if rc_b == 0 and bm.isdigit() else None)
 
 
+def _git_error_line(stderr):
+    """git's own error line: the first fatal:/error: line, else the first line."""
+    lines = [l.strip() for l in (stderr or "").splitlines() if l.strip()]
+    for line in lines:
+        if line.startswith(("fatal:", "error:")):
+            return line[:300]
+    return lines[0][:300] if lines else ""
+
+
+def _clear_stale_lock(repo):
+    """Clear a leftover .git/index.lock that _git_index_lock.py proves stale.
+    Returns (note, cleared); the note is "" when there is no lock. That helper
+    owns the judgement (g-378-19424)."""
+    try:
+        import _git_index_lock as gil
+        res = gil.clear(str(repo))
+    except Exception as exc:  # the pull is advisory and must not die here
+        return "index.lock not judged (%s)" % type(exc).__name__, False
+    if res["cleared"]:
+        return "cleared stale index.lock (%s)" % res["detail"], True
+    if res["state"] == "absent":
+        return "", False
+    return "index.lock left alone (%s: %s)" % (res["state"], res["detail"]), False
+
+
 def pull_status(repo, interval_min=PULL_INTERVAL_MIN, do_fetch=True,
                 split_names=None, switch_integration=False):
     """ACTUATE the advice this script has only ever printed ().
@@ -1121,6 +1146,13 @@ def pull_status(repo, interval_min=PULL_INTERVAL_MIN, do_fetch=True,
            "branch": None, "default_branch": None, "behind": None,
            "ahead": None, "fetched": False, "integration_branch": None,
            "behind_integration": None, "integration_files_differ": None}
+
+    # A leftover lock blocks every later index write (commit, checkout, merge),
+    # whichever rung below this checkout takes, so the helper judges it first. A
+    # lock it does not read stale stays and is named ().
+    note, cleared = _clear_stale_lock(repo)
+    if note:
+        rec["lock_note"], rec["lock_cleared"] = note, cleared
 
     rc, cur, _ = _git(repo, "rev-parse", "--abbrev-ref", "HEAD")
     rec["branch"] = cur if rc == 0 else None
@@ -1267,7 +1299,9 @@ def pull_status(repo, interval_min=PULL_INTERVAL_MIN, do_fetch=True,
     mrc, _, merr = _git(repo, "merge", "--ff-only", upstream, timeout=60)
     if mrc != 0:
         rec["action"] = "ff-failed"
-        rec["detail"] = (merr or "rc=%s" % mrc)[:160]
+        rec["detail"] = _git_error_line(merr) or "rc=%s" % mrc
+        if rec.get("lock_note"):
+            rec["detail"] += " — " + rec["lock_note"]
         return rec
     rec["action"] = "pulled"
     rec["detail"] = "fast-forwarded %d commit(s) from %s" % (behind, upstream)
@@ -1286,6 +1320,29 @@ def render_pull(records):
     out = ["[product-repo-pull] %d repo(s): %s" % (
         len(records),
         ", ".join("%s=%d" % (k, v) for k, v in sorted(tally.items())) or "none")]
+
+    # Refused pulls and cleared locks come first: the loop preamble shows only
+    # the head of this output, and a long off-default list pushed them past that
+    # cut ().
+    refused = [r for r in records if r["action"] == "ff-failed"]
+    if refused:
+        out.append("  FF REFUSED:")
+        for r in refused:
+            out.append("    %-42s %s" % (r["name"], r["detail"]))
+
+    cleared = [r for r in records if r.get("lock_cleared")]
+    if cleared:
+        out.append("  STALE index.lock CLEARED:")
+        for r in cleared:
+            out.append("    %-42s %s" % (r["name"], r["lock_note"]))
+
+    # A refused pull already names its lock on its own line above.
+    held = [r for r in records if r.get("lock_note") and not r.get("lock_cleared")
+            and r["action"] != "ff-failed"]
+    if held:
+        out.append("  index.lock LEFT IN PLACE:")
+        for r in held:
+            out.append("    %-42s %s" % (r["name"], r["lock_note"]))
 
     pulled = [r for r in records if r["action"] == "pulled"]
     if pulled:
@@ -1342,8 +1399,7 @@ def render_pull(records):
                        ("AHEAD — local commits, left alone", "skipped-ahead"),
                        ("COULD NOT CHECK", "skipped-dirty-probe-failed"),
                        ("COULD NOT CHECK", "skipped-default-unknown"),
-                       ("FETCH FAILED", "skipped-fetch-failed"),
-                       ("FF REFUSED", "ff-failed")):
+                       ("FETCH FAILED", "skipped-fetch-failed")):
         rows = [r for r in records if r["action"] == key]
         if rows:
             out.append("  %s:" % label)
@@ -1922,7 +1978,10 @@ def main(argv=None):
                          "(g-115-11429). Ignores --goal-id by design — the "
                          "incident class is a read of a repo no goal named. "
                          "Skips dirty, ahead, and off-default trees and reports "
-                         "them instead. Never blocks; always exits 0.")
+                         "them instead. On every repo a stale .git/index.lock "
+                         "(_git_index_lock.py judges it) is cleared first; any "
+                         "other lock stays and is named. Never blocks; always "
+                         "exits 0.")
     ap.add_argument("--prune-branches", action="store_true",
                     help="ACTUATE the local gone-branch prune that --pull "
                          "otherwise only reports. Deletes a local branch ONLY "

@@ -126,16 +126,15 @@ IF no goal: PARK AWAITING SUPPLY — the same resumable park as Phase 0.5 rc=1,
 
 # Phase 2 — CLAIM + START, one write (claim-top runs it; by hand only to retry one row)
 Bash: aspirations-claim.sh <goal-id> <agent> --source <source> --start
+# Tasked claim outside scorer top: --deviation force-override. WHY: core/config/rationale/worker-loop-phase-notes.md
 IF claim conflict or goal_id_collision: run claim-top again.
 SUCCESS = the full goal record with `executed_by_sid` == YOUR `$MIND_SID`
   (`executed_by` is the agent name every Body shares — it never means another
-  Body holds the goal). A refusal is a JSON `error`. Never execute a goal this
-  pass did not claim.
-  No store read-back is owed here: the daemon checked the claim against the
-  store before it answered (it refuses with `claim_not_persisted`). A later
-  write can still erase it (guard-1365, guard-7938).
-The claim IS the resume: on a parked Body the claim wrapper itself returns the
-  manifest to active and clears the stop-reason latch (g-375-257). Nothing to run here.
+  Body holds the goal). Never execute a goal this pass did not claim.
+  No read-back owed: daemon checked the claim (`claim_not_persisted`); a later
+  write can erase it (guard-1365, guard-7938).
+The claim IS the resume: on a parked Body the claim wrapper returns the manifest
+  to active and clears the stop-reason latch (g-375-257). Nothing to run here.
 
 # Phase 2.9 — READ THE RECORD YOU WERE JUST HANDED (g-115-6695). The claim response IS the
 # record, or over 40k chars its ENTRY BRIEF (guard-7076).
@@ -148,19 +147,20 @@ READ EVERY narrative field: `outcome_note`, `outcome_notes` (plural,
   <goal-id>`, never --full. An empty outcome_note is NOT an untouched goal:
   prior work hides in progress_note (g-364-54). VERIFY it, not repeat; if it
   landed, close or release per Phase 4a.
-THEN JUDGE THE ROLE from this record, no second read (g-375-110; WHY:
+THEN JUDGE THE ROLE from this record, no second read (WHY:
   worker-role-gate.md). On `undetermined`, or a named skill that looks like
-  loop-phase encoding over YOUR OWN unmerged experience: work that ENCODES to
-  tree/reasoning-bank/guardrails, RESOLVES a hypothesis, drains a capture
-  lane, consumes worker refs, pushes main, or writes the agent-wide
-  working-memory.yaml is REDUCER-ONLY. But a write whose target the goal's
+  loop-phase encoding over YOUR OWN unmerged experience, SIX acts are REDUCER-ONLY:
+  ENCODES to tree/reasoning-bank/guardrails (store-write), RESOLVES a hypothesis
+  (hypothesis), drains a capture lane (capture-drain), consumes worker refs
+  (worker-refs), pushes the Mind repo's main (push-main), writes the agent-wide
+  working-memory.yaml (agent-memory). But a write whose target the goal's
   `verification.outcomes` NAMES is its deliverable (g-115-5582): a FIELD test, never
   your call. Per STORE write:
   Bash: py -3 core/scripts/worker_execute.py deliverable-write --goal <goal-id> --target <path>
   `deliverable` (rc 0): write it. Else skip that ONE write; if the goal has no other
   work, release it unstarted, check it is pending, claim the NEXT row of the same walk:
-  Bash: aspirations-release.sh <goal-id> --source <source> --reason "<why>" --reason-kind role
-  SKILL_LIFECYCLE_STAGE covers NAMED skills only (`/tree` pinned).
+  Bash: aspirations-release.sh <goal-id> --source <source> --reason "<why>" --reason-kind role --role-act <act>
+  <act> = the bracketed word; none fits = not a role release.
 # Rationale: core/config/rationale/worker-claim-outcome-note-read.md
 # Phase 2.95 — UNIT CLAIM (g-306-322). A goal whose own text says one unit per pass is NON-TERMINAL:
 # each Body claims it, does ONE unit, and RELEASES.
@@ -187,15 +187,15 @@ IF rc 0 (NOT YOURS ANY MORE: never close, release or write on it until the secti
 # Rationale (WHY): core/config/conventions/aspirations.md § "The age of a hold is not a condition"
 
 # CAPTURE LANES (3.5-3.66): the worker RECORDS; the reducer RUNS the handlers at generalize-down, so no
-# lane creates the rb/guardrail/tree/journal artifact (a goal-named write is Phase 2.9's). goal_id is REQUIRED
-# on every entry (body-merge unions by CONTENT HASH). Entries route to the Body WM, never agent-wide.
+# lane creates the rb/guardrail/tree/journal artifact (a goal-named write is Phase 2.9's). worker-capture.sh fills
+# goal_id (body-merge unions by CONTENT HASH) and category, refusing unknown keys. Entries route to the Body WM, never agent-wide.
 # Rationale (WHY four capture lanes, measured): core/config/rationale/worker-capture-lanes.md
 #
 # Phase 3.5 — SPARK CAPTURE (g-306-176): a LESSON about HOW TO WORK. A routine goal with no new
 # insight captures NOTHING; an empty slot is the correct output. Same judgment as aspirations-spark
 # Phase 6.5: a reusable reasoning pattern, a safety lesson, a gotcha, a capability gap.
 FOR EACH spark-worthy observation from this work unit (usually 0 or 1, rarely >2):
-    Bash: echo '{"goal_id":"<goal-id>","category":"<goal.category>","observation":"<what was learned, in enough detail for the reducer to encode from without this session>","sq_trigger":"<sq-NNN or null>"}' | bash core/scripts/wm-append.sh spark_capture
+    Bash: bash core/scripts/worker-capture.sh --lane spark --goal <goal-id> --fields-file <f.json>   # {"observation":"<what was learned, in enough detail for the reducer to encode from without this session>","sq_trigger":"<sq-NNN or null>","premise_carry":"<origin-goal-id or null>"}
 # sq_trigger is the ROUTING KEY:
 #   "sq-013" — this observation is WORK someone must own (a defect, a follow-up, a capability gap, a dependency): the
 #              Case-B relay of the filing ruling below; the reducer FILES the goal. Shape it as a
@@ -208,7 +208,7 @@ FOR EACH spark-worthy observation from this work unit (usually 0 or 1, rarely >2
 # executed goal, routine ones included. You MAY also write the experience .md for THIS goal:
 # experience-add.sh takes a worker write SCOPED to a goal this Body holds, rc=3 otherwise; OFF the
 # claim-holding box it returns no_claim: relay, never retry.
-Bash: echo '{"goal_id":"<goal-id>","category":"<goal.category>","execution_summary":"<2-3 sentences: what was done and what it produced>","outcome_class":"<deep|routine>","key_decisions":["<decision + why, one per entry>"],"surprise_level":<0-10>,"verbatim_anchors":["<exact error codes / paths / hashes / commit shas — the strings a future reader would grep for>"]}' | bash core/scripts/wm-append.sh exp_capture
+Bash: bash core/scripts/worker-capture.sh --lane exp --goal <goal-id> --fields-file <f.json>   # {"execution_summary":"<2-3 sentences: what was done and what it produced>","outcome_class":"<deep|routine>","key_decisions":["<decision + why, one per entry>"],"surprise_level":<0-10>,"verbatim_anchors":["<exact error codes / paths / hashes / commit shas — the strings a future reader would grep for>"]}
 # verbatim_anchors matters most: exact strings die with the session that saw them.
 
 # Phase 3.65 — HYPOTHESIS-EVIDENCE CAPTURE (g-306-200). CONDITIONAL: ONLY when execution surfaced
@@ -220,7 +220,7 @@ IF it did: Read: core/config/conventions/worker-loop-rare-branches.md   # run it
 # bucket, so agentInboxCount under-reports by 41" is an encoding. One unit may yield one, both or
 # neither.
 FOR EACH tree-worthy domain fact this unit established (usually 0):
-    Bash: echo '{"goal_id":"<goal-id>","category":"<goal.category>","fact":"<what is now known to be TRUE about the world, stated so a reader who was not here can act on it>","evidence":"<the measurement that establishes it — command, output, count, or path>","suggested_node":"<tree path if you know one, else null — NON-binding, the reducer decides placement>","supersedes":"<node/claim this corrects, or null>"}' | bash core/scripts/wm-append.sh encoding_capture
+    Bash: bash core/scripts/worker-capture.sh --lane encoding --goal <goal-id> --fields-file <f.json>   # {"fact":"<what is now known to be TRUE about the world, stated so a reader who was not here can act on it>","evidence":"<the measurement that establishes it — command, output, count, or path>","suggested_node":"<tree path if you know one, else null — NON-binding, the reducer decides placement>","supersedes":"<node/claim this corrects, or null>"}
 
 # `load_bearing` — the ONE optional field all four lanes share (g-306-293). Add `"load_bearing": true`
 # when an entry SUPERSEDES or CONTRADICTS an encoded conclusion, or unblocks a queued decision. It
@@ -230,23 +230,20 @@ FOR EACH tree-worthy domain fact this unit established (usually 0):
 # record and NOTHING ELSE. Name the output classes this unit produced (`worker_execute.py carriers`
 # lists them; do NOT guess a name).
 # Rationale (WHY, measured): core/config/rationale/worker-carrier-and-closure-evidence.md
-Bash: py -3 core/scripts/worker_execute.py check-outputs <class> [<class>...]
-# rc 0 = every named output reaches the reducer -> continue to Phase 4.
-# rc 1 = at least one is STRANDED. Do NOT mark the goal completed. Record the
-#        stranding in the goal's outcome_note (name the class and the tracking
-#        goal the command printed) and leave the goal in-progress.
-# rc 2 = you named a class the table does not know -> add a row before closing.
-Bash: py -3 core/scripts/worker_execute.py check-capture-carrier
-# rc 1 undelivered / 3 unchecked: act on what it prints, never hold the goal (g-115-9852).
+Bash: py -3 core/scripts/worker_execute.py carry-check <class> [<class>...]
+# Runs check-outputs, then worker_execute.py check-capture-carrier, then the tree-lock read.
+# Exit = check-outputs' rc if non-zero, else the capture check's:
+# rc 1 from check-outputs = at least one output is STRANDED. Do NOT mark the goal completed:
+#        record the stranding in the goal's outcome_note (the class and the tracking goal
+#        it printed) and leave the goal in-progress. rc 2 = an unknown class: add a row first.
+# Capture rc 1 undelivered / 3 unchecked: act on what it prints, never hold the goal (g-115-9852).
 # Rationale (WHY a store content read, not an mtime): core/config/rationale/capture-carrier-delivery-check.md
 
 # Phase 3.8 — CARRIER PUSH (g-306-264). Run it whenever this unit touched core/**, .claude/** or
 # CLAUDE.md, or made any local commit you want the reducer to see. Harmless otherwise.
-# COMMIT FIRST — BUT CONSULT THE LOCK FIRST (g-115-8957): your commit and this call's
-# fetch+integrate both move HEAD and void a co-resident Body's running full-suite.
-Bash: bash core/scripts/tree-lock.sh check --project-root "$(git rev-parse --show-toplevel)"
-# rc=1 (a PEER holds) is the ONLY defer: leave it uncommitted, note it in Phase
-# 3.9, carry it next cycle. Every other rc proceeds — including your OWN lock.
+# COMMIT FIRST, unless carry-check's JSON says "commit": "defer" (a PEER holds the tree lock,
+# g-115-8957: your commit and this fetch+integrate would void its running full-suite): then
+# leave it uncommitted, note it in Phase 3.9, carry it next cycle. Your OWN lock proceeds.
 # Rationale (WHY + rc table): core/config/rationale/suite-run-voided-by-loop-merge.md
 # The ref carries HEAD, so uncommitted work is NOT carried.
 Bash: bash core/scripts/iteration-push.sh --push-worker-ref
@@ -279,6 +276,10 @@ Bash: bash core/scripts/iteration-push.sh --push-worker-ref
 #     under own-unit `aspiration_complete` is REPORTED only, since closing the
 #     parent stays reducer-side.
 Skill(aspirations-verify) with: goal, result, scope="own-unit"
+#     RE-EVALUATE any precondition you wrote before trusting the judge:
+Bash: py -3 core/scripts/predicate.py --goal <goal-id>
+#     If it blocks on a command it cannot evaluate, REWRITE/drop it BEFORE
+#     closing. WHY: core/config/rationale/precondition-command-allowlist.md
 #     THEN the mechanical status write, through the SHARED close writer, as its
 #     own separate call (guard-470): do_verify is the ONLY writer of that
 #     transition (guard-2523). Rationale (WHY two calls): core/config/rationale/worker-verify-own-unit.md
@@ -304,28 +305,45 @@ Bash: bash core/scripts/iteration-close.sh --phase verify --goal <goal-id> \
 #                   superseded). It is NOT the status for "I did not finish".
 #     DID NOT FINISH, GOAL STILL VALID (a partial unit, a precondition that
 #     failed mid-way, a gate you found but cannot pass): do NOT call 4a at all.
-#     RELEASE the claim so the next Body starts from your note —
-#       Bash: bash core/scripts/aspirations-release.sh <goal-id> --source <world|agent> --reason "<why>" --reason-kind <progress|not-due|locus|role|other>
-#     and when a NAMED gate remains (elapsed time, a deploy, a partner's leg),
-#     the kind is not-due and you write the structured defer in the SAME step:
-#     a bare release re-arms finished work at rank 1 (g-115-5177):
-#       Bash: bash core/scripts/aspirations-update-goal.sh --source <world|agent> <goal-id> defer_reason "precondition_unmet: <the gate, short>"
-#     THE PREFIX IS NOT THE STRUCTURE: ALSO store the gate as a predicate on ANY box
-#     (guard-4306), even when verification is null: echo '<entry>' | bash
-#     core/scripts/goal-precondition-set.sh <goal-id> --entry-stdin. Not machine-checkable:
-#     SAY SO in the defer text. Rationale: core/config/rationale/worker-defer-predicate.md
-#     SHORT-WINDOW SHAPE: when the wake window is under 2 h (peer board post, SLOT OPEN, TURN), store
-#     the predicate, set deferred_until to release at-time, write NO defer_reason. Rationale (WHY):
-#     core/config/rationale/worker-defer-short-window.md. Cite tree node
-#     defer-time-gate-pair-ownership (decision rule: "write no defer when the window to act is shorter
-#     than 2 h"). Keep the longer-window shape above for gates the predicate cannot test.
-#     A KIND OF BOX this Body is not (a live session, a GPU), not a time: kind locus, NO defer, and
-#     the same update-goal call sets requires_capability '["<token>"]' (KNOWN_CAPABILITIES in
-#     _runner_capabilities.py; guard-7022), plus intended_agent if a world convention names the holder.
+#     GATE FIRST, RELEASE SECOND: a not-due gate is stored BEFORE the release call —
+#     goal-precondition-set.sh on ANY box (guard-4306), even with no verification —
+#     so the stored release carries the kind you meant. Release before any gate is
+#     stored records kind other even when you asked not-due (g-378-19436),
+#     the next Body loses the not-due cadence hint, and a defer you wrote around the
+#     wrong shape has to be cleared before the gate can wake the goal.
+#     Then RELEASE the claim so the next Body starts from your note, in ONE call that also
+#     writes the defer shape the kind needs (a bare not-due release re-arms finished work
+#     at rank 1, g-115-5177):
+#       Bash: bash core/scripts/worker-release.sh --goal <goal-id> --source <world|agent> --reason "<why>" \
+#               --kind <progress|other>
+#             | --kind role --role-act <act>
+#             | --kind not-due --gate "<the condition>" [--window short|long] [--predicate-file <entry.json>]
+#             | --kind locus --capability <token> [--intended-agent <agent>]
+#     not-due = a NAMED gate remains (elapsed time, a deploy, a partner's leg). One that
+#     holds the goal now is stored ALONE as a predicate (deferred_until = release time,
+#     no defer_reason): the first select-walk after the probe passes offers it. Lead with
+#     the SHORT-WINDOW shape when the gate is a wait under 2 h to act — a peer post,
+#     SLOT OPEN, TURN: the predicate is the only net and NO defer_reason is written
+#     (worker-defer-short-window.md); a long-window defer written at such a wait hides
+#     the goal from every worker.
+#     Keep the defer_reason line for gates a predicate cannot test:
+#     defer_reason "precondition_unmet: <gate>" (not machine-checkable when none), which outlives its
+#     gate until a sweep clears it. --window short|long forces a shape; short = under 2 h to act,
+#     predicate required. Rationale: core/config/rationale/
+#     worker-defer-predicate.md, worker-defer-short-window.md; tree node defer-time-gate-pair-ownership.
+#     locus = a KIND OF BOX this Body is not (a session, a GPU), not a time: no defer; token in
+#     KNOWN_CAPABILITIES (guard-7022). The stamp widens a one-seat intended_agent to either
+#     (guard-2980); --intended-agent sets a holder.
+#     A release alone stores NO gate, so the goal is re-offered to every Body. WORK BOUND TO ONE
+#     MACHINE'S DATA OR STATE, any kind: --predicate-file with file_check on the data the work needs,
+#     host_is only when the remedy IS the machine's own state (predicate.py is the SSOT); never a
+#     platform token alone. A FUTURE date in --gate must read "net <date>" or "by <date>" (a bare one
+#     auto-pairs into deferred_until; a defer text refuses it). Rationale: worker-defer-predicate.md,
+#     § The two traps and § Work bound to one machine (g-115-16129).
 #     And if Phase 3.7 returned rc 1 (STRANDED): leave the goal in-progress and SKIP 4a.
-#     --outcome: routine for a presence-check / cadence unit, deep for anything
-#     that changed code, framework or knowledge, or that diagnosed, measured or
-#     decided something new (a finding the next reader needs, even if no file changed).
+#     --outcome: routine ONLY for a recurring goal's occurrence that found nothing to
+#     act on (filed, fixed or learned nothing new); every other close is deep, and
+#     verify refuses routine on a one-off goal (g-115-16497).
 #     --summary is one line for the board post + diary breadcrumb; the full
 #     narrative rides the status write via --narrative-file; do_verify's own
 #     one-line note write passes --no-supersede on this path and declines.

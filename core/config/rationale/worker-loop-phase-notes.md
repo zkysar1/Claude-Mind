@@ -363,6 +363,17 @@ IF the sentinel EXISTS: skip to Phase -0.4 (the recency slice above ALREADY RAN 
   `core/config/rationale/worker-park.md`). Nothing to run here.
 ```
 
+**Why the deviation code and the diary cite live here (g-115-15040).** A claim
+that a directive or a sequencer TURN tasks, for a goal OUTSIDE the scorer's
+top, passes `--deviation force-override` and cites the directive id in the
+execution diary. The gate (`scorer-verdict-gate.py`, Phase 2.94) checks only
+that the code is in `VALID_DEVIATION_CODES`, so an "approximately right" code
+passes and leaves the audit trail wrong; `force-override` is the audited code
+for a tasked claim ("explicit force escape hatch — audited, last resort").
+The one-line pointer stays in the skill's Phase 2; the full rule lives here
+because the skill is a hot-path file (the size gate refuses growth on it) and
+this is WHY-narrative behind the `aspirations-claim.sh` invocation.
+
 ## Why Phase 2.9 is shaped this way
 
 ```text

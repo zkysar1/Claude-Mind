@@ -93,6 +93,41 @@ audit half: it reports `MARKER MISPLACED: <path>` for any in-scope
 file carrying the marker and not in the allowlist. The detective layer
 catches markers that slip in via override or that pre-date the gate.
 
+## Preferred Phrasing for Notification Calls
+
+When a core or base skill needs to notify, alert, or reach out to the user,
+use this canonical phrasing block so the forged-skill resolver fires
+reliably:
+
+```
+Notify the user about <event>.
+(Check world/forged-skills.yaml for a skill whose triggers match
+"notify the user" and invoke it with a short subject and message. If no
+matching skill is registered, fall back to a `participants: [agent, user]`
+goal via aspirations-add-goal.sh. Never block on notification failure.)
+```
+
+Why the canonical form:
+
+- The phrase `"notify the user"` is a registered trigger in forged skills
+  that provide notification transport — zero ambiguity for rule 1 of
+  `forged-skill-resolution.md`.
+- The parenthetical makes forged-skill resolution explicit at every call
+  site rather than relying on the LLM to remember to consult the registry.
+- Domain-agnostic: no transport name (email, Slack, webhook, etc.) or
+  skill name (`/notify-user`) is hardcoded, so the base skill stays
+  portable across domains with different notification forged skills.
+- Preserves the Tier-3 fallback when no forged skill is registered,
+  keeping the base skill usable in fresh worlds.
+
+**Anti-pattern:** hardcoding a specific forged skill name like
+`Invoke /notify-user with category: X` in a base skill. That couples the
+core to a domain-specific skill and violates rule 1 of
+`.claude/rules/forged-skill-resolution.md` plus this rule.
+
+Moved here from `forged-skill-resolution.md` (always loaded) so it loads only
+when base skills or core files are edited, the files it governs.
+
 ## Verification
 
 Run `core/scripts/domain-leak-check.sh` after editing core files. The

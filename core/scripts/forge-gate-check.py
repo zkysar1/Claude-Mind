@@ -41,6 +41,11 @@ Every threshold is READ at run time from its source, never restated here:
     contract           curriculum-contract-check.sh --action allow_forge_skill;
                        a result that cannot be read BLOCKs (fail closed: a
                        skipped forge re-qualifies next pass, a wrong one ships)
+    registry           no world/forged-skills.yaml row names the gap in
+                       gap_ref: such a row means the gap is already forged and
+                       its store status is stale (g-326-09). An unreadable
+                       registry BLOCKs every gap, the same fail-closed rule.
+                       Never waived: a user request does not re-forge a skill.
 
 Exit: 0 = PASS or WAIVED (with --all: at least one gap is forge-ready)
       1 = BLOCK (with --all: no gap is)
@@ -66,7 +71,7 @@ sys.path.insert(0, str(SCRIPT_DIR))
 import yaml  # noqa: E402
 
 from _competence import COMPETENCE_MAPPING  # noqa: E402
-from _paths import AGENT_DIR, CONFIG_DIR, META_DIR  # noqa: E402
+from _paths import AGENT_DIR, CONFIG_DIR, META_DIR, WORLD_DIR  # noqa: E402
 from _runtime_bash import bash_cmd  # noqa: E402
 
 # The Forge Criteria compare estimated_value against "medium"; the store
@@ -92,6 +97,8 @@ REASON_LABELS = {
     "capability-unreadable": "capability could not be read",
     "contract-blocked": "curriculum contract blocks allow_forge_skill",
     "contract-unreadable": "curriculum contract could not be read",
+    "registry": "already forged per forged-skills.yaml gap_ref",
+    "registry-unreadable": "forged-skills.yaml could not be read",
 }
 
 _YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
@@ -184,6 +191,45 @@ def find_gap(gaps: list, gap_id: str) -> dict:
     return hits[0]
 
 
+def _gap_refs(node):
+    """Every gap_ref string under node, at any depth: an extended_by row names a forged gap too."""
+    if isinstance(node, dict):
+        ref = node.get("gap_ref")
+        if isinstance(ref, str) and ref.strip():
+            yield ref.strip()
+        node = list(node.values())
+    if isinstance(node, list):
+        for child in node:
+            yield from _gap_refs(child)
+
+
+def load_registry() -> dict:
+    """{gap_id: [names]} from every gap_ref in world/forged-skills.yaml: a skill's own, its
+    extended_by rows', and those of skills_pending_commit. {"error": text} when the registry
+    cannot be read (the caller BLOCKs every gap)."""
+    if WORLD_DIR is None:
+        return {"error": "WORLD_DIR unresolved, so forged-skills.yaml cannot be read"}
+    path = WORLD_DIR / "forged-skills.yaml"
+    _ensure_local(path)
+    try:
+        data = _load_yaml(path, "forged-skills registry")
+    except GateError as e:
+        return {"error": str(e)}
+    if "skills" not in data:
+        return {"error": f"{path} has no skills key"}
+    skills = data["skills"] or {}
+    if not isinstance(skills, dict):
+        return {"error": f"{path} skills is a {type(skills).__name__}, not a mapping"}
+    pending = data.get("skills_pending_commit")
+    rows = list(skills.items())
+    rows += pending.items() if isinstance(pending, dict) else [("skills_pending_commit", pending)]
+    named = {}
+    for name, row in rows:
+        for ref in dict.fromkeys(_gap_refs(row)):
+            named.setdefault(ref, []).append(str(name))
+    return {"named": named}
+
+
 def _run(script: str, *args) -> subprocess.CompletedProcess:
     """Run a sibling .sh wrapper via bash_cmd (guard-580: never a bare "bash")."""
     try:
@@ -208,6 +254,12 @@ def category_capability(key: str, cfg: dict) -> dict:
     if not isinstance(node, dict):
         raise GateError(f"tree-read.sh --node {key} printed a {type(node).__name__}, not a node")
     scale = cfg["tree_scale"]
+    #  gate decision: this gate reads capability_level but does NOT
+    # require a measured basis. The evidence floor governs what a level CLAIMS
+    # (measured vs declared vs inherited), not permission to forge. Requiring
+    # measured would freeze all forging: at floor 5, 1193+1293 nodes are
+    # declared/inherited and only 85 are measured. Full enumeration in
+    # .mind-data/world/audit-reports//GATES.md.
     level, confidence = node.get("capability_level"), node.get("confidence")
     cap = {"source": f"category:{key}", "scale_name": "tree.yaml",
            "scale": scale, "confidence": confidence}
@@ -272,7 +324,7 @@ def contract_check() -> dict:
     return out
 
 
-def evaluate(gap: dict, cfg: dict, capability, contract) -> dict:
+def evaluate(gap: dict, cfg: dict, capability, contract, registry=None) -> dict:
     reasons = []  # (code, text)
     # A malformed record BLOCKs on its own line; it must never crash the run
     # (with --all, one crash would hide every other gap behind exit 1).
@@ -324,6 +376,15 @@ def evaluate(gap: dict, cfg: dict, capability, contract) -> dict:
         elif contract["result"] == "unreadable":
             reasons.append(("contract-unreadable", (
                 f"curriculum-contract-check.sh rc={contract['rc']}: {contract.get('detail')}")))
+
+    # The registry is never waived: a user request does not re-forge a shipped skill.
+    if registry is not None:
+        gid = gap.get("id")
+        if registry.get("error"):
+            reasons.append(("registry-unreadable", registry["error"]))
+        elif isinstance(gid, str) and gid in registry["named"]:
+            names = ", ".join(registry["named"][gid])
+            reasons.append(("registry", f"already forged as {names} (forged-skills.yaml gap_ref)"))
 
     return {
         "gap_id": gap.get("id"),
@@ -421,7 +482,8 @@ def _gate(args) -> int:
         capability = (category_capability(args.category, cfg) if args.category
                       else agent_capability(cfg))
         contract = contract_check()
-    verdicts = [evaluate(g, cfg, capability, contract) for g in targets]
+    registry = load_registry()
+    verdicts = [evaluate(g, cfg, capability, contract, registry) for g in targets]
 
     ready = [v for v in verdicts if v["verdict"] in ("PASS", "WAIVED")]
     if not args.all:

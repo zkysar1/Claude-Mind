@@ -98,6 +98,18 @@ def world():
     _run(work, "checkout", "-q", "main")
     _run(work, "branch", "-q", "-D", "doomed")
 
+    # (e) tag-only landing — feature commit tagged, tag pushed, branch deleted,
+    # then squashed onto main so the tag sha is NOT an ancestor of origin/main.
+    _run(work, "checkout", "-q", "-b", "tagfeat", shas["landed"])
+    shas["tag_only"] = _commit(work, "tag-only.txt")
+    _run(work, "tag", "-a", "v1.0.2", "-m", "tag-only landing")
+    _run(work, "push", "-q", "origin", "v1.0.2")
+    _run(work, "checkout", "-q", "main")
+    _run(work, "merge", "-q", "--squash", "tagfeat")
+    _run(work, "commit", "-qm", "squash of tag-only feature")
+    _run(work, "push", "-q", "origin", "main")
+    _run(work, "branch", "-q", "-D", "tagfeat")
+
     # Drop the local branches that would otherwise ALSO contain (a) and (b),
     # so each fixture isolates the namespace it is testing.
     _run(work, "branch", "-q", "-D", "wk")
@@ -155,9 +167,26 @@ def test_local_only_stranded(world):
 def test_dangling_is_absent(world):
     r = _triage(world, "dangling")
     assert r["verdict"] == cr.ABSENT
-    assert r["containing_refs"] == {
-        "worker": [], "remote_branches": [], "local_branches": []
-    }
+    assert r["containing_refs"]["worker"] == []
+    assert r["containing_refs"]["remote_branches"] == []
+    assert r["containing_refs"]["local_branches"] == []
+
+
+def test_tag_only_landing_is_published(world):
+    """A tag-only landing: branch deleted, tag pushed, work squashed on main.
+
+    The tag is the durable record; do NOT re-apply or cherry-pick. This test
+    proves red-by-mutation: removing the refs/tags/ enumeration from triage()
+    makes it read ABSENT instead of TAG_PUBLISHED.
+    """
+    r = _triage(world, "tag_only")
+    assert r["verdict"] == cr.TAG_PUBLISHED
+    assert r["landed"] is True
+    assert r["containing_refs"]["worker"] == []
+    assert r["containing_refs"]["remote_branches"] == []
+    assert r["containing_refs"]["local_branches"] == []
+    assert r["containing_refs"]["tags"], "tag refs must be reported"
+    assert any("v1.0.2" in t for t in r["containing_refs"]["tags"])
 
 
 def test_unknown_sha_is_inconclusive_not_absent(world):
@@ -505,3 +534,415 @@ def test_cli_rejects_a_relative_peer_clone(world, peer, stubenv):
         capture_output=True, text=True, timeout=120)
     assert p.returncode == 2 and "absolute" in p.stderr
     assert _stub_calls(stubenv) == []
+
+
+# ---------------------------------------------------------------------------
+# The merged-PR leg (): a remote-branch sha whose pull request is
+# MERGED under a rewritten sha — the repo squash-merges, so the branch sha can
+# never become an ancestor, yet the work shipped.
+#
+# FIXTURE SEAM — WHAT THESE COVER AND WHAT THEY EXCLUDE (guard-1462).
+# The fixture builds a REAL throwaway git repo with a REAL `origin` remote and a
+# REAL squash-merge commit on main, so the ancestry test reads exactly what git
+# writes. Only the FORGE TRANSPORT is stubbed: `gh` is replaced by a script that
+# serves `repos/{owner}/{repo}/commits/<sha>/pulls` from a JSON file the test
+# writes, keeping the sweep's documented record shape (state/merged_at/
+# merge_commit_sha). EXCLUDED, named rather than implied: the real forge's API
+# and gh auth, covered by the live run recorded in the SKILL.md verification
+# section.
+# ---------------------------------------------------------------------------
+
+_GH_STUB = r'''#!/usr/bin/env bash
+# Stub of `gh`: serves `api repos/{owner}/{repo}/commits/<sha>/pulls` from the
+# JSON file named in GH_PULLS_JSON. Any other invocation exits non-zero (the
+# probe degrades to "could not run"), exactly as a real gh absent from PATH would.
+# It answers no `cat-file`: real gh has no such command, so a probe that asks gh
+# for one must fail here as it fails in production (the stub once forwarded it to
+# git, which hid exactly that bug).
+if [ "$1" = "api" ] && [ -n "$GH_PULLS_JSON" ] && [ -f "$GH_PULLS_JSON" ]; then
+  cat -- "$GH_PULLS_JSON"
+  exit 0
+fi
+echo "gh stub: unsupported invocation" >&2
+exit 1
+'''
+
+
+@pytest.fixture(scope="module")
+def squash_repo(tmp_path_factory):
+    """A repo whose main carries a squash-merge commit (the PR 1142 shape): a
+    feature branch sha that is NOT an ancestor of main, plus the merge commit
+    that IS, carrying the same change under a rewritten sha."""
+    root = tmp_path_factory.mktemp("squash-repo")
+    origin = root / "origin.git"
+    work = root / "work"
+    subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True)
+    subprocess.run(["git", "init", "-q", "-b", "main", str(work)], check=True)
+    _run(work, "config", "user.email", "fixture@example.invalid")
+    _run(work, "config", "user.name", "fixture")
+    _run(work, "remote", "add", "origin", str(origin))
+
+    # A base commit so `main` exists before we branch off it.
+    _commit(work, "base.txt")
+    _run(work, "checkout", "-q", "-b", "feat")
+    branch_sha = _commit(work, "squashed-feature.txt")
+    _run(work, "checkout", "-q", "main")
+    # A squash-merge: the change lands on main as a NEW commit with a DIFFERENT
+    # content, so its sha is genuinely rewritten (a same-content commit would be
+    # empty and git would return the parent sha, collapsing the two). branch_sha
+    # is dropped from main's history entirely (the repo never merges the branch).
+    (Path(work) / "squashed-feature.txt").write_text("squashed copy of the change")
+    _run(work, "add", "squashed-feature.txt")
+    _run(work, "commit", "-q", "-m", "squash-merge of feat")
+    merge_sha = _run(work, "rev-parse", "HEAD")
+    assert merge_sha != branch_sha, "fixture must rewrite the sha, not reuse it"
+    _run(work, "push", "-q", "origin", "main")
+    _run(work, "push", "-q", "origin", "feat")
+    _run(work, "branch", "-q", "-D", "feat")
+    _run(work, "fetch", "-q", "origin")
+    return {"work": str(work), "branch_sha": branch_sha, "merge_sha": merge_sha}
+
+
+def _triage_squash(squash_repo, stub_dir, pulls, **kw):
+    """Run triage with the gh stub on PATH and the pulls JSON served."""
+    pulls_path = Path(stub_dir) / "pulls.json"
+    pulls_path.write_text(json.dumps(pulls))
+    import os as _os
+    old_path = _os.environ.get("PATH", "")
+    _os.environ["PATH"] = f"{stub_dir}:{old_path}"
+    _os.environ["GH_PULLS_JSON"] = str(pulls_path)
+    try:
+        return cr.triage(repo=squash_repo["work"], sha=squash_repo["branch_sha"],
+                         target_ref="origin/main", do_fetch=False, **kw)
+    finally:
+        _os.environ["PATH"] = old_path
+        _os.environ.pop("GH_PULLS_JSON", None)
+
+
+@pytest.fixture
+def gh_stub(tmp_path):
+    """Write the gh stub and make it executable; return the stub dir."""
+    stub = tmp_path / "gh"
+    stub.write_text(_GH_STUB)
+    stub.chmod(0o755)
+    return str(tmp_path)
+
+
+def test_merged_pr_under_a_rewritten_sha_is_landed(squash_repo, gh_stub):
+    """The  shape (PR 1142): the branch sha is not an ancestor, but the
+    pull request carrying it is MERGED and its merge commit is on main."""
+    pulls = [{"state": "closed", "number": 1142, "merged_at": "2026-11-07T19:54:39Z",
+              "merge_commit_sha": squash_repo["merge_sha"],
+              "html_url": "https://github.com/o/r/pull/1142",
+              "head": {"sha": squash_repo["branch_sha"]}}]
+    r = _triage_squash(squash_repo, gh_stub, pulls)
+    assert r["verdict"] == cr.LANDED_REWRITTEN_SHA
+    assert r["landed"] is True
+    assert r["merged_pr"]["all_landed"] is True
+    assert r["landing_path"] == cr.LANDING_PATH[cr.LANDED_REWRITTEN_SHA]
+
+
+def test_open_pr_stays_stranded_remote_branch(squash_repo, gh_stub):
+    """The verification outcome's other half: a sha on an OPEN pull request is
+    NOT landed-under-a-rewritten-sha — it stays STRANDED_REMOTE_BRANCH."""
+    pulls = [{"state": "open", "number": 999, "merged_at": None,
+              "merge_commit_sha": None,
+              "html_url": "https://github.com/o/r/pull/999",
+              "head": {"sha": squash_repo["branch_sha"]}}]
+    r = _triage_squash(squash_repo, gh_stub, pulls)
+    assert r["verdict"] == cr.STRANDED_REMOTE_BRANCH
+    assert r["landed"] is False
+    assert r["merged_pr"]["all_landed"] is False
+
+
+def test_closed_unmerged_pr_stays_stranded(squash_repo, gh_stub):
+    """A CLOSED-not-merged record declines to bless (the sweep's conservative
+    direction): one unexplained PR keeps the commit visibly stranded."""
+    pulls = [{"state": "closed", "number": 500, "merged_at": None,
+              "merge_commit_sha": None,
+              "html_url": "https://github.com/o/r/pull/500",
+              "head": {"sha": squash_repo["branch_sha"]}}]
+    r = _triage_squash(squash_repo, gh_stub, pulls)
+    assert r["verdict"] == cr.STRANDED_REMOTE_BRANCH
+    assert r["merged_pr"]["all_landed"] is False
+
+
+def test_merged_pr_with_off_target_merge_commit_stays_stranded(squash_repo, gh_stub):
+    """A MERGED PR whose merge commit is NOT an ancestor of the target does not
+    bless: the work did not reach the target ref."""
+    pulls = [{"state": "closed", "number": 777, "merged_at": "2026-11-07T19:54:39Z",
+              "merge_commit_sha": "0" * 40,
+              "html_url": "https://github.com/o/r/pull/777",
+              "head": {"sha": squash_repo["branch_sha"]}}]
+    r = _triage_squash(squash_repo, gh_stub, pulls)
+    assert r["verdict"] == cr.STRANDED_REMOTE_BRANCH
+    assert r["merged_pr"]["all_landed"] is False
+
+
+def test_no_pr_carries_the_sha_stays_stranded(squash_repo, gh_stub):
+    """An empty pull-request list is a real answer (no PR carries it), and it
+    does not bless: the commit stays STRANDED_REMOTE_BRANCH."""
+    r = _triage_squash(squash_repo, gh_stub, [])
+    assert r["verdict"] == cr.STRANDED_REMOTE_BRANCH
+    assert r["merged_pr"]["all_landed"] is False
+
+
+def test_unavailable_forge_probe_never_manufactures_a_blessing(squash_repo, gh_stub):
+    """A forge that cannot run (no JSON served) must NOT turn a clean stranded
+    commit into LANDED_REWRITTEN_SHA — the fail-safe direction."""
+    pulls_path = Path(gh_stub) / "pulls.json"
+    pulls_path.write_text("not json at all")
+    import os as _os
+    old_path = _os.environ.get("PATH", "")
+    _os.environ["PATH"] = f"{gh_stub}:{old_path}"
+    _os.environ["GH_PULLS_JSON"] = str(pulls_path)
+    try:
+        r = cr.triage(repo=squash_repo["work"], sha=squash_repo["branch_sha"],
+                      target_ref="origin/main", do_fetch=False)
+    finally:
+        _os.environ["PATH"] = old_path
+        _os.environ.pop("GH_PULLS_JSON", None)
+    assert r["verdict"] == cr.STRANDED_REMOTE_BRANCH
+    assert r["merged_pr"]["all_landed"] is False
+
+
+def test_no_merged_pr_probe_flag_keeps_the_old_verdict(squash_repo, gh_stub):
+    """--no-merged-pr-probe (check_merged_pr=False) skips the forge entirely and
+    reads the pre-existing STRANDED_REMOTE_BRANCH — the offline shape."""
+    pulls = [{"state": "closed", "number": 1142, "merged_at": "2026-11-07T19:54:39Z",
+              "merge_commit_sha": squash_repo["merge_sha"],
+              "html_url": "https://github.com/o/r/pull/1142",
+              "head": {"sha": squash_repo["branch_sha"]}}]
+    r = _triage_squash(squash_repo, gh_stub, pulls, check_merged_pr=False)
+    assert r["verdict"] == cr.STRANDED_REMOTE_BRANCH
+    assert r["merged_pr"]["checked"] is False
+
+
+def test_merged_pr_verdict_is_distinct_from_landed(squash_repo, gh_stub):
+    """Anti-vacuity supplement: the new verdict DISCRIMINATES from LANDED and
+    from STRANDED_REMOTE_BRANCH, not one constant."""
+    merged = [{"state": "closed", "number": 1142, "merged_at": "2026-11-07T19:54:39Z",
+               "merge_commit_sha": squash_repo["merge_sha"],
+               "html_url": "https://github.com/o/r/pull/1142",
+               "head": {"sha": squash_repo["branch_sha"]}}]
+    open_pr = [{"state": "open", "number": 999, "merged_at": None,
+                "merge_commit_sha": None,
+                "html_url": "https://github.com/o/r/pull/999",
+                "head": {"sha": squash_repo["branch_sha"]}}]
+    got = {
+        _triage_squash(squash_repo, gh_stub, merged)["verdict"],
+        _triage_squash(squash_repo, gh_stub, open_pr)["verdict"],
+        cr.LANDED,
+    }
+    assert len(got) == 3, f"probe lacks discriminating power: {got}"
+
+
+# ---------------------------------------------------------------------------
+# The second-remote leg (): a commit held ONLY by a carrier on a second remote.
+#
+# FIXTURE SEAM - WHAT THESE COVER AND WHAT THEY EXCLUDE (guard-1462).
+# Both remotes are REAL bare repositories on the local disk and the clone fetches from them
+# for real, so the per-remote mirror prefix, the refspec, the containing-ref enumeration and
+# the verdict are all exercised. EXCLUDED, named rather than implied: network transport (a
+# fetch that fails for auth or DNS reasons is stood in for by a remote whose path does not
+# exist) and the forge probe (check_merged_pr is off, the worker-ref path never reaches it).
+# ---------------------------------------------------------------------------
+
+
+def _two_remote_repo(root):
+    """A clone with TWO bare remotes, `origin` (primary) and `codehost` (secondary).
+
+    Commits, each isolated to the one place that holds it: `first_only` on a carrier on
+    origin, `second_only` on a carrier on codehost, `same_name_first` and
+    `same_name_second` on ONE ref name that exists on both remotes at two different tips,
+    and `dangling` on no ref at all. The mirror is deliberately NOT fetched here: the
+    triage call under test performs the fetch.
+    """
+    root = Path(root)
+    root.mkdir(parents=True, exist_ok=True)
+    origin, codehost, work = root / "origin.git", root / "codehost.git", root / "work"
+    for bare in (origin, codehost):
+        subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
+    subprocess.run(["git", "init", "-q", "-b", "main", str(work)], check=True)
+    _run(work, "config", "user.email", "fixture")
+    _run(work, "config", "user.name", "fixture")
+    _run(work, "remote", "add", "origin", str(origin))
+    _run(work, "remote", "add", "codehost", str(codehost))
+
+    shas = {"landed": _commit(work, "base.txt")}
+    _run(work, "push", "-q", "origin", "main")
+    _run(work, "push", "-q", "codehost", "main")
+
+    def carrier(branch, name, remote, ref):
+        _run(work, "checkout", "-q", "-b", branch, shas["landed"])
+        shas[name] = _commit(work, f"{name}.txt")
+        _run(work, "push", "-q", remote, f"{branch}:{ref}")
+
+    carrier("c1", "first_only", "origin", "refs/workers/fixture/first-1")
+    carrier("c2", "second_only", "codehost", "refs/workers/fixture/second-1")
+    carrier("c3", "same_name_first", "origin", "refs/workers/fixture/same-1")
+    carrier("c4", "same_name_second", "codehost", "refs/workers/fixture/same-1")
+    _run(work, "checkout", "-q", "-b", "doomed", shas["landed"])
+    shas["dangling"] = _commit(work, "dangling.txt")
+    _run(work, "checkout", "-q", "main")
+    for branch in ("c1", "c2", "c3", "c4", "doomed"):
+        _run(work, "branch", "-q", "-D", branch)
+    return {"work": str(work), "shas": shas}
+
+
+@pytest.fixture
+def tworem(tmp_path):
+    return _two_remote_repo(tmp_path)
+
+
+@pytest.fixture
+def tworem_broken(tmp_path):
+    """The same clone with the secondary remote pointed at a path that does not exist."""
+    repo = _two_remote_repo(tmp_path)
+    _run(repo["work"], "remote", "set-url", "codehost", str(tmp_path / "no-such-remote.git"))
+    return repo
+
+
+def _two(repo, key, **kw):
+    kw.setdefault("check_merged_pr", False)
+    return cr.triage(repo=repo["work"], sha=repo["shas"][key], target_ref="origin/main", **kw)
+
+
+def test_a_carrier_on_the_second_remote_is_stranded_not_absent(tworem):
+    """The defect: the mirror read ONE remote, so a commit held only by a carrier on the other
+    one read ABSENT ("gone"), the answer that licenses abandoning it."""
+    r = _two(tworem, "second_only")
+    assert r["verdict"] == cr.STRANDED_WORKER_REF, r
+    assert r["landed"] is False
+    assert any("/codehost/fixture/second-1" in ref for ref in r["containing_refs"]["worker"]), r
+    assert r["fetch"]["ok"] is True
+    assert set(r["fetch"]["remotes"]) == {"origin", "codehost"}
+    assert all(v["ok"] for v in r["fetch"]["remotes"].values())
+
+
+def test_a_carrier_on_the_first_remote_is_still_found_with_both_mirrored(tworem):
+    r = _two(tworem, "first_only")
+    assert r["verdict"] == cr.STRANDED_WORKER_REF, r
+    assert any("/origin/fixture/first-1" in ref for ref in r["containing_refs"]["worker"]), r
+    assert not any("/codehost/" in ref for ref in r["containing_refs"]["worker"]), r
+
+
+def test_one_ref_name_on_both_remotes_keeps_both_tips(tworem):
+    """A ref NAME can sit on two remotes at different tips. A mirror prefix shared by both keeps
+    whichever fetch ran last and drops the other tip, so one of these commits would read ABSENT."""
+    first = _two(tworem, "same_name_first")
+    second = _two(tworem, "same_name_second")
+    assert first["verdict"] == cr.STRANDED_WORKER_REF, first
+    assert second["verdict"] == cr.STRANDED_WORKER_REF, second
+    assert any("/origin/fixture/same-1" in ref for ref in first["containing_refs"]["worker"]), first
+    assert any("/codehost/fixture/same-1" in ref for ref in second["containing_refs"]["worker"]), second
+
+
+def test_naming_one_remote_restricts_the_mirror_to_it(tworem):
+    r = _two(tworem, "second_only", remote="origin")
+    assert set(r["fetch"]["remotes"]) == {"origin"}, r
+    assert r["verdict"] == cr.ABSENT, r
+    listed = _run(tworem["work"], "for-each-ref", "--format=%(refname)",
+                  "refs/remotes/_reach_workers/codehost/")
+    assert listed == "", "a restricted call must not mirror the other remote"
+
+
+def test_a_list_of_remotes_names_exactly_those(tworem):
+    r = _two(tworem, "second_only", remote=["origin", "codehost"])
+    assert r["verdict"] == cr.STRANDED_WORKER_REF, r
+    assert set(r["fetch"]["remotes"]) == {"origin", "codehost"}
+
+
+def test_an_unreadable_second_remote_never_reads_absent(tworem_broken):
+    """The commit that no readable ref holds, and the one the unreadable remote may hold, are
+    both unanswered: ABSENT is only an answer once every remote was read."""
+    for key in ("dangling", "second_only"):
+        r = _two(tworem_broken, key)
+        assert r["verdict"] == cr.INCONCLUSIVE, (key, r)
+        assert r["landed"] is None
+        assert r["fetch"]["ok"] is False
+        assert r["fetch"]["remotes"]["codehost"]["ok"] is False
+        assert r["fetch"]["remotes"]["origin"]["ok"] is True
+        assert "codehost" in r["reason"] and "ABSENT" in r["reason"], r["reason"]
+        assert "landing_path" not in r
+
+
+def test_an_unreadable_second_remote_does_not_hide_a_location_already_found(tworem_broken):
+    r = _two(tworem_broken, "first_only")
+    assert r["verdict"] == cr.STRANDED_WORKER_REF, r
+    assert r["fetch"]["ok"] is False
+    assert r["fetch"]["remotes"]["codehost"]["ok"] is False
+
+
+def test_no_fetch_leaves_the_absent_verdict_to_the_caller(tworem_broken):
+    """--no-fetch says the mirror is already as fresh as the caller wants; nothing was attempted,
+    so nothing is unread and the reading is unchanged."""
+    r = _two(tworem_broken, "dangling", do_fetch=False)
+    assert r["verdict"] == cr.ABSENT, r
+    assert r["fetch"] == {"attempted": False, "ok": None, "detail": "", "remotes": {}}
+
+
+def test_an_unreadable_remote_list_is_not_an_absence(tworem, monkeypatch):
+    real = cr._git
+
+    def fake(repo, *args, **kw):
+        if args == ("remote",):
+            return 1, "", "boom"
+        return real(repo, *args, **kw)
+
+    monkeypatch.setattr(cr, "_git", fake)
+    r = _two(tworem, "dangling")
+    assert r["verdict"] == cr.INCONCLUSIVE, r
+    assert r["fetch"]["ok"] is False and r["fetch"]["remotes"] == {}
+    assert "list" in r["fetch"]["detail"] and "boom" in r["fetch"]["detail"]
+
+
+def _lonely_repo(root):
+    """A clone with NO remote: a main branch and one commit that no branch holds."""
+    work = Path(root) / "work"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(work)], check=True)
+    _run(work, "config", "user.email", "fixture")
+    _run(work, "config", "user.name", "fixture")
+    _commit(work, "base.txt")
+    _run(work, "checkout", "-q", "-b", "doomed")
+    sha = _commit(work, "doomed.txt")
+    _run(work, "checkout", "-q", "main")
+    _run(work, "branch", "-q", "-D", "doomed")
+    return str(work), sha
+
+
+def test_a_clone_with_no_remote_has_nothing_to_mirror(tmp_path):
+    work, sha = _lonely_repo(tmp_path)
+    r = cr.triage(repo=work, sha=sha, target_ref="main", check_merged_pr=False)
+    assert r["fetch"] == {"attempted": True, "ok": True, "detail": "", "remotes": {}}, r
+    assert r["verdict"] == cr.ABSENT, r
+
+
+def test_a_flat_mirror_from_before_the_per_remote_layout_is_still_read(tmp_path):
+    work, sha = _lonely_repo(tmp_path)
+    _run(work, "update-ref", "refs/remotes/_reach_workers/fixture/legacy-1", sha)
+    r = cr.triage(repo=work, sha=sha, target_ref="main", do_fetch=False, check_merged_pr=False)
+    assert r["verdict"] == cr.STRANDED_WORKER_REF, r
+    assert r["containing_refs"]["worker"] == ["refs/remotes/_reach_workers/fixture/legacy-1"]
+    assert r["containing_refs"]["remote_branches"] == []
+
+
+def test_cli_reads_every_remote_by_default_and_a_repeated_flag_restricts_it(tmp_path):
+    def run(repo, *extra):
+        p = subprocess.run(
+            [sys.executable, str(SCRIPT_DIR / "commit-reachability.py"),
+             "--sha", repo["shas"]["second_only"], "--repo", repo["work"],
+             "--target-ref", "origin/main", "--no-merged-pr-probe", *extra],
+            capture_output=True, text=True, timeout=120)
+        assert p.returncode == 0, p.stderr
+        return json.loads(p.stdout)
+
+    default = run(_two_remote_repo(tmp_path / "a"))
+    assert default["verdict"] == cr.STRANDED_WORKER_REF, default
+    assert set(default["fetch"]["remotes"]) == {"origin", "codehost"}
+    only = run(_two_remote_repo(tmp_path / "b"), "--remote", "origin")
+    assert only["verdict"] == cr.ABSENT, only
+    assert set(only["fetch"]["remotes"]) == {"origin"}
+    both = run(_two_remote_repo(tmp_path / "c"), "--remote", "origin", "--remote", "codehost")
+    assert both["verdict"] == cr.STRANDED_WORKER_REF, both
+    assert set(both["fetch"]["remotes"]) == {"origin", "codehost"}

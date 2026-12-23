@@ -59,12 +59,11 @@ https://platform.claude.com/docs/en/agents-and-tools/agent-skills/best-practices
 
 ### `/forge-skill list` — Show gaps and forged skills
 
-1. Bash: meta-read.sh skill-gaps.yaml
-2. Display table of all gaps:
-   | ID | Name | Encounters | Value | Status | Forge-eligible? |
-3. Bash: world-cat.sh forged-skills.yaml  # list forged skills
-4. Display list of previously forged skills with creation dates
-5. Show forge eligibility summary (how many gaps meet threshold)
+1. Bash: skill-gap-index.sh --status registered; forge-gate-check.sh --all --json
+2. Table of those gaps, then the counts its first line gives of the rest: | ID | Name | Encounters | Value | Status | Forge-eligible? |
+   (yes if in `forge_ready`, else its `reasons`)
+3. Bash: world-cat.sh forged-skills.yaml; list them with creation dates
+4. Summary: `evaluated`, count of `forge_ready`
 
 ### `/forge-skill request <name>: <purpose>` — Forge a skill the USER asked for
 
@@ -74,17 +73,18 @@ wait for `times_encountered` to climb, and NEVER bump an existing gap's counter 
 the threshold: a gap's identity is its procedure (guard-3177) and a forced count is a
 false record.
 
-1. Bash: `meta-read.sh skill-gaps.yaml` → next id `gap-{max+1}` and `<len>` = current
-   number of gaps. Bash: `load-conventions.sh aspirations` if not loaded.
-2. Register the gap with the request as its evidence — ONE whole-element append (the
-   aspirations-spark shape; never a per-field dotpath on a NEW gap):
+1. Bash: `load-conventions.sh aspirations` if not loaded.
+2. Register the gap with the request as its evidence, through the same script the forge
+   lanes use (it assigns the id, appends the whole element, retries once on a refusal and
+   reads the gap back):
    ```
-   Bash: meta-set.sh skill-gaps.yaml "gaps[<len>]" '{"id":"gap-NNN","status":"registered","type":"utility","procedure_name":"<name>","description":"<purpose>","estimated_value":"high","times_encountered":<forge_threshold>,"requested_by":"user","encounter_log":[{"date":"<YYYY-MM-DD>","context":"user request: <the user's words, verbatim>"}]}'
+   Bash: echo '{"procedure_name":"<name>","description":"<purpose>","estimated_value":"high","type":"utility","times_encountered":<forge_threshold>,"requested_by":"user","encounter":{"date":"<YYYY-MM-DD>","context":"user request: <the user's words, verbatim>"},"reason":"user request"}' | bash core/scripts/skill-gap-record.sh
    ```
    `times_encountered` is set to `forge_threshold` because the request satisfies the
    threshold by definition; `requested_by: user` records WHY, so no auditor reads it as an
-   organic count. Gate the verdict on rc and read it back (the aspirations-spark
-   write-integrity block applies verbatim).
+   organic count. Take gap-NNN from the printed `gap_id`, and act on the printed `verdict`
+   as aspirations-spark's forge-awareness block says (registered: go on; unconfirmed: go
+   on and say so; failed or refused: stop and report it).
 3. Continue at `/forge-skill skill gap-NNN` below. For a `requested_by: user` gap the two
    AUTONOMOUS-readiness gates are WAIVED and the waiver is written into the Step 9 report:
    the curriculum contract (`allow_forge_skill`) and the category capability-level gate
@@ -321,15 +321,24 @@ core/config/rationale/forge-skill-gates.md.
    back to a `participants:[agent,user]` goal via aspirations-add-goal.sh. Never block on notify failure.)
    - IF notification fails: continue (best-effort)
 
-8. **Create Test Goal** — ONE call, the goal JSON on stdin. Never rewrite the whole
-   aspiration to add one goal (`aspirations-add-goal.sh` is this skill's terminal action).
+8. **File a Follow-up Successor ONLY If There Is Real Work** — decide before filing; file NOTHING
+   when the forged skill is complete on its own. A placeholder "Validate forged skill" goal that
+   only asks for 3 invocations is noise (the owner closed 14 of them as noise on 2026-10-27; the
+   10 still live all stayed uncompleted). File a successor ONLY when it names BOTH:
+   (a) the UNCARRIED pieces — the parts the forge did NOT carry, each with a named source (the
+   encounter log, a prior goal's note, or a measured gap), and
+   (b) an EVIDENCE rule — the measurement that proves the successor is done.
    - Find the relevant aspiration: Bash: `load-aspirations-compact.sh` → IF path returned:
      Read it (IDs, titles, categories) and pick the aspiration whose category the skill serves.
-   - Bash:
+   - IF the successor names both (a) and (b), file it with ONE call, the goal JSON on stdin. Never
+     rewrite the whole aspiration to add one goal (`aspirations-add-goal.sh` is this skill's
+     terminal action):
      ```
-     Bash: echo '{"title":"Validate forged skill: {skill-name}","priority":"MEDIUM","participants":["agent"],"category":"{category}","description":"Invoke {skill-name} 3 times via its parent skill; each run succeeds and the skill fires from its description alone.","origin_signal":"idea:forge-skill-{skill-name}"}' \
+     Bash: echo '{"title":"<successor title naming the uncarried pieces>","priority":"MEDIUM","participants":["agent"],"category":"{category}","description":"<what the forge did NOT carry, each piece with its named source; then the evidence rule that proves this is done>","origin_signal":"idea:forge-skill-{skill-name}"}' \
        | bash core/scripts/aspirations-add-goal.sh <asp-id>
      ```
+   - IF it names neither (the skill is complete), file nothing and skip straight to Step 9. Do NOT
+     file a bare "invoke 3 times" placeholder.
    - (User notification already sent in Step 7 — do not send a second notification here.)
 
 9. **Report** — Summarize what was created, where it lives, and what triggers it.
@@ -337,37 +346,20 @@ core/config/rationale/forge-skill-gates.md.
 
 ### `/forge-skill check` — Audit both trees for coherence
 
-Run structural integrity checks across all system registries:
-
-1. **Forged skills audit** (`world/forged-skills.yaml`):
-   - Every entry has a matching SKILL.md in `.claude/skills/{name}/` — a missing
-     dir on THIS box means the birth box has not yet committed the body
-     (pre-g-115-2373 forge) or the pull hasn't landed; check `git log --all --
-     .claude/skills/{name}/` before concluding the body is lost fleet-wide.
-   - Every LOCALLY-PRESENT entry is git-TRACKED (`git ls-files
-     .claude/skills/{name}/` non-empty) and NOT ignored (`git check-ignore
-     .claude/skills/{name}/SKILL.md` exits 1). Forged bodies ride the fleet git
-     channel as of 2026-07-16 (g-115-2373); both ignore forms (nested
-     per-skill `.gitignore`, root-`.gitignore` lines) are retired. The
-     regression this audit catches is a present-but-ignored or
-     present-but-untracked forge — invisible to the fleet, birth-box-only.
-   - Every entry has a `forged_by` field
-   - No orphaned `.claude/skills/` directories missing from the registry
-
-2. **Skill gaps audit** (`meta/skill-gaps.yaml`):
-   - Gaps with `status: forged` have matching entry in `world/forged-skills.yaml`
-   - No gaps exceed `config.max_gaps` (20)
-   - Encounter logs respect `config.encounter_log_limit` (5)
-
-3. **Memory tree cross-check** (`world/knowledge/tree/_tree.yaml`):
-   - Forged skills map to categories at EXPLOIT+ capability level
-
-4. **Report** — List all findings: OK checks, warnings, and errors.
+1. Bash: `bash core/scripts/forge-registry-audit.sh` — one JSON verdict (`ok`,
+   `warn` or `fail`; rc 2 = a store unreadable, which is never a pass). It runs
+   the registry/tag audit (orphan dirs, registered-but-absent), the forge-claims
+   audit (forged gaps have an artifact, every `gap_ref` resolves, present bodies
+   are git-tracked) and the skill-gaps schema check, then checks `forged_by` on
+   every entry and each entry's `parent` tree node at EXPLOIT+ (a warning only).
+2. A registered-but-absent body on THIS box may be a pull that has not landed:
+   check `git log --all -- .claude/skills/{name}/` before calling it lost.
+3. **Report** — the verdict, then each `findings` line and `tree_notes` line.
 
 ### `/forge-skill dismiss <gap-id>` — Reject a gap
 
-1. Bash: meta-read.sh skill-gaps.yaml
-2. Set gap `status: dismissed`
+1. Bash: skill-gap-index.sh --id <gap-id>
+2. Set gaps[i] `status: dismissed`
 3. Set `dismissed_reason: "manual dismiss via /forge-skill dismiss"`
 4. Set `dismissed_date: {today}`
 5. The gap remains in the registry (never delete) but is excluded from forge eligibility

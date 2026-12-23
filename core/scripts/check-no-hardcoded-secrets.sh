@@ -32,9 +32,14 @@
 #   (default)     Scan STAGED content. This is Gate 8 of the pre-commit chain.
 #   --scan-head   Scan COMMITTED content at HEAD. Audit mode, not a gate.
 #   --scan-untracked  Scan the GITIGNORED surface (agents/*/temp/) by name/size
-#                 SHAPE only — never content. Audit mode, not a gate. Two lanes:
-#                 this box's LOCAL mirror (path, size, mode, mtime) and the
-#                 authoritative STORE via `backend-cat.sh list` (path only).
+#                 SHAPE, plus a CONTENT-FREE count lane for NON-dot names. Audit
+#                 mode, not a gate. The name/size lanes never read content; the
+#                 content lane only ever COUNTS key-shape lines per file and
+#                 prints no matched text (). Three lanes: this box's
+#                 LOCAL name mirror (path, size, mode, mtime), the authoritative
+#                 STORE via `backend-cat.sh list` (path only), and the local
+#                 CONTENT lane (non-dot depth-1 files; per-file key-shape line
+#                 counts; over-cap/binary/budget skips are named, never clean).
 #   --scan-password-class  Scan COMMITTED content at HEAD for the PASSWORD class the
 #                 token patterns above cannot see: a quoted literal bound to a
 #                 password-named identifier or sitting beside an env lookup as its
@@ -91,7 +96,6 @@
 #
 # Cross-references:
 #   - core/githooks/pre-commit Gate 8 — wire-up site (staged mode)
-#   - .claude/rules/no-auto-memory.md — secret-handling rules
 #   - core/config/conventions/secrets.md — credentials convention
 
 set -eu
@@ -112,7 +116,7 @@ case "${1:-}" in
     --scan-untracked) MODE="untracked" ;;
     --scan-password-class) MODE="password" ;;
     -h|--help)
-        sed -n '2,57p' "$0" | sed 's/^# \{0,1\}//'
+        sed -n '2,49p' "$0" | sed 's/^# \{0,1\}//'
         exit 0 ;;
     "") : ;;
     *)
@@ -149,7 +153,7 @@ esac
 # scratch into the tree. This mode REPORTS. Disposition stays a human-or-agent
 # decision per file.
 #
-# TWO LANES, TWO FIELD SETS (). `agents/*/temp/` is an own-cloud
+# TWO NAME LANES, TWO FIELD SETS (). `agents/*/temp/` is an own-cloud
 # read-through-cached surface, so a box holds only what it has materialised: the
 # LOCAL lane below sees a per-box subset (the goal record measured 17 of 187 on
 # one box, 9%). The STORE lane enumerates the authoritative store instead, through
@@ -160,12 +164,25 @@ esac
 # verdict, so it can never write a default into a field the local lane's branches
 # read (a size of 0 would otherwise trip EMPTY-CRED-NAME on every store name).
 #
-# Exit 0 = no credential-shaped residue. Exit 1 = hits (audit mode, like
-# --scan-head — never a commit gate). Exit 2 = INCONCLUSIVE: the scan could not
-# see the population it exists to see (nothing enumerated, the store lane was
-# unavailable or could not read an agent, or the store read an agent's temp as
-# absent while THIS BOX holds entries under it) and says so; it is never reported
-# as clean.
+# A THIRD, CONTENT-FREE LANE for NON-DOT names (). Both name lanes
+# above judge a depth-1 entry by its NAME, and `agents/*/temp/` is dominated by
+# NON-dot names (measured 2026-11-16 on a fleet box: 181 dot-names judged of 25,184
+# depth-1 store entries, 0.72%) — so a credential sitting in a non-dot file was
+# structurally invisible. The content lane CLOSES that for THIS BOX's mirror: it
+# reads content only to COUNT key-shape lines per file, prints NO matched text and
+# NO part of any value, and reports judged-vs-present coverage so a below-100%
+# share is stated, not hidden. It never touches the store (the store lane's list
+# yields names only), never deletes, and bounds each run by per-file size cap and
+# a wall-clock budget (SECRET_SCAN_UNTRACKED_MAX_BYTES / _BUDGET); files it cannot
+# judge are named as SKIPPED, never folded into a clean count.
+#
+# Exit 0 = no credential-shaped residue, and (content lane) no non-dot file with
+# key-shape lines. Exit 1 = hits (audit mode, like --scan-head — never a commit
+# gate). Exit 2 = INCONCLUSIVE: the scan could not see the population it exists to
+# see (nothing enumerated, the store lane was unavailable or could not read an
+# agent, the store read an agent's temp as absent while THIS BOX holds entries
+# under it, or the content lane judged nothing while non-dot files were present)
+# and says so; it is never reported as clean.
 # ALLOW_SECRETS_IN_COMMIT does not apply.
 if [[ "$MODE" == "untracked" ]]; then
     # Name shapes that indicate a credential. Anchored on word-ish boundaries so
@@ -233,6 +250,83 @@ if [[ "$MODE" == "untracked" ]]; then
         coverage+="    NOT SCANNED HERE (no temp dir on this box — says NOTHING about their residue): ${_absent}"$'\n'
     fi
 
+    # CONTENT LANE FOR NON-DOT NAMES (). The two lanes above judge a
+    # depth-1 entry by its NAME alone, and `agents/*/temp/` is dominated by
+    # NON-dot names: measured 2026-11-16 on a fleet box, 181 dot-names judged of 25,184
+    # depth-1 store entries (0.72%), and the one credential-shaped residue on the
+    # record (an env-file backup in a worker box's temp) was found through another
+    # route, not by this audit. This lane reads CONTENT — but only ever to COUNT:
+    # it prints a per-file count of key-shape lines and never a byte of a match,
+    # never any part of a value. The name-shape lanes above stay exactly as they
+    # were; this is additive.
+    #
+    # The key-shape ERE is a COPY of $patterns further down this file, which
+    # --scan-untracked never reaches (this block exits first). Keep the two in
+    # sync; the copy here is deliberate, not drift.
+    key_patterns='(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|gho_[A-Za-z0-9]{20,}|ghu_[A-Za-z0-9]{20,}|ghs_[A-Za-z0-9]{20,}|ghr_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})'
+
+    # Bounds (the goal's "bound it" clause), overridable per run:
+    #   SECRET_SCAN_UNTRACKED_MAX_BYTES — per-file size cap; larger files are
+    #     SKIPPED and named in the report, never counted clean (default 256 KiB).
+    #   SECRET_SCAN_UNTRACKED_BUDGET  — wall-clock seconds for the whole content
+    #     lane; once spent, the remaining files are SKIPPED and named, and the
+    #     run says so (never reported as clean).
+    max_bytes="${SECRET_SCAN_UNTRACKED_MAX_BYTES:-262144}"
+    budget_secs="${SECRET_SCAN_UNTRACKED_BUDGET:-120}"
+    _scan_start=$(date +%s)
+    content_judged=0            # non-dot files actually content-counted
+    content_present=0           # non-dot depth-1 files enumerated on this box
+    content_hits=0              # files whose key-shape count > 0
+    content_skip_overcap=0
+    content_skip_binary=0
+    content_skip_error=0
+    content_skip_budget=0
+    content_budget_spent=""     # set to "true" once the wall-clock budget is exhausted
+    content_report=""
+    while IFS='|' read -r _cp _cs; do
+        [[ -z "$_cp" ]] && continue
+        content_present=$((content_present + 1))
+        if [[ "$content_budget_spent" == true ]]; then
+            content_skip_budget=$((content_skip_budget + 1))
+            continue
+        fi
+        if [[ $(date +%s) -ge $((_scan_start + budget_secs)) ]]; then
+            content_budget_spent=true
+            content_skip_budget=$((content_skip_budget + 1))
+            continue
+        fi
+        if [[ "$_cs" -gt "$max_bytes" ]]; then
+            content_skip_overcap=$((content_skip_overcap + 1))
+            content_report+="  SKIP-OVER-CAP ${_cp}|${_cs}B|over the ${max_bytes}B cap — NOT judged, not clean"$'\n'
+            continue
+        fi
+        if [[ "$_cs" -eq 0 ]]; then
+            # An empty file holds no line, key-shaped or otherwise.
+            content_judged=$((content_judged + 1))
+            continue
+        fi
+        # grep -Iq '' : exit 1 on a binary file, 0 on text. No content is printed.
+        if ! grep -Iq '' "$_cp" 2>/dev/null; then
+            content_skip_binary=$((content_skip_binary + 1))
+            content_report+="  SKIP-BINARY ${_cp}|${_cs}B|binary — NOT judged, not clean"$'\n'
+            continue
+        fi
+        # grep -c prints a COUNT and nothing else — the matched line never
+        # reaches stdout. rc 0 = matches, 1 = none, >=2 = read error.
+        _cc=$(grep -c -I -E "$key_patterns" "$_cp" 2>/dev/null) || _grc=$?
+        _grc=${_grc:-0}
+        if [[ "$_grc" -ge 2 ]]; then
+            content_skip_error=$((content_skip_error + 1))
+            content_report+="  SKIP-ERROR ${_cp}|read error (rc=${_grc}) — NOT judged, not clean"$'\n'
+            continue
+        fi
+        content_judged=$((content_judged + 1))
+        if [[ "$_cc" -gt 0 ]]; then
+            content_hits=$((content_hits + 1))
+            content_report+="  KEY-SHAPES ${_cp}|${_cc} key-shape line(s) — COUNT ONLY, matched text never printed"$'\n'
+        fi
+    done < <(find agents/*/temp -maxdepth 1 -type f ! -name '.*' -printf '%p|%s\n' 2>/dev/null | sort)
+
     # STORE LANE (). The authoritative store, enumerated through the
     # sibling lister's `list` subcommand and NOTHING ELSE: `list` returns entry
     # NAMES, so there is no code path from here to a byte of any scanned file, and
@@ -259,6 +353,8 @@ if [[ "$MODE" == "untracked" ]]; then
     store_read=""
     store_report=""
     store_agents=""
+    store_nondot=0              # non-dot depth-1 names the store lane enumerated ()
+    store_nondot_readable=0     # of those, how many are readable on THIS box's mirror for the content lane
     store_err="$(mktemp 2>/dev/null)" || store_err=""
     trap 'rm -f "$store_err"' EXIT
     _store_list() {
@@ -315,10 +411,23 @@ if [[ "$MODE" == "untracked" ]]; then
             _sd="$(printf '%s\n' "$_sl" | grep '^\.' || true)"
             _st=$(printf '%s\n' "$_sl" | grep -c . || true)
             _sn=$(printf '%s\n' "$_sd" | grep -c . || true)
+            # NON-DOT COVERAGE (): the store lane can only ever see
+            # NAMES, so it reports how many non-dot depth-1 names exist and how
+            # many of them are readable on THIS box's mirror for the content lane
+            # above. It never claims a content count for a name it cannot read.
+            _nd=0
+            _ndr=0
+            while IFS= read -r _nn; do
+                [[ -z "$_nn" ]] && continue
+                _nd=$((_nd + 1))
+                [[ -f "agents/${_sa}/temp/${_nn}" ]] && _ndr=$((_ndr + 1))
+            done <<< "$(printf '%s\n' "$_sl" | grep -v '^\.' || true)"
+            store_nondot=$((store_nondot + _nd))
+            store_nondot_readable=$((store_nondot_readable + _ndr))
             store_dirs=$((store_dirs + 1))
             store_read+="${store_read:+, }${_sa}"
             store_scanned=$((store_scanned + _sn))
-            store_rows+="    ${_sa}: ${_sn} dot-name(s) of ${_st} depth-1 entr$([[ "$_st" -eq 1 ]] && echo y || echo ies)"$'\n'
+            store_rows+="    ${_sa}: ${_sn} dot-name(s) of ${_st} depth-1 entr$([[ "$_st" -eq 1 ]] && echo y || echo ies); ${_nd} non-dot name(s), ${_ndr} readable on this box for the content lane"$'\n'
             while IFS= read -r _dn; do
                 [[ -z "$_dn" || "$_dn" == ".gitkeep" ]] && continue
                 if printf '%s' "$_dn" | grep -qiE "$cred_name"; then
@@ -353,6 +462,7 @@ if [[ "$MODE" == "untracked" ]]; then
     fi
 
     total_hits=$((hits + store_hits))
+    content_total=$((content_hits + total_hits))
     inconclusive=""
     if [[ "$store_state" != "ok" ]]; then
         inconclusive="the store lane was unavailable (${store_why})"
@@ -362,6 +472,16 @@ if [[ "$MODE" == "untracked" ]]; then
         inconclusive="the store lane read no entries under temp for ${store_blind}, yet this box holds entries there — the store listing is blind to them or behind this box, so the fleet view is incomplete"
     elif [[ "$store_scanned" -eq 0 ]]; then
         inconclusive="the store lane read ${store_dirs} agent temp dir(s) and found no dot-name in any of them — either none exist or the listing is blind to them"
+    fi
+
+    # CONTENT-LANE VACUITY (, outcome 1): the content lane is the only
+    # instrument that can see a credential in a NON-dot name, so "it judged nothing
+    # while non-dot files were present" is a blind instrument, never a clean result.
+    # Appended after the store clauses so a store-driven inconclusive is not
+    # overwritten; both are still surfaced through the same INCONCLUSIVE path.
+    if [[ "$content_present" -gt 0 && "$content_judged" -eq 0 ]]; then
+        _cv="the content lane judged 0 of ${content_present} non-dot depth-1 file(s) on this box — it saw the population and could not read any of it"
+        inconclusive="${inconclusive:+${inconclusive}; }${_cv}"
     fi
 
     # The report body, built once for every outcome. The FIELDS block is the
@@ -374,9 +494,15 @@ if [[ "$MODE" == "untracked" ]]; then
     body+="    store lane : path ONLY  (backend-cat.sh list returns entry names: no size, no mode, no mtime, and a directory cannot be told from a file)"$'\n'
     body+="  Local lane — THIS BOX's mirror only (agents/*/temp/ is a read-through cache): ${scanned} dotfile(s)"$'\n'
     body+="$coverage"
+    # CONTENT-LANE COVERAGE (, outcome 2): judged-versus-present is
+    # read off THIS line, per lane. A share below 100% is the run saying so, not
+    # a silent gap: every skipped file is named in the report above the verdict.
+    _content_skip_total=$((content_skip_overcap + content_skip_binary + content_skip_error + content_skip_budget))
+    body+="  Content lane (non-dot names, THIS BOX's mirror): judged ${content_judged} of ${content_present} depth-1 file(s); key-shape files ${content_hits}; skipped ${_content_skip_total} (over-cap ${content_skip_overcap}, binary ${content_skip_binary}, read-error ${content_skip_error}, budget ${content_skip_budget}${content_budget_spent:+ }${content_budget_spent:+BUDGET SPENT — the remainder was NOT judged})"$'\n'
     if [[ "$store_state" == "ok" ]]; then
         body+="  Store lane — authoritative store (backend: ${store_backend}): ${store_scanned} dot-name(s) across ${store_dirs} agent temp dir(s)"$'\n'
         body+="$store_rows"
+        body+="  Store-lane non-dot coverage: ${store_nondot} non-dot depth-1 name(s) enumerated across the store; ${store_nondot_readable} readable on this box for the content lane (the rest exist in the store but were NOT content-judged here)"$'\n'
         if [[ -n "$store_absent" ]]; then
             body+="    NO ENTRIES UNDER temp IN THE STORE (absent or empty — says NOTHING about their residue): ${store_absent}"$'\n'
         fi
@@ -393,12 +519,15 @@ if [[ "$MODE" == "untracked" ]]; then
         body+="  Store lane — UNAVAILABLE (${store_why}): the fleet population was NOT scanned; this run covers THIS BOX only."$'\n'
     fi
 
-    if [[ "$total_hits" -gt 0 ]]; then
-        echo "[secret-scanner] --scan-untracked: ${total_hits} credential-shaped by name (local lane ${hits} of ${scanned}, store lane ${store_hits} of ${store_scanned} dot-name(s))"
+    if [[ "$content_total" -gt 0 ]]; then
+        echo "[secret-scanner] --scan-untracked: ${content_total} hit(s) — ${total_hits} credential-shaped by name (local lane ${hits} of ${scanned}, store lane ${store_hits} of ${store_scanned} dot-name(s)) + ${content_hits} non-dot file(s) with key-shape lines (content lane, counted not shown)"
         printf '%s' "$body"
         printf '%s' "$report"
         printf '%s' "$store_report"
-        echo "  NOTE: names and metadata only — this mode reads no file content, by construction."
+        printf '%s' "$content_report"
+        echo "  NOTE: the NAME lanes report names and metadata only; the CONTENT lane reads"
+        echo "        content only to COUNT key-shape lines and prints no matched text,"
+        echo "        no part of any value (g-115-15327)."
         echo "  NOTE: the local lane is this box's view only. agents/<agent>/temp/ is nominally"
         echo "        fleet-synced (guard-3422) but the synced view is NOT uniform per box"
         echo "        (measured g-115-9947): a file present here can be absent on a peer and"
@@ -410,10 +539,11 @@ if [[ "$MODE" == "untracked" ]]; then
     if [[ -n "$inconclusive" ]]; then
         echo "[secret-scanner] --scan-untracked INCONCLUSIVE: ${inconclusive}. This is NOT a clean result." >&2
         printf '%s' "$body"
+        printf '%s' "$content_report"
         exit 2
     fi
 
-    echo "[secret-scanner] --scan-untracked CLEAN: ${store_scanned} dot-name(s) in the authoritative store across ${store_dirs} agent temp dir(s) (${store_read}) and ${scanned} on THIS BOX's mirror, none credential-shaped by name."
+    echo "[secret-scanner] --scan-untracked CLEAN: ${store_scanned} dot-name(s) in the authoritative store across ${store_dirs} agent temp dir(s) (${store_read}) and ${scanned} on THIS BOX's mirror, none credential-shaped by name; content lane judged ${content_judged} of ${content_present} non-dot file(s) with no key-shape lines."
     printf '%s' "$body"
     exit 0
 fi

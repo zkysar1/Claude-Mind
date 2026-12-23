@@ -5,14 +5,27 @@ A Mind whose profile.yaml carries `loop_profile: game-character` runs this loop 
 fleet's /boot + /prime + aspirations loop. Six commands, each reached through a thin wrapper:
 
   next    (character-next.sh)           one decision per call, printed as ONE JSON line:
-            {"next": "goal", "goal": {...}}    the next due goal: run it, then record it. Plus "recall": the kept
-                                               lines, kept-for-good lessons and what the Mind's tree, guardrails and
-                                               conventions hold that fit it, when any do
+            {"next": "goal", "goal": {...}}    the next due goal: run it, then record it. Its "aspire_phrase", when
+                                               an aspire was ever sent for it, is the phrase to send again. Plus
+                                               "recall": the kept lines, kept-for-good lessons and what the Mind's
+                                               tree, guardrails and conventions hold that fit it, when any do
+            {"next": "aspire", "send": <command>, "do": <text>}
+                                               the body counts no aspire of the Mind's in this run (the body's own
+                                               record, read by body_manners.first_aspire): send one now. Plus "keys"
+                                               when the command has a <key> to fill in, and "goals", listed as in the
+                                               first context, to choose from, or the "goal_id" and "source" of the
+                                               aspire to send once more. Before any line to keep and any goal but an
+                                               urgent survival goal; asked again while it stays so, on the schedule
+                                               body_manners keeps for both loops
             {"next": "learn", "since": <iso>}  keep one line of what the Mind did since then (record --learn),
                                                or nothing, then run next again. Asked LEARN_FIRST_MINUTES into a
                                                run, then at most every LEARN_EVERY_MINUTES, before any goal, and
-                                               only when the diary shows the Mind did something since
+                                               only when the diary shows the Mind did something since. A reaction
+                                               to an act offers it at once, without moving that clock
             {"next": "woke"}                   a wake signal broke the wait: answer what was delivered. Plus
+                                               "wake_source": the signal that broke it when the sleep script named
+                                               it (g-374-17498; for perception-received, the staged envelope's kind
+                                               as "perception-received:change" or ":farewell"), and
                                                "recall": the same kinds of entry that fit what was delivered,
                                                when any do
             {"next": "consolidate", "lines": [{"id", "at", "line"}], "do": <text>}
@@ -70,6 +83,7 @@ core/config/rationale/character-loop.md. Change all three together.
 """
 import argparse
 import contextlib
+import hashlib
 import json
 import math
 import os
@@ -223,6 +237,15 @@ LEARN_TAG = "kept-line"
 #             measured lesson, whatever its text looks like
 LEARN_PROVENANCE_ACT = "act"
 LEARN_PROVENANCE_NOT_ACT = "not-act"
+# The mark the knowledge bundle publishes a kept line by (). The projection shows a lesson outside the
+# tree's domain categories only when the record carries the resident's own provenance mark (knowledge_projection
+# RESIDENT_SOURCE; a test ties the two names together), and a kept line carried none, so no bundle showed one. Only a
+# line in the Mind's own words carries it: one that quotes someone, reports what a named person said, or names a
+# whisper (the three checks a reaction line must pass, run on every line for this) is kept all the same, for the
+# Mind's own recall, and left out of the bundle, which other people read. LEARN_WITHHELD_FIELD names the check it
+# failed, so a bundle with fewer lessons than kept lines can be told from a bundle the export cut.
+LEARN_SOURCE = "autonomous-research"
+LEARN_WITHHELD_FIELD = "export_withheld"
 LEARN_MAX_CHARS = 200
 # What a learn says when the reasoning bank has not confirmed the line (, finding M11). The rule that stops a
 # goal's record being sent twice does not fit a kept line: the bank refuses a second copy of a line it holds, and learn
@@ -266,6 +289,13 @@ DELIVERED_MAX_STRINGS = 500
 # What the decision-point row's `note` says when a wake's recall shows nothing: fixed words, never delivered text.
 WAKE_NO_FRAME = "no delivered frame could be read"
 WAKE_NOTHING_FITS = "no kept line fits what was delivered"
+# The reaction-pairing trigger (): the keep step is asked when a reaction to an act arrives, not only on
+# the clock. The reaction arrives as the envelope staged at a DELIVERED_SLOTS path with the wake's rc 2; the loop
+# reads that envelope's id the same way the inbox derives it (a producer-supplied envelopeId wins; else the id
+# derived from the envelope's content), so the id the loop hands out is the id the vessel prints on the frame's
+# second line and learn() keeps beside the act's body-log entry. An id that is not the token shape learn() accepts
+# is no reaction at all, and the wake row goes out as before.
+ENVELOPE_ID_PREFIX = "env-"
 # The recall switch (): profile.yaml's `recall_push` key. `off` leaves `recall` out of every goal and wake
 # row and the kept lines out of the first context, so a run's decision points can go unshown; absent or `on` is the
 # step above (rationale: "Why the recall push has a switch"). YAML reads an unquoted off or on as a boolean, so a
@@ -582,6 +612,19 @@ def _lapsed_send(goal):
     return " ".join(phrase.split()), sent_at
 
 
+def _kept_phrase(goal):
+    """The phrase the Mind's last aspire for this goal sent (its body_aspire's phrase, spaces collapsed), or None when
+    it has none. Unlike _unproven_send it reads every send, proven, lapsed or from an earlier body: a park and a lapse
+    leave the phrase in place and only the next `sent` replaces it. The goal line offers it as the phrase to aspire
+    with, because the engine files every Mind goal under one key and tells them apart only by this phrase, so a goal
+    reworded in the next body reads in the body log as another goal (rationale: "Why a goal keeps its phrase")."""
+    send = goal.get("body_aspire")
+    phrase = send.get("phrase") if isinstance(send, dict) else None
+    if not isinstance(phrase, str) or not phrase.strip():
+        return None
+    return " ".join(phrase.split())
+
+
 def _proof_window_end(send):
     """When the wait for an unproven send's proof ends: PENDING_PROOF_MINUTES after it was sent."""
     return send[1] + timedelta(minutes=PENDING_PROOF_MINUTES)
@@ -743,8 +786,10 @@ def _per_hour(value):
 
 
 def goal_view(source, goal):
-    """The goal as the `goal` line shows it. `sent` is there only when an aspire sent for it has no proof yet
-    and its wait has ended: the Mind may still find its entry in the body log and cite it.
+    """The goal as the `goal` line shows it. `aspire_phrase` is there when an aspire was ever sent for it
+    (_kept_phrase): the phrase to send again, unless the Mind aims the goal somewhere new. `sent` is there only
+    when an aspire sent for it has no proof yet and its wait has ended: the Mind may still find its entry in the
+    body log and cite it.
     `recall_reads_per_hour` is there only when the goal sets recall_floor_per_hour: how often its task asks the
     Mind to read its body's log and past, never more than the owner's ceiling allows."""
     view = {
@@ -755,6 +800,9 @@ def goal_view(source, goal):
         "recurring": bool(goal.get("recurring")),
         "source": source,
     }
+    kept = _kept_phrase(goal)
+    if kept is not None:
+        view["aspire_phrase"] = kept
     send = _unproven_send(goal)
     if send is not None:
         view["sent"] = {"phrase": send[0], "at": _iso(send[1])}
@@ -814,17 +862,52 @@ def wait(seconds):
     wrapper, so its wait's own start stands in (rationale: "Why a wake counts from the call's
     start"). A CHARACTER_CALL_START that is not a number raises here: the call's error row.
     The wall clock bounds the wait too, because the script counts one-second steps (see
-    MAX_WAIT_S). It returns 0 at the end of the wait or on a stop signal, 2 on a wake signal. No
-    output pipe is held, so a timed-out sleep is reaped at once."""
+    MAX_WAIT_S). A member's line waiting in the workspace say inbox breaks the wait as well
+    (g-391-312): the sleep script polls <project root>/.say each second, so the wait ends at
+    once instead of running out MAX_WAIT_S and delivering the line late. It returns (0, None) at
+    the end of the wait or on a stop signal, (2, source) on a wake signal where source is the
+    signal name the sleep script printed (g-374-17498) or None when it printed none. No
+    output pipe is held beyond the captured stdout, so a timed-out sleep is reaped at once."""
     env = dict(os.environ, WAKE_DEBOUNCE_SECONDS="0", WAKE_BLOCKER_ONLY="1",
                SLEEP_STALE_BEFORE=str(int(os.environ.get("CHARACTER_CALL_START") or time.time())))
     try:
-        return subprocess.run(
+        result = subprocess.run(
             bash_cmd(SCRIPTS / "interruptible-sleep.sh", int(seconds)),
-            env=env, stdout=subprocess.DEVNULL, check=False, timeout=seconds,
-        ).returncode
+            env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            check=False, timeout=seconds, text=True,
+        )
+        return result.returncode, _wake_source_from_output(result.stdout)
     except subprocess.TimeoutExpired:
-        return 0
+        return 0, None
+
+
+def _wake_source_from_output(stdout):
+    """Parse the WAKE_SOURCE line printed by interruptible-sleep.sh before exit 2
+    (g-374-17498). Returns the signal name or None when absent."""
+    if not stdout:
+        return None
+    for line in stdout.splitlines():
+        if line.startswith("WAKE_SOURCE "):
+            return line[len("WAKE_SOURCE "):]
+    return None
+
+
+def _classify_wake_source(source):
+    """Classify the wake source the sleep script named (). A perception wake reads the kind of the
+    envelope the vessel staged and answers `<signal>:<kind>` — "change" and "farewell" only, so a staged frame that
+    carries no kind (or no readable frame) stays the bare signal name. Any other signal is named as it is. Never
+    raises: a wake row is never lost to a classification."""
+    if source != "perception-received":
+        return source
+    for name in DELIVERED_SLOTS:
+        envelope, why = _delivered_envelope(Path(PROJECT_ROOT) / name)
+        if envelope is None:
+            continue
+        kind = envelope.get("kind")
+        if kind in ("change", "farewell"):
+            return f"{source}:{kind}"
+        return source
+    return source
 
 
 def _run(argv, timeout, text=None, env=None, cwd=None):
@@ -1055,13 +1138,20 @@ def _parked(now, peek):
         return None
     if peek:
         return emit({"next": "wait", "seconds": MAX_WAIT_S, "until": None, "held": {}, "parked": _iso(down)})
-    rc = wait(MAX_WAIT_S)
+    rc, wake_src = wait(MAX_WAIT_S)
     if stop_raised():
         return emit({"next": "stop"})
     if not agent_running():
         return emit({"next": "idle"})
     if rc == 2:
+        reaction = _reaction_envelope_id()  # : a reaction to an act arrives with the wake
+        if reaction is not None:
+            asked = _ask_to_keep(_now(), peek, reaction)
+            if asked is not None:
+                return asked
         row = {"next": "woke"}
+        if wake_src:
+            row["wake_source"] = _classify_wake_source(wake_src)
         recall, facts = _recall_point()
         if recall:
             row["recall"] = recall
@@ -1079,9 +1169,9 @@ def _run_started():
 
 def _learn_state(run):
     """The keep step's state for the run that began at `run`. A file that is missing, unreadable or odd reads as a run
-    in which nothing was asked yet. A file from another run keeps its `offered_at` (the last ask's timestamp) so a
-    mid-run rewrite of agent-state neither restarts the ten minutes nor hides earlier acts (g-391-218 M10); its
-    `journal_session` is dropped because a new run starts a new journal record."""
+    in which nothing was asked yet. A file from another run keeps its `offered_at` and `reaction_at` (the last asks'
+    timestamps) so a mid-run rewrite of agent-state neither restarts the ten minutes nor hides earlier acts
+    (g-391-218 M10); its `journal_session` is dropped because a new run starts a new journal record."""
     fresh = {"run": _iso(run)}
     try:
         state = json.loads(_session_file(LEARN_STATE).read_text(encoding="utf-8"))
@@ -1093,11 +1183,19 @@ def _learn_state(run):
         return state
     if not isinstance(state.get("run"), str):
         return fresh  # an odd file names no run of its own: nothing asked yet
-    # Another run's file: carry offered_at forward, drop journal_session (new run = new journal record).
+    # Another run's file: carry offered_at, reaction_at and reaction_seen forward, drop journal_session (a new run is
+    # a new journal record). The carried reaction_seen is what makes a still-staged frame one offer per reaction, not
+    # one per run.
     carried = {"run": fresh["run"]}
     offered = state.get("offered_at")
     if offered is not None:
         carried["offered_at"] = offered
+    reacted = state.get("reaction_at")
+    if reacted is not None:
+        carried["reaction_at"] = reacted
+    seen = state.get("reaction_seen")
+    if seen is not None:
+        carried["reaction_seen"] = seen
     return carried
 
 
@@ -1126,11 +1224,40 @@ def _did_something(since):
     return False
 
 
-def _ask_to_keep(now, peek):
+def _reaction_envelope_id():
+    """The envelope id of the reaction staged for this Mind, or None when none is. The id is derived the way the
+    inbox derives it (a producer-supplied envelopeId wins; else ENVELOPE_ID_PREFIX + a hash of the envelope's
+    content), so the id the loop hands to the keep step is the id the vessel prints on the frame's second line.
+    An id that is not the token shape learn() accepts (_reaction_ref) is no reaction at all, and so is a slot
+    that cannot be read or holds no frame: a wake is never blocked by a fault here (fail-open, as the recall
+    step is). The frame itself is never printed, quoted or kept — only its id leaves here (g-391-311)."""
+    for name in DELIVERED_SLOTS:
+        envelope, why = _delivered_envelope(Path(PROJECT_ROOT) / name)
+        if envelope is None:
+            continue
+        supplied = envelope.get("envelopeId")
+        if isinstance(supplied, str) and supplied.strip():
+            ref = supplied.strip()
+        else:
+            canonical = json.dumps(envelope, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+            ref = ENVELOPE_ID_PREFIX + hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:12]
+        try:
+            return _reaction_ref(ref)
+        except _NoProof:
+            continue
+    return None
+
+
+def _ask_to_keep(now, peek, reaction=None):
     """Print the `learn` row when one is due and return its exit code; None when none is, and the call goes on to the
-    goals. Due LEARN_FIRST_MINUTES into the run, then LEARN_EVERY_MINUTES after the last one, when the Mind did
-    something since then (_did_something). The row is stamped before it is handed out and not handed out when the
-    stamp did not land, so a Mind that ignores it is left alone for LEARN_EVERY_MINUTES and no call can repeat it.
+    goals. Due LEARN_FIRST_MINUTES into the run, then LEARN_EVERY_MINUTES after the last timed one, when the Mind did
+    something since then (_did_something). When a reaction arrives with the wake (`reaction`, the envelope's id),
+    the keep is offered at once and the clock does not gate it: the row carries `reaction` beside `since`, and the
+    Mind's own record then cites the act's body-log entry and this id together (g-391-311). A reaction offer does not
+    move the clock (g-391-357): its row reaches the Mind with the reaction's own frame, which is answered first, so it
+    must not spend the timed offer. It is stamped `reaction_at`, which only bounds what a later reaction offer counts
+    as new. The row is stamped before it is handed out and not handed out when the stamp did not land, so no call can
+    repeat it, and a Mind that ignores a timed one is left alone for LEARN_EVERY_MINUTES.
     It is optional, so nothing that goes wrong here stops the loop: it is said on stderr and the call goes on to the
     goals. That holds for a daemon that does not answer too (the line is kept through it): the row is not spent."""
     try:
@@ -1140,9 +1267,25 @@ def _ask_to_keep(now, peek):
         first = run + timedelta(minutes=LEARN_FIRST_MINUTES)
         # An ask carried from before this run began (_learn_state) still says what counts, but never brings the
         # run's first ask forward: a new run looks like a mid-run rewrite from here, and is not asked at once.
-        since, due = (run, first) if last is None else (last, max(last + timedelta(minutes=LEARN_EVERY_MINUTES), first))
-        if now < due or not _did_something(since):
-            return None
+        if reaction is None:
+            if last is None:
+                since = run
+            else:
+                since = last
+            due = first if last is None else max(last + timedelta(minutes=LEARN_EVERY_MINUTES), first)
+            if now < due or not _did_something(since):
+                return None
+        else:
+            # A reaction arrives: the keep is offered now and the clock does not gate it, but only once per
+            # reaction (reaction_seen): the frame stays staged until the harness takes it, and one arrival is one
+            # offer. `since` is the last ask of either kind or the run's start, so the record is about new acts.
+            # The "did something" gate still holds: a reaction to an act implies an act, and a Mind with nothing
+            # since the last ask has nothing to pair and would make something up.
+            if state.get("reaction_seen") == reaction:
+                return None
+            since = max((at for at in (last, _when(state.get("reaction_at"))) if at is not None), default=run)
+            if not _did_something(since):
+                return None
         problem = _daemon_problem()
     except Exception as exc:
         problem = f"{type(exc).__name__}: {exc}"
@@ -1150,10 +1293,65 @@ def _ask_to_keep(now, peek):
         print(f"character-loop: skipped asking for a line to keep ({problem})", file=sys.stderr)
         return None
     if not peek:
-        if not _save_learn_state({**state, "offered_at": _iso(now)}):
+        if reaction is None:
+            stamped = {**state, "offered_at": _iso(now)}
+        else:
+            stamped = {**state, "reaction_at": _iso(now), "reaction_seen": reaction}
+        if not _save_learn_state(stamped):
             return None
         _tick()  # the learn row is a delivery row: it takes a turn
-    return emit({"next": "learn", "since": _iso(since)})
+    row = {"next": "learn", "since": _iso(since)}
+    if reaction is not None:
+        row["reaction"] = reaction
+    return emit(row)
+
+
+def _ask_to_aspire(now, peek):
+    """Print the `aspire` row and return its exit code, or None and the call goes on. Due while the body's own record
+    counts no aspire of the Mind's in this run, on the schedule both loops share (body_manners.first_aspire; why:
+    core/config/rationale/first-aspire.md). When an aspire already waits for its proof, it is that one to send once
+    more, with nothing to record. An urgent survival goal due now goes first, and its own aspire counts. With nothing
+    to aim at the row is not handed out. Counted before it is handed out, and like `learn` nothing that goes wrong
+    here stops the loop."""
+    try:
+        import body_manners
+        first = body_manners.first_aspire(AGENT_DIR, PROJECT_ROOT, now)
+        if first["by"] and not peek:
+            body_manners.stamp_taken(AGENT_DIR, first["by"])
+        if not first["due"] or first["taken"] is not False:  # None: the record cannot say, and the first context asked
+            return None
+        pairs = load_goals()
+        due = pick(pairs, now)[0]
+        if due and _urgent_survival(due[1]):
+            return None
+        flights = sends_in_flight(pairs, now)
+        command, keys = body_manners.aspire_ask(PROJECT_ROOT, flights[-1][2][0] if flights else None)
+        if keys is None:
+            print("character-loop: the body counts no aspire yet, and its units list names nothing to aim at now",
+                  file=sys.stderr)
+            return None
+        row = {"next": "aspire", "send": command}
+        if keys:
+            row["keys"] = keys
+        how = ("run `send` with a key from `keys` in place of <key> (or another from: bash ../bin/body.sh units)" if keys
+               else "run `send` exactly as it is")
+        why = "Your body counts no aspire from you yet: none was sent, it was refused, or your body restarted since."
+        if flights:
+            source, goal, _ = flights[-1]
+            row.update(goal_id=goal.get("id"), source=source)
+            row["do"] = (f"{why} Send the one for {goal.get('id')} once more: {how}. It is not a second one, so "
+                         "record nothing.")
+        else:
+            row["goals"] = _goal_lines(pairs, now)
+            row["do"] = (f"{why} Choose what your character does first: {how}, with your goal phrase. Then record the "
+                         "goal it serves, one of `goals`: bash core/scripts/character-record.sh --source <its source> "
+                         "<goal-id> sent \"<the goal phrase>\"")
+        if not peek and not body_manners.stamp_first(AGENT_DIR, now):
+            return None
+    except Exception as exc:
+        print(f"character-loop: skipped asking for an aspire ({type(exc).__name__}: {exc})", file=sys.stderr)
+        return None
+    return emit(row)
 
 
 def decide(peek):
@@ -1169,7 +1367,8 @@ def decide(peek):
 
 
 def _decide(peek):
-    """Stop first, then idle when the agent is not RUNNING, then a line to keep when one is due (before
+    """Stop first, then idle when the agent is not RUNNING, then an aspire while the body counts none of the
+    Mind's in this run, then a line to keep when one is due (before
     the goals, or a busy queue starves it), then a due goal, then, once a run, the lessons to keep for
     good, else wait (in the call unless peek) and decide again. The state is read again after the wait:
     it is up to 500 s long."""
@@ -1187,7 +1386,13 @@ def _decide(peek):
     parked = _parked(now, peek)  # before the keep step and the goals: a dead body's Mind spends nothing on them
     if parked is not None:
         return parked
-    asked = _ask_to_keep(now, peek)
+    asked = _ask_to_aspire(now, peek)  # after the park: a dead body takes no aspire
+    if asked is not None:
+        return asked
+    # A reaction to an act can be staged while the Mind works (the member's line arrives mid-task, as the stored
+    # run's was), so the top keep site reads the staged envelope too: one reaction is one offer (reaction_seen).
+    reaction = _reaction_envelope_id()
+    asked = _ask_to_keep(now, peek, reaction)
     if asked is not None:
         return asked
     pairs = load_goals()
@@ -1200,13 +1405,20 @@ def _decide(peek):
     seconds = wait_seconds(next_due, _now())
     if peek:
         return _wait_line({"next": "wait", "seconds": seconds, "until": _iso(next_due), "held": held}, pairs, now)
-    rc = wait(seconds)
+    rc, wake_src = wait(seconds)
     if stop_raised():
         return emit({"next": "stop"})
     if not agent_running():
         return emit({"next": "idle"})
     if rc == 2:
+        reaction = _reaction_envelope_id()  # : a reaction to an act arrives with the wake
+        if reaction is not None:
+            asked = _ask_to_keep(_now(), peek, reaction)
+            if asked is not None:
+                return asked
         row = {"next": "woke"}
+        if wake_src:
+            row["wake_source"] = _classify_wake_source(wake_src)
         recall, facts = _recall_point()
         if recall:
             row["recall"] = recall
@@ -1318,10 +1530,15 @@ def _goal_lines(pairs, now):
         title = " ".join(str(goal.get("title") or "").split())[:TITLE_MAX_CHARS]
         cadence = f"every {_interval_hours(goal):g} h" if goal.get("recurring") else "once"
         skill = f", skill {goal['skill']}" if goal.get("skill") else ""
+        kept = _kept_phrase(goal)
+        phrase = f", aspire as \"{kept}\"" if kept else ""  # never cut: it is sent as written
         lines.append(f"- {goal.get('id')} [{goal.get('priority') or 'MEDIUM'}] {title} "
-                     f"({cadence}{skill}, source {source})")
+                     f"({cadence}{skill}, source {source}{phrase})")
     if len(rows) > GOALS_MAX_LINES:
         lines.append(f"  (+{len(rows) - GOALS_MAX_LINES} more)")
+    if any(_kept_phrase(goal) for _, _, _, goal in rows[:GOALS_MAX_LINES]):
+        lines.append("  (aspire as: the phrase your last aspire for that goal sent, in this body or an earlier one. "
+                     "Send it as written, unless you aim the goal somewhere new.)")
     return lines or ["(none)"]
 
 
@@ -1654,8 +1871,8 @@ def _tick(consolidate=False):
     """Count one more decision turn and return the counter's state, or None (said on stderr) when it could not be
     kept. The turn rises by 1 at each goal, wake, consolidate and learn row and each first context, and by 1 at each
     compaction since the last count, so a row's turn is the one the harness's counter gives the row in the
-    transcript (the control's SPEC, section 1); a wait, stop, idle or error row takes none. `consolidate` stamps this
-    turn as the consolidate row's. Nothing that goes wrong here stops the loop."""
+    transcript (the control's SPEC, section 1); an aspire, wait, stop, idle or error row takes none. `consolidate`
+    stamps this turn as the consolidate row's. Nothing that goes wrong here stops the loop."""
     try:
         run = _run_started()
         state = _count_compactions(run, _turn_state(run))
@@ -2195,10 +2412,40 @@ def promote(ids):
     return emit({**row, "diary": True})
 
 
-def _waiting_lines(flights, urgent):
+def _first_ask(now, flights, urgent):
+    """What body_manners.aspire_ask says about the aspire the first context asks for: a new one, or the newest that
+    waits, once more, when the body's record counts none of the Mind's in this run (body_manners.first_aspire). None
+    when an aspire waits and that record does not say so, when `urgent` goes first, and when any of it could not be
+    read (said on stderr): the context then names no keys. The ask is counted, so the loop's next one keeps the
+    schedule."""
+    try:
+        import body_manners
+        first = body_manners.first_aspire(AGENT_DIR, PROJECT_ROOT, now)
+        if flights and (urgent or first["taken"] is not False):
+            return None
+        ask = body_manners.aspire_ask(PROJECT_ROOT, flights[-1][2][0] if flights else None)
+        if first["due"]:
+            body_manners.stamp_first(AGENT_DIR, now)
+        return ask
+    except Exception as exc:
+        print(f"character-loop: the first context names no keys ({type(exc).__name__}: {exc})", file=sys.stderr)
+        return None
+
+
+def _aspire_lines(ask):
+    """How to send the aspire `ask` (_first_ask) is about: the keys to choose from when there is one to choose, then the
+    command. No line when there is no ask or the body lists nothing to aim at."""
+    command, keys = ask or (None, None)
+    if keys is None:
+        return []
+    return ([f"Keys it lists now: {keys}."] if keys else []) + [f"Send it like this:  {command}"]
+
+
+def _waiting_lines(flights, urgent, ask):
     """The first context's NOW lines when a restart comes inside a waiting aspire's wait (rationale: "Why a restart
     keeps the hold"): no new aspire, which would replace the one that waits and leave its goal with no proof, unless
-    `urgent` is (source, goal) of an urgent survival goal due now, the one goal that goes through."""
+    `urgent` is (source, goal) of an urgent survival goal due now, the one goal that goes through. With `ask`
+    (_first_ask) the body never took the one that waits, so that same one is sent once more."""
     lines = ["NOW: an aspire you sent before this restart still waits for your body's proof:"]
     for source, goal, send in flights:
         lines.append(f"- {goal.get('id')} (source {source}): \"{send[0][:TITLE_MAX_CHARS]}\", sent {_iso(send[1])}, "
@@ -2209,6 +2456,10 @@ def _waiting_lines(flights, urgent):
         lines.append(f"{urgent[1].get('id')} (source {urgent[0]}) is an urgent survival goal and goes through: send "
                      f"exactly one aspire for it, as YOUR BODY says, then record it:  bash core/scripts/"
                      f"character-record.sh --source {urgent[0]} {urgent[1].get('id')} sent \"<the goal phrase>\"")
+    elif ask:
+        lines.append(f"Else send the one for {flights[-1][1].get('id')} once more: your body counts no aspire from you "
+                     "yet. It is not a new one, so record nothing.")
+        lines += _aspire_lines(ask)
     else:
         lines.append("Do NOT aspire now: the loop holds your other goals until the wait ends.")
     return lines
@@ -2228,11 +2479,13 @@ def first_context():
             urgent = pick(pairs, now)[0] if flights else None  # under a hold only an urgent survival goal is due
     except Exception as exc:
         goals = [f"(your goals could not be read: {type(exc).__name__}: {exc})"]
+    ask = _first_ask(now, flights, urgent)
     profile, problem = _profile()
     lines = [
         ("FIRST CONTEXT (game-character loop, iteration 1). Read it; an aspire still waits for its proof (NOW, "
          "below), then run the loop." if flights else
-         "FIRST CONTEXT (game-character loop, iteration 1). Read it, send ONE aspire, record it, then run the loop."),
+         "FIRST CONTEXT (game-character loop, iteration 1). Read it, send ONE aspire and record it before any "
+         "listed goal's skill, then run the loop."),
         "",
         "WHO YOU ARE:",
         _self_excerpt(),
@@ -2244,13 +2497,14 @@ def first_context():
         "YOUR BODY: " + _body_line(profile),
         "URGENT (answer before any goal): " + _urgent_line(profile),
         *_recall_line(profile),
-        "THE MENU: when a perception listing your reusable plans has arrived, its top lines rank what to do first.",
+        "THE MENU: a perception listing your reusable plans ranks what to do first.",
     ]
     if problem:
         lines.append(f"(profile: {problem})")
-    lines += [""] + (_waiting_lines(flights, urgent) if flights else [
+    lines += [""] + (_waiting_lines(flights, urgent, ask) if flights else [
         "NOW: choose what your character does first. With the Bash tool, send exactly one aspire, as YOUR BODY says.",
         "The aspire's target is a key from your body's own units list, never a queue name (world or agent).",
+        *_aspire_lines(ask),
         "Then record the goal it served, with the goal phrase your aspire sent:  "
         "bash core/scripts/character-record.sh --source <its source> <goal-id> sent \"<the goal phrase>\"  "
         "(--source is that goal's queue and belongs to this call, not the aspire)",
@@ -2767,6 +3021,12 @@ def learn(line, body_entry=None, not_an_act=False, reaction=None):
     kept; the false-positive class it cannot close (any other capitalised non-player word before a reporting verb)
     stays with the skill's rule.
 
+    Only a line in the Mind's own words is published in the knowledge bundle (g-374-17445): the record carries
+    LEARN_SOURCE, the mark the bundle's projection publishes a kept line by, only when the line as kept passes those
+    three checks, which run on every line for this, with or without a reaction. A line that fails one is still kept, in
+    both stores and for the Mind's own recall, and LEARN_WITHHELD_FIELD names the check: it is only left out of the
+    bundle, which other people read.
+
     NOTHING REPLACES a kept line. The one bank writer is reasoning-bank-add.sh, and it refuses a line whose title is
     0.75 or more similar to ANY active record, not only to the Mind's own copy. _bank_wrote reads that refusal against
     the record it names: the Mind's own copy of this line is "already kept", and any other record is exit 7, the line
@@ -2830,6 +3090,9 @@ def learn(line, body_entry=None, not_an_act=False, reaction=None):
                                    "the reaction by its envelope id. Nothing was kept"}, rc=RC_NO_PROOF)
     if len(line) + len(cite) > LEARN_MAX_CHARS:
         line = line[:LEARN_MAX_CHARS - len(cite) - 1].rstrip() + "\u2026"
+    # Whether the bundle may show the line (LEARN_SOURCE), read on the words as they are kept, before the citation.
+    withheld = ("quoted" if _quoted(line) else "player-speech" if _player_speech(line)
+                else "whispered" if _whispered(line) else None)
     line += cite
     # source_goal and origin_goal_id are set, to none: left out, the daemon fills them from the goal the agent's
     # team-state row names, which on this loop can only be a goal of some earlier run.
@@ -2841,6 +3104,10 @@ def learn(line, body_entry=None, not_an_act=False, reaction=None):
             "tags": [LEARN_TAG], "source_goal": None, "origin_goal_id": None,
             "kept_provenance": LEARN_PROVENANCE_NOT_ACT if not_an_act else LEARN_PROVENANCE_ACT,
             "measured_by": f"{log_id}:{seq}" if body_entry is not None else None}
+    if withheld:
+        kept[LEARN_WITHHELD_FIELD] = withheld  # kept for the Mind, left out of the bundle
+    else:
+        kept["source"] = LEARN_SOURCE  # the mark the bundle publishes it by
     if body_entry is not None:
         kept[KEPT_ENTRY_FIELD] = f"{log_id}:{seq}"  # the entry read above, never the line's own text
     if reaction is not None:

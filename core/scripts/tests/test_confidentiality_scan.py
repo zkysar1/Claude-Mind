@@ -421,6 +421,8 @@ def _cases():
         ("network-cloud-id", "private-ipv4", f"{_j('192', '.168.77.3')}", "address 8.8.8.8 and 127.0.0.1"),
         ("network-cloud-id", "tailnet-ipv6", f"{_j('fd7a', ':115c:a1e0::1')}", "fd00::1"),
         ("network-cloud-id", "tailnet-name", f"{_j('box-1.tail', '1234.ts', '.net')}", "tailscale.com/kb"),
+        ("network-cloud-id", "windows-default-hostname", f"measured on {_j('LAPTOP-', 'Q7XJ2K9L')}", "measured on laptop-host, desktop-1080p and laptop-sleeve"),
+        ("network-cloud-id", "windows-default-hostname", f"host {_j('desktop-', 'ab12cd3')}", "the desktop-app and laptop-friendly UI"),
         ("network-cloud-id", "aws-arn", f"{_j('arn:aws:iam::', acct, ':role/Admin')}", f"{_j('arn:aws:iam::', '123456789012', ':role/Admin')}"),
         ("network-cloud-id", "aws-arn", f"{_j('arn:aws:ses:us-east-2:', acct, ':identity/x')}", f"{_j('arn:aws:iam::', '000000000000', ':root')}"),
         ("network-cloud-id", "aws-arn", f"{_j('arn:aws:s3', ':::prod-customer-data')}", f"{_j('arn:aws:s3', ':::example-bucket')}"),

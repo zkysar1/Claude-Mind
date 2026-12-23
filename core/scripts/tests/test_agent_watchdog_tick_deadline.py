@@ -44,6 +44,7 @@ import os
 import socket
 import subprocess
 import shutil
+import site
 import sys
 import threading
 import time
@@ -319,6 +320,7 @@ def test_incident_shape_tick_bounded_against_blackhole_s3(tmp_path):
     _live_body_sids this tick either way. HOME points at an empty dir so no
     user gitconfig / aws config leaks in.
     """
+    pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
     hole = _BlackHoleServer()
     # main() preflights _paths.agent_dir(MIND_AGENT) (a hardcoded
     # PROJECT_ROOT/agents — the AGENTS_PARENT_DIR env is a no-op; _paths keeps
@@ -390,6 +392,11 @@ def test_incident_shape_tick_bounded_against_blackhole_s3(tmp_path):
             "GIT_DRIFT_DISK_PCT": "99",
             "GIT_DRIFT_DISK_FREE_GIB": "0",
             "HOME": str(empty_home),
+            # Python finds its per-user packages under HOME, so the empty one above
+            # hides them: where  is installed per user the child loads the
+            # distribution's older botocore, the backend refuses it, and the tick
+            # once more never reaches S3 (rb-101528).
+            "PYTHONUSERBASE": site.getuserbase(),
             # DaemonHealthProbe: observe-only (never call rt_ensure_running),
             # and a port file that exists nowhere so daemon_health_probe()
             # returns False in microseconds instead of hitting a live daemon

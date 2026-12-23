@@ -37,6 +37,14 @@ CLEAN scopes to the pytest chunks only — plus the guard-955
 STORAGE_BACKEND=local requirement. Verified firing live in-session, not merely
 unit-tested.
 
+Since 2026-12-19 (g-306-795) the five heads go out when the runner itself
+starts. A pytest that is not the runner prints no VERDICT line, so it gets one
+line of 363 characters: the STORAGE_BACKEND=local pin, the daemon marker, no
+pipe, and that a targeted run pays no closure claim. That last clause is the one
+the scoping argument above needs at a closure. Before the change every pytest got
+the whole 8,142-character block: three targeted runs in one session put it in
+context three times.
+
 IF THAT HOOK IS EVER REMOVED OR DISABLED, UNSCOPE THIS RULE IN THE SAME CHANGE.
 The two are one mechanism. Pinned by test_full_suite_imperative_gate.py, which
 asserts the hook is registered in .claude/settings.json — a gate nothing calls is
@@ -331,6 +339,25 @@ a silent fleet-wide repoint. Excluding the marked tests, the suite is hermetic i
 its FILESYSTEM resolution: the in-process `_daemon_fixture.py` / `running_daemon`
 fixtures bind a thread-local daemon in a tmp project root and set `RT_DIR` for
 their subprocesses.
+
+**The refusal read the env var, and a test can drop the env var (g-378-19447,
+measured 2026-12-20).** A scoped CI run left a detached `mind_api.src` daemon
+alive in its clone (parent pid 1, the clone as cwd, a `daemon.port` in the clone's
+`mind_api/state`). Two tests of `test_tree_update_stdin_and_argv_guards.py` launch
+the real `tree-update.sh` wrapper with a hand-built `env=` dict (`STORAGE_BACKEND`,
+`PATH`, `HOME`), so `PYTEST_CURRENT_TEST` and `RT_NO_AUTOSPAWN` were both absent
+below pytest; the wrapper reached `rt_ensure_running` and `rt_spawn` in the default
+shared `RT_DIR`, and every gate keyed on those variables read "no test parent". A
+replay of the cut run's 648-file selection under the CI environment with a spawn
+tripwire recorded exactly two daemon spawns, one from each of those tests. The fix
+reads the process ANCESTRY, which a child cannot scrub: `core/scripts/_under_pytest.sh`
+walks the `/proc` parents for a `pytest` argv item (it fails open when `/proc` is
+unreadable), and `rt_ensure_running`, `rt_spawn` and `mind-api-start.sh` ask it. A
+test that runs the launcher on purpose against a throwaway tmp project tree says so
+with `MIND_ALLOW_SHARED_DAEMON_FROM_TEST=1`, as the clone cases of
+`test_daemon_start_env_scrub.py` do. Pinned by `test_under_pytest_spawn_gate.py`
+(fake `/proc` trees, plus a real pytest ancestry under a scrubbed env), with 14 of
+14 sabotages of the gate going red.
 
 **The storage-key collision (2026-07-09).** On an own-cloud box
 (`STORAGE_BACKEND=own-cloud`, this repo's default when a live daemon serves

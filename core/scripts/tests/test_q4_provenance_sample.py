@@ -301,6 +301,28 @@ def test_an_uncited_claim_is_missing_citation_not_decorative(tmp_path, monkeypat
     assert [f["kind"] for f in result["findings"]] == ["missing-citation"]
 
 
+def test_a_claim_citing_only_a_lua_or_luau_path_is_cited_not_missing(tmp_path, monkeypatch):
+    """: the sampler takes its file-extension list from the citation
+    module, so a cluster whose only citation is a lua or luau path has a source
+    token. Never opened: decorative-citation. Opened: clean. Before the list named
+    the two extensions the same artifact read missing-citation whatever was read."""
+    monkeypatch.setattr("q4_provenance_sample.retrieved_predicate",
+                        lambda sid: (lambda k, v: "actually-fetched" in str(v)))
+    for ext in ("lua", "luau"):
+        unread = _write(tmp_path, f"unread-{ext}.md",
+                        "Acme Corporation reported revenue of 4.2 billion in 2024,\n"
+                        f"per src/server/never-opened.{ext}.\n")
+        result = run("g-378-18232", [str(unread)], n=5, session_id="x")
+        assert [f["kind"] for f in result["findings"]] == ["decorative-citation"], ext
+        assert result["verdict"] == "fail", ext
+        read = _write(tmp_path, f"read-{ext}.md",
+                      "Acme Corporation reported revenue of 4.2 billion in 2024,\n"
+                      f"per src/server/actually-fetched.{ext}.\n")
+        result = run("g-378-18232", [str(read)], n=5, session_id="x")
+        assert result["findings"] == [], ext
+        assert result["verdict"] == "pass", ext
+
+
 def test_CONTROL_an_UNVERIFIED_tagged_claim_passes_untouched(tmp_path, monkeypatch):
     art = _write(tmp_path, "art.md",
                  "Globex Holdings acquired 3 subsidiaries in 2023 "
@@ -563,6 +585,95 @@ def test_retrieved_predicate_still_returns_None_when_BOTH_halves_are_empty(
         encoding="utf-8")
     monkeypatch.setattr("q4_provenance_sample.SCRIPTS", tmp_path)
     assert retrieved_predicate("any-sid") is None
+
+
+# ---------------------------------------------------------------------------
+# A '#prov: node' row vouches for ITS node only ()
+# ---------------------------------------------------------------------------
+
+_NODE_PARENT = "directive-lane-series-zeta"
+_NODE_CHILD = "directive-lane-series-zeta-n232-272"
+
+
+def _manifest_predicate(tmp_path, monkeypatch, rows=(), tracker=()):
+    """retrieved_predicate over a stub manifest: (kind, value) rows plus read paths."""
+    (tmp_path / "context-reads.py").write_text(
+        "def read_provenance(session_id=None):\n    return %r\n"
+        "def read_tracker(session_id=None):\n    return %r\n"
+        % ([(k, "ts", v) for k, v in rows], set(tracker)), encoding="utf-8")
+    monkeypatch.setattr("q4_provenance_sample.SCRIPTS", tmp_path)
+    return retrieved_predicate("any-sid")
+
+
+def test_OUTCOME_1_an_archive_file_whose_name_contains_a_read_node_key_is_NOT_retrieved(
+        tmp_path, monkeypatch):
+    """The measured shape (): rows for a parent node and its child, both
+    node files read whole, no row for the two archive files. The old test answered True
+    for the archive file and its RECEIPT twin, whose names contain the row key, and
+    False for a same-shape control. The read node files are the positive control that
+    the fix does not turn a real read into an alarm (guard-6055)."""
+    pred = _manifest_predicate(
+        tmp_path, monkeypatch,
+        rows=[("node", _NODE_PARENT), ("node", _NODE_CHILD)],
+        tracker=["/opt/world/knowledge/tree/ops/" + _NODE_PARENT + ".md",
+                 "/opt/world/knowledge/tree/ops/" + _NODE_CHILD + ".md"])
+    archive = "world/knowledge/archive/directive-lane-series-zeta-presplit-20261117"
+    assert pred("node-key", archive + ".md") is False
+    assert pred("node-key", archive + ".RECEIPT.md") is False
+    assert pred("node-key", archive) is False       # the shape the tokenizer extracts
+    assert pred("node-key",
+                "world/knowledge/archive/other-thing-presplit-20261117.md") is False
+    assert pred("node-key", "world/knowledge/tree/ops/" + _NODE_PARENT + ".md") is True
+    assert pred("node-key", "world/knowledge/tree/ops/" + _NODE_CHILD + ".md") is True
+
+
+def test_CONTROL_a_node_row_alone_vouches_for_every_shape_that_names_its_node(
+        tmp_path, monkeypatch):
+    """The other direction (guard-6055): tightening must not turn a real citation into
+    an alarm. A tree-read call records the bare key and no path, so the row is the whole
+    evidence for each shape below; no read file backs any of them."""
+    pred = _manifest_predicate(tmp_path, monkeypatch, rows=[("node", _NODE_PARENT)])
+    assert pred is not None        # rows alone are a known manifest, not an empty one
+    for cited in (_NODE_PARENT,
+                  "ops/" + _NODE_PARENT,
+                  _NODE_PARENT + ".md",
+                  "world/knowledge/tree/ops/" + _NODE_PARENT,
+                  "world/knowledge/tree/ops/" + _NODE_PARENT + ".md",
+                  "opt/world/knowledge/tree/ops/" + _NODE_PARENT + ".md"):
+        assert pred("node-key", cited) is True, cited
+
+
+def test_a_node_row_does_not_vouch_for_a_fragment_a_longer_key_or_another_directory(
+        tmp_path, monkeypatch):
+    pred = _manifest_predicate(tmp_path, monkeypatch, rows=[("node", _NODE_PARENT)])
+    for cited in ("directive-lane-series",                    # a fragment of the key
+                  "ops/" + _NODE_CHILD,                       # another node, never read
+                  "world/knowledge/tree/ops/" + _NODE_PARENT + "-extra.md",
+                  "world/knowledge/archive/" + _NODE_PARENT,  # the key's name, not the tree
+                  "world/knowledge/archive/" + _NODE_PARENT + ".md",
+                  "knowledge/" + _NODE_PARENT + ".md"):
+        assert pred("node-key", cited) is False, cited
+
+
+def test_a_slash_joined_node_row_must_match_its_directory_components_too(
+        tmp_path, monkeypatch):
+    pred = _manifest_predicate(
+        tmp_path, monkeypatch, rows=[("node", "ops/" + _NODE_PARENT)])
+    assert pred("node-key", "world/knowledge/tree/ops/" + _NODE_PARENT + ".md") is True
+    assert pred("node-key", "world/knowledge/tree/other/" + _NODE_PARENT + ".md") is False
+
+
+def test_CONTROL_rows_that_are_not_node_rows_keep_the_substring_test_both_ways(
+        tmp_path, monkeypatch):
+    """The fix narrows node rows only: a url row still vouches when the cited token is
+    inside the fetched one and when the fetched one is inside the cited token."""
+    pred = _manifest_predicate(
+        tmp_path, monkeypatch,
+        rows=[("url", "https://example.invalid/page?x=1"),
+              ("url", "https://example.invalid/short")])
+    assert pred("url", "https://example.invalid/page") is True
+    assert pred("url", "https://example.invalid/short#section") is True
+    assert pred("url", "https://example.invalid/never-opened") is False
 
 
 # ---------------------------------------------------------------------------

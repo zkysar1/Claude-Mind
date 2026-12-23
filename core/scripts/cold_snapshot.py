@@ -605,6 +605,10 @@ LOCAL_ARCHIVE_NAME = "machine-local.tar.gz"
 # (cold-snapshot-tick.py prune_old_snapshots; research desk finding, 2026-12-12).
 STARTED_MARKER = "started.json"
 VERIFIED_MARKER = "verified.json"
+# A run whose archive landed whole (its size verified) but whose verdict is degraded
+# puts DEGRADED_MARKER there instead: not a clean backup, but the prune keeps the newest
+# one of a month that has no clean backup, so no month is left with no copy.
+DEGRADED_MARKER = "degraded.json"
 
 
 def box_name() -> str:
@@ -988,7 +992,9 @@ def main() -> int:
             "Kept while it is one of the newest COLD_SNAPSHOT_KEEP (default 3) "
             "verified snapshots of its lane, and for good if it is the first verified "
             "snapshot of its calendar month (verified.json marks one; a run without it "
-            "never counts): once a newer snapshot lands and verifies, "
+            "never counts). A month with no verified snapshot keeps its newest one that "
+            "landed with a warning (degraded.json marks one) for good instead: once a "
+            "newer snapshot lands and verifies, "
             "cold-snapshot-tick.py deletes the others (owner rule 2026-12-12, "
             "g-353-13713). No lifecycle rule expires current versions."
         ),
@@ -1081,6 +1087,12 @@ def main() -> int:
         backend.s3.put_object(
             Bucket=backend.bucket, Key=archive_key.rsplit("/", 1)[0] + "/" + VERIFIED_MARKER,
             Body=json.dumps({"remote_bytes": remote_bytes}).encode("utf-8"),
+        )
+    elif result["verified"]:
+        backend.s3.put_object(
+            Bucket=backend.bucket, Key=archive_key.rsplit("/", 1)[0] + "/" + DEGRADED_MARKER,
+            Body=json.dumps({"remote_bytes": remote_bytes,
+                             "verdict": result["verdict"]}).encode("utf-8"),
         )
     _emit(result, args.output, entries)
     return 0 if result["verdict"] == "ok" else 1

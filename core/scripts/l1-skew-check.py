@@ -347,23 +347,21 @@ def _load_cadence_config():
 
 
 def _count_completed_goals():
-    """Total completed goals across world + agent. Uses fresh-eyes-cadence-check's
-    helper to stay consistent with the other cadence rituals."""
+    """Total completed goals across world + agent. Delegates to the shared
+    _cadence_counter so every cadence ritual shares ONE definition of "completed"
+    AND one failure contract (g-115-16455).
+
+    Returns None when the count could NOT be read (timeout, rc!=0, OSError,
+    unparseable stdout) — the caller treats None as FAILED MEASUREMENT and
+    noops WITHOUT re-stamping. A real zero returns 0. The old shape returned 0
+    on every failure path, which made a failed read indistinguishable from an
+    empty store and starved the ritual via the zero-guard.
+    """
+    from _cadence_counter import count_current, CadenceCountError
     try:
-        # Reuse the existing helper — same definition of "completed" across rituals.
-        script = str(Path(CORE_ROOT) / "scripts" / "fresh-eyes-cadence-check.py")
-        result = subprocess.run(
-            [sys.executable, script, "--print-current"],
-            cwd=str(PROJECT_ROOT),
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        if result.returncode != 0:
-            return 0
-        return int(result.stdout.strip() or 0)
-    except (subprocess.TimeoutExpired, OSError, ValueError):
-        return 0
+        return count_current()
+    except CadenceCountError:
+        return None
 
 
 def _wm_read(slot):
@@ -407,6 +405,16 @@ def _cadence_gate():
     if cfg is None:
         return False, None, None, {}
     current = _count_completed_goals()
+    # FAILED MEASUREMENT (): a None count means the read itself
+    # failed (timeout/rc/OSError/parse), NOT that the store is empty. Noop
+    # WITHOUT re-stamping so the next cadence check retries. This is the
+    # explicit form of what the zero-guard below inferred from a 0 sentinel;
+    # the counter now signals failure directly instead of smuggling it as 0.
+    if current is None:
+        print("[l1-skew-check] completed-goal count FAILED to read (not a "
+              "real zero) — noop WITHOUT re-stamp, retries next check",
+              file=sys.stderr)
+        return False, None, cfg, {}
     last = _wm_read(cfg["wm_slot"]) or {}
     # Defensive: a legacy/restored slot may hold a bare timestamp string (the
     # pre-dict-migration shape) instead of the {goals_count_at_last_fire: N}

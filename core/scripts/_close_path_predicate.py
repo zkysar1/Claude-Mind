@@ -65,8 +65,8 @@ ADVISORY = (
     "An outcome that waits on someone or something else (a review, a deploy, a partner's reading, a date) "
     "is a release, not a close. The recipe is one paragraph of the worker-loop skill, not of the close gates "
     "or aspirations-verify; print it from the repo root with: "
-    "grep -n -A14 'DID NOT FINISH' .claude/skills/worker-loop/SKILL.md "
-    "(aspirations-release.sh with --reason-kind not-due, and the precondition_unmet defer in the same step). "
+    "grep -n -A26 'DID NOT FINISH' .claude/skills/worker-loop/SKILL.md "
+    "(worker-release.sh --kind not-due: the release and its precondition_unmet defer in one call). "
     "Close completed only when every outcome is MET, or its NOT MET row says 'deferred to <goal-id>' "
     "naming a live goal that carries it."
 )
@@ -87,7 +87,7 @@ ESCALATED = (
     "close now. A refused close writes no status, the goal stays open, and its last lines name the remedy: do "
     "that, then run the same close again. An outcome that waits on someone or something else (a review, a deploy, "
     "a partner's reading, a date) is a release, not a close: "
-    "grep -n -A14 'DID NOT FINISH' .claude/skills/worker-loop/SKILL.md"
+    "grep -n -A26 'DID NOT FINISH' .claude/skills/worker-loop/SKILL.md"
 )
 
 

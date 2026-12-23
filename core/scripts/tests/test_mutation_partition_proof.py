@@ -407,6 +407,72 @@ def test_the_usage_line_and_the_parser_name_the_same_flags(tmp_path):
     assert parsed - {"--help"} == shown, (sorted(parsed), sorted(shown))
 
 
+# --- : the designed-VACUOUS control leg must not leave its backup behind ---
+# mutation-proof-test.sh removes its backup ONLY on the PASS path (: every
+# non-PASS exit keeps it recoverable), and a negative control's EXPECTED verdict is
+# FAIL/VACUOUS — so every control left one /tmp/mutation-proof-backup-* dir, and the
+# litter grew with every matrix while protecting nothing (measured 2026-11-23: 74
+# dirs from two 43-mutation matrices). The cleanup removes ONLY the exact backup the
+# control's own verdict names, and ONLY on the designed-outcome conditions; a real
+# survivor's main-leg backup must still be retained.
+
+
+def _backup_dirs(tmp_root):
+    """Set of mutation-proof backup dirs under tmp_root (the prover's mktemp base)."""
+    return set(tmp_root.glob("mutation-proof-backup-*"))
+
+
+def test_blind_control_leaves_no_backup_dir(tmp_path, bed, monkeypatch):
+    """One mutation + one blind control: the control's backup must be cleaned.
+
+    Counts /tmp backup dirs before and after (verification outcome 2), with the
+    prover's mktemp base redirected under tmp_path so the count is hermetic. The
+    naive.sh control goes VACUOUS (blind) — the expected outcome — so its retained
+    backup (which the prover keeps on every non-PASS exit) must be removed by the
+    partition script's control leg. Before the fix this test failed with exactly
+    one new dir per control; the main leg's own backup was already removed on its
+    PASS path, so a correct run leaves ZERO new dirs.
+    """
+    tmp_root = tmp_path / "tmp-backup-base"
+    tmp_root.mkdir()
+    monkeypatch.setenv("TMPDIR", str(tmp_root))
+    before = _backup_dirs(tmp_root)
+    rc, r = run_plan(bed, base(bed, mutations=[
+        dict(name="m1", case="c1", control_cmd="bash naive.sh", **SINGLE_SITE)]))
+    assert rc == 0 and r["verdict"] == "PASS", r
+    assert r["rows"][0]["control"]["blind"] is True   # the control really went VACUOUS
+    after = _backup_dirs(tmp_root)
+    assert after == before, (
+        f"blind control left {len(after - before)} backup dir(s): "
+        f"{sorted(str(p) for p in after - before)}")
+
+
+def test_survivor_backup_is_still_retained(tmp_path, bed, monkeypatch):
+    """The cleanup must NOT touch a real survivor's backup ( design).
+
+    The survivor's MAIN leg fails (not PASS), so the prover retains its backup —
+    and must keep doing so. Its control leg still goes VACUOUS and IS cleaned (the
+    designed outcome). Net: exactly one new dir — the survivor's main-leg backup.
+    """
+    tmp_root = tmp_path / "tmp-backup-base"
+    tmp_root.mkdir()
+    monkeypatch.setenv("TMPDIR", str(tmp_root))
+    before = _backup_dirs(tmp_root)
+    rc, r = run_plan(bed, base(bed, mutations=[
+        dict(name="blind-spot", case="unrelated", control_cmd="bash naive.sh",
+             sabotage_old="UNRELATED_TOKEN", sabotage_new="CHANGED_TOKEN")]))
+    assert rc == 1 and r["survivors"] == ["blind-spot"], r
+    after = _backup_dirs(tmp_root)
+    retained = after - before
+    assert len(retained) == 1, (
+        f"expected exactly the survivor's main-leg backup retained, got {len(retained)}: "
+        f"{sorted(str(p) for p in retained)}")
+    # The retained dir is the SURVIVOR's: its backup file names the target and the
+    # dir must not be the (cleaned) control's — one dir in, one dir out at most.
+    contents = list(retained.pop().iterdir())
+    assert contents, "retained dir is empty — a dir-only remnant would pass a count check"
+
+
 # Makes the plan flatten write CRLF, as a Windows text-mode stdout does, on any
 # platform. The flatten is the one step that runs with PLAN in its environment.
 _CRLF_SITE = (

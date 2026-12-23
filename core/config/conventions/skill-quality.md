@@ -165,7 +165,7 @@ Canary set, re-run commands, and the rotation note (why a static set decays):
 | `skill-evaluate.sh read --skill NAME` | Read aggregate + recent evaluations for one skill | JSON |
 | `skill-evaluate.sh read --all --summary` | Summary table across all skills | JSON array |
 | `skill-evaluate.sh report` | Full quality report across all skills | JSON |
-| `skill-evaluate.sh underperforming [--threshold N]` | Skills below threshold on any dimension | JSON array |
+| `skill-evaluate.sh underperforming [--threshold N]` | Skills below threshold on any dimension | JSON array; each record has `forged` (in `world/forged-skills.yaml`) |
 
 Grade values for `--safety`, `--completeness`, etc.: `good`, `average`, or `poor`.
 

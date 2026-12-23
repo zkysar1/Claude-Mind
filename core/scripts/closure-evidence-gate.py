@@ -45,7 +45,18 @@ domain suite, when the suite is about to run. A refusal there is the refusal
 below, printed and logged the same way. Anything else returns 0 and prints and
 logs nothing, because the run after the suite logs the close's verdict.
 
+THE RE-READ HOLD (g-378-19326). A MET row that the independent re-read
+(gates/closure_reread.py) flags refuses a completed close of a one-off goal with
+declared outcomes until the note settles
+it: the row shows the clause, reads NOT MET, or is answered by a REREAD line that
+quotes the note. With nothing cached from the pre-flight, the close reads the note
+itself. --override does not lift a hold: its REREAD answer is the checkable form
+of "the reader is wrong" (guard-5593). A reader that fails holds nothing.
+
 rc: 0 = pass / noop / override / gate error (fail-open, guard-142).  3 = REFUSED.
+A --summary-file or --outcome-note-file that cannot be read is REFUSED, never
+failed open (g-306-830): that fault is the caller's, and a check that could
+not read its evidence has not run.
 Never 1: Python exits 1 on any uncaught exception, so a refusal on 1 would be
 indistinguishable from a crash or an unimportable module, and the caller would
 refuse every close whenever this gate cannot run (guard-5430). do_verify
@@ -270,11 +281,15 @@ def _advise(text: str) -> None:
         print(text, file=sys.stderr)
 
 
-def reread_advisory(goal_id: str, goal: dict, note: str, call: bool) -> tuple[dict, str]:
-    """(JSON fields, stderr text) for the  re-read advisory. Never raises, and
-    imports its module here: a fault in it costs the advisory, never the verdict, where an
-    import failure at the top of this file would exit 1 and skip the whole gate. call=False
-    (every run but --reread-call) reads only a cached answer, so the close waits on no model."""
+def reread_advisory(goal_id: str, goal: dict, note: str, call: bool, *, note_source: str = "",
+                    stored: bool = False, source: str = "world",
+                    worker: bool = False) -> tuple[dict, str, list]:
+    """(JSON fields, stderr text, held rows) for the  re-read and its hold
+    (g-378-19326). Never raises, and imports its module here: a fault in it costs the re-read,
+    never the verdict, where an import failure at the top of this file would exit 1 and skip the
+    whole gate. call=False (every run but --reread-call) reads only a cached answer, so the close
+    waits on no model, unless the hold applies to it. A held row is a flagged row the note does
+    not settle (closure_reread.settle); a fault before that point holds nothing."""
     try:
         from gates import closure_reread
         findings, checked, skipped, error, meta = closure_reread.reread(goal, note, WORLD_DIR,
@@ -292,13 +307,68 @@ def reread_advisory(goal_id: str, goal: dict, note: str, call: bool) -> tuple[di
             fields["reread_cached"] = True
         elif "secs" in meta:
             fields["reread_secs"] = meta["secs"]
-        text = closure_reread.advisory_text(GATE_ID, goal_id, findings, checked)
+        held: list = []
+        answered: list = []
+        if meta.get("hold"):
+            fields["reread_hold_on"] = True
+            held, answered = closure_reread.settle(goal, note, findings)
+            if answered:
+                fields["reread_answered"] = answered
+        if held:
+            # The whole set, untruncated, so a later reader can test the hold (guard-5593).
+            fields["reread_hold"] = held
+            try:
+                fields["hold_remedy"] = closure_reread.hold_lines(goal_id, held, note, stored=stored,
+                                                                  source=source, worker=worker)
+                text = closure_reread.hold_text(GATE_ID, goal_id, held, note_source,
+                                                fields["hold_remedy"])
+            except Exception as e:  # guard-3803: a bug in the message must not cancel the hold
+                fields["hold_remedy"] = []
+                text = (f"{GATE_ID}: HELD. {goal_id}: re-read rows "
+                        f"{', '.join(str(f.get('row')) for f in held)} are not settled (message failed: {e})")
+        elif answered:
+            text = closure_reread.answered_text(GATE_ID, goal_id, answered)
+        else:
+            text = closure_reread.advisory_text(GATE_ID, goal_id, findings, checked)
         if error:
             text = (text + "\n" if text else "") + f"{GATE_ID}: re-read advisory not checked ({error})"
-        return fields, text
+        return fields, text, held
     except Exception as e:
         return ({"reread_advisory_error": f"advisory fault: {e}"},
-                f"{GATE_ID}: re-read advisory skipped ({e})")
+                f"{GATE_ID}: re-read advisory skipped ({e})", [])
+
+
+class NoteFileUnreadable(Exception):
+    """A note file the caller named cannot be read: the caller's fault, so the gate refuses ()."""
+
+    def __init__(self, flag: str, path: str, why: OSError):
+        super().__init__(f"{flag} {path} cannot be read ({why.strerror or why})")
+        self.flag, self.path = flag, path
+
+
+def _read_named(flag: str, path: str) -> str:
+    try:
+        return Path(path).read_text(encoding="utf-8", errors="replace")
+    except OSError as e:
+        raise NoteFileUnreadable(flag, path, e) from e
+
+
+def _refuse_unreadable(args, err: NoteFileUnreadable) -> int:
+    """Refuse a close whose named note file cannot be read. It passed unchecked, logged fail_open, before
+    g-306-830; only the gate's own faults fail open (guard-142)."""
+    problem = str(err)
+    remedy = (f"write {err.path} first, or name the file you did write (a relative path is read from the "
+              f"directory the gate runs in: the Mind root for iteration-close and verify-preflight), then "
+              f"re-run with {err.flag}")
+    fields = {"note_source": f"{err.flag} {err.path}, which cannot be read", "problems": [problem],
+              "warnings": [], "reason": "the named note file cannot be read", "status": args.status,
+              "unreadable_note": err.path}
+    if args.override:
+        _emit("override", args.goal, override=args.override, **fields)
+        return 0
+    print(f"{GATE_ID}: REFUSED. {args.goal} status was NOT changed: {problem}. Fix: {remedy}.", file=sys.stderr)
+    _emit("block", args.goal, remedy=[remedy], **fields)
+    return REFUSED
 
 
 def main(argv=None) -> int:
@@ -323,6 +393,9 @@ def main(argv=None) -> int:
     ap.add_argument("--reread-call", action="store_true",
                     help="let the independent re-read call its model (verify-preflight); without "
                          "it only an answer cached for this note is read (g-378-18046)")
+    ap.add_argument("--notify-goal", action="store_true",
+                    help="a refusal also leaves one line on the goal (do_verify passes it; a "
+                         "preflight does not, so checking a draft note writes nothing) (g-378-18534)")
     args = ap.parse_args(argv)
     # Drain stdin FIRST: do_verify pipes the summary in, and an early return
     # below must not leave the writer on a closed pipe. Bytes decoded as UTF-8:
@@ -330,6 +403,15 @@ def main(argv=None) -> int:
     # and the uncaught exit 1 read as a REFUSAL of a note that passes.
     stdin_summary = (sys.stdin.buffer.read().decode("utf-8", "replace")
                      if args.summary_stdin else "")
+
+    # A note file the caller names is read first, before any step that can fail open (, guard-3072).
+    try:
+        if args.summary_file:
+            _read_named("--summary-file", args.summary_file)
+        if args.outcome_note_file:
+            _read_named("--outcome-note-file", args.outcome_note_file)
+    except NoteFileUnreadable as e:
+        return _refuse_unreadable(args, e)
 
     if args.goal_json:
         try:
@@ -379,20 +461,6 @@ def main(argv=None) -> int:
         fields["scratch_citations"] = found
     if advice_error:
         fields["scratch_advisory_error"] = advice_error
-    reread_text = ""
-    if not args.pre_pass and args.status == "completed":
-        rr_fields, reread_text = reread_advisory(args.goal, goal, note, args.reread_call)
-        fields.update(rr_fields)
-    if result["decision"] != "block":
-        _emit(result["decision"], args.goal, **fields)
-        _advise(advice)
-        _advise(reread_text)
-        return 0
-    if args.override:
-        _emit("override", args.goal, override=args.override, **fields)
-        _advise(advice)
-        _advise(reread_text)
-        return 0
     # pick_note's own test: with no --outcome-note-file, a record note is the one
     # checked, and only that note can be fixed by appending to it.
     stored = not args.outcome_note_file and bool(str(goal.get("outcome_note") or "").strip())
@@ -400,25 +468,67 @@ def main(argv=None) -> int:
     # (closure_evidence.worker_release_lines). BODY_ROLE is the discriminator the
     # close writer itself stamps completed_by_role from.
     worker = os.environ.get("BODY_ROLE", "") == "worker"
-    try:
-        fields["remedy"] = remedy_lines(args.goal, result, goal=goal, note=note, stored=stored,
-                                        source=args.source, worker=worker)
-    except Exception as e:  # the commands are help; their fault must not cost the refusal
-        fields["remedy"], fields["remedy_error"] = [], str(e)
-    remedy = fields["remedy"]
-    try:
-        if claims:  # the release is the fix, not the table, so it leads ()
-            text = open_claim_text(args.goal, args.status, claims, note_source,
-                                   stored=stored, source=args.source)
-        else:
-            text = refusal_text(args.goal, result, note_source, remedy=remedy, stored=stored)
-    except Exception as e:  # guard-3803: a bug in the message must not cancel the refusal
-        text = f"{GATE_ID}: REFUSED. {args.goal}: {result.get('problems')} (message failed: {e})"
-    print(text, file=sys.stderr)
+    reread_text, held = "", []
+    if not args.pre_pass and args.status == "completed":
+        rr_fields, reread_text, held = reread_advisory(args.goal, goal, note, args.reread_call,
+                                                       note_source=note_source, stored=stored,
+                                                       source=args.source, worker=worker)
+        fields.update(rr_fields)
+    if result["decision"] != "block" and not held:
+        _emit(result["decision"], args.goal, **fields)
+        _advise(advice)
+        _advise(reread_text)
+        return 0
+    if args.override and not held:
+        _emit("override", args.goal, override=args.override, **fields)
+        _advise(advice)
+        _advise(reread_text)
+        return 0
+    if args.override:  # it lifts the table's refusal, never a re-read hold ()
+        fields["override_not_applied"] = "a re-read hold is settled in the note, not by --override"
+    elif result["decision"] == "block":
+        try:
+            fields["remedy"] = remedy_lines(args.goal, result, goal=goal, note=note, stored=stored,
+                                            source=args.source, worker=worker)
+        except Exception as e:  # the commands are help; their fault must not cost the refusal
+            fields["remedy"], fields["remedy_error"] = [], str(e)
+        remedy = fields["remedy"]
+        try:
+            if claims:  # the release is the fix, not the table, so it leads ()
+                text = open_claim_text(args.goal, args.status, claims, note_source,
+                                       stored=stored, source=args.source)
+            else:
+                text = refusal_text(args.goal, result, note_source, remedy=remedy, stored=stored)
+        except Exception as e:  # guard-3803: a bug in the message must not cancel the refusal
+            text = f"{GATE_ID}: REFUSED. {args.goal}: {result.get('problems')} (message failed: {e})"
+        print(text, file=sys.stderr)
+    if held:  # a hold is a refusal, so it also comes before the advisory ()
+        _advise(reread_text)
     _advise(advice)  # after the refusal, which must stay the first screen ()
-    _advise(reread_text)
+    if not held:
+        _advise(reread_text)
     _emit("block", args.goal, **fields)
+    if args.notify_goal:
+        _tell_goal(args.goal, args.source, result, held)
     return REFUSED
+
+
+def _tell_goal(goal_id: str, source: str, result: dict, held: list) -> None:
+    """One line on the goal for this refusal (), keyed on its shape so a re-run that
+    changes only numbers or quoted text adds nothing. A fault here never costs the refusal."""
+    try:
+        from gates.notify_goal import notify_refusal
+        problems = [str(p) for p in result.get("problems") or []] if result.get("decision") == "block" else []
+        problems += [f"the re-read holds row {h.get('row')}" for h in held]
+        if not problems:
+            return
+        shape = "|".join(sorted(re.sub(r"\d+|\"[^\"]*\"|'[^']*'", "#", p)[:80] for p in problems))
+        more = f" (+{len(problems) - 3} more)" if len(problems) > 3 else ""
+        notify_refusal(goal_id, GATE_ID, shape,
+                       f"a close was refused: {'; '.join(p[:160] for p in problems[:3])}{more}. "
+                       "That close changed nothing on the goal.", source=source)
+    except Exception as e:  # telling is not part of the verdict
+        print(f"{GATE_ID}: {goal_id} was not told of the refusal ({e})", file=sys.stderr)
 
 
 if __name__ == "__main__":

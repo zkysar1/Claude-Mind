@@ -198,6 +198,13 @@ class _Chain:
         # refusal to write under pytest; test_the_probe_refuses_to_write_under_pytest
         # puts the default back and proves what it does.
         monkeypatch.setattr(WD.StoreOvercapProbe, "REFUSE_WRITES_UNDER_PYTEST", False)
+        # The cadence gate () reads the LIVE sweep goal ;
+        # this file is about the filing/closing lifecycle, not the gate, so the
+        # gate is stubbed OPEN here and pinned separately in
+        # test_store_overcap_sweep_gate.py.
+        monkeypatch.setattr(WD.StoreOvercapProbe, "_sweep_gate",
+                            lambda self, stores, rep: {"ok": True, "basis": None,
+                                                       "reason": "test stub"})
         self.ctx = _Ctx(tmp_path)
         self.probe = WD.StoreOvercapProbe(self.ctx)
 
@@ -547,6 +554,13 @@ def test_a_default_probe_ticked_under_pytest_cannot_reach_the_queue(monkeypatch,
         raise AssertionError("a test reached the goal-queue boundary")
     monkeypatch.setattr(WD, "subprocess", types.SimpleNamespace(run=boom))
     monkeypatch.setattr(pf, "open_goal_exists", lambda *a, **k: False)
+    # The cadence gate () reads the LIVE sweep goal; this test is about
+    # the filing refusal, not the gate, so the gate is stubbed OPEN here (the gate
+    # itself is pinned in test_store_overcap_sweep_gate.py). Without it, the gate
+    # would read the real world queue -- exactly the leak this test guards.
+    monkeypatch.setattr(WD.StoreOvercapProbe, "_sweep_gate",
+                        lambda self, stores, rep: {"ok": True, "basis": None,
+                                                   "reason": "test stub"})
     monkeypatch.setattr(jh, "detect_overcap",
                         lambda record=True: _canned({SHARED: _SHARED_ROW}, surfaced=[SHARED]))
     events = WD.StoreOvercapProbe(_Ctx(tmp_path)).check()

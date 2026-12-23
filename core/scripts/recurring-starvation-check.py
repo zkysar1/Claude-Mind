@@ -123,15 +123,29 @@ observability, not a gate — it must never block the loop.
 Usage:
     py -3 core/scripts/recurring-starvation-check.py [--multiplier N]
         [--apply] [--max-file N] [--output human|json]
+    py -3 core/scripts/recurring-starvation-check.py --explain <goal-id>
+        [--source world|agent] [--selection <saved select JSON>]
+        [--output human|json]
+
+--explain (g-115-16927, gap-398) prints the one-page triage packet for ONE goal
+instead of sweeping: its routing and holds, its gate fields with the cadence
+signal's value from the selector's own function, its last run, THIS detector's own
+disposition for it, the always-run lane's view, and, from a saved
+"goal-selector.sh select --probe" file passed as --selection, its rank, score
+breakdown and a same-aspiration control. It is read-only (files nothing, never
+writes the park log, evaluates predicates live), and it names the goal's own run
+command without running it. It is the one mode that does NOT fail open: a goal it
+cannot find exits 2 and says which queues it read.
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import statistics
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -145,6 +159,7 @@ import _rt  # noqa: E402  canonical Python -> daemon client
 from predicate import evaluate_all  # noqa: E402
 from cadence_signals import evaluate_cadence_signal  # noqa: E402  ()
 from _deferred_until import has_future_deferred_until  # noqa: E402  ()
+from _config_overlay import merged_config  # noqa: E402  (: drain-admission sentence reads the selector's own exemption bar through the overlay)
 
 DEFAULT_MULTIPLIER = 3.0
 BASIS_WINDOW = 5
@@ -152,7 +167,14 @@ BASIS_MIN_SAMPLES = 3
 # Statuses that mean "not silently starved": either already terminal, or
 # already visibly flagged. A blocked/deferred goal is a KNOWN stall with an
 # owner — reporting it here would double-count what the blocker sweeps own.
-SKIP_STATUSES = {"completed", "skipped", "expired", "blocked", "in-progress"}
+# "candidate" (): a candidate-tier recurring goal is dropped by
+# goal-selector's own collect_candidates BY DESIGN, so no Body can ever fire
+# it and an Unblock filed against it is always a false positive (measured:
+#  and  were both filed this way; the --explain mode
+# already names this tier as the cause at , but the main scan
+# filed regardless). A candidate is not starved — it is not yet in the race.
+SKIP_STATUSES = {"completed", "skipped", "expired", "blocked", "in-progress",
+                 "candidate"}
 # Reason 5: this agent's log of the parks that leave the shared clock untouched.
 PARKED_STORE_NAME = "recurring-parked-at.json"
 
@@ -510,11 +532,21 @@ def _sources():
 
 
 def scan(multiplier: float, breaks: dict | None = None,
-         parked_store: Path | None = None) -> tuple[list, dict]:
+         parked_store: Path | None = None, trace: dict | None = None,
+         persist_parked: bool = True) -> tuple[list, dict]:
     """Return (starved_rows, stats). Pure enough to unit-test via `breaks`.
 
     `parked_store` is the reason-5 park log. None (the default) neither reads nor
     writes it, so a caller that passes none keeps the pre-log behaviour.
+
+    `trace`, when a dict is passed, is filled with one entry per goal the loop
+    reaches, keyed "<source>:<goal-id>", that names the disposition the loop gave
+    it (`starved`, or the reason it was passed over). `--explain` reads it, so the
+    packet reports the detector's own verdict and not a second implementation of
+    it (g-115-16927). Without it nothing is recorded.
+
+    `persist_parked=False` still READS the park log but never writes it, so a
+    diagnostic run cannot change what the next real sweep sees.
     """
     starved: list = []
     stats = {"examined": 0, "shelved": 0, "cadence_parked": 0,
@@ -541,14 +573,24 @@ def scan(multiplier: float, breaks: dict | None = None,
     parked_dirty = False
     now_iso = datetime.now().replace(microsecond=0).isoformat()
 
+    def _why(goal: dict, source: str, disposition: str, **detail) -> None:
+        # The --explain hook (): records the disposition the loop below
+        # gives ONE goal, at the line that decides it. A no-op without `trace`.
+        if trace is not None:
+            trace[f"{source}:{goal.get('id')}"] = {"disposition": disposition,
+                                                   **detail}
+
     for source in _sources():
         for asp in _read_active(source):
             for goal in (asp.get("goals") or []):
                 if not goal.get("recurring"):
+                    _why(goal, source, "not-recurring")
                     continue
                 if goal.get("status") in SKIP_STATUSES:
+                    _why(goal, source, "skip-status", status=goal.get("status"))
                     continue
                 if goal.get("defer_reason"):
+                    _why(goal, source, "defer-reason")
                     continue  # visibly deferred, not silently starved
                 if goal.get("claimed_by"):
                     # Someone is executing it RIGHT NOW. A claim does not
@@ -560,10 +602,12 @@ def scan(multiplier: float, breaks: dict | None = None,
                     # review — the filed description asserts "not claimed", and
                     # shipping that assertion without the check would have made
                     # the artifact state something unverified.
+                    _why(goal, source, "claimed", claimed_by=goal.get("claimed_by"))
                     continue
                 interval = goal.get("interval_hours")
                 if not isinstance(interval, (int, float)) or interval <= 0:
                     stats["no_interval"] += 1
+                    _why(goal, source, "no-interval", interval_hours=str(interval))
                     continue
                 stats["examined"] += 1
 
@@ -599,6 +643,8 @@ def scan(multiplier: float, breaks: dict | None = None,
                     print(f"[recurring-starvation] WARN unreadable {anchor_field} "
                           f"on {goal.get('id')}: {anchor!r} — goal EXCLUDED from "
                           f"this sweep (not a clean result)", file=sys.stderr)
+                    _why(goal, source, "unreadable-anchor",
+                         anchor_field=anchor_field, anchor=str(anchor))
                     continue
 
                 p50 = _recent_actual_p50(
@@ -640,6 +686,10 @@ def scan(multiplier: float, breaks: dict | None = None,
                         # the demonstrated cadence explains it. Count it so
                         # the suppression is visible, not invisible.
                         stats["basis_suppressed"] += 1
+                    _why(goal, source, "within-threshold",
+                         age_hours=round(age_h, 1), basis_hours=round(basis_h, 2),
+                         basis_reason=basis_reason, basis_measured=basis_measured,
+                         basis_suppressed=age_h > multiplier * float(interval))
                     continue
 
                 park_key = f"{source}:{goal.get('id')}"
@@ -652,6 +702,7 @@ def scan(multiplier: float, breaks: dict | None = None,
                     if parked_store is not None:  # reason 5
                         parked_at[park_key] = now_iso
                         parked_dirty = True
+                    _why(goal, source, "cadence-parked", reason=park_reason)
                     continue
 
                 if has_future_deferred_until(goal):
@@ -661,6 +712,8 @@ def scan(multiplier: float, breaks: dict | None = None,
                     # 2026-12-11 by the owner-approved triage and reported
                     # starved). Counted so the suppression stays visible.
                     stats["deferred_parked"] += 1
+                    _why(goal, source, "deferred-until",
+                         deferred_until=str(goal.get("deferred_until")))
                     continue
 
                 # Box-local gates first, as recurring-precondition-sweep.py judges
@@ -673,12 +726,14 @@ def scan(multiplier: float, breaks: dict | None = None,
                     if parked_store is not None:
                         parked_at[park_key] = now_iso
                         parked_dirty = True
+                    _why(goal, source, "box-local-parked")
                     continue
 
                 shelved, gate_type = _is_shelved(
                     goal, [p for p in gates if p.get("box_local") is not True])
                 if shelved:
                     stats["shelved"] += 1
+                    _why(goal, source, "shelved", gate_type=gate_type)
                     continue
 
                 # Reason 5: not parked now, but a park seen on this box after the
@@ -688,6 +743,8 @@ def scan(multiplier: float, breaks: dict | None = None,
                 if since_park is not None and since_park < age_h:
                     if since_park <= multiplier * basis_h:
                         stats["recently_parked"] += 1
+                        _why(goal, source, "recently-parked", parked_at=park_ts,
+                             hours_since_park=round(since_park, 1))
                         continue
                     anchor_field, anchor, age_h = "parked_at", park_ts, since_park
 
@@ -701,6 +758,7 @@ def scan(multiplier: float, breaks: dict | None = None,
                 if prose:
                     stats["gates_unevaluatable"] += 1
 
+                _why(goal, source, "starved")
                 starved.append({
                     "goal_id": goal.get("id"),
                     "aspiration_id": asp.get("id"),
@@ -750,9 +808,16 @@ def scan(multiplier: float, breaks: dict | None = None,
                     "selector_excess_ratio": round(
                         max(age_h - float(interval), 0.0) / float(interval), 2),
                     "intended_agent": goal.get("intended_agent"),
+                    # The dispatch lane the goal opted into (, which
+                    # covers ): "always-run:<agent>" goals are pinned
+                    # to one agent's lane, so the Unblock's routing hypothesis is
+                    # the OWNER, not a widen-the-routing question. Absent on goals
+                    # that never opted in — _file_unblock treats absent as "no
+                    # lane pin" and degrades to the pre- text.
+                    "dispatch_lane": goal.get("dispatch_lane"),
                 })
 
-    if parked_dirty:
+    if parked_dirty and persist_parked:
         _write_parked(parked_store, parked_at)
     starved.sort(key=lambda r: -r["ratio"])
     return starved, stats
@@ -773,8 +838,39 @@ def _anchor_token(anchor) -> str | None:
     return digits or None
 
 
+def _cadence_token(row: dict) -> str:
+    """Short digest of the row's CADENCE inputs ().
+
+    WHY (g-115-15745): the episode key is anchor(lastAchievedAt)-qualified, on the premise
+    that a closed Unblock means the goal fired and the anchor moved. A close by
+    CADENCE EDIT does not fire the goal: the anchor stays put, so a completed
+    Unblock silenced a live stall forever (the defect this goal files). The
+    declared interval_hours is the cadence a closer edits; basis_hours is the
+    detector's own effective threshold (a p50 or lifetime correction changes it
+    too). Folding both into the key makes an edited cadence mint a DIFFERENT
+    episode, so the detector re-reports while the goal is still over its
+    corrected threshold and stays quiet once it is under — the anchor alone
+    still carries episode identity, the cadence carries resolution identity.
+
+    Digits-only, colon-free, like _anchor_token, so the key stays greppable and
+    carries no `:` that could be mistaken for the `unblock:` prefix boundary.
+    Fail-open: on any error the empty string is returned and the key falls back
+    to its pre-g-115-15745 shape (a stale key is the old bug; a crash is worse).
+    """
+    try:
+        parts = (
+            str(row.get("interval_hours")),
+            str(row.get("basis_hours")),
+            str(row.get("anchor")),
+        )
+        digest = hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()
+        return digest[:6]
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def _origin_signal(goal_id: str, source: str, agent: str | None = None,
-                   anchor: str | None = None) -> str:
+                   anchor: str | None = None, cadence: str | None = None) -> str:
     """The dedup key for one starvation Unblock. SINGLE SOURCE for both users.
 
     WHY THE ANCHOR IS IN THE KEY (g-115-6398). Without it the key encodes no
@@ -818,8 +914,8 @@ def _origin_signal(goal_id: str, source: str, agent: str | None = None,
     foxtrot's identically-keyed g-001-61), and bravo on another box (g-001-01
     refused against alpha's g-001-349 and zeta's g-001-70).
 
-    WHY WORLD-SOURCE KEYS ARE LEFT ALONE. World goal ids are already globally
-    unique, so they never collide. Re-keying them would orphan every Unblock
+    WHY WORLD-SOURCE KEYS ARE LEFT ALONE (g-001-61). World goal ids are already
+    globally unique, so they never collide. Re-keying them would orphan every Unblock
     already filed under the old form — the dedup would stop matching its own
     history and re-file each one exactly once. Unchanged is the correct and
     smaller change.
@@ -837,7 +933,16 @@ def _origin_signal(goal_id: str, source: str, agent: str | None = None,
         base = legacy if not owner else (
             f"unblock:recurring-starved-{owner}-{goal_id}")
     token = _anchor_token(anchor)
-    return base if token is None else f"{base}-{token}"
+    key = base if token is None else f"{base}-{token}"
+    # : the CADENCE qualifier. The anchor alone cannot express a
+    # close by cadence edit — the goal has not fired, so its anchor never
+    # moved, and an any-status match on the old key silenced the stall. When
+    # the caller supplies a cadence digest the key changes with the cadence,
+    # so an edited cadence mints a fresh episode instead of inheriting the
+    # old one's terminal holder. Empty/absent cadence keeps the pre-fix shape.
+    if cadence:
+        key = f"{key}-{cadence}"
+    return key
 
 
 def _existing_origin_signals() -> set:
@@ -954,6 +1059,75 @@ def _summarize_refusal(raw) -> str:
     return f"{data.get('error', 'refused')} | " + " | ".join(parts)
 
 
+def _drain_admission_note(row: dict) -> str:
+    """Drain-lane admission sentence for the Unblock description ().
+
+    The detector fires at DEFAULT_MULTIPLIER 3.0 while the selector's drain
+    lane (goal-selector.py, apply_drain_lane; g-115-15652) admits a recurring goal only
+    past overdue_exemption_level >= 1.0 — with the shipped
+    substantive_demotion_overdue_exempt_ratio 5.0 on the selector's excess
+    scale, that is age >= 6 x interval_hours. The Unblock used to steer its
+    reader to the one remedy (correcting the declared cadence) that MOVES
+    that admission LATER without naming the rescue's own clock. This
+    sentence names the clock and the trade-off.
+
+    Follows the module's degrade-to-quiet discipline (basis_note,
+    routing_note): rows are hand-built by callers and tests, so a row with no
+    usable interval or anchor gets the empty string rather than a wrong
+    claim. The bar is read from the selector's OWN config through the
+    overlay (meta/config-overrides.yaml wins, same as goal-selector.py);
+    when it cannot be read the sentence omits the number instead of
+    asserting one.
+    """
+    interval = row.get("interval_hours")
+    anchor = row.get("anchor")
+    if not isinstance(interval, (int, float)) or interval <= 0 or not anchor:
+        return ""
+    try:
+        exempt_ratio = float(
+            (merged_config("aspirations.yaml")
+             .get("recurring", {})
+             .get("substantive_demotion_overdue_exempt_ratio")))
+    except Exception:  # noqa: BLE001 — config unreadable: omit the number, not the sentence
+        exempt_ratio = None
+    from _dt import parse_naive_iso
+
+    try:
+        anchor_dt = parse_naive_iso(anchor)
+        if anchor_dt is None:
+            return ""
+        admit_at = (anchor_dt
+                    + timedelta(hours=float(interval) * (1.0 + exempt_ratio)
+                                if exempt_ratio is not None else 0.0))
+    except Exception:  # noqa: BLE001 — unreadable anchor: degrade to the old text
+        return ""
+    if exempt_ratio is None:
+        return ""
+    try:
+        admit_iso = admit_at.replace(microsecond=0).isoformat()
+    except Exception:  # noqa: BLE001
+        return ""
+    mult = (1.0 + exempt_ratio)
+    # Hours AFTER THE ANCHOR (the anchor-to-admission span), not after now:
+    # the sentence anchors on the row's own stamp, and a reader computing
+    # "now + span" would land on a different date than the rendered one.
+    hours_after_anchor = round(float(interval) * mult * 24.0)
+    return (
+        f"The selector's drain lane admits a recurring goal past its "
+        f"overdue exemption — measured on the selector's excess scale "
+        f"((age - interval) / interval), with the shipped "
+        f"substantive_demotion_overdue_exempt_ratio {exempt_ratio:g} that is "
+        f"age >= {mult:g} x interval_hours. On this goal's anchor "
+        f"({row.get('anchor_field', '?').replace('_', ' ')}, {anchor}) that "
+        f"is {admit_iso} UTC — {hours_after_anchor} h after the anchor. "
+        f"WARNING: lengthening interval_hours moves that "
+        f"admission LATER (measured 2026-11-19 on g-115-1434: editing "
+        f"interval_hours 74.67 -> 168 moved admission 23.3 days later AND "
+        f"silenced this detector), so correcting the cadence must not be the "
+        f"first remedy for a goal this overdue.\n\n"
+    )
+
+
 def _file_unblock(row: dict, errors: list | None = None) -> str | None:
     """File one Unblock. Returns filed goal id, or None on failure.
 
@@ -990,7 +1164,42 @@ def _file_unblock(row: dict, errors: list | None = None) -> str | None:
     # are hand-built by callers and tests, so an absent field must produce the
     # ruled-out wording, never a claim about a value nobody supplied.
     _ia = str(row.get("intended_agent") or "").strip()
-    if _ia and _ia != "either":
+    # LANE-PINNED FIRST (, covering ; foxtrot's datum in
+    # , example ). A goal whose dispatch_lane is
+    # "always-run:<agent>" is pinned to ONE agent by design — each agent holds
+    # its own per-agent copy of the ritual — so the widen remedy below is not
+    # merely unhelpful for it, it is wrong: widening a pinned copy cannot help,
+    # and the real stall (the claim-gate lane_pin refusal, or the owner's
+    # ranking) goes unexamined. The pin check runs BEFORE the specific-agent
+    # branch and is deliberately narrower: only a PARSED "always-run:<agent>"
+    # value takes this branch. Bare "always-run" stays lane-eligible for any
+    # agent, so it falls through to the existing branches untouched. An absent
+    # or malformed field degrades to the pre- text — never to a
+    # confident claim about a pin nobody supplied (same discipline as basis_note
+    # and _anchor_token above).
+    _dl_raw = row.get("dispatch_lane")
+    _dl_owner = None
+    if isinstance(_dl_raw, str) and _dl_raw.startswith("always-run:"):
+        _tail = _dl_raw[len("always-run:"):]
+        if _tail:
+            _dl_owner = _tail.strip()
+    if _dl_owner:
+        routing_note = (
+            f"FIRST HYPOTHESIS — LANE-PINNED ROUTING. This goal carries "
+            f"dispatch_lane={_dl_raw}: it is pinned to {_dl_owner}'s lane by "
+            f"design (each agent holds its own per-agent copy of the ritual), "
+            f"so a non-owner Body can neither run it nor widen it. Do NOT "
+            f"change intended_agent — widening a pinned copy cannot help, and "
+            f"measured 2026-11-16 the remedy 'widen to intended_agent=either' "
+            f"was filed against goals like g-353-179 whose stall was at the "
+            f"claim gate (lane_pin_refused) and whose copy is pinned on purpose. "
+            f"Check {_dl_owner}'s RANKING of it, NOT {_dl_owner}'s liveness — "
+            f"a live-but-busy owner and a dormant one are indistinguishable "
+            f"from the goal's side — and read {_dl_owner}'s claim-gate refusal "
+            f"for this goal: a not_my_lane or lane-pin refusal there names the "
+            f"real stall. Route the work to {_dl_owner}.\n\n"
+        )
+    elif _ia and _ia != "either":
         routing_note = (
             f"FIRST HYPOTHESIS — SINGLE-AGENT ROUTING. This goal carries "
             f"intended_agent={_ia}, so no other Body can select it: every peer "
@@ -1007,12 +1216,42 @@ def _file_unblock(row: dict, errors: list | None = None) -> str | None:
             f"gate re-stamps an owner).\n\n"
         )
     elif _ia == "either":
-        routing_note = (
-            "Routing is NOT the cause: intended_agent=either, so every Body can "
-            "select this goal. (Routing is checked first because it is the most "
-            "common cause — see g-115-8700 — so this line records a measured "
-            "negative rather than a silence.)\n\n"
-        )
+        # STATUS CANDIDATE IS THE CAUSE, NOT ROUTING (). Routing is
+        # checked first because it is the most common cause — but a goal sitting
+        # at status=candidate is not selectable by ANYONE regardless of routing:
+        # the selector only ranks pending/in-progress rows, so "intended_agent=
+        # either, every Body can select it" is false the moment the row is a
+        # candidate. Measured:  sat at status candidate from its
+        # 2026-11-15 rehome to 2026-11-24 and this detector read it as merely
+        # unpicked ("no blocker, no defer, no claim") and filed "Routing is NOT
+        # the cause". The status check runs BEFORE the routing negative so the
+        # reader is told the row cannot be selected at all. An absent or other
+        # status degrades to the pre- routing negative — never a
+        # confident claim about a status nobody supplied (same discipline as
+        # basis_note and the lane-pin branch).
+        _st = str(row.get("status") or "").strip()
+        if _st == "candidate":
+            routing_note = (
+                "STATUS CANDIDATE IS THE CAUSE — no Body can select this goal. "
+                "This row sits at status=candidate, and the selector only ranks "
+                "selectable (pending / in-progress) rows, so intended_agent= "
+                "either does NOT make it claimable: no Body can pick it up until "
+                "it is promoted to pending. Routing is checked first because it "
+                "is the most common cause (g-115-8700), but here it is not even "
+                "the question — the row is outside the selectable pool entirely. "
+                "Measured: g-374-1102 sat at status candidate from its 2026-11-15 "
+                "rehome to 2026-11-24 and this detector read it as merely unpicked "
+                "and filed 'Routing is NOT the cause'. Remedy: promote the row to "
+                "pending (the groomer or the starvation fail-safe), NOT widen its "
+                "routing — widening a candidate cannot help.\n\n"
+            )
+        else:
+            routing_note = (
+                "Routing is NOT the cause: intended_agent=either, so every Body can "
+                "select this goal. (Routing is checked first because it is the most "
+                "common cause — see g-115-8700 — so this line records a measured "
+                "negative rather than a silence.)\n\n"
+            )
     else:
         routing_note = (
             "Routing was NOT measured for this row: no intended_agent value was "
@@ -1028,6 +1267,16 @@ def _file_unblock(row: dict, errors: list | None = None) -> str | None:
         f"the scorer computes, so a headline ratio can clear a documented "
         f"exemption the scorer never sees at that value.\n\n"
     )
+    # DRAIN-ADMISSION CLOCK (). The detector fires at 3.0x while
+    # the selector's drain lane admits at the overdue-exemption bar
+    # (excess ratio >= exempt_ratio, i.e. age >= (1 + exempt_ratio) x
+    # interval with the shipped 5.0 -> 6x). The old text steered its reader
+    # to correcting the declared cadence — the one remedy that MOVES that
+    # admission later — without naming the rescue's clock. Empty string on
+    # rows with no usable interval/anchor or an unreadable config (the
+    # module's degrade-to-quiet discipline); the test
+    # test_recurring_starvation_drain_admission.py pins both sentences.
+    drain_note = _drain_admission_note(row)
     payload = {
         "title": f"Unblock: recurring goal {goal_id} has stopped firing "
                  f"({row['age_hours']}h = {row['ratio']}x its expected cadence)",
@@ -1040,6 +1289,7 @@ def _file_unblock(row: dict, errors: list | None = None) -> str | None:
             f"goal declares for itself.\n\n"
             f"{routing_note}"
             f"{selector_note}"
+            f"{drain_note}"
             f"No blocker, no defer, no claim, and no failing structured gate was "
             f"found. That is what was checked, and it does NOT establish that "
             f"nothing is parking this goal: the scorer can deliberately cap a "
@@ -1048,10 +1298,15 @@ def _file_unblock(row: dict, errors: list | None = None) -> str | None:
             f"concluding the goal has simply not been picked.\n\n"
             f"Ask why it is not being selected. Whether its declared cadence is "
             f"realistic is part of the question: a cadence the goal has never "
-            f"actually met is itself a data-quality defect worth correcting, and "
-            f"correcting it is a legitimate resolution of this Unblock. Routing "
-            f"is addressed above and is the first thing to rule out — do not "
-            f"re-check it by asking whether the owner is alive."
+            f"actually met is itself a data-quality defect worth correcting — "
+            f"but a cadence correction alone does NOT close this Unblock "
+            f"(g-115-15745): the goal has not fired, so its anchor never moved, "
+            f"and the correction only changes this episode's dedup key so the "
+            f"detector re-reports under the corrected threshold. Close on a run "
+            f"after this anchor, or on the detector reading the goal as "
+            f"no-longer-starved under the corrected cadence — not on the edit. "
+            f"Routing is addressed above and is the first thing to rule out — "
+            f"do not re-check it by asking whether the owner is alive."
         ),
         "priority": "HIGH",
         "participants": ["agent"],
@@ -1059,16 +1314,25 @@ def _file_unblock(row: dict, errors: list | None = None) -> str | None:
         "work_class": "hygiene",
         "verification": {
             "outcomes": [
-                f"{goal_id} has either run once, had its cadence corrected to a "
-                f"realistic value, or been retired with a recorded reason"
+                f"{goal_id} has either run once (advancing its anchor past this "
+                f"episode's), or been retired with a recorded reason. A cadence "
+                f"correction alone does not resolve this Unblock: it changes the "
+                f"episode key, so the detector re-reports while the goal is "
+                f"still over its corrected threshold and stays quiet once it is "
+                f"under. (A correction also moves the goal's drain-lane admission "
+                f"later — see the description's drain-admission sentence.) Close "
+                f"on the corrected reading, not on the edit."
             ],
             "checks": [],
             "preconditions": [],
         },
         # rb-3879: this payload and main()'s pre-file dedup are the two
-        # consumers of the key and MUST agree. Both pass the anchor.
+        # consumers of the key and MUST agree. Both pass the anchor AND the
+        # cadence digest (), so an edited cadence mints a fresh
+        # episode here and there alike.
         "origin_signal": _origin_signal(goal_id, row["source"],
-                                        anchor=row.get("anchor")),
+                                        anchor=row.get("anchor"),
+                                        cadence=_cadence_token(row)),
     }
     # An agent-queue Unblock lives in a store only its owner can write, so the
     # queue owner is the one agent that can execute it. Say so ().
@@ -1128,6 +1392,516 @@ def _file_unblock(row: dict, errors: list | None = None) -> str | None:
     return _fail(f"unexpected response type {type(rec).__name__}")
 
 
+# -- --explain: the one-page triage packet for ONE goal (, gap-398) --
+#
+# A "recurring goal X has stopped firing" Unblock used to be triaged by hand from
+# about eight scattered lessons, and every encounter re-read the same things: the
+# goal's routing and holds, its gate fields and the cadence signal's value, its
+# last run, what the detector itself says about it, the always-run lane's view and
+# its rank beside a control. This mode prints them in one call.
+#
+# READ-ONLY, and it decides nothing. It reports facts and the detector's OWN
+# disposition (the trace hook in scan()), never a remedy. A goal's own run command
+# is the goal's act, so the packet names it and never runs it. Unlike the sweep it
+# does not fail open: a goal it cannot find, or a section it cannot read, says so,
+# because an empty packet reads exactly like a clean one (guard-1091).
+
+EXPLAIN_TERMS_SHOWN = 12
+
+_EXPLAIN_MEANING = {
+    "starved": "STARVED: past the threshold, and nothing this sweep can read is "
+               "parking it",
+    "within-threshold": "NOT starved: its age is within the threshold",
+    "cadence-parked": "NOT starved: the selector's own cadence gate parks it, so "
+                      "the selector drops it before scoring, by design",
+    "deferred-until": "NOT starved: deferred_until is in the future, so the "
+                      "selector drops it until then",
+    "box-local-parked": "NOT starved: a box-local gate fails on this box",
+    "shelved": "NOT starved: a structured gate fails, so the goal is shelved",
+    "recently-parked": "NOT starved: parked on this box within the threshold",
+    "claimed": "NOT starved: claimed, and a claim does not advance "
+               "lastAchievedAt until the close",
+    "defer-reason": "NOT starved: carries a defer_reason, a visible and owned stall",
+    "skip-status": "NOT examined: the sweep skips terminal, blocked and "
+                   "in-progress goals",
+    "no-interval": "NOT examined: no usable interval_hours",
+    "unreadable-anchor": "NOT examined: its last-run stamp is unreadable (a failed "
+                         "read, not a clean result)",
+    "not-recurring": "NOT examined: not a recurring goal",
+}
+# Dispositions in which a gate keeps the selector from ever handing the goal out.
+_EXPLAIN_GATED = ("cadence-parked", "deferred-until", "box-local-parked", "shelved")
+
+
+def _explain_fmt(value, limit: int = 60) -> str:
+    if value is None or value == "" or value == [] or value == {}:
+        return "-"
+    text = (",".join(str(v) for v in value)
+            if isinstance(value, (list, tuple)) else str(value))
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[:limit - 3] + "..."
+
+
+def _explain_h(value) -> str:
+    return "-" if value is None else f"{value}h"
+
+
+def _explain_x(value) -> str:
+    return "-" if value is None else f"{value}x"
+
+
+def _explain_find(goal_id: str, only_source: str | None) -> tuple[list, dict]:
+    """([(source, aspiration, goal)], {source: {"aspirations": n, "goals": n}}).
+
+    Agent-queue ids repeat across agents, so one id can sit in the world queue and
+    in this agent's own queue: every match is returned and each is labelled by
+    queue. The read counts ride along so a not-found can say what it looked at.
+    """
+    hits: list = []
+    read: dict = {}
+    for source in _sources():
+        if only_source and source != only_source:
+            continue
+        asps = _read_active(source)
+        read[source] = {"aspirations": len(asps),
+                        "goals": sum(len(a.get("goals") or []) for a in asps)}
+        for asp in asps:
+            for goal in (asp.get("goals") or []):
+                if goal.get("id") == goal_id:
+                    hits.append((source, asp, goal))
+    return hits, read
+
+
+def _explain_signal(goal: dict):
+    """PRESENT / ABSENT from the selector's own evaluate_cadence_signal, or ERROR."""
+    signal = goal.get("cadence_signal")
+    if not signal:
+        return None
+    try:
+        return "PRESENT" if evaluate_cadence_signal(signal, goal) else "ABSENT"
+    except Exception as exc:  # noqa: BLE001 -- shown, never read as a value
+        return f"ERROR {type(exc).__name__}"
+
+
+def _explain_gate_rows(goal: dict) -> list:
+    rows = []
+    for gate in _structured_gates(goal):
+        row = {"type": gate.get("type"), "box_local": gate.get("box_local") is True}
+        if gate.get("selector_skip"):
+            row["reads"] = "skipped (selector_skip)"
+        else:
+            try:
+                results = evaluate_all([gate], mode="all", include_skippable=False)
+                row["reads"] = ("passes" if all(r.passed for r in results)
+                                else "FAILS")
+            except Exception as exc:  # noqa: BLE001 -- shown, never read as a pass
+                row["reads"] = f"ERROR {type(exc).__name__}"
+        rows.append(row)
+    return rows
+
+
+def _explain_lane(goal: dict, source: str, now: datetime, agent: str) -> dict:
+    """The always-run lane's own predicate, asked about this one goal.
+
+    A goal that has not opted in is asked AS IF it had, and the answer is marked
+    hypothetical. dispatch_when is named, never run: it executes a script.
+    """
+    try:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "always_run_lane_explain", str(HERE / "always-run-lane.py"))
+        lane = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(lane)
+        opted, owner = lane.lane_owner(goal.get("dispatch_lane"))
+        probe = dict(goal, source=source)
+        if not opted:
+            probe["dispatch_lane"] = lane.LANE
+        verdict = lane.decide([probe], now, agent)
+        overdue = lane.overdue_multiple(goal, now)
+    except Exception as exc:  # noqa: BLE001 -- shown, never read as "not eligible"
+        return {"read": False, "error": type(exc).__name__}
+    return {
+        "read": True,
+        "dispatch_lane": goal.get("dispatch_lane"),
+        "opted_in": opted,
+        "owner": owner,
+        "hypothetical": not opted,
+        "would_pin_now": verdict.get("pin") == goal.get("id"),
+        "overdue_x": (None if overdue is None
+                      else "never" if overdue == float("inf") else round(overdue, 2)),
+        "dispatch_when": goal.get("dispatch_when"),
+    }
+
+
+def _explain_selection(goal: dict, source: str, aspiration_id,
+                       path: str | None) -> dict | None:
+    """Rank, breakdown and a same-aspiration control from a SAVED select run.
+
+    The file is the output of goal-selector.sh select (read-only with --probe): a
+    list of scored rows, best first. Only its base name is reported, because a
+    scratch path can carry a session id.
+    """
+    if not path:
+        return None
+    p = Path(path)
+    try:
+        rows = json.loads(p.read_text(encoding="utf-8"))
+        age_min = round((datetime.now().timestamp() - p.stat().st_mtime) / 60.0, 1)
+    except (OSError, ValueError) as exc:
+        return {"read": False, "file": p.name, "error": type(exc).__name__}
+    if (not isinstance(rows, list) or not rows
+            or not all(isinstance(r, dict) for r in rows)):
+        return {"read": False, "file": p.name,
+                "error": "not a non-empty list of scored rows"}
+
+    def score(r: dict) -> float:
+        try:
+            return float(r.get("score"))
+        except (TypeError, ValueError):
+            return float("-inf")
+
+    def noise(r: dict) -> float:
+        value = (r.get("breakdown") or {}).get("exploration_noise")
+        return float(value) if isinstance(value, (int, float)) else 0.0
+
+    complete = all(isinstance(r.get("breakdown"), dict) for r in rows)
+    order = sorted(range(len(rows)), key=lambda i: (-score(rows[i]), i))
+    rank = {i: n + 1 for n, i in enumerate(order)}
+    out = {"read": True, "file": p.name, "age_minutes": age_min,
+           "rows": len(rows), "complete": complete}
+    mine = [i for i, r in enumerate(rows)
+            if r.get("goal_id") == goal.get("id") and r.get("source") == source]
+    if not mine:
+        out["present"] = False
+        return out
+    i = mine[0]
+    row = rows[i]
+    out["present"] = True
+    out["rank"] = rank[i]
+    out["score"] = row.get("score")
+    top = rows[order[0]]
+    out["rank1"] = {"goal_id": top.get("goal_id"), "source": top.get("source"),
+                    "score": top.get("score")}
+    if complete:
+        free = {j: score(rows[j]) - noise(rows[j]) for j in range(len(rows))}
+        free_order = sorted(range(len(rows)), key=lambda j: (-free[j], j))
+        out["noise"] = noise(row)
+        out["noise_free_score"] = round(free[i], 2)
+        out["noise_free_rank"] = free_order.index(i) + 1
+        terms = [(k, v) for k, v in (row.get("breakdown") or {}).items()
+                 if isinstance(v, (int, float)) and not isinstance(v, bool) and v]
+        terms.sort(key=lambda kv: -abs(kv[1]))
+        out["terms"] = terms[:EXPLAIN_TERMS_SHOWN]
+        out["terms_nonzero"] = len(terms)
+        out["exploration_params"] = row.get("exploration_params")
+    same = [j for j in order if j != i
+            and rows[j].get("aspiration_id") == aspiration_id
+            and rows[j].get("source") == source]
+    out["same_aspiration_rows"] = len(same) + 1
+    if same:
+        c = rows[same[0]]
+        out["control"] = {"goal_id": c.get("goal_id"), "rank": rank[same[0]],
+                          "score": c.get("score"), "recurring": c.get("recurring")}
+    return out
+
+
+def _explain_goal(source: str, asp: dict, goal: dict, detector: dict,
+                  selection_path: str | None, now: datetime, agent: str) -> dict:
+    interval = goal.get("interval_hours")
+    usable = (isinstance(interval, (int, float)) and not isinstance(interval, bool)
+              and interval > 0)
+    age = _hours_since(goal.get("lastAchievedAt"))
+    parked, park_reason = _cadence_parked(goal)
+    life = _lifetime_average_hours(goal)
+    signal = goal.get("cadence_signal")
+    return {
+        "source": source,
+        # Agent-queue ids repeat across agents: always say whose queue this is.
+        "queue_owner": agent if source == "agent" else None,
+        "aspiration_id": asp.get("id"),
+        "goal_id": goal.get("id"),
+        "title": (goal.get("title") or "")[:90],
+        "status": goal.get("status"),
+        "priority": goal.get("priority"),
+        "routing": {k: goal.get(k) for k in (
+            "participants", "intended_agent", "dispatch_lane", "dispatch_when",
+            "executable_by_role", "requires_capability")},
+        "holds": {
+            "claimed_by": goal.get("claimed_by"),
+            "defer_reason": goal.get("defer_reason"),
+            "deferred_until": goal.get("deferred_until"),
+            "deferred_until_future": bool(has_future_deferred_until(goal)),
+            "blocked_by": goal.get("blocked_by"),
+            "blocker_ref": goal.get("blocker_ref"),
+        },
+        "gates": {
+            "cadence_signal": signal,
+            "cadence_fallback_days": goal.get("cadence_fallback_days"),
+            "signal_value": _explain_signal(goal),
+            "selector_cadence_gate": (f"PARKED ({park_reason})" if parked
+                                      else "open" if signal else "no cadence signal"),
+            "structured": _explain_gate_rows(goal),
+            "prose_preconditions": len(_prose_gates(goal)),
+        },
+        "last_run": {
+            "recurring": bool(goal.get("recurring")),
+            "interval_hours": interval,
+            "lastAchievedAt": goal.get("lastAchievedAt"),
+            "age_hours": None if age is None else round(age, 1),
+            "achievedCount": goal.get("achievedCount"),
+            "last_shelved_at": goal.get("last_shelved_at"),
+            "last_outcome_origin": goal.get("last_outcome_origin"),
+            "created_at": goal.get("created_at"),
+            "substantive_hits": goal.get("substantive_hits"),
+            "substantive_runs": goal.get("substantive_runs"),
+            "declared_ratio": (round(age / interval, 2)
+                               if usable and age is not None else None),
+            "selector_excess_ratio": (round(max(age - interval, 0.0) / interval, 2)
+                                      if usable and age is not None else None),
+            "lifetime_average_hours": None if life is None else round(life, 2),
+        },
+        "detector": detector,
+        "lane": _explain_lane(goal, source, now, agent),
+        "selection": _explain_selection(goal, source, asp.get("id"), selection_path),
+        "control_run": {"skill": goal.get("skill"), "run_by_packet": False},
+    }
+
+
+def build_packet(goal_id: str, only_source: str | None = None,
+                 multiplier: float = DEFAULT_MULTIPLIER,
+                 selection_path: str | None = None,
+                 breaks: dict | None = None) -> dict:
+    """The packet for one goal id, one entry per queue that holds it."""
+    hits, reads = _explain_find(goal_id, only_source)
+    packet: dict = {"goal_id": goal_id, "multiplier": multiplier,
+                    "queues_read": reads, "found": []}
+    if not hits:
+        return packet
+    trace: dict = {}
+    starved_by_key: dict = {}
+    scan_error = None
+    try:
+        starved, _stats = scan(multiplier, breaks=breaks, trace=trace,
+                               parked_store=_parked_store_path(),
+                               persist_parked=False)
+        starved_by_key = {f"{r['source']}:{r['goal_id']}": r for r in starved}
+    except Exception as exc:  # noqa: BLE001 -- the packet says so, never reads clean
+        scan_error = type(exc).__name__
+    now = datetime.now()
+    agent = os.environ.get("MIND_AGENT", "").strip()
+    for source, asp, goal in hits:
+        key = f"{source}:{goal.get('id')}"
+        if scan_error:
+            detector = {"read": False, "note": f"the sweep raised {scan_error}"}
+        elif key not in trace:
+            detector = {"read": False,
+                        "note": "the sweep run did not reach this goal (the queue "
+                                "changed between the two reads)"}
+        else:
+            detector = {"read": True, "multiplier": multiplier, **trace[key]}
+            row = starved_by_key.get(key)
+            if row is not None:
+                detector["row"] = {k: row.get(k) for k in (
+                    "age_hours", "ratio", "basis_hours", "basis_reason",
+                    "basis_measured", "declared_ratio", "anchor_field")}
+        packet["found"].append(_explain_goal(
+            source, asp, goal, detector, selection_path, now, agent))
+    return packet
+
+
+def _explain_render_selection(sel: dict | None, gated: bool,
+                              due: bool | None) -> list:
+    lines = ["RANK AND BREAKDOWN"]
+    if sel is None:
+        lines.append("  NOT READ: no --selection file. Save one read-only with "
+                     "goal-selector.sh select --probe > FILE (minutes), then run "
+                     "this again with --selection FILE.")
+        return lines
+    if not sel.get("read"):
+        lines.append(f"  NOT READ: {sel.get('file')} ({sel.get('error')})")
+        return lines
+    head = (f"{sel['file']}, {sel['rows']} rows, saved {sel['age_minutes']} min ago, "
+            f"{'full' if sel['complete'] else 'COMPACT (no breakdown)'}")
+    if not sel.get("present"):
+        if sel["complete"]:
+            lines.append(f"  ABSENT from {head}.")
+            if gated:
+                lines.append("  Absent by design: a gate keeps the selector from "
+                             "handing it out, and drops it before scoring "
+                             "(guard-5917).")
+            elif due is False:
+                lines.append("  Absent by design: its interval has not elapsed, and "
+                             "a recurring goal is a candidate only when due "
+                             "(guard-3426).")
+            else:
+                lines.append("  The selector dropped it before scoring or routes it "
+                             "away from this vantage (guard-5917): read "
+                             "goal-selector.sh blocked for its block reason.")
+        else:
+            lines.append(f"  UNKNOWN: {head}. A compact file lists only the top rows, "
+                         "so absence from it proves nothing.")
+        return lines
+    lines.append(f"  {head}")
+    line = f"  rank {sel['rank']} of {sel['rows']} | score {sel['score']}"
+    if "noise_free_rank" in sel:
+        line += (f" | exploration noise {sel['noise']} -> noise-free score "
+                 f"{sel['noise_free_score']} = rank {sel['noise_free_rank']}")
+    lines.append(line)
+    if sel.get("terms"):
+        lines.append("  terms (" + str(sel["terms_nonzero"]) + " non-zero, largest "
+                     "first): " + ", ".join(f"{k} {v}" for k, v in sel["terms"]))
+    top = sel["rank1"]
+    lines.append(f"  rank 1: {top['goal_id']} [{top['source']}] score {top['score']}")
+    ctl = sel.get("control")
+    if ctl:
+        lines.append(f"  same-aspiration control ({sel['same_aspiration_rows']} rows "
+                     f"of this aspiration in the file): {ctl['goal_id']} rank "
+                     f"{ctl['rank']} score {ctl['score']} recurring {ctl['recurring']}")
+    else:
+        lines.append("  same-aspiration control: none (it is the only row of its "
+                     "aspiration in the file)")
+    if gated:
+        lines.append("  Rank does not bear on this goal while a gate keeps the "
+                     "selector from handing it out.")
+    return lines
+
+
+def _explain_render_goal(g: dict) -> list:
+    f = _explain_fmt
+    who = (f"agent queue of {g['queue_owner']}" if g["source"] == "agent"
+           else "world queue")
+    r, h, gt, lr = g["routing"], g["holds"], g["gates"], g["last_run"]
+    det = g["detector"]
+    gated = ((bool(det.get("read")) and det.get("disposition") in _EXPLAIN_GATED)
+             or str(gt["selector_cadence_gate"]).startswith("PARKED"))
+    due = None if lr["declared_ratio"] is None else lr["declared_ratio"] >= 1.0
+    lines = [f"PACKET {g['goal_id']} [{who}, {g['aspiration_id']}] "
+             f"{f(g['status'])} {f(g['priority'])}",
+             f"  title: {g['title']}",
+             "ROUTING AND HOLDS",
+             f"  participants {f(r['participants'])} | intended_agent "
+             f"{f(r['intended_agent'])} | executable_by_role "
+             f"{f(r['executable_by_role'])} | requires_capability "
+             f"{f(r['requires_capability'])}",
+             f"  claimed_by {f(h['claimed_by'])} | defer_reason "
+             f"{f(h['defer_reason'], 100)} | deferred_until "
+             f"{f(h['deferred_until'])}{' (FUTURE)' if h['deferred_until_future'] else ''}"
+             f" | blocked_by {f(h['blocked_by'])} | blocker_ref {f(h['blocker_ref'])}",
+             "GATE FIELDS"]
+    if gt["cadence_signal"]:
+        lines.append(f"  cadence_signal {gt['cadence_signal']} | "
+                     f"cadence_fallback_days {f(gt['cadence_fallback_days'])}")
+        lines.append(f"  signal value (selector's own function, this process, now): "
+                     f"{gt['signal_value']} | selector cadence gate: "
+                     f"{gt['selector_cadence_gate']}")
+    else:
+        lines.append("  cadence_signal - (no cadence gate on this goal)")
+    rows = gt["structured"]
+    lines.append("  structured gates: " + (", ".join(
+        f"{x['type']}{' [box-local]' if x['box_local'] else ''} {x['reads']}"
+        for x in rows) if rows else "none")
+        + f" | prose preconditions (the sweep never evaluates them): "
+          f"{gt['prose_preconditions']}")
+    subs = (f"{f(lr['substantive_hits'])}/{f(lr['substantive_runs'])}"
+            if lr["substantive_runs"] is not None else "-")
+    lines += ["LAST RUN",
+              f"  lastAchievedAt {f(lr['lastAchievedAt'])} "
+              f"({_explain_h(lr['age_hours'])} ago)"
+              f" | achievedCount {f(lr['achievedCount'])} | last_shelved_at "
+              f"{f(lr['last_shelved_at'])} | last_outcome_origin "
+              f"{f(lr['last_outcome_origin'])} | substantive {subs}",
+              f"  interval {_explain_h(lr['interval_hours'])} -> "
+              f"{_explain_x(lr['declared_ratio'])} declared | selector excess ratio "
+              f"{f(lr['selector_excess_ratio'])} | lifetime average "
+              f"{_explain_h(lr['lifetime_average_hours'])}"]
+    if not det.get("read"):
+        lines += ["DETECTOR", f"  NOT READ: {det.get('note')}"]
+    else:
+        disp = det["disposition"]
+        lines.append(f"DETECTOR (this run, N={det['multiplier']}, park log read and "
+                     f"not written): {disp}")
+        lines.append(f"  {_EXPLAIN_MEANING.get(disp, 'unrecognised disposition')}")
+        extra = {k: v for k, v in det.items()
+                 if k not in ("read", "multiplier", "disposition", "row")}
+        if extra:
+            lines.append("  " + " | ".join(f"{k} {f(v)}" for k, v in extra.items()))
+        row = det.get("row")
+        if row:
+            tag = "" if row.get("basis_measured", True) else "; UNMEASURED"
+            lines.append(f"  starved row: {row['age_hours']}h = {row['ratio']}x basis "
+                         f"{row['basis_hours']}h ({row['basis_reason']}{tag}) | "
+                         f"declared {row['declared_ratio']}x | clock "
+                         f"{row['anchor_field']}")
+    ln = g["lane"]
+    lines.append("LANE (always-run, g-353-137)")
+    if not ln.get("read"):
+        lines.append(f"  NOT READ: {ln.get('error')}")
+    else:
+        pin = "yes" if ln["would_pin_now"] else "no"
+        if ln["opted_in"]:
+            lines.append(f"  dispatch_lane {ln['dispatch_lane']} (opted in; owner "
+                         f"{ln['owner'] or 'any agent'}) | would pin now: {pin} | "
+                         f"overdue {f(ln['overdue_x'])}x (needs 1.0 or more)")
+        else:
+            lines.append(f"  dispatch_lane - (not opted in). Asked as if it had: "
+                         f"would pin now: {pin} | overdue {f(ln['overdue_x'])}x "
+                         f"(needs 1.0 or more)")
+        if ln.get("dispatch_when"):
+            lines.append(f"  dispatch_when {ln['dispatch_when']} (named, not run)")
+        if gated:
+            lines.append("  The lane replaces the score, never a gate "
+                         "(always-run-lane.py): a goal the selector drops before "
+                         "scoring is not pinned.")
+    lines += _explain_render_selection(g["selection"], gated, due)
+    skill = g["control_run"]["skill"]
+    lines.append("CONTROL RUN")
+    lines.append(f"  NOT RUN by this packet (a goal's own command is its own act). "
+                 f"skill: {f(skill, 140)}"
+                 + ("" if skill else " (no skill field: its run command is named "
+                    "in the goal's description)"))
+    lines.append("  Run it once and read the rc before diagnosing selection "
+                 "(guard-3529, rb-9046)."
+                 + (" While a gate parks the goal the selector never hands it out, "
+                    "so a control run does not bear on why it has not fired."
+                    if gated else ""))
+    return lines
+
+
+def render_packet(packet: dict) -> str:
+    out: list = []
+    for g in packet["found"]:
+        out.extend(_explain_render_goal(g))
+        out.append("")
+    return "\n".join(out).rstrip("\n")
+
+
+def _explain_main(args) -> int:
+    if args.apply:
+        print("[recurring-starvation] --explain is read-only and cannot be "
+              "combined with --apply", file=sys.stderr)
+        return 2
+    # Predicates run live and write no cache, exactly as goal-selector.sh --probe.
+    os.environ["MIND_GOAL_SELECTOR_PROBE"] = "1"
+    packet = build_packet(args.explain, args.source, args.multiplier, args.selection)
+    if not packet["found"]:
+        read = packet["queues_read"]
+        parts = [f"{s}: {c['aspirations']} aspirations, {c['goals']} goals"
+                 + (" (READ FAILED OR EMPTY)" if not c["goals"] else "")
+                 for s, c in read.items()]
+        if "agent" not in read:
+            parts.append("agent: NOT read (no MIND_AGENT, or --source world)")
+        print(f"[recurring-starvation] {args.explain} NOT FOUND in the active queues "
+              f"read ({'; '.join(parts)}). This is NOT an all-clear: an archived or "
+              f"closed-aspiration goal is not in an active queue.", file=sys.stderr)
+        return 2
+    if args.output == "json":
+        print(json.dumps(packet, indent=2, default=str))
+    else:
+        print(render_packet(packet))
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Detect silently-starved recurring goals.")
     ap.add_argument("--multiplier", type=float, default=DEFAULT_MULTIPLIER,
@@ -1137,7 +1911,21 @@ def main() -> int:
     ap.add_argument("--max-file", type=int, default=1,
                     help="Max Unblocks to file per run (default 1).")
     ap.add_argument("--output", choices=("human", "json"), default="human")
+    ap.add_argument("--explain", metavar="GOAL_ID", default=None,
+                    help="Print the one-page triage packet for ONE goal and exit. "
+                         "Read-only; cannot be combined with --apply.")
+    ap.add_argument("--source", choices=("world", "agent"), default=None,
+                    help="With --explain: read only this queue.")
+    ap.add_argument("--selection", metavar="FILE", default=None,
+                    help="With --explain: a saved goal-selector.sh select JSON "
+                         "(select --probe is read-only), for rank and breakdown.")
     args = ap.parse_args()
+    if args.explain:
+        return _explain_main(args)
+    if args.source or args.selection:
+        print("[recurring-starvation] --source and --selection need --explain",
+              file=sys.stderr)
+        return 2
 
     try:
         starved, stats = scan(args.multiplier, parked_store=_parked_store_path())
@@ -1155,7 +1943,8 @@ def main() -> int:
             if len(filed) >= max(0, args.max_file):
                 break
             sig = _origin_signal(row["goal_id"], row["source"],
-                                 anchor=row.get("anchor"))
+                                 anchor=row.get("anchor"),
+                                 cadence=_cadence_token(row))
             # Also honour the LEGACY unqualified key during the transition, so
             # the first post-fix run does not re-file every Unblock this agent
             # already has.
@@ -1204,6 +1993,19 @@ def main() -> int:
             # filing the last one, forever (guard-3419). It is matched OPEN-only
             # — enough to keep the transition safety it was added for, while a
             # terminal pre-fix holder releases instead of silencing.
+            #  NOTE: a dedup hit on an OPEN legacy/agent-qualified
+            # key (while this episode's own cadence-qualified key is absent)
+            # means a pre-fix holder exists. Closing THAT holder by editing the
+            # cadence does not release it — the open-only match needs a terminal
+            # status — and closing it by firing moves the anchor, which mints a
+            # new episode anyway. Say so, so a reader does not mistake the
+            # suppression for "the stall is resolved".
+            if (sig not in existing
+                    and (unanchored in open_sigs or legacy in open_sigs)):
+                print(f"[recurring-starvation] NOTE {row['goal_id']}: an OPEN "
+                      f"pre-fix Unblock holder exists and suppresses this run; "
+                      f"a cadence-edit close of it will NOT release the "
+                      f"suppression (g-115-15745).", file=sys.stderr)
             if sig in existing or unanchored in open_sigs or legacy in open_sigs:
                 deduped += 1
                 continue

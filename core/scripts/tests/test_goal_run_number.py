@@ -15,9 +15,14 @@ Pins, each against a control:
      negative, a bool or a string yields None, never a guessed 1. (A bool is an
      int in Python, so `True` would otherwise read as run 2.)
   3. read_goal — matches on `id` or `goal_id`, and every read failure RAISES (the
-     CLI turns that into a stderr WARN and an empty stdout).
+     CLI turns that into a stderr WARN and an empty stdout). Goal ids are per queue,
+     so --source picks the row of its own queue and an id both queues hold is
+     refused without it.
   4. main — fail-open: a failed read prints NOTHING on stdout and exits 0; the
      number prints alone on stdout.
+  5. --print-title (item 370) — `<number>TAB<title>` from the same record read,
+     the title on one line; an unknown number still prints the title, a failed
+     read still prints nothing, and without the flag the output is unchanged.
 
 Pure stdlib + pytest; no daemon, no store, no network.
 """
@@ -134,18 +139,47 @@ def test_read_goal_failures_raise(monkeypatch, grn, kw, needle):
     assert needle in str(e.value)
 
 
+BOTH_QUEUES = [{"id": "g-1-1", "source": "world", "title": "the world goal"},
+               {"id": "g-1-1", "source": "agent", "title": "the agent goal", "recurring": True,
+                "achievedCount": 6}]
+
+
+def test_an_id_both_queues_hold_is_refused_without_a_source(monkeypatch, capsys, grn):
+    _fake_run(monkeypatch, grn, out=json.dumps(BOTH_QUEUES))
+    assert grn.main(["--goal", "g-1-1", "--at", "draw", "--print-title"]) == 0
+    cap = capsys.readouterr()
+    assert cap.out == "" and "pass --source" in cap.err     # never the other goal's title
+    assert grn.main(["--goal", "g-1-1", "--at", "close", "--source", ""]) == 0
+    assert "pass --source" in capsys.readouterr().err       # a close with no source says so too
+
+
+@pytest.mark.parametrize("source,expected", [("world", "1\tthe world goal\n"),
+                                             ("agent", "7\tthe agent goal\n")])
+def test_the_source_picks_the_row_of_its_own_queue(monkeypatch, capsys, grn, source, expected):
+    _fake_run(monkeypatch, grn, out=json.dumps(BOTH_QUEUES))
+    assert grn.main(["--goal", "g-1-1", "--at", "draw", "--print-title", "--source", source]) == 0
+    assert capsys.readouterr().out == expected
+
+
+def test_a_source_whose_queue_does_not_hold_the_goal_raises(monkeypatch, grn):
+    _fake_run(monkeypatch, grn, out=json.dumps(BOTH_QUEUES[:1]))
+    with pytest.raises(RuntimeError, match="not in the agent queue"):
+        grn.read_goal("g-1-1", "agent")
+    assert grn.read_goal("g-1-1")["title"] == "the world goal"      # control: one row, no source
+
+
 # ─── 4. main is fail-open ─────────────────────────────────────
 
 def test_main_prints_only_the_number(monkeypatch, capsys, grn):
     monkeypatch.setattr(grn, "read_goal",
-                        lambda g: {"id": g, "recurring": True, "achievedCount": 4})
+                        lambda g, _source="": {"id": g, "recurring": True, "achievedCount": 4})
     assert grn.main(["--goal", "g-1-2", "--at", "draw"]) == 0
     cap = capsys.readouterr()
     assert cap.out == "5\n" and cap.err == ""
 
 
 def test_main_failed_read_prints_nothing_and_exits_zero(monkeypatch, capsys, grn):
-    def boom(_g):
+    def boom(_g, _source=""):
         raise RuntimeError("daemon down")
     monkeypatch.setattr(grn, "read_goal", boom)
     assert grn.main(["--goal", "g-1-2", "--at", "close", "--status", "completed"]) == 0
@@ -155,10 +189,60 @@ def test_main_failed_read_prints_nothing_and_exits_zero(monkeypatch, capsys, grn
 
 
 def test_main_unknown_number_prints_nothing_and_exits_zero(monkeypatch, capsys, grn):
-    monkeypatch.setattr(grn, "read_goal", lambda g: {"id": g, "recurring": True})
+    monkeypatch.setattr(grn, "read_goal", lambda g, _source="": {"id": g, "recurring": True})
     assert grn.main(["--goal", "g-1-2", "--at", "draw"]) == 0
     cap = capsys.readouterr()
     assert cap.out == "" and "no run number" in cap.err
+
+
+# ─── 5. --print-title (item 370) ──────────────────────────────
+
+def test_print_title_prints_number_tab_title(monkeypatch, capsys, grn):
+    monkeypatch.setattr(grn, "read_goal", lambda g, _source="": {
+        "id": g, "recurring": True, "achievedCount": 4, "title": "Fix: the draw seam"})
+    assert grn.main(["--goal", "g-1-2", "--at", "draw", "--print-title"]) == 0
+    cap = capsys.readouterr()
+    assert cap.out == "5\tFix: the draw seam\n" and cap.err == ""
+
+
+def test_without_print_title_the_output_is_the_number_alone(monkeypatch, capsys, grn):
+    """Control: the close seam and every other caller see no change."""
+    monkeypatch.setattr(grn, "read_goal",
+                        lambda g, _source="": {"id": g, "title": "Fix: the draw seam"})
+    assert grn.main(["--goal", "g-1-2", "--at", "close", "--status", "completed"]) == 0
+    assert capsys.readouterr().out == "1\n"
+
+
+def test_print_title_with_an_unknown_number_still_prints_the_title(monkeypatch, capsys, grn):
+    monkeypatch.setattr(grn, "read_goal",
+                        lambda g, _source="": {"id": g, "recurring": True, "title": "Audit: x"})
+    assert grn.main(["--goal", "g-1-2", "--at", "draw", "--print-title"]) == 0
+    cap = capsys.readouterr()
+    assert cap.out == "\tAudit: x\n" and "no run number" in cap.err
+
+
+def test_print_title_failed_read_prints_nothing(monkeypatch, capsys, grn):
+    def boom(_g, _source=""):
+        raise RuntimeError("daemon down")
+    monkeypatch.setattr(grn, "read_goal", boom)
+    assert grn.main(["--goal", "g-1-2", "--at", "draw", "--print-title"]) == 0
+    cap = capsys.readouterr()
+    assert cap.out == "" and "daemon down" in cap.err
+
+
+@pytest.mark.parametrize("title,expected", [
+    ("a\tb\nc\r\nd", "a b c d"),       # a TAB would split the line, a newline end it
+    ("  spaced   out  ", "spaced out"),
+    ("bell\x07here\x7f", "bell here"),
+    (None, ""), (42, ""), ("", ""),
+])
+def test_one_line_title(grn, title, expected):
+    assert grn.one_line_title({"title": title}) == expected
+
+
+def test_one_line_title_of_a_record_without_a_title(grn):
+    assert grn.one_line_title({"id": "g-1-1"}) == ""
+    assert grn.one_line_title(None) == ""
 
 
 def test_wrapper_is_executable_and_names_the_script():

@@ -35,9 +35,9 @@ or has to be undone. In particular:
    and check for contradictions before writing.
 6. **Acting on an inbound signal** — a board post or email mid-session:
    retrieve the relevant context BEFORE routing, responding, or filing.
-7. **Applying a framework-file fix** — `core/`, `.claude/`, `core/config/`,
-   `world/conventions/`. The pre-apply consultation (TWO queries — subject
-   and mechanism) is mandatory; see `code-review-protocol.md` step 4.
+7. **Applying a framework-file fix** (`core/`, `.claude/`, `world/conventions/`),
+   **a product-repo merge or an infra op**: two pre-apply queries (subject,
+   mechanism) are mandatory; `code-review-protocol.md` step 4.
 8. **Declaring a negative conclusion** — "X doesn't exist", "Y isn't built",
    "Z can't be done". See `verify-before-assuming.md` and
    `core/config/conventions/exhaustive-search-before-negation.md`.
@@ -114,6 +114,4 @@ notification, or answering the user beyond echoing a fresh read.
 
 ## Cross-references
 
-- `core/config/conventions/retrieval-triggers.md` — canonical trigger catalog + moved evidence for points 11–13
-- `core/config/conventions/retrieval-escalation.md` — three-tier escalation
-- `core/config/conventions/tree-retrieval.md` — engine details
+Moved to `core/config/rule-cross-references.md` § `retrieve-before-deciding.md` (loaded on demand).

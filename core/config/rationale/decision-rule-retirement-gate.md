@@ -1,6 +1,6 @@
 # Rationale: Decision Rule Retirement Liveness Gate
 
-Referenced from `.claude/skills/reflect-maintain/SKILL.md` Step 2.55 and `core/scripts/decision-rules-coverage.py`. Why the retire lane opens only when the `applied` counter is measured to be live.
+Referenced from `core/config/reflect-maintain-modes/curate-memory.md` (reflect-maintain's Memory mode) Step 2.55 and `core/scripts/decision-rules-coverage.py`. Why the retire lane opens only when the `applied` counter is measured to be live.
 
 ## Why an absent stamp is not evidence of disuse
 
@@ -45,5 +45,5 @@ It does not make the counter live: more rules get stamped only when Phase 4.04's
 - guard-841 — a counter used as a retirement signal must be value-density or freshness-gated
 - rb-6174 — arming a destructive lane: refuse the match-everything predicate, fail closed
 - guard-7756 — a retired rule stays recoverable (`decision-rule-retire.sh`)
-- `.claude/skills/reflect-maintain/SKILL.md` Step 2.55 — the consumer of this gate
+- `core/config/reflect-maintain-modes/curate-memory.md` Step 2.55 — the consumer of this gate
 - `core/scripts/decision-rules-coverage.py` — the census and verdict; `decision-rules-increment.py` — the counter's only writer

@@ -159,6 +159,62 @@ def test_cwd_inside_a_stale_repo_counts_for_a_read_shaped_command(tmp_path):
     assert text and "1 behind" in text
 
 
+def test_a_web_address_or_a_network_share_is_never_a_candidate():
+    """What follows the colon of a web address begins with two slashes, and so does a network share. On Windows resolving such a
+    path waits on the network: 22 s for one host, past the whole limit this hook is given, so every command that held a web address
+    was held for that limit (g-378-18700)."""
+    cwd = os.getcwd()
+    for command in ("curl -s https://example.com/some/page | head -1",
+                    "git ls-remote https://example.com/org/repo.git | cat",
+                    "cat //fileserver/share/notes.txt",
+                    "grep -rn needle file:///opt/data/x"):
+        assert P.candidate_paths("Bash", {"command": command}, cwd) == [cwd], command
+    prompt = "Read https://example.com/docs/page and //fileserver/share/a.txt"
+    assert P.candidate_paths("Agent", {"prompt": prompt}, cwd) == []
+
+
+def test_an_ordinary_absolute_path_is_still_a_candidate():
+    command = "grep -rn needle /opt/ws/widget-service/src --include='*.py'"
+    assert P.candidate_paths("Bash", {"command": command}, None) == ["/opt/ws/widget-service/src"]
+    got = P.candidate_paths("Agent", {"prompt": "Look at /opt/ws/widget-service/README.md, then ~/notes.txt."}, None)
+    assert got[0] == "/opt/ws/widget-service/README.md" and len(got) == 2, got
+
+
+def test_a_windows_path_is_a_candidate_on_windows_and_nowhere_else(monkeypatch):
+    """On Windows a product path is written with a drive letter, or as Git Bash writes that drive (/c/). The predicate read neither,
+    so on that host the advisory spoke only for the session's own folder (g-378-18700)."""
+    want = {r"grep -rn foo C:\ws\widget-service\src": [r"C:\ws\widget-service\src"],
+            r"ls 'C:\ws\widget-service' | head -3": [r"C:\ws\widget-service"],
+            'bash -c "grep -rn foo C:/ws/widget-service"': ["C:/ws/widget-service"],
+            "git -C /c/ws/widget-service log -1": ["C:/ws/widget-service"],
+            "cat /opt/ws/a.txt c:/ws/b.txt": ["/opt/ws/a.txt", "c:/ws/b.txt"]}
+    monkeypatch.setattr(P, "_WINDOWS", True)
+    for command, paths in want.items():
+        assert P.candidate_paths("Bash", {"command": command}, None) == paths, command
+    prompt = r"Search C:\ws\widget-service and /d/ws/other, not https://example.com/c/x."
+    assert P.candidate_paths("Agent", {"prompt": prompt}, None) == [r"C:\ws\widget-service", "D:/ws/other"]
+    monkeypatch.setattr(P, "_WINDOWS", False)
+    assert P.candidate_paths("Bash", {"command": "git -C /c/ws/widget-service log -1"}, None) == ["/c/ws/widget-service"]
+    assert P.candidate_paths("Bash", {"command": r"ls 'C:\ws\widget-service' | head -3"}, None) == []
+
+
+def test_a_path_on_a_drive_that_holds_no_product_repo_is_not_resolved(monkeypatch):
+    """A drive letter can be a mapped network drive, and resolving a path on one can wait the way a network share does."""
+    asked = []
+
+    class _Prf:
+        @staticmethod
+        def _repo_for_path(path, enumerated):
+            asked.append(path)
+
+    monkeypatch.setattr(P, "_WINDOWS", True)
+    repos = ["C:/ws/widget-service"]
+    assert P.evaluate("Bash", {"command": "cat Z:/share/a.txt"}, None, enumerated=repos, prf=_Prf) is None
+    assert asked == []
+    assert P.evaluate("Bash", {"command": "cat c:/ws/widget-service/a.txt /opt/x"}, None, enumerated=repos, prf=_Prf) is None
+    assert asked == ["c:/ws/widget-service/a.txt", "/opt/x"]
+
+
 def test_ensure_agent_resolves_from_the_session_binding_when_env_is_empty(monkeypatch):
     monkeypatch.delenv("MIND_AGENT", raising=False)
 

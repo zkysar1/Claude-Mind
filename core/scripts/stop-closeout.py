@@ -42,7 +42,8 @@ on the default branch by any commit (a squash, a rebase) counts as merged. What 
 did not merge ends one of three ways: landed, the head of an open pull request, or retired
 (--retire: the tip is archived on origin under refs/retired/ and read back, the decision is
 posted to the decisions board, then the branch is deleted here and on origin). A chat stop also names the code files this session's own
-commits changed that have had no fresh-eyes review as they now stand.
+commits changed that have had no fresh-eyes review as they now stand, in one line: the review
+is optional and the stop never waits for it.
 
 It also fires the box's housekeeping pass (scratch idle past its keep period, stale processes,
 the temp purge), which gates itself and runs detached. This session's own scratch is left: a
@@ -107,6 +108,7 @@ from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
+import _iteration_commit_result  # noqa: E402  the commit-result parse, shared with session-close-flush.py
 try:
     from _paths import PROJECT_ROOT as _PR  # type: ignore
     PROJECT_ROOT = Path(_PR)
@@ -356,6 +358,12 @@ def _norm(p):
 _TS_RE = re.compile(rb'"timestamp"\s*:\s*"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)')
 _COMMIT_RE = re.compile(rb'\[(?:detached HEAD|[^\]\[\s]{1,120}) (?:\(root-commit\) )?([0-9a-f]{7,40})\]'
                         rb'|commit_sha\\*"\s*:\s*\\*"([0-9a-f]{7,40})')
+# A call that MAKES a commit: a git verb that writes one, or a script that commits. Only such a
+# call's own output names this session's commits. A log, a show, a goal record or a ledger it
+# printed names other sessions' commits too, made after this one began (research PR 998).
+_COMMIT_CALL_RE = re.compile(
+    r"\bgit(?:\s+-[cC]\s+\S+|\s+--?[\w-]+(?:=\S+)?)*\s+(?:commit|cherry-pick|revert|am|merge|pull)(?![\w-])"
+    r"|\b(?:iteration-commit|iteration-close|worker-own-merge|worker-ref-consume)\.sh\b")
 _LEAD = r"(?:(?<![\w/-])|(?<=origin/)|(?<=refs/heads/))"
 _TRAIL = r"(?![\w/-]|\.\w)"
 # Only the lines of a record that name a git verb are kept: they are all the ownership tests
@@ -404,9 +412,29 @@ def _strings(node, out):
             _strings(v, out)
 
 
+def _made_commits(raw, maker, commits):
+    """Add the commits named in the output of this record line's commit-making calls. Output of
+    any other call (a log, a show, a record it read) is not this session's word that it made
+    them."""
+    try:
+        doc = json.loads(raw)
+    except ValueError:
+        return
+    msg = doc.get("message") if isinstance(doc, dict) else None
+    parts = msg.get("content") if isinstance(msg, dict) else None
+    for part in parts if isinstance(parts, list) else []:
+        if (isinstance(part, dict) and part.get("type") == "tool_result"
+                and part.get("tool_use_id") in maker):
+            out = []
+            _strings(part.get("content"), out)
+            for m in _COMMIT_RE.finditer("\n".join(out).encode("utf-8", "replace")):
+                commits[(m.group(1) or m.group(2)).decode()] = True
+
+
 def session_evidence(sid, transcript=None, deadline=None, max_bytes=2 * 10 ** 9):
     """What this session's own record shows it did: the lines of every command and edit it sent
-    that name a git verb (inputs), the commits its record reports (commits), the session lines
+    that name a git verb (inputs), the commits its commit-making calls reported (commits; a
+    sha it only read in other output is not one), the session lines
     it wrote into commit messages (trailers), and its first moment (start).
     ok=False when the record could not be read: then nothing is called this session's own, and
     nothing is deleted on that word."""
@@ -416,7 +444,7 @@ def session_evidence(sid, transcript=None, deadline=None, max_bytes=2 * 10 ** 9)
     if not path:
         ev["note"] = "this session's record was not found on this box"
         return ev
-    chunks, commits, wrote = [], {}, []
+    chunks, commits, wrote, maker = [], {}, [], set()
     try:
         if path.stat().st_size > max_bytes:
             ev["note"] = "this session's record is too large to read"
@@ -431,8 +459,8 @@ def session_evidence(sid, transcript=None, deadline=None, max_bytes=2 * 10 ** 9)
                     if m:
                         ev["start"] = calendar.timegm(time.strptime(m.group(1).decode(),
                                                                     "%Y-%m-%dT%H:%M:%S"))
-                for m in _COMMIT_RE.finditer(raw):
-                    commits[(m.group(1) or m.group(2)).decode()] = True
+                if b'"tool_result"' in raw and maker and _COMMIT_RE.search(raw):
+                    _made_commits(raw, maker, commits)
                 if b'"tool_use"' not in raw:
                     continue
                 try:
@@ -443,8 +471,12 @@ def session_evidence(sid, transcript=None, deadline=None, max_bytes=2 * 10 ** 9)
                 parts = msg.get("content") if isinstance(msg, dict) else None
                 for part in parts if isinstance(parts, list) else []:
                     if isinstance(part, dict) and part.get("type") == "tool_use":
+                        first = len(chunks)
                         _strings(part.get("input"), chunks)
                         inp = part.get("input")
+                        if part.get("id") and any(_COMMIT_CALL_RE.search(x)
+                                                  for x in chunks[first:]):
+                            maker.add(part["id"])
                         if part.get("name") in _EDIT_TOOLS and isinstance(inp, dict):
                             wrote.append(str(inp.get("file_path") or inp.get("notebook_path")
                                              or ""))
@@ -677,20 +709,14 @@ def lane_save(repo, session_agent, sid, path, dry, budget, ev=None):
                       "--goal-id", "stop-closeout", "--title", "session close: stop close-out",
                       "--outcome", "deep", "--type", "chore", "--repo", Path(repo).as_posix(),
                       "--session-sid", sid], cwd=repo, timeout=budget.take(150), env=env)
+    res = _iteration_commit_result.parse(rc, so, se)
     out["commit_rc"] = rc                # 0 also when there was nothing to commit
-    out["commit_tail"] = (se or so).strip().splitlines()[-1:]
-    if rc == 0 and "iteration commit skipped" in (se or ""):
+    out["commit_tail"] = res["tail"]
+    if res["skipped"]:
         out["skipped"] = True            # rc 0, but no commit ran: not "nothing to commit"
-    sha = None
-    for line in reversed(so.splitlines()):
-        if '"commit_sha"' in line:
-            try:
-                doc = json.loads(line)
-                if doc.get("files_committed"):
-                    sha, out["committed"] = doc.get("commit_sha"), len(doc["files_committed"])
-            except ValueError:
-                pass
-            break
+    sha = res["sha"]
+    if sha:
+        out["committed"] = res["files"]
     out["sha"] = sha
     named = list(dict.fromkeys(_own_unpublished(repo, ev) + ([sha] if sha else [])))
     if sha and len(named) > 1:               # the stop's own commit is the newest: it goes last
@@ -1551,7 +1577,7 @@ def encode_ran(session_agent, sid, ledger=None):
         return None
 
 
-# ── a session's own code, reviewed before it walks away ──────────────────────
+# ── a session's own unreviewed code, named before it walks away ──────────────
 
 _CODE_RE = re.compile(r"(?:core/scripts/(?:[\w.-]+/)*[\w.-]+\.(?:py|sh)"
                       r"|mind_api/src/(?:[\w.-]+/)*[\w.-]+\.py"
@@ -1623,8 +1649,9 @@ def review_records(repo, budget=None):
 
 
 def lane_review(repo, ev, cfg, budget, extra=(), asked=None, asked_at="", done=()):
-    """The part of a fresh-eyes review a stop owes: the code files this session's own commits
-    changed that nobody has reviewed as they now stand. pending is what to review; asked is
+    """What a stop lists for an optional fresh-eyes review: the code files this session's own
+    commits changed that nobody has reviewed as they now stand. The stop names them in one
+    line and never waits for the review. pending is what to review; asked is
     what this run asked for, with each file's signature. A file reviewed after this stop
     first asked counts as done even when the review's fixes changed it again. asked_at is the
     newest review record's time when this stop first asked (mark): the records' own clock, so
@@ -1638,11 +1665,11 @@ def lane_review(repo, ev, cfg, budget, extra=(), asked=None, asked_at="", done=(
         from _fresh_eyes_signatures import file_sig  # type: ignore
         sigs = {f: file_sig(f, Path(repo)) for f in files}
     except Exception:  # noqa: BLE001
-        out["note"] = "review signatures unreadable, so no review was asked for"
+        out["note"] = "review signatures unreadable, so no file was listed for review"
         return out
     recs = review_records(repo, budget)
     if recs is None:
-        out["note"] = "review records unreadable, so no review was asked for"
+        out["note"] = "review records unreadable, so no file was listed for review"
         return out
     asked = asked or {}
     out["mark"] = max([str(r.get("time") or "") for r in recs] or [""])
@@ -2154,15 +2181,17 @@ def closeout(repo, agent, sid, path, dry, cfg, log=None, session_agent=None, led
     last = final or not sid or n_prior + 1 >= int(cfg["max_rounds"])
     res.update(round=n_prior + 1, max_rounds=int(cfg["max_rounds"]), todo=todo, cut=cut)
 
+    # The review is optional (owner, 2026-12-17): one line in the block, never another round.
+    if pending:
+        res["review_skipped"] = pending
+
     def settle():                        # the last round says what is still open, once
         for i in todo:
             res["needs"].append(_left_behind(i, where))
-        if pending:
-            res["review_skipped"] = pending
         if cut:
             res["notes"].append("%d item(s) were not reached; the next stop or housekeeping "
                                 "pass continues" % cut)
-    if (todo or pending or cut) and not last:
+    if (todo or cut) and not last:
         res["verdict"] = "RUN AGAIN"
     else:
         settle()
@@ -2182,7 +2211,7 @@ def closeout(repo, agent, sid, path, dry, cfg, log=None, session_agent=None, led
 
 
 def _review_files(res, files):
-    """The files a review is owed on, each one that reads differently on origin marked *."""
+    """The files no review covers, each one that reads differently on origin marked *."""
     differ = (res.get("review") or {}).get("differ") or []
     return ", ".join(f + ("*" if f in differ else "") for f in files)
 
@@ -2212,7 +2241,6 @@ def render(res):
     bar, box = "=" * 64, "#" * 64
     again = res.get("verdict") == "RUN AGAIN"
     todo = res.get("todo") or []
-    pending = (res.get("review") or {}).get("pending") or []
     lines = []
     if res["needs"]:
         lines += [box, "#  %s (%d)" % (HEADING, len(res["needs"])), box]
@@ -2264,21 +2292,10 @@ def render(res):
     if (res.get("housekeeping") or {}).get("fired"):
         tidy.append("housekeeping pass started (old scratch, stale processes)")
     lines.append("Tidied:  " + ("; ".join(tidy) if tidy else "nothing needed tidying"))
-    if again and (todo or pending):
-        lines.append("YOURS TO FINISH BEFORE THE STOP ENDS (%d)" % (len(todo) + bool(pending)))
+    if again and todo:
+        lines.append("YOURS TO FINISH BEFORE THE STOP ENDS (%d)" % len(todo))
         for k, i in enumerate(todo):
             lines.append("  %s. %s" % (chr(97 + k) if k < 26 else "#%d" % (k + 1), _describe(i)))
-        if pending:
-            k = len(todo)
-            lines += ["  %s. review: %d code file(s) this session changed have had no fresh-eyes "
-                      "pass as they now stand:" % (chr(97 + k) if k < 26 else "#%d" % (k + 1),
-                                                   len(pending)),
-                      "     " + _review_files(res, pending),
-                      "     Run the fresh-eyes-code skill on exactly these paths, fix what it "
-                      "finds, and commit."]
-            behind = _review_behind(res)
-            if behind:
-                lines.append("     " + behind)
         worker = res["path"] == "worker"
         if any(i.get("kind") == "carrier" for i in todo):
             lines.append("  This checkout reaches the reducer by your carrier ref. Run: bash "
@@ -2335,7 +2352,7 @@ def render(res):
     if res["path"] == "chat" and res.get("encode_ran") == "":
         lines.append("Encode:  no encode pass ran in this session")
     if res.get("review_skipped"):
-        lines.append("Review:  SKIPPED for %d code file(s) this session changed: %s"
+        lines.append("Review:  optional, not run for %d code file(s) this session changed: %s"
                      % (len(res["review_skipped"]), _review_files(res, res["review_skipped"])))
         behind = _review_behind(res)
         if behind:

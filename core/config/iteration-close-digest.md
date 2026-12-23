@@ -23,9 +23,9 @@ Read this once per session. Reference it at each of the three orchestrator phase
    goal's title/desc/action and evaluate each against the artifact. A failure of
    an item the goal's OWN `verification.outcomes`/`checks` declared = a real miss
    → fail Q1 (conservative gate). A failure of an item the goal's criteria did
-   NOT cover → append to `meta/missing-verification-criteria.jsonl` via
-   `bash core/scripts/missing-criteria-log.sh` (goal-template-improvement signal,
-   not a current-goal failure). Skipped when `outcome_class == routine` or
+   NOT cover is logged to `meta/missing-verification-criteria.jsonl` (a
+   goal-template signal, not a current-goal failure); `q15-record.sh` does
+   the split, gate and writes. Skipped when `outcome_class == routine` or
    `zone == tight`. Full protocol: aspirations-verify SKILL.md § Q1.5.
 
 2. **Q2 NEGATIVE CHECK** — Name the most likely failure mode. Check for it.
@@ -125,12 +125,11 @@ flags are never read.
    - **Specificity**: can I state a concrete fact/threshold/procedure? (exact values → 0.8+; vague feelings → 0.2)
    - **Actionability**: what specific action does it tell me to take? ("be careful" → 0.1; "check X before Y" → 0.8)
 
-   For investigation goals (titles starting Investigate/Research/Audit/Analyze/Diagnose):
-   `score = 0.50·coverage + 0.30·specificity + 0.20·actionability`.
-   Otherwise: `score = 0.40·coverage + 0.35·specificity + 0.25·actionability`.
-
-   If `score < 0.45`: demote via `py -3 core/scripts/overflow-queue-append.py` (APPENDS to `agents/<agent>/session/overflow-queue.yaml`, the store consolidation's Overflow Queue Management reads). DO NOT write to tree.
-   If `score >= 0.45`: write Verified Values + Key Insights to the node via Edit. The T21 PostToolUse hook auto-bumps `last_updated` on the node — no explicit `tree-update.sh --set` call required (guard-531; see encoding-protocol-digest.md §6).
+   Then `curator-gate.sh` (scores, goal title and category, node, insight) applies the
+   weights and threshold from `memory-pipeline.yaml` `curator_gate` and, on a reject,
+   APPENDS the insight through `overflow-queue-append.py` to `agents/<agent>/session/overflow-queue.yaml` (the store
+   consolidation's Overflow Queue Management reads). On a reject DO NOT write to tree.
+   On a pass: write Verified Values + Key Insights to the node via Edit. The T21 PostToolUse hook auto-bumps `last_updated` on the node — no explicit `tree-update.sh --set` call required (guard-531; see encoding-protocol-digest.md §6).
 
 4. **Decision rules (Step 8e)** — bash-enforced via
    `decision-rules-append.sh` (see `phase-bash-enforcement-digest.md` §
@@ -158,9 +157,9 @@ flags are never read.
    When you see that line in this iteration's output (or when
    `wm-read.sh fresh_eyes_dispatch_pending` returns non-null), invoke
    `/fresh-eyes-code` with the file list from the JSON. After review completes,
-   stamp the dispatch timestamp then clear the signal:
-   `printf '"%s"' "$(date +%Y-%m-%dT%H:%M:%S)" | wm-set.sh fresh_eyes_last_dispatch`
-   then `echo 'null' | wm-set.sh fresh_eyes_dispatch_pending`. The stamp is
+   stamp the dispatch timestamp then clear the signal, in one call:
+   `sentinel-dispatch-close.sh --slot fresh_eyes_dispatch_pending` (stamps
+   `fresh_eyes_last_dispatch` first, then clears). The stamp is
    load-bearing (g-115-1553): `stale-sentinel-canary.py` keys on
    `fresh_eyes_last_dispatch` ADVANCING to tell "consumer kept up" from
    "consumer bypassed" — without it the canary false-fires because this
@@ -229,22 +228,21 @@ claim wrote. Measured 2026-12-09 (g-385-03): `timeout 540` killed the close mid-
    goal suggest a better procedure?" If yes: append to `meta/meta-log.jsonl`
    via `meta-log-append.sh` with event=meta_signal.
 
-2. **Forced-encoding catch (deep outcomes)** — if state-update's curator gate
-   rejected the insight AND the sensory_buffer has items with `encoding_score >= 0.40`
-   related to this goal: force-write one to the tree node anyway. This is the
-   anti-drift safeguard the framework needs to prevent ritual-outcome sessions.
+2. **Forced-encoding catch (deep outcomes)** — on a curator-gate reject:
+   `encoding-force-pick.sh gate --goal {goal.id} --category "{goal.category}"`. `force`:
+   `top.observation` into `node.file`'s Key Insights (null `node`: `node_reason`, then
+   Step 8c). `deferred`, `none`, `error` (nothing was read): no write.
 
 3. **Unreflected hypotheses** — if iteration-close.sh reported `LLM-ACTION: N
    unreflected hypotheses`, invoke `/review-hypotheses --learn`.
 
-4. **Periodic reflection (every 5 goals)** — if `goals_completed_this_session %
-   5 == 0`: ask the 5 reflection questions (patterns / surprises / stale nodes
-   / conclusion audit / encoding frequency). Append any finding to sensory_buffer.
+4. **Cadence** — act on learning-gate's `cadence:` line, which ran the checks and the
+   curation scan: periodic reflection DUE → the 5 reflection questions (patterns /
+   surprises / stale nodes / conclusion audit / encoding frequency), findings to
+   sensory_buffer; full-cycle fire → `/review-hypotheses --learn` + `/reflect --full-cycle`.
+   Curation counts are advisory (guard-707). UNREADABLE/UNKNOWN/FAILED: check by hand.
 
-5. **Full-cycle (every 15 productive goals)** — invoke `/reflect --full-cycle`
-   + `/review-hypotheses --learn`.
-
-6. **Experience archival (deep outcomes only — Phase 4.25)** — primary
+5. **Experience archival (deep outcomes only — Phase 4.25)** — primary
    enforcement has moved to `experience-archive-goal.sh` called from
    Phase 4.25 of `aspirations-execute/SKILL.md` (see
    `phase-bash-enforcement-digest.md` § PHASE 4.25 for the full LLM
@@ -267,21 +265,6 @@ claim wrote. Measured 2026-12-09 (g-385-03): `timeout 540` killed the close mid-
    retroactively. Drift is self-correcting within one iteration — compose
    the record in-place (here) to avoid the retro-compose tax, not because
    the canary is optional.
-
-7. **Memory-utility curation scan (every 20 goals — advisory, g-115-1468 / Phase 1d)** —
-   if `goals_completed_this_session % 20 == 0`: run the retrieval-utility report
-   (the earn-the-keep KPI flip — weight "was this later retrieved AND useful?"
-   over "how much did we write?") over both stores:
-   `export MIND_AGENT=<agent>; source core/scripts/_paths.sh`, then for each of
-   `reasoning-bank` and `guardrails`:
-   `py -3 core/scripts/retrieval_utility_report.py --store "$WORLD_DIR/<store>.jsonl"`.
-   From each report take `zero_hit_high_exposure` (retrieved >=5x, never helpful —
-   noise) + `never_retrieved` (dead weight); write the counts + a capped sample
-   (first 25 ids each, per store) to the `memory_curation_candidates` WM slot
-   (overwrite via `wm-set.sh`) for `/reflect --curate-memory` to act on.
-   ADVISORY ONLY — surface, never act: NEVER auto-retire from this scan
-   (guard-707) — a low `times_helpful` is usually UNDER-ATTESTATION, not zero
-   value; retirement is a `/reflect`-gated decision with its own evidence bar.
 
 ---
 

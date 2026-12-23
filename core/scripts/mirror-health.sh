@@ -10,6 +10,12 @@
 # Usage: mirror-health.sh [--json] [--threshold N] [--max-age-min M]
 #        mirror-health.sh --queues [--heal] [--json]
 #        mirror-health.sh --agent-stores [--agent NAME]... [--json]  ()
+#        mirror-health.sh --refreezes [--min-days N] [--json]  paths that froze on
+#          >= N days (default 2), from owncloud-freeze-tally.jsonl; exit 0, or 2
+#          when the tally is unreadable
+#        mirror-health.sh --classify [--path P]... [--json]  every streak path (or
+#          each P): merge handler, class a/b/unknown, refusing_handler; exit 0,
+#          or 2 when the streaks file or coordination_merge is unreadable
 #   text (default): one line "mirror-health: <verdict> — <reason>" + wedged files
 #   --json: full verdict object {verdict, reason, wedged_count, files, age_min}
 # Exit: 0 healthy, 1 wedged (file list printed), 2 unknown (no live signal).

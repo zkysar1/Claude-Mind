@@ -31,6 +31,9 @@ import pytest
 SCRIPT_DIR = Path(__file__).resolve().parent.parent
 ROOT = SCRIPT_DIR.parent.parent
 SKILL = ROOT / ".claude" / "skills" / "relay-inbox-directives" / "SKILL.md"
+# Steps 2 to 6, Step 4 among them, load on demand from this file (moved 2026-12-18),
+# kept beside the forged SKILL.md so its domain text stays out of core/config ().
+SKILL_STEPS = SKILL.parent / "relay-inbox-per-manifest-steps.md"
 
 RETIRED_FILES = (
     "core/scripts/reply_to_close.py",
@@ -88,6 +91,7 @@ def _importers(root, skip=()):
     surfaces += list((root / "core" / "scripts").rglob("*.sh"))
     surfaces += list((root / "mind_api" / "src").rglob("*.py"))
     surfaces += list((root / ".claude" / "skills").rglob("SKILL.md"))
+    surfaces += list((root / ".claude" / "skills").rglob("relay-inbox-per-manifest-steps.md"))
     hits = []
     for path in sorted(surfaces):
         if path.name in skip:
@@ -126,6 +130,8 @@ def test_relay_skill_cannot_apply_a_reply_to_an_existing_goal():
     if not SKILL.is_file():
         pytest.skip("relay-inbox-directives is a forged domain skill; a seed plant does not ship it")
     text = SKILL.read_text(encoding="utf-8")
+    if SKILL_STEPS.is_file():
+        text += "\n" + SKILL_STEPS.read_text(encoding="utf-8")
     assert _skill_findings(text) == [], (
         "relay-inbox-directives can apply a reply to an existing goal again. "
         "The owner rejected that permanently on 2026-08-25 (guard-5063): inbound "

@@ -3,7 +3,7 @@
 # Entry sentinel for hook-fire-audit () — FIRST executable line,
 # bash-builtin only, fail-open. mtime of core/logs/hook-fires/trailing-echo-exit-gate
 # = last fire of this hook.
-{ _HF_DIR="${BASH_SOURCE[0]%/*}/../.." ; mkdir -p "$_HF_DIR/core/logs/hook-fires" 2>/dev/null && : > "$_HF_DIR/core/logs/hook-fires/trailing-echo-exit-gate" 2>/dev/null ; unset _HF_DIR ; } 2>/dev/null || true
+{ _HF_DIR="${BASH_SOURCE[0]%/*}/../.." ; [[ -n ${PYTEST_CURRENT_TEST-} ]] || { mkdir -p "$_HF_DIR/core/logs/hook-fires" 2>/dev/null && : > "$_HF_DIR/core/logs/hook-fires/trailing-echo-exit-gate" 2>/dev/null ; } ; unset _HF_DIR ; } 2>/dev/null || true
 
 # PreToolUse[Bash] ADVISORY hook — Layer B of the guard-1150 defense
 # (goal ). Warns when a BACKGROUNDED command's last statement is an

@@ -218,6 +218,14 @@ class TestNoCodeWrittenOutsideTheRowsOfATable:
         assert r["matched_markers"] == ["no_code_written"]
         assert r["marker_in_outcome_row"] is True
 
+    @pytest.mark.parametrize("sep", ["\n\n", " "], ids=["own-line", "same-line"])
+    def test_a_row_in_the_middle_of_a_line_is_a_row(self, sep):
+        """The table reads the second row either way, so its own words count either way ()."""
+        note = "The plan is recorded. OUTCOME 1: MET — 3 files." + sep + "OUTCOME 2: MET — a draft, no code written."
+        r = _eval(note)
+        assert r["matched_markers"] == ["no_code_written"]
+        assert r["marker_in_outcome_row"] is True
+
     def test_the_line_after_a_blank_line_is_outside_the_row(self):
         r = _eval("OUTCOME 1: MET — the plan is recorded.\n\nNo code was written for this unit.")
         assert r["matched_markers"] == []

@@ -55,6 +55,7 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+import body_manners
 import intake_pressure
 from gates.origin_signal import world_user_context
 # load_config parses the whole 214 KB core/config/aspirations.yaml on every add-goal:
@@ -85,7 +86,12 @@ def _degraded(cfg_path: Path, why: str) -> Dict[str, Any]:
 
 def load_config(project_root, world_dir=None) -> Dict[str, Any]:
     """The `candidate_tier` block of core/config/aspirations.yaml, or OFF. With a
-    world_dir and the pressure block on, `pressured` is the shared reading's state."""
+    world_dir and the pressure block on, `pressured` is the shared reading's state.
+
+    OFF as well in a Mind with a body (g-386-07): a candidate waits for a groom pass, and
+    there a goal its resident filed for itself was never offered (measured 2026-12-22)."""
+    if body_manners.body_present(project_root):
+        return dict(OFF)
     cfg_path = Path(project_root) / "core" / "config" / "aspirations.yaml"
     try:
         with open(cfg_path, "r", encoding="utf-8") as f:

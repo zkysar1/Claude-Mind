@@ -112,6 +112,20 @@ by retrying, and until it clears no framework fix reaches this checkout.
 At entry: the output you branched on. Do not re-run `iteration-push.sh` here, except as below.
 
 ```
+    IF core/scripts/history-purge-check.sh is missing here but
+            `git cat-file -e origin/main:core/scripts/history-purge-check.sh` succeeds:
+        # This checkout last synced before the purge scripts landed, and origin's history was
+        # rewritten since (history-purge.md). Any merge, own-merge included, joins the old line to
+        # the new one, so migrate first, from copies (history-purge.md, Limits; g-378-19402):
+        # git show origin/main:core/scripts/history-purge-check.sh, and the same for
+        # git-history-purge.sh and git-history-purge.py, into a fresh directory under
+        # agents/<agent>/temp/scratch/<SID>/; each copy's git hash-object must equal
+        # git rev-parse origin/main:<its path>. Add this checkout's core/scripts/_python_launcher.sh.
+        Bash: bash <that dir>/history-purge-check.sh --repo "$(git rev-parse --show-toplevel)" --dry-run
+        # It must say "A real run would migrate it"; then the same call without --dry-run
+        # prints "migrated", and Bash: bash core/scripts/iteration-push.sh --no-push integrates.
+        # Migrated: this escalation is done, skip the rest of this section. Anything else
+        # (nothing to migrate, or PENDING, exit 10) changed nothing: go on below.
     IF the preamble printed "phase -0.3 open merge:" (MERGE_HEAD present; start refuses it):
         # This checkout's own merge: nothing commits or pulls until it closes, so FINISH it.
         # Resolve each unmerged path (keep both sides' tests; it must still parse), git add,
@@ -122,7 +136,16 @@ At entry: the output you branched on. Do not re-run `iteration-push.sh` here, ex
             refused "(fetch first)" / "(non-fast-forward)" (the slot holds a commit this checkout lacks):
         Bash: bash core/scripts/worker-own-merge.sh start
         # rc=0 CLEAN → continue. rc=1 REFUSED: "tree-lock" = another session holds the tree, so
-        # retry on the next cycle, never git-merge by hand; any other refusal posts (below).
+        # retry on the next cycle, never git-merge by hand. "uncommitted local changes overlap" = a
+        # dirty-tree overlap, not a conflict (g-115-14936): git refuses the merge itself while an edit or
+        # an untracked file sits on a path the incoming range changes, so start needs those paths clean,
+        # and under a streak nothing else clears them (iteration-push's dirty-tree heal never runs once
+        # its merge-tree finds the conflict). It merged nothing; follow the remedy it printed, by path
+        # class, the split of shape=dirty-defer below: a shared store (agents/**, .mind-data/**) with a
+        # merge driver wired is committed pathspec-limited, in the self-heal subject it prints (the
+        # git-drift probe counts that subject as no work); a shared store with no driver wired is
+        # escalated, never committed or cleared; any other path is committed with its unit or goes to
+        # clear-leftovers. Then run start again. Any other refusal posts (below).
         # rc=2 RESOLVE → follow its output, git add, then
         # worker-own-merge.sh continue (rc=0 DONE; rc=3 fix+retry once; rc=1 resolve+retry).
         # A refused push: start counts the append-only rows, FOLDS the slot's tip into HEAD, then
@@ -154,6 +177,10 @@ At entry: the output you branched on. Do not re-run `iteration-push.sh` here, ex
     IF not resolved above, or shape=durable-crossagent-defer — on the cycle the headline printed:
         board-post.sh … escalation merge-wedge,<g-id> body=paths,behind=N,host (guard-997@ayoai-mind)
         sq-013 → spark_capture WM; reducer Unblock.
+        # WHO ANSWERS, AND BY WHEN: the reducer of your agent. Left 2 h with no reply and no Unblock
+        # naming the post, it is filed by the reducer's precheck (board-ask-age-check, Phase 0.5b.2c)
+        # as a HIGH Unblock, with a reply on your post (g-378-18896). Write `box <host>` and the
+        # blocked paths in the body: the goal carries them.
     Never git-merge or clear files by hand outside own-merge, /reconcile-fleet-fork included (it is
     for whole boxes: a hand merge here has no recorded paths and nothing in the loop finishes it).
     Do NOT stop the loop; post and sq-013 once per streak.
@@ -166,46 +193,33 @@ stop message. At entry: that JSON (Phase 0.5) or your select-walk rows (Phase 1)
 poll, unless the park step below prints `reducer-live`.
 
 ```
-# THE PARK SEQUENCE (rc=1 here; Phase 1 re-enters it on no eligible goal with its own reason and
-# tags). Post FIRST, then park, record, arm, STOP:
-#   Bash: py -3 core/scripts/body-manifest.py park --sid "$MIND_SID" --agent "$MIND_AGENT" --cause reducer-gone
-#     `parked` = first park; `already-parked` = idempotent re-park, ORIGINAL parked_at preserved.
-#     Under `parked`, this reducer-gone park prints a `park-waiter:` line: the waiter step below.
-#     `reducer-live` (exit 6) = the reducer this poll judged gone is LIVE again and NOTHING was
-#     parked: skip every step below and do what its next line says (re-run the preamble).
-#     POST ON THE FIRST PARK ONLY (`already-parked` is the tell):
-#   Bash: echo "<reason>, this Body PARKED awaiting reducer (re-poll on the park orbit)" \
-#           | bash core/scripts/board-post.sh \
-#           --channel coordination --type finding --tags reducer-stall,body-parked
-#     ON THE FIRST PARK ONLY too, give back what this session holds on the board (the
-#     world's body-standing-release slot, domain-hooks.md; g-378-18648): a parked Body
-#     re-polls hourly and cannot answer a board promise in time. Its goal claims stay.
-#   Bash: py -3 core/scripts/body-claims-release.py --agent "$MIND_AGENT" --sid "$MIND_SID" --standing-only || true
-#   Bash: python3 core/scripts/stop-reason-record.py --path worker-body-parked \
-#           --reason "<the poll's reason field>" --agent "$MIND_AGENT"
-#     NOT optional: without it the fleet sweeper emails the user this box is DEAD.
-#   Bash: py -3 core/scripts/recovery_yank.py check --agent "$MIND_AGENT"
-#     rc=0 = RECOVERY-YANK: recovery-gate.sh demoted the reducer, no user did
-#     (g-357-51 part 3). ESCALATE ONCE per yank (escalated_before=false): post
-#     the finding (tags recovery-yank,escalation), then
+# THE PARK SEQUENCE: one call parks, posts, gives back, records and checks for a yank, each
+# with its first-park-only rule in code (the script's docstring has the reasons):
+#   Bash: bash core/scripts/worker-park.sh reducer-gone --reason "<the poll's reason field>"
+#     It runs body-manifest.py park --sid "$MIND_SID" --agent "$MIND_AGENT" --cause reducer-gone;
+#     on a first park (`parked`) the board post and py -3 core/scripts/body-claims-release.py --agent "$MIND_AGENT" --sid "$MIND_SID" --standing-only
+#     (goal claims stay); then stop-reason-record.py --path worker-body-parked (NOT optional:
+#     without it the fleet sweeper emails the user this box is DEAD), then
+#     recovery_yank.py check --agent "$MIND_AGENT". Fail-open: a failed post never blocks the park.
+#   Exit 6 (`reducer-live`): the reducer is back and NOTHING was parked: post, record and arm
+#     nothing; do what its printed line says (re-run the preamble).
+#   "escalate": true = RECOVERY-YANK (recovery-gate.sh demoted the reducer, no user did;
+#     g-357-51), once per yank: post the finding (tags recovery-yank,escalation), then
 #     Notify the user about the recovery yank. (Check world/forged-skills.yaml
 #     for a skill whose triggers match "notify the user" and invoke it with a
 #     short subject and message. If no matching skill is registered, fall back
 #     to a `participants: [agent, user]` goal via aspirations-add-goal.sh. Never
-#     block on notification failure.) Then `--mark-escalated`. rc=1 (user-stop)
-#     / rc=2 (none): park quietly.
-#   Phase 0.5's FIRST park only (`parked`; never Phase 1's): Bash, run_in_background,
-#     timeout 7200000 (the 30-min default kills it), nothing appended
-#     (guard-1150@ayoai-mind), so the reducer's return wakes this Body (g-375-103):
+#     block on notification failure.) Then recovery_yank.py check --mark-escalated.
+#   "waiter_cmd" (Phase 0.5's FIRST park only): Bash, run_in_background, timeout 7200000 (the
+#     30-min default kills it), nothing appended (guard-1150@ayoai-mind), so the reducer's
+#     return wakes this Body (g-375-103):
 #     py -3 core/scripts/body-manifest.py rejoin-wait --sid "$MIND_SID" --agent "$MIND_AGENT"
 #   Tool (not Bash): ScheduleWakeup(prompt=<THE PARK PROMPT, in the skill's Phase 0.5>,
 #     delaySeconds=3600, noop=false, reason="park re-poll")
 # and NOTHING after it — that wakeup IS the auto-resume; a park turn that forgets to arm is
-# indistinguishable from a close. DO NOT STAGE THE WM. Say PARKED, not "winding down". Fail-open: a
-# failed post must never block the park. ON RE-ENTRY Phase -0 owns it: park-due, then the Phase 0.5 poll.
-# THE PARK IS CAPPED at body-manifest.PARK_MAX_HOURS (60h), whichever trigger parked it: when
-# `py -3 core/scripts/body-manifest.py park-expired --sid ... --agent ...` exits 0, stop re-parking
-# and take the GENUINE close in Phase 1.
+# indistinguishable from a close. DO NOT STAGE THE WM. Say PARKED, not "winding down". ON
+# RE-ENTRY Phase -0 owns it: park-due, then the Phase 0.5 poll. THE PARK IS CAPPED at
+# body-manifest.PARK_MAX_HOURS (60h), whichever trigger parked it (see Park awaiting supply).
 ```
 
 ## Park awaiting supply (Phase 1, no eligible goal)
@@ -222,18 +236,23 @@ At entry: your latest select-walk rows; the `--decline` rows below come from the
   fail-safe just promoted candidates your walk can see (parks otherwise waited
   hours for an 8-hourly sweep while candidates sat). anything else (healthy,
   thin_pipeline, worker_census_error, intake_pressure) -> continue below.
-    Bash: py -3 core/scripts/body-manifest.py park-expired --sid "$MIND_SID" --agent "$MIND_AGENT"
-  rc=0 (parked past the cap) -> GENUINE close. Record it, write the body-closing
-  sentinel so the stop-hook (Phase-2B producer) marks this Body
-  closed-pending-merge for the reducer to merge at generalize-down, then STOP on
-  a Bash echo:
-    Bash: python3 core/scripts/stop-reason-record.py --path worker-park-expired \
-            --reason "parked <N>h (no reducer / no supply); cap reached" --agent "$MIND_AGENT"
-    Bash: touch "agents/$MIND_AGENT/sessions/$MIND_SID/body-closing"
-  rc=1 (not parked, or parked under the cap) -> run THE PARK SEQUENCE of Phase
-  0.5, its park call as `park --supply-gap` plus `--decline <goal-id>=<why>`
-  for each row of your latest view, released ones too. EXIT 5 = REFUSED, nothing
-  parked: stderr names every open row — claim one, or decline it with a reason.
+  THE SUPPLY PULL (g-353-13772, owner 2026-12-18): when no ready candidate names a
+  need (HIGH, waited on, closing tail), it promotes ONE anyway, citing this Body's
+  own park post (`NECESSITY supply cites <msg-id>`): the post the park recorded
+  beside the census (below), at most 6 h old, spent on that one pull. Never while
+  intake is pressured. `supply_pull` names the post, or why nothing was pulled, so
+  a first park pulls at its re-poll, once its post exists.
+    Bash: bash core/scripts/worker-park.sh supply-gap --reason "<the walk's census line>" \
+            --decline <goal-id>=<why> ...
+  It first asks body-manifest.py park-expired: parked past the cap → the GENUINE close (it
+  records --path worker-park-expired and runs
+  touch "agents/$MIND_AGENT/sessions/$MIND_SID/body-closing", so the stop hook marks
+  this Body closed-pending-merge for the reducer to merge at generalize-down; exit 3):
+  then STOP on a Bash echo. Otherwise it runs THE PARK SEQUENCE as `park --supply-gap`,
+  with one decline for each row of your latest view, released ones too. EXIT 5 = REFUSED,
+  nothing parked: it prints every open row — claim one, or decline it with a reason.
+  A LIMIT SOMEONE POSTED (a login end, a freeze) as the reason: name the post's id in the
+  decline, and right before you park read the board for a later post that lifts it.
   THE DEPTH THE GATE ENFORCES (g-115-16537): the census must come from a walk of
   at least `--top 40`, or one that came back short, with every row claimed or
   declined. For a lane-pinned agent it also covers every row the pin judges
@@ -241,10 +260,13 @@ At entry: your latest select-walk rows; the `--decline` rows below come from the
   the park is refused while one is neither claimed nor declined.
   THE PARK WRITES ITS OWN POST (g-353-13735): on `parked` it posts the reason, the
   census line and a count per decline reason (tags `supply-gap,body-parked`) and
-  prints `park-post: <msg-id>`, so SKIP THE SEQUENCE'S POST STEP here. On
-  `park-post: FAILED (...)` post the line it prints after that, once, by hand;
+  prints `park-post: <msg-id>`, so SKIP THE SEQUENCE'S POST STEP here (the script does).
+  One reason over 10 or more rows opens the post as a limit, not as a shortage of goals.
+  On `park-post: FAILED (...)` post the line it prints after that, once, by hand;
   `already-parked` posts nothing. Candidate grooming cites that post to promote
-  rows for this Body. Then the same 3600s wakeup as the LAST call.
+  rows for this Body, and the park records its id in `park-post.json` beside the
+  census for the supply pull above (a failed post clears the record). Escalate a
+  yank as above. Then the same 3600s wakeup as the LAST call.
 ```
 
 ## Claim lost mid-unit (Phase 3.4 rc 0)

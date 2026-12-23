@@ -410,6 +410,25 @@ UNFLAGGED_RELAY_WARNING = (
 )
 
 
+#  - byte-identical mirror of wm.py UNFLAGGED_HYP_CAPTURE_WARNING.
+# THIS copy is the LIVE one: append_slot returns it as the response `warning`,
+# which wm-append.sh prints. Plain ASCII with no double quote, backslash or
+# newline on purpose: the wrapper pulls it out of the one-line JSON response with
+# a greedy sed, so a quote inside it would cut the line the operator reads.
+# Same delivery predicate as UNFLAGGED_RELAY_WARNING (guard-6181): the carrier
+# mirrors load_bearing entries only, so an unflagged hyp_capture entry is
+# hypothesis evidence the reducer never receives before close.
+UNFLAGGED_HYP_CAPTURE_WARNING = (
+    "this hyp_capture entry is UNFLAGGED, so it stays in the working memory of "
+    "this Body until the Body closes: only entries with load_bearing set to true "
+    "are mirrored to the carrier the reducer reads before then (guard-6181). "
+    "This entry is hypothesis evidence the reducer needs to run its "
+    "review-hypotheses protocol, and an unflagged copy may never reach it. If "
+    "the reducer needs this evidence sooner, append it again with load_bearing "
+    "set to true; if delivery at close is soon enough, ignore this line."
+)
+
+
 def archive_evicted_capture_local(archive_file, slot_name, removed, reason):
     """Append ONE evicted capture entry to a LOCAL archive file. True iff it landed.
 
@@ -847,8 +866,30 @@ _SPARK_CAPTURE_META_KEYS = frozenset({
     # INTO `observation` as content, and the goal_id-or-goal drain matcher
     # could never subtract the entry.
     "source_goal",
+    # : the flag stamped beside the sentinel goal_id on a key-less
+    # entry. Enumerated so the promotion loop never treats it as content and the
+    # key-set pin (test_live_producer_keys_are_enumerated) sees it as metadata.
+    "unattributed",
+    # : premise_carry — the goal-id of the origin whose defer premise
+    # this spark entry carries. Enumerated so the promotion loop never treats it
+    # as content and the key-set pin sees it as metadata. In lock-step with the
+    # CLI twin (guard-742).
+    "premise_carry",
 })
 _SPARK_CAPTURE_MIN_CONTENT = 40
+
+# : the sentinel goal id stamped on a spark_capture entry that carries
+# NO routing key. The bounded drain subtracts by goal id inside the write lock
+# (guard-3881), so a key-less entry belongs to no batch forever: measured live
+# 2026-12-21 (alpha) — 6 entries, none subtractable, aged to 206 h, and
+# load_bearing entries are eviction-exempt so the cap cannot remove them either.
+# The producer side stamps them instead: the sentinel is an ORDINARY goal id, so
+# the replay batch selects it, the drain subtracts it, and the in-lock predicate
+# needs no change. It is a constant, never a guess: no g-token is ever inferred
+# from prose (the measured residue holds 2 entries with no token, 1 with three
+# distinct tokens — only a stamp reaches all of them). `unattributed: true`
+# records that the entry was never really attributed, so provenance survives.
+UNATTRIBUTED_GOAL_ID = "UNATTRIBUTED"
 
 
 def _normalize_spark_capture_entry(item):
@@ -879,6 +920,14 @@ def _normalize_spark_capture_entry(item):
             and isinstance(_goal, str) and _goal.strip()):
         item["goal_id"] = _goal.strip()
         item["goal_id_normalized_from"] = _goal_src
+    # : still no routing key after the aliases — stamp the sentinel so
+    # the entry belongs to a drainable batch. Runs AFTER aliasing so it never
+    # shadows a real `goal`/`source_goal` value, and BEFORE the observation
+    # early-return so a key-less entry is stamped whether or not it has content.
+    if (not str(item.get("goal_id") or "").strip()
+            and not str(item.get("goal") or "").strip()):
+        item["goal_id"] = UNATTRIBUTED_GOAL_ID
+        item["unattributed"] = True
     if str(item.get("observation") or "").strip():
         return None
     best_key, best_val = None, ""
@@ -1320,6 +1369,16 @@ def append_slot(ctx) -> "Response":  # type: ignore[name-defined]
                 f"silently counts as true. If that text is an observation, put it "
                 f"in `observation` (or another content key) and set "
                 f"`load_bearing` to true or false.")
+
+    # : one string confidence in the micro slot made every later batch-micro raise before
+    # any write, so a micro takes a JSON number or none. TWIN of core/scripts/wm.py cmd_append.
+    if root_slot_for_validation == "micro_hypotheses" and isinstance(item, dict):
+        _conf = item.get("confidence")
+        if _conf is not None and (isinstance(_conf, bool) or not isinstance(_conf, (int, float))):
+            return Response.error(
+                400, "validation_failed",
+                f"micro_hypotheses `confidence` must be a JSON number or be omitted; got "
+                f"{type(_conf).__name__} {str(_conf)[:40]!r}. Append the number (0.85, not \"0.85\").")
 
     if root_slot_for_validation == "knowledge_debt" and isinstance(item, dict):
         try:
@@ -1817,6 +1876,18 @@ def append_slot(ctx) -> "Response":  # type: ignore[name-defined]
         _warn_sid = (ctx.headers.get("x-mind-sid") or "").strip()
         if _warn_sid and _wm_path(ctx) == ctx.paths.body_wm_path(_warn_sid):
             out["warning"] = UNFLAGGED_RELAY_WARNING
+    # : an UNFLAGGED hyp_capture entry on a Body WM is hypothesis
+    # evidence the reducer never receives before close: the carrier mirrors
+    # load_bearing entries only. MEASURED 2026-11-25: the carrier of the Body
+    # that worked  held 100 records and ONE hyp_capture while six
+    # were written. The response to the write that caused it is the last moment
+    # the writer can still flag the entry. `warning` stays the LAST key of `out`
+    # below: the wrapper's greedy sed reads to the final quote on the line.
+    if (root_slot_for_validation == "hyp_capture" and isinstance(item, dict)
+            and not item.get("load_bearing")):
+        _warn_sid = (ctx.headers.get("x-mind-sid") or "").strip()
+        if _warn_sid and _wm_path(ctx) == ctx.paths.body_wm_path(_warn_sid):
+            out["warning"] = UNFLAGGED_HYP_CAPTURE_WARNING
     return Response.json(out)
 
 
@@ -1973,11 +2044,36 @@ def drain_goals(ctx) -> "Response":  # type: ignore[name-defined]
             # NOT assume the WRITE widens with it. Entries keyed `goal` are
             # subtractable from here on, while new records should still be
             # written with `goal_id`.
+            # Replay-facing exclusion (): a goal the world declares
+            # replay-excluded (`$WORLD_PATH/conventions/replay-excluded-goal-ids.json`)
+            # is NEVER subtracted, even when this batch names its id — its
+            # entries belong to the lane that owns the seal. Fail-open: no
+            # declaration (or an unreadable one) drains everything the batch
+            # names, exactly the pre- behavior. The matcher is the
+            # shared one from _replay_exclusion.py so the read filter and the
+            # drain classify an entry identically.
+            from ._replay_exclusion import excluded_goal_ids, entry_goal_id
+            excluded = excluded_goal_ids(ctx.paths.world)
             def _entry_goal(e):
-                return e.get("goal_id") or e.get("goal")
+                return entry_goal_id(e)
             keep = [e for e in current
-                    if not (isinstance(e, dict) and _entry_goal(e) in ids)]
+                    if not (isinstance(e, dict) and _entry_goal(e) in ids
+                            and _entry_goal(e) not in excluded)]
             removed = len(current) - len(keep)
+            if excluded and removed:
+                n_excluded = sum(1 for e in keep
+                                 if _entry_goal(e) in excluded)
+                if n_excluded:
+                    # A count only — never the ids, never the entries. The
+                    # verdict is read by the replay batch, which must not see
+                    # what the seal hides.
+                    parent[key] = keep
+                    _update_modified(data, slot)
+                    _write_wm(_wm_path(ctx), data)
+                    return Response.json({"ok": True, "slot": slot,
+                                          "removed": removed,
+                                          "kept": len(keep),
+                                          "excluded_kept": n_excluded})
             if not removed:
                 return Response.json({"ok": True, "slot": slot,
                                       "removed": 0, "kept": len(keep)})

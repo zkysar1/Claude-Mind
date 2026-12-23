@@ -9,8 +9,9 @@ the manifest static list no longer travels into the domain-free seed.
 
 These tests pin four invariants:
   1. A forged skill is excluded even when NOT in the static exclude_children.
-  2. Registry unlocatable -> _dest_forged_skill_names returns None -> the union
-     is a no-op and ONLY the static list applies (fail-safe floor).
+  2. Registry unlocatable (no world/, no local-paths.conf, MIND_WORLD unset)
+     -> the resolver returns None -> the union is a no-op and ONLY the static
+     list applies (fail-safe floor).
   3. UNION, not replace: static non-forged entries (worktrees) AND derived
      forged names are both excluded.
   4. Scoped to .claude/skills/ only: a same-named dir under another entry
@@ -97,11 +98,12 @@ def test_forged_skill_autoexcluded_when_absent_from_static_list(tmp_path):
 # ─────────────────────────────────────────────────────────────────────────────
 # 2. Fail-safe floor: registry unlocatable -> only the static list applies
 # ─────────────────────────────────────────────────────────────────────────────
-def test_registry_absent_falls_back_to_static_floor(tmp_path):
+def test_registry_absent_falls_back_to_static_floor(tmp_path, monkeypatch):
     for s in ("notify-user", "probe-governed-store", "aspirations"):
         _mk_skill(tmp_path, s)
-    # NO world/forged-skills.yaml and no agents/*/local-paths.conf ->
-    # _dest_forged_skill_names returns None -> union is a no-op.
+    # NO world/forged-skills.yaml, no agents/*/local-paths.conf and no
+    # MIND_WORLD -> the resolver returns None -> union is a no-op.
+    monkeypatch.delenv("MIND_WORLD", raising=False)
     entry = _skills_entry(["notify-user"])  # static list carries one forged skill
 
     results = walk_include_entry(entry, tmp_path)
@@ -177,3 +179,26 @@ def test_resolver_exception_falls_back_to_static_floor(tmp_path, monkeypatch):
     present = _top_skill_dirs(results)
     assert "notify-user" not in present, "static floor must apply despite resolver crash"
     assert "aspirations" in present, "seed-create must not crash when the resolver raises"
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 6. A source with no world/ and no local-paths.conf (a git worktree, a fresh
+#    clone) still finds the registry through MIND_WORLD, the first rung of
+#    _paths.sh's world resolution
+# ─────────────────────────────────────────────────────────────────────────────
+def test_registry_found_through_ayoai_world_when_source_has_none(tmp_path, monkeypatch):
+    src = tmp_path / "src"
+    for s in ("notify-user", "probe-governed-store", "aspirations"):
+        _mk_skill(src, s)
+    # The registry lives OUTSIDE the source root, as the world does for a
+    # worktree or a fresh clone; only MIND_WORLD names it.
+    _mk_registry(tmp_path / "elsewhere", ["notify-user", "probe-governed-store"])
+    monkeypatch.setenv("MIND_WORLD", str(tmp_path / "elsewhere" / "world"))
+
+    present = _top_skill_dirs(walk_include_entry(_skills_entry([]), src))
+
+    assert "aspirations" in present, "base skill must be INCLUDED in the seed"
+    assert "notify-user" not in present, "the MIND_WORLD registry must be read"
+    assert "probe-governed-store" not in present, (
+        "a source with no world/ and no local-paths.conf must still exclude the "
+        "forged skills of the registry MIND_WORLD names")

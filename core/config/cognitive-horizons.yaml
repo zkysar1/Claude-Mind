@@ -7,6 +7,8 @@
 # Reader: core/scripts/precheck-eval.py cmd_hypothesis_health (fail-loud, no
 # hardcoded fallback per guard-424 + precheck-eval constraint #4). Any new
 # consumer of a horizon window MUST read it here, not re-hardcode the literal.
+# Second reader: core/scripts/hypothesis-form.py (a new hypothesis goal's default
+# resolves_no_earlier_than = formed_date + re_probe_window_hours).
 #
 # FRAMEWORK SCOPE: Mind cognition only. NOT the deployed-agent/environment runtime.
 

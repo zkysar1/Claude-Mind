@@ -5,8 +5,19 @@ heuristics in goal-selection-strategy.yaml / aspiration-generation-strategy.yaml
 against goal keywords, optionally bumps times_applied, and emits a gate-firing
 telemetry record.
 
-  POST /v1/meta/strategy-apply/match    {goal_category?,goal_keywords?,phase?,increment?}
+  POST /v1/meta/strategy-apply/match    {goal_category?,goal_keywords?,goal_id?,source?,phase?,increment?}
+                                        or {all: true, phase?}
   POST /v1/meta/strategy-apply/migrate
+
+TOKENS: the tokenizer, the stopword list and the goal-record tokenization come
+from core/scripts/_strategy_tokens.py, the one copy the CLI imports too.
+`goal_id` (+ `source`, world|agent, default world) reads that goal from the
+queue and tokenizes its title, description head and category; an unknown goal
+is a 404 (the wrapper exits 1) and the caller falls back to `goal_keywords`.
+phase=selection also returns goal-selection-strategy.yaml `custom_criteria`.
+`all: true` returns every heuristic of the phase with its whole text, matched against
+nothing; it is a read (no counter, no file write, no gate record) and takes only
+`phase` beside it.
 
 FAITHFUL QUIRKS:
   - match output is ALWAYS json.dumps(obj, indent=2) — there is NO --json flag
@@ -25,7 +36,8 @@ FAITHFUL QUIRKS:
   - bad --phase -> argparse exit 2 in CLI -> 400 here.
 
 BYTE-COMPATIBILITY:
-  - match stdout: json.dumps({"matched","count","keyword_tokens"}, indent=2)+"\n"
+  - match stdout: json.dumps({"matched","count","keyword_tokens"[,"custom_criteria"]},
+    indent=2)+"\n"
     (timestamp-free). migrate stdout: json.dumps({"migrated":n})+"\n".
   - written strategy YAML: CSafeDumper, no timestamps in heuristic data ->
     direct byte-compat.
@@ -35,7 +47,6 @@ BYTE-COMPATIBILITY:
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -52,6 +63,7 @@ from ..agent_paths import assert_not_cruft
 import _gate_log  # noqa: E402 — module-level log(); daemon passes meta_dir explicitly
 from _fileops import _atomic_write_with_fallback, _validate_no_surrogates  # noqa: E402
 from coordination_merge import merge_handler_for  # noqa: E402 — write-class classifier (guard-1733)
+import _strategy_tokens  # noqa: E402 — tokenizer + stopwords shared with the CLI twin
 
 
 # (filename, heuristics_field, phase_name) — keep in sync with CLI STRATEGY_FILES.
@@ -201,15 +213,20 @@ def _apply_to_strategy_file(ctx, file_tuple, mutate):
     return file_locks.locked_rmw(path, _cycle)
 
 
-def _tokenize(text):
-    return re.findall(r"[a-z][a-z0-9-]{2,}", (text or "").lower())
+def _read_goal(ctx, goal_id, source):
+    """The goal record from the source's live aspirations.jsonl, or None.
 
-
-def _keyword_match(heuristic, keyword_tokens):
-    if not keyword_tokens:
-        return False
-    desc_tokens = set(_tokenize(heuristic.get("description", "")))
-    return any(kw in desc_tokens for kw in keyword_tokens)
+    Same live path as the aspirations read endpoint (`_resolve_paths`), so the
+    JSONL cache entry is shared rather than desynced (that module's INVARIANT).
+    """
+    from ..endpoints.aspirations import _resolve_paths
+    from ..jsonl_cache import cache
+    live_path = _resolve_paths(ctx, source)[0]
+    jc = cache()
+    rows = jc.find_child(live_path, "goals", goal_id)
+    if rows is None:
+        rows = jc.get(live_path)
+    return _strategy_tokens.find_goal(rows, goal_id)
 
 
 def _run_match(ctx, phase_filter, keyword_tokens, increment):
@@ -225,7 +242,7 @@ def _run_match(ctx, phase_filter, keyword_tokens, increment):
             dirty = False
             local = []
             for h in heuristics:
-                if not _keyword_match(h, keyword_tokens):
+                if not _strategy_tokens.keyword_match(h, keyword_tokens):
                     continue
                 if "times_applied" not in h:
                     h["times_applied"] = 0
@@ -248,6 +265,14 @@ def _run_match(ctx, phase_filter, keyword_tokens, increment):
         if result:
             matched.extend(result)
     return matched
+
+
+def _run_all(ctx, phase_filter):
+    """Every heuristic of the phase, whole; reads only."""
+    return [_strategy_tokens.heuristic_row(h, name, phase)
+            for name, field, phase in STRATEGY_FILES
+            if phase_filter in ("any", phase)
+            for h in _load(ctx, (name, field, phase))[2]]
 
 
 def _run_migrate(ctx):
@@ -290,13 +315,35 @@ def match(ctx) -> "Response":  # type: ignore[name-defined]
                               "phase must be one of {}".format(list(_VALID_PHASES)))
     increment = bool(body.get("increment"))
 
-    kw_raw = [k.strip() for k in str(goal_keywords).split(",") if k.strip()]
-    if goal_category:
-        kw_raw.append(goal_category)
-    keyword_tokens: List[str] = []
-    for kw in kw_raw:
-        keyword_tokens.extend(_tokenize(kw))
-    keyword_tokens = list(dict.fromkeys(keyword_tokens))  # dedupe, preserve order
+    if body.get("all"):
+        if goal_category or goal_keywords or body.get("goal_id") or increment:
+            return Response.error(400, "invalid_param",
+                                  "all takes only phase: it matches nothing and counts nothing")
+        rows = _run_all(ctx, phase)
+        out = {"matched": rows, "count": len(rows), "keyword_tokens": []}
+        if phase == "selection":
+            out["custom_criteria"] = _strategy_tokens.custom_criteria(
+                _load(ctx, STRATEGY_FILES[0])[1])
+        return Response.text(json.dumps(out, indent=2) + "\n",
+                             content_type="application/json")
+
+    goal = None
+    goal_id = body.get("goal_id") or ""
+    if goal_id:
+        source = body.get("source") or "world"
+        if not isinstance(goal_id, str) or source not in ("world", "agent"):
+            return Response.error(400, "invalid_param",
+                                  "goal_id must be a string and source world or agent")
+        # Mirrors aspirations.read: source=agent needs an EXPLICIT agent header.
+        if source == "agent" and not _agent_name_or_none(ctx):
+            return Response.error(400, "agent_unset",
+                                  "X-Mind-Agent header required for source=agent")
+        goal = _read_goal(ctx, goal_id, source)
+        if goal is None:
+            return Response.error(404, "goal_not_found",
+                                  f"goal {goal_id} not found in {source} aspirations")
+    keyword_tokens: List[str] = _strategy_tokens.match_tokens(
+        goal_keywords, goal_category, goal)
 
     matched = _run_match(ctx, phase, keyword_tokens, increment)
 
@@ -309,15 +356,18 @@ def match(ctx) -> "Response":  # type: ignore[name-defined]
         trigger_matched=(matched[0].get("id") if matched else None),
         payload=",".join(keyword_tokens)[:200],
         extra={"match_count": len(matched), "phase": phase,
-               "category": goal_category or None},
+               "category": goal_category or (goal or {}).get("category") or None},
         meta_dir=ctx.paths.meta,
         agent_name=_agent_name_or_none(ctx),
     )
 
-    return Response.text(
-        json.dumps({"matched": matched, "count": len(matched),
-                    "keyword_tokens": keyword_tokens}, indent=2) + "\n",
-        content_type="application/json")
+    out = {"matched": matched, "count": len(matched), "keyword_tokens": keyword_tokens}
+    if phase == "selection":
+        # aspirations-select Phase 2.05 applies these too: one call, no whole-file read.
+        out["custom_criteria"] = _strategy_tokens.custom_criteria(
+            _load(ctx, STRATEGY_FILES[0])[1])
+    return Response.text(json.dumps(out, indent=2) + "\n",
+                         content_type="application/json")
 
 
 # ---------------------------------------------------------------------------

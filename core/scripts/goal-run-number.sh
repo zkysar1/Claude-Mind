@@ -4,7 +4,11 @@
 # to a world's hook as MIND_GOAL_RUN. Fail-open: any failure prints a WARN on
 # stderr and nothing on stdout, exit 0. See goal-run-number.py for the rule.
 #
+# --print-title prints "<number><TAB><title>" from the same record read (item 370);
+# the number may be empty there, and a failed read still prints nothing.
+#
 # Usage: goal-run-number.sh --goal <id> --at draw|close [--status completed|blocked]
+#                           [--print-title]
 set -euo pipefail
 source "$(cd "$(dirname "$0")" && pwd)/_paths.sh"
 # Hand python a native path (). iteration-close.sh sources

@@ -16,6 +16,11 @@ CLI:
                         --signal-source <sq-XXX | rb-XXX | guard-XXX | goal-XXX | ...> \\
                         --signal-evidence '[{"type":"...","id":"..."}, ...]'
 
+  evolution-complete.py --latest-stub agent_self|program [--max-age-min 120] ...
+    finds the stub instead: the one awaiting_completion row of $MIND_AGENT in
+    that stream at most --max-age-min old. None, or more than one: exit 4 and
+    list them (never a guess); pass --revision-id then.
+
 Optional flags:
   --dry-run   Validate inputs without writing
   --json-out  Print the finalized entry to stdout as JSON
@@ -37,6 +42,7 @@ import argparse
 import json
 import os
 import sys
+from datetime import datetime
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -90,6 +96,44 @@ def find_stub(world_dir, revision_id):
             if entry.get("revision_id") == revision_id:
                 return path, idx, entry
     return None, None, None
+
+
+# --latest-stub streams: the two that carry the guard-380 notify-after promise.
+_LATEST_STUB_STREAMS = {
+    "agent_self": "self-evolution.jsonl",
+    "program": "program-evolution.jsonl",
+}
+
+
+def pending_stubs(world_dir, file_kind, agent, max_age_min, now=None):
+    """This agent's awaiting_completion rows in file_kind's stream.
+
+    Returns (fresh, older): rows at most max_age_min old, newest first, and
+    the rest. A row whose `ts` does not parse counts as older, as in
+    evolution-stub-pending-check.sh: a stub that cannot be aged is not one to
+    pick. A partner's rows are never returned.
+    """
+    now = now or datetime.now()  # stub ts is naive local time (evolution-record.py)
+    path = Path(world_dir) / _LATEST_STUB_STREAMS[file_kind]
+    fresh, older = [], []
+    if not path.exists():
+        return fresh, older
+    with open(path, "r", encoding="utf-8", errors="replace") as f:
+        for line in f:
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if (not isinstance(row, dict) or row.get("agent") != agent
+                    or row.get("status") != "awaiting_completion"):
+                continue
+            try:
+                age = (now - datetime.fromisoformat(str(row.get("ts")))).total_seconds() / 60.0
+            except (ValueError, TypeError):
+                age = None
+            (fresh if age is not None and age <= max_age_min else older).append(row)
+    fresh.sort(key=lambda r: str(r.get("ts")), reverse=True)
+    return fresh, older
 
 
 def validate(entry, reasoning, signal_source, signal_evidence):
@@ -466,12 +510,14 @@ def _email_user(entry, event):
 
 
 def _propose_program_change(entry, reasoning):
-    """Phase 6.3 (D2): drive the cross-agent ack flow for a program edit.
+    """Phase 6.3 (D2): the hook for the cross-agent ack flow, which was never built.
 
-    Returns the JSON dict from program-change-propose.py on success
-    (keys: partners, proposal_path, board_post_id, ack_goal_ids,
-    single_agent_world), or None on subprocess failure. Never raises —
-    proposal-flow failure must not block finalization (caller falls back).
+    program-change-propose.py does not exist, so today this returns None at the
+    existence check below and the caller finalizes at once. If that file is ever
+    added, this returns its JSON dict (keys: partners, proposal_path,
+    board_post_id, ack_goal_ids, single_agent_world), or None on subprocess
+    failure. Never raises — proposal-flow failure must not block finalization
+    (caller falls back).
     """
     import subprocess
     revision_id = entry.get("revision_id") or ""
@@ -622,7 +668,12 @@ def main():
     parser = argparse.ArgumentParser(
         description="Complete an awaiting_completion evolution stub entry (Phase b of D1)"
     )
-    parser.add_argument("--revision-id", required=True, help="The stub revision_id to complete")
+    which = parser.add_mutually_exclusive_group(required=True)
+    which.add_argument("--revision-id", help="The stub revision_id to complete")
+    which.add_argument("--latest-stub", choices=sorted(_LATEST_STUB_STREAMS),
+                       help="Find the stub: this agent's one pending row in that stream (exit 4 on none or several)")
+    parser.add_argument("--max-age-min", type=float, default=120.0,
+                        help="--latest-stub window in minutes (default 120)")
     parser.add_argument("--reasoning", default="", help="Why this specific change (≥80 chars for material)")
     parser.add_argument("--signal-source", default="", help="Origin signal: sq-XXX | rb-XXX | guard-XXX | g-XXX-XX | user-directive | fresh-eyes-* | felt-sense | encode-session")
     parser.add_argument("--signal-evidence", default="[]", help='JSON array: \'[{"type":"...","id":"..."}]\'')
@@ -634,6 +685,22 @@ def main():
     if not world_dir:
         print("ERROR: cannot resolve WORLD_DIR (is MIND_AGENT set with valid local-paths.conf?)", file=sys.stderr)
         return 2
+
+    if args.latest_stub:
+        agent = os.environ.get("MIND_AGENT", "").strip()
+        if not agent:
+            print("ERROR: --latest-stub needs MIND_AGENT (whose stub?)", file=sys.stderr)
+            return 2
+        fresh, older = pending_stubs(world_dir, args.latest_stub, agent, args.max_age_min)
+        if len(fresh) != 1:
+            print(f"ERROR: {len(fresh)} awaiting_completion {args.latest_stub} stubs of {agent} "
+                  f"in the last {args.max_age_min:g} min; need exactly 1. Pass --revision-id.",
+                  file=sys.stderr)
+            for row in fresh or older[-5:]:
+                print(f"  {row.get('revision_id')}  ts={row.get('ts')}  "
+                      f"{row.get('change_class')}  {row.get('section_changed')}", file=sys.stderr)
+            return 4
+        args.revision_id = fresh[0]["revision_id"]
 
     stream_path, line_idx, entry = find_stub(world_dir, args.revision_id)
     if not entry:
@@ -695,11 +762,13 @@ def main():
     new_entry["signal_evidence"] = evidence
     new_entry["status"] = "final"
 
-    # Phase 6.3 wiring (D2): program edits route to the cross-agent ack flow
-    # instead of immediate finalize. The agent's edit is already on disk; the
-    # ack flow tracks consensus and rolls back via existing infra if any partner
-    # rejects. Single-agent worlds (no active partners) fall back to immediate
-    # finalize per §8.7 Q-D2 edge case.
+    # Phase 6.3 wiring (D2), DESIGNED AND NEVER BUILT: a material program edit was
+    # meant to route to a cross-agent ack flow instead of finalizing at once.
+    # Today _propose_program_change returns None (its producer script does not
+    # exist), so the status stays `final` and the board post below gives partners
+    # after-the-fact review. The two other branches run only if the producer is
+    # ever added: a single-agent world (no active partners) finalizes at once per
+    # §8.7 Q-D2, and a multi-agent world is marked awaiting_acks. ()
     change_class = entry.get("change_class", "")
     program_ack_initiated = False
     if (entry.get("file_kind") == "program" and change_class == "material"
@@ -734,9 +803,10 @@ def main():
     # Phase 4 wiring (D4): register backpressure monitor for material edits.
     # Cosmetic, bootstrap, and material-rename without diff content are skipped —
     # the rationale per §14.10 is that monitors track regression of behavior, and
-    # behavior only changes on a material body diff. Program edits in the
-    # awaiting_acks state don't register a monitor yet — the monitor activates
-    # on transition to final (handled by program-ack-sweep when quorum is met).
+    # behavior only changes on a material body diff. A program edit marked
+    # awaiting_acks would not register a monitor here: in the unbuilt ack design
+    # the monitor starts on the move to final, in a program-ack-sweep script that
+    # was never written. No entry reaches that state today.
     if change_class == "material" and not args.dry_run and not program_ack_initiated:
         new_entry["verification_monitor_id"] = _register_monitor(new_entry)
 

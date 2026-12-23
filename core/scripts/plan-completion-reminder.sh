@@ -11,7 +11,7 @@
 # verdict — never end on "plan finished". A plan TOOL's results are not this
 # hook's business (branch retired 2026-09-21: the harness owns the moment its
 # own plan completes). The why, with the measurements: the .py docstring.
-# Rule: .claude/rules/plan-completion-verdict.md
+# The always-loaded rule this hook boosted was retired 2026-12-19 (); the hook is the mechanism.
 #
 # SAFETY: fail open on ANY error. Never exits non-zero. Never emits malformed
 # JSON. Empty stdout + exit 0 = "no additional context injected" per Claude

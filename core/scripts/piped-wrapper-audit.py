@@ -16,6 +16,13 @@ Two modes. Plain: each file is scanned line by line (scripts, skill text). --tra
 Claude Code transcript (.jsonl) or a directory of them; every UNIQUE Bash tool_use id is judged once (g-115-14082), because
 a transcript repeats a block and a rate over repeats is wrong (a first measurement read 558 where 365 were
 real). The denominator is printed beside the count, so a zero cannot be mistaken for an unread corpus.
+
+EXIT CODES (g-115-16198, the g-115-15814 defect, second instance): 0 = every named path was read
+(hits are reported, and fail the run only under --exit-on-hits, which exits 1); 3 = at least one named
+path could not be read, or in --transcripts mode a named directory held no transcript at all. 3 outranks 1
+and ignores --exit-on-hits: a path that was not read is the audit failing to look, so a clean-looking
+count over the rest is a floor, not a result. The file count in the summary line is files READ, not
+paths named.
 """
 
 import argparse
@@ -30,12 +37,17 @@ sys.path.insert(0, str(SCRIPT_DIR))
 from _piped_wrapper_predicate import decide  # noqa: E402
 
 
-def scan(paths):
-    """Yield (path, lineno, reason) for every line the predicate refuses."""
+def scan(paths, unreadable):
+    """Yield (path, lineno, reason) for every line the predicate refuses.
+
+    A path that cannot be read is appended to `unreadable` as (path, why), never
+    dropped: the file count the caller prints must be files READ (g-115-16198).
+    """
     for p in paths:
         try:
             text = Path(p).read_text(encoding="utf-8", errors="replace")
-        except OSError:
+        except OSError as e:
+            unreadable.append((str(p), e.strerror or type(e).__name__))
             continue
         for n, line in enumerate(text.splitlines(), 1):
             try:
@@ -52,14 +64,20 @@ def _transcript_files(paths):
 
 
 def scan_transcripts(paths):
-    """Return (files, unique_bash_calls, hits) where a hit is (path, lineno, reason)."""
-    files, seen, hits = 0, set(), []
+    """Return (files, unique_bash_calls, hits, unreadable) where a hit is (path, lineno, reason).
+
+    A file that cannot be opened is appended to `unreadable` as (path, why), never
+    dropped, and is counted only when it actually opened: the file count the caller
+    prints must be files READ (g-115-16198).
+    """
+    files, seen, hits, unreadable = 0, set(), [], []
     for f in _transcript_files(paths):
-        files += 1
         try:
             fh = open(f, encoding="utf-8", errors="replace")
-        except OSError:
+        except OSError as e:
+            unreadable.append((str(f), e.strerror or type(e).__name__))
             continue
+        files += 1
         with fh:
             for n, line in enumerate(fh, 1):
                 if '"tool_use"' not in line:
@@ -78,7 +96,7 @@ def scan_transcripts(paths):
                         continue
                     if reason:
                         hits.append((str(f), n, reason))
-    return files, len(seen), hits
+    return files, len(seen), hits, unreadable
 
 
 def main() -> int:
@@ -90,21 +108,42 @@ def main() -> int:
     args = ap.parse_args()
 
     if args.transcripts:
-        files, calls, hits = scan_transcripts(args.paths)
+        files, calls, hits, unreadable = scan_transcripts(args.paths)
         for path, n, reason in hits[:args.show]:
             print(f"{path}:{n}: {reason[:90]}")
+        for path, why in unreadable:
+            print(f"{path}: UNREADABLE: {why}")
+        # A named directory that held no transcript at all is the same failure as a
+        # missing file: the sweep never looked where it was pointed ().
+        empty_dirs = []
+        for p in map(Path, args.paths):
+            if p.is_dir() and not any(p.glob("*.jsonl")):
+                empty_dirs.append(p)
+        for p in empty_dirs:
+            print(f"{p}: UNREADABLE: no transcript (*.jsonl) inside")
         by_script = collections.Counter((re.match(r"REFUSED: (\S+)", r) or [None, "?"])[1] for _p, _n, r in hits)
         for script, c in by_script.most_common():
             print(f"  {c:5d} {script}")
         rate = f"{100 * len(hits) / calls:.3f}%" if calls else "n/a (no Bash calls read)"
         print(f"[piped-wrapper-audit] {calls} unique Bash call(s) in {files} file(s), {len(hits)} refused ({rate})")
+        if unreadable or empty_dirs:
+            print(f"[piped-wrapper-audit] {len(unreadable) + len(empty_dirs)} unreadable")
+            return 3
     else:
-        hits = list(scan(args.paths))
+        unreadable = []
+        hits = list(scan(args.paths, unreadable))
         for path, n, reason in hits:
             print(f"{path}:{n}: {reason[:90]}")
+        for path, why in unreadable:
+            print(f"{path}: UNREADABLE: {why}")
         # POSITIVE CONTROL for the reader: a zero here means nothing unless the
-        # scan actually addressed files. Print the denominator beside the count.
-        print(f"[piped-wrapper-audit] {len(hits)} hit(s) across {len(args.paths)} file(s) scanned")
+        # scan actually addressed files. Print the denominator beside the count:
+        # files READ, because a path that was named and not read is not a clean file.
+        scanned = len(args.paths) - len(unreadable)
+        tail = f", {len(unreadable)} unreadable" if unreadable else ""
+        print(f"[piped-wrapper-audit] {len(hits)} hit(s) across {scanned} file(s) scanned{tail}")
+        if unreadable:
+            return 3
     return 1 if (hits and args.exit_on_hits) else 0
 
 

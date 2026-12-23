@@ -58,6 +58,7 @@ from hook_helpers import (  # noqa: E402
 )
 from _xtrace_credential_predicate import (  # noqa: E402
     OVERRIDE_TOKEN,
+    CheckIncomplete,
     offending,
 )
 from _credential_print_predicate import prints_secret_values  # noqa: E402
@@ -115,6 +116,16 @@ def build_reason(scripts):
     ).format(names, OVERRIDE_TOKEN)
 
 
+def build_unfinished_reason():
+    """The deny for a traced command the check could not finish in its time budget."""
+    return (
+        "REFUSED: this command runs shell xtrace and the credential check could not finish "
+        "in time, so it is refused rather than run unread (guard-2846). Split it "
+        "into smaller commands. If you accept that secrets may be written to this "
+        "transcript, prefix it with {}=\"why you need it\"."
+    ).format(OVERRIDE_TOKEN)
+
+
 def build_print_reason(what):
     """The deny for the second check: what was refused, then the values-free forms of the same answer."""
     return (
@@ -156,7 +167,16 @@ def evaluate(payload, env):
 
     project_root = env.get("PROJECT_ROOT") or str(SCRIPT_DIR.parent.parent)
     search = _search_dirs(project_root, env)
-    scripts = offending(command, project_root, search, env)
+    try:
+        scripts = offending(command, project_root, search, env)
+    except CheckIncomplete:
+        _gate_log_write(
+            GATE_ID, "block",
+            caller="PreToolUse[Bash]",
+            trigger_matched="check-incomplete",
+            payload=command,
+        )
+        return deny_result(build_unfinished_reason())
     if scripts:
         _gate_log_write(
             GATE_ID, "block",
@@ -185,7 +205,10 @@ def evaluate(payload, env):
     # the token and re-run. Only a command that WOULD have been denied is a real
     # bypass -- otherwise every command merely mentioning the token would log.
     if command and OVERRIDE_TOKEN in command:
-        bypassed = offending(command.replace(OVERRIDE_TOKEN, ""), project_root, search, env)
+        try:
+            bypassed = offending(command.replace(OVERRIDE_TOKEN, ""), project_root, search, env)
+        except CheckIncomplete:  # it would have been refused, so record the bypass
+            bypassed = ["check-incomplete"]
         if bypassed:
             _gate_log_write(
                 GATE_ID, "override",

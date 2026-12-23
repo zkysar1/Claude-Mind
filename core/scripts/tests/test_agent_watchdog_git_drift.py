@@ -1619,6 +1619,12 @@ def test_host_drive_below_floor_breaches_high(monkeypatch, tmp_path):
     assert pl["host_drive_free_gib"] == 9.0
     assert pl["priority"] == "HIGH"
     assert any(b.startswith("host-drive /mnt/c=9.0GiB free (<15") for b in pl["breaches"])
+    # : the breach must separate the two reclaimable halves and name
+    # the procedure, and must not say the whole drive is unreclaimable from WSL.
+    breach = next(b for b in pl["breaches"] if b.startswith("host-drive /mnt/c="))
+    assert "not reclaimable from inside WSL" not in breach
+    assert "/mnt/c" in breach and "reclaimable" in breach and "rb-102141" in breach
+    assert "wsl --shutdown" in breach and "slack" in breach
 
 
 def test_host_drive_above_floor_is_silent(monkeypatch, tmp_path):
@@ -1926,3 +1932,172 @@ def test_a_sweep_failure_does_not_kill_the_tick(monkeypatch, tmp_path):
     assert p.check() == [] and calls == []
     out = p._retire_cleared_fleet_leases(repo, WD._git_drift_config())
     assert out["closed"] == [] and out["detail"] == "error: RuntimeError: queue unreadable"
+
+
+# ── 18.  — the carrier axis counts WORK, not bookkeeping ───────────
+#
+# The carrier ref is the consumer's view of a worker box's history. Its depth used to
+# be the raw `rev-list --count`, which grows with every integration merge and every
+# self-heal commit a worker accrues WITHOUT moving work — the same bookkeeping
+#  removed from `ahead`. Measured 2026-12-11 on one live carrier: raw 96
+# against a work depth of 1, so the raw count fired false drift alarms while moving
+# no work. The axis now thresholds the WORK count (the same non-merge, non-self-heal
+# count `ahead` uses); the raw count stays a reported field (`unconsumed_raw`) so
+# nothing becomes invisible, and an unreadable work count falls back to the raw count,
+# the direction that keeps the alarm audible. The fleet-lease sweep's clear mark reads
+# the SAME count the axis thresholds, so a lease cannot outlive the carrier's work it
+# was filed for.
+
+_SID_SHALLOW_RAW = "f0f0f0f0-f0f0-4000-8000-000000000011"  # deep raw, shallow work
+
+
+def _carrier_env(monkeypatch, *, threshold: int = 5) -> None:
+    _clear_env(monkeypatch)
+    monkeypatch.setenv("GIT_DRIFT_UNCONSUMED", str(threshold))
+    monkeypatch.setenv("GIT_DRIFT_TICKS_TO_FILE", "1")
+    monkeypatch.setenv("GIT_DRIFT_DISK_PCT", "100")  # isolate the git axis
+
+
+def _shallow_raw_carrier(tmp_path: Path, *, sid: str, self_heal: int, merges: int,
+                         work: int = 0) -> Path:
+    """A repo whose local `main` holds bookkeeping (self-heal + integration merges)
+    plus `work` real commits, all pushed to a carrier ref the remote holds. The
+    carrier reads deep raw but shallow work — the 2026-12-11 false-alarm shape."""
+    repo = _seed_repo(tmp_path)
+    for _ in range(self_heal):
+        _commit_file(repo, "agents/alpha/changelog.jsonl", _SELF_HEAL)
+    _integrate(tmp_path, repo, merges)
+    for i in range(work):
+        _commit_file(repo, f"core/scripts/carrier{i}.py", f"fix(g-1-0{i}): real work")
+    head = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"],
+                          capture_output=True, text=True, timeout=60).stdout.strip()
+    _run(repo, "push", "-q", "origin", f"HEAD:refs/workers/testagent/{sid}")
+    _run(repo, "fetch", "-q", "origin", "+refs/workers/*:refs/workers/*")
+    return repo
+
+
+def test_carrier_axis_counts_work_not_raw_depth(monkeypatch, tmp_path):
+    """The fix's own scenario (): a live carrier 9 commits deep of pure
+    bookkeeping (5 self-heal + 4 merges) and 0 work reads 0 work depth under a
+    threshold of 5 and stays SILENT — where the raw count would fire. The raw
+    count stays reported (`unconsumed_raw`), and the axis reads the same work count
+    the ahead axis uses."""
+    _carrier_env(monkeypatch, threshold=5)
+    repo = _shallow_raw_carrier(tmp_path, sid=_SID_SHALLOW_RAW,
+                                self_heal=5, merges=4, work=0)
+    monkeypatch.setattr(WD, "_live_body_sids", lambda _w: {_SID_SHALLOW_RAW})
+    p = WD.GitDriftProbe(_Ctx(repo))
+
+    depths = p._carrier_depths(repo)
+    assert depths["skipped"] is False
+    ref = depths["refs"][0]
+    assert (ref["unconsumed"], ref["unconsumed_raw"], ref["unconsumed_work"]) == (0, 9, 0)
+    assert (depths["max_unconsumed"], depths["max_unconsumed_raw"]) == (0, 9)
+
+    assert p.check() == [], "a carrier of pure bookkeeping must not fire the carrier axis"
+
+
+def test_carrier_axis_fires_on_real_work_beside_the_bookkeeping(monkeypatch, tmp_path):
+    """DISCRIMINATION: the SAME repo plus 2 real commits. Under threshold 1 the work
+    count 2 breaches and fires — while the raw count 11 is only reported. A fix that
+    silenced the axis would pass the test above and fail this one."""
+    _carrier_env(monkeypatch, threshold=1)
+    repo = _shallow_raw_carrier(tmp_path, sid=_SID_SHALLOW_RAW,
+                                self_heal=5, merges=4, work=2)
+    monkeypatch.setattr(WD, "_live_body_sids", lambda _w: {_SID_SHALLOW_RAW})
+    p = WD.GitDriftProbe(_Ctx(repo))
+
+    depths = p._carrier_depths(repo)
+    ref = depths["refs"][0]
+    assert (ref["unconsumed"], ref["unconsumed_raw"], ref["unconsumed_work"]) == (2, 11, 2)
+    events = p.check()
+    assert len(events) == 1, events
+    payload = events[0].payload
+    assert payload["carrier_max_unconsumed"] == 2
+    assert any("live-carrier-unconsumed=2" in b for b in payload["breaches"])
+
+
+def test_an_unreadable_carrier_work_count_falls_back_to_the_raw_count(monkeypatch, tmp_path):
+    """Fail toward alerting: a work count the probe cannot read must not hide the
+    carrier. The raw reading keeps the alarm audible, the same fallback the ahead
+    axis carries (g-115-13951)."""
+    _carrier_env(monkeypatch, threshold=1)
+    repo = _shallow_raw_carrier(tmp_path, sid=_SID_SHALLOW_RAW,
+                                self_heal=5, merges=4, work=0)
+    monkeypatch.setattr(WD, "_live_body_sids", lambda _w: {_SID_SHALLOW_RAW})
+    p = WD.GitDriftProbe(_Ctx(repo))
+    monkeypatch.setattr(p, "_work_commits", lambda root, base: None)
+
+    depths = p._carrier_depths(repo)
+    ref = depths["refs"][0]
+    # work unreadable -> the raw count (9) thresholds the axis and is reported as such
+    assert (ref["unconsumed"], ref["unconsumed_raw"], ref["unconsumed_work"]) == (9, 9, None)
+    assert depths["max_unconsumed"] == 9
+    events = p.check()
+    assert len(events) == 1 and events[0].payload["carrier_max_unconsumed"] == 9
+
+
+def test_the_fleet_lease_sweep_reads_the_same_work_count(monkeypatch, tmp_path):
+    """The clear mark reads the SAME count the carrier axis thresholds. A lease on
+    a carrier of pure bookkeeping (raw 9, work 0) retires — the raw-only mark would
+    hold it (9 > 4)."""
+    _carrier_env(monkeypatch, threshold=5)  # clear mark = 5 x 0.8 = 4
+    repo = _shallow_raw_carrier(tmp_path, sid=_SID_SHALLOW_RAW,
+                                self_heal=5, merges=4, work=0)
+    calls = _lease_queue(monkeypatch, tmp_path, [_lease("g-book", _SID_SHALLOW_RAW)])
+    monkeypatch.setattr(WD, "_live_body_sids", lambda _w: {_SID_SHALLOW_RAW})
+    monkeypatch.setattr(WD, "_box_id", lambda: "cc-test")
+    p = WD.GitDriftProbe(_Ctx(repo))
+    events = p.check()
+    # The carrier axis stays silent (work 0); the sweep retires the lease on work 0.
+    assert _writes(calls, "status") == [("g-book", "skipped")], calls
+    assert [e.event for e in events] == ["git_drift_fleet_lease_retired"]
+    assert "holds 0 commit(s)" in dict(_writes(calls, "outcome_note"))["g-book"]
+
+
+def test_the_fleet_lease_sweep_holds_a_carrier_with_real_work(monkeypatch, tmp_path):
+    """Positive control: a carrier at work depth 5 (threshold 5, clear mark 4) is
+    NOT retired by the sweep — the work count, not the raw count, decides. Its raw
+    count (14) is over the mark too, so a raw-only reading would coincidentally hold
+    it; the axis test above is what separates work from raw. The lease survives."""
+    _carrier_env(monkeypatch, threshold=5)
+    repo = _shallow_raw_carrier(tmp_path, sid=_SID_SHALLOW_RAW,
+                                self_heal=5, merges=4, work=5)
+    calls = _lease_queue(monkeypatch, tmp_path, [_lease("g-band", _SID_SHALLOW_RAW)])
+    monkeypatch.setattr(WD, "_live_body_sids", lambda _w: {_SID_SHALLOW_RAW})
+    monkeypatch.setattr(WD, "_box_id", lambda: "cc-test")
+    p = WD.GitDriftProbe(_Ctx(repo))
+    assert p.check() == []
+    assert calls == [], "a carrier holding 5 work commits is over the clear mark of 4"
+
+
+def test_the_filed_refs_list_both_the_work_and_raw_counts(monkeypatch, tmp_path):
+    """The filed goal's `live-carrier-refs` line carries BOTH counts per ref, so a
+    reader re-measuring from the goal sees the decomposition instead of hand-deriving
+    it (g-378-18314). The raw is shown only when it differs from the work count."""
+    _carrier_env(monkeypatch, threshold=5)
+    repo = _shallow_raw_carrier(tmp_path, sid=_SID_SHALLOW_RAW,
+                                self_heal=5, merges=4, work=0)
+    monkeypatch.setattr(WD, "_live_body_sids", lambda _w: {_SID_SHALLOW_RAW})
+    p = WD.GitDriftProbe(_Ctx(repo))
+    depths = p._carrier_depths(repo)
+    payload = {
+        "agent": "testagent", "branch": "main", "ahead": 0, "ahead_raw": 0,
+        "behind": 0, "ahead_basis": None, "ahead_behind_error": None,
+        "carrier_refs": depths["refs"], "carrier_max_unconsumed": 0,
+        "carrier_skipped": False, "carrier_skip_reason": None,
+        "disk_used_pct": 1.0, "disk_free_gib": 100.0, "host_drive_free_gib": None,
+        "fetched_this_tick": True, "stale_basis": False,
+        "thresholds": {"unconsumed_threshold": 5}, "breaches": [],
+        "priority": "MEDIUM", "consecutive_breach": 2,
+    }
+    # The same refs-list expression the filer builds (kept inline here so the test
+    # pins the shape without driving the whole filing path).
+    refs = "; ".join(
+        f"{r['ref']} ({r['unconsumed']} work"
+        + (f", {r['unconsumed_raw']} raw"
+           if r.get("unconsumed_raw") is not None
+           and r["unconsumed_raw"] != r["unconsumed"] else "")
+        + " unconsumed)"
+        for r in payload["carrier_refs"]) or "none live"
+    assert "0 work, 9 raw unconsumed" in refs, refs

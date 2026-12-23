@@ -12,6 +12,12 @@
 # deliberate consultation it emits one advisory naming the count and the nearest
 # retrieve-before-deciding decision points, then resets.
 #
+# WHICH CALLS REACH IT. The registry entry carries "per_step": true, so in a
+# session that runs its tools from scripts the dispatcher starts this hook once
+# per script, not once per command a script runs, and never for a wait
+# (hook_dispatch.off_step; hook-dispatcher.md, "Steps"). The count below is of
+# the calls that reach it.
+#
 # Posture: ADVISORY, fail-open, ALWAYS exits 0. Never blocks (a PostToolUse hook
 # structurally cannot — the tool has already run). Identical honest-limit caveat
 # to layer 1 (guard-4407): a consultation made with cat/curl/grep leaves no

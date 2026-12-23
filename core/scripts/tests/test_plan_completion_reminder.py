@@ -1,7 +1,8 @@
 """Tests for the PostToolUse[ExitPlanMode] plan-completion verdict reminder.
 
-Covers core/scripts/plan-completion-reminder.{sh,py}, its settings.json wiring,
-and the always-loaded rule it boosts (.claude/rules/plan-completion-verdict.md).
+Covers core/scripts/plan-completion-reminder.{sh,py} and its settings.json wiring.
+The always-loaded rule it once boosted (.claude/rules/plan-completion-verdict.md)
+was retired 2026-12-19 (g-306-795): the hook is the mechanism.
 The hook plants the completion obligation at plan-approval time so delivering
 the verdict never depends on the model remembering a rule under context
 pressure (2026-09-05: agents ended plan execution on "plan finished" with the
@@ -18,7 +19,6 @@ from _bash_helpers import BASH  # portable bash argv[0] (guard-580: bare "bash" 
 
 ROOT = Path(__file__).resolve().parents[3]
 HOOK = ROOT / "core" / "scripts" / "plan-completion-reminder.sh"
-RULE = ROOT / ".claude" / "rules" / "plan-completion-verdict.md"
 SETTINGS = ROOT / ".claude" / "settings.json"
 
 
@@ -45,7 +45,7 @@ def test_exit_plan_mode_emits_all_four_obligations():
     for must in ("CLEAR the plan file", "## Original request",
                  "ANSWER that original request", "plan finished"):
         assert must in ac, must
-    assert "plan-completion-verdict.md" in ac
+    assert "[plan-completion-verdict]" in ac
 
 
 def test_other_tool_is_silent():
@@ -143,11 +143,3 @@ def test_settings_json_routes_no_other_tool_to_this_script():
         if any("plan-completion-reminder.sh" in h.get("command", "") for h in e.get("hooks", []))
     ]
     assert matchers == ["ExitPlanMode"], matchers
-
-
-def test_rule_file_carries_anchor_clear_and_answer_clauses():
-    rule = RULE.read_text()
-    assert "## Original request" in rule            # the durable anchor (rule 1)
-    assert "clear the plan" in rule.lower()         # rule 2
-    assert "answer the original request" in rule.lower()  # rule 3
-    assert "plan finished" in rule.lower()          # rule 4 anti-pattern

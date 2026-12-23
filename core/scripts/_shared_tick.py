@@ -29,6 +29,8 @@ Callers — keep this list current, it is the caller inventory (g-115-8200):
     (g-375-80). Before it, a worker's carrier aged through any stretch without
     a Bash call, and a slow Body's Read/Edit/Grep stretch lasted hours: the
     stranded-claim sweep released a fleet box's live claim at 04:42 on 2026-09-29.
+    In an ASSISTANT session, which is no Body and has no carrier, the same call
+    renews the goal claims that session holds (`_maybe_renew_seat_claims`).
 """
 
 from __future__ import annotations
@@ -44,6 +46,12 @@ from pathlib import Path
 #   reducer — OWNERSHIP_STALE_SECONDS      3900s (peer may break the claim)
 #   worker  — foreign-SID grace           7200s (sweep pops the claim)
 SHARED_HEARTBEAT_INTERVAL_S = 600
+
+# How often an assistant session at work has the claims it holds looked at.
+# seat-claim-renew.py renews a claim from RENEW_AFTER_MIN (60) on, so the oldest claim such
+# a session holds is 60 + 30 min: below the 120 min at which the stranded-claim sweep frees
+# another session's claim, the 180 min of the abandoned-claim lane, and the 4 h timeout.
+SEAT_CLAIM_CHECK_S = 1800
 
 # Lines kept when the detached tick's log is rotated (same shape as
 # bash-inject-misses.jsonl: bounded, never a growing file).
@@ -64,13 +72,14 @@ def pytest_suppressed() -> bool:
         "MIND_DIARY_SHARED_TICK_TEST")
 
 
-def due(*stamps: Path, now: float | None = None) -> bool:
+def due(*stamps: Path, now: float | None = None,
+        interval: float = SHARED_HEARTBEAT_INTERVAL_S) -> bool:
     """True when EVERY stamp is at least the interval old (a missing stamp is
     infinitely old). Passing two stamps lets two callers share one window."""
     t = time.time() if now is None else now
     for stamp in stamps:
         try:
-            if t - stamp.stat().st_mtime < SHARED_HEARTBEAT_INTERVAL_S:
+            if t - stamp.stat().st_mtime < interval:
                 return False
         except OSError:
             continue
@@ -109,14 +118,19 @@ def maybe_tick(agent: str, sid: str, state_dir: Path, project_root: Path,
     kept fresh would read as a live worker to the reducer's sweeps and to the
     worker-ref retire gate for as long as the session stayed open. Fail-open
     on every path.
+
+    Such a session may still hold goals. When it is an ASSISTANT one, the hook that
+    runs after every tool call (`full_allowed=False`) renews them instead. The Bash
+    hook leaves that alone: its fast path mirrors this decision by hand.
     """
     try:
         if not sid or any(c in sid for c in ("/", "\\", "\n", "\r", " ")) or ".." in sid:
             return
-        if not (state_dir / f"body-heartbeat-{sid}.json").is_file():
-            return
         from _session_binding import _SESSIONS_DIRNAME, landed_mode_in
-        if landed_mode_in(state_dir.parent / _SESSIONS_DIRNAME / sid):
+        session_dir = state_dir.parent / _SESSIONS_DIRNAME / sid
+        if not (state_dir / f"body-heartbeat-{sid}.json").is_file() or landed_mode_in(session_dir):
+            if not full_allowed:
+                _maybe_renew_seat_claims(agent, sid, session_dir, project_root, script_dir, via=via)
             return
         if pytest_suppressed():
             return
@@ -147,6 +161,30 @@ def maybe_tick(agent: str, sid: str, state_dir: Path, project_root: Path,
         pass
 
 
+def _maybe_renew_seat_claims(agent: str, sid: str, session_dir: Path, project_root: Path,
+                             script_dir: Path, *, via: str = "") -> None:
+    """Start seat-claim-renew.py for an ASSISTANT session, at most once per SEAT_CLAIM_CHECK_S.
+
+    An assistant session writes no carrier, so nothing told the doors that judge a claim that
+    its holder was alive, and a worker took over goals such a session was still working on
+    (g-306-819 on 2026-12-22, 4 h 1 min after its claim; earlier: rb-100277, rb-101472,
+    rb-102124). The tool call that brings us here IS the evidence that the session lives. One
+    that stops calling tools renews nothing, and its claims lapse as they always did.
+    """
+    from _session_binding import binding_mode_in
+    if binding_mode_in(session_dir) != "assistant" or pytest_suppressed():
+        return
+    stamp = project_root / "core" / "logs" / "heartbeat-hook" / f"seat-{sid}"
+    if not due(stamp, interval=SEAT_CLAIM_CHECK_S):
+        return
+    stamp.parent.mkdir(parents=True, exist_ok=True)
+    stamp.touch()   # before the spawn, as in maybe_tick
+    spawn_script([sys.executable, str(Path(script_dir) / "seat-claim-renew.py"),
+                  "--agent", agent, "--sid", sid], agent, sid,
+                 log_path=project_root / "core" / "logs" / f"heartbeat-hook-{agent}.log",
+                 cwd=project_root, label="seat-claims", via=via)
+
+
 def spawn_detached(script_dir: Path, agent: str, sid: str, *, body_only: bool,
                    log_path: Path, cwd: Path, via: str = "") -> None:
     """Fire heartbeat-tick.sh and return without waiting.
@@ -161,16 +199,27 @@ def spawn_detached(script_dir: Path, agent: str, sid: str, *, body_only: bool,
     courtesy must never block the tool call it rides on.
     """
     try:
+        from _runtime_bash import bash_cmd  # guard-580: never a bare "bash" argv[0]
+
+        argv = bash_cmd(str(Path(script_dir) / "heartbeat-tick.sh"),
+                        *(["--body-only"] if body_only else []))
+    except Exception:
+        return
+    spawn_script(argv, agent, sid, log_path=log_path, cwd=cwd,
+                 label="body-only" if body_only else "full", via=via)
+
+
+def spawn_script(argv: list, agent: str, sid: str, *, log_path: Path, cwd: Path,
+                 label: str, via: str = "") -> None:
+    """The detached start `spawn_detached` describes, for any argv. Fail-open."""
+    try:
         # Imported here, not at module top: bash-agent-inject.py imports this
         # module on every Bash call, and only a due tick needs subprocess.
         import subprocess
 
-        from _runtime_bash import bash_cmd  # guard-580: never a bare "bash" argv[0]
-
         env = dict(os.environ)
         env["MIND_AGENT"] = agent
         env["MIND_SID"] = sid
-        args = ["--body-only"] if body_only else []
         log_path.parent.mkdir(parents=True, exist_ok=True)
         _rotate(log_path)
         kwargs: dict = {}
@@ -180,13 +229,11 @@ def spawn_detached(script_dir: Path, agent: str, sid: str, *, body_only: bool,
         else:
             kwargs["start_new_session"] = True
         with open(log_path, "a", encoding="utf-8") as log:
-            log.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S')} tick sid={sid} "
-                      f"{'body-only' if body_only else 'full'}"
+            log.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S')} tick sid={sid} {label}"
                       f"{f' via={via}' if via else ''}\n")
             log.flush()
             subprocess.Popen(
-                bash_cmd(str(Path(script_dir) / "heartbeat-tick.sh"), *args),
-                env=env, cwd=str(cwd), stdin=subprocess.DEVNULL,
+                argv, env=env, cwd=str(cwd), stdin=subprocess.DEVNULL,
                 stdout=log, stderr=subprocess.STDOUT, close_fds=True, **kwargs)
     except Exception:
         pass

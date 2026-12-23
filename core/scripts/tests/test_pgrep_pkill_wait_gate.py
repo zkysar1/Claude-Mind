@@ -281,6 +281,18 @@ def test_the_hook_advises_on_an_unbounded_wait_without_denying():
     assert "no deadline" in out and "timeout" in out
 
 
+def test_an_advisory_leaves_the_gates_own_stderr_empty():
+    # The wrapper appends the .py's stderr to the breakage log, where a non-empty file marks a
+    # broken gate; the advisory text must ride stdout only (). Run the .py itself,
+    # because under the wrapper the stderr goes to the log, not to the caller.
+    payload = {"tool_name": "Bash", "tool_input": {"command": "until grep -q DONE /tmp/x.log; do sleep 5; done"}}
+    done = subprocess.run([shutil.which("python3") or "python3", str(GATE_SH.with_suffix(".py"))], input=json.dumps(payload),
+                          capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0
+    assert _decision(done.stdout.strip()) == "allow" and "no deadline" in done.stdout
+    assert done.stderr == ""
+
+
 def test_a_denied_loop_is_denied_not_merely_advised_when_it_also_has_no_deadline():
     out, _ = _hook(ZETA_LOOP_1)  # the zeta loop sleeps with no deadline too
     assert _decision(out) == "deny"
@@ -296,11 +308,6 @@ def test_the_hook_ignores_a_tool_that_is_not_bash():
 def test_the_hook_fails_open_on_malformed_input(stdin):
     done = subprocess.run([BASH, str(GATE_SH)], input=stdin, capture_output=True, text=True, timeout=60)
     assert done.returncode == 0 and done.stdout.strip() == ""
-
-
-def test_the_hook_touches_its_fire_sentinel():
-    _hook("echo hi")
-    assert (ROOT / "core" / "logs" / "hook-fires" / "pgrep-pkill-wait-gate").exists()
 
 
 # --------------------------------------------------------------------------- registration: the dispatcher form

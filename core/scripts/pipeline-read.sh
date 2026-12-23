@@ -18,11 +18,12 @@ CORE_ROOT="$PROJECT_ROOT/core"
 source "$CORE_ROOT/scripts/_argv_strict.sh"
 # ONE literal, referenced by BOTH the --help arm and the refusal — two strings
 # that must agree is the drift surface the refusal exists to remove.
-_ACCEPTED_FLAGS="--stage <stage> | --id <rec-id> | --summary | --counts | --accuracy | --unreflected | --replay-candidates | --narrative | --archive | --meta"
+_ACCEPTED_FLAGS="--stage <stage> | --id <rec-id> | --summary | --counts | --accuracy | --unreflected | --replay-candidates | --narrative | --archive | --meta | --resolved-since <ISO>"
 
 declare -a FLAG_KEYS=()
 STAGE=""
 REC_ID=""
+RESOLVED_SINCE=""
 
 # Value-arg pattern: "${2-}" + safe shift; see retrieve.sh for rationale.
 while [[ $# -gt 0 ]]; do
@@ -32,6 +33,14 @@ while [[ $# -gt 0 ]]; do
             shift $(( $# >= 2 ? 2 : 1 ));;
         --id)
             REC_ID="${2-}"
+            shift $(( $# >= 2 ? 2 : 1 ));;
+        # --resolved-since <ISO date|timestamp>: hypotheses resolved inside a
+        # report window, over the live+archive union, placed by the ONE window
+        # rule (core/scripts/_hyp_window.py) -- compact rows plus counts. The
+        # completion report's Phase 2 Step 4 uses it instead of --stage resolved
+        # plus --stage archived (the whole archive, in full) hand-filtered.
+        --resolved-since)
+            RESOLVED_SINCE="${2-}"
             shift $(( $# >= 2 ? 2 : 1 ));;
         --summary)            FLAG_KEYS+=(summary);            shift;;
         --counts)             FLAG_KEYS+=(counts);             shift;;
@@ -62,14 +71,12 @@ while [[ $# -gt 0 ]]; do
             # 0 blocking callers, 0 unresolved, 0 hazards across 5 roots.
             argv_strict_refuse_unknown "$(basename "$0")" "$1" "$_ACCEPTED_FLAGS";;
         *)
-            # KNOWN RESIDUAL, deliberately not fixed here (; 
-            # closed it for aspirations-query.sh only). This wrapper takes ZERO
-            # positionals and a stray one is still swallowed; the filter-required
-            # check below catches a positional ALONE (rc=1, loud), so it cannot
-            # produce a wrong answer by itself. The blast radius of refusing extra
-            # positionals fleet-wide is unmeasured, and guard-1562 requires
-            # enumerating what would NEWLY fire before shipping a refusal.
-            shift;;
+            # REFUSE (). This wrapper takes ZERO positionals. A stray one
+            # used to be shifted away silently, so `pipeline-read.sh --stage active EXTRA`
+            # answered exactly like the call without EXTRA. Caller census (guard-1562,
+            # 2026-12-21): 114 tracked refs, all named flags; world scripts pass
+            # --stage only; Python argv lists flag-only; no stray positional found.
+            argv_strict_refuse_extra_positional "$(basename "$0")" "$1" 0 "$_ACCEPTED_FLAGS";;
     esac
 done
 
@@ -79,6 +86,7 @@ source "$CORE_ROOT/scripts/_paths.sh"
 QUERY=""
 [ -n "$STAGE" ]  && QUERY="stage=$(rt_url_encode "$STAGE")"
 [ -n "$REC_ID" ] && { [ -n "$QUERY" ] && QUERY+="&"; QUERY+="id=$(rt_url_encode "$REC_ID")"; }
+[ -n "$RESOLVED_SINCE" ] && { [ -n "$QUERY" ] && QUERY+="&"; QUERY+="resolved_since=$(rt_url_encode "$RESOLVED_SINCE")"; }
 for key in "${FLAG_KEYS[@]+"${FLAG_KEYS[@]}"}"; do
     [ -n "$QUERY" ] && QUERY+="&"
     QUERY+="${key}=1"

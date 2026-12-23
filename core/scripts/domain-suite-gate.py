@@ -39,9 +39,13 @@ WHAT IT DOES, in order (each step is cheap until the last):
      bound for no verdict. The writer record is the per-agent edit log
      (uncommitted-edits.jsonl, rows stamped with the session id by the
      PostToolUse write hook); the changelog cannot attribute tool writes. The
-     ids matched are the closing process's own plus the claim's; with --drain (a
-     close by the completed-not-closed drain, g-375-146) the claim's alone, since
-     that closer ran none of the unit. No row for any
+     ids matched are the closing process's own plus the claim's plus the
+     body_sid of every claim breadcrumb for the goal in the execution diary
+     (g-115-14273: the claim record's two ids name only the LAST claimant, so a
+     different session that re-claims and closes would read an earlier
+     claimant's rows as a peer's); with --drain (a close by the completed-not-
+     closed drain, g-375-146) the claim's and the diary's claimants, since that
+     closer ran none of the unit. No row for any
      changed file → noop, naming the files it ignored. SKIP ONLY ON THAT
      POSITIVE EVIDENCE: no session id, no log, or a world outside the project
      root (where the hook records nothing) keeps the wide trigger and says why.
@@ -557,8 +561,10 @@ def claim_record(goal_id: str, source: str) -> dict | None:
 
 # ─── whose write it was () ──────────────────────────────────────
 
-def unit_sessions(rec: dict | None, *, drained: bool = False) -> set[str]:
-    """The session ids that ran this unit: the closing process's own, plus the claim's.
+def unit_sessions(rec: dict | None, *, drained: bool = False, goal_id: str | None = None,
+                  diary: Path | None = None) -> set[str]:
+    """The session ids that ran this unit: the closing process's own, plus the claim's, plus
+    every earlier claimant's (g-115-14273).
 
     MIND_SID is the id bash-agent-inject exports to every command, and the gate
     runs inside the closing session, so it names the session that CLOSES. The
@@ -572,11 +578,56 @@ def unit_sessions(rec: dict | None, *, drained: bool = False) -> set[str]:
     unit's close and ran the suite for them; those writes are checked at the
     closes of the drainer's own units. The claim's ids alone name the unit's
     sessions then, and a record carrying neither still keeps the wide trigger.
+
+    g-115-14273: the claim record's two ids name only the LAST claimant — the
+    claim endpoint overwrites executed_by_sid at every claim — so when Body A
+    edits under the goal, releases, and Body B re-claims and closes, Body A's sid
+    is in neither set and its edit-log rows read as a peer's. The gate skips with
+    "this unit's sessions wrote none of them" for a unit that did write. The
+    claim record that DOES carry every claimant is the execution diary: every
+    successful claim leaves a breadcrumb (CLAIM_BREADCRUMB) stamped with the
+    claimant's body_sid and the goal id (aspirations-claim.sh; the same marker
+    stranded-claim-sweep.py reads). With `goal_id` and `diary`, this set also
+    takes the body_sid of every breadcrumb for that goal, so an earlier
+    claimant's rows are visible. The per-session claim timeline in own_writes
+    still decides WHICH of those rows count: a claimant's rows made under another
+    goal are dropped there, so the over-attribution face (a long-lived session
+    closing an unrelated goal, g-363-321 / g-393-07) is not widened here.
     """
     ids = set() if drained else {os.environ.get("MIND_SID", "")}
     if isinstance(rec, dict):
         ids.update(str(rec.get(k) or "") for k in ("claimed_by_sid", "executed_by_sid"))
+    if goal_id and diary is not None:
+        ids.update(_claimant_sids(goal_id, diary))
     return {i.strip() for i in ids if i.strip()}
+
+
+def _claimant_sids(goal_id: str, diary: Path) -> set[str]:
+    """The body_sid of every claim breadcrumb for `goal_id` in the execution diary.
+
+    A breadcrumb that carries no usable body_sid (a reducer's, or a pre-
+    g-378-18414 wrapper) contributes nothing; own_writes' timeline then keeps the
+    wide trigger for that session, the safe direction. A diary that cannot be read
+    contributes nothing, and own_writes' timeline keeps every row.
+    """
+    sids: set[str] = set()
+    try:
+        with open(diary, "rb") as fh:
+            for raw in fh:
+                if CLAIM_BREADCRUMB not in raw:
+                    continue
+                try:
+                    crumb = json.loads(raw)
+                except ValueError:
+                    continue
+                if not isinstance(crumb, dict) or crumb.get("goal_id") != goal_id:
+                    continue
+                who = crumb.get("body_sid")
+                if isinstance(who, str) and who.strip():
+                    sids.add(who.strip())
+    except OSError:
+        pass
+    return sids
 
 
 def edits_ledger(agent: str | None) -> Path | None:
@@ -1777,6 +1828,22 @@ def evaluate(goal_id: str, source: str, since: datetime | None, override: str | 
                 else:
                     since = stamps[1]
                     since_note = " (a recurring goal: the window opens at this occurrence's claim)"
+        # : a TAKE-OVER opens the window at its own moment. `started`
+        # is stamped once, at the FIRST claim, and survives a take-over (the
+        # write path's setdefault keeps the original attempt time), so a window
+        # opened at min(started, claimed_at) spans the DISPLACED session's whole
+        # hold and charges its writes to this unit. A record carrying
+        # displaced_claims was taken over, and its claimed_at IS the take-over
+        # moment -- the window opens there. Same direction as the recurring
+        # narrowing above, and it fires only when the take-over stamp postdates
+        # the computed window (clock skew, or a displaced claim that was itself
+        # taken over, keeps the wider window: the safe direction).
+        displaced = (rec or {}).get("displaced_claims")
+        if isinstance(displaced, list) and displaced:
+            take_over = _parse_iso((rec or {}).get("claimed_at"))
+            if take_over is not None and take_over > (since or take_over):
+                since = take_over
+                since_note = " (a take-over: the window opens at the take-over moment)"
         if since is None:
             since = datetime.now() - FALLBACK_WINDOW
             since_note = " (claimed_at unreadable; used the last 6 hours)"
@@ -1793,9 +1860,11 @@ def evaluate(goal_id: str, source: str, since: datetime | None, override: str | 
     # why on the run line below. Why, and the failure direction chosen:
     # core/config/rationale/domain-suite-gate-own-writes.md.
     edit_log = ledger or edits_ledger(os.environ.get("MIND_AGENT"))
-    mine, unscoped_why = own_writes(scripts_dir, since, unit_sessions(rec, drained=drained), edit_log,
+    diary_path = edit_log.parent / EXEC_DIARY if edit_log else None
+    mine, unscoped_why = own_writes(scripts_dir, since,
+                                    unit_sessions(rec, drained=drained, goal_id=goal_id, diary=diary_path), edit_log,
                                     project_root or PROJECT_ROOT, goal_id=goal_id, claim_start=claim_start,
-                                    diary=edit_log.parent / EXEC_DIARY if edit_log else None)
+                                    diary=diary_path)
     # : the advisory world-core-ref check over the unit's own world scripts, in BOTH
     # branches — narrowed (mine is a set) or the wide trigger (mine is None). Never refuses.
     # Module-level alias so tests can swap the whole advisory for a no-op and pin the exact

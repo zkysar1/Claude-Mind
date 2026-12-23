@@ -50,3 +50,18 @@ def test_env_rolled_back_when_daemon_start_raises(tmp_path, monkeypatch, prior, 
     assert seen["MIND_WORLD"] == str(world)
     assert seen["MIND_AGENT"] == "fixture-agent"
     assert {k: os.environ.get(k) for k in PINNED} == before
+
+
+def test_an_inherited_port_file_does_not_route_out_of_the_fixture(tmp_path, monkeypatch):
+    """RT_PORT_FILE beats RT_DIR in every daemon client, so the fixture must hide it."""
+    import _rt
+
+    foreign = tmp_path / "foreign.port"
+    foreign.write_text("1", encoding="utf-8")
+    monkeypatch.setenv("RT_PORT_FILE", str(foreign))
+    assert _rt._port() == "1"          # control: outside the fixture it does win
+    world = tmp_path / "world"
+    world.mkdir()
+    with DaemonFixture(world) as df:
+        assert _rt._port() == str(df.port)
+    assert os.environ["RT_PORT_FILE"] == str(foreign)     # and it is put back

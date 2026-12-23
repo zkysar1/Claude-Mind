@@ -196,6 +196,7 @@ def test_routing_audit_refusal_never_crashes_without_metrics(routing):
 
 
 def test_routing_audit_seam_resolves_its_own_module_stubs(routing, monkeypatch):
+    pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
     _assert_seam_is_patchable(routing, monkeypatch)
 
 
@@ -278,6 +279,7 @@ def test_supersession_failure_reason_is_bounded(supersession, tmp_path):
 
 
 def test_supersession_seam_resolves_its_own_module_stubs(supersession, monkeypatch):
+    pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
     _assert_seam_is_patchable(supersession, monkeypatch)
 
 

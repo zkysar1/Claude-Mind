@@ -624,7 +624,23 @@ def cmd_verify(args):
             elif wp:
                 warns.append(f"{name}: WORLD_PATH {wp} missing/empty "
                              "(own-cloud rehydrates from S3; offline expects data here)")
-            break
+
+    # prerequisites at the destination. Run there, with its own .env.local deciding
+    # the backend, so an own-cloud box is also checked for the cloud SDK it needs.
+    pre = dest / "core" / "scripts" / "check-prerequisites.sh"
+    if not pre.is_file():
+        fails.append("prereqs: core/scripts/check-prerequisites.sh missing at destination")
+    else:
+        env = {k: v for k, v in os.environ.items() if k != "STORAGE_BACKEND"}
+        from _runtime_bash import bash_cmd  # guard-580: never a bare "bash" argv[0]
+        p = subprocess.run(bash_cmd(pre, "--quiet"), cwd=str(dest), env=env,
+                           capture_output=True, text=True)
+        if p.returncode == 0:
+            passes.append("prereqs: check-prerequisites.sh passed at destination")
+        else:
+            why = (p.stdout + p.stderr).strip().splitlines()
+            fails.append(f"prereqs: check-prerequisites.sh rc={p.returncode} at destination"
+                         + (f" ({why[-1].strip()})" if why else ""))
 
     print("=== /transplant verify ===")
     for p in passes:

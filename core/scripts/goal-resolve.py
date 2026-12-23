@@ -65,7 +65,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from _goal_census import census_evicted_ids, evicted_superseded_by_of  # noqa: E402
+from _goal_census import census_evicted_ids, evicted_superseded_by_of, resolve_stranded_archive_status  # noqa: E402
 # The id grammar has ONE owner. A hand-copied ^g-\d+-\d+$ here read every decomposition
 # child (g-NNN-NN-x) and every g-xw-* id as "invalid-id" while the record sat in the
 # store ().
@@ -117,11 +117,31 @@ def _resolve_record(goal_id, world):
     out = {"goal_id": goal_id, "disposition": "unknown", "status": None,
            "aspiration_id": None, "source": None, "title": None}
 
+    # Load all aspirations for the census check ().
+    all_asps = list(_iter_aspirations(world, "aspirations.jsonl")) + \
+               list(_iter_aspirations(world, "aspirations-archive.jsonl"))
+
     for fname, disp in (("aspirations.jsonl", "live"),
                         ("aspirations-archive.jsonl", "archived")):
         for asp in _iter_aspirations(world, fname):
             for g in (asp.get("goals") or []):
                 if g.get("id") == goal_id:
+                    # Check if this is a stranded archive row whose census says completed
+                    # (). A stranded_on_retire row is bookkeeping from retire
+                    # time, not a decision; the census holds the later outcome.
+                    if disp == "archived":
+                        census_status = resolve_stranded_archive_status(g, all_asps, goal_id)
+                        if census_status:
+                            out.update(disposition="evicted", status=census_status,
+                                       aspiration_id=asp.get("id"),
+                                       source="%s:archived_census" % fname,
+                                       title=g.get("title"),
+                                       superseded_by=g.get("superseded_by") or None,
+                                       outcome_note=g.get("outcome_note") or "",
+                                       completed_by=g.get("completed_by"),
+                                       completed_by_role=g.get("completed_by_role"),
+                                       completed_by_sid=g.get("completed_by_sid"))
+                            return out
                     out.update(disposition=disp, status=g.get("status"),
                                aspiration_id=asp.get("id"), source=fname,
                                title=g.get("title"),

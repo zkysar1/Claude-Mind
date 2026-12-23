@@ -319,6 +319,21 @@ def test_config_on(tmp_path):
     assert cfg["exempt_origins"] == {"unblock", "alert-email"}
 
 
+def _add_body(root: Path) -> None:
+    """Put the vessel's body verb beside the workspace `root` (body_manners.body_present)."""
+    verb = root.parent / "bin" / "body.sh"
+    verb.parent.mkdir()
+    verb.write_text("#!/bin/sh\n", encoding="utf-8")
+
+
+def test_a_mind_with_a_body_has_no_candidate_tier(tmp_path):
+    root = _root_with_config(tmp_path / "workspace", "candidate_tier:\n  enabled: true\n" + LISTS)
+    assert _route("idea:a-subject", config=ir.load_config(root), priority="MEDIUM") == "candidate"
+    _add_body(root)
+    assert ir.load_config(root) == ir.OFF
+    assert _route("idea:a-subject", config=ir.load_config(root), priority="MEDIUM") == "pending"
+
+
 def test_repo_config_flag_is_a_literal_bool_with_the_spec_lists():
     """The shipped flag VALUE is not pinned here. B6 () flips it in this
     very file, and a test that hard-codes False goes red on the flip and invites
@@ -542,6 +557,18 @@ def test_fixture_daemon_routes_by_origin(local_backend, flag_on):
         assert _status_of(world, "intake fixture alert") == "pending"
         assert _status_of(world, "intake fixture resolve") == "pending"
         assert _status_of(world, "intake fixture high") == "pending"
+
+
+def test_fixture_daemon_files_a_medium_goal_pending_in_a_mind_with_a_body(local_backend):
+    """: the resident's own goal is offered at once, with the flag on."""
+    with tempfile.TemporaryDirectory() as tmp:
+        world = _make_world(Path(tmp))
+        with DaemonFixture(world, agent=AGENT) as df:
+            _write_config(df, True)
+            _add_body(df.project_root)
+            assert _add_goal(df.port, "intake fixture own subject", "idea:fixture",
+                             priority="MEDIUM") == 200
+        assert _status_of(world, "intake fixture own subject") == "pending"
 
 
 @pytest.mark.parametrize("flag_on", [True, False])

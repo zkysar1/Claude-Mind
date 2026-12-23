@@ -2,7 +2,7 @@
 
 Covers the 4 gates + 2 advisories + 2 mutators added in PR 7c:
   Advisories:  user_leg_scope, description_length
-  Mutators:    category-suggest, work_class, capability-route
+  Mutators:    category, work_class, capability-route
   Blockers:    scaffolded-exploration
 
 Plus origin-signal Layer-D auto-derive ordering: capability-route runs AFTER
@@ -143,21 +143,34 @@ def test_recurring_goal_skips_description_warning(running_daemon):
 # Mutators — observable via persisted goal record
 # ---------------------------------------------------------------------------
 
-def test_category_suggest_assigns_when_absent(running_daemon):
-    """Goal without category → category-suggest mutator picks from tree
-    OR falls back to 'uncategorized'."""
+def test_goal_without_a_category_is_stored_as_uncategorized(running_daemon):
+    """No category given: the record says so. The daemon does not pick a tree node whose
+    words the text happens to share, however good the match (g-378-19078)."""
     project_root, port = running_daemon
+    (project_root / "world" / "knowledge" / "tree" / "_tree.yaml").write_text(
+        "nodes:\n  retry-logic:\n    summary: 'Retry logic of the uploader'\n"
+        "    file: world/knowledge/tree/retry-logic.md\n    depth: 3\n    children: []\n"
+        "entity_index: {}\n", encoding="utf-8")
     goal = {
-        "title": "alpha-test-node related work",  # matches fixture tree node
+        "title": "Fix the retry-logic of the uploader",
         "status": "pending",
         "origin_signal": "user_directive",
     }
-    code, _ = _add_goal(port, goal)
+    code, body = _add_goal(port, goal)
     assert code == 200
-    persisted = _read_persisted_goal(project_root, "alpha-test-node related work")
-    # category should be set (either to a tree-node key match or "uncategorized")
-    assert persisted is not None
-    assert persisted.get("category"), "category mutator should always set a value"
+    persisted = _read_persisted_goal(project_root, goal["title"])
+    assert (persisted["category"], persisted["work_class"]) == ("uncategorized", "unclassified")
+    said = [w for w in json.loads(body).get("warnings", []) if w.startswith("category:")]
+    assert len(said) == 1 and "aspirations-update-goal.sh" in said[0]
+
+
+def test_a_goal_filed_as_uncategorized_is_not_warned_about(running_daemon):
+    """The word itself is a choice: the filer looked and no label fits."""
+    _, port = running_daemon
+    code, body = _add_goal(port, {"title": "Explicitly uncategorized goal", "status": "pending",
+                                  "origin_signal": "user_directive", "category": "uncategorized"})
+    assert code == 200
+    assert not [w for w in json.loads(body).get("warnings", []) if w.startswith("category:")]
 
 
 def test_category_explicit_not_overridden(running_daemon):
@@ -529,6 +542,7 @@ def test_warnings_field_absent_when_no_advisories(running_daemon):
         "origin_signal": "user_directive",
         "description": "x" * 100,  # long enough → no description-length warning
         # no user participant → no user_leg_scope warning
+        "category": "framework-loop",  # stated → no category warning ()
         # outcomes present → no verification-outcomes-absent warning ()
         "verification": {"outcomes": ["the clean-response contract holds"],
                          "checks": [], "preconditions": []},
@@ -564,7 +578,7 @@ def test_add_goal_response_includes_full_goal(running_daemon):
     assert persisted["status"] == "pending"
     assert persisted["id"] == resp["goal_id"]
     # Daemon-side mutations must appear (capability-route stamps alpha on
-    # 'Build:' titles; category-suggest assigns a category). Deliberately a
+    # 'Build:' titles; a goal filed without a category reads "uncategorized"). Deliberately a
     # prefix that still yields a SPECIFIC agent after : "either" is the
     # classifier's no-signal default, so asserting it would not evidence that
     # the mutator ran at all — which is what this line is here to show.

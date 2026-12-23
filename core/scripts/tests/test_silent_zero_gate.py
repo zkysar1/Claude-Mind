@@ -172,7 +172,15 @@ def test_sh_wrapper_routes_own_stderr_to_breakage_log():
     src = SH.read_text(encoding="utf-8")
     py_line = next(l for l in src.splitlines() if l.strip().startswith("python3 "))
     assert "2>/dev/null" not in py_line, "python3 invocation must not discard its own stderr (D3)"
-    assert "silent-zero-gate.err" in py_line, "breakage log must be wired on the python3 line (D3)"
+    # : the python3 line appends to _HF_ERR, which names the breakage log
+    # and is /dev/null only under a test run (that a real fire writes it is
+    # test_hook_telemetry_quiet_under_pytest.py's positive control).
+    assert '2>>"$_HF_ERR"' in py_line, "the python3 line must append its stderr to _HF_ERR (D3)"
+    sets = [l.strip() for l in src.splitlines() if "_HF_ERR=" in l and not l.strip().startswith("#")]
+    assert sets and sets[0].startswith("_HF_ERR=") and "silent-zero-gate.err" in sets[0], \
+        "breakage log must be wired through _HF_ERR (D3)"
+    assert all("PYTEST_CURRENT_TEST" in l for l in sets[1:]), \
+        "only a test run may send the breakage log to /dev/null (D3, g-378-19265)"
     # behavioral: the real wrapper still denies + exits 0 (fail-open intact)
     proc = subprocess.run(
         [BASH, SH.as_posix()], input=json.dumps(

@@ -51,8 +51,9 @@ def _load():
     a removed /tmp/cbcs_world_* path. A fresh exec_module here inherits it, so
     all 21 of these tests pass solo and fail in-suite purely on file order.
 
-    Re-importing under restored env repairs the entry rather than polluting it,
-    so this is safe for whatever runs after us.
+    Re-importing under restored env repairs the entry for whatever imports `_paths`
+    after us. A file that bound it at collection still holds the old object, and
+    conftest.py's _pin_paths_identity covers those (108 tests were red without it).
     """
     for name in ("_paths", "goal_selector_under_test"):
         sys.modules.pop(name, None)

@@ -186,6 +186,59 @@ def resume_info(session_dir: Path) -> Dict[str, Any]:
     }
 
 
+DESYNC_ID = "stop_target_mode_missing_at_gs0"
+DEFAULT_MODE = "assistant"   # the post-stop default (CLAUDE.md modes table)
+
+
+def begin_stop(session_dir: Path, resume: bool = False,
+               sid: Optional[str] = None) -> Dict[str, Any]:
+    """Graceful-stop GS-0 in one call: resolve the post-stop mode, record it.
+
+    The mode file (session/stop-target-mode) is read ONCE here and the caller
+    caches the result for D7: the file can be deleted mid-stop by a parallel
+    agent's recovery-gate manifest clear (alpha session-61, 2026-05-07).
+    Order:
+      1. --resume with a checkpoint: the checkpoint's mode wins (FW-11 /
+         g-317-09: D7 may already have deleted the file before the
+         interruption). No desync row: the state is resolved, not violated.
+      2. The file, CR/LF stripped. Missing and empty are the same invariant
+         violation (both writers, /stop Step 1 and productivity-stop-gate.sh,
+         write non-empty content): default to assistant and append ONE
+         stop_target_mode_missing_at_gs0 row to session/desync-warnings.jsonl,
+         so the violation stays visible while the stop completes.
+      3. Any value outside VALID_MODES becomes assistant (write_checkpoint).
+    Then write_checkpoint, which keeps stop_started_at and counts resumes.
+    A failed desync append never changes the mode."""
+    source, mode, desync = "file", "", False
+    cp = read_checkpoint(session_dir) if resume else None
+    if cp and cp.get("target_mode"):
+        source, mode = "checkpoint", str(cp["target_mode"])
+    else:
+        try:
+            mode = (session_dir / "stop-target-mode").read_text(
+                encoding="utf-8").replace("\r", "").replace("\n", "")
+        except OSError:
+            mode = ""
+        if not mode:
+            source, mode = "default", DEFAULT_MODE
+            row = {"id": DESYNC_ID, "severity": "warning",
+                   "description": "stop-target-mode missing or empty at graceful-stop GS-0 "
+                                  "entry; defaulted to assistant. /stop should have written "
+                                  "non-empty content before setting stop-requested "
+                                  "(stop/SKILL.md Step 1).",
+                   "logged_at": _now_iso()}
+            try:
+                session_dir.mkdir(parents=True, exist_ok=True)
+                with open(session_dir / "desync-warnings.jsonl", "a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(row) + "\n")
+                desync = True
+            except OSError:
+                desync = False
+    rec = write_checkpoint(session_dir, mode, sid=sid)
+    return {"target_mode": rec["target_mode"], "source": source, "desync_logged": desync,
+            "checkpoint": rec}
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(
         description="Manage the graceful-stop checkpoint sentinel."
@@ -196,6 +249,10 @@ def main(argv=None) -> int:
     sub.add_parser("read")
     sub.add_parser("resume-needed")
     sub.add_parser("clear")
+    b = sub.add_parser("begin", help="graceful-stop GS-0: resolve the post-stop mode "
+                                     "(checkpoint on --resume, else the mode file, else "
+                                     "assistant + a desync row) and write the checkpoint")
+    b.add_argument("--resume", action="store_true")
     args = ap.parse_args(argv)
 
     agent = _agent_name()
@@ -205,6 +262,11 @@ def main(argv=None) -> int:
         rec = write_checkpoint(session_dir, args.target_mode,
                                sid=os.environ.get("MIND_SID"))
         print(json.dumps({"ok": True, "action": "write", **rec}))
+        return 0
+    if args.cmd == "begin":
+        res = begin_stop(session_dir, args.resume, sid=os.environ.get("MIND_SID"))
+        print(f"▸ GRACEFUL STOP: target_mode = {res['target_mode']} (cached for D7)")
+        print(json.dumps(res))
         return 0
     if args.cmd == "read":
         cp = read_checkpoint(session_dir)

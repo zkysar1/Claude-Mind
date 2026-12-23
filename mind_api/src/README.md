@@ -258,11 +258,11 @@ mind_api/state/              created at first daemon start; gitignored
 - **Writer wrappers staying on fallback**: aspirations-add-goal.sh and
   aspirations-update-goal.sh still source `_paths.sh` and exec python.
   Migration requires daemonizing the orchestration gates (origin-signal,
-  capability, duplication, work_class, category-suggest). Endpoint
+  capability, duplication, work_class). Endpoint
   machinery exists (`aspirations_write.py`) but skips the gates.
 - **Tree computational flags**: --validate, --decompose-candidates,
-  --redistribute-candidates, --distill-candidates, --active-content all
-  fall through to fallback. Each reads node .md files or runs cross-record
+  --redistribute-candidates, --distill-candidates, --maintain-plan,
+  --active-content all fall through to fallback. Each reads node .md files or runs cross-record
   scans that aren't yet daemon-safe.
 - **Retrieve counter-bump path**: PR 5 shipped the read-only path. The
   autonomous-mode call without `--read-only` still falls through to direct

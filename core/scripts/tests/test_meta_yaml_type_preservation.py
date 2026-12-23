@@ -162,3 +162,38 @@ def test_cli_twin_carries_the_same_guard():
     assert ei.value.code == 1
     mod.assert_type_preserved(_gaps(), "deliberate literal", True, "gaps")   # override: no exit
     mod.assert_type_preserved(None, "brand new", False, "k")                 # new key: no exit
+
+
+# --- : a whole JSON string literal is refused, not stored with its quote marks ---
+
+def test_whole_json_string_literal_is_refused_by_the_coerce_step():
+    """Measured 2026-12-20 ( occurrence 92): three writes of a quoted word returned
+    rc 0 and each read back wrapped in literal quote marks. The team-state writer stores the
+    string such a value encodes, so the two writers disagreed (guard-6911)."""
+    with pytest.raises(MY._MetaYamlError) as ei:
+        MY._coerce_set_value('"gap-577"', False)
+    assert ei.value.code == "quoted_scalar"
+    assert "--string" in ei.value.detail and "g-378-19450" in ei.value.detail
+
+
+def test_the_string_flag_still_stores_the_quote_marks_when_they_are_wanted():
+    assert MY._coerce_set_value('"gap-577"', True) == '"gap-577"'
+
+
+@pytest.mark.parametrize("payload,expected", [
+    ("gap-577", "gap-577"),                          # a plain word
+    ('{"note": "quoted inside"}', {"note": "quoted inside"}),   # quotes INSIDE a decoded object
+    ('["a", "b"]', ["a", "b"]),
+    ('"a" and "b"', '"a" and "b"'),                  # starts and ends with a quote but is no single literal
+    ('"unterminated', '"unterminated'),
+    ("42", 42),
+    ("null", None),
+])
+def test_values_that_are_not_a_whole_string_literal_are_unchanged(payload, expected):
+    assert MY._coerce_set_value(payload, False) == expected
+
+
+def test_the_old_parse_step_still_keeps_the_marks_so_only_the_new_check_stands_between():
+    """Seeded control: _parse_value alone is the old behavior (marks kept). If the new check
+    were absent, _coerce_set_value would return this string and the refusal test above reads red."""
+    assert MY._parse_value('"gap-577"') == '"gap-577"'

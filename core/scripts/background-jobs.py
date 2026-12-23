@@ -27,6 +27,7 @@ import json
 import os
 import subprocess
 import sys
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
@@ -38,12 +39,46 @@ if hasattr(sys.stderr, "reconfigure"):
 import yaml
 
 from _paths import AGENT_DIR, PROJECT_ROOT, assert_agent_dir
+from storage_backend import LocalBackend
 
 # : fail loud at import time if MIND_AGENT unset; replaces the
 # opaque `None / "session"` TypeError class the next line would otherwise raise.
 assert_agent_dir("background-jobs")
 
 JOBS_PATH = AGENT_DIR / "session" / "background-jobs.yaml"
+
+# Lock timing for the read-change-write cycle (, mirrors
+# pending-agents.py 4aefc7f5a9). A stale lock belongs to a dead holder and the
+# next waiter breaks it; the timeout is how long a live waiter waits its turn.
+_LOCK_STALE_SECONDS = 10
+_LOCK_TIMEOUT_SECONDS = 20
+
+
+@contextmanager
+def _jobs_lock():
+    """Hold the tracker's lock across one read-change-write.
+
+    Every writer below reads the whole store, changes its copy and writes it
+    back. With nothing held, writers started together each wrote back a copy
+    that lacked the others' changes and the last one won (measured 2026-12-22,
+    g-378-18832: eight register calls in one second left 5 of 8 rows). Callers
+    wrap the READ as well as the write, so a second writer reads only what the
+    first one wrote.
+
+    The lock is BOX-LOCAL on purpose. This file is machine-local (the sync
+    layer never ships it), so the fleet lock table would put a network round
+    trip, and a remote failure mode, on a path whose only job is to order
+    processes that all live on this box. The path is derived at call time, so
+    a test that redirects JOBS_PATH takes its lock beside the redirected file.
+    """
+    lock_path = JOBS_PATH.with_suffix(".lock")
+    backend = LocalBackend()
+    backend.acquire_lock(lock_path, timeout=_LOCK_TIMEOUT_SECONDS,
+                         stale_seconds=_LOCK_STALE_SECONDS)
+    try:
+        yield
+    finally:
+        backend.release_lock(lock_path)
 
 
 def log(msg):
@@ -72,10 +107,15 @@ def read_data():
 
 
 def write_data(data):
-    """Atomic write to background-jobs.yaml."""
+    """Atomic write to background-jobs.yaml. Call with _jobs_lock() held."""
     JOBS_PATH.parent.mkdir(parents=True, exist_ok=True)
     data["last_updated"] = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
-    tmp = JOBS_PATH.with_suffix(".tmp")
+    # One tmp per process. Writers that shared one tmp name replaced each
+    # other's half-written file: the result had a torn tail and no longer
+    # parsed (the same defect measured in pending-agents.py, 2026-12-15,
+    #  / 4aefc7f5a9). The lock already keeps writers apart; this
+    # keeps a write whole if a stale-break ever lets two in.
+    tmp = JOBS_PATH.with_suffix(f".{os.getpid()}.tmp")
     tmp.write_text(
         yaml.dump(data, default_flow_style=False, allow_unicode=True, sort_keys=False),
         encoding="utf-8",
@@ -302,6 +342,12 @@ def check_job(job):
 
 def cmd_register(args):
     """Add a job entry to the tracking file."""
+    with _jobs_lock():
+        _register_locked(args)
+
+
+def _register_locked(args):
+    """The read-change-write body of cmd_register, run under _jobs_lock()."""
     data = read_data()
     # ID COLLISION (). This used to log "already registered" and
     # return rc=0 WITHOUT updating the row or tracking the live pid, so a caller
@@ -407,6 +453,12 @@ def cmd_register(args):
 
 def cmd_deregister(args):
     """Remove a job by job_id. Delete file if list becomes empty."""
+    with _jobs_lock():
+        _deregister_locked(args)
+
+
+def _deregister_locked(args):
+    """The read-change-write body of cmd_deregister, run under _jobs_lock()."""
     data = read_data()
     before = len(data["jobs"])
     data["jobs"] = [j for j in data["jobs"] if j.get("job_id") != args.id]

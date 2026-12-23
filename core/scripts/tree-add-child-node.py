@@ -79,6 +79,12 @@ CHILDREN_RE = re.compile(r"^##\s+(?:children|child nodes)\b", re.IGNORECASE)
 SECTION_END_RE = re.compile(r"^#{1,2}\s")
 REGISTER_TIMEOUT = 150
 READBACK_WAIT = 60      # seconds to wait for a registration whose reply was lost
+# Windows MAX_PATH is 269; reserve 10 for the drive-letter prefix, the store
+# root, and the world-relative path to the tree directory.  The remaining 259
+# characters cover the key segments (with separators and the .md suffix).
+# : 125 nodes exceeded 259 on Linux (longest 374); the cap prevents
+# new nodes from worsening the problem.
+MAX_KEY_LEN = 80
 
 
 class Refused(Exception):
@@ -330,6 +336,10 @@ def run(args, body):
     key = args.key
     if not KEY_RE.match(key):
         raise Refused("--key %r is not lowercase kebab-case" % key)
+    if len(key) > MAX_KEY_LEN:
+        raise Refused("--key is %d characters (max %d): %s... — shorten it so the "
+                      "node's absolute path stays under the Windows 259-character "
+                      "limit on deep trees (g-115-16956)" % (len(key), MAX_KEY_LEN, key[:40]))
     summary = " ".join(args.summary.split())
     if not summary:
         raise Refused("--summary is empty")

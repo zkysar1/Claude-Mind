@@ -6,7 +6,8 @@
 #
 # local-backend-staleness-check.sh — warn at session start when a
 # STORAGE_BACKEND=local clone is behind origin, or when another machine has
-# pushed recently.
+# pushed recently; and, on an own-cloud box, when the clone has gone hours
+# without taking a commit from origin (WHY OWN-CLOUD TOO below).
 #
 # WHY THIS EXISTS ()
 # ---------------------------
@@ -25,8 +26,9 @@
 #                 survive every failure mode of this script.
 #   FAIL OPEN   — no network, no remote, no upstream, detached HEAD, not a repo:
 #                 all exit 0 SILENTLY. An offline box starts clean and quiet.
-#   BACKEND-GATED — own-cloud pays NOTHING (returns before the fetch). That
-#                 backend has its own sync layer; this check is meaningless there.
+#   BACKEND-AWARE — own-cloud keeps its stores current through the cloud store,
+#                 so there the check reports only a clone whose FRAMEWORK code is
+#                 hours old, and never the peer-push signal (every box pushes).
 #   STDOUT      — the warning goes to stdout, NOT stderr. guard-772: a fail-open
 #                 WARN written only to stderr is INVISIBLE when the command runs
 #                 inside a backgrounded subprocess, which is exactly how hooks
@@ -43,9 +45,21 @@
 # window we still report, using the last-known origin ref, and we SAY that the
 # reading is throttled rather than presenting it as fresh.
 #
+# WHY OWN-CLOUD TOO
+# -----------------
+# Own-cloud syncs the world/meta stores through the cloud store, but core/,
+# .claude/ and mind_api/ reach a box only through git. This check used to return
+# before the fetch there, which left assistant-resume.sh (it keys on the BEHIND
+# line) with nothing to act on. Measured 2026-12-21 on an own-cloud box with no
+# loop: 3416 commits and 3.5 days behind across many compacts of one assistant
+# session, its hooks, gates and skills running stale, and nothing said so (the
+# root-cron --ff-only tick logs it, and its alarm, , was never built).
+# A loop box is a few commits behind between two merges, so own-cloud gates on
+# how OLD the newest origin commit this clone holds is, not on the count alone.
+#
 # SCOPE BOUNDARY: this script touches NOTHING but its own stdout. It does not
-# write state, does not edit the heartbeat or recovery paths (explicitly out of
-# scope for ), and does not fetch on an own-cloud box.
+# write state and does not edit the heartbeat or recovery paths (explicitly out
+# of scope for ).
 
 set -uo pipefail
 
@@ -64,6 +78,9 @@ PEER_WINDOW_MIN="${LOCAL_STALENESS_PEER_WINDOW_MIN:-120}"
 # (this file's contract), but a box that has not reached origin in hours is
 # reporting "clean" from refs that cannot support the claim.
 UNMEASURED_WARN_MIN="${LOCAL_STALENESS_UNMEASURED_WARN_MIN:-360}"
+# Own-cloud only: how old the newest origin commit this clone holds must be before
+# the BEHIND warning speaks (WHY OWN-CLOUD TOO).
+OWN_CLOUD_LAG_MIN="${LOCAL_STALENESS_OWN_CLOUD_LAG_MIN:-360}"
 
 # ─── Backend gate ───────────────────────────────────────────────────────────
 # STORAGE_BACKEND is not exported into the agent shell, so resolve it the same
@@ -78,7 +95,8 @@ if [ -z "$_BACKEND" ] && [ -f "$PROJECT_ROOT/.env.local" ]; then
         | tail -1 | sed -E 's/^[^=]*=[[:space:]]*//; s/[[:space:]]*#.*$//; s/[[:space:]]*$//')"
 fi
 _BACKEND="$(printf '%s' "$_BACKEND" | tr '[:upper:]' '[:lower:]')"
-[ "$_BACKEND" = "own-cloud" ] && exit 0   # VERIFY clause 4: own-cloud emits nothing new.
+OWN_CLOUD=0
+[ "$_BACKEND" = "own-cloud" ] && OWN_CLOUD=1
 
 # ─── Repo preconditions (every failure is a SILENT exit 0) ──────────────────
 command -v git >/dev/null 2>&1 || exit 0
@@ -127,7 +145,9 @@ case "$BEHIND" in ''|*[!0-9]*) BEHIND=0 ;; esac
 MY_ID="$(git -C "$PROJECT_ROOT" config user.email 2>/dev/null)"
 [ -n "$MY_ID" ] || MY_ID="agent@$(hostname 2>/dev/null || echo unknown)"
 PEERS=""
-if [ "$BEHIND" -gt 0 ]; then
+# Not on own-cloud: there every box of the fleet pushes to this remote all day, so
+# another machine's recent commits are the normal state, not a warning.
+if [ "$BEHIND" -gt 0 ] && [ "$OWN_CLOUD" = "0" ]; then
     # Filter by COMMITTER TIMESTAMP in awk — deliberately NOT `git log --since`.
     # `--since` is a TRAVERSAL CUTOFF, not a filter: git walks newest-first and
     # STOPS at the first commit older than the cutoff, so a single old-dated
@@ -156,7 +176,24 @@ _note=""
 if [ "$_last" -gt 0 ]; then _age_desc="${_age_min}m ago"; else _age_desc="never (no successful fetch on record)"; fi
 [ "$FETCH_FAILED" = "1" ] && _note=" [fetch FAILED (timeout or unreachable) — measured against a ref last updated ${_age_desc}, so this count is a LOWER BOUND]"
 
-if [ "$BEHIND" -ge "$BEHIND_THRESHOLD" ]; then
+WARNED=0
+if [ "$OWN_CLOUD" = "1" ]; then
+    # The age of the newest origin commit this clone holds, i.e. how long ago it last
+    # took one. Unreadable (no merge base) reads as current: fail open, quiet.
+    _held_ct="$(git -C "$PROJECT_ROOT" log -1 --format=%ct \
+        "$(git -C "$PROJECT_ROOT" merge-base HEAD "$UPSTREAM" 2>/dev/null)" 2>/dev/null)"
+    case "$_held_ct" in ''|*[!0-9]*) _held_ct=$_now ;; esac
+    _lag_min=$(( (_now - _held_ct) / 60 ))
+    if [ "$_lag_min" -ge 120 ]; then _lag_desc="$(( _lag_min / 60 ))h"; else _lag_desc="${_lag_min}m"; fi
+    if [ "$BEHIND" -ge "$BEHIND_THRESHOLD" ] && [ "$_lag_min" -ge "$OWN_CLOUD_LAG_MIN" ]; then
+        WARNED=1
+        echo "⚠ FRAMEWORK STALENESS: this clone is ${BEHIND} commit(s) BEHIND ${UPSTREAM}, and the newest commit it holds from there is ${_lag_desc} old.${_note}"
+        echo "   Own-cloud keeps the stores current, but core/, .claude/ and mind_api/ reach this box only"
+        echo "   through git: its hooks, gates, skills and daemon are as old as its last merge."
+        echo "   Run: (cd \"$PROJECT_ROOT\" && bash core/scripts/iteration-push.sh --no-push)"
+    fi
+elif [ "$BEHIND" -ge "$BEHIND_THRESHOLD" ]; then
+    WARNED=1
     echo "⚠ LOCAL-BACKEND STALENESS: this clone is ${BEHIND} commit(s) BEHIND ${UPSTREAM}.${_note}"
     echo "   Under STORAGE_BACKEND=local the git remote is the ONLY cross-machine sync point — a stale"
     echo "   clone reads every world/meta store from a stale tree and produces confident WRONG readings"
@@ -179,13 +216,20 @@ fi
 # when the BEHIND warning already fired, since its _note carries the caveat.
 # _last==0 (never fetched) is the MOST unmeasured state there is, so it must
 # satisfy the age gate rather than fall through it on a nonsense comparison.
-if [ "$FETCH_FAILED" = "1" ] && [ "$BEHIND" -lt "$BEHIND_THRESHOLD" ] \
+if [ "$FETCH_FAILED" = "1" ] && [ "$WARNED" = "0" ] \
    && { [ "$_last" -eq 0 ] || [ "$_age_min" -ge "$UNMEASURED_WARN_MIN" ]; }; then
-    echo "⚠ LOCAL-BACKEND STALENESS: NOT MEASURED — could not reach '${UPSTREAM%%/*}' (fetch timed out after ${FETCH_TIMEOUT_S}s or the remote was unreachable)."
+    _label="LOCAL-BACKEND STALENESS"; [ "$OWN_CLOUD" = "1" ] && _label="FRAMEWORK STALENESS"
+    echo "⚠ ${_label}: NOT MEASURED — could not reach '${UPSTREAM%%/*}' (fetch timed out after ${FETCH_TIMEOUT_S}s or the remote was unreachable)."
     echo "   The last SUCCESSFUL fetch was ${_age_desc}, so the quiet result above is NOT evidence this clone"
-    echo "   is current — it is the absence of a measurement. Under STORAGE_BACKEND=local the git remote is the"
-    echo "   ONLY cross-machine sync point, so an unmeasured clone can read every world/meta store from a stale"
-    echo "   tree. Re-check: git -C \"$PROJECT_ROOT\" fetch origin"
+    if [ "$OWN_CLOUD" = "1" ]; then
+        echo "   is current — it is the absence of a measurement. On own-cloud, core/, .claude/ and mind_api/ reach"
+        echo "   this box only through git, so an unmeasured clone can run stale hooks, gates and skills."
+        echo "   Re-check: git -C \"$PROJECT_ROOT\" fetch origin"
+    else
+        echo "   is current — it is the absence of a measurement. Under STORAGE_BACKEND=local the git remote is the"
+        echo "   ONLY cross-machine sync point, so an unmeasured clone can read every world/meta store from a stale"
+        echo "   tree. Re-check: git -C \"$PROJECT_ROOT\" fetch origin"
+    fi
     echo "   (Quiet by design below ${UNMEASURED_WARN_MIN}m — raise/lower via LOCAL_STALENESS_UNMEASURED_WARN_MIN.)"
 fi
 

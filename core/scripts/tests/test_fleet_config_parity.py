@@ -58,14 +58,14 @@ MANIFEST = {
         "AWS_DEFAULT_REGION", "ANTHROPIC_API_KEY", "USER_EMAIL",
     ],
     "optional_env_keys": ["GROQ_API_KEY"],
-    "expected_resolved": {"STORAGE_BACKEND": "own-cloud", "ENVIRONMENT_ID": "ayoai-mind"},
+    "expected_resolved": {"STORAGE_BACKEND": "own-cloud", "ENVIRONMENT_ID": "acme-mind"},
     "toolchain": {"node_major_min": 22, "claude_min": "2.1.0"},
     "required_paths_keys": ["WORLD_PATH", "META_PATH", "AGENT_WRITE_PATH"],
     "deploy_key": {"repo": "owner/repo", "require_write": True},
 }
 
 NODE = {"agent": "testagent", "host": "test-box", "addr": "192.0.2.1",
-        "user": "root", "root": "/opt/ayoai-mind"}
+        "user": "root", "root": "/opt/acme-mind"}
 
 GOOD_KEY = "ssh-ed25519 AAAAgoodkeybody"
 RO_KEY = "ssh-ed25519 AAAAreadonlykeybody"
@@ -87,14 +87,14 @@ def _healthy(**over):
         "daemon_pid": "1234",
         "daemon_environ_readable": "yes",
         "resolved_STORAGE_BACKEND": "own-cloud",
-        "resolved_ENVIRONMENT_ID": "ayoai-mind",
+        "resolved_ENVIRONMENT_ID": "acme-mind",
         "resolved_MACHINE_ID": "test-box",
         "file_STORAGE_BACKEND": "own-cloud",
-        "file_ENVIRONMENT_ID": "ayoai-mind",
+        "file_ENVIRONMENT_ID": "acme-mind",
         "file_MACHINE_ID": "test-box",
         "cli_lane_readable": "yes",
         "cli_STORAGE_BACKEND": "own-cloud",
-        "cli_ENVIRONMENT_ID": "ayoai-mind",
+        "cli_ENVIRONMENT_ID": "acme-mind",
         "cli_MACHINE_ID": "test-box",
         "paths_conf": "found",
         "paths_keys": "WORLD_PATH,META_PATH,AGENT_WRITE_PATH",
@@ -293,7 +293,7 @@ def _run_collector(extra_path=None, shape_spec=""):
     """
     import shlex
     script = fcp._COLLECTOR % {"root": shlex.quote(str(CORE_SCRIPTS.parent.parent)),
-                               "shape_spec": shape_spec}
+                               "shape_spec": shape_spec, "agent": "''"}
     env = dict(os.environ)
     if extra_path:
         env["PATH"] = "%s%s%s" % (extra_path, os.pathsep, env.get("PATH", ""))
@@ -1437,11 +1437,13 @@ def test_manifest_without_shape_block_emits_no_shape_output():
     assert not any("SHAPE" in d or "value-shape" in d or "unverified" in d for d in drift)
 
 
-def test_collector_template_formats_with_both_substitutions():
+def test_collector_template_formats_with_all_substitutions():
     """The collector is a %-format template and a single stray percent kills
     collection for EVERY node. Cheap arity/escaping guard."""
-    script = fcp._COLLECTOR % {"root": "'/tmp/x'", "shape_spec": "K:8:token"}
+    script = fcp._COLLECTOR % {"root": "'/tmp/x'", "shape_spec": "K:8:token",
+                               "agent": "echo"}
     assert "SHAPE_SPEC='K:8:token'" in script
+    assert "NODE_AGENT=echo" in script
     assert "%(" not in script
 
 
@@ -1986,11 +1988,12 @@ def test_box_drift_dedup_probe_failure_does_not_file(monkeypatch):
 # absent case, so a collector that regresses to log-only fails here.
 
 
-def _render_collector(root, shape_spec=""):
+def _render_collector(root, shape_spec="", agent=""):
     """Materialise the collector template for `root`, exactly as the checker does."""
     import shlex
     script = fcp._COLLECTOR % {"root": shlex.quote(str(root)),
-                               "shape_spec": shape_spec}
+                               "shape_spec": shape_spec,
+                               "agent": shlex.quote(agent)}
     from _runtime_bash import BASH
     return BASH, script
 
@@ -2102,6 +2105,166 @@ def test_statefile_arm_precedes_logline_in_collector():
     assert 0 <= i_statefile < i_loggrep, (
         "the state-file read must precede the log grep in the collector "
         "(statefile at %d, loggrep at %d)" % (i_statefile, i_loggrep))
+
+
+# ── (e) path config shape reads the conf of the agent the NODE's row names ─────
+# : a box can carry several agents' local-paths.conf, and the collector took
+# the first in glob order. On the owner's laptop that became alpha's conf (no
+# AGENT_WRITE_PATH) once alpha was set up there, so echo's row read DRIFT for a key echo's
+# own conf carries, and the finding named no file, so it was chased as echo's config.
+# These run the REAL collector: the unit fixtures above feed _check_node fields the
+# collector may never produce.
+
+ALPHA_CONF = "WORLD_PATH=/w\nMETA_PATH=/m\n"
+ECHO_CONF = "WORLD_PATH=/w\nMETA_PATH=/m\nAGENT_WRITE_PATH=/opt/a;/opt/b\n"
+
+
+def _conf_root(tmp_path, confs):
+    """A framework root holding one agents/<name>/local-paths.conf per entry of confs."""
+    for name, text in confs.items():
+        (tmp_path / "agents" / name).mkdir(parents=True)
+        (tmp_path / "agents" / name / "local-paths.conf").write_text(text, encoding="utf-8")
+    return tmp_path
+
+
+def _run_paths_collector(root, agent=""):
+    """Run the real collector over `root` as the checker would for a row naming `agent`."""
+    bash, script = _render_collector(root, agent=agent)
+    p = subprocess.run([bash, "-s"], input=script, capture_output=True, text=True,
+                       timeout=120)
+    assert p.returncode == 0, p.stderr[:500]
+    return fcp._parse_collector(p.stdout)
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash unavailable")
+def test_collector_reads_the_conf_of_the_agent_the_row_names(tmp_path):
+    """THE INCIDENT. alpha sorts before echo and its conf has no AGENT_WRITE_PATH: the
+    row that names echo must read echo's conf, not the first one on the box."""
+    root = _conf_root(tmp_path, {"alpha": ALPHA_CONF, "echo": ECHO_CONF})
+    f = _run_paths_collector(root, agent="echo")
+    assert f.get("paths_conf") == "found"
+    assert f.get("paths_conf_agent") == "echo"
+    assert "AGENT_WRITE_PATH" in f["paths_keys"].split(",")
+    assert f.get("agent_write_roots") == "2"
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash unavailable")
+def test_a_row_naming_no_agent_keeps_the_first_conf_and_says_whose_it_was(tmp_path):
+    """The fleet-agnostic boxes carry no agent key, so they keep the first conf found.
+    This is also the control for the test above: alpha's conf really lacks the key."""
+    root = _conf_root(tmp_path, {"alpha": ALPHA_CONF, "echo": ECHO_CONF})
+    f = _run_paths_collector(root, agent="")
+    assert f.get("paths_conf_agent") == "alpha"
+    assert "AGENT_WRITE_PATH" not in f["paths_keys"].split(",")
+    assert f.get("agent_write_roots") == "0"
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash unavailable")
+def test_an_agent_with_no_conf_on_the_box_reads_missing_not_another_agents(tmp_path):
+    """A row naming echo on a box with only alpha's conf has no echo conf to measure.
+    Reading alpha's instead is the incident's own mistake pointed the other way."""
+    root = _conf_root(tmp_path, {"alpha": ECHO_CONF})
+    f = _run_paths_collector(root, agent="echo")
+    assert f.get("paths_conf") == "missing"
+    assert "paths_conf_agent" not in f
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash unavailable")
+@pytest.mark.parametrize("value,roots", [
+    ("/a;/b", "2"),
+    ("/a;/b;", "2"),
+    ('"/a;/b"', "2"),
+    ("/only", "1"),
+    ("C:/x/y", "1"),   # a colon belongs to the path, as every consumer reads it
+    ("/a:/b", "1"),
+    ("/a,/b", "1"),
+])
+def test_agent_write_path_roots_split_on_semicolon_only(tmp_path, value, roots):
+    """The framework splits AGENT_WRITE_PATH on ';' only (_path_roots.py,
+    _runner_capabilities.py): the root count has to agree with its consumers."""
+    root = _conf_root(tmp_path, {"echo": "AGENT_WRITE_PATH=%s\n" % value})
+    assert _run_paths_collector(root, agent="echo").get("agent_write_roots") == roots
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash unavailable")
+def test_the_incident_end_to_end_through_collect_and_check(tmp_path, monkeypatch):
+    """_collect -> _check_node, as run() chains them, on the incident's box shape: the
+    echo row passes check (e) and the same box read as alpha's row names alpha's conf."""
+    root = _conf_root(tmp_path, {"alpha": ALPHA_CONF, "echo": ECHO_CONF})
+    monkeypatch.setattr(fcp, "_is_self", lambda node: True)   # collect locally, no ssh
+
+    def paths_drift(agent):
+        node = {"agent": agent, "host": "box", "addr": "192.0.2.1", "user": "root",
+                "root": str(root)}
+        fields, err = fcp._collect(node)
+        assert err is None, err
+        return [d for d in fcp._check_node(node, fields, MANIFEST, DEPLOY_KEYS)
+                if "local-paths.conf" in d or "AGENT_WRITE_PATH" in d]
+
+    assert paths_drift("echo") == []
+    drift = paths_drift("alpha")
+    assert drift == ["local-paths.conf missing key(s): AGENT_WRITE_PATH "
+                     "[agents/alpha/local-paths.conf]",
+                     "AGENT_WRITE_PATH empty or unset [agents/alpha/local-paths.conf]"]
+
+
+def test_a_missing_conf_finding_names_the_agent_it_looked_for():
+    """`no agents/*/local-paths.conf found` read the same for every row, so it could not
+    say whose conf was absent."""
+    named = fcp._check_node(NODE, _healthy(paths_conf="missing"), MANIFEST, DEPLOY_KEYS)
+    assert "no agents/testagent/local-paths.conf found" in named
+    nameless = {k: v for k, v in NODE.items() if k != "agent"}
+    anon = fcp._check_node(nameless, _healthy(paths_conf="missing"), MANIFEST, DEPLOY_KEYS)
+    assert "no agents/*/local-paths.conf found" in anon
+
+
+def test_a_path_config_finding_names_the_conf_it_measured():
+    f = _healthy(paths_keys="WORLD_PATH,META_PATH", agent_write_roots="0",
+                 paths_conf_agent="alpha")
+    drift = fcp._check_node(NODE, f, MANIFEST, DEPLOY_KEYS)
+    assert [d for d in drift if "[agents/alpha/local-paths.conf]" in d] == [
+        "local-paths.conf missing key(s): AGENT_WRITE_PATH [agents/alpha/local-paths.conf]",
+        "AGENT_WRITE_PATH empty or unset [agents/alpha/local-paths.conf]"]
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash unavailable")
+@pytest.mark.parametrize("hostile", [
+    "echo; touch MARK",
+    "echo && touch MARK",
+    "$(touch MARK)",
+    "\x60touch MARK\x60",
+    "x\ntouch MARK",
+], ids=["semicolon", "and-list", "command-substitution", "backtick", "newline"])
+def test_a_hostile_agent_value_is_quoted_not_run(tmp_path, monkeypatch, hostile):
+    """The agent goes into a script that bash runs on the node, so it has to arrive as
+    ONE quoted word, as the root beside it does. A value substituted bare would run:
+    a manifest row is data, and a collector that executes a row's fields is a hole."""
+    root = _conf_root(tmp_path, {"echo": ECHO_CONF})
+    marker = tmp_path / "ran"
+    monkeypatch.setattr(fcp, "_is_self", lambda node: True)   # collect locally, no ssh
+    node = {"agent": hostile.replace("MARK", str(marker)), "host": "box",
+            "addr": "192.0.2.1", "user": "root", "root": str(root)}
+    fields, err = fcp._collect(node)
+    assert err is None, err
+    assert not marker.exists(), "the collector ran the agent value"
+    assert fields.get("paths_conf") == "missing"
+
+
+def test_json_report_names_the_conf_each_node_was_measured_on(monkeypatch, capsys):
+    """The goal's VERIFY reads --json, so the report is where a reader learns whose
+    local-paths.conf check (e) read. A report that dropped the field would leave a PASS
+    that cannot be traced to a file, which is what g-378-19361 was filed over."""
+    node = {"agent": "echo", "host": "test-box", "addr": "192.0.2.1", "user": "root",
+            "root": "/opt/acme-mind"}
+    manifest = dict(MANIFEST, nodes=[node])
+    monkeypatch.setattr(fcp, "_load_manifest", lambda *a, **k: (manifest, None))
+    monkeypatch.setattr(fcp, "_gh_deploy_keys", lambda repo: (DEPLOY_KEYS, None))
+    monkeypatch.setattr(fcp, "_collect",
+                        lambda n, timeout=45, **kw: (_healthy(paths_conf_agent="echo"), None))
+    fcp.run(nodes_filter={"echo"}, want_json=True)
+    row = json.loads(capsys.readouterr().out)["results"][0]
+    assert row["verdict"] == "PASS"
+    assert row["observed"]["paths_conf_agent"] == "echo"
 
 
 if __name__ == "__main__":

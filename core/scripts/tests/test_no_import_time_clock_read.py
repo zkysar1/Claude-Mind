@@ -17,6 +17,14 @@ import ast
 from collections import Counter
 from pathlib import Path
 
+import pytest
+
+# Whole-tree scanner (): this test reads the ENTIRE test tree
+# (TEST_ROOTS) at collection, so name-reference selection can never reach it.
+# Declared here so run-scoped-suite adds it to any selection touching a source
+# file. It is a ratchet, not a skip: the marker only adds it to the selection.
+pytestmark = pytest.mark.tree_scanner
+
 REPO = Path(__file__).resolve().parents[3]
 TEST_ROOTS = ("core/scripts/tests", "core/tests/gates", "mind_api/tests")
 # The AST class of a lambda expression, taken from a parse: the seed purity gate counts the
@@ -142,6 +150,9 @@ def test_no_new_import_time_clock_read_in_a_test_file():
     counts, where = Counter(), {}
     for root in TEST_ROOTS:
         for path in sorted((REPO / root).rglob("*.py")):
+            # Another suite's scratch repo (tests/_tmp_*, gitignored) can vanish mid-walk.
+            if "/_tmp_" in path.relative_to(REPO).as_posix():
+                continue
             lines = import_time_reads(path.read_text(encoding="utf-8"))
             if lines:
                 rel = path.relative_to(REPO).as_posix()

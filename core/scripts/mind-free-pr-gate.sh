@@ -3,7 +3,7 @@
 # Entry sentinel for hook-fire-audit () — FIRST executable line,
 # bash-builtin only, fail-open. mtime of core/logs/hook-fires/mind-free-pr-gate
 # = last fire of this hook.
-{ _HF_DIR="${BASH_SOURCE[0]%/*}/../.." ; mkdir -p "$_HF_DIR/core/logs/hook-fires" 2>/dev/null && : > "$_HF_DIR/core/logs/hook-fires/mind-free-pr-gate" 2>/dev/null ; unset _HF_DIR ; } 2>/dev/null || true
+{ _HF_DIR="${BASH_SOURCE[0]%/*}/../.." ; [[ -n ${PYTEST_CURRENT_TEST-} ]] || { mkdir -p "$_HF_DIR/core/logs/hook-fires" 2>/dev/null && : > "$_HF_DIR/core/logs/hook-fires/mind-free-pr-gate" 2>/dev/null ; } ; unset _HF_DIR ; } 2>/dev/null || true
 
 # PreToolUse[Bash] hook — HARD DENY on a raw `gh pr create` / `gh pr merge` /
 # `git push` whose command text carries a Mind term AND whose --repo names a

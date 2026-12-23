@@ -20,44 +20,19 @@ capability-gate.py participant validation fire.
 ## Investigation Goals — "Something seems off"
 
 ```
-goal = {
-    "title": "Investigate: {observation (50 chars)}",
-    "status": "pending",
-    "priority": "MEDIUM",
-    "skill": null,
-    "participants": ["agent"],
-    "category": "{relevant category}",
-    "description": "Observed during {goal.id}: {observation}\n\nContext: {what prompted this}",
-    "verification": {
-        "outcomes": ["Root cause understood and documented"],
-        "checks": []
-    },
-    "blocked_by": [],
-    "origin_signal": "investigate:{goal.id}"   # REQUIRED by origin-signal-gate — cites triggering goal
-}
-echo '<goal-json>' | bash core/scripts/aspirations-add-goal.sh --source {source} <aspiration_id>
+bash core/scripts/primitive-goal-file.sh investigate --asp <aspiration_id> [--source {source}] \
+  --trigger {goal.id} --text "{observation}" --context "{what prompted this}" --category "{category}" \
+  [--dedup-title "<2-3 tokens>" --dedup-description "<other tokens>"]
 ```
 
 ## Idea Goals — "What if we tried...?"
 
-```
-goal = {
-    "title": "Idea: {creative insight (50 chars)}",
-    "status": "pending",
-    "priority": "MEDIUM",
-    "skill": null,
-    "participants": ["agent"],
-    "category": "{relevant category}",
-    "description": "Idea from {goal.id}: {full description}\n\nExpected benefit: {why this matters}",
-    "verification": {
-        "outcomes": ["Idea evaluated — implemented, formed hypothesis, or retired"],
-        "checks": []
-    },
-    "blocked_by": [],
-    "origin_signal": "idea:{goal.id}"   # REQUIRED by origin-signal-gate — cites triggering goal
-}
-echo '<goal-json>' | bash core/scripts/aspirations-add-goal.sh --source {source} <aspiration_id>
-```
+Same call with `idea`, `--text "{creative insight}"` and `--context "{expected benefit}"`.
+
+The script files the fixed shape (MEDIUM, `participants: [agent]`, the
+standard outcome, `origin_signal: <kind>:{goal.id}-<title tag>`, which the
+origin-signal gate requires and the duplication gate keeps apart). Title text
+is cut to 50 characters. Exit 3 = a dedup match: nothing filed, matches printed.
 
 ## Maintain Goals — "I just fixed the framework itself"
 
@@ -105,37 +80,21 @@ set and `started` / `completed_date` timestamps matching the inline work.
 The standard post-execution pipeline then encodes the learning properly.
 
 ```
-goal = {
-    "title": "Maintain: {what was fixed (50 chars)}",
-    "status": "completed",        # already done inline
-    "started": "{ISO now}",
-    "completed_date": "{ISO now}",
-    "priority": "MEDIUM",
-    "skill": null,
-    "participants": ["agent"],
-    "category": "framework-maintenance",
-    "description": "Inline framework correction during {triggering_context}: {what was wrong}\n\nFix applied: {what was changed}\n\nLesson encoded: {guard-ID / rb-ID / rule-path}",
-    "verification": {
-        "outcomes": ["Framework issue corrected; lesson encoded as guardrail or rule"],
-        "checks": []
-    },
-    "blocked_by": [],
-    "origin_signal": "maintain:{triggering_goal_id_or_asp_id}-{fix-slug}"   # REQUIRED by origin-signal-gate
-    # The slug names THIS fix: the duplication gate refuses a completed Maintain whose exact
-    # origin_signal another goal already carries, so two fixes from one trigger need two slugs.
-}
-echo '<goal-json>' | bash core/scripts/aspirations-add-goal.sh --source {source} <aspiration_id>
+bash core/scripts/primitive-goal-file.sh maintain --asp <aspiration_id> [--source {source}] \
+  --trigger {triggering_goal_id_or_asp_id} --text "{what was fixed}" --context "{what was wrong}" \
+  --fix "{what was changed}" --lesson "{guard-ID / rb-ID / rule-path}" --commit \
+  [--commit-message "size-budget-override: <why>"]
 ```
 
-**Commit the edit in the same turn.** A `completed` Maintain filing carries no
-commit, and `iteration-commit.sh` no-ops on a routine close (guard-1275), so an
-inline edit made outside a deep goal stays dirty. The push self-heal commits
-only `agents/*` churn, so a dirty `core/` or `.claude/` file DEFERS every merge
-while upstream also touches it (one box, 2026-08-01 to 2026-10-04: 17 of 19
-deferred merges named a `core/` file). Right after filing, from the project root:
-`bash core/scripts/iteration-commit.sh --goal-id <maintain-goal-id> --title "<its title>" --outcome deep --repo . --session-sid "$MIND_SID"`.
-Add `--message "size-budget-override: <why>"` when a budgeted hot-path file grew
-(`hot-path-size-budget.md`).
+It files the goal `completed` (`started` = `completed_date` = now, category
+framework-maintenance, `origin_signal: maintain:<trigger>-<tag of this fix>`;
+the duplication gate refuses a completed Maintain whose exact signal another
+goal carries). `--commit` then runs `iteration-commit.sh --outcome deep` for it
+in the same turn: a `completed` filing carries no commit, and `iteration-commit.sh`
+no-ops on a routine close (guard-1275), so an inline edit outside a deep goal
+stays dirty and DEFERS every merge while upstream touches the file (17 of 19
+deferred merges named a `core/` file, one box, 2026-08-01 to 2026-10-04). Add
+`--commit-message` when a budgeted hot-path file grew (`hot-path-size-budget.md`).
 
 Place in `asp-001` (agent self-maintenance) or whichever aspiration houses
 framework-maintenance work in your domain. The next iteration's state-update

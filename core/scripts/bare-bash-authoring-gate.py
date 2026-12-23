@@ -1,5 +1,15 @@
 #!/usr/bin/env python3
-"""PreToolUse[Bash] hook — refuse a bare-``"bash"`` argv[0] in AD-HOC Python.
+"""PreToolUse hook — a bare-``"bash"`` argv[0]: refused in AD-HOC Python (Bash),
+advised on in a world script (Write / Edit / MultiEdit).
+
+WRITE / EDIT ROUTE (g-378-17797). The world is not in git, so no commit gate
+sees a world script, and the red reached an unrelated goal's close from the
+world domain suite ~25 minutes later. On a write under ``$WORLD_PATH/scripts``
+this route reports the hits the edit ADDS, with the fix, and never denies:
+measured over 1,225 world ``.py`` files, 76 sites in 46 files, of which 20
+(26%) are test fixtures whose argv is never spawned — not separable by structure.
+A script whose header carries ``# allow-bare-bash:`` is skipped, as its detector does.
+The rest of this docstring is the Bash route.
 
 The authoring-time half of the guard-580 Layer-B defense (goal g-115-3171).
 The pre-commit gate (``check-no-bare-bash.py``) covers committed files. This
@@ -57,11 +67,13 @@ import os
 import re
 import shlex
 import sys
+from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from hook_helpers import (  # noqa: E402
     PASS_RESULT,
+    advisory_result,
     deny_result,
     finish,
     stdin_json_or_approve,
@@ -287,7 +299,8 @@ def extract_heredoc_to_py_file(command: str) -> list[str]:
     NOT COVERED, deliberately and stated rather than implied: a Python script
     that writes another Python script (destination is not on the opener line);
     write-then-rename (`cat > x.tmp ...; mv x.tmp x.py`); and the Write/Edit
-    tool, which never reaches this PreToolUse[Bash] hook at all.
+    tool, which never reaches this PreToolUse[Bash] hook at all (world scripts written
+    that way are advised on by evaluate_write, g-378-17797).
     """
     if not command or "<<" not in command or ".py" not in command:
         return []
@@ -313,11 +326,125 @@ def extract_heredoc_to_py_file(command: str) -> list[str]:
     return out
 
 
+ADVISORY_TEMPLATE = (
+    "ADVISORY from bare-bash-authoring-gate (guard-580): this write adds a bare \"bash\" "
+    "argv[0] to a world script ({name}); the write proceeds.\n\n"
+    "{findings}\n\n"
+    "On win32 a bare \"bash\" resolves to the System32 WSL launcher and can block forever, "
+    "and shutil.which(\"bash\") yields the raw MSYS binary, a last-resort fallback only. "
+    "The world domain suite goes red on the spawned shape.\n\n"
+    "Fix — pass the resolved BASH constant as argv[0]:\n"
+    "  in a script: a _resolve_bash() copy of resolve_bash() in core/scripts/_runtime_bash.py, "
+    "then _BASH = _resolve_bash(); subprocess.run([_BASH, Path(p).as_posix(), ...])\n"
+    "  in a test:   copy _resolve_bash() from scripts/tests/test_agent_inbox_lanes.py\n"
+    "  never str(Path) for the script path (guard-581).\n\n"
+    "An argv that is never spawned (a fake-runner stub) needs no change. POSIX-only by design: "
+    "'# allow-bare-bash: <reason>' on the line, or in a script's header for the whole file "
+    "(the tests-directory detector reads neither)."
+)
+
+
+def _world_script(file_path):
+    """``file_path`` as a Path when it is a ``.py`` under ``$WORLD_PATH/scripts``, else None."""
+    if not isinstance(file_path, str) or not file_path.endswith(".py") or "scripts" not in file_path:
+        return None
+    from _paths import WORLD_DIR  # imported here: only a .py under a scripts/ dir pays for it
+
+    if not WORLD_DIR:
+        return None
+    target = Path(file_path).resolve()
+    try:
+        target.relative_to(Path(WORLD_DIR, "scripts").resolve())
+    except ValueError:
+        return None
+    return target
+
+
+def _text_after(tool_name, tool_input, before):
+    """The file's text once the write lands. An edit whose old_string is absent fails anyway."""
+    if tool_name == "Write":
+        return tool_input.get("content") or ""
+    edits = [tool_input] if tool_name == "Edit" else tool_input.get("edits") or []
+    after = before
+    for edit in edits:
+        old, new = edit.get("old_string") or "", edit.get("new_string") or ""
+        if not old:
+            after = after or new
+            continue
+        after = after.replace(old, new, -1 if edit.get("replace_all") else 1)
+    return after
+
+
+def _added_hits(engine, before, after):
+    """Hits in ``after`` that ``before`` did not already hold, matched on (form, line text) so
+    that a hit which only moved is not new (g-378-17797). Raises SyntaxError when ``after`` does
+    not parse."""
+
+    def keyed(src):
+        lines = src.splitlines()
+        return [
+            ((form, lines[n - 1].strip()), (n, form, detail))
+            for n, form, detail in engine.scan_source(src, "<write>", extended=True)
+        ]
+
+    new = keyed(after)
+    try:
+        old = Counter(key for key, _ in keyed(before))
+    except SyntaxError:
+        old = Counter()
+    added = []
+    for key, hit in new:
+        if old[key]:
+            old[key] -= 1
+        else:
+            added.append(hit)
+    return added
+
+
+# A world script declares itself POSIX-only with this marker in its header; the world scripts
+# detector then skips the whole file, so the advisory does too. The tests detector reads no marker.
+_HEADER_MARKER = re.compile(r"#\s*allow-bare-bash:\s*\S")
+
+
+def _declared_posix_only(target, text):
+    return target.parent.name != "tests" and any(_HEADER_MARKER.search(ln) for ln in text.splitlines()[:5])
+
+
+def evaluate_write(tool_name, tool_input):
+    """Advisory for a Write / Edit / MultiEdit of a world script. PASS_RESULT otherwise.
+    The advisory's ``allow`` also skips a permission prompt; no constitutional-anchor
+    file lives under ``world/scripts``."""
+    try:
+        target = _world_script(tool_input.get("file_path"))
+        if target is None:
+            return PASS_RESULT
+        engine = _load_engine()
+        if engine is None:
+            _log("fail_open", path="engine_unavailable")
+            return None
+        before = target.read_text(encoding="utf-8") if target.is_file() else ""
+        after = _text_after(tool_name, tool_input, before)
+        hits = [] if _declared_posix_only(target, after) else _added_hits(engine, before, after)
+    except SyntaxError:
+        return PASS_RESULT  # a file that does not parse is not this gate's finding
+    except Exception as exc:
+        _log("fail_open", path="write_scan_raised", error=repr(exc)[:200])
+        return None
+    if not hits:
+        return PASS_RESULT
+    findings = "\n".join(f"  line {n} [{form}] {detail}" for n, form, detail in hits)
+    _log("pass", path="world_script_advisory", form="; ".join(f"{n}:{form}" for n, form, _ in hits)[:200])
+    return advisory_result(ADVISORY_TEMPLATE.format(name=target.name, findings=findings))
+
+
 def evaluate(payload, env):
     """The gate's verdict for one PreToolUse payload, as hook_helpers.finish takes it ().
     None when the detection engine could not judge the command."""
     if not isinstance(payload, dict):
         return PASS_RESULT
+    if payload.get("tool_name") in ("Write", "Edit", "MultiEdit"):
+        write_input = payload.get("tool_input")
+        return evaluate_write(payload["tool_name"], write_input) if isinstance(write_input, dict) else PASS_RESULT
     if payload.get("tool_name") != "Bash":
         return PASS_RESULT
 

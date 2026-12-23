@@ -23,6 +23,8 @@ The two diary markers above are NOT evidence this phase ran: they sit
 INSIDE the LLM-skippable THEN block, so they inherit its skippability —
 measured 0 markers in 178 diary lines on a box whose stamp was 3.9h fresh.
 
+Note added by item 362 (2026-12-20): the phase no longer decides goal_cadence and recurring_settling by hand. `strategic-scan-cadence-check.sh --all-triggers` counts this agent's closes since the stamp from the execution diary (the learning-gate phase_end markers, which a recurring close writes too, since recurring-close.sh runs that iteration-close.sh phase) and the share of them that went through recurring-close; the script's module docstring says how. A unit a worker Body closed is not in that count: a Body skips the learning gate, so its close leaves no marker. Exit 2 means the diary or the stamp could not be read, and exit 1 with no `scan_due=false` on stdout is a crash, never "not due". The phase then runs no scan: a scan decided on a guess is what the check removes, and the precheck battery's time gate above still bounds how long the scan can wait.
+
 ## Phase 2 — the all-blocked quiescence branches
 
 all-blocked sub-skill owns the B-ladder. Quiescence gate
@@ -69,6 +71,8 @@ for your own g-001-0N cadence goals, WRONG for a cross-agent goal,
 which names one shared record a partner genuinely can contend.
 Omitting the flag on a cross-agent goal silently disables the only
 real race this lane still catches.
+
+Note added by LLM-reduction item 392: `goal-claim-start.sh pre` now takes the source as written and does this split itself (`cross-agent:<owner>` becomes `--source agent --cross-agent-owner <owner>` for the probe, the raw form for the partner in_flight check), so the digest passes `{source}` unchanged; an explicit `--cross-agent-owner` that disagrees exits 2. An unreadable partner check still holds nothing back, as before: `pre` reports it as `partner_check_error` (and an UNREAD line on stderr) and the probe verdict stands.
 
 ## the IF source==world guard (Phase 4) — why it is gone
 

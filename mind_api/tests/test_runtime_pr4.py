@@ -209,6 +209,29 @@ def test_sparks_candidates_only(running_daemon):
     assert data[0]["id"] == "sq-c01"
 
 
+def test_sparks_brief_over_http(running_daemon):
+    # Item 379: brief=1 keeps id, category and text (the fixture's record has no
+    # category, so it comes back null rather than missing).
+    _, port = running_daemon
+    _, body = _get(port, "/v1/spark-questions/read", {"active": "1", "brief": "1"})
+    assert json.loads(body) == [{"id": "sq-001", "category": None, "text": "What works?"}]
+
+
+def test_sparks_category_list_decodes_over_http(running_daemon):
+    # The wrapper URL-encodes the comma; both names must reach the endpoint, and
+    # neither is carried by a fixture record, so the read is refused, never [].
+    _, port = running_daemon
+    try:
+        _get(port, "/v1/spark-questions/read", {"active": "1", "category": "alpha,beta"})
+    except urllib.error.HTTPError as e:
+        assert e.code == 400
+        err = json.loads(e.read().decode("utf-8"))
+        assert err["error"] == "unknown_category"
+        assert "alpha, beta" in err["detail"]
+    else:
+        raise AssertionError("expected 400 for an unknown category")
+
+
 def _post(port: int, path: str, query: dict = None, body: bytes = b"",
           *, agent: str = "alpha"):
     qs = urllib.parse.urlencode(query) if query else ""
@@ -449,3 +472,16 @@ def test_tree_read_missing_flag_400(running_daemon):
         assert e.code == 400
     else:
         raise AssertionError("expected 400")
+
+
+def test_tree_read_child_path_under_the_root(running_daemon):
+    """The root node has file: null, which answered 500. Its children are the L1 files."""
+    project_root, port = running_daemon
+    tree = project_root / "world" / "knowledge" / "tree" / "_tree.yaml"
+    tree.write_text(tree.read_text(encoding="utf-8").replace(
+        "nodes:\n", "nodes:\n  root:\n    file: null\n    depth: 0\n    children: [alpha-test-node]\n", 1),
+        encoding="utf-8")
+    code, body = _get(port, "/v1/tree/read", {"child_path": "root,execution"})
+    assert code == 200 and body.strip() == "world/knowledge/tree/execution.md"
+    code, body = _get(port, "/v1/tree/read", {"child_path": "alpha-test-node,sub"})
+    assert code == 200 and body.strip() == "world/knowledge/tree/alpha-test-node/sub.md"

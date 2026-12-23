@@ -223,7 +223,9 @@ def test_a_staged_note_never_touches_the_store_and_the_file_holds_the_narrative(
     proc, writes, staged = _produce(tmp_path)
     assert proc.returncode == 0, proc.stderr
     assert writes == [], f"staging made {len(writes)} store write(s): {writes}"
-    assert staged.read_text(encoding="utf-8") == NARRATIVE, "the staged file altered the narrative"
+    # : the staged file holds the FINAL summary, which carries the
+    # one-shot auto-mark block (); this test pins the narrative.
+    assert cew._unmarked(staged.read_text(encoding="utf-8")) == NARRATIVE, "the staged file altered the narrative"
     assert "STAGED" in proc.stdout, proc.stdout
     # Positive control: without --stage-file the same call writes (so 'no write' is not vacuous).
     proc, writes, staged = _produce(tmp_path / "direct", stage_args=False)
@@ -236,12 +238,12 @@ def test_the_staged_text_is_byte_for_byte_what_the_direct_write_sends(tmp_path, 
     _, _, staged = _produce(tmp_path / "staged", worker=worker)
     _, writes, _ = _produce(tmp_path / "direct", stage_args=False, worker=worker)
     sent = _written_value(writes)
-    assert staged.read_text(encoding="utf-8") == sent
+    assert cew._unmarked(staged.read_text(encoding="utf-8")) == cew._unmarked(sent)
     if worker:
         # The signing ran in BOTH, so the equality above is not two unsigned strings.
-        assert sent.rsplit("\n", 1)[-1].startswith("Auto-signed:"), sent
+        assert cew._unmarked(sent).rsplit("\n", 1)[-1].startswith("Auto-signed:"), sent
     else:
-        assert sent == NARRATIVE
+        assert cew._unmarked(sent) == NARRATIVE
 
 
 def test_a_decline_leaves_no_file_even_when_an_earlier_call_left_one(tmp_path):
@@ -255,7 +257,7 @@ def test_a_decline_leaves_no_file_even_when_an_earlier_call_left_one(tmp_path):
     assert "never clobber" in proc.stderr
     # Positive control: the same stale file with no existing note is REPLACED, not kept.
     proc, _, staged = _produce(tmp_path / "ctl", pre_existing=stale)
-    assert staged.read_text(encoding="utf-8") == NARRATIVE
+    assert cew._unmarked(staged.read_text(encoding="utf-8")) == NARRATIVE
 
 
 def test_an_unreadable_narrative_leaves_no_file_either(tmp_path):
@@ -277,7 +279,7 @@ def test_a_staging_failure_falls_back_to_the_direct_write(tmp_path):
     """The narrative must land even when the stage path is unusable."""
     proc, writes, _ = _produce(tmp_path, stage_name="no-such-dir/staged.txt")
     assert proc.returncode == 0, proc.stderr
-    assert len(writes) == 1 and _written_value(writes) == NARRATIVE
+    assert len(writes) == 1 and cew._unmarked(_written_value(writes)) == NARRATIVE
     assert "could not stage" in proc.stderr
 
 
@@ -321,7 +323,7 @@ def _close(tmp_path: Path, repo, *, fold=True, blocks=("stage", "status", "stamp
            sid=WORKER["MIND_SID"], agent="agent-x", status="completed", existing_note="",
            record_recurring=False, is_recurring="false", onf="", update_rc="0", gate_rc="0",
            producer_stub=False, pre_staged=None, stale_gate_stub=False, override_stale=None,
-           narrative_text=NARRATIVE):
+           narrative_text=NARRATIVE, gates=False):
     """Run do_verify's sections in the order do_verify runs them.
 
     fold=False is the OLD worker close: worker-loop Phase 3.9 called the producer
@@ -331,6 +333,11 @@ def _close(tmp_path: Path, repo, *, fold=True, blocks=("stage", "status", "stamp
     root, _sha = repo
     tmp_path.mkdir(parents=True, exist_ok=True)
     scripts, core = _sandbox(tmp_path)
+    if gates:  # the producer and the stored-note check import gates.closure_evidence ()
+        (scripts / "gates").mkdir()
+        for name in ("__init__.py", "closure_evidence.py"):
+            (scripts / "gates" / name).write_text(
+                (SCRIPTS / "gates" / name).read_text(encoding="utf-8"), encoding="utf-8")
     if stale_gate_stub:
         (scripts / "stale-summary-source-gate.py").write_text(_SSS_STUB, encoding="utf-8")
     narrative = tmp_path / "narrative.md"
@@ -463,8 +470,10 @@ def test_the_note_on_the_status_write_is_the_note_the_old_path_wrote(tmp_path, r
     op, _, old = _close(tmp_path / "old", repo, fold=False)
     assert op.returncode == 0, op.stdout + op.stderr
     direct = old["direct"].read_text(encoding="utf-8")
-    assert riding == direct, "the folded note is not the note the old path wrote"
-    assert riding.startswith(NARRATIVE) and riding.rsplit("\n", 1)[-1].startswith("Auto-signed:")
+    assert cew._no_ts(riding) == cew._no_ts(direct), "the folded note is not the note the old path wrote"
+    # : the auto-mark block now rides the END (), so the
+    # signature is no longer the last line; _unmarked pins the narrative+signature.
+    assert cew._unmarked(riding).startswith(NARRATIVE) and cew._unmarked(riding).rsplit("\n", 1)[-1].startswith("Auto-signed:")
 
 
 def test_the_stale_source_override_reaches_the_producer(tmp_path, repo):
@@ -648,6 +657,20 @@ def test_a_refusal_after_an_unread_narrative_names_the_unread_file(tmp_path, rep
     assert f"Your --narrative-file was not read: {narrative} is missing or empty" in p.stderr, p.stderr
     assert "staged from your --narrative-file" not in p.stderr
     assert not [r for r in records if r.startswith(("UPDATE", "BATCH"))], records
+
+
+def test_a_release_only_note_is_written_over_by_the_closing_narrative(tmp_path, repo):
+    """: the record still reads open while the narrative is staged, so do_verify
+    states the status it is about to write; the release blocks stay below the narrative."""
+    release = cew._release("released at a gate")
+    p, records, files = _close(tmp_path, repo, blocks=("stage", "status"), existing_note=release,
+                               gates=True)
+    assert p.returncode == 0 and "STAGED=1" in p.stdout, p.stdout + p.stderr
+    riding = files["riding"].read_text(encoding="utf-8")
+    assert riding.startswith(NARRATIVE), riding
+    assert riding.rstrip("\n").endswith(release), riding
+    assert "closeStatus=completed" in riding
+    assert _kinds(records) == ["UPDATE status"], records
 
 
 # ─── 3c. the retry line the EXIT trap prints after a refused close ────────────

@@ -29,6 +29,10 @@ OWN_WAIT = {"id": "pc-own-pr", "type": "pr_merged", "repo": "example-owner/examp
 OTHER_WAIT = dict(OWN_WAIT, id="pc-other-pr", pr=940)
 WHY = {"X-Mind-Force-Defer": "the seat's batch lands it; no Body of this goal runs the merge"}
 SELF_ARTIFACT_DEFER = "precondition_unmet: waiting for branch g-001-61-fix-reader, still open and unmerged."
+# : the gate text a worker hand-back writes through worker-release.py, naming the goal's own
+# branch as the state the defer awaits (the NOT_CHECKABLE suffix is that script's own).
+AWAITED_LANDING_DEFER = ("precondition_unmet: PR for alpha/g-001-61-fix-reader exists and is merged to "
+                         "origin/dev (not machine-checkable)")
 HOLDER_DEFER = "precondition_unmet: waiting until the holder posts the cap"
 BENIGN_DEFER = "precondition_unmet: waiting for the 2026-12-20 window to open"
 UNCLAIMED = {"id": GID, "status": "pending", "claimed_by": None, "claimed_by_sid": None}
@@ -182,6 +186,19 @@ def test_layer_0b_leaves_a_block_row_and_then_an_override_row(goal):
     got = _rows(root / "meta", "defer-self-artifact")
     assert [r["decision"] for r in got] == ["block", "override"]
     assert got[1]["override_reason"] == WHY["X-Mind-Force-Defer"]
+
+
+def test_layer_0b_refuses_the_awaited_landing_a_worker_release_writes(goal):
+    root, port = goal
+    code, body = _update_goal(port, "defer_reason", AWAITED_LANDING_DEFER)
+    assert code == 400 and json.loads(body)["error"] == "defer_self_artifact", body
+    assert "states what is still awaited" in json.loads(body)["gate_output"]["reason"]
+    [row] = _rows(root / "meta", "defer-self-artifact")
+    assert (row["decision"], row["extra"]["goal_id"]) == ("block", GID)
+    # the one override still admits it, with its reason on the row
+    code, _ = _update_goal(port, "defer_reason", AWAITED_LANDING_DEFER, headers=WHY)
+    assert code == 200
+    assert [r["decision"] for r in _rows(root / "meta", "defer-self-artifact")] == ["block", "override"]
 
 
 def test_layer_0d_leaves_a_block_row_and_layer_0b_its_noop_on_the_same_write(goal):

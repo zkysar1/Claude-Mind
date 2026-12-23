@@ -1044,5 +1044,47 @@ def test_main_compiles_its_pattern_through_the_trie_helper(tmp_path,
     assert seen == [sorted(["g-7", mod.CONTROL_ID])]
 
 
+# ---- : the skipped names count only below the scanned root -------
+
+def _moved(old, new):
+    return json.dumps({"id": new, "title": "moved", "displaced_from": old}) + "\n"
+
+
+def test_a_root_under_a_temp_folder_is_still_scanned(tmp_path):
+    """A folder named temp ABOVE the root is not a reason to skip. Read on the
+    absolute path it was, so collect() found no pair and surfaces() no file
+    whenever the roots sat under one (tmp_path does, when TMPDIR points into an
+    agent's scratch home)."""
+    mod = _load()
+    world, meta, repo, agents = (tmp_path / "temp" / n for n in
+                                 ("world", "meta", "repo", "agents"))
+    meta.mkdir(parents=True)
+    repo.mkdir(parents=True)
+    _write(world / "aspirations.jsonl", _moved("rb-9-old", "rb-9"))
+    _write(world / "scripts" / "probe.py", "pass\n")
+    pairs, _, _meta, _ = mod.collect(world, meta, agents)
+    assert ("rb-9-old", "rb-9") in _pairs(pairs)
+    assert [p.name for label, p, _rel in mod.surfaces(world, repo, agents)
+            if label == "world-scripts"] == ["probe.py"]
+
+
+def test_a_temp_folder_inside_a_root_is_still_skipped(tmp_path):
+    """The other half: a temp folder BELOW the root stays out of both scans,
+    while its siblings outside it are still read (the positive control)."""
+    mod = _load()
+    world, meta, repo, agents = (tmp_path / n for n in
+                                 ("world", "meta", "repo", "agents"))
+    meta.mkdir()
+    repo.mkdir()
+    _write(world / "aspirations.jsonl", _moved("rb-8-old", "rb-8"))
+    _write(world / "temp" / "aspirations.jsonl", _moved("rb-9-old", "rb-9"))
+    _write(world / "scripts" / "kept.py", "pass\n")
+    _write(world / "scripts" / "temp" / "probe.py", "pass\n")
+    pairs, _, _meta, _ = mod.collect(world, meta, agents)
+    assert _pairs(pairs) == {("rb-8-old", "rb-8")}
+    assert [p.name for label, p, _rel in mod.surfaces(world, repo, agents)
+            if label == "world-scripts"] == ["kept.py"]
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-v"]))

@@ -118,6 +118,23 @@ def _detect_trigger(claim_text):
     return None
 
 
+def is_infra_trigger_text(trigger):
+    """True when a matched trigger is an infrastructure/operational negation.
+    Substring match against the trigger text; keep terms aligned with
+    _TRIGGER_PATTERNS above when adding new operational phrases. Also read by
+    negation-gates.py, which calls this gate only for infrastructure claims."""
+    infra_patterns = (
+        "down", "unavailable", "running", "broken", "responding",
+        "refused", "reach", "connect",
+        "offline", "crashed", "stopped", "dead", "timed", "timeout",
+        "denied", "404", "403", "500", "502", "503", "504",
+        "unhealthy", "started", "initialized", "couldn't", "could not",
+        "no longer", "won't",
+        "no response", "no route", "port", "dns",
+    )
+    return any(p in trigger.lower() for p in infra_patterns)
+
+
 def _parse_sources(raw):
     """Split comma-separated sources; drop empties. For audit only."""
     if not raw:
@@ -180,18 +197,7 @@ def main(argv=None):
             return _emit(result, args.output, 0, decision="noop")
 
         # Classify trigger for infrastructure-specific rule #3 enforcement.
-        # Substring match against the trigger text; keep terms aligned with
-        # _TRIGGER_PATTERNS above when adding new operational phrases.
-        infra_patterns = (
-            "down", "unavailable", "running", "broken", "responding",
-            "refused", "reach", "connect",
-            "offline", "crashed", "stopped", "dead", "timed", "timeout",
-            "denied", "404", "403", "500", "502", "503", "504",
-            "unhealthy", "started", "initialized", "couldn't", "could not",
-            "no longer", "won't",
-            "no response", "no route", "port", "dns",
-        )
-        is_infra_trigger = any(p in trigger.lower() for p in infra_patterns)
+        is_infra_trigger = is_infra_trigger_text(trigger)
         result["trigger_type"] = "infrastructure" if is_infra_trigger else "knowledge"
 
         # Rule #3: infrastructure claims MUST have had infra-health.sh check run.

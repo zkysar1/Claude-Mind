@@ -55,7 +55,7 @@ def test_a_scope_takes_the_arguments_it_took_as_a_dataclass_and_compares_as_it_d
         hash(by_place)
     fields = ("project_root", "world_dir", "agent_dir", "agent_name", "agent_write_roots", "config_dir", "conventions_dir",
               "domain_conventions_dir", "session_dir", "sessions_root", "tracked_prefixes", "tracked_files",
-              "advisory_extra_prefixes")
+              "advisory_extra_prefixes", "identity_files")
     assert repr(by_place) == "Scope(%s)" % ", ".join("%s=%r" % (k, getattr(by_place, k)) for k in fields)
 
     config = root / "core" / "config"
@@ -67,12 +67,14 @@ def test_a_scope_takes_the_arguments_it_took_as_a_dataclass_and_compares_as_it_d
     assert by_place.tracked_files == [str(agent / "session" / "aspirations-compact.json"),
                                       str(agent / "session" / "aspirations-compact-summary.json")]
     assert by_place.advisory_extra_prefixes == [str(root / "core" / "scripts")]
+    assert by_place.identity_files == [str(agent / "self.md"), str(world / "program.md")]
     assert by_place.tree_prefix == str(world / "knowledge" / "tree").replace("\\", "/")
 
     bare = cr.Scope(root)
     assert (bare.world_dir, bare.agent_dir, bare.agent_name, bare.agent_write_roots) == (None, None, None, ())
     assert (bare.domain_conventions_dir, bare.session_dir, bare.sessions_root, bare.tree_prefix) == (None, None, None, None)
     assert bare.tracked_files == [] and bare.tracked_prefixes == [str(config), str(root / ".claude" / "skills")]
+    assert bare.identity_files == []
 
     assert cr.Scope.from_paths(project_root=str(root), world=str(world), agent=str(agent), agent_name="alpha",
                                agent_write_roots=["/x"]) == by_place

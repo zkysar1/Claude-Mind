@@ -81,6 +81,9 @@ def gap(gid, **overrides):
     return {k: v for k, v in g.items() if v is not None}
 
 
+EMPTY_REGISTRY = "skills: {}\n"
+
+
 @pytest.fixture
 def box(tmp_path):
     # Function scope on purpose: conftest's autouse fixture restores
@@ -92,12 +95,17 @@ def box(tmp_path):
     (tree_dir / "_tree.yaml").write_text(yaml.safe_dump(_tree(), sort_keys=False), encoding="utf-8")
     with DaemonFixture(world) as df:
         yield {"agent": df.project_root / "agents" / df.agent,
-               "meta": Path(os.environ["MIND_META"])}
+               "meta": Path(os.environ["MIND_META"]), "world": world}
 
 
-def run(box, gaps, *args, maturity=MID_MATURITY, curriculum=None):
+def run(box, gaps, *args, maturity=MID_MATURITY, curriculum=None, registry=EMPTY_REGISTRY):
     (box["meta"] / "skill-gaps.yaml").write_text(
         yaml.safe_dump({"last_updated": None, "gaps": gaps}, sort_keys=False), encoding="utf-8")
+    reg = box["world"] / "forged-skills.yaml"
+    if registry is None:
+        reg.unlink(missing_ok=True)
+    else:
+        reg.write_text(registry, encoding="utf-8")
     assessment = {} if maturity is None else {"tree_maturity": maturity}
     (box["agent"] / "developmental-stage.yaml").write_text(
         yaml.safe_dump({"current_assessment": assessment}), encoding="utf-8")
@@ -290,3 +298,85 @@ def test_all_lists_only_forge_ready_gaps(box):
     none = run(box, gaps[1:], "--all")
     assert none.returncode == 1
     assert "0 forge-ready" in none.stdout.splitlines()[0]
+
+
+def test_all_json_carries_what_forge_skill_list_reads(box):
+    # /forge-skill list builds its Forge-eligible? column and summary from
+    # these keys; a rename here would leave that table guessing again.
+    gaps = [gap("gap-j1"), gap("gap-j2", times_encountered=0)]
+    p = run(box, gaps, "--all", "--json")
+    assert p.returncode == 0, p.stdout + p.stderr
+    out = json.loads(p.stdout)
+    assert out["evaluated"] == 2 and out["forge_ready"] == ["gap-j1"]
+    by_id = {v["gap_id"]: v for v in out["verdicts"]}
+    assert by_id["gap-j2"]["reasons"] and by_id["gap-j2"]["verdict"] == "BLOCK"
+
+
+def test_a_gap_named_by_a_registry_gap_ref_blocks(box):
+    # : the store said `registered` while forged-skills.yaml already named
+    # the gap, so evolve filed a duplicate forge goal. The registry wins.
+    registry = yaml.safe_dump({"skills": {
+        "made-skill": {"gap_ref": "gap-r1", "triggers": ["x"]},
+        "user-skill": {"gap_ref": "gap-ru"},
+        "prefix-skill": {"gap_ref": "gap-p10"},
+        "no-ref-skill": {"triggers": ["y"]}}})
+    gaps = [gap("gap-r1"), gap("gap-ru", requested_by="user"), gap("gap-r2"), gap("gap-p1"),
+            gap("gap-rv", requested_by="user")]
+    _, v = run_all_json(box, gaps, registry=registry)
+    assert v["gap-r1"]["verdict"] == "BLOCK" and v["gap-r1"]["reason_codes"] == ["registry"]
+    assert v["gap-r1"]["reasons"] == ["already forged as made-skill (forged-skills.yaml gap_ref)"]
+    # A user request does not waive it; control: an unnamed user gap is still WAIVED.
+    assert v["gap-ru"]["verdict"] == "BLOCK" and v["gap-ru"]["reason_codes"] == ["registry"]
+    assert v["gap-rv"]["verdict"] == "WAIVED"
+    # Control: an id the registry does not name passes, and so does one that is only a
+    # prefix of a named id (the old `grep -q "gap_ref: gap-p1"` matched gap-p10).
+    assert v["gap-r2"]["verdict"] == "PASS" and v["gap-p1"]["verdict"] == "PASS"
+    one = run(box, gaps, "gap-r1", registry=registry)
+    assert one.returncode == 1 and "already forged as made-skill" in parse(one)["reasons"]
+
+
+@pytest.mark.parametrize("extra, name", [
+    ({"skills": {"base-skill": {"gap_ref": "gap-r9", "extended_by": [
+        {"gap_ref": "gap-x1", "date": "2026-12-01"}]}}}, "base-skill"),
+    ({"skills": {}, "skills_pending_commit": {"new-skill": {"gap_ref": "gap-x1"}}}, "new-skill"),
+    ({"skills": {}, "skills_pending_commit": [{"gap_ref": "gap-x1"}]}, "skills_pending_commit"),
+])
+def test_an_extension_and_a_pending_row_name_a_forged_gap_too(box, extra, name):
+    # The grep this gate replaced read the whole file: the live registry names gaps in
+    # extended_by rows and under skills_pending_commit as well.
+    _, v = run_all_json(box, [gap("gap-x1"), gap("gap-x2")], registry=yaml.safe_dump(extra))
+    assert v["gap-x1"]["verdict"] == "BLOCK" and v["gap-x1"]["reason_codes"] == ["registry"]
+    assert v["gap-x1"]["reasons"] == ["already forged as %s (forged-skills.yaml gap_ref)" % name]
+    assert v["gap-x2"]["verdict"] == "PASS"
+
+
+@pytest.mark.parametrize("registry", [None, "skills: [not, a, mapping]\n", "{unclosed\n",
+                                      "# only a comment\n", "other: {}\n"])
+def test_an_unreadable_registry_blocks_every_gap(box, registry):
+    gaps = [gap("gap-u1"), gap("gap-u2", requested_by="user")]
+    p, v = run_all_json(box, gaps, registry=registry)
+    assert p.returncode == 1
+    for gid in ("gap-u1", "gap-u2"):
+        assert v[gid]["verdict"] == "BLOCK" and v[gid]["reason_codes"] == ["registry-unreadable"], gid
+    text = run(box, gaps, "--all", registry=registry)
+    assert "forged-skills.yaml could not be read 2" in text.stdout
+    # Control: the same gaps with a readable empty registry are forge-ready.
+    _, ok = run_all_json(box, gaps)
+    assert ok["gap-u1"]["verdict"] == "PASS" and ok["gap-u2"]["verdict"] == "WAIVED"
+
+
+SKILLS = CORE_SCRIPTS.parent.parent / ".claude" / "skills"
+
+
+@pytest.mark.parametrize("skill, heading, call", [
+    ("aspirations-consolidate", "7. Skill Gap Review", "forge-gate-check.sh --all"),
+    ("forge-skill", "### `/forge-skill list`", "forge-gate-check.sh --all --json"),
+])
+def test_skill_steps_take_readiness_from_the_gate(skill, heading, call):
+    # Readiness is the gate's verdict, never a threshold read off the store by
+    # hand: the hand version named only the forge threshold, and left out the
+    # type, capability and curriculum criteria the gate also applies.
+    text = (SKILLS / skill / "SKILL.md").read_text(encoding="utf-8")
+    step = text.split(heading, 1)[1][:600]
+    assert call in step
+    assert "meet threshold" not in step and "meeting forge threshold" not in step

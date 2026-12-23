@@ -30,7 +30,7 @@ agent's own previous pass was already up to a window old.
 
 | Phase | Reads | Scope | In the snapshot |
 |---|---|---|---|
-| S1 | this agent's experience census | agent | no: a local read is a claim about one box (g-115-3215) |
+| S1 | the sensors this agent's compact selects, counted in every agent's store | agent | no: the selection is per-agent (the census reads the fleet, g-115-3215) |
 | S2a | tree index + node front matter | world | yes |
 | S2b | tree index | world | yes |
 | S3 axes 1, 1b, 2 and S3c | shared aspirations queue | world | yes, on the WORLD queue only (below) |
@@ -117,6 +117,33 @@ not return the literal token `type`, S2b children key present, S4a reached nodes
 S3 corpus complete, active and pending counts nonzero, aspiration ids present. A failure
 exits 2 and writes nothing; the skill then runs the phase bodies by hand, which stay in the
 skill as the specification the script implements.
+
+## Why --record
+
+Item 373 of the LLM-reduction series. Every scan (289 loads in the 30 days to 2026-12-20) the
+model copied the printed LEDGER BLOCK or LEDGER LINE into
+`world/readings/strategic-scan-readings.md`, which first needed a read of a ledger too large to
+read whole, and typed the S3c figures into `portfolio_health_signal`. The script had already built
+both. `ensure --record` writes them after the report, which is unchanged:
+
+- The entry goes to the ledger in the `readings` folder of the same `_paths.WORLD_DIR` the
+  snapshot uses, as the same text under the same dated heading, after one blank line. The write
+  is `locked_modify_json`'s cycle for a text file: the file's lock, a refresh and read inside the
+  cycle, an atomic write through the backend, the conflict retry, then a read-back. Under the
+  remote backend a peer's concurrent append therefore meets `merge_readings_ledger`, which unions
+  two tails that each open at a dated heading (g-115-14076).
+- The existing bytes are kept: read as bytes, written with no newline translation, the entry in
+  the file's own line ending. A missing ledger is not created, because a box whose copy is absent
+  must not start a second history of the file.
+- An entry whose heading line is already in the ledger is not appended again. The merge handler
+  refuses two entries with one opener, and a heading names one agent in one ten-minute bucket, so
+  a second run inside it is the same pass. A later pass gets its own row, as by hand.
+- The slot goes through `verified-wm-set.sh` (write, read back, retry once) with the four keys
+  the by-hand S3c body writes. `priority_inflation` comes from the HIGH count over the active
+  count, not the rounded share, so it agrees with the trigger at the 0.70 edge.
+- Exit 4 means the report stands but the part named on stderr did not land; each part is tried
+  whatever the other did, and the printed text is the by-hand fallback. Exits 2 and 3 record
+  nothing, so a blind pass never writes a row, and a `--no-publish` preview records nothing.
 
 ## Rollout and what is NOT fixed
 

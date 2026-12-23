@@ -154,12 +154,19 @@ rc 0 with a noop verdict after.
 Limits, so a skip is read for what it is. A unit that writes a domain script
 BEFORE it claims its goal (the mistake rb-11952 describes) is read as the
 previous unit's. A session whose breadcrumbs carry no `body_sid` keeps the wide
-trigger. The sessions counted are still the closing process's and the current
-claim's, so an earlier claimant's edits are missed (g-115-14273 is that opposite
-error). A claim that returns rc 0 with a `write_failed` payload (guard-7060) can
-leave a breadcrumb for a claim that did not land; the exposure is the interval
-until the session's next claim. The g-306-572 ledger lives on another box and
-was not replayed: the three shape fixtures in the tests reproduce its shape.
+trigger. The sessions counted are the closing process's, the current claim's,
+AND the `body_sid` of every claim breadcrumb for the goal in the execution diary
+(g-115-14273): the claim record's two ids name only the LAST claimant (the claim
+endpoint overwrites `executed_by_sid` at every claim), so a different session
+that re-claims and closes would otherwise read an earlier claimant's rows as a
+peer's and skip a suite the unit had earned. The per-session timeline still
+drops a claimant's rows made under ANOTHER goal, so the over-attribution face
+(a long-lived session closing an unrelated goal, g-363-321 / g-393-07) is not
+widened. A claim that returns rc 0 with a `write_failed` payload (guard-7060)
+can leave a breadcrumb for a claim that did not land; the exposure is the
+interval until the session's next claim. The g-306-572 ledger lives on another
+box and was not replayed: the three shape fixtures in the tests reproduce its
+shape.
 
 What re-verifies the claim record, and what does not (guard-6244). The skip
 rests on one premise: every successful claim by a Body leaves a breadcrumb with

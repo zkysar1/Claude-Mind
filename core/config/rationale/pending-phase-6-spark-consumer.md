@@ -53,6 +53,10 @@ Not changed here, and why. NOT MEASURED: how often either of these happens.
 - A deep sentinel with no record fires at any age. An old sentinel whose spark was never recorded and left no diary row fires a late spark. That is the module's own asymmetry (a redundant fire is wasteful, a suppressed one loses learning), and the sentinel carries goal_id, source and summary, so the handler does not need the live context.
 - `write_phase6_sentinel` in recurring-close.sh still reads an expired payload of ANOTHER goal as dead and overwrites it (the guard-2104 REFUSE-GUARD reads `expires_at` alone). A held deep sentinel that aged out before it was consumed can still be cancelled there. Relayed to the reducer, not changed.
 
+## Why the entry battery decides the row (LLM-reduction item 384)
+
+Every input the decision needs was already in the battery's reach: it reads the sentinel from the WM file (the payload on its line IS the read), `spark_fired_session` sits in the same file, and the diary is the bound agent's `session/execution-diary.jsonl`. So the battery calls `spark-fire-dedup.py`'s `decide()`, the same verdict `check` prints, with its own clock as `--consumed-at`, and puts `decision` and `why` in the payload. The order above is kept: a deep sentinel is decided before any TTL test. The dispatch text is the protocol, and the model still invokes the spark and runs the one clear (the battery stays read-only). A battery error is `decision: unknown`, never `skip`; the model then reads `core/config/orchestrator-branches/pending-spark-by-hand.md`, the old pseudocode word for word.
+
 ## Cross-references
 
 - guard-2620 — an expired block signal is not a resolved one; expiry is a clock event, never a measurement

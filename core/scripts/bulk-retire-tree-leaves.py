@@ -6,7 +6,7 @@ Background:
   Knowledge-system audit (2026-05-09) found that `/tree maintain` ran the
   retire phase 43 times in 30 days but produced 0 candidates and 0 actions.
   Top skip reason in tree-maintenance-log: `llm:no_scanner=1`. The spec
-  for RETIRE exists in `.claude/skills/tree/SKILL.md` Phase 5.5 and the
+  for RETIRE exists in `core/config/tree-modes/maintain.md` Phase 5.5 and the
   config knobs (`retire_sessions_unused`, `retire_noise_threshold`,
   `retire_noise_min_retrievals`, `max_retire_per_invocation`) live in
   `core/config/tree.yaml`, but the candidate-detection code is missing
@@ -14,7 +14,7 @@ Background:
   audit so the agent can surface the candidate pile without mutating
   shared state.
 
-Criteria (from .claude/skills/tree/SKILL.md Phase 5.5 + core/config/tree.yaml):
+Criteria (from core/config/tree-modes/maintain.md Phase 5.5 + core/config/tree.yaml):
 
   DEAD candidates (never consulted):
     node_type == "leaf"

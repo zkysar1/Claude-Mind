@@ -32,8 +32,8 @@ it is not scoped to `_HANDLERS` and also matches the split-store kind->handler
 map in the same file, overcounting by exactly the 2 extension-less keys
 `guardrails` and `reasoning-bank` — 93 vs 91, measured. A counting command that
 matches a second dict in the same file is the same defect class this section
-already warns about one paragraph down), plus **SEVEN path-pattern branches that run
-BEFORE the dict lookup**:
+already warns about one paragraph down), plus **TWELVE path-pattern branches that run
+BEFORE the dict lookup** (the function's docstring numbers them; this table mirrors it):
 
 | # | Pattern | Effect |
 |---|---|---|
@@ -44,6 +44,11 @@ BEFORE the dict lookup**:
 | 5 | `core/config/**` | **un**-registers — a registered basename that also names an immutable framework config is deliberately NOT merged (g-115-3997) |
 | 6 | `world/knowledge/tree/**/*.md` | registers — section-union (g-115-7071). 1,555 unique basenames make per-node registration structurally impossible, so this is the same unenumerable-basename cure as 1-4 applied to tree nodes rather than to a JSONL segment |
 | 7 | `**/telemetry/**/*.jsonl` | registers — line-union (g-115-6947). **EXTENSION-DISCRIMINATED**, and matched at ANY depth. The same tree holds 1,145 `*.json` SNAPSHOTS against 6 `*.jsonl` streams; a snapshot is one JSON object (last-writer-wins) and a line-union over it concatenates two versions into invalid JSON — so widening this to a bare `telemetry/` directory prefix would turn the cure into the next corruption. The snapshots are additionally session-UUID / port-keyed machine-local telemetry, which guard-1055@ayoai-mind's scope correction (g-115-3863) routes to `.gitignore` rather than to this registry. Path-pattern rather than basename because the wedge is a property of the directory's write pattern: `zakpod1-thermal.jsonl` froze for 60 consecutive `diverged_skipped` sweeps, and a basename cure was re-litigated ONE DAY later when a second specimen (`bridge-sessions/<port>/…`) turned up frozen two levels down |
+| 8 | `productivity-snapshots-<YYYY-MM-DD>.jsonl` | registers — routed to the legacy file's append-only handler (g-358-49) |
+| 9 | `world/audit-reports/*.jsonl` | registers — line-union (g-115-9645). Extension-discriminated and matched on the IMMEDIATE parent: the directory also holds non-`.jsonl` files, and its `close-reviews/` subdir is a class (b) fence-only store |
+| 10 | `world/board/<registered>.jsonl` | swaps — a basename registered to the plain line-union is routed to its rotation-aware variant `merge_rotated_board_jsonl` (g-358-81). It changes WHICH handler, never whether one exists, so for it a dict grep names the wrong function |
+| 11 | `retrieval-trace-<YYYY-MM-DD>.jsonl` | registers — inherits whatever `_HANDLERS` registers for the legacy file (g-358-220) |
+| 12 | `world/audit-reports/goal-note-archive/*.md` | registers — chunk-union, `merge_note_archive_md` (g-115-15006). Each sink is named `<goal>.<field>.md`, so no basename entry can hold the store; `.history` copies are excluded for branch 9's reason |
 
 ```bash
 # authoritative, and cheaper than reasoning about it
@@ -480,6 +485,11 @@ driver**:
 | 2 `_COUNTER_JSON` | counter files | n/a — monotone combine, resurrection is not the shape |
 | 3 `cm.merge_handler_for(pathname)` → `handler(ours, theirs)` | every registered `_HANDLERS` store reached through git, incl. `reasoning-bank.jsonl` and `guardrails.jsonl` (`coordination_merge.py:137`, `:431`, both commented "union by record id") | **NO — and here the base EXISTS** |
 | 4 `_validated_text_merge` | everything else | YES |
+
+Since 2026-12-22 arm 4 has a fallback of its own (g-378-19573): three documents an agent's
+scripts keep rewriting are merged by field where git's text merge gives no sound result. It
+reads the base to tell an edit from an old value, and never reads an absence as a removal
+(`_merge_by_field` names what that costs).
 
 Arm 3 is the residual: git hands the driver a real `%O` and the 2-arg handler
 contract discards it, so the id-keyed union those two stores get through git is

@@ -56,6 +56,17 @@ may hold the commit) or LANDED (this leg shows where a commit LIVES, not that it
 target ref). A peer that shows the sha makes the verdict STRANDED_PEER_BOX, naming the box,
 the clone path and the reflog row (the committer identity is read past and never printed).
 Every other outcome stays INCONCLUSIVE with each peer's reading attached under peer_box.
+
+THE SECOND-REMOTE LEG (g-115-16531). A clone can have more than one remote: the primary one the
+reducer consumes and a second one a code host holds (carrier-remote-split.py measures that split).
+A worker ref pushed to the remote a mirror does not read is invisible to it, so a commit held only
+by a carrier on the second remote read ABSENT. Worker refs are therefore mirrored from EVERY
+configured remote by default (--remote, repeatable, restricts the set), each into its own prefix,
+refs/remotes/_reach_<ns>/<remote>/..., so the tip one remote holds for a ref name never overwrites
+the tip another holds. Each remote's fetch is recorded under fetch.remotes. ABSENT is only an answer
+once every remote was read: a remote that could not be mirrored turns that verdict into INCONCLUSIVE
+and is named in the reason. A mirror written before this leg (refs/remotes/_reach_<ns>/<ref>) sits
+under the same prefix and is still read.
 """
 
 from __future__ import annotations
@@ -68,8 +79,21 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 
+# A history purge gives every commit after the purged one a new id; _purge_twin.py maps a
+# cited old id to its twin and says when this clone has not followed a purge yet. Fail open:
+# without it this script answers exactly as it did before purges existed.
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.append(_HERE)
+try:
+    import _purge_twin
+except Exception:  # pragma: no cover - a half-installed tree must not break reachability
+    _purge_twin = None
+
 # Verdicts, ordered most-to-least resolved.
 LANDED = "LANDED"                          # ancestor of target ref — nothing to do
+LANDED_REWRITTEN_SHA = "LANDED_REWRITTEN_SHA"  # squash/rebase-merged: landed under a new sha
+TAG_PUBLISHED = "TAG_PUBLISHED"              # only on a tag that is on origin — published, branch deleted
 STRANDED_WORKER_REF = "STRANDED_WORKER_REF"  # only on refs/workers/** — hunk carry
 STRANDED_REMOTE_BRANCH = "STRANDED_REMOTE_BRANCH"  # on a remote branch — PR merge
 STRANDED_LOCAL_ONLY = "STRANDED_LOCAL_ONLY"  # exists locally, on no remote — push
@@ -81,6 +105,19 @@ INCONCLUSIVE = "INCONCLUSIVE"              # a probe could not run — NOT an an
 # the caller routes on this string, so vagueness here is a routing failure.
 LANDING_PATH = {
     LANDED: "none — the commit is already reachable from the target ref",
+    LANDED_REWRITTEN_SHA: (
+        "none — the commit already shipped under a REWRITTEN sha: a pull request "
+        "carrying it is MERGED and its merge commit is an ancestor of the target "
+        "ref. The repo squash- or rebase-merges, so the branch sha can never "
+        "become an ancestor by construction. Do NOT merge a PR for it (there is "
+        "nothing left to merge) and do NOT re-apply the work — the citation is "
+        "good, the sha is just not the one that landed."
+    ),
+    TAG_PUBLISHED: (
+        "none — the commit is published: it is held only by a tag that is on origin, "
+        "but its branch was deleted and its work was squashed onto the target. The "
+        "tag is the durable record; do NOT re-apply or cherry-pick."
+    ),
     STRANDED_WORKER_REF: (
         "worker-ref hunk carry: read the diff off the worker ref and re-apply it "
         "onto a branch off the target ref, then land that. Do NOT cherry-pick the "
@@ -169,14 +206,17 @@ def containing_refs(repo: str, sha: str, pattern: str):
 
 
 def fetch_worker_refs(repo: str, remote: str, namespace: str):
-    """Mirror remote worker refs locally so containment can be tested.
+    """Mirror ONE remote's worker refs locally so containment can be tested.
 
     Containment needs the ref TIP OBJECT present locally; `ls-remote` alone
-    only proves the ref exists. Returns (ok, detail).
+    only proves the ref exists. The mirror sits under a prefix of its own per
+    remote, refs/remotes/_reach_<namespace>/<remote>/..., because one ref name can
+    exist on two remotes at different tips and a shared destination would keep
+    whichever fetch ran last (g-115-16531). Returns (ok, detail).
     """
     rc, _, err = _git(
         repo, "fetch", "--quiet", remote,
-        f"+refs/{namespace}/*:refs/remotes/_reach_{namespace}/*",
+        f"+refs/{namespace}/*:refs/remotes/_reach_{namespace}/{remote}/*",
         timeout=180,
     )
     return (rc == 0), (err or "")
@@ -424,11 +464,112 @@ def _apply_peer_leg(result: dict, sha: str, peers, branches, script, timeout: in
     result["landing_path"] = LANDING_PATH[STRANDED_PEER_BOX]
 
 
+def _gh(repo: str, *args: str, timeout: int = 60):
+    """Run a gh command. Returns (rc, stdout, stderr) — never raises.
+
+    Mirrors `_git`'s contract so a forge probe that cannot run reads as
+    INCONCLUSIVE at the call site, never as a verdict. guard-580 is honoured by
+    the caller: this is invoked through argv, never a shell string."""
+    try:
+        p = subprocess.run(
+            ["gh", *args], cwd=repo,
+            capture_output=True, text=True, timeout=timeout,
+        )
+        return p.returncode, p.stdout.strip(), p.stderr.strip()
+    except subprocess.TimeoutExpired:
+        return -1, "", f"timeout after {timeout}s"
+    except Exception as exc:  # pragma: no cover - defensive
+        return -1, "", f"{type(exc).__name__}: {exc}"
+
+
+def probe_sha_pulls(repo: str, sha: str):
+    """Pull requests whose head contains `sha` -> list of normalised records, or None.
+
+    Uses `repos/{owner}/{repo}/commits/<sha>/pulls`, whose gh placeholders resolve
+    from cwd — so no origin-URL parsing and no owner/name bookkeeping. The SAME
+    endpoint and the SAME normalisation as completed-not-committed-sweep.py's
+    probe_sha_pull_request (g-115-3471 lineage): this is the signal the sweep
+    already holds, reused rather than re-derived.
+
+    `state` is OPEN | CLOSED | MERGED, read from `merged_at` (the forge reports a
+    merged pull request as state=closed). `merge_commit_sha` is the REWRITTEN
+    commit a squash- or rebase-merge put on the base branch — the only link back
+    from a merged PR to the sha that actually shipped.
+
+    Returns None when the probe could not run (gh absent, not authenticated, API
+    unreachable, 404, unparseable output) or when the sha is in no such repo —
+    the caller must then fall back to the pre-existing verdict, never bless a
+    blessing manufactured from a plumbing failure. An EMPTY list is a real answer
+    (no pull request carries the sha) and is distinct from None."""
+    rc, _, _ = _git(repo, "cat-file", "-e", f"{sha}^{{commit}}")  # git, not gh: gh has no cat-file
+    if rc != 0:
+        return None  # not in this repo
+    rc2, out, _ = _gh(repo, "api", f"repos/{{owner}}/{{repo}}/commits/{sha}/pulls")
+    if rc2 != 0:
+        return None
+    try:
+        prs = json.loads(out or "[]")
+    except Exception:
+        return None
+    if not isinstance(prs, list):
+        return None
+    recs = []
+    for p in prs:
+        if not isinstance(p, dict):
+            continue
+        raw = (p.get("state") or "").lower()
+        if raw == "open":
+            state = "OPEN"
+        elif p.get("merged_at"):
+            state = "MERGED"
+        else:
+            state = "CLOSED"
+        recs.append({"state": state, "number": p.get("number"),
+                     "merge_commit_sha": p.get("merge_commit_sha"),
+                     "head_sha": (p.get("head") or {}).get("sha")})
+    return recs
+
+
+def _all_landed_under_rewritten(repo: str, sha: str, target_ref: str):
+    """True iff EVERY pull request carrying `sha` is MERGED and its merge commit is
+    an ancestor of `target_ref` — the work shipped under a rewritten sha.
+
+    PURE over the injected probe result, conservative in the fail-safe direction
+    (mirrors the sweep's all_merged_on_default, g-115-6060): every uncertainty
+    resolves to False (stay STRANDED), never to True. An empty pull-request list,
+    a None probe, a CLOSED-not-merged record, a null merge_commit_sha, or a merge
+    commit that is not an ancestor of the target all decline to bless. Requiring
+    ALL records (not any) mirrors the sweep: one unexplained PR keeps the commit
+    visibly stranded. Returns (True|False, detail)."""
+    pulls = probe_sha_pulls(repo, sha)
+    if pulls is None:
+        return False, "forge probe could not run or the sha is in no such repo"
+    if not pulls:
+        return False, "no pull request carries this sha"
+    for r in pulls:
+        if r["state"] != "MERGED":
+            return False, f"a pull request carrying it is {r['state']}, not MERGED"
+        msha = r["merge_commit_sha"]
+        if not msha:
+            return False, "a MERGED pull request carries no merge_commit_sha"
+        anc = is_ancestor(repo, msha, target_ref)
+        if anc is not True:
+            return False, ("the merge commit is not an ancestor of "
+                           f"{target_ref}" if anc is False else
+                           f"ancestry of the merge commit against {target_ref} could not run")
+    return True, "every pull request carrying it is MERGED and its merge commit is on the target"
+
+
 def triage(repo: str, sha: str, target_ref: str = "origin/main",
-           remote: str = "origin", worker_namespace: str = "workers",
+           remote=None, worker_namespace: str = "workers",
            do_fetch: bool = True, peers=None, peer_branches=None,
-           boxlocal_read=None, peer_timeout: int = 90) -> dict:
-    """Classify where `sha` lives and what the landing path is."""
+           boxlocal_read=None, peer_timeout: int = 90,
+           check_merged_pr: bool = True) -> dict:
+    """Classify where `sha` lives and what the landing path is.
+
+    `remote` names the remote(s) whose worker refs are mirrored: one name, a list of
+    names, or None for every configured remote (g-115-16531).
+    """
     result = {
         "sha": sha,
         "repo": repo,
@@ -437,7 +578,7 @@ def triage(repo: str, sha: str, target_ref: str = "origin/main",
         "landed": None,
         "reason": "",
         "containing_refs": {},
-        "fetch": {"attempted": do_fetch, "ok": None, "detail": ""},
+        "fetch": {"attempted": do_fetch, "ok": None, "detail": "", "remotes": {}},
     }
 
     rc, _, err = _git(repo, "rev-parse", "--git-dir")
@@ -445,14 +586,38 @@ def triage(repo: str, sha: str, target_ref: str = "origin/main",
         result["reason"] = f"not a git repository: {err or repo}"
         return result
 
+    # A sha cited BEFORE a history purge is an old id: ask about the id it became. This
+    # clone's own record of the purge (history-purged/*.map) is the only source; with none,
+    # sha stays as cited. result["sha"] keeps the cited id, result["resolved_sha"] the twin.
+    twin = None
+    if _purge_twin is not None:
+        twin = _purge_twin.twin_of(_purge_twin.twin_map(repo), sha)
+        if twin:
+            result["resolved_sha"] = twin
+            cited, sha = sha, twin
+
     if do_fetch:
-        ok, detail = fetch_worker_refs(repo, remote, worker_namespace)
-        result["fetch"]["ok"] = ok
-        result["fetch"]["detail"] = detail
+        fetch = result["fetch"]
+        if remote is None:
+            rc, out, err = _git(repo, "remote")
+            names = out.split() if rc == 0 else None
+        else:
+            names = [remote] if isinstance(remote, str) else list(remote)
+        if names is None:
+            fetch["ok"] = False
+            fetch["detail"] = f"could not list the configured remotes: {err}"
+        else:
+            for name in names:
+                ok, detail = fetch_worker_refs(repo, name, worker_namespace)
+                fetch["remotes"][name] = {"ok": ok, "detail": detail}
+            fetch["ok"] = all(r["ok"] for r in fetch["remotes"].values())
+            fetch["detail"] = "; ".join(
+                f"{n}: {r['detail']}" for n, r in fetch["remotes"].items() if r["detail"])
         # A failed worker-ref fetch is NOT fatal: the object may already be
         # present, and the target-ref test below is independent of it. But it
         # is recorded, because a STRANDED verdict reached without it may have
-        # missed the namespace that actually contains the commit.
+        # missed the namespace that actually contains the commit, and an ABSENT
+        # one is not an answer while any remote went unread (below).
 
     if not object_exists(repo, sha):
         # Deliberately NOT "ABSENT". An object this clone has never fetched and
@@ -476,11 +641,36 @@ def triage(repo: str, sha: str, target_ref: str = "origin/main",
         )
         return result
     if anc is True:
+        if twin:
+            result["verdict"] = LANDED_REWRITTEN_SHA
+            result["landed"] = True
+            result["reason"] = (
+                f"{cited} was rewritten by a history purge; the id it became, {sha}, is an "
+                f"ancestor of {target_ref}")
+            result["landing_path"] = (
+                "none — a history purge gave this commit a new id and the new one is on the "
+                "target ref. The citation is good, the sha is just the old one: do NOT re-apply the work.")
+            return result
         result["verdict"] = LANDED
         result["landed"] = True
         result["reason"] = f"{sha} is an ancestor of {target_ref}"
         result["landing_path"] = LANDING_PATH[LANDED]
         return result
+
+    # Not an ancestor, and this clone has not followed a purge its remote made: the target ref
+    # holds the new line and this clone's refs the old one, so an id on the old line is "not on
+    # the target" whether or not its work shipped. No answer yet (_purge_twin.py).
+    if twin is None and _purge_twin is not None:
+        pending = _purge_twin.purge_pending(repo, target_ref)
+        if pending:
+            result["purge_pending"] = pending
+            result["reason"] = (
+                f"{sha} is not an ancestor of {target_ref}, but {target_ref} no longer holds "
+                f"the history this clone still has ({pending[0]}). The remote purged a path "
+                "and this clone has not followed it, so an id on the old line cannot be "
+                "placed. Run iteration-push.sh (it migrates the clone) and ask again. Not "
+                "reported as stranded or absent.")
+            return result
 
     # Not an ancestor. Locate it. Order matters: worker refs are checked FIRST
     # because they are the namespace every neighbouring tool is blind to, and a
@@ -490,8 +680,9 @@ def triage(repo: str, sha: str, target_ref: str = "origin/main",
     local_worker = containing_refs(repo, sha, f"refs/{worker_namespace}/")
     remote_branches = containing_refs(repo, sha, "refs/remotes/")
     local_branches = containing_refs(repo, sha, "refs/heads/")
+    tags = containing_refs(repo, sha, "refs/tags/")
 
-    if any(v is None for v in (worker, local_worker, remote_branches, local_branches)):
+    if any(v is None for v in (worker, local_worker, remote_branches, local_branches, tags)):
         result["reason"] = "one or more ref enumerations failed — cannot classify"
         return result
 
@@ -505,6 +696,7 @@ def triage(repo: str, sha: str, target_ref: str = "origin/main",
         "worker": all_worker,
         "remote_branches": remote_branches,
         "local_branches": local_branches,
+        "tags": tags,
     }
     result["landed"] = False
 
@@ -517,12 +709,38 @@ def triage(repo: str, sha: str, target_ref: str = "origin/main",
             "probe with `git branch -r --contains` CANNOT see this."
         )
     elif remote_branches:
+        # : a remote-branch commit is NOT necessarily stranded. The repo
+        # may squash- or rebase-merge, so a MERGED pull request's branch sha can
+        # never become an ancestor of the target by construction — yet the work
+        # shipped under a rewritten sha. Probe the forge for the pull requests
+        # carrying it (the SAME signal completed-not-committed-sweep.py holds) and
+        # bless LANDED_REWRITTEN_SHA only when EVERY one is MERGED with its merge
+        # commit on the target. Every uncertainty stays STRANDED_REMOTE_BRANCH: a
+        # forge that cannot run must never manufacture a blessing (fail-safe
+        # direction, mirroring the sweep's all_merged_on_default).
+        merged = False
+        merged_detail = "merged-PR probe not run (--no-merged-pr-probe)"
+        if check_merged_pr:
+            merged, merged_detail = _all_landed_under_rewritten(repo, sha, target_ref)
+        result["merged_pr"] = {"checked": check_merged_pr, "all_landed": merged,
+                               "detail": merged_detail}
+        if merged:
+            result["verdict"] = LANDED_REWRITTEN_SHA
+            result["landed"] = True
+            result["reason"] = (
+                f"not an ancestor of {target_ref}, but the work shipped under a "
+                f"rewritten sha: {merged_detail}. The branch sha can never become "
+                f"an ancestor because the repo squash- or rebase-merges."
+            )
+            result["landing_path"] = LANDING_PATH[LANDED_REWRITTEN_SHA]
+            return result
         result["verdict"] = STRANDED_REMOTE_BRANCH
         result["reason"] = (
             f"not an ancestor of {target_ref}; reachable from "
             f"{len(remote_branches)} remote branch(es): "
             f"{', '.join(remote_branches[:3])}"
-            f"{' ...' if len(remote_branches) > 3 else ''}"
+            f"{' ...' if len(remote_branches) > 3 else ''}. "
+            f"Merged-PR probe: {merged_detail}."
         )
     elif local_branches:
         result["verdict"] = STRANDED_LOCAL_ONLY
@@ -531,6 +749,43 @@ def triage(repo: str, sha: str, target_ref: str = "origin/main",
             f"branch(es): {', '.join(local_branches[:3])} — never pushed"
         )
     else:
+        if result["fetch"]["ok"] is False:
+            # : an absence is an answer only once EVERY remote's worker refs
+            # were read; a remote that could not be mirrored may be the one holding it.
+            unread = [n for n, r in result["fetch"]["remotes"].items() if not r["ok"]]
+            result["landed"] = None
+            result["reason"] = (
+                f"{sha} is a valid object but reachable from no ref this clone holds, and "
+                f"the worker refs of {', '.join(unread) or 'the configured remotes'} could "
+                f"not be mirrored ({result['fetch']['detail']}): a remote that was not read "
+                "may hold it. Not reported as ABSENT. Fix the fetch and retry."
+            )
+            return result
+        # : a tag-only landing. The commit's branch was deleted but a tag
+        # holding it was pushed to origin. Confirm the tag is on origin before blessing.
+        if tags:
+            rc, out, _ = _git(repo, "ls-remote", "--tags", "origin")
+            if rc == 0 and out:
+                # ls-remote returns lines like: <sha>\trefs/tags/<name>
+                # For annotated tags, the peeled line (^{}) has the commit sha.
+                origin_tag_names = set()
+                for line in out.splitlines():
+                    parts = line.split("\t", 1)
+                    if len(parts) == 2:
+                        origin_tag_names.add(parts[1].strip())
+                # Check if any of our local tags are on origin
+                on_origin = [t for t in tags if t in origin_tag_names]
+                if on_origin:
+                    result["verdict"] = TAG_PUBLISHED
+                    result["landed"] = True
+                    result["reason"] = (
+                        f"not an ancestor of {target_ref}, but the commit is published: "
+                        f"held only by tag(s) {', '.join(on_origin[:3])}"
+                        f"{' ...' if len(on_origin) > 3 else ''} that are on origin. "
+                        f"The branch was deleted but the tag is the durable record."
+                    )
+                    result["landing_path"] = LANDING_PATH[TAG_PUBLISHED]
+                    return result
         result["verdict"] = ABSENT
         result["reason"] = (
             f"{sha} is a valid object but reachable from NO ref in this clone "
@@ -549,7 +804,9 @@ def main() -> int:
     ap.add_argument("--repo", default=".", help="path to the local clone (default: cwd)")
     ap.add_argument("--target-ref", default="origin/main",
                     help="the ref it is supposed to have reached (default: origin/main)")
-    ap.add_argument("--remote", default="origin")
+    ap.add_argument("--remote", action="append", default=None, metavar="NAME",
+                    help="a remote whose worker refs to mirror; repeatable "
+                         "(default: every configured remote)")
     ap.add_argument("--worker-namespace", default="workers",
                     help="ref namespace for worker refs, without refs/ (default: workers)")
     ap.add_argument("--no-fetch", action="store_true",
@@ -564,6 +821,10 @@ def main() -> int:
                     help="the fleet reader script (default: $WORLD_PATH/scripts/boxlocal-read.sh)")
     ap.add_argument("--peer-timeout", type=int, default=90, metavar="SECONDS",
                     help="cap on each single peer read (default 90)")
+    ap.add_argument("--no-merged-pr-probe", action="store_true",
+                    help="skip the forge probe that reads a merged pull request's "
+                         "merge_commit_sha as LANDED_REWRITTEN_SHA (offline / no gh). "
+                         "A remote-branch commit then always reads STRANDED_REMOTE_BRANCH.")
     args = ap.parse_args()
     peers = []
     for spec in args.peer:
@@ -584,7 +845,7 @@ def main() -> int:
         remote=args.remote, worker_namespace=args.worker_namespace,
         do_fetch=not args.no_fetch,
         peers=peers, peer_branches=args.peer_branch, boxlocal_read=args.boxlocal_read,
-        peer_timeout=args.peer_timeout,
+        peer_timeout=args.peer_timeout, check_merged_pr=not args.no_merged_pr_probe,
     )
     print(json.dumps(out))
     # Exit 0 whenever the probe RAN. See the module docstring: the verdict is

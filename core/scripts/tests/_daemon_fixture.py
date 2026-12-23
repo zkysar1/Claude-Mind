@@ -204,6 +204,11 @@ class DaemonFixture:
             "MIND_META": os.environ.get("MIND_META"),
         }
         os.environ["RT_DIR"] = str(self.runtime_dir)
+        # RT_PORT_FILE names one port file and beats RT_DIR in every daemon client
+        # (_runtime.sh, _rt.py, _hook_eval.sh), so an inherited one sends this fixture's
+        # calls to another daemon. Measured 2026-12-21: a run launched with it exported
+        # wrote fixture rows into the shared stores through the live daemon.
+        os.environ.pop("RT_PORT_FILE", None)
         os.environ["MIND_AGENT"] = self.agent
         # : hard-pin STORAGE_BACKEND=local (mirror conftest.py:78) so
         # every in-process DaemonFixture daemon binds to LocalBackend regardless

@@ -47,28 +47,25 @@ def _load_yaml(path: Path):
         return None
 
 
-def count_completed_goals() -> int:
-    """Completed-goal count, taken from the ONE counter the other cadence gates share.
+def count_completed_goals() -> int | None:
+    """Completed-goal count, taken from the shared _cadence_counter the other
+    cadence gates use (g-115-16455).
 
     fresh-eyes-cadence-check.py `--print-current` counts an aspiration id once per queue
     (g-306-627). This gate kept its own summing loop, read 8,303 above that figure whenever an
     id sat in both a live file and its archive, and so disagreed with the shared tick recorder
     (fresh-eyes-record-tick.sh stamps the fresh-eyes count) after every ritual (g-306-630).
-    Same call l1-skew-check.py makes. Returns 0 on ANY failure: the zero-guard below treats
-    0 as a failed measurement, never a basis."""
-    script = HERE / "fresh-eyes-cadence-check.py"
+    Same call l1-skew-check.py makes.
+
+    Returns None when the count could NOT be read (timeout/rc!=0/OSError/parse) — the caller
+    treats None as FAILED MEASUREMENT and noops WITHOUT re-stamping. A real zero returns 0.
+    The old shape returned 0 on ANY failure, which the zero-guard could only infer from a
+    sentinel indistinguishable from empty."""
+    from _cadence_counter import count_current, CadenceCountError
     try:
-        result = subprocess.run(
-            [sys.executable, str(script), "--print-current"],
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        if result.returncode != 0:
-            return 0
-        return int(result.stdout.strip() or 0)
-    except (subprocess.TimeoutExpired, OSError, ValueError):
-        return 0
+        return count_current()
+    except CadenceCountError:
+        return None
 
 
 def wm_slot_value(slot_name: str = SLOT_NAME):
@@ -101,7 +98,15 @@ def main() -> int:
     args = ap.parse_args()
 
     if args.print_current:
-        print(count_completed_goals())
+        current = count_completed_goals()
+        if current is None:
+            # FAILED MEASUREMENT (): the count could not be read.
+            # A tick recorder that stamps a 0 here would persist a transient
+            # failure as the new basis; print nothing and fail loud instead.
+            print("felt-sense-cadence-check: completed-goal count FAILED to "
+                  "read (not a real zero)", file=sys.stderr)
+            return 1
+        print(current)
         return 0
 
     cfg = _load_yaml(CONFIG_PATH)
@@ -115,6 +120,15 @@ def main() -> int:
     goal_cadence = int(fs.get("goal_cadence", 75))
 
     current = count_completed_goals()
+    # FAILED MEASUREMENT (): None means the read failed (timeout/
+    # rc/OSError/parse), NOT an empty store. Noop WITHOUT re-stamping so the
+    # next check retries. The zero-guard below inferred this from a 0 sentinel;
+    # the counter now signals failure directly.
+    if current is None:
+        print("felt-sense-cadence-check: completed-goal count FAILED to read "
+              "(not a real zero) — noop WITHOUT re-stamp, retries next check",
+              file=sys.stderr)
+        return 1
     last = wm_slot_value() or {}
     # Defensive type-guard (, mirror of l1-skew-check.py:307): a
     # legacy/restored WM slot may hold a bare timestamp string (the

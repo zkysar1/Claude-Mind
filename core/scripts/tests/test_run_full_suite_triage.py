@@ -918,6 +918,60 @@ def test_node_id_cited_in_a_not_mine_sentence_is_demoted_with_positive_control(m
     assert [(o[0], o[3]) for o in owners] == [("g-115-4434", "exact")]
 
 
+# A not-mine phrase disowns the test its own list item or paragraph cites
+# (). The names are placeholders; the shape is the measured record's.
+_PARSER = "core/scripts/tests/test_widget_parser.py"
+_PARSER_TEST = "test_refresh_window"
+_OTHER_ITEM = ("test_widget_cache.py::test_evicts_oldest is red on this box; that test "
+               "is owned by g-1-7, so do not duplicate it.")
+_OUR_ITEM = ("test_widget_parser.py::test_refresh_window: the window is read before "
+             "the cache warms, and this goal moves the read after it.")
+
+
+def _owner_strength(monkeypatch, description):
+    _stub_query(monkeypatch, [{"goal_id": "g-1-1", "status": "pending",
+                               "title": "Fix: refresh window order",
+                               "description": description}])
+    owners, _ = RFS._owning_goals(_PARSER, ".", tests=[_PARSER_TEST])
+    return [(o[0], o[3]) for o in owners]
+
+
+@pytest.mark.parametrize("first, second", [
+    ("1. ", "\n2. "), ("- ", "\n- "), ("(a) ", "\n(b) "), ("", "\n\n"),
+], ids=["numbered", "bullet", "lettered", "paragraph"])
+def test_a_disclaimer_in_the_previous_list_item_stays_with_that_items_test(
+        monkeypatch, first, second):
+    """: item 1 disowned ANOTHER red ("that test is owned by g-..."), item 2
+    named this goal's own red beside its file, and the 220-character window lent item
+    1's phrase to item 2, so triage read the real owner as partial. Positive control:
+    the same text with the disclaimer inside item 2 still demotes (guard-4166)."""
+    owning = first + _OTHER_ITEM + second + _OUR_ITEM
+    assert _owner_strength(monkeypatch, owning) == [("g-1-1", "exact")]
+    assert _owner_strength(monkeypatch, owning + " It is pre-existing, not mine.") == [
+        ("g-1-1", "partial")]
+
+
+@pytest.mark.parametrize("header", [
+    "Reds on this box, pre-existing and not mine (test_widget_cache.py fails too):",
+    "Pre-existing, not mine: test_widget_parser fails here since the base image moved:",
+], ids=["names-another-file", "names-its-own-file"])
+def test_a_header_that_cites_no_test_still_disowns_the_list_under_it(monkeypatch, header):
+    """A unit that cites no test, such as a header over a list, disowns what follows it.
+    A file is not a test: "test_widget_cache.py" ends in ".py", and the bare
+    "test_widget_parser" is this goal's own file, so neither may hand the header to
+    another test and promote the goal back to exact."""
+    assert _owner_strength(monkeypatch, header + "\n1. " + _OUR_ITEM) == [
+        ("g-1-1", "partial")]
+
+
+def test_a_previous_item_that_names_this_test_still_disowns_it(monkeypatch):
+    """The other direction: a neighbouring item that names THIS goal's red beside
+    another one still disowns it, so the goal stays a candidate, not an owner."""
+    desc = ("1. test_widget_cache.py::test_evicts_oldest and test_refresh_window are "
+            "pre-existing, not mine.\n2. " + _OUR_ITEM)
+    assert _owner_strength(monkeypatch, desc) == [("g-1-1", "partial")]
+
+
 def test_a_test_name_without_its_file_is_partial_not_exact(monkeypatch):
     """The bar is the node id, not either half of it: a bare function name is an
     ambiguous citation (which file's test_roundtrip?), so it is a candidate."""

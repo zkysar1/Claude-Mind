@@ -47,7 +47,7 @@ SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _bash_helpers import BASH  # noqa: E402
 
-AGENT = "zeta"
+AGENT = "agent-a"   # off-roster on purpose (check-tests-no-live-agent-wm)
 SID = "SID-G306418"
 BODY_WM_BASENAME = "working-" + "memory.yaml"   # the fixture the predicate tests
 
@@ -93,6 +93,8 @@ def root(tmp_path):
     scripts.mkdir(parents=True)
     shutil.copy2(SCRIPTS / "experience-add.sh", scripts / "experience-add.sh")
     shutil.copy2(SCRIPTS / "_stdin_body.sh", scripts / "_stdin_body.sh")   # sourced by the wrapper ()
+    shutil.copy2(SCRIPTS / "_experience_wm_ref.sh", scripts / "_experience_wm_ref.sh")   # --set-wm-ref (item 372)
+    (scripts / "wm-set.sh").write_text('#!/usr/bin/env bash\ncat > "$PWD/wm-set.called"\n', encoding="utf-8")
     shutil.copy2(SCRIPTS / "goal_id_patterns.py", scripts / "goal_id_patterns.py")
     (scripts / "experience.py").write_text(_real_derivation_source(), encoding="utf-8")
     (scripts / "_runtime.sh").write_text(RUNTIME_STUB, encoding="utf-8")
@@ -101,7 +103,7 @@ def root(tmp_path):
     return tmp_path
 
 
-def run(root, record, *, sid=SID, agent=AGENT, worker=True, claim=None):
+def run(root, record, *, sid=SID, agent=AGENT, worker=True, claim=None, args=()):
     """Invoke the gate. `worker` toggles the per-session fixture that IS the predicate."""
     marker = root / "agents" / agent / "sessions" / SID / BODY_WM_BASENAME
     if worker:
@@ -118,7 +120,7 @@ def run(root, record, *, sid=SID, agent=AGENT, worker=True, claim=None):
     if sid is not None:
         env["MIND_SID"] = sid
     return subprocess.run(
-        [BASH, (root / "core" / "scripts" / "experience-add.sh").as_posix()],
+        [BASH, (root / "core" / "scripts" / "experience-add.sh").as_posix(), *args],
         cwd=str(root), input=record, capture_output=True, text=True, timeout=60, env=env,
     )
 
@@ -177,6 +179,14 @@ def test_unreadable_claim_refuses_rather_than_allows(root):
     r = run(root, SCOPED_BY_FIELD, claim="")
     assert r.returncode == 3, (r.returncode, r.stderr)
     assert "WROTE" not in r.stdout
+
+
+def test_refusal_with_set_wm_ref_writes_no_slot(root):
+    """--set-wm-ref (item 372) runs only after the store answered: an rc 3 refusal
+    leaves active_context.experience_refs alone."""
+    r = run(root, UNSCOPED, claim=held(), args=("--set-wm-ref",))
+    assert r.returncode == 3, (r.returncode, r.stderr)
+    assert not (root / "wm-set.called").exists()
 
 
 def test_refusal_is_not_exit_zero(root):

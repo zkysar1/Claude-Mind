@@ -88,6 +88,12 @@ Bash: load-conventions.sh temp-store learning-routing
 ## Phase 1: Census
 
 ```
+Bash: bash core/scripts/temp-saved-note.sh move-decided
+→ Moves to drained/ the notes iteration-close.sh --summary-file and
+  goal-field-append.sh --value-file already saved: each carries an encode
+  decision those scripts recorded once the goal record read back with its
+  text. Nothing for you to review in them. (--dry-run lists them.)
+
 Bash: bash core/scripts/temp-decisions.sh pending --summary
 → JSON summary of the bound agent's temp/:
   pending           items that need a decision; by_class splits them
@@ -357,22 +363,18 @@ Record in batches, with a quoted heredoc (stdin-json-inputs.md):
 ```
 1. Move the temp copy of each recorded encode and promote into drained/ (an
    audit copy for 30 days; the purge's Lane 2 clears it after that), and each
-   archive into its folder. Never a bare mv: it silently overwrites a
-   same-named file already in drained/ (guard-1032).
+   archive into its folder. One command per item, never a bare mv (it
+   silently overwrites a same-named file in drained/, guard-1032):
 
-   Bash: export MIND_AGENT=<agent>; source core/scripts/_paths.sh && [ -n "$AGENT_DIR" ] && T="$AGENT_DIR/temp" && mkdir -p "$T/drained" && { mv -n "$T/<name>" "$T/drained/<name>"; if [ -e "$T/<name>" ]; then echo "NOT MOVED: <name>"; else echo "moved: <name>"; fi; }
+   Bash: export MIND_AGENT=<agent>; bash core/scripts/temp-decisions.sh move <name> [--into <slug>]
 
-   (An archive: mv -n "$T/<name>" "$T/<slug>/<name>" behind the same
-   guards.) The export and the non-empty check are not ceremony: with the
-   agent unset, _paths.sh resolves ANOTHER agent's dir (guard-687). The
-   existence test, not mv's exit status, says whether it moved: `mv -n`
-   reports a skipped move differently across versions.
-
-   NOT MOVED means drained/<name> already exists. Compare the two:
-     identical (cmp -s) → record `discard` for the temp copy, why "identical
-                          to drained/<name>"; the purge removes it.
-     different          → move it under a dated name instead:
-                          drained/<stem>-<YYYYMMDDTHHMMSS><suffix>.
+   (The export is not ceremony: with the agent unset, _paths.sh resolves
+   ANOTHER agent's dir, guard-687.) It refuses an item with no matching
+   decision in force, or one edited since, and never overwrites. When the
+   name is taken in drained/ (or <slug>/): identical content records the temp
+   copy as a `discard` ("identical to drained/<name>") for the purge; a
+   different copy moves under drained/<stem>-<YYYYMMDDTHHMMSS><suffix>. Read
+   its `result` line.
 
    An archive whose citing record names the old path: edit the record to name
    temp/<slug>/<name>, or fold the content into it, so the citation does not

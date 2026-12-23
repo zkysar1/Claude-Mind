@@ -30,6 +30,7 @@ import _decomposed_dependents  #  — shared with the daemon's update_goal
 import _reopen_stamp  #  - shared with the daemon's update_goal and coordination_merge
 from _goal_fields import skip_kind_problem  #  - shared with the daemon writer
 from _goal_fields import goals_rewrite_structured_error as _goals_rewrite_structured_error  # shared with the daemon rewrite
+from _goal_fields import stamp_handoff as _stamp_handoff  # shared with the daemon writers
 import _goal_field_stamp  #  - shared with the daemon's update_goal, _decomposed_dependents and coordination_merge
 import reducer_selection_policy  #  - the selector's own not-due hold reader, shared with the daemon's update_goal
 import goal_id_patterns  # : single source for the goal-id grammar (ONE SEQUENCE fragment, guard-1161)
@@ -108,7 +109,8 @@ def _normalize_terminal_goal(goal):
         goal["defer_reason"] = None
     if goal.get("defer_reason_set_at") is not None:
         goal["defer_reason_set_at"] = None
-    for key in ("deferred_until", "blocker_ref", "blocked_since"):
+    for key in ("deferred_until", "blocker_ref", "blocked_since",
+                "defer_first_set_at"):
         if key in goal:
             goal[key] = None
 
@@ -319,6 +321,7 @@ from gates.intake_route import apply as _intake_route_apply, load_config as _int
 from gates.closure_evidence import owed_deferral_pairs as _owed_deferral_pairs  # noqa: E402  ()
 from gates.outcome_proof import evaluate_close as _outcome_proof_close_eval  # noqa: E402  (outcome ledger close gate)
 from gates.independent_read import not_by_problem as _not_by_problem  # noqa: E402  ()
+from gates.uncommitted_work import scan_incomplete_warning as _scan_incomplete_warning  # noqa: E402  ()
 
 
 def _warn_missing_user_leg_scope(goal_id, participants, user_leg_scope):
@@ -611,6 +614,15 @@ def validate_verification(verification, goal_id):
                     f"both 'goal_id' and 'after_ref' (got {pc!r}). A missing after_ref "
                     f"silently perma-blocks the goal (rb-4371)."
                 )
+    # command_succeeds allowlist parity (). A command outside
+    # predicate.py's ALLOWED_COMMAND_PREFIXES is accepted here and then refused
+    # at EVERY evaluation — the goal waits behind a condition no sweep can clear.
+    # Refuse it at the write instead, from the same SSOT the daemon uses
+    # (predicate._command_allowed), so both paths say the same thing.
+    from _goal_fields import command_succeeds_allowlist_error as _allowlist_error
+    _allow_err = _allowlist_error(verification, goal_id)
+    if _allow_err:
+        raise ValueError(_allow_err)
 
 def validate_goal(goal):
     """Validate a goal dict within an aspiration.
@@ -2097,6 +2109,28 @@ def cmd_update_goal(args):
         if field == "participants":
             _warn_missing_user_leg_scope(goal_id, value, goal.get("user_leg_scope"))
 
+        # COMMAND_SUCCEEDS ALLOWLIST on verification writes ().
+        # CLI twin of the daemon refusal in
+        # aspirations_write.py::_run_update_goal_gates Layer 0h — one helper,
+        # both paths. Introduced-only against the in-lock stored value: a goal
+        # that already carries the entry can still have its outcomes edited
+        # (the rule of the daemon's Layers 0e/0f/0g). Fails open when the gate
+        # cannot run (guard-142), same as its daemon twin.
+        if field == "verification" and isinstance(value, dict):
+            try:
+                from _goal_fields import command_succeeds_allowlist_error as _allowlist_error
+                _stored_pcs = ((goal.get("verification") or {}).get("preconditions")
+                               if isinstance(goal.get("verification"), dict) else [])
+                _allow_err = _allowlist_error(
+                    value, goal_id,
+                    stored_preconditions=_stored_pcs
+                    if isinstance(_stored_pcs, list) else [])
+            except Exception:
+                _allow_err = None  # fail OPEN
+            if _allow_err:
+                print(f"REFUSED: {_allow_err}", file=sys.stderr)
+                sys.exit(1)
+
         # blocker_ref SHAPE REFUSAL (). A blocker_ref must be absent,
         # empty, or a dict -- never a scalar. This is the ONLY generic write path
         # for the field: cmd_add_goal already routes through
@@ -2606,6 +2640,14 @@ def cmd_update_goal(args):
                     f"{override}",
                     file=sys.stderr,
                 )
+            # : twin of the daemon's capped-scan pass warning. The
+            # subprocess payload carries scan_incomplete when the cross-repo
+            # census hit its budget; the daemon path appends it to the 200
+            # response's `warnings`, this CLI path prints it to stderr. Both
+            # sides must change together (guard-984).
+            _scan_w = _scan_incomplete_warning(gate_result.get("scan_incomplete"))
+            if _scan_w:
+                print(f"[uncommitted-gate] {_scan_w}", file=sys.stderr)
 
         # === candidate transition table (, B1c) ===
         # Enforces goal-intake-management.md §2's transition table in the
@@ -3213,10 +3255,23 @@ def cmd_update_goal(args):
         _prev_interval_hours = goal.get("interval_hours")
         # : the deferred_until this write replaces, for the not-due hold check below.
         _prev_deferred_until = goal.get("deferred_until")
+        _prev_handoff_to = goal.get("handoff_to")
         # : the stamped goal fields (blocked_by, blocked_since) as they stand
         # BEFORE the write; the stamp below covers the field write and the blocked_since
         # cascades. Byte-parallel with the daemon's update_goal (guard-742).
         _stamp_before = _goal_field_stamp.snapshot(goal)
+        #  (twin of the daemon): a capability stamp from a runner that lacks the
+        # token must not leave the goal fenced to one seat (guard-2980). Ahead of the field
+        # write so the promote below still follows it closely.
+        if field == "requires_capability" and value not in (None, "", []):
+            try:
+                from gates.capability_vocab import stamp_route_widening as _stamp_widen
+                _sw = _stamp_widen(goal, value)
+            except Exception:
+                _sw = None  # fail OPEN
+            if _sw:
+                goal["intended_agent"] = "either"
+                print(f"[stamp-route] {_sw['message']}", file=sys.stderr)
         goal[field] = value
         if _pr is not None and _pr["promote"]:
             # The priority door (), the other half of the gate block
@@ -3413,6 +3468,17 @@ def cmd_update_goal(args):
         if field == "defer_reason":
             if value not in (None, ""):
                 goal["defer_reason_set_at"] = datetime.now().isoformat(timespec="seconds")
+                # : the FIRST defer stamp is sticky. defer_reason_set_at
+                # re-stamps on every defer write (the 120 h expiry reads it), so a
+                # restated defer re-aged a goal the stalled-goal ratchet counted on
+                # that clock alone (12 of 23 counted rows on 2026-11-08: re-affirm
+                # sweeps and guard-7853 rewrites both restated reasons through this
+                # one line). defer_first_set_at is stamped exactly once — same
+                # set-once shape as blocked_since — cleared only when the defer
+                # clears, and read by stalled-goal-ratchet.STALL_CLOCK_FIELDS so a
+                # re-affirmation can no longer shorten a measured stall.
+                if not goal.get("defer_first_set_at"):
+                    goal["defer_first_set_at"] = goal["last_modified"]
                 # Auto-pair narrative defer_reason with structured deferred_until.
                 # Closes the gap where callers wrote "Not before 2026-07-14"
                 # into prose without setting the structured time gate, leaving
@@ -3429,6 +3495,9 @@ def cmd_update_goal(args):
                     goal["deferred_until"] = None
             else:
                 goal["defer_reason_set_at"] = None
+                # : the sticky first defer stamp ends with the defer it
+                # started. A later defer is a NEW episode and stamps a fresh one.
+                goal["defer_first_set_at"] = None
                 # Clearing defer_reason drops its structured companion.
                 # Keep the pair consistent so goal-selector and quiescence-gate
                 # never see an orphan blocker_ref on an un-deferred goal --
@@ -3500,6 +3569,12 @@ def cmd_update_goal(args):
                     goal["blocked_since"] = datetime.now().isoformat(timespec="seconds")
             else:
                 goal["blocked_since"] = None
+        # A handoff_to write that routes the goal somewhere new starts a new
+        # handoff (_goal_fields.stamp_handoff). Byte-parallel with the daemon's
+        # update_goal (guard-742).
+        if field == "handoff_to":
+            _stamp_handoff(goal, os.environ.get("MIND_AGENT", "").strip(),
+                           goal["last_modified"], replaced=_prev_handoff_to)
         # : skip_kind names why the goal is skipped, so a status write
         # to anything else clears it. None, never popped ().
         # Byte-parallel with the daemon's update_goal (guard-742).

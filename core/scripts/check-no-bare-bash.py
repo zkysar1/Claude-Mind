@@ -44,6 +44,19 @@ subsumes the call-site form, the assignment form, and the concatenation form
 without dataflow analysis — which is what the first g-115-3085 sweep missed
 (form (b) in ``monitor-tick.py`` was found only by a second, broader grep).
 
+EXTENDED FORMS — ``scan_source(..., extended=True)``, used by the write-time
+advisory for world scripts (g-378-17797), where no commit gate runs:
+
+    (d) tuple argv             subprocess.run(("bash", x)) , run(("bash",) + rest)
+    (e) which() as argv[0]     [shutil.which("bash"), x] , [which("bash") or "bash"]
+
+(e) does not hang (which() returns an absolute path) but yields the raw MSYS
+binary on win32, which does not set up PATH under a Windows parent (rb-1472).
+Extended mode also drops list literals that are not an argv: operands of a
+comparison, the cmd of a TimeoutExpired / CalledProcessError, and the tail of
+``prefix + [...]``. The deny surfaces (pre-commit, the Bash hook) keep the
+default form set.
+
 OVERRIDE — for a genuinely POSIX-only path:
 
     subprocess.run(["bash", x])   # allow-bare-bash: linux-only CI shim
@@ -128,29 +141,77 @@ DISPATCH_FUNCS = frozenset(
 )
 
 
+def _is_bare_const(node: ast.expr) -> bool:
+    return isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value in BARE_NAMES
+
+
+def _callee_name(func: ast.expr) -> str | None:
+    return func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
+
+
+def _is_which_bash(node: ast.expr) -> bool:
+    """``which("bash")``, or an ``or`` chain holding one."""
+    if isinstance(node, ast.BoolOp):
+        return any(_is_which_bash(v) for v in node.values)
+    return (
+        isinstance(node, ast.Call)
+        and _callee_name(node.func) == "which"
+        and bool(node.args)
+        and _is_bare_const(node.args[0])
+    )
+
+
+def _non_argv_nodes(tree: ast.AST) -> set[int]:
+    """ids of sequence literals that are not an argv being built (extended mode)."""
+    out: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Compare):
+            out.update(id(x) for x in (node.left, *node.comparators))
+        elif isinstance(node, ast.Call) and node.args:
+            if _callee_name(node.func) in ("TimeoutExpired", "CalledProcessError"):
+                out.add(id(node.args[0]))
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            if isinstance(node.left, (ast.Name, ast.Attribute)):
+                out.add(id(node.right))
+    return out
+
+
 class _Visitor(ast.NodeVisitor):
     """Collect (lineno, form, snippet) for each bare-bash argv construction."""
 
-    def __init__(self) -> None:
+    def __init__(self, extended: bool = False, not_argv: set[int] | None = None) -> None:
         self.hits: list[tuple[int, str, str]] = []
+        self.extended = extended
+        self.not_argv = not_argv or set()
 
     # -- forms (a) + (b): any list literal whose first element is "bash" ----
     def visit_List(self, node: ast.List) -> None:
-        if node.elts:
+        if node.elts and id(node) not in self.not_argv:
             first = node.elts[0]
             if isinstance(first, ast.Constant) and isinstance(first.value, str):
                 if first.value in BARE_NAMES:
-                    self.hits.append(
-                        (
-                            node.lineno,
-                            "list-argv",
-                            f'["{first.value}", ...] argv literal',
-                        )
-                    )
+                    self.hits.append((node.lineno, "list-argv", f'["{first.value}", ...] argv literal'))
+            elif self.extended and _is_which_bash(first):
+                self.hits.append((node.lineno, "which-argv", 'which("bash") as argv[0]'))
         self.generic_visit(node)
+
+    # -- forms (d) + (e): a tuple argv handed to a call ---------------------
+    def _check_tuple_argv(self, node: ast.Call) -> None:
+        arg = node.args[0] if node.args else next((k.value for k in node.keywords if k.arg == "args"), None)
+        while isinstance(arg, ast.BinOp) and isinstance(arg.op, ast.Add):
+            arg = arg.left
+        if not isinstance(arg, ast.Tuple) or not arg.elts or id(arg) in self.not_argv:
+            return
+        first = arg.elts[0]
+        if _is_bare_const(first):
+            self.hits.append((arg.lineno, "tuple-argv", f'("{first.value}", ...) argv tuple'))
+        elif _is_which_bash(first):
+            self.hits.append((arg.lineno, "which-argv", 'which("bash") as argv[0]'))
 
     # -- form (c): shell=True whose command string starts with "bash" -------
     def visit_Call(self, node: ast.Call) -> None:
+        if self.extended:
+            self._check_tuple_argv(node)
         if self._is_dispatch(node.func) and self._has_shell_true(node):
             if node.args:
                 lead = self._leading_literal(node.args[0])
@@ -215,8 +276,10 @@ def _is_in_scope(rel: str) -> bool:
     )
 
 
-def scan_source(src: str, rel: str = "<stdin>") -> list[tuple[int, str, str]]:
+def scan_source(src: str, rel: str = "<stdin>", *, extended: bool = False) -> list[tuple[int, str, str]]:
     """Return violations in ``src``, honoring override markers.
+
+    ``extended`` adds the module docstring's EXTENDED FORMS and drops non-argv lists.
 
     Raises SyntaxError when ``src`` is not parseable — callers decide whether
     that is a skip (audit/pre-commit over real files) or a hard error.
@@ -227,7 +290,7 @@ def scan_source(src: str, rel: str = "<stdin>") -> list[tuple[int, str, str]]:
     if any(FILE_MARKER in ln for ln in lines):
         return []
     tree = ast.parse(src)
-    visitor = _Visitor()
+    visitor = _Visitor(extended, _non_argv_nodes(tree) if extended else None)
     visitor.visit(tree)
 
     kept: list[tuple[int, str, str]] = []
@@ -376,7 +439,10 @@ def main(argv: list[str] | None = None) -> int:
             if not f.is_file():
                 continue
             try:
-                hits = scan_source(f.read_text(encoding="utf-8"), rel)
+                src = f.read_text(encoding="utf-8")
+                if "bash" not in src:  # no literal can match: skip the parse, half the run time
+                    continue
+                hits = scan_source(src, rel)
             except (SyntaxError, OSError):
                 continue
             if hits:

@@ -202,6 +202,7 @@ def underperforming(ctx) -> "Response":  # type: ignore[name-defined]
             return Response.error(400, "invalid_param", "threshold must be a float")
     data = _read_yaml(_quality_path(ctx))
     skills = data.get("skills", {})
+    forged = set((_read_yaml(ctx.paths.world / "forged-skills.yaml").get("skills") or {}))
     results = []
     for name, sdata in skills.items():
         agg = sdata.get("aggregate", {})
@@ -217,6 +218,7 @@ def underperforming(ctx) -> "Response":  # type: ignore[name-defined]
                 "overall": overall,
                 "dimensions_below": dims_below,
                 "total_evaluations": sdata.get("total_evaluations", 0),
+                "forged": name in forged,
             })
     results.sort(key=lambda x: x["overall"])
     return _out(results)

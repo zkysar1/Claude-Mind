@@ -53,6 +53,11 @@ SKILL = (Path(__file__).resolve().parents[3]
 # 2026-08-30 digest extraction (0eb9c4be43) moved them out of SKILL.md.
 DIGEST = (Path(__file__).resolve().parents[3]
           / "core" / "config" / "aspirations-precheck-digest.md")
+# The digest is split in three parts so each fits one Read (part 1 is DIGEST
+# above, parts 2 and 3 are -2.md and -3.md). Every part is scanned: a silent
+# line in part 2 or 3 is control flow exactly like one in part 1.
+DIGEST_PARTS = [DIGEST] + sorted(
+    DIGEST.parent.glob("aspirations-precheck-digest-[0-9]*.md"))
 
 PHASE_HDR = re.compile(r"^##\s+Phase\s+([0-9][0-9A-Za-z.]*?)\s*[:\s]")
 DROP_BRANCH = re.compile(
@@ -300,13 +305,13 @@ def test_silent_continues_target_the_immediate_successor():
     digest's silent line for the phase immediately before it left targeting
     0.5c, so a clean hardcoded-scope run skips the abandoned-claim detector
     with no signal."""
-    raw = _digest_silent_targets()
+    raw = [(pid, t, n, part.name) for part in DIGEST_PARTS
+           for pid, t, n in _digest_silent_targets(part)]
     assert len(raw) >= 10, (
         f"silent-continue parser found only {len(raw)} lines in the digest; "
         f"if the construct was renamed or the digest restructured, this check "
         f"is watching nothing (g-115-5551)")
-    offenders = _silent_offenders(
-        [(pid, t, n, DIGEST.name) for pid, t, n in raw])
+    offenders = _silent_offenders(raw)
     assert not offenders, (
         "A silent clean-case continue must land on the IMMEDIATE successor, "
         "not a span past it -- the clean path is the one that runs, so a "
@@ -359,7 +364,8 @@ def test_allowlist_entries_name_a_live_tracking_goal():
     # An exemption must still be EXHIBITED by some live branch -- drop or
     # silent -- or it is stale and would mask a future regression here.
     targets = ({(p, t) for p, t, _ in _drop_targets()}
-               | {(p, t) for p, t, _ in _digest_silent_targets()})
+               | {(p, t) for part in DIGEST_PARTS
+                  for p, t, _ in _digest_silent_targets(part)})
     for phase, (target, goal) in ALLOWED_SKIPS.items():
         assert re.fullmatch(r"g-\d+-\d+", goal), (
             f"ALLOWED_SKIPS[{phase!r}] must name a tracking goal, got {goal!r}")

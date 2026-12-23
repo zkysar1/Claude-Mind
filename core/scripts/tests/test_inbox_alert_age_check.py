@@ -483,6 +483,30 @@ def test_cli_default_asp_id_is_unset_so_the_resolver_decides(tmp_path):
     assert result["asp_resolved_via"] == "resolved:cli-test"
 
 
+def test_scan_target_is_read_from_the_queue_that_holds_it(tmp_path, monkeypatch):
+    """The resolver can name an aspiration of the agent queue (asp-001 in a fresh home). A read
+    fixed on the world queue got a 404 there on every run and scanned nothing."""
+    import _paths
+    import _rt
+    mod = _import_module()
+    for queue, asp_id in (("world", "asp-101"), ("agent", "asp-001")):
+        (tmp_path / queue).mkdir()
+        (tmp_path / queue / "aspirations.jsonl").write_text(
+            json.dumps({"id": asp_id, "title": asp_id, "status": "active", "goals": []}) + "\n", encoding="utf-8")
+    monkeypatch.setattr(_paths, "WORLD_DIR", tmp_path / "world")
+    monkeypatch.setattr(_paths, "AGENT_DIR", tmp_path / "agent")
+    asked = []
+    monkeypatch.setattr(_rt, "aspirations_read", lambda source="world", asp_id=None: (
+        asked.append((source, asp_id)) or json.dumps({"id": asp_id, "status": "active", "goals": []})))
+    result, err = _run_capturing_stderr(
+        mod, _make_args(asp_id=None, board_escalation_log=_empty_board_log(tmp_path)))
+
+    assert asked == [("agent", "asp-001")]
+    assert result["asp_present"] is True and "WARNING" not in err
+    mod._read_aspiration("asp-101")
+    assert asked[-1] == ("world", "asp-101")
+
+
 def test_resolver_failure_keeps_the_upstream_default_and_says_so():
     """Case 17: when the resolver cannot import, the old literal comes back (a
     broken resolver is never worse than what it replaced) and stderr names why."""

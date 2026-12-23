@@ -23,16 +23,22 @@ Design contract exercised here:
     size (g-115-12620);
   - credits each change to the one session whose command was running when it
     happened, from the in-flight windows in _bash_inflight.py (g-115-11374);
+  - logs no row for a change another agent of the checkout logged with its
+    Write/Edit recorder, and names no session for one that a command of another
+    agent can have made too (g-378-17490);
   - resolves the agent from the payload session_id binding when MIND_AGENT is
     absent (the production PostToolUse[Bash] case);
   - fails open on empty stdin;
   - does not walk the git-ignored trees under core/ and .claude/ (core/logs/ and
     the others in _edit_record_skip.py), records a real change made beside them,
-    and keeps a real file changed twice as two rows (g-115-11716).
+    and keeps a real file changed twice as two rows (g-115-11716);
+  - logs no row for the memo _paths.sh writes beside the scripts, which git
+    ignores by its path (g-378-18700).
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import subprocess
@@ -417,6 +423,121 @@ def test_an_expired_window_does_not_count():
         assert _stamp_of(repo, "core/scripts/mine-too.py")["sid"] == SID_A
 
 
+# --- Several agents in one checkout () ---------------------------
+# The scan of each agent finds every change in the checkout, whoever made it. Each
+# case runs alpha's recorder as the PostToolUse of a command that began 20 s ago,
+# and stages what the other agent, zeta, knows of the change.
+
+SID_Z = "cccccccc-3333-4333-8333-cccccccccccc"
+CMD_Z = "export MIND_SID=z; python3 zeta-build.py"
+
+
+@contextlib.contextmanager
+def _alpha_ran_a_command():
+    PROJECT_TMP.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=PROJECT_TMP) as td:
+        repo = _setup_repo(Path(td))
+        base = int(time.time())
+        _age_setup_files(repo, base - 3600)
+        _seed_cursor(repo, "alpha", base - 60)
+        _open(_session_dir(repo, "alpha", SID_A), CMD_A, base - 20)
+        yield repo, base
+
+
+def _zeta_logged(repo: Path, rel: str, mtime: int, **fields):
+    """A row of zeta's log: with `rec` as its Write/Edit recorder writes it, without as its scan does."""
+    row = {"file": rel, "mtime": mtime, "edit_ts": "2026-12-22T00:00:00", "goal_id": "", **fields}
+    with _log(repo, "zeta").open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(row, separators=(",", ":")) + "\n")
+
+
+def _the_command_returns(repo: Path):
+    r = _run(repo, _payload(SID_A, CMD_A), MIND_AGENT="alpha")
+    assert r.returncode == 0, r.stderr
+
+
+def test_a_change_another_agents_edit_recorder_logged_gets_no_row():
+    """53ddf92d0c: a commit of alpha's took two files another agent had not finished, on rows alpha's own log held.
+    An edit has its author's row already. The file beside it is the positive control."""
+    with _alpha_ran_a_command() as (repo, base):
+        _make_file(repo, "core/scripts/theirs.py", base - 5)
+        _zeta_logged(repo, "core/scripts/theirs.py", base - 5, sid=SID_Z, rec=2)
+        _make_file(repo, "core/scripts/mine.py", base - 5)
+
+        _the_command_returns(repo)
+
+        assert _recorded_files(repo) == ["core/scripts/mine.py"], _records(repo, "alpha")
+        assert _stamp_of(repo, "core/scripts/mine.py")["sid"] == SID_A
+
+
+def test_a_later_change_to_a_file_another_agent_edited_is_recorded():
+    """Zeta's row covers the second it names and no other."""
+    with _alpha_ran_a_command() as (repo, base):
+        _zeta_logged(repo, "core/scripts/shared.py", base - 12, sid=SID_Z, rec=2)
+        _make_file(repo, "core/scripts/shared.py", base - 5)
+
+        _the_command_returns(repo)
+
+        rec = _stamp_of(repo, "core/scripts/shared.py")
+        assert rec["sid"] == SID_A and "other_agents" not in rec, rec
+
+
+@pytest.mark.parametrize("zeta_knows, sessions", [
+    ("a command that still runs", [SID_A, SID_Z]),
+    ({"sid": SID_Z}, [SID_A, SID_Z]),
+    ({"sid": "", "candidates": [SID_B, SID_Z]}, [SID_A, SID_B, SID_Z]),
+], ids=["it still runs", "it ended and its scan named it", "it ended and its scan named two"])
+def test_a_change_that_a_command_of_another_agent_can_have_made_is_ambiguous(zeta_knows, sessions):
+    with _alpha_ran_a_command() as (repo, base):
+        if isinstance(zeta_knows, dict):
+            _zeta_logged(repo, "core/scripts/either.py", base - 10, **zeta_knows)
+        else:
+            _open(_session_dir(repo, "zeta", SID_Z), CMD_Z, base - 50)
+        _make_file(repo, "core/scripts/either.py", base - 10)
+
+        _the_command_returns(repo)
+
+        rec = _stamp_of(repo, "core/scripts/either.py")
+        assert rec["sid"] == "" and rec["candidates"] == sessions and rec["other_agents"] == ["zeta"], rec
+
+
+def test_what_cannot_be_another_agents_change_keeps_its_session():
+    """Zeta's scan found the change but no command of zeta's ran then, and a later command of zeta's cannot have made it."""
+    with _alpha_ran_a_command() as (repo, base):
+        _make_file(repo, "core/scripts/mine.py", base - 10)
+        _zeta_logged(repo, "core/scripts/mine.py", base - 10, sid="")
+        _open(_session_dir(repo, "zeta", SID_Z), CMD_Z, base - 2)
+
+        _the_command_returns(repo)
+
+        rec = _stamp_of(repo, "core/scripts/mine.py")
+        assert rec["sid"] == SID_A and "candidates" not in rec and "other_agents" not in rec, rec
+
+
+def test_a_change_while_only_another_agent_ran_a_command_names_nobody():
+    """Alpha's command began after it. The row stays, unattributed: that is what the commit filters read as no proof."""
+    with _alpha_ran_a_command() as (repo, base):
+        _open(_session_dir(repo, "zeta", SID_Z), CMD_Z, base - 50)
+        _make_file(repo, "core/scripts/theirs.py", base - 40)
+
+        _the_command_returns(repo)
+
+        rec = _stamp_of(repo, "core/scripts/theirs.py")
+        assert rec["sid"] == "" and "candidates" not in rec and "other_agents" not in rec, rec
+
+
+def test_without_the_window_module_another_agents_edit_still_gets_no_row():
+    with _alpha_ran_a_command() as (repo, base):
+        (repo / "core" / "scripts" / "_bash_inflight.py").unlink()
+        _make_file(repo, "core/scripts/theirs.py", base - 5)
+        _zeta_logged(repo, "core/scripts/theirs.py", base - 5, sid=SID_Z, rec=2)
+        _make_file(repo, "core/scripts/mine.py", base - 5)
+
+        _the_command_returns(repo)
+
+        assert _recorded_files(repo) == ["core/scripts/mine.py"], _records(repo, "alpha")
+
+
 def test_resolves_agent_from_session_binding():
     """Production path: MIND_AGENT absent, agent resolved from session_id
     binding.yaml (PostToolUse[Bash] gets no MIND_AGENT in env)."""
@@ -486,9 +607,8 @@ IGNORED_TREE_FILES = [
 
 
 def _recorded_files(repo: Path) -> list:
-    """Files the recorder logged, minus the memo _paths.sh writes the first time
-    the harness sources it (not a change under test)."""
-    return sorted({r["file"] for r in _records(repo, "alpha")} - {"core/scripts/.platform-memo.sh"})
+    """Files the recorder logged."""
+    return sorted({r["file"] for r in _records(repo, "alpha")})
 
 
 def _age_setup_files(repo: Path, mtime: int):
@@ -535,6 +655,29 @@ def test_a_bash_call_that_only_touches_ignored_files_leaves_the_log_alone():
         assert r.returncode == 0, f"crashed: {r.stderr!r}"
 
         assert _recorded_files(repo) == [], _records(repo, "alpha")
+
+
+def test_the_memo_a_launcher_writes_beside_the_scripts_is_no_edit():
+    """_paths.sh writes core/scripts/.platform-memo.sh when it is missing or older than
+    itself, so the recorder's own start can make the one change its scan then finds. git
+    ignores the file, and its row named a session as the writer of a file nobody commits.
+    The real file is the positive control, and so is the memo: it has to be there, written
+    inside the window, or nothing was left out."""
+    PROJECT_TMP.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=PROJECT_TMP) as td:
+        repo = _setup_repo(Path(td))
+        base = int(time.time())
+        _age_setup_files(repo, base - 3600)
+        _seed_cursor(repo, "alpha", base - 60)
+        _make_file(repo, "core/scripts/real-tool.py", base - 5)
+        memo = repo / "core" / "scripts" / ".platform-memo.sh"
+        assert not memo.exists()
+
+        r = _run(repo, '{"session_id":""}', MIND_AGENT="alpha")
+        assert r.returncode == 0, f"crashed: {r.stderr!r}"
+
+        assert memo.is_file() and memo.stat().st_mtime >= base - 60, "the launcher wrote no memo: the probe cannot fire"
+        assert _recorded_files(repo) == ["core/scripts/real-tool.py"], _records(repo, "alpha")
 
 
 def test_paths_git_tracks_are_still_recorded_beside_look_alike_ignored_names():
@@ -660,10 +803,7 @@ def test_nothing_is_skipped_that_gitignore_does_not_ignore():
     assert not unbacked, f"skipped but not a .gitignore directory rule: {unbacked}"
 
 
-def test_no_git_tracked_file_lies_under_a_skipped_directory():
-    """The safety property itself, on the real checkout: skipping a tree git
-    tracks would drop real edits from the log."""
-    skip = _skip_module()
+def _tracked_under_the_scan_roots() -> list:
     try:
         out = subprocess.run(
             ["git", "-C", str(REPO_ROOT), "ls-files", "-z", "--", "core", ".claude"],
@@ -675,5 +815,176 @@ def test_no_git_tracked_file_lies_under_a_skipped_directory():
         pytest.skip(f"not a git checkout: rc={out.returncode}")
     tracked = [p for p in out.stdout.decode("utf-8").split("\0") if p]
     assert len(tracked) > 100, f"git ls-files returned {len(tracked)} paths: the probe cannot fire"
-    masked = [p for p in tracked if skip.is_skipped_path(p)]
-    assert masked == [], f"tracked files under a skipped directory: {masked[:10]}"
+    return tracked
+
+
+def test_no_git_tracked_file_lies_under_a_skipped_directory():
+    """The safety property itself, on the real checkout: skipping a tree git
+    tracks, or a file it tracks, would drop real edits from the log."""
+    skip = _skip_module()
+    masked = [p for p in _tracked_under_the_scan_roots() if skip.is_skipped_path(p)]
+    assert masked == [], f"tracked files the recorder leaves out: {masked[:10]}"
+
+
+def _gitignore_file_rules(skip) -> set:
+    """.gitignore rules that name exactly one file under a scan root: no wildcard, no trailing slash."""
+    gitignore = REPO_ROOT / ".gitignore"
+    if not gitignore.is_file():
+        pytest.skip(f"no .gitignore at {gitignore}")
+    roots = tuple(f"{root}/" for root in skip.SCAN_ROOTS)
+    rules = (l.strip().lstrip("/") for l in gitignore.read_text(encoding="utf-8").splitlines())
+    return {r for r in rules if r.startswith(roots) and not r.endswith("/") and not set(r) & set("*?[")}
+
+
+def test_every_gitignore_rule_that_names_one_file_under_a_scan_root_is_left_out_of_the_log():
+    """Drift, as for the directory rules: a file rule added to .gitignore under core/ or
+    .claude/ is a file some script writes there, and its rows come back until it is added to
+    SKIP_FILES. A rule for a file git tracks all the same ignores nothing (guard-3287): that
+    file is a commit candidate and stays logged."""
+    skip = _skip_module()
+    rules = _gitignore_file_rules(skip)
+    assert rules, "no rule names one file under core/ or .claude/: the probe cannot fire"
+    unlisted = rules - set(skip.SKIP_FILES)
+    if unlisted:
+        unlisted -= set(_tracked_under_the_scan_roots())
+    assert not unlisted, (
+        f".gitignore names {sorted(unlisted)} under a scan root, git does not track them, and the recorder still logs them: "
+        "add them to SKIP_FILES in _edit_record_skip.py"
+    )
+
+
+def test_no_file_is_left_out_that_gitignore_does_not_name():
+    skip = _skip_module()
+    unbacked = sorted(set(skip.SKIP_FILES) - _gitignore_file_rules(skip))
+    assert not unbacked, f"left out of the log but not a .gitignore rule: {unbacked}"
+
+
+# --- the window and the walk (2026-12-17, ) ------------------------
+
+
+def test_a_file_written_in_the_second_of_the_last_scan_is_recorded_once():
+    """The cursor is whole seconds and every session of the agent shares it. A scan at 12.3 s leaves it at 12, and a file another
+    session wrote at 12.9 s was not newer than it, so no scan ever logged that file."""
+    PROJECT_TMP.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=PROJECT_TMP) as td:
+        repo = _setup_repo(Path(td))
+        base = int(time.time()) - 5
+        _make_file(repo, "core/scripts/same-second.py", base)
+        for _ in range(2):                     # the second scan meets its own row, and leaves it at one
+            _seed_cursor(repo, "alpha", base)
+            r = _run(repo, '{"session_id":""}', MIND_AGENT="alpha")
+            assert r.returncode == 0, r.stderr
+            rows = [json.loads(l) for l in _log(repo, "alpha").read_text().splitlines() if l.strip()]
+            assert [(x["file"], x["mtime"]) for x in rows if "same-second" in x["file"]] == [("core/scripts/same-second.py", base)]
+
+
+def _walked_before(proot, since, until, skip_dir):
+    """What _changed_files took the place of: os.walk and a stat of every file."""
+    out = []
+    for root in ("core", ".claude"):
+        for dirpath, dirnames, filenames in os.walk(os.path.join(proot, root)):
+            rel_dir = os.path.relpath(dirpath, proot).replace("\\", "/")
+            dirnames[:] = [d for d in dirnames if not skip_dir(rel_dir, d)]
+            for name in filenames:
+                try:
+                    m = int(os.path.getmtime(os.path.join(dirpath, name)))
+                except OSError:
+                    continue
+                if since <= m <= until:
+                    out.append((rel_dir + "/" + name, m))
+    return out
+
+
+WALK_BASE = 1_790_000_000
+WALK_FILES = ("core/a.py", "core/z.py", "core/b/y.py", "core/b/deep/x.py", "core/c/1.sh", "core/c/2.sh", "core/scripts/tool.py",
+              "core/logs/hook.jsonl", "core/scripts/__pycache__/tool.pyc", "core/scripts/tests/_tmp_run/left.py",
+              ".claude/settings.json", ".claude/rules/r.md", ".claude/skills/s/SKILL.md", ".claude/worktrees/w/core/copy.py")
+WALK_SKIPPED = ("core/logs/", "/__pycache__/", "/_tmp_run/", ".claude/worktrees/")
+
+
+def _walk_tree(tmp_path):
+    for i, rel in enumerate(WALK_FILES):
+        _make_file(tmp_path, rel, WALK_BASE + 10 * i)
+    (tmp_path / "core" / "empty").mkdir()
+    return str(tmp_path)
+
+
+def test_the_walk_names_what_os_walk_and_a_stat_of_every_file_named(tmp_path):
+    import _bash_edit_record as engine
+    skip_dir = _skip_module().skip_dir
+    proot = _walk_tree(tmp_path)
+    last = WALK_BASE + 10 * len(WALK_FILES)
+    for since, until in ((0, last), (WALK_BASE + 20, WALK_BASE + 60), (WALK_BASE + 21, WALK_BASE + 59), (last + 1, last + 9)):
+        now = list(engine._changed_files(proot, since, until, skip_dir))
+        assert now == _walked_before(proot, since, until, skip_dir), (since, until)
+    every = [rel for rel, _ in engine._changed_files(proot, 0, last, skip_dir)]
+    assert sorted(every) == sorted(rel for rel in WALK_FILES if not any(s in rel for s in WALK_SKIPPED))
+
+
+def test_the_walk_enters_no_link_and_no_junction_and_reads_a_linked_file_by_its_target(tmp_path):
+    import _bash_edit_record as engine
+    skip_dir = _skip_module().skip_dir
+    proot = _walk_tree(tmp_path)
+    made = []
+    try:
+        os.symlink(os.path.join(proot, "core", "c"), os.path.join(proot, "core", "link-dir"), target_is_directory=True)
+        os.symlink(os.path.join(proot, "core", "b", "y.py"), os.path.join(proot, "core", "link-file.py"))
+        os.symlink(os.path.join(proot, "core", "gone.py"), os.path.join(proot, "core", "link-broken.py"))
+        made.append("link")
+    except (OSError, NotImplementedError):
+        pass                                   # a Windows account without the right to make one
+    if os.name == "nt" and hasattr(os.DirEntry, "is_junction"):
+        import _winapi
+        _winapi.CreateJunction(os.path.join(proot, "core", "c"), os.path.join(proot, "core", "junction"))
+        made.append("junction")
+    if not made:
+        pytest.skip("neither a symbolic link nor a junction can be made here")
+    last = int(time.time()) + 60
+    now = list(engine._changed_files(proot, 0, last, skip_dir))
+    assert now == [row for row in _walked_before(proot, 0, last, skip_dir) if "/junction/" not in row[0]]      # os.walk goes in there
+    names = dict(now)
+    assert not [rel for rel in names if "link-dir" in rel or "junction" in rel or "link-broken" in rel], names
+    assert "link" not in made or names["core/link-file.py"] == names["core/b/y.py"] == WALK_BASE + 20
+
+
+def test_the_walk_passes_over_what_it_cannot_read(tmp_path):
+    import _bash_edit_record as engine
+    skip_dir = _skip_module().skip_dir
+    _make_file(tmp_path, "core/a.py", WALK_BASE)
+    assert list(engine._changed_files(str(tmp_path), 0, WALK_BASE, skip_dir)) == [("core/a.py", WALK_BASE)]     # no .claude/ here
+    assert list(engine._changed_files(str(tmp_path / "gone"), 0, WALK_BASE, skip_dir)) == []
+    if os.name == "nt" or os.geteuid() == 0:
+        return                                 # no directory this account cannot read can be made here
+    _make_file(tmp_path, "core/shut/b.py", WALK_BASE)
+    _make_file(tmp_path, "core/t/c.py", WALK_BASE)
+    (tmp_path / "core" / "shut").chmod(0)
+    try:
+        assert [rel for rel, _ in engine._changed_files(str(tmp_path), 0, WALK_BASE, skip_dir)] == ["core/a.py", "core/t/c.py"]
+    finally:
+        (tmp_path / "core" / "shut").chmod(0o755)
+
+
+def test_the_time_of_a_closed_file_is_in_its_directory_entry_at_once(tmp_path):
+    """The walk reads the time from the directory entry. On Windows that copy follows a write when the file is closed, not before."""
+    import _bash_edit_record as engine
+    skip_dir = _skip_module().skip_dir
+    target = tmp_path / "core" / "a.py"
+    target.parent.mkdir()
+    for i in range(200):
+        target.write_text("x" * i)
+        stamp = int(os.stat(target).st_mtime)
+        assert list(engine._changed_files(str(tmp_path), stamp, stamp, skip_dir)) == [("core/a.py", stamp)], i
+
+
+def test_the_walk_asks_for_no_stat_of_its_own(tmp_path, monkeypatch):
+    import _bash_edit_record as engine
+    skip_dir = _skip_module().skip_dir
+    proot = _walk_tree(tmp_path)
+
+    def asked(*_args, **_kwargs):
+        raise AssertionError("one stat per file was nine tenths of this walk on Windows")
+    for owner, name in ((os, "stat"), (os, "lstat"), (os.path, "getmtime"), (os.path, "isdir")):
+        monkeypatch.setattr(owner, name, asked)
+    found = list(engine._changed_files(proot, 0, WALK_BASE + 1000, skip_dir))
+    monkeypatch.undo()
+    assert len(found) == len([rel for rel in WALK_FILES if not any(s in rel for s in WALK_SKIPPED)])

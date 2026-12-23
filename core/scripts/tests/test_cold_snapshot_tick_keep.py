@@ -362,3 +362,103 @@ def test_a_pruned_good_run_takes_its_markers_with_it():
                                    _new("2026-12-12T12-00-00"), 3)
     assert out["pruned"] == ["2026-12-08T12-00-00", "2026-12-09T12-00-00"]
     assert out["left"] == [] and out["deleted_keys"] == 8
+
+
+# ---- a month whose every run warned still keeps a copy (owner's task, 2026-12-18) --
+# A run whose archive landed whole but whose verdict was degraded writes degraded.json
+# instead of verified.json. It is not a clean backup, so it never counts toward the
+# newest kept and never beats a clean run for its month; but a month with no clean run
+# keeps its newest warning run for good, rather than losing every copy.
+
+def _warned(objs, stamp, when, **kw):
+    _failed(objs, stamp, when, **kw)
+    objs[f"{kw.get('base', BASE)}{stamp}/degraded.json"] = when
+
+
+def _warning_month():
+    """November: three runs, all landed with a warning. December: good runs 1 to 3."""
+    objs = {}
+    for d in (5, 15, 25):
+        _warned(objs, f"2026-11-{d:02d}T12-00-00", _t(d, month=11))
+    for d in (1, 2, 3):
+        _good(objs, f"2026-12-{d:02d}T12-00-00", _t(d))
+    return objs
+
+
+def test_a_month_with_only_warning_runs_keeps_its_newest_for_good():
+    s3 = _FakeS3(_warning_month())
+    out = TICK.prune_old_snapshots(_Backend(s3), "cold-snapshots", "fleet",
+                                   _new("2026-12-03T12-00-00"), 3)
+    assert out["monthly"] == {"2026-11": "2026-11-25T12-00-00", "2026-12": "2026-12-01T12-00-00"}
+    assert out["monthly_from_warning"] == ["2026-11"]
+    assert out["pruned"] == ["2026-11-05T12-00-00", "2026-11-15T12-00-00"]
+    for name in ("world-meta.tar.gz", "receipt.json", "started.json", "degraded.json"):
+        assert BASE + "2026-11-25T12-00-00/" + name in s3.objects
+        assert BASE + "2026-11-05T12-00-00/" + name not in s3.objects   # markers go too
+    # and it stays through every later run
+    for d in range(4, 20):
+        _good(s3.objects, f"2026-12-{d:02d}T12-00-00", _t(d))
+        out = TICK.prune_old_snapshots(_Backend(s3), "cold-snapshots", "fleet",
+                                       _new(f"2026-12-{d:02d}T12-00-00"), 3)
+        assert out["monthly"]["2026-11"] == "2026-11-25T12-00-00"
+    assert BASE + "2026-11-25T12-00-00/world-meta.tar.gz" in s3.objects
+
+
+def test_a_warning_run_never_stands_for_a_month_that_has_a_clean_run():
+    objs = {}
+    _warned(objs, "2026-12-01T12-00-00", _t(1))
+    for d in (2, 3, 4, 5):
+        _good(objs, f"2026-12-{d:02d}T12-00-00", _t(d))
+    s3 = _FakeS3(objs)
+    out = TICK.prune_old_snapshots(_Backend(s3), "cold-snapshots", "fleet",
+                                   _new("2026-12-05T12-00-00"), 3)
+    assert out["monthly"] == {"2026-12": "2026-12-02T12-00-00"}
+    assert out["monthly_from_warning"] == []
+    assert out["kept"] == ["2026-12-03T12-00-00", "2026-12-04T12-00-00", "2026-12-05T12-00-00"]
+    assert "2026-12-01T12-00-00" in out["pruned"]
+
+
+def test_a_warning_run_does_not_count_toward_the_newest_kept():
+    objs = {}
+    for d in (1, 2):
+        _good(objs, f"2026-12-{d:02d}T12-00-00", _t(d))
+    _warned(objs, "2026-12-03T12-00-00", _t(3))
+    _good(objs, "2026-12-04T12-00-00", _t(4))
+    s3 = _FakeS3(objs)
+    out = TICK.prune_old_snapshots(_Backend(s3), "cold-snapshots", "fleet",
+                                   _new("2026-12-04T12-00-00"), 3)
+    assert out["kept"] == ["2026-12-01T12-00-00", "2026-12-02T12-00-00", "2026-12-04T12-00-00"]
+    assert out["unverified"] == ["2026-12-03T12-00-00"]
+
+
+def test_a_month_of_broken_runs_still_keeps_nothing():
+    # started.json alone means the archive did not land whole (or the run died):
+    # that is no backup, so the fallback does not keep it
+    objs = {}
+    for d in (5, 15, 25):
+        _failed(objs, f"2026-11-{d:02d}T12-00-00", _t(d, month=11))
+    for d in (1, 2, 3):
+        _good(objs, f"2026-12-{d:02d}T12-00-00", _t(d))
+    s3 = _FakeS3(objs)
+    out = TICK.prune_old_snapshots(_Backend(s3), "cold-snapshots", "fleet",
+                                   _new("2026-12-03T12-00-00"), 3)
+    assert "2026-11" not in out["monthly"] and out["monthly_from_warning"] == []
+    assert out["pruned"] == ["2026-11-05T12-00-00", "2026-11-15T12-00-00", "2026-11-25T12-00-00"]
+
+
+def test_the_local_lane_keeps_a_warning_month_too(monkeypatch):
+    import cold_snapshot as cs
+    monkeypatch.setattr(cs, "box_name", lambda: "cc-01")
+    base = BASE + "local/cc-01/"
+    objs = {}
+    for d in (5, 25):
+        _warned(objs, f"2026-11-{d:02d}T12-00-00", _t(d, month=11),
+                base=base, archive="machine-local.tar.gz")
+    for d in (1, 2, 3):
+        _good(objs, f"2026-12-{d:02d}T12-00-00", _t(d), base=base, archive="machine-local.tar.gz")
+    s3 = _FakeS3(objs)
+    out = TICK.prune_old_snapshots(_Backend(s3), "cold-snapshots", "local",
+                                   _new("2026-12-03T12-00-00", base=base,
+                                        archive="machine-local.tar.gz"), 3)
+    assert out["monthly"]["2026-11"] == "2026-11-25T12-00-00"
+    assert out["pruned"] == ["2026-11-05T12-00-00"]

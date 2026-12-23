@@ -531,26 +531,15 @@ def callsite_scan(root, globs=SCAN_GLOBS) -> dict:
     }
 
 
-def dead_slot_stats(nodes: dict, beliefs_doc, transitions_doc) -> dict:
-    """Fields and files with a reader and no writer. A doc of None means the file is absent."""
+def dead_slot_stats(nodes: dict) -> dict:
+    """Fields with a reader and no writer."""
     records = [n for n in nodes.values() if isinstance(n, dict)]
     tagged = sum(1 for n in records if n.get("provenance"))
-
-    def _entries(doc):
-        if doc is None:
-            return None
-        if isinstance(doc, list):
-            return len(doc)
-        if isinstance(doc, dict):
-            return sum(len(v) for v in doc.values() if isinstance(v, (list, dict)))
-        return 0
 
     return {
         "nodes": len(records),
         "nodes_with_provenance_tag": tagged,
         "nodes_with_confidence": sum(1 for n in records if n.get("confidence") is not None),
-        "belief_file_entries": _entries(beliefs_doc),
-        "transition_file_entries": _entries(transitions_doc),
     }
 
 
@@ -701,9 +690,7 @@ def run(sections) -> tuple:
 
     section("reach", lambda: reach_section(nodes, tree_data.get("entity_index") or {}))
     section("callsites", lambda: callsite_scan(root))
-    section("dead_slots", lambda: dead_slot_stats(
-        nodes, read_yaml(world / "knowledge" / "beliefs.yaml"),
-        read_yaml(world / "knowledge" / "transitions.yaml")))
+    section("dead_slots", lambda: dead_slot_stats(nodes))
 
     def _ledger():
         rows, facts = read_jsonl(world / "confidence-calibration-ledger.jsonl")

@@ -28,12 +28,13 @@ CORE_ROOT="$PROJECT_ROOT/core"
 source "$CORE_ROOT/scripts/_argv_strict.sh"
 # ONE literal, referenced by BOTH the --help arm and the refusal, so the two
 # strings that must agree cannot drift apart ( fresh-eyes F-002).
-_ACCEPTED_FLAGS="--source <world|agent> | --id <asp-id> | --limit <N> | --active | --active-compact | --summary | --archive | --stepping-stones | --meta | --blocked"
+_ACCEPTED_FLAGS="--source <world|agent> | --id <asp-id> [--no-goals] | --limit <N> | --active | --active-compact | --summary | --archive | --stepping-stones | --meta | --blocked"
 
 # --- Parse args -----------------------------------------------------------
 SOURCE_VAL="world"
 ASP_ID=""
 LIMIT=""
+NO_GOALS=0
 declare -a FLAG_KEYS=()
 
 # Value-arg pattern: "${2-}" + safe shift handle the case where the user
@@ -52,6 +53,7 @@ while [[ $# -gt 0 ]]; do
         --stepping-stones)   FLAG_KEYS+=(stepping_stones); shift;;
         --meta)              FLAG_KEYS+=(meta);            shift;;
         --blocked)           FLAG_KEYS+=(blocked);         shift;;
+        --no-goals)          NO_GOALS=1;                   shift;;
         --id)
             ASP_ID="${2-}"
             shift $(( $# >= 2 ? 2 : 1 ));;
@@ -88,6 +90,16 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+# --no-goals reads one aspiration without its goals: it needs --id and takes no
+# other flag. Its id travels as nogoals_id (never id), so a daemon that predates
+# it refuses the read instead of answering with every goal.
+if [ "$NO_GOALS" = "1" ]; then
+    if [ -z "$ASP_ID" ] || [ -n "${FLAG_KEYS[*]-}" ] || [ -n "$LIMIT" ]; then
+        echo "$(basename "$0"): --no-goals needs --id <asp-id> and takes no other flag but --source" >&2
+        exit 2
+    fi
+fi
+
 # --- Daemon path ----------------------------------------------------------
 source "$CORE_ROOT/scripts/_runtime.sh"
 
@@ -95,7 +107,11 @@ QUERY="source=${SOURCE_VAL}"
 for key in "${FLAG_KEYS[@]+"${FLAG_KEYS[@]}"}"; do
     QUERY+="&${key}=1"
 done
-[ -n "$ASP_ID" ] && QUERY+="&id=${ASP_ID}"
+if [ "$NO_GOALS" = "1" ]; then
+    QUERY+="&nogoals_id=${ASP_ID}"
+elif [ -n "$ASP_ID" ]; then
+    QUERY+="&id=${ASP_ID}"
+fi
 [ -n "$LIMIT" ]  && QUERY+="&limit=${LIMIT}"
 
 rc=0

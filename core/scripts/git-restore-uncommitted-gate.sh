@@ -12,7 +12,7 @@
 # delivery. The traceback risk that motivates the sibling's `2>/dev/null` is
 # closed at the source instead: the .py hardens its module-level import and
 # carries a bottom catch-all, so nothing but the advisory can reach stderr.
-{ _HF_DIR="${BASH_SOURCE[0]%/*}/../.." ; mkdir -p "$_HF_DIR/core/logs/hook-fires" 2>/dev/null && : > "$_HF_DIR/core/logs/hook-fires/git-restore-uncommitted-gate" 2>/dev/null ; unset _HF_DIR ; } 2>/dev/null || true
+{ _HF_DIR="${BASH_SOURCE[0]%/*}/../.." ; [[ -n ${PYTEST_CURRENT_TEST-} ]] || { mkdir -p "$_HF_DIR/core/logs/hook-fires" 2>/dev/null && : > "$_HF_DIR/core/logs/hook-fires/git-restore-uncommitted-gate" 2>/dev/null ; } ; unset _HF_DIR ; } 2>/dev/null || true
 # Resolve this script's dir ONCE. The harness invokes hooks via
 # $CLAUDE_PROJECT_DIR, so "$0" is absolute and the parameter expansion below
 # costs ZERO subprocesses. The cd+pwd fallback is kept verbatim for a relative

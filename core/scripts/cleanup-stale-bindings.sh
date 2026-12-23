@@ -45,6 +45,12 @@
 # do; one that does not reads `unknown`, and is not guessed from the process
 # tree, which a hook runner reshapes.
 #
+# THE CALLER'S OWN SESSION IS NEVER SWEPT (): the session named in
+# CLEANUP_STALE_CALLER_SID has its hook running, so it is alive whatever its files
+# say. A resumed assistant session that had idled over 24 h swept ITSELF at
+# SessionStart, lost its binding, and went silent; both loops below skip it. An
+# unnamed (`unknown`) caller skips nothing.
+#
 # OBSERVER-MODE NOTE: assistant/reader sessions write neither
 # running-session-id (signal 2) nor a runner heartbeat (signal 3), so for
 # them signal 1 (no file in the session dir changed in 24h) is the only
@@ -298,9 +304,27 @@ _preserve_unmerged_body_wm() {
         echo "[cleanup-stale-bindings] WARN: staged Body WM set for ${_SID} (WM, sidecars, eviction archive) was NOT fully pushed; it is on local disk only" >&2
 }
 
+# WHO swept (). The receipt's `sid:` is the SWEPT session's, and both
+# callers discard this script's output, so a sweep of a live session could not
+# say whose hook ran it. Cut to a log-safe charset: the values reach a
+# line-oriented log and a receipt. Set before the legacy sweep, which also needs
+# the caller's session ().
+_STALE_CALLER="${CLEANUP_STALE_CALLER:-unknown}"
+_STALE_CALLER="${_STALE_CALLER//[^A-Za-z0-9._-]/_}"
+_STALE_CALLER_SID="${CLEANUP_STALE_CALLER_SID:-unknown}"
+_STALE_CALLER_SID="${_STALE_CALLER_SID//[^A-Za-z0-9._-]/_}"
+
+# True when $1 is the session whose hook called this sweep. That session is alive
+# by definition, so no loop below touches its binding or its dir ().
+# Cut to the same charset as the caller's value; an unnamed caller matches nothing.
+_is_caller_sid() {
+    [ "$_STALE_CALLER_SID" != "unknown" ] && [ "${1//[^A-Za-z0-9._-]/_}" = "$_STALE_CALLER_SID" ]
+}
+
 # Legacy sweep: .active-agent-<SID> at PROJECT_ROOT (pre-Phase-2.6).
 for _AF in "$PROJECT_ROOT"/.active-agent-*; do
     [ -f "$_AF" ] || continue
+    _is_caller_sid "${_AF##*/.active-agent-}" && continue
     [ -z "$(find "$_AF" -maxdepth 0 -mmin +1440 2>/dev/null)" ] && continue
     _BA=$(cat "$_AF" 2>/dev/null | tr -d '\r\n')
     [ -n "$_BA" ] || { rm -f "$_AF"; continue; }
@@ -329,15 +353,6 @@ _STALE_ROOT="$PROJECT_ROOT/core/logs/stale-sessions"
 _STALE_LOG="$PROJECT_ROOT/core/logs/stale-session-sweep.log"
 _STALE_RECEIPT="RECEIPT.stale-session-sweep.txt"
 _STALE_KEEP_DAYS=7
-
-# WHO swept (). The receipt's `sid:` is the SWEPT session's, and both
-# callers discard this script's output, so a sweep of a live session could not
-# say whose hook ran it. Cut to a log-safe charset: the values reach a
-# line-oriented log and a receipt.
-_STALE_CALLER="${CLEANUP_STALE_CALLER:-unknown}"
-_STALE_CALLER="${_STALE_CALLER//[^A-Za-z0-9._-]/_}"
-_STALE_CALLER_SID="${CLEANUP_STALE_CALLER_SID:-unknown}"
-_STALE_CALLER_SID="${_STALE_CALLER_SID//[^A-Za-z0-9._-]/_}"
 
 # Neither caller surfaces this script's stdout or stderr (see the inert flag
 # below), so this log is the only record a reader can check. Every line ends
@@ -429,6 +444,11 @@ for _ASR in "$(_agents_root)"/*; do
     [ -d "$_ASR/$_SDN" ] || continue
     for _SD in "$_ASR/$_SDN"/*; do
         [ -d "$_SD" ] || continue
+        # The session whose hook called this sweep is alive by definition, and its
+        # files can say otherwise (: an idle assistant session resumed
+        # after 24 h swept itself at SessionStart). Skipped before the admission
+        # check and the activity probe, neither of which a live caller needs.
+        _is_caller_sid "${_SD##*/}" && continue
         _BFILE="$_SD/binding.yaml"
         # ADMISSION, not predicate (). This check decides which dirs
         # REACH the 3-signal predicate below; it is not itself a liveness signal.

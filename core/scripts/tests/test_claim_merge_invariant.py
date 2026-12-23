@@ -248,6 +248,68 @@ def test_same_agent_different_body_claimed_at_tie_is_deterministic():
     assert m["claimed_by_sid"] == SID_A  # lexicographic-smaller sid wins
 
 
+# --- same-agent take-over: the listing side stands () ------------
+#
+# The write path stamps displaced_claims on the goal when a session takes over
+# a dormant same-agent claim. Without a merge rule, first-claim-wins reverted
+# every take-over against a peer copy still holding the displaced claim: the
+# merged record carried the taker's last_modified with the DISPLACED session's
+# claimed_by_sid/claimed_at -- the two-owner shape the goal names.
+
+
+def test_same_agent_takeover_listing_stands_over_the_claim_it_displaced():
+    """The taker LISTING the displaced claim keeps its triple, even though the
+    claim it displaced is OLDER -- the take-over is the sanctioned exception to
+    first-claim-wins, and the listing is what tells the merge so."""
+    a = _goal(claimed_by="alpha", claimed_at="2026-08-03T08:00:00",
+              claimed_by_sid=SID_A, status="in-progress",
+              last_modified="2026-08-03T08:00:00")
+    b = _goal(claimed_by="alpha", claimed_at="2026-08-03T09:00:00",
+              claimed_by_sid=SID_B, status="in-progress",
+              last_modified="2026-08-03T09:00:00",
+              displaced_claims=[{"sid": SID_A, "claimed_at": "2026-08-03T08:00:00"}])
+    m = _merged_pair(a, b)
+    assert m["claimed_by_sid"] == SID_B, "the taker's claim must stand over the claim it lists"
+    assert m["claimed_at"] == "2026-08-03T09:00:00"
+
+
+def test_a_takeover_listing_that_names_a_sid_the_other_side_does_not_hold_falls_through():
+    """A listing whose entry names a sid the other side does NOT carry is not
+    evidence of a take-over between these two claims: the ordering below
+    decides, unchanged (first-claim-wins)."""
+    a = _goal(claimed_by="alpha", claimed_at="2026-08-03T08:00:00",
+              claimed_by_sid=SID_A, last_modified="2026-08-03T08:00:00")
+    b = _goal(claimed_by="alpha", claimed_at="2026-08-03T09:00:00",
+              claimed_by_sid=SID_B, last_modified="2026-08-03T09:00:00",
+              displaced_claims=[{"sid": "33333333-3333-3333-3333-333333333333",
+                                 "claimed_at": "2026-08-03T07:00:00"}])
+    m = _merged_pair(a, b)
+    assert m["claimed_by_sid"] == SID_A, "an unconnected listing must not displace the ordering"
+
+
+def test_two_takers_of_one_dormant_claim_stay_first_claim_wins():
+    """Neither side lists the other (a race, not a sanctioned take-over): the
+    older claim stands, exactly as before the fix."""
+    a = _goal(claimed_by="alpha", claimed_at="2026-08-03T08:00:00",
+              claimed_by_sid=SID_A, last_modified="2026-08-03T08:00:00")
+    b = _goal(claimed_by="alpha", claimed_at="2026-08-03T09:00:00",
+              claimed_by_sid=SID_B, last_modified="2026-08-03T09:00:00")
+    m = _merged_pair(a, b)
+    assert m["claimed_by_sid"] == SID_A
+
+
+def test_the_takeover_listing_itself_survives_the_merge():
+    """displaced_claims is a one-sided key: it rides the merge (),
+    so a later merge over the merged record still sees the listing."""
+    a = _goal(claimed_by="alpha", claimed_at="2026-08-03T08:00:00",
+              claimed_by_sid=SID_A, last_modified="2026-08-03T08:00:00")
+    b = _goal(claimed_by="alpha", claimed_at="2026-08-03T09:00:00",
+              claimed_by_sid=SID_B, last_modified="2026-08-03T09:00:00",
+              displaced_claims=[{"sid": SID_A, "claimed_at": "2026-08-03T08:00:00"}])
+    m = _merged_pair(a, b)
+    assert m.get("displaced_claims") == [{"sid": SID_A, "claimed_at": "2026-08-03T08:00:00"}]
+
+
 def test_same_agent_one_sided_sid_is_not_a_conflict():
     """Only one side carries a body id — most likely one body merged against
     its own pre-sid snapshot (claimed_by_sid postdates the claim schema).

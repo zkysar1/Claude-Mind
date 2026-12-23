@@ -113,25 +113,12 @@ IF state == "NO_AGENT":
 3. Read agents/<agent>/self.md → extract domain identity (for display in Phase 4)
    IF missing: self_summary = "Not configured"
 
-4. Read agents/<agent>/profile.yaml → check focus field
-   IF focus is set and non-null: add focus domain as Tier 1 category
-
-5. Determine categories from aspirations and pipeline:
-   Bash: load-aspirations-compact.sh → IF path returned: Read it
-     (compact data has IDs, titles, statuses, priorities, categories — no descriptions/verification)
-     Extract unique goal categories:
-     - In-progress goal categories → Tier 1 (depth: medium)
-     - HIGH priority pending goal categories → Tier 2 (depth: shallow)
-     - Remaining goal categories → Tier 3 (skip)
-   Bash: pipeline-read.sh --stage active → extract active hypothesis categories
-     - Active hypothesis categories → Tier 2 (depth: shallow)
-
-6. Deduplicate: if a category appears in multiple tiers, use the highest tier
-
-7. Apply budget caps:
-   - IDLE broad: max 3 categories at medium depth
-   - RUNNING full: max 3 categories at medium + 2 at shallow
-   - Targeted (--category): 1 category at deep (no cap)
+4. Bash: prime-categories.sh --state {state} --json
+   → categories = result.categories ({name, depth}), in tier order. Tier 1
+     (medium): profile focus, then in-progress goal categories. Tier 2
+     (shallow): HIGH pending goal and active hypothesis categories. Highest
+     tier wins; caps: IDLE 3 medium, RUNNING 3 medium + 2 shallow. Reads the
+     FULL compact, not the bounded summary. Show result.warnings in Phase 4.
 ```
 
 ## Phase 2: Load Domain-Agnostic Stores (Always)
@@ -156,20 +143,11 @@ token budget below, as a bounded index plus on-demand expansion, never in full.
 # Rationale (WHY bounded, and why not a ranked slice): core/config/rationale/prime-store-load-budget.md
 
 3. Guardrails — bounded INDEX, then expand on demand. Budget ~40k tokens.
-   `--active` is not an option: measured 2026-07-27 at 1398 records / 2.66 MB
-   (~665k tokens), larger than the whole context window — so the former
-   unconditional-load instruction could never have executed.
+   `--active` is not an option: it is larger than the whole context window.
    - Bash: guardrail-manifest.sh → ids grouped by category, covering 100% of
      active guardrails, prefixed (since 2026-08-20, g-115-6965) by every
-     severity=CRITICAL rule IN FULL. Measured 2026-08-19 (zeta): id
-     manifest **52 KB / 4099 records / ~21k tokens**; ~70 KB / ~28k with the
-     CRITICAL section — inside the budget. It replaced `--summary` (468 KB,
-     ~3.2x over): that breach was count-driven and per-line compression was
-     measured EXHAUSTED, while the safety floor the callers state is id
-     coverage, not text coverage (g-115-6703; evidence in the transformer
-     docstring). Growth is COUNT-only (~41 records/day ≈ +0.4 KB/day) —
-     re-breach needs ~4x today's count. `--summary` remains correct for
-     callers that want the truncated text.
+     severity=CRITICAL rule IN FULL, inside the budget. It replaced
+     `--summary`, which remains correct for callers that want the truncated text.
    - The id rollup carries NO truncated rule text, so guard-1421 holds by
      construction: nothing is half-shown (CRITICAL entries arrive whole).
    - Before acting inside a guardrail's trigger zone, expand it IN FULL:
@@ -191,8 +169,7 @@ token budget below, as a bounded index plus on-demand expansion, never in full.
 
 4. Reasoning bank — bounded recency index; relevance arrives in Phase 3.
    Budget ~9k tokens. Neither `--active` nor `--universal` is an option:
-   `--universal` measured 4123 records / 10.8 MB (~2.7M tokens) — 79% of the
-   store, so it was never a budget.
+   `--universal` is 79% of the store, so it was never a budget.
    - Bash: reasoning-bank-read.sh --recent → **10 entries, 42 KB (~12k tokens)**,
      full bodies (re-measured 2026-08-11; history in the rationale file above).
      `--recent N` widens it (verified 3→3, 25→25). A mistyped flag is now
@@ -211,8 +188,7 @@ token budget below, as a bounded index plus on-demand expansion, never in full.
 
 4.5. Bash: bash core/scripts/commons-primer.sh show  # this env's commons primer, first 10 goals here only
 
-5. Bash: world-cat.sh knowledge/beliefs.yaml  # filter status in (active, weakened)
-   IF file missing: beliefs = [] (skip silently)
+5. (beliefs.yaml retired, g-395-10 — skip)
 
 5.4. Bash: `[ -f agents/<agent>/session/recovery-notice ] && cat agents/<agent>/session/recovery-notice && rm -f agents/<agent>/session/recovery-notice || true`
    → Crashed-runner auto-recovery notice written by `recovery-gate.sh` on
@@ -249,108 +225,53 @@ token budget below, as a bounded index plus on-demand expansion, never in full.
      sweep not running / not own-cloud): stash the one-line reason, display
      at most one dim note. Advisory: never block priming on any exit code.
 
-5.5a. Bash: board-read.sh --channel coordination --type encoding --since 30m --json --mark-read
-   → E11: Cross-agent pending encodings. Output is JSONL (one object per
-     line), each carrying keys: {id, author, timestamp, channel, type,
-     text, reply_to, tags}. Filter further to author != current agent.
-     `--mark-read` (g-304-03) appends a row to
-     `world/board/coordination-reads.jsonl` for each displayed msg so future
-     "did this agent see post X?" telemetry has signal.
-     Stash:
-       pending_encodings = [
-         {
-           author:        msg.author,
-           node_key:      msg.tags[0]  (first tag — convention is target node),
-           minutes_ago:   (now - msg.timestamp) in minutes,
-           text:          msg.text
-         }
-         for each matching message
-       ]
+5.5a. Bash: bash core/scripts/prime-signal-lines.sh
+   → E11 + step 9 in one read (run it here; Phase 4 prints its lines verbatim).
+     Cross-agent pending encodings: the coordination channel's `encoding` posts
+     of the last 30m by other agents, each marked read (`--mark-read`, g-304-03),
+     one "{author} → {node_key} ({N}m ago)" line each (node_key = the post's
+     first tag, the convention for its target node). Also the Boredom line (step 9).
      Time window matches T23's coordination check (30m) — pending after
      that is staler than the deferral logic considers and shouldn't
      block prime. Phase 4 displays these so a fresh session knows not
      to immediately encode the same target.
    IF empty: stash pending_encodings = []. Phase 4 omits the section.
 
-5.5b. Bash: bash core/scripts/insight-trigger-sweep.sh --dry-run --json
-   → Surface findings-channel insight_triggers (posts tagged
-     `requires_action_by:<agent>` + `action_type:<verb>`) that have aged
-     past the 1h grace window but not yet converted to goals. The
-     recurring sweep g-115-754 at 6h cadence handles conversion; this is
-     the visibility surface for "what will fire next sweep tick".
-     Read-only invocation — `--dry-run` never writes.
-     Stash for Phase 4:
-       pending_triggers = parse `pending` array from JSON output, sort by
-       severity (invalidates > constrains > enables > informs), top 3.
-       Each entry kept as {author, target, action, severity, msg_id, age_h}.
-   IF empty: stash pending_triggers = []. Phase 4 omits the section.
+5.5b. Bash: bash core/scripts/prime-pending-triggers.sh
+   → Findings-channel insight_triggers (posts tagged `requires_action_by:<agent>`
+     + `action_type:<verb>`) past the 1h grace window and not yet converted to
+     goals: the "what will fire next sweep tick" view (the recurring sweep
+     g-115-754 converts them at 6h cadence). It runs the sweep with --dry-run
+     (never writes) and prints only `pending`: sorted by severity (invalidates >
+     constrains > enables > informs), top 3, each {author, target, action,
+     severity, msg_id, age_h}, with pending_count.
+     Stash for Phase 4: pending_triggers = its `pending`.
+   IF empty, `skipped` or `error`: stash pending_triggers = []. Phase 4 omits the section.
 
-6. Bash: board-read.sh --channel coordination --since 2h --json --mark-read
-   → Recent coordination messages from other agents (what they're working on).
-     `--mark-read` (g-304-03) records this agent saw each displayed coord post.
-   IF no messages or board not initialized: skip silently
-   Parse typed messages to build structured cross-agent state:
-     - type=claim → "{author} is working on {goal_id from tags}"
-     - type=complete → "{author} completed {goal_id from tags}"
-     - type=handoff → "{author} completed {goal_id}: {text}" (factual output — high value)
-     - type=blocked → "{author} is blocked: {text}"
-     - type=encoding → "{author} encoding {node_path from tags}"
-     - type=release → "{author} released {goal_id}: {text}" (includes failure reason)
-     - Untyped/status → display as-is (backward-compatible)
+6. Bash: bash core/scripts/prime-board-lines.sh
+   → Steps 7, 8 and 10 folded in: the script makes, in this order,
+     `board-read.sh --channel coordination --since 2h --json --mark-read`,
+     `board-read.sh --channel general --since 24h --tag forge --mark-read`,
+     `board-read.sh --channel reasoning --since 24h --json --mark-read`,
+     `insights-read.sh --count` and `insights-read.sh --newest 5 --brief`, and
+     prints up to four blocks: Coordination (2h) (one line per post, typed posts
+     as "{author} is working on {goal_id}" and the like), Forge (24h), Recent
+     musings (last 10) and Recent insights. A block with nothing in it is not
+     printed; a read that failed prints "<section>: not read (<reason>)", never
+     an empty block or a zero. It marks the displayed coordination, forge and
+     reasoning posts read (g-304-03) and never marks an insight processed.
+     Read-always, write-voluntary: board.md "Casual Reasoning Channel".
+     Stash for Phase 4: its output.
 
-7. Bash: board-read.sh --channel general --since 24h --tag forge --mark-read
-   → Recent skill forge announcements from other agents.
-     `--mark-read` (g-304-03) records this agent saw each displayed forge post.
-   IF no messages or board not initialized: skip silently
-
-8. Bash: board-read.sh --channel reasoning --since 24h --json --mark-read
-   → Recent casual reasoning musings from all agents (cross-agent shared notebook).
-     `--mark-read` (g-304-03) records this agent saw each displayed musing.
-   IF no messages or channel not initialized: skip silently
-   Parse entries and render in Phase 4 under "Recent musings (cross-agent)".
-   Format per entry: `[HH:MM] <author>: <text>   [tags]`
-   Principle: read-always, write-voluntary. See board.md "Casual Reasoning Channel".
-
-9. Bash: wm-read.sh loop_state
-   → Observability surface for the anti-drift counters mutated in aspirations
-     loop Phase 4.1. See `core/config/aspirations-loop-digest.md` §Signal Mutation
-     Blocks A/C: routine_streaks[goal_id] auto-flips outcome_class=deep at 5;
-     signals.routine_streak_global auto-flips at 5 (`recurring.routine_streak_global_ceiling`,
-     core/config/aspirations.yaml — NOT 8, corrected 2026-07-29 against the config + script default).
-   Stash for Phase 4:
-     # Sub-slot is `signals` on disk, NOT `session_signals` (that is the orchestrator's
-     # restored variable name). Reading `session_signals` returns absent → silent all-zeros.
-     - global = loop_state.signals.routine_streak_global           (int, default 0)
-     - per_goal = loop_state.routine_streaks                       (dict, default {})
-     - total_routine = loop_state.signals.routine_count_total      (int, default 0)
-     # NOT goals_completed_this_session — that key EXISTS but is an INT counter, so
-     # len() on it raises TypeError; goals_completed is an int too. The list is
-     # counted_goals_this_session. Measured 2026-07-29.
-     - goals_completed = loop_state.counted_goals_this_session     (list, default [])
+9. (read in 5.5a) Boredom: the anti-drift counters mutated in aspirations loop
+   Phase 4.1 (`core/config/aspirations-loop-digest.md` §Signal Mutation Blocks A/C):
+   routine_streaks[goal_id] auto-flips outcome_class=deep at 5;
+   signals.routine_streak_global auto-flips at `recurring.routine_streak_global_ceiling`
+   (core/config/aspirations.yaml, 5). The script reads the on-disk `signals`
+   sub-slot (not `session_signals`) and counted_goals_this_session (the list;
+   goals_completed_this_session is an int counter).
    IF wm-read returns "null" (no prior loop_state — IDLE session, fresh start, or
    first iteration): stash all zeros. Phase 4 will omit the Boredom line.
-
-10. Bash: insights-read.sh --count
-    Bash: insights-read.sh               # stdout is JSON array of unprocessed entries
-    → Surface the agent's own unconsumed reasoning notes captured by
-      `capture-insights.py` during goal execution / spark checks. Without this
-      read they pile up indefinitely — 225 entries at time of writing, written
-      but never loaded. Read-only: prime MUST NOT mark them processed (that's
-      curation work for `/felt-sense-checkin` or explicit review).
-    Parse:
-      - unprocessed_count = int from `--count` (0 if empty)
-      - entries           = JSON array from bare invocation (may be [])
-    # insights-read.sh returns entries in FILE ORDER (append order, oldest
-    # first). LLM MUST sort by timestamp desc before slicing — else Phase 4
-    # surfaces the OLDEST 5 (worst signal for "what did I just notice").
-    Stash for Phase 4:
-      - insights_count = unprocessed_count
-      - insights_latest = sort entries by `timestamp` desc, take first 5, each kept
-        as {ts: entry.timestamp[:16].replace('T',' '), snippet: entry.content
-        first 140 chars, single-lined, "…" suffix if truncated}
-    IF unprocessed_count == 0 OR entries is empty: Phase 4 omits the insights block.
-    IF count >= 50: display in Phase 4 gets a curation-debt suffix
-      (" — consider /felt-sense-checkin to curate") to surface the backlog pressure.
 
 11. Bash: peer-surface.sh
     → THIS WORLD IS NOT ALONE. Peer deployments are registered in
@@ -419,15 +340,7 @@ Guardrails: {count} active
 Reasoning: {count} entries
 Patterns: {count} signatures
 Beliefs: {count} active
-{Boredom line — OMIT entire line when global == 0 AND per_goal has no non-zero entries
- (clean streak state, IDLE session, or first iteration). Otherwise render:
-   top3 = top 3 per_goal entries by value desc where value > 0, joined as "{gid}={n}"
-   ratio = f"{total_routine}/{len(goals_completed)} routine" if goals_completed else f"{total_routine} routine"
-   IF global >= 4:
-     "Boredom: ⚠ routine_streak_global={global} (auto-deep at 5) | per-goal: {top3 or 'none'} | session: {ratio} — pattern-matching risk"
-   ELIF global > 0 OR top3:
-     "Boredom: routine_streak_global={global} (auto-deep at 5) | per-goal: {top3 or 'none'} | session: {ratio}"
-}
+{Boredom line from step 5.5a, verbatim; the script omits it on a clean streak state}
 Partner ({partner-name}): {if in_flight: "in_flight {goal_id} '{title[:40]}' phase={phase} ({Nm/h} ago)" else: "no in_flight"} | last_active {Nm/h ago}
 {Peers block (step 11) — render peer_lines VERBATIM, one per line, unindented.
  OMIT the block ONLY when step 11 emitted nothing at all. Do NOT omit it on a
@@ -440,11 +353,7 @@ Partner ({partner-name}): {if in_flight: "in_flight {goal_id} '{title[:40]}' pha
    "Peers: 3 registered (acme-mind:local, local:local, widget-mind:local) | self=my-mind:own-cloud"
    "Inbound (7d): 34 posts from acme-mind [coordination 17, findings 17]"
    "Cross via core/scripts/peer-board-post.sh (convention: core/config/conventions/cross-deployment-channel.md)"}
-{Pending encodings (cross-agent) — OMIT entire block when pending_encodings is empty.
- Otherwise render:
-   "Pending encodings (cross-agent, 30m):"
-   one line per entry:
-     "  {author} → {node_key} ({minutes_ago}m ago)"
+{Pending encodings block from step 5.5a, verbatim (omitted when empty).
  E11: signals that a partner recently posted encoding intent. Treat as a
  soft hint to avoid encoding to the same node this iteration — T23's own
  coordination check at write-time is the hard gate.}
@@ -455,17 +364,8 @@ Partner ({partner-name}): {if in_flight: "in_flight {goal_id} '{title[:40]}' pha
      "  {author} → {target} {action} [{severity}] ({age_h}h ago, {msg_id})"
  Recurring goal g-115-754 (1h cadence) converts these on the next tick.
  Display is informational — agent need not act preemptively.}
-Recent musings (cross-agent, 24h):
-  [HH:MM] {author}: {text}   [{tags}]
-  ... (up to last ~10 from world/board/reasoning.jsonl, omit block if empty)
-{Recent insights block — OMIT entire block when insights_count == 0 OR insights_latest is empty.
- Otherwise render:
-   "Recent insights (self, {insights_count} unprocessed{curation_suffix}):"
-   where curation_suffix = " — consider /felt-sense-checkin to curate" when insights_count >= 50, else ""
-   then one line per entry in insights_latest (top 5, newest first):
-     "  [{ts}] {snippet}"
- Principle: prime is a read surface only — never flip processed=true here.
- Curation belongs to /felt-sense-checkin (cadence 75) or explicit user/agent action.}
+{Step 6's "Recent musings (cross-agent, 24h)" and "Recent insights" blocks (or
+ their "not read" lines), verbatim. Prime never flips processed=true here.}
 ═══════════════════════════════════════════════
 
 IF IDLE state:
@@ -489,13 +389,13 @@ Bash: echo "prime phase documented"
 ## Chaining
 
 - **Called by**: `/boot` (Step 2.7 full, Step 8.5 continuation), session start protocol (reader/assistant modes)
-- **Calls**: `retrieve.sh`, `guardrails-read.sh`, `reasoning-bank-read.sh`, `aspirations-read.sh` (read-only), `pipeline-read.sh` (read-only), `wm-read.sh` (loop_state observability — read-only), `insights-read.sh` (unprocessed self-insights — read-only, never marks processed)
+- **Calls**: `retrieve.sh`, `guardrails-read.sh`, `reasoning-bank-read.sh`, `aspirations-read.sh` (read-only), `pipeline-read.sh` (read-only), `wm-read.sh` (loop_state observability — read-only), `prime-board-lines.sh` (board reads; `insights-read.sh` read-only, never marks processed)
 - **Does NOT call**: `/boot`, `/aspirations`, `/respond`, or any other skill
 - **Does NOT modify**: agent-state, working-memory, handoff, or any state files
 
 ## Return Protocol
 
 See `.claude/rules/return-protocol.md` — last action must be a tool call, not text.
-The terminal action is the last `retrieve.sh` or `board-read.sh` call. When /prime
+The terminal action is the last `retrieve.sh` or `prime-board-lines.sh` call. When /prime
 is called from boot during RUNNING state, never end with a text summary — control
 returns to boot which then hands off to /aspirations.

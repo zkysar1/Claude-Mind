@@ -56,6 +56,18 @@ def _world_root(be):
     return None
 
 
+def _agents_root(be):
+    """The backend's agents root (). A backend that declares no agents
+    root has none, so nothing under agents/ is recorded (the sync's own test
+    doubles). Same shape as _world_root; the record it reads is the SAME
+    deletions.jsonl, but a row's `path` is then an agents-root-relative path
+    ("alpha/journal/x.jsonl"), not a world-relative one."""
+    for root, prefix in getattr(be, "_roots", ()):
+        if prefix == "agents":
+            return Path(root)
+    return None
+
+
 def note(stats: dict, key: str, full) -> None:
     """Count one record-lane outcome AND name its file, bounded like the sync's errors."""
     stats[key] = stats.get(key, 0) + 1
@@ -85,6 +97,49 @@ def world_rel(be, full):
         except ValueError:
             continue
     return None
+
+
+def agents_rel(be, full):
+    """`full` relative to the agents root as a posix string ("alpha/journal/x.jsonl"),
+    or None outside it (g-399-06)."""
+    root = _agents_root(be)
+    if root is None:
+        return None
+    for a, b in ((Path(full), root), (Path(full).resolve(), root.resolve())):
+        try:
+            return a.relative_to(b).as_posix()
+        except ValueError:
+            continue
+    return None
+
+
+def agent_rows(be):
+    """rows_at() for the backend's agents root (), as rows(be) does for
+    world: ({agents-rel path: newest row}, error). A backend with no agents root
+    has no record (the sync's own test doubles)."""
+    root = _agents_root(be)
+    if root is None:
+        return {}, None
+    return rows_at(root)
+
+
+def _deleted_agent_path(be, full, stats: dict, log):
+    """The agents record's newest row for `full` when that row is a delete, else
+    None (g-399-06). Mirrors _deleted_on_purpose: an unreadable record counts as
+    deletion_record_unreadable and behaves as empty (a stale copy may be pulled,
+    the pre-record behavior); a row that is not a delete (e.g. a restore) does not
+    govern the path."""
+    rel = agents_rel(be, full)
+    if rel is None:
+        return None
+    found, err = agent_rows(be)
+    if err is not None:
+        stats["deletion_record_unreadable"] = stats.get("deletion_record_unreadable", 0) + 1
+        log(f"[agent-scheduled-pull] WARN: deletion record unreadable ({err}); "
+            f"syncing as if it were empty: {full}")
+        return None
+    row = found.get(rel)
+    return row if row is not None and row.get("op") == "delete" else None
 
 
 def newest(parsed) -> dict:

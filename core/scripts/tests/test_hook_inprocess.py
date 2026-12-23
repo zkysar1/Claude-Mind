@@ -258,18 +258,25 @@ def test_the_same_stdout_is_a_match_only_beside_exit_0_and_an_empty_stderr(rig, 
     assert ("in-process-mismatch" in [a["kind"] for a in anomalies]) == (verdict == "mismatch")
 
 
-@pytest.mark.parametrize("unlike,named", [(lambda: "", None), (lambda: "memo tick", "memo tick"), (lambda: 1 / 0, "ZeroDivisionError")], ids=["alike", "unlike", "raises"])
-def test_the_same_stdout_is_a_match_only_where_the_child_left_the_same_on_disk(rig, monkeypatch, unlike, named):
+@pytest.mark.parametrize("unlike,verdict,named", [(lambda child: "", "match", None), (lambda child: "memo tick", "mismatch", "memo tick"),
+                                                  (lambda child: 1 / 0, "mismatch", "ZeroDivisionError"), (lambda child: None, "unpaired", None)],
+                         ids=["alike", "unlike", "raises", "moved by the calls beside it"])
+def test_the_same_stdout_is_a_match_only_where_the_child_left_the_same_on_disk(rig, monkeypatch, unlike, verdict, named):
     own, asked = _own(rig, "inject"), []
 
     def answer(payload, project_dir, env):
-        return own, None, lambda: asked.append(rig.names()) or unlike()
+        return own, None, lambda child: asked.append((rig.names(), child.code, child.stdout.strip())) or unlike(child)
 
     _, started, anomalies = _call(rig, monkeypatch, "parallel", answer)
-    assert started == ["inject"] and asked == [["inject"]]  # asked once the child has ended
-    assert _tally(rig) == {"fake.v7.%s.%s" % (KIND["parallel"], "mismatch" if named else "match"): 1}
+    assert started == ["inject"] and asked == [(["inject"], 0, own.strip())]  # asked once the child has ended, with what it said
+    assert _tally(rig) == {"fake.v7.%s.%s" % (KIND["parallel"], verdict): 1}
     assert [(a["kind"], a["detail"].rsplit("; ", 1)[1]) for a in anomalies] == ([("in-process-mismatch", "files unlike: " + named)] if named else [])
     assert _call(rig, monkeypatch, "parallel", answer, on=[KIND["parallel"]])[1:] == ([], []) and len(asked) == 1  # an answer that is used left them itself
+
+
+def test_a_pair_the_answerer_says_was_moved_is_unpaired_whatever_the_child_said(rig, monkeypatch):
+    _, started, anomalies = _call(rig, monkeypatch, "parallel", lambda payload, project_dir, env: (b"another answer", None, lambda child: None))
+    assert (started, anomalies, _tally(rig)) == (["inject"], [], {"fake.v7.%s.unpaired" % KIND["parallel"]: 1})
 
 
 def _troubles(rig, monkeypatch):
@@ -333,6 +340,13 @@ def test_every_block_that_runs_an_answered_launcher_says_the_same_of_it():
         assert {hook.get("in_process") for hook in hooks} == {name} and len({tuple(hook["answers_on"]) for hook in hooks}) == 1
         assert (SCRIPTS / command.rsplit("/", 1)[1]).is_file() and isinstance(version, int)
 
+
+def test_the_pulse_launcher_is_answered_on_posix_and_compared_on_every_other_kind_of_box():
+    """A kind of box goes on the list once its tally of the calls allows it (core/config/conventions/hook-dispatcher.md): posix did on 2026-12-19 ()."""
+    command = hi.ANSWERERS["retrieval-pulse"][0]
+    hooks = [hook for blocks in REGISTRY["hooks"].values() for block in blocks for hook in block["hooks"] if hook["command"] == command]
+    assert [(hook.get("in_process"), hook.get("answers_on")) for hook in hooks] == [("retrieval-pulse", ["posix"])]
+    assert command.endswith("/retrieval-pulse-hook.sh")
 
 # --------------------------------------------------------------------------- bash-agent-inject beside its real launcher
 
@@ -509,6 +523,92 @@ def test_a_file_the_launcher_would_have_left_otherwise_is_named(stage, monkeypat
     assert re.fullmatch(named, said), said
 
 
+def _ask_compare(st, monkeypatch, prepare, before_child=None, after_child=None, wrong=False):
+    """One asked call through the real compare: the answerer works its answer out and commits it, ``before_child`` and ``after_child``
+    run where the sibling calls of the session would land (around the unchanged hook's run), and Ask.compare counts the pair.
+    Returns (the verdicts of the tally, the anomaly rows). ``wrong`` plants a child that answers differently with nothing moved:
+    the wrong answer a mismatch must keep."""
+    s = corpus.Scn("race", prepare=prepare)
+    st.build()
+    if prepare:
+        prepare(st)
+    project = str(st.root)
+    env = dict(st.env(), CLAUDE_PROJECT_DIR=project)
+    payload = corpus.default_doc(st, s, "echo hi")
+    monkeypatch.setattr(hi, "DEADLINE_S", 60)
+    with _zone(monkeypatch, "UTC"):
+        notes = []
+        ask = hi.Ask({"command": COMMAND, "in_process": NAME, "answers_on": list(hi.BOX_KINDS)}, payload, project, env, "parallel", notes)
+        assert ask.answers, notes
+        stdout = ask.take(notes)
+        assert stdout is not None and notes == []
+        if before_child:
+            before_child(st)
+        res = hd.run_child(UNCHANGED, project, payload, 120, env)
+        if after_child:
+            after_child(st)
+        if wrong:
+            res.stdout = stdout[:-1] + (b"X" if res.stdout[-1:] != b"X" else b"Y")
+        ask.compare(res, notes)
+    folder = st.root / "core" / "logs" / "hook-soak"
+    tally = {p.name: p.stat().st_size for p in folder.iterdir()} if folder.is_dir() else {}
+    return tally, notes
+
+
+def _only_verdict(tally):
+    """The one compared verdict of a tally, or None when the call was not compared. The compared verdicts (match / mismatch /
+    unpaired) sit beside ``answered`` and ``declined``, which every asked-and-compared call leaves, so those are not verdicts."""
+    kinds = [name.rsplit(".", 1)[1] for name in tally
+             if name.startswith(NAME + ".v") and name.rsplit(".", 1)[1] in ("match", "mismatch", "unpaired")]
+    assert len(kinds) <= 1, tally
+    return kinds[0] if kinds else None
+
+
+def _sibling_rewrites_window(st):
+    """A second call of the same command text opened its window after the child's own open did, and the compare reads the sibling's
+    (g-378-19320 class 1 — the fleet rows' "only the in-flight WINDOW file unlike", answers the same length, parting nowhere)."""
+    windows = list((st.sdir() / corpus.fast.INFLIGHT_DIRNAME).iterdir())
+    assert len(windows) == 1, windows
+    w = json.loads(windows[0].read_text())
+    w["start"] += 1.0  # the sibling started a second later; same command, same timeout, so the same duration
+    tmp = windows[0].with_suffix(".tmp")
+    tmp.write_text(json.dumps(w))
+    os.replace(tmp, windows[0])  # whole in one rename, as _open_window now does: never the half-emptied file O_TRUNC left
+
+
+def test_a_window_a_sibling_call_rewrote_reads_match_not_mismatch(stage, monkeypatch):
+    """ class 1 of the five mismatch rows: two calls of one second share the window key, so the window file the compare
+    reads is the sibling's. The answers are the same length and part nowhere; against the compare as it stood the half-emptied
+    window the sibling left read as a mismatch. _open_window now writes whole in one rename, so the window a compare reads is
+    complete and the pair reads match — the race is gone at the source, not papered over in the verdict."""
+    tally, _ = _ask_compare(stage, monkeypatch, corpus._worker, after_child=_sibling_rewrites_window)
+    assert _only_verdict(tally) == "match", tally
+
+
+def test_a_checkpoint_removed_between_the_reads_reads_unpaired_not_mismatch(stage, monkeypatch):
+    """ class 2 of the five mismatch rows: the iteration close removed the goal checkpoint between the answerer's read
+    (which built the goal clause) and the child's (which found none), so the two answers part at the clause. The pair is moved by
+    calls beside this one and rb-103072 counts it unpaired. Against the compare as it stands this reads mismatch."""
+    def before_child(st):
+        (st.sdir() / "iteration-checkpoint.json").unlink()
+    tally, _ = _ask_compare(stage, monkeypatch, corpus._worker_ckpt(60), before_child=before_child)
+    assert _only_verdict(tally) == "unpaired", tally
+
+
+def test_a_wrong_answer_with_nothing_moved_still_reads_mismatch(stage, monkeypatch):
+    """The control rb-103072 keeps: with no sibling call in flight the pair proves everything, and a different answer is a mismatch
+    that can be shown. The fix must not swallow it into unpaired."""
+    tally, notes = _ask_compare(stage, monkeypatch, corpus._worker, wrong=True)
+    assert _only_verdict(tally) == "mismatch", tally
+    assert notes and notes[0]["kind"] == "in-process-mismatch"
+
+
+def test_an_identical_answer_with_nothing_moved_still_reads_match(stage, monkeypatch):
+    """The other control: the quiet pair still matches, so the unpaired verdict is not a blanket."""
+    tally, _ = _ask_compare(stage, monkeypatch, corpus._worker)
+    assert _only_verdict(tally) == "match", tally
+
+
 @pytest.mark.skipif(os.name != "nt", reason="only a Windows checkout has the folder")
 @pytest.mark.parametrize("gone", [("python",), ("python3",), ("python", "python3")], ids="+".join)
 def test_a_checkout_without_the_programs_the_prefix_puts_on_the_path_is_left_to_the_launcher(stage, monkeypatch, gone):
@@ -578,7 +678,7 @@ def test_a_real_dispatcher_process_answers_for_the_injector_and_starts_no_child(
     The dispatcher is a copy in the scratch project, because it notes its interpreter beside its own folder."""
     registry = stage.root / "core" / "config" / "hook-registry.json"
     logs, scripts = stage.root / "core" / "logs", stage.root / "core" / "scripts"
-    for name in ("hook-dispatcher.sh", "_python_launcher.sh", "hook-dispatch-entry.py", "hook_dispatch.py", "hook_registry.py", "hook_inprocess.py"):
+    for name in ("hook-dispatcher.sh", "_python_launcher.sh", "hook-dispatch-entry.py", "hook_dispatch.py", "hook_registry.py", "path_scope.py", "hook_inprocess.py"):
         shutil.copy(SCRIPTS / name, scripts / name)
 
     def slot(payload, project, env):

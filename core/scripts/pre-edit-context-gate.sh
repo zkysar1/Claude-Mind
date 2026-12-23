@@ -80,10 +80,17 @@ trap '_fail_open' ERR
 # context-reads.py, which normalizes internally (verified on both forms).
 # A function so the payload front-end below and the slow path share ONE copy of the globs. The last glob is `aspirations-compact*`,
 # not `*.json`: TRACKED_FILES also holds aspirations-compact-summary.json (), which the narrower glob turned away.
+# Not by its words alone: the rule and its reason are at _in_scope_hint in context-reads-gate.sh ().
 _in_scope_hint() {
+    local LC_ALL=C
     local _fp_norm="${1//\\//}"
     case "$_fp_norm" in
-        *core/config/*|*.claude/skills/*|*knowledge/tree/*|*conventions/*|*core/scripts/*|*aspirations-compact*) return 0 ;;
+        ??*:*) return 0 ;;
+        /*|?:/*) ;;
+        *) return 0 ;;
+    esac
+    case "${_fp_norm,,}" in
+        *core/config/*|*.claude/skills/*|*knowledge/tree/*|*conventions/*|*core/scripts/*|*aspirations-compact*|*//*|*./*|*\ /*|*~*) return 0 ;;
     esac
     return 1
 }

@@ -3,7 +3,7 @@
 # Entry sentinel for hook-fire-audit () — FIRST executable line,
 # bash-builtin only, fail-open. mtime of core/logs/hook-fires/agent-spawn-check
 # = last fire of this hook.
-{ _HF_DIR="${BASH_SOURCE[0]%/*}/../.." ; mkdir -p "$_HF_DIR/core/logs/hook-fires" 2>/dev/null && : > "$_HF_DIR/core/logs/hook-fires/agent-spawn-check" 2>/dev/null ; unset _HF_DIR ; } 2>/dev/null || true
+{ _HF_DIR="${BASH_SOURCE[0]%/*}/../.." ; [[ -n ${PYTEST_CURRENT_TEST-} ]] || { mkdir -p "$_HF_DIR/core/logs/hook-fires" 2>/dev/null && : > "$_HF_DIR/core/logs/hook-fires/agent-spawn-check" 2>/dev/null ; } ; unset _HF_DIR ; } 2>/dev/null || true
 
 # PreToolUse[Agent|Task] hook — the spawn check of  (owner item 1,
 # 2026-10-15): refuse a subagent brief with no role, no deliverables list or

@@ -42,19 +42,19 @@ ceremony costs the user's patience on every turn afterwards.
 **1 — FILE the goal record, before executing.**
 
 ```
-Bash: cat <<'JSON' | bash core/scripts/aspirations-add-goal.sh <asp-id> --source <world|agent>
-{
-  "title": "<the work, as the user framed it>",
-  "priority": "MEDIUM",
-  "participants": ["agent"],
-  "goal_source": "user",
-  "origin_signal": "chat-goal:<short-slug-of-the-request>",
-  "status": "in-progress",
-  "description": "<the user's request, verbatim>. Filed by the chat-goal lane (respond Step 5.0b).",
-  "verification": {"outcomes": ["<stated UP FRONT, before any work>"]}
-}
-JSON
+Bash: bash core/scripts/chat-goal.sh file --asp <asp-id> --source <world|agent> \
+        --title "<the work, as the user framed it>" --request-file <file with the request, verbatim> \
+        --outcome "<stated UP FRONT, before any work>" [--outcome ...]
 ```
+
+When the duplication gate refuses, the error names each failed check and the goals it
+matched. Read them; when this goal is genuinely distinct, file again with
+`--override-duplication "<why, naming every matched goal>"`, which the lane hands to
+`aspirations-add-goal.sh` (an override clears only the matches it names).
+
+It files the fixed shape (priority MEDIUM, participants `[agent]`, `goal_source:
+user`, `origin_signal: chat-goal:<slug of the title>`, status in-progress, the
+request plus the lane note, your criteria) and prints the goal id.
 
 **The two fields answer different questions, and getting them backwards is the
 defect this lane shipped with (g-306-342, corrected 2026-08-26).** `goal_source`
@@ -125,47 +125,24 @@ which reads `user` for this lane and cannot discriminate it (122 of 173
 user-sourced goals already carry a bare `user_directive`, so that field answers
 a different question and answers it the same way for every one of them).
 
-**`aspirations-query.sh --goal-field` CANNOT run this census — it matches
-EXACTLY, not by prefix, and its refusal is silent.** Measured 2026-08-26:
-`--goal-field origin_signal "unblock:"` returns 0 records while the store holds
-175 distinct `unblock:<slug>` signals. A prefix census written that way is
-vacuous forever and fails in the flattering direction — the same defect this
-section is being rewritten to remove, one layer down. Scan directly:
-
-```
-source core/scripts/_paths.sh && py -3 - "$WORLD_PATH/aspirations.jsonl" <<'EOF'
-import json, sys
-tot = hit = ctl = 0
-for line in open(sys.argv[1], encoding="utf-8"):
-    line = line.strip()
-    if not line: continue
-    for g in json.loads(line).get("goals", []):
-        tot += 1
-        s = g.get("origin_signal") or ""
-        if s.startswith("chat-goal:"): hit += 1
-        if s.startswith("unblock:"):   ctl += 1     # positive control
-print("goals=%d  chat-goal:=%d  (control unblock:=%d)" % (tot, hit, ctl))
-EOF
-```
-
-The control must share the query's SHAPE. A bare tag like `user_directive`
-carries no suffix, so it succeeds under exact matching and proves nothing about
-prefix behaviour — that is exactly the control that let the broken query above
-look correct.
+**Run it with `bash core/scripts/chat-goal.sh census`.** It reads every goal in
+one query and matches the prefix in Python, because `aspirations-query.sh
+--goal-field` matches EXACTLY and silently (`--goal-field origin_signal
+"unblock:"` returned 0 against 175 such signals, 2026-08-26). It counts a
+same-shape control (`unblock:`) beside it: a bare tag like `user_directive`
+succeeds under exact matching and proves nothing about prefixes. A zero for
+both exits 1 (`zero-control-dead`): suspect the reader, not the lane. Goals
+already evicted from the live store are not counted. The inline program this
+section used to give is refused by the store-write guard (g-115-15057).
 
 Its SHAPE matters more than its level: a count that climbs steadily on a
 chat-heavy day is the lane working, while a count that fires on nearly every
 turn is the classifier over-firing and should be tightened, not celebrated.
 
-**Positive-control the zero before reading it as under-firing** (guard-2298): run
-the same query shape against a prefix known to be populated. Measured 2026-08-26
-at correction time the count was 0 across 3,060 goals against 2,266 for
-`agent-self` — a real zero, and the reason this section was rewritten: the census
-had been keyed on a `goal_source` value that is not in the enum, so it could
-never have counted anything even after the lane fired. Re-measured with the
-prefix scan above: `chat-goal:=0` against a same-shape control of
-`unblock:=175`. The lane has still never fired; that is now a MEASUREMENT
-rather than an artifact of a census that could not count.
+**The control is the positive control** (guard-2298) the zero needs before it
+reads as under-firing. Measured 2026-08-26: `chat-goal:=0` against
+`unblock:=175`, a real zero; the census before it was keyed on a `goal_source`
+value outside the enum and could never have counted anything.
 
 ## Cross-references
 

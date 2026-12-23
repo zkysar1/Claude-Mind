@@ -95,6 +95,7 @@ from _dt import parse_naive_iso  # type: ignore  (shared tzinfo-stripping naive-
 # : board channels are read through the path-list seam, never by
 # hardcoding `<channel>.jsonl`. See `_board_channel_records` below.
 from _board_paths import channel_paths  # type: ignore
+import goal_id_patterns  # type: ignore  (: the goal-id grammar's one source; _override_scope reads it, guard-7875)
 from _pending_question_goal import ORIGIN_PREFIX as _QUESTION_ORIGIN  # type: ignore  (: an owner question is a goal)
 from _spawn_failures import note_child_exit  # type: ignore
 from _target_state import (  # type: ignore
@@ -355,13 +356,26 @@ def _verification_text(goal: dict) -> str:
     g-248-12: verification is the authoritative declaration of what the goal
     will touch; description prose may DISCUSS files without MODIFYING them,
     producing false overlaps.
+
+    A dict item contributes its VALUES only, never its `type` value or its key
+    names: those are schema vocabulary, and a type value's underscore makes it a
+    has_specific co-signal. The _STOPWORDS list (g-248-98) names the type values
+    known in 2026-07; not_machine_checkable was not among them, and on 2026-12-21
+    the ci-red-no-owner detector's Unblock (g-115-16087) was refused three runs
+    in a row against the unrelated g-370-12386 on keyword_hits {branch,
+    not_machine_checkable} (msg-20261221-010553-alpha-2852).
     """
     v = goal.get("verification") or {}
     chunks = []
     for key in ("outcomes", "checks"):
         val = v.get(key)
         if isinstance(val, list):
-            chunks.extend(str(x) for x in val if x)
+            for x in val:
+                if isinstance(x, dict):
+                    chunks.extend(str(fv) for fk, fv in x.items()
+                                  if fk != "type" and fv)
+                elif x:
+                    chunks.append(str(x))
     return " ".join(chunks)
 
 
@@ -3384,7 +3398,19 @@ def _check_saturated_frontier(goal, world_dir):
 # Reading the author's own free text and holding them to it takes their words at
 # face value without promoting naming into a clearance mechanism.
 
-_OVERRIDE_GOAL_ID_RE = re.compile(r"\bg-\d+-\d+\b")
+# guard-7875 / guard-2414: a lettered decomposition child (-a) must be
+# read WHOLE. The old literal r"\bg-\d+-\d+\b" read it as its PARENT, so a lettered
+# match could never be named and a fully cited override was always refused
+# ( was skipped unfixed). Built from the SSOT fragments (rb-13175) and
+# read only through _override_named_ids: SUFFIX is a capturing group, so a
+# findall on this pattern returns the suffix alone ('-a', '') and names nothing.
+_OVERRIDE_GOAL_ID_RE = re.compile(
+    rf"\bg-{goal_id_patterns.ASP_WIDE}-{goal_id_patterns.SEQUENCE}{goal_id_patterns.SUFFIX}\b")
+
+
+def _override_named_ids(text) -> set:
+    """The goal ids a justification names, each read WHOLE (lettered children too)."""
+    return {m.group(0) for m in _OVERRIDE_GOAL_ID_RE.finditer(text or "")}
 
 
 def _override_scope(failing_checks: list, justification: str) -> dict:
@@ -3394,7 +3420,7 @@ def _override_scope(failing_checks: list, justification: str) -> dict:
     only in scoped mode when a failing match carries a goal_id the justification
     does not name — the concurrent-duplicate case this exists to catch.
     """
-    named = set(_OVERRIDE_GOAL_ID_RE.findall(justification or ""))
+    named = _override_named_ids(justification)
     failing_ids = set()
     unnamed = []
     for c in failing_checks:
@@ -3675,7 +3701,7 @@ def evaluate(goal: dict, *, override_duplication: Optional[str] = None,
     # : a detector repeat is cleared only by a justification that names its survivor. The
     # legacy mode above lets an override that names no goal id clear every check, and the filers that
     # produce repeats carry exactly that (the sweep's --override-all, defer-drift-check's retry).
-    _named = set(_OVERRIDE_GOAL_ID_RE.findall(override_duplication or ""))
+    _named = _override_named_ids(override_duplication)
     repeat_forced = bool(override_duplication) and _detector_repeat is not None and any(
         c.get("name") == _detector_repeat.CHECK_NAME and c.get("survivor") not in _named
         for c in failing)

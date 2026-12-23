@@ -63,7 +63,7 @@ os.environ.setdefault("MIND_AGENT", "echo")
 import _config_overlay  # noqa: E402
 import _yaml_load  # noqa: E402
 import wm  # noqa: E402
-from gates import aspiration_supply, capability, category_suggest, goal_duplication, intake_route  # noqa: E402
+from gates import aspiration_supply, capability, goal_duplication, intake_route  # noqa: E402
 from mind_api.src.endpoints import aspirations_write, wm_write  # noqa: E402
 
 # aspiration-trajectory.py is hyphenated -> load by path
@@ -372,12 +372,6 @@ def _noise_phrases(w, v, mp):
     return capability._load_noise_phrases(w) == [v]
 
 
-def _tree_cached(w, v, mp):
-    mp.setattr(category_suggest, "_TREE_CACHE", {})
-    nodes, _index, err = category_suggest._load_tree_cached(w / "knowledge" / "tree" / "_tree.yaml", w)
-    return err is None and nodes["widget-node"]["summary"] == v
-
-
 def _tree_keys(w, v, mp):
     return aspiration_supply.load_tree_keys(w) == {"root", "widget-node"}
 
@@ -484,7 +478,6 @@ READERS = {
     "goal_duplication._load_saturated_nodes": _saturated_nodes,
     "capability._load_forged_skills": _forged_skills,
     "capability._load_noise_phrases": _noise_phrases,
-    "category_suggest._load_tree_cached": _tree_cached,
     "aspiration_supply.load_tree_keys": _tree_keys,
     "aspiration_trajectory.load_yaml": _trajectory_load_yaml,
     "aspiration_trajectory.build_tree_attribution_map": _trajectory_tree_attribution,

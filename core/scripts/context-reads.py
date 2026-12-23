@@ -8,9 +8,11 @@ file content into context.
 Subcommands:
   gate <file_path>           Exit 0 (allow) or exit 2 + message (block re-read)
   record <file_path>         Append path to tracker if in scope
-  invalidate <file_path>     Remove path from tracker (file was modified)
+  invalidate <file_path>     Remove path from tracker (file was modified);
+                             --keep-if-stamped keeps it while the file is the copy handed
   check <name1> [name2] ...  Batch check: print convention paths NOT yet tracked
-  check-file <path1> [...]   Check if arbitrary file paths are tracked (print untracked)
+  check-file <path1> [...]   Check if arbitrary file paths are tracked (print untracked);
+                             --stamp records what it printed as handed (item 359)
   clear                      Delete tracker file
   status                     Print tracker contents
 
@@ -62,8 +64,8 @@ if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 from _paths import (
-    PROJECT_ROOT, WORLD_DIR, AGENT_DIR, CONFIG_DIR, AGENT_NAME, agent_session_dir,
-    read_agent_conf,
+    PROJECT_ROOT, WORLD_DIR, AGENT_DIR, CONFIG_DIR, AGENT_NAME, MIND_DATA_DIR, agent_session_dir,
+    agents_root, read_agent_conf,
 )
 
 import context_reads as _engine
@@ -439,7 +441,8 @@ def cmd_invalidate(args):
     run_invalidate).
     """
     _run(_engine.run_invalidate, _SCOPE, args.file_path,
-         session_id=getattr(args, "session_id", None))
+         session_id=getattr(args, "session_id", None),
+         keep_if_stamped=bool(getattr(args, "keep_if_stamped", False)))
 
 
 def cmd_check(args):
@@ -457,7 +460,8 @@ def cmd_check_file(args):
     """
     _run(_engine.run_check_file, _SCOPE, args.file_paths,
          session_id=args.session_id,
-         partial_aware=bool(getattr(args, "partial_aware", False)))
+         partial_aware=bool(getattr(args, "partial_aware", False)),
+         stamp=bool(getattr(args, "stamp", False)))
 
 
 def cmd_clear(args):
@@ -530,6 +534,8 @@ def build_parser():
     inv_p = sub.add_parser("invalidate", help="Remove a file from the tracker (modified)")
     inv_p.add_argument("file_path", help="Absolute path to the file that was modified")
     inv_p.add_argument("--session-id", default=None, help="Current session ID (from hook JSON)")
+    inv_p.add_argument("--keep-if-stamped", action="store_true",
+                       help="Keep the entry while the file is the copy check-file --stamp handed")
 
     check_p = sub.add_parser("check", help="Batch check: print untracked convention paths")
     check_p.add_argument("--session-id", default=None, help="Current session ID (from hook JSON)")
@@ -539,6 +545,8 @@ def build_parser():
     cf_p.add_argument("--session-id", default=None, help="Current session ID (from hook JSON)")
     cf_p.add_argument("--partial-aware", action="store_true",
                       help="Prefix ranged-read-only paths with 'PARTIAL\\t' (edit advisory only)")
+    cf_p.add_argument("--stamp", action="store_true",
+                      help="Record each printed file as handed (for invalidate --keep-if-stamped)")
     cf_p.add_argument("file_paths", nargs="+", help="Absolute file paths to check")
 
     clear_p = sub.add_parser("clear", help="Delete the tracker file")
@@ -592,6 +600,43 @@ DISPATCH = {
 }
 
 
+def _keep_scope(session_id):
+    """Leave the memo the hook dispatcher's answerer reads (_context_reads_fast.py, ): the scope this start built for
+    this session, and what it saw at every place that scope was worked out from. Called only for a start the dispatcher made with
+    nothing in its own environment naming an agent or a path, and kept only where this session has one binding and it is to the
+    agent this start ran as. A memo under a minute old is left as it is; an older one is what keep() holds this start against
+    before the answerer is served from it. Never raises: a memo that is not there costs one more start of this script, nothing
+    else."""
+    try:
+        import _context_reads_fast as fast
+
+        if fast.young(str(PROJECT_ROOT), session_id):
+            return
+        root, me = agents_root(), Path(__file__).resolve()
+        folders = sorted(entry for entry in root.iterdir() if entry.is_dir())
+        bindings = [agent_session_dir(folder.name, session_id) / "binding.yaml" for folder in folders]
+        if [folder.name for folder, binding in zip(folders, bindings) if binding.is_file()] != [AGENT_NAME]:
+            return
+        session_dir = agent_session_dir(AGENT_NAME, session_id)
+        # Every place the scope was worked out from: the folders and files it was read from, and the code that read them (each
+        # module this start loaded from the scripts folder, and the shell files its launcher goes through).
+        here = {os.path.normcase(os.path.abspath(folder)) for folder in (str(me.parent), os.path.dirname(__file__) or ".")}
+        loaded = sorted({os.path.abspath(module.__file__) for module in list(sys.modules.values())
+                         if getattr(module, "__file__", None)
+                         and os.path.normcase(os.path.dirname(os.path.abspath(module.__file__))) in here})
+        watch = [root, MIND_DATA_DIR, MIND_DATA_DIR / ".env.local", me] + loaded
+        watch += [me.parent / name for name in ("_paths.sh", "_platform.sh", "_python_launcher.sh", "session-binding-read.sh",
+                                                "_session_binding.py", "context-reads-gate.sh", "context-reads-record.sh")]
+        watch += [folder / "local-paths.conf" for folder in folders] + bindings
+        fast.keep(str(PROJECT_ROOT), session_id,
+                  {"project_root": str(_SCOPE.project_root), "world_dir": str(_SCOPE.world_dir) if _SCOPE.world_dir else None,
+                   "agent_dir": str(_SCOPE.agent_dir), "agent_name": _SCOPE.agent_name,
+                   "agent_write_roots": [str(root_) for root_ in _SCOPE.agent_write_roots]},
+                  str(session_dir), [str(place) for place in watch])
+    except Exception:
+        pass
+
+
 def main():
     parser = build_parser()
     args = parser.parse_args()
@@ -605,6 +650,8 @@ def main():
     fn = DISPATCH.get(args.command)
     if fn is None:
         parser.error(f"Unknown command: {args.command}")
+    if args.command in ("gate", "record") and os.environ.get("HOOK_PATHS_FROM_FILES") == "1":
+        _keep_scope(args.session_id)
     fn(args)
 
 

@@ -97,6 +97,17 @@ null AND elapsed_hours >= interval_hours. Goals that are
 recurring but have never run (no lastAchievedAt) skip the
 advance — they have no urgency-runaway problem yet.
 
+Since 2026-12-18 the branch calls `recurring-precondition-sweep.py
+--shelve <goal-id> --source <world|agent>` instead of writing
+lastAchievedAt itself. The hand-write left out the shelve trace
+(last_shelved_at, last_shelve_reason) that g-005-28 added to the
+sweep, so a goal shelved here read as a genuine close to every
+reader of the `lastAchievedAt == last_shelved_at` discriminator
+(recurring-starvation-check.py, predicate.py). The script applies
+the same time gate (interval_hours, else remind_days * 24, else
+24) and writes the trace first, then lastAchievedAt. Whether the
+string precondition is met stays the model's judgment.
+
 ## Why the Phase 2.27 retrieval passes --goal [Phase 2.27]
 
 --goal is REQUIRED here and is NOT optional decoration (g-115-3466).
@@ -192,6 +203,28 @@ owns its EXISTENCE** (ENSURE semantics — writes only when absent or naming a
 different goal, so this phase's richer anchor survives). Retiring this phase
 requires moving `cross_agent_owner` into the claim first, not merely observing
 that the claim now anchors.
+
+## Self-Alignment counter: why bash owns it [Self-Alignment Check]
+
+goals_since_last_alignment_check is RESTORED from loop_state.alignment_check_at
+(orchestrator Phase -0.5) and INCREMENTED bash-side by iteration-close.sh
+(loop-state-bump-counters.py --goal-id, fires every goal close, both outcomes).
+Do NOT mutate it in-context here -- bash owns it (g-283 single-writer). Before
+g-115-1561 the in-context `+= 1` / `= 0` were discarded at LOOP_CONTINUE, so it
+stayed frozen at 0 and only all_recurring / recurring_heavy ever triggered.
+The command above computed the trigger: all_recurring (every ranked goal
+recurring), recurring_heavy (>= 5 goals and > 90% recurring), or the counter
+>= planning.check_interval_goals.
+
+Reset the bash-owned cadence counter (persists across iterations, unlike the
+retired in-context `= 0`). loop-state-bump-counters.py is the single writer.
+
+Since item 443 the reset is no longer a call of its own: `work-alignment.sh check
+--reset-alignment` runs `loop-state-bump-counters.py --reset-alignment` first, as
+the separate call did, and reports it as `reset_alignment`. That writer is
+fail-open (exit 0 on every failure, a WARN on stderr), so `applied` is true only
+when it printed its own `reset-alignment applied` line; a failed reset never
+stops the check or the selection, as before.
 
 ## Cross-references
 

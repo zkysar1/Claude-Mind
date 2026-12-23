@@ -601,6 +601,25 @@ def test_sigterm_during_a_phase_finalizes_the_counters_once(tmp_path, phase, abo
         assert "ABORT-PATH FINALIZE" not in err
 
 
+@POSIX_ONLY
+def test_a_second_signal_does_not_cut_the_rescue_short(tmp_path, monkeypatch):
+    """The stub counter body signals its own shell, so the second TERM lands INSIDE the rescue
+    every time. Measured before the fix: the rescue ended there, without its ABORT line, and a
+    counter write that had not finished was lost with it (g-378-19548 item 6)."""
+    real, stub = _real_region, "    printf 'fired\\n' >> \"$MARKER\""
+
+    def region(*, stub_body):
+        text = real(stub_body=stub_body)
+        assert text.count(stub) == 1, "the stub body changed shape; this test proves nothing"
+        return text.replace(stub, stub + "\n    kill -TERM $$\n    printf 'finished\\n' >> \"$MARKER\"")
+
+    monkeypatch.setattr(sys.modules[__name__], "_real_region", region)
+    rc, err, fired = _run_killed_close(tmp_path, hold_phase="learning-gate", stub_body=True)
+    assert fired == ["fired", "finished"], f"the second signal ended the rescue: {fired!r}; stderr={err!r}"
+    assert "ABORT during: learning-gate" in err, f"the rescue lost its last line: {err!r}"
+    assert rc == 143, f"expected the TERM exit 143, got {rc}; stderr={err!r}"
+
+
 def _pulled_world(tmp: Path, set_at: datetime) -> Path:
     """A recurring goal carrying a LIVE pull_signal; a genuine deep close advances every counter."""
     world = tmp / "world"

@@ -426,9 +426,12 @@ def _read_queue_lines(world_store: Path):
     """
     try:
         import sys
-        scripts = world_store.parent.parent.parent / "core" / "scripts"
-        if scripts.is_dir() and str(scripts) not in sys.path:
-            sys.path.insert(0, str(scripts))
+        # This file's own directory, never one derived from the store: a linked worktree reads
+        # the main checkout's world, and that guess put the main checkout's code first on
+        # sys.path for every later import in the process.
+        here = str(Path(__file__).resolve().parent)
+        if here not in sys.path:
+            sys.path.insert(0, here)
         from storage_backend import get_backend  # noqa: PLC0415
         from _owncloud_composite import decode_whole  # noqa: PLC0415  #  codec decode +  U3 composite join
 
@@ -885,8 +888,9 @@ def enumerate_carriers(agents_root: Path) -> "tuple[List[Dict[str, Any]], Dict[s
     first_read_error: Optional[str] = None
     try:
         import sys
-        if str(agents_root.parent / "core" / "scripts") not in sys.path:
-            sys.path.insert(0, str(agents_root.parent / "core" / "scripts"))
+        here = str(Path(__file__).resolve().parent)  # not agents_root's checkout: see _read_queue_lines
+        if here not in sys.path:
+            sys.path.insert(0, here)
         from storage_backend import get_backend  # noqa: PLC0415
         from _owncloud_codec import decode_response  # noqa: PLC0415  # 
 

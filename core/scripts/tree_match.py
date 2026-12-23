@@ -148,16 +148,22 @@ def safe_num(value, default, *, rid="", field=""):
 # confidence (its --confidence-min-sample default; test_level_basis.py pins
 # both to their source).
 CREATION_PAIRS = (("EXPLORE", 0.30), ("CALIBRATE", 0.55))
-MEASURED_SAMPLE_FLOOR = 3
+MEASURED_SAMPLE_FLOOR = 5
 
 
-def level_basis(node):
+def level_basis(node, key=None, fed=None):
     """Why this node holds its capability_level: one word, or None.
 
     None       no stored level (a presentation default is not a level).
     inherited  a level and no confidence: the state add-child leaves when it
                copies the parent's level. Nothing was verified about the node.
-    measured   an accuracy with a sample at or above MEASURED_SAMPLE_FLOOR.
+    measured   an accuracy with a sample at or above MEASURED_SAMPLE_FLOOR,
+               and (when fed is given) a registry category that feeds this node.
+    unattributed the same stored evidence as measured, but no registry category
+               feeds the node any more (g-395-23): the figures came from a
+               hypothesis category whose link moved or was removed, so nothing
+               updates them and they must not read as measured. The stored
+               figures stay as they are; only the read-time label says so.
     declared   stated by a writer, with nothing measured behind it: the
                creation value for the level and no sample at the floor (a
                seed), or REFERENCE, which names a kind of node and holds no
@@ -165,6 +171,16 @@ def level_basis(node):
     unknown    any other confidence with no sample at the floor: propagated
                from children or set by a writer, and the record does not say
                which.
+
+    fed: None — no registry answer, the label is computed from the node alone
+         (every read path passes a set in production; the fixture-less default
+         keeps the unit surface honest).
+         A set of node keys the caller has measured: the nodes a registry
+         category's accuracy_node (else tree_node) names and that exist in the
+         tree index — exactly the nodes tree-accuracy-sync.py can write to.
+         A node key NOT in fed reads unattributed when it would otherwise
+         read measured. The caller's key must be passed as `key` when the
+         node dict carries none.
     """
     if not isinstance(node, dict) or not node.get("capability_level"):
         return None
@@ -178,6 +194,8 @@ def level_basis(node):
     except (TypeError, ValueError):
         sample = 0.0
     if node.get("accuracy") is not None and sample >= MEASURED_SAMPLE_FLOOR:
+        if fed is not None and key is not None and key not in fed:
+            return "unattributed"
         return "measured"
     try:
         value = float(conf)
@@ -188,6 +206,63 @@ def level_basis(node):
         if level == pair_level and abs(value - pair_value) < 1e-9:
             return "declared"
     return "unknown"
+
+
+def registry_fed_nodes(world, keys=None):
+    """The node keys a registry category feeds: accuracy_node, else tree_node,
+    when that node exists in the tree index (g-395-23).
+
+    The same precedence tree-accuracy-sync.py writes through (resolve(): the
+    accuracy_node when the row has one, else the tree_node), so the set this
+    returns is exactly the set the sync can write an accuracy onto. A key the
+    registry names but the tree index does not hold is not fed — a link to a
+    missing node is a stale link, not a feed.
+
+    None when the registry cannot be read or parsed, or is absent: a read path
+    that gets None labels every node from its stored figures alone (the
+    pre-g-395-23 surface), because a registry this module cannot read is not a
+    reason to relabel the whole tree unattributed. The error text goes to
+    stderr for the operator.
+    """
+    try:
+        from _category_registry import TreeKeys, read, registry_path
+        tree_keys = TreeKeys(world).keys if keys is None else set(keys)
+        rows, state = read(registry_path(world))
+        if not rows:
+            # Absent or empty: no category can feed any node. Relabelling the
+            # whole tree unattributed off an empty read would be fail-loud; the
+            # fail-safe is None, so labels fall back to the stored figures.
+            return None
+    except Exception as exc:
+        print(f"[tree_match] WARN: registry read failed ({exc}); "
+              f"level_basis labels every node from its stored figures alone",
+              file=sys.stderr)
+        return None
+    fed = set()
+    for row in rows:
+        target = row.get("accuracy_node") or row.get("tree_node")
+        if target and target in tree_keys:
+            fed.add(target)
+    return fed
+
+
+def sampled_accuracy(node):
+    """Return (accuracy, n, basis) for a node's measured evidence.
+
+    accuracy: the node's stored accuracy, or None if absent.
+    n:        the node's sample_size as a float (0.0 when absent or non-numeric).
+    basis:    the level_basis() label, or None.
+
+    Convenience for call-sites that need all three without importing
+    level_basis separately.
+    """
+    acc = node.get("accuracy") if isinstance(node, dict) else None
+    try:
+        n = float(node.get("sample_size")) if isinstance(node, dict) else 0.0
+    except (TypeError, ValueError):
+        n = 0.0
+    basis = level_basis(node)
+    return acc, n, basis
 
 
 # MMR (Maximal Marginal Relevance) parameters (P2 #11, 2026-05-10).

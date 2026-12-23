@@ -9,6 +9,7 @@ triggers:
   - "/reflect --calibration-check"
 conventions: [pipeline, tree-retrieval, reasoning-guardrails, pattern-signatures]
 minimum_mode: autonomous
+companion_scripts: [core/scripts/reflect-self-stats.sh]
 revision_id: "skill-bootstrap-reflect-on-self-3b9f63"
 previous_revision_id: null
 ---
@@ -36,30 +37,29 @@ This sub-skill implements Mode 2 of `/reflect`. It is invoked by the parent `/re
 ## Step 1: Load the Full Resolved Population (resolved AND archived)
 
 ```
-# BOTH stages are REQUIRED. `--stage resolved` alone is a SURVIVORSHIP FILTER:
-# `resolved` is the small live holding area and records migrate to `archived`
-# as they age, so most scoreable records sit in `archived`. Measured
-# 2026-08-04T03:33 (bravo, uname -r 6.8.0-136-generic):
-# resolved 86 vs archived 829 — resolved is 9.4% of the 915-record store.
-# Pattern MINING is the worst possible consumer of that filter: a "recurring
-# pattern" needs 3+ instances (Step 2), and mining 9.4% of the corpus both
-# suppresses real patterns below threshold and lets a small recent cluster
-# read as one. The `frequency: N` field emitted below, and the "Category
-# accuracy clusters" in the pattern list, are computed straight off this
-# fetch. (g-115-4866; template at review-hypotheses Mode 3 Step 1, g-115-3594.)
-Bash: pipeline-read.sh --stage resolved
-Bash: pipeline-read.sh --stage archived
-# Mine the UNION of the two. Keep EXPIRED / UNRESOLVABLE out of any rate the
-# patterns below assert (store-wide convention: only CONFIRMED and CORRECTED
-# are scoreable) — but they remain legitimate inputs to non-rate pattern
-# mining, so do not drop the records themselves.
+# The grouping and counting are a script; naming the patterns is yours.
+Bash: reflect-self-stats.sh patterns
+# It reads the UNION of BOTH stages (archive copy wins, as the meta does):
+#   pipeline-read.sh --stage resolved
+#   pipeline-read.sh --stage archived
+# BOTH are REQUIRED: `--stage resolved` alone is a SURVIVORSHIP FILTER (9.4% of
+# the store when measured), which hides real 3+ patterns and lets a small
+# recent cluster read as one (g-115-4866). Do not read either stage yourself:
+# `archived` alone is ~9 MB. Rates count CONFIRMED and CORRECTED only;
+# `outcomes` counts every record, EXPIRED and UNRESOLVABLE included.
+# CROSS-CHECK: overall accuracy and the horizon, depth, type and confidence-band
+# buckets must match `pipeline-read.sh --meta`. A disagreement exits 1: your
+# population is wrong, so synthesize nothing until it reconciles.
+# JSON: `candidates` (buckets of n >= --min-n, default 3, at least 10 points
+# from overall accuracy), `axes` (six, each with `present` n/N), `twins`.
 Read all Level 0 reflections from journal entries
 Read existing pattern files from $WORLD_DIR/knowledge/patterns/
 ```
 
 ## Step 2: Level 1 Reflection — Pattern Synthesis
 
-When 3+ Level 0 reflections exist, synthesize:
+When 3+ Level 0 reflections exist, write one block per `candidates[]` entry that
+is a real pattern (`frequency` and `synthesized_from` come from it):
 
 ```yaml
 level_1_reflection:
@@ -74,41 +74,24 @@ level_1_reflection:
   category: "politics/crypto/..."
 ```
 
-Patterns to look for:
-- Category accuracy clusters (good at politics, bad at crypto)
-- Confidence calibration patterns (overconfident above 80%)
-- Research depth correlations (deep research → better accuracy?)
-- Time horizon patterns (better at short-term vs. long-term?)
-- Source reliability patterns (which sources help most?)
-- Hypothesis type patterns (binary vs. multi-outcome)
+A candidate is a lead, not a pattern: judge whether it holds (one goal's
+cluster, a confound, a dead field), and add patterns the six axes cannot see.
 
 ## Step 3: Strategy Extraction
 
-Mine high-accuracy hypotheses for reusable strategies:
-
-```yaml
-strategy:
-  condition: "When we see [specific conditions]"
-  action: "Apply [specific skill chain / research approach]"
-  expected_outcome: "We tend to hypothesize correctly when..."
-  success_rate: 0.72  # from historical data
-  sample_size: 7  # hypotheses supporting this strategy
-  confidence: 0.6
-  first_observed: "YYYY-MM-DD"
-  last_reinforced: "YYYY-MM-DD"
-  status: active         # Initialize on creation
-  times_applied: 0       # Initialize on creation
-  last_applied: null     # Initialize on creation
-```
-
-When creating new strategies:
-- Set `status: active`
-- Set `times_applied: 0`
-- Set `last_applied: null`
-
-Write strategies to extracted-strategies.md (resolve path via world-cat.sh first).
+Mine high-accuracy hypotheses for reusable strategies. Record each one with one call:
 
 ```
+echo '{"title": "...", "condition": "When we see [specific conditions]",
+       "action": "Apply [specific skill chain / research approach]",
+       "expected_outcome": "We tend to hypothesize correctly when...",
+       "success_rate": 0.72, "sample_size": 7, "confidence": 0.6}' | Bash: strategies.sh add
+# The script numbers it, sets first_observed/last_reinforced (default today),
+# status active, times_applied 0, last_applied null, and appends it to
+# extracted-strategies.md under the store lock. rc 1 "duplicate" names the
+# strategy that already has this condition: run `strategies.sh reinforce <id>`
+# and skip the tree compile below.
+
      # ── Compile strategy into tree node (wiki integration) ────────
      # Strategies in flat files are rarely consulted. The tree is the wiki.
      # Write the strategy as a Decision Rule in the relevant tree node.
@@ -132,12 +115,13 @@ In addition to direct success strategies, mine for **enabling strategies** — a
 that often precede later success even when their own immediate outcome was weak.
 
 ```
-# Check experience records for temporal credit patterns
-Bash: experience-read.sh --type goal_execution
-# Filter for records with temporal_credit > 0.1 (received backward credit)
-enabling_experiences = [exp for exp in experiences if exp.temporal_credit > 0.1]
+# One read of the goal_execution experiences; prints only the records with
+# temporal_credit > 0.1 (credited by later work), highest first, plus their
+# count, first/last dates, total credit and per-category split.
+Bash: enabling-experiences.sh
+enabling_experiences = the printed records
 
-IF len(enabling_experiences) >= 2:
+IF the report does not say "fewer than the minimum":   # 2 or more
     # Look for patterns across enabling experiences
     # What did they have in common? (approach, category, skill, timing)
     # These are fundamentally different from direct success strategies:
@@ -148,17 +132,12 @@ IF len(enabling_experiences) >= 2:
         action: "Apply [enabling approach pattern]",
         expected_outcome: "Sets up context for later success (not immediate results)",
         success_rate: proportion of enabling experiences that led to downstream success,
-        sample_size: len(enabling_experiences),
+        sample_size: the printed count; first_observed, last_reinforced,
+        temporal_credit_total: as printed,
         confidence: 0.4,  # Lower initial confidence — enabling strategies are harder to verify
         strategy_type: "enabling",  # Distinct from "direct" success strategies
-        first_observed: earliest enabling experience date,
-        last_reinforced: latest enabling experience date,
-        status: "active",
-        times_applied: 0,
-        last_applied: null,
-        temporal_credit_total: sum of temporal_credit across enabling experiences
     }
-    Write to extracted-strategies.md (resolve path via world-cat.sh first)
+    echo '<enabling_strategy as JSON>' | Bash: strategies.sh add   # as above
 
     # ── Compile enabling strategy into tree node (wiki integration) ────────
     found = bash core/scripts/category-resolve.sh --label "{enabling_strategy condition category}"
@@ -173,7 +152,7 @@ IF len(enabling_experiences) >= 2:
         Log: "▸ Enabling strategy compiled to tree: {strategy_node.key}"
     # ── End tree compilation ──────────────────────────────────────
 
-    Output: "▸ Enabling strategy extracted from {len(enabling_experiences)} temporal credit patterns"
+    Output: "▸ Enabling strategy extracted from {printed count} temporal credit patterns"
 ```
 
 ## Step 3.5: Trajectory-Level Pattern Extraction (AVO-inspired)
@@ -187,34 +166,25 @@ Bash: load-aspirations-compact.sh → IF path returned: Read it
 mature_aspirations = [asp for asp in active where completed_goals >= 5]
 
 IF len(mature_aspirations) >= 3:
-    # Batch trajectory compilation — loads shared data once for all aspirations
-    # (outer guard guarantees 3+ IDs, so output is always a keyed object)
+    # One call loads shared data once; --with-shapes adds the script's shape grouping
     mature_asp_ids = [asp.id for asp in mature_aspirations]
-    Bash: aspiration-trajectory.sh {mature_asp_ids joined by space}
-    all_trajectories = parse JSON output
-    trajectories = [all_trajectories[aid] for aid in mature_asp_ids]
+    Bash: aspiration-trajectory.sh --with-shapes {mature_asp_ids joined by space}
+    out = parse JSON output   # {trajectories: {asp-id: trajectory}, shapes}
+    trajectories = [out.trajectories[aid] for aid in mature_asp_ids]
 
     # Cross-trajectory pattern mining:
-    #
-    # 1. Velocity patterns: Which categories/scopes produce the highest
-    #    learning velocity? Is there a correlation between aspiration scope
-    #    (sprint/project/initiative) and sustained velocity?
-    #
-    # 2. Inflection point patterns: What do high-learning goals have in
-    #    common? (research goals? audit goals? first contact with new code?)
-    #    Are inflection points clustered early (exploration phase) or spread?
-    #
-    # 3. Plateau patterns: Do aspirations plateau at similar completion
-    #    fractions? Is there a "natural stopping point" for learning?
-    #
-    # 4. Trajectory shape typology: Classify trajectories as:
-    #    - Front-loaded (high learning early, tails off)
-    #    - Back-loaded (slow start, accelerates)
-    #    - Uniform (steady learning throughout)
-    #    - Spike-and-plateau (discrete jumps separated by flat periods)
-    #    Which shape correlates with highest total learning?
+    # 1. Velocity: which categories/scopes (sprint/project/initiative) sustain
+    #    the highest learning velocity?
+    # 2. Inflection points: what do high-learning goals share (research? audit?
+    #    first contact with new code?) Clustered early (exploration) or spread?
+    # 3. Plateaus: do aspirations plateau at similar completion fractions?
+    # 4. Shape: each trajectory's `trajectory_shape` (front-loaded, back-loaded,
+    #    uniform, spike-and-plateau, no-learning; null under 4 settled goals) and
+    #    out.shapes {by_shape, best_shape, sample_size} come from the script.
+    #    Do not reclassify by eye. best_shape is null under 2 learning shapes.
 
-    trajectory_patterns = extract_cross_trajectory_patterns(trajectories)
+    trajectory_patterns = extract_cross_trajectory_patterns(trajectories)  # 1-3
+    trajectory_patterns.best_shape = out.shapes.best_shape
 
     IF trajectory_patterns:
         Write to trajectory-patterns.md (resolve path via world-cat.sh first):
@@ -227,14 +197,11 @@ IF len(mature_aspirations) >= 3:
             enabling_trajectory_strategy = {
                 condition: "When planning goals for a new aspiration",
                 action: "Structure goal sequence to produce {best_shape} trajectory",
-                expected_outcome: "Higher total learning yield based on {sample_size} prior aspirations",
+                expected_outcome: "Higher total learning yield based on {out.shapes.sample_size} prior aspirations",
                 strategy_type: "trajectory",
                 confidence: 0.35,  # Low initial — trajectory patterns need more data
-                status: "active",
-                times_applied: 0,
-                last_applied: null
             }
-            Write to extracted-strategies.md (resolve path via world-cat.sh first)
+            echo '<enabling_trajectory_strategy as JSON>' | Bash: strategies.sh add   # as above
 
             # ── Compile trajectory strategy into tree node (wiki integration) ────────
             strategy_node = bash core/scripts/tree-find-node.sh --text "{enabling_trajectory_strategy condition}" --leaf-only --top 1
@@ -297,28 +264,24 @@ Heuristics with times_applied==0 past a staleness window are retirement candidat
 analogous to reflect-maintain Step 1a for extracted-strategies.md.
 
 ```
-# Read both strategy files (in migrations scope — see strategy-apply.py STRATEGY_FILES)
-Bash: meta-read.sh goal-selection-strategy.yaml --field selection_heuristics --json
-Bash: meta-read.sh aspiration-generation-strategy.yaml --field generation_heuristics --json
+# The counting is a script (it reads both files named in strategy-apply.py
+# STRATEGY_FILES through meta-read.sh: goal-selection-strategy.yaml
+# selection_heuristics and aspiration-generation-strategy.yaml
+# generation_heuristics):
+Bash: reflect-self-stats.sh heuristic-usage
+# JSON: total, applied (times_applied > 0), top (top 3 by times_applied),
+# retirement_candidates (zero applications, added > 30 days ago),
+# undated_unused, mature (applied >= 5), lines, failures (exit 1 on a read failure).
 
-# Aggregate and classify
-total_heuristics = len(selection_heuristics) + len(generation_heuristics)
-applied = [h for h in all if h.get("times_applied", 0) > 0]
-unused = [h for h in all if h.get("times_applied", 0) == 0]
-stale_unused = [h for h in unused if (today - parse(h.added)).days > 30]
+Output: print each entry of `lines` (usage count, top-used, retirement candidates).
+FOR EACH c in retirement_candidates:
+    Log: "META-HEURISTIC UNUSED: {c.id} added {c.added} — review for retirement"
 
-Output:
-  "▸ Meta-heuristic usage: {len(applied)}/{total_heuristics} applied at least once"
-  "  Top-used: {top-3 by times_applied}"
-  IF stale_unused:
-      "  Retirement candidates ({len(stale_unused)}): {ids} (zero applications, >30 days old)"
-      FOR EACH h in stale_unused:
-          Log: "META-HEURISTIC UNUSED: {h.id} added {h.added} — review for retirement"
-
-# Strategic reclassification: if a heuristic has high times_applied AND correlates with
-# outcome quality (from Step 2/3 patterns), promote it to convention or reasoning bank.
-FOR EACH h in applied:
-    IF h.times_applied >= 5 AND correlates_with_positive_outcome:
+# Strategic reclassification (judgment, stays here): if a heuristic has high
+# times_applied AND correlates with outcome quality (from Step 2/3 patterns),
+# promote it to convention or reasoning bank.
+FOR EACH h in mature:
+    IF correlates_with_positive_outcome:
         Log: "META-HEURISTIC MATURE: {h.id} applied {h.times_applied}x — consider promoting to guardrail or reasoning bank"
 ```
 
@@ -353,49 +316,46 @@ This sub-skill implements Mode 3 of `/reflect`. It is invoked by the parent `/re
 ## Step 1: Bin Hypotheses by Confidence Level (resolved AND archived)
 
 ```
-# BOTH stages are REQUIRED. `--stage resolved` alone is a SURVIVORSHIP FILTER:
+# The binning and the arithmetic are a script; the reading of them is yours.
+Bash: reflect-self-stats.sh calibration
+# It fetches BOTH stages and bins their UNION (archive copy wins, as the meta does):
+#   pipeline-read.sh --stage resolved
+#   pipeline-read.sh --stage archived
+# BOTH are REQUIRED. `--stage resolved` alone is a SURVIVORSHIP FILTER:
 # `resolved` is the small live holding area and records migrate to `archived`
-# as they age, so most scoreable records sit in `archived`. Binning resolved-only
-# calibrates the small, recent, still-live remnant and calls it the whole
-# population: the one input a calibration check cannot afford, because its whole
-# job is to say whether stated confidence matches realised accuracy.
-# (g-115-5100; mirrors Extract Patterns Step 1, g-115-4866, and review-hypotheses
-# Mode 3 Step 1, g-115-3594. Re-measure the resolved/archived split rather than
-# trusting a quoted one: the resolved side churns fast.)
-Bash: pipeline-read.sh --stage resolved
-Bash: pipeline-read.sh --stage archived
-# Bin the UNION of the two. Keep EXPIRED / UNRESOLVABLE out of every bin and out
-# of both terms of every rate (store-wide convention: only CONFIRMED and
-# CORRECTED are scoreable).
+# as they age, so most scoreable records sit in `archived` (g-115-5100; mirrors
+# Extract Patterns Step 1, g-115-4866, and review-hypotheses Mode 3 Step 1,
+# g-115-3594). Only CONFIRMED and CORRECTED are scoreable; EXPIRED and
+# UNRESOLVABLE stay out of every bin and both terms of every rate.
 #
-# CROSS-CHECK, and the cheapest one available: `pipeline-read.sh --meta`
-# already carries an `accuracy` block computed over the same union. If the
-# overall accuracy of the bins below disagrees with meta.accuracy.accuracy_pct,
-# YOUR population is wrong — do not report until they reconcile.
-Group all scoreable hypotheses into confidence bins:
-  <50%: [hypotheses]            # one band, as the stored confidence_calibration_bias key keeps it
-    of which 40-49%: [hypotheses]   # report this slice beside the <50% band, split out of it
-  50-59%: [hypotheses]
-  60-69%: [hypotheses]
-  70-79%: [hypotheses]
-  80-89%: [hypotheses]
-  90-100%: [hypotheses]
-# Keep each record's `type` and report the type axis beside the bins. A recency
-# window, if you add one, is keyed on `formed_date`, not `outcome_date`:
-# corrections resolve first, so an outcome-keyed window reads a falling formation
-# rate as a calibration change. Pipeline records carry no `created` key (rb-12098).
+# CROSS-CHECK: the script compares the bins' overall accuracy with
+# `pipeline-read.sh --meta` accuracy.accuracy_pct. A disagreement over 0.1
+# points exits 1 with both figures: YOUR population is wrong — do not report
+# until they reconcile.
+#
+# JSON per bin (<50% as one band, as the stored confidence_calibration_bias key
+# keeps it, with its 40-49% slice split out beside it as slice_40_49; then
+# 50-59, 60-69, 70-79, 80-89, 90-100%): total, confirmed, expected_pct,
+# actual_pct, calibration_error_pp, mean_stated_pct and the type axis
+# (by_type). Overall: scoreable, with/without confidence, overall accuracy,
+# mean stated against accuracy (bias = mean stated - accuracy, as a fraction;
+# positive = overconfident), Brier score with reliability, resolution and skill
+# score, and an accuracy table per category.
+#
+# A recency window, if you add one, is keyed on `formed_date`, not
+# `outcome_date`: corrections resolve first, so an outcome-keyed window reads a
+# falling formation rate as a calibration change. Pipeline records carry no
+# `created` key (rb-12098).
 ```
 
-## Step 2: Calculate Actual Accuracy Per Bin
+## Step 2: Read Actual Accuracy Per Bin
 
-```
-For each bin:
-  expected_accuracy = midpoint of bin (e.g., 75% for 70-79%)
-    # the open-ended <50% band has no midpoint: for it, and for its 40-49% slice,
-    # use the mean STATED confidence of the records in the band
-  actual_accuracy = confirmed / total in bin
-  calibration_error = abs(expected - actual)
-```
+The script computes, for each bin:
+expected_accuracy = midpoint of the bin (75% for 70-79%); the open-ended <50% band
+and its 40-49% slice have no midpoint, so they use the mean STATED confidence of
+their records. actual_accuracy = confirmed / total in the bin. calibration_error =
+abs(expected - actual). Read which bins are off, by how much and at what n, and
+whether the type axis concentrates the error in one hypothesis type.
 
 ## Step 3: Multi-Sample Self-Consistency Check
 
@@ -411,7 +371,7 @@ Bash: echo "reflect-on-self phase documented"
 
 ## Step 4: Update Calibration Data
 
-Write calibration report to journal and update:
+Write calibration report to journal (from the Step 1 JSON: n, accuracy, mean stated, bias, the bins that are off) and update:
 - Aspirations meta confidence_calibration_bias via Bash: `aspirations-meta-update.sh --source world -- confidence_calibration_bias <value>` (the `--` lets a negative value land, g-115-10411; read via `aspirations-read.sh --source world --meta`; write to world because the loop's unqualified `aspirations-read.sh --meta` calls default to the world meta, where this field already lives, so an agent-meta write lands in a file those calls never read, g-115-5100)
 - `meta/meta-knowledge/_index.yaml` category-level calibration data
 

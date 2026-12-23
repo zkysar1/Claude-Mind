@@ -55,6 +55,7 @@ for _p in (str(SCRIPTS), str(HERE)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
 import owncloud_sync as _mod  # noqa: E402
 from _bash_helpers import BASH  # noqa: E402 — never a bare "bash" argv[0] (guard-580)
 from test_owncloud_sync import FakeBackend, _IsolatedFakeBackend, _md5  # noqa: E402

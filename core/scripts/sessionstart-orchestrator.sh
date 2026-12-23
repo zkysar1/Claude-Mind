@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # IRREDUCIBLY LOCAL -- per-Bash-call latency budget / hook / session-state critical path. Keep local: never add MCP or remote-service indirection here (a localhost daemon hop, where already present, is the maximum).
 # Entry sentinel for hook-fire-audit ().
-{ _HF_DIR="${BASH_SOURCE[0]%/*}/../.." ; mkdir -p "$_HF_DIR/core/logs/hook-fires" 2>/dev/null && : > "$_HF_DIR/core/logs/hook-fires/sessionstart-orchestrator" 2>/dev/null ; unset _HF_DIR ; } 2>/dev/null || true
+{ _HF_DIR="${BASH_SOURCE[0]%/*}/../.." ; [[ -n ${PYTEST_CURRENT_TEST-} ]] || { mkdir -p "$_HF_DIR/core/logs/hook-fires" 2>/dev/null && : > "$_HF_DIR/core/logs/hook-fires/sessionstart-orchestrator" 2>/dev/null ; } ; unset _HF_DIR ; } 2>/dev/null || true
 # Launch ledger (): count this firing before anything that can fail (see _hook_launch_count.sh). The detached tail the chain
 # starts at its end (`--maintenance`, below) is this file started a second time, not a second firing, so it counts nothing.
 { [[ ${1-} != --maintenance ]] && source "${BASH_SOURCE[0]%/*}/_hook_launch_count.sh" && hook_launch_count SessionStart sessionstart-orchestrator; } 2>/dev/null || true
@@ -405,7 +405,9 @@ fi
 
 # ─── Step 2.6: local-backend-staleness-check.sh ────────────────────────────
 # Warn when a STORAGE_BACKEND=local clone is behind origin, or when another
-# machine pushed recently. Under the local backend the git remote is the ONLY
+# machine pushed recently; on own-cloud, when the clone's framework code is hours
+# behind origin (its stores sync through the cloud, its code only through git).
+# Under the local backend the git remote is the ONLY
 # cross-machine sync point and nothing consulted it at session start; a box was
 # measured running two full sessions 457 commits behind, reading every world
 # store from a week-stale tree, silently ().
@@ -418,7 +420,9 @@ fi
 # to perturb runner identity or crashed-runner detection, so it runs once those
 # have settled. It reads nothing they write and writes nothing at all.
 #
-# Own-cloud boxes return before the fetch, so they pay nothing. Fail-open by
+# Own-cloud boxes take the same throttled fetch. It and iteration-push.sh both skip
+# a fetch while FETCH_HEAD is under 10 minutes old, so a loop box that fetched in
+# that window pays nothing here. Fail-open by
 # construction (no network / no upstream / detached HEAD all exit 0 silently),
 # and `|| true` keeps the chain's contract even if the script itself is edited
 # badly later.

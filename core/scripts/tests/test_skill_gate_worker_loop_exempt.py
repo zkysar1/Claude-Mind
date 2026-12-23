@@ -94,10 +94,13 @@ def _agent():
         legacy.unlink(missing_ok=True)
 
 
-def _invoke(env, skill):
+def _invoke(env, skill, args=None):
     """Fire the hook exactly as Claude Code does: JSON on stdin."""
+    tool_input = {"skill": skill}
+    if args is not None:
+        tool_input["args"] = args
     payload = {"tool_name": "Skill",
-               "tool_input": {"skill": skill},
+               "tool_input": tool_input,
                "session_id": SID}
     return subprocess.run(
         bash_cmd(str(GATE_SH)),
@@ -207,3 +210,37 @@ def test_a_worker_body_writes_no_reload_row():
         _invoke(env, "aspirations")
         assert _rows(env, "skill-reloads.jsonl") == []
         assert _rows(env, "skill-invocations.jsonl") == []
+
+
+def test_the_first_word_of_args_is_logged_as_arg0():
+    """A load's mode word goes in the row, so a skill's loads can be split by mode.
+
+    Only the first word: the rest of args can be free text the model wrote.
+    """
+    with _agent() as env:
+        _invoke(env, "aspirations", "loop --from-test some free text")
+        _invoke(env, "aspirations", "loop")
+        first = _rows(env, "skill-invocations.jsonl")
+        reloads = _rows(env, "skill-reloads.jsonl")
+    assert [r.get("arg0") for r in first] == ["loop"], first
+    assert [r.get("arg0") for r in reloads] == ["loop"], reloads
+    assert "free" not in json.dumps(first), first
+
+
+def test_arg0_is_capped_and_cannot_split_the_hook_fields():
+    """A pipe in args must not shift the skill name; a long word is capped."""
+    with _agent() as env:
+        _invoke(env, "aspirations", "a|b" + "x" * 80 + " rest")
+        rows = _rows(env, "skill-invocations.jsonl")
+    assert [r["skill"] for r in rows] == ["aspirations"], rows
+    assert rows[0]["arg0"] == ("ab" + "x" * 80)[:40], rows
+
+
+def test_no_args_writes_no_arg0_field():
+    """A load with no args keeps the row shape it had before."""
+    with _agent() as env:
+        _invoke(env, "aspirations")
+        _invoke(env, "aspirations", "")
+        first = _rows(env, "skill-invocations.jsonl")
+        reloads = _rows(env, "skill-reloads.jsonl")
+    assert "arg0" not in first[0] and "arg0" not in reloads[0], (first, reloads)

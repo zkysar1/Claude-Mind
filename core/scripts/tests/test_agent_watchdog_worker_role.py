@@ -137,11 +137,17 @@ def _ctx(role, agent_dir):
 # SEVENTH earning (): GitIndexLockProbe is WORKER-SAFE, on git-drift's
 # reasoning. It reads the BOX-local .git/index.lock and process table, and the box
 # where such a lock sits unnoticed is one whose Bodies do not commit.
+#
+# EIGHTH earning (): PointerLossProbe is WORKER-SAFE, on
+# lock-stale-break's reasoning. It reads the BOX-local daemon.log (where
+# PointerWatch writes its pointer-repair events) and keeps a box-scoped goal
+# lease, and a lost pointer file is suffered by whichever Body holds the daemon
+# on this box, reducer or not.
 ALL_REDUCER_PROBES = {
     "git-index-lock",
     "worker-stall", "running-sid", "heartbeat", "stalled", "background-job",
     "stop-hook-block", "daemon-health", "clock-skew", "freshness",
-    "mirror-wedge", "lock-stale-break", "memory-headroom", "claim-heartbeat",
+    "mirror-wedge", "pointer-loss", "lock-stale-break", "memory-headroom", "claim-heartbeat",
     "git-drift", "sleep-child", "hook-expiry", "infra-component", "dependency-funnel", "retrieval-index",
     "peer-liveness", "store-overcap", "release-train", "body-hold-cap",
     "capability-alert",
@@ -314,8 +320,8 @@ def test_worker_registers_exactly_the_box_level_probes(tmp_path):
     # set, so a self-derived count would assert nothing. This number is the second
     # signature required when a probe joins the worker roster (git-drift, 2026-08-14;
     # sleep-child, ; lock-stale-break, 2026-11-01; hook-expiry, ;
-    # git-index-lock, ).
-    assert len(names) == 10
+    # git-index-lock, ; pointer-loss, ).
+    assert len(names) == 11
 
 
 def test_reducer_still_registers_every_probe(tmp_path):

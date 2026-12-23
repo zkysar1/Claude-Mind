@@ -160,3 +160,19 @@ def test_pre_fix_script_lands_in_session_1_positive_control(tmp_path):
     (scripts / "wm-read.sh").write_text('#!/usr/bin/env bash\necho "summary: null"\n', encoding="utf-8", newline="\n")
     r = _run(scripts, tmp_path)
     assert "session=1" in r.stdout, r.stdout + r.stderr
+
+
+def test_lines_follow_summary_in_order_and_entry_kind_heads_the_row(tmp_path):
+    scripts = _sandbox(tmp_path, [{"session": 5, "date": _day()}])
+    r = _run(scripts, tmp_path, "--entry-kind", "reflection", "--line", "Signals: a, b", "--line", "Pattern: none")
+    rows = _narrative(tmp_path).splitlines()
+    head = next(i for i, l in enumerate(rows) if l.startswith("## "))
+    assert "— Reflection: x (g-test-1)" in rows[head] and "— Goal:" not in rows[head], r.stdout + r.stderr
+    assert rows[head + 1:head + 5] == ["Outcome: routine", "Summary: x", "Signals: a, b", "Pattern: none"]
+    assert _calls(tmp_path).startswith("merge 5")
+
+
+def test_an_unknown_entry_kind_is_refused_before_any_write(tmp_path):
+    scripts = _sandbox(tmp_path, [{"session": 5, "date": _day()}])
+    r = _run(scripts, tmp_path, "--entry-kind", "nonsense")
+    assert r.returncode == 2 and _calls(tmp_path) == "" and _narrative(tmp_path) == ""

@@ -110,24 +110,33 @@ use, one an open pull request uses, or a branch on origin that this box did not 
 same-named branch somebody else pushed is theirs. When this box and origin hold different
 tips both are archived and the restore line names both.
 
-## Why a chat stop asks for one review
+## Why a chat stop lists unreviewed code and never waits for a review
 
 Inside the loop a gate sends deep code changes to a fresh-eyes review. A chat session has no
-such gate, so its code reached the shared remote at its stop with no second look. A full
-review of the session would make every stop long for little gain, so the stop asks for one
-bounded part of it: the code files this session's own commits changed whose text, as it now
-stands, no fresh-eyes record covers. The session's commits are the ones its commands
-reported plus every commit whose message carries a session line the session wrote. A
-reported commit older than the session is one it only read about (a log it printed) and is
-left out. A file reviewed after the stop first asked counts as done even when the review's
-fixes changed it again, or the ask would never end. "After" is read on the review records'
-own clock: the stop keeps the newest record time it saw when it first asked, so no box's
-time zone enters the comparison. Each agent has one review record and the next review
-replaces it, so the ledger row of each round also keeps the files that round saw reviewed;
-without that, the first batch of a long list would come back as unreviewed once the second
-batch was done. A review still owed after the last round is said in one
-plain `Review:` line. It is not put under the user's heading: the user can do nothing
-about it at a stop.
+such gate, so its code reaches the shared remote at its stop with no second look. The stop
+says so, and says no more than one bounded thing: the code files this session's own commits
+changed whose text, as it now stands, no fresh-eyes record covers. The session's commits are
+the ones its commit-making calls reported plus every commit whose message carries a session
+line the session wrote. A sha in any other output (a log, a goal record, a ledger it printed)
+is one it only read about and is left out, however new.
+
+The review is optional (owner, 2026-12-17). The files are named in one plain `Review:`
+line, in every round, and that is all: an unreviewed file never sends the stop round again
+and is never put under the agent's heading or the user's. For one day the stop asked for the
+review, as a lettered item that kept it going round until a review record covered the
+files. The first real stop under that rule turned the item into a review of whole files by
+several subagents, which the owner stopped: a person who stops a session is done with it,
+and a review nobody chose is the stop wanting to continue. Whoever wants the review runs
+the fresh-eyes-code skill on the listed paths. `stop_closeout.review_at_stop: false` drops
+the line as well.
+
+A stop can still go round for other work, so the line keeps its memory between rounds. A
+file reviewed after the stop first listed it counts as done even when the review's fixes
+changed it again. "After" is read on the review records' own clock: the stop keeps the
+newest record time it saw when it first listed the files, so no box's time zone enters the
+comparison. Each agent has one review record and the next review replaces it, so the ledger
+row of each round also keeps the files that round saw reviewed; without that, a file
+reviewed in an earlier round would be listed again once a later review replaced the record.
 
 ## Why a mirror loses a branch first
 
@@ -235,7 +244,11 @@ sibling's: the route went only-session, they stayed on the box, and the block sa
 were not this session's. The stop now reads the session's own record first and names every
 commit its commands reported or signed with its `Claude-Session:` trailer since it began
 that HEAD holds and origin's branch does not, oldest first, with the stop's own last. A sha
-the session only read about is older than the session and is not named.
+is read only from the output of the session's own commit-making calls (`git commit`,
+`cherry-pick`, `revert`, `am`, `merge`, `pull`, and the scripts that commit). Before
+2026-12-18 it was read from any line of the record, so a sibling's unpublished commit, made
+after this session began and only printed by a log or a goal record it read, was named and
+pushed as this session's (research PR 998). A sha the session only read about is never named.
 
 When the push went onto origin's tip because somebody's uncommitted work was in the tree,
 the block says in one note that origin was not merged into this checkout and how many files

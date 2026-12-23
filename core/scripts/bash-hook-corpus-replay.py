@@ -130,7 +130,8 @@ def triage(cmd, conf_present, allowed_roots):
     """
     hits = []
     try:
-        for verb, raw_path in _hook.extract_targets(cmd):
+        _targets, _ = _hook.extract_targets(cmd)
+        for verb, raw_path in _targets:
             target_norm = norm_path(raw_path)
             if not conf_present or not allowed_roots:
                 continue

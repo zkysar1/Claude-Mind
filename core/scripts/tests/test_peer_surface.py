@@ -33,12 +33,12 @@ def _no_ambient_peer_pointers(monkeypatch, tmp_path):
 
 
 REGISTRY = {
-    "ayoai-mind": "own-cloud",
+    "acme-mind": "own-cloud",
     "claude-mind": "local",
     "zds-mind": "local",
     "local": "local",
 }
-SELF = "ayoai-mind"
+SELF = "acme-mind"
 ROSTER = ["alpha", "bravo", "echo", "foxtrot", "zeta"]
 
 
@@ -107,7 +107,7 @@ def test_local_roster_authors_never_counted_or_reported():
 
 def test_self_env_marker_is_not_inbound():
     """A local agent stamping its own env-id is outbound-shaped, not inbound."""
-    res = classify([row("bravo@ayoai-mind")])
+    res = classify([row("bravo@acme-mind")])
     assert res["inbound_total"] == 0
 
 
@@ -126,9 +126,9 @@ def test_unregistered_env_marker_is_not_counted_but_IS_reported():
 
 
 def test_self_env_marker_is_not_reported_as_unregistered():
-    """Guards the fix's blast radius: `bravo@ayoai-mind` is outbound-shaped and
+    """Guards the fix's blast radius: `bravo@acme-mind` is outbound-shaped and
     must stay out of BOTH the peer count and the unregistered bucket."""
-    res = classify([row("bravo@ayoai-mind")])
+    res = classify([row("bravo@acme-mind")])
     assert res["inbound_total"] == 0
     assert res["unregistered_envs"] == {}
 
@@ -154,7 +154,7 @@ def test_channel_and_env_breakdown():
 @pytest.mark.parametrize("author,expected", [
     ("omni@zds-mind", ("omni", "zds-mind")),
     ("omni", ("omni", None)),
-    ("alpha-ayoai-mind", ("alpha-ayoai-mind", None)),  # hyphen form: unsplittable
+    ("alpha-acme-mind", ("alpha-acme-mind", None)),  # hyphen form: unsplittable
     ("", ("", None)),
     (None, ("", None)),
 ])
@@ -190,7 +190,7 @@ def test_quiet_window_does_not_read_as_no_channel(monkeypatch, capsys):
 def test_display_names_peers_backends_and_pointer(monkeypatch, capsys):
     out = _render([row("omni@zds-mind")], monkeypatch, capsys)
     assert "zds-mind:local" in out
-    assert "self=ayoai-mind:own-cloud" in out
+    assert "self=acme-mind:own-cloud" in out
     assert "peer-board-post.sh" in out
     assert "cross-deployment-channel.md" in out
 

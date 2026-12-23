@@ -122,6 +122,7 @@ drift where one site resets the stamp while another skips the update.
 | `last_fresh_eyes_review` | `fresh-eyes-review` | `{timestamp, goals_count_at_last_fire}` | `fresh-eyes-cadence-check.sh` → precheck Phase 0.5e |
 | `portfolio_health_signal` | `aspirations-strategic-scan` (S3 phase) | Category concentration + uncovered-priority findings | Consumed by `/fresh-eyes-review` Phase 2.5 + evolution gap analysis |
 | `cooldown_active` | `productivity-stop-gate.sh` `_write_blocked_sleep_until` | Boolean — true while a productivity-cooldown sleep is pending; cleared on every `blocked_sleep_until=null` cleanup path in `core/config/blocked-sleep-recovery-digest.md` | `blocked-sleep-recovery-digest.md` Phase -0.5e light-precheck — suppresses the `proactive_escalation` "still blocked" notification when the wake came from productivity-paced rest rather than B7-backoff (g-251-08). |
+| `last_partner_refresh_turn` | `respond-partner-refresh.sh` (respond Step 4c) | `assistant_turn_count` at the last partner refresh | The same script's cadence check: fires when the counter is 10 or more past it, or below it (reset by `/encode-session`). Evicted after 120 min like any unprotected slot, which reads as 0 and fires once. |
 
 New cadence slots follow the same pattern: plain top-level key via `wm-set.sh`,
 no schema declaration required, skill owns the write path.

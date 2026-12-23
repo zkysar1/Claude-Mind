@@ -51,6 +51,20 @@ _refuse_unapplied() {
     exit 2
 }
 
+# REFUSE a repeated single-value flag (). The four filter flags below
+# each hold ONE value; a second occurrence silently overwrote the first, so
+# `--goal-field id g-1 --goal-field id g-2` answered as if only g-2 was asked.
+# The caller cannot tell which value survived. Refuse with exit 2.
+_refuse_repeated_flag() {
+    {
+        printf '%s: %s was given more than once — refusing.\n' "$(basename "$0")" "$1"
+        printf '  A repeated single-value flag silently kept the LAST value, so the query\n'
+        printf '  answered a different question than the caller asked (g-115-16159).\n'
+        printf '  Accepted flags: %s\n' "$_ACCEPTED_FLAGS"
+    } >&2
+    exit 2
+}
+
 GOAL_STATUS=""
 GOAL_FIELD_NAME=""
 GOAL_FIELD_VALUE=""
@@ -58,18 +72,28 @@ TITLE_CONTAINS=""
 DESC_CONTAINS=""
 FULL=0
 
+# Repetition guards (): each single-value flag may appear at most once.
+_SEEN_GOAL_STATUS=0
+_SEEN_GOAL_FIELD=0
+_SEEN_TITLE_CONTAINS=0
+_SEEN_DESC_CONTAINS=0
+
 # Value-arg pattern: "${2-}" + safe shift; see retrieve.sh for rationale.
 # --goal-field takes TWO values, so it gets a three-tier shift guard (same
 # as --child-path in tree-read.sh).
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --goal-status)
+            [ "$_SEEN_GOAL_STATUS" = 0 ] || _refuse_repeated_flag "--goal-status"
+            _SEEN_GOAL_STATUS=1
             GOAL_STATUS="${2-}"
             argv_strict_refuse_flaglike_value "$(basename "$0")" --goal-status \
                 "$GOAL_STATUS" "$_ACCEPTED_FLAGS"
             [ -n "$GOAL_STATUS" ] || _refuse_unapplied "--goal-status needs a non-empty <status>"
             shift $(( $# >= 2 ? 2 : 1 ));;
         --title-contains)
+            [ "$_SEEN_TITLE_CONTAINS" = 0 ] || _refuse_repeated_flag "--title-contains"
+            _SEEN_TITLE_CONTAINS=1
             TITLE_CONTAINS="${2-}"
             argv_strict_refuse_flaglike_value "$(basename "$0")" --title-contains \
                 "$TITLE_CONTAINS" "$_ACCEPTED_FLAGS"
@@ -81,12 +105,16 @@ while [[ $# -gt 0 ]]; do
             # six-key projection limit (guard-4824) governs what comes BACK, not
             # what can be filtered ON. Same semantics as --title-contains so
             # there is one shape to learn.
+            [ "$_SEEN_DESC_CONTAINS" = 0 ] || _refuse_repeated_flag "--description-contains"
+            _SEEN_DESC_CONTAINS=1
             DESC_CONTAINS="${2-}"
             argv_strict_refuse_flaglike_value "$(basename "$0")" --description-contains \
                 "$DESC_CONTAINS" "$_ACCEPTED_FLAGS"
             [ -n "$DESC_CONTAINS" ] || _refuse_unapplied "--description-contains needs a non-empty <substr>"
             shift $(( $# >= 2 ? 2 : 1 ));;
         --goal-field)
+            [ "$_SEEN_GOAL_FIELD" = 0 ] || _refuse_repeated_flag "--goal-field"
+            _SEEN_GOAL_FIELD=1
             GOAL_FIELD_NAME="${2-}"
             GOAL_FIELD_VALUE="${3-}"
             # BOTH slots, not just the value: `--goal-field --full pending` eats the

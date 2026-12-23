@@ -66,6 +66,7 @@ def test_own_cloud_bare_subprocess_acquire_lock_falls_back_to_local(
         tmp_path, monkeypatch, clean_backend):
     """The reproduction: own-cloud selected + governed root absent -> acquire_lock
     creates a LOCAL lock file instead of raising (previously from_env raised)."""
+    pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
     _force_own_cloud_no_governed_root(monkeypatch)
     lock_path = tmp_path / "working-memory.yaml.lock"
 
@@ -82,12 +83,14 @@ def test_own_cloud_bare_subprocess_acquire_lock_falls_back_to_local(
 def test_lock_backend_helper_returns_local_when_governed_root_absent(
         monkeypatch, clean_backend):
     """_lock_backend() picks LocalBackend under the fresh-box condition."""
+    pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
     _force_own_cloud_no_governed_root(monkeypatch)
     assert isinstance(_fileops._lock_backend(), LocalBackend)
 
 
 def test_fallback_warns_once_per_process(monkeypatch, clean_backend, capsys):
     """The observability note fires exactly once per process, not per lock."""
+    pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
     _force_own_cloud_no_governed_root(monkeypatch)
     _fileops._lock_backend()
     first = capsys.readouterr().err
@@ -102,6 +105,7 @@ def test_env_present_but_from_env_fails_re_raises_not_masked(
     """Negative guard: governed root PRESENT but from_env fails for another
     reason (missing bucket/table) -> the helper RE-RAISES rather than masking a
     real misconfiguration with a local lock."""
+    pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
     monkeypatch.setenv("STORAGE_BACKEND", "own-cloud")
     monkeypatch.setenv("WORLD_PATH", "/tmp/some-world-root")  # governed root present
     # Force from_env to fail on a missing required own-cloud table var.

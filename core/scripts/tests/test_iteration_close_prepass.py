@@ -42,6 +42,7 @@ from _runtime_bash import BASH  # noqa: E402
 from test_goal_close_risk_tier import _NOT_DONE, _decisions, _goal, _run_gate  # noqa: E402
 from test_iteration_close_forward_precondition import _extract  # noqa: E402
 from test_post_status_stamps_are_non_fatal import STATUS_WRITE, _do_verify_body  # noqa: E402
+from test_worker_closure_evidence import _release  # noqa: E402
 
 CORE_SCRIPTS = Path(__file__).resolve().parents[1]
 PROJECT_ROOT = CORE_SCRIPTS.parent.parent
@@ -322,9 +323,15 @@ def _dsg_block() -> str:
 def _wire(tmp_path: Path, *, pre=4, full=0, ceg=0, crg=0, uwg=0, recurring="false",
           narrative="", note_file="", ov_ce="", ov_nm="", ov_unc="", auto_unc="",
           summary="the close's summary", real_uwg_repo: Path | None = None, stored_note="",
-          rwg=None, ov_rw="", producer=None, staged_text="the staged note", agent="", sid="", ov_stale=""):
+          rwg=None, ov_rw="", producer=None, staged_text="the staged note", agent="", sid="", ov_stale="",
+          gates=False):
     scripts, core = tmp_path / "scripts", tmp_path / "core"
     scripts.mkdir(exist_ok=True)
+    if gates:  # the stored-note check imports gates.closure_evidence beside the script ()
+        (scripts / "gates").mkdir(exist_ok=True)
+        for name in ("__init__.py", "closure_evidence.py"):
+            (scripts / "gates" / name).write_text(
+                (CORE_SCRIPTS / "gates" / name).read_text(encoding="utf-8"), encoding="utf-8")
     (core / "logs").mkdir(parents=True, exist_ok=True)
     for g in GATES:
         real = real_uwg_repo is not None and g == "uncommitted-work-gate.py"
@@ -533,6 +540,24 @@ def test_a_readable_narrative_nothing_blocks_still_waits_for_the_suite(tmp_path,
     assert "closure-evidence-gate.py" not in ran and "close-review-gate.py" not in ran, ran
     assert rc == 0 and _names(rows)[-1] == "domain-suite-gate.py", err
     assert "was not used" not in err
+
+
+RELEASE_ONLY = _release("released at a gate")
+
+
+@pytest.mark.parametrize("stored,blocked", [(RELEASE_ONLY, False), (RELEASE_ONLY + "\n\nby hand", True)],
+                         ids=["release-only", "release-and-hand-text"])
+def test_only_a_note_that_is_not_all_release_blocks_blocks_the_narrative(tmp_path, stored, blocked):
+    """: the producer writes the closing summary above release notes, so a note made
+    only of them does not stop the narrative. Anything beside them still does."""
+    narrative = _narrative(tmp_path)
+    rc, rows, err = _wire(tmp_path, rwg=0, narrative=narrative, stored_note=stored, producer="stage",
+                          agent="alpha", sid="sid-1", gates=True, ceg=3)
+    assert ("was not used" in err) is blocked, err
+    assert (PRODUCER in [r["gate"] for r in rows]) is not blocked, rows
+    assert (rc == 1) is blocked, err  # ceg=3 refuses only the note it is asked to read early
+    if not blocked:  # the early staging call states the status the close will write
+        assert _flag(_row(rows, PRODUCER), "--closing-status") == "completed"
 
 
 def test_closure_evidence_gets_the_summary_and_the_note_that_will_land(tmp_path):

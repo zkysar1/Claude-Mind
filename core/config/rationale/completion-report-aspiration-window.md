@@ -100,4 +100,5 @@ are counted, not listed by title, because they carry no date at all (6 on
   window-scoped completion-report gathering) — records the same requirement
 - `core/scripts/aspirations-read.sh`, `mind_api/src/endpoints/aspirations.py` —
   the read semantics cited above
+- `core/scripts/aspiration-window.py` — runs these reads and the placement rule
 - `.claude/skills/agent-completion-report/SKILL.md` Phase 2 step 2 — the consumer

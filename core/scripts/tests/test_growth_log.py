@@ -19,8 +19,8 @@ REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "core" / "scripts"))
 
 from _growth_log import (  # noqa: E402
-    decompose_rows, prune_rows, reparent_row, append_rows,
-    record_batch, record_reparent,
+    decompose_rows, prune_rows, reparent_row, rename_rows, append_rows,
+    record_batch, record_reparent, record_rename,
 )
 
 DAY = "2026-07-29"
@@ -194,6 +194,8 @@ def test_daemon_calls_the_ssot_on_every_structural_path():
     is the live write path; a CLI-only append is a silent no-op in production."""
     assert _call_sites(DAEMON, "_growth_record_batch") >= 2
     assert _call_sites(DAEMON, "_growth_record_reparent") >= 1
+    # rename is daemon-only (no tree.py twin), so this is its only call site
+    assert _call_sites(DAEMON, "_growth_record_rename") >= 1
 
 
 def test_both_paths_import_the_same_module():
@@ -203,7 +205,8 @@ def test_both_paths_import_the_same_module():
         assert "from _growth_log import" in p.read_text(encoding="utf-8")
 
 
-TREE_SKILL = REPO / ".claude" / "skills" / "tree" / "SKILL.md"
+# /tree decompose's body lives in its own mode file since LLM-reduction item 414.
+TREE_DECOMPOSE = REPO / "core" / "config" / "tree-modes" / "decompose.md"
 
 
 def test_producer_batch_shape_still_carries_the_signature():
@@ -218,9 +221,9 @@ def test_producer_batch_shape_still_carries_the_signature():
     stop, silently, with every test above still green — the original bug,
     re-created one level up.
     """
-    src = TREE_SKILL.read_text(encoding="utf-8")
+    src = TREE_DECOMPOSE.read_text(encoding="utf-8")
     i = src.find("# 5-8. Atomically convert parent")
-    assert i != -1, "decompose batch block not found in tree/SKILL.md"
+    assert i != -1, "decompose batch block not found in tree-modes/decompose.md"
     block = src[i:i + 1200]
     assert '"field": "node_type", "value": "interior"' in block, (
         "the decompose batch no longer emits an explicit set-interior op — "
@@ -239,7 +242,7 @@ def test_auto_flip_still_exists_so_the_redundancy_warning_stays_true():
     src = (REPO / "core" / "scripts" / "tree.py").read_text(encoding="utf-8")
     assert 'parent["node_type"] = "interior"' in src, (
         "batch add-child no longer auto-flips leaf->interior; revisit the "
-        "'looks redundant' warning in tree/SKILL.md (g-115-1437 / g-115-3210)")
+        "'looks redundant' warning in tree-modes/decompose.md (g-115-1437 / g-115-3210)")
 
 
 def test_growth_log_call_precedes_serialization_in_both_paths():
@@ -369,3 +372,31 @@ def test_growth_log_call_precedes_serialization_in_both_paths():
             "%s — no _growth_record_* call site found at all; the pin has "
             "lost its subject (guard-1653: a test that asserts nothing "
             "passes)" % path.name)
+
+
+# ------------------------------------------------------------------- RENAME
+
+def test_rename_prunes_the_old_key_and_names_the_new_one():
+    """The PRUNE row is what keeps a stale copy of the old key from coming back at
+    the next merge (coordination_merge._unseen_prunes); the RENAME row is how a
+    reader finds the old name from the new."""
+    prune, rename = rename_rows("old-key", "new-key", DAY)
+    assert (prune["op"], prune["node"]) == ("PRUNE", "old-key")
+    assert (rename["op"], rename["node"]) == ("RENAME", "new-key")
+    assert "new-key" in prune["reason"] and "old-key" in rename["reason"]
+    assert prune["date"] == rename["date"] == DAY
+    # the same five keys as every other row, so old and new rows read in one list
+    assert all(set(r) == {"op", "node", "children", "date", "reason"}
+               for r in (prune, rename))
+
+
+def test_rename_requires_both_keys():
+    assert rename_rows("old", "", DAY) == []
+    assert rename_rows("", "new", DAY) == []
+
+
+def test_record_rename_appends_both_rows_and_fails_open():
+    tree = {}
+    assert record_rename(tree, "a", "b", DAY) == 2
+    assert [r["op"] for r in tree["tree_growth_log"]] == ["PRUNE", "RENAME"]
+    assert record_rename(None, "a", "b", DAY) == 0

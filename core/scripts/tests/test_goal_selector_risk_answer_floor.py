@@ -413,7 +413,7 @@ def test_cmd_select_runs_the_floor_first_of_the_floors_and_before_the_sort():
 
 def test_cmd_select_hands_the_held_answer_to_two_hoists_and_not_to_the_reducer_floor():
     src = inspect.getsource(gs.cmd_select)
-    held_read = 'bool(scored) and bool(scored[0].get("risk_answer_floor_held"))'
+    held_read = 'any(s.get("risk_answer_floor_held") for s in scored)'
     # read ONCE, after the drain lane (which may take index 0) and before the first policy hoist
     assert src.index("apply_drain_lane(") < src.index(held_read) < src.index("apply_strategic_focus_floor(")
     assert src.count(held_read) == 1
@@ -583,3 +583,88 @@ def test_a_row_that_is_no_record_costs_the_floor_nothing(monkeypatch, capsys):
     asps = [{"id": "asp-1", "goals": [None, "junk", {"id": "g-x"}, {"id": "g-y"}]}]
     assert gs._risk_answer_goal_ids(asps) == {"g-x": ["rl-x"]}
     assert capsys.readouterr().err == ""
+
+
+# --- Part A: the held check reads only the top row () ----------------
+
+# Queue with: a lane goal (asp-368), the answer (g-ans), and a turn goal (g-turn).
+# The turn goal gets lifted by apply_open_turn_floor, the answer by the risk-answer floor.
+# After the sort: turn > answer > lane. But _ra_held reads scored[0] (the turn goal),
+# so it's False, and the strategic-focus floor hoists the lane goal over the answer.
+
+LANES_PART_A = {"asp-368"}
+
+QUEUE_PART_A = [("g-lane", "asp-368", 6.0, "MEDIUM"),
+                ("g-ans", "asp-115", 4.0, "HIGH"),
+                ("g-turn", "asp-115", 2.0, "MEDIUM")]
+
+
+def _select_part_a(monkeypatch, tmp_path, capsys, specs, *, open_turn_ids=None):
+    """Drive the REAL cmd_select with an open turn (Part A harness)."""
+    monkeypatch.setattr(gs, "load_strategic_focus",
+                        lambda: {"aspirations": set(LANES_PART_A), "weight": 1.0})
+    by_asp = {}
+    for gid, asp, _score, prio in specs:
+        g = {"id": gid, "title": f"goal {gid}", "status": "pending",
+             "participants": ["agent"], "category": "test", "priority": prio}
+        if gid == "g-ans":
+            g["origin_signal"] = ORIGIN
+        by_asp.setdefault(asp, []).append(g)
+    scores = {gid: score for gid, _asp, score, _prio in specs}
+    real_score = gs.score_goal
+
+    def _rj(path):
+        if path == gs.WORLD_ASP_PATH:
+            return [{"id": a, "status": "active", "goals": gl} for a, gl in by_asp.items()]
+        return []
+
+    def _score(c, wm, resolved, sc, **kw):
+        row = real_score(c, wm, resolved, sc, **kw)
+        row["score"] = scores[c["goal"]["id"]]
+        return row
+
+    agent_dir = tmp_path / "agent"
+    agent_dir.mkdir()
+    (agent_dir / "local-paths.conf").write_text("placeholder\n")
+    monkeypatch.setattr(gs, "AGENT_DIR", agent_dir)
+    monkeypatch.setattr(gs, "read_jsonl", _rj)
+    monkeypatch.setattr(gs, "read_wm", lambda: {"slots": {}})
+    monkeypatch.setattr(gs, "load_recent_class_completions", lambda window_size=20: [])
+    monkeypatch.setattr(gs, "load_exploration_params", lambda: (0.0, 0.0))
+    monkeypatch.setattr(gs, "score_goal", _score)
+    monkeypatch.setattr(gs, "_record_strategy_application", lambda *a, **k: None)
+    monkeypatch.setattr(gs, "_get_runner_capabilities", lambda: {"git-push"})
+    monkeypatch.setattr(gs, "_load_team_state_cached", lambda: {})
+    monkeypatch.setattr(gs, "_append_policy_diary", lambda entry, agent_dir: None)
+    monkeypatch.setattr(gs, "emit_directive_honor_banner", lambda *a, **k: [])
+    monkeypatch.setattr(gs, "_ACTIVE_DIRECTIVES", [])
+    if open_turn_ids:
+        monkeypatch.setattr(gs, "_open_turn_goal_ids", lambda now=None: open_turn_ids)
+    gs.cmd_select(argparse.Namespace())
+    out = capsys.readouterr()
+    return json.loads(out.out), out.err, agent_dir
+
+
+def test_open_turn_does_not_mask_a_held_answer_from_the_strategic_focus_floor(
+        monkeypatch, tmp_path, capsys):
+    """Part A (): an open merge TURN lifts its goal above the pool. The risk-answer
+    floor lifts the answer above the pool too. After the sort the turn goal is at index 0 and
+    the answer is at index 1. The written rule (risk-lines.md L78) says only a deadline or
+    open turn stands above an answer. The strategic-focus floor should yield to the held
+    answer even though the answer is not at index 0.
+
+    If _ra_held reads only scored[0], it sees the turn goal, _ra_held is False, and the
+    strategic-focus floor hoists lane work over the answer -- a defect.
+    """
+    _world((OVER, OVER))
+    emitted, err, agent_dir = _select_part_a(
+        monkeypatch, tmp_path, capsys, QUEUE_PART_A,
+        open_turn_ids={"g-turn"})
+
+    gids = [g["goal_id"] for g in emitted]
+    # The turn goal should be first (open turn floor lifts it)
+    assert gids[0] == "g-turn", f"turn should be top, got {gids}"
+    # The answer should be second (risk-answer floor lifted it above the lane)
+    # The lane should be third (strategic-focus floor should NOT hoist it over the answer)
+    assert gids.index("g-ans") < gids.index("g-lane"), \
+        f"answer should be above lane, got {gids}"

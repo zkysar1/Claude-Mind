@@ -71,6 +71,14 @@ def test_junk_degrades_to_none_and_never_raises(wa, bad):
     assert wa.recurring_ratio_of(bad, ACTIVE) is None
 
 
+def test_the_whole_rankings_counts_outrank_a_list_of_its_first_rows(wa):
+    first_rows = json.dumps([{"goal_id": "x", "recurring": True}] * 15)
+    assert wa.recurring_ratio_of(first_rows, ACTIVE) == 1.0, "control: counted from the list"
+    assert wa.recurring_ratio_of(first_rows, ACTIVE, (30, 300)) == 0.1
+    assert wa.recurring_ratio_of(None, ACTIVE, (30, 300)) == 0.1
+    assert wa.recurring_ratio_of(None, ACTIVE, (0, 0)) is None, "an empty ranking has no ratio"
+
+
 def test_the_reducers_shape_no_longer_tracebacks_end_to_end(wa, capsys):
     """The AttributeError was the whole incident: `'str' object has no attribute 'get'`
     out of a generator the except clause could not catch."""

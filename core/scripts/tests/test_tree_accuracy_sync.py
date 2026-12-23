@@ -97,8 +97,10 @@ def test_the_accuracy_lands_on_the_registered_node_and_on_no_other(world, run, l
     code, out, _ = run()
     after = world.nodes()
     assert (code, out["nodes_updated"], out["batch_applied"]) == (0, 1, True)
-    assert (after[target]["accuracy"], after[target]["sample_size"], after[target]["confidence"]) == (0.75, 4, 0.667)
-    assert after[target]["calibration_updated_at"] and after[target]["progression_updated_at"]
+    assert (after[target]["accuracy"], after[target]["sample_size"]) == (0.75, 4)
+    assert after[target]["confidence"] == 0.5  # below floor 5: sync writes no confidence ()
+    assert after[target]["calibration_updated_at"]  # accuracy changed → calibration stamped
+    assert "progression_updated_at" not in after[target]  # no confidence change → no progression stamp
     untouched = set(before) - {target, "root"}
     assert {key: after[key] for key in untouched} == {key: before[key] for key in untouched}
 
@@ -125,21 +127,25 @@ def test_a_category_without_a_node_writes_nothing_and_says_why(world, run, rows,
 
 
 def test_categories_that_share_a_node_are_counted_together(world, run):
+    # n=5 = floor, so confidence IS written ().
     world.resolved(framework_loop=(1, 1), Framework_Loop=(1, 2), main_loop=(0, 1), self_check=(1, 1))
     world.register(category(1, "framework-loop", tree_node="loop-hygiene", aliases=["main-loop"]),
                    category(2, "self-check", tree_node="loop-hygiene"))
     _, out, _ = run()
     node = world.nodes()["loop-hygiene"]
     assert (node["accuracy"], node["sample_size"]) == (0.6, 5)
+    assert node["confidence"] is not None  # at floor, confidence written
     assert sorted(out["updates"][0]["categories"]) == ["Framework-Loop", "framework-loop", "main-loop", "self-check"]
 
 
-def test_confidence_waits_for_three_hypotheses(world, run):
+def test_confidence_waits_for_the_evidence_floor(world, run):
+    # : the floor is 5. Below it, accuracy and sample_size are written
+    # but confidence is not — the level claims nothing measured yet.
     world.resolved(framework_loop=(2, 2))
     world.register(category(1, "framework-loop", tree_node="loop-hygiene"))
     run()
     node = world.nodes()["loop-hygiene"]
-    assert (node["accuracy"], node["sample_size"], node["confidence"]) == (1.0, 2, 0.5)
+    assert (node["accuracy"], node["sample_size"], node.get("confidence")) == (1.0, 2, 0.5)
 
 
 # --- writing --------------------------------------------------------------------
@@ -236,3 +242,44 @@ def test_an_empty_plan_changes_nothing(world):
     tree = _tree()
     tas.apply_plan([], tree)
     assert tree == _tree()
+
+
+# --- pooling below the evidence floor () ---------------------------------
+
+def test_a_below_floor_category_pools_into_its_at_floor_parent(world, run):
+    # parent category has n=6 (at floor), child has n=2 (below floor).
+    # The child's counts fold into the parent's node; summary says so.
+    world.resolved(memory=(4, 6), memory_consolidation=(1, 2))
+    world.register(category(1, "memory", tree_node="memory"),
+                   category(2, "memory-consolidation", tree_node="memory-consolidation", parent="memory"))
+    _, out, _ = run()
+    # The child's own node gets no write (it was below floor and pooled away).
+    nodes = world.nodes()
+    assert nodes["memory"]["sample_size"] == 8  # 6 + 2 pooled
+    assert out["below_floor"] == 1
+    assert any(p["from_category"] == "memory-consolidation" for p in out["pooled"])
+
+
+def test_a_below_floor_category_with_no_parent_gets_no_pooling(world, run):
+    # The category resolves to a node but has no registry parent, so nothing pools.
+    world.resolved(outage_log=(1, 1))
+    world.register(category(1, "outage-log", tree_node="loop-hygiene"))
+    _, out, _ = run()
+    assert out["below_floor"] == 1
+    assert out["pooled"] == []
+    # The node still gets accuracy/sample_size written (it resolved), just no confidence.
+    node = world.nodes()["loop-hygiene"]
+    assert node["sample_size"] == 1
+    assert "confidence" not in node or node["confidence"] == 0.5  # unchanged default
+
+
+def test_pooling_stops_at_a_parent_that_is_also_below_floor(world, run):
+    # grandparent n=1 (below floor), parent n=2 (below floor), leaf n=1 (below floor).
+    # No node is at floor, so nothing pools.
+    world.resolved(a=(0, 1), b=(1, 2), c=(0, 1))
+    world.register(category(1, "a", tree_node="memory"),
+                   category(2, "b", tree_node="loop-hygiene", parent="a"),
+                   category(3, "c", tree_node="sol", parent="b"))
+    _, out, _ = run()
+    assert out["below_floor"] == 3
+    assert out["pooled"] == []

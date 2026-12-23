@@ -62,7 +62,9 @@ LEVEL_CASES = [
     ({"capability_level": "REFERENCE", "confidence": 0.4}, "declared"),
     ({"capability_level": "CALIBRATE", "confidence": 0.55, "accuracy": 0.5, "sample_size": 2}, "declared"),
     ({"capability_level": "CALIBRATE", "confidence": 0.55, "accuracy": 0.5, "sample_size": "many"}, "declared"),
-    ({"capability_level": "CALIBRATE", "confidence": 0.55, "accuracy": 0.5, "sample_size": 3}, "measured"),
+    ({"capability_level": "CALIBRATE", "confidence": 0.55, "accuracy": 0.5, "sample_size": 3}, "declared"),
+    ({"capability_level": "CALIBRATE", "confidence": 0.55, "accuracy": 0.5, "sample_size": 4}, "declared"),
+    ({"capability_level": "CALIBRATE", "confidence": 0.55, "accuracy": 0.5, "sample_size": 5}, "measured"),
     ({"capability_level": "EXPLOIT", "confidence": 0.82, "accuracy": 0.82, "sample_size": 40}, "measured"),
     ({"capability_level": "EXPLOIT", "confidence": 0.82, "sample_size": 40}, "unknown"),
     ({"capability_level": "EXPLOIT", "confidence": 0.82}, "unknown"),
@@ -132,12 +134,66 @@ def test_retrieval_neither_prints_nor_scores_an_unknown_confidence_as_zero():
 
 
 def test_the_places_that_print_a_node_carry_the_label():
+    # : each site now passes the registry answer (fed=) beside the
+    # node and its key, so a node no category feeds any more reads unattributed.
     for rel, needle in (
-        ("core/scripts/retrieve.py", '"level_basis": level_basis(node),'),
-        ("core/scripts/tree.py", 'out["level_basis"] = level_basis(node)'),
-        ("mind_api/src/world/tree_read.py", 'out["level_basis"] = level_basis(node)'),
+        ("core/scripts/retrieve.py", '"level_basis": level_basis(node, key=key, fed=fed),'),
+        ("core/scripts/tree.py", 'out["level_basis"] = level_basis(node, key=args.node,'),
+        ("mind_api/src/world/tree_read.py", 'out["level_basis"] = level_basis(node, key=key,'),
     ):
         assert (REPO_ROOT / rel).read_text(encoding="utf-8").count(needle) == 1, rel
+
+
+def test_a_node_no_registry_category_feeds_reads_unattributed():
+    # : the read-time label. The stored evidence is the measured
+    # evidence; the registry answers whether any category still feeds it.
+    node = {"capability_level": "EXPLOIT", "confidence": 0.8,
+            "accuracy": 0.8, "sample_size": 9}
+    # No registry answer at all (fed=None): the pre- surface, unchanged.
+    assert tm.level_basis(node) == "measured"
+    # Fed: the node is among the nodes a category resolves to.
+    assert tm.level_basis(node, key="n", fed={"n"}) == "measured"
+    # Fed: the node is NOT among them — the same figures, no feed.
+    assert tm.level_basis(node, key="n", fed=set()) == "unattributed"
+    assert tm.level_basis(node, key="n", fed={"other"}) == "unattributed"
+    # Only the measured reading changes: an unmeasured node keeps its label.
+    unmeasured = {"capability_level": "CALIBRATE", "confidence": 0.55}
+    assert tm.level_basis(unmeasured, key="n", fed=set()) == "declared"
+    # The stored node is untouched: the label is computed, never written back.
+    assert node == {"capability_level": "EXPLOIT", "confidence": 0.8,
+                    "accuracy": 0.8, "sample_size": 9}
+
+
+def test_a_keyless_node_with_a_feed_reads_measured_without_a_registry_answer():
+    # A listing that carries no key cannot ask the registry, so it must not
+    # be relabelled unattributed by a fed= it cannot answer against.
+    node = {"capability_level": "EXPLOIT", "confidence": 0.8,
+            "accuracy": 0.8, "sample_size": 9}
+    assert tm.level_basis(node, fed=set()) == "measured"
+
+
+def test_registry_fed_nodes_reads_the_registry_and_the_tree(tmp_path):
+    # registry_fed_nodes: the set is exactly the nodes a registry category's
+    # accuracy_node (else tree_node) names and that exist in the tree index.
+    import yaml as _y
+    from _category_registry import registry_path
+    world = tmp_path / "world"
+    (world / "config").mkdir(parents=True)
+    (world / "knowledge" / "tree").mkdir(parents=True)
+    rows = [
+        {"id": "cat-00000001", "label": "alpha", "definition": "a",
+         "tree_node": "fed-by-tree"},
+        {"id": "cat-00000002", "label": "beta", "definition": "b",
+         "tree_node": "unlinked", "accuracy_node": "fed-by-accuracy"},
+        {"id": "cat-00000003", "label": "gamma", "definition": "c",
+         "tree_node": "missing-in-tree", "accuracy_node": "missing-in-tree"},
+    ]
+    registry_path(world).write_bytes(_y.safe_dump(
+        {"schema_version": 1, "categories": rows}).encode())
+    keys = {"fed-by-tree", "fed-by-accuracy", "counted"}
+    assert tm.registry_fed_nodes(world, keys=keys) == {"fed-by-tree", "fed-by-accuracy"}
+    # A registry that cannot be read is not a reason to relabel the tree.
+    assert tm.registry_fed_nodes(tmp_path / "no-such-world", keys=keys) is None
 
 
 def test_tree_read_node_prints_the_label_and_stores_nothing(monkeypatch, tmp_path, capsys):
@@ -149,6 +205,9 @@ def test_tree_read_node_prints_the_label_and_stores_nothing(monkeypatch, tmp_pat
     cli = importlib.util.module_from_spec(spec)
     monkeypatch.setitem(sys.modules, spec.name, cli)
     spec.loader.exec_module(cli)
+    # Force the module's WORLD_DIR to the test world (env vars alone don't
+    # re-resolve _paths.py, which is already cached in sys.modules).
+    monkeypatch.setattr(cli, "WORLD_DIR", tmp_path)
     stored = {"nodes": {
         "copied": {"file": "world/knowledge/tree/a/copied.md", "capability_level": "EXPLOIT"},
         "seeded": {"file": "world/knowledge/tree/a/seeded.md", "capability_level": "CALIBRATE",

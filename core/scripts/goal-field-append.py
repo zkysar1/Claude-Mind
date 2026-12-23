@@ -121,6 +121,8 @@ import json
 import os
 import subprocess
 import sys
+import urllib.parse
+import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -217,10 +219,11 @@ def _parse_json_tail(raw: str):
     return json.loads(raw[min(starts):])
 
 
-def read_goal(goal_id: str, source: str) -> dict:
+def read_goal(goal_id: str, source: str, named: bool = True) -> dict:
     """Return the goal's FULL stored record, or exit loudly.
 
     Never returns a projected record — that is the whole point (guard-1251).
+    `named`: the caller chose `source`; False when it is only the default queue.
     """
     res = _run(bash_cmd(
         SCRIPTS / "aspirations-query.sh",
@@ -242,6 +245,11 @@ def read_goal(goal_id: str, source: str) -> dict:
         # the same one here or this read and the write address different records. Two live
         # copies, or no live copy, stay ambiguous and fall through to the refusal.
         live = [r for r in rows if isinstance(r, dict) and r.get("status") != "superseded"]
+        if named and len(live) > 1:
+            # One id can name a different goal in each queue (guard-5887): take the queue the
+            # caller named, which is where the write goes (). Without a named queue the
+            # refusal stands, so a forgotten --source cannot write to the other goal.
+            live = [r for r in live if r.get("source") == source]
         if len(live) == 1:
             rows = live
     if len(rows) != 1:
@@ -513,6 +521,133 @@ def _sink_path(goal_id: str, field: str):
     return d / f"{goal_id}.{field}.md"
 
 
+def _push_sink_to_store(sink: Path) -> bool:
+    """Push the archive sink to the store and verify its store head ().
+
+    ORDER IS ARCHIVE-BEFORE-DELETE, and on an own-cloud store the archive is not
+    durable until the STORE holds it. rotate_oversize writes the sink with a
+    plain local append and verifies it by a LOCAL read, so between the cut and
+    the next sync the rotated blocks exist only in the writing box's local
+    mirror: the store's record no longer holds them and the store's copy of the
+    sink does not hold them yet. Measured on five boxes 2026-11-13..29 (relay
+    g-374-1654; progress_note markers bravo-datum-sync-closed-20261118,
+    sink-local-alpha-20261123, spark-relay-it984-g370120877,
+    sink-existing-bravo-20261129): a store read of a freshly rotated sink gave
+    rc=3 LOCAL-AHEAD (existing sink) or `exists: false` rc=1 (new sink), with
+    the gap open at least 49 s and up to 8 min 17 s until an unidentified sync
+    route closed it — and a box that stops inside that window takes the cut
+    blocks with it.
+
+    Fail-open: every unanswerable case returns False and the caller returns the
+    field unchanged (the function's existing bail contract). True means the
+    store copy of the sink was verified to agree with the local bytes AFTER the
+    push, so the cut may proceed.
+
+    Push: the daemon's per-file admin route, the same one owncloud-push-on-write
+    uses — the daemon already carries the registry-derived backend context, and
+    never auto-spawning a daemon from here applies too. `ok` is NOT "landed"
+    (guard-5663): only a landing counter > 0 counts, and only for the verdicts
+    owncloud-push-on-write classifies as landed (pushed / in_sync /
+    local_wins_resolved / *_merged).
+
+    Verify: backend-cat.sh head --exit-on-drift, whose exit code IS the
+    store-vs-local verdict (rc 0 agree). rc 4 (indeterminate) and any other
+    non-zero verdict refuse the cut.
+
+    NOT OWN-CLOUD: a local backend needs no push, because the local write IS the
+    store's copy, so the helper answers True before it reads a port file or calls
+    the daemon. The backend is decided the way get_backend() will (owncloud_sync,
+    g-115-12907; rb-8262): an explicit STORAGE_BACKEND (the guard-955 pin, any
+    override) is used as given, and an unset one is resolved by
+    _bootstrap_env_defaults. When the bootstrap cannot run the backend is
+    unknown, so the helper pushes and verifies. The first version read the
+    backend from the daemon's reply instead, and that failed both ways: a
+    local-backend daemon answers 'non-own-cloud backend ...', which it read as a
+    refusal, and with no daemon at all (a clone, CI) every rotation was refused.
+
+    PATH: the route resolves a relative path against PROJECT_ROOT, so a virtual
+    'world/...' path answers not_governed and verifies nothing (guard-5478,
+    rb-6978). The first version sent that form and read not_governed as success,
+    so on own-cloud the cut went ahead with no push. The helper now sends the
+    absolute path, as owncloud-push-on-write.sh does, reads a 'non-own-cloud
+    backend' reply as delivered (that daemon's files are the store, the reading
+    carrier_push_retry.publish_via_daemon uses), and refuses the cut on
+    not_governed, machine_local or any other skip reason.
+    """
+    kind = os.environ.get("STORAGE_BACKEND", "").strip().lower()
+    if not kind:
+        try:
+            from storage_backend import _bootstrap_env_defaults
+            _bootstrap_env_defaults()
+            kind = os.environ.get("STORAGE_BACKEND", "local").strip().lower()
+        except Exception:  # noqa: BLE001 - backend unknown: push and verify below
+            kind = "unknown"
+    if kind in ("local", "local-files"):
+        return True
+
+    port_file = os.environ.get("OWNCLOUD_PUSH_HOOK_PORT_FILE",
+                               str(PROJECT_ROOT / "mind_api" / "state" / "daemon.port"))
+    port = ""
+    try:
+        port = Path(port_file).read_text().strip()
+    except OSError:
+        return False  # no daemon port file: cannot push or verify -> refuse the cut
+    if not port:
+        return False
+
+    enc = urllib.parse.quote(str(Path(sink).resolve()), safe="")
+
+    token = os.environ.get("MIND_API_TOKEN", "").strip()
+    if not token:
+        # The same chain owncloud-push-on-write.sh uses: env first, then the
+        # .env.local the daemon's launcher sources. A token-UNSET daemon skips
+        # its auth gate, so an empty-Bearer header would 401 for nothing.
+        try:
+            env_local = PROJECT_ROOT / ".env.local"
+            for line in env_local.read_text(encoding="utf-8", errors="replace").splitlines():
+                s = line.strip()
+                if s.startswith("MIND_API_TOKEN="):
+                    token = s.split("=", 1)[1].strip().strip("'\"")
+        except OSError:
+            token = ""
+    url = f"http://127.0.0.1:{port}/v1/admin/owncloud-sync-file?path={enc}"
+    try:
+        if token:
+            req = urllib.request.Request(url, method="POST",
+                                         headers={"Authorization": f"Bearer {token}"})
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                body = resp.read().decode("utf-8", "replace")
+        else:
+            req = urllib.request.Request(url, method="POST")
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                body = resp.read().decode("utf-8", "replace")
+    except Exception:
+        # No daemon answered, the route refused, or the transport failed: the
+        # sink is not confirmed in the store.
+        return False
+    try:
+        d = json.loads(body)
+    except ValueError:
+        return False
+    if not isinstance(d, dict) or d.get("ok") is not True:
+        return False
+    reason = d.get("reason")
+    if str(reason or "").startswith("non-own-cloud backend"):
+        return True  # that daemon's local files ARE the store
+    if reason is not None:
+        return False  # not_governed, machine_local or any other skip: no push (guard-5663)
+    landing = sum(int(d.get(k) or 0) for k in
+                  ("pushed", "in_sync", "local_wins_resolved",
+                   "conflicts_merged", "diverged_merged", "both_diverged_merged"))
+    if landing <= 0:
+        return False  # ok, but nothing landed
+
+    # Verify the store head: rc 0 means store, local and baseline agree.
+    head = _run(bash_cmd(
+        SCRIPTS / "backend-cat.sh", "head", str(sink), "--exit-on-drift"))
+    return head.returncode == 0
+
+
 def rotate_oversize(goal_id: str, field: str, source: str, pre: str) -> str:
     """Bound `pre` by moving the OLDEST blocks to an archive sink.
 
@@ -607,6 +742,18 @@ def rotate_oversize(goal_id: str, field: str, source: str, pre: str) -> str:
         back = sink.read_text(encoding="utf-8")
         if (not already and sink.stat().st_size <= before) or cut[-1][:200] not in back:
             return pre  # archive unverified -> cut nothing
+        # PUSH THE SINK TO THE STORE BEFORE THE CUT (): archive-before-
+        # delete is not complete until the STORE holds the archive. On own-cloud a
+        # local append is only half a write: measured 2026-11-13..29 on five boxes
+        # the cut landed while the store's copy of the sink was still behind (rc 3
+        # LOCAL-AHEAD) or absent (`exists: false`), gap open 49 s to 8 min 17 s
+        # (evidence and marker names in _push_sink_to_store's docstring).
+        if not _push_sink_to_store(sink):
+            print(f"NOTE: note-history rotation of {goal_id}.{field} did NOT cut: the "
+                  f"archive sink {sink.name} could not be pushed to the store, or its "
+                  "store head could not be verified, so the record keeps its blocks "
+                  "(archive-before-delete on own-cloud; g-115-15006).", file=sys.stderr)
+            return pre  # push or store head unverified -> cut nothing
         # PROVENANCE IN THE SAME EDIT AS THE CUT (guard-6105): a reader of the
         # reduced field must be able to find what was removed without knowing
         # this code exists. For a description the cut is the oldest NON-PINNED
@@ -772,12 +919,20 @@ def verify_post(pre: str, post, sentinel: str) -> "list[str]":
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="goal-field-append.py", add_help=True)
-    ap.add_argument("--source", default="world", choices=("world", "agent"))
+    ap.add_argument("--source", choices=("world", "agent"),
+                    help="the goal's queue (default world); name it when the id is in both queues")
     ap.add_argument("goal_id")
     ap.add_argument("field")
     ap.add_argument("marker", help="idempotency token; a re-run with the same marker is a no-op")
     ap.add_argument("text", help="the text to append")
+    ap.add_argument("--skip-if-present", action="append", default=[], metavar="TOKEN",
+                    help="append nothing when EVERY such token is already in the field "
+                         "(a reproduction, not news); repeatable")
     args = ap.parse_args(argv)
+    named = args.source is not None
+    args.source = args.source or "world"
+    if any(not t.strip() for t in args.skip_if_present):
+        _die(RC_USAGE, "refusing an empty --skip-if-present token: it is in every field")
 
     refusal = wrapped_marker_refusal(args.marker)
     if refusal:
@@ -841,7 +996,7 @@ def main(argv=None) -> int:
         if text.rstrip().rsplit("\n", 1)[-1].strip() != signed:
             text = f"{text}\n{signed}"
 
-    row = read_goal(args.goal_id, args.source)
+    row = read_goal(args.goal_id, args.source, named)
     pre = row.get(args.field)
 
     if pre is None:
@@ -857,6 +1012,16 @@ def main(argv=None) -> int:
         out = {"ok": True, "changed": False, "reason": "idempotent: marker already present",
                "goal_id": args.goal_id, "field": args.field, "marker": args.marker,
                "pre_len": len(pre)}
+        print(json.dumps(out, indent=2))
+        return RC_OK
+
+    # A REPRODUCTION IS NOT NEWS (strategic-scan S2a attach, s2a-attach-stop-condition.md):
+    # when every token the caller would add is already in the note, nothing is appended.
+    if args.skip_if_present and all(t in pre for t in args.skip_if_present):
+        out = {"ok": True, "changed": False,
+               "reason": "reproduction: every --skip-if-present token is already in the field",
+               "goal_id": args.goal_id, "field": args.field, "marker": args.marker,
+               "tokens": args.skip_if_present, "pre_len": len(pre)}
         print(json.dumps(out, indent=2))
         return RC_OK
 

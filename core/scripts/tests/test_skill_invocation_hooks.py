@@ -54,6 +54,7 @@ _TREE_FILES = (
     "session-binding-read.sh",
     "_python_launcher.sh",  # session-binding-read.sh sources it ()
     "_hook_stdin.sh",  # user-prompt-skill-record.sh sources it ()
+    "skill_ledger_carrier.py",  # : the carrier the two hooks import
     "context-reads.py",
     GATE_HOOK,
     RECORD_HOOK,
@@ -262,3 +263,83 @@ def test_hook_banner_is_intact(script):
     assert any("IRREDUCIBLY LOCAL" in ln for ln in head), (
         f"{script} lost its IRREDUCIBLY LOCAL banner"
     )
+
+
+# ------------------------------------------------- : the carrier route
+
+
+def _shard_lines(root):
+    """Every row in this tree's skill-ledger carrier, in shard order."""
+    base = root / "world" / "skill-ledgers" / AGENT
+    if not base.is_dir():
+        return []
+    out = []
+    for sid_dir in sorted(base.iterdir()):
+        if not sid_dir.is_dir():
+            continue
+        for p in sorted(sid_dir.glob("*.jsonl")):
+            out.extend(ln for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip())
+    return out
+
+
+def test_user_prompt_hook_carries_the_row_to_its_shard(hook_tree, monkeypatch):
+    """A non-worker session's slash-command fire must ride the carrier ():
+    the row lands in the agent-wide ledger AND, byte-identical, in the writer's
+    carrier shard under world/skill-ledgers/<agent>/<sid>/<box>.jsonl.
+
+    MACHINE_ID is pinned so the shard name is deterministic; the hook itself runs
+    in the production environment shape (MIND_AGENT/AGENT_DIR scrubbed)."""
+    monkeypatch.setenv("MACHINE_ID", "box-test")
+    res = _run(hook_tree, RECORD_HOOK, _slash("research-topic"))
+    assert res.returncode == 0, res.stderr
+
+    # Control: the agent-wide ledger got the row (the pre-existing route).
+    rows = _ledger(hook_tree)
+    assert len(rows) == 1 and rows[0]["skill"] == "research-topic", rows
+
+    # The carrier shard got the SAME verbatim row.
+    shard = _shard_lines(hook_tree)
+    assert len(shard) == 1, f"expected one carrier row, got {shard}"
+    assert json.loads(shard[0]) == rows[0], "shard row must be the verbatim ledger row"
+    box = "box-test"
+    assert (hook_tree / "world" / "skill-ledgers" / AGENT / SID / f"{box}.jsonl").is_file()
+
+
+def test_gate_hook_carries_the_row_to_its_shard(hook_tree, monkeypatch):
+    """The model-invocation path rides the carrier too: context-reads-skill-gate.sh
+    records the first-load row to its shard as well as the agent-wide ledger."""
+    monkeypatch.setenv("MACHINE_ID", "box-test")
+    res = _run(hook_tree, GATE_HOOK, _skill_call(STUB_SKILL))
+    assert res.returncode == 0, res.stderr
+
+    rows = _ledger(hook_tree)
+    assert len(rows) == 1 and rows[0]["skill"] == STUB_SKILL, rows
+    shard = _shard_lines(hook_tree)
+    assert len(shard) == 1 and json.loads(shard[0]) == rows[0], shard
+
+
+def test_user_prompt_hook_worker_rail_unchanged_with_carrier(hook_tree, monkeypatch):
+    """: a WORKER Body's fire is skipped entirely — no agent-wide row and
+    no carrier row. The rail must NOT have moved to the carrier; the carrier serves
+    the rail-PASSING sessions on other machines, which is the point of g-399-01."""
+    monkeypatch.setenv("MACHINE_ID", "box-test")
+    # A per-session body-WM file exists ONLY for a non-reducer Body (the rail's
+    # own predicate, mirrored here). Its presence makes the hook exit 0 early.
+    wm = hook_tree / "agents" / AGENT / "sessions" / SID / "working-memory.yaml"
+    wm.write_text("{}\n", encoding="utf-8")
+
+    res = _run(hook_tree, RECORD_HOOK, _slash("research-topic"))
+    assert res.returncode == 0, res.stderr
+    assert _ledger(hook_tree) == [], "a worker Body must not write the agent-wide ledger"
+    assert _shard_lines(hook_tree) == [], "a worker Body must not write the carrier either"
+
+
+@pytest.mark.parametrize("script", [GATE_HOOK, RECORD_HOOK])
+def test_hook_carrier_route_is_present(script):
+    """Regression pin: both hook scripts carry the  route — a local-append
+    call into skill_ledger_carrier.record_local, inside their fail-open blocks.
+    Textual, per the sibling pins above; the behavioural pins are the three tests
+    above this one."""
+    src = (SCRIPTS / script).read_text(encoding="utf-8")
+    assert "skill_ledger_carrier" in src, f"{script} lost the carrier route"
+    assert "record_local" in src, f"{script} lost the record_local call"

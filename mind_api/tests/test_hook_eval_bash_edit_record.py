@@ -431,9 +431,9 @@ def test_the_key_is_empty_when_the_command_cannot_be_hashed(world, spy):
 def test_the_cli_and_the_endpoint_call_one_function():
     cli = (CORE_SCRIPTS / "bash-edit-record.py").read_text(encoding="utf-8")
     handler = Path(he.__file__).read_text(encoding="utf-8")
-    assert "engine.record(" in cli and "os.walk" not in cli, "the body must hand the work to the engine"
+    assert "engine.record(" in cli and "os.walk" not in cli and "scandir" not in cli, "the body must hand the work to the engine"
     assert "_bash_edit_record.record(" in handler
-    assert "os.walk" not in handler, "the handler must not carry a walk of its own"
+    assert "os.walk" not in handler and "scandir" not in handler, "the handler must not carry a walk of its own"
 
 
 # --- the reply does not wait for the scan () ----------------------------------------------------------

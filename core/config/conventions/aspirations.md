@@ -140,14 +140,17 @@ Two script families — world (default) and agent — operate on separate queues
 |--------|---------|-------|
 | `load-aspirations-compact.sh` | Prints the path of the cached BOUNDED summary (`aspirations-compact-summary.json`): every aspiration shell plus a tiered, goal-capped slice that omits most pending-MEDIUM/LOW goals (2026-10-31: 3041 of 3523 eligible goals omitted), and prints nothing when the file is already in context ("dedup-aware" means that, not goal dedup). **Orientation only.** It is never a goal-dedup or existence corpus: ask `aspirations-query.sh --title-contains` and `--description-contains` with no `--goal-status` (candidate and completed owners count, guard-4938@ayoai-mind). For a count or ratio read the FULL `aspirations-compact.json` (guard-3694@ayoai-mind). g-115-6720 | — |
 | `open-user-goals.sh [--json]` | Count and list of OPEN (pending/in-progress/blocked/candidate) goals whose `participants` contain `user`, read from the LIVE store — the user-goal recap's source; the compact summary above is BOUNDED and hides most of them (g-115-13848) | — |
+| `program-portfolio.sh [--source world\|agent] [--path FILE] [--json]` | One queue's active aspirations (world by default): completion from `progress` (never a goals[] tally) with each one's first three open goals, completion_health, histogram (<20%, 20-80%, >80%), sources by agent and origin, open-goal categories; fresh-eyes-program 2.4, fresh-eyes-review 2.2 (read-only; rc 2 = unreadable) | — |
 | `aspirations-query.sh --goal-status <status>` | Query goals by status across both queues (lightweight) — **LIVE only, see note below** | — |
 | `aspirations-query.sh --goal-field <field> <value>` | Query goals by field value across both queues — **LIVE only**, EXCEPT an `id` lookup (g-115-7310): when the live stores hold no record it falls through to the ARCHIVE (a record found there comes back stamped `disposition=archived`) and then to the owning aspiration's `archived_census.evicted_ids` (an evicted id comes back as an `evicted` tombstone row — `terminal_status`, no record, no timestamp). Only a recordless id with no tombstone still answers `[]`, and that empty is the honest `unknown`, not "never existed" (`goal-resolve.py` resolves across every store). Other field values stay LIVE only | — |
 | `aspirations-query.sh --title-contains <substr>` | Query goals by title substring across both queues — **LIVE only**. With `--description-contains <substr>` this is the goal-dedup probe: no `--goal-status`, two token sets, the second not your own phrasing (guard-1204@ayoai-mind, guard-4938@ayoai-mind). The two search flags print a flat JSON list of rows keyed `goal_id` (with `asp_id`, `source`, `title`, `status`, `category`); `--goal-field <name> <value> --full` prints whole records keyed `id`. A reader keyed on the other one prints "0 hits" over a full list (g-388-08: 8 searches holding 1 to 90 goals each), so print the shape and the row count before reading a zero | — |
 | `aspirations-read.sh --active` | Return active world aspirations as full JSON | — |
 | `aspirations-read.sh --active-compact` | Compact active aspirations (no descriptions/verification) | — |
 | `aspirations-read.sh --id <id>` | Return one world aspiration by ID: live store first, then silently the ARCHIVE, so a hit shows existence, not location (guard-7484@ayoai-mind) | — |
+| `aspirations-read.sh --id <id> --no-goals` | The same record without `goals`, plus `goal_count`; same lookup and 404s. Takes no other flag but `--source` (rc 2). Sent as `?nogoals_id=<id>`, so a daemon older than the flag answers 400 `missing_flag`, never the whole record | — |
 | `aspirations-read.sh --summary` | Compact one-liner per world aspiration | — |
 | `aspirations-read.sh --archive` | Return archived world aspirations | — |
+| `aspiration-window.sh [--since <ts>]` | Aspirations completed in a report window, from all four stores (world and agent, archive and live), archive winning a duplicate id, placed by each stamp's own granularity with BOUNDARY and UNPLACEABLE counted (agent-completion-report Phase 2 step 2) | — |
 | `aspirations-read.sh --meta` | Return world aspirations metadata | — |
 | `aspirations-add.sh` | Validate + append new world aspiration | JSON |
 | `aspirations-update.sh <asp-id>` | Validate + replace world aspiration | JSON |
@@ -207,7 +210,7 @@ Two script families — world (default) and agent — operate on separate queues
 | Script | Purpose |
 |--------|---------|
 | `aspirations-claim.sh <goal-id> [agent-name] [--start]` | Atomically claim a goal for an agent. `--start` (g-374-495) also flips a `pending` goal to `in-progress` in the SAME write, with the aspiration `selection_count`/`last_selected` bump `update-goal status in-progress` fires: a unit start is one store rewrite, not two. Opt-in. Never starts a cross-agent claim (rb-3673@ayoai-mind), a non-`pending` goal, or one that fails `_validate_goal`: the claim stands and the reply's `start` key says why (`applied` \| `already-in-progress` \| `not-applied: ...`); the wrapper prints an ADVISORY for anything else, including a daemon that predates the flag, and makes no second write. A refused claim starts nothing |
-| `aspirations-release.sh <goal-id> [--source world\|agent] [--reason <text>] [--reason-kind <token>]` | Release a claimed goal; `--reason` records WHY, `--reason-kind` types it (see *Typed release negatives*) |
+| `aspirations-release.sh <goal-id> [--source world\|agent] [--reason <text>] [--reason-kind <token>] [--role-act <act>]` | Release a claimed goal; `--reason` records WHY, `--reason-kind` types it, `--role-act` names the act behind a `role` release (see *Typed release negatives*) |
 | `aspirations-complete-by.sh [--source world\|agent] <goal-id> [agent-name]` | Mark goal completed with agent attribution |
 
 Agent name defaults to `$MIND_AGENT` for claim and complete-by.
@@ -231,7 +234,7 @@ query on:
 |---|---|
 | `locus` | the remaining step needs a machine this box is not |
 | `capability` | a credential, tool or permission this agent lacks |
-| `role` | the actor who must act is someone else (often a person) |
+| `role` | the goal needs an act a worker Body leaves to the reducer; `--role-act` names it (property 4). It hides the goal from every agent's workers, so a read that only excludes your own agent is `other` (set its `not_by` first), and so is a step only a person can take (behind the `human_blocked:` defer) |
 | `not-due` | timing — a window, a wait, a cadence not yet elapsed |
 | `progress` | real progress landed; the goal is still valid and unfinished |
 | `other` | none of the above fits |
@@ -244,7 +247,7 @@ all, so a hostname pattern cannot see them. One row reading *"this box can still
 this goal ... NOT FOR LOCUS"* MATCHES the locus regex. No threshold fixes that;
 only the releasing agent knows the kind, so only the releasing agent can assert it.
 
-Three properties worth not re-deriving:
+Four properties worth not re-deriving:
 
 1. **`locus` and `capability` are deliberately NOT one token.** A credential
    barrier does not clear by moving boxes (the fleet shares its IAM principals),
@@ -256,18 +259,42 @@ Three properties worth not re-deriving:
 3. **The wrapper nudges but never refuses.** `--reason` without `--reason-kind`
    prints an advisory to stderr and proceeds. Refusing would strand a claim, which
    is far worse than an untyped row — a release must never fail closed.
+4. **A worker's `role` release names its act (g-378-18833).** `--role-act` takes one
+   of `store-write`, `hypothesis`, `capture-drain`, `worker-refs`, `push-main` and
+   `agent-memory` (`ROLE_RELEASE_ACTS`, which says what each one is). A `role` entry
+   hides the goal from every worker, so without an act the daemon records the release
+   as `other` and says so in a warning. It keeps `role` when the record is already
+   marked `executable_by_role: reducer` and when the releaser is the reducer. Why:
+   `core/config/rationale/worker-role-gate.md`.
 
 **Readers.** The claim banner (`aspirations-claim.sh`, stderr) prints a goal's count,
 kind mix and newest entry to every claimer (g-374-85); the selector reads only
 `role` and `locus` entries, inside a window (`reducer_selection_policy`). The count
 is surfaced, never scored; why: `core/config/rationale/worker-claim-outcome-note-read.md`.
 
+**The durable locus hold (g-115-16293).** The windowed locus hold expires at
+`LOCUS_RELEASE_WINDOW_HOURS` (24 h), which is right for a box that lacked a tool and
+might gain it — but a ONE-BOX-PER-PASS goal ("one unit per box per pass") has a box
+whose unit is DONE, and a done unit does not stop being done at 24 h. So
+`reducer_selection_policy.locus_release_boxes_durable` reads one stronger signal: a
+`locus` entry whose `at` is the goal's NEWEST release entry across ALL kinds, with
+the goal's `last_modified` not newer than it, means that box's release was the goal's
+last word — its unit is done there. `score_goal` emits it as the sparse row/brief key
+`locus_durable_boxes`, and `worker_execute._walk_drop` drops such a row on that box
+with NO expiry, counted in the census as `locus_durable_released_skipped`. The hold
+lifts when the goal's TEXT changes (a `last_modified` strictly newer than the entry:
+the release write bumps last_modified to its own `at`, so it does not lift it); an
+absent or unparseable `last_modified` fails open to the windowed read alone. Per box,
+as the windowed hold is: every other box may take the goal at once.
+
 The vocabulary is duplicated in exactly two places, `_REASON_KINDS` in
 `core/scripts/aspirations-release.sh` and `RELEASE_REASON_KINDS` in
 `mind_api/src/endpoints/aspirations_write.py`. They are pinned equal by an
 AST-based parity test (`core/scripts/tests/test_release_reason_kind.py`), because
 a shell/daemon constant pair otherwise drifts silently — the wrapper would refuse
-a token the daemon accepts, or forward one it drops.
+a token the daemon accepts, or forward one it drops. The act tokens are the same
+kind of pair, `_ROLE_ACTS` in the wrapper and `ROLE_RELEASE_ACTS` in
+`core/scripts/reducer_selection_policy.py`, pinned by the same test file.
 
 #### Claim Protocol (Goal Lifecycle)
 
@@ -393,6 +420,13 @@ goal and the claim endpoint refuses its take-over, on ONE predicate:
 `core/scripts/gates/body_hold.py`. Any failed condition (no
 row, no carrier, a stale or closed carrier) lets the claim expire exactly as above. The
 expiry is aimed at dead sessions; a live Body on a 6-17 h goal is not a straggler.
+
+**An assistant session that is still at work keeps its goals too.** It is no Body and writes no
+carrier, so its claims are renewed instead: the hook after each tool call starts
+`seat-claim-renew.py` at most every 30 minutes, which sends the claim endpoint `renew=1` for each
+goal the session holds whose claim is over 60 min old. That form moves `claimed_at` and nothing
+else, and answers 409 `not_holder` to any session but the holder. A session that stops calling
+tools renews nothing, and its claims lapse as above.
 
 **The age of a hold is not a condition (g-115-12671).** A live Body keeps its goal however
 long it has held it: a cap that released at 24 h, then 48 h, took g-369-369 from a Body

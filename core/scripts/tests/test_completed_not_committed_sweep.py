@@ -1123,3 +1123,155 @@ def test_has_git_evidence_is_pure_and_reads_only_the_resolved_map():
     assert mod.has_git_evidence(g, {"g-999-01": {"a" * 40: True}}) is True
     # An empty per-goal map means "resolved nothing" -> not evidence.
     assert mod.has_git_evidence(g, {"g-999-01": {}}) is False
+
+
+# ── Tier-2 remedy forks: revert / body-citation () ──────────────
+#
+# The tier-2 remedy "CLOSE the pull request as superseded" fired on a REVERT PR
+# and on a PR whose commit BODY merely cites the goal — a close instruction
+# emitted without checking the PR's title scope, diff direction or owner.
+# Two measured instances from the same sweep run:
+#   PR 1169 (Vinheim-Web-App): commit a3abfeeef subject
+#     'feat(): retire the pre-latch readiness branch ...', body
+#     '... stay for launches that cannot latch ().' The body citation
+#     made  an OWNER of the sha, and the sweep filed 
+#     against it calling PR 1169 an earlier attempt to close. The PR is
+#     's own next change.
+#   PR 1165: 'revert(): ... (reverts #1146)' — a queued revert was
+#     read as an earlier attempt of the goal whose chore commit landed.
+# The fixes are three: (A) commit_goalids reads the SUBJECT only, so a body
+# citation is context, not ownership; (B) a revert fork on the title/body/landed
+# subject replaces the close instruction with a verification step; (C) the
+# plain landed branch's remedy text is now a verification step too.
+
+def _stranded_entry(pr, landed, probed=True):
+    """A minimal stranded_open_pr entry in the shape _file_investigate reads.
+    The fork ladder is pure once the entry carries its PR and probe fields."""
+    return {
+        "goal_id": pr.get("_goal_id") or "g-374-1300",
+        "source": "world",
+        "age_hours": 30,
+        "title": pr.get("title") or "retire the pre-latch readiness branch",
+        "reason": "stranded_open_pr",
+        "shas_off_default": ["a3abfeeef" + "0" * 32],
+        "pull_request": pr,
+        "landed_elsewhere": landed,
+        "landed_elsewhere_probed": probed,
+    }
+
+
+def _filed_remedy(mod, entry):
+    """File the entry through _file_investigate with the aspiration add mocked,
+    and return the description of the filed body (which carries the remedy)."""
+    captured = {}
+    orig = mod._rt.aspirations_add_goal
+    mod._rt.aspirations_add_goal = lambda a, b, source=None: (
+        captured.update({"body": b}) or {"id": "g-115-9999"})
+    try:
+        mod._file_investigate(entry)
+    finally:
+        mod._rt.aspirations_add_goal = orig
+    return captured["body"]["description"]
+
+
+def test_body_citation_is_not_ownership():
+    """DEFECT A, the PR 1169 shape: a commit whose SUBJECT names one goal and
+    whose BODY cites another. Ownership must come from the subject scope only,
+    so the cited goal is NOT an owner and own_shas drops the sha for it."""
+    mod = _import()
+    # commit_goalids' own shape: subject-only. The production call reads the
+    # subject via `git log -1 --format=%s`; replicate the extraction here.
+    subject = "feat(g-374-1300): retire the pre-latch readiness branch"
+    assert mod._COMMIT_GOALID_RE.findall(subject) == ["g-374-1300"]
+    owners = {"a3abfeeef0000": ["g-374-1300"]}
+    # The cited goal () is NOT an owner, so its sha is dropped...
+    assert mod.own_shas("g-374-1571", ["a3abfeeef0000"], owners) == []
+    # ...while the SUBJECT-named goal keeps it.
+    assert mod.own_shas("g-374-1300", ["a3abfeeef0000"], owners) == [
+        "a3abfeeef0000"]
+
+
+def test_revert_pr_remedy_is_a_verification_step_not_a_close():
+    """DEFECT B, the PR 1165 shape: a queued revert whose title matches the
+    revert form. The remedy must instruct VERIFICATION (title scope, diff
+    direction, owner), not a close — a close would discard the revert."""
+    mod = _import()
+    pr = {
+        "state": "OPEN",
+        "number": 1165,
+        "url": "https://github.com/example-owner/Vinheim-Web-App/pull/1165",
+        "title": "revert(g-374-1488): the DEV wake-start scope names the "
+                 "smoke member again (reverts #1146)",
+        "body": "This reverts commit 351e7391.",
+        "created_at": "2026-12-01T00:00:00Z",
+    }
+    entry = _stranded_entry(
+        pr, ["351e7391 chore(g-374-1488): the DEV wake-start scope"])
+    desc = _filed_remedy(mod, entry)
+    assert "VERIFY" in desc
+    assert "CLOSE the pull request as superseded" not in desc
+    # The fork must not assert a diff direction it cannot see.
+    assert "diff direction" in desc.lower()
+
+
+def test_landed_elsewhere_remedy_is_a_verification_step_not_a_close():
+    """DEFECT C: the plain landed branch (no revert, no other-goal citation)
+    must no longer end with a bare close instruction. The old text said 'then
+    CLOSE the pull request as superseded'; the new text makes it conditional on
+    a verification of title scope, diff direction and owner."""
+    mod = _import()
+    pr = {
+        "state": "OPEN",
+        "number": 1169,
+        "url": "https://github.com/example-owner/Vinheim-Web-App/pull/1169",
+        "title": "feat(g-374-1300): retire the pre-latch readiness branch",
+        "body": "Retires the pre-latch branch. No gate.",
+        "created_at": "2026-12-01T00:00:00Z",
+    }
+    entry = _stranded_entry(
+        pr, ["9f1e2d3 chore(g-374-1300): a different commit on the default branch"])
+    desc = _filed_remedy(mod, entry)
+    assert "CLOSE the pull request as superseded" not in desc
+    assert "VERIFY" in desc
+    assert "title scope" in desc.lower()
+    assert "diff direction" in desc.lower()
+
+
+def test_revert_fork_outranks_the_other_goal_citation():
+    """A revert PR that ALSO names another goal in its body: the revert fork
+    (B) must win over the other-goal citation fork, because dropping a queued
+    revert is the more destructive error and the revert fork is the more
+    specific observation."""
+    mod = _import()
+    pr = {
+        "state": "OPEN",
+        "number": 1170,
+        "url": "https://github.com/example-owner/Vinheim-Web-App/pull/1170",
+        "title": "revert(g-374-1488): the DEV wake-start scope (reverts #1146)",
+        "body": "Reverts the queued smoke-member change; also cites "
+                "g-374-1300 in passing.",
+        "created_at": "2026-12-01T00:00:00Z",
+    }
+    entry = _stranded_entry(
+        pr, ["351e7391 chore(g-374-1488): the DEV wake-start scope"])
+    desc = _filed_remedy(mod, entry)
+    assert "VERIFY" in desc
+    assert "CLOSE the pull request as superseded" not in desc
+
+
+def test_revert_detection_reads_only_explicit_forms():
+    """guard-3465: a revert mints a NEW sha and uncontains the original, so the
+    fork keys on the explicit revert forms only — never the free word 'revert'
+    in prose, which would misclassify ordinary commit text."""
+    mod = _import()
+    assert mod._REVERT_RE.match(
+        "revert(g-374-1488): the DEV wake-start scope") is not None
+    assert mod._REVERT_RE.match(
+        'Revert "Merge pull request #1146 from example-owner/fix/g-x-1"') is not None
+    assert mod._REVERT_RE.search(
+        "This reverts commit 351e7391.") is not None
+    # Prose mentioning the word is NOT a revert.
+    assert mod._REVERT_RE.match(
+        "feat(g-374-1300): retire the pre-latch readiness branch") is None
+    assert mod._REVERT_RE.match(
+        "fix(watch): revert the CSP change back to :443") is None

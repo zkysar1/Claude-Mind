@@ -26,6 +26,15 @@ loader to drift. This module adds only what that report cannot show:
     where the record declares an UNRESOLVABLE or confound arm. A candidate that negates an
     existing claim is often already that claim's pre-registered UNRESOLVABLE branch, which
     a match on the claim field cannot see (rb-10572).
+  * `--reflection`: the reflection census /reflect --full-cycle Phase A step 2 reads. Per
+    selected stage: records, `reflected` present n/N (the rb-245 schema probe), scoreable
+    (CONFIRMED + CORRECTED) and reflectable-unreflected, the daemon's `--unreflected`
+    predicate (stage resolved or archived, not `reflected`) narrowed by
+    `_reflectable.is_reflectable`; then the total and the first ids. With `--out FILE` the
+    reflectable-unreflected records are written as the JSON array
+    `reflection-ownership-split.py --stdin` reads. The stores are read in-process, so the
+    multi-megabyte `--stage archived` stdout that once truncated a hand pipe never exists
+    (core/config/rationale/full-cycle-reflection-census.md).
 
 CONTROLS. Any FAIL exits 4 with `INVALID RUN` on stderr and NOTHING on stdout; an
 inventory printed past a failed control reads exactly like a valid one.
@@ -36,11 +45,13 @@ inventory printed past a failed control reads exactly like a valid one.
   accuracy_reconcile union verdicted/confirmed/corrected == `pipeline-read.sh --accuracy`
                      (the daemon's own meta, a separate code path).
   stage_reconcile    union by_stage == `pipeline-read.sh --counts`.
+  unreflected_reconcile (--reflection) union reflectable-unreflected ==
+                     `_reflectable.count_reflectable(pipeline-read.sh --unreflected)`.
   selection_nonempty the stage filter matched something.
   expect_id          every `--expect-id` is in the selection (a known id found, so an
                      empty grep is believable).
   matcher_self_test  (grep) the matcher finds a selected record's own id.
-The two reconcile controls always run on the WHOLE union, whatever `--stage` selects.
+The reconcile controls always run on the WHOLE union, whatever `--stage` selects.
 
 EXIT CODES (the decision, so a caller branches in bash; sq013-dedup-probe.py's shape):
   0  census issued; or grep ran, every control passed, zero hits
@@ -51,8 +62,8 @@ A traceback exits 1. argparse also exits 2, which is the same meaning (usage).
 
 WHAT IT DOES NOT DO. It reads; it moves, archives and edits nothing. It does not decide
 whether a hit is a duplicate (the arms are printed so the agent reads them). It does not
-diff one firing's id set against the previous firing's (a separate gap). It does not score
-a reflection backlog or split it by former (`reflection-ownership-split.py`).
+diff one firing's id set against the previous firing's (a separate gap). It counts the
+reflection backlog but does not split it by owner (`reflection-ownership-split.py` does).
 """
 from __future__ import annotations
 
@@ -67,6 +78,8 @@ from pathlib import Path
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
+import _reflectable  # noqa: E402  (the one definition of "reflectable", )
+
 EXIT_OK, EXIT_USAGE, EXIT_HITS, EXIT_INVALID = 0, 2, 3, 4
 
 VALID_STAGES = ("discovered", "active", "measurement-pending", "resolved", "archived")
@@ -77,6 +90,9 @@ ARM_FIELDS = ("resolution_criteria", "premortem", "amendment", "resolution_metho
 ARM_TOKENS = ("UNRESOLVABLE", "confound")
 ARM_WINDOW = 80
 DEFAULT_MAX_HITS = 40
+# The stages the daemon's `--unreflected` branch admits (mind_api/src/world/pipeline.py).
+REFLECTION_STAGES = ("resolved", "archived")
+REFLECTION_IDS_SHOWN = 10
 
 
 class Unavailable(Exception):
@@ -147,8 +163,10 @@ def _wrapper_json(flag):
                           f"({len(proc.stdout)} bytes): {exc}")
 
 
-def independent_counts(reconcile_json):
-    """{"accuracy": {...}, "counts": {...}} from the daemon's own meta, or a test seam."""
+def independent_counts(reconcile_json, reflection=False):
+    """{"accuracy": {...}, "counts": {...}} from the daemon's own meta, or a test seam.
+
+    With `reflection`, also "unreflected": the `pipeline-read.sh --unreflected` array."""
     if reconcile_json:
         try:
             data = json.loads(Path(reconcile_json).read_text(encoding="utf-8"))
@@ -156,6 +174,8 @@ def independent_counts(reconcile_json):
             raise Unavailable(f"--reconcile-json {reconcile_json} unreadable: {exc}")
     else:
         data = {"accuracy": _wrapper_json("--accuracy"), "counts": _wrapper_json("--counts")}
+        if reflection:
+            data["unreflected"] = _wrapper_json("--unreflected")
     # A missing key must be an error: an absent total read as 0 would reconcile with an
     # empty union and bless it.
     acc, counts = data.get("accuracy"), data.get("counts")
@@ -163,6 +183,8 @@ def independent_counts(reconcile_json):
         raise Unavailable("independent accuracy block lacks total_resolved/confirmed/corrected")
     if not isinstance(counts, dict) or not all(s in counts for s in VALID_STAGES):
         raise Unavailable("independent stage counts lack one of " + ", ".join(VALID_STAGES))
+    if reflection and not isinstance(data.get("unreflected"), list):
+        raise Unavailable("independent block lacks the --unreflected array")
     return data
 
 
@@ -174,7 +196,13 @@ def _control(name, ok, detail):
     return {"name": name, "status": "PASS" if ok else "FAIL", "detail": detail}
 
 
-def whole_union_controls(hc, records, diag, independent):
+def unreflected_reflectable(rec):
+    """The daemon's `--unreflected` predicate, narrowed to records reflection can learn from."""
+    return (rec.get("stage") in REFLECTION_STAGES and not rec.get("reflected")
+            and _reflectable.is_reflectable(rec))
+
+
+def whole_union_controls(hc, records, diag, independent, reflection=False):
     """Controls that describe the WHOLE union, whatever the stage selection."""
     out = []
     missing = diag.get("missing") or []
@@ -198,6 +226,9 @@ def whole_union_controls(hc, records, diag, independent):
                     "detail": "--no-reconcile: the population was not independently counted"})
         out.append({"name": "stage_reconcile", "status": "SKIPPED",
                     "detail": "--no-reconcile: the population was not independently counted"})
+        if reflection:
+            out.append({"name": "unreflected_reconcile", "status": "SKIPPED",
+                        "detail": "--no-reconcile: the backlog was not independently counted"})
         return out
     axes = hc.compute(records)["accuracy"]
     acc = independent["accuracy"]
@@ -214,7 +245,31 @@ def whole_union_controls(hc, records, diag, independent):
     out.append(_control("stage_reconcile", not sdiffs,
                         "pipeline-read.sh --counts agrees on all five stages"
                         if not sdiffs else "; ".join(sdiffs)))
+    if reflection:
+        queue = independent["unreflected"]
+        theirs = _reflectable.count_reflectable(queue)
+        ours = sum(1 for rec in records.values() if unreflected_reflectable(rec))
+        out.append(_control("unreflected_reconcile", theirs == ours,
+                            f"pipeline-read.sh --unreflected agrees: {ours} reflectable of "
+                            f"{len(queue)} rows" if theirs == ours else
+                            f"reflectable-unreflected independent {theirs} (of {len(queue)} "
+                            f"--unreflected rows) vs union {ours}"))
     return out
+
+
+def reflection_census(chosen):
+    """Per selected stage: records, `reflected` present, scoreable, reflectable-unreflected."""
+    by_stage = {}
+    for stage in _stage_order(collections.Counter(_label(r.get("stage")) for r in chosen.values())):
+        rows = [r for r in chosen.values() if _label(r.get("stage")) == stage]
+        by_stage[stage] = {
+            "records": len(rows),
+            "reflected_present": sum(1 for r in rows if "reflected" in r),
+            "scoreable": sum(1 for r in rows if _reflectable.is_reflectable(r)),
+            "reflectable_unreflected": sum(1 for r in rows if unreflected_reflectable(r)),
+        }
+    ids = sorted(rid for rid, rec in chosen.items() if unreflected_reflectable(rec))
+    return {"by_stage": by_stage, "total": len(ids), "ids": ids}
 
 
 # --------------------------------------------------------------------------
@@ -305,7 +360,17 @@ def render(report):
     ]
     for ctl in report["controls"]:
         lines.append(f"  control {ctl['name']}: {ctl['status']} -- {ctl['detail']}")
-    if "hits" not in report:
+    if "reflection" in report:
+        refl = report["reflection"]
+        for stage, row in refl["by_stage"].items():
+            lines.append(f"reflection {stage}: records {row['records']} | `reflected` present "
+                         f"{row['reflected_present']}/{row['records']} | scoreable {row['scoreable']} | "
+                         f"reflectable-unreflected {row['reflectable_unreflected']}")
+        shown = ", ".join(str(i) for i in refl["ids"][:REFLECTION_IDS_SHOWN])
+        more = len(refl["ids"]) - REFLECTION_IDS_SHOWN
+        lines.append(f"reflectable-unreflected total: {refl['total']}" + (f" -- {shown}" if shown else "")
+                     + (f", +{more} more" if more > 0 else ""))
+    elif "hits" not in report:
         by_stage, by_outcome, cross = report["by_stage"], report["by_outcome"], report["stage_x_outcome"]
         lines.append("by_stage: " + " | ".join(f"{s} {by_stage[s]}" for s in by_stage))
         lines.append("by_outcome: " + " | ".join(f"{o} {by_outcome[o]}" for o in by_outcome))
@@ -355,17 +420,21 @@ def build_parser():
     ap.add_argument("--expect-id", action="append", default=[], metavar="ID",
                     help="a record that must be in the selection, else INVALID RUN; the positive "
                          "control that makes a zero-hit grep believable")
+    ap.add_argument("--reflection", action="store_true",
+                    help="reflection census per stage, reconciled against pipeline-read.sh "
+                         "--unreflected; with --out, write the reflectable-unreflected records")
     ap.add_argument("--out", metavar="FILE",
-                    help="write the selected records (grep: the hits) as a JSON array; "
-                         "refuses to overwrite an existing path")
+                    help="write the selected records (grep: the hits; --reflection: the "
+                         "reflectable-unreflected ones) as a JSON array; refuses to overwrite an existing path")
     ap.add_argument("--max-hits", type=int, default=DEFAULT_MAX_HITS,
                     help=f"grep hits printed (default {DEFAULT_MAX_HITS}); --out holds all")
     ap.add_argument("--json", action="store_true", help="emit the report as JSON")
     ap.add_argument("--no-reconcile", action="store_true",
-                    help="skip the two reconcile controls; the output says they were skipped")
+                    help="skip the reconcile controls; the output says they were skipped")
     ap.add_argument("--world-dir", default=None, help="override WORLD_DIR (tests)")
     ap.add_argument("--reconcile-json", default=None,
-                    help='test seam: {"accuracy": {...}, "counts": {...}} instead of the daemon')
+                    help='test seam: {"accuracy": {...}, "counts": {...}} (and, for --reflection, '
+                         '"unreflected": [...]) instead of the daemon')
     return ap
 
 
@@ -384,11 +453,13 @@ def run(args):
         raise Unavailable("--grep needs a non-empty literal")
     if args.max_hits < 0:
         raise Unavailable("--max-hits must be >= 0")
+    if args.reflection and literals:
+        raise Unavailable("--reflection and --grep are separate modes; run them as two calls")
 
     hc = capitalization()
     records, diag = hc.load_corpus(args.world_dir)
-    independent = None if args.no_reconcile else independent_counts(args.reconcile_json)
-    controls = whole_union_controls(hc, records, diag, independent)
+    independent = None if args.no_reconcile else independent_counts(args.reconcile_json, args.reflection)
+    controls = whole_union_controls(hc, records, diag, independent, args.reflection)
 
     chosen = select(records, stages)
     controls.append(_control("selection_nonempty", bool(chosen),
@@ -414,7 +485,11 @@ def run(args):
     if failed:
         return report, failed
 
-    if literals:
+    if args.reflection:
+        refl = reflection_census(chosen)
+        report["reflection"] = refl
+        to_write = [chosen[rid] for rid in refl["ids"]]
+    elif literals:
         hits = [hit_row(chosen[rid], literals) for rid in sorted(chosen) if matched_literals(chosen[rid], literals)]
         report.update({"literals": literals, "hits": hits, "hits_shown": min(len(hits), args.max_hits)})
         to_write = [chosen[h["id"]] for h in hits]

@@ -217,11 +217,67 @@ print(json.dumps({
             fi
             # FAIL-OPEN, like the reducer stamp the claim wraps: a visibility
             # row must never fail a claim that already committed in the daemon.
+            #
+            # ── Retry once, then READ BACK, then name the exposure () ──
+            # The old shape silenced the writer with `>/dev/null 2>&1` and
+            # printed "(claim unaffected)" whatever happened. Two defects:
+            #   (a) the refusal's own error + detail never surfaced, so a failed
+            #       write was undiagnosable ('s evidence: the 409
+            #       body_row_write_refused reason was invisible behind the WARN);
+            #   (b) the claim's protection then depended on the SECOND claimer's
+            #       gate probe finding the row -- and a transient write failure
+            #       (a stale daemon, a dropped request) left the row absent,
+            #       which `_cross_box_body_liveness` scores as UNANSWERED and
+            #       permits. The claim is unaffected HERE, but the fleet is
+            #       blind to this Body. So: retry once (a transient failure is
+            #       worth one retry; a refusal is not worth hammering, and the
+            #       readback below decides whether a retry is even needed), then
+            #       read the row back and report the VERIFIED state, never an
+            #       assumed one. The readback is a GET on the same field the
+            #       write targeted and the claim gate reads (in_flight_bodies
+            #       is sid-keyed: no cross-Body write contention on it).
+            _IF_ROW_FIELD="agent_status.${AGENT}.in_flight_bodies.${MIND_SID}"
+            _if_row_write_rc=0
             MIND_AGENT="$AGENT" bash "$CORE_ROOT/scripts/team-state-update.sh" \
-                --field "agent_status.${AGENT}.in_flight_bodies.${MIND_SID}" \
-                --value "$_BODY_VALUE" >/dev/null 2>&1 \
-                && echo "[team-state-in-flight] body row written: ${AGENT}.in_flight_bodies.${MIND_SID} -> ${GOAL_ID}" >&2 \
-                || echo "[team-state-in-flight] WARN: body row write failed for ${AGENT}/${MIND_SID} (claim unaffected)" >&2
+                --field "$_IF_ROW_FIELD" \
+                --value "$_BODY_VALUE" \
+                || _if_row_write_rc=$?
+            if [ "$_if_row_write_rc" -ne 0 ]; then
+                # ONE retry, then decide by readback rather than by rc: a
+                # write can fail AFTER landing (the  unknown-outcome
+                # class), so rc alone cannot tell "absent" from "landed anyway".
+                echo "[team-state-in-flight] body row write failed (rc=${_if_row_write_rc}); retrying once for ${AGENT}/${MIND_SID}" >&2
+                _if_row_write_rc=0
+                MIND_AGENT="$AGENT" bash "$CORE_ROOT/scripts/team-state-update.sh" \
+                    --field "$_IF_ROW_FIELD" \
+                    --value "$_BODY_VALUE" \
+                    || _if_row_write_rc=$?
+            fi
+            _if_row_landed=0
+            # An empty GOAL_ID would make `grep -qF ""` match any row at all --
+            # a false "landed". Sentinel instead of a special case: no goal id
+            # can contain it, so the readback answers "no" for a goal-less call
+            # exactly as an absent row does.
+            _if_probe="${GOAL_ID:-__G115_15681_NO_GOAL_ID_SENTINEL__}"
+            if MIND_AGENT="$AGENT" bash "$CORE_ROOT/scripts/team-state-read.sh" \
+                    --field "$_IF_ROW_FIELD" --json 2>/dev/null | grep -qF "$_if_probe"; then
+                _if_row_landed=1
+            fi
+            if [ "$_if_row_landed" = "1" ]; then
+                # Verified on disk: the row names this goal. Covers both the
+                # first-try success and the retry-after-failure / landed-anyway
+                # cases, so the message always reports what was MEASURED.
+                echo "[team-state-in-flight] body row written: ${AGENT}.in_flight_bodies.${MIND_SID} -> ${GOAL_ID}" >&2
+            else
+                # The exposure, named: this Body's cross-Body visibility row is
+                # ABSENT, so the claim's same-agent / cross-Box liveness probes
+                # read "no row for this sid" (UNANSWERED) and permit a second
+                # claim on the same goal. The claim itself succeeded and is NOT
+                # rolled back -- fail-open is the contract -- but "claim
+                # unaffected" must not stand as the summary of a FAILED
+                # visibility write any more ().
+                echo "[team-state-in-flight] WARN: body row write failed for ${AGENT}/${MIND_SID} AND READ-BACK CONFIRMS NO ROW — EXPOSURE: another Body of ${AGENT} can claim ${GOAL_ID} unimpeded (the claim itself succeeded; this Body's cross-Body visibility is absent)" >&2
+            fi
         fi
         echo "[team-state-in-flight] SKIP stamp: non-reducer body (sid=${MIND_SID:-unset}, rsid=${_RSID:-absent}) — in_flight is reducer-owned" >&2
         exit 0

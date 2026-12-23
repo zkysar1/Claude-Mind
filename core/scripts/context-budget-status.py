@@ -2,8 +2,9 @@
 """Status line script — captures context window metrics and writes budget file.
 
 Reads the status line JSON payload from stdin, extracts context_window fields,
-writes to <agent>/session/context-budget.json, and prints a one-line status to
-stdout.
+writes to <agent>/session/context-budget.json and, stamped with the session that sent
+it, to that session's own <agent>/sessions/<SID>/context-budget.json, and prints a
+one-line status to stdout.
 
 Zones are anchored on *distance to autocompact*, not raw usage. Autocompact
 fires at (CLAUDE_CODE_AUTO_COMPACT_WINDOW x CLAUDE_AUTOCOMPACT_PCT_OVERRIDE).
@@ -55,7 +56,7 @@ if __name__ == "__main__":
 from _stdio import reconfigure_stdio  # noqa: E402
 reconfigure_stdio()
 
-from _paths import AGENT_DIR, PROJECT_ROOT, agent_dir as _agent_dir, agents_root
+from _paths import AGENT_DIR, PROJECT_ROOT, SESSIONS_DIRNAME, agent_dir as _agent_dir, agents_root
 
 # Status-line subprocesses don't inherit MIND_AGENT, so _paths.AGENT_DIR is
 # typically None here. Resolution via session_id (from the status payload) maps
@@ -67,6 +68,13 @@ from _paths import AGENT_DIR, PROJECT_ROOT, agent_dir as _agent_dir, agents_root
 BUDGET_PATH = AGENT_DIR / "session" / "context-budget.json" if AGENT_DIR else None
 
 
+def _is_path_segment(session_id):
+    """True when session_id is a string that can name one directory under sessions/."""
+    if not session_id or not isinstance(session_id, str):
+        return False
+    return not (any(c in session_id for c in ("/", "\\", "\n", "\r", " ")) or ".." in session_id)
+
+
 def _resolve_budget_path_from_session(session_id):
     """Fallback agent resolution for status-line subprocesses without MIND_AGENT.
 
@@ -75,9 +83,7 @@ def _resolve_budget_path_from_session(session_id):
     the corresponding <agent>/session/context-budget.json path, or None if no
     binding can be resolved.
     """
-    if not session_id:
-        return None
-    if any(c in session_id for c in ("/", "\\", "\n", "\r", " ")) or ".." in session_id:
+    if not _is_path_segment(session_id):
         return None
     name = ""
     # Phase 2.6 (preferred): agents/<name>/sessions/<SID>/binding.yaml.
@@ -185,6 +191,18 @@ def main():
     usage = cw.get("current_usage") or {}
     input_tokens = usage.get("input_tokens", 0)
 
+    # EXACT COUNT FIRST. With prompt caching the prompt is split into uncached
+    # input_tokens plus cache_creation_input_tokens and cache_read_input_tokens, so
+    # input_tokens alone is a handful of tokens (the "dead counter" below was this
+    # split). The sum of the three equals the usage the API reported for the last
+    # call: measured 2026-12-18 against the session transcript, 332475 and 356800
+    # tokens at two instants. When the payload carries the split, trust it over any
+    # percentage.
+    cache_keys = ("cache_creation_input_tokens", "cache_read_input_tokens")
+    has_split = any(isinstance(usage.get(k), (int, float)) for k in cache_keys)
+    if has_split:
+        input_tokens = sum(int(usage.get(k) or 0) for k in ("input_tokens",) + cache_keys)
+
     # DERIVE input_tokens FROM used_percentage WHEN THE COUNTER IS DEAD
     # ( class, measured 2026-09-03 on foxtrot / laptop-host).
     #
@@ -214,8 +232,21 @@ def main():
     # must stay zero. It survives because used_pct is then also ~0, so the
     # derived figure is ~0 too. Overstating usage is the fail-safe direction —
     # it degrades earlier than needed; understating is the failure above.
+    # CORRECTION (measured 2026-12-18): used_percentage is relative to the EFFECTIVE
+    # window (CLAUDE_CODE_AUTO_COMPACT_WINDOW) when one is set, not to
+    # context_window_size. Two instants on a 600000 window inside a 1000000 model
+    # window: used_percentage 55 and 59 against API usage of 332475 and 356800
+    # tokens, which is 55.4 and 59.5 percent of 600000 but 33.2 and 35.7 percent of
+    # 1000000. Multiplying by window_size overstated usage 1.65x, so the zone read
+    # tight with 0 headroom at about 70 percent of the real trigger. With the exact
+    # split present this derivation is only a rounding-level cross-check, so it uses
+    # the effective window. Without the split there is no ground truth and the
+    # conservative derivation by window_size stays, as above.
     if used_pct and window_size:
-        derived_input_tokens = int(used_pct / 100 * window_size)
+        pct_base = window_size
+        if has_split:
+            pct_base = _int_env("CLAUDE_CODE_AUTO_COMPACT_WINDOW") or window_size
+        derived_input_tokens = int(used_pct / 100 * pct_base)
         input_tokens = max(input_tokens, derived_input_tokens)
 
     # Autocompact anchors. CLAUDE_CODE_AUTO_COMPACT_WINDOW sets the effective
@@ -269,6 +300,16 @@ def main():
         if isinstance(seven_day.get("resets_at"), (int, float)):
             budget["seven_day_resets_at"] = seven_day["resets_at"]
 
+    # One agent can run several sessions on one box (a worker Body beside an assistant seat),
+    # and each one's status line writes the agent-wide file below, so that file holds the
+    # reading of whichever session rendered last (measured 2026-12-19: 312000 tokens in use
+    # became 236900 inside 6 s with no model call from the session reading it). So the reading
+    # says whose it is, and a copy goes into the session's own dir, which
+    # context-budget-banner.sh prefers when the caller knows its session.
+    session_id = payload.get("session_id")
+    if _is_path_segment(session_id):
+        budget["session_id"] = session_id
+
     # Only write if <agent>/session/ already exists — do NOT mkdir here.
     # The status line fires every prompt, even when session dir doesn't exist.
     # Using mkdir would silently recreate the session dir when it shouldn't exist.
@@ -297,6 +338,18 @@ def main():
             os.replace(str(keys_part), str(keys_tmp))
         except Exception:
             pass  # the capture must never cost the budget write above
+        # The session's own copy. Only into a session dir that already exists (a bound
+        # session's): never mkdir here either, for the reason given above.
+        if "session_id" in budget:
+            try:
+                own_dir = target.parent.parent / SESSIONS_DIRNAME / budget["session_id"]
+                if own_dir.is_dir():
+                    own = own_dir / target.name
+                    own_part = own.with_suffix(".tmp")
+                    own_part.write_text(json.dumps(budget), encoding="utf-8")
+                    os.replace(str(own_part), str(own))
+            except Exception:
+                pass  # the copy must never cost the agent-wide write above
 
     # Status line output — two numbers make the distinction visible:
     # left = raw % of the model window, right = % of autocompact trigger.

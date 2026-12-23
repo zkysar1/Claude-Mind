@@ -52,7 +52,21 @@ def _spawn(argv, rt=None, cwd=None):
     env = {k: v for k, v in os.environ.items() if k != "RUNTIME_DIR"}
     if rt is not None:
         env["RUNTIME_DIR"] = str(rt)
-    return subprocess.Popen(argv, env=env, cwd=cwd)
+    proc = subprocess.Popen(argv, env=env, cwd=cwd)
+    # Popen returns before the child has exec'd, and until then its cmdline and environ are the parent's: under load a
+    # find_daemons that ran in that window named one stand-in of two.
+    # A bound, not an assert: a platform whose process table spells the argv differently only loses this wait.
+    deadline = time.time() + 5
+    while proc.poll() is None and _cmdline(proc.pid)[1:] != [str(a) for a in argv[1:]] and time.time() < deadline:
+        time.sleep(0.02)
+    return proc
+
+
+def _cmdline(pid):
+    try:
+        return psutil.Process(pid).cmdline()
+    except psutil.Error:
+        return []
 
 
 def _alive(pid):

@@ -80,7 +80,7 @@ from _runtime_bash import bash_cmd  # noqa: E402  (guard-580: never a bare "bash
 # The real call shapes, harvested from the live call sites rather than invented:
 #   .claude/skills/fresh-eyes-tree/SKILL.md:587   <script> last_fresh_eyes_tree_review
 #   .claude/skills/fresh-eyes-tree/SKILL.md:93    <script> last_fresh_eyes_tree_review --claim
-#   felt-sense-checkin                            <script> last_felt_sense_checkin
+#   felt-sense-record.py (felt-sense Phase 8)     <script> last_felt_sense_checkin
 #   fresh-eyes-review Phase 8                     <script> last_fresh_eyes_review
 ACCEPTED_SHAPES = [
     pytest.param(["last_fresh_eyes_review"], id="review-slot"),

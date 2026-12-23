@@ -126,7 +126,10 @@ try:
         try:
             memo = (root / 'core' / 'logs' / 'bash-inject-resolved' / sid)
             name = memo.read_text(encoding='utf-8').strip()
-            if re.fullmatch(r'[A-Za-z0-9._-]+', name or ''):
+            # The resolver binds no agent without local-paths.conf, so a name
+            # without one is a torn or stale memo ().
+            if (re.fullmatch(r'[A-Za-z0-9._-]+', name or '')
+                    and (_agent_dir(root, name) / 'local-paths.conf').is_file()):
                 agent = name
         except Exception:
             pass
@@ -412,7 +415,7 @@ if state_path is not None and fresh_ids:
 if lines:
     body = ('[auto-retrieval pre-pass | embedding_channel: %s] Store matches for '
             'this message — an INDEX, not an answer. Expand what is relevant '
-            '(Read the node file / retrieve.sh --id / guardrails-read.sh --id — '
+            '(Read the node file / reasoning-bank-read.sh --id / guardrails-read.sh --id — '
             'a truncated rule head is not the rule, guard-1421) BEFORE answering; '
             'respond Step 4 escalation still applies for depth.\n' % ec
             + '\n'.join(lines))

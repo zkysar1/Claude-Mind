@@ -38,6 +38,12 @@ Pins, in the order they matter:
   8. argv   — the producer's argv is byte-for-byte what it was before pin 7.
   9. fail-open — a goal the store does not hold yields NO number, but the draw
               still fires: a run number enriches the record, it never gates it.
+ 10. record title — (item 370) with no --goal-title the producer gets the title
+              from the goal record the run-number read already loads, so the
+              digest's Step 4 no longer has the model copy it into the call.
+ 11. passed title wins — an explicit --goal-title beats the record's title.
+ 12. record-title fail-open — a failed record read leaves the draw as it was
+              before item 370: it fires, with an empty title and no number.
 
 Pure stdlib + the shared DaemonFixture — never touches the live world.
 """
@@ -135,7 +141,7 @@ def _case(extra: list, with_producer: bool = True):
         return proc, lines
 
 
-def _case_run(goal: "dict | None"):
+def _case_run(goal: "dict | None", extra: "list | None" = None):
     """Run the wrapper once against a world holding `goal` (or none); return
     (proc, argv_lines, env_lines) where env_lines are the producer's view of
     MIND_GOAL_RUN, one `run=[...]` line per invocation."""
@@ -145,7 +151,8 @@ def _case_run(goal: "dict | None"):
         argv_log = tmp / "argv.log"
         with DaemonFixture(world) as df:
             proc = _run(df, world, argv_log,
-                        ["--goal", GOAL_ID, "--goal-title", GOAL_TITLE])
+                        ["--goal", GOAL_ID, "--goal-title", GOAL_TITLE]
+                        if extra is None else extra)
         read = lambda p: (p.read_text(encoding="utf-8").splitlines()  # noqa: E731
                           if p.exists() else [])
         return proc, read(argv_log), read(argv_log.with_name("env.log"))
@@ -254,6 +261,47 @@ def test_goal_missing_from_the_store_still_draws_without_a_run_number():
     assert env_lines == ["run=[]"], (env_lines, proc.stderr[-800:])
     assert "goal-run-number" in proc.stderr, (
         "the helper's WARN must stay visible, not vanish: %r" % proc.stderr[-800:])
+
+
+RECORD_TITLE = "record held title from the store"
+
+
+def test_no_goal_title_takes_the_title_from_the_goal_record():
+    """Pin 10 — the title comes from the record the run-number read loads."""
+    goal = {"id": GOAL_ID, "title": RECORD_TITLE, "status": "in-progress",
+            "recurring": True, "achievedCount": 2, "category": CATEGORY}
+    proc, lines, env_lines = _case_run(goal, ["--goal", GOAL_ID])
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    assert len(lines) == 1, "producer did not fire; pin 10 would be vacuous"
+    assert lines[0].split() == [
+        "--goal-id", GOAL_ID, "--category", CATEGORY,
+        "--title", *RECORD_TITLE.split(), "--draw-top", "2"], lines[0]
+    assert env_lines == ["run=[3]"], (env_lines, proc.stderr[-800:])
+
+
+def test_a_passed_goal_title_beats_the_record_title():
+    """Pin 11 — the caller's title wins; the record's never replaces it."""
+    goal = {"id": GOAL_ID, "title": RECORD_TITLE, "status": "in-progress",
+            "category": CATEGORY}
+    proc, lines, env_lines = _case_run(goal)
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    assert len(lines) == 1, "producer did not fire; pin 11 would be vacuous"
+    assert "--title %s --draw-top" % GOAL_TITLE in lines[0], lines[0]
+    assert RECORD_TITLE not in lines[0], lines[0]
+    assert env_lines == ["run=[1]"], (env_lines, proc.stderr[-800:])
+
+
+def test_no_goal_title_and_a_failed_record_read_still_draws():
+    """Pin 12 — fail-open: no record, so an empty title and no number, and the
+    draw still fires exactly as it did before the record title existed."""
+    proc, lines, env_lines = _case_run(None, ["--goal", GOAL_ID])
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    assert len(lines) == 1, "the draw was gated on the record read (it must not be)"
+    assert lines[0] == "--goal-id %s --category %s --title  --draw-top 2" % (
+        GOAL_ID, CATEGORY), lines[0]
+    assert env_lines == ["run=[]"], (env_lines, proc.stderr[-800:])
+    assert "goal-run-number" in proc.stderr, proc.stderr[-800:]
+    json.loads(proc.stdout)   # retrieval itself is untouched
 
 
 if __name__ == "__main__":

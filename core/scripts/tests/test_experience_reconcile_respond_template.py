@@ -21,11 +21,14 @@ it through the real code path of reconcile_agent.
 from __future__ import annotations
 
 import importlib.util
-import textwrap
+import io
+import shlex
+from datetime import datetime, timezone
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
-SKILL = REPO / ".claude" / "skills" / "respond" / "SKILL.md"
+# Sub-step 7.5c lives in the on-demand digest that respond/SKILL.md Step 7.5 loads.
+SKILL = REPO / "core" / "config" / "respond-interaction-learning-digest.md"
 
 _SPEC = importlib.util.spec_from_file_location(
     "experience_reconcile",
@@ -34,12 +37,22 @@ _SPEC = importlib.util.spec_from_file_location(
 reconcile = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(reconcile)
 
+# Since LLM-reduction item 337 the sub-step makes one experience-record.sh call: the script
+# writes the front matter (type and category among it) above the body the skill prints in a
+# heredoc. So the note the lane receives is what that script writes from the skill's call.
+_RSPEC = importlib.util.spec_from_file_location(
+    "experience_record",
+    Path(__file__).resolve().parents[1] / "experience-record.py",
+)
+record = importlib.util.module_from_spec(_RSPEC)
+_RSPEC.loader.exec_module(record)
+
 SECTION = "### Sub-step 7.5c"
 FILLS = {
-    "{today}": "2026-01-02",
-    "{RUNNING|IDLE}": "IDLE",
-    "{relevant category}": "framework-architecture",
     "{brief topic}": "a fixture topic",
+    "{relevant category}": "framework-architecture",
+    "{what was learned}": "a fixture lesson",
+    "{nodes consulted in Step 4}": "node-a",
 }
 
 
@@ -49,57 +62,80 @@ def _section() -> str:
     return text[start:text.index("### Sub-step", start + len(SECTION))]
 
 
-def _template() -> str:
-    """The markdown block of Sub-step 7.5c, dedented, as the skill prints it."""
+def _call_and_body() -> tuple[list, str]:
+    """The experience-record.sh argv and the heredoc body of Sub-step 7.5c, filled."""
     section = _section()
-    body_start = section.index("\n", section.index("```markdown")) + 1
-    return textwrap.dedent(section[body_start:section.index("```", body_start)])
-
-
-def _filled() -> str:
-    md = _template()
     for placeholder, value in FILLS.items():
-        md = md.replace(placeholder, value)
-    return md
+        section = section.replace(placeholder, value)
+    block = section[section.index("```bash") + len("```bash"):]
+    block = block[:block.index("```")]
+    head, _, rest = block.partition("<<'EXP'\n")
+    body = rest[:rest.index("\nEXP")]
+    argv = shlex.split(head.replace("\\\n", " "))
+    assert " ".join(argv[:2]) == "bash core/scripts/experience-record.sh", argv
+    return argv[2:], body
 
 
-def _reconcile_one(tmp_path, monkeypatch, md: str) -> dict:
-    """One orphan note in a throwaway agent dir, through reconcile_agent (dry run)."""
+def _flag(argv, name):
+    return argv[argv.index(name) + 1]
+
+
+def _write_note(tmp_path) -> Path:
+    """Run the skill's call through experience-record (the add answers no_claim, so only
+    the .md is left, as on a box without the runner claim) and return the note."""
     agent_dir = tmp_path / "agents" / "testagent"
-    (agent_dir / "experience").mkdir(parents=True)
+    agent_dir.mkdir(parents=True)
     (agent_dir / "experience.jsonl").write_text("", encoding="utf-8")
-    (agent_dir / "experience" / "exp-interaction-2026-01-02-fixture.md").write_text(
-        md, encoding="utf-8")
+    argv, body = _call_and_body()
+
+    def run(script, args, stdin=None):
+        assert script == "experience-add.sh"
+        return 1, "", "no_claim: this box does not hold the live runner claim"
+
+    rc = record.main(argv, run=run, stdin=io.StringIO(body),
+                     now=datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc),
+                     agent_dir=agent_dir, project_root=tmp_path)
+    assert rc == 4
+    (note,) = (agent_dir / "experience").glob("exp-interaction-*.md")
+    return note
+
+
+def _reconcile(tmp_path, monkeypatch) -> dict:
+    agent_dir = tmp_path / "agents" / "testagent"
     monkeypatch.setattr(reconcile, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(reconcile, "_agent_dir", lambda name: agent_dir)
     monkeypatch.setattr(reconcile, "load_goal_index", lambda: {})
     return reconcile.reconcile_agent("testagent", apply=False)["actions"]
 
 
-def test_the_template_is_found_and_is_a_user_interaction_note():
-    fm, _body = reconcile.parse_front_matter(_template())
-    assert fm.get("type") == "user_interaction", "the 7.5c template was not found"
+def test_the_sub_step_calls_the_writer_as_a_user_interaction_with_a_category():
+    argv, _body = _call_and_body()
+    assert _flag(argv, "--type") == "user_interaction", "the 7.5c call was not found"
+    assert _flag(argv, "--category") == "framework-architecture"
 
 
-def test_the_front_matter_carries_the_category_of_the_index_json():
-    """The file and the index row must name one category: the line the lane reads."""
-    fm, _body = reconcile.parse_front_matter(_template())
-    assert fm.get("category"), "no category line in the 7.5c front matter"
-    assert '"category": "%s"' % fm["category"] in _section()
+def test_the_note_front_matter_carries_type_and_category(tmp_path, capsys):
+    fm, _body = reconcile.parse_front_matter(_write_note(tmp_path).read_text(encoding="utf-8"))
+    assert fm.get("type") == "user_interaction"
+    assert fm.get("category") == "framework-architecture"
 
 
-def test_a_note_written_from_the_template_is_registered_by_the_lane(tmp_path, monkeypatch):
-    actions = _reconcile_one(tmp_path, monkeypatch, _filled())
+def test_a_note_written_from_the_template_is_registered_by_the_lane(tmp_path, monkeypatch, capsys):
+    _write_note(tmp_path)
+    actions = _reconcile(tmp_path, monkeypatch)
     assert actions["jsonl_records_backfilled"] == 1
     assert actions["deferred"] == 0
 
 
-def test_the_same_note_without_its_category_line_is_deferred(tmp_path, monkeypatch):
+def test_the_same_note_without_its_category_line_is_deferred(tmp_path, monkeypatch, capsys):
     """Negative control and the reason the line exists: the note the template produced
     before 2026-12-17."""
-    md = "\n".join(ln for ln in _filled().splitlines() if not ln.startswith("category:")) + "\n"
+    note = _write_note(tmp_path)
+    md = "\n".join(ln for ln in note.read_text(encoding="utf-8").splitlines()
+                   if not ln.startswith("category:")) + "\n"
+    note.write_text(md, encoding="utf-8")
     fm, _body = reconcile.parse_front_matter(md)
     assert fm.get("type") == "user_interaction" and not fm.get("category")
-    actions = _reconcile_one(tmp_path, monkeypatch, md)
+    actions = _reconcile(tmp_path, monkeypatch)
     assert actions["jsonl_records_backfilled"] == 0
     assert actions["deferred"] == 1

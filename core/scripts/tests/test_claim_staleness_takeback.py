@@ -50,11 +50,17 @@ def _ago(hours: float) -> str:
 
 
 def _make_world(tmp: Path, *, claimed_by=None, claimed_at=None,
-                recurring=False, interval_hours=None, started=None) -> Path:
+                recurring=False, interval_hours=None, started=None,
+                claimed_by_sid=None) -> Path:
     """Tempdir world with asp-200:  claimed per the args.
 
     The bound (claiming) agent is alpha; the prior claimer is bravo. Only the
-    world queue carries the goal (no agent-queue collision)."""
+    world queue carries the goal (no agent-queue collision).
+
+    claimed_by_sid seeds an ORPHAN-S claim when claimed_by is None (g-378-18063,
+    guard-4434): claimed_by empty + claimed_by_sid set — the shape own-cloud
+    reconcile damage produces. Selector parity requires claim() to treat it as a
+    claim through the same expiry ladder."""
     world = tmp / "world"
     world.mkdir()
     goal = {
@@ -66,6 +72,8 @@ def _make_world(tmp: Path, *, claimed_by=None, claimed_at=None,
     }
     if claimed_by is not None:
         goal["claimed_by"] = claimed_by
+    if claimed_by_sid is not None:
+        goal["claimed_by_sid"] = claimed_by_sid
     if claimed_at is not None:
         goal["claimed_at"] = claimed_at
     if recurring:
@@ -100,11 +108,14 @@ def _make_world(tmp: Path, *, claimed_by=None, claimed_at=None,
 # same-agent/other-session block stays inert and these takeback cases are
 # unaffected by the value.
 CLAIMER_SID = "44444444-aaaa-bbbb-cccc-444444444444"
+# The orphan-s holder session seeded in the  tests below.
+ORPHAN_HOLDER_SID = "88888888-9999-0000-1111-222222222222"
 
 
-def _claim(port: int, goal_id: str, agent: str) -> tuple[int, str]:
+def _claim(port: int, goal_id: str, agent: str,
+           sid: str = CLAIMER_SID) -> tuple[int, str]:
     url = (f"http://127.0.0.1:{port}/v1/aspirations/claim"
-           f"?id={goal_id}&agent={agent}&sid={CLAIMER_SID}")
+           f"?id={goal_id}&agent={agent}&sid={sid}")
     req = urllib.request.Request(url, data=b"", method="POST")
     req.add_header("X-Mind-Agent", agent)
     req.add_header("X-Mind-Override-All", "test-fixture")
@@ -323,6 +334,99 @@ def test_reclaim_after_release_preserves_started():
             assert g.get("claimed_at") != original_started
 
 
+# --- Orphan-sid claim (, guard-4434 / rb-3636) -------------------
+# A record whose claimed_by is EMPTY while claimed_by_sid names a session IS a
+# claim: own-cloud fenced-PUT reconcile damage nulls claimed_by while siblings
+# survive. goal-selector.py's orphan_sid_claim block () already
+# withholds it from candidates until the claim ages past the expiry ladder;
+# before this fix claim() entered NEITHER branch for this shape, so ANY caller
+# could take it at any age with no liveness read and no ledger row. The fix
+# routes the orphan shape through the existing stale take-back branch. Tests
+# 1-2 are mutation-proofed (core/scripts/mutation-proof-test.sh).
+
+
+def test_orphan_sid_fresh_409s():
+    """(1) An orphan-s claim (claimed_by empty, claimed_by_sid set) 10 minutes
+    old: a claim from a DIFFERENT session gets 409 already_claimed naming the
+    unnamed holder by sid prefix, and the record is unchanged."""
+    with tempfile.TemporaryDirectory() as tmpd:
+        world = _make_world(Path(tmpd), claimed_by=None, claimed_at=_ago(1 / 6.0),
+                            claimed_by_sid=ORPHAN_HOLDER_SID)
+        with DaemonFixture(world, agent="alpha") as df:
+            status, out = _claim(df.port, "g-200-01", "alpha")
+            assert status == 409, (
+                f"fresh orphan-s claim must be refused; got {status}; {out!r}")
+            assert f"unnamed session {ORPHAN_HOLDER_SID[:8]}" in out, (
+                f"refusal must name the holder, never None; got {out!r}")
+            g = _find_goal(world, "g-200-01")
+            assert not g.get("claimed_by"), (
+                f"refused claim must NOT rewrite the record; "
+                f"claimed_by={g.get('claimed_by')!r}")
+            assert g.get("claimed_by_sid") == ORPHAN_HOLDER_SID, (
+                "the holding sid must survive a refused claim")
+            assert _read_ledger(world) == [], (
+                "a refused claim must leave no ledger record")
+
+
+def test_orphan_sid_stale_taken_back():
+    """(2) An orphan-s claim PAST claim_timeout_hours (default 4h): the claim
+    succeeds and exactly one stale take-back row names the unnamed holder."""
+    with tempfile.TemporaryDirectory() as tmpd:
+        world = _make_world(Path(tmpd), claimed_by=None, claimed_at=_ago(10),
+                            claimed_by_sid=ORPHAN_HOLDER_SID)
+        with DaemonFixture(world, agent="alpha") as df:
+            status, out = _claim(df.port, "g-200-01", "alpha")
+            assert status == 200, f"stale orphan-s claim must be taken back; got {status}; {out!r}"
+            g = _find_goal(world, "g-200-01")
+            assert g.get("claimed_by") == "alpha"
+            assert g.get("claimed_by_sid") == CLAIMER_SID
+            recs = _read_ledger(world)
+            assert len(recs) == 1, f"expected 1 take-back row; got {len(recs)}"
+            assert recs[0].get("gate") == "claim-staleness-takeback"
+            assert recs[0]["context"].get("prior_claimer") == (
+                f"unnamed session {ORPHAN_HOLDER_SID[:8]}"), (
+                f"ledger row must name the holder as the refusal does; got "
+                f"{recs[0]['context'].get('prior_claimer')!r}")
+
+
+def test_orphan_sid_recurring_cap_takes_back():
+    """(3) A recurring goal (interval 1h -> effective timeout min(4, 2) = 2h)
+    whose orphan claim is 3h old — older than the 2x cap, younger than the 4h
+    default — is taken back: the cap applies to orphan-s claims too."""
+    with tempfile.TemporaryDirectory() as tmpd:
+        world = _make_world(Path(tmpd), claimed_by=None, claimed_at=_ago(3),
+                            recurring=True, interval_hours=1,
+                            claimed_by_sid=ORPHAN_HOLDER_SID)
+        with DaemonFixture(world, agent="alpha") as df:
+            status, out = _claim(df.port, "g-200-01", "alpha")
+            assert status == 200, f"cap take-back expected for orphan-s; got {status}; {out!r}"
+            g = _find_goal(world, "g-200-01")
+            assert g.get("claimed_by") == "alpha"
+            recs = _read_ledger(world)
+            assert len(recs) == 1
+            assert recs[0]["context"].get("effective_timeout_hours") == 2.0, (
+                "effective_timeout must be capped at 2x interval (2h), got "
+                f"{recs[0]['context'].get('effective_timeout_hours')!r}")
+
+
+def test_orphan_sid_own_sid_idempotent():
+    """(4) The caller's OWN sid matches the orphan holder: no change — its own
+    claim, an idempotent no-op, never a refusal and never a take-back row."""
+    with tempfile.TemporaryDirectory() as tmpd:
+        world = _make_world(Path(tmpd), claimed_by=None, claimed_at=_ago(0.1),
+                            claimed_by_sid=ORPHAN_HOLDER_SID)
+        with DaemonFixture(world, agent="alpha") as df:
+            status, out = _claim(df.port, "g-200-01", "alpha",
+                                 sid=ORPHAN_HOLDER_SID)
+            assert status == 200, f"own-sid re-claim must succeed; got {status}; {out!r}"
+            g = _find_goal(world, "g-200-01")
+            assert g.get("claimed_by") == "alpha"
+            assert g.get("claimed_by_sid") == ORPHAN_HOLDER_SID, (
+                "own re-claim keeps its own sid")
+            assert _read_ledger(world) == [], (
+                "own-sid re-claim must not audit a take-back")
+
+
 if __name__ == "__main__":
     test_fresh_claim_by_other_agent_409s()
     test_stale_claim_taken_back()
@@ -335,4 +439,8 @@ if __name__ == "__main__":
     test_stale_takeback_preserves_started()
     test_own_reclaim_preserves_started()
     test_reclaim_after_release_preserves_started()
+    test_orphan_sid_fresh_409s()
+    test_orphan_sid_stale_taken_back()
+    test_orphan_sid_recurring_cap_takes_back()
+    test_orphan_sid_own_sid_idempotent()
     print("ok")

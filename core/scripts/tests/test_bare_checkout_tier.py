@@ -1,8 +1,9 @@
-""": a checkout with no agent config gets a throwaway META/WORLD tier at conftest import.
+""": a checkout with no agent config gets a throwaway AGENT/META/WORLD tier at conftest import.
 
 A fresh clone, a promotion-verification worktree and a CI runner have no
 agents/<name>/local-paths.conf, so _paths.META_DIR / WORLD_DIR are None, and one module that
-joins them at import aborts collection of the whole run. _bare_checkout_tier provisions a
+joins them at import aborts collection of the whole run. With no agent bound, AGENT_DIR is None
+too, and every module that calls assert_agent_dir() at import fails to collect. _bare_checkout_tier provisions a
 throwaway tier from each conftest, and only then. Two layers pin it, because the claim has two
 halves and each fails alone:
 
@@ -49,14 +50,15 @@ import conftest
 sys.path.insert(0, os.path.join(sys.argv[2], "core", "scripts"))  # as a test module does for itself
 import _paths
 import _bare_checkout_tier as tier
-meta, world = _paths.META_DIR, _paths.WORLD_DIR
-meta / "strategy.yaml", world / "state.yaml"
+meta, world, agent = _paths.META_DIR, _paths.WORLD_DIR, _paths.AGENT_DIR
+meta / "strategy.yaml", world / "state.yaml", agent / "session"
+_paths.assert_agent_dir("bare-checkout-child")  # what wm.py and its siblings do at import
 print(json.dumps({
-    "meta": str(meta), "world": str(world),
+    "meta": str(meta), "world": str(world), "agent": str(agent),
     "root": str(tier._ROOT) if tier._ROOT else None,
     "seeded": (meta / "goal-selection-strategy.yaml").is_file(),
     "initialized": (meta / ".initialized").is_file(),
-    "env": [k for k in ("MIND_META", "MIND_WORLD") if k in os.environ],
+    "env": [k for k in ("MIND_META", "MIND_WORLD", "MIND_AGENT", "MIND_AGENT_DIR") if k in os.environ],
 }))
 """
 
@@ -75,10 +77,10 @@ def _project(root, configured=False):
     return root
 
 
-def _import_conftest(project, tree):
+def _import_conftest(project, tree, extra_env=None):
     proc = subprocess.run(
         [sys.executable, "-c", _CHILD, str(project / TREES[tree]), str(project)],
-        env=hermetic_env(), cwd=str(project), capture_output=True, text=True, timeout=300,
+        env={**hermetic_env(), **(extra_env or {})}, cwd=str(project), capture_output=True, text=True, timeout=300,
     )
     assert proc.returncode == 0, f"{tree} conftest child failed rc={proc.returncode}\n{proc.stdout}\n{proc.stderr}"
     return json.loads(proc.stdout.strip().splitlines()[-1])
@@ -91,7 +93,7 @@ def _import_conftest(project, tree):
 def helper(monkeypatch):
     """The helper in a pristine process: no root yet, a fake _paths, atexit captured."""
     exits = []
-    fake = types.SimpleNamespace(META_DIR=None, WORLD_DIR=None)
+    fake = types.SimpleNamespace(AGENT_DIR=None, META_DIR=None, WORLD_DIR=None)
     monkeypatch.setattr(bct, "_ROOT", None)
     monkeypatch.setattr(bct, "atexit", types.SimpleNamespace(register=lambda fn, *a, **k: exits.append((fn, a, k))))
     monkeypatch.setitem(sys.modules, "_paths", fake)
@@ -115,13 +117,14 @@ def test_a_configured_checkout_is_untouched(helper, monkeypatch):
 
 
 def test_an_unconfigured_checkout_gets_a_seeded_throwaway_tier(helper, monkeypatch):
-    monkeypatch.setattr(bct, "_unresolved_tiers", _unresolved("meta", "world"))
+    monkeypatch.setattr(bct, "_unresolved_tiers", _unresolved("agent", "meta", "world"))
     env_before = dict(os.environ)
     root = bct.install_if_unconfigured(hermetic_env())
     assert dict(os.environ) == env_before  # the tier travels on _paths alone, never on an env var
     assert root.name.startswith(bct.ROOT_PREFIX) and root.is_dir()
     assert helper.paths.META_DIR == root / "meta" and helper.paths.WORLD_DIR == root / "world"
-    assert (root / "world").is_dir()
+    assert helper.paths.AGENT_DIR == root / "agent"
+    assert (root / "world").is_dir() and (root / "agent").is_dir()
     assert (root / "meta" / ".initialized").is_file()
     assert "weights" in (root / "meta" / "goal-selection-strategy.yaml").read_text(encoding="utf-8")
     (fn, a, k), = helper.exits  # exactly one cleanup is registered, and it removes the root
@@ -139,6 +142,17 @@ def test_only_the_unresolved_tier_is_replaced(helper, monkeypatch):
     assert helper.paths.META_DIR == configured_meta
     assert helper.paths.WORLD_DIR == root / "world"
     assert not (root / "meta").exists() and seeded == []
+
+
+def test_a_bound_agent_is_never_replaced(helper, monkeypatch):
+    """A .mind-data box with its tiers resolved but no agent bound gets the agent tier alone."""
+    bound_meta, bound_world = Path("/configured/meta"), Path("/configured/world")
+    helper.paths.META_DIR, helper.paths.WORLD_DIR = bound_meta, bound_world
+    monkeypatch.setattr(bct, "_unresolved_tiers", _unresolved("agent"))
+    root = bct.install_if_unconfigured({})
+    assert helper.paths.AGENT_DIR == root / "agent" and (root / "agent").is_dir()
+    assert (helper.paths.META_DIR, helper.paths.WORLD_DIR) == (bound_meta, bound_world)
+    assert not (root / "meta").exists() and not (root / "world").exists()
 
 
 def test_one_root_per_process_and_the_seed_runs_once(helper, monkeypatch):
@@ -185,10 +199,12 @@ def test_the_probe_tells_a_bare_checkout_from_a_configured_one(tmp_path, monkeyp
     bare = _project(tmp_path / "bare")
     configured = _project(tmp_path / "configured", configured=True)
     monkeypatch.setattr(bct, "_SCRIPTS_DIR", bare / "core" / "scripts")
-    assert bct._unresolved_tiers(env) == {"meta", "world"}
-    assert bct._unresolved_tiers({**env, "MIND_META": str(tmp_path / "m")}) == {"world"}
+    assert bct._unresolved_tiers(env) == {"agent", "meta", "world"}
+    assert bct._unresolved_tiers({**env, "MIND_META": str(tmp_path / "m")}) == {"agent", "world"}
+    assert bct._unresolved_tiers({**env, "MIND_AGENT_DIR": str(tmp_path / "a")}) == {"meta", "world"}
     monkeypatch.setattr(bct, "_SCRIPTS_DIR", configured / "core" / "scripts")
-    assert bct._unresolved_tiers(env) == set()
+    assert bct._unresolved_tiers(env) == {"agent"}  # tiers resolved, no agent bound
+    assert bct._unresolved_tiers({**env, "MIND_AGENT": "alpha"}) == set()
 
 
 # ---------------------------------------------------------------- end to end
@@ -202,13 +218,13 @@ def bare(request, tmp_path_factory):
 @pytest.fixture(scope="module", params=sorted(TREES))
 def configured(request, tmp_path_factory):
     project = _project(tmp_path_factory.mktemp("configured-project"), configured=True)
-    return project, _import_conftest(project, request.param)
+    return project, _import_conftest(project, request.param, {"MIND_AGENT": "alpha"})
 
 
-def test_a_bare_checkout_resolves_both_tiers_to_one_throwaway_root(bare):
-    meta, world = Path(bare["meta"]), Path(bare["world"])
-    assert meta.parent == world.parent and meta.parent.name.startswith(bct.ROOT_PREFIX)
-    assert (meta.name, world.name) == ("meta", "world")
+def test_a_bare_checkout_resolves_every_tier_to_one_throwaway_root(bare):
+    meta, world, agent = Path(bare["meta"]), Path(bare["world"]), Path(bare["agent"])
+    assert meta.parent == world.parent == agent.parent and meta.parent.name.startswith(bct.ROOT_PREFIX)
+    assert (meta.name, world.name, agent.name) == ("meta", "world", "agent")
 
 
 def test_a_bare_checkout_meta_tier_is_seeded(bare):
@@ -216,7 +232,7 @@ def test_a_bare_checkout_meta_tier_is_seeded(bare):
 
 
 def test_a_bare_checkout_tier_sets_no_env_var(bare):
-    assert bare["env"] == []
+    assert bare["env"] == []  # MIND_AGENT and MIND_AGENT_DIR included
 
 
 def test_a_bare_checkout_root_is_removed_when_the_process_exits(bare):
@@ -228,3 +244,4 @@ def test_a_configured_checkout_is_left_alone_by_each_conftest(configured):
     assert out["root"] is None
     assert Path(out["meta"]).resolve() == (project / ".mind-data" / "meta").resolve()
     assert Path(out["world"]).resolve() == (project / ".mind-data" / "world").resolve()
+    assert Path(out["agent"]).resolve() == (project / "agents" / "alpha").resolve()

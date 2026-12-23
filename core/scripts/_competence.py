@@ -249,6 +249,50 @@ def count_agent_completions(world_dir: Path, agent_dir: Path, agent_name: str) -
     )
 
 
+def count_resolved_hypotheses(world_dir: Path) -> int:
+    """Hypotheses at stage `resolved` or `archived`, once each across pipeline.jsonl
+    and pipeline-archive.jsonl.
+
+    `resolved` alone is the survivorship filter g-115-4866 removed from the
+    calibration readers: a resolved hypothesis ages into `archived`, so a
+    resolved-only count shrinks every time the archive sweep runs. An archived id
+    sits in BOTH files by design (conventions/pipeline.md "Tombstone-in-Live
+    Archival"), so the files are unioned by id, as pipeline.py compute_meta does.
+    An id counts when any copy is at stage `resolved`, or is `archived` with an
+    outcome other than EXPIRED: the archive sweep's expiry branch writes a
+    hypothesis straight to `archived` as a non-resolution (conventions/pipeline.md),
+    so an archived copy with no outcome, or EXPIRED, was never resolved. A record
+    with no id counts once per row.
+    """
+    from _fresh_read import refresh_for_read
+    archive = world_dir / "pipeline-archive.jsonl"
+    refresh_for_read(archive, label="competence")  # never re-pulled eagerly ()
+    ids: set = set()
+    anonymous = 0
+    for path in (world_dir / "pipeline.jsonl", archive):
+        if not path.exists():
+            continue
+        for line in path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                r = json.loads(line)
+            except (ValueError, TypeError):
+                continue
+            if not isinstance(r, dict):
+                continue
+            stage, outcome = r.get("stage"), r.get("outcome")
+            if not (stage == "resolved"
+                    or (stage == "archived" and outcome and outcome != "EXPIRED")):
+                continue
+            if r.get("id"):
+                ids.add(r["id"])
+            else:
+                anonymous += 1
+    return len(ids) + anonymous
+
+
 def count_completed_goals(path: Path) -> int:
     if not path.exists():
         return 0
@@ -270,7 +314,7 @@ def count_completed_goals(path: Path) -> int:
 def assess(world_dir: Path, agent_dir: Path, agent_name: str | None = None) -> dict:
     tree_nodes = count_tree_nodes_with_files(world_dir)
     pipeline_path = world_dir / "pipeline.jsonl"
-    resolved = count_jsonl(pipeline_path, lambda r: r.get("stage") == "resolved")
+    resolved = count_resolved_hypotheses(world_dir)
     active = count_jsonl(pipeline_path, lambda r: r.get("stage") == "active")
     rb_active = count_jsonl(
         world_dir / "reasoning-bank.jsonl",

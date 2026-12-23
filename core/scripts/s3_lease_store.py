@@ -185,7 +185,10 @@ class S3LeaseStore:
         """
         prefix = f"{self.env_prefix}/{COORDINATION_INFIX}/"
         try:
-            resp = self.s3.list_objects_v2(Bucket=self.bucket, Prefix=prefix)
+            # Delimiter: a nested namespace (the clock's one lease per scheduled slot, under
+            # coordination/clock/) rolls up into one prefix entry, so it is never listed as a
+            # claim and never fills the listing page.
+            resp = self.s3.list_objects_v2(Bucket=self.bucket, Prefix=prefix, Delimiter="/")
         except ClientError as e:
             _reraise_access_denied(e, "lease-list")
             raise

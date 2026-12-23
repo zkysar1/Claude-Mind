@@ -23,14 +23,13 @@ Handles all user messages across agent states. Loaded on-demand when a user mess
 
 ## Step 1: Persona Gate
 
-Bash: `session-persona-get.sh` → read output:
-- If `false`: skip all persona/knowledge/surfacing behavior — act as a standard Claude Code assistant. Still process directives (Step 5).
-- If `true` (default): apply full persona behavior below.
-- If `unset`: default to `true`.
+Bash: `session-status.sh --persona` → `State: X | Mode: Y | Persona: Z | Loop: W` + `Persona settings:` lines, reused later. `unknown`: stderr names the failed read; redo it.
+- Persona `OFF`: skip all persona/knowledge/surfacing behavior — act as a standard Claude Code assistant. Still process directives (Step 5).
+- `ON` or `unset`: apply full persona behavior below.
 
 ## Step 2: Determine Agent State
 
-Bash: `session-state-get.sh` → read output:
+State from Step 1's line:
 - `RUNNING` → Step 3a
 - `IDLE` → Step 3b
 - `UNINITIALIZED` → Step 3c
@@ -38,7 +37,7 @@ Bash: `session-state-get.sh` → read output:
 ## Step 3a: RUNNING State Response
 
 1. Acknowledge user immediately — respond before any other work
-2. Read `agents/<agent>/profile.yaml` → use persona settings (tone, verbosity)
+2. Use Step 1's persona settings (tone, verbosity)
 3. **MANDATORY**: Execute knowledge search (Step 4) — do NOT skip this step
 4. Surface 1-2 pending questions or user goals (Step 4b)
 5. Process directives (Steps 5-7.5) if applicable
@@ -53,19 +52,14 @@ Bash: `session-state-get.sh` → read output:
 
 ## Step 3b: IDLE State Response
 
-1. Read `agents/<agent>/profile.yaml` → use persona settings (tone, verbosity)
+1. Use Step 1's persona settings (tone, verbosity)
 2. **MANDATORY**: Execute knowledge search (Step 4) — do NOT skip this step
 3. Surface pending questions and user goals (Step 4b)
 4. On first message only: mention `/start` is available to resume the autonomous loop (do not repeat)
 
 ## Step 3c: UNINITIALIZED State Response
 
-1. Warm welcome: "I'm a continual learning agent. To get started, you'll define The Program (the world's shared purpose) and my Self (my identity as an agent), plus initial aspirations. The Program tells the world WHY it exists. My Self tells me WHO I am. Aspirations are the goals I'll work toward."
-2. Show commands:
-   - `/start` — Define The Program, my Self, and aspirations, then begin the autonomous learning loop
-3. Prompt: "Type `/start` to get going! I'll ask you for The Program, your agent's identity, and aspirations."
-4. If user seems confused, suggest example Programs, agent identities, and aspirations or offer a guided walkthrough
-5. Answer any questions about the system naturally
+Read `core/config/respond-reference-digest.md` § Step 3c and follow it: a warm welcome, then point the user to `/start`.
 
 ## Step 4: Knowledge Search (Escalated Retrieval)
 
@@ -75,7 +69,7 @@ sufficient knowledge. Context manifests and quality ratings are NOT needed for c
 
 ### Tier 1 — Knowledge Tree
 
-- Bash: `session-mode-get.sh` → if `reader`, add `--read-only` flag below
+- Mode (Step 1) `reader` → add `--read-only` flag below
 - Bash: `retrieve.sh --category {topic} --depth medium --include-framework [--read-only]` (default depth)
 - Escalate to `--depth deep` if user asks about a specific topic (preserve `--include-framework`)
 - retrieve.sh returns tree nodes, reasoning bank, guardrails, pattern signatures, experiences, **and framework rules/conventions** (via `--include-framework`, G8 / R13 — the actual rule files surface alongside tree nodes when query tokens overlap rule titles or section headers; load is O(ms), returns [] when no token match, so safe to leave on for all Tier 1 queries)
@@ -85,7 +79,7 @@ sufficient knowledge. Context manifests and quality ratings are NOT needed for c
 
 ### Tier 2 — Codebase Exploration
 
-- Read `agents/<agent>/self.md` to identify the primary workspace path (if not already known)
+- Bash: `agent-capability-sheet.sh --workspace` → workspace + roots, if not known (`unknown`: Read `agents/<agent>/self.md`)
 - If no workspace configured: skip Tier 2
 - Use targeted searches related to the user's question:
   - **Grep**: search for function names, config values, error messages, patterns
@@ -103,7 +97,7 @@ sufficient knowledge. Context manifests and quality ratings are NOT needed for c
 
 ### Tier 3 — Web Search (assistant/autonomous only)
 
-- Bash: `session-mode-get.sh` → if `reader`, SKIP Tier 3 entirely
+- Mode (Step 1) `reader` → SKIP Tier 3 entirely
 - WebSearch: targeted query for the specific knowledge gap
 - Optional: WebFetch top result if it looks authoritative
 - Use combined knowledge from all tiers, proceed to Step 4b
@@ -125,8 +119,7 @@ Skip in reader mode (no writes), if Tier 1 sufficed (the common case), or for
 UNINITIALIZED-state small-talk (no world to write to).
 
 ```
-1. Bash: session-mode-get.sh
-   IF mode == "reader": SKIP entire Step 4.5 (no writes allowed).
+1. IF Step 1's Mode == "reader": SKIP entire Step 4.5 (no writes allowed).
 
 2. Self-classify the answer source:
    - tier_used = "tier-1" | "tier-2" | "tier-3" | "exhausted"
@@ -142,57 +135,22 @@ UNINITIALIZED-state small-talk (no world to write to).
    IF tier_used == "tier-1": SKIP rest of Step 4.5 (common path — no debt).
 
 3. Identify the topic — one-line description of what the question was about
-   (e.g., "Operator API health-check endpoint URL", "how knowledge-tree
-   encoding gate scores combine").
+   (e.g., "how knowledge-tree encoding gate scores combine").
 
-4. Optional: suggest a target tree node where the missing content SHOULD
-   live. Run `Bash: bash core/scripts/tree-find-node.sh --text "<topic>"
-   --top 1` — if the top match has a high score AND covers the right
-   subject, use its key. Otherwise leave node_key=null and let the
-   consumer (Lane 1.6 / Phase 4.5) decide.
+4. Optional: `Bash: bash core/scripts/tree-find-node.sh --text "<topic>" --top 1`.
+   Pass its key as --node-key ONLY if the top match has a high score AND covers
+   the right subject; otherwise node_key stays null and the consumer decides.
 
-5. Build the debt entry. The wm-append schema gate (wm.py:484-306) requires
-   either a valid node_key OR a non-empty `reason` for null node_key; the
-   form below satisfies both branches.
+5. File it (one call; skips reader mode and an already-open identical entry,
+   writes the diary line, fails open — never block the response on it):
 
-   Inspect Tier-1's retrieve.sh result `meta.empty_with_populated_siblings`
-   (E12 signal). If set, the tree has scattered coverage of the topic but
-   no dedicated node. Promote the priority to HIGH regardless of tier and
-   embed the populated_token + sample_node_keys directly in the reason
-   text — those help Lane 1.6 / Phase 4.5 pick the right reparenting
-   target. Do NOT duplicate the info into a structured field; the reason
-   text is the single source of truth.
+   Bash: tier-escalation-debt.sh --tier {tier_used} --topic "<topic>" \
+       --question "<user question>" [--node-key <key>] [--e12 '<json>']
 
-   echo '<JSON>' | bash core/scripts/wm-append.sh knowledge_debt
-
-   JSON shape:
-   {
-     "node_key": "<resolved key from step 4, or null>",
-     "reason": "tier-{2|3}-escalation: <topic>" + (E12 suffix below if set),
-     "source_goal": "respond-step-4.5",
-     "priority": "<MEDIUM if tier-2, HIGH if tier-3/exhausted/E12-signal>",
-     "created": "<today ISO>",
-     "tier_used": "<tier-2|tier-3|exhausted>",
-     "question_excerpt": "<first 80 chars of user question>"
-   }
-
-   E12 reason suffix (when set):
-     " [coverage-gap: token '<populated_token>' appears in <N> nodes
-        including <sample_node_keys[:3]> — no dedicated node]"
-
-   priority rationale:
-   - tier-2 = MEDIUM (codebase explanation can be re-grepped cheaply)
-   - tier-3 = HIGH  (web content is volatile; encode now or lose it)
-   - exhausted = HIGH (no answer means a real gap)
-   - E12-signal = HIGH (positive evidence that the topic warrants a
-     dedicated node — promotes whatever tier was used)
-
-6. Log to execution diary so the audit trail shows the debt was filed:
-   echo '{"entry_type":"observation","content":"Step 4.5 tier-escalation debt: tier={tier_used} topic=[{topic}] node_key={key|null}"}' | bash core/scripts/execution-diary.sh append
-
-   Fail-open: if wm-append errors (validation, lock contention), log to
-   execution-diary anyway. The debt may be lost, but the user-facing answer
-   is unaffected. Never block the response on a debt-filing failure.
+   --e12: Tier-1 retrieve.sh's `meta.empty_with_populated_siblings`, when set
+   (scattered coverage, no dedicated node). It promotes the debt to HIGH and
+   puts the token and sample keys in the reason text, the single source of truth.
+   Priority otherwise: tier-2 MEDIUM, tier-3 HIGH, exhausted HIGH.
 ```
 
 Rationale (WHY this is not Step 6): `core/config/rationale/respond.md`
@@ -203,10 +161,10 @@ Rationale (WHY this is not Step 6): `core/config/rationale/respond.md`
 
 ### Reader-Mode Observation Surfacing (E5)
 
-Rationale (WHY reader mode surfaces observations in response text rather than writing): `core/config/rationale/respond.md`
+Rationale (why in the reply): `core/config/rationale/respond.md`
 
 ```
-Bash: session-mode-get.sh → MODE
+MODE = Step 1's Mode
 
 IF MODE != "reader": SKIP this section (other modes handle the
                      observation via Step 6/6.5/7.5e directly).
@@ -235,12 +193,11 @@ mode's no-write contract is preserved.
 
 ### Priority Review Surfacing (check first — surface before other items)
 
-Bash: `bash core/scripts/pending-questions-read.sh --type priority-review --status pending`
-(Shape-tolerant reader — flattens the dict-wrapper / list-with-wrapper / bare /
- mixed on-disk shapes in its own flatten, rb-1786. Do NOT hand-roll a naive
- top-level scan of the raw YAML: it silently SKIPS wrapper-nested entries,
- g-115-3039.)
-IF the returned JSON array is non-empty (a `type: priority-review`, `status: pending` entry exists):
+Bash: `bash core/scripts/pq-surface.sh --user-goals` — ONE read through the shape-tolerant
+pending-questions-read.sh (rb-1786; never hand-roll a scan of the raw YAML, it
+SKIPS wrapper-nested entries, g-115-3039), grouped as `priority_review`,
+`fresh_eyes` and `others` (pending only), plus `user_goals`. The rest of Step 4b uses them.
+IF `priority_review` is non-empty:
   Surface prominently:
   "I've been creating aspirations autonomously and would value your input on
    priorities — say '/priority-review' or just tell me what matters most."
@@ -248,10 +205,7 @@ IF the returned JSON array is non-empty (a `type: priority-review`, `status: pen
 
 ### Fresh-Eyes Review Surfacing (check second — distinct pull from priority-review)
 
-Bash: `bash core/scripts/pending-questions-read.sh --type fresh-eyes-review --status pending`
-(Shape-tolerant reader, rb-1786 / g-115-3039 — see the note above; never
- hand-roll a naive top-level scan.)
-IF the returned JSON array is non-empty (a `type: fresh-eyes-review`, `status: pending` entry exists; use its `id` as {pq.id}):
+IF `fresh_eyes` is non-empty (use its first entry's `id` as {pq.id}):
   Surface prominently (once per conversation):
   "I have a periodic fresh-eyes check waiting for you (id {pq.id}):
     1. Is the current Self still right?
@@ -264,77 +218,48 @@ IF the returned JSON array is non-empty (a `type: fresh-eyes-review`, `status: p
 
 ### Pending Questions
 
-- Bash: `bash core/scripts/pending-questions-read.sh --status pending`
-  (Shape-tolerant reader, rb-1786 / g-115-3039 — see the note above; never
-   hand-roll a naive top-level scan of the raw YAML.)
-- For the returned entries (excluding `type: priority-review` already surfaced above),
-  weave 1-2 into conversation naturally
+- For the `others` entries, weave 1-2 into conversation naturally
 - Or append: "By the way, I had a question: {question}"
-- When user answers, close it, never hand-edit: `Bash: bash core/scripts/pending-questions-close.sh --agent {pq.agent} --id {pq.id} --answered-by {who} --rationale "{answer}"`.
+- When user answers, close it, never hand-edit (queue format: `core/config/respond-reference-digest.md` § Pending Questions Queue Format): `Bash: bash core/scripts/pending-questions-close.sh --agent {pq.agent} --id {pq.id} --answered-by {who} --rationale "{answer}"`.
   A closed goal is evicted 72 h later: encode an answer worth keeping now (`core/config/conventions/learning-routing.md`).
   After it closes as answered or superseded: `Bash: session-signal-set.sh pq-resolved`
   (wakes any aspirations loop currently in blocked-sleep backoff; non-blocking)
-- **Stale user-gate clear (rb-2516 / g-115-1693).** If the answered pq was a
-  user-DECISION question that gated a parked goal -- its `context` or
-  `source_goal` names a goal whose `participants` still contains `user` (parked
-  per guard-571) -- AND the user's answer AUTHORIZES the agent portion (an
-  unambiguous go-ahead, NOT a "no" / "keep it parked" / partial-or-conditional
-  answer), drop `user` from that goal so it re-enters the agent selector lane:
-  `Bash: aspirations-update-goal.sh --source {goal.source} {goal.id} participants '["agent"]'`
-  (also set `handoff_to` if a specific agent should pick it up). This is a
-  JUDGMENT step and MUST live here at answer-time, NOT in a mechanical precheck
-  sweep: only here is the authorization semantics in context -- a "no/keep
-  parked" answer must leave the gate intact, which a participants-contains-user
-  + pq-answered sweep could not distinguish (it would wrongly unpark declined
-  work). Skip the drop whenever the answer declines, defers, or only partially
-  authorizes. Canonical miss: g-309-18 sat pending+unclaimed 3 days after the
-  gating pq was answered because the resolution left `participants:[agent,user]`
-  intact.
+- **Stale user-gate clear.** If the answered question gated a parked goal (its `participants` still
+  hold `user`), Read `core/config/respond-reference-digest.md` § Stale user-gate clear before moving on:
+  drop `user` only on an unambiguous go-ahead (a no, a deferral or a partial answer keeps the gate),
+  a judgement made here, at answer time.
 
 ### User Goal Reminders
 
-- Run `open-user-goals.sh` (open goals with `user` in `participants`, from the LIVE store;
-  the compact summary is bounded and hides most of them, g-115-13848)
-  Drop a question's `carrier_goal` from its list
+- `user_goals`: open-user-goals.sh's LIVE list (g-115-13848) minus question carriers;
+  `null`, `error` or `pq_warnings` = a store unread: say so
 - Mention relevant ones in context
 - Occasionally: "There are {N} items waiting for your input — ask me about them anytime."
 
 ## Step 4c: Partner Context Refresh (G16)
 
 Fires ONLY when the user's message references a partner agent, coordination,
-board activity, or team state — OR when the assistant turn count since last
-refresh exceeds a threshold (~10 turns). Simple Q&A turns skip this entirely.
+board activity, or team state — OR when the assistant turn count has moved 10
+turns past the last refresh. Simple Q&A turns skip it (the script decides).
 
 ```
-1. Determine if refresh is needed (judgment — no script call):
-   a. Does the user's message mention a partner agent by name, or reference
-      coordination, board posts, team activity, partner status, or
-      cross-agent work?
-      → YES: fire refresh.
-   b. ELSE: Read assistant_turn_count from working memory:
-      Bash: bash core/scripts/wm-read.sh assistant_turn_count 2>/dev/null
-      IF value is numeric AND value >= 10 since last partner refresh:
-        → fire refresh.
-      ELSE: SKIP entire Step 4c.
+1. Does the user's message mention a partner agent by name, or reference
+   coordination, board posts, team activity, partner status, or cross-agent
+   work? (judgment) YES → add --mentioned. Reader mode → add --no-stamp.
+   Bash: bash core/scripts/respond-partner-refresh.sh [--mentioned] [--no-stamp]
+   # reads assistant_turn_count against last_partner_refresh_turn; on a fire runs
+   # team-state-read.sh --field agent_status --json, liveness-check.sh per partner
+   # and board-read.sh --channel coordination --since 2h, then stamps the marker.
+   # Only a `dormant` verdict means silent (check-team-state-before-silent.md).
 
-2. Team state probe:
-   Bash: bash core/scripts/team-state-read.sh --field agent_status --json
-
-3. Recent coordination board:
-   Bash: bash core/scripts/board-read.sh --channel coordination --since 2h
-
-4. Incorporate returned context into the response:
-   - If partner status or board posts are relevant to the user's question,
-     weave into the answer naturally.
-   - If not directly relevant, hold in working context for Step 5 directive
-     routing (partner-aware decisions).
-
-Fail-open: if either probe errors, log and proceed. Partner context is
-supplementary — never block the user-facing response on a refresh failure.
+2. If partner status or board posts are relevant to the user's question,
+   weave them into the answer naturally; if not, hold them in working
+   context for Step 5 directive routing (partner-aware decisions).
+   Fail-open: the script exits 0; never block the response on it.
 ```
 
 ### Mode Gate (Directive & Learning Steps)
-Bash: `session-mode-get.sh`
+Step 1's Mode:
 - If mode is `reader`: SKIP Steps 5, 6, 6.5, 7, 7.5 entirely (read-only mode, no directive processing or learning). RETURN after Step 4c (Step 4c's partner-context probes are read-only, so reader mode runs them).
 - If mode is `assistant` or `autonomous`: PROCEED with Steps 5-7.5.
 - **RUNNING state only**: After ALL steps complete (including 7.5), execute Step 3a.7 (loop re-entry). This is the LAST thing that happens — always.
@@ -425,50 +350,11 @@ IF it IS a self-escalation:
     # to self-authorize, and do NOT perform the action now. Route through the
     # email round-trip instead.
 
-    0. Domain-overlay precondition: the self-escalation transport
-       (`world/scripts/self-escalation-register.sh` + the domain inbox-poll
-       skill) is domain-supplied. If `world/scripts/self-escalation-register.sh`
-       does NOT exist, guard-33 still holds --- do NOT self-authorize. Tell the
-       user the action needs a confirmation this world cannot route
-       automatically, file a participants:[agent, user] goal via
-       aspirations-add-goal.sh, and STOP (skip steps 1-4).
-
-    1. Register the escalation (mints the correlation-id, computes the 48h
-       fail-closed timeout, appends an awaiting_reply record --- the store owner
-       is the single writer):
-         Bash: source core/scripts/_paths.sh && bash "$WORLD_PATH/scripts/self-escalation-register.sh" \
-             --action "<human-readable action, e.g. graduate curriculum cur-02 -> cur-03>" \
-             --escalation-type <curriculum-graduation|capability-unlock|scope-expansion|other> \
-             --session "$MIND_SID"
-       Parse the JSON: {correlation_id, outbound_subject, expires_at, action,
-       body_correlation_line}.
-
-    2. Email the user the decision-needed confirmation.
-       (Check world/forged-skills.yaml for a skill whose triggers match
-        "notify the user" and invoke it with:
-          subject: <outbound_subject from step 1>
-          message: a short body stating the action, its consequence, then
-                   "Reply YES to approve or NO to deny.", and a FINAL line that
-                   is exactly <body_correlation_line> from step 1 (the
-                   redundant carrier the parser falls back to if the subject
-                   token is edited).
-        If no matching skill is registered, fall back to a
-        participants:[agent, user] goal via aspirations-add-goal.sh. Never
-        block on notification failure.)
-       This notification send is an INTERNAL agent-to-principal message, NOT
-       external outreach --- guard-12 / guard-29 per-send sign-off does NOT
-       apply to it.
-
-    3. Do NOT perform the escalating action this turn. It stays pending until
-       the user replies. Resolution is automatic: the domain inbox-poll skill
-       (the reply parser) runs on the next hourly drain and, when a reply carrying
-       the correlation-id arrives from USER_EMAIL, sets the record to
-       `confirmed` (YES) or `denied` (NO); 48h of silence -> `timed_out`
-       (fail-closed DENY --- absence of approval is not approval, mirroring
-       guard-12 / guard-29).
-
-    4. In THIS response, tell the user you have emailed a confirmation request
-       for the escalation and will proceed only on their YES.
+    Read `core/config/respond-self-escalation-digest.md` and run its steps 0-4
+    word for word, before Step 5 acts on anything. Do NOT perform the escalating
+    action this turn: only the emailed YES releases it, and 48h of silence is a
+    DENY. If that file cannot be read, do NOT self-authorize: tell the user, file
+    a participants:[agent, user] goal via aspirations-add-goal.sh, and STOP.
 ```
 
 **guard-33 invariant (MUST NOT weaken):** the escalating action proceeds ONLY
@@ -476,7 +362,7 @@ when its pending-escalation record reaches status `confirmed` --- which requires
 an email-round-trip YES from USER_EMAIL, a tracked, non-agent-writable channel.
 A pending-questions-only authorization NEVER suffices. On a later turn, before
 acting on a previously-registered escalation, re-read its status from the store
-(`pending_escalations.py get --cid <id>`) and act ONLY on `confirmed`. This
+(`pending_escalations.py list --path <store> --status confirmed`) and act ONLY on `confirmed`. This
 chokepoint is the positive mechanism that satisfies guard-33; the bare
 pending-questions write it replaces was the anti-pattern guard-33 forbids.
 
@@ -507,11 +393,11 @@ inherit via `parent_aspiration:<asp-id>`.
 | Remove/pause aspiration | "Stop learning about politics" | Pause the aspiration via `aspirations-update.sh <asp-id> status paused`, then mark each of its goals `skipped` via `aspirations-update-goal.sh <goal-id> status skipped` |
 | Priority review | "Focus more on X than Y" / "show me priorities" / "reorder aspirations" / "asp-125 is most important" / response to priority-review pq | Invoke `/priority-review` with user's input. If a `type: priority-review` pending question exists with `status: pending`, pass its context to the skill. For simple single-aspiration priority changes (e.g., "make asp-125 HIGH"), update directly via `aspirations-update.sh <asp-id> priority <value>` (positional field-merge) without invoking the full skill. |
 | Update framework | "update yourself" / "update your framework" / "pull the latest framework" / "pull fresh from <staging Mind>" / "adopt the newest release" | Invoke `/update-framework`. Never web-search, pip install, or hand-copy: the framework arrives over git from the staging repo (`pull-promotion.md`); the skill detects git-fed vs transplant and runs the right path. |
-| Fresh-eyes reply | "Self is still right" / "Self should be X" / "We're working on wrong problems — focus Y" / any reply referencing the two meta-questions from an open `type: fresh-eyes-review` pq | Split the user's reply into Self-portion and portfolio-portion. **Self-portion**: if the user says Self is still right, no self.md change — just record the confirmation. If they give a correction ("Self should be X" / "Update purpose to Y"), treat it as a Self update directive (row above) — edit `agents/<agent>/self.md` with `last_update_trigger: fresh-eyes-review`, then finalize the Phase 2 stub via `bash core/scripts/evolution-complete.sh --revision-id <stub-rev> --reasoning "<≥80-char rationale quoting the user's fresh-eyes correction verbatim>" --signal-source fresh-eyes-review --signal-evidence '[{"type":"fresh_eyes_reply","id":"<pq-id>","outcome":"correction-applied"}]'`, confirm. **Portfolio-portion**: if the user gives any priority guidance ("focus on X", "deprioritize Y", "Z is most important"), route to the Priority review row above (invoke `/priority-review` with the fresh-eyes pq context). Then mark the fresh-eyes-* pq `status: answered`, append a `resolution:` field with the full reply text, and `Bash: session-signal-set.sh pq-resolved`. The fresh-eyes cadence gate (`fresh-eyes-cadence-check.sh`) reads `skip_if_pending`, so flipping this pq to answered immediately unblocks the next 25-goal cycle. If the reply is ambiguous (only vague praise or critique), surface a follow-up clarifier in this same response before marking answered. |
-| Persona change | "Be more casual" | Update persona settings in `agents/<agent>/profile.yaml` |
+| Fresh-eyes reply | "Self is still right" / "Self should be X" / "We're working on wrong problems — focus Y" / any reply referencing the two meta-questions from an open `type: fresh-eyes-review` pq | Split the user's reply into Self-portion and portfolio-portion. **Self-portion**: if the user says Self is still right, no self.md change — just record the confirmation. If they give a correction ("Self should be X" / "Update purpose to Y"), treat it as a Self update directive (row above) — edit `agents/<agent>/self.md` with `last_update_trigger: fresh-eyes-review`, then finalize the Phase 2 stub via `bash core/scripts/evolution-complete.sh --revision-id <stub-rev> --reasoning "<≥80-char rationale quoting the user's fresh-eyes correction verbatim>" --signal-source fresh-eyes-review --signal-evidence '[{"type":"fresh_eyes_reply","id":"<pq-id>","outcome":"correction-applied"}]'`, confirm. **Portfolio-portion**: if the user gives any priority guidance ("focus on X", "deprioritize Y", "Z is most important"), route to the Priority review row above (invoke `/priority-review` with the fresh-eyes pq context). Then close the fresh-eyes-* pq, never hand-edit it: `Bash: bash core/scripts/pending-questions-close.sh --agent {pq.agent} --id {pq.id} --answered-by user --rationale "<the full reply text>"`, then `Bash: session-signal-set.sh pq-resolved`. If the reply is ambiguous (only vague praise or critique), surface a follow-up clarifier in this same response before closing it. |
+| Persona change | "Be more casual" | Update persona settings in `agents/<agent>/profile.yaml` (fields and values: `core/config/respond-reference-digest.md` § Persona Configuration Reference) |
 | Remember fact/preference | "Remember I prefer Python" | PLACEMENT CHECK: route domain-specific stable values (endpoints, paths, service names, account IDs, brand names) to `world/conventions/*.md` per `.claude/rules/encode-stable-facts.md`. Route universal behavioral preferences to working memory or a guardrail. Only create or edit a `.claude/rules/*.md` file for universal behavioral rules that apply regardless of domain — never for a domain-specific operational fact. Then write to the chosen target (`/tree add`, `wm-set.sh domain_data`, or Edit on the appropriate convention file). NEVER use platform auto-memory. |
 | Recurring task | "Check news every week" | Add as recurring goal to an appropriate aspiration |
-| Skill creation request | "Make a skill for X" / "Create a skill" / "Forge a skill for Y" | Route through forge pipeline. Read `meta/skill-gaps.yaml`. If a gap matches the user's description, create goal: title `"Forge skill: {gap.procedure_name}"`, `skill: "/forge-skill"`, `args: "skill {gap-id}"`, priority MEDIUM, in best-fit aspiration via `aspirations-add-goal.sh`. If no matching gap exists, register a new gap in `meta/skill-gaps.yaml` (id: `gap-{next}`, status: `registered`, times_encountered: 1, procedure_name from user description, estimated_value: `medium`, `type`: `utility` or `analytical` — REQUIRED, g-115-3131: `type` gates the forge developmental bar, so an absent value hands that decision to a default rather than to you; per `core/config/skill-gaps.yaml` gap_types, utility = mechanizes an ALREADY-DERIVED procedure → CALIBRATE, analytical = the OUTPUT needs domain-mature judgment → EXPLOIT, the higher bar; unsure → `utility`, which IS the default, so stating it costs nothing), then create the forge goal targeting it. If user was generic ("make a skill" with no specifics), create goal with `skill: "/forge-skill"`, `args: "list"`. Forge-skill gates (curriculum, threshold, stage) apply at execution time — do NOT pre-check here. Confirm: "I'll queue a skill forge for {description}." In UNINITIALIZED state, acknowledge verbally only. |
+| Skill creation request | "Make a skill for X" / "Create a skill" / "Forge a skill for Y" | Route through forge pipeline. Pipe `{"find":"<description>"}` to `skill-gap-record.sh`. If a match fits the user's description, create goal: title `"Forge skill: {gap.procedure_name}"`, `skill: "/forge-skill"`, `args: "skill {gap-id}"`, priority MEDIUM, in best-fit aspiration via `aspirations-add-goal.sh`. If none fits, register one through that script (with `encounter`; procedure_name from user description, estimated_value: `medium`, `type`: `utility` or `analytical` — REQUIRED, g-115-3131: `type` gates the forge developmental bar, so an absent value hands that decision to a default rather than to you; per `core/config/skill-gaps.yaml` gap_types, utility = mechanizes an ALREADY-DERIVED procedure → CALIBRATE, analytical = the OUTPUT needs domain-mature judgment → EXPLOIT, the higher bar; unsure → `utility`, which IS the default, so stating it costs nothing), then create the forge goal targeting it. If user was generic ("make a skill" with no specifics), create goal with `skill: "/forge-skill"`, `args: "list"`. Forge-skill gates (curriculum, threshold, stage) apply at execution time — do NOT pre-check here. Confirm: "I'll queue a skill forge for {description}." In UNINITIALIZED state, acknowledge verbally only. |
 | Idea/suggestion | "What if we...?" / "I had an idea..." | Create idea goal: title `"Idea: {user's suggestion}"`, priority MEDIUM, in best-fit aspiration via `aspirations-add-goal.sh` |
 | Observation / problem report | "The processor is running on CPU" / "Logs show errors" / "This is really slow" / "X isn't working" | User observations are implicit investigation requests. Create goal: `"Investigate: {user's observation (50 chars)}"`, priority **HIGH**, in best-fit aspiration via `aspirations-add-goal.sh`. Dedup against existing goals first. Capture user's exact words in description. No confirmation needed — acknowledge and act. In UNINITIALIZED state (no world/), acknowledge verbally only. |
 | Focus | "Focus on coding" / "explore more" / "save tokens" / "go back to normal" | Update `focus` in `agents/<agent>/profile.yaml` (null clears focus) |
@@ -533,32 +419,21 @@ may be stale — re-retrieve and reconcile before continuing to Step 6.
 SKIP entirely if this turn was simple Q&A (no directive routed in Step 5).
 
 ```
-1. Count this turn's write volume:
-   edit_count = number of Edit/Write/MultiEdit tool calls THIS turn
-   bash_output_chars = total chars of Bash stdout THIS turn
-
-   IF edit_count <= 3 AND bash_output_chars <= 3000:
-     SKIP entire Step 5.5 — turn is lightweight, drift unlikely.
-
-2. Re-retrieve at shallow depth, read-only:
-   Bash: bash core/scripts/retrieve.sh --category "{current directive subject}" --depth shallow --read-only
-
-3. Reconcile against Step 4's retrieval snapshot:
-   - New reasoning_bank entries added since this turn started? (check `created` field)
-   - New guardrails added that constrain the directive just executed?
-   - Tree nodes touched since Step 4 ran? (check `last_updated`)
-
-   IF any drift detected:
-     Surface in response: "Note: new context arrived mid-turn — {one-line summary}."
-     If drift contradicts what Step 5 just wrote, flag for the user rather than
-     silently proceeding.
-
-   ELSE:
-     # No drift — proceed with Step 4's snapshot for downstream steps.
-     pass
-
-Fail-open: if retrieve.sh errors, log and proceed. The drift check must not
-block the user-facing response or downstream learning steps.
+0. Before Step 5 executes a directive: Bash: date +%s → turn_start
+   (none taken: use today's YYYY-MM-DD).
+1. SKIP if this turn made <= 3 Edit/Write/MultiEdit calls AND <= 3000 chars
+   of Bash stdout — lightweight, drift unlikely.
+2. rd = Bash: bash core/scripts/retrieval-drift.sh --query "{current directive subject}" --since <turn_start>
+   (a shallow read-only retrieve; new_rb, new_guardrails and nodes_updated are
+   newer than turn_start; same_day holds nodes dated today, maybe before it)
+3. IF rd.drift is true: judge which bear on the directive just executed and
+     surface "Note: new context arrived mid-turn — {one-line summary}."; if
+     one contradicts what Step 5 wrote, flag it for the user, don't proceed silently.
+   IF rd.drift is null (blind_lanes, or retrieve_rc / error): say the check
+     could not see; never call it no drift.
+   ELSE: proceed with Step 4's snapshot.
+Fail-open: exit 0 on a failed retrieve. The drift check must not block the
+user-facing response or downstream learning steps.
 ```
 
 ## Step 6: Knowledge Freshness Check
@@ -593,35 +468,23 @@ extends knowledge in my tree?
        correction, mark for review:
          - rb-NNN: `bash core/scripts/reasoning-bank-update-field.sh <id> status retired`
          - guard-NNN: `bash core/scripts/guardrails-update-field.sh <id> status retired`
-         - bel-NNN: Edit `world/knowledge/beliefs.yaml` directly — set the
-           belief's `status: weakened` (or `retired` if strongly contradicted)
-           and append a note referencing the user correction's experience id.
-           No bash wrapper exists; beliefs are managed by direct YAML edits.
          - sig-NNN: re-evaluate trigger fit; retire if no longer valid via
            `bash core/scripts/pattern-signatures-set-status.sh <id> retired`
        The agent uses judgment — not every candidate IS contradicted; review
        individually. Log retirements: "RETIRED via user-correction: {id}".
-   f. Archive user correction as experience:
-      experience_id = "exp-user-correction-{node_key}-{date}"
-      Write agents/<agent>/experience/{experience_id}.md with:
-          - Exact user statement (verbatim)
-          - What was corrected (prior belief/knowledge)
-          - Which tree nodes were updated
-          - Impact assessment
-      echo '<experience-json>' | bash core/scripts/experience-add.sh
-      Experience JSON:
-          id: "{experience_id}"
-          type: "user_correction"
-          created: "{ISO timestamp}"
-          category: "{node category}"
-          summary: "User corrected: {brief description}"
-          tree_nodes_related: ["{affected node keys}"]
-          verbatim_anchors:
-              - key: "user-statement"
-                content: "{exact user message}"
-              - key: "prior-belief"
-                content: "{what the agent previously believed}"
-          content_path: "agents/<agent>/experience/{experience_id}.md"
+   f. Archive user correction as experience (the script makes the id, writes the .md,
+      adds the row via `experience-add.sh` and reads it back; exit 0 landed, 4 no_claim:
+      the .md travels, do no more, 3 not landed: say so; `EXP` closes at line start):
+      bash core/scripts/experience-record.sh --type user_correction --slug "{node_key}" \
+        --category "{node category}" --summary "User corrected: {brief description}" \
+        --nodes "{affected node keys}" --anchor user-statement --anchor prior-belief --body-file - <<'EXP'
+      ## user-statement
+      {exact user message, verbatim}
+      ## prior-belief
+      {what the agent previously believed}
+      ## Impact
+      {which tree nodes were updated, and the impact}
+      EXP
 
 2. If the user provided new information that extends but doesn't contradict:
    a. Append insight to relevant node
@@ -639,7 +502,7 @@ command, or directive with no knowledge-bearing content.
 
 ## Step 6.5: Post-Edit Tree Reconciliation (E2)
 
-Rationale (WHY Step 6.5 exists separately from Step 6, and the missing-without-this-step failure mode): `core/config/rationale/respond.md`
+Rationale (why apart from Steps 5 and 6, and after them): `core/config/rationale/respond.md`
 
 ```
 1. Self-report: did THIS TURN involve any Edit/Write/MultiEdit tool calls
@@ -649,73 +512,23 @@ Rationale (WHY Step 6.5 exists separately from Step 6, and the missing-without-t
    IF no edits this turn: SKIP entire Step 6.5.
    IF Step 6 already updated all affected tree nodes: SKIP entire Step 6.5.
 
-2. Collect the set of edited file paths. Filter out paths that don't need
-   tree reconciliation:
+2. Pass every edited path to one call; it applies the skip/flag rules table
+   (skip: the tree, the board, audit trails, ALL agent-private state, ephemeral
+   files; flag: core/scripts, core/config, .claude/skills, .claude/rules,
+   world/conventions, world/scripts, the product workspace), skips debt already
+   open for the same path, files ONE node_key=null knowledge_debt entry per
+   remaining flagged path (the consumer, Lane 1.6 or Phase 4.5, maps it to
+   nodes), and writes the diary line. Fail-open; never block the response.
 
-   SKIP file (no debt needed) if path matches any of:
-   - world/knowledge/tree/** — the tree itself; T21 PostToolUse hook
-     already handles its own mtime sync, and Lane 1.1 of /encode-session
-     covers content updates
-   - world/board/** — message board, not knowledge
-   - world/changelog.jsonl, world/.history/** — audit trails, not docs
-   - <agent>/** — ALL agent-private state (self.md, profile.yaml,
-     curriculum.yaml, aspirations.jsonl, experience, journal, session,
-     reports, etc.). Tree nodes describe SHARED/world things, not
-     per-agent state — filing debt for an agent's own self.md edit is
-     spurious. DO NOT add carve-outs here (e.g., "but self.md should
-     trigger reconciliation"): if a Self edit needs tree-side reflection,
-     that's Step 5's job via the user directive that drove it, not a
-     post-edit scan.
-   - **/*.tmp, **/*.log, **/*.cache, **/*.lock — ephemeral
+   echo '[{"path": "<exact path>", "summary": "<one-line change>"}, ...]' \
+     | bash core/scripts/post-edit-debt.sh
 
-   FLAG file (probably tree-documented) if path matches any of:
-   - core/scripts/** — tree typically documents script behavior
-   - core/config/** — tree typically documents config schemas
-   - .claude/skills/** — skill semantics often in tree
-   - .claude/rules/** — rule effects often in tree
-   - world/conventions/** — conventions referenced from tree
-   - world/scripts/** — domain scripts often documented in tree
-   - Any product workspace path from agents/<agent>/self.md (e.g.,
-     `AGENT_WRITE_PATH` or any domain-specific code-path env var the
-     deployment defines)
-
-   For unclassified paths: agent judges based on whether the file is
-   plausibly described anywhere in the tree.
-
-   IF no flagged files remain: SKIP entire Step 6.5.
-
-3. For each flagged file, file ONE debt entry. Do NOT try to identify
-   specific tree nodes here — that's the consumer's job (Lane 1.6 or
-   Phase 4.5). This step is a cheap signal-emitter, not a scanner.
-
-   echo '<JSON>' | bash core/scripts/wm-append.sh knowledge_debt
-
-   JSON shape (node_key=null + reason= form passes the wm-append schema
-   gate per wm.py:286):
-   {
-     "node_key": null,
-     "reason": "post-edit reconciliation: <file path>",
-     "source_goal": "respond-step-6.5",
-     "priority": "MEDIUM",
-     "created": "<today ISO>",
-     "edited_path": "<exact path>",
-     "edit_summary": "<one-line description of what changed>"
-   }
-
-   Why node_key=null: a single edited file may map to 0, 1, or N tree
-   nodes. Determining the mapping requires `grep -l <path>
-   world/knowledge/tree/` — expensive enough that we defer it to the
-   consumer. The consumer (Lane 1.6 inline-resolution branch or Phase 4.5
-   in autonomous) runs the scan when it has the time budget.
-
-4. Log to execution diary:
-   echo '{"entry_type":"observation","content":"Step 6.5 post-edit debt filed for <N> flagged paths"}' | bash core/scripts/execution-diary.sh append
-
-   Fail-open: wm-append errors log to diary; never block the user-facing
-   response on a debt-filing failure.
+   It prints {flagged, skipped, unclassified, filed, already_open, errors}.
+   Do NOT add carve-outs for agent-private paths (e.g. self.md): a Self edit's
+   tree-side reflection is Step 5's job. For each `unclassified` path, judge
+   whether the tree plausibly describes the file; if so, re-run with that edit
+   carrying "flag": true (a flag never overrides a skip).
 ```
-
-Rationale (WHY Step 6.5 runs after Step 6 and WHY it is not part of Step 5): `core/config/rationale/respond.md`
 
 **Cross-reference**: `core/config/conventions/encoding-triggers.md` E2 row.
 
@@ -736,50 +549,14 @@ User-reported observations are already handled by Step 5's directive table.
    - Did this interaction spark an improvement idea?
    - If NEITHER: skip. Most responses produce no agent discoveries.
 
-2. Dedup (live store, any status; not the bounded compact summary, g-115-6720):
-   `Bash: aspirations-query.sh --title-contains "<2-3 tokens>"`, then `--description-contains "<differently worded tokens>"`.
-   IF either returns a goal covering it: skip creation.
+2. File — max 2 per response, in best-fit aspiration; dedup runs over the live
+   store, any status (not the bounded compact summary, g-115-6720):
+   `Bash: primitive-goal-file.sh investigate|idea --asp <aspiration_id> --user --text "{observation | insight}" --context "{what retrieval revealed | expected benefit}" --category "{category}" --dedup-title "<2-3 tokens>" --dedup-description "<differently worded tokens>"`
+   `--user` sets `origin_signal: user_directive` (the origin-signal gate requires
+   one) and the "Noticed during / Idea from user response" lead. Exit 3 = a goal
+   already covers it: nothing filed — judge the printed matches, skip if covered.
 
-3. Create goal(s) — max 2 per response, in best-fit aspiration:
-   `echo '<JSON>' | bash core/scripts/aspirations-add-goal.sh <aspiration_id>`
-
-   Every goal JSON below MUST include `"origin_signal": "user_directive"` — the
-   user's message is the triggering signal, and the origin-signal-gate
-   (core/scripts/origin-signal-gate.py) rejects goals without this field.
-
-   Investigation format:
-   ```json
-   {
-       "title": "Investigate: {observation (50 chars)}",
-       "status": "pending",
-       "priority": "MEDIUM",
-       "skill": null,
-       "participants": ["agent"],
-       "category": "{relevant category}",
-       "description": "Noticed during user response: {observation}\n\nContext: {what retrieval or reasoning revealed}",
-       "verification": { "outcomes": ["Root cause understood and documented"], "checks": [] },
-       "blocked_by": [],
-       "origin_signal": "user_directive"
-   }
-   ```
-
-   Idea format:
-   ```json
-   {
-       "title": "Idea: {creative insight (50 chars)}",
-       "status": "pending",
-       "priority": "MEDIUM",
-       "skill": null,
-       "participants": ["agent"],
-       "category": "{relevant category}",
-       "description": "Idea from user response: {full description}\n\nExpected benefit: {why this matters}",
-       "verification": { "outcomes": ["Idea evaluated — implemented, formed hypothesis, or retired"], "checks": [] },
-       "blocked_by": [],
-       "origin_signal": "user_directive"
-   }
-   ```
-
-4. Log: `"DISCOVERY: Created {goal_id}: {title} in {asp_id}"`
+3. Log: `"DISCOVERY: Created {goal_id}: {title} in {asp_id}"`
 
 This step is fire-and-forget — no experience archival, no spark check.
 The goal enters the aspirations queue and gets full treatment when executed.
@@ -828,192 +605,11 @@ User messages are freeform; rigid keyword gates would miss novel phrasings and
 subtle insights. Trust the model to distinguish "the way X works is Y" (insight)
 from "how does X work?" (question).
 
-### Sub-step 7.5a: Reasoning Bank / Guardrail Creation
+### Sub-steps 7.5a to 7.5d (loaded on demand)
 
-**From INSIGHT → consider reasoning bank entry:**
-
-1. Determine relevant category from conversation topic
-2. Dedup: `Bash: reasoning-bank-read.sh --category {category}` — scan for semantic overlap
-3. If existing entry covers it: `Bash: reasoning-bank-increment.sh {entry.id} utilization.times_helpful` → done
-4. Otherwise create:
-   ```
-   echo '<JSON>' | bash core/scripts/reasoning-bank-add.sh
-   ```
-   JSON structure (`id` and `created` are auto-set by the script — omit
-   both; capture the assigned id from stdout, which prints the full
-   record JSON):
-   ```json
-   {
-       "title": "User insight: {brief title}",
-       "type": "user_provided",
-       "category": "{relevant category}",
-       "content": "{user's insight with agent interpretation}",
-       "applies_to": "<any|framework|domain|specific>",
-       "when_to_use": {
-           "conditions": ["{when this applies}"],
-           "category": "{category}"
-       },
-       "tags": ["user-provided"]
-   }
-   ```
-   `applies_to`: pick by content scope — `any` for cross-cutting methodology,
-   `framework` for lessons about THIS framework's skills/scripts/gates, `domain`
-   for this agent's deployment-domain specifics (services, products, workflows
-   it interacts with), `specific` for single-incident.
-
-**From FEEDBACK → consider guardrail:**
-
-1. Dedup: `Bash: guardrails-read.sh --category {category}` — scan for semantic overlap
-2. If existing guardrail covers it: `Bash: guardrails-increment.sh {guard.id} utilization.times_active` → done
-3. Otherwise create:
-   ```
-   echo '<JSON>' | bash core/scripts/guardrails-add.sh
-   ```
-   JSON structure (`id` and `created` are auto-set by the script — omit
-   both; capture the assigned id from stdout):
-   ```json
-   {
-       "rule": "{what to do or avoid, derived from user's guidance}",
-       "category": "{relevant category}",
-       "trigger_condition": "{when this guardrail applies}",
-       "source": "user-interaction"
-   }
-   ```
-
-**From OPS_GOTCHA → reasoning bank entry (and optionally guardrail):**
-
-Operational gotchas are procedural friction knowledge that causes repeated pain
-across sessions (error patterns, environment quirks, debugging lessons). These
-get MANDATORY encoding — the whole point is to stop re-discovering them.
-
-1. Determine relevant category from conversation topic
-2. Dedup: `Bash: reasoning-bank-read.sh --category {category}` — scan for semantic overlap
-3. If existing entry covers it: `Bash: reasoning-bank-increment.sh {entry.id} utilization.times_helpful` → done
-4. Otherwise create:
-   ```
-   echo '<JSON>' | bash core/scripts/reasoning-bank-add.sh
-   ```
-   JSON structure (`id` and `created` are auto-set; capture the assigned
-   id from stdout):
-   ```json
-   {
-       "title": "Gotcha: {brief title}",
-       "type": "user_provided",
-       "category": "{relevant category}",
-       "content": "{user's operational lesson with context and resolution}",
-       "applies_to": "<any|framework|domain|specific>",
-       "when_to_use": {
-           "conditions": ["{error pattern, symptom, or trigger scenario}"],
-           "category": "{category}"
-       },
-       "tags": ["user-provided", "ops-gotcha"]
-   }
-   ```
-   `applies_to`: ops gotchas about external services/domain infra → `domain`;
-   framework-internal gotchas → `framework`; cross-cutting → `any`.
-5. IF the gotcha is prescriptive ("always do X" / "never do Y") → ALSO create a guardrail:
-   ```
-   echo '<JSON>' | bash core/scripts/guardrails-add.sh
-   ```
-   ```json
-   {
-       "rule": "{the prescriptive rule from the user's gotcha}",
-       "category": "{relevant category}",
-       "trigger_condition": "{when this gotcha applies}",
-       "source": "user-interaction",
-       "tags": ["ops-gotcha"]
-   }
-   ```
-
-Not every insight needs a reasoning bank entry and not every piece of feedback needs
-a guardrail. Use judgment — create artifacts for things that are **reusable across
-future interactions**, not one-off clarifications. OPS_GOTCHA is the exception:
-always encode these — the user shared them specifically because they keep getting lost.
-
-### Sub-step 7.5b: Hypothesis Formation
-
-**From HYPOTHESIS → consider pipeline record:**
-
-1. Dedup: `Bash: pipeline-read.sh --stage active` and `Bash: pipeline-read.sh --stage discovered`
-2. If existing hypothesis covers it → skip
-3. Otherwise create:
-   ```
-   echo '<JSON>' | bash core/scripts/pipeline-add.sh
-   ```
-   JSON structure:
-   ```json
-   {
-       "id": "{today}_{slug-from-prediction}",
-       "title": "{user's prediction (80 chars max)}",
-       "stage": "discovered",
-       "horizon": "{short|long — based on when testable}",
-       "type": "{high-conviction|exploration}",
-       "confidence": 0.6,
-       "position": "{user's stated belief}",
-       "formed_date": "{today}",
-       "category": "{relevant category}",
-       "rationale": "User shared this prediction during interaction: {user's words}"
-   }
-   ```
-   - Type: `high-conviction` if user was certain, `exploration` if uncertain
-4. If RUNNING and a best-fit aspiration exists: also create evaluation goal via
-   `echo '<JSON>' | bash core/scripts/aspirations-add-goal.sh <asp-id>` with
-   `skill: "/review-hypotheses --hypothesis {hypothesis_id}"`
-
-Only form hypotheses from claims that are genuinely testable — "I think X causes Y"
-qualifies, but "I think we should do Z" is a directive (Step 5), not a hypothesis.
-
-### Sub-step 7.5c: Experience Archival
-
-If any artifacts were **created** (not just strengthened) → archive the interaction:
-
-1. Write content to `agents/<agent>/experience/exp-interaction-{date}-{slug}.md`:
-   ```markdown
-   ---
-   type: user_interaction
-   date: {today}
-   category: {relevant category}
-   agent_state: {RUNNING|IDLE}
-   ---
-   # User Interaction: {brief topic}
-
-   ## User Message
-   {relevant user message text — the parts that triggered learning}
-
-   ## Agent Response Summary
-   {1-2 sentence summary of what the agent responded}
-
-   ## Artifacts Created
-   {list: rb-NNN, guard-NNN, hypothesis ID, or "strengthened existing {id}"}
-   ```
-
-2. Index: `echo '<JSON>' | bash core/scripts/experience-add.sh`; on `no_claim` do no more: the claim
-   holder registers it (`experience.md`, "Registering a Relayed Record")
-   ```json
-   {
-       "id": "exp-interaction-{date}-{slug}",
-       "type": "user_interaction",
-       "created": "{today}",
-       "category": "{relevant category}",
-       "summary": "Interaction learning: {what was learned}",
-       "content_path": "agents/<agent>/experience/exp-interaction-{date}-{slug}.md",
-       "tree_nodes_related": ["{nodes consulted in Step 4}"],
-       "verbatim_anchors": [{"key": "user-statement", "content": "{user's key statement}"}]
-   }
-   ```
-
-### Sub-step 7.5d: Journal Entry
-
-If any learning occurred (artifacts created OR strengthened):
-
-Append to journal via `echo '<JSON>' | bash core/scripts/journal-add.sh` or
-`bash core/scripts/journal-merge.sh` if session entry exists:
-
-```
-## {timestamp} — Interaction Learning
-Topic: {conversation topic}
-Artifacts: {list of created/strengthened artifact IDs}
-```
+IF any of the four types was noted above: Read `core/config/respond-interaction-learning-digest.md`
+and run its sub-steps for each noted type: 7.5a (reasoning bank / guardrail), 7.5b (hypothesis),
+7.5c (experience archival) and 7.5d (journal entry). They are there word for word.
 
 ### Sub-step 7.5e: Tool-Result Surprise (E3)
 
@@ -1034,55 +630,21 @@ SKIP if: no Bash/Read/Grep tool calls fired in this turn.
 
    IF no contradiction noticed: SKIP rest of Sub-step 7.5e.
 
-2. For each noticed contradiction, score surprise per the same rubric
-   as Phase 4.5 Probe-Outcome Surprise (E7) so the two surfaces use
-   one ruler:
-     - port/URL mismatch       → surprise = 8
-     - schema mismatch         → surprise = 7
-     - missing field           → surprise = 6
-     - silent empty / no-data  → surprise = 5
-     - other observable drift  → surprise = 5
+2. For each noticed contradiction, name its kind (port_url, schema,
+   missing_field, silent_empty or other) and dedup against Step 7.5a-d:
+   - If an INSIGHT rb entry was just created on the same topic: drop it
+     (7.5a already captured the learning)
+   - If Step 6.5 already filed a knowledge_debt entry for the same file
+     path: drop it (post-edit reconciliation covers the same node)
 
-3. Filter: surprise < 6 → SKIP this finding (below the noise floor;
-   not worth dual-write overhead).
-
-4. For each surviving finding, dedup against Step 7.5a-d:
-   - If an INSIGHT rb entry was just created on the same topic: SKIP
-     (double-write avoided — 7.5a already captured the learning)
-   - If Step 6.5 already filed a knowledge_debt entry for the same
-     file path: SKIP (post-edit reconciliation covers the same node)
-
-5. For each surviving finding, dual-write:
-   a. knowledge_debt entry (consumer: /encode-session Lane 1.6 OR
-      autonomous Phase 4.5):
-      echo '<JSON>' | bash core/scripts/wm-append.sh knowledge_debt
-      JSON shape:
-        {
-          "node_key": "<tree node key if identified, else null>",
-          "reason": "tool-result-surprise: <topic> — observed <X>, tree said <Y>",
-          "source_goal": "respond-step-7.5e",
-          "priority": "HIGH" if surprise >= 7 else "MEDIUM",
-          "created": "<today ISO>"
-        }
-   b. sensory_buffer entry (consumer: consolidation replay queue):
-      echo '<JSON>' | bash core/scripts/wm-append.sh sensory_buffer
-      JSON shape (same encoding_observation schema as E7):
-        {
-          "source_goal": "respond-step-7.5e",
-          "observation": "<one-paragraph description of the drift>",
-          "encoding_score": 0.0,
-          "scores": {
-            "novelty": 0.6,
-            "outcome_impact": 0.5,
-            "surprise": <surprise/10.0>,
-            "goal_relevance": 0.5,
-            "repetition_strength": 0.1
-          },
-          "target_article": "<node key if identified, else null>",
-          "replay_priority": "high_surprise"
-        }
-
-6. Bash: echo '{"entry_type":"observation","content":"Step 7.5e tool-result-surprise: <N> findings dual-written"}' | bash core/scripts/execution-diary.sh append
+3. Score, filter and dual-write the rest in one command. It scores with the
+   Phase 4.5 E7 ruler (port/URL 8, schema 7, missing field 6, silent empty 5,
+   other 5), drops surprise < 6 (below the noise floor), and appends a
+   knowledge_debt entry (HIGH at 7+, else MEDIUM; consumer /encode-session
+   Lane 1.6 or autonomous Phase 4.5) and a sensory_buffer encoding_observation
+   (replay_priority high_surprise; consumer the consolidation replay queue),
+   then the diary line:
+   echo '[{"kind":"...","topic":"...","observed":"<X>","tree_said":"<Y>","node_key":"<key or null>","observation":"<one paragraph>"}]' | Bash: bash core/scripts/tool-result-surprise.sh
 ```
 
 Fail-open: append errors log to execution-diary but never block the response.
@@ -1110,96 +672,15 @@ SKIP if: mode == "reader" (no writes allowed).
         (`path:line` shape)
 
    IF NO signal matches: SKIP rest of Sub-step 7.5f.
-
-2. Extract findings (max 5 per response — beyond that, the encoding
-   value-per-write drops; the user can re-ask for specifics).
-   For each finding:
-     a. Classify into ONE of: bug | drift | code-smell | architecture | doc-gap
-        (single-label, pick the most specific)
-     b. Identify the relevant category from the file path (e.g.,
-        `core/scripts/foo.sh` → infrastructure-architecture;
-        `.claude/skills/foo/` → framework-skills; etc.)
-
-3. For each finding, dedup-then-write to reasoning bank:
-   a. Bash: bash core/scripts/reasoning-bank-read.sh --category <category>
-   b. Scan returned entries for semantic overlap with this finding
-   c. IF an existing entry covers it:
-      Bash: bash core/scripts/reasoning-bank-increment.sh <entry.id> utilization.times_helpful
-   d. ELSE create:
-      echo '<JSON>' | bash core/scripts/reasoning-bank-add.sh
-      JSON shape (`id` and `created` auto-set):
-        {
-          "title": "Review finding: <one-line summary>",
-          "type": "failure",                   // most review findings document a problem
-          "category": "<category>",
-          "content": "<finding body with file path + line ref if any>",
-          "applies_to": "framework" if path under .claude/|core/, else "domain",
-          "when_to_use": {
-            "conditions": ["when modifying <file or pattern from finding>"],
-            "category": "<category>"
-          },
-          "tags": ["agent-review", "user-requested", "<classification>"]
-        }
-
-4. For findings classified as PRESCRIPTIVE ("always check X before Y",
-   "never call Z without W"), ALSO file as a guardrail:
-   a. Dedup: bash core/scripts/guardrails-read.sh --category <category>
-   b. IF covered: bash core/scripts/guardrails-increment.sh <guard.id> utilization.times_active
-   c. ELSE create via guardrails-add.sh (same JSON shape as 7.5a feedback path)
-
-5. For each unique file path mentioned across findings, file ONE
-   knowledge_debt entry so the post-edit reconciliation lane (E2)
-   fires the next time anyone edits that file:
-   echo '<JSON>' | bash core/scripts/wm-append.sh knowledge_debt
-   JSON shape:
-     {
-       "node_key": null,
-       "reason": "review-finding: <file_path> — see rb-<id> from step 7.5f",
-       "source_goal": "respond-step-7.5f",
-       "priority": "MEDIUM",
-       "created": "<today ISO>"
-     }
-
-6. Bash: echo '{"entry_type":"observation","content":"Step 7.5f review-findings: <N> rb entries + <M> guardrails + <P> debt entries from <K> findings"}' | bash core/scripts/execution-diary.sh append
+   Any signal matched: Read `core/config/respond-review-findings-digest.md`
+   and run its steps 2-6.
 ```
-
-Fail-open: append errors log to execution-diary but never block the response.
-
-Note: this fires AFTER 7.5a/b/c/d. If 7.5a already created a rb entry for
-the SAME finding (user shared an insight that the agent then expanded into
-a review), 7.5f's dedup step skips the duplicate.
-
-### Ownership Boundaries
-
-- **Step 4.5** (respond, this skill) owns tier-escalation encoding debt — Tier-2/Tier-3 retrieval = tree gap signal → `knowledge_debt` entry (E1)
-- **Step 6** (respond) owns fact corrections to knowledge tree nodes (user says "X is actually Y")
-- **Step 6.5** (respond, this skill) owns post-edit reconciliation — agent-performed Edit/Write may invalidate tree nodes → `knowledge_debt` entry (E2)
-- **Phase 6.5** (aspirations-spark, different skill) owns goal-execution-derived guardrails and reasoning bank
-- **Step 7.5** (respond) owns user-interaction-derived guardrails, reasoning bank, hypotheses, and experiences
-- **Step 7.5e** (respond, this skill) owns tool-result-surprise dual-writes — assistant-mode chat-side analog of Phase 4.5 Probe-Outcome Surprise (E7), filters out anything already covered by 7.5a-d or Step 6.5 (E3)
-- **Step 7.5f** (respond, this skill) owns agent-produced review-finding encoding — when the agent itself produces a multi-finding review/audit, each finding routes to rb (+ guardrail if prescriptive) + a per-file knowledge_debt entry (E6); dedup against 7.5a
-- No overlap: if Step 6 already handled a user correction for a given node, Step 6.5 does not re-flag the same file; if Step 6 already handled the topic, Step 7.5 does not re-process it; if 7.5a-d created an artifact for a topic, 7.5e does not dual-write the same topic; if 7.5a covered a finding, 7.5f skips it
 
 ## Step 7.6: Mid-Session Cadence Nudge (E4)
 
-Rationale (WHY Step 7.6 uses a cadence nudge rather than forced encoding, and the failure mode without it): `core/config/rationale/respond.md`
+Rationale (why a nudge): `core/config/rationale/respond.md`
 
-### Mode and state gate
-
-```
-Bash: session-mode-get.sh → MODE
-Bash: session-state-get.sh → STATE
-
-IF MODE == "reader": SKIP entire Step 7.6 (no writes allowed).
-IF MODE == "autonomous" AND STATE == "RUNNING":
-  SKIP — the loop already encodes per Phase 8 / consolidation; the user
-  doesn't need a nudge. (An observer session — assistant mode alongside a
-  RUNNING runner — DOES get the nudge: it can invoke /encode-session
-  even while the loop is running, though concurrency caveats apply per
-  /encode-session's Concurrency Note.)
-```
-
-### Counter increment
+### Count the turn, and surface the nudge when it is due
 
 ```
 1. Decide if this turn was "substantive":
@@ -1215,79 +696,23 @@ IF MODE == "autonomous" AND STATE == "RUNNING":
 
    IF NOT substantive: SKIP rest of Step 7.6. (Pure Q&A turns don't count.)
 
-2. Read current counter:
-   Bash: bash core/scripts/wm-read.sh assistant_turn_count 2>/dev/null
+2. Count it. The script skips reader mode and a running autonomous loop (an
+   observer session, assistant mode beside a RUNNING runner, IS counted: it can
+   invoke /encode-session, with /encode-session's Concurrency Note caveats). It
+   adds one to assistant_turn_count (null counts as 0; an unreadable counter is
+   left alone), and at every 10th substantive turn reads the queued
+   knowledge_debt count, writes the diary breadcrumb and returns the nudge line:
+   Bash: bash core/scripts/assistant-turn-tick.sh
 
-   IF null/empty: current = 0
-   ELSE: current = int(returned value)
+3. If the JSON's "nudge" is not null, make that line the LAST paragraph of the
+   response, before the terminal Bash call. One line: do not derail the response.
 
-3. Increment + persist:
-   new_count = current + 1
-   echo "$new_count" | bash core/scripts/wm-set.sh assistant_turn_count
-```
-
-### Cadence check + nudge
-
-```
-4. Cadence = 10 substantive turns (tunable — see "Tuning" below).
-   IF new_count % 10 != 0: SKIP rest. (Counter is below the cadence trip.)
-
-5. Compute encoding-debt summary for the nudge body:
-   Bash: bash core/scripts/wm-read.sh knowledge_debt 2>/dev/null
-   debt_count = length of returned array (0 if null/empty)
-
-6. Surface the nudge as the LAST paragraph of the response, before the
-   terminal Bash call. One-liner — do not derail the response. Form:
-
-   "▸ {new_count} substantive turns this session. {debt_summary}.
-    Consider `/encode-session` to flush in-flight learning to the tree."
-
-   debt_summary cases:
-   - debt_count == 0:  "No knowledge_debt queued"
-   - debt_count == 1:  "1 knowledge_debt entry queued"
-   - debt_count >= 2:  f"{debt_count} knowledge_debt entries queued"
-
-7. Diary breadcrumb:
-   echo '{"entry_type":"observation","content":"Step 7.6 cadence nudge surfaced at turn {new_count} with {debt_count} debt entries"}' | bash core/scripts/execution-diary.sh append
-
-8. Counter reset on /encode-session: when the user invokes /encode-session,
-   that skill's Phase Final clears assistant_turn_count back to 0. See the
-   /encode-session SKILL.md Phase Final section — counter reset is the
-   tail-end of the encoding pass so the next cadence starts fresh.
+4. Counter reset on /encode-session: that skill's terminal call sets
+   assistant_turn_count back to 0, so the next cadence starts fresh.
 Bash: echo "respond phase complete"
 ```
 
-### Tuning
-
-The cadence value (default 10) lives inline. To change it, edit step 4
-above. A future refinement: read from `core/config/aspirations.yaml`
-(creating an `assistant_cadence` section if needed) so the value can be
-tuned without editing this skill. Not done yet — premature config
-plumbing.
-
 **Cross-reference**: `core/config/conventions/encoding-triggers.md` E4 row.
-
-## Persona Configuration Reference
-
-- Persona framework defaults defined in `core/config/profile.yaml` under `persona:`
-- Live persona state in `agents/<agent>/profile.yaml` under `persona:` (seeded from config by `/boot`)
-- Tone options: `direct`, `friendly`, `formal`, `casual`
-- Verbosity options: `terse`, `concise`, `detailed`, `thorough`
-- `personality_notes`: free-form string for additional persona guidance (empty by default)
-- `use_knowledge_in_chat`: whether to call retrieve.sh for conversational responses
-- `surface_pending_questions`: whether to weave pending questions into responses
-- `surface_user_goals`: whether to mention user-participant goals
-- Persona state: `session-persona-get.sh` returns `true`, `false`, or `unset` (default `true`)
-- Only `/start`, `/stop`, and `/boot` may set persona via `session-persona-set.sh`
-- User directives like "be more casual" update `agents/<agent>/profile.yaml` persona fields directly
-
-## Pending Questions Queue Format
-
-When the agent needs user input during autonomous operation it files a goal instead of blocking:
-`pending-questions-add.sh` creates a user-participant goal keyed `origin_signal pending_question:<id>` and the
-agent proceeds with its `default_action`. Never add to `agents/<agent>/session/pending-questions.yaml` (legacy:
-existing entries are still read and closed). Status: **pending** (awaiting the user), **resolved** (answered,
-via `pending-questions-close.sh`), **retired** (superseded or withdrawn).
 
 ## Return Protocol
 

@@ -195,6 +195,31 @@ def evicted_status_in(items, goal_id):
     return None
 
 
+def resolve_stranded_archive_status(archive_row, census_items, goal_id):
+    """If `archive_row` is a stranded_on_retire row and the census records `goal_id`
+    as completed, return "completed". Else None.
+
+    WHY (g-115-15983). A retire-time disposition writes `stranded_on_retire: true`
+    and a non-completed status (usually "skipped") while the goal was still open.
+    That is bookkeeping, never a decision: the live store kept running the goal and
+    later completed it. The census holds the outcome; the archived row is only older.
+    This helper implements the same rule as predicate._resolve_goal_referent (g-115-15782)
+    so readers cannot drift (guard-4622).
+
+    `census_items` is an ALREADY-LOADED list of aspiration dicts (live or archive);
+    this helper opens no store. Returns None for non-stranded rows, for stranded rows
+    whose census status is not "completed", and when the id is absent from the census.
+    """
+    if not isinstance(archive_row, dict):
+        return None
+    if not archive_row.get("stranded_on_retire"):
+        return None
+    status = evicted_status_in(census_items, goal_id)
+    if status == "completed":
+        return "completed"
+    return None
+
+
 def census_by_status(asp):
     """Return {status: count} of evicted goals for an aspiration (possibly empty).
 

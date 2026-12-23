@@ -81,6 +81,14 @@ _DOCUMENTATION_ONLY_PATTERNS = [
     # pattern: the file-model normalization moved briefings reports/ -> temp/,
     # and reports/ was abolished 2026-06-02 — git history is its archive.)
     re.compile(r"(?:^|/)temp/.*\.md$"),
+    # audit-reports/ are evidence artifacts describing work already done, not
+    # implementation targets. A filing that cites its own evidence report (the
+    # "case-A" pattern from ) would otherwise trip already_present
+    # because the report contains the filing's identifiers by construction.
+    # Discovered 2026-12-19 () when re-running the aged-relay
+    # evidence from  at HEAD: an audit-reports/ path cited as
+    # evidence became a target, causing a false block.
+    re.compile(r"(?:^|/)audit-reports/.*\.md$"),
 ]
 
 
@@ -1263,6 +1271,29 @@ def _infer_targets_from_identifiers(search_roots, identifiers, max_matches=_MAX_
     return aggregate[:max_matches]
 
 
+def _repo_dir_names(search_roots):
+    """Names of the directories directly under each search root.
+
+    A search root that holds several repositories lists them as its children,
+    so a goal recording which repository commits it read donates each CamelCase
+    repository name as a class-shaped identifier. A repository name is a
+    location, never a symbol a goal implements, and two of them co-occur in any
+    file that wires the repositories together, so inference read them as work
+    already done (measured 2026-12-19: 7 of 7 refusals in one filing;
+    tests/test_target_state_repo_name_identifiers.py).
+    """
+    names = set()
+    for root in search_roots or ():
+        try:
+            with os.scandir(root) as entries:
+                for entry in entries:
+                    if entry.is_dir():
+                        names.add(entry.name)
+        except OSError:
+            continue
+    return names
+
+
 def extract_and_infer_targets(title, description, search_roots=None, agent_name=None):
     """extract_targets + class-identifier inference fallback ().
 
@@ -1275,6 +1306,10 @@ def extract_and_infer_targets(title, description, search_roots=None, agent_name=
     Pure addition — extract_targets is unchanged. When search_roots is
     None or empty, behavior matches extract_targets exactly (no walk,
     no extra cost).
+
+    Before inferring, identifiers equal to a directory directly under a
+    search root are dropped: a repository name is a location, never a
+    deliverable (_repo_dir_names).
 
     Adds these keys to the returned dict:
       target_files_inferred: bool — True iff inference produced new files
@@ -1290,6 +1325,9 @@ def extract_and_infer_targets(title, description, search_roots=None, agent_name=
         search_roots = _resolve_search_roots(agent_name)
     if not search_roots:
         return ex
+
+    repo_names = _repo_dir_names(search_roots)
+    ex["identifiers"] = [i for i in ex["identifiers"] if i not in repo_names]
 
     matches = _infer_targets_from_identifiers(search_roots, ex["identifiers"])
     if not matches:

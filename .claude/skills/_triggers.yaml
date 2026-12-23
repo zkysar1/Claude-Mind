@@ -62,12 +62,7 @@ reflect:
       priority: 1
       notes: "Sharp-wave replay triggered by surprising outcomes"
 
-    - condition: "belief_update — update belief confidence after hypothesis resolution"
-      calls: reflect
-      priority: 1
-      writes: ["world/knowledge/beliefs.yaml", "world/knowledge/transitions.yaml"]
-      step: "Step 7.6"
-      notes: "Update belief confidence after hypothesis resolution"
+    # (belief_update trigger retired, g-395-10 — beliefs.yaml/transitions.yaml removed)
 
     - condition: "reasoning_extraction — extract reasoning strategies from resolved hypotheses"
       calls: reflect

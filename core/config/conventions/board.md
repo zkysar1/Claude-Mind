@@ -128,6 +128,11 @@ bash core/scripts/board-read.sh --channel <name> [--since <duration>] [--author 
 ```
 Duration format: `30m`, `1h`, `2d`. `--type` filters by structured message type.
 
+`bash core/scripts/board-window.sh [--since <timestamp>]` reads general, findings,
+coordination and decisions for a report window in one call: parsed line by line,
+newest 10 per channel with the count left out, and a `--last 1` control read
+behind any zero (agent-completion-report Step 10).
+
 ### Read receipts: SHOWN vs HANDLED (g-115-5921)
 
 Each reader's receipts live in `world/board/<channel>-reads.jsonl`, one row per
@@ -149,8 +154,8 @@ A reply posted **without** `--reply-to` writes no receipt and the post stays unh
 `unhandled_only=1`; the daemon gives `unhandled_only` precedence, so an older daemon
 that ignores the new flag falls back to the SHOWN filter instead of to no filter.
 Sidecars are merged by line union (`merge_append_only_jsonl`), so the extra key cannot
-collide with an existing row. Callers: the directive ACK reads in `aspirations-select`
-(Phase 2.07 and the all-blocked branch) and `aspirations-all-blocked` B0 use
+collide with an existing row. Callers: the directive ACK read in `directive-scan.sh ack`, which `aspirations-select`
+(Phase 2.07 and the all-blocked branch) and `aspirations-all-blocked` B0 call, uses
 `--unhandled-only`; `prime`'s `--mark-read` reads and the `--unread-only` reads in
 `fresh-eyes-program`, `fresh-eyes-review` and `board-signal-classify.py` keep the SHOWN
 key.
@@ -158,8 +163,8 @@ key.
 **Acknowledging a directive (g-370-12239).** Run `bash core/scripts/board-ack-directive.sh <directive-id>`, never a typed post. It posts the bare receipt (`Acknowledged directive <id>`, `--type status`, `--reply-to <id>`, tag `acknowledged,<agent>`) unless the directive's explicit addressee, a `requires_action_by:` tag, is someone else: another agent by `peer_surface.routing_tag_targets_agent`, or a `<goal-id>-holder` for a goal this agent does not hold. Then it posts nothing and writes the HANDLED receipt (`board.py mark-read --kind handled`), so the dedup read does not bring the directive back. A directive with no `requires_action_by:` tag, or one the script cannot read or resolve, is acked as before. `--check` prints the verdict and writes nothing. Why: `core/config/rationale/directive-receipt-by-script.md`.
 
 Counting answered directives: a (reader, directive) pair is answered when it has a reply OR
-a HANDLED receipt. The moot-target branch of the directive ACK (`aspirations-select` Phase
-2.07: every `target:` goal is already terminal) posts no reply and writes the HANDLED receipt
+a HANDLED receipt. The moot-target branch of the directive ACK (`directive-scan.sh ack`,
+from `aspirations-select` Phase 2.07: every `target:` goal is already terminal) posts no reply and writes the HANDLED receipt
 through `board.py mark-read --kind handled`, so a reply-only count reads that pair as
 unanswered (g-115-5921; the 7-day count to 2026-10-07 in rb-13001@ayoai-mind, 48 of 164 pairs, counted
 replies only).
@@ -204,9 +209,9 @@ bash core/scripts/board-channels.sh
 Before encoding findings to a knowledge tree node, agents check for recent `encoding`
 messages from other agents to prevent semantic overwrites:
 
-1. `board-read.sh --channel coordination --type encoding --since 30m --json`
-2. If another agent posted an encoding intent for the same node → defer to consolidation queue
-3. Post own encoding intent: `echo "Encoding: {node_path}" | board-post.sh --channel coordination --type encoding --tags {node_path}`
+1. `encoding-claim.sh --node {node_path}` reads `board-read.sh --channel coordination --type encoding --since 30m --json`
+2. `defer`: another agent posted an encoding intent tagged with the same node → defer to consolidation queue
+3. `write`: the script posted our own intent (`Encoding: {node_path}`, `--type encoding --tags {node_path}`)
 4. Proceed with encoding
 
 This implements soft coordination for shared resources without hard locks. File-level
@@ -280,6 +285,9 @@ executor back to a goal creator. Posted to the `feedback` channel (auto-created)
 - `verification_quality` (1-5): Were verification checks testable and sufficient?
 - `friction`: `low` / `medium` / `high` — overall execution friction
 - `notes`: Optional free-text about what was missing or wrong
+
+**Reader:** `feedback-scores.sh` (create-aspiration Step 1.5) reads the last 7 days
+once, averages the three scores, counts high friction and lists the notes.
 
 **Example:**
 ```bash

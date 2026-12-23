@@ -116,7 +116,7 @@ If `agents/<agent>/curriculum.yaml` is missing (pre-curriculum agent): all actio
 
 | Action | Enforcement Location |
 |--------|---------------------|
-| Self edits (sq-012) | `.claude/skills/aspirations-spark/SKILL.md` step 2.5 |
+| Self edits (sq-012) | `core/config/spark-handlers/sq-012.md` step 2.5 |
 | Skill forging | `.claude/skills/forge-skill/SKILL.md` Forge Criteria |
 | Parallel execution | `.claude/skills/aspirations-execute/SKILL.md` before TeamCreate |
 | Meta-strategy edits | `.claude/skills/aspirations-evolve/SKILL.md` Step 0.7 |

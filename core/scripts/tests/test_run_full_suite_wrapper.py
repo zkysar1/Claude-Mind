@@ -33,6 +33,7 @@ Caught by fresh-eyes review of this file's own first commit -- the same
 platform-asymmetry trap the ordering test above exists to defend against.
 """
 
+import json
 import os
 import shutil
 import signal
@@ -435,6 +436,77 @@ def test_a_bare_run_reaches_the_lock_and_every_half(tmp_path):
     assert r.returncode == 0, (r.returncode, r.stdout, r.stderr)
     for step in ("lock acquire", "py ", "py --print-out-dir", "invisible", "lock release"):
         assert step in seen, (step, seen)
+
+
+# ------------------------------------------------------- --halves-only () ---
+# A REPL-launched full run is capped at 2 h and the chunked framework half alone
+# measures ~3.5-4 h, so a capped run records NOTHING for the framework half and
+# never reaches the three halves below it. --halves-only is the split: it runs
+# the invisible/deferred/domain halves only, skips the chunked half loudly, and
+# still records it ran=false. These drive the REAL wrapper through the staged
+# stand-ins, so the absence of the framework .py call is a measurement.
+
+def test_halves_only_skips_the_chunked_half_and_still_runs_the_three(tmp_path):
+    """--halves-only: the framework .py is NEVER called, the lock and the
+    invisible half still run, and the framework half is recorded ran=false."""
+    wrapper, calls = _stage_observed(tmp_path)
+    r = subprocess.run([BASH, str(wrapper), "--halves-only"], capture_output=True,
+                       text=True, env=_clean_env(TREE_LOCK_REFRESH_SECONDS="1"),
+                       cwd=str(tmp_path), timeout=120)
+    assert r.returncode == 0, (r.returncode, r.stdout, r.stderr)
+    seen = calls.read_text(encoding="utf-8").splitlines()
+    # The chunked framework half is the `py ` call that runs run-full-suite.py
+    # WITHOUT --print-out-dir and WITHOUT being a record heredoc. In halves-only
+    # mode it must be absent. The two legitimate .py calls remain: the
+    # --print-out-dir record forward (carries the flag through) and the
+    # _record_half heredoc (`python3 - <halves.jsonl> <half> ...`, whose argv[0]
+    # is the halves.jsonl path, not a flag).
+    def _is_framework_call(line):
+        # The chunked framework half is the .py call whose argv[0] is
+        # run-full-suite.py. The two legitimate .py calls are distinguishable:
+        # the --print-out-dir record forward carries that flag, and _record_half's
+        # heredoc (`python3 - <halves.jsonl> ...`) has the halves.jsonl path as
+        # argv[0], not the script. Match on run-full-suite.py in argv[0] so the
+        # summary text (which mentions --halves-only) cannot confuse the filter.
+        if not line.startswith("py "):
+            return False
+        first_arg = line[len("py "):].split(" ", 1)[0]
+        return first_arg.endswith("run-full-suite.py")
+    framework_calls = [l for l in seen if _is_framework_call(l)]
+    assert framework_calls == [], (
+        f"the chunked framework half ran under --halves-only: {framework_calls}. "
+        f"calls={seen}")
+    # The record forward still happens (with the flag forwarded, so the real .py
+    # must accept it -- asserted separately in test_run_full_suite.py).
+    assert "py --print-out-dir --halves-only" in seen, seen
+    # The lock and the invisible half still run: this mode is a SPLIT of the run,
+    # not a refusal of it.
+    for step in ("lock acquire", "invisible", "lock release"):
+        assert step in seen, (step, seen)
+    # The skip is loud, and the framework half is recorded as not run.
+    assert "framework half: SKIPPED (--halves-only" in r.stdout, r.stdout
+    halves = tmp_path / "out" / "halves.jsonl"
+    assert halves.is_file(), "halves.jsonl was not written"
+    rows = [json.loads(l) for l in halves.read_text(encoding="utf-8").splitlines() if l.strip()]
+    fw = [row for row in rows if row["half"] == "framework"]
+    assert fw and fw[0]["ran"] is False, (
+        f"framework half not recorded ran=false: {fw}")
+    inv = [row for row in rows if row["half"] == "invisible"]
+    assert inv and inv[0]["ran"] is True, f"invisible half not recorded as run: {inv}"
+
+
+def test_halves_only_with_triage_is_refused(tmp_path):
+    """--halves-only and --triage contradict: triage reads the chunk logs of a
+    half this mode does not run. The runner refuses the combination, rc=3, and
+    runs NOTHING (no lock, no half)."""
+    wrapper, calls = _stage_observed(tmp_path)
+    r = subprocess.run([BASH, str(wrapper), "--halves-only", "--triage"],
+                       capture_output=True, text=True, env=_clean_env(),
+                       cwd=str(tmp_path), timeout=120)
+    assert r.returncode == 3, (r.returncode, r.stdout, r.stderr)
+    assert "contradict" in r.stderr, r.stderr
+    seen = calls.read_text(encoding="utf-8").splitlines() if calls.is_file() else []
+    assert seen == [], f"the refused combination ran something: {seen}"
 
 
 def test_the_answer_comes_after_paths_and_before_the_lock():

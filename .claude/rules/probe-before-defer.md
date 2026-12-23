@@ -101,15 +101,4 @@ Four moments: defer-time write (`capability-gate.py` Layer D), re-entry sweep
 
 ## Cross-references
 
-- `core/config/conventions/defer-routing.md` — enforcement table (incl. why
-  the chat lane cannot be gated), Layer D auto-conversion invariants and
-  override, the guard-3882@ayoai-mind gradient, `human_blocked:` caveats, traceability
-  (g-257-02..05), the `capability-routing-enforcement` tree node
-- `.claude/rules/capability-before-user.md` — sister rule for
-  `participants: [user]`; `.claude/rules/probe-with-canonical-code-path.md`
-  — canonical-script probing discipline
-- `core/scripts/capability-gate.py` — shared gate implementation;
-  `world/conventions/capability-routing.md` — agent-provisionable vs
-  human-only catalog; `world/conventions/post-execution.md` — commit/push
-  autonomy
-- rb-246@ayoai-mind, guard-147@ayoai-mind — synthetic-probe false-positive blockers
+Moved to `core/config/rule-cross-references.md` § `probe-before-defer.md` (loaded on demand).

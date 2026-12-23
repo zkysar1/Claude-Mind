@@ -21,6 +21,18 @@
 # conflicts stops at RESOLVE like any other; continue commits it and goes on to origin/main
 # in the same call, so continue can itself exit 2 ().
 #
+# A purge origin made of its own history (git-history-purge.sh, ) that this clone has not taken yet
+# is taken first: start runs history-purge-check.sh right after its fetch, before it takes the tree lock and
+# before any merge. Merging origin/main into the old line joins the two histories, and origin refuses the push
+# that carries the purged object back. A purge that cannot be applied now (exit 10) refuses start, rc=1.
+#
+# start needs every file the incoming range changes to be CLEAN in this checkout: git refuses the merge itself over
+# uncommitted edits, or untracked files, on a path origin also changed (a dirty-tree overlap: rc=1, nothing unmerged,
+# nothing merged). start names the paths and the remedy by path class (): a shared store with a merge driver
+# wired is committed pathspec-limited, a shared store with none is escalated, any other path is committed with its unit
+# or goes to clear-leftovers. Under a conflict streak nothing else clears them: iteration-push computes its merge off the
+# tree, so its dirty-tree heal never runs after the merge-tree finds the conflict.
+#
 # Usage:
 #   bash core/scripts/worker-own-merge.sh start     # fetch, merge --no-commit origin/main
 #   bash core/scripts/worker-own-merge.sh continue   # after manual resolution, test + commit + push
@@ -100,6 +112,15 @@ case "$GITDIR" in
   *)  GITDIR="$REPO/$GITDIR" ;;
 esac
 
+# --- Shared untrack-ahead machinery () ------------------------------
+# The untrack-ahead functions (, ) and the post-merge
+# agents/-ignore assert () live in _git_untrack.sh so this script and
+# iteration-push.sh share the same implementation. Sourcing here, after REPO/
+# GITDIR are defined and before the merge targets are resolved.
+UPSTREAM="origin/main"
+# shellcheck disable=SC1091
+source "$SCRIPT_DIR/_git_untrack.sh"
+
 # Path file: the conflicted paths recorded at RESOLVE time. Used by continue
 # for scoped marker check and scoped tests (avoids scanning hundreds of files
 # from a 400+ commit merge-base).
@@ -133,6 +154,66 @@ _is_shared_store_path() {
     agents/*|.mind-data/*) return 0 ;;
     *) return 1 ;;
   esac
+}
+
+# Is <path> routed to a merge driver this checkout can RUN? Both legs are tested: .gitattributes is committed, but a
+# custom driver lives in .git/config, which is registered per clone, and where it never was git falls back to its
+# text merge silently (guard-3130). The same test as iteration-push.sh _ip_git_mergeable, plus the built-in `union`
+# driver, which is never registered in config ().
+_git_driver_wired() {
+  local drv
+  drv="$(git -C "$REPO" check-attr merge -- "$1" 2>/dev/null || true)"
+  drv="${drv##*: }"
+  case "$drv" in
+    union) return 0 ;;
+    ''|unspecified|unset|set|text|binary) return 1 ;;
+  esac
+  [ -n "$(git -C "$REPO" config --get "merge.$drv.driver" 2>/dev/null)" ]
+}
+
+# A dirty-tree overlap (, ): git refused the merge itself, because uncommitted edits, or untracked
+# files, sit on paths the incoming range also changes. Nothing is unmerged and nothing was merged. Name each path and what
+# to do with it BY PATH CLASS, the split worker-loop-rare-branches.md makes for shape=dirty-defer:
+#   shared store (agents/**, .mind-data/**) with a merge driver wired: commit exactly those paths. The subject has the
+#     shape the git-drift probe counts as no work (agent-watchdog.py _SELF_HEAL_SUBJECT_GREP); a placeholder subject adds
+#     work commits toward its ahead threshold. An untracked path origin also added commits the same way, and the driver
+#     unions the two adds.
+#   shared store with NO driver wired: neither committed nor cleared. The commit would meet a both-sides change that start
+#     refuses on a shared store, and a clear drops a partner's state (guard-7393).
+#   any other path: an edit of the unit you hold is committed with that unit; an earlier unit's leftover goes through
+#     clear-leftovers, which archives it first (it removes an untracked path origin added).
+_name_dirty_overlap() {
+  local what="$1" blocking="$2" p list
+  local wired=() unwired=() other=()
+  log "REFUSED — uncommitted local changes overlap files $what changed (a dirty-tree overlap, not a content conflict); nothing was merged or changed:"
+  while IFS= read -r p; do
+    [ -z "$p" ] && continue
+    log "  $p"
+    if ! _is_shared_store_path "$p"; then
+      other+=("$p")
+    elif _git_driver_wired "$p"; then
+      wired+=("$p")
+    else
+      unwired+=("$p")
+    fi
+  done <<< "$blocking"
+  if [ "${#wired[@]}" -gt 0 ]; then
+    list="$(printf '%q ' "${wired[@]}")"; list="${list% }"
+    log "  Remedy, shared stores with a merge driver wired: commit exactly these (read each one's deletions first, guard-1848):"
+    log "    git add -- $list && git commit -m 'chore(${AGENT:-agent}): pre-merge ledger churn (iteration-push self-heal shape, own-merge start)' -- $list"
+  fi
+  if [ "${#unwired[@]}" -gt 0 ]; then
+    log "  Remedy, shared stores with NO merge driver wired (${unwired[*]}): commit nothing and clear nothing. A commit meets a"
+    log "    both-sides change that start refuses on a shared store, and a clear drops a partner's state (guard-7393)."
+    log "    Post the merge-wedge escalation naming these paths (worker-loop-rare-branches.md, Merge escalation)."
+  fi
+  if [ "${#other[@]}" -gt 0 ]; then
+    list="$(printf '%q ' "${other[@]}")"; list="${list% }"
+    log "  Remedy, any other path: an edit of the unit you hold is committed with that unit"
+    log "    (git add -- <path> && git commit -m '<message>' -- <path>); an earlier unit's leftover is archived, then restored or removed:"
+    log "    bash core/scripts/worker-own-merge.sh clear-leftovers $list"
+  fi
+  log "  Then run start again."
 }
 
 # Read OWN_MERGE_PATHS into an array.  Returns 1 if file missing.
@@ -257,6 +338,11 @@ _do_start() {
   fi
   if _rebase_in_progress; then
     log "REFUSED — a rebase is in progress. Resolve it first."
+    log "  If the rebase was a mistake (it rewrote the carrier tip out of reach,"
+    log "  wedging every carrier push): clear it with"
+    log "    git rebase --quit   # keeps HEAD and the working tree as they are"
+    log "  NEVER 'git rebase --abort' here — it restores the pre-rebase refs but"
+    log "  discards working-tree state. See .claude/rules/git-pull-rebase.md."
     exit 1
   fi
 
@@ -265,15 +351,34 @@ _do_start() {
     exit 1
   fi
 
-  _treelock_acquire
-
-  # Fetch origin main.
+  # Fetch origin main. The tree lock is taken after the purge check below, not before the fetch.
   log "fetching origin main..."
   if ! GIT_TERMINAL_PROMPT=0 git -C "$REPO" fetch origin main 2>&1; then
     log "fetch failed — network or auth issue"
-    _treelock_release
     exit 1
   fi
+
+  # A purge origin made of its own history (git-history-purge.sh) that this clone has not taken yet
+  # (): merging origin/main now would join the old line to the new one, and origin refuses
+  # the push that carries the purged object back. history-purge-check.sh moves this clone over first,
+  # as iteration-push.sh does between its fetch and its merge. It runs BEFORE this script takes the
+  # tree lock: the check reads a lock THIS session holds as its own suite running and answers PENDING,
+  # so the lock taken below would block every migration. Exit 10 = a purge is pending and cannot be
+  # applied now, and nothing is merged. Any other outcome, a fault in the check included, goes on.
+  if [ -f "$SCRIPT_DIR/history-purge-check.sh" ]; then
+    local hp_out hp_rc hp_line
+    hp_out="$(bash "$SCRIPT_DIR/history-purge-check.sh" --repo "$REPO" 2>&1)" && hp_rc=0 || hp_rc=$?
+    while IFS= read -r hp_line; do
+      if [ -n "$hp_line" ]; then log "$hp_line"; fi
+    done <<<"$hp_out"
+    if [ "$hp_rc" -eq 10 ]; then
+      log "REFUSED — this clone still holds history origin purged, and a merge now would join it to the new line."
+      log "  Nothing was merged. Retry start at the next sync, once the operation or suite named above is over."
+      exit 1
+    fi
+  fi
+
+  _treelock_acquire
 
   # Resolve carrier ref on origin to a SHA (guard-5768: the label is a name,
   # not a revision — resolve via ls-remote).
@@ -341,6 +446,10 @@ _do_start() {
     _treelock_release
     exit $push_rc
   fi
+  # : untrack-ahead before merge — if UPSTREAM (origin/main) deleted and
+  # ignores a path this checkout still tracks, untrack it now (keep on disk, add
+  # to info/exclude) so the merge does not hit a modify/delete conflict.
+  _ip_untrack_upstream_ignored_deletions
   log "merging $what --no-commit --no-ff..."
   local merge_out merge_rc
   merge_out="$(git -C "$REPO" merge --no-commit --no-ff "$target" 2>&1)" && merge_rc=0 || merge_rc=$?
@@ -355,6 +464,8 @@ _do_start() {
       _treelock_release
       exit 1
     fi
+    # : post-merge assert — no tracked path may be covered by an agents/ ignore rule.
+    _ip_assert_no_agents_ignored_tracked || true
     if [ -n "$fold_sha" ]; then
       # The slot's tip is now part of HEAD. Start over: the next pass finds it an ancestor and
       # merges origin/main. _FOLDED holds the call to one fold.
@@ -380,13 +491,11 @@ _do_start() {
     local blocking
     blocking="$(printf '%s\n' "$merge_out" | awk '/would be overwritten by merge/{f=1;next} f&&/^[ \t]/{sub(/^[ \t]+/,"");print;next} f{f=0}')"
     if [ -n "$blocking" ]; then
-      log "REFUSED — uncommitted local changes overlap files $what changed (a dirty-tree overlap, not a content conflict):"
-      printf '%s\n' "$blocking" | while IFS= read -r line; do log "  $line"; done
-      log "  Remedy: commit exactly those paths, then run start again:"
-      log "    git add -- <the paths above> && git commit -m '<message>' -- <the paths above>"
+      _name_dirty_overlap "$what" "$blocking"
+    else
+      log "merge failed (rc=$merge_rc) but no unmerged paths reported:"
+      printf '%s\n' "$merge_out" | head -20 | while IFS= read -r line; do log "  $line"; done
     fi
-    log "merge failed (rc=$merge_rc) but no unmerged paths reported:"
-    printf '%s\n' "$merge_out" | head -20 | while IFS= read -r line; do log "  $line"; done
     git -C "$REPO" merge --abort 2>/dev/null || true
     _treelock_release
     exit 1
@@ -567,6 +676,9 @@ _do_continue() {
     exit 1
   fi
 
+  # : post-merge assert — no tracked path may be covered by an agents/ ignore rule.
+  _ip_assert_no_agents_ignored_tracked || true
+
   # Push the carrier ref.
   if [ "$stage" = "fold" ]; then
     # The slot's tip is now part of HEAD and origin/main is still to merge: start does that pass
@@ -634,7 +746,11 @@ _write_leftover_receipt() {  # $1 = archive dir, $2 = status
 _do_clear_leftovers() {
   _require_worker_context
   if _merge_in_progress || _rebase_in_progress; then
-    log "REFUSED — a merge or rebase is in progress: finish or abort it first."
+    log "REFUSED — a merge or rebase is in progress: finish it first."
+    if _rebase_in_progress; then
+      log "  If the rebase was a mistake: clear it with 'git rebase --quit'"
+      log "  (keeps HEAD and the working tree). NEVER 'git rebase --abort'."
+    fi
     exit 1
   fi
   if [ "${#LEFTOVER_PATHS[@]}" -eq 0 ]; then

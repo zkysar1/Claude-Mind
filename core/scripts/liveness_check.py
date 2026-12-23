@@ -47,6 +47,12 @@ The verdict is intentionally conservative:
     goals-stay-routed, which is the safe direction.
   * RETIRED — the agent's shard carries a live retirement tombstone. Checked
     FIRST, because retirement dominates both freshness signals (g-115-3702).
+  * PEER    — the name is a registered PEER deployment's author (the shared
+    peer registry, ``_peer_registry.classify_agent_name``), so a LOCAL
+    retirement tombstone carrying that name is a NAME COLLISION with a retired
+    local roster entry, not a decommission of the peer: report
+    "peer: reach by the board (guard-2082)", never "retired" (g-115-15222).
+    The peer branch is checked wherever the tombstone is, and dominates it.
 
 Why RETIRED cannot be derived from freshness (g-115-3702): retirement is a
 TOMBSTONE, not a delete — shard deletion needs s3:DeleteObject rights fleet
@@ -498,6 +504,38 @@ def fetch_row_stamp(agent, world_dir):
         return None
 
 
+def fetch_peer_classification(agent):
+    """``("peer"|"ambiguous"|"local"|"unknown", peer_env|None)`` for an agent name,
+    via the SHARED peer registry (``_peer_registry`` — the SSOT, g-115-5890).
+
+    Answers the one question the retirement verdict cannot answer alone (g-115-15222):
+    is this name a registered PEER deployment's author? When yes, a LOCAL shard
+    tombstone under that name is a name collision with a retired local roster entry
+    (measured: `omni` — a peer deployment author with 459 board posts — read
+    `retired` because a local entry retired 2026-09-14 shared the name), and the
+    verdict must say `peer: reach by the board (guard-2082)`, never `retired`.
+
+    Fail-open to ``("unknown", None)``: an unreadable registry yields NO peer
+    names, which keeps the tombstone verdict — the safe direction, same posture as
+    the module this wraps. Only the ``peer`` classification changes behavior;
+    ``ambiguous`` (name in BOTH local roster and a peer's known_agents), ``local``
+    and ``unknown`` keep every pre-g-115-15222 verdict byte-identical.
+    """
+    try:
+        here = os.path.dirname(os.path.abspath(__file__))
+        if here not in sys.path:
+            sys.path.insert(0, here)
+        import _peer_registry
+        import _agents
+        from _paths import ENVIRONMENT_ID
+        registry = _peer_registry.load_env_registry()
+        roster = set(_agents.get_active_agents())
+        return _peer_registry.classify_agent_name(agent, registry, ENVIRONMENT_ID, roster)
+    except Exception as e:  # noqa: BLE001 — fail-quiet by design
+        sys.stderr.write(f"[liveness-check] peer classification unavailable: {type(e).__name__}\n")
+        return ("unknown", None)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Liveness verdict combining last_active + an inherently-fresh signal.")
     ap.add_argument("--agent", required=True)
@@ -534,6 +572,17 @@ def main(argv=None):
     # Cheap local read, and it must run even on the last_active-fresh fast path:
     # an agent retired moments ago still has a fresh last_active.
     retired_entry = fetch_retirement_tombstone(args.agent, args.world_dir)
+    peer_collision = None  # : set when a local tombstone collides with a PEER author
+    if retired_entry:
+        cls, peer_env = fetch_peer_classification(args.agent)
+        if cls == "peer":
+            ra = str(retired_entry.get("retired_at") or "unknown")
+            by = str(retired_entry.get("retired_by") or "unknown")
+            peer_collision = (
+                f"local retirement tombstone (retired_at {ra}, by {by}) collides with "
+                f"peer deployment '{args.agent}' on {peer_env or 'unknown peer'}; "
+                f"peer name shadows the tombstone — NOT retired")
+            retired_entry = None
 
     # Same reasoning, same cost, for the cross-stamp guard: a row stamped by
     # another agent reads FRESH, so this must be available precisely on the
@@ -553,6 +602,9 @@ def main(argv=None):
     # Surfaced alongside the other raw inputs so a --json consumer can audit the
     # cross-stamp verdict structurally instead of parsing it out of `reason`.
     result["row_updated_by"] = row_stamp
+    if peer_collision:
+        result["peer_collision"] = peer_collision
+        result["reason"] = (result["reason"] + f" | peer collision: {peer_collision}")
     # authoritative_last_active_provenance is NOT set here: decide_liveness now
     # carries it in `base` for every verdict, so re-writing it would be a second
     # source of truth for the same field.

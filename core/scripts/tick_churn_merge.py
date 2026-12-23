@@ -56,6 +56,11 @@ skill-invocations.jsonl: +11876 lines, then +23772 over the file the first merge
 holds CRLF is merged with LF line ends when neither blob holds a CRLF, the conversion git makes when it stores
 the file, and a `merged` result is written in that form. A blob that holds CRLF itself is left as it is.
 
+NO COMMIT HOLDS THE COPY. In a real merge a driver may let one side's wording go, because the commit that made
+it still has it. Here the caller deletes the copy after a `merged`, so what the merge dropped would be gone. The
+ledger driver is told so with MIND_MERGE_OURS_UNCOMMITTED=1, and it then leaves a document the agent also writes in
+to git's own text merge: where that conflicts, the verdict is `conflict` and the copy is kept (g-378-19573).
+
 "unchanged" IS DECIDED ON CONTENT, NOT ON BYTES. The ledger driver sorts and re-serialises (ensure_ascii), so
 its result for a copy that already holds everything upstream added is often the same rows in another order or
 spelling. Comparing bytes would rewrite the file, and a rewritten file no longer matches the cache's baseline
@@ -68,6 +73,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shlex
 import shutil
 import subprocess
@@ -198,7 +204,8 @@ def _base_for(path, driver, base, ours, theirs):
 
 
 def _run(argv, cwd, timeout):
-    return subprocess.run(argv, cwd=str(cwd), capture_output=True, timeout=timeout)
+    env = {**os.environ, "MIND_MERGE_OURS_UNCOMMITTED": "1"}  # module docstring: no commit holds the copy
+    return subprocess.run(argv, cwd=str(cwd), capture_output=True, timeout=timeout, env=env)
 
 
 def decide(repo, path, base_rev, theirs_rev, ours, timeout=120):

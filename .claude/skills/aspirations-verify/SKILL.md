@@ -24,24 +24,14 @@ structured escalation protocol for goals with empty checks.
 
 ## Abbreviation Policy
 
-Mandatory writes for this obligation: see `core/config/obligation-schema.yaml`
-→ `obligations.verify`. Abbreviation is permitted only when one of the
-`abbreviated_allowed_when` conditions holds (routine outcome, or
-`context_budget.zone == tight`). `outcome_class` is this execution's (Phase
-4-post, or worker-loop's `--outcome`), never a goal-record field. When
-the tight-zone condition is the basis for abbreviation, `Bash: bash
-core/scripts/context-budget-banner.sh` and quote its output before claiming
-the condition. When abbreviating on the tight-zone condition, log TWO lines
-in the iteration journal entry (in this order):
-  `OBLIGATION ABBREVIATED: verify — {condition}`
-  `CTX: raw N% | of-autocompact N% | zone tight | to-compact N tokens | env ... | updated ...`
-The banner line must be the actual output captured from the banner script.
-`core/scripts/context-citation-audit.sh` audits the pair. For other
-conditions (routine outcome), the banner line is not required.
-Then satisfy `minimum_inline`. Otherwise invoke this Skill literally — a
-bare status write is NOT a verify. The learning-gate audit (Phase 9.5d)
-scans those journal lines and logs false claims to
-`agents/<agent>/session/obligation-audit.jsonl`.
+Mandatory writes: `core/config/obligation-schema.yaml` → `obligations.verify`.
+Before abbreviating, `Bash: obligation-abbreviate.sh --obligation verify --condition <routine|tight> --outcome-class <routine|deep>`.
+It checks the claim against what the learning-gate audit (Phase 9.5d) will read and
+prints the journal lines to write into this iteration's journal entry, in order
+(the claim, then for the tight zone the banner line verbatim), plus `minimum_inline`.
+Exit 3 = not allowed: run this Skill in full.
+`outcome_class` is this execution's (Phase 4-post, or worker-loop's `--outcome`),
+never a goal-record field. Then satisfy `minimum_inline`. A bare status write is NOT a verify.
 
 **Step 0: Load Conventions** — `Bash: load-conventions.sh` with each name from the `conventions:` front matter.
 
@@ -87,19 +77,19 @@ if goal.hypothesis_id:
 Every check below that needs no judgement to RUN is one script and ONE call:
 the structured `checks[]`, Q1's closure-evidence table, artifact probe and
 positive-state audit, and Q4. It makes those steps' checkpoint, diary and
-sensory_buffer writes itself, and prints one verdict listing every finding
+sensory_buffer writes, and prints one verdict listing every finding
 with its remedy:
 
 ```
 Bash: bash core/scripts/verify-preflight.sh --goal <goal-id> --source <source> \
         [--artifact <Q1 file>]... [--source-file <cited source>] \
         [--claim "<Q1 file-state claim>" --evidence "<in-turn Read/ls output>"] \
-        [--summary-file <closure note, when the record has none>]
+        [--summary-file <closure note, when the record has none>] [--status skipped|blocked]
 ```
 
 rc 0 = nothing failed, 3 = a FAIL, 4 = a check could not run (not a pass).
-Never pipe it (guard-1150). Fix EVERY finding, then re-run it once. SKIPPED
-means the check did not apply and is not evidence. With an `--artifact`, run
+Never pipe it (guard-1150). Fix EVERY finding, re-run once. SKIPPED
+means it did not apply: not evidence. With an `--artifact`, run
 `retrieve.sh` first, whatever `checks` holds: Q4 SKIPS on an empty manifest
 (g-115-10759). Why: `core/scripts/verify-preflight.py`.
 
@@ -188,39 +178,13 @@ ELSE:
 
 ### Collaborative Goal Agent-Leg Terminal State (g-305-04)
 
-Fires BEFORE Q1/Q2/Q3, ONLY for a collaborative goal that declares an agent
-leg. Lets the agent close its own leg cleanly instead of inventing closure
-justification for the user-gated portion (the US-04 anti-pattern: zeta hedged
-g-250-80 closure twice because the schema forced "agent done, user pending"
-through the single `outcomes` field). Backward-compatible: goals without
-`verification.outcomes_agent_leg`, or non-collaborative goals, skip this branch
-entirely and verify exactly as before.
+Fires BEFORE Q1/Q2/Q3, ONLY for a collaborative goal that declares an agent leg.
 
 ```
 IF "user" in (goal.participants or []) AND goal.verification.outcomes_agent_leg is a non-empty list:
-    # Evaluate ONLY the agent-leg outcomes against in-hand artifacts -- these
-    # are the criteria the agent can satisfy WITHOUT the user. Apply the same
-    # artifact-checking rigor as Q1 (cite the concrete artifact per outcome;
-    # no hedging on observed evidence, communication-clarity.md Rule 6).
-    agent_leg_met = every entry in outcomes_agent_leg is satisfied by a cited artifact
-    IF agent_leg_met:
-        # VALID TERMINAL STATE -- "agent-leg-complete". The agent leg is the
-        # authoritative closure criterion for the agent's portion. The user leg
-        # (outcomes minus outcomes_agent_leg) is tracked SEPARATELY via
-        # user_leg_scope + any follow-up goal -- NOT hedged into this closure
-        # and NOT a reason to hold the goal pending.
-        all_passed = true
-        status = completed
-        outcome_note = "agent-leg-complete; user-leg pending (user_leg_scope: <scope or participants:[...,user]>)"
-        Assert (Rule 6 form): "Agent leg complete because <artifact> satisfies each
-          outcomes_agent_leg entry; user leg (<remaining outcomes>) remains pending,
-          tracked via user_leg_scope -- closing agent-leg-complete, not hedged."
-        Bash: echo '{"entry_type":"finding","goal_id":"<goal.id>","content":"agent-leg-complete terminal state: agent outcomes met, user leg pending"}' | bash core/scripts/execution-diary.sh append
-        SKIP Q1/Q2/Q3 -- agent-leg closure is established. Proceed to streak/attribution (Phase 5.3).
-    ELSE:
-        # The agent's OWN leg is not done yet -- fall through to the standard
-        # Q1/Q2/Q3 escalation below (do not close on a partial agent leg).
-        Continue to Empty-Checks Escalation Protocol.
+    Read core/config/verify-agent-leg-digest.md and run its branch (word for word there):
+    agent leg met -> close "agent-leg-complete" and SKIP Q1/Q2/Q3; else continue below.
+ELSE: skip this branch entirely and verify exactly as before.
 ```
 
 ### Empty-Checks Escalation Protocol (Q1/Q2/Q3/Q4)
@@ -282,30 +246,23 @@ goal-template-improvement signal in `meta/missing-verification-criteria.jsonl`.
      `goal.verification.outcomes` or `goal.verification.checks` (semantic match,
      LLM judgment)? COVERED = an existing verification entry would catch its
      failure; UNCOVERED otherwise.
-  4. `covered_failures`   = items with result==fail AND coverage==covered.
-     `uncovered_failures` = items with result==fail AND coverage==uncovered.
-  5. CONSERVATIVE HARD GATE: IF `covered_failures` is non-empty → the checklist
-     caught a real miss Q1's single-artifact check was too shallow to see:
-     `all_passed = false`, status → pending, append each covered failure to
-     sensory_buffer as a `verification_gap`. (UNCOVERED failures NEVER gate —
-     they are gaps in how the goal DECLARED its criteria, not current-goal
-     failures. This keeps Q1.5 low-risk per the BRD: an over-strict generated
-     item can only log, never block.)
-  6. RECORD `uncovered_failures` for later goal-template improvement (the BRD's
-     "misses → `missing-verification-criteria.jsonl`"). One append per verify:
+  4. RECORD with one call (items as a JSON list of
+     `{"item","result":"pass|fail|na","coverage":"covered|uncovered|carried"}`;
+     `carried` = a covered failure whose covering outcome is already a `NOT MET`
+     Closure-Evidence-Table row deferred to a live carrier, g-375-05,
+     `fresh-eyes-close` check 1, which alone does NOT force status → pending):
      ```bash
-     # only when uncovered_failures is non-empty
-     echo '{"goal_id":"<goal.id>","source":"<source>","category":"<goal.category>","artifact":"<Q1 artifact>","items":[<uncovered item strings>],"note":"Q1.5 generated-checklist gap"}' \
-       | bash core/scripts/missing-criteria-log.sh
+     bash core/scripts/q15-record.sh --goal <goal.id> --source <source> \
+       --category <goal.category> --artifact "<Q1 artifact>" --items-file <items.json>
      ```
-     The companion script appends one locked JSONL line to
-     `meta/missing-verification-criteria.jsonl` (detective/telemetry only — it
-     never mutates goal state; fail-open so it cannot block verify).
-  7. On Q1.5 assessed (whether or not items failed):
-     ```bash
-     bash core/scripts/loop-state-save.sh update --set "phase_progress.q1_5_passed=true" --set "phase_progress.q1_5_checklist=<n_pass>/<n_total>"
-     echo '{"entry_type":"finding","goal_id":"<goal.id>","content":"Q1.5 checklist: <n_pass>/<n_total> pass, <n_uncovered> uncovered gap(s) logged"}' | bash core/scripts/execution-diary.sh append
-     ```
+     It splits the failures. A COVERED failure is a real miss Q1's single-artifact
+     check was too shallow to see: rc 3 → `all_passed = false`, status → pending
+     (the script appends each as a `verification_gap` to sensory_buffer).
+     UNCOVERED failures NEVER gate — they are gaps in how the goal DECLARED its
+     criteria, logged by `missing-criteria-log.sh` for goal-template
+     improvement, so an over-strict item can only log, never block.
+     It also sets the `q1_5_passed` / `q1_5_checklist` checkpoint keys and writes
+     the diary line; a failed write is reported, never a verdict.
 
 **Q2 NEGATIVE CHECK** (only when Q1 passes): "What would it look like if this
 APPEARED to succeed but actually failed? Did I check for that?"
@@ -314,40 +271,34 @@ APPEARED to succeed but actually failed? Did I check for that?"
   - If check reveals problem: `all_passed = false`, status → pending.
   - If vague/empty: soft signal → append `verification_gap` to sensory_buffer.
 - **Automated negation check (rb-229 capability-gate extensions, g-115-44/g-115-45 wire-up, rb-245 zero-count extension):**
-  Extract any negation claim from the result text or your Q2 failure-mode answer. Three classes:
-  - **Knowledge / capability** ("isn't built", "doesn't exist", "can't be done") → exhaustive-search-gate.py
-  - **Infrastructure / operational** ("is down", "not responding", "connection refused") → verify-before-assuming-gate.py
-  - **Statistical / audit** ("N% have X=0", "0 records have Y", "missing field", "zero-utilization") → zero-count-gate.py (requires a jsonl-field-probe.py run first)
+  Extract any negation claim from the result text or your Q2 failure-mode answer
+  ("isn't built", "is down", "0 records have Y", "missing field") and run ONE command.
+  It runs the knowledge gate (exhaustive-search-gate), the infrastructure gate
+  (verify-before-assuming-gate, only when the gate's own classifier calls the claim
+  infrastructure) and the statistical gate (zero-count-gate, after jsonl-field-probe
+  when you name the file and field). Each gate is a no-op on text it does not match.
   ```bash
-  # ALL gates are Python scripts — invoke with `py` (or `python3`), NEVER `bash`.
-  # `bash <file>.py` silently fails: bash tries to parse Python as shell, exits 2,
-  # stdout is empty, and the caller can't see `would_block` or `reason`.
-  # Knowledge / capability negations:
-  py core/scripts/exhaustive-search-gate.py --claim-text "<negation>" --tiers-used "<csv>" --queries-count <N>
-  # AND (for infrastructure negations only):
-  py core/scripts/verify-before-assuming-gate.py --claim-text "<negation>" --signals-count <N_nonsilent> [--infra-check-run]
-  # AND (for statistical/audit negations — rb-245): run probe FIRST, then gate.
-  py core/scripts/jsonl-field-probe.py --file <jsonl-path> --field <dot.path>
-  #   → capture field_present into <found|missing>
-  py core/scripts/zero-count-gate.py --claim-text "<negation>" --file-probed "<jsonl-path>" --field-probed "<dot.path>" --probe-result "<found|missing>"
+  bash core/scripts/negation-gates.sh --claim-text "<negation>" \
+    [--tiers-used "<csv>" --queries-count <N>] [--signals-count <N_nonsilent> --infra-check-run] \
+    [--probe-file <jsonl-path> --probe-field <dot.path>]
   ```
-  A claim may trigger multiple gates (knowledge + statistical for "no records found with field X"). ALL triggered gates must pass (exit 0). Overlap is intentional defense-in-depth, not a bug.
-  Interpret exit codes: `0` = evidence sufficient (or no trigger matched — no-op), pass; `1` = evidence insufficient, treat as Q2 FAIL → `all_passed = false`, status → pending, and append `verification_gap` to sensory_buffer citing the gate reason. If a gate's `would_block=true` is a known false positive, re-call with `--override "<justification>"` (audit trail on stderr is automatic). No negation claim in the result → skip; the gates are no-ops on non-negation text.
+  Exit `0` = PASS (no counted gate blocks, or no trigger): pass. `1` = FAIL: treat as
+  Q2 FAIL → `all_passed = false`, status → pending, and append `verification_gap` to
+  sensory_buffer citing the blocking gate's reason. For a known false positive,
+  re-run with `--override <knowledge|infra|zero-count>=<justification>` (the gate
+  logs it). `3` = a gate printed nothing readable: run that gate by hand.
+  No negation claim in the result → skip.
 - **On Q2 PASS** (failure mode named and checked, no problem revealed):
-  ```bash
-  bash core/scripts/loop-state-save.sh update --set "phase_progress.q2_passed=true" --set "phase_progress.q2_failure_mode_checked=<one-liner>"
-  echo '{"entry_type":"finding","goal_id":"<goal.id>","content":"Q2 passed: failure-mode=<one-liner>"}' | bash core/scripts/execution-diary.sh append
-  ```
+  `bash core/scripts/verify-preflight.sh --goal <goal.id> --source <source> --record-q2 '<one-liner, no apostrophe>'`
+  makes the two writes and runs no check. rc 4 = a write failed (`WRITE FAILED:` line);
+  `not written:` = the checkpoint is missing or another goal's, only the diary row stands.
 
 **Q3 INTEGRATION SCOPE**: "Did I verify at the integration level
 (caller → target → side effect), or only the unit level?"
 - `IF prior_checks.q3_scope is set`: log `"Q3 skipped (prior: {prior_checks.q3_scope})"`; proceed.
 - Else: assess scope → `"unit"` or `"integration"`.
-- **On Q3 assessed**:
-  ```bash
-  bash core/scripts/loop-state-save.sh update --set "phase_progress.q3_scope=<unit|integration>"
-  echo '{"entry_type":"observation","goal_id":"<goal.id>","content":"Q3 scope: <unit|integration>"}' | bash core/scripts/execution-diary.sh append
-  ```
+- **On Q3 assessed**: `bash core/scripts/verify-preflight.sh --goal <goal.id> --source <source> --record-q3 <unit|integration>`
+  makes its two writes the same way.
 
 **Q4 ENTITY-FACT PROVENANCE** (g-357-44): "Do the artifact's factual claims rest
 on sources this session actually fetched?" Runs only when Q1 named a concrete

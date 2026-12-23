@@ -10,9 +10,10 @@ of them until g-115-12620 bounded that read to the last 1 MiB.)
 
   py -3 core/scripts/uncommitted-edits-prune.py [--agent NAME] [--dry-run]
 
-Only a row positively classed as a skipped tree under core/ or .claude/ is
-dropped (_edit_record_skip.is_skipped_path); every other row, parseable or not, is
-kept (rb-1794: absence of proof keeps the row). Order is preserved.
+Only a row positively classed as a skipped tree under core/ or .claude/, or as one
+of the files the recorder leaves out there, is dropped
+(_edit_record_skip.is_skipped_path); every other row, parseable or not, is kept
+(rb-1794: absence of proof keeps the row). Order is preserved.
 
 archive-before-delete: the whole original is gzipped under
 <agent>/temp/uncommitted-edits-prune-<UTC>/ (.archive-marker first, so the temp
@@ -226,7 +227,8 @@ def prune(log, archive_dir, dry_run=False, settle_s=0.5, poll_s=0.05):
     if summary["status"] == "pruned":
         receipt = dict(summary, host=socket.gethostname(), log=str(log),
                        pruned_at=time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()),
-                       rule="rows whose file is under a directory _edit_record_skip.skip_dir refuses, inside core/ and .claude/",
+                       rule=("rows whose file _edit_record_skip.is_skipped_path refuses: under a directory the recorder does not walk, "
+                             "or one of the files it leaves out, inside core/ and .claude/"),
                        restore=("gunzip -c uncommitted-edits.jsonl.gz > <somewhere else> and take the rows you need from it. "
                                 "Do NOT put it back over the live log: that restores the junk rows the recorder no longer "
                                 "writes, and the log is re-read by every Bash call and re-uploaded on every change."))

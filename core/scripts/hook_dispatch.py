@@ -91,6 +91,11 @@ class ChildResult:
 # --------------------------------------------------------------------------- harness detection
 
 
+# The names through which an environment can say which agent, session or path a hook child works with (_paths.sh, _paths.py).
+PATH_ENV_NAMES = ("MIND_AGENT", "MIND_AGENT_DIR", "MIND_SID", "MIND_SESSION_ID", "MIND_WORLD", "MIND_META", "WORLD_PATH", "META_PATH",
+                  "AGENT_WRITE_PATH")
+
+
 def detect_semantics(environ, override=None):
     """'parallel' or 'sequential'. Same markers the other harness-aware scripts read: Claude Code
     exports CLAUDECODE to every hook, the Zak-Code harness exports ZAKCODE_SESSION. An explicit
@@ -621,6 +626,70 @@ def throttled(spec, event, payload, project_dir, now=None):
         return False
 
 
+SCRIPT_TOOL = "REPL"     # the tool of a harness that runs its tools from scripts: each command of a script is a call of its own
+WAIT_TOOLS = ("Poll",)   # a wait for those scripts: never a step
+
+
+def _script_stamp(payload, project_dir):
+    """The file that says a session runs its tools from scripts, or None for a call that cannot name one: no session id, one
+    that is not a plain name, or no core/logs folder."""
+    sid = payload.get("session_id") if isinstance(payload, dict) else None
+    if not isinstance(sid, str) or not _SAFE_NAME.fullmatch(sid):
+        return None
+    logs = os.path.join(project_dir, "core", "logs")
+    if not os.path.isdir(logs):
+        return None
+    return os.path.join(logs, "hook-scripted", sid)
+
+
+def mark_scripted(payload, tool_name, project_dir, now=None):
+    """Leave, or refresh, the stamp of a session whose call is the script tool itself. dispatch() calls this for every call
+    before it chooses children, so the stamp of a session's first script is there at its pre call, ahead of the script's first
+    command. A stamp no script has touched for THROTTLE_KEEP_S is removed when the next new one is made. It never raises."""
+    if tool_name != SCRIPT_TOOL:
+        return
+    try:
+        stamp = _script_stamp(payload, project_dir)
+        if stamp is None:
+            return
+        now = time.time() if now is None else now
+        if not os.path.isfile(stamp):
+            os.makedirs(os.path.dirname(stamp), exist_ok=True)
+            _prune_stamps(os.path.dirname(stamp), now)
+        with open(stamp, "a"):
+            pass
+        os.utime(stamp, (now, now))
+    except Exception:  # noqa: BLE001 -- a stamp that cannot be made leaves the session counted as before
+        pass
+
+
+def off_step(spec, payload, tool_name, project_dir, now=None):
+    """Whether a child that declares ``"per_step": true`` is left out of this call because the call is no step of its session.
+
+    A harness that runs its tools from scripts reports every command of a script as a call of its own, so a child that counts
+    calls counts commands there (2026-12-19, g-306-795: the zero-retrieval pulse, set to speak after 15 calls, spoke on nearly
+    every script, twice within three scripts of two real retrievals). For such a session the script is the step: a SCRIPT_TOOL
+    call starts the child and leaves core/logs/hook-scripted/<session> (mark_scripted), and while that stamp is there no other
+    call of the session starts it. A WAIT_TOOLS call never does. A session that has made no script call is not held back at all.
+    Anything this cannot decide says False and the child runs: no key, no session id or one that is not a plain name, no
+    core/logs folder, a stamp it cannot read or write. The key is ignored on a child that declares needles, path needles or a
+    ``silent_when`` check, as min_interval_s is (throttle_window): a gate is judged on every call."""
+    if not isinstance(spec, dict) or spec.get("per_step") is not True:
+        return False
+    if "needles" in spec or "path_needles" in spec or "silent_when" in spec:
+        return False
+    if tool_name in WAIT_TOOLS:
+        return True
+    try:
+        if tool_name == SCRIPT_TOOL:
+            mark_scripted(payload, tool_name, project_dir, now)
+            return False
+        stamp = _script_stamp(payload, project_dir)
+        return stamp is not None and os.path.isfile(stamp)
+    except Exception:  # noqa: BLE001 -- a filter that cannot decide runs the child
+        return False
+
+
 # --------------------------------------------------------------------------- orchestration
 
 
@@ -667,7 +736,9 @@ def dispatch(event_key, payload_bytes, registry, environ, semantics=None, launch
     semantics = semantics or detect_semantics(environ)
     children = hook_registry.select_children(registry, event, tool_name, aliases=(semantics == "sequential"))
     project_dir = environ.get("CLAUDE_PROJECT_DIR") or os.path.dirname(os.path.dirname(_HERE))
-    children = [spec for spec in children if not throttled(spec, event, payload, project_dir)]
+    mark_scripted(payload, tool_name, project_dir)
+    children = [spec for spec in children
+                if not off_step(spec, payload, tool_name, project_dir) and not throttled(spec, event, payload, project_dir)]
     if not children:
         return 0, b"", b"", []
     env = dict(environ)
@@ -675,6 +746,12 @@ def dispatch(event_key, payload_bytes, registry, environ, semantics=None, launch
     # run_child writes the payload and closes the pipe, so every child's stdin ends there. Hooks that cannot bound a pipe read
     # on Windows read to EOF when they see this (stop-signal-relay.sh, iteration-close-reminder.sh; ).
     env["HOOK_DISPATCHER_STDIN_EOF"] = "1"
+    # Nothing in this process's environment names an agent, a session or a path: every child then works those out from files
+    # alone, so a child may leave a memo of what it resolved and an answerer here may trust one (_context_reads_fast.py).
+    if any(environ.get(name) for name in PATH_ENV_NAMES):
+        env.pop("HOOK_PATHS_FROM_FILES", None)
+    else:
+        env["HOOK_PATHS_FROM_FILES"] = "1"
     default_timeout = DEFAULT_TIMEOUT[semantics]
     del _STARTED[:]
     if semantics == "parallel":

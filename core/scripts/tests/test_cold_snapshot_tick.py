@@ -423,6 +423,7 @@ def test_tick_invocation_is_fail_open():
 
 def test_read_marker_absent_returns_none(monkeypatch):
     """A 404 is 'never claimed', not an error — it must not abort the tick."""
+    pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
     from botocore.exceptions import ClientError
 
     class _S3:
@@ -437,6 +438,7 @@ def test_read_marker_absent_returns_none(monkeypatch):
 
 
 def test_read_marker_returns_age_and_body():
+    pytest.importorskip("botocore")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
     class _Body:
         @staticmethod
         def read():
@@ -705,6 +707,7 @@ def test_check_with_an_unresolvable_store_is_unreadable_not_applicable(monkeypat
 
 def test_check_read_error_is_unreadable_and_prints_class_and_code_only(monkeypatch, capsys):
     """Mode (d), variant 2: _read_marker re-raises every non-404 error."""
+    pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
     from botocore.exceptions import ClientError
     monkeypatch.setattr(TICK, "_backend_with_reason", lambda: (_StubBackend(), None))
 
@@ -929,3 +932,143 @@ def test_a_timed_out_snapshot_keeps_the_childs_partial_stderr(monkeypatch):
     TICK.do_run(type("A", (), {"prefix": "cold-snapshots"})())
     assert "timed out after 3600s" in seen["detail"]
     assert "[cold-snapshot] built 7 entries" in seen["detail"]
+
+
+# ---- : the transcripts leg's failure cause reaches marker + Investigate ----
+
+def _copier_report(failed, errors, verdict="failed"):
+    """A transcripts-dr-copy.sh --output json stdout payload: the copier's own
+    failed count and its first per-object error rows, as transcripts_dr_copy.run()
+    puts them on the wire."""
+    return json.dumps({"op": "transcripts-dr-copy", "verdict": verdict,
+                       "copied": 210, "copied_gib": 4.2, "failed": failed,
+                       "scanned": 516, "detail": "[target] mode=pinned",
+                       "errors": errors})
+
+
+def test_a_partial_transcripts_failure_carries_the_failed_count_and_error_classes(monkeypatch):
+    """Outcome 1, failed>0 branch: the leg returns the copier's failed count, the
+    do_run marker carries it as transcripts_failed, and the filed Investigate
+    Detail names the failed count and the first error CLASSES. The marker and
+    the goal are readable fleet-wide, so no object key and no error message may
+    ride in either (the g-115-14819 lesson: the cause of the failure, not just
+    that one happened)."""
+    errors = [{"key": "transcripts/2026/09/secret-object.bin", "phase": "transfer",
+               "error": "ClientError: 503 Service Unavailable"},
+              {"key": "transcripts/2026/09/other.bin", "phase": "transfer",
+               "error": "NoSuchKey: gone"}]
+    fake = subprocess.CompletedProcess(
+        args=[], returncode=1, stdout=_copier_report(2, errors),
+        stderr="[target] mode=pinned cold_bucket=b\n")
+    monkeypatch.setattr(TICK.subprocess, "run", lambda *a, **k: fake)
+    leg = TICK._transcripts_leg()
+    assert leg["failed"] == 2
+    assert "failed=2" in leg["detail"]
+    assert "transfer:ClientError" in leg["detail"]
+    assert "transfer:NoSuchKey" in leg["detail"]
+    assert "secret-object" not in leg["detail"]
+    assert "Service Unavailable" not in leg["detail"]
+    assert "NoSuchKey: gone" not in leg["detail"]
+
+    # do_run half: a leg dict that reports the failure, a stub backend so the
+    # marker write runs, and a snapshot child that succeeds.
+    marker_seen, filed_seen = {}, {}
+    stub = type("B", (), {"_customer_prefix": lambda s: "cust/", "env_id": "e"})()
+    monkeypatch.setattr(TICK, "_write_marker",
+                        lambda backend, key, payload: marker_seen.update(payload))
+    monkeypatch.setattr(TICK, "_file_investigate",
+                        lambda reason, detail, **kw: filed_seen.update(detail=detail))
+    monkeypatch.setattr(TICK, "_backend", lambda: stub)
+    monkeypatch.setattr(TICK, "_transcripts_leg",
+                        lambda: {"verdict": "failed", "ok": False,
+                                 "detail": "[target] mode=pinned | copier: failed=2 "
+                                           "transfer:ClientError transfer:NoSuchKey",
+                                 "copied": 210, "copied_gib": 4.2, "failed": 2})
+    monkeypatch.setattr(TICK.subprocess, "run",
+                        lambda cmd, **kw: subprocess.CompletedProcess(
+                            args=[], returncode=0,
+                            stdout=json.dumps({"verdict": "ok", "files": 3,
+                                               "archive_key": "k/a"}), stderr=""))
+    TICK.do_run(type("A", (), {"prefix": "cold-snapshots"})())
+    assert marker_seen.get("transcripts_failed") == 2
+    assert "failed=2" in filed_seen["detail"]
+    assert "transfer:ClientError" in filed_seen["detail"]
+    assert "secret-object" not in filed_seen["detail"]
+
+
+def test_a_clean_transcripts_run_writes_no_failed_key_and_no_copier_tail(monkeypatch):
+    """Outcome 1, failed=0 branch: the marker stays key-for-key as it was before
+    the fix — no transcripts_failed — and the copier contributes NO failure
+    cause to the detail (no failed count, no error classes). The copier's own
+    stderr tail still rides the detail, as it has since g-115-15602: that is a
+    pass-through, not a failure cause, and a healthy run's detail stays exactly
+    as it was before this fix."""
+    fake = subprocess.CompletedProcess(
+        args=[], returncode=0,
+        stdout=_copier_report(0, [], verdict="ok"),
+        stderr="[target] mode=pinned cold_bucket=b\n")
+    monkeypatch.setattr(TICK.subprocess, "run", lambda *a, **k: fake)
+    leg = TICK._transcripts_leg()
+    assert leg["failed"] == 0 and leg["ok"] is True
+    assert "failed=" not in leg["detail"]
+    assert leg["detail"].endswith("[target] mode=pinned cold_bucket=b | copier: [target] mode=pinned")
+
+    marker_seen = {}
+    stub = type("B", (), {"_customer_prefix": lambda s: "cust/", "env_id": "e"})()
+    monkeypatch.setattr(TICK, "_write_marker",
+                        lambda backend, key, payload: marker_seen.update(payload))
+    monkeypatch.setattr(TICK, "_backend", lambda: stub)
+    monkeypatch.setattr(TICK.subprocess, "run",
+                        lambda cmd, **kw: subprocess.CompletedProcess(
+                            args=[], returncode=0,
+                            stdout=json.dumps({"verdict": "ok", "files": 3,
+                                               "archive_key": "k/a"}), stderr=""))
+    TICK.do_run(type("A", (), {"prefix": "cold-snapshots"})())
+    assert "transcripts_failed" not in marker_seen
+    assert marker_seen["transcripts_verdict"] == "ok"
+
+
+def test_error_classes_survive_an_unexpected_row_shape():
+    """The collapse never drops a row silently: a non-dict row keeps its
+    truncated repr, a dict without a class keeps `unknown:Unknown`."""
+    assert TICK._error_classes(None) == []
+    assert TICK._error_classes([{"phase": "list", "error": "ClientError: x"}]) == ["list:ClientError"]
+    assert TICK._error_classes([{"phase": "list"}]) == ["list:Unknown"]
+    assert TICK._error_classes(["bare string"]) == ["bare string"]
+    assert TICK._error_classes([{"phase": "transfer", "error": "E"}] * 5) == \
+        ["transfer:E", "transfer:E", "transfer:E"]
+
+
+def test_check_reads_an_old_marker_exactly_as_before_the_fix(monkeypatch, capsys):
+    """Outcome 2: a marker written before transcripts_failed existed (no new
+    keys at all) returns the SAME state and verdict as before the change —
+    --check never reads the transcripts keys, so adding them cannot flip a
+    verdict either way. The same old marker is read both against a healthy age
+    (on-cadence) and a failed-status body (last-run-failed), and neither reads
+    the transcripts keys at all."""
+    old_marker = {"status": "ok", "verdict": "ok", "archive_key": "k/a",
+                  "transcripts_verdict": "ok", "transcripts_copied": 516,
+                  "transcripts_gib": 4.2, "finished_at": "2026-11-10T01:00:00",
+                  "claimed_by_agent": "alpha"}
+    failed_marker = dict(old_marker, status="failed", verdict="error")
+
+    def _check(body, age):
+        monkeypatch.setattr(TICK, "_backend_with_reason",
+                            lambda: (type("B", (), {"_customer_prefix": lambda s: "cust/",
+                                                    "env_id": "e"})(), None))
+        monkeypatch.setattr(TICK, "_read_marker", lambda backend, key: (age, body))
+        args = type("A", (), {"prefix": "cold-snapshots", "file": False,
+                              "lane": "fleet"})()
+        capsys.readouterr()
+        rc = TICK.do_check(args)
+        return rc, json.loads(capsys.readouterr().out)
+
+    rc, payload = _check(old_marker, 2 * 3600.0)      # fresh: on-cadence
+    assert rc == 0
+    assert payload["state"] == "on-cadence" and payload["healthy"] is True
+    assert payload["marker_status"] == "ok" and payload["marker_verdict"] == "ok"
+    assert "transcripts_failed" not in payload          # --check never surfaces it
+
+    rc, payload = _check(failed_marker, 2 * 3600.0)    # old failed marker still reads failed
+    assert rc == 1
+    assert payload["state"] == "last-run-failed" and payload["healthy"] is False

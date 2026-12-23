@@ -28,6 +28,9 @@ Match strategies covered:
                                             no real content/[_0-9] co-signal
                                             remains — P7/P8 cover decomposition
                                             siblings)
+  P9c check `type` value + 1 generic word → PASS  (a check dict's type value
+                                            never enters the keywords, named
+                                            in the stoplist or not)
 
 Test isolation strategy: redirect MIND_WORLD to a tmp directory so the
 real world/aspirations.jsonl is never touched, AND redirect
@@ -773,6 +776,74 @@ def main() -> int:
             failures.append(
                 "P9: gate must not block a schema-token-only overlap "
                 f"(would_block=True). failing={rp9.get('reason')}"
+            )
+
+        # ── P9c: a check's `type` VALUE is not content → PASS ─────────────
+        # P9's stoplist names the type values it knew of; a type value it does
+        # not name (here not_machine_checkable) still entered the keywords
+        # through str(check_dict), and its underscore made it a has_specific
+        # co-signal. Live case 2026-12-21 (board finding
+        # msg-20261221-010553-alpha-2852): the ci-red-no-owner detector's
+        # Unblock () was refused against the unrelated 
+        # on keyword_hits {branch, not_machine_checkable}, three runs in a row.
+        # Fillers keep the type token at df=1 so it clears idf_floor, as in P9.
+        seed_p9c = _mk_aspiration("asp-pendq-p9c", [
+            {
+                "id": "g-pendq-p9c-match",
+                "title": "Measure: does a lift post clear a waiting defer",
+                "description": (
+                    "Existing pending measurement about lifted holds. Its "
+                    "only check is a not_machine_checkable predicate, read "
+                    "on the next lift of the branch it waits on."),
+                "status": "pending",
+                "origin_signal": f"idea:{TAG}-p9c-existing-lift",
+                "participants": ["agent"],
+            },
+            {"id": "g-pendq-p9c-f1", "status": "pending",
+             "title": "Database migration for user preferences table",
+             "description": "Alter the preferences schema and backfill rows.",
+             "origin_signal": f"idea:{TAG}-p9c-f1", "participants": ["agent"]},
+            {"id": "g-pendq-p9c-f2", "status": "pending",
+             "title": "Refactor authentication middleware session handling",
+             "description": "Rework the session middleware token lifecycle.",
+             "origin_signal": f"idea:{TAG}-p9c-f2", "participants": ["agent"]},
+            {"id": "g-pendq-p9c-f3", "status": "pending",
+             "title": "Optimize rendering pipeline shader compilation",
+             "description": "Cache compiled shaders across render passes.",
+             "origin_signal": f"idea:{TAG}-p9c-f3", "participants": ["agent"]},
+            {"id": "g-pendq-p9c-f4", "status": "pending",
+             "title": "Investigate memory leak in websocket connection pool",
+             "description": "Trace the leaking connection pool allocations.",
+             "origin_signal": f"idea:{TAG}-p9c-f4", "participants": ["agent"]},
+        ])
+        _seed_world(tmp_world, [seed_p9c])
+
+        case_p9c = {
+            "title": "Unblock: CI red on widget-service feature/x-reset",
+            "description": "A red pull-request check that no goal owns.",
+            "verification": {
+                "outcomes": ["The red no longer stands: the heal check prints "
+                             "success, or the PR is merged or closed so the "
+                             "branch is no longer a live change."],
+                "checks": [
+                    {"type": "not_machine_checkable",
+                     "condition": "the heal check prints success, or the PR "
+                                  "is merged or closed"},
+                ],
+            },
+            "participants": ["agent"],
+            "source": "world",
+            "origin_signal": f"unblock:{TAG}-p9c-ci-red",
+        }
+        rp9c = _run_gate(case_p9c, tmp_world)
+        pq9c = _find_check(rp9c, "pending_queue")
+        if pq9c is None:
+            failures.append("P9c: pending_queue check missing from result")
+        elif pq9c.get("passed") is not True:
+            failures.append(
+                "P9c: a shared check `type` value plus one generic word must "
+                "PASS: the type value is schema, not content. "
+                f"reason={pq9c.get('reason')} matches={pq9c.get('matches')}"
             )
 
         # ── P10: discovered_by parent → DEMOTE (lineage advisory) ─────────

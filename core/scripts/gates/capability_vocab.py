@@ -193,3 +193,60 @@ def evaluate(goal: Dict[str, Any], *, meta_dir=None,
         f"are never auto-probed, so a goal requiring one is hidden fleet-wide "
         f"until some box declares it."
     ))
+
+
+def stamp_route_widening(goal: Dict[str, Any], value: Any,
+                         runner_caps=None) -> Optional[Dict[str, Any]]:
+    """Name the widening a capability stamp owes its goal's routing ().
+
+    A stamp is written by a Body that is releasing a goal it cannot do. When that
+    goal's intended_agent names ONE seat and the stamping runner does not provide
+    the token, the goal stays fenced to a seat the stamper just showed cannot
+    supply it: no seat both sees and holds it (measured: three pending goals,
+    last released 3 to 10 days earlier, each read routed_to_agent from one seat
+    and not_my_lane from the other). guard-2980 and rb-10826 already prescribe
+    intended_agent either; this is the write-time enforcement.
+
+    Returns None when nothing is owed (no stamp, intended_agent unset or already
+    either, the runner provides every token, or anything unreadable: fail-open, rb-1028).
+    Otherwise returns {"missing": [...], "was": <seat>, "message": <one line>}.
+    The CALLER sets intended_agent to either and reports the message; a holder the
+    caller names afterwards is written after this stamp, so it wins.
+    """
+    try:
+        if not isinstance(goal, dict):
+            return None
+        seat = str(goal.get("intended_agent") or "").strip()
+        if seat in ("", "either"):
+            return None
+        raw = value
+        if isinstance(raw, str) and raw.strip().startswith("["):
+            import json
+            try:
+                raw = json.loads(raw)
+            except ValueError:
+                pass
+        from _runner_capabilities import (
+            goal_required_capabilities, load_runner_capabilities)
+        required = goal_required_capabilities({"requires_capability": raw})
+        if not required:
+            return None
+        provided = (load_runner_capabilities() if runner_caps is None
+                    else set(runner_caps))
+        missing = sorted(required - set(provided))
+        if not missing:
+            return None
+    except Exception:
+        return None
+    gid = goal.get("id", "<unassigned>")
+    return {
+        "missing": missing,
+        "was": seat,
+        "message": (
+            f"{gid}: requires_capability {missing} stamped by a runner that does "
+            f"not provide it while intended_agent named the single seat {seat!r}; "
+            f"intended_agent widened to 'either' so a seat that supplies the "
+            f"capability can claim it (guard-2980, rb-10826). If a convention "
+            f"names the holder, write intended_agent after this stamp."
+        ),
+    }

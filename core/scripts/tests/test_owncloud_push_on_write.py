@@ -499,6 +499,22 @@ def test_peer_agent_untracked_file_reaches_the_model(tmp_path):
     r = _fake_daemon_run(tmp_path, PEER_BODY, target=target)
     ctx = _model_context(r)
     assert ctx and f"runner-claim.sh status --agent {agent}" in ctx, (r.stdout, r.stderr)
+    # session/ is ignored (.gitignore **/session/), so no commit can carry it.
+    assert "Nothing delivers it" in ctx
+
+
+def test_peer_agent_untracked_unignored_file_is_carried_by_its_commit(tmp_path):
+    # : a new experience .md is untracked but not ignored, so its first
+    # commit carries it to the claim holder, which registers it itself. The old text
+    # said nothing delivers it, and writers filed relay goals that sat pending.
+    from _paths import agent_dir
+    agent = "_fec-probe-untracked"
+    target = agent_dir(agent) / "experience" / "x.md"   # never created; not ignored
+    r = _fake_daemon_run(tmp_path, PEER_BODY, target=target)
+    ctx = _model_context(r)
+    assert ctx and "commit and push it" in ctx, (r.stdout, r.stderr)
+    assert "Nothing delivers it" not in ctx
+    assert f"runner-claim.sh status --agent {agent}" in ctx
 
 
 def test_peer_agent_git_tracked_file_stays_silent(tmp_path):

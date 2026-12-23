@@ -3,7 +3,7 @@
 # Entry sentinel for hook-fire-audit () — FIRST executable line,
 # bash-builtin only, fail-open. mtime of core/logs/hook-fires/context-reads-gate
 # = last fire of this hook.
-{ _HF_DIR="${BASH_SOURCE[0]%/*}/../.." ; mkdir -p "$_HF_DIR/core/logs/hook-fires" 2>/dev/null && : > "$_HF_DIR/core/logs/hook-fires/context-reads-gate" 2>/dev/null ; unset _HF_DIR ; } 2>/dev/null || true
+{ _HF_DIR="${BASH_SOURCE[0]%/*}/../.." ; [[ -n ${PYTEST_CURRENT_TEST-} ]] || { mkdir -p "$_HF_DIR/core/logs/hook-fires" 2>/dev/null && : > "$_HF_DIR/core/logs/hook-fires/context-reads-gate" 2>/dev/null ; } ; unset _HF_DIR ; } 2>/dev/null || true
 
 # PreToolUse[Read] hook — gate duplicate file reads.
 # Reads JSON from stdin (tool_input.file_path), checks context-reads tracker.
@@ -16,10 +16,23 @@ set -euo pipefail
 # the two aspirations-compact files). Keep it a superset of that list; test_hook_payload_fast_path.py checks it against the live
 # TRACKED_PREFIXES/TRACKED_FILES. The tracker clean-up cmd_gate does first for a stale session is done by the SAME read's record
 # hook, which has no filter (its scope is the widest), so no decision here waits on it.
+# NOT BY ITS WORDS ALONE (). context-reads.py judges the RESOLVED path, and resolving folds what the text does not show:
+# dot segments and doubled separators, a relative path set on its own folder and, where the file system is blind to case, any
+# spelling of a name; a Windows host also opens the same file for a name ending in a dot or a space, a short name (CONVEN~1) and
+# a stream suffix after a name (measured 2026-12-17, each one). A path written one of those ways can hold none of the words below
+# and still be in scope. So only an absolute path with none of that in it is judged by its words, in lower case; every other path
+# goes on to python. LC_ALL=C keeps the lower-casing to the 26 letters in any locale. A link whose own name hides the words is
+# beyond a check of the text, on every host.
 _in_scope_hint() {
+    local LC_ALL=C
     local _fp_norm="${1//\\//}"
     case "$_fp_norm" in
-        *core/config*|*.claude/skills*|*knowledge/tree*|*conventions*|*aspirations-compact*) return 0 ;;
+        ??*:*) return 0 ;;
+        /*|?:/*) ;;
+        *) return 0 ;;
+    esac
+    case "${_fp_norm,,}" in
+        *core/config*|*.claude/skills*|*knowledge/tree*|*conventions*|*aspirations-compact*|*//*|*./*|*\ /*|*~*) return 0 ;;
     esac
     return 1
 }
@@ -43,8 +56,8 @@ fi
 # no agent is bound to is still told: context-reads.py is then started with no agent, and its own loader prints the same notice.
 # NOT CHANGED: context-reads.py is still handed the world and meta paths _paths.sh took from that first conf (MIND_WORLD,
 # MIND_META), which matters only where the agents' confs differ (). Reading the binding first would end that too; it
-# is not free where the payload front-end above does not answer, which is every Windows payload: one more process on each ranged
-# read, 194 ms of an 807 ms call (measured 2026-12-14).
+# is not free where the payload front-end above does not answer (until 2026-12-17 that was every payload of a Windows host,
+# ): one more process on each ranged read, 194 ms of an 807 ms call (measured 2026-12-14).
 source "$(cd "$(dirname "$0")" && pwd)/_paths.sh" 2>/dev/null
 
 # Extract file_path, session_id, and detect partial read parameters

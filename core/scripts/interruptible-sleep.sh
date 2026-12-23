@@ -43,6 +43,19 @@ BOARD_ACTIVITY_FILE="$AGENT_DIR/session/board-activity"
 EMAIL_RECEIVED_FILE="$AGENT_DIR/session/email-received"
 CLAIM_RELEASED_FILE="$AGENT_DIR/session/goal-claim-released"
 PERCEPTION_RECEIVED_FILE="$AGENT_DIR/session/perception-received"
+# member-line wake (): a member's line reaches the Mind through the
+# harness's workspace say inbox (<project root>/.say, single slot — Zak-Code
+# say_inbox.py). The harness delivers a pending say only at an ITERATION
+# boundary, and a boundary never fires inside one foreground call: a wait that
+# runs to its full duration swallows the line for up to MAX_WAIT_S (measured
+# 540.7 s and 277.8 s on the D8' run,  replay). This polls the inbox
+# directly so the wait ends at once. BLOCKER class: a person spoke, the one
+# thing that must break any sleep, quiescent or not. NOT consumed here — the
+# harness owns exactly-once delivery (read_say deletes); consuming it would
+# lose the line. MIND_SAY_FILE is the TEST seam (unset in production), the
+# same pattern as MIND_AGENT_DIR in _paths.sh: PROJECT_ROOT resolves from the
+# script's own location, so a test cannot point it at a tmp root otherwise.
+SAY_FILE="${MIND_SAY_FILE:-$PROJECT_ROOT/.say}"
 
 # ─── SIGNAL SYNC SITES — MEASURED, NOT THREE () ───────────────────
 # guard-374 says a new wake signal is a THREE-site change (session.py
@@ -212,6 +225,14 @@ STALE_BEFORE="${SLEEP_STALE_BEFORE:-$SLEEP_START}"
 handle_wake_signal() {
   local file_path="$1"
   local class="${2:-blocker}"
+  # Wake-source naming (): the third argument is the signal's name, printed on stdout
+  # before the exit so a caller that captures stdout can attribute the wake. Derived from the file
+  # path when not given (basename minus the extension).
+  local name="${3:-}"
+  if [ -z "$name" ]; then
+    name="$(basename "$file_path")"
+    name="${name%.*}"
+  fi
 
   # Capture file mtime BEFORE removal so we can distinguish stale
   # pre-existing signals from real wake events that arrived mid-sleep.
@@ -252,6 +273,9 @@ handle_wake_signal() {
     fi
   fi
   date +%s > "$WAKE_DEBOUNCE_FILE"
+  # Name the signal that broke the wait (): one line on stdout before the exit.
+  # Callers that capture stdout can attribute the wake; callers that discard stdout are unaffected.
+  echo "WAKE_SOURCE $name"
   exit 2
 }
 
@@ -380,6 +404,27 @@ for (( i=0; i<SECONDS_TO_SLEEP; i++ )); do
   # partner activity does not change a structurally user-gated quiescence, and
   # a change to the resident's OWN WORLD is the opposite of that.
   [ -f "$PERCEPTION_RECEIVED_FILE" ] && handle_wake_signal "$PERCEPTION_RECEIVED_FILE" blocker
+  # member-line wake (, ): a member's line waits in the
+  # workspace say inbox. BLOCKER class — a person spoke. NOT consumed (the
+  # harness owns exactly-once delivery of .say via read_say, and a delete here
+  # would lose the line).
+  #
+  # : the stale guard that previously required mtime >= STALE_BEFORE
+  # is REMOVED. Its premise ("a .say that predates this call's start was
+  # already delivered") is FALSE on a vessel: the vessel CLI's read_say DELETES
+  # the .say on delivery, so a .say that still exists is UNDELIVERED. The vessel
+  # holds a .say while a plan step is in flight (ADR-0052, at most 3 boundaries
+  # or 120 s from first hold); on the D8 attempt-1 run that hold was 215.8 s.
+  #
+  # No bound is applied here (). The vessel reads the inbox at every
+  # iteration boundary of its main loop, and each wake returns a tool result,
+  # which is a boundary: a held line is delivered within a few calls, so the
+  # vessel's hold above is the only bound.
+  if [ -f "$SAY_FILE" ]; then
+    date +%s > "$WAKE_DEBOUNCE_FILE"
+    echo "WAKE_SOURCE say"
+    exit 2
+  fi
   # Class "informational" — partner activity, demoted during quiescence.
   [ -f "$BOARD_ACTIVITY_FILE" ]  && handle_wake_signal "$BOARD_ACTIVITY_FILE"  informational
   [ -f "$CLAIM_RELEASED_FILE" ]  && handle_wake_signal "$CLAIM_RELEASED_FILE"  informational

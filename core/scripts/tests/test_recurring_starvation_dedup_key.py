@@ -135,12 +135,14 @@ def test_both_call_sites_agree(monkeypatch):
                         ["recurring-starvation-check.py", "--apply", "--output", "json"])
     assert rsc.main() == 0
 
-    # Mirror main()'s call shape EXACTLY, anchor included (guard-920). If this
-    # is computed without the anchor while main() passes one, the pin reports a
-    # disagreement that does not exist in production — and, worse, a real
-    # divergence in the anchor argument would hide behind the false alarm.
+    # Mirror main()'s call shape EXACTLY, anchor AND cadence digest included
+    # (guard-920; cadence added by ). If this is computed with
+    # fewer arguments than main() passes, the pin reports a disagreement that
+    # does not exist in production — and, worse, a real divergence in either
+    # argument would hide behind the false alarm.
     dedup_key = rsc._origin_signal(row["goal_id"], row["source"],
-                                   anchor=row.get("anchor"))
+                                   anchor=row.get("anchor"),
+                                   cadence=rsc._cadence_token(row))
     assert captured["sig"] == dedup_key, (
         "filing site and dedup site disagree — the sweep would re-file every "
         "run while every per-function test still passed (rb-3879)"
@@ -234,7 +236,8 @@ def test_same_episode_still_dedups_even_when_holder_is_terminal(monkeypatch):
     monkeypatch.setenv("MIND_AGENT", "bravo")
     row = _row("g-001-01", "agent")
     same_episode = rsc._origin_signal(row["goal_id"], row["source"],
-                                      anchor=row["anchor"])
+                                      anchor=row["anchor"],
+                                      cadence=rsc._cadence_token(row))
     filed = _run_apply(monkeypatch, row,
                        existing={same_episode}, open_sigs=set())
     assert filed == [], (
@@ -250,9 +253,11 @@ def test_new_episode_mints_a_fresh_key_and_refiles(monkeypatch):
     old = _row("g-001-01", "agent", anchor="2026-08-01T00:00:00")
     new = _row("g-001-01", "agent", anchor="2026-08-09T12:00:00")
     old_key = rsc._origin_signal(old["goal_id"], old["source"],
-                                 anchor=old["anchor"])
+                                 anchor=old["anchor"],
+                                 cadence=rsc._cadence_token(old))
     new_key = rsc._origin_signal(new["goal_id"], new["source"],
-                                 anchor=new["anchor"])
+                                 anchor=new["anchor"],
+                                 cadence=rsc._cadence_token(new))
     assert old_key != new_key, "a moved anchor must mint a different key"
     filed = _run_apply(monkeypatch, new, existing={old_key}, open_sigs=set())
     assert len(filed) == 1, "a genuinely new starvation episode must re-file"
@@ -316,7 +321,9 @@ def test_partner_legacy_key_no_longer_blocks(monkeypatch):
                         ["recurring-starvation-check.py", "--apply", "--output", "json"])
     assert rsc.main() == 0
     assert len(filed) == 1, "echo must now be able to file for its own g-001-02"
-    # Owner-qualified AND anchor-suffixed (): the anchor is what
-    # makes the key name ONE starvation episode rather than the goal forever.
-    assert (filed[0]["origin_signal"]
-            == "unblock:recurring-starved-echo-g-001-02-20260801000000")
+    # Owner-qualified AND anchor-suffixed AND cadence-suffixed (,
+    # ): the anchor names ONE starvation episode rather than the
+    # goal forever; the cadence digest names ONE resolution of it.
+    expected = (f"unblock:recurring-starved-echo-g-001-02-20260801000000-"
+                f"{rsc._cadence_token(row)}")
+    assert filed[0]["origin_signal"] == expected

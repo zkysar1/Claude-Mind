@@ -56,9 +56,17 @@ the goal's record shows THIS session's claim, in progress (goal-store-resolve.py
 answers "held"), and passes it when it does. Any other answer, or a failed read, leaves the
 refusal standing.
 
+THE REDUCER'S OWN POLICY PICK HAS A CODE OF ITS OWN (g-306-759). With enough live workers the
+reducer selection policy hoists reducer-only work, and yields that slot to any prior hoist. A
+reducer taking its nominee over the hoisted top had no code for it and used force-override. The
+`reducer-policy` code holds only when this session's own selector run (reducer-policy.json in its
+session dir) named the claimed goal under prefer-reducer-only inside the verdict's window. It
+logs as a pass, not an override, and the firing names the policy. Any other use is refused.
+
 Verdict schema (written by goal-selector.write_scorer_verdict):
-  {"top_goal_id": str, "top_score": float, "ts": "YYYY-MM-DDTHH:MM:SS",
-   "top_5": [{"goal_id": str, "score": float}, ...]}
+  {"top_goal_id": str, "top_score": float, "ts": "YYYY-MM-DDTHH:MM:SS", "sid": str,
+   "top_5": [{"goal_id": str, "score": float}, ...], "candidate_ids": [str, ...]}
+This gate reads top_goal_id and ts; always-run-lane.py reads sid and candidate_ids.
 """
 import argparse
 import json
@@ -83,6 +91,7 @@ VALID_DEVIATION_CODES = (
     "no-goals-rebound",   # verdict names goals since gone; rebound to a live candidate
     "force-override",     # explicit force escape hatch — audited, last resort
     "always-run-lane",    # always-run-lane.sh pinned an opted-in, due, candidate goal ()
+    "reducer-policy",     # a nominee of this session's own reducer selection run, checked ()
 )
 
 FRESHNESS_MINUTES = 10
@@ -106,6 +115,12 @@ WALK_DROPPED_CODE = "self-abstention"
 WALK_YIELDED_CODE = "pace-yield"
 # : the one code that claims past a yield (audited, like any override).
 YIELD_OVERRIDE_CODE = "force-override"
+# : the one code checked against a record, and that record. The filename is
+# goal-selector's REDUCER_POLICY_RECORD_FILENAME and the branch is reducer_selection_policy's
+# BRANCH_PREFER_REDUCER_ONLY, both pinned equal by a test.
+REDUCER_POLICY_CODE = "reducer-policy"
+REDUCER_POLICY_RECORD_FILENAME = "reducer-policy.json"
+REDUCER_POLICY_BRANCH = "prefer-reducer-only"
 
 # Every branch of _classify maps to exactly one _gate_log decision, chosen by
 # the branch's OBSERVABLE CONTROL-FLOW EFFECT AT THE CALLER (guard-1743), not
@@ -137,6 +152,8 @@ DECISION_BY_PATH = {
     "walk_yielded_top":       "override",   # the same census, its pace-forecast yield
     "claimed_yielded_goal":   "block",      # a claim of a goal that census yielded ()
     "resume_held_claim":      "pass",       # a goal this session already holds ()
+    "reducer_policy_pick":    "pass",       # this session's own policy run nominated it ()
+    "unverified_reducer_policy": "block",   # that code without such a record
 }
 
 
@@ -249,9 +266,33 @@ def _yield_deny_message(claimed, entry, census):
     )
 
 
+def _policy_nominated(record, claimed, now, freshness_minutes=FRESHNESS_MINUTES):
+    """True when this session's fresh reducer-policy run nominated `claimed` ().
+
+    `record` is the selector's reducer-policy.json and `now` the verdict's local clock, which
+    is the clock the selector stamps it with."""
+    if not isinstance(record, dict) or record.get("branch") != REDUCER_POLICY_BRANCH:
+        return False
+    nominees = record.get("nominees")
+    if not isinstance(nominees, list) or claimed not in nominees:
+        return False
+    ts = _parse_ts(record.get("ts"))
+    return ts is not None and (now - ts) <= timedelta(minutes=freshness_minutes)
+
+
+def _policy_deny_message(claimed, top):
+    return (
+        f"scorer-sovereignty: --deviation {REDUCER_POLICY_CODE} does not hold for {claimed}: "
+        f"this session's own selector run did not name it as a reducer-policy nominee in the "
+        f"last {FRESHNESS_MINUTES} minutes ({REDUCER_POLICY_RECORD_FILENAME}).\n"
+        f"Run the selector again, claim the scorer top {top}, or use the code that says why "
+        f"you diverge."
+    )
+
+
 def _classify(verdict, claimed_goal_id, deviation_code, now,
               freshness_minutes=FRESHNESS_MINUTES, census=None, census_now=None,
-              held=None):
+              held=None, reducer_policy=None):
     """Pure branch classifier (no I/O) — the SINGLE source of branch truth.
 
     Returns (decision_path, exit_code, message, override_event):
@@ -278,6 +319,9 @@ def _classify(verdict, claimed_goal_id, deviation_code, now,
     `held` is a zero-argument callable answering whether the caller already
     holds the claimed goal (g-374-2838). It is asked only where the gate would
     otherwise refuse, so an allowed claim costs no read.
+
+    `reducer_policy` is this session's reducer-policy record, read only when
+    the code is `reducer-policy` (g-306-759).
 
     `evaluate` below is a 3-tuple facade over this function; the branch logic
     lives here ONCE so the telemetry label and the decision cannot drift apart.
@@ -325,6 +369,14 @@ def _classify(verdict, claimed_goal_id, deviation_code, now,
         # kept this one (): sanctioned, under its own code.
         return ("walk_yielded_top", 0, "",
                 {"claimed": claimed, "scorer_top": top, "code": WALK_YIELDED_CODE})
+    if code == REDUCER_POLICY_CODE:
+        # : this code is a claim about the caller's own selection run, so it is
+        # checked against that run's record instead of being taken on trust.
+        if _policy_nominated(reducer_policy, claimed, now, freshness_minutes):
+            return "reducer_policy_pick", 0, "", None
+        if held is not None and held():
+            return "resume_held_claim", 0, "", None
+        return "unverified_reducer_policy", 2, _policy_deny_message(claimed, top), None
     if not code or code not in VALID_DEVIATION_CODES:
         if held is not None and held():
             return "resume_held_claim", 0, "", None
@@ -338,7 +390,7 @@ def _classify(verdict, claimed_goal_id, deviation_code, now,
 
 def evaluate(verdict, claimed_goal_id, deviation_code, now,
              freshness_minutes=FRESHNESS_MINUTES, census=None, census_now=None,
-             held=None):
+             held=None, reducer_policy=None):
     """Pure decision core (no I/O) — 3-tuple facade over `_classify`.
 
     Returns (exit_code, message, override_event). Kept at three elements
@@ -348,7 +400,7 @@ def evaluate(verdict, claimed_goal_id, deviation_code, now,
     """
     _path, exit_code, message, override_event = _classify(
         verdict, claimed_goal_id, deviation_code, now, freshness_minutes,
-        census=census, census_now=census_now, held=held)
+        census=census, census_now=census_now, held=held, reducer_policy=reducer_policy)
     return exit_code, message, override_event
 
 
@@ -367,6 +419,11 @@ def _load_census(explicit_path, agent):
     Anything missing or unreadable is simply no walk evidence: the gate then
     decides exactly as it did before the census existed, so a failure here can
     never allow a claim the gate used to refuse."""
+    return _load_session_doc(explicit_path, agent, SELECT_CENSUS_FILENAME)
+
+
+def _load_session_doc(explicit_path, agent, filename):
+    """A JSON object from this session's dir (or `explicit_path`), or None on any failure."""
     try:
         if explicit_path:
             path = Path(explicit_path)
@@ -377,7 +434,7 @@ def _load_census(explicit_path, agent):
             os.environ.setdefault("MIND_AGENT", agent)
             sys.path.insert(0, str(Path(__file__).resolve().parent))
             from _paths import agent_session_dir
-            path = agent_session_dir(agent, sid) / SELECT_CENSUS_FILENAME
+            path = agent_session_dir(agent, sid) / filename
         with open(path, "r", encoding="utf-8") as fh:
             doc = json.load(fh)
         return doc if isinstance(doc, dict) else None
@@ -447,6 +504,8 @@ def _log_gate_firing(decision_path, agent, claimed, top, code):
     try:
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import _gate_log
+        policy = ({"policy": "reducer_selection_policy"}  # the audit row names it ()
+                  if decision_path == "reducer_policy_pick" else {})
         _gate_log.log(
             GATE_ID,
             DECISION_BY_PATH.get(decision_path, "fail_open"),
@@ -462,6 +521,7 @@ def _log_gate_firing(decision_path, agent, claimed, top, code):
                 "claimed": claimed,
                 "scorer_top": top,
                 "deviation": code or None,
+                **policy,
             },
             override_reason=(
                 code or None) if DECISION_BY_PATH.get(decision_path) == "override" else None,
@@ -484,6 +544,9 @@ def main(argv=None):
                          "this session's via _paths and MIND_SID")
     ap.add_argument("--source", default="",
                     help="the claim's --source (world|agent): the store the held check reads")
+    ap.add_argument("--reducer-policy-file", default="",
+                    help="explicit reducer-policy record path (tests); default resolves "
+                         "this session's")
     args = ap.parse_args(argv)
 
     # Resolve the verdict sidecar. --agent is authoritative for path resolution:
@@ -509,7 +572,10 @@ def main(argv=None):
         verdict, args.goal_id, args.deviation, datetime.now(),
         census=_load_census(args.census_file, args.agent),
         census_now=datetime.now(timezone.utc).replace(tzinfo=None),
-        held=lambda: _held_by_this_session(args.goal_id, args.source))
+        held=lambda: _held_by_this_session(args.goal_id, args.source),
+        reducer_policy=(_load_session_doc(args.reducer_policy_file, args.agent,
+                                          REDUCER_POLICY_RECORD_FILENAME)
+                        if args.deviation == REDUCER_POLICY_CODE else None))
 
     # The code actually used: the walk branch names one the caller never passed.
     _log_gate_firing(

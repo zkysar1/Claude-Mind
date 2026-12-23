@@ -17,7 +17,7 @@ WHAT THIS HOOK ENFORCES (the fork mandate is the owner directive above,
   g-115-12588; the element list below is guard-323's builder contract):
   A spawn is a FORK IFF its brief opens with the literal line
   ``You are not the parent; do only this; write only these files.``
-  (see THE FORK RULE below). Two brief shapes, two requirements:
+  (see THE FORK RULE below). Three brief shapes:
 
   FRESH brief (no fork line):
     (1) ROLE LINE    — a line starting ``Role: researcher (`` or
@@ -45,6 +45,18 @@ WHAT THIS HOOK ENFORCES (the fork mandate is the owner directive above,
                        outcome 2 requires a fork brief that OPENS WITH THE
                        LINE to be ALLOWED, and a fork cannot be required to
                        carry a primer it was designed not to carry.
+
+  TOOL-RESTRICTED brief (``subagent_type`` in TOOL_RESTRICTED_TYPES; owner
+  2026-12-19, g-306-795):
+    (1) ROLE LINE    — WAIVED.
+    (2) DELIVERABLES — required (guard-8033).
+    (3) PRIMER       — WAIVED. The harness gives such a type no tool that
+                       can read or write this repo, so read-only holds by
+                       construction and the primer's repo paths, stores and
+                       conventions cannot be acted on. A project- or user-
+                       level agent definition that reuses the name replaces
+                       the built-in type and may carry any tools, so it gets
+                       no waiver (_is_shadowed).
 
 THE FORK RULE (the 'multi-step' question, outcome 2): a hook cannot judge
 whether a brief is multi-step — that is a property of the work, not of the
@@ -104,6 +116,7 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 import sys
 from pathlib import Path
 
@@ -119,6 +132,12 @@ SPAWN_TOOL_NAMES = frozenset({"Agent", "Task", "task"})
 
 # THE LITERAL FORK LINE (outcome 2; do not retype elsewhere).
 FORK_LINE = "You are not the parent; do only this; write only these files."
+
+# TOOL-RESTRICTED agent types (): the harness gives these types no
+# tool that can read or write this repo. The criterion is the TOOL SET, never
+# the name: add a type only when its tools cannot reach the repo, not because
+# a caller found the primer inconvenient (guard-4754).
+TOOL_RESTRICTED_TYPES = frozenset({"web-fetch"})
 
 # ROLE LINE: exactly the line build-agent-context.py prints —
 #   Role: {role} ({role_desc})
@@ -204,6 +223,71 @@ def _opens_with_fork_line(brief: str) -> bool:
     return False
 
 
+def _agent_definition_dirs() -> list:
+    """Where a project- or user-level agent definition can live."""
+    project = (os.environ.get("CLAUDE_PROJECT_DIR")
+               or str(Path(__file__).resolve().parents[2]))
+    dirs = [Path(project) / ".claude" / "agents"]
+    config = os.environ.get("CLAUDE_CONFIG_DIR")
+    if config:
+        dirs.append(Path(config) / "agents")
+    dirs.append(Path.home() / ".claude" / "agents")
+    return dirs
+
+
+def _is_shadowed(agent_type: str) -> bool:
+    """True when a definition file declares this name, or the scan failed.
+
+    A definition's name is its front-matter ``name:`` field, so neither a
+    file's name nor its extension proves anything: every regular file under
+    the dirs is read whole. The match ignores case and accepts the forms a
+    YAML reader accepts for that field: quotes, a comment after the value,
+    the value on the next line, a block scalar. A folder reached through a
+    link is not walked, so it counts as a failed scan.
+
+    NOT SEEN: a definition that reaches the harness another way (a session
+    flag, a plugin or a managed policy, where the harness has one). The hook
+    payload carries no tool list, so the name is the only evidence there is.
+    """
+    name_re = re.compile(
+        r"(?<![\w-])name[\"']?\s*:\s*(?:[>|][-+\d]*\s*)?[\"']?"
+        + re.escape(agent_type) + r"(?![\w-])",
+        re.IGNORECASE)
+
+    def _raise(err):
+        raise err
+
+    try:
+        for d in _agent_definition_dirs():
+            try:
+                if not stat.S_ISDIR(os.stat(d).st_mode):
+                    continue
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            for root, dirs, files in os.walk(d, onerror=_raise):
+                if any(os.path.islink(os.path.join(root, x)) for x in dirs):
+                    return True
+                for name in files:
+                    path = os.path.join(root, name)
+                    try:
+                        if not stat.S_ISREG(os.stat(path).st_mode):
+                            continue
+                    except FileNotFoundError:
+                        continue  # a dangling link defines nothing
+                    with open(path, encoding="utf-8", errors="replace") as fh:
+                        if name_re.search(fh.read()):
+                            return True
+    except Exception:
+        return True  # unreadable: no waiver, the full contract applies
+    return False
+
+
+def _is_tool_restricted(subagent_type) -> bool:
+    return (isinstance(subagent_type, str)
+            and subagent_type in TOOL_RESTRICTED_TYPES
+            and not _is_shadowed(subagent_type))
+
+
 DENY_TEMPLATE = (
     "BLOCKED by agent-spawn-check (g-115-12588, guard-323): this subagent "
     "brief is missing required element(s):\n\n"
@@ -229,6 +313,33 @@ DENY_TEMPLATE = (
     f"{GATE_ID}, decision=override)."
 )
 
+# The tool-restricted shape has its own refusal: the text above prescribes the
+# role line and the builder, which this shape does not owe (rb-11407).
+DENY_RESTRICTED_TEMPLATE = (
+    "BLOCKED by agent-spawn-check (g-115-12588, guard-8033): this "
+    "{agent_type} brief has no deliverables line.\n\n"
+    "A {agent_type} agent has no tool that can read or write this repo, so "
+    "the role line and the context-builder primer are waived for it. It "
+    "still needs one line that says what comes back:\n"
+    "  Deliverables: <what the agent returns> for <a URL, a file path or a "
+    "record id>\n"
+    "That line, or one of the 10 lines after it, must name a URL, a file or "
+    "a record id (the goal id when nothing is written).\n\n"
+    "Genuinely must spawn without it? Re-run with a written justification:\n"
+    '  {override}="<why this spawn may bypass the spawn check>"\n'
+    "The justification is logged for audit (gate-firings, gate "
+    f"{GATE_ID}, decision=override)."
+)
+
+# Appended to the full-contract refusal when a type in TOOL_RESTRICTED_TYPES
+# got no waiver, so the caller can see why the primer is owed after all.
+NO_WAIVER_NOTE = (
+    "\n\nNo waiver for {agent_type} here: a file under an agents folder "
+    "(.claude/agents in the project or in the user's config) declares that "
+    "name, or those folders could not be read in full. Such a definition "
+    "may carry any tools, so the full contract applies."
+)
+
 
 def _missing_elements(brief: str) -> list[str]:
     missing = []
@@ -246,8 +357,12 @@ def _missing_elements(brief: str) -> list[str]:
     return missing
 
 
-def _check(brief: str):
+def _check(brief: str, tool_restricted: bool = False):
     """Return the missing-element list for the brief, or None if allowed."""
+    if tool_restricted:
+        # Tool-restricted shape: deliverables only; role and primer waived.
+        return [m for m in _missing_elements(brief)
+                if m.startswith("2 DELIVERABLES")]
     is_fork = _opens_with_fork_line(brief)
     if is_fork:
         # Fork shape: role + deliverables required; primer waived.
@@ -289,25 +404,42 @@ def main() -> None:
         approve_no_mutation()
 
     override = os.environ.get(OVERRIDE_TOKEN, "")
-    missing = _check(brief)
+    agent_type = tool_input.get("subagent_type")
+    restricted = _is_tool_restricted(agent_type)
+    # In the set but not waived: a definition declares the name, or the scan
+    # failed. The refusal and the log say so; without that the full contract
+    # arrives with no reason attached.
+    unwaived = (not restricted and isinstance(agent_type, str)
+                and agent_type in TOOL_RESTRICTED_TYPES)
+    missing = _check(brief, restricted)
     if not missing:
-        _log("pass", caller="spawn", form="brief-complete")
+        _log("pass", caller="spawn",
+             form=f"tool-restricted:{agent_type}" if restricted
+             else "brief-complete")
         approve_no_mutation()
 
+    form = "; ".join(m.split(" — ", 1)[0] for m in missing)
+    if restricted:
+        form = f"tool-restricted:{agent_type}: {form}"
+    elif unwaived:
+        form = f"no-waiver:{agent_type}: {form}"
+    form = form[:200]
+
     if override.strip():
-        _log("override", caller="spawn",
-             form="; ".join(m.split(" — ", 1)[0] for m in missing)[:200],
+        _log("override", caller="spawn", form=form,
              override_reason=override.strip()[:500])
         approve_no_mutation()
 
     # Log BEFORE emit_deny: emit_deny terminates the process.
-    _log("block", caller="spawn",
-         form="; ".join(m.split(" — ", 1)[0] for m in missing)[:200])
+    _log("block", caller="spawn", form=form)
+    if restricted:
+        emit_deny(DENY_RESTRICTED_TEMPLATE.format(
+            agent_type=agent_type, override=OVERRIDE_TOKEN))
     emit_deny(DENY_TEMPLATE.format(
         missing="\n".join("  - " + m for m in missing),
         fork_line=FORK_LINE,
         override=OVERRIDE_TOKEN,
-    ))
+    ) + (NO_WAIVER_NOTE.format(agent_type=agent_type) if unwaived else ""))
 
 
 def _main_guarded() -> None:

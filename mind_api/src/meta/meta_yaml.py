@@ -213,10 +213,31 @@ def _parse_value(raw):
     return raw
 
 
+def _is_json_string_literal(raw):
+    """True for a whole JSON string literal, such as a double-quoted word ()."""
+    stripped = raw.strip()
+    if len(stripped) < 2 or stripped[0] != '"' or stripped[-1] != '"':
+        return False
+    try:
+        return isinstance(json.loads(stripped), str)
+    except (json.JSONDecodeError, ValueError):
+        return False
+
+
 def _coerce_set_value(raw, string_flag):
     if string_flag:
         return raw if isinstance(raw, str) else str(raw)
     if isinstance(raw, str):
+        #  (guard-6911): a whole JSON string literal used to be stored WITH its quote
+        # marks at rc 0, while the team-state writer stores the string it encodes. Refuse it, so
+        # the two writers cannot disagree silently; --string keeps the marks when they are wanted.
+        if _is_json_string_literal(raw):
+            raise _MetaYamlError(
+                400, "quoted_scalar",
+                "refusing a value that is a whole JSON string literal ({} chars, starts with a quote "
+                "mark): it would be stored WITH the quote marks. Pass the text without the quote "
+                "marks, or pass the string flag (--string) when the quote marks are wanted. "
+                "Nothing was written. (g-378-19450)".format(len(raw)))
         return _parse_value(raw)
     return raw  # already-typed JSON value
 

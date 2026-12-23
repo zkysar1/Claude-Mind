@@ -3,7 +3,7 @@
 # Entry sentinel for hook-fire-audit () — FIRST executable line,
 # bash-builtin only, fail-open. mtime of core/logs/hook-fires/stop-hook
 # = last fire of this hook.
-{ _HF_DIR="${BASH_SOURCE[0]%/*}/../.." ; mkdir -p "$_HF_DIR/core/logs/hook-fires" 2>/dev/null && : > "$_HF_DIR/core/logs/hook-fires/stop-hook" 2>/dev/null ; unset _HF_DIR ; } 2>/dev/null || true
+{ _HF_DIR="${BASH_SOURCE[0]%/*}/../.." ; [[ -n ${PYTEST_CURRENT_TEST-} ]] || { mkdir -p "$_HF_DIR/core/logs/hook-fires" 2>/dev/null && : > "$_HF_DIR/core/logs/hook-fires/stop-hook" 2>/dev/null ; } ; unset _HF_DIR ; } 2>/dev/null || true
 # Launch ledger (): count this firing before anything that can fail (see _hook_launch_count.sh).
 { source "${BASH_SOURCE[0]%/*}/_hook_launch_count.sh" && hook_launch_count Stop stop-hook; } 2>/dev/null || true
 
@@ -751,7 +751,9 @@ print(i if type(i) is int and i >= 0 else '-', d.get('stop_reason') or '-')" 2>/
             # Fail-open: empty on any error; reason-only, never the decision.
             _WN_CTX=""
             if [ -n "$HOOK_AGENT" ]; then
-                _WN_CTX="$(MIND_AGENT="$HOOK_AGENT" \
+                # MIND_SID lets the banner read THIS session's own copy when it has
+                # one, instead of the agent-wide file's last-writer reading ().
+                _WN_CTX="$(MIND_AGENT="$HOOK_AGENT" MIND_SID="$HOOK_SID" \
                     bash "$CORE_ROOT/scripts/context-budget-banner.sh" 2>/dev/null || true)"
                 _WN_CTX="$(printf '%s' "$_WN_CTX" | tr -d '\000-\037' | sed 's/\\/\\\\/g; s/"/\\"/g' || true)"
             fi
@@ -1339,7 +1341,9 @@ fi
 # error, and it only appends to the reason string -- never to the decision.
 CTX_MSG=""
 if [ -n "$HOOK_AGENT" ]; then
-    CTX_MSG="$(MIND_AGENT="$HOOK_AGENT" \
+    # MIND_SID lets the banner read THIS session's own copy when it has one,
+    # instead of the agent-wide file's last-writer reading ().
+    CTX_MSG="$(MIND_AGENT="$HOOK_AGENT" MIND_SID="$HOOK_SID" \
         bash "$CORE_ROOT/scripts/context-budget-banner.sh" 2>/dev/null || true)"
 fi
 

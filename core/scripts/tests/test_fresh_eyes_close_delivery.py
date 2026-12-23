@@ -14,11 +14,13 @@ Design notes:
   a worker that pushes only to refs/workers/**, and the reviewer's clone.
   Nothing is stubbed below git, so the fetch refspecs, the goal-id grep and the
   probe's ref classification all run for real.
-* Each guard in the block has a control that shows the pin can fail. The
-  worker commit is invisible to a default clone until the fetch line runs. A
-  goal-id grep without the digit guard also matches a longer id. `--all`
-  without `--exclude=refs/stash` lists a churn stash that names the goal. A
+* Each guard in the block has a control that shows the pin can fail. A
   carried commit is still no ancestor of main, so only `cherry` shows it landed.
+* The fetch, the goal-id search (its digit guard and stash exclusion) and the
+  content and closer-HEAD tests now run inside close-review-inputs.py, whose
+  COMMIT lines the skill reads; test_close_review_inputs.py pins those with
+  the same controls. The block keeps the two lines a reviewer runs for a
+  commit the closure names that the search missed.
 """
 import json
 import re
@@ -36,7 +38,6 @@ REPO = Path(__file__).resolve().parents[3]
 SKILL = REPO / ".claude" / "skills" / "fresh-eyes-close" / "SKILL.md"
 
 GOAL = "g-9-10"
-LONGER = "g-9-100"  # shares GOAL as a prefix: the digit guard must not match it
 SID = "9c5cc235-0000-4000-8000-000000000001"
 
 
@@ -54,10 +55,9 @@ def _probe_lines():
 
 
 def _documented():
-    """{fetch, log, reach, cherry} -> the documented command for each step."""
+    """{reach, cherry} -> the documented command for each step."""
     lines = _probe_lines()
-    heads = {"fetch": "git -C <repo> fetch ", "log": "git -C <repo> log ",
-             "reach": "py -3 core/scripts/commit-reachability.py ",
+    heads = {"reach": "py -3 core/scripts/commit-reachability.py ",
              "cherry": "git -C <repo> cherry "}
     assert len(lines) == len(heads), lines
     found = {}
@@ -66,6 +66,12 @@ def _documented():
         assert len(hits) == 1, (name, lines)
         found[name] = hits[0]
     return found
+
+
+def _fetch(repo):
+    """The refresh close-review-inputs.py runs before its verdicts (target + worker refs)."""
+    _git(repo, "fetch", "--prune", "origin", "+refs/heads/*:refs/remotes/origin/*",
+         "+refs/workers/*:refs/remotes/_reach_workers/*")
 
 
 def _render(cmd, repo, sha=""):
@@ -121,7 +127,6 @@ def box(tmp_path):
     _git(seed, "config", "user.name", "fixture")
     _git(seed, "remote", "add", "origin", str(origin))
     shas = {"base": _commit(seed, "app.txt", "one\n", "base")}
-    shas["longer"] = _commit(seed, "other.txt", "x\n", f"feat({LONGER}): another goal")
     _git(seed, "push", "-q", "origin", "main")
 
     # The worker's only push goes to its carrier ref, never to main.
@@ -129,11 +134,7 @@ def box(tmp_path):
     shas["worker"] = _commit(worker, "app.txt", "one\ntwo\n", f"fix({GOAL}): the change")
     _git(worker, "push", "-q", "origin", f"HEAD:refs/workers/alpha/{SID}")
 
-    # The reviewer's clone holds a churn stash whose message names the goal.
     reviewer = _clone(origin, tmp_path / "reviewer")
-    (reviewer / "other.txt").write_text("churn\n")
-    _git(reviewer, "stash", "push", "-q", "-m", f"churn while on {GOAL}")
-    shas["stash"] = _git(reviewer, "rev-parse", "refs/stash")
     return {"seed": seed, "worker": worker, "reviewer": reviewer, "shas": shas}
 
 
@@ -141,46 +142,21 @@ def _reach(box, sha):
     return json.loads(_sh(_render(_documented()["reach"], box["reviewer"], sha)).stdout)
 
 
-def _goal_commits(box, cmd=None):
-    out = _sh(_render(cmd or _documented()["log"], box["reviewer"])).stdout
-    return set(out.split())
-
-
-def test_the_block_holds_the_four_documented_steps():
+def test_the_block_holds_the_two_documented_steps():
     found = _documented()
-    assert "refs/workers/*" in found["fetch"]
-    assert "--exclude=refs/stash --all" in found["log"]
     assert "--target-ref origin/main" in found["reach"]
     assert found["cherry"].endswith("<sha> <sha>^")
 
 
-def test_the_goal_search_finds_the_worker_commit_only_after_the_fetch_line(box):
-    # Control: a default clone fetches no worker refs, so the search is blind to them.
-    assert box["shas"]["worker"] not in _goal_commits(box)
-    _sh(_render(_documented()["fetch"], box["reviewer"]))
-    assert _goal_commits(box) == {box["shas"]["worker"]}
-
-
-def test_the_digit_guard_keeps_a_longer_goal_id_out(box):
-    _sh(_render(_documented()["fetch"], box["reviewer"]))
-    log = _documented()["log"]
-    unguarded = log.replace("([^0-9]|$)", "")
-    assert unguarded != log
-    assert box["shas"]["longer"] in _goal_commits(box, unguarded)
-    assert box["shas"]["longer"] not in _goal_commits(box, log)
-
-
-def test_the_stash_exclusion_keeps_a_churn_stash_out(box):
-    _sh(_render(_documented()["fetch"], box["reviewer"]))
-    log = _documented()["log"]
-    unexcluded = log.replace("--exclude=refs/stash ", "")
-    assert unexcluded != log
-    assert box["shas"]["stash"] in _goal_commits(box, unexcluded)
-    assert box["shas"]["stash"] not in _goal_commits(box, log)
+def test_the_skill_reads_the_search_and_its_checks_from_close_review_inputs():
+    text = SKILL.read_text(encoding="utf-8")
+    for needle in ("close-review-inputs.py above already probes", "FETCH line",
+                   "content-on-target", "on-closer-head=yes", "patch-equivalent-on-target=yes"):
+        assert needle in text, needle
 
 
 def test_a_commit_only_on_a_worker_ref_is_stranded(box):
-    _sh(_render(_documented()["fetch"], box["reviewer"]))
+    _fetch(box["reviewer"])
     got = _reach(box, box["shas"]["worker"])
     assert got["verdict"] == "STRANDED_WORKER_REF", got
     assert any(f"alpha/{SID}" in ref for ref in got["containing_refs"]["worker"]), got
@@ -189,14 +165,14 @@ def test_a_commit_only_on_a_worker_ref_is_stranded(box):
 
 def test_the_same_commit_on_main_is_landed(box):
     _git(box["worker"], "push", "-q", "origin", "HEAD:main")
-    _sh(_render(_documented()["fetch"], box["reviewer"]))
+    _fetch(box["reviewer"])
     got = _reach(box, box["shas"]["worker"])
     assert got["verdict"] == "LANDED", got
 
 
 def test_cherry_shows_a_carried_commit_landed_by_content(box):
     d = _documented()
-    _sh(_render(d["fetch"], box["reviewer"]))
+    _fetch(box["reviewer"])
     cherry = _render(d["cherry"], box["reviewer"], box["shas"]["worker"])
     # Control: before any carry, the change is on main by neither ancestry nor content.
     assert _sh(cherry).stdout.startswith("+ ")
@@ -205,22 +181,24 @@ def test_cherry_shows_a_carried_commit_landed_by_content(box):
     (box["seed"] / "app.txt").write_text("one\ntwo\n")
     _git(box["seed"], "commit", "-q", "-am", "carry the worker hunk")
     _git(box["seed"], "push", "-q", "origin", "main")
-    _sh(_render(d["fetch"], box["reviewer"]))
+    _fetch(box["reviewer"])
     assert _reach(box, box["shas"]["worker"])["verdict"] == "STRANDED_WORKER_REF"
     assert _sh(cherry).stdout.startswith(f"- {box['shas']['worker']}")
 
 
 def test_the_head_test_parts_a_local_commit_on_head_from_one_on_a_side_branch(box):
-    text = SKILL.read_text(encoding="utf-8")
-    head_test = re.findall(r"`(git merge-base --is-ancestor <sha> HEAD)`", text)
-    assert len(head_test) == 1, head_test
+    """The skill reads on-closer-head from close-review-inputs.py, which asks
+    `git merge-base --is-ancestor <sha> HEAD` in the clone it probes."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("cri_head", REPO / "core" / "scripts" / "close-review-inputs.py")
+    cri = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cri)
     reviewer = box["reviewer"]
     on_head = _commit(reviewer, "local.txt", "a\n", f"fix({GOAL}): local on HEAD")
     _git(reviewer, "checkout", "-q", "-b", "side", "HEAD~1")
     on_side = _commit(reviewer, "side.txt", "b\n", f"fix({GOAL}): local on a side branch")
     _git(reviewer, "checkout", "-q", "main")
-    run = f"git -C {shlex.quote(reviewer.as_posix())} " + head_test[0][len("git "):]
     for sha in (on_head, on_side):
         assert _reach(box, sha)["verdict"] == "STRANDED_LOCAL_ONLY"
-    assert _sh(run.replace("<sha>", on_head), check=False).returncode == 0
-    assert _sh(run.replace("<sha>", on_side), check=False).returncode == 1
+    assert cri.on_closer_head(str(reviewer), on_head) == "yes"
+    assert cri.on_closer_head(str(reviewer), on_side) == "no"

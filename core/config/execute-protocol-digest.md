@@ -23,16 +23,15 @@ Check local/cheap preconditions (timestamps, git log, file existence) BEFORE exp
 ## Phase 3.9: Pre-Execution Domain Steps
 
 ```
-Bash: load-conventions.sh pre-execution → Read if returned
-Bash: source core/scripts/_paths.sh && test -f "$WORLD_DIR/conventions/pre-execution.md" && echo "exists"
-IF exists: follow pre-execution steps. IF any returns SKIP → skip goal, goto Phase 7.
+Bash: ${ENV_PREFIX} bash core/scripts/execute-open.sh --goal {goal.id} --source {source}
+# what it runs and what to do with each line: SKILL Phase 4-pre
+IF it printed PRE-EXECUTION: follow those steps; a SKIP → skip goal, goto Phase 7.
 ```
 
 ## Phase 4: Mark In-Progress
 
 ```
-Bash: aspirations-update-goal.sh --source {source} <goal-id> status in-progress
-# `started` is stamped at claim time by the daemon; never write it here (g-115-10090).
+# status in-progress and `started` ride the claim's --start (g-374-495, g-115-10090); a cross-agent claim stays pending (rb-3673). Write neither.
 ```
 
 ## Intelligent Retrieval Protocol (Steps 1-5c)
@@ -50,26 +49,21 @@ Given goal description, skill, category, verification:
 - Identify: primary_nodes (must read), secondary_nodes (might need), experience_categories
 
 # Step 3: Read tree node .md files (effort-gated)
+IF effort_level in ("minimal", "standard"):
+    # Decision Rules + Verified Values only, one call: one key prints an object,
+    # two or more a list with one row per key in order (an error row names why)
+    Bash: tree-read.sh --active-content {primary_nodes, comma-joined}
 FOR EACH node_key in primary_nodes:
-    IF effort_level in ("minimal", "standard"):
-        # Try active-only retrieval first (Decision Rules + Verified Values only)
-        Bash: tree-read.sh --active-content {node_key}
-        IF active_content is not null:
-            Use active_content (saves context on routine goals)
-        ELSE:
-            Read {node.file}  # fallback: full read if no active sections
-    ELSE:
-        Read {node.file}  # full content for "full" effort goals
-    Bash: tree-update.sh --increment {node_key} retrieval_count
+    Use its active_content when not null (saves context on routine goals);
+    else (null, an error row, or "full" effort): Read {node.file}
 Output: "▸ Tree nodes: {keys} ({N} loaded, {A} active-only)"
 
-# Step 4: Supplementary stores (auto-writes retrieval-session.json when --goal set)
-Bash: retrieve.sh --supplementary-only --category {goal.category} --goal {goal.id} --goal-title "{goal.title}" --tree-nodes "{comma-separated primary_node keys from Step 3}"
-# Returns: reasoning_bank, guardrails, pattern_signatures, experiences, beliefs
-# Side effect: writes agents/<agent>/session/retrieval-session.json for utilization tracking
-# Side effect: fires the Step 4a commons-retrieval hook (see below). --goal-title is
-# consumed ONLY by that hook — the producer matches on tokens(category)|tokens(title),
-# so omitting it silently narrows every commons match.
+# Step 4: Supplementary stores, plus Step 3's bump and Step 4b's match, in one call
+Bash: execute-retrieve.sh --goal {goal.id} --source {source} --category {goal.category} --tree-nodes "{primary_nodes, comma-joined}"
+# Runs tree-retrieval-bump.sh, retrieve.sh --supplementary-only --goal, strategy-apply.sh; exit = retrieve.sh's.
+# `retrieve`: reasoning_bank, guardrails, pattern_signatures, experiences, beliefs (it wrote
+# retrieval-session.json, fired Step 4a's hook). bump_rc 3 = some keys not_found, 4 = unknown: do not
+# resend. A null part was not read (see `errors`).
 Output: "▸ Supplementary: {N} reasoning, {N} guardrails, {N} patterns, {N} experiences"
 
 # Step 4a: Shared-commons retrieval — Pattern B hook slot `commons-retrieval` (g-335-211)
@@ -82,19 +76,9 @@ Output: "▸ Supplementary: {N} reasoning, {N} guardrails, {N} patterns, {N} exp
 # for merging under its OWN manifest key, never supplementary_detail (that key drives
 # utilization counters keyed by LOCAL record id; a foreign signature is not a local record).
 Bash: load-conventions.sh commons-retrieval → IF path returned: Read it
-# THERE IS NO INVOCATION LINE HERE ANY MORE, AND ITS ABSENCE IS THE POINT (g-335-667).
-# The call now lives INSIDE core/scripts/retrieve.sh, fired by the Step 4 command above.
-# History: the slot shipped 2026-07-26 with this step reading only "Follow each Step in
-# the convention" — prose, real command one indirection away. g-335-666 replaced that
-# with a literal Bash: line here, and the fire rate stayed PARTIAL: a box logged 2
-# invocations while another box logged 0 across three Phase-4 executions. Prose and a
-# Bash: line in a digest are the SAME enforcement class — changing the FORM of an
-# instruction does not change WHO executes it. Do NOT "helpfully" restore a Bash: line
-# here; that is the exact regression, and it would double-fire the producer.
+# Do not add a Bash: line here; retrieve.sh fires the hook (g-335-667).
+# Why: core/config/rationale/aspirations-execute.md (Step 4a).
 # The convention remains SSOT for the ARGUMENTS and verdict semantics.
-# The ordering constraint above is now structural rather than documented: the merge
-# happens inside the same script invocation that rewrites retrieval-session.json, so it
-# can no longer be clobbered by it.
 # Verdict arrives on the STDERR of the Step 4 call (stdout stays pure JSON for parsers).
 IF a verdict was printed:
     Report it per the convention's Step 2, then feed any DRAWN patterns into Memory
@@ -107,24 +91,18 @@ ELSE:
 FOR EACH item in reasoning_bank + guardrails + pattern_signatures + any patterns Step 4a returned:
     Mark: ACTIVE (will inform execution) or SKIPPED (not applicable)
 
-# Step 4b: Strategy application (closes meta-strategy → execution feedback loop)
-# Heuristics in meta/*-strategy.yaml were write-only until this step existed —
-# they accumulated via reflection/evolution but never fed back into execution,
-# so times_applied stayed at 0 forever (g-001-113 / g-001-117 root-cause fix).
-Bash: strategy-apply.sh --goal-category {goal.category} \
-         --goal-keywords "{comma-separated significant tokens from goal.title + goal.description}" \
-         --increment
-# Returns JSON {matched:[{id,description,file,phase,times_applied}], count}.
-# Increments times_applied on each matched heuristic so /reflect --extract-patterns
-# sees real usage signal and can weed stale heuristics.
+# Step 4b: Strategy application (times_applied feedback, g-001-113 / g-001-117)
+# Step 4's call ran strategy-apply.sh --goal {goal.id} --source {source} --increment: read
+# `strategy` ({matched:[{id,...}], count}). strategy_rc 1 = goal unreadable: run by hand
+# strategy-apply.sh --goal-category {goal.category} --goal-keywords "..." --increment
 IF matched is non-empty:
     Output: "▸ Strategies applied: {count} ({comma-separated matched ids})"
     FOR EACH m in matched: briefly note how it shapes execution (one line)
 ELSE:
-    Output: "▸ Strategies: none applicable"
+    Output: "▸ Strategies: none applicable"   # `strategy` null: "not read ({errors.strategy})" instead
 
 # Step 5: Evaluate sufficiency — read secondary_nodes if context insufficient
-IF context insufficient: Read additional nodes, increment retrieval_count
+IF context insufficient: Read additional nodes, then Bash: tree-retrieval-bump.sh --keys {those keys, comma-joined}
 # Tier 2.5 (routine since 2026-08-21): still insufficient after tree+codebase,
 # or the subject may be owned by another deployment →
 #   Bash: peer-retrieve.sh --json "{topic}"
@@ -138,15 +116,8 @@ IF context insufficient: Read additional nodes, increment retrieval_count
 # Optional enrichment: pipe deliberation details to wm-set.sh active_context.retrieval_manifest
 # iteration-close.sh do_state_update repairs utilization_pending before the Phase 4.26
 # gate, so feedback runs even if Phase 4.26 is skipped (g-115-3123).
-#
-# SCOPE LIMITATION (g-001-122 / bravo iter 52): utilization-feedback `--infer` and
-# `times_inferred_helpful` counters are only populated when this Step 4 executes.
-# Goals that skip intelligent retrieval (routine recurring goals: email check,
-# operator health, hippocampal replay) do NOT produce retrieval-session.json,
-# so iteration-close.sh learning-gate silently passes (line 288: `[[ -f "$ret_file" ]]`).
-# Effect: `times_inferred_helpful=0` across all stores is expected for sessions
-# dominated by recurring goals. --infer is a signal for retrieval-using goals only.
-# Not a bug — a scope boundary. See g-001-122 reasoning for future widening option.
+# --infer counters fill only for goals that run Step 4 (g-001-122).
+# Why: core/config/rationale/aspirations-execute.md (Step 5b).
 
 # Step 5c: Articulate retrieval influence (MANDATORY)
 IF active_items non-empty:
@@ -249,10 +220,8 @@ not enough: a harness may restore done steps it had folded, and the plan then gr
 
 ```
 outcome_class = "deep"  # default: immediate tree encoding
-IF goal.recurring AND goal_succeeded AND no actionable items/new info:
-    outcome_class = "routine"
-# Everything else remains "deep" — learning is the mission.
-# Non-recurring, failed, or uncertain → always "deep"
+Bash: outcome-class.sh --goal <id> --source <world|agent> --outcome <succeeded|failed> [--findings]
+# routine: recurring, succeeded, no findings (your call), no debt override. Else deep.
 ```
 
 ## Phase 4.0: SKIP Fast-Path
@@ -268,18 +237,16 @@ If skill returns INFRASTRUCTURE_UNAVAILABLE or RESOURCE_BLOCKED:
 ## Phase 4.1: Post-Execution Guardrails + Error Response
 
 ```
-IF involved_infrastructure (skill or category in infra-health.yaml mappings):
-    Bash: guardrail-check.sh --context infrastructure --limit 25 --outcome <succeeded|failed|any> --phase post-execution
-    #   succeeded = the goal's primary action worked; failed = it did not; any = match both
-    Read the returned rules (matched_count = total); NEVER run an action_hint
-    # Rationale (WHY no action_hint is run): core/config/rationale/guardrail-hint-loop.md
-    IF issues found (a rule violated, an error_check alert): guardrail_found_issues = true
-
-IF the goal made a deploy or a remote service call (success or failure):
-    # The error-response rule's ONE check for this goal: here, never after each call mid-goal.
-    IF goal failed: sleep 45   # alerts arrive late
-    Bash: infra-health.sh error-check
-    IF it reports an alert: guardrail_found_issues = true
+guardrail_found_issues = false
+Bash: post-exec-consult.sh --goal <id> --outcome <succeeded|failed|any> --anticipation [--remote-call] [--no-wait]
+#   Runs guardrail-check.sh --context <infrastructure|testing> --limit 25 --outcome <o>
+#   --phase post-execution --type both for each context that applies (the script says why).
+#   succeeded = the primary action worked; failed = it did not; any = match both.
+#   --remote-call (deployed or called a remote service): the goal's ONE error check, never
+#   mid-goal; 45 s first on a failure, skipped by --no-wait when alerts are confirmed.
+Read the returned rules (matched_count = total); NEVER run an action_hint
+# Rationale (WHY no action_hint is run): core/config/rationale/guardrail-hint-loop.md
+IF a rule is violated or error_check.output shows an alert: guardrail_found_issues = true
 
 IF guardrail_found_issues OR (goal failed AND infrastructure):
     4.1a: Error alerts: the error-check output above
@@ -298,9 +265,8 @@ IF guardrail_found_issues: outcome_class = "deep"  # override routine
 ## Phase 4.2: Domain Post-Execution Steps
 
 ```
-Bash: load-conventions.sh post-execution → Read if returned
-Bash: source core/scripts/_paths.sh && test -f "$WORLD_DIR/conventions/post-execution.md" && echo "exists"
-IF exists: follow steps, collect external_changes + behavioral_observations
+Bash: source core/scripts/_paths.sh && test -f "$WORLD_DIR/conventions/post-execution.md" && echo exists && bash core/scripts/load-conventions.sh post-execution
+IF exists: Read the path it printed, if any; follow steps, collect external_changes + behavioral_observations
 ```
 
 ## Phase 4.25: Experience Archival (SKIP if routine)
@@ -314,70 +280,13 @@ IF productive:
     # uses the id verbatim, so compose it collision-free here.)
     experience_id = "exp-{goal.id}-{skill_slug}-{YYYYMMDD}"
     Write agents/<agent>/experience/{experience_id}.md (full trace)
-    # ── WORKER BODY: THIS STEP IS YOURS FOR YOUR OWN GOAL (g-306-418) ──────
-    # Until 2026-09-03 experience-add.sh refused EVERY worker write and exited 0
-    # while doing it, which contradicted this very step: worker-loop Phase 3
-    # grants a worker "Phase 3.9 .. 4.5", and 4.25 lives inside that range. The
-    # contradiction was documented (g-115-5058) and proposed to be resolved by
-    # narrowing the DOCS to match the refusal. The owner chose the other
-    # direction, and the reasoning is the part worth carrying:
-    #
-    #   an experience record is the raw TRACE of one goal's execution — the
-    #   INPUT to reflection, not a learned artifact — and the store is
-    #   append-only with locked appends. N workers each appending the trace of
-    #   the goal THEY executed do not become N encoders. One archive, N honest
-    #   authors. Reflection over the merged result stays the reducer's.
-    #
-    # THE PARTITION, and it is the same sentence worker-loop/SKILL.md Phase 3.6
-    # points here for — one statement, two readers:
-    #   ALLOWED from a worker : the experience record for a goal THIS Body HOLDS
-    #                           (claimed_by_sid == MIND_SID) — SUBJECT to the
-    #                           runner-claim precondition below.
-    #   REFUSED from a worker : agent-wide or unscoped experience writes, and
-    #                           every tree / reasoning-bank / guardrail / journal
-    #                           write. Those stay reducer-only — the convergence
-    #                           invariant is narrowed here, never repealed.
-    #
-    # TWO THINGS THIS PARTITION DOES NOT GRANT — both measured 2026-09-03 on the
-    # unit that shipped it, and both easy to misread from the ALLOWED line alone:
-    #
-    # 1. HYPOTHESIS RESOLUTION IS NOT INCLUDED. An earlier draft of this block
-    #    said a worker may also resolve the pipeline hypothesis attached to its
-    #    goal. It may not, and the capability was never built: pipeline_write.py
-    #    ::move sets rec["stage"] = target_stage UNCONDITIONALLY, with no
-    #    already-terminal check anywhere below it, so "resolve without
-    #    duplication" is not a property that exists to be granted. Granting the
-    #    permission without the guard would turn a refusal into a silent
-    #    double-resolve. Tracked by g-306-421 (precondition) and g-306-417
-    #    (feature). Until both land, hypothesis resolution stays reducer-only.
-    #
-    # 2. PASSING THIS GATE IS NOT THE SAME AS THE WRITE LANDING. experience-add
-    #    is an AGENT-WIDE store write, so it sits behind a SECOND, independent
-    #    fence: the box must hold the agent's runner claim. A worker Body on the
-    #    reducer's own box holds it and the write lands. A CROSS-BOX worker does
-    #    not, and the store returns {"error":"no_claim"} — structural, not a
-    #    race, so do not retry or refresh. Measured: alpha worker on box A with
-    #    the claim live on box B. The correct response is the one the error
-    #    itself prescribes — relay the payload to the coordination board for the
-    #    claim-holder to execute.
-    #    Note what this means for testing: a hermetic test that stubs the store
-    #    CANNOT see fence 2, so a green suite over this gate says nothing about
-    #    whether a cross-box worker's record actually lands (rb-9476 shape — a
-    #    scoped fix can be correct at its own layer and inert one layer down).
-    #
-    # THE GATE IS IN THE SCRIPT, so you do not have to self-police it: it
-    # resolves the record's goal (goal_id field, else derived from an
-    # exp-{goal-id}-{slug} id — g-115-1917), reads the LIVE claim, and exits 3
-    # unless this Body holds it. rc 3, never 0: a refusal you cannot detect is
-    # the g-306-252 / guard-5596 defect class. An UNREADABLE claim also refuses —
-    # a claim that cannot be read is not one that may be assumed
-    # (core/config/conventions/reducer-promotion.md's "refuse on unverifiability").
-    #
-    # A worker still writes its Phase 3.6 exp_capture WM entry as well. The two
-    # are not redundant: this record is the archived trace, that lane carries the
-    # verbatim_anchors and the outcome_class the reducer needs at generalize-down,
-    # and it is the only one of the two that survives if this box never syncs.
-    echo '<experience-json>' | bash core/scripts/experience-add.sh
+    # WORKER BODY (g-306-418): this step is yours for a goal THIS Body holds
+    # (claimed_by_sid == MIND_SID; the script exits 3 otherwise, an unreadable
+    # claim included). Hypothesis resolution stays reducer-only. A cross-box
+    # worker gets {"error":"no_claim"}: relay the payload to the coordination
+    # board, never retry. Still write the Phase 3.6 exp_capture WM entry too.
+    # Why: core/config/rationale/aspirations-execute.md (Phase 4.25).
+    echo '<experience-json>' | bash core/scripts/experience-add.sh --set-wm-ref
     # Include: goal_id "{goal.id}" (CANONICAL join key — the recurring-close 4.25
     #   canary and experience-read --goal match on goal_id, NOT source_goal;
     #   omitting it false-fires force_experience_archival, g-115-2511),
@@ -392,11 +301,9 @@ IF productive:
     #   retrieval_audit, verbatim_anchors (each anchor is an OBJECT with
     #   "key"+"content" fields, not a bare string — also validation-enforced),
     #   content_path
-    # Pipe the LIST, not a dict re-naming the key: wm.py cmd_set stores stdin
-    # VERBATIM at the dotted slot (`parent[key] = value`), so a dict here nests
-    # {"experience_refs":[...]} INSIDE experience_refs and Phase 9.5-exp's
-    # "empty, missing, or null" predicate passes on it forever (g-115-4876).
-    echo '["{experience_id}"]' | Bash: wm-set.sh active_context.experience_refs
+    # --set-wm-ref sets WM active_context.experience_refs to the STORED id and
+    # prints one line, not the record. rc 4: the record IS stored but the slot is
+    # not; run the hand command stderr names, and do NOT add the record again.
 ```
 
 ## Phase 4.26: Context Utilization Feedback
@@ -415,6 +322,7 @@ Bash: utilization-feedback.sh --goal {goal.id} --helpful "node1,node2,rb-001,gua
 #   2026-09-29) — credit ids from the CURRENT manifest with --helpful instead
 #   (see guard-7420: a mid-goal retrieve replaces the manifest).
 # Reads retrieval-session.json, increments tree + supplementary counters, clears pending flag.
+# Rationale (WHY tree-node times_noise saturates, by design): core/config/rationale/tree-node-utilization-counters.md
 
 # BACKSTOP (hot path): iteration-close.sh _repair_utilization_pending runs inside
 # do_state_update immediately BEFORE phase-4-26-gate.sh — --infer --confidence
@@ -439,20 +347,30 @@ ELIF hypothesis CORRECTED:
 
 ---
 
-## ═══ POST-EXECUTION OBLIGATIONS (Phases 5-11) ═══
+## ═══ POST-EXECUTION OBLIGATIONS (Phases 5-12) ═══
 
-After Phase 4.5 completes, execute these phases **in this order**.
-Each Skill() below is a **literal tool call** — do NOT inline them manually.
-Writing a manual journal entry or WM update does NOT satisfy these obligations.
+After Phase 4.5 completes, close the iteration on the hot path the orchestrator
+names: `core/config/aspirations-loop-digest.md` (the authoritative per-iteration
+spec) and `aspirations/SKILL.md` § PER-ITERATION OBLIGATIONS. The mandatory
+phases are `iteration-close.sh` calls, each with its residue from
+`core/config/iteration-close-digest.md`. Writing a manual journal entry or WM
+update does NOT satisfy them.
 
-1. **Phase 5 VERIFY** ← MANDATORY: `Skill(aspirations-verify)` — pass goal + result
+1. **Phase 5 VERIFY** ← MANDATORY: `Bash: iteration-close.sh --phase verify --goal {goal.id} --status ... --source ... --outcome {deep|routine}` + digest § VERIFY
 2. **Phase 6 SPARK** ← IF productive: `Skill(aspirations-spark)` — pass goal, result, effort_level
 3. **Phase 7 COMPLETION REVIEW** ← IF aspiration fully complete: `Skill(aspirations-complete-review)`
-4. **Phase 8 STATE** ← MANDATORY: `Skill(aspirations-state-update)` — pass goal, result, session_count, outcome_class
+4. **Phase 8 STATE** ← MANDATORY: `Bash: iteration-close.sh --phase state-update ...` + digest § STATE-UPDATE
 5. **Phase 9 EVOLUTION** ← IF cadence triggers fire: per orchestrator
-6. **Phase 9.5 LEARN** ← MANDATORY: `Skill(aspirations-learning-gate)` — learning gate, retrieval gate, reflection
-7. **Phase 10 STOP CHECK**: `session-state-get.sh` — if not RUNNING, break
-8. **Phase 11 MAINTAIN** ← MANDATORY: Working memory maintenance — sensory buffer aging, prune stale slots
+6. **Phase 10 STOP CHECK**: the STATE line of `loop-tail.sh` (run at Phase 8-stop) — if not RUNNING, break
+7. **Phase 11 MAINTAIN** ← MANDATORY: Working memory maintenance — sensory buffer aging, prune stale slots
+8. **Phase 12 LEARN** ← MANDATORY: `Bash: iteration-close.sh --phase learning-gate ...` + digest § LEARNING-GATE, then `iteration-close.sh --phase productivity-check`
 
-After Phase 4.5, the NEXT action must be `Skill(aspirations-verify)` — not a journal write, not a WM update, not a stop check.
+Recurring goals collapse Phases 5, 8 and 12 into one `recurring-close.sh` call
+(see the orchestrator). The sub-skills `aspirations-verify`,
+`aspirations-state-update` and `aspirations-learning-gate` are NOT a hot-path
+fallback: invoking them here as well writes the goal's status, journal entry
+and goals-completed count a second time. If
+`iteration-close.sh` fails, fix the script.
+
+After Phase 4.5, the NEXT action must be the Phase 5 `iteration-close.sh --phase verify` call — not a journal write, not a WM update, not a stop check.
 If ANY mandatory phase is skipped, output: `"OBLIGATION SKIPPED: {phase}"` before continuing.

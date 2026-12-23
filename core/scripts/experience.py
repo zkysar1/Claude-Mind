@@ -868,9 +868,15 @@ def cmd_archive_sweep(args):
             to_archive.append(rec)
             continue
 
-        created_str = rec.get("created", "")
+        # : fall back to created_at when created is missing or
+        # empty — pre-fix session-end hook records carry only created_at,
+        # and without this fallback they are never archived (the ValueError
+        # is caught and the record skipped). The daemon twin in
+        # mind_api/src/endpoints/experience_write.py must move together
+        # (guard-130/547/742 class).
+        created_str = rec.get("created") or rec.get("created_at", "")
         try:
-            created_date = date.fromisoformat(created_str[:10])
+            created_date = date.fromisoformat(str(created_str)[:10])
         except (ValueError, TypeError):
             continue
 
@@ -1057,6 +1063,11 @@ def cmd_recompute_index(args):
             cat = r.get("category", "unknown")
             by_violation_cause[cat] = by_violation_cause.get(cat, 0) + 1
 
+    # by_context_quality is derived here too, so a recompute keeps it
+    # (_context_quality_rollup; the reflection no longer keeps it by hand).
+    import _context_quality_rollup as _cqr
+    by_context_quality = _cqr.rollup(resolved)
+
     # Build the index data structure
     today = date.today().isoformat()
     index_data = {
@@ -1069,6 +1080,7 @@ def cmd_recompute_index(args):
         },
         "by_category": by_category,
         "by_violation_cause": by_violation_cause,
+        "by_context_quality": by_context_quality,
     }
 
     # Write YAML using string formatting (no PyYAML dependency)
@@ -1086,13 +1098,18 @@ def cmd_recompute_index(args):
         lines.append(f"    total: {stats['total']}")
         lines.append(f"    confirmed: {stats['confirmed']}")
         lines.append(f"    corrected: {stats['corrected']}")
+        # , outcome 2: every per-category accuracy prints its n beside
+        # it. EXACT string layout of mind_api experience_write.py recompute_index
+        # — keep in sync (total IS the sample of the percentage above).
         lines.append(f"    accuracy: {stats['accuracy']}")
+        lines.append(f"    n: {stats['total']}")
     lines.append("by_violation_cause:")
     if by_violation_cause:
         for cat in sorted(by_violation_cause.keys()):
             lines.append(f"  {cat}: {by_violation_cause[cat]}")
     else:
         lines.append("  {}")
+    lines.extend(_cqr.yaml_lines(by_context_quality))
     lines.append("")
 
     yaml_content = "\n".join(lines)

@@ -7,7 +7,7 @@ Design goals:
 - OneDrive-safe: every storage file is write-once-immutable. Names are
   content-addressed (sha256) for blobs/patches and unique-per-write
   (timestamp + agent) for manifests. No file is ever rewritten in place.
-- Pure stdlib: no git binary dep, no PyPI deps. hashlib + gzip + difflib.
+- Pure stdlib: no git binary dep, no PyPI deps. hashlib + gzip.
 - Multi-machine via OneDrive sync: two machines independently writing
   different content produce different filenames -> no conflict.
 - Bounded restore latency: every Nth save forces a full blob (anchor),
@@ -58,7 +58,6 @@ Public API:
     vacuum(base_dir, dry_run=True, metadata_only_after_days=None) -> dict
 """
 
-import difflib
 import gzip
 import hashlib
 import io
@@ -66,13 +65,16 @@ import json
 import os
 import sys
 import threading
+from bisect import bisect_left
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
 
 DEFAULT_ANCHOR_INTERVAL = 20
 DEFAULT_DELTA_SAVINGS_THRESHOLD = 0.5  # delta must be < 50% of gzip'd full
-DEFAULT_FULL_BLOB_MAX_SIZE = 5 * 1024 * 1024  # 5MB: no difflib delta above this
+DEFAULT_FULL_BLOB_MAX_SIZE = 5 * 1024 * 1024  # 5MB: no line delta above this
+LINE_MATCH_PASSES = 20  # bounds one line match, in passes over both versions' lines
 DEFAULT_SPLICE_MAX_FRACTION = 0.1  # a splice's new text must be < 10% of the file
 BINARY_SAMPLE_BYTES = 8192  # bytes to scan for null when detecting text
 MATCH_BLOCK_BYTES = 64 * 1024  # bytes compared per step when measuring a shared run
@@ -256,13 +258,13 @@ def _encode_suffix(base_bytes, current_bytes):
         bytes: gzip'd JSON {"format": "suffix_v1", "suffix": <tail text>}.
         None: not an append, or the tail/base is not valid UTF-8.
 
-    O(n) (one startswith + one tail decode) versus difflib's O(n^2) over the
-    whole file, and carries NO size cap — this is what lets a store that has
-    outgrown DEFAULT_FULL_BLOB_MAX_SIZE still save cheaply when the edit was
-    an append (g-115-11650: every >5MB save wrote a whole-file gzip, e.g.
+    O(n) (one startswith + one tail decode), and carries NO size cap — this is
+    what lets a store that has outgrown DEFAULT_FULL_BLOB_MAX_SIZE still save
+    cheaply when the edit was an append (g-115-11650: every >5MB save wrote a
+    whole-file gzip, e.g.
     5.42 MB average over 2,550 saves of one 5.8 MB file). A suffix is always
     smaller than the full content, so the savings-threshold check the
-    difflib path uses is unnecessary here (and would force a full-content
+    line delta uses is unnecessary here (and would force a full-content
     gzip — the exact cost this path exists to avoid).
     """
     if len(current_bytes) < len(base_bytes):
@@ -319,7 +321,7 @@ def _encode_splice(base_bytes, current_bytes):
             rewrite, where a full blob costs about as much to write and keeps
             the restore chain short).
 
-    O(n), no difflib (g-115-13524): a >5MB in-place edit used to store a
+    O(n), no line match (g-115-13524): a >5MB in-place edit used to store a
     whole-file gzip (the world goal store, 39 MB, cost 4.4 s per save).
     Raises ValueError when the delta does not rebuild current_bytes; save()
     logs it and writes a full blob instead.
@@ -366,12 +368,95 @@ def _encode_splice(base_bytes, current_bytes):
     return delta
 
 
+def _longest_rising(pairs):
+    """The longest subsequence of (i, j) pairs, given in i order, whose j rises too."""
+    ends = []  # ends[k]: the lowest j that ends a rising run of k + 1 pairs
+    last = []  # last[k]: the index in pairs of that end
+    back = []  # back[n]: the index of the pair before pair n in its run, or None
+    for n, (_, j) in enumerate(pairs):
+        k = bisect_left(ends, j)
+        back.append(last[k - 1] if k else None)
+        ends[k:k + 1] = [j]
+        last[k:k + 1] = [n]
+    run, n = [], last[-1] if last else None
+    while n is not None:
+        run.append(pairs[n])
+        n = back[n]
+    return run[::-1]
+
+
+def _line_opcodes(a, b):
+    """Opcodes, in difflib's shape, that turn line list a into line list b.
+
+    difflib's matcher visits every pair of equal lines. A YAML index repeats the
+    same few lines tens of thousands of times, so one write of the 4 MB tree index
+    spent 12 to 44 s there, inside that store's fleet-wide lock (measured
+    2026-12-22, g-353-13677). This is a patience match instead: the lines that
+    occur once on each side, in an order both sides share, anchor it; the equal
+    lines around an anchor join it; and each gap between two anchors is matched
+    again on its own, where more lines are unique. The same writes took 0.05 to
+    0.16 s and stored deltas of the same size.
+
+    The opcodes always rebuild b, but they are not always the shortest: a gap with
+    no line to anchor on, or one reached after LINE_MATCH_PASSES passes over both
+    versions, is stored as a replace.
+    """
+    blocks, gaps = [], [(0, len(a), 0, len(b))]  # blocks: (at in a, at in b, equal lines)
+    budget = LINE_MATCH_PASSES * (len(a) + len(b))
+    while gaps:
+        a_lo, a_hi, b_lo, b_hi = gaps.pop()
+        head = 0
+        while a_lo + head < a_hi and b_lo + head < b_hi and a[a_lo + head] == b[b_lo + head]:
+            head += 1
+        if head:
+            blocks.append((a_lo, b_lo, head))
+            a_lo, b_lo = a_lo + head, b_lo + head
+        tail = 0
+        while (a_hi - tail > a_lo and b_hi - tail > b_lo
+               and a[a_hi - tail - 1] == b[b_hi - tail - 1]):
+            tail += 1
+        if tail:
+            a_hi, b_hi = a_hi - tail, b_hi - tail
+            blocks.append((a_hi, b_hi, tail))
+        if a_lo == a_hi or b_lo == b_hi:
+            continue
+        budget -= a_hi - a_lo + b_hi - b_lo
+        if budget < 0:
+            continue
+        in_a, in_b = Counter(a[a_lo:a_hi]), Counter(b[b_lo:b_hi])
+        at_b = {b[j]: j for j in range(b_lo, b_hi) if in_b[b[j]] == 1}
+        anchors = _longest_rising([(i, at_b[a[i]]) for i in range(a_lo, a_hi)
+                                   if in_a[a[i]] == 1 and a[i] in at_b])
+        if not anchors:
+            continue
+        for i, j in anchors:
+            blocks.append((i, j, 1))
+            gaps.append((a_lo, i, b_lo, j))
+            a_lo, b_lo = i + 1, j + 1
+        gaps.append((a_lo, a_hi, b_lo, b_hi))
+
+    opcodes, i, j = [], 0, 0  # i, j: the end of the last block written
+    for a_at, b_at, n in sorted(blocks) + [(len(a), len(b), 0)]:
+        if i < a_at or j < b_at:
+            op = "insert" if i == a_at else "delete" if j == b_at else "replace"
+            opcodes.append((op, i, a_at, j, b_at))
+        elif opcodes:  # this block starts where the last one ended: one equal run
+            _, a_at, _, b_at, _ = opcodes.pop()
+            n += i - a_at
+        if n:
+            opcodes.append(("equal", a_at, a_at + n, b_at, b_at + n))
+        i, j = a_at + n, b_at + n
+    return opcodes
+
+
 def _encode_delta(base_bytes, current_bytes):
     """Compute a line-based delta from base_bytes to current_bytes.
 
     Returns:
         bytes: gzip'd JSON encoding the opcodes + inserted line blocks.
         None: delta encoding not applicable (binary, decode error, etc.)
+    Raises ValueError when the delta does not rebuild current_bytes; save()
+    logs it and writes a full blob instead.
     """
     if not _looks_like_text(base_bytes) or not _looks_like_text(current_bytes):
         return None
@@ -384,8 +469,7 @@ def _encode_delta(base_bytes, current_bytes):
     base_lines = base_text.splitlines(keepends=True)
     current_lines = current_text.splitlines(keepends=True)
 
-    matcher = difflib.SequenceMatcher(None, base_lines, current_lines, autojunk=False)
-    opcodes = matcher.get_opcodes()
+    opcodes = _line_opcodes(base_lines, current_lines)
 
     inserts = []
     op_list = []
@@ -399,14 +483,16 @@ def _encode_delta(base_bytes, current_bytes):
         "opcodes": op_list,
         "inserts": inserts,
     }
-    delta_json = json.dumps(delta_obj, ensure_ascii=False)
-    return _gzip_bytes(delta_json.encode("utf-8"))
+    delta = _gzip_bytes(json.dumps(delta_obj, ensure_ascii=False).encode("utf-8"))
+    if _apply_delta(base_bytes, delta) != current_bytes:
+        raise ValueError("lines_v1 delta does not rebuild the new content")
+    return delta
 
 
 def _apply_delta(base_bytes, delta_bytes):
     """Apply a gzip'd-JSON delta to base_bytes; return reconstructed bytes.
 
-    Three formats: lines_v1 (line opcodes, the difflib path), suffix_v1
+    Three formats: lines_v1 (line opcodes, the line match), suffix_v1
     (pure-append tail) and splice_v1 (replaced byte ranges); the last two are
     the size-cap-free fast paths."""
     delta_json = _gunzip_bytes(delta_bytes).decode("utf-8")
@@ -449,8 +535,8 @@ _MANIFEST_KEYS = ("hash", "encoding", "base", "size_bytes",
                   "agent", "summary", "timestamp", "chain_length")
 
 
-def _list_manifest_files(base_dir, file_path):
-    """Return manifest files for file_path, newest-first by lex sort on name.
+def _manifest_names(mdir):
+    """Names of the manifests in mdir, unordered.
 
     os.scandir, not iterdir() + Path.is_file(): a DirEntry carries the file
     type from the directory read itself, so the listing makes no stat per
@@ -459,14 +545,31 @@ def _list_manifest_files(base_dir, file_path):
     2026-11-23 on a Windows box, 20,489 manifests: 3.4 s with a stat each (about
     50 s under load), 0.12 s from the directory entries, same list (g-115-14262).
     """
-    mdir = _manifest_dir(base_dir, file_path)
     try:
         with os.scandir(mdir) as entries:
-            names = [e.name for e in entries
-                     if e.name.endswith(".yaml") and e.is_file()]
+            return [e.name for e in entries
+                    if e.name.endswith(".yaml") and e.is_file()]
     except (FileNotFoundError, NotADirectoryError):
         return []
-    return sorted((mdir / n for n in names), reverse=True)
+
+
+def _list_manifest_files(base_dir, file_path):
+    """Return manifest files for file_path, newest-first by lex sort on name."""
+    mdir = _manifest_dir(base_dir, file_path)
+    return [mdir / n for n in sorted(_manifest_names(mdir), reverse=True)]
+
+
+def _newest_manifest(base_dir, file_path):
+    """The first of _list_manifest_files(), or None, without building the list.
+
+    save() needs only this one. Making a Path per manifest and sorting the Paths
+    was 40% of the samples inside long goal-store lock holds on one fleet box and
+    45% on another (2026-12-22, g-353-13677); taking the highest name costs about
+    a thirtieth of that.
+    """
+    mdir = _manifest_dir(base_dir, file_path)
+    name = max(_manifest_names(mdir), default=None)
+    return mdir / name if name else None
 
 
 def _read_manifest(manifest_path):
@@ -590,8 +693,8 @@ def save(file_path, content_bytes, base_dir, agent, summary="",
     content_hash = _hash(content_bytes)
 
     # Find immediately-prior snapshot, if any.
-    prior_manifests = _list_manifest_files(base_dir, file_path)
-    prior_manifest = _read_manifest(prior_manifests[0]) if prior_manifests else None
+    newest = _newest_manifest(base_dir, file_path)
+    prior_manifest = _read_manifest(newest) if newest else None
 
     # Fast path: identical content to prior. Skip blob/patch write; just
     # add a new manifest pointing at the same storage. ONLY when the prior's
@@ -635,7 +738,7 @@ def save(file_path, content_bytes, base_dir, agent, summary="",
             # Keep the chain bound honest: take the length an earlier manifest
             # of this hash recorded, else force the next save to re-anchor.
             chain_length = anchor_interval - 1
-            for m_path in prior_manifests:
+            for m_path in _list_manifest_files(base_dir, file_path):
                 m = _read_manifest(m_path)
                 if m.get("hash") == content_hash and m.get("encoding") == "delta":
                     chain_length = m.get("chain_length", chain_length)
@@ -657,7 +760,7 @@ def save(file_path, content_bytes, base_dir, agent, summary="",
 
     # A delta is only worth attempting when the prior's storage is still
     # reconstructable (full/delta) and the chain is below the anchor limit.
-    # The SIZE cap applies ONLY to the O(n^2) difflib delta below, NOT to the
+    # The SIZE cap applies ONLY to the whole-file line delta below, NOT to the
     # O(n) fast paths: an append stores just its tail and an in-place edit just
     # the bytes it replaced, so a store that has outgrown
     # DEFAULT_FULL_BLOB_MAX_SIZE still saves cheaply ( — every >5MB
@@ -671,7 +774,7 @@ def save(file_path, content_bytes, base_dir, agent, summary="",
     )
     if can_try_delta:
         try:
-            prior_content = _remembered_prior(base_dir, file_path, prior_manifests[0], prior_manifest)
+            prior_content = _remembered_prior(base_dir, file_path, newest, prior_manifest)
             if prior_content is None:
                 prior_content = _resolve_chain(prior_manifest["hash"], base_dir)
             # (1) Pure-append fast path: content = prior + tail. O(n), no cap.
@@ -681,8 +784,8 @@ def save(file_path, content_bytes, base_dir, agent, summary="",
                 base_hash = prior_manifest["hash"]
                 chain_length = prior_manifest.get("chain_length", 0) + 1
                 delta_bytes = suffix
-            # (2) General line-diff, but only while under the size cap: difflib
-            # over many MB is slow and rarely beats a full gzip on non-appends.
+            # (2) General line delta, but only while under the size cap: matching
+            # every line of a larger file costs more than the splice in (3).
             elif len(content_bytes) <= DEFAULT_FULL_BLOB_MAX_SIZE:
                 candidate = _encode_delta(prior_content, content_bytes)
                 if candidate is not None:

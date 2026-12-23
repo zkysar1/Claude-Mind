@@ -209,6 +209,45 @@ depends on `N`, so quote it as that inequality rather than as a fixed fraction.
 `drift` re-verified at 0.40 across both runs (0.39 → `no_change`, 0.40 →
 `act_later`) with `confirming` held at 1.00.
 
+## Moved from the skill's Phase 5.5 (item 470)
+
+Moved word for word from `.claude/skills/fresh-eyes-review/SKILL.md` Phase 5.5 on 2026-12-22 (LLM-reduction item 470). The skill keeps the P computation and the rule that `P >= 2` decides, the full-length reading duty, and the sweep instruction, and points here for the boundaries and the printed `net`.
+
+```text
+**NEUTRALIZE ALL THREE SUFFICIENT AXES BEFORE SWEEPING ANY ONE OF THEM**
+(guard-3295). `drift >= 0.40`, `net_divergent >= 2`, and
+`signal_actionable_score >= 0.40` EACH fire `act_later` ALONE, so a sweep that
+leaves the others firing returns a constant and measures the HELD axes — three
+prior fires booked exactly that as "robustness". Neutralize to `drift = 0.05`,
+`confirming = 1.00`, `actionable <= 0.35`, then report the FLIP POINT, never the
+constancy.
+
+Boundaries: `confirming` fires where **`N − confirming_count >= 2`** — an INTEGER
+comparison since g-115-9566, so the fraction-space flip is `1 − 1.5/N` (0.625 at
+N=4), NOT guard-3311's `1 − 2.0/N`; guard-6428 supersedes. Emit
+`confirming_signal_count` and it does not arise. The two `>= 0.40` cutoffs above
+are plain bounds, NEVER intervals — `(0.35, 0.40]` drifted twice.
+
+**COMPUTE `P = len(pq_signals) + len(board_signals)` BEFORE YOU READ THE BELIEFS,
+AND SAY WHAT IT WAS** (guard-3390). Those are spec'd never-confirming, so
+`net_divergent >= P` for EVERY classification of EVERY belief: `P >= 2` forces
+`act_later` before a belief is read (it was `P >= 3` until g-115-9566 made the
+bar integral — `P == 2` was a precision knife-edge, and is not one now), and
+`P <= 1` is the only regime where Phase
+2.6b decides anything. Keep reading beliefs to full length when you will ACT on
+their content (guard-1421/2043 still bind); just never report the classification
+as having determined a verdict it could not reach.
+
+⚠ **`net` IS AN INTEGER SINCE g-115-9566 AND NOW DISCRIMINATES THE VERDICT —
+BUT THE `%conf` BESIDE IT IS RE-DERIVED, NOT AN ECHO OF YOUR INPUT.** `net=2`
+fired and `net=1` did not, nothing between. The `@NN%conf` is
+`confirming_count / N`, so it can differ from what you passed (`N=4` with
+`confirming=0.62` prints `50%conf`). **This warning read the OPPOSITE way before
+g-115-9566 and a stale citation of it is now wrong** — the rounding band and the
+`P == 2` precision knife-edge are gone; see the rationale file's "The arithmetic
+went integer".
+```
+
 ## Cross-references
 
 - guard-3295 — neutralize the other axes before sweeping one

@@ -654,10 +654,10 @@ DISARMED = {"own_harness": "claude-code", "own_pace_hours": 1.2, "armed": False,
             "reason": "no live session is measured faster"}
 
 
-def _run_walk(tmp_path, monkeypatch, capsys, raw, basis=ARMED, session=True):
+def _run_walk(tmp_path, monkeypatch, capsys, raw, basis=ARMED, session=True, top=None):
     """walk_main on `raw` with a stand-in measurement and log; return (rc, stdout, stderr,
     census written or None, measurement calls, logged walks). session=False leaves the
-    session dir uncreated."""
+    session dir uncreated; top is `walk --top N`."""
     import _paths
     measured, logged = [], []
     monkeypatch.setattr(pf, "measure_basis",
@@ -669,7 +669,7 @@ def _run_walk(tmp_path, monkeypatch, capsys, raw, basis=ARMED, session=True):
     monkeypatch.setattr(_paths, "agent_session_dir", lambda agent, sid: tmp_path / "sessions" / sid)
     monkeypatch.setenv("MIND_AGENT", "alpha")
     monkeypatch.setenv("MIND_SID", "sid-r")
-    rc = pf.walk_main(raw.encode("utf-8"))
+    rc = pf.walk_main(raw.encode("utf-8"), top=top)
     cap = capsys.readouterr()
     census = sess / "select-census.json"
     doc = json.loads(census.read_text(encoding="utf-8")) if census.exists() else None
@@ -939,9 +939,12 @@ def _selector_calls(skill):
 
 def test_the_reducers_pick_pipes_the_selector_through_the_walk():
     """The call site is where this class of change goes wrong (guard-2783), so it is pinned: the
-    skill's one selector call is the pipe, exactly."""
+    skill's one selector call is the pipe, exactly. It asks for the --top brief (inventory item
+    371): the pick reads only the first rows, and the full ranking runs to megabytes. It also
+    asks the walk to run the partner-held filter on the rows shown (inventory item 455)."""
     calls = _selector_calls("aspirations-select")
-    assert calls == ["Bash: goal-selector.sh | py -3 core/scripts/pace_forecast.py walk"]
+    assert calls == [("Bash: goal-selector.sh | py -3 core/scripts/pace_forecast.py walk --top 15"
+                      " --partner-filter")]
 
 
 def test_the_all_blocked_re_checks_ask_through_the_same_walk():
@@ -953,6 +956,496 @@ def test_the_all_blocked_re_checks_ask_through_the_same_walk():
     assert sorted(set(calls)) == ["Bash: goal-selector.sh blocked", piped]
     assert calls.count(piped) == 4
 
+
+
+# --- 9b. `walk --top N`: the reducer's pick reads a brief, the census still covers every row ---
+
+def _rich(i, **fields):
+    """A full selector row with the fields the brief keeps and the ones it drops."""
+    row = _full(i, priority="MEDIUM", aspiration_id="asp-950", category="infra",
+                title=f"goal {i}", score=float(20 - i), recurring=False, routed_to_me=False,
+                intended_agent=None, cross_world_origin=None,
+                breakdown={"urgency": 2.5, "noise": -0.25, "zero": 0.0, "value": 1.0, "age": 0.5},
+                exploration_params={"epsilon": 0.85}, tags=["t"], progress_note="long note")
+    row.update(fields)
+    return row
+
+
+def test_walk_top_prints_a_brief_of_the_first_rows_in_the_scorers_order(
+        tmp_path, monkeypatch, capsys):
+    rows = [_rich(0, reducer_only_pick=True, invocations_since_pick=4, score=1.0),
+            _rich(1, title="x" * 200, recurring=True), _rich(2, cross_world_origin="i@w"),
+            _rich(3, recurring=True), _rich(4), _rich(5)]
+    rc, out, err, doc, *_ = _run_walk(tmp_path, monkeypatch, capsys,
+                                      json.dumps(rows, indent=2) + "\n", basis=DISARMED, top=3)
+    brief = json.loads(out)
+    assert rc == 0 and [r["goal_id"] for r in brief] == ["g-950-00", "g-950-01", "g-950-02"], \
+        "index 0 is the hoisted pick even though it scores lowest: never re-sorted (guard-5135)"
+    assert len(out.splitlines()) == 5, "one compact row per line between the brackets"
+    assert set(brief[1]) == set(pf._BRIEF_KEYS) | {"priority", "why"}
+    assert brief[0]["reducer_only_pick"] is True and "invocations_since_pick" not in brief[0]
+    assert (brief[0]["aspiration_id"], brief[0]["category"], brief[0]["priority"]) == (
+        "asp-950", "infra", "MEDIUM")
+    assert brief[0]["why"] == "urgency +2.5, value +1, age +0.5"
+    assert len(brief[1]["title"]) == 160 and brief[1]["title"].endswith("...")
+    assert brief[2]["cross_world_origin"] == "i@w"
+    assert brief[2]["badge"] == "[foreign: i@w]" and "badge" not in brief[1], \
+        "only the row that needs a badge carries one (item 427)"
+    assert ("[pace-walk] --top 3: showing 3 of 6 rows in the scorer's order (index 0 is the "
+            "pick); 2 of 6 recurring (--recurring 2/6).") in err
+    assert "[pace-walk] 3 candidates; ranked list follows on stdout" in err, \
+        "the ranking summary names the rows printed, as it does without --top"
+    assert err.index("[pace-walk] 3 candidates") < err.index("--top 3: showing")
+    assert doc["rows"] == [{"goal_id": r["goal_id"]} for r in rows], "the census lists every row"
+
+
+# --- 9c. the badge: the text aspirations-select's display hints built by hand before item 427 ---
+# Those hints read: append " [foreign: {cross_world_origin}]" when that field is non-null
+# (), and " [routed to YOU (owner: {source.split(':',1)[1]})]" when routed_to_me is true
+# (). Each case below is one row kind: its fields, then the badge those rules gave
+# (None: no badge, and so no `badge` key).
+_XW = "ident@other-world"
+_BADGE_CASES = [
+    ("native", dict(cross_world_origin=None, routed_to_me=False), None),
+    ("no routing fields at all", {}, None),
+    ("routed_to_me null", dict(routed_to_me=None), None),
+    ("foreign", dict(cross_world_origin=_XW), f"[foreign: {_XW}]"),
+    ("foreign, kept as written", dict(cross_world_origin=" i@w "), "[foreign:  i@w ]"),
+    ("routed to me", dict(source="cross-agent:bravo", routed_to_me=True),
+     "[routed to YOU (owner: bravo)]"),
+    ("routed, owner past the first colon", dict(source="cross-agent:bravo:x", routed_to_me=True),
+     "[routed to YOU (owner: bravo:x)]"),
+    ("cross-agent source, routed_to_me false", dict(source="cross-agent:bravo", routed_to_me=False),
+     None),
+    ("foreign and routed", dict(cross_world_origin=_XW, source="cross-agent:bravo",
+                                routed_to_me=True),
+     f"[foreign: {_XW}] [routed to YOU (owner: bravo)]"),
+]
+
+
+@pytest.mark.parametrize("kind,fields,badge", _BADGE_CASES, ids=[c[0] for c in _BADGE_CASES])
+def test_the_badge_is_the_text_the_display_hints_gave(kind, fields, badge):
+    row = _full(1, **fields)
+    (brief,) = pf.brief_rows([row], 1)
+    assert brief.get("badge") == badge, kind
+    assert ("badge" in brief) is (badge is not None), "a row that needs no badge has no key"
+    assert "badge_note" not in brief, "every field here is readable"
+
+
+def test_a_row_that_needs_no_badge_is_byte_identical_to_the_brief_before_item_427():
+    """Every consumer of the brief (the walk's stdout, the kept-rows file, rows --ids, the
+    partner-held and batch-plan filters) sees a native row exactly as before: the literal is the
+    row the brief printed at f3ae54a0e8, key order included."""
+    row = _full(7, priority="MEDIUM", aspiration_id="asp-950", category="infra", title="goal 7",
+                score=13.0, recurring=False, routed_to_me=False, intended_agent=None,
+                cross_world_origin=None, reducer_only_pick=True, tags=["t"],
+                breakdown={"urgency": 2.5, "noise": -0.25, "value": 1.0})
+    (brief,) = pf.brief_rows([row], 1)
+    assert json.dumps(brief, ensure_ascii=False) == (
+        '{"goal_id": "g-950-07", "aspiration_id": "asp-950", "source": "world", '
+        '"title": "goal 7", "category": "infra", "skill": null, "score": 13.0, '
+        '"recurring": false, "routed_to_me": false, "intended_agent": null, '
+        '"cross_world_origin": null, "priority": "MEDIUM", "reducer_only_pick": true, '
+        '"why": "urgency +2.5, value +1, noise -0.25"}')
+    badged = pf.brief_rows([dict(row, cross_world_origin=_XW)], 1)[0]
+    assert list(badged)[-1] == "badge", "control: a badge goes last, after every older key"
+
+
+_UNREADABLE = [
+    ("empty origin", dict(cross_world_origin=""), None, "cross_world_origin is ''"),
+    ("origin not a string", dict(cross_world_origin={"world": "w"}), None,
+     "cross_world_origin is {'world': 'w'}"),
+    ("routed, source not cross-agent", dict(source="world", routed_to_me=True), None,
+     "routed_to_me is true but source is 'world'"),
+    ("routed, no owner", dict(source="cross-agent:", routed_to_me=True), None,
+     "source is 'cross-agent:'"),
+    ("routed, source null", dict(source=None, routed_to_me=True), None, "source is None"),
+    ("routed_to_me not a boolean", dict(source="cross-agent:bravo", routed_to_me="yes"), None,
+     "routed_to_me is 'yes', neither true nor false"),
+    ("foreign readable, routing not", dict(cross_world_origin=_XW, source="world",
+                                           routed_to_me=True),
+     f"[foreign: {_XW}]", "source is 'world'"),
+]
+
+
+@pytest.mark.parametrize("kind,fields,badge,note", _UNREADABLE, ids=[c[0] for c in _UNREADABLE])
+def test_an_unreadable_field_gets_a_note_and_no_guessed_badge(kind, fields, badge, note):
+    (brief,) = pf.brief_rows([_full(1, **fields)], 1)
+    assert brief.get("badge") == badge, kind
+    assert note in brief["badge_note"], kind
+
+
+def test_the_kept_rows_carry_the_badge_for_rows_ids(tmp_path, monkeypatch, capsys):
+    """rows --ids answers from the saved brief, so a goal past the cut keeps its badge."""
+    rows = [_rich(0), _rich(1), _rich(2, source="cross-agent:bravo", routed_to_me=True)]
+    _run_walk(tmp_path, monkeypatch, capsys, json.dumps(rows) + "\n", basis=DISARMED, top=1)
+    assert pf.rows_main(["g-950-02", "g-950-01"]) == 0
+    got = json.loads(capsys.readouterr().out)
+    assert [r.get("badge") for r in got] == [None, "[routed to YOU (owner: bravo)]"]
+    assert "badge" not in got[0]
+
+
+def test_the_full_rows_fallback_says_how_to_badge(tmp_path, monkeypatch, capsys):
+    """When the brief cannot be built the full rows print with no `badge`, so the warning
+    carries the two rules the select skill no longer does."""
+    monkeypatch.setattr(pf, "brief_rows", lambda rows, n: 1 / 0)
+    err = _run_walk(tmp_path, monkeypatch, capsys, json.dumps([_rich(0)]) + "\n",
+                    basis=DISARMED, top=1)[2]
+    assert "with no `badge`" in err and "[foreign: <it>]" in err
+    assert "[routed to YOU (owner: <source after 'cross-agent:'>)]" in err
+
+
+def test_the_select_skill_appends_the_printed_badge():
+    """The rendering rules live in brief_rows now; the skill keeps only what a badge means."""
+    text = (CORE_SCRIPTS.parent.parent / ".claude" / "skills" / "aspirations-select"
+            / "SKILL.md").read_text(encoding="utf-8")
+    assert "append its `badge`" in text and "badge_note" in text
+    # A walk without --top prints the full rows, which carry no badge, so every re-run keeps --top.
+    assert "re-run this pipe with a larger --top before" in text
+    assert "split(':',1)" not in text and "{cross_world_origin}]" not in text
+
+
+def test_walk_top_writes_the_census_and_log_a_walk_without_it_writes(
+        tmp_path, monkeypatch, capsys):
+    """The claim gate reads the census, so --top changes what prints and nothing else: the same
+    forecasts, the same kept rows, the same logged walk. The recurring count is over the rows
+    kept, not the rows shown and not the yielded ones."""
+    rows = [_rich(0, recurring=True, raw={"priority": 3}), _rich(1, recurring=True),
+            _rich(2), _rich(3, recurring=True), _rich(4, recurring=True)]
+    raw = json.dumps(rows, indent=2) + "\n"
+    rc, out_full, _, full, _, logged_full = _run_walk(tmp_path, monkeypatch, capsys, raw)
+    rc_top, out, err, doc, _, logged = _run_walk(tmp_path / "top", monkeypatch, capsys, raw,
+                                                 top=2)
+    assert (rc, rc_top) == (0, 0) and full["scorer_top_yielded"] is True, "control: the top yields"
+    assert {k: v for k, v in doc.items() if k != "ts"} == {k: v for k, v in full.items() if k != "ts"}
+    assert logged == logged_full
+    assert [r["goal_id"] for r in json.loads(out)] == [r["goal_id"]
+                                                       for r in json.loads(out_full)[:2]]
+    assert "showing 2 of 4 rows" in err and "3 of 4 recurring" in err
+    assert "1 HIGH row(s) left to faster sessions" in err
+
+
+def test_walk_top_passes_the_reports_through_unchanged(tmp_path, monkeypatch, capsys):
+    """Neither the selector's all-blocked object nor the walk's all-yielded report is a ranking,
+    so --top cuts neither and adds no slice line."""
+    raw = json.dumps({"all_blocked": True, "blocked_count": 2, "by_reason": {}}) + "\n"
+    rc, out, err, *_ = _run_walk(tmp_path, monkeypatch, capsys, raw, top=1)
+    assert (rc, out) == (0, raw) and "--top" not in err
+    yielded = json.dumps([_full(0), _full(1)], indent=2) + "\n"
+    full = _run_walk(tmp_path / "full", monkeypatch, capsys, yielded)[1]
+    rc, out, err, *_ = _run_walk(tmp_path / "top", monkeypatch, capsys, yielded, top=1)
+    assert rc == 0 and out == full and json.loads(out)["all_blocked"] is True
+    assert "--top" not in err
+
+
+def test_walk_top_on_an_empty_ranking_prints_an_empty_list(tmp_path, monkeypatch, capsys):
+    rc, out, err, *_ = _run_walk(tmp_path, monkeypatch, capsys, "[]\n", top=5)
+    assert (rc, out) == (0, "[]\n") and "showing 0 of 0 rows" in err
+
+
+@pytest.mark.parametrize("raw", ["", "  \n", "[{not json"])
+def test_walk_top_on_unreadable_input_fails_and_prints_no_brief(raw, tmp_path, monkeypatch, capsys):
+    """An unreadable selector run must never read as an empty or short queue, --top or not."""
+    rc, out, err, doc, measured, _ = _run_walk(tmp_path, monkeypatch, capsys, raw, top=5)
+    assert (rc, out, doc, measured) == (3, "", None, []) and "[pace-walk] FATAL" in err
+
+
+def test_a_brief_that_cannot_be_built_shows_every_row_in_full(tmp_path, monkeypatch, capsys):
+    rows = [_rich(0), _rich(1), _rich(2)]
+    raw = json.dumps(rows, indent=2) + "\n"
+    rc, out, *_ = _run_walk(tmp_path, monkeypatch, capsys, raw, basis=DISARMED, top=1)
+    assert len(json.loads(out)) == 1, "control: the brief builds"
+
+    def boom(rows, n):
+        raise RuntimeError("bad row")
+
+    monkeypatch.setattr(pf, "brief_rows", boom)
+    rc, out, err, doc, *_ = _run_walk(tmp_path / "again", monkeypatch, capsys, raw,
+                                      basis=DISARMED, top=1)
+    assert (rc, out) == (0, raw), "every full row, never an empty or partial list"
+    assert "[pace-walk] WARNING: --top 1: no brief (RuntimeError: bad row)" in err
+    assert "[pace-walk] 3 candidates" in err and "showing" not in err
+    assert doc["rows"] == [{"goal_id": r["goal_id"]} for r in rows]
+
+
+def test_a_failed_forecast_under_top_still_prints_the_brief_of_every_row(
+        tmp_path, monkeypatch, capsys):
+    raw = json.dumps([_rich(0), _rich(1), _rich(2)], indent=2) + "\n"
+
+    def boom(row):
+        raise RuntimeError("eligibility unreadable")
+
+    monkeypatch.setattr(pf, "_worker_word", boom)
+    rc, out, err, doc, *_ = _run_walk(tmp_path, monkeypatch, capsys, raw, top=2)
+    assert rc == 0 and doc is None
+    assert [r["goal_id"] for r in json.loads(out)] == ["g-950-00", "g-950-01"]
+    assert "showing 2 of 3 rows" in err
+    assert "forecast failed (RuntimeError: eligibility unreadable); no row was dropped" in err
+
+
+def test_rows_answers_for_a_goal_past_the_cut(tmp_path, monkeypatch, capsys):
+    """Phases 2.03 and 2.07 ask about goals by id. With only the first rows shown, a pinned or
+    directive-targeted goal past the cut is still a candidate and must read as one (guard-1310);
+    a goal the walk left to faster sessions must not."""
+    rows = [_rich(0, raw={"priority": 3}), _rich(1), _rich(2, recurring=True),
+            _rich(3, title="y" * 200)]
+    out = _run_walk(tmp_path, monkeypatch, capsys, json.dumps(rows) + "\n", top=1)[1]
+    assert [r["goal_id"] for r in json.loads(out)] == ["g-950-01"], \
+        "control: the top yields and one row shows"
+    assert pf.rows_main(["g-950-03", "g-950-02"]) == 0
+    cap = capsys.readouterr()
+    got = json.loads(cap.out)
+    assert [r["goal_id"] for r in got] == ["g-950-02", "g-950-03"], "the scorer's order, not the asker's"
+    assert got[0]["recurring"] is True and len(got[1]["title"]) == 160 and "not kept" not in cap.err
+    assert pf.rows_main(["g-950-00", "g-950-99"]) == 0
+    cap = capsys.readouterr()
+    assert cap.out == "[]\n" and "not kept by the walk" in cap.err
+    assert "g-950-00, g-950-99" in cap.err
+
+
+def test_rows_never_answers_from_a_walk_that_is_not_this_one(tmp_path, monkeypatch, capsys):
+    """No walk, an old walk, a walk that kept nothing, or no session bound: all are "unknown"
+    (exit 3, nothing on stdout), never an empty list, which would read as "not a candidate"."""
+    raw = json.dumps([_rich(0), _rich(1)]) + "\n"
+    _run_walk(tmp_path, monkeypatch, capsys, raw, basis=DISARMED)
+    kept = tmp_path / "sessions" / "sid-r" / pf.KEPT_ROWS_FILENAME
+
+    def ask():
+        rc = pf.rows_main(["g-950-01"])
+        cap = capsys.readouterr()
+        return rc, cap.out, "UNKNOWN" in cap.err
+
+    unknown = (3, "", True)
+    assert not kept.exists() and ask() == unknown, "a walk without --top saves nothing"
+    assert pf.walk_main(raw.encode(), top=1) == 0
+    capsys.readouterr()
+    assert ask()[0] == 0, "control"
+    doc = json.loads(kept.read_text(encoding="utf-8"))
+    kept.write_text(json.dumps(dict(doc, ts=doc["ts"] - pf.KEPT_ROWS_MAX_AGE_S - 1)), encoding="utf-8")
+    assert ask() == unknown, "an old walk"
+    assert pf.walk_main(raw.encode(), top=1) == 0
+    assert pf.walk_main(json.dumps({"all_blocked": True}).encode(), top=1) == 0
+    capsys.readouterr()
+    assert not kept.exists() and ask() == unknown, "the all-blocked report took the old rows away"
+    for bad in (b"", b"not json"):
+        assert pf.walk_main(raw.encode(), top=1) == 0
+        assert kept.exists(), "control"
+        assert pf.walk_main(bad, top=1) == 3
+        capsys.readouterr()
+        assert not kept.exists() and ask() == unknown, "a walk that failed took the old rows away"
+    monkeypatch.delenv("MIND_SID")
+    assert ask() == unknown, "no session bound"
+
+
+def test_the_saved_walk_says_how_many_rows_it_showed_and_a_full_walk_drops_it(
+        tmp_path, monkeypatch, capsys):
+    """load_kept_rows gives every kept row and the N the walk showed: the select filters read
+    the rows shown (partner-held-goals --from-walk) and look ids up (select-batch-plan
+    --ranked-ids) from it. A later walk without --top shows every row and saves none, so it must
+    take the last --top walk's rows away: those filters would read rows it did not show."""
+    raw = json.dumps([_rich(0), _rich(1), _rich(2)]) + "\n"
+    _run_walk(tmp_path, monkeypatch, capsys, raw, basis=DISARMED, top=2)
+    rows, top = pf.load_kept_rows()
+    assert top == 2 and [r["goal_id"] for r in rows] == ["g-950-00", "g-950-01", "g-950-02"]
+    assert pf.walk_main(raw.encode(), top=None) == 0
+    capsys.readouterr()
+    with pytest.raises(FileNotFoundError):
+        pf.load_kept_rows()
+
+
+def test_the_select_phases_look_past_the_rows_shown():
+    """The two rules that name goals by id say where to look when a row is not among the 15."""
+    text = (CORE_SCRIPTS.parent.parent / ".claude" / "skills" / "aspirations-select"
+            / "SKILL.md").read_text(encoding="utf-8")
+    assert "KEPT(ids) = Bash: py -3 core/scripts/pace_forecast.py rows --ids <ids>" in text
+    lane = text.split("### Phase 2.03:", 1)[1].split("### Phase 2.05:", 1)[0]
+    honor = text.split("### Phase 2.07:", 1)[1]
+    assert "else in KEPT(lane.pin)" in lane and "else in KEPT(those ids)" in honor
+
+
+def test_the_command_line_takes_walk_top_n():
+    import os
+    import subprocess
+    env = {k: v for k, v in os.environ.items() if not k.startswith("MIND_")}
+    script = str(CORE_SCRIPTS / "pace_forecast.py")
+    rows = json.dumps([{"goal_id": "g-1", "recurring": True}, {"goal_id": "g-2"}])
+    ok = subprocess.run([sys.executable, script, "walk", "--top", "1"], input=rows, env=env,
+                        capture_output=True, text=True, timeout=60)
+    assert ok.returncode == 0 and [r["goal_id"] for r in json.loads(ok.stdout)] == ["g-1"]
+    assert "showing 1 of 2 rows" in ok.stderr and "1 of 2 recurring" in ok.stderr
+    r = subprocess.run([sys.executable, script, "rows", "--ids", "g-1"], env=env,
+                       capture_output=True, text=True, timeout=60)
+    assert (r.returncode, r.stdout) == (3, "") and "UNKNOWN" in r.stderr, "no session bound"
+    for bad in (["walk", "--top"], ["walk", "--top", "0"], ["walk", "--top", "x"],
+                ["walk", "--top", "2", "extra"], ["walk", "--rows", "2"],
+                ["rows"], ["rows", "--ids"], ["rows", "--ids", ", "]):
+        r = subprocess.run([sys.executable, script, *bad], input=rows, env=env,
+                           capture_output=True, text=True, timeout=60)
+        assert (r.returncode, r.stdout) == (2, "") and "usage" in r.stderr, bad
+
+
+# --- 9d. `walk --top N --partner-filter`: the walk runs select's partner-held filter (item 455) ---
+
+def _stub_filter(monkeypatch, result, calls=None):
+    """Replace the filter run with `result`: (rc, stdout, stderr), or an exception to raise."""
+    def run():
+        if calls is not None:
+            calls.append(1)
+        if isinstance(result, BaseException):
+            raise result
+        return result
+    monkeypatch.setattr(pf, "_partner_filter_run", run)
+
+
+def _filter_json(kept, dropped, **extra):
+    return json.dumps({"kept": kept, "dropped": dropped, "partner_held_ids": [], **extra}) + "\n"
+
+
+def _two_walks(tmp_path, monkeypatch, capsys, raw, top=3, basis=DISARMED):
+    """(rc, stdout, stderr) of the same walk without and with --partner-filter."""
+    import _paths
+    monkeypatch.setattr(pf, "measure_basis", lambda agent, sid, now=None: dict(basis))
+    monkeypatch.setattr(pf, "log_walk", lambda b, f, *, caller: None)
+    (tmp_path / "sessions" / "sid-r").mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(_paths, "agent_session_dir", lambda agent, sid: tmp_path / "sessions" / sid)
+    monkeypatch.setenv("MIND_AGENT", "alpha")
+    monkeypatch.setenv("MIND_SID", "sid-r")
+    got = []
+    for flag in (False, True):
+        rc = pf.walk_main(raw.encode("utf-8"), top=top, partner_filter=flag)
+        cap = capsys.readouterr()
+        got.append((rc, cap.out, cap.err))
+    return got
+
+
+def test_without_the_flag_the_walk_never_runs_the_filter(tmp_path, monkeypatch, capsys):
+    calls = []
+    _stub_filter(monkeypatch, (0, _filter_json([], []), ""), calls)
+    raw = json.dumps([_rich(i) for i in range(4)]) + "\n"
+    rc, out, err, *_ = _run_walk(tmp_path, monkeypatch, capsys, raw, basis=DISARMED, top=3)
+    assert rc == 0 and calls == [] and "partner-held" not in err
+    assert len(json.loads(out)) == 3, "control: the brief printed"
+
+
+def test_the_flag_adds_the_partner_line_last_before_the_list_and_stdout_is_identical(
+        tmp_path, monkeypatch, capsys):
+    rows = [_rich(i, source="world") for i in range(4)]
+    kept = [{"goal_id": "g-950-00"}]
+    dropped = [{"goal_id": "g-950-01", "holder": "zeta"}, {"goal_id": "g-950-02", "holder": "bravo"}]
+    _stub_filter(monkeypatch, (0, _filter_json(kept, dropped), ""))
+    (rc0, out0, err0), (rc1, out1, err1) = _two_walks(
+        tmp_path, monkeypatch, capsys, json.dumps(rows) + "\n")
+    line = ("[pace-walk] partner-held: dropped g-950-01 (zeta), g-950-02 (bravo); "
+            "kept 1 of 3 shown")
+    assert (rc0, rc1) == (0, 0) and out1 == out0, "stdout is the walk's, byte for byte"
+    assert err1 == err0 + line + "\n", "one line added, after every other [pace-walk] line"
+
+
+def test_the_flag_reads_the_rows_this_walk_saved(tmp_path, monkeypatch, capsys):
+    """The filter runs after the save: its --from-walk read sees this walk's rows."""
+    seen = []
+
+    def run():
+        rows, top = pf.load_kept_rows()
+        seen.append(([r["goal_id"] for r in rows[:top]], top))
+        return 0, _filter_json([{"goal_id": g} for g in seen[0][0]], []), ""
+    monkeypatch.setattr(pf, "_partner_filter_run", run)
+    raw = json.dumps([_rich(i) for i in range(4)]) + "\n"
+    err = _two_walks(tmp_path, monkeypatch, capsys, raw, top=2)[1][2]
+    assert seen == [(["g-950-00", "g-950-01"], 2)]
+    assert "[pace-walk] partner-held: dropped none; kept 2 of 2 shown" in err
+
+
+def test_the_filters_error_keeps_every_row_and_says_why(tmp_path, monkeypatch, capsys):
+    kept = [{"goal_id": "g-950-00"}, {"goal_id": "g-950-01"}]
+    _stub_filter(monkeypatch, (0, _filter_json(kept, [], error="team-state-read.sh exit 1: x"), ""))
+    err = _two_walks(tmp_path, monkeypatch, capsys, json.dumps([_rich(0), _rich(1)]) + "\n")[1][2]
+    assert err.endswith("[pace-walk] partner-held: error team-state-read.sh exit 1: x: "
+                        "every row kept\n")
+    assert "dropped none" not in err
+
+
+@pytest.mark.parametrize("result, reason", [
+    ((3, "", "partner-held-goals: no saved walk (FileNotFoundError: x); pipe ...\n"),
+     "rc 3: partner-held-goals: no saved walk (FileNotFoundError: x); pipe ..."),
+    ((1, "", "Traceback (most recent call last):\n  boom\n"),
+     "rc 1: Traceback (most recent call last):"),
+    ((0, "", ""), "rc 0: no filter JSON on stdout"),
+    ((0, "not json\n", "warn\n"), "rc 0: warn"),
+    ((0, json.dumps([]) + "\n", ""), "rc 0: no filter JSON on stdout"),
+    ((0, json.dumps({"kept": None, "dropped": []}) + "\n", ""), "rc 0: no filter JSON on stdout"),
+    ((2, _filter_json([], []), ""), "rc 2: no filter JSON on stdout"),
+    (TimeoutError("timed out after 120 s"), "TimeoutError: timed out after 120 s"),
+])
+def test_a_filter_that_cannot_answer_is_not_run_never_dropped_none(
+        result, reason, tmp_path, monkeypatch, capsys):
+    """A failed, silent or garbled run is NOT RUN with its reason, so select runs the filter
+    itself; the walk's stdout and exit code are those of the walk without the flag."""
+    _stub_filter(monkeypatch, result)
+    rows = json.dumps([_rich(0), _rich(1)]) + "\n"
+    (rc0, out0, err0), (rc1, out1, err1) = _two_walks(tmp_path, monkeypatch, capsys, rows)
+    assert (rc1, out1) == (rc0, out0) == (0, out0)
+    assert err1 == err0 + f"[pace-walk] partner-held: NOT RUN ({reason})\n"
+
+
+def test_the_filter_runs_on_a_failed_forecast_but_not_on_a_report(tmp_path, monkeypatch, capsys):
+    """A failed forecast still shows (and saves) a ranking, so the filter runs; a pass-through or
+    the all-yielded report has no ranking to filter, and select returns before the filter."""
+    calls = []
+    _stub_filter(monkeypatch, (0, _filter_json([{"goal_id": "g-950-00"}], []), ""), calls)
+    raw = json.dumps([_rich(0, raw={"priority": 3})]) + "\n"
+    import _paths
+    monkeypatch.setattr(_paths, "agent_session_dir", lambda agent, sid: tmp_path / sid)
+    (tmp_path / "sid-r").mkdir()
+    monkeypatch.setenv("MIND_AGENT", "alpha")
+    monkeypatch.setenv("MIND_SID", "sid-r")
+    with monkeypatch.context() as m:
+        m.setattr(pf, "_worker_word", lambda row: 1 / 0)
+        assert pf.walk_main(raw.encode(), top=1, partner_filter=True) == 0
+    err = capsys.readouterr().err
+    assert calls == [1] and "forecast failed (ZeroDivisionError" in err
+    assert err.endswith("[pace-walk] partner-held: dropped none; kept 1 of 1 shown\n")
+    assert pf.walk_main(json.dumps({"all_blocked": True}).encode(), top=1,
+                        partner_filter=True) == 0
+    assert calls == [1] and "partner-held" not in capsys.readouterr().err, "a pass-through"
+    monkeypatch.setattr(pf, "measure_basis", lambda agent, sid, now=None: dict(ARMED))
+    monkeypatch.setattr(pf, "log_walk", lambda b, f, *, caller: None)
+    assert pf.walk_main(raw.encode(), top=1, partner_filter=True) == 0
+    cap = capsys.readouterr()
+    assert json.loads(cap.out)["all_blocked"] is True, "control: every row yielded"
+    assert calls == [1] and "partner-held" not in cap.err, "the all-yielded report"
+
+
+def test_the_filter_run_is_the_wrapper_from_walk_with_its_own_timeout(monkeypatch):
+    import subprocess
+    seen = []
+
+    def run(argv, **kw):
+        seen.append((argv, kw.get("timeout")))
+        return subprocess.CompletedProcess(argv, 0, "{}", "")
+    monkeypatch.setattr(subprocess, "run", run)
+    assert pf._partner_filter_run() == (0, "{}", "")
+    (argv, timeout), = seen
+    assert argv[-3:] == [(CORE_SCRIPTS / "partner-held-goals.sh").as_posix(), "filter",
+                         "--from-walk"]
+    assert timeout == 120
+
+
+def test_the_command_line_takes_partner_filter_only_after_top_n():
+    assert pf._cli_top(["walk"]) == (None, False)
+    assert pf._cli_top(["walk", "--top", "15"]) == (15, False)
+    assert pf._cli_top(["walk", "--top", "15", "--partner-filter"]) == (15, True)
+    import os
+    import subprocess
+    env = {k: v for k, v in os.environ.items() if not k.startswith("MIND_")}
+    script = str(CORE_SCRIPTS / "pace_forecast.py")
+    for bad in (["walk", "--partner-filter"], ["walk", "--partner-filter", "--top", "1"],
+                ["walk", "--top", "--partner-filter"], ["walk", "--top", "1", "--partner-filter",
+                                                        "x"]):
+        r = subprocess.run([sys.executable, script, *bad], input="[]\n", env=env,
+                           capture_output=True, text=True, timeout=60)
+        assert (r.returncode, r.stdout) == (2, "") and "usage" in r.stderr, bad
+        assert "--partner-filter" in r.stderr
 
 # --- 10. a thin sample cannot arm the forecast () --------------------------------------
 #

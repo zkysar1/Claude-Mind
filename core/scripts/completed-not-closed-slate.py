@@ -91,6 +91,31 @@ WHAT IT DOES NOT DO — DELIBERATELY
   own unit at end of unit, so a noted goal still open after `min_claim_age_hours`
   is either pre-fix backlog, a crashed Body, or a Phase 3.7 STRANDED hold — and
   the note says which. The reducer's OWN in-flight goal is excluded by SID.
+  The one liveness read is `--peers` (below), and only for OTHER holders.
+
+THE PEER LEG (`--peers`, LLM-reduction item 369)
+------------------------------------------------
+The slate is holder-scoped, so a DORMANT holder's finished work has no drainer
+of its own (core/config/rationale/completed-not-closed-drain.md § Why the peer
+leg exists). Precheck 0.5g.7 once did this leg by hand: compare each peer's
+oldest age with 48h, run `liveness-check.sh --agent <peer> --json` per peer,
+re-run this slate `--agent <peer> --min-age-hours 48` (a whole-store re-read
+each time), then `--agent "(unattributed)"`, and keep every lane inside
+`per_iteration` by counting. `--peers` does the same from the rows already
+read: for each other holder whose oldest noted row is past 48h, oldest first,
+the canonical `liveness-check.sh` wrapper is run exactly as the prose ran it,
+and ONLY a `dormant` or `retired` verdict builds that peer's slate, as the
+prose did (`alive` drains its own and would race its Phase 4a; `unknown` is a
+disagreeing signal, not absence; a retired holder's finished work is exactly
+the work with no other drainer).
+`(unattributed)` rows (no claim AND no `executed_by`: pre-E1 records, or a note
+written outside a claim) have no holder to be dormant, so they come last for
+whoever's iteration this is. One budget: own rows first, then the peers, then
+`(unattributed)`, never more than `per_iteration` rows in all; once it is spent
+the remaining peers are listed `not-probed` and no liveness call is made. A
+liveness call that fails or prints no readable verdict leaves that peer
+undrained and makes the run exit 3: an unread peer is not a peer with nothing
+to drain (guard-2298).
 
 READING THE OUTPUT
 ------------------
@@ -147,6 +172,13 @@ _NOTE_HEAD_CHARS = 240
 # sub-count in build_slate, and the render line that explains it).
 _UNATTRIBUTED = "(unattributed)"
 _GOAL_ID_RE = goal_id_patterns.GOAL_ID_IN_TEXT  # seq is open-ended: guard-1161 — the literal lives in goal_id_patterns.py ()
+# Peer leg (--peers): a peer is considered only when its oldest noted row is past
+# this age, and its slate uses it as the claim-age floor (the 0.5g.7 prose's 48h).
+_PEER_MIN_AGE_HOURS = 48.0
+# The verdicts that license a cross-agent drain, as the 0.5g.7 prose had them
+# (dormant OR retired); see the module docstring.
+_PEER_DRAIN_VERDICTS = frozenset({"dormant", "retired"})
+_LIVENESS_VERDICTS = frozenset({"alive", "dormant", "unknown", "retired"})
 
 
 def _load_config() -> Dict[str, Any]:
@@ -478,6 +510,96 @@ def build_slate(rows: List[Dict[str, Any]], agent: str, *, limit: int,
     }
 
 
+def _run_liveness_check(peer: str, timeout: int):
+    """The canonical probe, as precheck 0.5g.7 ran it by hand:
+    `liveness-check.sh --agent <peer> --json` (default threshold). Returns
+    (returncode, stdout, stderr); tests inject a fake in its place."""
+    from _paths import CORE_ROOT, PROJECT_ROOT
+    from _runtime_bash import bash_cmd
+    script = os.path.join(str(CORE_ROOT), "scripts", "liveness-check.sh")
+    proc = subprocess.run(
+        bash_cmd(script, "--agent", peer, "--json"),
+        cwd=str(PROJECT_ROOT), capture_output=True, text=True, timeout=timeout,
+        env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+    )
+    return proc.returncode, proc.stdout, proc.stderr
+
+
+def liveness_verdict(peer: str, timeout: int, runner=None):
+    """(verdict, error). Any failure to READ a verdict is `unknown` with a
+    non-empty error, never `dormant`: the wrapper always exits 0 with a verdict,
+    so a non-zero exit, unparsable output or an unrecognised verdict means the
+    probe itself failed."""
+    runner = runner or _run_liveness_check
+    try:
+        rc, out, err = runner(peer, timeout)
+    except Exception as e:  # noqa: BLE001 - an unread verdict is unknown, never dormant
+        return "unknown", f"{type(e).__name__}: {e}"
+    if rc != 0:
+        return "unknown", f"liveness-check.sh rc={rc}: {(err or '')[-300:].strip()}"
+    try:
+        verdict = (json.loads(out) or {}).get("verdict")
+    except (ValueError, AttributeError):
+        return "unknown", f"liveness-check.sh printed no JSON verdict: {(out or '')[:120]!r}"
+    if verdict not in _LIVENESS_VERDICTS:
+        return "unknown", f"liveness-check.sh printed an unrecognised verdict {verdict!r}"
+    return verdict, ""
+
+
+def build_peer_leg(rows: List[Dict[str, Any]], own: Dict[str, Any], *,
+                   liveness, now: datetime, own_sid: str = "",
+                   holds: Optional[List[Dict[str, Any]]] = None,
+                   hold_ttl_hours: float = _DEFAULT_HOLD_TTL_HOURS,
+                   review_held: Optional[Set[str]] = None) -> Dict[str, Any]:
+    """The 0.5g.7 peer leg over the rows `own` was built from (module docstring).
+
+    `liveness(peer) -> (verdict, error)` is the probe. Each lane's slate comes
+    from build_slate with the budget still left, so own + peers + (unattributed)
+    never exceed `own["limit"]`."""
+    budget = own["limit"]
+    remaining = max(0, budget - len(own["slate"]))
+    by_holder = own["population"].get("by_holder") or {}
+    stale = sorted(
+        ((h, v) for h, v in by_holder.items()
+         if h not in (own["agent"], _UNATTRIBUTED)
+         and v.get("oldest_claim_age_h") is not None
+         and v["oldest_claim_age_h"] > _PEER_MIN_AGE_HOURS),
+        key=lambda t: (-t[1]["oldest_claim_age_h"], t[0]))
+
+    def lane(holder: str, limit: int) -> Dict[str, Any]:
+        s = build_slate(rows, holder, limit=limit, min_age_hours=_PEER_MIN_AGE_HOURS,
+                        now=now, own_sid=own_sid, holds=holds,
+                        hold_ttl_hours=hold_ttl_hours, review_held=review_held)
+        return {"slate": s["slate"], "dropped": s["dropped"],
+                "eligible": s["population"]["mine_eligible"]}
+
+    peers: List[Dict[str, Any]] = []
+    errors: List[str] = []
+    for holder, v in stale:
+        entry: Dict[str, Any] = {"peer": holder, "oldest_claim_age_h": v["oldest_claim_age_h"],
+                                 "noted": v.get("noted", 0)}
+        if remaining <= 0:
+            entry["verdict"] = "not-probed"
+        else:
+            verdict, err = liveness(holder)
+            entry["verdict"] = verdict
+            if err:
+                entry["liveness_error"] = err
+                errors.append(f"{holder}: {err}")
+            if verdict in _PEER_DRAIN_VERDICTS:
+                entry.update(lane(holder, remaining))
+                remaining -= len(entry["slate"])
+        peers.append(entry)
+    unattributed = None
+    if _UNATTRIBUTED in by_holder:
+        unattributed = lane(_UNATTRIBUTED, remaining)
+        remaining -= len(unattributed["slate"])
+    return {"min_age_hours": _PEER_MIN_AGE_HOURS, "budget": budget,
+            "own_rows": len(own["slate"]), "peers": peers,
+            "unattributed": unattributed, "liveness_errors": errors,
+            "budget_left": remaining}
+
+
 def holds_path(agent: str):
     """Per-agent hold ledger: agents/<agent>/session/cnc-drain-holds.jsonl.
 
@@ -667,6 +789,230 @@ def _load_rows(timeout: int) -> List[Dict[str, Any]]:
     return rows
 
 
+# --------------------------------------------------------------------------
+# MEMBERSHIP PROBE (gap-375, ): the deterministic half of the
+# completed-not-closed drain's turnover bookkeeping, so it is no longer
+# re-authored as session scratch every run (encounters: runs 39-46, 90).
+# Report-only: it emits the diff and the departure resolutions; the HOLD and
+# every disposition stay the LLM's judgment via --hold and precheck 0.5g.7.
+# --------------------------------------------------------------------------
+
+# The three shapes the drain's accumulating progress note has written a
+# membership list in (measured on 's note, runs 86/90/97 + bravo
+# 2026-12-12):
+#   1. "UNDRAINABLE_IDS(24) at run 86 (zeta vantage). For run 87: ..."
+#      with the id list on the NEXT line(s).
+#   2. "UNDRAINABLE_IDS(4) at run 97 (foxtrot vantage):  ..."
+#      with the ids on the SAME line after the colon.
+#   3. "... undrainable 4:    . ..."
+#      inline after "undrainable N:".
+_MEMBERSHIP_HEADER_RE = re.compile(r"UNDRAINABLE_IDS\((\d+)\)")
+_MEMBERSHIP_INLINE_RE = re.compile(r"undrainable (\d+):")
+
+
+def _ids_from_text(text: str) -> List[str]:
+    """Every goal id in a text fragment, order preserved, duplicates collapsed.
+    findall + dedup, NOT fullmatch-per-token: GOAL_ID_IN_TEXT is a findall
+    regex for the seq fragment (guard-1161), and real notes glue punctuation to
+    ids (`g-115-3215.` or `g-115-3215,`), which a fullmatch-per-token read
+    would silently drop."""
+    seen: Set[str] = set()
+    out: List[str] = []
+    for gid in _GOAL_ID_RE.findall(text or ""):
+        if gid not in seen:
+            seen.add(gid)
+            out.append(gid)
+    return out
+
+
+def parse_membership_lists(text: str) -> List[Dict[str, Any]]:
+    """EVERY membership list in a progress note, in note order. Pure.
+
+    Each element: {"declared": int, "ids": [str], "marker": str} — `marker`
+    is the header line the list was found under, for the report. A list's ids
+    are the goal-id tokens on the header line (shape 2/3) or on the following
+    lines until a line that carries none (shape 1). Duplicates collapse,
+    order preserved; the DECLARED count is kept as written so the caller can
+    check it against the parsed count.
+    """
+    out: List[Dict[str, Any]] = []
+    lines = text.splitlines()
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        m = _MEMBERSHIP_HEADER_RE.search(line)
+        if m:
+            declared = int(m.group(1))
+            marker = line.strip()
+            ids: List[str] = []
+            # Same line after the marker may already carry the ids (shape 2).
+            ids.extend(_ids_from_text(line[m.end():]))
+            # Shapes where the list sits on following lines (shape 1). A
+            # shape-1 list is written CONTIGUOUSLY: the continuation stops at
+            # the first line carrying no id token, OR any line that itself
+            # starts another membership list (header or inline marker) — so a
+            # later block is never swallowed into this one (the swallowing was
+            # the run-39 mis-cut in disguise).
+            j = i + 1
+            while j < len(lines):
+                nxt = lines[j]
+                if (_MEMBERSHIP_HEADER_RE.search(nxt)
+                        or _MEMBERSHIP_INLINE_RE.search(nxt)):
+                    break
+                found = _ids_from_text(nxt)
+                if not found:
+                    break
+                ids.extend(found)
+                j += 1
+            out.append({"declared": declared, "ids": _ids_from_text(" ".join(ids)),
+                        "marker": marker})
+            i = j
+            continue
+        m2 = _MEMBERSHIP_INLINE_RE.search(line)
+        if m2:
+            declared = int(m2.group(1))
+            marker = line.strip()[:160]
+            out.append({"declared": declared,
+                        "ids": _ids_from_text(line[m2.end():]),
+                        "marker": marker})
+        i += 1
+    return out
+
+
+def last_membership(text: str) -> Dict[str, Any]:
+    """The LAST membership list in the note, with a declared-vs-parsed check.
+
+    The run-39 slip (gap-375): a probe that took the FIRST match of a label in
+    a note holding several lists read run 35's 114-id baseline and reported 8
+    departures / 30 arrivals instead of 14 / 8 — caught only because the
+    declared count line said 114, not 142. This is the single parser that
+    removes that slip: it takes the LAST list, and REFUSES when the list's own
+    declared count disagrees with the ids parsed under it, because a list whose
+    declared count does not match its body is a truncated or mis-cut read and
+    must never feed a diff.
+    """
+    lists = parse_membership_lists(text)
+    if not lists:
+        raise SystemExit("REFUSING: no membership list found in the note "
+                         "(no UNDRAINABLE_IDS(N) or 'undrainable N:' line) — "
+                         "the drain note's format changed? Re-read the note "
+                         "before trusting any diff.")
+    last = lists[-1]
+    if last["declared"] != len(last["ids"]):
+        raise SystemExit(f"REFUSING: the LAST membership list declares "
+                         f"{last['declared']} ids but {len(last['ids'])} parsed "
+                         f"under it ({last['marker'][:120]}). A declared-vs-parsed "
+                         f"mismatch is the run-39 slip class (gap-375): the list "
+                         f"is truncated or mis-cut, so the diff would be wrong. "
+                         f"Re-read the note.")
+    return last
+
+
+def live_undrainable_ids(rows: List[Dict[str, Any]]) -> List[str]:
+    """The LIVE fleet undrainable id set, through the SAME predicate
+    build_slate uses (holder_of == "(unattributed)" on a drain candidate) —
+    one source of truth, no re-derivation."""
+    out: List[str] = []
+    for g in rows:
+        if not is_drain_candidate(g):
+            continue
+        if holder_of(g) == _UNATTRIBUTED:
+            gid = str(g.get("id") or g.get("goal_id") or "")
+            if gid:
+                out.append(gid)
+    return sorted(out)
+
+
+def resolve_departures(departure_ids: List[str],
+                       resolver=None) -> Dict[str, Dict[str, Any]]:
+    """One entry per departure: disposition/status from goal-resolve.py's
+    reader (live | archived | evicted | unknown), plus `twin` — the live record
+    to read for a REHOMED row (a superseded pointer's target) — or "" when the
+    departure is not rehomed. `resolver` is injectable for tests; the default
+    loads goal-resolve.py by path (the close-review-queue.py pattern), which
+    needs no WORLD_PATH env (the run-45 slip: a probe shelling out to
+    goal-resolve.py without _paths.sh read rc 1 for every id)."""
+    if resolver is None:
+        spec = importlib.util.spec_from_file_location(
+            "goal_resolve", os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                         "goal-resolve.py"))
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules["goal_resolve"] = mod
+        spec.loader.exec_module(mod)  # type: ignore[union-attr]
+        resolver = mod.resolve
+    out: Dict[str, Dict[str, Any]] = {}
+    for gid in departure_ids:
+        try:
+            rec = resolver(gid) or {}
+        except Exception as exc:  # noqa: BLE001 - one bad lookup must not kill the probe
+            out[gid] = {"disposition": "lookup-failed", "status": None,
+                        "twin": "", "error": f"{type(exc).__name__}: {exc}"}
+            continue
+        twin = ""
+        sup = rec.get("superseded_by")
+        if sup and rec.get("disposition") in ("evicted", "archived", "live"):
+            twin = str(sup)
+        out[gid] = {"disposition": rec.get("disposition") or "unknown",
+                    "status": rec.get("status"),
+                    "twin": twin}
+    return out
+
+
+def run_probe(args) -> int:
+    """--probe: the membership diff + departure resolutions (gap-375).
+    Report-only; exits non-zero on a refusal (unreadable note, no list, or a
+    declared-vs-parsed mismatch) so a wrong diff can never be read as clean."""
+    note_goal = args.probe_goal or "g-115-6337"
+    g = _load_one(note_goal, args.timeout)
+    if g is None:
+        print(f"[cnc-probe] REFUSING: {note_goal} not found (the drain goal's id?)",
+              file=sys.stderr)
+        return 3
+    note = g.get("progress_note") or ""
+    if not note.strip():
+        print(f"[cnc-probe] REFUSING: {note_goal} carries no progress_note — the "
+              f"membership lists live there.", file=sys.stderr)
+        return 3
+    last = last_membership(note)
+    rows = _load_rows(args.timeout)
+    live = live_undrainable_ids(rows)
+    base = last["ids"]
+    base_set, live_set = set(base), set(live)
+    departures = [gid for gid in base if gid not in live_set]
+    arrivals = [gid for gid in live if gid not in base_set]
+    resolutions = resolve_departures(departures) if departures else {}
+    result = {
+        "probe_goal": note_goal,
+        "baseline": {"declared": last["declared"], "ids": base,
+                     "marker": last["marker"]},
+        "live_undrainable": live,
+        "departures": departures,
+        "arrivals": arrivals,
+        "resolutions": resolutions,
+        "rehomed_twins": {gid: r["twin"] for gid, r in resolutions.items()
+                          if r.get("twin")},
+    }
+    if args.json:
+        json.dump(result, sys.stdout, indent=2, ensure_ascii=False)
+        print()
+        return 0
+    print(f"[cnc-probe] baseline: {last['declared']} ids from the LAST membership "
+          f"list of {note_goal}.progress_note ({last['marker'][:100]})")
+    print(f"[cnc-probe] live undrainable: {len(live)} | departures {len(departures)}"
+          f" | arrivals {len(arrivals)}")
+    for gid in departures:
+        r = resolutions.get(gid) or {}
+        twin = f" -> REHOMED twin {r['twin']} (read the live record there, not here)" \
+            if r.get("twin") else ""
+        print(f"  departure {gid}: {r.get('disposition')}/"
+              f"{r.get('status')}{twin}")
+    if arrivals:
+        print("  arrivals (live, not in the baseline): " + ", ".join(arrivals))
+    print("[cnc-probe] REPORT-ONLY: the twin-aware hold and every disposition "
+          "remain the LLM's decision (precheck 0.5g.7; --hold <id> --reason ...).")
+    return 0
+
+
 def _render(result: Dict[str, Any]) -> None:
     pop = result["population"]
     print(f"[cnc-slate] agent={result['agent']} population: fleet_noted="
@@ -709,8 +1055,8 @@ def _render(result: Dict[str, Any]) -> None:
                  + (f"[{v['unclaimed']} unclaimed]" if v.get("unclaimed") else "")
                  + f"(oldest {v['oldest_claim_age_h']}h)" for h, v in sorted(others.items())]
         print("[cnc-slate] other holders' noted-open goals: " + ", ".join(parts)
-              + " — a DORMANT/RETIRED holder (liveness-check.sh --agent <peer>) has no drainer of its"
-              " own: run this slate with --agent <peer> for it (precheck 0.5g.7 peer leg)."
+              + " — a DORMANT holder has no drainer of its own: `--peers` gates each one"
+              " through liveness-check.sh and drains it (precheck 0.5g.7 peer leg)."
               " Unclaimed rows are keyed by executed_by; '(unattributed)' has no drainer at all.")
     if not result["slate"]:
         if pop["mine_noted"]:
@@ -736,15 +1082,7 @@ def _render(result: Dict[str, Any]) -> None:
         else:
             print("[cnc-slate] no completed-not-closed goals held by this agent.")
         return
-    for i, r in enumerate(result["slate"], 1):
-        age = f"{r['claim_age_h']}h" if r["claim_age_h"] is not None else "age?"
-        xr = f" cross-record:{','.join(r['cross_record_ids'])}" if r["cross_record_ids"] else ""
-        hc = r.get("hold_count") or 0
-        hold = (f" HELD-BEFORE x{hc} (last: {r.get('last_hold_reason')})"
-                if hc else "")
-        via = (f" {r.get('status') or '?'}/via-{r.get('holder_via') or '?'}")
-        print(f"  {i}. {r['goal_id']} [{r['asp_id']}/{r['source']}]{via} sid={r['claimed_by_sid'] or '-'} "
-              f"age={age}{xr}{hold}\n     title: {r['title']}\n     note_head: {r['note_head']}")
+    _render_rows(result["slate"])
     print("[cnc-slate] DISPOSE EACH (LLM judgment, never a predicate). READ with "
           "`completed-not-closed-slate.sh --show <goal-id>` (paged; never --full). CLOSE via "
           "`iteration-close.sh --phase verify --drain ... --key-finding` (every close gate runs; "
@@ -753,6 +1091,58 @@ def _render(result: Dict[str, Any]) -> None:
           f"{result.get('hold_ttl_hours', _DEFAULT_HOLD_TTL_HOURS):g}h, then resurfaces with its "
           "count — a 3rd hold means file an Investigate). Report consumed == closed + released + "
           "held + refused.")
+
+
+def _render_rows(slate: List[Dict[str, Any]]) -> None:
+    for i, r in enumerate(slate, 1):
+        age = f"{r['claim_age_h']}h" if r["claim_age_h"] is not None else "age?"
+        xr = f" cross-record:{','.join(r['cross_record_ids'])}" if r["cross_record_ids"] else ""
+        hc = r.get("hold_count") or 0
+        hold = (f" HELD-BEFORE x{hc} (last: {r.get('last_hold_reason')})"
+                if hc else "")
+        via = (f" {r.get('status') or '?'}/via-{r.get('holder_via') or '?'}")
+        print(f"  {i}. {r['goal_id']} [{r['asp_id']}/{r['source']}]{via} sid={r['claimed_by_sid'] or '-'} "
+              f"age={age}{xr}{hold}\n     title: {r['title']}\n     note_head: {r['note_head']}")
+
+
+_PEER_LEFT_WHY = {
+    "alive": "an alive peer drains its own",
+    "unknown": "the signals disagree, which is not evidence the peer is gone",
+    "not-probed": "the per-iteration bound is spent, so no liveness call was made",
+}
+
+
+def _render_peer_leg(leg: Dict[str, Any]) -> None:
+    print(f"[cnc-slate] PEER LEG (holders whose oldest noted row is past "
+          f"{leg['min_age_hours']:g}h; one per_iteration bound of {leg['budget']}: "
+          f"own {leg['own_rows']}, left after every lane {leg['budget_left']})")
+    frag = []
+    for p in leg["peers"]:
+        head = f"[cnc-slate] PEER {p['peer']} ({p['verdict']}, oldest {p['oldest_claim_age_h']}h)"
+        if "slate" in p:
+            print(f"{head}: slate={len(p['slate'])} dropped={p['dropped']}. Cross-agent "
+                  f"drain: say \"cross-agent drain of {p['verdict']} {p['peer']}\" in each "
+                  "key_finding / defer_reason.")
+            _render_rows(p["slate"])
+            frag.append(f"{p['peer']}:{p['verdict']}:<consumed of {len(p['slate'])}>")
+            continue
+        why = (f"LIVENESS UNREADABLE ({p['liveness_error']})" if p.get("liveness_error")
+               else _PEER_LEFT_WHY.get(p["verdict"], "not dormant"))
+        print(f"{head}: left, {why}.")
+        frag.append(f"{p['peer']}:{p['verdict']}:0")
+    u = leg.get("unattributed")
+    if u is not None:
+        print(f"[cnc-slate] {_UNATTRIBUTED} (no holder, so no liveness to read; yours "
+              f"to drain): slate={len(u['slate'])} dropped={u['dropped']}")
+        _render_rows(u["slate"])
+        frag.append(f"{_UNATTRIBUTED}:-:<consumed of {len(u['slate'])}>")
+    if any("slate" in p and p["slate"] for p in leg["peers"]) or (u and u["slate"]):
+        print("[cnc-slate] Dispose peer rows by the SAME per-row protocol. `--hold` writes "
+              "YOUR OWN ledger: never pass --agent to --hold.")
+    print("[cnc-slate] peers=" + (" ".join(frag) if frag else "none"))
+    if leg["liveness_errors"]:
+        print("[cnc-slate] PEER LEG INCOMPLETE (exit 3): liveness could not be read for "
+              + "; ".join(leg["liveness_errors"]) + " — those peers were left, not drained.")
 
 
 def main() -> int:
@@ -770,6 +1160,11 @@ def main() -> int:
                              f"{_DEFAULT_MIN_CLAIM_AGE_HOURS:g}).")
     parser.add_argument("--timeout", type=int, default=120)
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--peers", action="store_true",
+                        help="Also run the 0.5g.7 peer leg from the same rows: liveness-gate "
+                             "each other holder past 48h, drain only a dormant one, then "
+                             "(unattributed), all inside the one per_iteration bound. "
+                             "Exit 3 when a peer's liveness cannot be read.")
     parser.add_argument("--show", metavar="GOAL_ID", default=None,
                         help="Compact paged view of ONE record (the reducer's reader; "
                              "never dumps the raw record).")
@@ -782,7 +1177,20 @@ def main() -> int:
                              "(held back for hold_ttl_hours, then resurfaces with its count).")
     parser.add_argument("--reason", default="",
                         help="--hold: the one-line reason (required).")
+    parser.add_argument("--probe", action="store_true",
+                        help="Membership probe (gap-375): diff the LAST membership "
+                             "list in the drain goal's progress_note against the live "
+                             "fleet undrainable set and resolve each departure. "
+                             "Report-only; dispositions stay the LLM's judgment.")
+    parser.add_argument("--probe-goal", metavar="GOAL_ID", default=None,
+                        help="--probe: the drain goal whose progress_note carries the "
+                             "accumulating membership lists (default g-115-6337).")
     args = parser.parse_args()
+
+    if args.probe:
+        # The probe needs no acting-agent identity: it reads one goal's note and
+        # the store, and writes nothing.
+        return run_probe(args)
 
     if not args.agent:
         print("[cnc-slate] no agent (pass --agent or set MIND_AGENT)", file=sys.stderr)
@@ -887,12 +1295,22 @@ def main() -> int:
                          review_held=review_held)
     if review_error:
         result["review_hold_error"] = review_error
+    leg = None
+    if args.peers:
+        leg = build_peer_leg(rows, result,
+                             liveness=lambda peer: liveness_verdict(peer, args.timeout),
+                             now=datetime.now(), own_sid=os.environ.get("MIND_SID", ""),
+                             holds=load_holds(hpath), hold_ttl_hours=cfg["hold_ttl_hours"],
+                             review_held=review_held)
+        result["peer_leg"] = leg
     if args.json:
         json.dump(result, sys.stdout, indent=2, ensure_ascii=False)
         print()
     else:
         _render(result)
-    return 0
+        if leg is not None:
+            _render_peer_leg(leg)
+    return 3 if leg is not None and leg["liveness_errors"] else 0
 
 
 if __name__ == "__main__":

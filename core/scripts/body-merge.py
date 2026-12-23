@@ -384,18 +384,24 @@ def merge_wm(reducer: dict, body: dict, baseline: dict | None = None,
         val = m_slots.get(sk)
         if not isinstance(val, list):
             continue
-        # ARCHIVE BEFORE DELETE on this path (). The test that pins the
-        # enforcement above states the harm it fixed as unbounded growth, "NOT
-        # data loss ... precisely because nothing evicted". That stopped being
-        # true the moment it evicted: enforce_slot_limit's `may_evict` seam --
-        # the SSOT's own opt-in hook, which the append path passes -- was left
-        # unpassed here, so a capture victim was popped with no copy anywhere,
-        # on the one path that concentrates EVERY Body's captures onto the
-        # reducer. False KEEPS the victim (enforce_slot_limit breaks), leaving
-        # the lane over cap: recoverable, and visible in the next prune report.
-        # Destroying it is neither.
+        # ARCHIVE BEFORE DELETE on this path (, extended to
+        # knowledge_debt by ). The test that pins the enforcement
+        # above states the harm it fixed as unbounded growth, "NOT data loss
+        # ... precisely because nothing evicted". That stopped being true the
+        # moment it evicted: enforce_slot_limit's `may_evict` seam -- the SSOT's
+        # own opt-in hook, which the append path passes -- was left unpassed
+        # here, so a victim was popped with no copy anywhere, on the one path
+        # that concentrates EVERY Body's captures onto the reducer. False KEEPS
+        # the victim (enforce_slot_limit breaks), leaving the lane over cap:
+        # recoverable, and visible in the next prune report. Destroying it is
+        # neither. The emitter is the generic archive_evicted_capture_local
+        # WAL (row schema is slot-generic: slot, eviction_reason, summary,
+        # entry), so knowledge_debt victims archive to the same sink without
+        # schema change; the scope pin that once excluded them is relaxed by
+        #  because an over-cap debt row carries unresolved work.
         _hook = None
-        if archive_victim is not None and sk in wm.CAPTURE_SLOTS:
+        if archive_victim is not None and (sk in wm.CAPTURE_SLOTS
+                                           or sk == "knowledge_debt"):
             def _hook(victim, _sk=sk):
                 return bool(archive_victim(_sk, victim))
         n = wm.enforce_slot_limit(val, lim, may_evict=_hook)

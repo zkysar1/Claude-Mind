@@ -271,6 +271,107 @@ def test_tests_dir_is_excluded_from_the_scan(tmp_path):
 
 
 # --------------------------------------------------------------------------
+# The second shape: the layout join ()
+# --------------------------------------------------------------------------
+
+# Lane L of the housekeeping tick, reduced: the root is bound to a name BEFORE the for
+# loop that iterates it. Lines 7 and 8 are the two joins.
+LANE_L_SHAPE = (
+    "from pathlib import Path\n"
+    "from _paths import SESSION_DIRNAME, agents_root\n"
+    "def walk(agents_root_fn=None):\n"
+    "    ar = agents_root_fn if agents_root_fn is not None else agents_root\n"
+    "    for adir in sorted(Path(ar()).iterdir()):\n"
+    "        roots = []\n"
+    "        roots.append(adir / 'sessions')\n"
+    "        roots.append(adir / SESSION_DIRNAME / 'scratch')\n"
+    "    return roots\n"
+)
+
+
+def _joins(res, rel):
+    return sorted((j["line"], j["spelled"], j["expr"])
+                  for j in res["joins"] if j["file"] == rel)
+
+
+def test_a_join_on_a_loop_variable_bound_through_a_name_is_a_site(tmp_path):
+    """The loop variable is resolved AFTER the scope walk, not during it.
+
+    The walk is LIFO, so the for loop is reached before the assignment that binds the
+    root it iterates. A resolution made inside the walk sees an empty binding set and
+    never lists either join: the shape lane L has, which is why it went unseen.
+    """
+    root = _mkroot(tmp_path, {"core/scripts/walker.py": LANE_L_SHAPE})
+    res = audit_mod.audit(root)
+    assert _joins(res, "core/scripts/walker.py") == [
+        (7, "literal", "adir / 'sessions'"),
+        (8, "constant", "adir / SESSION_DIRNAME"),
+    ]
+    # a join is a listing: never drift, and not a glob site
+    assert res["drift"] == []
+    assert res["glob_sites_total"] == 0
+
+
+def test_layout_join_over_match_controls(tmp_path):
+    """Every join here is a near miss that must NOT list: a file name, a name that only
+    starts like a layout dir, a loop that is not over an agents root, and a name the
+    agent-dir helper already routes."""
+    root = _mkroot(tmp_path, {
+        "core/scripts/near_misses.py": (
+            "from pathlib import Path\n"
+            "from _paths import agent_dir, agents_root\n"
+            "def f(names, name):\n"
+            "    out = []\n"
+            "    for adir in sorted(Path(agents_root()).iterdir()):\n"
+            "        out.append(adir / 'self.md')\n"
+            "        out.append(adir / 'sessions-archive')\n"
+            "    for d in names:\n"
+            "        out.append(d / 'sessions')\n"
+            "    one = agent_dir(name)\n"
+            "    out.append(one / 'temp')\n"
+            "    return out\n"
+        ),
+    })
+    res = audit_mod.audit(root)
+    assert res["joins"] == [], res["joins"]
+    assert res["code_files"] == []
+
+
+def test_comprehension_over_an_agents_root_is_a_site(tmp_path):
+    root = _mkroot(tmp_path, {
+        "core/scripts/comp.py": (
+            "from _paths import agents_root\n"
+            "def f():\n"
+            "    return [a / 'session' for a in agents_root().iterdir()]\n"
+        ),
+    })
+    res = audit_mod.audit(root)
+    assert _joins(res, "core/scripts/comp.py") == [(3, "literal", "a / 'session'")]
+
+
+def test_an_undocumented_join_file_is_flagged_and_write_records_the_line(tmp_path):
+    """A file whose only layout use is a join still has to reach the convention."""
+    root = _mkroot(tmp_path, {"core/scripts/walker.py": LANE_L_SHAPE})
+    res = audit_mod.audit(root)
+    assert res["undocumented"] == ["core/scripts/walker.py"]
+    assert audit_mod.render(res) == 1
+
+    audit_mod.write_generated_block(root, res)
+    text = (root / audit_mod.CONVENTION).read_text(encoding="utf-8")
+    assert "- `core/scripts/walker.py:7` — `adir / 'sessions'`" in text
+    assert "- `core/scripts/walker.py:8` — `adir / SESSION_DIRNAME`" in text
+    assert audit_mod.audit(root)["undocumented"] == []
+
+
+def test_render_counts_joins_by_spelling(tmp_path, capsys):
+    root = _mkroot(tmp_path, {"core/scripts/walker.py": LANE_L_SHAPE})
+    audit_mod.render(audit_mod.audit(root))
+    out = capsys.readouterr().out
+    assert ("2 layout join(s) on a per-agent loop variable "
+            "(1 spelled as a literal, 1 through a layout constant)") in out
+
+
+# --------------------------------------------------------------------------
 # Against the live repo
 # --------------------------------------------------------------------------
 
@@ -349,3 +450,22 @@ def test_live_repo_finds_the_documented_reference_consumers():
     assert len(res["routed"]) > 20, f"only {len(res['routed'])} sites — scan is blind?"
     assert "core/scripts/_frontier.py" in res["code_files"]
     assert "core/scripts/skill-discovery.py" in res["code_files"]
+
+
+def test_live_repo_layout_joins_are_seen_and_follow_the_layout_constants():
+    """Positive control, then the durable pin for .
+
+    The scan must find joins at all, in both spellings: an empty set would pass every
+    assertion below. Lane L and the scratch sweep read the sessions and session names
+    from the layout constants, so a hand-spelled literal in either file turns this red.
+    """
+    res = audit_mod.audit(audit_mod.PROJECT_ROOT)
+    assert {j["spelled"] for j in res["joins"]} == {"literal", "constant"}
+    for rel in ("core/scripts/housekeeping-tick.py",
+                "core/scripts/session-scratch-sweep.py"):
+        joins = [j for j in res["joins"] if j["file"] == rel]
+        constants = {j["expr"] for j in joins if j["spelled"] == "constant"}
+        assert {"adir / SESSIONS_DIRNAME", "adir / SESSION_DIRNAME"} <= constants, (rel, joins)
+        spelled = [j for j in joins if j["spelled"] == "literal"
+                   and j["expr"].endswith(("'sessions'", "'session'"))]
+        assert spelled == [], f"{rel} spells a layout name as a literal: {spelled}"

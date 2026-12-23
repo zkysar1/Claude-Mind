@@ -16,6 +16,8 @@ comparison target is the conftest's own snapshot, not a value this file made up
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
 
 import pytest
 
@@ -57,3 +59,21 @@ def test_a_prior_tests_leak_does_not_reach_the_next_test() -> None:
     assert after == _BEFORE, (
         "conftest _restore_env_per_test did not put the daemon-routing names "
         f"back after a prior test leaked them: before={_BEFORE!r} now={after!r}")
+
+
+def test_no_port_file_is_inherited_from_the_launching_shell() -> None:
+    value = os.environ.get("RT_PORT_FILE")      # bound first: a failure must not print the env (guard-7475)
+    assert value is None
+
+
+def test_a_suite_launched_with_a_port_file_exported_drops_it(tmp_path) -> None:
+    """The test above, in a child run whose shell exports the name (guard-2334: a restore
+    fixture hands an inherited value back, so the conftest must drop it first)."""
+    port_file = tmp_path / "daemon.port"
+    port_file.write_text("1", encoding="utf-8")
+    run = subprocess.run(
+        [sys.executable, "-m", "pytest", "-p", "no:cacheprovider",
+         f"{__file__}::test_no_port_file_is_inherited_from_the_launching_shell"],
+        env={**os.environ, "RT_PORT_FILE": str(port_file)},
+        capture_output=True, text=True, timeout=300)
+    assert run.returncode == 0, run.stdout[-1500:]      # 5 when nothing was selected

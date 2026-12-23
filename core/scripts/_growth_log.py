@@ -34,7 +34,7 @@ WHY THIS MODULE EXISTS — the measured finding, so nobody re-derives it:
 WHY THE DETECTION IS RECOGNITION, NOT INFERENCE. There is no `--decompose`
 primitive to hook. But `/tree decompose` writes through ONE `--batch` call
 whose ops are, by construction, `set <K> node_type interior` + N `add-child`
-on that same `<K>` (tree/SKILL.md steps 5-8). A batch that flips a node to
+on that same `<K>` (tree-modes/decompose.md steps 5-8). A batch that flips a node to
 interior while giving it children IS a decompose — that is the operation's own
 signature, not a heuristic about it. Step 9 of that same prose block said
 "Append to tree_growth_log: {op: DECOMPOSE, node, children, date, reason}";
@@ -68,6 +68,7 @@ __all__ = [
     "decompose_rows",
     "reparent_row",
     "prune_rows",
+    "distill_rows",
     "append_rows",
     "record_batch",
     "record_reparent",
@@ -126,6 +127,36 @@ def reparent_row(node, new_parent, today):
     }]
 
 
+def rename_rows(old_key, new_key, today):
+    """Rows for a single RENAME: a PRUNE for the old key, a RENAME for the new one.
+
+    The PRUNE row is what keeps a stale copy of the old key from coming back.
+    coordination_merge.merge_tree drops a key that ONE side holds when the other
+    side's log carries a PRUNE row for it that the holder lacks (_unseen_prunes,
+    guard-1072); a RENAME row alone would leave the old key a node again on every
+    box that merges a copy made before the rename. The RENAME row is how a reader
+    of the log finds the old name from the new one.
+    """
+    if not old_key or not new_key:
+        return []
+    return [
+        {
+            "op": "PRUNE",
+            "node": old_key,
+            "children": [],
+            "date": today,
+            "reason": "rename -> %s" % new_key,
+        },
+        {
+            "op": "RENAME",
+            "node": new_key,
+            "children": [],
+            "date": today,
+            "reason": "rename %s -> %s" % (old_key, new_key),
+        },
+    ]
+
+
 def prune_rows(mutation_ops, today):
     """Rows for every PRUNE (remove-child) in a batch's mutation ops.
 
@@ -151,6 +182,30 @@ def prune_rows(mutation_ops, today):
     return rows
 
 
+def distill_rows(mutation_ops, today):
+    """Rows for every DISTILL in a batch: `set <K> growth_state distilled`.
+
+    `/tree distill` ends in one batch (tree-distill-apply.py) that sets the node's
+    growth_state to distilled and propagates; that set IS the operation's
+    signature, the same recognition rule as DECOMPOSE above. Before this, the
+    DISTILL row was the honour-system "Append to tree_growth_log" step and no
+    writer emitted it. The archive path and line counts live in the archive
+    file's own front matter, so the row stays the uniform shape.
+    """
+    return [
+        {
+            "op": "DISTILL",
+            "node": o.get("key"),
+            "children": [],
+            "date": today,
+            "reason": "batch distill: growth_state -> distilled",
+        }
+        for o in mutation_ops
+        if o.get("op") == "set" and o.get("field") == "growth_state"
+        and o.get("value") == "distilled" and o.get("key")
+    ]
+
+
 def append_rows(tree, rows):
     """Append rows to `tree['tree_growth_log']` in place. Returns count."""
     if not rows:
@@ -167,15 +222,15 @@ def _warn(exc, what):
 
 
 def record_batch(tree, mutation_ops, today):
-    """Fail-open entry point for the batch path (DECOMPOSE + PRUNE).
+    """Fail-open entry point for the batch path (DECOMPOSE + PRUNE + DISTILL).
 
     Call INSIDE the write lock, BEFORE the tree is serialized — it mutates
     `tree`. Both `cmd_batch` (CLI) and the daemon's batch branch call exactly
     this, so the two paths cannot diverge.
     """
     try:
-        rows = decompose_rows(mutation_ops, today) + prune_rows(
-            mutation_ops, today)
+        rows = (decompose_rows(mutation_ops, today) + prune_rows(mutation_ops, today)
+                + distill_rows(mutation_ops, today))
         return append_rows(tree, rows)
     except Exception as e:  # noqa: BLE001 — fail-open by contract
         _warn(e, "batch")
@@ -188,4 +243,13 @@ def record_reparent(tree, node, new_parent, today):
         return append_rows(tree, reparent_row(node, new_parent, today))
     except Exception as e:  # noqa: BLE001 — fail-open by contract
         _warn(e, "reparent")
+        return 0
+
+
+def record_rename(tree, old_key, new_key, today):
+    """Fail-open entry point for the rename path (daemon-only op). Mutates `tree`."""
+    try:
+        return append_rows(tree, rename_rows(old_key, new_key, today))
+    except Exception as e:  # noqa: BLE001 - fail-open by contract
+        _warn(e, "rename")
         return 0

@@ -5,7 +5,8 @@
 #                   [--sample N | --limit N]
 #   groom-ledger.sh --coverage [--since <iso>] [--source world|agent]
 #
-# The ledger itself (world/candidate-grooming-ledger.jsonl) is written by the
+# The ledger itself (world/telemetry/candidate-grooming-ledger-<date>.jsonl day
+# segments, after the older single world file) is written by the
 # update-goal path for every committed candidate transition and by groom.py for
 # keep. --sample N draws a DETERMINISTIC sample (lowest sha1 of each row), so
 # sprint-planning oversight can sample >=5 verdicts per cycle reproducibly (I4).

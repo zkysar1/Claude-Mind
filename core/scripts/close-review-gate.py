@@ -275,7 +275,8 @@ def verdict_path(goal_id: str) -> Path | None:
 
 
 def independence_defect(verdict: dict | None, closer: str,
-                        excluded=()) -> str | None:
+                        excluded=(), require_writer: bool = False,
+                        legs=()) -> str | None:
     """Why this APPROVE verdict is not an INDEPENDENT review, or None if it is.
 
     The module docstring has carried "the author must not approve their own
@@ -285,7 +286,11 @@ def independence_defect(verdict: dict | None, closer: str,
     what makes reviewer identity comparable to closer identity, so the principle
     becomes checkable. Three defects, each meaning "nobody independent signed
     this":
-      self-review   — reviewer IS the closing agent.
+      self-review   — reviewer IS the closing agent, or IS any non-empty leg of
+                      the goal (completed_by, executed_by, claimed_by) when the
+                      caller passes legs: a reviewer who executed the work is not
+                      independent of it even when another mind closed it (g-306-749).
+                      Blank/None legs are not legs and never match.
       unattributed  — no reviewer named. An approval nobody is accountable for
                       cannot be shown to be independent, and this gate's own
                       fail-direction rule says absence of review is a refusal,
@@ -296,15 +301,61 @@ def independence_defect(verdict: dict | None, closer: str,
                       and the verdict producer pass the goal's set (g-378-18974).
     Compared case-insensitively on the trimmed name: `reviewer` is written by
     the producer and `closer` comes from argv/env — two different hands, and a
-    casing difference is not independence."""
+    casing difference is not independence.
+
+    `reviewer` is a name the writer TYPES, so on its own it proves nothing about
+    who wrote the verdict: the excluded closer could run the producer with an
+    eligible reader's name (research finding, 2026-12-17). With require_writer,
+    the verdict must also carry `written_by`, the agent the producer read from
+    the WRITING session's binding (`bound_agent`), and that agent must be
+    neither the closer nor excluded. Three more defects, asked after the
+    reviewer's:
+      unstamped           — no `written_by`: written before the stamp existed,
+                            or outside a bound session, so who wrote it is unknown.
+      written-by-closer   — the closing agent's own session wrote it.
+      written-by-excluded — a session of an agent the goal excludes wrote it.
+    Check C and the producer ask it on a goal that excludes readers. Check A
+    does not, because its fresh-context subagent reviewer runs inside the
+    closer's session (fresh-eyes-close)."""
     r = str((verdict or {}).get("reviewer") or "").strip()
+    c = str(closer or "").strip().lower()
+    ex = {str(e).strip().lower() for e in (excluded or ())}
     if not r:
         return "unattributed"
-    if r.lower() == str(closer or "").strip().lower():
+    if r.lower() == c:
         return "self-review"
-    if r.lower() in {str(e).strip().lower() for e in (excluded or ())}:
+    for leg in legs or ():
+        l = str(leg or "").strip().lower()
+        if l and l == r.lower():
+            return "self-review"
+    if r.lower() in ex:
         return "excluded-reviewer"
+    if require_writer:
+        w = str((verdict or {}).get("written_by") or "").strip().lower()
+        if not w:
+            return "unstamped"
+        if w == c:
+            return "written-by-closer"
+        if w in ex:
+            return "written-by-excluded"
     return None
+
+
+def bound_agent() -> str:
+    """The agent this session is bound to, read from its session binding
+    (agents/<name>/sessions/<MIND_SID>/binding.yaml), or "" when it cannot be
+    resolved. Unlike `--agent` or MIND_AGENT, a per-command argument cannot
+    change it, so check C reads the closer from here and the producer stamps the
+    verdict's writer from here. Any fault resolves to "": the caller then treats
+    the identity as unknown, never as eligible."""
+    try:
+        sid = str(os.environ.get("MIND_SID") or "").strip()
+        if not sid:
+            return ""
+        from _session_binding import resolve_agent_name
+        return str(resolve_agent_name(sid, Path(PROJECT_ROOT)) or "").strip()
+    except Exception:
+        return ""
 
 
 def read_verdict(path: Path | None) -> dict | None:
@@ -330,6 +381,11 @@ def read_verdict(path: Path | None) -> dict | None:
         data = json.loads(path.read_text(encoding="utf-8"))
     except Exception:
         return None
+    return newest_verdict(data)
+
+
+def newest_verdict(data):
+    """The current verdict of a parsed ledger, by the LAST-ENTRY-WINS rule `read_verdict` documents."""
     if isinstance(data, list):
         # An empty trail is "no verdict", not a malformed one.
         return data[-1] if data else None
@@ -489,14 +545,26 @@ def check_independent_read(goal: dict, goal_id: str, agent: str, source: str = "
     reachable remedy (guard-1532, guard-4349)."""
     try:
         ir = _independent_read()
-        closer = str(agent or "").strip().lower()
+        # Only the session binding can make the closer an eligible reader. A typed --agent
+        # or MIND_AGENT is kept where no binding resolves, so a verdict must still differ
+        # from that name, but it never passes the close as eligible: with no session ID the
+        # closer is unknown and treated as excluded (review of PR 173, 2026-12-18).
+        bound = bound_agent()
+        closer = (bound or str(agent or "")).strip().lower()
+        closer_from = "session-binding" if bound else ("argument" if closer else "none")
         excluded = ir.excluded_readers(goal)
         path = verdict_path(goal_id)
         # The newest verdict wins, as in check A: REJECT, rework, then APPROVE must close.
         verdict = read_verdict(path)
         has_verdict = isinstance(verdict, dict)
+        # The reviewer of a releasing verdict must be independent of EVERY leg of
+        # the record, not only the closer hand-off (). Blank legs are
+        # skipped inside independence_defect.
+        legs = tuple(filter(None, (goal.get(k) for k in ("completed_by", "executed_by",
+                                                         "claimed_by"))))
         released = (has_verdict and releases_close(verdict.get("verdict"))
-                    and independence_defect(verdict, closer, excluded) is None)
+                    and independence_defect(verdict, closer, excluded,
+                                            require_writer=True, legs=legs) is None)
 
         if not excluded:
             phrase = None if released else ir.outcome_names_independent_read(goal)
@@ -514,17 +582,20 @@ def check_independent_read(goal: dict, goal_id: str, agent: str, source: str = "
             _emit("pass", goal_id, "independent-read-outcome-text", advisory=True, phrase=phrase)
             return 0
 
-        if closer not in excluded:
+        if bound and closer not in excluded:
             _emit("pass", goal_id, "independent-read-closer-eligible",
-                  excluded=sorted(excluded))
+                  excluded=sorted(excluded), closer=closer, closer_from=closer_from)
             return 0
 
         if released:
             _emit("pass", goal_id, "independent-read-verdict",
-                  reviewer=verdict.get("reviewer"), excluded=sorted(excluded))
+                  reviewer=verdict.get("reviewer"), written_by=verdict.get("written_by"),
+                  excluded=sorted(excluded), closer=closer, closer_from=closer_from)
             return 0
 
-        others = other_minds(closer, roster_json)
+        # Only a bound closer leaves the roster: a typed name dropping a mind here could
+        # empty a two-mind roster and pass as no-eligible-reader (2nd review of PR 173).
+        others = other_minds(closer if bound else "", roster_json)
         if others is None:
             _emit("error", goal_id, "independent-read-roster-unreadable",
                   reason="team-state roster unreadable, so whether an eligible reader exists "
@@ -539,28 +610,41 @@ def check_independent_read(goal: dict, goal_id: str, agent: str, source: str = "
                   excluded=sorted(excluded), roster=others)
             return 0
 
-        defect = (independence_defect(verdict, closer, excluded)
+        defect = (independence_defect(verdict, closer, excluded, require_writer=True,
+                                      legs=legs)
                   if has_verdict and releases_close(verdict.get("verdict")) else None)
+        who = (f"{closer!r} is closing it" if bound else
+               f"the closer is not bound to a session (no MIND_SID binding; {closer!r} was "
+               f"typed by --agent or MIND_AGENT and is not trusted), so it is treated as "
+               f"excluded" if closer else
+               "the closer is unknown (no session binding and no --agent), so it is "
+               "treated as excluded")
         print(f"close-review-gate: REFUSED — {goal_id} excludes {', '.join(sorted(excluded))} "
-              f"from reading it (its not_by list or independent-read tag), and {closer!r} is "
-              f"closing it.", file=sys.stderr)
+              f"from reading it (its not_by list or independent-read tag), and {who}.",
+              file=sys.stderr)
         if defect:
             print(f"  The newest verdict on file is {verdict.get('verdict')} by "
-                  f"{verdict.get('reviewer')!r}, which does not count: {defect}.",
-                  file=sys.stderr)
+                  f"{verdict.get('reviewer')!r}, written by "
+                  f"{repr(verdict.get('written_by')) if verdict.get('written_by') else 'an unrecorded session'}, which does not "
+                  f"count: {defect}.", file=sys.stderr)
         elif has_verdict:
             print(f"  The newest verdict on file is {verdict.get('verdict')}, which does not "
                   f"release a close.", file=sys.stderr)
         print(f"  Expected verdict artifact: {path}", file=sys.stderr)
         print("  A close by an excluded agent needs an APPROVE or APPROVE_WITH_NOTES there "
-              "whose reviewer is neither the closer nor excluded. Either:", file=sys.stderr)
+              "whose reviewer, and the session that wrote it, are neither the closer nor "
+              "excluded. Either:", file=sys.stderr)
         print(f"    1. release the goal so a reader outside that set takes it: bash "
               f"core/scripts/aspirations-release.sh {goal_id} --source {source} --reason "
               f"\"<why>\" --reason-kind other", file=sys.stderr)
         print(f"    2. have an eligible reader ({', '.join(eligible)}) run the fresh-eyes close "
               f"reviewer (/fresh-eyes-close), then re-run this close.", file=sys.stderr)
+        print(f"  A release that waits for that verdict stores the wait as "
+              f'{{"id": "pc-review-verdict", "type": "review_verdict"}} (worker-release.sh --kind '
+              f"not-due --predicate-file, or goal-precondition-set.sh {goal_id} --entry-stdin): the "
+              f"goal is offered again on ANY new verdict, a REJECT included.", file=sys.stderr)
         _emit("block", goal_id, "independent-read", excluded=sorted(excluded),
-              eligible=eligible, defect=defect,
+              eligible=eligible, defect=defect, closer=closer, closer_from=closer_from,
               verdict=verdict.get("verdict") if has_verdict else None)
         return 1
     except Exception as e:  # our own fault -> fail open, never a refusal (guard-142)
@@ -752,7 +836,13 @@ def main(argv=None) -> int:
         # here (rather than refusing inline) is deliberate: it falls through to the
         # SAME override branch and the same _emit shape as verdict absence, so the
         # override stays reachable and there is exactly one refusal path to test.
-        defect = independence_defect(v, agent) if approved else None
+        # The reviewer must be independent of EVERY leg of the record, not only the
+        # closer hand-off (: completed_by=bravo, executed_by=alpha used to
+        # offer alpha its own executed work). goal was loaded above; blank legs are
+        # skipped inside independence_defect.
+        legs = tuple(filter(None, (goal.get(k) for k in ("completed_by", "executed_by",
+                                                         "claimed_by"))))
+        defect = independence_defect(v, agent, legs=legs) if approved else None
         if defect:
             approved = False
         # A request made after the verdict asks for a fresh review (), so the

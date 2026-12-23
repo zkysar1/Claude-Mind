@@ -67,7 +67,8 @@ sys.path.insert(0, str(SCRIPT_DIR))
 # Registry: file-presence checks + WM-slot checks, in orchestrator entry order.
 # kind: "file" (path relative to agent_state_dir), "wm_slot" (non-null =
 # actionable), "init_markers" (any tier's .initialized ABSENT = actionable), or
-# "persona" (RUNNING + autonomous + persona-active not "true", no stop in flight).
+# "persona" (RUNNING + autonomous + persona-active not "true", no stop in flight), or "body"
+# (body_manners.entry_payload: a Mind that has a body and something due; ).
 ENTRY_CHECKS = [
     # FIRST, because nothing below it means anything in a world that was never
     # initialized. State RUNNING is set by /start, which then CHAINS into boot,
@@ -131,14 +132,16 @@ ENTRY_CHECKS = [
             "but a vessel reads persona for readiness and never reports ready"
         ),
     },
+    # LLM-reduction item 463: the -0.5a / -0.5c bodies moved out of the always-loaded loop
+    # skill into the branch file these two dispatches name, read only when one of them prints.
     {
         "name": "pending_agents",
         "kind": "file",
         "rel": "pending-agents.yaml",
         "phase": "-0.5a",
         "skill_section": (
-            "aspirations/SKILL.md Phase -0.5a (Background Agent Result Collection; "
-            "pending-agents.sh list --json, collect + deregister)"
+            "core/config/orchestrator-branches/entry-file-dispatches.md § Phase -0.5a "
+            "(Background Agent Result Collection; pending-agents.sh list --json, collect + deregister)"
         ),
     },
     {
@@ -147,8 +150,8 @@ ENTRY_CHECKS = [
         "rel": "compact-checkpoint.yaml",
         "phase": "-0.5c",
         "skill_section": (
-            "aspirations/SKILL.md Phase -0.5c (Compact Checkpoint Processing; "
-            "compact-restore-slots.sh — idempotent, stale-skip deletes)"
+            "core/config/orchestrator-branches/entry-file-dispatches.md § Phase -0.5c "
+            "(Compact Checkpoint Processing; compact-restore-slots.sh — idempotent, stale-skip deletes)"
         ),
     },
     # . A deep non-recurring goal that `--phase verify` marked completed
@@ -183,14 +186,37 @@ ENTRY_CHECKS = [
             "core/scripts/verified-wm-set.sh pending_close_owed`, and note why in the diary (guard-3306)"
         ),
     },
+    # LLM-reduction item 384. The battery DECIDES this row (decision + why in the payload,
+    # _spark_decision below) and the dispatch text is the protocol, so the always-loaded
+    # loop skill keeps only a pointer; the by-hand body is read only on decision unknown.
     {
         "name": "pending_phase_6_spark",
         "kind": "wm_slot",
         "slot": "pending_phase_6_spark",
         "phase": "-0.5c.2",
         "skill_section": (
-            "aspirations/SKILL.md Phase -0.5c.2 (Pending Phase-6 Spark Sentinel; "
-            "deep: spark-fire-dedup check -> fire-or-clear, whatever the TTL; other: clear)"
+            "aspirations/SKILL.md Phase -0.5c.2 (Pending Phase-6 Spark Sentinel; this text is the protocol): "
+            "the battery decided from the payload, spark_fired_session and the execution diary "
+            "(deep: spark-fire-dedup check -> fire-or-clear, whatever the TTL; other: clear). "
+            "Clear once, AFTER acting: `echo null | bash core/scripts/verified-wm-set.sh pending_phase_6_spark`"
+        ),
+    },
+    # . A Mind that has a body (the vessel's verb beside the workspace) owes the one loop a few manners, and
+    # this row is where they are asked: framework seed aspirations to retire from its queue, the run's first aspire, an
+    # aspire waiting for the body log's proof, a line to keep. The dispatch text IS the protocol (no SKILL.md phase
+    # body: the always-loaded loop skill does not grow). body_manners.entry_payload decides, read only, and answers
+    # None for a Mind without a body, so this row is silent everywhere but a game Mind. See conventions/body-manners.md.
+    {
+        "name": "body_manners",
+        "kind": "body",
+        "phase": "-0.5c.4",
+        "skill_section": (
+            "body manners (no SKILL.md phase body; this text is the protocol): this Mind has a body, and the payload "
+            "names what is due: seeds (framework maintenance aspirations to retire from the agent queue), first (this "
+            "run's first aspire), hold (an aspire waits for the body log's proof), keep (a line to keep is asked for), "
+            "park (the body has been down: no goal is offered until it is back) or park_over (it is back). "
+            "Run `bash core/scripts/body-manners.sh act` NOW, before the selector, and do what it prints; it prints "
+            "only what is due. A Mind without a body never reaches this row"
         ),
     },
     {
@@ -218,19 +244,21 @@ ENTRY_CHECKS = [
 # autocompact, so naming the forbidden form here propagates it fleet-wide, every
 # iteration. Measured 2026-08-19 (zeta, both forms in one turn):
 # shard_provenance "local-mirror" (bare .py) vs "authoritative" (wrapper).
-# The three .py entries below carry the `py -3 core/scripts/` prefix their SKILL.md
-# phases use; only the stranded sweep has a wrapper. A bare `<name>.py` here is the
-# only form that survives an autocompact, and it was run as `bash <name>.py` at two
-# consecutive re-entries ( occurrences 129 and 130, zeta: rc=2, bash
-# tried to read Python source).
+# The .py entries below carry the `py -3 core/scripts/` prefix the SKILL.md phases
+# used (entry-idle-chain.sh now runs them; they stay for the by-hand fallback). A
+# bare `<name>.py` here is the only form that survives an autocompact, and it was
+# run as `bash <name>.py` at two consecutive re-entries ( occurrences 129
+# and 130, zeta: rc=2, bash tried to read Python source).
 PROTOCOL_FOOTER = (
     "[entry-battery] always-run entry calls (protocol order, invoke each ONCE): "
     "stranded-claim-sweep.sh --apply (-0.5c.1) -> "
+    "entry-idle-chain.sh, which runs, in order: "
     "py -3 core/scripts/quiescence-cycle-cache.py check (-0.5e.0) -> "
     "py -3 core/scripts/dry-idle-cycle-cache.py check (-0.5e.0b) -> "
     "py -3 core/scripts/dry-spin-guard.py check (-0.5e.0c) -> "
     "idle-tick.sh (-0.5e) -> "
-    "py -3 core/scripts/quiescence-gate.py verify-wake (-0.5e') -> "
+    "py -3 core/scripts/quiescence-gate.py verify-wake (-0.5e') "
+    "(by hand only when the chain prints no entry-idle: line) -> "
     "identity restore (-0.5d)"
 )
 
@@ -273,6 +301,74 @@ def _init_marker_paths(agent: str) -> dict:
         "agent": (Path(agent_dir(agent)) / ".initialized") if agent else None,
         "meta": (Path(META_DIR) / ".initialized") if META_DIR else None,
     }
+
+
+# Phase -0.5c.2's dispatch, by decision (LLM-reduction item 384). Each is appended to the
+# row's skill_section, which already names the one clear.
+SPARK_BY_HAND = "core/config/orchestrator-branches/pending-spark-by-hand.md"
+SPARK_ACTIONS = {
+    "fire": ("invoke /aspirations-spark with the payload's goal_id, source and summary "
+             "(outcome_class=deep), then clear"),
+    "skip": "the spark already ran for this close: do not fire it again; clear now",
+    "clear-expired": "a non-deep sentinel owes no spark: clear now",
+    "clear-routine": "Phase 6 is skipped for a non-deep close: clear now",
+    "unknown": f"the battery could not decide: Read {SPARK_BY_HAND} and follow it",
+}
+
+
+def _load_spark_dedup():
+    """spark-fire-dedup.py's module (hyphenated, so loaded by path). Its decide() is the
+    one verdict both this battery and the `check` CLI use."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("spark_fire_dedup", SCRIPT_DIR / "spark-fire-dedup.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _spark_decision(signal, fired_raw, diary_path, now_iso: str) -> tuple:
+    """(decision, why) for a non-null pending_phase_6_spark sentinel.
+
+    A DEEP sentinel is decided by spark-fire-dedup's decide() before any TTL test
+    (guard-2620: expiry is a clock event, never a measurement), with this battery's
+    own clock as the moment of consumption. A non-deep one owes no spark, so its age
+    only names the clear. Fail-open as the check is: an unreadable fired map or diary
+    reads as no record, so the verdict is "fire", never "skip". Any error is
+    "unknown" (the model then runs the by-hand body), never a skip.
+    """
+    try:
+        if not isinstance(signal, dict):
+            return "unknown", f"the sentinel is a {type(signal).__name__}, not a mapping"
+        if signal.get("outcome") == "deep":
+            dedup = _load_spark_dedup()
+            fired = fired_raw
+            if isinstance(fired, str):
+                try:
+                    fired = json.loads(fired)
+                except ValueError:
+                    fired = {}
+            return dedup.decide(
+                fired if isinstance(fired, dict) else {},
+                signal.get("goal_id"),
+                signal.get("set_at"),
+                producer=signal.get("producer"),
+                occurrence_start=signal.get("occurrence_started_at"),
+                consumed_at=now_iso,
+                diary_lines=dedup._read_diary_lines(diary_path),
+                now=_dt.datetime.fromisoformat(now_iso),
+            )
+        expires_at = signal.get("expires_at")
+        try:
+            expired = bool(expires_at) and (_dt.datetime.fromisoformat(now_iso)
+                                            > _dt.datetime.fromisoformat(str(expires_at)))
+        except (TypeError, ValueError):
+            expired = False
+        if expired:
+            return "clear-expired", f"expired at {expires_at}, outcome={signal.get('outcome')}"
+        return "clear-routine", f"outcome={signal.get('outcome')} for {signal.get('goal_id')}"
+    except Exception as exc:  # noqa: BLE001 - fail-open: unknown, never skip
+        return "unknown", f"battery error: {type(exc).__name__}: {exc}"
 
 
 def _payload_str(payload) -> str:
@@ -456,6 +552,13 @@ def run(agent_override: str | None, wm_path_override: str | None, as_json: bool)
                     continue
                 payload = {"agent_state": state, "agent_mode": mode,
                            "persona_active": "unset" if persona is None else persona}
+            elif spec["kind"] == "body":
+                # : None is no body, or nothing due; the check then stays clean.
+                from body_manners import entry_payload  # type: ignore
+
+                payload = entry_payload(state_dir.parent)
+                if payload is None:
+                    continue
             elif spec["kind"] == "file":
                 p = state_dir / spec["rel"]
                 if p.exists():
@@ -467,14 +570,27 @@ def run(agent_override: str | None, wm_path_override: str | None, as_json: bool)
                 if value is None or value == "null":
                     continue
                 payload = value
+                if spec["slot"] == "pending_phase_6_spark":
+                    decision, why = _spark_decision(
+                        value, wm_slots.get("spark_fired_session"),
+                        state_dir / "execution-diary.jsonl", report["checked_at"])
+                    if isinstance(value, dict):
+                        payload = {**value, "decision": decision, "why": why}
         except Exception:
             continue  # per-check fail-open
+        dispatch = spec["skill_section"]
+        if spec.get("slot") == "pending_phase_6_spark":
+            dispatch += f". DECISION: {decision} ({why}): {SPARK_ACTIONS[decision]}"
+        if spec["kind"] == "body":
+            # : the dispatch text is the same at every iteration open, so a Mind that ran act once could not tell
+            # that a keep ask had come due since (run 2 of : it never ran act again). Name what is due now.
+            dispatch += ". DUE NOW: " + ", ".join(str(d) for d in payload.get("due") or [])
         report["actionable"].append(
             {
                 "name": spec["name"],
                 "phase": spec["phase"],
                 "payload": payload,
-                "dispatch": spec["skill_section"],
+                "dispatch": dispatch,
             }
         )
         # An ACTIONABLE entry check IS a finding. Built in the SAME loop from the
@@ -484,7 +600,7 @@ def run(agent_override: str | None, wm_path_override: str | None, as_json: bool)
             {
                 "name": spec["name"],
                 "phase": spec["phase"],
-                "detail": [f"ACTIONABLE -> dispatch {spec['skill_section']}"],
+                "detail": [f"ACTIONABLE -> dispatch {dispatch}"],
             }
         )
 

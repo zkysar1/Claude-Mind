@@ -55,6 +55,8 @@ DEAD_STATUSES = ("blocked", "skipped", "expired")
 SKILL_CHECK_MARKER = "[skill-check]"  # a description starting with it is a skill check
 SKILL_CHECK_TITLE = "Fix the skill check before studying"
 TAG = "booked-run"
+LESSON_CATEGORY = "learning"  # a registered label (world/config/categories.yaml)
+LESSON_APPLIES_TO = "any"  # the exposure cut reads applies_to in {domain, any}
 PLAN_TITLE = "Plan what to learn: split it into areas with practice tasks and checks"
 _STEP_RE = re.compile(r"^Learning step (\d+):")
 _KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -142,7 +144,7 @@ def load_state(booking_file: Path, booking: Booking) -> dict:
     fresh = {"key": booking.key, "launched_at": booking.launched_at.isoformat(),
              "aspiration_id": "", "skill_check_filed": False, "plan_goal_filed": False,
              "steps_filed": 0, "notes": {}, "stuck": "", "dead_checks": "", "ended_at": "",
-             "end_reason": ""}
+             "end_reason": "", "lessons_minted": []}
     try:
         data = json.loads(state_file(booking_file).read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -359,6 +361,18 @@ class DaemonQueue:
             raise RuntimeError(f"add-goal: {exc} {str(body or '')[:300]}") from exc
         return str((resp or {}).get("goal_id") or (resp or {}).get("id") or "")
 
+    def add_lesson(self, body: dict) -> dict:
+        """Append one reasoning-bank lesson record; the daemon allocates its id."""
+        import _rt  # noqa: PLC0415
+        try:
+            resp = json.loads(_rt.rt_call("POST", "/v1/store/append", query="store=reasoning-bank",
+                                          body=json.dumps(body, ensure_ascii=False)))
+        except Exception as exc:
+            detail = getattr(exc, "body", None)  # the daemon's own reason, not just the status
+            raise RuntimeError(f"add-lesson: {exc} {str(detail or '')[:300]}") from exc
+        record = resp.get("record") if isinstance(resp, dict) else None
+        return record if isinstance(record, dict) else {}
+
 
 def find_aspiration(aspirations: list, booking: Booking) -> dict | None:
     tag = f"{TAG}:{booking.key}"
@@ -476,6 +490,49 @@ def _keep_work_queued(booking, state, aspirations, asp, plan_ref, plan_path, che
     return {**asp, "goals": goals}
 
 
+def lesson_body(booking, goal, now) -> dict:
+    """One reasoning-bank lesson for a learning step this run completed.
+
+    The record carries no goal id anywhere (exposure_candidate("lesson", …) hides a
+    lesson whose stored text cites one) and no id field (the daemon allocates it).
+    """
+    return {
+        "type": "success",
+        "title": f"Booked run lesson: {_one_line(goal.get('title') or '', 120)}",
+        "category": LESSON_CATEGORY,
+        "applies_to": LESSON_APPLIES_TO,
+        "content": (f"Study step of the booked run {_one_line(booking.statement, 300)}: "
+                    f"completed {_one_line(goal.get('title') or '', 200)} at {_stamp(now)}. "
+                    "The plan's log holds the dated entry for this step."),
+        "tags": [TAG, f"{TAG}:{booking.key}", "lesson"],
+    }
+
+
+def _encode_lessons(booking, state, queue, now, goals, apply, report, log_path=None) -> None:
+    """Mint one reasoning-bank lesson for every learning step completed since the last
+    tick; remember the ids so no step is taught twice. A failed mint is reported and
+    retried next tick (its id was never recorded)."""
+    minted = state.get("lessons_minted") or []
+    for goal in goals:
+        gid = goal.get("id")
+        if not (gid and _step_number(goal) and goal.get("status") == "completed"
+                and gid not in minted):
+            continue
+        body = lesson_body(booking, goal, now)
+        if not apply:
+            report["would"].append(f"encode the lesson for {gid}")
+            continue
+        record = queue.add_lesson(body)
+        new_id = str((record or {}).get("id") or "")
+        if not new_id:
+            raise RuntimeError(f"reasoning-bank append returned no id for the lesson of {gid}")
+        minted.append(gid)
+        state["lessons_minted"] = list(minted)
+        report["lessons_minted"] += 1
+        if log_path is not None:
+            _log(log_path, now, f"encoded a reasoning-bank lesson for {gid}", apply)
+
+
 def _update_notes(booking, state, plan_dir, now, goals, ending, apply, report,
                   refresh=False) -> None:
     """Today's note is rewritten when a goal finishes or the booking resumes; a missed day
@@ -508,8 +565,8 @@ def _update_notes(booking, state, plan_dir, now, goals, ending, apply, report,
 
 def tick(booking_file: Path, world_dir: Path, queue, now: datetime, apply: bool = False,
          final: bool = False, reason: str = "") -> dict:
-    report = {"status": "", "key": "", "filed": 0, "notes_written": 0, "plan_written": False,
-              "stuck": "", "failed": [], "would": []}
+    report = {"status": "", "key": "", "filed": 0, "notes_written": 0, "lessons_minted": 0,
+              "plan_written": False, "stuck": "", "failed": [], "would": []}
     booking, why = load_booking(booking_file)
     if booking is None:
         report["status"] = "no-booking" if why == "absent" else "invalid-booking"
@@ -557,6 +614,10 @@ def tick(booking_file: Path, world_dir: Path, queue, now: datetime, apply: bool 
         if resumed:
             state["ended_at"] = state["end_reason"] = ""
         _update_notes(booking, state, plan_dir, now, goals, ending, apply, report, resumed)
+        try:
+            _encode_lessons(booking, state, queue, now, goals, apply, report, log_path=plan_path)
+        except Exception as exc:  # noqa: BLE001 - reported, and the next tick retries
+            report["failed"].append({"reason": f"lesson: {type(exc).__name__}: {exc}"})
     if final:
         state["ended_at"], state["end_reason"] = now.isoformat(), ending
     report["stuck"] = state["stuck"]
@@ -603,7 +664,8 @@ def main(argv: list | None = None) -> int:
         print(json.dumps(report))
     else:
         print(f"[booked-run] {report.get('status')}: filed={report.get('filed', 0)} "
-              f"notes={report.get('notes_written', 0)} stuck={report.get('stuck') or 'no'}")
+              f"notes={report.get('notes_written', 0)} lessons={report.get('lessons_minted', 0)} "
+              f"stuck={report.get('stuck') or 'no'}")
         for item in report.get("failed", []):
             print(f"[booked-run] FAILED: {item['reason']}", file=sys.stderr)
     return 0

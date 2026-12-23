@@ -1,4 +1,4 @@
-"""Throwaway META and WORLD tiers for a checkout that has no agent configuration ().
+"""Throwaway META, WORLD and AGENT tiers for a checkout that has no agent configuration ().
 
 A fresh clone, a promotion-verification worktree and a CI runner have no
 agents/<name>/local-paths.conf and no .mind-data/, so _paths resolves META_DIR and
@@ -15,7 +15,17 @@ when, a tier resolves to None, point it at a throwaway directory. The meta tier 
 seeded by meta-init.py, the seeder a first boot runs, so a strategy reader finds the
 files it needs.
 
-THE TIER LIVES ON _paths.META_DIR / WORLD_DIR AND NOWHERE ELSE. An env var
+The AGENT tier is the same repair for the same shape. With no agent bound (no
+MIND_AGENT and no agents/<name>/local-paths.conf for conftest to default to, which is
+every fresh clone), _paths.AGENT_DIR is None and assert_agent_dir() raises at import in
+wm.py, background-jobs.py, execution-diary.py, pending-agents.py, curriculum.py and the
+other modules that call it. Measured on a fresh clone
+(2026-12-18): 143 test files failed collection that way. Production stays strict, as
+assert_agent_dir says it must; only the test session gets a throwaway agent directory,
+and AGENT_NAME stays None, so nothing pretends a named agent is bound.
+
+THE TIER LIVES ON _paths.META_DIR / WORLD_DIR / AGENT_DIR AND NOWHERE ELSE (the agent
+tier never travels on MIND_AGENT_DIR, for the same reason). An env var
 (MIND_META / MIND_WORLD) is the other channel and is refused on purpose: conftest pops
 it so a launching shell's value never leaks, tests pin that, and under mind_api an env
 value outranks the per-test tmp local-paths.conf every daemon fixture isolates through.
@@ -46,13 +56,14 @@ ROOT_PREFIX = "ayoai-bare-tier-"
 _SCRIPTS_DIR = Path(__file__).resolve().parents[1]  # core/scripts
 
 # tier -> the _paths attribute that carries it
-_ATTR = {"meta": "META_DIR", "world": "WORLD_DIR"}
+_ATTR = {"agent": "AGENT_DIR", "meta": "META_DIR", "world": "WORLD_DIR"}
 
 _PROBE = (
     "import json, sys\n"
     "sys.path.insert(0, {scripts!r})\n"
     "import _paths\n"
-    "print(json.dumps({{'meta': _paths.META_DIR is None, 'world': _paths.WORLD_DIR is None}}))\n"
+    "print(json.dumps({{'agent': _paths.AGENT_DIR is None,\n"
+    "                   'meta': _paths.META_DIR is None, 'world': _paths.WORLD_DIR is None}}))\n"
 )
 
 _ROOT = None  # the one throwaway root of this process, shared by every conftest that asks
@@ -102,7 +113,7 @@ def _paths_module():
 
 
 def install_if_unconfigured(environ=None):
-    """Provision a throwaway tier for each of META_DIR / WORLD_DIR that resolves to None.
+    """Provision a throwaway tier for each of AGENT_DIR / META_DIR / WORLD_DIR that resolves to None.
 
     Returns the throwaway root, or None when nothing needed provisioning (then nothing
     was created, imported or set).

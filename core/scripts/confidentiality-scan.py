@@ -33,7 +33,9 @@ WHAT IS CHECKED (classes)
   personal-id       an email address outside the short example allowlist
   network-cloud-id  tailnet and private addresses, cloud account ids and ARNs,
                     instance / bucket / table identifiers, fleet addresses and
-                    qualified host names derived from the fleet manifest
+                    qualified host names derived from the fleet manifest, and
+                    Windows default machine names (a DESKTOP or LAPTOP prefix
+                    and a generated suffix)
   secret            well-known credential shapes (high-precision only)
   compliance-vocab  compliance acronyms and contract-clause language
   scan-integrity    a file the scan could not read in full: oversized, or a compressed
@@ -482,6 +484,9 @@ SHAPE_RULES: list = [
          pos=_j("addr ", "fd7a", ":115c:", "a1e0::1"), neg="addr fd00::1"),
     Rule("network-cloud-id", "tailnet-name", _rx(r"\b[a-z0-9][a-z0-9-]*\.ts\.net\b", re.I), None, (_j(".ts", ".net").encode(),),
          pos=_j("box-1.tail", "1234.ts", ".net"), neg="see tailscale.example/kb"),
+    Rule("network-cloud-id", "windows-default-hostname",
+         _rx(r"\b(?:desktop|laptop)-(?=[a-z0-9]*[0-9])[a-z0-9]{6,9}\b", re.I), None, (b"desktop-", b"laptop-"),
+         pos=_j("measured on ", "LAPTOP-", "Q7XJ2K9L"), neg="measured on laptop-host, desktop-1080p and laptop-sleeve"),
     Rule("network-cloud-id", "aws-arn", _rx(r"\barn:aws[a-z-]*:([a-z0-9-]+):([a-z0-9-]*):([0-9]{0,12}):([^\s\"'<>)\]]+)"),
          _chk_arn, (b"arn:",),
          pos=_j("arn:aws:iam::", "8913", "7728", "5145", ":role/Admin"),

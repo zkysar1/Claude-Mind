@@ -34,7 +34,8 @@ IF outcome_class != "routine":
     # (state-update-audit.compute_learning_value uses argparse defaults).
     # The script owns the arithmetic; the LLM owns the inputs.
     tree_updated    = true iff Step 8 wrote an insight node to the tree
-    artifacts_count = count(reasoning_bank + guardrails + pattern_sigs created this iteration)
+    artifacts_count = iteration-artifacts-count.sh --goal {goal.id} --since <checkpoint selected_at> → .count
+                      + guardrails + pattern_sigs created this iteration (not stamped; count those)
     encoding_score  = from Step 2.7 encoding gate if it fired, else 0.0
     findings_count  = count(Step 8.5 Actionable Findings gated this iteration)
 
@@ -142,16 +143,12 @@ Bash: bash core/scripts/meta-backpressure.sh evolution-check
 # store — world/notifications-sent.jsonl, written by email-send.sh and read
 # by notify-user Step 1.7 — and is not a duplicate of this one.
 #
-# wm-read.sh is daemon-only, so the script reads nothing itself: read both
-# slots here and pass the raw values in.
-Bash: wm-read.sh suppress_user_push   → SUPPRESS (null when unset)
-Bash: wm-read.sh notification_log     → NOTIFICATION_LOG (null when unset)
-INPUT_JSON = {"outcome_class": outcome_class, "goal_succeeded": goal_succeeded,
-              "goal": {"title": goal.title, "category": goal.category,
-                       "created_at": goal.created_at},
-              "insight_text": insight_text, "suppress_user_push": SUPPRESS,
-              "notification_log": NOTIFICATION_LOG, "agent_name": AGENT_NAME}
-Bash: printf '%s' "$INPUT_JSON" | bash core/scripts/user-push-classify.sh   → verdict
+# user-push-classify.py stays pure (reads nothing); user-push-step.py gathers
+# its inputs: wm-read.sh suppress_user_push, wm-read.sh notification_log, the
+# goal's title/category/created_at and the agent name, then calls classify().
+Bash: user-push-step.sh --goal-id {goal.id} --outcome-class {outcome_class} \
+    --succeeded {goal_succeeded} --insight-text "{insight_text}"   → verdict
+# verdict.inputs_unread names any input read as null because it was unreadable.
 
 IF verdict.skip == "user_muted":
     Output: "▸ Step 8.77: suppress_user_push set (user-muted) — skipping classifier"
@@ -208,48 +205,19 @@ IF outcome_class == "deep":
 # See board.md Execution Feedback Schema for field definitions.
 
 IF outcome_class != "routine" AND source == "world":
-    # Determine who created the goal. `filed_by_agent` is the field that
-    # actually carries the creating AGENT — measured 2026-08-11 (zeta)
-    # over all 4,196 asp-115 goals: filed_by_agent 95.9% present and holding
-    # real agent names (alpha 1148 / bravo 943 / zeta 912 / echo 482 /
-    # foxtrot 381 / omni 103 / delta 47), `created_by` present on **0**, and
-    # `discovered_by` present on 41.5% but holding a GOAL ID (85.9% match
-    # `g-NNN-NN`; 0.5% look like agent names) — it is the goal that DISCOVERED
-    # the work (sq-013 schema), never the author. So do NOT read discovered_by
-    # as an agent: it names the wrong entity type.
-    #
-    # NOT a measured defect, and the distinction matters before anyone "fixes"
-    # more than this line: the prior list read created_by -> discovered_by ->
-    # unknown, which predicts feedback addressed to a goal id on the 41.5%.
-    # That prediction was CHECKED and FALSIFIED — of 19 feedback posts in the
-    # trailing 30 days, 18 are addressed to an agent and **0** to a goal id, so
-    # the LLM path has been compensating for the stale list all along. This
-    # edit removes the compensation burden; it does not repair broken output.
-    goal_created_by = goal.get("filed_by_agent") or goal.get("created_by") or "unknown"
-
-    IF goal_created_by != AGENT_NAME AND goal_created_by != "unknown":
-        # Rate the goal on three dimensions (1-5 each)
-        # Based on actual execution experience:
-        clarity = <1-5: was the description clear and actionable?>
-        scope_accuracy = <1-5: was the effort estimate right? 1=wildly off, 5=spot on>
-        verification_quality = <1-5: were checks testable and sufficient?>
-        friction = <"low"|"medium"|"high": overall execution friction>
-        notes = <optional: what was missing or wrong — only if friction >= medium>
-
-        feedback_json = {
-            "goal_id": goal.id,
-            "created_by": goal_created_by,
-            "executed_by": AGENT_NAME,
-            "clarity": clarity,
-            "scope_accuracy": scope_accuracy,
-            "verification_quality": verification_quality,
-            "friction": friction,
-            "notes": notes
-        }
-
-        echo '<feedback_json>' | Bash: board-post.sh --channel feedback \
-            --type execution-feedback --tags "{goal.id},created_by:{goal_created_by}"
-        Output: "▸ Execution feedback: clarity={clarity} scope={scope_accuracy} verify={verification_quality} friction={friction}"
+    # Rate the goal on three dimensions (1-5 each), from the actual execution:
+    clarity = <1-5: was the description clear and actionable?>
+    scope_accuracy = <1-5: was the effort estimate right? 1=wildly off, 5=spot on>
+    verification_quality = <1-5: were checks testable and sufficient?>
+    friction = <"low"|"medium"|"high": overall execution friction>
+    notes = <optional: what was missing or wrong — only if friction >= medium>
+    Bash: execution-feedback-post.sh --goal-id {goal.id} --clarity {clarity} \
+        --scope {scope_accuracy} --verify {verification_quality} \
+        --friction {friction} [--notes "{notes}"]
+    # Finds the author (filed_by_agent, then created_by; never discovered_by,
+    # which holds a goal id: measured 2026-08-11 over 4,196 asp-115 goals),
+    # skips own or unknown-author goals, builds the feedback JSON and tags, and
+    # posts to the feedback channel. Output its "line" when action is posted.
 ```
 
 ```
@@ -288,14 +256,9 @@ IF outcome_class != "routine":
         # this sub-skill DIRECTLY and then runs iteration-close would fire both,
         # running the collector twice per close. That duplicate-work regression
         # is exactly why the original remedy for this goal was retracted by its
-        # own filer. Keying the skip on the box-local log's LAST entry makes the
-        # two paths safe to coexist without either needing to know about the other.
-        Bash: OBS_LOG="core/logs/outcome-observation-runs.jsonl"; \
-              if [ -f "$OBS_LOG" ] && tail -1 "$OBS_LOG" | grep -q '"goal_id": *"{goal.id}"'; then \
-                  echo "[8.12] already audited for {goal.id} this close (iteration-close hot path) — skipping"; \
-              else \
-                  bash core/scripts/outcome-observation-run.sh "{goal.id}" "{outcome_class}"; \
-              fi
+        # own filer. --skip-if-audited keys the skip on the box-local log's LAST
+        # entry, so the two paths coexist without either knowing about the other.
+        Bash: bash core/scripts/outcome-observation-run.sh --skip-if-audited "{goal.id}" "{outcome_class}"
         Then follow any REMAINING Steps in the convention that the wrapper does
         not perform. Any step that fails SHOULD be logged and swallowed — never
         abort state-update.

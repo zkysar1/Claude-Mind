@@ -21,7 +21,7 @@
 #
 # SIGNAL — a cursor (last scan epoch) in the agent-wide session/ dir, shared
 # by every session of the agent. On each Bash PostToolUse,
-# record neutral framework files whose mtime is NEWER than the cursor (i.e.
+# record neutral framework files whose mtime is NOT OLDER than the cursor (i.e.
 # files changed since any session of this agent last ran this hook) then
 # advance the cursor. mtime-delta (NOT a cumulative `git status`) bounds
 # recording to recent changes; cumulative recording would absorb pre-existing
@@ -41,6 +41,12 @@
 # sid "" (a background job, a Write edit, another agent). --session-sid stages
 # neither. Rows dedup on (file, mtime): on file alone, one stale row for a file
 # hid every later change to it.
+#
+# OTHER AGENTS () — agents can share a checkout, and the scan of each
+# finds every change in it. So a change that another agent's Write/Edit recorder
+# logged gets no row here, and a change made while a command of another agent ran
+# too is ambiguous: sid "", all their sessions in `candidates`, those agents in
+# `other_agents`.
 #
 # NO GIT — the scan is a filesystem mtime walk, never `git status`/`git
 # ls-files`. Adding a git command to every Bash call across all agents would
@@ -191,7 +197,7 @@ esac
 # window from here; same-window re-records are deduped against the log below.
 printf '%s\n' "$now_epoch" > "$cursor_path" 2>/dev/null || true
 
-# Record neutral framework files with mtime in (cursor, now]. Python for
+# Record neutral framework files with mtime in [cursor, now]. Python for
 # portable mtime + JSONL. Scoped to core/ + .claude/ (where over-inclusion-prone
 # framework files live: core/scripts/*.py|*.sh, core/config/*, .claude/skills,
 # .claude/rules). goal_id is left empty: the partner filter keys only on `file`;

@@ -47,6 +47,7 @@ class _FakeBackend:
 def owncloud_world(monkeypatch):
     """Own-cloud selected, the overlay reader (a different consumer) stubbed out, and no
     backend memo carried in from another test."""
+    pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
     monkeypatch.setenv("STORAGE_BACKEND", "own-cloud")
     monkeypatch.setattr(ts, "_backend_rows", lambda world_dir: {})
     monkeypatch.setattr(ts, "_authoritative_be_memo", {})

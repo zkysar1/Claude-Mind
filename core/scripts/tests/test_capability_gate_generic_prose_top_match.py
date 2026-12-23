@@ -30,10 +30,10 @@ import importlib.util
 from pathlib import Path
 
 from _frontier_world import requires_frontier_world
+from _paths import WORLD_DIR
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 GATES_CAPABILITY_PY = SCRIPT_DIR.parent / "gates" / "capability.py"
-WORLD_DIR = SCRIPT_DIR.parent.parent.parent / ".mind-data" / "world"
 SKILLS_DIR = SCRIPT_DIR.parent.parent.parent / ".claude" / "skills"
 
 # The FP and recall cases below run the live registry; the detector unit cases at the end do not, so only

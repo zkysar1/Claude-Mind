@@ -1135,10 +1135,10 @@ def test_documented_colon_form_stays_cross_world():
     shape carries neither — a tightening that swallowed this row would have
     silenced the original g-115-3659 population it already protected."""
     mod = _import()
-    assert mod._cross_world_ref("ayoai-mind:g-115-8370") == "ayoai-mind:g-115-8370"
+    assert mod._cross_world_ref("acme-mind:g-115-8370") == "acme-mind:g-115-8370"
     resolved, _why, basis = mod._resolve_blocker_ref(
         "dict", {"type": "partner-response",
-                 "external_id": "ayoai-mind:g-115-8370"},
+                 "external_id": "acme-mind:g-115-8370"},
         None, {}, {}, NOW)
     assert (resolved, basis) == (None, "external_unresolvable"), (resolved, basis)
 
@@ -1151,8 +1151,8 @@ def test_at_form_cross_world_rows_keep_their_countable_bucket():
     'unresolved' (the quieter failure that raises no flag)."""
     mod = _import()
     for ext, canonical in (
-        ("g-115-8370@ayoai-mind", "ayoai-mind:g-115-8370"),
-        ("g-115-4173@ayoai-mind", "ayoai-mind:g-115-4173"),
+        ("g-115-8370@acme-mind", "acme-mind:g-115-8370"),
+        ("g-115-4173@acme-mind", "acme-mind:g-115-4173"),
         (_AT_FORM_NON_GOAL_ID,
          "ayoai-fleet:lodestar-scheduled-function-pattern"),
     ):

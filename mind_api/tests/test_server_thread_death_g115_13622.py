@@ -73,16 +73,24 @@ for _name in ("_load_env_local", "_apply_environment_registry", "_ensure_ownclou
 m._live_sweep_owner_refusal = lambda *a, **k: None
 m._SUPERSEDE_CHECK_SECONDS = 0.2
 publish_tried = threading.Event()
+_real_publish = lifecycle.write_pid_and_port_atomic
 
 
 def _publish_refused(*a, **k):
     publish_tried.set()
+    # : publish OUR pair first, then fail. The readiness gate now names this
+    # process (owns_published_pair), so a start that never published its own pair is
+    # refused at the gate (exit 2, no sweep) — pinned by
+    # test_readiness_gate_names_this_daemon_g115_16131.py. The scenario THIS test exists
+    # for is the supervisor loop noticing a server thread that died AFTER publishing:
+    # shutdown.set(), the sweep told to stop, main() returns 0.
+    _real_publish(*a, **k)
     raise PermissionError("simulated: daemon.port is held open by another process")
 
 
 lifecycle.write_pid_and_port_atomic = _publish_refused
-# No daemon is alive on this root until the publish is tried, so main() starts. After that the probe
-# answers True, as it did in the incident, where the files it read were the live daemon's.
+# The real publish lands our own pair, so is_daemon_alive is True for OUR files; the
+# stub keeps the probe honest for the pre-publish window, as it did in the incident.
 lifecycle.is_daemon_alive = lambda *a, **k: publish_tried.is_set()
 sweeps = []
 

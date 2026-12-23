@@ -39,6 +39,16 @@ the defer's own clause:
              it, the record stores its merge as a pr_merged precondition, and the
              clause does not say it merged. g-374-2365 waited 9 days on that
              text and its own draft PR 1014 (2026-11-28).
+             The gate clause also reads a copular landing state as the awaited
+             one: under `precondition_unmet:` "the PR for branch X exists and is
+             merged to origin/dev" says what must become true, as "until X is
+             merged" does (g-378-19547: g-398-07 sat behind that wording from
+             2026-12-21T15:06Z). History carries its evidence after the landing
+             word (a sha, a date or time, a run result) and a bare past tense
+             ("PR #523 merged 4bf785a4") has no copula, so both still pass.
+             Residual, by design: a bare past tense or a finite verb ("PR 12
+             merged", "PR 12 merges into dev") reads as history or as a seat's
+             act, so it is not refused.
 
 WHY BOTH, MEASURED — the goal filing called the ownership match alone
 "zero-judgement, no false-positive surface". That was falsified on the live
@@ -173,6 +183,20 @@ _PRECOND_PREFIX_RE = re.compile(r"\s*precondition_unmet:\s*", re.I)
 _PRECOND_ID_LIST_RE = re.compile(r"[A-Za-z0-9][\w.-]*(?:\s*,\s*[A-Za-z0-9][\w.-]*)*")
 _PR_WAIT_ID_RE = re.compile(r"(?:^|[-_])pr[-_]?(\d{2,6})[-_](?:merged|landed)(?=$|[-_])", re.I)
 _LANDED_RE = re.compile(r"\b(?:merged|landed|deployed|released)\b", re.I)
+# A `precondition_unmet:` defer states its gate first, so its first clause names what is
+# still AWAITED. There a copular landing state on the goal's own artifact ("the PR for branch
+# X exists and is merged to origin/dev") is the awaited state, the sense the `until` arm of
+# _UNLANDED_RE already gives "until X is merged" (). History carries its evidence
+# AFTER the landing word (a sha, a date or time, a run result), and a bare past tense
+# ("PR #523 merged 4bf785a4") has no copula: only the copular state without that evidence
+# counts. Date and time carry no word boundary on purpose: "2026-12-20T10:00Z" has none.
+_AWAITED_LANDING_RE = re.compile(
+    r"\b(?:is|are|be|gets?)\s+(?:merged|landed|deployed|released|pushed)\b", re.I)
+_LANDING_EVIDENCE_RE = re.compile(
+    r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)|(?<!\d)\d{1,2}:\d{2}(?!\d)"
+    r"|\bsuccess(?:ful(?:ly)?)?\b|\bsucceeded\b", re.I)
+_AWAITED_NOTE = (" (a precondition_unmet defer states what is still awaited, so \"merged\" "
+                 "there means not yet merged)")
 # A decomposition successor's origin_signal names the goal it decomposed from
 # ("decomposition:"). A PR opened by that origin carries the ORIGIN's id,
 # so neither ownership lane (which bind a goal's OWN id) sees it — the successor then
@@ -242,17 +266,28 @@ def _token_matches(goal_id: str, text: str) -> List[tuple]:
         + gid +
         r"(?![0-9])"
         r"(?P<suf>[-_.][A-Za-z][A-Za-z0-9._/-]*|/[A-Za-z](?!-\d)[A-Za-z0-9._/-]*)?")
+    # An audit-reports/<own-goal-id>/... path is an EVIDENCE folder — a record of
+    # work already done (the same reading as _target_state.py's documentation-only
+    # exclusion, ) — never an artifact waiting to land. Counting it as
+    # a path-shaped own-token let lane 2 bind another goal's PR whenever a clause
+    # cited the evidence path beside that PR (, spark sq-013 of
+    # : a defer naming PR 1105 — another goal's — was refused because
+    # the progress_note held the PR number beside
+    # audit-reports//unit-restack-measure-20261119).
+    evidence_re = re.compile(r"(?:^|/)audit-reports/" + gid + r"(?:/|$)")
     for m in branch_re.finditer(text):
         pre, suf = m.group("pre"), m.group("suf")
         if pre and _ID_LIST_PREFIX_RE.fullmatch(pre):
             pre = None  # "/" is an id list, not a branch
         if not pre and not suf:
             continue  # a bare id is prose
+        token = ((pre or "") + goal_id + (suf or "")).rstrip("._/-")
+        if evidence_re.search(token):
+            continue  # an evidence folder, not an unlanded artifact ()
         start = m.start() + (0 if pre else len(m.group("pre") or ""))
         path_shaped = bool(pre and pre.endswith("/"))
         if not path_shaped and not _ARTIFACT_NOUN_RE.search(text[max(0, start - 48):start]):
             continue  # a marker or predicate id, not an artifact
-        token = ((pre or "") + goal_id + (suf or "")).rstrip("._/-")
         found.append((start, m.end(), token))
     cc_re = re.compile(
         r"\b" + _CC_TYPES + r"\((?:[^()\n]*?[,\s/])?" + gid + r"(?![0-9])[^()\n]*\)!?:")
@@ -349,6 +384,39 @@ def record_bindings(goal_id: str, refs: Dict[str, List[str]],
                     out.append({"ref": label, "key": key, "token": tok, "field": field,
                                 "clause": " ".join(text[lo:hi].split())[:240],
                                 "owner": oid})
+        if not exclusive:
+            out.extend(_paragraph_bindings(
+                own, prs, text, field, {o["key"] for o in out}))
+    return out
+
+
+_PARAGRAPH_RE = re.compile(r"\S[\s\S]*?(?=\n\s*\n|\Z)")
+
+
+def _paragraph_bindings(own: List[str], prs: set, text: str, field: str,
+                        seen_keys: set) -> List[Dict[str, str]]:
+    """Lane 2b (): a PR the goal's record ties to its own artifact in DIFFERENT
+    sentences of ONE paragraph ("PR 1409 is open. Its head branch is fix/<own-id>-x."), which the
+    one-clause window of record_bindings cannot see. Offline and narrow on purpose (g-374-2978
+    is the opposite error): the paragraph must name exactly ONE PR, that PR must be one the
+    defer names, and no artifact token of another goal may appear in the paragraph."""
+    out: List[Dict[str, str]] = []
+    for pm in _PARAGRAPH_RE.finditer(text):
+        para = pm.group(0)
+        nums = {m.group(1) for m in _PR_RE.finditer(para)}
+        if len(nums) != 1:
+            continue
+        key = next(iter(nums))
+        if key not in prs or key in seen_keys or _rival_tokens(para, own):
+            continue
+        for oid in own:
+            tokens = _token_matches(oid, para)
+            if tokens:
+                seen_keys.add(key)
+                out.append({"ref": "PR #" + key, "key": key, "token": tokens[0][2],
+                            "field": field, "clause": " ".join(para.split())[:240],
+                            "owner": oid})
+                break
     return out
 
 
@@ -387,14 +455,34 @@ def _probe_citation_re():
         return None
 
 
+def _awaits_landing(clause: str) -> bool:
+    """True when `clause` says its artifact IS (or must be) merged, landed, deployed, released
+    or pushed with no evidence after that word: the awaited state of a gate clause, not a
+    recounted landing."""
+    m = _AWAITED_LANDING_RE.search(clause)
+    if m is None:
+        return False
+    rest = clause[m.end():]
+    return not (_SHA_RE.search(rest) or _LANDING_EVIDENCE_RE.search(rest))
+
+
+def _unlanded_kind(clause: str, gate: bool) -> Optional[str]:
+    """How `clause` says its artifact has not landed: "unlanded" when it says so outright,
+    "awaited" when `gate` (the first clause of a precondition_unmet defer) states the landing
+    as the condition, else None."""
+    if _UNLANDED_RE.search(clause):
+        return "unlanded"
+    return "awaited" if gate and _awaits_landing(clause) else None
+
+
 def evaluate(goal_id: str, text: Any, *, goal_record: Any = None) -> Dict[str, Any]:
     """Refuse a defer whose clearing event is the goal's OWN unlanded artifact.
 
     ALWAYS returns the same shape; every failure path is a no-op ALLOW.
 
         {"refuse": bool, "reason": str|None,
-         "artifacts": [{token, clause}], "bindings": [{ref, token, field,
-         clause, defer_clause}], "advisories": [str],
+         "artifacts": [{token, clause[, awaited]}], "bindings": [{ref, token, field,
+         clause, defer_clause[, awaited]}], "advisories": [str],
          "checked": bool, "skip_reason": str|None}
 
     `goal_record` is the goal's stored record (lane 2 reads only
@@ -408,31 +496,37 @@ def evaluate(goal_id: str, text: Any, *, goal_record: Any = None) -> Dict[str, A
             return _empty("goal id is not g-NNN-NN shaped")
         result = _empty()
         own = _own_ids(goal_id, goal_record)
+        # The first clause of a precondition_unmet defer is its gate (_awaits_landing).
+        gated = bool(_PRECOND_PREFIX_RE.match(body))
+        brk = _CLAUSE_BREAK_RE.search(body)
+        first_end = brk.start() if brk else len(body)
         for oid in own:
             for s, e, tok in _token_matches(oid, body):
                 clause = _clause(body, s, e)
-                if _UNLANDED_RE.search(clause):
-                    result["artifacts"].append(
-                        {"token": tok, "clause": " ".join(clause.split())[:240],
-                         "owner": oid})
+                kind = _unlanded_kind(clause, gated and s < first_end)
+                if kind:
+                    art = {"token": tok, "clause": " ".join(clause.split())[:240],
+                           "owner": oid}
+                    if kind == "awaited":
+                        art["awaited"] = True
+                    result["artifacts"].append(art)
         if goal_record is None:
             result["skip_reason"] = "no goal record supplied; lane 2 skipped"
         else:
             refs = external_refs(body)
             wait_ids = _wait_id_prs(body)
-            stored = _stored_pr_waits(goal_record) if _PRECOND_PREFIX_RE.match(body) else {}
+            stored = _stored_pr_waits(goal_record) if gated else {}
             refs["prs"] = sorted(set(refs["prs"]) | set(wait_ids), key=int)
             bound = {b["key"]: b for b in record_bindings(goal_id, refs, goal_record)}
-            brk = _CLAUSE_BREAK_RE.search(body)
-            first_end = brk.start() if brk else len(body)
             for m in list(_PR_RE.finditer(body)) + list(_SHA_RE.finditer(body)):
                 key = m.group(1) if m.re is _PR_RE else m.group(0).lower()
                 b = bound.get(key)
                 if b is None or any(x["key"] == key for x in result["bindings"]):
                     continue
                 clause = _clause(body, m.start(), m.end())
-                extra = {}
-                if not _UNLANDED_RE.search(clause):
+                kind = _unlanded_kind(clause, gated and m.start() < first_end)
+                extra = {"awaited": True} if kind == "awaited" else {}
+                if kind is None:
                     # The first clause of a stored-wait defer states its gate; when
                     # the record stores this PR's merge as the wait and the clause
                     # does not say it merged, the PR is the unlanded gate.
@@ -463,14 +557,16 @@ def evaluate(goal_id: str, text: Any, *, goal_record: Any = None) -> Dict[str, A
             for a in result["artifacts"]:
                 lines.append("  - the defer names " + a["token"] + ", which "
                              "carries " + goal_id + ", as unlanded: \""
-                             + a["clause"] + "\"")
+                             + a["clause"] + "\""
+                             + (_AWAITED_NOTE if a.get("awaited") else ""))
             for b in result["bindings"]:
                 lines.append("  - the defer names " + b["ref"] + " as unlanded (\""
                              + b["defer_clause"] + "\""
                              + (", stored wait " + b["wait"] if b.get("wait") else "")
                              + "), and this goal's own "
                              + b["field"] + " ties it to " + b["token"] + ": \""
-                             + b["clause"] + "\"")
+                             + b["clause"] + "\""
+                             + (_AWAITED_NOTE if b.get("awaited") else ""))
             lines.append("Two legal responses: (1) LAND IT — merge, push or "
                          "deploy your own artifact now (standing grants cover a "
                          "clean non-draft PR; see capability-routing.md), then "
@@ -653,9 +749,15 @@ def evaluate_precondition(goal_id: str, entry: Any, *, goal_record: Any = None,
                 "For one goal: a command_succeeds entry whose command is 'source "
                 "core/scripts/_paths.sh && bash \"$WORLD_PATH/scripts/dev-sequencer-waits-gate.sh\" "
                 "check --goal " + goal_id + " --after <time of your READY post> "
-                "--safety-after <net>'. If the PR can land now, land it. If no Body of this goal "
-                "has to run the merge (the seat's batch or the owner lands it), say who: re-send "
-                "with --force-defer \"<who lands it and why>\", the one override the defer gates use.")
+                "--safety-after <net> || gh pr view <n> --repo <owner>/<name> --json state -q .state "
+                "| grep -qxE \"MERGED|CLOSED\"'. Keep the second half: a batch merge posts no TURN "
+                "for its members, so the turn alone would hold the goal until the net (g-353-13728). "
+                "If the PR can land now, land it. If no Body of this goal has to run the merge (the "
+                "seat's batch or the owner lands it), keep the wait as type pr_merged (repo, pr) and "
+                "say who lands it: send the same entry again with --force-defer \"<who lands it and "
+                "why>\", the one override the defer gates use. Never store that wait as "
+                "not_machine_checkable, which nothing re-reads, or as a command that reads a window "
+                "of the board, which ends without the merge.")
             result["reason"] = "\n".join(lines)
         except Exception:
             result["reason"] = (PRECONDITION_REFUSAL_PREFIX + " " + goal_id

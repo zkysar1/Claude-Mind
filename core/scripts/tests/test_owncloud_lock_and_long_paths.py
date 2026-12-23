@@ -97,6 +97,7 @@ def _replace_failing(n_failures, exc=None):
 @pytest.mark.usefixtures("holder_refuses_posix_rename")
 def test_atomic_write_local_retries_a_held_target(tmp_path, monkeypatch, no_sleep):
     """PRE-FIX: raised on the first PermissionError."""
+    pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
     import owncloud_backend as ob
     target = tmp_path / "world" / "store.jsonl"
     target.parent.mkdir(parents=True)
@@ -114,6 +115,7 @@ def test_atomic_write_local_retries_a_held_target(tmp_path, monkeypatch, no_slee
 def test_atomic_write_local_gives_up_cleanly(tmp_path, monkeypatch, no_sleep):
     """Retries run out: raise, keep the old bytes, leave no temp. No in-place
     fallback, because that is the truncate window the helper exists to close."""
+    pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
     import owncloud_backend as ob
     target = tmp_path / "store.jsonl"
     target.write_bytes(b"old\n")
@@ -313,6 +315,7 @@ def test_atomic_write_local_materializes_past_max_path(deep_root, length):
     """252: the target itself is under 260 but its mkstemp sibling is not (11
     of the 14 stuck nodes). 275: the target is past 260 too. PRE-FIX: errno 2
     on Windows without long paths."""
+    pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
     import owncloud_backend as ob
     target = _deep_file(deep_root, length)
     ob._atomic_write_local(target, b"# node\n")
@@ -340,6 +343,7 @@ class _PullBackend:
 def test_pull_one_lands_and_baselines_a_long_path(deep_root):
     """PRE-FIX: the refresh failed errno 2 (the pull's `errors 14`), and even a
     landed file read back as unreadable, so no baseline was ever recorded."""
+    pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
     import owncloud_sync as ocs
     full = _deep_file(deep_root, 275)
     stats = {"pulled": 0, "in_sync": 0, "s3_absent": 0, "would_pull": 0,

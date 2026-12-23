@@ -24,6 +24,10 @@ capability catalog, do not catch it. This step is where a standing grant gets se
 Sibling gate at report time: `guard-1066` (re-verify a pending item's premise before
 presenting it to the user).
 
+The protocol itself now lives in `core/config/orchestrator-branches/asap.md` (LLM-reduction
+item 420); the skill's ASAP section keeps a pointer that says to read it before any owner
+question is filed, from any skill.
+
 ## Why Phase -1.5 must run alone, and the incident behind it [Phase -1.5]
 
 CRITICAL: Run THIS Bash call alone in its own message. Do NOT batch with
@@ -129,13 +133,16 @@ a zero-byte result can only mean the run did not finish. That empty result
 is byte-indistinguishable from the "safe when no goals are claimed" contract
 above, which is why two kills read as clean passes and nothing
 reported that stranded claims went unreleased for the whole session.
-The wrapper below is the surfacing the goal asked for: the orchestrator used
-to discard rc entirely. It prints the summary unchanged on the happy path
-and a loud line otherwise — including the rc=0-with-no-output case, which
-the rc check alone would miss and which was observed at least once.
-INVOKE THE .sh WRAPPER, NEVER THE BARE .py (g-115-6188). The wrapper is a pure
-exec passthrough — it sources _paths.sh and execs the same script with "$@" — so
-stdout, args and the rc contract above are unchanged. What it adds is the env:
+The surfacing the goal asked for lives in stranded-claim-sweep.sh itself
+(LLM-reduction item 432, 2026-12-22; until then the orchestrator typed it as
+shell around the call): the orchestrator used to discard rc entirely. It
+prints the summary unchanged on the happy path and a loud line otherwise —
+including the rc=0-with-no-output case, which the rc check alone would miss
+and which was observed at least once — and exits with the sweep's own rc.
+INVOKE THE .sh WRAPPER, NEVER THE BARE .py (g-115-6188). The wrapper sources
+_paths.sh and runs the same script with "$@" — so args, output and the rc are
+unchanged, apart from the loud line above and stderr joining stdout on one
+stream. What it adds is the env:
 MIND_WORLD/WORLD_PATH come from the per-agent local-paths.conf that ONLY
 _paths.sh reads, while STORAGE_BACKEND is set globally in .claude/settings.json.
 A bare `py -3` therefore has STORAGE_BACKEND but no mappable world root, so the
@@ -268,10 +275,259 @@ right sub-skill for each phase.
 
 Note (added at move time): the "Reload cost ~2k tokens vs. ~15k" figure above no longer holds: core/config/aspirations-loop-digest.md measured 40296 bytes / 544 lines on 2026-11-30 at c141d7f7a4, so the skill no longer states a reload cost.
 
+<!-- Unit 7 (research item 48, LLM reduction): the sections below moved out of the skill on
+     2026-12-17, verbatim with comment markers removed, in the skill's order. -->
+
+## Why sub-command bodies stay in the digest [Step 0.5]
+
+<!-- DO NOT inline sub-command bodies back into this SKILL.md. The dispatch
+above diverts ~800 tokens worth of sub-command pseudocode off the hot
+path for every `/aspirations status|next|evolve|complete|add` invocation,
+and they never need the perpetual body. Keep them in the digest. -->
+
+## Why session_start is seeded here only when unset [Phase -1]
+
+session_start is a TOP-LEVEL WM slot — the slot session_artifacts_count.py reads for
+the productivity-gate encoding_ratio — NOT active_context (whose canonical schema is
+{summary, experience_refs, retrieval_manifest}; writing session metadata there both
+targets a slot the gate never reads AND clobbers active_context's real schema). /start
+is the canonical seeder (start/SKILL.md) and wm-reset preserves session_start, so seed
+here ONLY as a fresh-WM fallback and ONLY when unset, to avoid overwriting the /start
+run-start stamp with a mid-run timestamp. (g-115-2828 — the claimed "unset session_start
+silently degrades encoding_ratio" did not reproduce: the unset case is loudly handled by
+g-115-2179/guard-1090; the real bug was this misplaced write.)
+
+## Why the heartbeat tick is one script call [Phase -0.5]
+
+Per-iteration heartbeat tick — single call advances BOTH the local
+runner-heartbeat file mtime AND the cross-agent team-state.last_active
+field together. SSOT lives in the script, not here: future heartbeat
+additions (new fields, new endpoints) edit core/scripts/heartbeat-tick.sh
+and apply in-flight to every running agent on its next iteration —
+changes here would not take effect until autocompact reloads SKILL.md
+or the user runs /start --recover. See script header for the staleness
+threshold and the audit-existing-writers rationale (rb-399).
+
+The loop reaches it through `loop-state-restore.sh --entry-marks` (LLM-reduction
+item 425), which runs `session-signal-set.sh loop-active`, then this tick, then the
+restore: three Bash calls with no branch between them became one. Neither mark's
+exit code was ever read, so a failed or refused mark gets a line of its own on
+stderr and the restore runs, prints and exits as it does without the flag.
+
+## Why the entry battery exists [Phase -0.5a0]
+
+Consumer action of CONFIRMED hypothesis 2026-07-16_sentinel-battery-survives-
+compaction: the precheck battery (g-115-2303) provably killed the omission
+class for precheck sentinels, but THIS entry sequence stayed LLM-enumerated —
+fresh miss 2026-07-18T00:07: a post-compaction re-entry ran the precheck
+battery correctly yet skipped Phase -0.5c (compact-checkpoint.yaml sat
+unconsumed 25min). Post-autocompact, "run the entry battery" is the only line
+that must survive summarization; the output re-derives the full entry
+protocol (actionable dispatches + the always-run footer in protocol order).
+
+## Why the script, not the model, deletes the compact checkpoint [Phase -0.5c]
+
+compact-restore-slots.py deletes the checkpoint at all clean success
+paths (stale-skip, empty-checkpoint, restored-clean) and PRESERVES it
+on the wm-uninitialized error exit for next-iteration retry. The
+previous LLM-owned delete step silently dropped on the stale-skip
+path; the script-side deletion closes that gap.
+
+## What a stranded claim is, and what the sweep costs [Phase -0.5c.1]
+
+Autocompact between aspirations-claim.sh success and Phase 4 start can leave an in-progress
+claim with no execution-diary entry — the next iteration's selector sees the goal as "owned"
+and skips it, so it sits frozen until /felt-sense-checkin (75-goal cadence) catches it.
+Runs unconditionally — safe when no goals are claimed (exits 0 with {scanned: 0}). Its cost is
+O(THIS agent's outstanding claims): each foreign-sid claim past the 120m grace costs one REMOTE
+round trip, so a large `carrier_reads` in the output means this agent's claim backlog is the
+thing to fix, not the sweep.
+With --apply: releases the claim, flips status to pending, clears matching team-state.in_flight;
+a claim held by another LIVE instance of this agent (claimed_by_sid != this MIND_SID) is KEPT.
+The 5-min stale threshold guards against races where Phase 4 was just starting.
+
+## Why a possible-displacement verdict cannot decide itself [Phase -0.5c.1 possible-displacement]
+
+`"verdict": "possible-displacement"` with `"ambiguous": true` (counted in
+`summary["possible_displacement"]`) means that claim's claimed_by_sid is not
+this session's WHILE the agent's diary shows activity for the goal. That fits
+BOTH "another instance of me won the claim merge and I was displaced" AND the
+ORDINARY case "a peer instance legitimately holds it and I never worked it" —
+and no box-local store separates them, because the diary is not box-local
+(session-manifest.yaml gives execution-diary.jsonl sync_tier: continuity, remote-authoritative).
+The ordinary case is the COMMON firing.
+
+## Why a deep sentinel outlives its TTL [Phase -0.5c.2 TTL]
+
+is a clock event, not a measurement. set_at is written when the close STARTS, so a
+close longer than 60 min outruns the TTL and is consumed expired (observed once: a
+62 min close, consumed 2 min late, spark still owed). The dedup check reads the
+firing record, so it tells that slow close from a stale sentinel; it runs first.
+
+## How the dedup check reads its window [Phase -0.5c.2 dedup]
+
+Dedup against the fast-stdout-path double-fire (g-115-1203): if THIS goal was sparked at/after
+this sentinel's set_at (the window's LOWER bound is widened by MAX_BG_CLOSE_DURATION_MIN, so a
+fire up to that long BEFORE set_at still counts), the in-turn spark already consumed it — SKIP
+and just clear. Expect "skip" on a fire that predates set_at by minutes: designed, not an
+inversion. "fire" = bg-timeout path (no in-turn fire happened). Fail-open: on any error the
+check prints "fire", so a dedup bug never suppresses a spark.
+Pipe the wm slot through the pure helper in ONE bash call (the helper must not spawn
+`bash wm-*.sh` itself — rb-225/rb-247 hang). The flags below make the check CONSUMPTION-based:
+--sentinel-set-at, --producer, --occurrence-start, --diary-file, --consumed-at.
+
+## The fire branch [Phase -0.5c.2 fire]
+
+"fire" — bg-timeout path: no in-turn fire, so the set_at
+comparison finds no same-close fire. (The legacy "5-min window
+elapsed" false-fire is fixed by the set_at basis — g-115-1404.)
+Fire Phase 6 spark for the named recurring goal. The sentinel
+carries goal_id + source + summary so the spark handler has the
+context that the in-bg stdout would have provided.
+
+## What the quiescence fast path re-validates [Phase -0.5e.0]
+
+Runs BEFORE idle-tick.sh. Re-validates the LAST gate-approved quiescence cycle (same blocker hash,
+nothing expired, no new work, no pending blocker signal, under the consecutive-short-circuit cap) and
+on a HIT re-sleeps directly WITHOUT loading the heavy skill chain. Every path fails open to a MISS
+(empty stdout), so a bug here can only fall back to the normal full cycle; the common path (not in
+quiescence) is ONE cheap script call returning empty.
+
+## The fast paths' terminal contract [Phase -0.5e.0 hit]
+
+The directive names the EXACT single tool call to emit: an
+interruptible-sleep with run_in_background=true carrying the cached
+sleep_seconds. Emit ONLY that Bash call as the terminal action and RETURN.
+Do NOT run idle-tick.sh, do NOT load Skill(aspirations), do NOT run
+precheck/selection/execution. The bg sleep IS the terminal tool call;
+when the harness notifies you of its exit, re-enter via Skill(aspirations)
+args='loop'. Do NOT ScheduleWakeup to poll the sleep — the harness
+auto-notifies on bg completion (schedule-wakeup-correctness.md
+Anti-pattern A). This mirrors idle-tick.sh Branch A's terminal contract.
+
+## What the dry-idle fast path re-validates [Phase -0.5e.0b]
+
+Runs right AFTER the quiescence-cache check (mutually exclusive: _dry_idle.is_dry_state is False whenever
+quiescence approved) and BEFORE idle-tick.sh. In a persistent DRY trough (zero executable goals +
+quiescence denied/na) it re-validates the last dry-idle-tick decision and on a HIT re-sleeps the SAME
+dry-curve backoff directly WITHOUT loading the heavy skill chain; the emitted sleep is capped at
+earliest_wake_at (the next defer/recurring/blocker timer). Every path fails open to a MISS (empty
+stdout); the common path is ONE cheap script call.
+
+## The dry-idle hit's terminal contract [Phase -0.5e.0b hit]
+
+Same terminal contract as the quiescence cache above: emit ONLY the
+directive's single Bash(... DRY_SLEEP=1 ... interruptible-sleep.sh
+{sleep_seconds}, run_in_background=true) call and RETURN. Do NOT run
+idle-tick.sh, do NOT load Skill(aspirations), do NOT run precheck/
+selection/execution. The bg sleep IS the terminal tool call; when the
+harness notifies you of its exit, re-enter via Skill(aspirations)
+args='loop'. Do NOT ScheduleWakeup to poll the sleep — the harness
+auto-notifies on bg completion (schedule-wakeup-correctness.md
+Anti-pattern A). guard-967/882: the DRY_SLEEP=1 bg sleep is the sanctioned
+Tier-A registered-mechanism pacing — interruptible-sleep.sh registers it as
+a background job (type dry-idle-sleep) so stop-hook Gate 2.6 ALLOWs the
+turn-end. This mirrors the quiescence cache's terminal contract exactly.
+
+## What the dry-spin guard catches [Phase -0.5e.0c]
+
+Every fast path above CONSUMES state the previous cycle must have WRITTEN, so a
+cycle that routed all_blocked and then narrated B6.5/B7/B7.2 without running
+them is invisible here and the loop reloads the ~75-min handler back to back
+(measured, coach 2026-09-03 02:10Z). This fires only on the script-written
+last_all_blocked marker plus three independent absences (no blocked_sleep_until,
+no registered sleep job, no diary row after the route). Fails open to a MISS.
+
+## Why the blocked-sleep digest is gated [Phase -0.5e]
+
+DO NOT inline the digest here. Loading it every iteration (vs. only when a
+directive fires or a timer is set) adds ~2k tokens to the hot path. The
+common path (no blocked timer, no idle-tick directive) exits this phase
+with only one cheap script call and zero digest load.
+DO NOT call idle-tick.sh or wm-read.sh blocked_sleep_until a second time
+inside the digest — idle-tick is time-dependent (recomputes REMAINING on
+every call) and wm-read.sh mutates accessed_at. The outputs from the two
+calls below MUST be the only ones the digest consumes.
+
+## What the wake-verify checks [Phase -0.5e']
+
+On re-entry after any sleep, check whether quiescence was active and verify
+that external state drift matches the agent's actions. The gate reads its
+own active_snapshot from WM — calling when no snapshot exists is a no-op.
+rc=0 clean, rc=2 drift detected (gate logs audit record AND increments the
+misses counter; 3 consecutive misses auto-disable quiescence for session).
+Safe to call unconditionally; the script handles the no-snapshot path.
+
+## The Gate D prefix and its amendments [Per-iteration obligations, VERIFY]
+
+(Gate D §4.6 [omni bless amendment 2026-06-11]: when `bash core/scripts/gate-d-check.sh`
+returns "on", prefix the verify call — or the recurring-close.sh shortcut — with the
+primary-outcome env vars: `GATE_D_VERIFY_FIRST_PASS=<true|false>
+GATE_D_VERIFY_ESCALATION_DEPTH=<0-3> GATE_D_RETRY_COUNT=<n>`.
+first_pass = Phase 5 verify accepted on the FIRST attempt (no Q1→Q2 escalation,
+no re-execution). **A goal whose final status is `blocked` or `skipped` did NOT
+first-pass — set GATE_D_VERIFY_FIRST_PASS=false for it** (amendment 6: the first
+two pilot goals reported first_pass=true while ending blocked — a blocked goal
+cannot have passed verification; compute the value from what actually happened,
+never default it to true). These fields are arm-blind — never name or infer the
+arm. Without this prefix the OUTCOME record's primary endpoint is null and the
+goal is dropped at analysis join time.)
+
+## Why the model does not patch the streak fields [Recurring-goal shortcut]
+
+fields** — the previous manual workflow ("after recurring-close, bump
+goals_completed and update routine_streaks manually") is retired and
+double-counts streaks if reintroduced.
+
+## What the terminal imperative used to say [Phase 6 spark and recurring-close]
+
+and DO NOT fire it on routine closes. The previous (pre-g-115-977) imperative
+unconditionally said "Skill(aspirations) only", which silently bypassed Phase 6
+on forced-flip deep outcomes — the docs-vs-impl drift class flagged by the
+universal reasoning-bank entry "Docs-vs-impl drift in framework shortcut
+wrappers".
+
+## Who writes loop_state [Loop Continuation Protocol]
+
+LLM-side `wm-set loop_state` mirror retired (g-283-04/05/06 closed). Bash gates
+are the sole writers of loop_state. The trio: `recurring-loop-state-mutate.py`
+(routine_streaks, signals, *_this_session counters via recurring-close.sh),
+`loop-state-bump-counters.py` (goals_completed / productive_goals via
+iteration-close.sh do_state_update — fires for BOTH recurring and non-recurring
+goals), and `iteration-close.sh` (top-level orchestrator that calls both).
+Regression tests pin the contract: shape invariance via
+`test_compact_restore_loop_state_shape.py` (g-283-03), counter advance via
+`test_loop_state_counter_advance.py` (g-283-06).
+
+## Why the single-iteration body stays out of the skill [Single-Iteration Body]
+
+<!-- The remainder of this SKILL.md is session-end consolidation and
+reference sections. The single-iteration body itself is NOT here — it
+lives in the digest above. Do not re-inline it: reload cost is the
+whole point of the extraction. -->
+
+## Why the loop top no longer reads the aspirations compact [loop top, removed]
+
+Until LLM-reduction item 353 (2026-12-20) the `loop` block opened with
+`Bash: load-aspirations-compact.sh → IF path returned: Read it`, added 2026-03 when the
+summary was small. The bounded summary is now budgeted at 0.75 of the 262,144 B Read cap
+(its always-keep tier measured 146,123 B), and the loader prints its path again whenever
+`aspirations.jsonl` changed, so most iterations that wrote a goal paid that read. No later
+step of the loop used it: selection comes from `goal-selector.sh`, completion from
+verify, and every skill that wants the summary calls the loader itself.
+
+The refresh was not needed either. `iteration-open.sh --apply` runs early in every
+iteration, before selection, and its medium battery's `precheck-eval run-all` lane (medium lanes
+never drop: `zone_drop_rules` drops only deferrable lanes, in the tight zone) rebuilds
+the full compact through `load-aspirations-compact.sh` whenever it is stale. The Python
+readers refresh or age-check it themselves (vlc `compact-reader-refresh`), and
+`iteration-close.sh`'s work-class lookup falls back to the JSONL for a goal the compact
+lacks. Do not re-add the line; a reader that needs the summary calls the loader.
+
 ## Cross-references
 
 - `core/config/rationale/pending-phase-6-spark-consumer.md` — why the sentinel outlives a backgrounded close, why each clear is read back, why a deep sentinel is never cleared on its TTL alone (its pointer sits inline at Phase -0.5c.2)
-- `core/config/rationale/possible-displacement-verdict.md` — why the stranded-claim sweep's possible-displacement verdict is hedged (the block next to Phase -0.5c.1, already extracted)
+- `core/config/rationale/possible-displacement-verdict.md` — why the stranded-claim sweep's possible-displacement verdict is hedged (its reading moved to `core/config/orchestrator-branches/possible-displacement.md`, read from Phase -0.5c.1 only on that verdict)
 - `core/config/rationale/owed-close-sentinel.md` — also records g-115-2848 (the sentinel write moved to do_state_update)
 - `core/config/rationale/close-phase-skip-causes.md` — also records g-115-1203 (the fast-stdout double-fire)
 - `core/config/rationale/start-runner-claim-and-body-fork.md` — also records alpha session cbb27ab3 (Phase -1.5 and Phase -1.45)

@@ -589,7 +589,9 @@ def test_the_rules_own_example_line_is_a_decision_the_checker_reads():
     rule = (pathlib.Path(pr.__file__).resolve().parents[2] / ".claude" / "rules"
             / "perception-reaction.md").read_text(encoding="utf-8")
     start = rule.index('"content":"perception-reaction:') + len('"content":"')
-    line = rule[start:rule.index('"}\'', start)]
+    # The rule uses a quoted heredoc (<<'EOF') per rb-367; the JSON body ends
+    # with "}" on its own line before the EOF delimiter.
+    line = rule[start:rule.index('"}\n', start)]
     for placeholder, value in (("<unit>", "door"), ("<id>", "env-1a2b3c4d5e6f"),
                                ("<delta vs my last belief>", "opened"), ("<act|fold|ignore>", "fold"),
                                ("<slices|logId#seq|none>", "discoveryPerception"),

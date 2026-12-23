@@ -193,7 +193,24 @@ def check_repo(prf, repo, pattern, pathspecs, do_fetch, max_matches):
 
     # Grep the freshest ref available. With no upstream there is no fresher
     # content than HEAD -- say which ref was used rather than implying freshness.
+    #
+    # On a SPLIT repo the freshest ref is origin/<integration_branch>, not the
+    # checkout's own upstream (). `off_default` is True exactly when
+    # the checkout is NOT on the branch the work lands on (freshness() compares
+    # against `integ or default_branch`), and on a split repo that branch is
+    # `dev`: main is the PROD branch and features merge to dev first. Grepping
+    # the upstream of a main checkout then reads a ref that can be hundreds of
+    # commits behind where the code lives -- the  false negative,
+    # reproduced inside this tool's own remedy. So when off_default is True and
+    # an integration branch exists, grep origin/<integration_branch> instead;
+    # everywhere else the upstream/HEAD choice stands.
     ref = upstream or "HEAD"
+    integ = rec.get("integration_branch")
+    if rec.get("off_default") is True and integ:
+        rc, _, _ = prf._git(repo, "rev-parse", "--verify", "--quiet",
+                            "refs/remotes/origin/%s" % integ)
+        if rc == 0:
+            ref = "origin/%s" % integ
     rec["grep_ref"] = ref
     matches, truncated, gerr = grep_fresh_ref(
         prf, repo, ref, pattern, pathspecs, max_matches)
@@ -201,6 +218,19 @@ def check_repo(prf, repo, pattern, pathspecs, do_fetch, max_matches):
     rec["matches_truncated"] = truncated
     rec["grep_error"] = gerr
     return rec
+
+
+def _grep_read_integration(rec):
+    """True when this record's grep actually read origin/<integration_branch>.
+
+    g-115-15350: the off-default arm asks exactly this. A split repo's checkout
+    on main is `off_default`, but if check_repo redirected the grep to
+    origin/dev then the zero-match result IS evidence about the branch the code
+    lands on, and the arm must not fire. When the grep read anything else (the
+    checkout's own upstream, or HEAD), the arm stands.
+    """
+    integ = rec.get("integration_branch")
+    return bool(integ) and rec.get("grep_ref") == "origin/%s" % integ
 
 
 def verdict_for(rec):
@@ -232,19 +262,16 @@ def verdict_for(rec):
         # a ref can be the wrong one: not out of date, but a different line of
         # development entirely.
         #
-        # DELIBERATELY PLACED AFTER the `matches` check, not before it. The
-        # harm is confined to the zero-match path; when there ARE matches the
-        # symbol demonstrably exists as of that ref, and REVIEW carries more
-        # information than CANNOT-CHECK while blocking the assertion just as
-        # firmly. Ordering it earlier would trade a useful answer for a vaguer
-        # one and buy no safety.
-        #
-        # It must be a VERDICT and not a prose note, on this file's own
-        # evidence: the fresh-eyes review recorded above found that the
-        # `note:` line about --no-fetch "did not stop it because the verdict
-        # and the exit code both said go". A warning beside a green verdict is
-        # the shape that already failed here once.
-        return "CANNOT-CHECK"
+        # : the arm no longer fires when the grep DID read the
+        # integration ref. On a split repo `off_default` is True for a checkout
+        # on main -- the state every reader lands in -- but the code lives on
+        # origin/dev. check_repo now greps origin/<integration_branch> in that
+        # case, so the zero IS evidence about the branch that matters and the
+        # repo can reach CLEAN. The arm keeps the original harm (a parked or
+        # feature checkout whose grep read its own upstream) and drops the one
+        # it no longer has.
+        if not _grep_read_integration(rec):
+            return "CANNOT-CHECK"
     if not rec.get("fetch_verified", False):
         # ZERO matches on a ref nobody verified is current is the dangerous
         # shape, not a clean one: absence of evidence produced by a stale
@@ -280,13 +307,22 @@ def render(records, pattern):
                            "surface — the staleness may not bear on this claim, "
                            "but confirm the pathspec actually names it")
         if r.get("off_default") is True:
+            # : name the ref the grep ACTUALLY needs. On a split repo
+            # that is origin/<integration_branch>; elsewhere it stays the default
+            # branch. The old note said "Re-grep origin/<default_branch>" — for a
+            # dev-integrated repo that is the ref the reader already read, so the
+            # remedy pointed back at the wrong branch and the repo could never
+            # reach CLEAN.
+            integ = r.get("integration_branch")
+            target = integ or r.get("default_branch") or "<default>"
             out.append("      OFF-DEFAULT: on %s, not %s. The grep read %s — that is "
-                       "this BRANCH's upstream, not the default branch, so a zero here "
-                       "says nothing about %s. Re-grep origin/%s before asserting a "
-                       "negative (g-115-6371)."
+                       "this BRANCH's upstream, not %s, so a zero here says nothing "
+                       "about it. Re-grep origin/%s before asserting a negative "
+                       "(g-115-6371)."
                        % (r.get("branch") or "?", r.get("default_branch") or "?",
-                          r.get("grep_ref") or "?", r.get("default_branch") or "the default branch",
-                          r.get("default_branch") or "<default>"))
+                          r.get("grep_ref") or "?",
+                          ("the integration branch " + target) if integ else "the default branch",
+                          target))
         if r.get("grep_error"):
             out.append("      grep FAILED on %s: %s — nothing was examined here"
                        % (r.get("grep_ref"), r["grep_error"]))

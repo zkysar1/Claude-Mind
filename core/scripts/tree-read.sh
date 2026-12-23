@@ -10,7 +10,8 @@
 # --leaves-under, --stats, --child-path, --summary, --maintenance) are
 # served by the daemon. Computational flags (--validate,
 # --decompose-candidates, --redistribute-candidates, --distill-candidates,
-# --active-content) and the legacy --find shorthand go direct to python —
+# --shrink-candidates, --maintain-plan, --active-content) and the legacy --find
+# shorthand go direct to python —
 # they run cross-file logic that isn't yet daemon-safe, or have a
 # dedicated endpoint (tree-find-node.sh for --find).
 #
@@ -31,7 +32,7 @@ source "$CORE_ROOT/scripts/_argv_strict.sh"
 
 # ONE literal, shared by the help text and the refusal message — never two
 # copies (see argv_strict_refuse_unknown's header in _argv_strict.sh).
-_ACCEPTED_FLAGS="--node <key> | --path <key> | --ancestors <key> | --children <key> | --leaves | --leaves-under <key> | --child-path <parent> <slug> | --stats | --summary | --maintenance | --by-l1 | --find <text> | --validate | --decompose-candidates | --redistribute-candidates | --distill-candidates | --debt | --active-content <key>"
+_ACCEPTED_FLAGS="--node <key> | --path <key> | --ancestors <key> | --children <key> | --leaves | --leaves-under <key> | --child-path <parent> <slug> | --stats | --summary | --maintenance | --by-l1 | --find <text> | --validate | --decompose-candidates | --redistribute-candidates | --distill-candidates | --shrink-candidates [--op merge|prune|retire|review] | --maintain-plan [--mode standard|backlog|stop] | --include-skipped | --debt | --active-content <key>[,<key>...]"
 
 # PASSTHROUGH IS LIVE HERE — do NOT delete it. Unlike the sibling read wrappers
 # in this rollout (pipeline-read.sh:57, aspirations-read.sh), whose PASSTHROUGH
@@ -72,10 +73,18 @@ while [[ $# -gt 0 ]]; do
         # Computationally-heavy flags — fall through unconditionally.
         # --debt () runs the same cross-file candidate scans as
         # the *-candidates flags plus a config read, so it takes the same
-        # direct-python path.
-        --validate|--decompose-candidates|--redistribute-candidates|--distill-candidates|--debt)
+        # direct-python path. --maintain-plan (item 400) composes those scans.
+        # --include-skipped, --op and --mode only shape their output, so they
+        # force it too (the daemon would drop them).
+        --validate|--decompose-candidates|--redistribute-candidates|--distill-candidates|--shrink-candidates|--maintain-plan|--debt|--include-skipped)
             FORCE_FALLBACK=1
             PASSTHROUGH+=("$1"); shift;;
+        --op)
+            FORCE_FALLBACK=1
+            PASSTHROUGH+=(--op "${2-}"); shift $(( $# >= 2 ? 2 : 1 ));;
+        --mode)
+            FORCE_FALLBACK=1
+            PASSTHROUGH+=(--mode "${2-}"); shift $(( $# >= 2 ? 2 : 1 ));;
         --active-content)
             FORCE_FALLBACK=1
             PASSTHROUGH+=("$1" "${2-}"); shift $(( $# >= 2 ? 2 : 1 ));;
@@ -94,9 +103,9 @@ while [[ $# -gt 0 ]]; do
                 "$_ACCEPTED_FLAGS" \
 "  Two routing facts the flag list cannot show:
   * Most flags are served by the daemon, but --validate, --by-l1, --find,
-    --active-content and the three *-candidates flags force a direct-python
-    path that forwards its arguments to tree.py. Both paths are supported;
-    the second is slower and runs cross-file logic.
+    --active-content, --maintain-plan and the four *-candidates flags force
+    a direct-python path that forwards its arguments to tree.py. Both paths
+    are supported; the second is slower and runs cross-file logic.
   * --validate checks the LOCAL MIRROR only (os.path.exists), so on a
     remote-synced backend it is BLIND to index-entry-present/body-absent
     nodes. The authoritative-store-aware complement is

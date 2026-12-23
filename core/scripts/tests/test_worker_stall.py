@@ -623,6 +623,28 @@ def test_read_claims_reports_provenance(tmp_path):
     assert via2 in ("authoritative", "none"), via2
 
 
+@pytest.mark.parametrize("read", ["queue", "carriers"])
+def test_a_store_under_another_checkout_does_not_bring_its_code(tmp_path, monkeypatch, read):
+    """A linked worktree reads the main checkout's world. Both reads used to take core/scripts from the
+    path of the data and put it first on sys.path, so a later import or reload in the same process ran the
+    other checkout's code: after test_body_row_reaper.py, importlib.reload(_paths) gave the LIVE root."""
+    other = tmp_path / "main-checkout"
+    foreign = other / "core" / "scripts"
+    foreign.mkdir(parents=True)
+    (other / "agents").mkdir()
+    store = other / ".mind-data" / "world" / "aspirations.jsonl"
+    store.parent.mkdir(parents=True)
+    _write_store(store, [{"id": "g", "status": "in-progress", "claimed_by_sid": "s"}])
+    monkeypatch.setattr(sys, "path", list(sys.path))
+
+    if read == "queue":
+        assert ws.read_claims(store)[0] == {"s": "g"}, "positive control: the store was read"
+    else:
+        ws.enumerate_carriers(other / "agents")
+
+    assert str(foreign) not in sys.path
+
+
 def test_read_claims_distinguishes_empty_from_unreadable(tmp_path, monkeypatch):
     """An empty map is an ANSWER; provenance must not be keyed off truthiness.
 

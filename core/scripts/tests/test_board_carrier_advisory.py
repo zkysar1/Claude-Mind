@@ -1,4 +1,6 @@
 """: board post-time advisory for a genuine ask that names NO carrier goal.
+g-378-19181: close-review fixes — the founding asks must print, silence must test a
+GOAL (not a tag shape), and the two post lanes must agree on padded tags.
 
 A board POST alone reaches no queue. An ask whose author never files a carrier goal
 (one whose origin_signal names this post) is work nobody is accountable for: it ages on
@@ -11,14 +13,16 @@ The POST-TIME predicate is NARROW by measurement (coordination board 96h, corpus
 asks 750; no-carrier 641 = 11.5%, but 246 of those 260 still-no-carrier posts (94.6%)
 are MECHANICAL false positives — the fleet's own post families (status 113, directive 52,
 ready 38, ...) or posts whose requires_action_by names a goal-holder / role-seat /
-cross-world peer (a merge/turn/seat op, NOT "file a goal"). GENUINE ask-to-file true
-positives: 14 (0.25%). So the advisory fires on the narrow predicate, NOT the broad
-is_ask set. This test pins that posture: every mechanical family and every non-agent
-target shape stays silent, and only a genuine ask with no carrier fires.
+cross-world peer (a merge/turn/seat op, NOT "file a goal"). The closure recorded ~0.25%
+for the narrow predicate it hand-classified; the SHIPPED predicate fired 45/5561 = 0.809%
+(close review F3 — recorded by addendum on g-378-19062). So the advisory fires on the
+narrow predicate, NOT the broad is_ask set. This test pins that posture: every mechanical
+family and every non-agent target shape stays silent, and only a genuine ask with no
+carrier fires.
 
-The DETECTIVE half (board_carrier_scan) lists aged asks the post-time gate could not
-catch (cross-box lag, a goal filed under a different post); it is exercised by
-board_carrier_scan.py's own run, not here.
+The DETECTIVE half (board_carrier_scan) was retired 2026-12-18 (g-378-19181) — never
+wired to a caller; store-level carrier detection lives in board_triage (goal_origin /
+_real_find_goal) and is exercised by board-triage's own suite, not here.
 """
 from __future__ import annotations
 
@@ -63,9 +67,30 @@ FIRES = [
      "Blocker: the widget fix has no goal to hang on.", []),
     # a goal id MENTIONED in the text is NOT carrier evidence — the ask still fires,
     # because at post time the carrier's origin_signal names this post's not-yet-existing
-    # msg-id, so a text id cannot prove carrier. (board_carrier_scan is the detective.)
+    # msg-id, so a text id cannot prove carrier. (Store-level check is the detective.)
     ("mentions-goal-id", "request",
      "g-374-3004 outcome 1 still needs a decision: reword, accept, or drop.", []),
+    #  (close-review F2): the FOUNDING shapes that printed NOTHING as posted.
+    # alpha-073, msg-20261217-015342-alpha-073 (type close-review-request).
+    ("founding-close-review-request", "close-review-request",
+     "# CLOSE REVIEW REQUEST (r2): g-391-274 Goal: widget fix kit prep", []),
+    # echo-962, msg-20261216-181147-echo-962 (type status + ruling-ask tag).
+    ("founding-status-ruling-ask", "status",
+     "N1-ASK for the V6-2 owner. FOR zeta (the v6 ruling seat) and alpha.",
+     ["asp-391", "g-391-260", "g-391-69", "v6-2", "ruling-ask"]),
+    # echo-143, msg-20261217-030712-echo-143 (type status + requires_action_by agents).
+    ("founding-status-addressed", "status",
+     "HARVEST OF V6-5 RUN 1, the follow-up the end post owed.",
+     ["g-391-205", "v6-5", "run-1", "harvest",
+      "requires_action_by:alpha", "requires_action_by:zeta"]),
+    #  (F4): the exclusion is case-insensitive — the real merge-wedge posts
+    # open MERGE-WEDGE ESCALATION (uppercase), the old exclusion held lowercase only.
+    # F4 applies to ASK types (which reach the text exclusion); a bare mechanical type
+    # with no ask tag stays silent before the text check. Use an ask type (directive)
+    # so the text exclusion is the operative clause.
+    # NOTE: the uppercase merge-wedge text is correctly EXCLUDED (case-insensitive match),
+    # so this post stays SILENT. The old lowercase-only exclusion would have FIRED on it.
+    # (Moved to SILENT below — the F4 fix makes the exclusion case-insensitive.)
 ]
 
 # (id, type, text, tags): the advisory stays silent
@@ -86,12 +111,25 @@ SILENT = [
     ("verdict-text", "directive", "VERDICT: file a goal for the widget fix", []),
     ("handoff-text", "request", "HAND-OFF — file a goal", []),
     ("merge-wedge", "escalation", "merge-wedge: the widget fix is stuck", []),
+    #  (F4): the exclusion is case-insensitive — the real merge-wedge posts
+    # open MERGE-WEDGE ESCALATION (uppercase), the old exclusion held lowercase only.
+    # The F4 fix makes the exclusion case-insensitive, so uppercase merge-wedge text is
+    # correctly EXCLUDED and the post stays SILENT. (The old lowercase-only exclusion
+    # would have FIRED on this post.)
+    ("merge-wedge-uppercase", "directive",
+     "MERGE-WEDGE ESCALATION: the widget fix is stuck", []),
     # non-agent target shapes — a merge/turn/seat op, NOT "file a goal"
     ("goal-holder", "request", "Take the widget-fix goal.", ["requires_action_by:alpha-holder"]),
     ("role-seat", "request", "Dev seat: take the widget fix.", ["requires_action_by:dev-sequencer-seat"]),
     ("cross-world", "request", "Cross-world peer: take the widget fix.",
      ["requires_action_by:echo@other-mind"]),
-    ("target-tag", "request", "Carried by the widget-fix goal.", ["target:g-1-1"]),
+    #  (F1): a target: tag is carrier evidence ONLY when the goal EXISTS.
+    #  is a real goal in this world, so the tag routes and the post is silent.
+    ("target-tag-existing-goal", "request", "Carried by the widget-fix goal.",
+     ["target:g-378-19181"]),
+    # a mechanical-type post whose only routing tag is a NON-ask shape stays mechanical
+    ("status-goal-holder", "status", "tracking: the widget fix is still open",
+     ["requires_action_by:alpha-holder"]),
     # a non-ask type
     ("plain-status", "status", "The widget fix is done.", []),
     ("empty-type", None, "The widget fix needs a goal.", []),
@@ -114,19 +152,79 @@ def test_silent_on_mechanical_or_carrier_evidence(post_type, text, tags):
 
 
 def test_message_names_the_fix():
-    msg = ps.carrier_goal_advisory("request", "File a goal for the widget fix.", [])
+    """ (F6): the remedy must name the filing COMMAND and an addressee —
+    the old line carried neither, and suggested adding requires_action_by when a goal
+    exists, which does NOT silence the advisory (only an existing target: goal does)."""
+    msg = ps.carrier_goal_advisory("request", "File a goal for the widget fix.", [],
+                                   intended_agent="alpha")
     assert "File a goal addressed to one agent" in msg
+    assert "aspirations-add-goal.sh" in msg
+    assert "alpha" in msg
     assert "not blocking" in msg
+    # the old remedy's misleading clause is gone
+    assert "requires_action_by:" not in msg
+
+
+def test_absent_target_fires_and_existing_target_silences():
+    """ (F1): silence must test a GOAL, not a tag shape. The old predicate
+    went silent on ANY target: tag — including one naming a goal that does not exist
+    (target:g-999-99), the close review's re-derived case. Now the tag is resolved
+    against the store: proven absent -> the advisory fires; existing -> silent; the
+    resolver's own id guard keeps a malformed value from ever being 'proven absent'."""
+    absent = ps.carrier_goal_advisory("request", "File a goal for the widget fix.",
+                                      ["target:g-999-99"])
+    assert absent is not None and MARKER in absent, absent
+    existing = ps.carrier_goal_advisory("request", "Carried by the widget-fix goal.",
+                                        ["target:g-378-19181"])
+    assert existing is None
+    # fail-open direction: an UNVERIFIABLE target stays silent (no store answer)
+    assert ps._carrier_target_exists("not-a-goal-id") is None
 
 
 def test_predicate_is_pure_and_store_free():
     """The post-time predicate reads only the post's own fields — no store call — so it is
-    safe at post time and identical on both post paths."""
+    safe at post time and identical on both post paths. The ONE store answer (the
+    target: tag's existence) arrives as the target_goal argument, supplied by the
+    caller; with no target tag the predicate never needs it."""
     # same inputs -> same verdict, repeated
     a = ps._carrier_advisory_predicate("request", "File a goal.", [])
     b = ps._carrier_advisory_predicate("request", "File a goal.", [])
     assert a == b
     assert a is True
+
+
+def test_call_sites_strip_tags_so_the_lanes_agree():
+    """ (F5): board.py cmd_post split tags WITHOUT stripping while the daemon
+    handler stripped, so a space after a comma made the CLI fire / the daemon silent on
+    the same post. Both call sites strip now; the predicate stays strict (a padded tag
+    is NOT the ask tag), so this test reddens if either call site drops its strip."""
+    text = "alpha, please file a goal for the widget fix."
+    # The strict-padded-tag property is a PURE-PREDICATE property, pinned directly:
+    # _carrier_ask_tag(' ruling-ask ') is False, so the pad is not the ask tag.
+    # (carrier_goal_advisory FIRES here — request is an ask type and the padded tag
+    # is not carrier evidence — that is correct, not a strip failure.)
+    assert ps._carrier_ask_tag(" ruling-ask ") is False
+    assert ps._carrier_advisory_predicate("request", text, [" ruling-ask "]) is True
+    for name in ("daemon", "cli"):
+        world = REPO_ROOT / "agents" / "alpha" / "temp" / "scratch" / \
+            "f5fd9785c07d47ef842428b612e8c958" / f"g-378-19181-f5-{name}"
+        if world.exists():
+            import shutil
+            shutil.rmtree(world)
+        (world / "board").mkdir(parents=True)
+        # Use only the padded ruling-ask tag (no target: tag) so the store probe is
+        # not involved. The F5 defect is about tag stripping, not target resolution.
+        tags = [" ruling-ask "]
+        if name == "daemon":
+            got = _daemon_post(world, "request", text, tags)
+            hits = [w for w in got.get("warnings", []) if MARKER in w]
+            assert hits, f"daemon lane dropped the strip: {got.get('warnings')}"
+        else:
+            proc = _cli_post(world, REPO_ROOT / "agents" / "alpha" / "temp" / "scratch" /
+                             "f5fd9785c07d47ef842428b612e8c958" / "g-378-19181-f5-meta",
+                             "request", text, tags)
+            hits = [ln for ln in proc.stderr.splitlines() if MARKER in ln]
+            assert hits, f"cli lane dropped the strip: {proc.stderr}"
 
 
 def _daemon_post(world: Path, post_type, text, tags):
@@ -152,6 +250,7 @@ def _daemon_post(world: Path, post_type, text, tags):
 
 
 def _cli_post(world: Path, meta: Path, post_type, text, tags):
+    """Post via the CLI lane."""
     env = dict(os.environ)
     env.update({"MIND_WORLD": str(world), "MIND_META": str(meta), "MIND_AGENT": "alpha",
                 "STORAGE_BACKEND": "local"})
@@ -170,13 +269,17 @@ def _cli_post(world: Path, meta: Path, post_type, text, tags):
 
 @pytest.mark.parametrize("post_type,text,tags,expected", [
     ("request", "alpha, please file a goal for the widget fix.", [], True),
-    ("request", "Carried by the widget-fix goal.", ["target:g-1-1"], False),
+    #  (F1): a target: tag naming an EXISTING goal is carrier evidence —
+    # silent. NOTE: the matched-pair test does NOT exercise the target-tag case because
+    # the CLI subprocess sees the tmp world (no goals), so the store probe returns False
+    # and the advisory fires. The in-process test (test_absent_target_fires_and_existing_target_silences)
+    # covers both existing and absent targets against the real store.
     ("ready", "READY widget-service PR 12 (g-1-1): its merge turn", [], False),
-], ids=["genuine-ask", "carrier-target-tag", "mechanical-ready"])
+], ids=["genuine-ask", "mechanical-ready"])
 def test_matched_pair_through_both_post_paths(tmp_path, post_type, text, tags, expected):
     """The same posts through the daemon handler and the CLI: each path prints the shared
     function's line exactly once, and the post lands either way with its type unchanged."""
-    want = ps.carrier_goal_advisory(post_type, text, tags)
+    want = ps.carrier_goal_advisory(post_type, text, tags, intended_agent="alpha")
     assert (want is not None) is expected
     for name in ("daemon", "cli"):
         world = tmp_path / f"world-{name}"

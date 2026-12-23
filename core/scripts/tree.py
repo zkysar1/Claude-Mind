@@ -9,6 +9,7 @@ compute paths, increment counters).
 
 import argparse
 import json
+import math
 import os
 import random
 import re
@@ -861,16 +862,10 @@ def get_leaves_under(tree, key):
     return result
 
 
-def get_active_content(tree, key):
-    """Return only ## Decision Rules and ## Verified Values sections from node .md file."""
-    node = get_node(tree, key)
-    file_path = node.get("file", "")
-    if not file_path:
-        return {"key": key, "active_content": None, "sections_found": []}
-    abs_path = str(resolve_file_path(file_path))
-    if not os.path.exists(abs_path):
-        return {"key": key, "active_content": None, "sections_found": []}
-
+def _active_sections(abs_path):
+    """(content or None, sections_found) for one node file: its ## Decision Rules
+    and ## Verified Values sections. An unreadable file raises (OSError,
+    UnicodeDecodeError); callers decide what that means."""
     with open(abs_path, "r", encoding="utf-8") as f:
         lines = f.readlines()
 
@@ -903,7 +898,79 @@ def get_active_content(tree, key):
             result_lines.append(line)
 
     content = "".join(result_lines).strip() if result_lines else None
+    return content, sections_found
+
+
+def get_active_content(tree, key):
+    """Return only ## Decision Rules and ## Verified Values sections from node .md file."""
+    node = get_node(tree, key)
+    file_path = node.get("file", "")
+    if not file_path:
+        return {"key": key, "active_content": None, "sections_found": []}
+    abs_path = str(resolve_file_path(file_path))
+    if not os.path.exists(abs_path):
+        return {"key": key, "active_content": None, "sections_found": []}
+    content, sections_found = _active_sections(abs_path)
     return {"key": key, "active_content": content, "sections_found": sections_found}
+
+
+def get_active_content_rows(tree, keys):
+    """One row per key, in order: --active-content k1,k2,... (item 451).
+
+    A readable node is {key, file, active_content, sections_found}, the same
+    reader as the single-key form, with active_content null when the file has
+    neither section. A node that could not be read is {key, error[, file]}
+    and never carries active_content, so an unread node is never taken for a
+    node with no active sections: node_not_found, no_file (no `file` field),
+    file_missing, or "unreadable: <reason>". One bad key never stops the rest.
+    """
+    nodes = tree.get("nodes", {})
+    rows = []
+    for key in keys:
+        if key not in nodes:
+            rows.append({"key": key, "error": "node_not_found"})
+            continue
+        file_path = nodes[key].get("file", "")
+        if not file_path:
+            rows.append({"key": key, "error": "no_file"})
+            continue
+        abs_path = str(resolve_file_path(file_path))
+        if not os.path.exists(abs_path):
+            rows.append({"key": key, "file": file_path, "error": "file_missing"})
+            continue
+        try:
+            content, sections_found = _active_sections(abs_path)
+        except (OSError, UnicodeDecodeError) as e:
+            rows.append({"key": key, "file": file_path,
+                         "error": "unreadable: %s: %s" % (type(e).__name__, e)})
+            continue
+        rows.append({"key": key, "file": file_path, "active_content": content,
+                     "sections_found": sections_found})
+    return rows
+
+
+def _cmd_active_content_rows(tree, value):
+    """--active-content with a comma: a JSON list, one row per key (stripped,
+    empties dropped, first occurrence kept, as tree-retrieval-bump.sh --keys).
+    Exit 1 after printing every row when any row is an error row; exit 2 when
+    the value names no key."""
+    keys = []
+    for part in value.split(","):
+        k = part.strip()
+        if k and k not in keys:
+            keys.append(k)
+    if not keys:
+        print("--active-content: no node key in %r" % value, file=sys.stderr)
+        sys.exit(2)
+    rows = get_active_content_rows(tree, keys)
+    print(json.dumps(rows, indent=2, ensure_ascii=False))
+    failed = [r for r in rows if "error" in r]
+    if failed:
+        print("--active-content: %d of %d keys not read: %s" % (
+            len(failed), len(rows),
+            ", ".join("%s (%s)" % (r["key"], r["error"]) for r in failed)),
+            file=sys.stderr)
+        sys.exit(1)
 
 
 # Chars-per-token for DENSE TECHNICAL MARKDOWN — the content class of every
@@ -1437,7 +1504,7 @@ def get_distill_candidates(tree, include_skipped=False, *,
                 # where the owner matched ("title" | "description") and whether
                 # that goal is still open. A skip-as-owned is licensed only by
                 # owner_match == "title" AND owner_open == True; see the
-                # OWNERSHIP paragraph in .claude/skills/tree/SKILL.md.
+                # OWNERSHIP paragraph in core/config/tree-modes/maintain.md.
                 "owner_match": None,
                 "owner_open": None,
             })
@@ -1518,6 +1585,201 @@ def get_distill_candidates(tree, include_skipped=False, *,
     return candidates
 
 
+# The /tree maintain shrink operations (MERGE, PRUNE, RETIRE, interior REVIEW)
+# had no scanner: the model hand-found candidates and, for every PRUNE/RETIRE
+# hit, Read the .md to count body lines (LLM-reduction item 314). The rules
+# below are maintain.md's, moved into code. A skipped Read was how the
+#  sweep nearly pruned 25 content-bearing nodes ().
+SHRINK_OPS = ("merge", "prune", "retire", "review")
+#: maintain.md "Interior node review": every child below this utility_ratio.
+_INTERIOR_REVIEW_UTILITY = 0.3
+
+
+class ShrinkConfigError(Exception):
+    """core/config/tree.yaml could not supply a shrink threshold."""
+
+
+def _shrink_node_body(text):
+    """Return (front_matter_text, non_blank_body_lines) for a node .md.
+
+    Front matter is the block between a FIRST-line `---` and the next `---`
+    line; a later `---` is a body horizontal rule. Blank and whitespace-only
+    lines are not counted (maintain.md's body-read gate).
+    """
+    lines = text.splitlines()
+    fm_lines = []
+    body = lines
+    if lines and lines[0].rstrip() == "---":
+        for i in range(1, len(lines)):
+            if lines[i].rstrip() == "---":
+                fm_lines, body = lines[1:i], lines[i + 1:]
+                break
+    return "\n".join(fm_lines), sum(1 for ln in body if ln.strip())
+
+
+def _shrink_fm_session(fm_text):
+    """`last_update_trigger.session` as an int, or None when absent/unparseable."""
+    try:
+        fm = yaml.safe_load(fm_text) if fm_text else None
+    except yaml.YAMLError:
+        return None
+    trig = fm.get("last_update_trigger") if isinstance(fm, dict) else None
+    session = trig.get("session") if isinstance(trig, dict) else None
+    if isinstance(session, bool) or not isinstance(session, int):
+        return None
+    return session
+
+
+def get_shrink_candidates(tree, op=None, include_skipped=False, *,
+                          config_dir=None, resolve_path=None,
+                          current_session=None):
+    """Return MERGE / PRUNE / RETIRE / interior-REVIEW candidates for /tree maintain.
+
+    Same `config_dir` / `resolve_path` seams as get_distill_candidates, so a
+    daemon caller delegates here instead of forking a copy (g-115-4062).
+    `current_session` is the aspirations-meta session_count; None means every
+    RETIRE age is unknown, and an unknown age is never eligible.
+
+    Raises ShrinkConfigError when tree.yaml or a threshold is unreadable: a
+    read failure must never come back as an empty candidate list.
+
+    Returns {thresholds, current_session, <op>: [rows]...} for `op` (or all
+    four). Each row carries `verdict`; a RETIRE row whose body is
+    content-bearing has verdict "review" (retrieval_indexing_gap) and is never
+    retired. With include_skipped, `skipped` maps op -> [{node_key,
+    skip_reason, ...}]. Skip reasons: growing, has_children, l1_domain,
+    articles_present, above_merge_threshold, retrieved, body_unreadable,
+    content_bearing, age_unknown, too_young.
+    """
+    config_path = (config_dir if config_dir is not None else CONFIG_DIR) / "tree.yaml"
+    try:
+        with open(config_path, "r", encoding="utf-8") as f:
+            cfg = yaml.safe_load(f)
+        merge_threshold = cfg["config"]["merge_threshold"]
+        pruning = cfg["pruning"]
+        stub_threshold = pruning["prune_stub_line_threshold"]
+        retire_sessions = pruning["retire_sessions_unused"]
+    except (OSError, yaml.YAMLError, KeyError, TypeError) as e:
+        raise ShrinkConfigError("%s: %s: %s" % (config_path, type(e).__name__, e))
+
+    if op is not None and op not in SHRINK_OPS:
+        raise ValueError("op must be one of %s, got %r" % (", ".join(SHRINK_OPS), op))
+    ops = (op,) if op else SHRINK_OPS
+    nodes = tree.get("nodes", {})
+    _resolver = resolve_path if resolve_path is not None else resolve_file_path
+    bodies = {}
+
+    def body(key, node):
+        # (body_lines, fm_session); body_lines None = unreadable, never "empty".
+        if key not in bodies:
+            file_path = node.get("file", "")
+            if not file_path:
+                bodies[key] = (None, None)
+                return bodies[key]
+            try:
+                with open(str(_resolver(file_path)), "r", encoding="utf-8") as f:
+                    fm_text, lines = _shrink_node_body(f.read())
+                bodies[key] = (lines, _shrink_fm_session(fm_text))
+            except (OSError, UnicodeDecodeError, ValueError, TypeError):
+                bodies[key] = (None, None)
+        return bodies[key]
+
+    def row(key, node, verdict, **extra):
+        out = {"key": key, "parent": node.get("parent"),
+               "depth": node.get("depth", 0),
+               "article_count": node.get("article_count") or 0,
+               "retrieval_count": node.get("retrieval_count") or 0,
+               "growth_state": node.get("growth_state", "stable"),
+               "file": node.get("file", ""), "verdict": verdict}
+        out.update(extra)
+        return out
+
+    result = {"thresholds": {"merge_threshold": merge_threshold,
+                             "prune_stub_line_threshold": stub_threshold,
+                             "retire_sessions_unused": retire_sessions,
+                             "interior_review_utility": _INTERIOR_REVIEW_UTILITY},
+              "current_session": current_session}
+    skipped = {}
+    for name in ops:
+        rows, skips = [], []
+
+        def skip(key, reason, **extra):
+            skips.append(dict({"node_key": key, "skip_reason": reason}, **extra))
+
+        for key, node in nodes.items():
+            depth = node.get("depth", 0)
+            children = node.get("children") or []
+            growing = node.get("growth_state") == "growing"
+            if name == "review":
+                if not children:
+                    continue
+                kids = [nodes[c] for c in children if c in nodes]
+                # None = never measured, not "measured low" (as in distill).
+                if kids and all(k.get("utility_ratio") is not None
+                                and k["utility_ratio"] < _INTERIOR_REVIEW_UTILITY
+                                for k in kids):
+                    rows.append(row(key, node, "review",
+                                    reason="all_children_low_utility",
+                                    child_count=len(kids)))
+                continue
+            if children:
+                skip(key, "has_children")
+                continue
+            if growing:
+                skip(key, "growing")
+                continue
+            articles = node.get("article_count") or 0
+            if name == "merge":
+                if articles <= merge_threshold:
+                    rows.append(row(key, node, "merge"))
+                else:
+                    skip(key, "above_merge_threshold")
+                continue
+            if depth <= 1:
+                skip(key, "l1_domain")
+                continue
+            if name == "prune":
+                if articles != 0:
+                    skip(key, "articles_present")
+                    continue
+                lines, _ = body(key, node)
+                if lines is None:
+                    skip(key, "body_unreadable")
+                elif lines >= stub_threshold:
+                    skip(key, "content_bearing", body_lines=lines)
+                else:
+                    rows.append(row(key, node, "prune", body_lines=lines))
+                continue
+            # retire
+            if (node.get("retrieval_count") or 0) != 0:
+                skip(key, "retrieved")
+                continue
+            lines, fm_session = body(key, node)
+            age = None
+            if fm_session is not None and current_session is not None:
+                age = current_session - fm_session
+            age_source = "front_matter" if age is not None else "unknown"
+            if age is None:
+                skip(key, "age_unknown", age_source=age_source)
+            elif age < retire_sessions:
+                skip(key, "too_young", age_sessions=age)
+            elif lines is None:
+                skip(key, "body_unreadable")
+            elif lines >= stub_threshold:
+                rows.append(row(key, node, "review", body_lines=lines,
+                                age_sessions=age, age_source=age_source,
+                                reason="retrieval_indexing_gap"))
+            else:
+                rows.append(row(key, node, "retire", body_lines=lines,
+                                age_sessions=age, age_source=age_source))
+        result[name] = rows
+        if name != "review":
+            skipped[name] = skips
+    if include_skipped:
+        result["skipped"] = skipped
+    return result
+
+
 # : the DEBT AGGREGATE is actionable debt, not the raw candidate
 # count. 95.8% of distill candidates are bare `low_utility` -- a trigger the
 # framework's OWN distill gate documents as over-flagging (rb-94 / guard-896 /
@@ -1561,7 +1823,7 @@ def owned_open_distill_count(candidates):
     licensed to CITE rather than act on (g-115-12249).
 
     A row is citable only in the strongest form OWNERSHIP accepts for a cite
-    (tree/SKILL.md step 1, g-115-10095 / guard-6849): owner_match == "title"
+    (tree-modes/maintain.md DISTILL step 1, g-115-10095 / guard-6849): owner_match == "title"
     AND owner_open is True. A description-match open owner may be a census
     goal that merely enumerates the node — a pass would ACT on such a row, so
     it is not counted here (excluding it would undercount the debt a pass can
@@ -1826,7 +2088,7 @@ def get_decompose_candidates(tree, include_skipped=False):
     Recommended action: decompose — add intermediate grouping so any retrieval
     entry point sees <=leaf_cap leaves. Existing depth-5..8 nodes are
     GRANDFATHERED; the maintain path regroups opportunistically, never
-    force-migrates (see .claude/skills/tree/SKILL.md maintain section).
+    force-migrates (see core/config/tree-modes/maintain.md).
 
     A node carrying "decompose" in its `maintain_exempt` field (g-115-1648) is
     skipped regardless of subtree size — a durable coherence judgment that the
@@ -1883,7 +2145,7 @@ def get_redistribute_candidates(tree, include_skipped=False):
     Recommended action: regroup — group the >K_max children under <=K_max
     intermediate category nodes (balanced regrouping on overflow). Existing
     depth-5..8 nodes are GRANDFATHERED; the maintain path regroups
-    opportunistically (see .claude/skills/tree/SKILL.md maintain section).
+    opportunistically (see core/config/tree-modes/maintain.md).
 
     A node carrying "redistribute" in its `maintain_exempt` field (g-115-1648)
     is skipped regardless of child count — symmetric to the decompose path, for
@@ -2497,7 +2759,236 @@ def parse_value(value_str):
 # Read subcommands
 # ---------------------------------------------------------------------------
 
+def _meta_session_count():
+    """aspirations-meta session_count as an int, or None when unreadable."""
+    try:
+        with open(WORLD_DIR / "aspirations-meta.json", "r", encoding="utf-8") as f:
+            count = json.load(f).get("session_count")
+    except (OSError, ValueError, AttributeError, TypeError):
+        return None
+    return count if isinstance(count, int) and not isinstance(count, bool) else None
+
+
+# /tree maintain's scans in one read (LLM-reduction item 400). maintain.md had
+# the model run four scans, read the whole index for SPLIT's `ready_to_split`
+# nodes and SPROUT's `unmapped_categories`, and work out the backlog and stop
+# caps from tree.yaml by hand. get_maintain_plan composes the existing
+# detectors unchanged and prints raw facts; which candidate to split, sprout,
+# merge or distill stays with the model.
+MAINTAIN_MODES = ("standard", "backlog", "stop")
+MAINTAIN_CAP_OPS = ("decompose", "redistribute", "distill", "split", "sprout",
+                    "merge", "prune", "retire")
+#: The standard caps tree.yaml sets; the other ops have none outside stop mode.
+_MAINTAIN_STANDARD_CAPS = {
+    "decompose": ("config", "max_decompose_per_invocation"),
+    "redistribute": ("config", "max_redistribute_per_invocation"),
+    "distill": ("pruning", "max_distill_per_invocation"),
+}
+#: maintain.md --backlog: standard x 1.5 (ceil), bounded by modifiable.<key>.max.
+_MAINTAIN_BACKLOG_FACTOR = 1.5
+#: The config numbers SPLIT and SPROUT cite (depth guard, fan-out, child size).
+_MAINTAIN_LIMITS = ("D_max", "K_max", "split_threshold", "min_articles_per_child")
+
+
+def _maintain_plan_caps(cfg, mode):
+    """Return ({op: cap row}, [error]) for `mode` from the merged tree config.
+
+    A row is {cap, source}; backlog rows add the arithmetic's inputs. `cap:
+    null` with `source: null` means tree.yaml sets no cap for that op in that
+    mode. A missing or non-integer value is an error, never a null cap.
+    """
+    errors = []
+
+    def num(*path):
+        node = cfg
+        for part in path:
+            node = node.get(part) if isinstance(node, dict) else None
+        if isinstance(node, bool) or not isinstance(node, int):
+            errors.append("%s is %r, not an integer" % (".".join(path), node))
+            return None
+        return node
+
+    caps = {}
+    for op in MAINTAIN_CAP_OPS:
+        if mode == "stop":
+            key = "max_%s_per_invocation" % op
+            caps[op] = {"cap": num("stop_mode_caps", key),
+                        "source": "stop_mode_caps." + key}
+            continue
+        if op not in _MAINTAIN_STANDARD_CAPS:
+            caps[op] = {"cap": None, "source": None}
+            continue
+        section, key = _MAINTAIN_STANDARD_CAPS[op]
+        standard = num(section, key)
+        row = {"cap": standard, "source": "%s.%s" % (section, key)}
+        if mode == "backlog":
+            ceiling = num("modifiable", key, "max")
+            elevated = (math.ceil(standard * _MAINTAIN_BACKLOG_FACTOR)
+                        if standard is not None else None)
+            row.update(cap=(min(elevated, ceiling)
+                            if None not in (elevated, ceiling) else None),
+                       standard=standard, standard_x1_5_ceil=elevated,
+                       modifiable_max=ceiling)
+        caps[op] = row
+    return caps, errors
+
+
+def _maintain_split_rows(tree):
+    """Nodes whose growth_state is ready_to_split, with the depths SPLIT's guard reads."""
+    nodes = tree.get("nodes", {})
+    rows = []
+    for key, node in nodes.items():
+        if node.get("growth_state") != "ready_to_split":
+            continue
+        parent = node.get("parent")
+        parent_node = nodes.get(parent) if parent else None
+        rows.append({"key": key, "file": node.get("file", ""),
+                     "depth": node.get("depth", 0),
+                     "parent": parent,
+                     "parent_depth": (parent_node.get("depth", 0)
+                                      if isinstance(parent_node, dict) else None),
+                     "article_count": node.get("article_count") or 0,
+                     "child_count": len(node.get("children") or [])})
+    return rows
+
+
+def _maintain_sprout_list(tree):
+    """`_tree.yaml` unmapped_categories; absent is empty, any other shape raises."""
+    unmapped = tree.get("unmapped_categories")
+    if unmapped is None:
+        return []
+    if not isinstance(unmapped, list):
+        raise ValueError("unmapped_categories is %s, not a list"
+                         % type(unmapped).__name__)
+    return unmapped
+
+
+def get_maintain_plan(tree, cfg, mode="standard", include_skipped=False,
+                      current_session=None):
+    """Return every /tree maintain op's candidates and `mode`'s caps.
+
+    `cfg` is the merged tree config (_merged_config()). The candidate keys are
+    the detectors' own outputs, unchanged: decompose, redistribute, distill
+    (get_*_candidates), shrink (get_shrink_candidates: merge, prune, retire,
+    review), plus split (ready_to_split nodes) and sprout (unmapped_categories).
+    A part that cannot be read comes back as null beside `<part>_error`, never
+    as an empty list: an empty list means scanned and empty.
+    """
+    if mode not in MAINTAIN_MODES:
+        raise ValueError("mode must be one of %s, got %r"
+                         % (", ".join(MAINTAIN_MODES), mode))
+    plan = {"mode": mode}
+    caps, cap_errors = _maintain_plan_caps(cfg, mode)
+    plan["caps"] = caps
+    if cap_errors:
+        plan["caps_error"] = "; ".join(cap_errors)
+    config = cfg.get("config") if isinstance(cfg, dict) else None
+    config = config if isinstance(config, dict) else {}
+    plan["limits"] = {k: config.get(k) for k in _MAINTAIN_LIMITS}
+    missing = [k for k, v in plan["limits"].items() if v is None]
+    if missing:
+        plan["limits_error"] = "config has no " + ", ".join(missing)
+    scans = (
+        ("decompose", lambda: get_decompose_candidates(
+            tree, include_skipped=include_skipped)),
+        ("redistribute", lambda: get_redistribute_candidates(
+            tree, include_skipped=include_skipped)),
+        ("distill", lambda: get_distill_candidates(
+            tree, include_skipped=include_skipped)),
+        ("shrink", lambda: get_shrink_candidates(
+            tree, include_skipped=include_skipped,
+            current_session=current_session)),
+        ("split", lambda: _maintain_split_rows(tree)),
+        ("sprout", lambda: _maintain_sprout_list(tree)),
+    )
+    for name, scan in scans:
+        try:
+            plan[name] = scan()
+        except Exception as e:  # noqa: BLE001 -- one failed scan, reported
+            plan[name] = None
+            plan[name + "_error"] = "%s: %s" % (type(e).__name__, e)
+    return plan
+
+
+#: Rows printed per list. The fleet's index gives over 5,000 candidate rows (2.7 MB), and a
+#: Bash output is cut at about 30,000 characters, which hid every list after `distill`.
+_MAINTAIN_PRINT_ROWS = 10
+
+
+def _maintain_plan_print(plan, rows=_MAINTAIN_PRINT_ROWS):
+    """The plan as printed: `counts` holds every list's full length, each list its first `rows`."""
+    counts = {}
+
+    def cut(value, name):
+        if isinstance(value, list):
+            counts[name] = len(value)
+            return value[:rows]
+        if isinstance(value, dict) and name in ("decompose", "redistribute", "distill", "shrink"):
+            return {k: cut(v, name + "." + k) for k, v in value.items()}
+        return value
+
+    out = {k: cut(v, k) for k, v in plan.items()}
+    head = ("mode", "caps", "limits", "split", "sprout")
+    return {**{k: out[k] for k in head}, "counts": counts,
+            **{k: v for k, v in out.items() if k not in head}}
+
+
+def _cmd_maintain_plan(args):
+    """`tree-read.sh --maintain-plan`: exit 2 on any part that could not be read.
+
+    An unreadable tree or tree config prints nothing on stdout. A failed part
+    prints the plan with that part null and its `<part>_error`, then exits 2.
+    """
+    try:
+        tree = safe_read_tree()
+    except ValueError:  # undecodable bytes: safe_read_tree lets it through
+        tree = None
+    if tree is None:
+        print("Tree unreadable: " + _tree_path(), file=sys.stderr)
+        sys.exit(2)
+    try:
+        cfg = _merged_config()
+    except Exception as e:  # noqa: BLE001 -- any read failure is exit 2
+        cfg = e
+    if not isinstance(cfg, dict):
+        print("Config unreadable: %s: %s" % (TREE_CONFIG, cfg), file=sys.stderr)
+        sys.exit(2)
+    plan = get_maintain_plan(
+        tree, cfg, mode=getattr(args, "mode", None) or "standard",
+        include_skipped=getattr(args, "include_skipped", False),
+        current_session=_meta_session_count())
+    print(json.dumps(_maintain_plan_print(plan), indent=2, ensure_ascii=False))
+    errors = sorted(k for k in plan if k.endswith("_error"))
+    if errors:
+        print("Plan incomplete: " + ", ".join(errors), file=sys.stderr)
+        sys.exit(2)
+
+
 def cmd_read(args):
+    if getattr(args, "maintain_plan", False):
+        _cmd_maintain_plan(args)
+        return
+    if getattr(args, "shrink_candidates", False):
+        # Exit 2, not read_tree's 1: an unreadable tree or tree.yaml must not
+        # read as "no candidates" (get_shrink_candidates' contract).
+        try:
+            tree = safe_read_tree()
+        except ValueError:  # undecodable bytes: safe_read_tree lets it through
+            tree = None
+        if tree is None:
+            print("Tree unreadable: " + _tree_path(), file=sys.stderr)
+            sys.exit(2)
+        try:
+            result = get_shrink_candidates(
+                tree, op=getattr(args, "op", None),
+                include_skipped=getattr(args, "include_skipped", False),
+                current_session=_meta_session_count())
+        except ShrinkConfigError as e:
+            print("Config unreadable: " + str(e), file=sys.stderr)
+            sys.exit(2)
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        return
+
     tree = read_tree()
 
     if args.node:
@@ -2506,8 +2997,11 @@ def cmd_read(args):
         out["key"] = args.node
         # What the level rests on: computed on every read, never stored
         # (). MIRRORED in mind_api/src/world/tree_read.py.
-        from tree_match import level_basis
-        out["level_basis"] = level_basis(node)
+        # : fed= is the registry answer — a node whose accuracy
+        # figures no category feeds any more reads unattributed.
+        from tree_match import level_basis, registry_fed_nodes
+        out["level_basis"] = level_basis(node, key=args.node,
+                                         fed=registry_fed_nodes(WORLD_DIR, tree.get("nodes", {})))
         print(json.dumps(out, indent=2, ensure_ascii=False))
 
     elif args.path:
@@ -2520,14 +3014,29 @@ def cmd_read(args):
 
     elif args.children:
         result = get_children(tree, args.children)
+        # : every listed node carries the same level-basis label the
+        # --node read prints, computed at read time, never stored.
+        # : fed= is the registry answer (one read for the whole listing).
+        from tree_match import level_basis, registry_fed_nodes
+        fed = registry_fed_nodes(WORLD_DIR, tree.get("nodes", {}))
+        for child in result:
+            child["level_basis"] = level_basis(child, key=child.get("key"), fed=fed)
         print(json.dumps(result, indent=2, ensure_ascii=False))
 
     elif args.leaves:
         result = get_all_leaves(tree)
+        from tree_match import level_basis, registry_fed_nodes
+        fed = registry_fed_nodes(WORLD_DIR, tree.get("nodes", {}))
+        for leaf in result:
+            leaf["level_basis"] = level_basis(leaf, key=leaf.get("key"), fed=fed)
         print(json.dumps(result, indent=2, ensure_ascii=False))
 
     elif args.leaves_under:
         result = get_leaves_under(tree, args.leaves_under)
+        from tree_match import level_basis, registry_fed_nodes
+        fed = registry_fed_nodes(WORLD_DIR, tree.get("nodes", {}))
+        for leaf in result:
+            leaf["level_basis"] = level_basis(leaf, key=leaf.get("key"), fed=fed)
         print(json.dumps(result, indent=2, ensure_ascii=False))
 
     elif args.stats:
@@ -2573,8 +3082,11 @@ def cmd_read(args):
         print(json.dumps(result, indent=2, ensure_ascii=False))
 
     elif args.active_content:
-        result = get_active_content(tree, args.active_content)
-        print(json.dumps(result, indent=2, ensure_ascii=False))
+        if "," in args.active_content:
+            _cmd_active_content_rows(tree, args.active_content)
+        else:  # one key: the single object, unchanged
+            result = get_active_content(tree, args.active_content)
+            print(json.dumps(result, indent=2, ensure_ascii=False))
 
     elif args.distill_candidates:
         result = get_distill_candidates(
@@ -4182,10 +4694,22 @@ def main():
                             help="Interior nodes with large bodies exceeding decompose_threshold lines")
     read_group.add_argument("--find", type=str,
                             help="Find best-matching node(s) for text query")
-    read_group.add_argument("--active-content", type=str, metavar="KEY",
-                            help="Return only ## Decision Rules and ## Verified Values sections from node .md")
+    read_group.add_argument("--active-content", type=str, metavar="KEYS",
+                            help=("Return only ## Decision Rules and ## Verified Values "
+                                  "sections from node .md. One key: one object. "
+                                  "Comma-joined keys: a JSON list, one row per key; "
+                                  "exit 1 after every row when any key was not read."))
     read_group.add_argument("--distill-candidates", action="store_true",
                             help="Leaf nodes eligible for DISTILL based on utility thresholds")
+    read_group.add_argument("--shrink-candidates", action="store_true",
+                            help=("MERGE / PRUNE / RETIRE / interior-REVIEW candidates "
+                                  "for /tree maintain, body-read gate applied. "
+                                  "Exit 2 on an unreadable tree or tree.yaml."))
+    read_group.add_argument("--maintain-plan", action="store_true",
+                            help=("Every /tree maintain op's candidates (the four "
+                                  "scans, ready_to_split nodes, unmapped_categories) "
+                                  "and the --mode caps in one JSON object. Exit 2 "
+                                  "when any part could not be read."))
     read_group.add_argument("--debt", action="store_true",
                             help=("g-115-5421: the ACTIONABLE tree-debt number "
                                   "(decompose + distill excluding bare low_utility) "
@@ -4208,7 +4732,12 @@ def main():
                         help=("Use with --decompose-candidates / --distill-candidates / "
                               "--redistribute-candidates. Returns {candidates, skipped} "
                               "where skipped lists {node_key, skip_reason} for each "
-                              "pre-filter rejection. Feeds /tree maintain instrumentation."))
+                              "pre-filter rejection. Feeds /tree maintain instrumentation. "
+                              "With --shrink-candidates adds a per-op `skipped` map."))
+    p_read.add_argument("--op", choices=SHRINK_OPS, default=None,
+                        help="Use with --shrink-candidates: one op only (default: all four)")
+    p_read.add_argument("--mode", choices=MAINTAIN_MODES, default=None,
+                        help="Use with --maintain-plan: whose caps to print (default: standard)")
     p_read.add_argument("--by-l1", action="store_true", dest="by_l1",
                         help=("Use with --stats. Adds per-L1 breakdown: structural "
                               "mass, retrieval volume, utility aggregates, mean "

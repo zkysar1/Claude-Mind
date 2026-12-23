@@ -288,6 +288,9 @@ def test_push_from_the_worktree_reaches_the_targets_own_remote(tmp_path, target)
     bare = tmp_path / "origin.git"
     subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
     git("remote", "add", "origin", str(bare), cwd=target)
+    # Step 4 refuses a PR branch whose history origin/main lacks (the shared-history guard), so
+    # origin starts with the target's own main, as a real staging clone's origin does.
+    git("push", "-q", "origin", "main", cwd=target)
 
     proc = run_block(extract_step4(), target)
     assert proc.returncode == 0, proc.stderr

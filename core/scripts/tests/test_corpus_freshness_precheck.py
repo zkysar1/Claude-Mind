@@ -308,5 +308,130 @@ def test_max_matches_truncation_is_flagged(repo_pair):
     assert rec["matches_truncated"] is True
 
 
+# ------------------------------------------------- : split-repo dev ref
+
+
+def _world_with_registry(root, *split):
+    """A world whose Split-Repo Registry lists `split`, then another heading."""
+    world = root / "world"
+    (world / "conventions").mkdir(parents=True)
+    rows = "".join("| `%s` | **YES** | 2026-12-21 | fixture |\n" % n for n in split)
+    (world / "conventions" / "sdlc-environments.md").write_text(
+        "# SDLC\n\n## Split-Repo Registry (a repo is split ONLY when listed here)\n\n"
+        "| Repo | Split? | Since | Notes |\n|---|---|---|---|\n" + rows +
+        "| (remaining tier) | | | |\n\n## After the table\n", encoding="utf-8")
+    return world
+
+
+def _make_split_clone(tmp_path, name, dev_ahead_commits=2):
+    """A clone of `origin` on `main`, in sync, with origin/dev `dev_ahead_commits`
+    commits ahead (each adding one file). Mirrors the split-repo shape: main is
+    the PROD branch, dev is where the work lands. The clone's DIRECTORY is named
+    `name` because the Split-Repo Registry keys on the repo's directory name
+    (`_integration_branch` checks `Path(repo).name`)."""
+    origin = tmp_path / "origin"
+    origin.mkdir()
+    git(origin, "init", "--quiet", "--initial-branch=main")
+    git(origin, "config", "user.email", "t@t.t")
+    git(origin, "config", "user.name", "t")
+    (origin / "src.py").write_text("def alpha():\n    return 1\n")
+    git(origin, "add", "src.py")
+    git(origin, "commit", "--quiet", "-m", "initial")
+
+    # dev branch on origin, ahead by dev_ahead_commits file-adding commits.
+    git(origin, "checkout", "-q", "-b", "dev")
+    for i in range(dev_ahead_commits):
+        (origin / ("dev-%d.py" % i)).write_text("def dev_only_%d():\n    pass\n" % i)
+        git(origin, "add", ("dev-%d.py" % i))
+        git(origin, "commit", "--quiet", "-m", "dev %d" % i)
+    git(origin, "checkout", "-q", "main")
+
+    clone = tmp_path / name
+    subprocess.run(["git", "clone", "--quiet", str(origin), str(clone)],
+                   capture_output=True, text=True, timeout=60, check=True)
+    git(clone, "config", "user.email", "t@t.t")
+    git(clone, "config", "user.name", "t")
+    git(clone, "fetch", "--quiet", "origin")
+    return clone, origin
+
+
+def test_split_repo_on_main_greps_origin_dev_not_main(tmp_path, monkeypatch):
+    """ outcome: a dev-integrated repo's checkout on main must grep
+    origin/<integration_branch>, not origin/main, so a symbol that exists ONLY
+    on dev is found and the repo can reach CLEAN."""
+    clone, origin = _make_split_clone(tmp_path, "SplitRepo", dev_ahead_commits=1)
+    world = _world_with_registry(tmp_path, "SplitRepo")
+    monkeypatch.setenv("WORLD_PATH", str(world))
+
+    # The symbol exists ONLY on dev, never on main.
+    rec = cfp.check_repo(prf, clone, "dev_only_0", [],
+                         do_fetch=False, max_matches=40)
+    assert rec["off_default"] is True, rec
+    assert rec["integration_branch"] == "dev", rec
+    assert rec["grep_ref"] == "origin/dev", (
+        "the grep must read origin/dev, not origin/main; got %r" % rec["grep_ref"])
+    assert rec["matches"], "the dev-only symbol must be found on origin/dev"
+    assert any("dev_only_0" in m for m in rec["matches"])
+    # A verified current grep of origin/dev with the symbol present is REVIEW,
+    # not CANNOT-CHECK: the arm no longer fires when the grep read the integ ref.
+    assert cfp.verdict_for(rec) == "REVIEW", rec
+
+
+def test_split_repo_zero_match_on_dev_reaches_clean(tmp_path, monkeypatch):
+    """ outcome: a zero-match grep that DID read origin/dev is
+    evidence about the branch that matters, so the repo reaches CLEAN rather
+    than the old unconditional CANNOT-CHECK."""
+    clone, origin = _make_split_clone(tmp_path, "SplitRepo", dev_ahead_commits=1)
+    world = _world_with_registry(tmp_path, "SplitRepo")
+    monkeypatch.setenv("WORLD_PATH", str(world))
+
+    rec = cfp.check_repo(prf, clone, "no_such_symbol_anywhere", [],
+                         do_fetch=False, max_matches=40)
+    assert rec["off_default"] is True, rec
+    assert rec["grep_ref"] == "origin/dev", rec
+    assert rec["matches"] == [], rec
+    # fetch_verified is False under --no-fetch, so verdict_for still withholds
+    # CLEAN — but the off-default arm itself must NOT be the reason. Assert the
+    # arm is bypassed by checking a fetch_verified record directly.
+    rec2 = dict(rec, fetch_verified=True)
+    assert cfp.verdict_for(rec2) == "CLEAN", (
+        "off-default + zero matches on origin/dev + verified must be CLEAN, "
+        "not CANNOT-CHECK; got %r" % cfp.verdict_for(rec2))
+
+
+def test_off_default_note_names_the_integration_branch(tmp_path, monkeypatch, capsys):
+    """The render note must name origin/<integration_branch> for a split repo,
+    not origin/<default_branch> — the old note pointed back at the ref the
+    reader already read."""
+    clone, origin = _make_split_clone(tmp_path, "SplitRepo", dev_ahead_commits=1)
+    world = _world_with_registry(tmp_path, "SplitRepo")
+    monkeypatch.setenv("WORLD_PATH", str(world))
+
+    rec = cfp.check_repo(prf, clone, "no_such_symbol_anywhere", [],
+                         do_fetch=False, max_matches=40)
+    out = cfp.render([rec], "no_such_symbol_anywhere")
+    assert "OFF-DEFAULT" in out
+    assert "origin/dev" in out, (
+        "the note must name origin/dev as the ref to re-grep; got:\n%s" % out)
+    # It must NOT say "Re-grep origin/main" — that is the wrong ref for a
+    # dev-integrated repo.
+    assert "Re-grep origin/main" not in out
+
+
+def test_unsplit_repo_keeps_the_default_branch_note(tmp_path, monkeypatch):
+    """A repo NOT in the registry keeps the old behaviour: the note names the
+    default branch and the grep reads the upstream."""
+    clone, origin = _make_split_clone(tmp_path, "UnsplitRepo", dev_ahead_commits=1)
+    world = _world_with_registry(tmp_path)  # empty registry
+    monkeypatch.setenv("WORLD_PATH", str(world))
+
+    rec = cfp.check_repo(prf, clone, "alpha", [], do_fetch=False, max_matches=40)
+    # Not in the registry -> integration_branch is None -> off_default False.
+    assert rec["integration_branch"] is None, rec
+    assert rec["off_default"] is not True, rec
+    # The grep reads the upstream (origin/main), not origin/dev.
+    assert rec["grep_ref"] == "origin/main", rec
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))

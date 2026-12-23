@@ -2,7 +2,7 @@
 """Sweep discovered-stage hypotheses orphaned past their deadline (;
 formed_date+horizon fallback g-115-1981).
 
-review-hypotheses/SKILL.md Mode 1 Step 1 loads `--stage active` +
+review-hypotheses-modes/resolve.md Mode 1 Step 1 loads `--stage active` +
 `--stage measurement-pending` ONLY, so hypothesis records orphaned in
 stage=discovered past their resolves_by are never resolved -- invisible to the
 review path, never feed accuracy stats (only resolved records do), silently

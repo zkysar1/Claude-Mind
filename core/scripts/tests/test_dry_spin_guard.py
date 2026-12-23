@@ -424,8 +424,14 @@ def test_single_writer_owns_both_marker_ops():
 
 def test_skill_wires_the_check():
     """The guard is inert without a call site (guard-3448: a gate is only as
-    broad as its entry points)."""
+    broad as its entry points). aspirations/SKILL.md Phase -0.5e.0 calls
+    entry-idle-chain.sh (LLM-reduction item 364), which runs the check between
+    the dry-idle cache and idle-tick and stops at its banner."""
     skill = (REPO / ".claude" / "skills" / "aspirations" / "SKILL.md").read_text(
         encoding="utf-8")
-    assert "dry-spin-guard.py check" in skill
-    assert "=== DRY-SPIN GUARD ===" in skill
+    assert "core/scripts/entry-idle-chain.sh" in skill
+    chain = importlib.import_module("entry-idle-chain")
+    names = [step[0] for step in chain.STEPS]
+    assert chain.STEPS[names.index("dry-spin")][1:] == (
+        "dry-spin-guard.py", ("check",), "=== DRY-SPIN GUARD ===")
+    assert names.index("dry-idle") < names.index("dry-spin") < names.index("idle-tick")

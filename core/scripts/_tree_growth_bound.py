@@ -27,6 +27,9 @@ direct writers of node bodies):
   result is DETECTED, not prevented: tree.py's distill-candidate sweep flags a node
   past the Read cap (crit3, oversized-append-grown) and the verbatim carve recipe
   splits it.
+- decision-rule-promote.py adds a `[promoted: <id>]` marker to a rule (about 24 bytes,
+  once per rule) after its guardrail is written. A refused marker would leave the rule
+  unmarked, and every later curate-memory pass would add the guardrail again.
 """
 
 from __future__ import annotations

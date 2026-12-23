@@ -18,8 +18,9 @@ SECOND DEFECT (measured 2026-10-14, alpha, closing g-115-11911): the probe reads
 aspiration the id's `g-<n>-` prefix names, but a groom rehome (g-353-65) moves a goal to
 another aspiration under the SAME id. 24 pending goals rehomed asp-115 -> asp-378 had no row
 left in asp-115, so `iteration-close.sh --phase verify --source world` refused each with
-"found in neither queue" and the goal could not close. probe() now asks the per-goal query,
-which is keyed on the id, when the prefix aspiration answered and does not hold the goal.
+"found in neither queue" and the goal could not close. probe() asks the per-goal query, which
+is keyed on the id. It asks it FIRST: the aspiration read by id went to both queues, and the
+queue that does not hold the aspiration answered 404 at every phase of every close.
 
     goal-store-resolve.py --goal <id> [--source <given>]
         stdout line 1: the resolved store (world|agent); line 2 (optional): a
@@ -68,8 +69,15 @@ which is keyed on the id, when the prefix aspiration answered and does not hold 
         line {goal, sid, agent, verdict, ...evidence, audited}. verdict: cross-lane-close | ok | unknown.
         rc 0 cross-lane-close | 1 ok | 2 unknown (no clean read of the goal, no <session> or <agent>,
         or the routing predicate or the ledger helper could not load).
+    goal-store-resolve.py --goal <id> --source <store> --routine-label [--override "<why>"]
+        May a COMPLETED close of this goal carry outcome_class routine? (g-115-16497) Only a recurring
+        goal's may: routine is a recurring occurrence that found nothing to act on, and every other close
+        is deep (execute-protocol digest, Outcome Classification). stdout: one JSON line {goal, verdict}.
+        verdict: recurring | one-off | unknown. rc 0 one-off (iteration-close verify refuses the close) |
+        1 recurring, or a one-off with --override, which appends one routine-nonrecurring-close row to
+        override-bypass-ledger.jsonl (`audited` says whether it landed) | 2 unknown (no clean read).
 
-`decide()`, `completed_elsewhere()`, `claim_state()`, `still_mine()` and `cross_lane_close()` are pure and branch-tested;
+`decide()`, `completed_elsewhere()`, `claim_state()`, `still_mine()`, `cross_lane_close()` and `routine_label()` are pure and branch-tested;
 the probe is the daemon-only aspirations-read.sh wrapper (never a direct store read — guard-996).
 """
 from __future__ import annotations
@@ -410,6 +418,20 @@ def cross_lane_close(record: dict | None, sid: str, agent: str, routes_away) -> 
     return "cross-lane-close", evidence
 
 
+def routine_label(record: dict | None) -> str:
+    """May a COMPLETED close of this record carry outcome_class routine? ()
+
+      recurring  the record's `recurring` is truthy: routine stays the caller's call.
+      one-off    a record whose `recurring` is not truthy, ABSENT included: a one-off goal's
+                 record carries no `recurring` key at all (measured 2026-12-17 on a clean
+                 single-goal row), so absence is the one-off reading, not a missing answer.
+      unknown    no record. Never a verdict either way.
+    """
+    if not isinstance(record, dict):
+        return "unknown"
+    return "recurring" if record.get("recurring") else "one-off"
+
+
 def _read_aspiration(store: str, asp_id: str) -> dict | None:
     """The aspiration record from one store via the daemon wrapper, or None when
     that store did not answer with one (unreachable, absent, error payload)."""
@@ -466,6 +488,11 @@ def probe(goal_id: str):
     m = re.match(r"^g-(\d+)-", goal_id or "")
     if not m:
         return {}, False
+    # A row with `read_from` (peer mirror) or `disposition` (archived) does not settle it: the
+    # whole-aspiration reads below decide those, as they decide when the query has no row.
+    rows = _query_holders(goal_id)
+    if rows and not any(r.get("read_from") or r.get("disposition") for r in rows.values()):
+        return rows, True
     asp_id = f"asp-{m.group(1)}"
     found, answered = {}, False
     for store in STORES:
@@ -478,7 +505,7 @@ def probe(goal_id: str):
                 found[store] = g
                 break
     if answered and not found:
-        found = _query_holders(goal_id)
+        found = rows
     return found, answered
 
 
@@ -610,9 +637,51 @@ def _answer_cross_lane_close(goal_id: str, given: str | None, sid: str, agent: s
     return 0
 
 
+def _audit_routine_override(goal_id: str, given: str | None, why: str) -> bool:
+    """One override-bypass-ledger row for a one-off close kept routine by --override: the single-gate shape
+    (`gate`, no slots_filled; gate-overrides.md), in the sink a cross-lane close writes to. MEASURED, as there:
+    did the ledger grow."""
+    import hashlib
+    import _override_helpers as oh
+    from _fileops import locked_append_jsonl
+    ledger = Path(oh.WORLD_DIR) / "override-bypass-ledger.jsonl"
+    before = ledger.stat().st_size if ledger.exists() else 0
+    locked_append_jsonl(ledger, {
+        "ts": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
+        "override_token": hashlib.sha1(why.encode("utf-8", errors="replace")).hexdigest()[:12],
+        "justification": why[:1000],
+        "gate": "routine-nonrecurring-close",
+        "agent": os.environ.get("MIND_AGENT", "") or None,
+        "session_id": os.environ.get("MIND_SID", "") or None,
+        "context": {"goal_id": goal_id, "source": given, "via": "iteration-close verify"},
+    })
+    return ledger.exists() and ledger.stat().st_size > before
+
+
+def _answer_routine_label(goal_id: str, given: str | None, override: str) -> int:
+    """Print the routine-label verdict line and return its rc. An override passes a one-off and is audited;
+    an audit that fails is said on stderr and the close still passes (the caller gave its reason)."""
+    line = {"goal": goal_id, "verdict": routine_label(_clean_record(goal_id, given))}
+    if line["verdict"] != "one-off" or not override.strip():
+        print(json.dumps(line))
+        return {"one-off": 0, "recurring": 1}.get(line["verdict"], 2)
+    line["override"] = True
+    try:
+        line["audited"] = _audit_routine_override(goal_id, given, override.strip())
+    except Exception as exc:  # noqa: BLE001
+        print(f"goal-store-resolve: --routine-label override audit failed: {exc!r}", file=sys.stderr)
+        line["audited"] = False
+    print(json.dumps(line))
+    print(f"verify: NOTE: {goal_id} is a one-off goal kept routine by --override-routine-nonrecurring; "
+          + ("logged to override-bypass-ledger.jsonl (routine-nonrecurring-close)." if line["audited"]
+             else "its override-bypass-ledger.jsonl row was NOT written."), file=sys.stderr)
+    return 1
+
+
 def main(argv: list[str]) -> int:
     goal_id, given, evidence, sid, elsewhere, still, stranded = "", None, False, "", False, False, False
     agent, crossclose = "", False
+    routine, override = False, ""
     claimed_at = None
     i = 1
     while i < len(argv):
@@ -637,6 +706,10 @@ def main(argv: list[str]) -> int:
             agent = argv[i + 1]; i += 2
         elif a == "--cross-lane-close":
             crossclose = True; i += 1
+        elif a == "--routine-label":
+            routine = True; i += 1
+        elif a == "--override" and i + 1 < len(argv):
+            override = argv[i + 1]; i += 2
         else:
             i += 1
     if stranded:
@@ -658,6 +731,8 @@ def main(argv: list[str]) -> int:
                                   ckpt.get("selected_at") if ckpt.get("goal_id") == goal_id else None)
     if crossclose:
         return _answer_cross_lane_close(goal_id, given, sid, agent)
+    if routine:
+        return _answer_routine_label(goal_id, given, override)
     found, answered = probe(goal_id)
     if evidence:
         store = given if given in STORES else (sorted(found)[0] if found else None)

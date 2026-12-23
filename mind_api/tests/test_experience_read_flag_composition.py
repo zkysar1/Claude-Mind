@@ -166,6 +166,41 @@ def test_summary_respects_type_and_recent(running_daemon):
     assert "exp-reflect" not in body, "summary ignored the type filter"
 
 
+def test_type_and_most_retrieved_ranks_within_the_type(running_daemon):
+    """/replay Step 1's call. The three most-retrieved records in the store are
+    `reflection`, so a rank-then-filter read returns none of the requested
+    type; filter-then-rank returns that type's top N, highest first."""
+    project_root, port = running_daemon
+    _seed(project_root, [
+        _rec(f"exp-hot-{i}", typ="reflection", retrieval_count=100 + i) for i in range(3)
+    ] + [
+        _rec(f"exp-g-{n}", typ="goal_execution", retrieval_count=n) for n in (4, 9, 0, 7, 2)
+    ])
+    code, body = _get(port, {"type": "goal_execution", "most_retrieved": "3"})
+    assert code == 200
+    assert _ids(body) == ["exp-g-9", "exp-g-7", "exp-g-4"], _ids(body)
+    assert "content_path" in json.loads(body)[0], "whole records, not summaries"
+
+
+def test_absent_store_is_empty_but_unreadable_store_is_an_error(running_daemon):
+    """[] means the agent has no records; a store the daemon cannot read must
+    not answer [] too, or /replay would read it as "no candidates"."""
+    project_root, port = running_daemon
+    store = project_root / "agents" / "alpha" / "experience.jsonl"
+    store.unlink()  # the fixture seeds one
+    code, body = _get(port, {"type": "goal_execution", "most_retrieved": "10"})
+    assert (code, json.loads(body)) == (200, [])
+    # A directory at the store path: stat succeeds, open fails (works as root,
+    # where a mode-000 file would still be readable).
+    store.mkdir()
+    try:
+        code, body = _get(port, {"type": "goal_execution", "most_retrieved": "10"})
+    except urllib.error.HTTPError as e:
+        assert e.code >= 500, e.code
+    else:
+        raise AssertionError(f"unreadable store answered {code}: {body!r}")
+
+
 # ── CONTROLS (goal outcome 4): single-flag behaviour must be unchanged ────────
 
 def test_CONTROL_recent_alone_unchanged(running_daemon):

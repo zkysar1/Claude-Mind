@@ -30,6 +30,7 @@ class FakeQueue:
     def __init__(self, aspirations=None):
         self.aspirations = aspirations or []
         self.filed = []
+        self.lessons = []
         self.fail_reads = False
 
     def active_aspirations(self):
@@ -48,6 +49,11 @@ class FakeQueue:
         asp["goals"].append(dict(goal, id=goal_id, status="pending"))
         self.filed.append(goal_id)
         return goal_id
+
+    def add_lesson(self, body):
+        record = dict(body, id=f"rb-{900 + len(self.lessons)}")
+        self.lessons.append(record)
+        return record
 
     def goals(self):
         return [g for a in self.aspirations for g in a["goals"]]
@@ -269,6 +275,73 @@ def test_a_dry_run_writes_nothing(tmp_path):
     assert report["would"] and not queue.aspirations
     assert not (tmp_path / "world").exists()
     assert not (tmp_path / "booking" / "state.json").exists()
+
+
+# -- outcome 1/3: a learned run encodes its lesson; an unlearned run does not ---------
+
+def _completed_lessons(queue):
+    from knowledge_projection import exposure_candidate
+    return [rec for rec in queue.lessons if exposure_candidate("lesson", rec)]
+
+
+def test_a_learned_run_encodes_one_exposed_lesson(tmp_path):
+    _booking(tmp_path, seconds=86400)
+    queue = FakeQueue()
+    _tick(tmp_path, queue, T0)
+    queue.finish()  # complete the plan goal
+    report = _tick(tmp_path, queue, T0 + HOUR)  # a learning step is filed
+    assert queue.goals()[-1]["title"].startswith("Learning step 1:")
+    step_id = queue.goals()[-1]["id"]
+    assert report["lessons_minted"] == 0 and not queue.lessons
+    queue.finish()  # the learning step completes -> this tick encodes its lesson
+    report = _tick(tmp_path, queue, T0 + 2 * HOUR)
+    assert report["lessons_minted"] == 1 and len(queue.lessons) == 1
+    rec = queue.lessons[0]
+    assert rec["category"] == br.LESSON_CATEGORY and rec["applies_to"] == "any"
+    assert rec["type"] == "success" and rec["tags"][:2] == [br.TAG, f"booked-run:{queue_key(queue)}"]
+    assert "id" in rec
+    assert _completed_lessons(queue) == [rec], rec
+    # the lesson is recorded once and never re-minted
+    again = _tick(tmp_path, queue, T0 + 3 * HOUR)
+    assert again["lessons_minted"] == 0 and len(queue.lessons) == 1
+    assert json.loads((tmp_path / "booking" / "state.json").read_text())["lessons_minted"] == [
+        step_id]
+
+
+def queue_key(queue):
+    return queue.aspirations[-1]["tags"][-1].split(":", 1)[1]
+
+
+def test_an_unlearned_run_encodes_no_lesson(tmp_path):
+    _booking(tmp_path)
+    queue = FakeQueue()
+    _tick(tmp_path, queue, T0)  # plan goal filed, nothing completed
+    queue.goals()[0]["status"] = "blocked"  # nothing can be worked; the run learns nothing
+    report = _tick(tmp_path, queue, T0 + HOUR)
+    assert report["lessons_minted"] == 0 and not queue.lessons
+    assert not _completed_lessons(queue)
+
+
+def test_lesson_encoding_failure_is_reported_and_retried(tmp_path):
+    _booking(tmp_path, seconds=86400)
+    queue = FakeQueue()
+    _tick(tmp_path, queue, T0)
+    queue.finish()
+    _tick(tmp_path, queue, T0 + HOUR)  # learning step filed
+    queue.finish()  # the step completes; the next tick must encode its lesson
+
+    def failing_lesson(body):
+        raise RuntimeError("daemon unreachable")
+
+    queue.add_lesson = failing_lesson
+    report = _tick(tmp_path, queue, T0 + 2 * HOUR)
+    assert report["lessons_minted"] == 0 and not queue.lessons
+    assert any("lesson:" in f["reason"] for f in report["failed"])
+
+    del queue.add_lesson  # the store is back
+    report = _tick(tmp_path, queue, T0 + 3 * HOUR)
+    assert report["lessons_minted"] == 1 and len(queue.lessons) == 1
+    assert not [f for f in report["failed"] if "lesson:" in f["reason"]]
 
 
 # -- outcome 3: a progress note for each day ---------------------------------------------

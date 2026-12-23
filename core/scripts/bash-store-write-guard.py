@@ -663,17 +663,25 @@ def _log(kind: str, cmd: str, hits, env=None) -> None:
     try:
         root = Path(env.get("PROJECT_ROOT") or SCRIPT_DIR.parent.parent)
         log_dir = root / "core" / "logs" / "hook-fires"
-        log_dir.mkdir(parents=True, exist_ok=True)
-        rec = {
-            "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
-            "kind": kind,
-            "agent": env.get("MIND_AGENT") or env.get("MIND_AGENT"),
-            "sid": env.get("MIND_SID") or env.get("MIND_SID"),
-            "hits": [list(h) for h in hits][:5],
-            "command": _without_env_prefix(cmd)[:400],
-        }
-        with (log_dir / "store-write-guard.jsonl").open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(rec) + "\n")
+        # A test run logs no event into a real checkout (): under pytest only a log below the temp
+        # root, a test's own tree, is written, as in _gate_log (). The gate row below is unaffected.
+        quiet = False
+        if os.environ.get("PYTEST_CURRENT_TEST"):
+            import _gate_log  # here, not at the top: see _gate_row
+
+            quiet = not _gate_log._under_temp_root(log_dir)
+        if not quiet:
+            log_dir.mkdir(parents=True, exist_ok=True)
+            rec = {
+                "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                "kind": kind,
+                "agent": env.get("MIND_AGENT") or env.get("MIND_AGENT"),
+                "sid": env.get("MIND_SID") or env.get("MIND_SID"),
+                "hits": [list(h) for h in hits][:5],
+                "command": _without_env_prefix(cmd)[:400],
+            }
+            with (log_dir / "store-write-guard.jsonl").open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(rec) + "\n")
     except Exception:
         pass
     row = _GATE_ROWS.get(kind)

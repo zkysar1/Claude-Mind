@@ -977,3 +977,85 @@ def test_no_unlisted_wrapper_ships_a_value_as_a_header():
         f"header-writing wrappers not in the matrix: {sorted(found - set(_TERMINATOR))}; "
         f"listed but no longer writing headers: {sorted(set(_TERMINATOR) - found)}"
     )
+
+
+# ── : stray-positional and repeated-flag refusals ──────────────────
+#
+# Two NEW refusal shapes beyond the unknown-flag family this file already pins:
+#   1. pipeline-read.sh takes ZERO positionals; a stray one used to be shifted
+#      away silently (the `*) shift;;` arm). Now refuses with exit 2.
+#   2. aspirations-query.sh's four single-value flags (--goal-status,
+#      --goal-field, --title-contains, --description-contains) each hold ONE
+#      value; a repeated occurrence silently kept the LAST. Now refuses with
+#      exit 2.
+# Both were verified live before the tests were written (2026-12-21).
+
+POSITIONAL_REFUSAL_CASES = [
+    ("pipeline-read.sh", ["--stage", "active", "EXTRA"]),
+    ("pipeline-read.sh", ["--counts", "stray"]),
+]
+
+
+@pytest.mark.parametrize("wrapper,argv", POSITIONAL_REFUSAL_CASES,
+                         ids=[f"{c[0]}-pos{i}" for i, c in enumerate(POSITIONAL_REFUSAL_CASES)])
+def test_stray_positional_exits_2(wrapper, argv):
+    """A stray positional to a zero-positional wrapper refuses with exit 2.
+
+    The old `*) shift;;` arm swallowed it silently. rc=2 is the contract
+    (g-306-259 / g-115-16159); the daemon transport path also exits non-zero,
+    so pinning rc != 0 would not catch a revert.
+    """
+    r = _run(wrapper, argv)
+    assert r.returncode == 2, (
+        f"{wrapper} {' '.join(argv)} returned {r.returncode}, expected 2.\n"
+        f"stdout={r.stdout!r}\nstderr={r.stderr!r}"
+    )
+    assert "unexpected extra argument" in r.stderr
+    assert "g-306-259" in r.stderr
+
+
+REPEATED_FLAG_CASES = [
+    ("aspirations-query.sh", ["--goal-status", "pending", "--goal-status", "active"]),
+    ("aspirations-query.sh", ["--goal-field", "id", BOGUS_GOAL, "--goal-field", "id", BOGUS_GOAL]),
+    ("aspirations-query.sh", ["--title-contains", "a", "--title-contains", "b"]),
+    ("aspirations-query.sh", ["--description-contains", "a", "--description-contains", "b"]),
+]
+
+
+@pytest.mark.parametrize("wrapper,argv", REPEATED_FLAG_CASES,
+                         ids=[f"{c[0]}-rep{i}" for i, c in enumerate(REPEATED_FLAG_CASES)])
+def test_repeated_single_value_flag_exits_2(wrapper, argv):
+    """A repeated single-value flag refuses with exit 2.
+
+    The old parse loop overwrote the variable silently, so the caller could not
+    tell which value survived. rc=2 names the flag and cites g-115-16159.
+    """
+    r = _run(wrapper, argv)
+    assert r.returncode == 2, (
+        f"{wrapper} {' '.join(argv)} returned {r.returncode}, expected 2.\n"
+        f"stdout={r.stdout!r}\nstderr={r.stderr!r}"
+    )
+    assert "was given more than once" in r.stderr
+    assert "g-115-16159" in r.stderr
+
+
+@pytest.mark.daemon_integration  # : the control queries two live wrappers (aspirations-query, pipeline-read); the scoped CI clone runs no daemon (RT_NO_AUTOSPAWN=1), and the marker is the goal's named remedy — CI deselects it, a configured box runs it.
+def test_single_use_flag_still_accepted():
+    """Control: a SINGLE use of each flag is not refused.
+
+    Without this, a test suite that only pins refusals cannot see whether the
+    guard broke the accepted shape (guard-2680). The control must use an id that
+    EXISTS so the daemon returns rows (rc=0) rather than the agent-queue
+    unverified-empty error (rc=1).
+    """
+    # Use a known live goal id from the world queue ( exists in bootstrap).
+    r = _run("aspirations-query.sh", ["--goal-field", "id", "g-001-01", "--full"])
+    assert r.returncode == 0, (
+        f"single --goal-field returned {r.returncode}, expected 0.\n"
+        f"stderr={r.stderr!r}"
+    )
+    r = _run("pipeline-read.sh", ["--stage", "active"])
+    assert r.returncode == 0, (
+        f"single --stage returned {r.returncode}, expected 0.\n"
+        f"stderr={r.stderr!r}"
+    )

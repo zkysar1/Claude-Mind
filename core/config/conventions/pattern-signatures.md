@@ -33,8 +33,9 @@ The LLM NEVER reads or edits `world/pattern-signatures.jsonl` directly. All oper
 | `pattern-signatures-read.sh --active` | All active signatures | — |
 | `pattern-signatures-read.sh --all` | All signatures, any status | — |
 | `pattern-signatures-read.sh --id <id>` | Single signature by ID | — |
-| `pattern-signatures-read.sh --summary` | Compact one-liner per signature | — |
+| `pattern-signatures-read.sh --summary` | Compact one-liner per signature: accuracy, category, a status that is not active | — |
 | `pattern-signatures-read.sh --count` | Record count only, as `{"count": N}` | — |
+| `pattern-signatures-read.sh --category <c> [--active\|--all]` | Signatures whose `category` or `conditions.category` is `<c>`; no match is `[]`, a missing store exits 1 | — |
 | `pattern-signatures-add.sh` | Validate + append new signature; prints `content_key` right after `id` | JSON |
 | `pattern-signatures-update.sh <id> [--expect-key <content_key>]` | Validate + replace signature; `--expect-key` asserts WHICH record the id means | JSON |
 | `pattern-signatures-update-field.sh <id> <field> <value> [--expect-key <content_key>]` | Update single field; `--expect-key` asserts WHICH record the id means | — |
@@ -43,7 +44,6 @@ The LLM NEVER reads or edits `world/pattern-signatures.jsonl` directly. All oper
 
 `content_key` and `--expect-key` (what they guard against, the error codes, exit 5): `reasoning-guardrails.md` § "Citing a record across a re-id".
 
-There is no `--category` flag, and the read script refuses unknown flags (g-115-4733).
-To select by category, read `--active` and filter on `category`.
+The read script refuses unknown flags (g-115-4733) and a `--category` that is empty or paired with `--id`, `--summary` or `--count` (exit 2).
 
 All backed by `core/scripts/pattern-signatures.py` (Python 3, stdlib only).

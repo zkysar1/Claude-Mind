@@ -722,11 +722,18 @@ def test_cmd_check_no_cache_is_cheap_miss(tmp_path, monkeypatch, capsys):
 # --- wiring anchors (pseudocode/shell -- pinned by content greps) ------------
 
 def test_skill_md_wires_dry_cache_check():
+    # Since LLM-reduction item 364, SKILL.md calls entry-idle-chain.sh, which runs
+    # the check right after the quiescence cache and stops at its HIT banner.
     text = (REPO / ".claude" / "skills" / "aspirations" / "SKILL.md").read_text(encoding="utf-8")
-    assert "dry-idle-cycle-cache.py check" in text, "SKILL.md lost the dry-cache check call"
-    assert "=== DRY-IDLE CACHE HIT ===" in text, "SKILL.md lost the HIT sentinel branch"
+    assert "core/scripts/entry-idle-chain.sh" in text, "SKILL.md lost the entry idle chain call"
+    chain = importlib.import_module("entry-idle-chain")
+    names = [step[0] for step in chain.STEPS]
+    assert names[:2] == ["quiescence", "dry-idle"], "the dry-cache check must follow the quiescence cache"
+    assert chain.STEPS[1][1:] == ("dry-idle-cycle-cache.py", ("check",), "=== DRY-IDLE CACHE HIT ==="), \
+        "the chain lost the dry-cache check call or its HIT sentinel"
     assert "Phase -0.5e.0b" in text, "SKILL.md lost the dry-cache phase anchor"
-    assert "g-115-2084-d" in text, "SKILL.md lost the provenance anchor"
+    # The provenance lives in the script the chain runs, not in the always-loaded skill text.
+    assert "g-115-2084-d" in (REPO / "core" / "scripts" / chain.STEPS[1][1]).read_text(encoding="utf-8")
 
 
 def test_tick_wires_cache_writer():

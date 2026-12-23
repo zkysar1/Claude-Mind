@@ -266,7 +266,7 @@ def _file_investigate(aspiration_id, entries):
                 overrides={"Duplication": (
                     "reason-less sweep: _find_open_audit confirmed no OPEN "
                     "reconcile audit; dup-gate match is COMPLETED prior "
-                    "recurring audits (structural FP). g-115-3067")})
+                    "recurring audits (structural FP).")})
         except _rt.RtError as e2:
             return f"<add-goal-failed:{(e2.body or str(e2)).strip() or 'no detail'}>"
     if isinstance(result, dict):

@@ -154,6 +154,14 @@ Two design requirements, both MEASURED in the drain that registered the gap:
     A COMPLETED owner stays a plain DECLINE; it is a legitimate one, and that
     distinction is what keeps MUST-READ meaningful.
 
+    ONE EXCEPTION (g-115-16205): a COMPLETED owner that is the relay's OWN
+    source goal is NOT a legitimate decline. 4 of 32 rows in the 2026-11-26
+    drain (relays from g-115-11564, g-353-59, g-115-10173, g-353-143) showed
+    unowned follow-up work behind a DECLINE whose cited owner was the relay's
+    own source goal in `completed`. Such a row scores MUST-READ with a reason
+    naming the terminal source goal. An OPEN self-owner stays a plain DECLINE:
+    the source goal is still carrying the work.
+
 `--positive-control` probes an alien-token subject against the SAME loaded
 corpus and reports whether it still returns FILE. Without it, a probe that
 declines EVERYTHING is indistinguishable from a working probe over a
@@ -1175,6 +1183,28 @@ def batch_decide(records, goals, now, session_start=None,
             res["decision"] == "DECLINE"
             and (cited_status or "").lower() in MUST_READ_STATUSES)
         reason = res.get("reason")
+        # A TERMINAL SELF-OWNER is not a legitimate decline (). A
+        # `completed` owner elsewhere in the corpus is evidence the work
+        # happened, so a DECLINE to it stays one. But when the cited owner IS
+        # the relay's OWN source goal and that goal is terminal, the DECLINE
+        # asserts the relay is a duplicate of its own source -- and 4 of 32
+        # rows in the 2026-11-26 drain (relays from , ,
+        # , ) showed unowned follow-up work behind exactly
+        # that DECLINE. An OPEN self-owner stays a plain DECLINE: the source
+        # goal is still carrying the work, so there is nothing to read.
+        self_record_gid = (record.get("goal_id")
+                           if isinstance(record, dict) else None)
+        if (not must_read and res["decision"] == "DECLINE"
+                and self_record_gid
+                and res.get("cited_goal_id") == self_record_gid
+                and (cited_status or "").lower() in TERMINAL_STATUSES):
+            must_read = True
+            reason = ("terminal self-owner: %s (%s) is the relay's OWN source "
+                      "goal in a terminal status; a DECLINE here would read "
+                      "the relay as a duplicate of its own source and can hide "
+                      "unowned follow-up work (g-115-16205). Read its "
+                      "outcome_note before disposition."
+                      % (res.get("cited_goal_id"), cited_status))
         # FILE means "no owner the corpus could SCORE", and an evicted owner
         # was never scored at all ().
         evicted = evicted_citations(
@@ -1272,10 +1302,12 @@ def render_batch(result):
                        "re-run the relay's reproduction and file "
                        "(g-115-11127, guard-5553)." % SUBJECT_COVERAGE_MIN)
         elif r["must_read"] and r["cited_goal_id"]:
-            out.append("      ^^ TERMINAL-BUT-NOT-DONE owner. Read its "
-                       "outcome_note before accepting this as a decline: a "
-                       "skipped or expired goal can assert the OPPOSITE of the "
-                       "observation it suppresses (guard-5147).")
+            out.append("      ^^ TERMINAL SELF-OWNER or TERMINAL-BUT-NOT-DONE "
+                       "owner. Read its outcome_note before accepting this as "
+                       "a decline: a skipped or expired goal can assert the "
+                       "OPPOSITE of the observation it suppresses, and a "
+                       "completed self-owner can hide unowned follow-up work "
+                       "(guard-5147, g-115-16205).")
         elif r["must_read"]:
             out.append("      ^^ NO SCORED OWNER, NOT NO OWNER: a cited goal was "
                        "EVICTED, so this probe never scored it. Read it "

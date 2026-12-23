@@ -43,7 +43,9 @@ runtime narration: the raw slices are the whole message.
    the execution diary with this command — never through a body/finding
    channel, whose files are the member's surface:
    ```
-   echo '{"entry_type":"decision","goal_id":"<unit>","content":"perception-reaction: unit=<unit> envelope=<id> changed=<delta vs my last belief> decision=<act|fold|ignore> used=<slices|logId#seq|none> reason=<why>"}' | bash core/scripts/execution-diary.sh append
+   bash core/scripts/execution-diary.sh append <<'EOF'
+   {"entry_type":"decision","goal_id":"<unit>","content":"perception-reaction: unit=<unit> envelope=<id> changed=<delta vs my last belief> decision=<act|fold|ignore> used=<slices|logId#seq|none> reason=<why>"}
+   EOF
    ```
    `envelope=` copies the frame's second line (omit it on an older frame
    that has none); `used=` names the slices and body-log entries you read,
@@ -89,12 +91,4 @@ runtime narration: the raw slices are the whole message.
 
 ## Cross-references
 
-- `core/config/conventions/perception-module.md` § 5.3 (trust boundary: what
-  delivery guarantees), § 9 (the reaction step: mechanism, frame, checker)
-- `guard-6621@ayoai-mind` — this rule's retrieval layer. Guard ids are
-  PER-WORLD (§ 9.4): downstream, match its opening "COMPARE BEFORE YOU REACT".
-- `.claude/rules/verify-before-assuming.md` — a perception is not a
-  verification signal; `.claude/rules/retrieve-before-deciding.md` point 6
-  is where rule 2's comparison comes from
-- `core/config/conventions/learning-routing.md`
-  — where a MEASURED fact goes, and why a perception is not one
+Moved to `core/config/rule-cross-references.md` § `perception-reaction.md` (loaded on demand).

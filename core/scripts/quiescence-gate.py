@@ -778,15 +778,24 @@ def _count_unreflected_hypotheses():
     subset is drainable, so only it counts here. 0 on error.
     """
     try:
-        raw = _rt.rt_call("GET", "/v1/pipeline/read", query="unreflected=1")
-        stripped = (raw or "").strip()
-        if not stripped:
-            return 0
-        obj = json.loads(stripped)
-        return _reflectable.count_reflectable(obj)
+        return len(_reflectable_unreflected())
     except Exception as e:
         print(f"[quiescence-gate] unreflected-hypothesis count failed: {e}", file=sys.stderr)
         return 0
+
+
+def _reflectable_unreflected():
+    """The REFLECTABLE unreflected hypotheses themselves (the records
+    _count_unreflected_hypotheses counts). Raises on a daemon or parse error;
+    idle-drain-targets.py picks its B6.7/B6.8 hypothesis from this list."""
+    raw = _rt.rt_call("GET", "/v1/pipeline/read", query="unreflected=1")
+    stripped = (raw or "").strip()
+    if not stripped:
+        return []
+    obj = json.loads(stripped)
+    if not isinstance(obj, list):
+        return []
+    return [r for r in obj if _reflectable.is_reflectable(r)]
 
 
 def _finding_ids_linked_by_goal_origin():
@@ -822,58 +831,78 @@ def _count_actionable_findings_without_goal():
     """Count findings (board, 7d) tagged 'actionable', NOT goal-linked, and
     not authored by this agent — matching B6.8 Target 3's conversion filter so
     the gate's count agrees with what the orchestrator would actually drain.
+    The filter itself is _actionable_findings_without_goal. 0 on any error."""
+    try:
+        return len(_actionable_findings_without_goal())
+    except Exception as e:
+        print(f"[quiescence-gate] actionable-finding count failed: {e}", file=sys.stderr)
+        return 0
+
+
+def _actionable_findings_without_goal(either_vocabulary=False):
+    """The findings (board, 7d) _count_actionable_findings_without_goal counts.
     "Goal-linked" = a literal 'goal_id' tag, a 'goal_id:<id>' prefixed tag, a
     bare goal-id-shaped tag (e.g. 'g-115-1766' — rb-3014), OR a goal (open or
     completed) whose origin_signal is `board_post:{this-finding-id}`
     (g-115-3057 completed-twin fix). board-read emits JSONL (one post per line)
-    or a JSON array; tolerate both. 0 on any error."""
-    try:
-        agent = os.environ.get("MIND_AGENT", "") or ""
-        raw = _rt.rt_call("GET", "/v1/board/read",
-                          query="channel=findings&since=7d&json=1")
-        stripped = (raw or "").strip()
-        if not stripped:
-            return 0
-        if stripped.startswith("["):
-            posts = json.loads(stripped)
-        else:
-            posts = []
-            for line in stripped.splitlines():
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    posts.append(json.loads(line))
-                except json.JSONDecodeError:
-                    continue
-        # Findings covered by a goal's origin_signal (open or completed) carry
-        # no goal-id tag — resolve them once so the completed-twin case (a
-        # fully-handled finding whose only link is a COMPLETED goal) is not
-        # counted drainable ().
-        origin_covered = _finding_ids_linked_by_goal_origin()
-        count = 0
-        for post in posts:
-            if not isinstance(post, dict):
+    or a JSON array; tolerate both. Raises on a daemon error.
+
+    either_vocabulary=True is B6.7 Target 3's wider filter: a post also counts
+    when tagged 'insight_trigger' plus 'requires_action_by:<this agent>', and a
+    post this agent already replied to (a findings post of its own whose
+    reply_to is the post's id) does not count."""
+    agent = os.environ.get("MIND_AGENT", "") or ""
+    raw = _rt.rt_call("GET", "/v1/board/read",
+                      query="channel=findings&since=7d&json=1")
+    stripped = (raw or "").strip()
+    if not stripped:
+        return []
+    if stripped.startswith("["):
+        posts = json.loads(stripped)
+    else:
+        posts = []
+        for line in stripped.splitlines():
+            line = line.strip()
+            if not line:
                 continue
-            tags = post.get("tags") or []
-            if not isinstance(tags, list):
+            try:
+                posts.append(json.loads(line))
+            except json.JSONDecodeError:
                 continue
-            tag_strs = [str(t) for t in tags]
-            has_actionable = "actionable" in tag_strs
-            has_goal = any(
-                t == "goal_id"
-                or t.startswith("goal_id:")
-                or _GOAL_ID_TAG_RE.match(t)
-                for t in tag_strs
-            )
-            covered_by_origin = str(post.get("id") or "") in origin_covered
-            if (has_actionable and not has_goal and not covered_by_origin
-                    and post.get("author") != agent):
-                count += 1
-        return count
-    except Exception as e:
-        print(f"[quiescence-gate] actionable-finding count failed: {e}", file=sys.stderr)
-        return 0
+    # Findings covered by a goal's origin_signal (open or completed) carry
+    # no goal-id tag — resolve them once so the completed-twin case (a
+    # fully-handled finding whose only link is a COMPLETED goal) is not
+    # counted drainable ().
+    origin_covered = _finding_ids_linked_by_goal_origin()
+    replied = set()
+    if either_vocabulary:
+        replied = {str(p.get("reply_to")) for p in posts
+                   if isinstance(p, dict) and p.get("author") == agent
+                   and p.get("reply_to")}
+    out = []
+    for post in posts:
+        if not isinstance(post, dict):
+            continue
+        tags = post.get("tags") or []
+        if not isinstance(tags, list):
+            continue
+        tag_strs = [str(t) for t in tags]
+        wanted = "actionable" in tag_strs
+        if either_vocabulary and not wanted:
+            wanted = ("insight_trigger" in tag_strs and bool(agent)
+                      and ("requires_action_by:" + agent) in tag_strs)
+        has_goal = any(
+            t == "goal_id"
+            or t.startswith("goal_id:")
+            or _GOAL_ID_TAG_RE.match(t)
+            for t in tag_strs
+        )
+        pid = str(post.get("id") or "")
+        covered_by_origin = pid in origin_covered
+        if (wanted and not has_goal and not covered_by_origin
+                and post.get("author") != agent and pid not in replied):
+            out.append(post)
+    return out
 
 
 def _collect_drainable_evidence(cfg):

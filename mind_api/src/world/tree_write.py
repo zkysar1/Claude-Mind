@@ -131,6 +131,7 @@ from _executing_goal import (  # noqa: E402  # per-session origin resolver,
 )
 from _growth_log import (  # noqa: E402  # tree_growth_log SSOT, 
     record_batch as _growth_record_batch,
+    record_rename as _growth_record_rename,
     record_reparent as _growth_record_reparent,
 )
 # : DELEGATE the distill detector to the CLI rather than mirroring it.
@@ -151,8 +152,15 @@ from tree import (  # noqa: E402
 
 
 VALID_OPS = {"add-child", "set", "increment", "remove-child",
-             "propagate", "reconcile-capabilities", "reparent", "batch",
-             "record-maintenance"}
+             "propagate", "reconcile-capabilities", "reparent", "rename",
+             "batch", "record-maintenance"}
+
+
+# A node key: lowercase kebab-case, at most 80 characters. MIRRORS KEY_RE and
+# MAX_KEY_LEN in core/scripts/tree-add-child-node.py (: the cap keeps a
+# node's absolute path under the Windows 259-character limit); a test compares them.
+_KEY_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+_MAX_KEY_LEN = 80
 
 # Fields copied verbatim from the add-child payload onto the new node, in the
 # SAME order as core/scripts/tree.py cmd_add_child._do_add (insertion order
@@ -1386,6 +1394,7 @@ def write(ctx) -> "Response":  # type: ignore[name-defined]
       propagate:    {"op":"propagate","key":"<key>"}
       reconcile-capabilities: {"op":"reconcile-capabilities"}
       reparent:     {"op":"reparent","key":"<key>","new_parent":"<key>"}
+      rename:       {"op":"rename","key":"<key>","new_key":"<key>"}
       batch:        {"op":"batch","operations":[<set|increment|add-child|
                      remove-child|propagate op objects>]}  (atomic; propagate
                      ops apply last)
@@ -1965,6 +1974,123 @@ def write(ctx) -> "Response":  # type: ignore[name-defined]
                         "ancestors_updated": new_ancestors,
                         "capability_changes": new_cap,
                     },
+                })
+
+            # ---- rename -----------------------------------------------------
+            # DAEMON-ONLY: no tree.py twin (no-python-cli-fallback.md). Changes a
+            # node's KEY, which reparent cannot. What follows the key: the nodes
+            # entry (same position in the index), the parent's children entry (same
+            # index), every pointer to it as parent, a self-naming key field, and
+            # the file path of the node and of every node whose path sits under its
+            # directory. depth, child_count, node_type and every counter stay, so
+            # nothing propagates, and no node last_updated is written (a re-home
+            # owes no date step, tree-retrieval.md); a node whose path moves gets an
+            # amended_fields.file stamp, as set file writes. Physical .md moves are
+            # NOT performed: file_moves carries them in the shape world-move.sh
+            # reads, as reparent's does.
+            # A path changes by PREFIX replacement, not by recomputing it from the
+            # ancestry: live nodes sit at a path their ancestry does not derive
+            # (re-homed with set file), and a recompute would move them off it.
+            # The growth log gets a PRUNE row for the old key and a RENAME row for
+            # the new one: a box that has not seen the rename would otherwise bring
+            # the old key back at the next merge (coordination_merge._unseen_prunes,
+            # guard-1072).
+            if op == "rename":
+                node_key = (req.get("key") or req.get("node") or "").strip()
+                new_key = (req.get("new_key") or "").strip()
+                if not node_key or not new_key:
+                    return Response.error(
+                        400, "missing_param",
+                        "'key' and 'new_key' required for rename")
+                if node_key not in nodes:
+                    return Response.error(404, "node_not_found",
+                                          f"node not found: {node_key}")
+                node = nodes[node_key]
+                parent_key = node.get("parent")
+                if parent_key is None:
+                    return Response.error(
+                        400, "invalid_rename",
+                        f"node '{node_key}' has no parent (is it root?)")
+                if parent_key == "root":
+                    # An L1 key is also named in core/config/tree.yaml l1_domains and
+                    # its rename is a taxonomy change with its own approval gate.
+                    return Response.error(
+                        400, "invalid_rename",
+                        f"'{node_key}' is an L1 domain: rename it with "
+                        "core/scripts/l1-domain-rename.py")
+                if new_key == node_key:
+                    return Response.error(400, "invalid_rename",
+                                          "new_key equals the current key")
+                if not _KEY_RE.match(new_key):
+                    return Response.error(
+                        400, "invalid_key",
+                        f"new_key {new_key!r} is not lowercase kebab-case")
+                if len(new_key) > _MAX_KEY_LEN:
+                    return Response.error(
+                        400, "key_too_long",
+                        f"new_key is {len(new_key)} characters "
+                        f"(max {_MAX_KEY_LEN})")
+                if new_key in nodes:
+                    return Response.error(
+                        409, "key_exists",
+                        f"a node named '{new_key}' already exists")
+
+                # key -> (old path, new path), the renamed node first.
+                moves: Dict[str, Any] = {}
+                old_file = node.get("file") or ""
+                if old_file:
+                    old_dir = old_file.rpartition("/")[0]
+                    new_file = (old_dir + "/" if old_dir else "") + new_key + ".md"
+                    old_stem = old_file[:-3] if old_file.endswith(".md") else old_file
+                    new_stem = new_file[:-3]
+                    moves[node_key] = (old_file, new_file)
+                    for k, n in nodes.items():
+                        f = n.get("file") or ""
+                        if k != node_key and f.startswith(old_stem + "/"):
+                            moves[k] = (f, new_stem + f[len(old_stem):])
+                    taken = {n.get("file") for k, n in nodes.items()
+                             if k not in moves and n.get("file")}
+                    clash = sorted(m[1] for m in moves.values() if m[1] in taken)
+                    if clash:
+                        return Response.error(
+                            409, "path_exists",
+                            f"the rename would put a file on a path another node "
+                            f"already holds: {clash[0]}")
+
+                file_moves: List[Dict[str, Any]] = []
+                for k, (f_old, f_new) in moves.items():
+                    if f_old == f_new:
+                        continue
+                    nodes[k]["file"] = f_new
+                    _stamp_amendment(nodes[k], "file")
+                    file_moves.append({"key": new_key if k == node_key else k,
+                                       "old": f_old, "new": f_new})
+
+                for n in nodes.values():
+                    if n.get("parent") == node_key:
+                        n["parent"] = new_key
+                parent_node = nodes[parent_key]
+                parent_node["children"] = [
+                    new_key if c == node_key else c
+                    for c in parent_node.get("children", [])]
+                if node.get("key") == node_key:
+                    node["key"] = new_key
+                # Rebuilt, not popped and re-added, so the key keeps its place in
+                # the index and the file diff stays one entry wide.
+                tree["nodes"] = {(new_key if k == node_key else k): v
+                                 for k, v in nodes.items()}
+                today = date.today().isoformat()
+                _growth_record_rename(tree, node_key, new_key, today)
+                tree["last_updated"] = today
+                _write_tree_locked(
+                    path, tree, base_dir, agent,
+                    summary=f"tree-rename {node_key} -> {new_key}")
+                return Response.json({
+                    "ok": True, "op": op,
+                    "old_key": node_key,
+                    "new_key": new_key,
+                    "parent": parent_key,
+                    "file_moves": file_moves,
                 })
 
             # ---- batch ------------------------------------------------------

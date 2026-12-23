@@ -69,6 +69,7 @@ INCLUDE_FRAMEWORK=""
 READ_ONLY=""
 GOAL=""
 GOAL_TITLE=""
+GOAL_TITLE_SET=""
 TREE_NODES=""
 ENTRY_TYPE=""
 AS_OF=""
@@ -107,8 +108,11 @@ while [[ $# -gt 0 ]]; do
             # NOT forwarded to the daemon — consumed locally by the
             # commons-retrieval hook below, whose query token set is
             # tokens(category) | tokens(title). Dropping it would silently
-            # narrow every commons match.
+            # narrow every commons match, so when it is NOT passed the hook
+            # takes the title from the goal record it already reads (item 370);
+            # a passed value, even an empty one, wins.
             GOAL_TITLE="${2-}"
+            GOAL_TITLE_SET=1
             shift $(( $# >= 2 ? 2 : 1 ));;
         --tree-nodes)
             TREE_NODES="${2-}"
@@ -187,11 +191,21 @@ _commons_draw() {
         # would draw nothing at all, while an unknown variable is ignored.
         # Fail-open: no number means nothing is exported as a number (the
         # helper's own WARN reaches stderr; its stdout is the integer or empty).
-        local _run=""
-        _run="$(bash "$CORE_ROOT/scripts/goal-run-number.sh" --goal "$GOAL" --at draw)" || _run=""
+        local _run="" _title="$GOAL_TITLE" _out=""
+        if [ -n "$GOAL_TITLE_SET" ]; then
+            _run="$(bash "$CORE_ROOT/scripts/goal-run-number.sh" --goal "$GOAL" --at draw)" || _run=""
+        else
+            # Item 370: no --goal-title, so take the title from the SAME record
+            # read ("<number><TAB><title>"). A failed read prints nothing: no
+            # number and an empty title, exactly as before this existed.
+            _out="$(bash "$CORE_ROOT/scripts/goal-run-number.sh" --goal "$GOAL" --at draw --print-title)" || _out=""
+            case "$_out" in
+                *$'\t'*) _run="${_out%%$'\t'*}"; _title="${_out#*$'\t'}";;
+            esac
+        fi
         case "$_run" in ''|*[!0-9]*) _run="";; esac
         MIND_GOAL_RUN="$_run" bash "$hook" --goal-id "$GOAL" --category "$CATEGORY" \
-             --title "$GOAL_TITLE" --draw-top 2 >&2 || true
+             --title "$_title" --draw-top 2 >&2 || true
     else
         # Do NOT go silent. "No producer on this box" and "ran and drew
         # nothing" are different facts, and the digest's `|| true` rendered

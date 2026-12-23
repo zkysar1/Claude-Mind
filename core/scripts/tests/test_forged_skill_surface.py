@@ -248,28 +248,51 @@ def test_cli_accepts_the_legacy_goal_flags():
 # ── The CALL SITE, not just the script ─────────────────────────────────────
 
 def test_phase_4_call_site_passes_no_goal_arguments():
-    """The invocation in aspirations-execute must carry no per-goal argument.
+    """The invocation that opens every goal must carry no per-goal argument.
 
     The existing /verify-learning wiring check greps only for the FILENAME in
-    that SKILL.md, so it passes identically whether the call site says
-    `forged-skill-surface.py` or `forged-skill-surface.py --goal <id>`. That
+    the aspirations-execute SKILL.md, so it passes identically whether the call
+    says `forged-skill-surface.py` or `forged-skill-surface.py --goal <id>`. That
     makes it blind to the one regression this goal exists to prevent: a future
     edit re-introducing per-goal filtering at the call site rather than in the
     script. The script-side guard (test_no_matching_symbols_remain) cannot see
     it either — the script would still be matcher-free while its caller
     pretended otherwise. This is the only assertion covering that seam.
+
+    The call moved into execute-open.py (Phase 4-pre opens every goal with one
+    call), so the seam is checked there, by running that script's step list
+    with a recording runner: the skill must still call execute-open.sh, and
+    any Bash: line left in the skill that names the reader must stay bare too.
     """
+    import importlib.util
+    import subprocess as sp
     from _paths import PROJECT_ROOT
 
     skill = (PROJECT_ROOT / ".claude" / "skills" / "aspirations-execute"
              / "SKILL.md").read_text(encoding="utf-8")
-    calls = [ln.strip() for ln in skill.splitlines()
-             if "forged-skill-surface.py" in ln and ln.lstrip().startswith("Bash:")]
-    assert calls, "aspirations-execute no longer invokes the forged-skill reader"
-    for line in calls:
+    opener = [ln for ln in skill.splitlines()
+              if ln.lstrip().startswith("Bash:") and "execute-open.sh" in ln]
+    assert opener, "aspirations-execute no longer opens goals through execute-open.sh"
+    for line in (ln.strip() for ln in skill.splitlines()
+                 if "forged-skill-surface.py" in ln and ln.lstrip().startswith("Bash:")):
         for arg in ("--goal", "--source", "--text"):
-            assert arg not in line, (
-                f"call site re-introduced per-goal filtering ({arg}): {line}")
+            assert arg not in line, f"call site re-introduced per-goal filtering ({arg}): {line}"
+
+    spec = importlib.util.spec_from_file_location(
+        "execute_open", PROJECT_ROOT / "core" / "scripts" / "execute-open.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    calls = []
+
+    def run(script, *args):
+        calls.append((script, args))
+        return sp.CompletedProcess([], 0, "{}", "")
+    mod.open_goal("g-1-1", "world", None, run=run)
+    forged = [a for s, a in calls if s == "forged-skill-surface.py"]
+    assert forged, "execute-open.py no longer invokes the forged-skill reader"
+    for args in forged:
+        for arg in ("--goal", "--source", "--text"):
+            assert arg not in args, f"execute-open.py re-introduced per-goal filtering ({arg})"
 
 
 def test_cli_json_shape():

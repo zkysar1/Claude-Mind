@@ -41,7 +41,9 @@ unparseable timestamp all default to "fire" (never suppress a legitimate spark
 Cross-refs:
   - g-115-1203 (this Apply), g-115-1174 (sentinel origin), rb-428 (lifecycle)
   - rb-225 / rb-247 (Windows python->bash subprocess hang — why this is pure)
-  - .claude/skills/aspirations/SKILL.md Phase -0.5c.2 (check consumer)
+  - core/scripts/orchestrator-entry-battery.py (calls decide() for Phase -0.5c.2,
+    LLM-reduction item 384); core/config/orchestrator-branches/pending-spark-by-hand.md
+    (the by-hand `check` pipeline, read only when the battery cannot decide)
   - .claude/skills/aspirations-spark/SKILL.md (record producer)
   - core/scripts/recurring-close.sh (sentinel + stdout imperative writer)
 """
@@ -524,9 +526,25 @@ def cmd_record(args):
     return 0
 
 
-def cmd_check(args):
-    fired = _read_stdin_map()
-    set_at = _parse_dt(getattr(args, "sentinel_set_at", None))
+def decide(fired_map, goal_id, set_at, producer=None, occurrence_start=None,
+           consumed_at=None, diary_lines=(), now=None, window_min=DEFAULT_WINDOW_MIN):
+    """The read-side verdict for one pending_phase_6_spark sentinel: ("fire" | "skip", why).
+
+    Takes the sentinel's fields as the RAW strings the payload carries (set_at,
+    producer, occurrence_started_at) plus the moment of consumption, the
+    spark_fired_session map and the execution diary's lines, and parses each the
+    way the `check` flags always have. Two callers: `check` below (the CLI) and
+    orchestrator-entry-battery.py, which decides Phase -0.5c.2 from the payload it
+    already read (LLM-reduction item 384), so the model no longer pipes the slot
+    through this script by hand. PURE: no file or WM I/O; the caller reads both.
+
+    Fail-open is unchanged: a non-dict map, an absent record with no diary row, or
+    an unparseable set_at all end in "fire" (a redundant fire is wasteful, a
+    suppressed one loses learning).
+    """
+    fired = fired_map if isinstance(fired_map, dict) else {}
+    set_at = _parse_dt(set_at)
+    source = "spark_fired_session"
     # CORROBORATION FOR AN ABSENT RECORD (). Consulted ONLY when the
     # WM map has no parseable entry for this goal — a present record is
     # authoritative and the diary may never override it, in either direction.
@@ -538,12 +556,13 @@ def cmd_check(args):
     # close's consumption — the diary gets no privilege the record lacks.
     # Fail-open is UNCHANGED and is the whole safety argument: absent record AND
     # absent diary marker still prints 'fire', exactly as before this existed.
-    if _parse_dt(fired.get(args.goal_id)) is None:
-        diary_ts = diary_fired_at(
-            _read_diary_lines(getattr(args, "diary_file", None)), args.goal_id)
-        if diary_ts is not None:
-            fired = dict(fired)
-            fired[args.goal_id] = diary_ts.isoformat(timespec="seconds")
+    if _parse_dt(fired.get(goal_id)) is None:
+        diary_ts = diary_fired_at(diary_lines, goal_id)
+        if diary_ts is None:
+            return "fire", f"no recorded fire for {goal_id} (spark_fired_session, execution diary)"
+        fired = dict(fired)
+        fired[goal_id] = diary_ts.isoformat(timespec="seconds")
+        source = "execution diary replay row"
     if set_at is not None:
         # PRIMARY path (): consumption-based — is the recorded fire
         # inside THIS sentinel's consumption window? The window brackets set_at
@@ -563,7 +582,7 @@ def cmd_check(args):
         # pre- sentinel with no producer field — keeps the bounded
         # MAX_BG_CLOSE_DURATION_MIN behavior, which is correct for it: there the
         # lookback models a bounded script runtime.
-        producer = (getattr(args, "producer", None) or "").strip()
+        producer = (producer or "").strip() if isinstance(producer, str) else ""
         nonrecurring = producer == NONRECURRING_PRODUCER
         lookback = UNBOUNDED_LOOKBACK if nonrecurring else MAX_BG_CLOSE_DURATION_MIN
         #  introduced the occurrence floor for the RECURRING path;
@@ -576,29 +595,40 @@ def cmd_check(args):
         # with the naive stamps. Either keeps the producer's default window
         # (unbounded for non-recurring, bounded MAX_BG for recurring).
         floor = None
-        raw_floor = getattr(args, "occurrence_start", None)
-        if isinstance(raw_floor, str) and "T" in raw_floor:
-            floor = _parse_dt(raw_floor)
+        if isinstance(occurrence_start, str) and "T" in occurrence_start:
+            floor = _parse_dt(occurrence_start)
             if floor is not None and floor.tzinfo is not None:
                 floor = None
         # : when the caller names the moment of consumption it lifts the
         # window's upper bound (never lowers it). Tz-aware or unparseable: ignored,
         # which keeps the legacy bound, as for the floor above.
-        consumed_at = _parse_dt(getattr(args, "consumed_at", None))
+        consumed_at = _parse_dt(consumed_at)
         if consumed_at is not None and consumed_at.tzinfo is not None:
             consumed_at = None
-        deduped = fired_in_consumption_window(fired, args.goal_id, set_at,
+        deduped = fired_in_consumption_window(fired, goal_id, set_at,
                                               lookback_minutes=lookback,
                                               occurrence_start=floor,
                                               consumed_at=consumed_at)
     else:
         # FALLBACK (no sentinel set_at supplied): time-window heuristic.
-        deduped = recently_fired(fired, args.goal_id, _now(), args.window_min)
+        deduped = recently_fired(fired, goal_id, now or _now(), window_min)
+    stamp = fired.get(goal_id)
     if deduped:
-        print("skip")  # already fired for this close — caller dedups (clears sentinel, no re-fire)
-        return 1
-    print("fire")
-    return 0
+        return "skip", f"{goal_id} fired at {stamp} ({source}), inside this sentinel's window"
+    return "fire", f"{goal_id}'s recorded fire at {stamp} ({source}) is outside this sentinel's window"
+
+
+def cmd_check(args):
+    verdict, _why = decide(
+        _read_stdin_map(), args.goal_id, getattr(args, "sentinel_set_at", None),
+        producer=getattr(args, "producer", None),
+        occurrence_start=getattr(args, "occurrence_start", None),
+        consumed_at=getattr(args, "consumed_at", None),
+        diary_lines=_read_diary_lines(getattr(args, "diary_file", None)),
+        window_min=args.window_min)
+    # "skip": already fired for this close — caller dedups (clears sentinel, no re-fire)
+    print(verdict)
+    return 1 if verdict == "skip" else 0
 
 
 def cmd_fired(args):

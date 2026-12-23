@@ -2961,7 +2961,8 @@ def locked_write_yaml(path, data):
         release_lock(lock_path)
 
 
-def locked_modify_yaml(path, modifier_fn, initial=None, *, skip_if_unchanged=False):
+def locked_modify_yaml(path, modifier_fn, initial=None, *, skip_if_unchanged=False,
+                       lock_timeout=10):
     """Atomic read-modify-write on a YAML file. Holds the lock across the
     ENTIRE cycle, closing the race where two agents read the same baseline
     and the second writer clobbers the first.
@@ -2981,6 +2982,10 @@ def locked_modify_yaml(path, modifier_fn, initial=None, *, skip_if_unchanged=Fal
         store metadata. A missing file still materializes. Off by default,
         so every other caller keeps writing on every call.
 
+      lock_timeout: seconds to wait for the lock before TimeoutError. A caller
+        that retries on a busy lock passes a shorter wait so its whole retry
+        budget stays bounded (g-378-19325).
+
     Returns:
       The data written to the file (modifier_fn's return value).
 
@@ -2998,7 +3003,7 @@ def locked_modify_yaml(path, modifier_fn, initial=None, *, skip_if_unchanged=Fal
     path.parent.mkdir(parents=True, exist_ok=True)
     base_dir = resolve_base_dir(path)
     lock_path = path.with_suffix(".lock")
-    acquire_lock(lock_path)
+    acquire_lock(lock_path, timeout=lock_timeout)
     try:
         agent = _agent_name()
 

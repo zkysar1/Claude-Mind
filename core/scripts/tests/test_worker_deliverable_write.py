@@ -154,20 +154,47 @@ def test_a_glob_remnant_cannot_declare_a_file_called_dot_md():
 
 
 @pytest.mark.parametrize("target", [
+    "world/knowledge/tree/area/widget-notes.md.bak",
+    "world/knowledge/tree/area/widget-notes",
+])
+def test_a_non_file_or_wrong_suffix_target_is_reducer_only(target):
+    """A target that is not a store file (an extension-less path, a .bak) is not a
+    deliverable whatever the outcomes name."""
+    named_everything = [f"{Path(target).name} updated", f"{target} updated"] + OUTCOMES
+    v = _v(named_everything, target)
+    assert v.deliverable is False
+
+
+@pytest.mark.parametrize("target", [
     "world/pipeline.jsonl",
     "world/reasoning-bank.jsonl",
     "agents/alpha/session/working-memory.yaml",
     "world/knowledge/tree/_tree.yaml",
-    "world/knowledge/tree/area/widget-notes.md.bak",
-    "world/knowledge/tree/area/widget-notes",
 ])
-def test_only_md_targets_take_this_route_whatever_the_outcomes_name(target):
-    """Governed JSONL stores, working memory and the tree index are never a worker's
-    deliverable by this route, even when an outcome names them verbatim."""
+def test_a_named_non_md_store_target_is_a_deliverable(target):
+    """: the blanket-reducer-only-for-non-.md gate contradicted the selector's
+    own policy and measured fleet practice. A non-.md store file NAMED in the outcomes is
+    the goal's deliverable, judged the same field test as a .md file."""
     named_everything = [f"{Path(target).name} updated", f"{target} updated"] + OUTCOMES
     v = _v(named_everything, target)
+    assert v.deliverable is True
+    assert "named in verification.outcomes" in v.reason
+
+
+@pytest.mark.parametrize("target", [
+    "world/pipeline.jsonl",
+    "world/reasoning-bank.jsonl",
+    "agents/alpha/session/working-memory.yaml",
+    "world/knowledge/tree/_tree.yaml",
+])
+def test_an_unnamed_non_md_store_target_stays_reducer_only(target):
+    """: a non-.md store file NOT named in the outcomes is still encoding and
+    stays reducer-only — the failure direction is a worker declining a write the reducer
+    recovers, never a worker writing a store nobody scoped it to touch."""
+    unnamed = ["Some other outcome", "and another thing"] + OUTCOMES
+    v = _v(unnamed, target)
     assert v.deliverable is False
-    assert "not a .md store file" in v.reason
+    assert "not named in any of the goal" in v.reason
 
 
 @pytest.mark.parametrize("outcomes", [None, "widget-latency-report.md updated", {},
@@ -216,10 +243,12 @@ def test_a_repository_file_is_the_goals_work_whatever_the_outcomes_name(target):
     "agents/alpha/temp/widget_probe.py",
     "meta/scripts/widget_tuner.py",
 ])
-def test_a_store_file_with_a_code_like_name_still_takes_the_field_test(target):
+def test_a_store_file_with_a_code_like_name_takes_the_field_test(target):
+    """: a non-.md store file whose name looks code-like still takes the
+    field test — NAMED in the outcomes it is a deliverable, judged by name not by class."""
     v = _v(OUTCOMES + [f"{target} updated"], target)
-    assert v.deliverable is False
-    assert "not a .md store file" in v.reason
+    assert v.deliverable is True
+    assert "named in verification.outcomes" in v.reason
 
 
 @pytest.mark.parametrize("target", [
@@ -471,7 +500,7 @@ def test_a_refusal_says_it_judges_one_write_and_not_the_goal(target):
     v = _v(OUTCOMES, target)
     assert v.deliverable is False
     assert "about this one write, never the goal" in v.reason
-    assert "--reason-kind role only when this write is the goal's whole work" in v.reason
+    assert "--reason-kind role --role-act store-write only when this write is the goal's whole work" in v.reason
 
 
 def test_a_declared_write_does_not_carry_the_refusal_sentence():

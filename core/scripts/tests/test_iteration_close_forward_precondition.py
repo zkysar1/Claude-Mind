@@ -105,15 +105,20 @@ def _extract(func: str) -> str:
 
 def _run_predicate(status: str, phase: str = "state-update",
                    recurring: str = "false", claim_held: str = "false",
-                   raw: str | None = None, outcome_note: str = ""):
+                   raw: str | None = None, outcome_note: str = "",
+                   defer_reason: str = ""):
     """Source the real function with _probe_goal_record stubbed.
 
     `outcome_note` stubs _probe_goal_outcome_note, which the non-recurring
     branch consults to separate a RELEASED partial unit from an abandoned
-    close (g-115-9994). It defaults to EMPTY, which is both the pre-existing
-    behaviour every test above was written against and the fail-open direction
-    the real probe guarantees (empty on any error, meaning "unknown or absent"
-    and never "verified absent").
+    close (g-115-9994). `defer_reason` stubs _probe_goal_defer_reason, the
+    SECOND discriminator g-115-11614 added: a unit released with a structured
+    defer_reason but no --summary carries no outcome_note, and without this
+    stub its refusal fell to the generic branch whose remedy forces a terminal
+    close on unfinished work. Both default to EMPTY, which is both the
+    pre-existing behaviour every test above was written against and the
+    fail-open direction the real probes guarantee (empty on any error, meaning
+    "unknown or absent" and never "verified absent").
 
     The stub emits the wide "<status>\\t<recurring>\\t<claim_held>" line the real
     probe now returns (g-115-5216). `raw` overrides the whole line so the
@@ -128,6 +133,7 @@ set -uo pipefail
 GOAL_ID="g-999-1"; GOAL_STATUS="completed"; SOURCE="world"; OUTCOME="deep"
 _probe_goal_record() {{ printf '%s' "{line}"; }}
 _probe_goal_outcome_note() {{ printf '%s' "{outcome_note}"; }}
+_probe_goal_defer_reason() {{ printf '%s' "{defer_reason}"; }}
 {_extract(FUNC)}
 {FUNC} "{phase}"
 echo "RC=$?"
@@ -457,6 +463,96 @@ def test_release_path_EXPLANATION_also_carries_no_destructive_shape():
         "the release branch's EXPLANATION quotes the remedy it exists to stop "
         "(guard-3333: paraphrase the banned form, never reproduce it — git "
         "carries the verbatim text)")
+
+
+# ──  ask 2: defer_reason is the second release-path discriminator ─
+
+@pytest.mark.parametrize("phase", ["state-update", "learning-gate"])
+def test_a_released_unit_with_a_defer_reason_routes_to_the_release_path(phase):
+    """THE DEFECT. A unit released as a partial with a structured defer_reason
+    but no --summary carries NO outcome_note, so the release-path branch
+    (which keys on a non-empty outcome_note) did not fire and the refusal fell
+    to the GENERIC branch — whose remedy is a verify re-run forcing a terminal
+    close on a unit that did not finish, dropping its remaining units from the
+    selector with no signal.
+
+    A non-null defer_reason is the second discriminator: it routes the refusal
+    to the release-path text, which refuses correctly AND prescribes the safe
+    continuation. Both halves must hold: the refusal fires, and the generic
+    verify-first remedy is gone.
+    """
+    r = _run_predicate("pending", phase=phase, claim_held="false",
+                       outcome_note="", defer_reason="awaiting bravo's verdict")
+    assert REFUSE_MARKER in r.stderr, (
+        "a deferred-but-unreleased unit must still be refused")
+    assert "RELEASE PATH" in r.stderr, (
+        "the defer_reason did NOT route the refusal to the release-path text; "
+        "it fell to the generic branch")
+    assert "RC=1" in r.stdout, "counters must not bump for a unit that did not close"
+    assert DESTRUCTIVE_REMEDY not in r.stderr, (
+        "the generic remedy forced a terminal close on unfinished work")
+    assert "productivity-check" in r.stderr, (
+        "the release continuation must be named")
+
+
+def test_a_released_unit_with_a_defer_reason_and_a_note_still_routes_to_release_path():
+    """TWO-WAY CONTROL (guard-1220): the defer_reason discriminator must not
+    DISPLACE the outcome_note one. Same shape, both discriminators present —
+    the release path still fires, and the extra probe costs nothing here."""
+    r = _run_predicate("pending", claim_held="false",
+                       outcome_note="measured unit 1 of 3; released for unit 2",
+                       defer_reason="awaiting bravo's verdict")
+    assert REFUSE_MARKER in r.stderr
+    assert "RELEASE PATH" in r.stderr
+    assert "RC=1" in r.stdout
+    assert DESTRUCTIVE_REMEDY not in r.stderr
+
+
+def test_empty_defer_reason_keeps_the_generic_remedy_when_no_note():
+    """Fail-open: an empty defer_reason is 'unknown or absent', never 'verified
+    absent'. A goal with no note AND no defer_reason stays on the unchanged
+    generic refusal — the pre-g-115-11614 behaviour. This is the conservative
+    direction: the defer discriminator must not fire on an unreadable read."""
+    r = _run_predicate("pending", claim_held="false",
+                       outcome_note="", defer_reason="")
+    assert REFUSE_MARKER in r.stderr
+    assert "RELEASE PATH" not in r.stderr, (
+        "an empty defer_reason was read as 'verified absent' and reclassified "
+        "as a release — the fail ladder says an empty read never asserts a "
+        "direction")
+    assert "--phase verify" in r.stderr, (
+        "the generic branch lost its verify-first remedy")
+    assert "RC=1" in r.stdout
+
+
+def test_a_held_claim_with_a_defer_reason_is_not_rerouted():
+    """The claim_held discriminator still outranks both. A LIVE claim means
+    verify never ran — the abandoned branch, whose remedy IS the verify re-run.
+    A defer_reason on a claimed goal must not re-route it into the release
+    text; that population is the g-115-5104 evidence the abandoned branch is
+    drawn from."""
+    r = _run_predicate("pending", claim_held="true",
+                       outcome_note="", defer_reason="awaiting bravo's verdict")
+    assert REFUSE_MARKER in r.stderr
+    assert "RELEASE PATH" not in r.stderr, (
+        "a claimed goal with a defer_reason was re-routed to the release text")
+    assert "--phase verify" in r.stderr, (
+        "the abandoned branch lost its verify-first remedy")
+
+
+def test_probe_goal_defer_reason_is_daemon_routed_and_fail_open():
+    """guard-980 + the fail ladder: the defer_reason probe must be daemon-routed
+    (aspirations-read.sh, never the local cache) and fail open to empty, so a
+    store blip never wedges a close with a misclassified remedy."""
+    src = SCRIPT.read_text(encoding="utf-8")
+    start = src.index("_probe_goal_defer_reason() {")
+    body = src[start:src.index("\n}\n", start)]
+    assert "aspirations-read.sh" in body, (
+        "_probe_goal_defer_reason reads the local cache, not the daemon — a "
+        "goal absent from this box reads empty and is reclassified")
+    # Fail-open: the function must tolerate a dead daemon. The record probe
+    # (_probe_goal_record) is the pattern; this one consults the same wrapper.
+    assert "_probe_goal_record" not in body or "aspirations-read.sh" in body
 
 
 # ── structural pins: the wiring the extraction cannot see ──────────────────

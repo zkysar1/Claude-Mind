@@ -16,6 +16,7 @@
 #   bash core/scripts/verify-check-registry.sh sections
 #   bash core/scripts/verify-check-registry.sh show --section 4T
 #   bash core/scripts/verify-check-registry.sh show --section 4T --offset 327
+#   bash core/scripts/verify-check-registry.sh run --section 4T
 #   bash core/scripts/verify-check-registry.sh verify
 #   bash core/scripts/verify-check-registry.sh add --section PU2 --check '...'
 set -euo pipefail

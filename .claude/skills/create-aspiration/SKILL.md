@@ -67,98 +67,31 @@ IF mode == "from-followup":
       text           : required (positional, free-form observation)
       --source-goal  : optional (g-XXX-YY of the goal the agent was executing)
 
-    Derive fields:
-      title         = "Follow-up: " + first 60 chars of text (word-boundary cut)
-      motivation    = first sentence of text (truncate to 200 chars at word boundary)
-      description   = full text verbatim
-                      IF --source-goal was passed: prepend "Source goal: <g-id>\n\n"
-      category      = Bash: category-suggest.sh --text "<text>" --top 1
-                      IF script returns empty array: "uncategorized"
-      origin_signal = (MUST match a prefix in core/scripts/origin-signal-gate.py
-                       ALLOWED_PREFIXES. Aspiration-level values aren't gate-checked
-                       at add time, but downstream audits/reports consume this —
-                       non-allowed values create forward-compat debt. Do not invent
-                       new prefixes without extending ALLOWED_PREFIXES first.)
-                      IF the caller passed an explicit origin_signal
-                        (all-blocked B6.7 passes "blocker_pattern:<class>",
-                         complete-review passes "successor:<asp-id>"): use it —
-                        and carry the caller's supply_evidence object into the
-                        JSON below verbatim; the daemon's aspiration-supply gate
-                        refuses those origins without it (Step 5.7 / conventions
-                        aspirations.md "Self-Generated Aspirations").
-                      ELIF --source-goal provided: "idea:<source-goal-id>"
-                      ELSE: "user_directive"
-                      # NEVER "user_directive" for an aspiration the agent
-                      # derived from its own idle state or from completing
-                      # another aspiration — that label exempts the record
-                      # from every gate.
-
-    ID assignment — OMIT the "id" field (g-328-29):
-      # The daemon mints the next asp-NNN INSIDE the write lock (max+1
-      # across live ∪ archive of the target queue). Do NOT pre-compute it —
-      # client-side max+1 read outside the lock was the asp-334/asp-335
-      # double-mint race (two agents filing concurrently read the same max).
-      # Read the assigned id back from the response ("aspiration_id").
-
-    Build aspiration JSON (pipe to aspirations-add.sh) — no "id", empty "goals":
-      {
-        "title": <derived>,
-        "motivation": <derived>,
-        "description": <derived>,
-        "scope": "sprint",
-        "priority": "MEDIUM",
-        "source": "followup-capture",
-        "origin_signal": <derived>,
-        "sessions_active": 0,
-        "status": "active",
-        "goals": []
-      }
-      # goals MUST be [] here: the seed goal's origin_signal embeds the
-      # minted asp id (parent_aspiration:<asp-id>), unknown until the
-      # response arrives. Two-step filing; add-goal mints the goal id
-      # in-lock too.
-
-    Create + capture the minted id:
-      Bash: echo '<aspiration-json>' | bash core/scripts/aspirations-add.sh
-      # Response carries "aspiration_id": "asp-NNN" + "id_allocated": true.
-      # On a gate refusal: READ the error, fix the specific field it names
-      # (usually a missing origin_signal or a duplicate title), and retry with
-      # the CORRECTED JSON. Do NOT retry the same JSON unchanged, and do NOT
-      # reach for --override-signal / --override-duplication unless the block
-      # is a false positive — the overrides are audited bypasses, not retries.
-
-    File the seed goal under the minted id (goal id minted server-side — omit "id"):
-      Bash: echo '<seed-goal-json>' | bash core/scripts/aspirations-add-goal.sh <asp-id> --source world
-      where <seed-goal-json> =
-      {
-        "title": "Design implementation plan and file sub-goals under this aspiration",
-        "description": "Review the motivation, outline the work lifecycle (research / build / test / integrate / encode as applicable), then EITHER file at least 2 concrete sub-goals under this aspiration — chained in plan order with blocked_by (a step that consumes an earlier step's output lists that step's goal id; the selector reads blocked_by ONLY, so depends_on, prose and priority do not order it — guard-4554) — OR archive the aspiration via aspirations-retire.sh as not-worth-pursuing. This seed goal forces a decision at pickup so from-followup aspirations cannot silently coast.",
-        "skill": null,
-        "type": "idea",
-        "category": <same as aspiration>,
-        "status": "pending",
-        "priority": "MEDIUM",
-        "origin_signal": "parent_aspiration:<asp-id>",
-        "participants": ["agent"],
-        "verification": {
-          "outcomes": [
-            "Implementation plan documented in the aspiration description (via aspirations-update.sh)",
-            "At least 2 concrete sub-goals filed under this aspiration, every output-consuming step carrying blocked_by on its prerequisite, OR aspiration archived via aspirations-retire/complete as not-worth-pursuing"
-          ],
-          "checks": [],
-          "preconditions": []
-        },
-        "blocked_by": []
-      }
-
-    Log:
-      Bash: echo '{"date":"<today>","event":"aspiration_created","details":"<asp-id>: <title>","trigger_reason":"from-followup","origin_signal":"<origin_signal>"}' | bash core/scripts/evolution-log-append.sh
+    File it in ONE call (it derives title, motivation, description and origin_signal
+    by the fixed rules, files the aspiration with goals [] so the daemon mints the id
+    in-lock (g-328-29), files the seed goal under that id with origin_signal
+    parent_aspiration:<asp-id> and the "2 sub-goals OR archive" outcomes, and appends
+    the evolution-log row):
+      Bash: bash core/scripts/followup-capture.sh --text-file <observation file> \
+              [--source-goal <g-id>] [--category <label>] \
+              [--origin-signal <sig> --supply-evidence-file <caller's supply_evidence>]
+    --category: pass one only when no source goal settles it: a label in use that fits,
+      else leave it out ("uncategorized", never guessed).
+    --origin-signal: ONLY the caller's explicit one (all-blocked B6.7 passes
+      "blocker_pattern:<class>", complete-review "successor:<asp-id>"), with the caller's
+      supply_evidence verbatim: the daemon's aspiration-supply gate refuses those origins
+      without it (Step 5.7). Otherwise the script uses idea:<source-goal>, else
+      user_directive. NEVER pass user_directive for an aspiration derived from your own
+      idle state or another aspiration's completion: that label exempts it from every gate.
+    rc 1 prints the daemon's refusal: fix the field it names and re-run with the
+      CORRECTED input, never the same one. An error that names aspiration_id means it
+      was filed: re-run with --asp-id <it> for the seed goal alone. --override-duplication / --override-signal
+      only for a false positive; they are audited bypasses, not retries.
+    Output: aspiration_id, goal_id, notify_subject, notify_message.
 
     Notify user (lean — single-line subject, no priority-review):
       Check world/forged-skills.yaml for a skill whose triggers match
-      "notify the user" and invoke with:
-        subject: "New follow-up: <title>"
-        message: "<motivation>\n\nFiled as <asp-id> with 1 seed goal. Loop will pick up and decompose into sub-goals at next selection."
+      "notify the user" and invoke with: subject notify_subject, message notify_message.
 
     Return: <asp-id> and g-NNN-01. Exit the skill.
 Bash: echo "from-followup fast-path complete — <asp-id>"
@@ -176,27 +109,14 @@ This creates a learning loop on goal quality — if past goals had low clarity o
 wrong scope estimates, adjust the new ones accordingly.
 
 ```
-Bash: board-read.sh --channel feedback --type execution-feedback --since 7d --json
-IF feedback messages exist:
-    Aggregate scores:
-      avg_clarity = mean(feedback.clarity for all messages)
-      avg_scope = mean(feedback.scope_accuracy for all messages)
-      avg_verify = mean(feedback.verification_quality for all messages)
-      high_friction_count = count where friction == "high"
-
-    IF avg_clarity < 3.0:
-        Output: "▸ FEEDBACK: Goal clarity averaging {avg_clarity}/5 — improving descriptions"
-        # Apply: write more detailed descriptions with explicit prerequisites and context
-    IF avg_scope < 3.0:
-        Output: "▸ FEEDBACK: Scope accuracy averaging {avg_scope}/5 — calibrating estimates"
-        # Apply: be more conservative on scope, break large goals into smaller ones
-    IF avg_verify < 3.0:
-        Output: "▸ FEEDBACK: Verification quality averaging {avg_verify}/5 — improving checks"
-        # Apply: write more specific, testable verification criteria
-
-    # Read any "notes" fields for specific improvement hints
-    FOR EACH feedback WHERE notes is non-empty:
-        Log pattern for this goal creation session
+Bash: feedback-scores.sh
+# One read of the feedback channel (last 7 days). Prints each score's mean,
+# a "▸ FEEDBACK:" line for any mean under 3.0/5, and every non-empty note.
+FOR EACH printed ▸ FEEDBACK line, apply it to the goals this run writes:
+    clarity      → more detailed descriptions, explicit prerequisites and context
+    scope        → more conservative scope; break large goals into smaller ones
+    verification → more specific, testable verification criteria
+Log each printed note as a pattern for this goal creation session.
 ```
 
 ## Step 1.7: Team State Alignment
@@ -214,8 +134,8 @@ IF strategic_focus.primary is set:
 Bash: load-aspirations-compact.sh          → IF path returned: Read it (compact aspirations data — IDs, titles, statuses, priorities, categories, skills, recurring, participants, blocked_by, deferred, args, parent_goal, discovered_by, started — no descriptions/verification)
 Bash: aspirations-read.sh --summary       → active aspirations only (one-liner per aspiration)
 Bash: tree-read.sh --stats                → knowledge coverage
-Read agents/<agent>/developmental-stage.yaml        → maturity level
-Read core/config/aspirations.yaml              → max_active cap, aspiration_scopes, default_scope
+Bash: competence-assess.sh --read        → stage (maturity level)
+Bash: config-get.sh aspirations max_active aspiration_scopes default_scope
 ```
 
 ## Step 3: Determine Aspirations
@@ -232,370 +152,14 @@ Align with Self:
 
 ### Mode: from-self
 
-Five-phase autonomous generation (Phases A-D + A.5 stepping stones):
-
-```
-Phase A.0 — Consolidation gate (hard block, from-self only):
-    # Read portfolio-health data written by aspirations-precheck Phase 0.5.4.
-    # The precheck writes {active_count, avg_completion, near_complete,
-    # stalled, computed_at} to this WM slot via core/scripts/consolidation-
-    # health.sh every iteration. Absent slot = treat as pass-through (fail
-    # open) — the loop may be running in a context without precheck (e.g.
-    # direct /aspirations evolve invocation).
-    # wm-read.sh emits `null` + exit 0 when the slot is absent — no
-    # fallback needed. The downstream `!= "null"` guard fails open, so
-    # missing-slot passes through without blocking.
-    Bash: health_json = wm-read.sh consolidation_health --json
-    IF health_json != "null" AND health_json is a well-formed object:
-        active_count = health_json.active_count (default 0)
-        avg_completion = health_json.avg_completion (default 1.0)
-        IF active_count >= 6 AND avg_completion < 0.35:
-            # Portfolio is fragmented. Refuse to create a new from-self
-            # aspiration; this would violate consolidate-before-expand.
-            # User-directed paths (from-user via /respond) are exempt because
-            # they don't route through this skill's from-self branch — they
-            # call the from-user mode path above, which has its own logic.
-            Log refusal message to stderr:
-              "▸ CONSOLIDATION GATE: refusing from-self aspiration creation
-               (active_count={N}, avg_completion={X:.2%}, thresholds=6/35%).
-               Drain the existing tail before adding new work. Override by
-               passing --override-consolidation-gate '<justification>', or
-               request this work via /respond (from-user path is exempt)."
-
-            # Audit trail — every gate fire is logged with the live thresholds
-            # and the portfolio snapshot that triggered it. Reviewable via
-            # meta/config-changes.yaml.
-            Bash: echo '{"date":"<today>","event":"consolidation_gate_fired","details":"from-self refused: active_count='$active_count', avg_completion='$avg_completion'","thresholds":"active_count>=6 AND avg_completion<0.35"}' | bash core/scripts/evolution-log-append.sh
-
-            # Instead of creating, route to Unblock/Complete-Review work so
-            # the existing tail gets attention. Create a HIGH-priority Unblock
-            # goal in the most stale active aspiration (highest completion but
-            # has unfinished blocked goals — likely a zombie candidate).
-            Bash: aspirations-add-goal.sh --source world ... (HIGH-priority Unblock goal
-              titled "Unblock: drain tail to close aspiration — {asp-id}"
-              targeting the most completion-ready stale aspiration)
-
-            # Return early — the caller (sq-007 handler, evolve gap-analysis,
-            # idle playbook) observes NO new aspiration was created. The
-            # next loop iteration runs aspirations-precheck Phase 0.5.0a
-            # zombie scan, which routes to aspirations-complete-review.
-            RETURN {created: 0, gate: "consolidation", action: "routed_to_unblock"}
-
-    # Override path: --override-consolidation-gate "<justification>" bypasses
-    # the block but logs the override for audit.
-    IF --override-consolidation-gate "<justification>" was passed:
-        Log: "▸ Consolidation gate overridden: {justification}"
-        Bash: echo '{"date":"<today>","event":"consolidation_gate_override","details":"from-self override: '$justification'","thresholds":"active_count>=6 AND avg_completion<0.35"}' | bash core/scripts/evolution-log-append.sh
-        (proceed to Phase A.evidence)
-
-Phase A.0b — Domain-phase + demand gate (from-self only; the `domain-calendar` hook slot):
-
-    # Sibling of the consolidation gate above. That one asks "is the portfolio
-    # too fragmented to add work?"; this one asks "is this the right KIND of
-    # work RIGHT NOW, and is there unanswered demand I should consume first?"
-    # Both are supply-side brakes on from-self creation; user-directed
-    # (from-user) paths do not route through here.
-    #
-    # ONE component, called — never transcribed (guard-2676). The same module
-    # backs /generate-domain-goals Phase 0.5 + Phase 4.6, so the two generation
-    # lanes cannot drift apart in what they consider phase-valid.
-
-    # (a) DEMAND FIRST — consuming demand outranks inventing supply.
-    Bash: bash core/scripts/board-read.sh --channel coordination --since 168h --json \
-            | py -3 core/scripts/generation_phase_gate.py demand-check --author "$MIND_AGENT" --json
-    IF exit 1 (unconsumed actionable demand outstanding):
-        Log: "▸ DEMAND GATE: refusing from-self aspiration creation — N
-              unconsumed actionable board post(s) addressed here. Route those
-              first (the JSON's `outstanding` names them)."
-        RETURN {created: 0, gate: "demand", action: "routed_to_board"}
-
-    # (b) PHASE VALIDITY — per candidate, at the point of composition.
-    FOR EACH candidate aspiration in the pool:
-        Bash: py -3 core/scripts/generation_phase_gate.py phase-check \
-                --category "<candidate category>" --json
-        IF exit 1: DROP the candidate (or re-aim it at a category valid in the
-          current phase when the motivation still holds). The gate logs every
-          verdict itself: write no gate-log.sh call here, it would count twice.
-
-    # FAIL-OPEN, both halves. A world with no world/conventions/domain-calendar.md
-    # gets exit 0 everywhere and this phase is a no-op — the slot is opt-in and
-    # absence means "this domain has no phase model", never "refuse".
-
-Phase A.evidence — Evidence-citation requirement (from-self only, governs ALL phases A-D):
-
-    **Mandatory rule for every candidate aspiration generated in Phases A,
-    A.5, B, C, D below.** Before adding a candidate to the pool, write
-    one sentence of the form:
-
-        "The user will see value from this because <specific evidence>."
-
-    `<specific evidence>` must reference ONE of:
-      - A named file, test, metric, or deploy artifact that is currently
-        broken, stale, or under-performing (cite the path)
-      - A specific coordination or findings board post (cite the post id)
-      - A specific pending-question (cite the pq-NNN id)
-      - A specific user statement from the last 30 days of journal entries
-        (cite the journal entry or session id)
-      - A specific resolved hypothesis whose outcome implies follow-up
-        work (cite the h-YYYY-MM-DD-slug id)
-      - A specific low-confidence tree node with recent retrieval hits
-        (cite the node path)
-
-    **Category labels are NOT evidence.** A candidate whose evidence reduces
-    to "the category 'research' has low coverage" or "Self mentions code
-    quality, so test coverage" is REJECTED at this phase. The B2.5
-    idle-playbook used exactly that pattern and produced session after
-    session of make-work; this gate prevents the same failure mode at the
-    aspiration level.
-
-    If you cannot write a specific evidence sentence for a candidate,
-    DROP the candidate. An empty pool at the end of Phase D is the
-    EXPECTED outcome on a mature portfolio — Step 6 and downstream handlers
-    act on an empty result by going quiet (all-blocked B6.5/B7). Do NOT
-    backfill with generic candidates to avoid returning empty; that IS the
-    failure mode.
-
-    **A blocker is not a gap.** "X is human-blocked / awaiting approval /
-    until access is restored, so build Y meanwhile" is REJECTED here: a
-    blocked lane is a reason to wait for the unblock, not to manufacture
-    adjacent work (measured 2026-09-02: eleven such aspirations in six days
-    on one deployment). An `Unblock:` aspiration that targets the blocker
-    itself is the opposite case and is fine.
-
-    Every surviving candidate carries its evidence sentence forward as the
-    aspiration's `motivation` field AND as a structured `supply_evidence`
-    object that the daemon's **aspiration-supply gate** verifies at write
-    time (`core/scripts/gates/aspiration_supply.py`; refusal =
-    `aspiration_supply_blocked`). It fires for every self-generated origin
-    and for any "replace completed …" motivation regardless of origin:
-
-        "supply_evidence": {
-          "gap": "<what is MISSING, concretely — the file, node, capability or
-                   user-visible outcome that does not exist yet>",
-          "needle": "<what the user can do or see once this lands>",
-          "needle_by": "<YYYY-MM-DD — when the user needs it by>",
-          "checked": ["<asp-/g- id you read>", "<tree node key or file path>",
-                      "<msg-/rb-/guard-/hypothesis id>"]
-        }
-
-    `checked` is the retrieval-first proof: ≥2 entries MUST resolve to things
-    that EXIST (aspiration/goal ids in the store, tree node keys, files under
-    the governed roots, board/reasoning-bank/guardrail/hypothesis ids).
-    Category labels and URLs are not referents. `needle_by` is the calendar
-    moment the user needs this by — if you cannot name one, the idle path is
-    the answer, not a filing. The gate refuses (g-357-87) a gap that names the
-    QUEUE ("no active aspiration for X", "the agent identity lacks X", "needs
-    a refresh"), an undated or past needle, a candidate whose distinctive
-    tokens are ≥40% contained in ANY existing aspiration (ACTIVE → file goals
-    under it; archived → only when cited in `checked` AND `gap` names what it
-    delivered and what is still missing), and a third self-generated
-    aspiration per agent per day (then the generator returns empty).
-    Thresholds: `core/config/aspirations.yaml` → `idle_supply`; check
-    catalog: `core/config/conventions/aspirations.md`.
-
-    When a child goal of this aspiration reaches `aspirations-add-goal.sh`,
-    set `origin_signal` to `parent_aspiration:<parent-asp-id>` so the
-    origin-signal gate (core/scripts/origin-signal-gate.py) accepts it —
-    the parent aspiration's evidence transitively licenses its goals.
-
-Phase A — Purpose scan:
-    "What does Self need that isn't covered by current aspirations?"
-    Read Self carefully. Consider:
-      - What capabilities does Self imply the agent should have?
-      - What ongoing activities does Self suggest?
-      - What would a person with this purpose naturally prioritize?
-    Generate aspirations that advance Self's mission.
-
-    # Meta-strategy aspiration heuristics
-    Bash: meta-read.sh aspiration-generation-strategy.yaml
-    # Apply agent-learned generation preferences:
-    # - preferred_scope_ratio: learned balance of sprint/project/initiative
-    # - category_saturation: categories already well-covered
-    # - generation_heuristics: learned rules for aspiration generation
-    # - stepping_stone_preferences: whether to use stepping stones, K value
-    # - interestingness_criteria: weights for novelty/learnability/worthwhileness/diversity
-    # - domain_class_targets: per-class portfolio steering (asp-244 E1, g-001-196).
-    #   For each candidate aspiration whose primary domain class can be inferred,
-    #   invoke the bash-enforced gate (replaces prior LLM-advisory pseudocode —
-    #   rb-616 / rb-428 family: recurring portfolio decisions drift when left to
-    #   per-cycle judgment; bash gate makes the threshold math the SSOT):
-    Bash: bash core/scripts/domain-class-gate.sh check --candidate-class <class>
-    #   The gate emits structured JSON. Consume per the `action` field:
-    #     - "warn": current_ratio has reached/exceeded the class's max. Candidate
-    #       may still be added, but justification MUST be logged. The gate
-    #       returns log_payload pre-filled with {date, event, class, current_ratio,
-    #       max, reason: null}; fill the `reason` field with a one-line
-    #       justification, then:
-    Bash: bash core/scripts/domain-class-gate.sh log --payload '<payload-with-reason>'
-    #     - "bias": class is below min. Surface preferentially in Phases A-D
-    #       (additive, not exclusive — other classes still eligible). The gate
-    #       also returns `bias_below_classes`: a list of every under-min class
-    #       across the portfolio. Bias extends to candidates in any of them, not
-    #       just the queried class.
-    #     - "none": no gating — proceed normally.
-    #   Fail-open: missing strategy / broken learning-ratio / YAML errors all
-    #   return action="none" with `fail_open_reason` populated. The gate's job
-    #   is to catch portfolio drift, not block aspiration generation when its
-    #   dependencies break.
-
-    # Constraint awareness
-    Bash: wm-read.sh active_constraints --json && Bash: wm-read.sh known_blockers --json
-    If active constraints or unresolved blockers exist:
-      - Avoid generating goals that require blocked resources/skills
-      - Prefer goals executable with currently available infrastructure
-      - If constraint_context was passed from evolve: strictly exclude avoid_skills
-
-    # Interestingness criteria (OMNI-EPIC-inspired, Stage 1: generation-time)
-    # When generating candidates in ALL phases (A-D), explicitly consider:
-    #   NOVELTY:        How different is this from what we've done before?
-    #   LEARNABILITY:   Is this within reach given current capabilities?
-    #                   (not so easy it's trivial, not so hard it'll fail)
-    #   WORTHWHILENESS: Does this advance Self's purpose in a meaningful way?
-    #   DIVERSITY:      Does this explore a different category/approach than recent work?
-    # These criteria shape generation — the post-generation filter (Step 5) evaluates them.
-
-Phase A.5 — Stepping-stone retrieval (OMNI-EPIC-inspired):
-    # Key insight from OMNI-EPIC (arXiv 2405.15568): nearby completed work
-    # is the best creative substrate for generating novel directions.
-    # Retrieve similar archived aspirations as "stepping stones" — not to
-    # repeat them, but to riff off them.
-
-    Bash: aspirations-read.sh --stepping-stones --limit 5
-    # Returns: K=5 most recently completed aspirations with their:
-    #   - title, motivation, scope, tags
-    #   - goal titles + statuses + categories (what was attempted)
-    #   - completion counts (what was learned)
-
-    # Partial archive visibility (OMNI-EPIC: showing everything constrains
-    # creativity). The script returns only K aspirations, not the full archive.
-    # The LLM sees enough context to build on, but not so much that it constrains.
-
-    IF stepping stones returned (archive is non-empty):
-      For each stepping stone, ask:
-        "What ADJACENT direction does this completed work suggest?
-         What variation, extension, or contrast would be novel and learnable?
-         What follow-up question does this work raise that wasn't answered?
-         What in this completed work is fragile or could break under edge cases?
-         What assumptions were made that haven't been validated?"
-
-      Generate stepping-stone candidates from these reflections.
-      # These candidates join the pool alongside Phases A-D candidates.
-      # They are additive, NOT replacements for introspective scanning.
-
-    IF archive is empty (new agent, no completed aspirations yet):
-      SKIP — no stepping stones available. Phases A-D provide sufficient generation.
-
-Phase B — Data acquisition scan:
-    Bash: world-cat.sh knowledge/tree/_tree.yaml  # node summaries + entity_index
-    For each node: does it reference data sources, systems, APIs,
-    environments, or files that the agent hasn't directly accessed?
-    "What data do I KNOW ABOUT in my knowledge tree that would be
-    great to actually obtain and analyze?"
-    Example: a node documenting API access to production data
-    → the agent should aspire to access and catalog that data.
-    Generate aspirations for high-value data acquisition.
-
-Phase C — Capability gap scan:
-    What does Self need to DO that the agent can't yet?
-    What skills/knowledge are missing to serve Self's purpose?
-    What domains are mentioned in Self but have no tree nodes?
-    Generate aspirations for capability building.
-
-Phase D — Pain scan:
-    "What is broken, blocked, or degraded right now?"
-    Bash: wm-read.sh known_blockers --json
-    Bash: journal-read.sh --recent 3        → recent failures, skipped goals
-    Read agents/<agent>/experiential-index.yaml       → categories with declining accuracy
-
-    For each pain signal found:
-    - Unresolved blockers → blocker_resolution goals
-    - Repeated skill failures → diagnosis goals
-    - Declining category accuracy → research or diagnosis goals
-    - Stale/contradicted knowledge → cleanup goals
-
-    If pain requires resolution:
-      Apply Capability Check Before User Routing (.claude/rules/capability-before-user.md):
-      check skill registry, forged skills, companion scripts, provisionability,
-      and domain convention (world/conventions/capability-routing.md) before
-      assigning participants. ONLY genuinely human-only actions get
-      participants: [user]. If BOTH agent and human work needed: [agent, user].
-    Notify the user about the urgent pain.
-    (Check world/forged-skills.yaml for a skill whose triggers match
-    "notify the user" and invoke it with a short subject ("Urgent pain: <one-line>")
-    and message (the pain signals and proposed goals). If no matching skill is
-    registered, fall back to a `participants: [agent, user]` goal via
-    aspirations-add-goal.sh. Don't just queue silently. Never block on
-    notification failure.)
-
-    Pain-driven aspirations default to priority: HIGH (they're blocking real work).
-    Skip if no pain signals found — not every session has problems.
-```
-
-**Phase D.5 — Consolidation scan** ("What existing work could be made excellent?"):
-```
-    Bash: load-aspirations-compact.sh → IF path returned: Read it
-    FOR EACH active aspiration, compute completion_ratio (completed / total active goals):
-      IF completion_ratio > 0.50 AND < 1.0:
-        "What remaining goals need attention? What quality gaps exist?
-         What would make this aspiration's outcomes robust and durable?
-         What was done hastily that deserves a careful second pass?"
-      IF completion_ratio < 0.30 AND sessions_active > 2:
-        "Is this aspiration stuck? What's blocking progress?
-         Should goals be rescoped, dependencies resolved, or approach changed?"
-    Generate consolidation-focused candidates for existing aspirations.
-    These are ALTERNATIVES to new aspirations — prefer strengthening what
-    exists over starting something new.
-    Skip if all aspirations are either very new (<2 sessions) or nearly done (>90%).
-```
-
-```
-Phase E — World observation ("What has the world shown me?"):
-    # Unlike Phases A-D which ask "what does Self need?" (introspective, exhaustible),
-    # Phase E asks "what has the world TOLD me that I haven't acted on?" (observational,
-    # inexhaustible). Self is finite. The world is not. This phase reads dynamic state
-    # that refreshes every iteration — it can never run dry.
-
-    # E1: Strategic scan signals (if available in working memory)
-    Bash: wm-read.sh strategic_scan_signals --json
-    IF strategic_scan_signals is not null and len > 0:
-        For each signal, generate aspiration candidates that ADDRESS the signal:
-          - regression → investigation + fix aspiration
-          - anomaly → research + understanding aspiration
-          - stale_knowledge → refresh + deepening aspiration
-          - thin_knowledge → exploration aspiration
-          - unexplored_territory → discovery aspiration
-          - uncovered_priorities → purpose-advancing aspiration
-          - cross_pollination → transfer learning aspiration
-
-    # E2: Recent experience themes (cross-goal pattern detection)
-    # Look for themes across the last N goal executions — not just one goal.
-    Bash: experience-read.sh --recent 10
-    recent_experiences = parse result
-    IF recent_experiences:
-        Cluster by category/theme. Ask: "What theme is emerging from
-        recent work that deserves its own aspiration? What question
-        keeps coming up? What concern keeps appearing across goals?"
-        Generate aspiration candidates from emerging themes.
-
-    # E3: Caller-provided scan context (from strategic scan medium signals)
-    IF scan_context was passed by caller:
-        For each signal in scan_context:
-            Generate aspiration candidates directly from signal data.
-            These are higher-confidence candidates (already triaged as MEDIUM severity).
-
-    # E4: Curiosity-driven generation (intrinsic motivation)
-    # This is pure intrinsic motivation — not reactive to problems, not derived
-    # from gaps, just genuine intellectual curiosity about the domain.
-    Read agents/<agent>/self.md
-    Ask: "Given Self and everything I now know, what am I genuinely
-          CURIOUS about? What would be fascinating to explore?
-          What counterintuitive hypothesis would I love to test?
-          What adjacent domain might illuminate mine?"
-    Generate 1-2 curiosity-driven aspiration candidates.
-    Tag these as source: "curiosity" for tracking.
-```
-
-Combine results from all seven phases (A, A.5, B, C, D, D.5, E). Deduplicate and prioritize.
+Five-phase autonomous generation (Phases A-D + A.5 stepping stones), from
+`from-self` only. Read `core/config/create-aspiration-from-self-phases.md` and run
+its phases word for word, in order: Phase A.0 (consolidation gate, may RETURN
+with no aspiration), Phase A.0b (domain-phase and demand gate via
+`core/scripts/generation_phase_gate.py`, may RETURN), Phase A.evidence (the
+evidence-citation rule over every candidate), then Phases A, A.5, B, C, D, D.5
+and E. Combine results from all seven phases, deduplicate and prioritize, then
+continue at Step 3.7. `from-user` and `from-followup` never read that file.
 
 ### Step 3.7: Scope Classification
 
@@ -641,10 +205,11 @@ Self drives the research — ask Self what it WANTS to know.
 
 ```
 IF scope == "sprint":
-    SKIP this step — sprint aspirations don't need external research.
+    SKIP — sprint aspirations don't need external research.
 
 Read agents/<agent>/self.md → what are Self's priorities, curiosities, blind spots?
-Bash: world-cat.sh knowledge/tree/_tree.yaml  # where are the knowledge gaps?
+Bash: tree-read.sh --stats --by-l1   # weak L1s: low confidence, EXPLORE
+Bash: tree-find-node.sh --text "<direction>" --top 5
 
 IF scope == "project" or scope == "initiative":
     # DEEP RESEARCH MODE — genuine understanding of the problem space.
@@ -696,16 +261,16 @@ Journal the planning cycle for future reflection:
 
 ### Step 4a: Domain Context Scan
 
-Quick orientation before generating goals:
+Orient before generating goals:
 
 ```
 Read agents/<agent>/self.md → what domain is this agent for?
-Bash: world-cat.sh knowledge/tree/_tree.yaml  # what does the agent already know?
+Bash: tree-find-node.sh --text "<aspiration title>" --top 5
 IF Self references an external codebase:
     Scan that project's CLAUDE.md for test frameworks (pytest, jest, gradle test, etc.)
 ```
 
-This is a 2-3 file scan, not a formal research step.
+A quick scan, not a formal research step.
 
 ### Step 4a.5: Plan the Plan (project+ scope only)
 
@@ -784,9 +349,8 @@ Goal structure (pipe to aspirations-add.sh):
   - title: descriptive action
   - skill: which skill executes this (/research-topic, /review-hypotheses, etc.)
   - participants: [agent] (default)
-  - category: tree node key for this goal's domain
-    # Determine: Bash: category-suggest.sh --text "{goal.title}. {goal.description}" --top 1
-    # Use the top match's key. If no match (score 0): use "uncategorized"
+  - category: the label in use for this subject, else "uncategorized" (never guessed)
+    # Check: Bash: category-resolve.sh --label "<label>" ("no-category": not registered)
   - status: pending
   - priority: HIGH/MEDIUM/LOW
   - origin_signal: "parent_aspiration:<this-asp-id>"
@@ -1014,27 +578,15 @@ candidate generation in Phases A-D via interestingness criteria. Stage 2
      unchanged. A retrieval failure must not block aspiration creation.
 
 2. Cap check:
-   Read core/config/aspirations.yaml → max_active
+   max_active = Step 2's config-get.sh value
    current_count = count of active aspirations from Step 2
    new_count = count of ACCEPTED candidate aspirations
    IF current_count + new_count > max_active:
-     Remove lowest-priority/oldest aspirations first:
-       # Guard: NEVER archive aspirations with recurring goals (data layer blocks it)
-       IF any goal has recurring == true: SKIP this aspiration
-       # Guard: asp-xw-* are cross-world imports — an inbound queue, not portfolio
-       # entries (guard-2829). Each arrives as a single-goal aspiration with a null
-       # last_selected, i.e. exactly the "never started" shape retired below, so cap
-       # pressure would silently discard unprocessed work from a peer deployment.
-       # 10 of 28 active aspirations were this shape on 2026-08-10.
-       ELIF asp.id starts with "asp-xw-": SKIP this aspiration
-       # `last_selected`, NOT `last_worked` (g-115-3097): last_worked has zero writers
-       # and is absent from every live record, so that half of the AND was permanently
-       # true and this test silently reduced to "no completed goals".
-       ELIF aspiration has no completed goals and last_selected is null:
-         Bash: aspirations-retire.sh --source {asp.source} <asp-id>   # never started
-       ELSE:
-         Bash: aspirations-complete.sh --source {asp.source} <asp-id>  # had progress
-     Until within cap
+     Bash: aspiration-cap-plan.sh --incoming {new_count} --apply
+     # One rule, shared with aspirations-evolve Step 5: lowest priority, then oldest;
+     # never an aspiration with a recurring goal, never asp-xw-* (guard-2829); retire
+     # when never started (no completed goal, last_selected null), else complete.
+     IF still_over: accept only as many candidates as the cap leaves room for.
 
 3. ID assignment (g-328-29 — server-side, in-lock):
    OMIT "id" on the aspiration AND on every embedded goal. The daemon mints
@@ -1121,24 +673,20 @@ per-goal `override_duplication` naming the matched goal), and resumes: after any
 interruption re-run the same command, at a later iteration boundary when an add went
 unanswered (it may still land; that goal is held 20 min, guard-7374). Plan format, statuses, exit codes: header of `core/scripts/aspirations-file-goalset.py`.
 
-## Step 7: Log
+## Step 7: Log (and Steps 8.5 / 8.6 bookkeeping)
 
 ```
-For each created aspiration, emit one evolution-log event. The `origin_signal`
-field carries forward the evidence cited in Phase A.evidence — or `user_directive`
-for from-user mode. Downstream audits (`/backlog-report`, `/agent-completion-report`)
-surface the distribution of origin_signal values so `idle_fallback` and similar
-soft signals are visible rather than hidden in the goal stream.
+One call logs an `aspiration_created` evolution-log event per created aspiration,
+builds the Step 8.5 notifications and, from-self only, files the Step 8.6
+priority-review question. The `origin_signal` is yours: the Phase A.evidence token
+(e.g. "board_post:f-218", "failing_test:widget-task-001", "pending_question:pq-042",
+"resolved_hypothesis:h-..."); from-user logs "user_directive". Downstream audits
+(`/backlog-report`, `/agent-completion-report`) surface its distribution.
 
-  origin_signal_value:
-    - from-user mode                → "user_directive"
-    - from-self with cited evidence → the evidence token (e.g. "board_post:f-218",
-                                      "failing_test:widget-task-001",
-                                      "pending_question:pq-042", "resolved_hypothesis:h-...")
-    - from-self, no evidence        → this should not happen; Phase A.evidence
-                                      drops candidates rather than backfill.
-
-  echo '{"date":"<today>","event":"aspiration_created","details":"<asp-id>: <title>","trigger_reason":"<from-user|from-self: phase>","origin_signal":"<origin_signal_value>"}' | bash core/scripts/evolution-log-append.sh
+  Bash: aspiration-announce.sh --mode {from-user|from-self} --trigger "<phase>" \
+      --asp <asp-id>[=<origin_signal>] [--asp ...] [--source world|agent]
+  (from-self refuses an --asp without its evidence: Phase A.evidence drops
+  candidates rather than backfill.)
 ```
 
 ## Step 8: Report
@@ -1158,57 +706,29 @@ Goals:
 
 ## Step 8.5: Notify User
 
-After creating aspirations, notify the user so they have visibility into what the agent is autonomously building.
-
-```
-For each created aspiration:
-  Build a concise summary: asp-id, title, motivation, goal count, goal titles
-  Notify the user about the new aspiration.
-  (Check world/forged-skills.yaml for a skill whose triggers match
-  "notify the user" and invoke it with:
-    subject: "New Aspiration Created: <asp-title>"
-    message: "<summary>"
-  If no matching skill is registered, fall back to a `participants: [agent, user]`
-  goal via aspirations-add-goal.sh. Never block aspiration creation on
-  notification failure.)
-```
+For each entry of Step 7's `notifications` (one per new aspiration), notify the user
+about it. (Check world/forged-skills.yaml for a skill whose triggers match "notify
+the user" and invoke it with the entry's subject and message. If no matching skill is
+registered, fall back to a `participants: [agent, user]` goal via
+aspirations-add-goal.sh. Never block aspiration creation on notification failure.)
 
 ## Step 8.6: Priority Review Request (from-self only)
 
-After notifying about individual aspirations (Step 8.5), present the full priority picture
-so the user can reorder if needed. Only fires for `from-self` mode — `from-user` aspirations
-already reflect the user's intent.
-
-IF invocation mode is NOT "from-self": SKIP this step.
+IF invocation mode is NOT "from-self": SKIP this step (`from-user` aspirations
+already reflect the user's intent).
 
 ```
-1. Build ranked list of ALL active aspirations:
-   Bash: aspirations-read.sh --active-compact
-   Sort by: priority (HIGH→MEDIUM→LOW), then aspiration ID
-   Format each as: "[{priority}] {asp-id}: {title} ({completed}/{total} goals)"
-
-2. File the priority-review question (as a goal):
-   Bash: pending-questions-add.sh --id pq-priority-review-{today} --type priority-review --context priority-review --aspiration {asp.id} --default-action "Proceeding with current ranking" --question "<the text below>"
-   - question: |
-       I just created new aspirations. Current priority ranking:
-       {numbered ranked list}
-       NEW this batch: {list of newly created asp-ids and titles}
-       Does this match your priorities? Say which should be higher/lower,
-       or "looks good" to confirm. You can also run /priority-review.
-
-3. Notify the user (via forged notification skill if available, else pending-questions):
-   category: decision-needed
-   subject: "Priority Review: {N} Active Aspirations ({M} new)"
-   body: the ranked list + "Reply or run /priority-review to reorder"
-
-4. Continue immediately — do NOT block.
+Step 7's call already ranked ALL active aspirations (priority, then id), filed
+pq-priority-review-{today} with default action "Proceeding with current ranking",
+and returned the decision-needed notification as the last `notifications` entry.
+Send it as in Step 8.5 and continue immediately — do NOT block.
 Bash: echo "create-aspiration phase documented"
 ```
 
 ## Chaining
 
 - **Called by**: `/start`, `/aspirations evolve` (`--plan` for gap analysis), `/aspirations loop` (Phase 0.5/2/7 with `--plan`, no-goals with `--plan`), `/aspirations-spark` (sq-007, sq-c05, sq-013 with context), `/aspirations-consolidate` (with `batch_context`), `/reflect-on-outcome` (with `forge_context`), `/respond`
-- **Calls**: `aspirations-add.sh`, `aspirations-complete.sh`, `aspirations-retire.sh`, `evolution-log-append.sh`, user notification (Step 8.5), priority-review pending question (Step 8.6)
+- **Calls**: `aspirations-add.sh`, `aspirations-complete.sh`, `aspirations-retire.sh`, `aspiration-announce.sh` (Step 7), user notification (Step 8.5), priority-review pending question (Step 8.6)
 - **Reads**: `agents/<agent>/self.md`, `aspirations-read.sh`, `tree-read.sh`, `agents/<agent>/developmental-stage.yaml`, `core/config/aspirations.yaml`
 - **Web research** (`--plan` only): WebSearch for Self-grounded queries (Step 2.5)
 

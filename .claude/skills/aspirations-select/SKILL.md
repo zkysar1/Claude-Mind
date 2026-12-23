@@ -45,19 +45,21 @@ plus a short per-goal check: infrastructure, an effort rule, and focus.
 
 ### First-Action Override (first iteration only)
 ```
-IF first_action.goal_id (handoff) set:
-    Look up goal by first_action.goal_id
-    Clear first_action (consumed)
+Bash: bash core/scripts/first-action-pointer.sh take   # from disk: a compaction drops the context copy
+IF it printed a goal id:
+    Look up that goal (consumed by take)
     # Phase 2.5 still runs and sets effort_level by its rule; the handoff's copy is
     # the last session's verdict, kept for the record only.
 ```
 
 ### Algorithmic Scoring
 ```
-# ASSERTION: goal-selector.sh MUST run every iteration. No exceptions.
-# After autocompact, memory of blockers is unreliable. The script reads live state.
-# The pace walk drops the HIGH goals faster Bodies finish first (g-375-157).
-Bash: goal-selector.sh | py -3 core/scripts/pace_forecast.py walk
+# ASSERTION: goal-selector.sh MUST run every iteration (live state; memory is not).
+# The pace walk drops HIGH goals faster Bodies finish first (g-375-157), shows 15 of the rest.
+# If the filters/gates below drop all 15, re-run this pipe with a larger --top before
+# yielding; a re-run re-scores (guard-2331), so skip the ids already rejected.
+# KEPT(ids) = Bash: py -3 core/scripts/pace_forecast.py rows --ids <ids>   # kept rows past the 15; exit 3 = unknown
+Bash: goal-selector.sh | py -3 core/scripts/pace_forecast.py walk --top 15 --partner-filter
 parsed_output = parse JSON output
 
 # Blocked-goals detection: script returns object with "all_blocked" when
@@ -71,50 +73,26 @@ IF parsed_output is a JSON object with "all_blocked": true:
     # directive unheard for 4h). ACK here exactly as 2.07 (dedup read + moot short-circuit); the
     # honor set is empty with zero candidates. Hand the ACTIVE set to the all-blocked handler,
     # which reads it as generation SCOPE (B0/B1/B2) — a directive never creates work by itself (guard-732).
-    Bash: new_directives = board-read.sh --channel coordination --type directive --since 24h --unhandled-only --mark-read --json
-    FOR EACH directive in new_directives: ack per Phase 2.07 (moot: mark handled; else
-        Bash: bash core/scripts/board-ack-directive.sh {directive.id})
+    Bash: bash core/scripts/directive-scan.sh ack   # the 24h dedup read, moot or receipt per directive, as Phase 2.07
     Bash: parsed_output.active_directives = board-read.sh --channel coordination --type directive --since 96h --json
         # 96h not 24h (g-115-10429): a directive declares its own `expires:` (seen to 72h). The
         # all-blocked handler ALREADY drops past-expiry ones, so only the WINDOW was wrong here.
     RETURN (goal = None, selection_reason = "all_blocked", selection_context = parsed_output)
 
-ranked_goals = parsed_output  # JSON array of scored candidates
-# Each entry: {goal_id, aspiration_id, title, skill, category, recurring, score, breakdown, raw, cross_world_origin, intended_agent, routed_to_me}
-# Foreign-goal display hint (g-336-12): cross_world_origin is non-null
-# "<identity>@<origin-world>" ONLY on goals injected by a cross-world INFLUENCE
-# grant; null for native goals. Whenever a candidate is rendered to a
-# human-visible line — the ALL-BLOCKED list above, the Program-alignment probe,
-# any ▸ Output that names a goal by title — append a " [foreign: {cross_world_origin}]"
-# badge when the field is non-null, so the agent KNOWS it is executing another
-# world's intent and applies appropriate scrutiny (guardrails, review gate).
-# A native goal (null) renders unchanged — no badge, no false positive.
-# Routed-to-me display hint (g-115-2940): routed_to_me is true ONLY on a
-# source='cross-agent:<owner>' candidate, which — by collect_cross_agent_candidates'
-# strict-match contract (intended_agent==agent_name) — is BY CONSTRUCTION routed to
-# THIS agent. When routed_to_me is true, render the goal as
-# " [routed to YOU (owner: {source.split(':',1)[1]})]" and treat it as YOUR work,
-# NOT another agent's: a 'cross-agent'/not-my-lane abstention on it is ALWAYS wrong
-# (Phase 2.55 CROSS-AGENT-ROUTED EXEMPTION). Dropping intended_agent made bravo
-# abstain 13x from its own HIGH-routed g-001-339.
+ranked_goals = parsed_output  # the shown rows; RM = the walk's "--recurring R/M" (stderr)
+# Each entry: {goal_id, aspiration_id, source, title, category, skill, score, recurring, routed_to_me, intended_agent, cross_world_origin, priority, why, <hoist>_pick, badge?, badge_note?}
+# Where a ▸ line or the Program-alignment probe names a candidate by title, append its `badge`
+# as printed (no key: no badge; a `badge_note` names an unreadable field: say so, never guess).
+# [foreign: ...] is another world's intent: apply that scrutiny (guardrails, review gate).
+# [routed to YOU ...] is YOUR work: no not-my-lane abstention (Phase 2.55 EXEMPTION).
 
-# Partner-claim filter: drop a goal a partner is in_flight on — a live claim-conflict HINT;
-# the authoritative gate is digest Phase 4, just before aspirations-claim.sh.
-# Agent ids repeat per queue: world, or that partner's own (g-115-8567).
-# READ BOTH SHAPES: reading only `in_flight` opens this filter completely (g-306-276) — it is
-# REDUCER-OWNED, so a partner running as a WORKER Body appears only in `in_flight_bodies.<sid>`.
-# Staleness is the REAPER's job (body_row_reaper): no freshness check here.
-# Rationale (WHY, measured): core/config/rationale/aspirations-select-phase-notes.md
-Bash: team-state-read.sh --field agent_status.<partner>.in_flight.goal_id --json
-Bash: team-state-read.sh --field agent_status.<partner>.in_flight_bodies --json
-    # `--field` returns the whole map.
-partner_held_ids = ({first call's value} if it is a non-null string else {})
-                 | {b.goal_id for b in second call's values if b is a dict and b.goal_id}
-IF partner_held_ids is non-empty:
-    ranked_goals = [g for g in ranked_goals if g.source not in ("world", "cross-agent:<partner>") or g.goal_id not in partner_held_ids]
-    IF len(ranked_goals) == 0:
-        Output: "▸ Partner holds the only candidate goal(s) ({partner_held_ids}) — yielding"
-        RETURN (goal = None, selection_reason = "all_blocked", selection_context = {by_reason: {partner_held: 1}, blocked_count: 1})
+# Partner-claim filter (a HINT; the gate is digest Phase 4): the walk ran it on the rows shown, its
+# `[pace-walk] partner-held:` line: drop the ids it names. Why no age check: partner-held-goals.py.
+# No such line, or NOT RUN: Bash: partner-held-goals.sh filter --from-walk   # exit 3: pipe ranked_goals in
+ranked_goals = kept less rejected ids   # (kept null, or "error": keep ranked_goals, say so)
+IF dropped is non-empty AND len(ranked_goals) == 0:
+    Output: "▸ Partner holds the only candidate goal(s) ({partner_held_ids}) — yielding"
+    RETURN (goal = None, selection_reason = "all_blocked", selection_context = {by_reason: {partner_held: 1}, blocked_count: 1})
 ```
 
 ### Phase 2.03: Always-Run Lane (g-353-137)
@@ -124,21 +102,20 @@ competition, never tune it to win). The lane replaces the SCORE, never a GATE: i
 only goals the selector lists. It yields after 3 pins in a row over a HIGH
 reducer-only or focus-lane top.
 ```
-Bash: lane = bash core/scripts/always-run-lane.sh --top <ranked_goals[0].goal_id> --advance   # exit 0 always; JSON
-IF lane.pin AND lane.pin in {g.goal_id for g in ranked_goals}:
+Bash: lane = bash core/scripts/always-run-lane.sh --top <ranked_goals[0].goal_id> --candidates-only --advance   # exit 0 always; JSON
+IF lane.pin has a row in ranked_goals, else in KEPT(lane.pin):
     Move that candidate to ranked_goals[0]; always_run_pin = lane.pin
-    Output: "▸ ALWAYS-RUN LANE: {lane.pin} due ({lane.overdue_x}x interval) — outside the scorer draw"
+    Output: "▸ ALWAYS-RUN LANE: {lane.pin} due ({lane.overdue_x}x interval)"
     # 2.05/2.07 must NOT re-sort it down. Gates 2.27, 2.5b and 2.55 can still reject it (then scorer order).
-ELIF lane.pin:
-    Output: "▸ ALWAYS-RUN LANE: {lane.pin} due but gated — not pinned"
-# lane.error: log it and continue on the scorer path (fail-open).
+ELIF lane.pin OR lane.held:
+    Output: "▸ ALWAYS-RUN LANE: {lane.pin or lane.held} due but gated — not pinned"
+# lane.error: log it, stay on the scorer path.
 ```
 
 ### Phase 2.05: Meta-Strategy Adjustment
 ```
-Bash: meta-read.sh goal-selection-strategy.yaml
-IF selection_heuristics is non-empty: apply post-score adjustments, re-sort
-IF custom_criteria is non-empty: evaluate + add weighted score
+Bash: strategy-apply.sh --phase selection --all
+IF matched: post-score adjust, re-sort. IF custom_criteria: add weighted score
 ```
 
 ### Phase 2.07: Directive & Insight Trigger Scan
@@ -148,56 +125,24 @@ Directives influence scoring (handled mechanically by `goal-selector.py` `direct
 criterion). The LLM handles acknowledgment and insight trigger processing.
 
 ```
-# Directive ack + HONOR (g-115-2797 / guard-1310): TWO reads, DIFFERENT scopes AND DIFFERENT WINDOWS
-# (g-115-2990, g-115-10429). ACK dedups and STAYS at 24h (--unhandled-only returns only directives THIS
-# agent has not answered; --mark-read only records SHOWN, g-115-5921). HONOR reads 96h, then drops ONLY
-# those whose own `expires:` is already past — no `expires:` tag means ADMITTED (parse_directive_admission's
-# predicate verbatim: do not re-derive it). NEVER widen without that filter; 96h must exceed the longest
-# `expires:` in use. Rationale: core/config/rationale/directive-honor-read-window.md
-Bash: all_directives = board-read.sh --channel coordination --type directive --since 96h --json
-        THEN drop any whose tags carry an `expires:<ISO>` earlier than now.
-Bash: new_directives = board-read.sh --channel coordination --type directive --since 24h --unhandled-only --mark-read --json
-directive_targeted_goals = {}   # goal_id -> directive_id, ONLY for directives directed at THIS agent
-FOR EACH directive in new_directives:   # ONLY unhandled directives — dedup by construction
-    # Terminal-target short-circuit (mirror the select-path stale-trigger detection
-    # g-115-2969 / guard-1310): a directive whose target:{goal-id} tags are ALL terminal
-    # (completed/skipped/expired) is MOOT — the work it tasked is already done, so acking it is
-    # noise. Do NOT ack; mark it HANDLED (--mark-read only records SHOWN, so it would return
-    # every iteration — g-115-5921). Read each target's status: Bash: aspirations-read.sh
-    # --source <world|agent> --id asp-<NNN>, then find the goal by id (the aspiration prefix is
-    # g-<NNN>-*). NOTE: aspirations-query.sh has NO --goal-id flag (it takes
-    # --goal-status / --title-contains / --goal-field / --full and errors without one).
-    targets = [t.split(":",1)[1] for t in (directive.tags or []) if t.startswith("target:")]
-    IF targets is non-empty AND every target goal's status in (completed, skipped, expired):
-        Output: "▸ DIRECTIVE (moot — targets {targets} already terminal): {directive.id}, no ack (g-115-2990)"
-        Bash: py -3 core/scripts/board.py mark-read --channel coordination --ids {directive.id} --kind handled
-        continue
-    Output: "▸ DIRECTIVE: {directive.text} (from {directive.author}, weight: {parsed weight})"
-    # Rationale (WHY the ack is a script that can decline, g-370-12239): core/config/rationale/directive-receipt-by-script.md
-    Bash: bash core/scripts/board-ack-directive.sh {directive.id}
-# Build the honor set from ALL active directives in all_directives (acked or not). A directive is
-# DIRECTED AT THIS AGENT by exactly one of these, in order:
-#   1. a requires_action_by:{AGENT_NAME} tag;
-#   2. ONLY when NO requires_action_by: tag is present at all, a bare {AGENT_NAME} tag;
-#   3. ONLY when NO explicit routing tag is present at all, its text names this agent (g-115-2870).
-# Steps 1-2: an explicit addressee is the WHOLE addressee set (g-115-8827). Either tag form may be bare or
-# @ENVIRONMENT_ID-qualified (g-115-4188); compare component-wise, never as a prefix (guard-2860).
-# Canonical implementation — import it, do not re-derive it: peer_surface.routing_tag_targets_agent,
-# which goal-selector.py emit_directive_honor_banner calls, so both enforcement points agree.
-# Each of a directed directive's target:{goal-id} tags names a goal this agent must prioritize.
-# Rationale (WHY the addressee set is exclusive, the @-qualified table, the precedence example):
-# core/config/rationale/directive-honor-addressee-set.md
-FOR EACH directive in all_directives WHERE it is directed at this agent (steps 1-3 above)
-        AND still active:
-    FOR EACH "target:{goal-id}" tag: directive_targeted_goals[goal-id] = directive.id
+# Directive ack + HONOR (g-115-2797 / guard-1310): TWO reads, DIFFERENT scopes AND DIFFERENT WINDOWS,
+# both run by core/scripts/directive-scan.py (its docstring holds the rules; do not re-derive them here).
+# ACK: the 24h --unhandled-only --mark-read read (g-115-2990, g-115-5921); a directive whose target: goals
+# are all terminal is moot and only marked HANDLED; the rest go through board-ack-directive.sh (g-370-12239).
+# HONOR: the 96h read with each directive's own expires: applied (g-115-10429), acked or not, kept only when
+# directed at THIS agent by goal-selector.py's directive_directed_at, the predicate its banner calls.
+# Rationale: core/config/rationale/directive-honor-read-window.md, directive-honor-addressee-set.md
+Bash: bash core/scripts/directive-scan.sh ack --honor   # HONOR: <JSON>, then a line per directive (acked / moot / declined)
+directive_targeted_goals = the HONOR line's directive_targeted_goals   # goal_id -> directive_id
+# HONOR error, or no HONOR line (call backgrounded: read its output file): UNKNOWN, not empty: say so in the ▸ output.
 
 # ── DIRECTIVE-HONOR HARD RULE (guard-1310 — the residual LLM-path gap) ──
 # The selector's directive_boost (+3.0, criterion 13b) is a SILENT scoring nudge: the LLM selection path
 # (lane discipline / self-abstention / focus judgment in Phase 2.5–2.55) can still pass over a directed goal.
 # Rationale (the 2026-07-20 lane-skip of a user directive across 5+ selections): core/config/rationale/aspirations-select-phase-notes.md
 # THEREFORE:
-IF directive_targeted_goals is non-empty AND any of its goal-ids is in ranked_goals:
-    honored = highest-scored ranked_goals entry whose id is in directive_targeted_goals
+IF any directive_targeted_goals id has a row in ranked_goals, else in KEPT(those ids):
+    honored = the highest-scored of those rows
     Output: "▸ ⚠ DIRECTIVE-HONOR REQUIRED: {honored.id} is targeted by directive
       {directive_targeted_goals[honored.id]} directed at YOU (score {honored.score}). A
       directive-targeted goal MUST NOT be passed over by lane / focus / consolidate /
@@ -230,30 +175,12 @@ FOR EACH post listed (`work_ask` is a hint, never a verdict — read the post):
     # for work in its text: pick GOAL.
 Bash: board-triage.sh flush   # ONCE after the last dispose: the HANDLED receipts the pass queued, one write per channel (g-374-1318)
 
-# Insight trigger scan (cross-agent findings that affect our goals)
-Bash: board-read.sh --channel findings --type finding --since 24h --json
-FOR EACH finding WITH "insight_trigger" in tags:
-    Parse severity from tags (severity:invalidates|constrains|enables|informs)
-    Parse affected goals from tags (affects:<goal-id>)
-    Parse required action (requires_action_by:<agent>, action_type:<type>)
-
-    IF requires_action_by does not match this agent: SKIP
-    IF replied by me (re-read WITHOUT --type; guard-6755): SKIP
-
-    # Stale-trigger guard (g-115-2969 / rb-4860): a trigger whose affects:<goal-id> target has ALREADY gone
-    # terminal is moot — acting on it decides about finished work AND can clobber the completer's
-    # outcome_note. For each affected goal-id, read its current status (Bash: aspirations-read.sh
-    # --source <world|agent> --id asp-<NNN>, then find the goal by id — the aspiration is the g-<NNN>-*
-    # prefix). Filter to NON-terminal affected goals; completed/skipped/expired is terminal.
-    # Rationale (incident g-335-94, the rb-1150 audit_stale mirror): core/config/rationale/aspirations-select-phase-notes.md
-    affected_live = [gid for gid in affected_goals if status(gid) not in ("completed","skipped","expired")]
-    IF affected_live is empty:
-        Output: "▸ INSIGHT TRIGGER (STALE): all affected goal(s) {affected_goals} already terminal — ack-as-stale, no action (g-115-2969)"
-        Acknowledge: echo "Stale insight trigger — affected goal(s) {affected_goals} already terminal at scan time; no action taken (g-115-2969)" | board-post.sh --reply-to {finding.id}
-        SKIP this finding
-    # else: act only on affected_live below (moot terminal goals are excluded from
-    # the investigate/constrain actions).
-
+# Insight trigger scan (cross-agent findings that affect our goals). The script parses the
+# tags, keeps triggers addressed to this agent that it has not replied to, resolves each
+# affects:<goal-id> status and acks a trigger whose goals are all terminal as stale (g-115-2969,
+# rb-4860; rationale: core/config/rationale/aspirations-select-phase-notes.md).
+Bash: insight-trigger-scan.sh --ack-stale
+FOR EACH finding in actionable:   # act only on affected_live (+ affected_unknown)
     IF severity == "invalidates":
         Output: "▸ INSIGHT TRIGGER (INVALIDATES): {finding.text}"
         Create investigation goal: "Investigate: {affected goal title} — assumption invalidated"
@@ -280,61 +207,36 @@ For each goal in ranked_goals:
     if string_pcs:
         Evaluate each against current session state (LLM judgment)
         if any not met:
-            # SHAPE-RECURRING TRAP — string-precondition twin (g-241-04 / rb-441): when a recurring goal's
-            # string precondition fails AFTER the time gate elapsed, advance lastAchievedAt so overdue_ratio
-            # cannot run away. The structured-precondition twin lives in recurring-precondition-sweep.py; this
-            # branch covers the LLM-evaluated path the sweep cannot reach.
-            #
-            # MUST NOT increment consecutive_routine — the goal was never closed, only shelved by the
-            # precondition filter. The time-gate check matches the sweep's _iter_recurring_past_gate predicate
-            # (lastAchievedAt not null AND elapsed_hours >= interval_hours); a recurring goal that never ran
-            # skips the advance.
-            # Rationale (WHY each clause): core/config/rationale/aspirations-select-phase-notes.md
-            if goal.recurring and goal.lastAchievedAt is not null:
-                elapsed_h = hours_since(goal.lastAchievedAt)
-                interval_h = goal.interval_hours OR (goal.remind_days * 24) OR 24
-                if elapsed_h >= interval_h:
-                    Bash: aspirations-update-goal.sh --source {goal.source} {goal.id} lastAchievedAt "<now-iso>"
-                    Output: "▸ STRING-PC-FAIL recurring shelved: {goal.id} ({elapsed_h:.1f}h ≥ {interval_h}h, lastAchievedAt advanced)"
+            # SHAPE-RECURRING TRAP — string-precondition twin (g-241-04 / rb-441): shelve a recurring
+            # goal past its time gate so overdue_ratio cannot run away. The sweep applies the time gate
+            # and writes the shelve trace (last_shelved_at, last_shelve_reason) before lastAchievedAt, so
+            # the record never reads as a genuine close; never hand-write lastAchievedAt here. It does
+            # not touch consecutive_routine. Why: core/config/rationale/aspirations-select-phase-notes.md
+            if goal.recurring:
+                Bash: py -3 core/scripts/recurring-precondition-sweep.py --shelve {goal.id} --source {goal.source}
+                IF the JSON says shelved: Output: "▸ STRING-PC-FAIL recurring shelved: {goal.id} ({elapsed_hours}h ≥ {interval_hours}h)"
             remove from ranked_goals
 ```
 
 ### Context-Aware Batching
 ```
-# Status line writes context-budget.json every prompt; a missing file is real
-# infrastructure breakage, not a condition to paper over with a default. Read
-# without a fallback — fail loud (guard-160, g-243-01, rb-215 single-source-of-truth).
-# Zones are distance-to-autocompact (pct_to_autocompact), NOT raw usage — see
-# core/scripts/context-budget-status.py classify_zone for the source of truth.
-Bash: bash core/scripts/context-budget-banner.sh   # required — quote this line in your response
-Bash: cat agents/<agent>/session/context-budget.json
-zone = parsed zone field
-
-batch = [ranked_goals[0]] if ranked_goals else []
-batch_mode = False
-
-IF zone == "fresh" (pct_to_autocompact < 50): batch up to 3 same-category goals
-ELIF zone == "normal" (50-85 pct_to_autocompact): batch up to 2 same-category + same-aspiration
-ELSE zone == "tight" (pct_to_autocompact >= 85): batch only if same-category + same-aspiration + same-skill + minimal effort
+# One read-only command prints the CTX banner first (required: quote that line in
+# your response), then batches from the top goal by zone (rules: select-batch-plan.py).
+# Exit 3: no budget file ("error", no fallback: guard-160) or a walk row it lacks (pipe
+# ranked_goals in). In tight, add a `tight_candidates` goal only if it is minimal effort.
+Bash: bash core/scripts/select-batch-plan.sh --ranked-ids <ranked_goals ids, in order> --banner --goals-since-alignment {goals_since_last_alignment_check} {RM}
+batch, batch_mode = its `batch`, `batch_mode`
 ```
 
 ### Self-Alignment Check
 ```
-# goals_since_last_alignment_check is RESTORED from loop_state.alignment_check_at
-# (orchestrator Phase -0.5) and INCREMENTED bash-side by iteration-close.sh
-# (loop-state-bump-counters.py --goal-id, fires every goal close, both outcomes).
-# Do NOT mutate it in-context here — bash owns it (g-283 single-writer). Before
-# g-115-1561 the in-context `+= 1` / `= 0` were discarded at LOOP_CONTINUE (the
-# field had no bash writer), so it stayed frozen at 0 and the goals-count branch
-# below NEVER fired — only all_recurring / recurring_heavy ever triggered the check.
-all_recurring = every entry in ranked_goals has recurring == true
-recurring_heavy = len(ranked_goals) >= 5 and (sum(1 for g in ranked_goals if g.recurring) / len(ranked_goals)) > 0.90
-
-IF all_recurring OR recurring_heavy OR goals_since_last_alignment_check >= check_interval_goals:
-    # Reset the bash-owned cadence counter (persists across iterations, unlike the
-    # retired in-context `= 0`). loop-state-bump-counters.py is the single writer.
-    Bash: py -3 core/scripts/loop-state-bump-counters.py --reset-alignment
-    Bash: work-alignment.sh check --ranked-goals '<ranked_goals_json>'
+# goals_since_last_alignment_check is bash-owned: never set it here (why:
+# core/config/rationale/aspirations-select-phase-notes.md § Self-Alignment counter).
+IF fire_alignment:   # all_recurring, recurring_heavy, or the counter >= planning.check_interval_goals
+    # --reset-alignment first runs loop-state-bump-counters.py --reset-alignment (the
+    # counter's single writer); --program then reads world-cat.sh program.md.
+    Bash: work-alignment.sh check --reset-alignment --program {RM}
+    reset_alignment.applied false: say so (rc, stderr); an unreset counter fires again next selection.
     IF alignment data suggests planning valuable OR all_recurring:
         invoke /create-aspiration from-self --plan with: alignment_data
 
@@ -343,36 +245,22 @@ IF all_recurring OR recurring_heavy OR goals_since_last_alignment_check >= check
     # agent to justify the top goal against the shared Program every N goals).
     # The Program describes WHY this world exists; Self describes WHO this
     # agent is — work-alignment above covers the Self-side; this step covers
-    # the Program-side.
-    Bash: world-cat.sh program.md
+    # the Program-side. The Program is `program` above; `program_error` names a failed read.
     Ask (LLM, in-turn reflection): "Does the top-ranked goal ({ranked_goals[0].id} —
       {ranked_goals[0].title}) materially serve The Program's stated purpose? If no,
       what goal would better serve the Program right now?"
-    Log the answer via a board post (journal-add.sh requires stdin JSON and
-    was silently failing on the argv form; board-post is cross-agent visible
-    and tagged for later retrieval):
-      Bash: echo "goal=<top-id>; aligned=<true|false>; note=<brief justification or dissent>" | board-post.sh --channel findings --type finding --tags "program-alignment"
-    # Persist a misalignment streak so 3 consecutive misalignments auto-boost
-    # aspiration_generation sparks on the next spark cycle. wm.py has no
-    # built-in increment — read, add, write.
-    # wm-read.sh prints "null" + exit 0 when the key is missing (see wm.py
-    # cmd_read). Treat "null" as 0; DO NOT add `|| echo 0` — it never fires
-    # (exit was 0) and masks real read errors.
-    IF answer indicates misalignment:
-        raw = Bash: wm-read.sh program_misalignment_streak
-        current = 0 if raw.strip() == "null" else int(raw)
-        next_val = current + 1
-        Bash: echo "$next_val" | wm-set.sh program_misalignment_streak
-        IF next_val >= 3:
-            Bash: echo 'true' | wm-set.sh boost_generative_sparks
-            Bash: echo '0' | wm-set.sh program_misalignment_streak
-    ELSE:
-        Bash: echo '0' | wm-set.sh program_misalignment_streak
+    Record the verdict (the judgment above stays yours; the bookkeeping is the
+    script's). It posts `goal=...; aligned=...; note=...` to the findings board
+    (tag program-alignment), and keeps the program_misalignment_streak: 0 on an
+    aligned verdict, +1 on a misaligned one, and at 3 in a row it sets
+    boost_generative_sparks (the spark phase consumes it) and resets the streak.
+    A null streak counts as 0; an unreadable one is left alone, never guessed (rb-353).
+      Bash: program-alignment-record.sh --goal <top-id> --aligned <true|false> --note "<brief justification or dissent>"
 
-    # Ambition check: sprint-scope proliferation
-    small_count = count active aspirations where scope == "sprint" or (null and ≤4 goals)
-    IF small_count >= 3:
-        Output: "▸ AMBITION CHECK: {small_count} sprint-scope aspirations"
+    # Ambition check: n = sprint_scope.count; on its error count by hand, both queues:
+    # active aspirations with scope "sprint" or (null and ≤4 goals)
+    IF n >= 3:
+        Output: "▸ AMBITION CHECK: {n} sprint-scope aspirations"
 ```
 
 ### No-Goals Path
@@ -400,11 +288,8 @@ top-ranked goal's category before metacognitive assessment commits to it.
 
 ```
 top_goal = ranked_goals[0]
-# --goal is REQUIRED here, not optional decoration (g-115-3466): retrieve.sh records the consult only
-# when it can name a goal, and this phase runs during SELECTION, strictly BEFORE the Phase 4 claim sets
-# in_flight — so the inferred goal is null (no write) or the PREVIOUS goal (a write credited to the
-# wrong goal). On a sanctioned deviation this pre-write can name a goal that is not ultimately
-# claimed; the Phase 4 retrieval (which passes --goal explicitly) corrects it.
+# --goal is REQUIRED (g-115-3466): selection runs before the Phase 4 claim sets in_flight, so
+# retrieve.sh cannot infer the goal and would credit the consult to none or the previous one.
 # Rationale (WHY, the 2026-07-27 measurement, the drift gate): core/config/rationale/aspirations-select-phase-notes.md
 Bash: retrieve.sh --category "{top_goal.category} {top_goal.title[:60]}" --depth shallow --goal {top_goal.goal_id}
 
@@ -483,27 +368,16 @@ IF capability_level < auto_designate_below_capability threshold:
 # "What I Do") justifies deferral — via defer_reason naming the hard gap, never a lane abstention.
 # Rationale (the study behind abstention, the 13x incident): core/config/rationale/aspirations-select-phase-notes.md
 IF goal requires capabilities outside agents/<agent>/self.md "What I Do" section:
-    # LOCUS-GATED EXEMPTION (g-115-9179): the defer below is right for a SKILL gap and
-    # STRANDS a LOCUS gap — when a capability lives on ONE box, N-1 correct abstentions
-    # read as impossibility (guard-2937/4310/2361).
-    # Rationale (WHY conditional; why no abstained_by write; measured):
-    #   core/config/rationale/locus-gated-abstention.md
-    locus_gated = goal.requires_capability is non-empty
-                  OR (goal.intended_agent is set AND != "either")
-                  OR the gap is a HOST / MACHINE / live-session gap, not a skill gap
-    IF goal.abstained_by is set AND goal.abstained_by != AGENT_NAME AND NOT locus_gated:
-        # Genuine double SKILL-gap — the original case, unchanged.
-        Bash: aspirations-update-goal.sh --source {source} <goal-id> defer_reason "Both agents abstained — needs user attention or capability expansion"
-        Bash: aspirations-update-goal.sh --source {source} <goal-id> defer_reason_set_at "$(date +%Y-%m-%dT%H:%M:%S)"
-        Log: "DOUBLE-ABSTENTION: ${goal.id} — deferring (${goal.abstained_by} also abstained)"
-    ELIF goal.abstained_by is set AND goal.abstained_by != AGENT_NAME AND locus_gated:
-        # NO defer_reason and NO abstained_by (scalar field; see rationale).
-        Log: "LOCUS-GATED ABSTENTION: ${goal.id} — NOT deferring; stays visible to the locus holder (intended_agent=${goal.intended_agent})."
-    ELSE:
-        Bash: aspirations-update-goal.sh --source {source} <goal-id> abstained_by <AGENT_NAME>
-        Bash: aspirations-update-goal.sh --source {source} <goal-id> abstained_at "$(date +%Y-%m-%dT%H:%M:%S)"
-    echo "Abstaining: ${goal.id} — capability mismatch: {specific_gap}" | Bash: board-post.sh --channel coordination --type status --tags abstain,${goal.id},${goal.category}
-    Log: "SELF-ABSTENTION: ${goal.id} — {reason}"
+    # One call does the writes. LOCUS-GATED EXEMPTION (g-115-9179): a defer is right for
+    # a SKILL gap and STRANDS a LOCUS gap (capability on ONE box: N-1 correct abstentions
+    # read as impossibility; guard-2937/4310/2361). Pass --gap-kind locus for a HOST /
+    # MACHINE / live-session gap; requires_capability or a specific intended_agent also
+    # gate it. Rationale: core/config/rationale/locus-gated-abstention.md
+    Bash: self-abstain.sh --goal {goal.id} --source {source} --gap "{specific_gap}" [--gap-kind locus]
+    # branch first_abstain: abstained_by/abstained_at stamped. double_skill_defer: another
+    # agent abstained on a skill gap → deferred. locus_gated: NOT deferred, no write;
+    # stays visible to the locus holder. Every branch posts to coordination.
+    Log: "SELF-ABSTENTION: ${goal.id} — {branch}: {reason}"
     continue to next ranked goal
 
 # Self-abstention expires after abstention_timeout_hours (default 72h).
@@ -561,16 +435,13 @@ IF host chooses to pre-fetch:
 ```
 # Compact data lacks description and verification. Load full goal for execution.
 # do NOT remove this step — without it, execution has no description or verification criteria
-Bash: aspirations-read.sh --source {goal.source} --id {goal.aspiration_id}
-goal = find by goal_id in returned aspiration's goals array
-
-# THEN READ, IN THIS ORDER, BEFORE ANY SCOPE REASONING:
-#   goal.outcome_note · goal.outcome_notes (PLURAL — a real second field, guard-3512) · goal.progress_note
-# READ EACH ONE WHOLE. A truncated read of a narrative field is NOT a read of it
-# (guard-2043): these fields are APPEND-ORDERED, so the corrective block — work
-# already done, or scope the verification never listed — lands at the END, which
-# is exactly what a head-truncated read drops. Print the field's len() FIRST and
-# read until you have consumed it; the read ends at the LAST appended block.
+Bash: py -3 core/scripts/worker_execute.py entry-brief {goal.goal_id} --source {goal.source}
+# One record: whole when it fits, else each long field's start AND end, each skipped span
+# named with its `--field/--range` command (guard-7076). A cross-agent:<owner> pick only:
+#   Bash: aspirations-read.sh --source {goal.source} --id {goal.aspiration_id}  → find by goal_id
+# THEN READ, BEFORE ANY SCOPE REASONING: goal.outcome_note · goal.outcome_notes (PLURAL,
+# guard-3512) · goal.progress_note, each to its END (guard-2043: append-ordered, so the
+# corrective block lands last); print any skipped span that may hold scope.
 # `status: pending` does NOT mean unstarted: a worker hands finished work back as pending (guard-2803).
 # Rationale (WHY at selection, not a fourth guardrail): core/config/rationale/read-handoff-fields-at-selection.md
 ```
@@ -595,11 +466,9 @@ IF goal is None:
 ELIF ranked_goals is empty OR goal.goal_id == ranked_goals[0].goal_id:
     deviation_code = ""          # HAPPY PATH: claiming ranked_goals[0] — no flag needed
 ELSE:
-    # Selection diverged from the scorer top via a sanctioned phase above. Set
-    # the enum code matching the phase that caused THIS divergence (the gate
-    # ALLOWS any valid code — the code is for Layer C audit granularity, not
-    # correctness, so an approximately-right code still passes; picking NO code
-    # or an invalid one is the only failure):
+    # Selection diverged from the scorer top. Set the code of the phase that
+    # caused THIS divergence (audit granularity: any valid code passes, except
+    # reducer-policy, which the gate checks; no code or an invalid one fails):
     #   first-action     — First-Action Override (first-iteration handoff)
     #   partner-claim    — partner-claim filter dropped the scorer top
     #   guardrail-forbids — Phase 2.27 guardrail forbade the top goal now
@@ -611,6 +480,7 @@ ELSE:
     #   no-goals-rebound — the scorer top is gone from the live queue; rebounded
     #   force-override   — explicit last-resort escape hatch (audited)
     #   always-run-lane  — Phase 2.03 pinned a due, opted-in candidate (g-353-137)
+    #   reducer-policy   — reducer: a nominee of your policy run, taken over the top
     deviation_code = <the enum code matching the sanctioned path that diverged>
     Output: "▸ SCORER-DIVERGENCE: claiming {goal.goal_id} over scorer top {ranked_goals[0].goal_id} — deviation={deviation_code}"
 ```
@@ -627,50 +497,19 @@ goal-substitution drift).
 Cleared in `/aspirations-execute` Phase 8 on goal completion and in
 `/start --recover` / `aspirations-graceful-stop` D6.
 
-**DECIDED, do not re-derive (g-306-249): this phase STAYS, and the claim chokepoint is the NET — they do not half-own the invariant.**
-`aspirations-claim.sh` `_post_claim_effects` also anchors the checkpoint on every rc=0 claim (g-115-3590),
-with ENSURE semantics (writes only when no checkpoint exists or it names a DIFFERENT goal), so a loop that
-selects without invoking this skill still gets a world-goal anchor, and this phase's RICHER anchor
-(`selector_score`, `skill`, `cross_agent_owner`) survives untouched. This phase is the SOLE WRITER of two fields
-the chokepoint cannot know: `cross_agent_owner` (derived HERE from `goal.source.startswith('cross-agent:')`; the
-source is translated to plain `'agent'` before any claim runs, so the claim cannot recover it, and Phase 4's claim
-block reads it back to env-prefix the owner's writes) and `selector_score`/`skill`.
-
-The split is therefore: **this phase owns the anchor's CONTENT; the chokepoint owns its EXISTENCE.**
-Retiring this phase requires moving `cross_agent_owner` into the claim first, not merely observing
-that the claim now anchors.
+**DECIDED, do not re-derive (g-306-249): this phase STAYS.** It owns the anchor's CONTENT
+(`cross_agent_owner`, `selector_score`, `skill`, which the claim cannot know); the claim chokepoint
+(`aspirations-claim.sh`, ENSURE semantics) owns its EXISTENCE. Do not retire it before
+`cross_agent_owner` moves into the claim.
 Rationale (the 2026-04-22 drift incident, the 101 `update_against_missing_checkpoint` rows, why the agent-queue half of the old wording stopped being true): core/config/rationale/aspirations-select-phase-notes.md § Phase 2.95
 
 ```
-# Cross-agent source translation (g-115-978 Option 3). collect_cross_agent_candidates
-# emits source='cross-agent:<sib>' for goals pulled from a sibling agent's queue
-# (g-115-946 stranding fix). Daemon validators reject that value and
-# aspirations-*.sh wrappers expect strict 'world' or 'agent'. Translate at the
-# orchestrator boundary: split the prefix into (effective_source='agent',
-# cross_agent_owner='<sib>'); leave non-cross-agent sources unchanged. Phase 4's
-# claim block reads cross_agent_owner from the checkpoint and env-prefixes
-# downstream subprocess calls with MIND_AGENT=<owner> so writes route to the
-# sibling's directory tree.
-IF goal.source.startswith('cross-agent:'):
-    cross_agent_owner = goal.source.split(':', 1)[1]
-    effective_source  = 'agent'
-ELSE:
-    cross_agent_owner = None
-    effective_source  = goal.source   # 'world' or 'agent'
-
-Bash: NOW="$(date +%Y-%m-%dT%H:%M:%S)";
-      # When cross_agent_owner is set, splice the extra field into the JSON;
-      # otherwise emit the base shape. loop-state-save.py validates known
-      # keys, WARNS+drops unknown ones; the shape stays checked.
-      if [[ -n "{cross_agent_owner}" ]]; then
-        printf '{"goal_id":"%s","aspiration_id":"%s","source":"%s","phase":"selected","selected_at":"%s","selector_score":%s,"skill":"%s","cross_agent_owner":"%s"}' \
-          "{goal.goal_id}" "{goal.aspiration_id}" "{effective_source}" "$NOW" "{goal.score}" "{goal.skill or ''}" "{cross_agent_owner}"
-      else
-        printf '{"goal_id":"%s","aspiration_id":"%s","source":"%s","phase":"selected","selected_at":"%s","selector_score":%s,"skill":"%s"}' \
-          "{goal.goal_id}" "{goal.aspiration_id}" "{effective_source}" "$NOW" "{goal.score}" "{goal.skill or ''}"
-      fi | bash core/scripts/loop-state-save.sh init
-# Single-writer wrapper (g-248-36): typed-key validation, atomic tempfile+rename.
-# Replaces the prior inline `py -3 -c` write — same semantics, validated schema.
+# Pass goal.source AS IS, cross-agent:<sib> included (g-115-978 Option 3): the
+# command writes source='agent' + cross_agent_owner='<sib>', which Phase 4's claim
+# block reads back to env-prefix the owner's writes, and its success line prints both.
+Bash: bash core/scripts/loop-state-save.sh init --goal-id "{goal.goal_id}" \
+        --aspiration-id "{goal.aspiration_id}" --source "{goal.source}" \
+        --score "{goal.score}" --skill "{goal.skill or ''}"
 ```
 
 ## Chaining

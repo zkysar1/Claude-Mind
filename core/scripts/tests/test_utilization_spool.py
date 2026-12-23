@@ -678,6 +678,92 @@ def test_without_the_stamp_last_retrieved_would_freeze(bump_store, monkeypatch):
     assert "last_retrieved" not in merged["guard-1"]
 
 
+# --- Displacement check at flush () -----------------------------
+# The spool lane appends without reading the content store, so an increment on
+# an id a cross-box merge re-id'd cannot be checked at the door. These pin the
+# flush-time check: a delta on a displaced id is skipped and logged, credited
+# to no record; the fail-open posture is pinned too — an unreadable store must
+# NOT drop a legitimate increment.
+
+
+def test_a_displaced_id_is_skipped_and_logged_not_credited(world, monkeypatch, capsys):
+    """The core fix: guard-700 was re-id'd off guard-900, so a spool delta on
+    guard-700 is ambiguous — skipped, logged, and the sidecar gains no entry
+    for it. Control: guard-1 (a live, non-displaced id) flushes normally."""
+    monkeypatch.setattr(us, "_backend_names", lambda base: None)
+    _content(world, "guardrails", [
+        {"id": "guard-1", "utilization": {"times_helpful": 1}},
+        {"id": "guard-700", "utilization": {"times_helpful": 5}},
+        {"id": "guard-900", "utilization": {"times_helpful": 9},
+         "displaced_from": "guard-700"},
+    ])
+    us.record_increment("guardrails", "guard-1", "times_helpful", world_dir=world)
+    us.record_increment("guardrails", "guard-700", "times_helpful", world_dir=world)
+    uf.flush_kind("guardrails", str(world), ["times_helpful"], None, _Args())
+    captured = capsys.readouterr()
+    assert "guard-700" in captured.err, "the skip was not logged"
+    assert "skipped" in captured.err, captured.err
+    counters = us.load_counters("guardrails", world)
+    assert "guard-700" not in counters, "the displaced id was credited to a record"
+    assert counters["guard-1"]["times_helpful"] == 2   # 1 embedded + 1 delta
+
+
+def test_a_displaced_id_whole_spool_is_consumed_and_no_sidecar_row_written(
+        world, monkeypatch, capsys):
+    """When EVERY spool line is displaced, the flush writes no sidecar row at
+    all and still consumes the spool (a residue would re-log forever)."""
+    monkeypatch.setattr(us, "_backend_names", lambda base: None)
+    _content(world, "guardrails", [
+        {"id": "guard-700", "utilization": {"times_helpful": 5}},
+        {"id": "guard-900", "utilization": {"times_helpful": 9},
+         "displaced_from": "guard-700"},
+    ])
+    us.record_increment("guardrails", "guard-700", "times_helpful", world_dir=world)
+    uf.flush_kind("guardrails", str(world), ["times_helpful"], None, _Args())
+    captured = capsys.readouterr()
+    assert "guard-700" in captured.err
+    assert not (world / us.counters_name("guardrails")).exists()
+    assert not (world / us.spool_name("guardrails")).exists()
+    assert not (world / us.flushing_name("guardrails")).exists()
+
+
+def test_an_unreadable_store_fails_open_and_still_flushes(world, monkeypatch):
+    """The fail-open posture: a store that cannot be read yields an empty
+    displacement set — a transient read fault must not drop a legitimate
+    first-touch increment (dead weight beats loss)."""
+    monkeypatch.setattr(us, "_backend_names", lambda base: None)
+    _content(world, "guardrails", [
+        {"id": "guard-1", "utilization": {"times_helpful": 1}},
+    ])
+    monkeypatch.setattr(uf, "_displaced_ids",
+                        lambda kind, ids, world_dir=None: set())
+    us.record_increment("guardrails", "guard-1", "times_helpful", world_dir=world)
+    uf.flush_kind("guardrails", str(world), ["times_helpful"], None, _Args())
+    assert us.load_counters("guardrails", world)["guard-1"]["times_helpful"] == 2
+
+
+def test_a_displaced_id_does_not_freeze_the_whole_flush(world, monkeypatch, capsys):
+    """One displaced id among many must not hold the others hostage: the
+    non-displaced ids still land in the same flush."""
+    monkeypatch.setattr(us, "_backend_names", lambda base: None)
+    _content(world, "guardrails", [
+        {"id": "guard-1", "utilization": {"times_helpful": 1}},
+        {"id": "guard-2", "utilization": {"times_helpful": 1}},
+        {"id": "guard-700", "utilization": {"times_helpful": 5}},
+        {"id": "guard-900", "utilization": {"times_helpful": 9},
+         "displaced_from": "guard-700"},
+    ])
+    for rid in ("guard-1", "guard-2", "guard-700"):
+        us.record_increment("guardrails", rid, "times_helpful", world_dir=world)
+    uf.flush_kind("guardrails", str(world), ["times_helpful"], None, _Args())
+    captured = capsys.readouterr()
+    assert "guard-700" in captured.err
+    counters = us.load_counters("guardrails", world)
+    assert "guard-700" not in counters
+    assert counters["guard-1"]["times_helpful"] == 2
+    assert counters["guard-2"]["times_helpful"] == 2
+
+
 # --- Cross-store id refusal () ----------------------------------
 # Pins the wrapper-side half of the split. The tests above cover what happens
 # to a delta once it is spooled; these cover which deltas are allowed to spool

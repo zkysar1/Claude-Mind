@@ -55,13 +55,14 @@ _FRAMEWORK_HEAD_RE = re.compile(
     r"^(?:[\w./\\-]*[/\\])?(?:run-full-suite(?:\.sh|\.py)?|pytest)$"
 )
 
-# The EXPENSIVE form specifically. _FRAMEWORK_HEAD_RE deliberately lumps a
-# 3-second `pytest test_one.py` together with a 3-5 HOUR full-suite launch.
-# That is RIGHT for the imperative above -- both need the VERDICT-line and
-# never-pipe discipline -- and WRONG for a consultation trigger: asking for two
-# retrieval queries before every targeted pytest is how you train a reader to
-# skip the whole banner. So the consult below is gated on the runner itself,
-# where hours are at stake and the trigger fires rarely.
+# The EXPENSIVE form specifically. _FRAMEWORK_HEAD_RE lumps a 3-second
+# `pytest test_one.py` together with a 3-5 HOUR full-suite launch, and only
+# the launch prints a VERDICT line or runs for hours. So the six-point
+# imperative and the consult below go out on the runner alone, where the
+# trigger fires rarely, and any other pytest gets TARGETED_NOTE. Until
+# 2026-12-19 every pytest got the whole imperative (: three targeted
+# runs in one session, the same 8.1K block three times), which is how a
+# reader learns to skip the banner.
 _FULL_SUITE_HEAD_RE = re.compile(
     r"^(?:[\w./\\-]*[/\\])?run-full-suite(?:\.sh|\.py)?$"
 )
@@ -69,7 +70,7 @@ _PYTHON_HEAD_RE = re.compile(r"^(?:[\w./\\-]*[/\\])?(?:python3?(?:\.exe)?|py)$")
 _GRADLE_HEAD_RE = re.compile(r"^(?:[\w./\\-]*[/\\])?gradlew(?:\.bat)?$")
 
 FRAMEWORK_IMPERATIVE = """\
-run-full-suite / pytest is about to run.
+run-full-suite is about to run.
 
 COST, BEFORE ANYTHING ELSE: the full suite is HOURS, not minutes, and it can
 still end in VERDICT: INVALID. Measured 2026-09-22, 8-core Windows box, 1545
@@ -188,6 +189,17 @@ including bash aggregators and direct `python3 test_*.py` (guard-955): a
 tmp-world write otherwise collides on the PRODUCTION S3 key. And a targeted run
 is never sufficient for a deep-code closure claim."""
 
+# What a pytest that is not the runner gets: one line, the heads of the rule
+# that apply to a run with no VERDICT line.
+TARGETED_NOTE = (
+    "pytest is about to run (.claude/rules/run-full-suite-after-deep-code.md): "
+    "pin STORAGE_BACKEND=local (guard-955), add "
+    '-m "not daemon_integration" beside a live daemon (guard-672), and do not '
+    "pipe it, because the pipe's exit code replaces pytest's. A targeted run "
+    "does not pay a deep-code closure claim: bash core/scripts/run-scoped-suite.sh "
+    "or the full suite does."
+)
+
 FULL_SUITE_CONSULT = """\
 THIS IS THE EXPENSIVE FORM (3-5h). CONSULT THE LIVE STORE BEFORE YOU LAUNCH.
 
@@ -289,7 +301,7 @@ def matched_families(command):
 def build_message(families):
     parts = []
     if "framework" in families:
-        parts.append(FRAMEWORK_IMPERATIVE)
+        parts.append(FRAMEWORK_IMPERATIVE if "full_suite" in families else TARGETED_NOTE)
     if "full_suite" in families:
         parts.append(FULL_SUITE_CONSULT)
     if "gradle" in families:

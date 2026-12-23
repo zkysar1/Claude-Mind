@@ -180,6 +180,66 @@ def test_audit_counts_unique_bash_calls_and_refusals(tmp_path):
     assert r.returncode == 1
 
 
+def _unreadable_lines(r):
+    return [ln for ln in r.stdout.splitlines() if ": UNREADABLE: " in ln]
+
+
+def test_plain_mode_names_missing_paths_counts_and_fails_the_run(tmp_path):
+    """ (the  defect, second instance): two nonexistent paths used to
+    print '0 hit(s) across 2 file(s) scanned' and exit 0, under --exit-on-hits too, so a typo
+    in a sweep's path list read as a clean corpus."""
+    gone = [tmp_path / "gone-a.sh", tmp_path / "gone-b.sh"]
+    for flags in ((), ("--exit-on-hits",)):
+        r = subprocess.run([sys.executable, str(AUDIT), *flags, *gone], capture_output=True, text=True)
+        assert r.returncode == 3, (flags, r.stdout, r.stderr)
+        assert len(_unreadable_lines(r)) == 2
+        for p in gone:
+            assert f"{p}: UNREADABLE: " in r.stdout
+        assert r.stdout.splitlines()[-1] == "[piped-wrapper-audit] 0 hit(s) across 0 file(s) scanned, 2 unreadable"
+
+
+def test_plain_mode_one_unreadable_path_does_not_lend_a_clean_count_to_the_rest(tmp_path):
+    """guard-5348 applied here too: a file that reads clean must not lend its count to a path
+    that was never opened."""
+    ok = tmp_path / "ok.sh"
+    ok.write_text("echo hello\n", encoding="utf-8")
+    r = subprocess.run([sys.executable, str(AUDIT), ok, tmp_path / "gone.sh"], capture_output=True, text=True)
+    assert r.returncode == 3
+    assert r.stdout.splitlines()[-1] == "[piped-wrapper-audit] 0 hit(s) across 1 file(s) scanned, 1 unreadable"
+
+
+def test_transcripts_mode_names_missing_paths_and_returns_three(tmp_path):
+    """: the --transcripts loop used to increment its file count BEFORE open() and
+    drop the OSError, so missing transcripts read as files scanned and the run exited 0."""
+    gone = [tmp_path / "gone-a.jsonl", tmp_path / "gone-b.jsonl"]
+    for flags in ((), ("--exit-on-hits",)):
+        r = subprocess.run([sys.executable, str(AUDIT), "--transcripts", *flags, *gone], capture_output=True, text=True)
+        assert r.returncode == 3, (flags, r.stdout, r.stderr)
+        assert len(_unreadable_lines(r)) == 2
+        for p in gone:
+            assert f"{p}: UNREADABLE: " in r.stdout
+        assert "0 unique Bash call(s) in 0 file(s)" in r.stdout
+        assert "2 unreadable" in r.stdout
+
+
+def test_transcripts_mode_names_a_directory_with_no_transcript_as_a_separate_finding(tmp_path):
+    """: a directory holding no transcript is a valid glob input but the sweep never
+    looked where it was pointed, so it is reported and fails the run like an unreadable path."""
+    empty = tmp_path / "empty-dir"
+    empty.mkdir()
+    ok = tmp_path / "good.jsonl"
+    ok.write_text(json.dumps({"message": {"content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "bash core/scripts/iteration-close.sh --goal g | tail"}}]}}) + "\n", encoding="utf-8")
+    r = subprocess.run([sys.executable, str(AUDIT), "--transcripts", empty], capture_output=True, text=True)
+    assert r.returncode == 3
+    assert f"{empty}: UNREADABLE: no transcript (*.jsonl) inside" in r.stdout
+    assert "1 unreadable" in r.stdout
+    # A mixed run: the readable directory's transcript is still read and judged.
+    r = subprocess.run([sys.executable, str(AUDIT), "--transcripts", ok, empty], capture_output=True, text=True)
+    assert r.returncode == 3
+    assert "1 unique Bash call(s) in 1 file(s), 1 refused" in r.stdout
+    assert "1 unreadable" in r.stdout
+
+
 @pytest.mark.parametrize("text", [None, "", "|", "| |", "'", '"', "$(", "`", "<<", "a | ", "(" * 50, "\x00\x01 | head", "bash x.sh | " + "head " * 10])
 def test_decide_never_raises_and_allows_what_it_cannot_parse(text):
     assert decide(text) is None

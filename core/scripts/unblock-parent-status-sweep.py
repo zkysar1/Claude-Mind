@@ -175,6 +175,12 @@ TERMINAL_STATES = {"completed", "skipped", "expired", "decomposed", "superseded"
 # script requiring importlib gymnastics, and a stale copy here fails visibly
 # (Unblocks resolve at the wrong cadence) rather than silently. If you change
 # it there, change it here.
+#
+# The BASIS is a different story ( Cause B): it is NOT a constant the
+# detector shares — it is measured per goal from its streak-break samples — so
+# _detector_basis_hours below COMPUTES it through the detector's own functions
+# instead of mirroring a literal. A mirrored basis would be the same
+# stale-copy failure mode the multiplier comment warns about, one layer deeper.
 STARVATION_MULTIPLIER = 3.0
 
 #  — close-sequence tolerance for the _provenance_fp_guard.
@@ -491,6 +497,24 @@ def _build_recurrence_index(all_aspirations):
     return idx
 
 
+def _build_recurring_goal_index(all_aspirations):
+    """{goal_id: goal record} for RECURRING goals only.
+
+    Companion to _build_recurrence_index: that one keeps the 2-tuple the old
+    cadence predicate needed; this keeps the WHOLE record because the detector's
+    basis needs the goal's own achievedCount/created_at/lastAchievedAt for its
+    lifetime-average fallback (g-115-14443 Cause B). Membership is the same
+    "is the parent recurring" test.
+    """
+    idx = {}
+    for asp, _src in all_aspirations:
+        for g in (asp.get("goals") or []):
+            gid = g.get("id")
+            if gid and g.get("recurring"):
+                idx[gid] = g
+    return idx
+
+
 def _is_starvation_unblock(g):
     """True when THIS Unblock was filed by recurring-starvation-check.
 
@@ -525,7 +549,7 @@ def _is_starvation_unblock(g):
         "unblock:recurring-starved-")
 
 
-def _recurring_parent_resolved(interval_hours, last_achieved):
+def _recurring_parent_resolved(interval_hours, last_achieved, basis_hours=None):
     """(resolved: bool|None, reason: str) for a RECURRING parent.
 
     STATUS IS THE WRONG PREDICATE FOR A RECURRING PARENT (g-115-5647). A
@@ -548,6 +572,22 @@ def _recurring_parent_resolved(interval_hours, last_achieved):
     detector would no longer file; a looser one would close Unblocks it still
     would.
 
+    THE BASIS IS THE DETECTOR'S, NOT THE DECLARED INTERVAL (g-115-14443
+    Cause B). The detector computes its basis as
+    `max(interval_hours, recent_actual_p50)` — the DECLARED cadence OR the
+    goal's demonstrated cadence, whichever is larger — and files at that
+    basis. A downstream predicate narrower than the gate that creates the
+    population reports clean forever (guard-1802). The pre-fix code used the
+    DECLARED interval alone, so a parent whose demonstrated cadence is SLOWER
+    than its declared one (g-001-10: declared 2.7h, demonstrated p50 ~16.5h)
+    read "still starved" at an age the detector itself would never file
+    (18.2h is under 3 x 16.5h = 49.5h). `basis_hours` carries the detector's
+    own basis; None (no samples, or the caller did not compute one) falls back
+    to the declared interval — the pre-fix behaviour, kept for backward
+    compatibility and as the fail-safe direction. The reason string names the
+    BASIS, not the declared interval, so a reader is not told "2.7h cadence"
+    while the limit used 16.5h.
+
     Returns None (undecidable) rather than a guess when the fields needed are
     missing or unparseable — the caller reports and skips, which is the
     fail-safe direction for a write that closes a goal.
@@ -561,14 +601,120 @@ def _recurring_parent_resolved(interval_hours, last_achieved):
     age_h = _age_hours(last_achieved)
     if age_h is None:
         return None, "recurring parent has no parseable lastAchievedAt"
-    limit = STARVATION_MULTIPLIER * interval
+    # The detector's basis (max of declared interval and demonstrated p50), or
+    # the declared interval when no basis was supplied. Never BELOW the declared
+    # interval: the detector raises the basis, never lowers it (guard-4035).
+    try:
+        basis = float(basis_hours) if basis_hours is not None else interval
+    except (TypeError, ValueError):
+        basis = interval
+    if basis < interval:
+        basis = interval
+    limit = STARVATION_MULTIPLIER * basis
     if age_h <= limit:
         return True, (f"recurring cadence has resumed "
                       f"(last fired {age_h:.1f}h ago, within "
-                      f"{STARVATION_MULTIPLIER}x{interval:.1f}h={limit:.1f}h)")
+                      f"{STARVATION_MULTIPLIER}x{basis:.1f}h={limit:.1f}h)")
     return False, (f"recurring parent still starved "
-                   f"(last fired {age_h:.1f}h ago = {age_h / interval:.2f}x "
-                   f"its {interval:.1f}h cadence)")
+                   f"(last fired {age_h:.1f}h ago = {age_h / basis:.2f}x "
+                   f"its {basis:.1f}h cadence)")
+
+
+_DETECTOR_MOD = None
+_DETECTOR_MOD_FAILED = False
+
+
+def _load_detector():
+    """Importlib-load recurring-starvation-check.py; None when unavailable.
+
+    THE DETECTOR IS THE SSOT FOR ITS OWN BASIS. The detector files these
+    Unblocks at `multiplier * max(interval, recent p50)`; the sweep resolves
+    them at the same rule, so the basis must be COMPUTED the same way, not
+    guessed. Importing the detector's own functions (_recent_actual_p50,
+    _lifetime_average_hours, _load_break_actuals) guarantees the two agree by
+    construction; a re-implementation here would drift the moment either side
+    changes (the same stale-copy failure mode the STARVATION_MULTIPLIER
+    comment names, one layer deeper).
+
+    Returns None when the module cannot be loaded (import error, missing
+    attrs) — the caller then falls back to the declared-interval basis, which
+    is the pre-fix behaviour and the fail-safe direction (resolving at a LOWER
+    basis resolves MORE Unblocks, i.e. closes only what the detector would
+    itself resolve).
+    """
+    global _DETECTOR_MOD, _DETECTOR_MOD_FAILED
+    if _DETECTOR_MOD is not None:
+        return _DETECTOR_MOD
+    if _DETECTOR_MOD_FAILED:
+        return None
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "recurring_starvation_check_mod",
+            SCRIPT_DIR / "recurring-starvation-check.py")
+        if spec is None or spec.loader is None:
+            raise RuntimeError("no spec/loader for recurring-starvation-check.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+    except Exception:  # noqa: BLE001 — degrade to declared-interval basis
+        _DETECTOR_MOD_FAILED = True
+        return None
+    required = ("_recent_actual_p50", "_lifetime_average_hours",
+                "_load_break_actuals")
+    if any(not hasattr(mod, name) for name in required):
+        _DETECTOR_MOD_FAILED = True
+        return None
+    _DETECTOR_MOD = mod
+    return mod
+
+
+def _detector_basis_hours(goal, all_aspirations):
+    """The detector's filing basis for ONE goal: max(interval, p50) or None.
+
+    Mirrors recurring-starvation-check.scan() L649-665: basis = declared
+    interval, raised by the recent-actual p50 (median of the last
+    BASIS_WINDOW actual_elapsed_hours, None below BASIS_MIN_SAMPLES); when
+    there are no break samples the lifetime-average fallback
+    (_lifetime_average_hours) may raise it further. Both raise-only
+    (guard-4035): never BELOW the declared interval.
+
+    Break samples are loaded from every agent's streak-breaks.jsonl
+    (_load_break_actuals), pooled the same way the detector pools WORLD goals.
+    Fail-open throughout: any error returns None and the caller falls back to
+    the declared interval (the pre-fix behaviour), so an unreadable store can
+    never crash the sweep.
+
+    Returns None when no basis can be MEASURED (no samples, no lifetime data,
+    detector unavailable) — the caller then uses the declared interval.
+    """
+    mod = _load_detector()
+    if mod is None:
+        return None
+    try:
+        interval = goal.get("interval_hours")
+        basis_h = float(interval) if isinstance(interval, (int, float)) else 0.0
+    except (TypeError, ValueError):
+        return None
+    if basis_h <= 0:
+        return None
+    try:
+        break_actuals = mod._load_break_actuals()
+    except Exception:  # noqa: BLE001 — unreadable store: declared-interval basis
+        break_actuals = {}
+    try:
+        p50 = mod._recent_actual_p50(goal.get("id", ""), break_actuals)
+    except Exception:  # noqa: BLE001
+        p50 = None
+    if p50 is not None and p50 > basis_h:
+        return float(p50)
+    if p50 is None:
+        try:
+            life_h = mod._lifetime_average_hours(goal)
+        except Exception:  # noqa: BLE001
+            life_h = None
+        if life_h is not None and life_h > basis_h:
+            return float(life_h)
+    return None
 
 
 def _parse_ts(ts):
@@ -1300,6 +1446,11 @@ def main():
     recurrence_idx = _build_recurrence_index(all_aspirations)
     completed_ts_idx = _build_completed_ts_index(all_aspirations)
     narrative_idx = _build_parent_narrative_index(all_aspirations)
+    # {gid: goal record} for recurring parents — the detector's basis needs the
+    # goal's OWN achievedCount/created_at/lastAchievedAt for its lifetime
+    # fallback ( Cause B). recurrence_idx keeps only the 2-tuple the
+    # old cadence predicate needed; this keeps the whole record.
+    recurring_goal_idx = _build_recurring_goal_index(all_aspirations)
 
     # guard-1890: resolve parent ids against the ARCHIVE too. Without this a
     # COMPLETED-then-ARCHIVED parent is indistinguishable from one that never
@@ -1333,6 +1484,10 @@ def main():
             if _is_already_swept(g):
                 # Idempotent: already swept once, leave alone
                 continue
+            # Set True in the recurring-cadence-resumed branch below; gates the
+            # SHARED provenance guard so it does not veto a healed recurring
+            # Unblock on a stale completed_date ( Cause A).
+            recurring_resumed = False
             parent_id = _parse_parent_id(g)
             if parent_id is None:
                 details.append({
@@ -1443,7 +1598,19 @@ def main():
                                    "asks — undecidable here (guard-5708)"),
                     })
                     continue
-                resolved, why = _recurring_parent_resolved(interval_h, last_ach)
+                # THE BASIS IS THE DETECTOR'S, COMPUTED HERE (
+                # Cause B). The detector files at `3 x max(interval, p50)`;
+                # resolving at the declared interval alone is a predicate
+                # NARROWER than the gate that created the population, so a
+                # parent whose demonstrated cadence is slower than its declared
+                # one reads "still starved" at an age the detector itself would
+                # never file. basis_hours=None (no samples / detector
+                # unavailable) falls back to the declared interval — the
+                # pre-fix behaviour, the fail-safe direction.
+                parent_goal = recurring_goal_idx.get(parent_id) or {}
+                basis = _detector_basis_hours(parent_goal, interval_h)
+                resolved, why = _recurring_parent_resolved(
+                    interval_h, last_ach, basis_hours=basis)
                 if resolved is not True:
                     details.append({
                         "goal_id": g.get("id"),
@@ -1456,11 +1623,22 @@ def main():
                         "reason": why,
                     })
                     continue
-                # Cadence resumed → fall through to the provenance guard and
-                # the mark, carrying the freshness reason rather than a status.
-                # `or "absent"` because parent_status is now None for a dangling
-                # parent, and "recurring/None" would read as a real status.
+                # Cadence resumed → fall through to the mark, carrying the
+                # freshness reason rather than a status. `or "absent"` because
+                # parent_status is now None for a dangling parent, and
+                # "recurring/None" would read as a real status.
+                #
+                # recurring_resumed marks the lane so the SHARED provenance
+                # guard below is SKIPPED for it ( Cause A): for a
+                # recurring parent whose cadence just resumed, the cadence test
+                # IS the honest resolution predicate. The provenance guard's
+                # premise ("created at/after the parent's completion cannot be
+                # waiting on it") is about a ONE-SHOT parent's completion stamp —
+                # a recurring parent's "completion" advances lastAchievedAt and
+                # its completed_date is a stale bare-date fallback, so the guard
+                # reads created>=done and wrongly vetoes the healed Unblocks.
                 parent_status = f"recurring/{parent_status or 'absent'} — {why}"
+                recurring_resumed = True
             elif not parent_terminal:
                 if parent_status is None:
                     reason = ("parent not found in active or archived queues "
@@ -1558,18 +1736,28 @@ def main():
                     "reason": diag_reason,
                 })
                 continue
-            fp_reason = _provenance_fp_guard(g, parent_id, completed_ts_idx)
-            if fp_reason:
-                details.append({
-                    "goal_id": g.get("id"),
-                    "aspiration_id": asp.get("id"),
-                    "parent_id": parent_id,
-                    "parent_status": parent_status,
-                    "age_hours": round(age_h, 1),
-                    "action": "skipped",
-                    "reason": fp_reason,
-                })
-                continue
+            # NOT FOR THE RECURRING CADENCE-RESUMED LANE ( Cause A).
+            # The provenance guard's premise is about a ONE-SHOT parent's
+            # completion stamp: "an Unblock created at/after its parent's
+            # completion cannot have been waiting on it". A recurring parent
+            # never truly completes — it cycles, and its completed_date is a
+            # stale bare-date fallback while lastAchievedAt advances — so the
+            # guard reads created>=done and vetoes the healed Unblocks this lane
+            # exists to sweep. The cadence test already proved the parent is
+            # alive, so the guard adds no signal here, only false vetoes.
+            if not recurring_resumed:
+                fp_reason = _provenance_fp_guard(g, parent_id, completed_ts_idx)
+                if fp_reason:
+                    details.append({
+                        "goal_id": g.get("id"),
+                        "aspiration_id": asp.get("id"),
+                        "parent_id": parent_id,
+                        "parent_status": parent_status,
+                        "age_hours": round(age_h, 1),
+                        "action": "skipped",
+                        "reason": fp_reason,
+                    })
+                    continue
             entry = {
                 "goal_id": g.get("id"),
                 "aspiration_id": asp.get("id"),

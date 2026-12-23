@@ -1,4 +1,4 @@
-"""Directories the Bash edit recorder never walks, and the same test for logged rows.
+"""Directories the Bash edit recorder never walks, the files it never logs, and the same test for logged rows.
 
 bash-edit-record.sh walks core/ and .claude/ for files changed since its cursor
 and logs each one to <agent>/session/uncommitted-edits.jsonl, the ledger read to
@@ -9,8 +9,14 @@ core/.pycache).
 
 Skipping needs no git, which the recorder must not run on every Bash call: the
 entries below are the .gitignore directory rules that sit under the two scan
-roots, and test_bash_edit_record.py pins both directions against that file.
-uncommitted-edits-prune.py uses the same test to drop rows already logged.
+roots and the rules that name one file there, and test_bash_edit_record.py pins
+both directions against that file. uncommitted-edits-prune.py uses the same test
+to drop rows already logged.
+
+A rule that ignores a file by its name wherever it lies (*.tmp, *.lock,
+*.stackdump) is not mirrored: 91 of 126,434 rows in the five agent logs of one
+box (2026-12-17), against a pattern test for every changed file and the chance
+of hiding a tracked file of that name.
 """
 import fnmatch
 
@@ -22,6 +28,11 @@ SKIP_DIRS = frozenset({".git", ".python-shim", "__pycache__", "node_modules", ".
 # Anchored directory rules, spelled as .gitignore spells them without the trailing slash.
 SKIP_GLOBS = ("core/logs", "core/.pycache", "core/scripts/tests/_tmp_*", ".claude/worktrees")
 
+# Rules that name one file. _paths.sh writes this memo, and every launcher sources _paths.sh, the
+# recorder's own among them: its start could make the one change its scan then found, and the row
+# named a session as the writer of a file nobody commits.
+SKIP_FILES = frozenset({"core/scripts/.platform-memo.sh"})
+
 
 def skip_dir(rel_dir, name):
     """True when directory `name` inside `rel_dir` (project-root-relative, POSIX) is not walked."""
@@ -29,12 +40,13 @@ def skip_dir(rel_dir, name):
 
 
 def is_skipped_path(rel_file):
-    """True when a logged `file` lies under a directory skip_dir refuses, inside the scan roots.
+    """True when a logged `file` is one of SKIP_FILES or lies under a directory skip_dir refuses, inside the scan roots.
 
     A row outside core/ and .claude/ (a world path, an absolute legacy path) was not written by
     the walk and is never classed as skipped: absence of proof keeps the row.
     """
-    parts = rel_file.replace("\\", "/").split("/")
+    rel = rel_file.replace("\\", "/")
+    parts = rel.split("/")
     if parts[0] not in SCAN_ROOTS:
         return False
-    return any(skip_dir("/".join(parts[:i]), parts[i]) for i in range(1, len(parts) - 1))
+    return rel in SKIP_FILES or any(skip_dir("/".join(parts[:i]), parts[i]) for i in range(1, len(parts) - 1))

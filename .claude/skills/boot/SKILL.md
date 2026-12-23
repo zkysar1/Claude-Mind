@@ -93,46 +93,14 @@ Step 1 is UNCONDITIONAL — the only persona write in the autonomous path; 2-3 a
 Non-blocking check for secrets/credentials availability. Never aborts boot.
 
 ```
-1. IF .env.example does not exist at repo root: SKIP this phase entirely
-
-2. Bash: env-read.sh status → parse JSON
-
-3. IF .env.local does not exist:
-     Output: "ENV: No .env.local found — copy .env.example and fill in values"
-     Create user_action goals for all registered keys (see goal creation below)
-     PROCEED to Step 0
-
-4. IF .env.local exists but has missing keys:
-     Bash: env-read.sh missing → parse JSON array of missing key names
-     Output: "ENV: Missing credentials: {list}"
-     For each missing key: create user_action goal if not already exists
-     PROCEED to Step 0
-
-5. IF all keys present:
-     Output: "ENV: {N} credentials configured"
-```
-
-**Goal creation for missing credentials:**
-When a missing credential is detected, create an `user_action` goal if one doesn't already exist:
-
-```
-# Live store, open goals only (a completed goal = key went missing again), never the bounded compact summary (g-115-6720)
-Bash: aspirations-query.sh --title-contains "{KEY_NAME}" --goal-status pending,in-progress,blocked,candidate
-Bash: the same query with --description-contains "{KEY_NAME}"
-IF neither returns a goal for this key:
-  Add goal to the infrastructure aspiration (or first active aspiration):
-    title: "Add {KEY_NAME} to .env.local"
-    description: "Add {KEY_NAME}={value} to .env.local. See .env.example for details."
-    status: pending
-    participants: [user]
-    skill: null
-    priority: MEDIUM
-    verification:
-      outcomes: ["env-read.sh has {KEY_NAME} returns true"]
-      checks:
-        - type: command_check
-          command: "bash core/scripts/env-read.sh has {KEY_NAME}"
-          condition: "exit code 0"
+Bash: bash core/scripts/env-credential-goals.sh
+# Prints one ENV line (skipped with no .env.example; no .env.local; the missing
+# keys; or N configured) and, per missing key, whether an open goal covers it.
+# Its dedup reads the live store, open goals only, by title and description
+# (g-115-6720). IF any key reads "needs a goal":
+Bash: bash core/scripts/env-credential-goals.sh --apply --asp <the infrastructure aspiration, or first active asp-NNN>
+# It files "Add <KEY> to .env.local" (participants [user], MEDIUM, with an
+# `env-read.sh has <KEY>` command_check). Exit 0 always. PROCEED to Step 0.
 ```
 
 ## Step 0: Run Aspiration Engine Pre-Checks
@@ -151,7 +119,7 @@ Before generating the report:
        IF exit 0: mark goal completed via aspirations-update-goal.sh
        Log: "AUTO-COMPLETED: {goal.id} — {KEY} now available in .env.local"
    ```
-4. Check for recurring goals due (uses interval_hours with remind_days*24 fallback, hours_since comparison)
+4. Bash: `recurring-schedule.sh` → `recurring` (open recurring goals' due times; feeds Steps 7-8)
 5. Check for newly unblocked goals
 6. Read `core/config/evolution-triggers.yaml` and check performance-based triggers for evolution flags
 
@@ -162,31 +130,12 @@ Check for `agents/<agent>/session/handoff.yaml` to detect auto-continuation from
 ```
 IF agents/<agent>/session/handoff.yaml EXISTS (auto-continuation / inline restart from consolidation):
     1. Read handoff.yaml for previous session state
-    1a. CURRENCY GATE (g-115-4671) — the handoff may be a RESURRECTED corpse,
-        not a live one. Sub-step 5 below deletes handoff.yaml with a LOCAL
-        unlink and no backend delete, so under own-cloud the S3 object survives
-        the consume; handoff.yaml is in the continuity pull-set, so Step 2.6's
-        owncloud-pull re-materializes it on the NEXT /start (guard-1493: "a
-        local-only unlink is silently RE-MATERIALIZED by read-through"). On an
-        agent whose sessions end by CRASH rather than /stop, no new handoff is
-        ever written, so S3 pins the last GRACEFUL stop's copy indefinitely
-        while local sessions keep advancing.
-        MEASURED FLEET-WIDE 2026-08-08 (zeta, own-cloud) — embedded
-        handoff timestamp vs that agent's journal last_updated, all five
-        journals at 2026-08-07: alpha ~2d, bravo ~13d, echo ~11d, foxtrot ~13d,
-        zeta ~13d, exists=true for ALL FIVE. Not one agent's quirk.
-        Blast radius is goal SELECTION: a resurrected first_action reaches the
-        loop as a pre-scored top pick and bypasses fresh scoring — which is why
-        this gate sits BEFORE sub-step 2 extracts it.
-        TWO INDEPENDENT ARMS (g-115-5313): staleness is measured BOTH as
-        journal-minus-handoff AND as wall-clock-minus-handoff, and either one
-        breaching the threshold refuses (the JSON names which, in `stale_arms`).
-        The journal arm alone cannot fire on a DORMANT agent — its journal is
-        stale too — which is precisely the crash-heavy population above. Probed:
-        a handoff of 2026-01-01 with a journal of 2026-01-02 read `current` on
-        2026-08-08, seven months old. So more handoffs refuse now than before;
-        that is the fail-SAFE direction, since exit 2 routes boot to the FULL
-        path rather than blocking work.
+    1a. CURRENCY GATE (g-115-4671, g-115-5313) — the handoff may be a RESURRECTED
+        copy (own-cloud read-through re-materializes a locally unlinked one), and a
+        stale first_action would reach the loop as a pre-scored top pick, so this
+        gate sits BEFORE sub-step 2. It refuses when EITHER staleness arm breaches
+        (journal-minus-handoff, wall-clock-minus-handoff; `stale_arms` names which).
+        # WHY: core/config/rationale/boot-handoff-currency-gate.md § Why the gate exists
         Bash: `bash core/scripts/handoff-currency-check.sh --json`
         IF exit code == 2 (STALE):
             Output: "HANDOFF STALE — {reason from JSON}. Ignoring the carried
@@ -198,10 +147,8 @@ IF agents/<agent>/session/handoff.yaml EXISTS (auto-continuation / inline restar
             from it — every one of those carries forward stale context.
         ELSE (0 = current, or the gate skipped/failed open):
             Continue to sub-step 1b.
-        The gate FAILS OPEN on all of its own dependency errors (guard-142) and
-        announces every decline on stdout rather than exiting silently — a gate
-        whose only observable state is green cannot be distinguished from a
-        broken one (guard-1977). Threshold: HANDOFF_CURRENCY_MAX_DAYS, default 3.
+        Fails open on its own dependency errors and announces every decline on
+        stdout. Threshold: HANDOFF_CURRENCY_MAX_DAYS, default 3.
     1b. Read agents/<agent>/self.md (Self must be in working context even during fast auto-resume)
     1b2. Bash: world-cat.sh program.md  # The Program must be in working context even during fast auto-resume
     1c. User Goals Resume:
@@ -229,32 +176,22 @@ IF agents/<agent>/session/handoff.yaml EXISTS (auto-continuation / inline restar
                 Bash: env-read.sh has <KEY>
                 IF exit 0: mark goal completed via aspirations-update-goal.sh
                 Log: "AUTO-COMPLETED: {goal.id} — {KEY} now available in .env.local"
-    2. Extract first_action (if present) — pre-scored goal for immediate execution
-    3. Extract decisions_locked (if present) — carry forward decisions
-       Remove expired entries (current_session - made_session > 3)
-
-       Challenge world_claims (differential expiry):
-       FOR EACH entry WHERE kind == "world_claim":
-           IF evidence_strength == "weak" AND current_session - made_session >= 1:
-               Remove entry. Log: "EXPIRED (weak evidence): {decision}"
-               Clear deferred_until/defer_reason on any goal referencing this decision
-           ELIF evidence_strength == "moderate" AND current_session - made_session >= 2:
-               Remove entry. Log: "EXPIRED (moderate evidence): {decision}"
-               Clear deferred_until/defer_reason on any goal referencing this decision
-       (All entries MUST have kind — missing kind is a schema violation)
+    2. Extract first_action (if present) — pre-scored goal for immediate execution.
+       Bash: `bash core/scripts/first-action-pointer.sh save --goal {first_action.goal_id}`   # disk copy; step 5 deletes the file
+    3. Bash: `bash core/scripts/handoff-resume.sh --seed-debts`   # before step 5 consumes the file
+       Carry its `decisions_locked` forward. The script applied the expiry rules:
+       current_session - made_session > 3, or for a world_claim with weak evidence
+       a delta of 1 and moderate evidence 2 (current_session = session_number + 1).
+       FOR EACH decisions_expired row: Log "EXPIRED ({expired_because}): {decision}";
+       for a world_claim, clear deferred_until/defer_reason on any goal citing it.
+       decisions_missing_kind > 0 is a schema violation (every entry needs kind): say so.
+       Exit 2: the handoff did not parse or the debt seed failed; its error says which.
     4. Extract session_summary (if present) — structured context from prior session
-    4b. Knowledge Debt Resume:
-        IF handoff.knowledge_debts_pending exists and non-empty:
-            Seed knowledge_debt slot:
-            echo '<carried_debts_json>' | wm-set.sh knowledge_debt
-            Promote debts with sessions_deferred >= 2 to priority: HIGH
-            IF exit 0: Report: "DEBTS CARRIED: {N} pending ({H} HIGH)"
-    4c. Critical Path Resume:
-        IF handoff.critical_path exists and critical_path.primary_blocker is not null:
-            Output: "CRITICAL PATH: {primary_blocker.title} [{primary_blocker.goal_id}] — blocks {downstream_count} goals ({blocked_fraction} of active work)"
-            Output: "  Cause: {primary_blocker.cause}"
-            IF top_bottlenecks length > 1:
-                Output: "  Also blocking: {b.title} ({b.downstream_count} downstream)" for each additional bottleneck
+    4b. Knowledge Debt Resume: the step-3 call seeded the knowledge_debt slot
+        (debts with sessions_deferred >= 2 promoted to HIGH; debts_seeded true).
+        IF debts_carried > 0: Report: "DEBTS CARRIED: {debts_carried} pending ({debts_high} HIGH)"
+    4c. Critical Path Resume: Output each line of the step-3 call's critical_path_lines
+        (empty when the handoff names no primary blocker).
     4d. Pending-Deploys Carry-Over (SG-c, g-115-2688-c / g-115-2719):
         IF handoff.pending_deploys exists and is a non-empty list:
             Output: "PENDING DEPLOYS: {count} unverified deploy(s) carried over from last session — {repo}@{sha[:7]} (goal {goal_id}) for each entry"
@@ -313,74 +250,24 @@ If no active hypotheses exist, this is a no-op.
 
 ## Step 1.7: Team State (Situational Awareness)
 
-Read the shared team state for instant cross-agent context:
+Read the shared team state and this agent's pending inbound handoffs in one call:
 
 ```
-Bash: team-state-read.sh --json
-IF team-state.yaml exists (non-empty output):
-    Parse strategic_focus, recent_completions, active_blockers, agent_status
-
-    Output:
-    "### Team State
-    **Strategic Focus**: {strategic_focus.primary} ({strategic_focus.set_by})
-    **Recent**: {last 3 from recent_completions — goal_id: title (completed_by)}
-    **Blockers**: {active_blockers count} active"
-
-    # Acknowledge strategic focus if not already acknowledged by this agent
-    IF AGENT_NAME not in strategic_focus.acknowledged_by:
-        Bash: team-state-update.sh --field strategic_focus.acknowledged_by \
-          --operation append --value '"<AGENT_NAME>"'
-ELSE:
-    Output: "Team state: not initialized"
-    # Initialize on first boot
-    Bash: team-state-init.sh
+Bash: boot-team-state.sh
 ```
 
-### Pending handoffs for this agent (Item 3)
+It prints the Team State block (strategic focus, last 3 completions, active
+blocker count), appends this agent to `strategic_focus.acknowledged_by` when
+missing, runs `team-state-init.sh` on a first boot, and renders
+`status.sh --field handoffs_inbound` (goals routed via `handoff_to: <AGENT_NAME>`
+still pending or in progress: count, oldest age, top ids) so the agent picks them
+up before baseline scoring.
 
-After team state, scan `world/aspirations.jsonl` for goals routed to this agent
-via `handoff_to: <AGENT_NAME>` that are still pending or in-progress. Surface
-the count + oldest age so the agent picks them up before baseline scoring
-kicks in.
-
-The `${PIPESTATUS[0]}` line is load-bearing, not ceremony (g-318-80). When
-`status.sh` fails it writes to stderr and exits non-zero, leaving stdout EMPTY.
-This block previously read `json.loads(sys.stdin.read() or '{}')`, so a failed
-call became `{}`, `count` was absent, and the block exited 0 having printed
-nothing — indistinguishable from a healthy boot with no inbound handoffs. Every
-routed handoff would be silently invisible at exactly the moment boot exists to
-surface them. Reading the producer's status is the only thing that separates the
-two cases; the stdout bytes are identical. Enforced ad-hoc by
-`core/scripts/silent-zero-gate.sh`, which refuses that idiom at PreToolUse[Bash].
-
-```
-Bash: bash core/scripts/status.sh --field handoffs_inbound | python3 -c "
-import sys, json
-raw = sys.stdin.read()
-if not raw.strip():
-    # Empty stdout means the producer failed (see PIPESTATUS check below) OR
-    # emitted nothing. Either way there is no count to report and no basis for
-    # claiming zero, so say nothing and let the status line speak.
-    sys.exit(0)
-h = json.loads(raw)
-if not h.get('count'): sys.exit(0)
-oldest = h.get('oldest_age_hours') or 0
-ids = ', '.join(h.get('ids') or [])
-more = f' (+{h[\"count\"]-5} more)' if h['count'] > 5 else ''
-print(f'▸ {h[\"count\"]} pending handoff(s) for you: {ids}{more} (oldest: {oldest:.0f}h)')
-for p in h.get('top') or []:
-    print(f'    {p[\"id\"]}: {p[\"title\"]}')
-"
-[ "${PIPESTATUS[0]}" -eq 0 ] || echo "▸ WARN: status.sh --field handoffs_inbound failed (rc=${PIPESTATUS[0]}) — inbound-handoff count is UNKNOWN this boot, not zero."
-```
-
-If that WARN fires, do NOT record or narrate "no pending handoffs". The count is
-unmeasured, which is a different claim from zero and must be reported as such.
-
-Single scan of `aspirations.jsonl` lives in `core/scripts/status.py`
-`collect_handoffs_inbound()`. Do NOT re-implement the scan here — if the
-summary shape needs changing, change `collect_handoffs_inbound()` so
-`status.sh` and boot stay consistent.
+If it prints `▸ WARN: status.sh --field handoffs_inbound failed`, do NOT record or
+narrate "no pending handoffs": the count is unmeasured, which is a different claim
+from zero (g-318-80: a failed status.sh leaves stdout empty, which a naive parse
+reads as zero). The single scan of `aspirations.jsonl` stays in `status.py`
+`collect_handoffs_inbound()`; change it there so `status.sh` and boot stay consistent.
 
 ## Step 2: Gather All State
 
@@ -394,21 +281,18 @@ Bash: aspirations-read.sh --active           → aspirations and goals
 Bash: aspirations-read.sh --meta             → readiness gates, session_count, last_updated
 agents/<agent>/prep-tasks.yaml                        → pending tasks
 world/sources.yaml                           → information source tracking
-Bash: pipeline-read.sh --counts              → pipeline stage counts
-Bash: pipeline-read.sh --accuracy            → accuracy stats
+Bash: pipeline-dashboard.sh                  → stage table, active rows, accuracy (Steps 4-6, 8)
 Bash: pipeline-read.sh --meta                → pipeline metadata
-Bash: pipeline-read.sh --stage active        → active hypotheses
-Bash: pipeline-read.sh --stage discovered    → unscored hypotheses waiting
 meta/meta-knowledge/_index.yaml             → meta-memory (strengths, weaknesses)
 world/knowledge/patterns/violations.md       → recent violations (if exists)
 agents/<agent>/experiential-index.yaml               → experiential memory cross-references
 Bash: journal-read.sh --meta                → session-level totals for episodic retrieval
 Bash: journal-read.sh --latest              → context from last session
-Bash: world-cat.sh knowledge/tree/_tree.yaml → identify all depth-1 nodes
+Bash: tree-read.sh --children root          → all depth-1 nodes with file
 For each depth-1 node: read its .md file    → capability level summaries
 Bash: curriculum-status.sh                  → curriculum stage, unlocks, gates
 Bash: meta-read.sh meta.yaml                    → meta-strategy state (imp@k, evaluations)
-Bash: meta-read.sh improvement-velocity.yaml    → last 5 entries for trend
+Bash: velocity-window.sh --last 5              → last 5 entries for trend
 Bash: meta-experiment.sh list --active          → active A/B experiments
 Bash: bash core/scripts/learning-ratio.sh       → one-line framework-vs-domain learning ratio
 ```
@@ -447,51 +331,23 @@ and pattern signatures. See `/prime` SKILL.md for full details.
 ## Step 3: Hypothesis Readiness Dashboard
 
 ```
-## Hypothesis Readiness
-
-Gates are domain-specific and evolve as the agent learns. Core gates:
-
-| Gate | Status | Notes |
-|------|--------|-------|
-| Domain Knowledge | YES/NO | Relevant articles documented |
-| First Research Completed | YES/NO | Topics/hypotheses discovered: N |
-| Evaluation Tested | YES/NO | Hypotheses evaluated: N |
-| Resolution Checking | YES/NO | Hypotheses resolved: N |
-| Accuracy Baseline | YES/NO | Need 10+ resolved (have N) |
-| Pattern Extraction | YES/NO | Patterns documented: N |
-
-Overall: {N}/6 gates passed — {BOOTSTRAPPING | OPERATIONAL | LEARNING | MATURE}
-
-Stages:
-  BOOTSTRAPPING: 0-2 gates (still setting up)
-  OPERATIONAL: 3-4 gates (can make hypotheses)
-  LEARNING: 5-6 gates (feedback loop active)
-  MATURE: 6 gates (full continual learning cycle running)
+Bash: bash core/scripts/boot-report.sh readiness
 ```
+Show the section as printed: six core gates, YES/NO with counts, and the stage
+(0-2 BOOTSTRAPPING, 3-4 OPERATIONAL, 5 LEARNING, 6 MATURE). Gates are
+domain-specific and evolve: add rows for your own below the six. Exit 2: a
+store was unreadable; show its message, not a count.
 
 ## Step 4: Pipeline Summary
 
+Render from pipeline-dashboard.sh; do not recount records.
 ```
-### Pipeline Summary
-
-| Stage | Count | Oldest | Action Needed |
-|-------|-------|--------|---------------|
-| Discovered | N | YYYY-MM-DD | Evaluate top candidates |
-| Evaluating | N | YYYY-MM-DD | Complete evaluations |
-| Active | N | YYYY-MM-DD | Monitor for resolution |
-| Resolved | N | YYYY-MM-DD | Extract lessons |
-| Archived | N | — | — |
-
-### Active Hypotheses
-| Hypothesis | Position | Confidence | Type | Current Status | Resolves | Trend |
-|------------|----------|-----------|------|----------------|----------|-------|
-| ... | YES | 72% | high-conviction | Tracking (+0.05) | 2026-04-15 | Favorable |
-
-### Resolving Within 48 Hours
-| Hypothesis | Position | Confidence | Current Status |
-|------------|----------|-----------|----------------|
-| ... | YES | 80% | On track |
+Bash: pipeline-summary.sh
 ```
+Display its three tables as printed: count, oldest formed date and next step
+per stage; the active and measurement-pending hypotheses, soonest deadline
+first; and those resolving within 48 hours, overdue first. Add a status or
+trend note to a row only where you know one beyond the record.
 
 ## Step 5: Accuracy & Meta-Memory
 
@@ -537,17 +393,13 @@ Monitor knowledge freshness, contradiction, and declining reliability:
 ```
 ### Context Health
 
-Bash: world-cat.sh knowledge/patterns/_index.yaml
-Bash: world-cat.sh knowledge/tree/_tree.yaml
-Bash: world-cat.sh sources.yaml
+Bash: context-health.sh   # one JSON line: every check below, with fields_seen
 
-1. STALE KNOWLEDGE CHECK:
-   For each node article at any depth with last_updated > 14 days:
-     If article was cited in a corrected hypothesis (check agents/<agent>/experiential-index.yaml):
-       FLAG: "STALE + CORRECTED: {article} — last updated {date}, cited in {corrected_hypothesis}"
-   For each pattern signature with outcome_stats:
-     If confirmed_rate < 50% in last 10 uses:
-       FLAG: "DECLINING PATTERN: {sig-NNN} — {confirmed}/{total} recent ({rate}%)"
+1. STALE KNOWLEDGE: `stale_knowledge.stale_and_corrected` (node not updated in
+   14+ days AND read by a CORRECTED hypothesis):
+     FLAG: "STALE + CORRECTED: {node} — last updated {date}, cited in {hypotheses}"
+   `declining_patterns` (active signature, 5+ uses, under 50%):
+     FLAG: "DECLINING PATTERN: {id} — {confirmed}/{total} ({pct}%)"
 
 1b. KNOWLEDGE DEBT CHECK:
    knowledge_debt = Bash: wm-read.sh knowledge_debt --json
@@ -556,20 +408,16 @@ Bash: world-cat.sh sources.yaml
        FLAG: "KNOWLEDGE DEBT (HIGH): {node_key} — {reason} (deferred {N} sessions)"
      Report count summary in health dashboard
 
-2. CONTRADICTION CHECK:
-   For each article with interference_with entries:
-     FLAG: "CONTRADICTION: {article1} ↔ {article2} — requires resolution"
+2. CONTRADICTION: `contradictions` (nodes with interference_with):
+     FLAG: "CONTRADICTION: {node} ↔ {with} — requires resolution"
 
-3. SOURCE RELIABILITY CHECK:
-   For each source in world/sources.yaml:
-     If reliability < 50% AND times_used > 5:
-       FLAG: "UNRELIABLE SOURCE: {source} — {reliability}% over {times_used} uses"
+3. SOURCE RELIABILITY: `unreliable_sources` (under 50% over 5+ uses):
+     FLAG: "UNRELIABLE SOURCE: {source} — {pct}% over {uses} uses"
 
-4. CONTEXT GAP TRENDS (from agents/<agent>/experiential-index.yaml):
-   Read by_context_quality section
-   If context_gap_identified count > 0:
-     Report: "{N} hypotheses had context gaps — common gaps: {list}"
-   Report: "Context manifest coverage: {full_context}/{total} hypotheses ({pct}%)"
+4. CONTEXT QUALITY: `context_quality` (experiential-index by_context_quality):
+   Report: "Context helpful in {helpful}/{total} hypotheses ({helpful_pct}%), misleading in {misleading}"
+
+A zero with zero `fields_seen` means no record carries the field: say so, not ALL CLEAR.
 
 Output format:
 | Check | Status | Details |
@@ -577,32 +425,28 @@ Output format:
 | Stale knowledge | {N flags} | {brief list} |
 | Contradictions | {N flags} | {brief list} |
 | Source reliability | {N flags} | {brief list} |
-| Context gaps | {N gaps} | {common patterns} |
+| Context quality | {misleading} misleading | {helpful_pct}% helpful |
 
 If all clear: "Context health: ALL CLEAR — no staleness, contradictions, or reliability issues detected."
 
 ### Temporal Validity Alerts
-Read articles at all tree depths in `world/knowledge/tree/`. For each article with `temporal_validity` front matter:
-1. Calculate days since `last_confirmed`: today - last_confirmed
-2. If days > `staleness_days`: flag as STALE
-3. Report stale articles in the status dashboard:
-   "STALE KNOWLEDGE: [article] last confirmed [N] days ago (threshold: [staleness_days] days)"
-4. Stale articles should be prioritized for re-research or confirmation
+From `temporal_validity.stale` (front-matter last_confirmed older than its
+staleness_days, default 7). Report each:
+"STALE KNOWLEDGE: [node] last confirmed [days] days ago (threshold: [staleness_days] days)"
+Prioritize them for re-research or confirmation.
 ```
 
 ## Step 5C: Cross-Session Reflection
 
-Bash: `journal-read.sh --recent 5` to get last 5 session entries. Look for:
-1. **Repeated topics**: Same category touched 3+ sessions without accuracy improvement → stale strategy alert
-2. **Repeated patterns**: Same pattern signature triggered 3+ sessions → well-exercised, check if `validation_status` should update
-3. **Coverage gaps**: Categories NOT touched in last 5 sessions → potential blind spot alert
-4. **Encoding overflow persistence**: Read `agents/<agent>/session/overflow-queue.yaml`. Items with `deferred_count >= 3` → promote to consolidation priority or discard
+Bash: `cross-session-scan.sh` (last 5 sessions' goals joined to categories and accuracy; exit 2: report the section unavailable). Judge:
+1. **Repeated topics** (`repeated`, `improved` false or null): stale strategy alert?
+2. **Coverage gaps** (`untouched`, the 15 with most open goals; `unmapped_goal_ids` got no category): blind spot alert?
 
-Report findings in the boot dashboard under "Cross-Session Insights" section.
+No per-session signature triggers are stored; `encoding-select.sh` applies the overflow `deferred_count` rule. Report under "Cross-Session Insights".
 
 ## Step 6: Accuracy Summary
 
-Display hypothesis accuracy from resolved hypotheses:
+From pipeline-dashboard.sh `accuracy` (this_week, this_month, overall, by_category):
 
 ```
 ### Accuracy Summary
@@ -642,9 +486,9 @@ Recent capability changes: {list any level transitions since last boot}
 Next capability unlock: {which topic is closest to next threshold}
 ```
 
-Read agents/<agent>/developmental-stage.yaml for stage context:
+Bash: competence-assess.sh --read
 Read agents/<agent>/profile.yaml for focus:
-Report: "Stage: {current_stage} | Highest capability: {highest_capability} | Exploration budget: {epsilon}%"
+Report: "Stage: {stage} | Highest capability: {highest_capability} | Exploration budget: {exploration_epsilon}%"
 If focus is set: append "| Focus: \"{focus text}\""
 
 ### Step 6b.5: Curriculum Stage
@@ -673,52 +517,20 @@ IF curriculum-status.sh shows configured: false:
 
 ### Step 6c: Domain Health Summary
 
-Compute headline health metric per L1 domain from existing tree data.
+One call prints the section, a health figure per L1 domain:
 
 ```
-# Read domain_health config
-weights from core/config/tree.yaml → domain_health section
-capability_weight = 0.50, coverage_weight = 0.25, confidence_weight = 0.25
-min_data = 2  # minimum leaves with data to compute
-
-# Must match capability_level values from developmental-stage.yaml
-competence_mapping = {
-  EXPLORE: 0.25, CALIBRATE: 0.50, EXPLOIT: 0.75, MASTER: 1.00
-}
-
-For each L1 node key in _tree.yaml (direct children of root):
-  leaves = bash core/scripts/tree-read.sh --leaves-under {L1_key}
-
-  total_leaves = count(leaves)
-  populated = [l for l in leaves if l.article_count > 0]
-
-  IF len(populated) < min_data:
-    row = "| {L1_key} | — | No data | {len(populated)}/{total_leaves} | — |"
-    continue
-
-  coverage = len(populated) / total_leaves
-  confidence = mean(l.confidence for l in populated if l.confidence exists)
-  capability_scores = [competence_mapping[l.capability_level] for l in populated if l.capability_level exists]
-  capability = mean(capability_scores) if capability_scores else 0
-
-  health = (capability_weight * capability) + (coverage_weight * coverage) + (confidence_weight * confidence)
-  health_pct = round(health * 100)
-
-  # Find dominant capability level (most common among populated leaves)
-  dominant_capability = mode(l.capability_level for l in populated)
-
-  row = "| {L1_key} | {health_pct}% | {dominant_capability} | {len(populated)}/{total_leaves} | {confidence:.2f} |"
+Bash: bash core/scripts/domain-health.sh
 ```
 
-Output table:
-```
-### Domain Health
-| Domain | Health | Capability | Coverage | Confidence |
-|--------|--------|-----------|----------|------------|
-{rows}
-```
-
-If no L1 nodes have sufficient data, output: "Domain health: insufficient data across all domains."
+It reads the weights, `min_data_threshold` and `competence_mapping` from
+`core/config/tree.yaml` `domain_health`, takes the leaves under each depth-1 node,
+and scores populated leaves (article_count above 0): health = capability weight x
+mean level score + coverage weight x populated/all + confidence weight x mean
+confidence. A domain under the threshold reads "No data"; a read that failed reads
+"unreadable" and is named under Errors. Show the section as printed (`--json` gives
+the same numbers as one object). With no domain scored it prints
+"Domain health: insufficient data across all domains."
 
 ## Step 7: Aspiration Progress
 
@@ -732,7 +544,7 @@ If no L1 nodes have sufficient data, output: "Domain health: insufficient data a
 ### Recurring Goals
 | Goal | Interval | Last Done | Next Due | Status |
 |------|----------|----------|----------|--------|
-| (populated from recurring goals in active aspirations — show interval_hours, lastAchievedAt, computed next due) |
+| (one row per `recurring.rows` entry: interval_hours, lastAchievedAt, next_due, state) |
 
 ### Goals Ready to Execute (unblocked)
 1. g-001-01: Identify learning domain (priority score: 5.0)
@@ -746,7 +558,7 @@ If no L1 nodes have sufficient data, output: "Domain health: insufficient data a
 - Hypotheses resolving within 48 hours: {list}
 - Stale discovered records (> 7 days unactioned): {list}
 - Goals blocked for > 3 days: {list}
-- Recurring goals overdue: {list}
+- Recurring goals overdue: {recurring.rows with state "due"}
 - Knowledge articles going stale (> 30 days): {list}
 - Research queue items pending > 14 days: {list}
 - Accuracy dropping (last 5 below last 10): {flag}
@@ -795,29 +607,23 @@ The aspirations loop will pick up fresh resolved data (reflected: false) and sel
 
 ## Step 11: Journal Entry
 
-Append boot report to journal .md file (NOT _index.yaml — that is owned by /aspirations State Update Step 7):
+Append the boot block to today's journal .md (journal.jsonl is State Update Step 7's):
 
-```markdown
-## Boot — HH:MM
-
-Pipeline: {N} discovered, {N} active, {N} resolved
-Accuracy: {X}% overall ({N} hypotheses)
-Readiness: {N}/6 gates ({stage})
-Focus: {today's recommended focus area}
-Alerts: {count} ({brief list})
-Stage: {developmental stage} (exploration budget {N}%)
-Curriculum: {stage_name} ({gates_passed}/{gates_total} gates)
 ```
-
-Note: /aspirations State Update Step 7 is the authoritative owner of agents/<agent>/journal.jsonl.
-Boot creates the session's journal .md entry; the aspirations loop creates/updates the journal.jsonl session record on first goal completion via `journal-add.sh` and `journal-merge.sh`.
+Bash: bash core/scripts/boot-report.sh journal --stdin <<'EOF'
+<today's focus, one line>
+<count> (<brief alert list>)
+EOF
+```
+It reads the other fields from the stores ("unavailable" where one cannot be read),
+writes "## Boot — HH:MM" and reads it back. Exit 2: nothing written. Exit 3: it did not land.
 
 ## Step 12: Evolution Check
 
-Check `core/config/evolution-triggers.yaml` performance-based triggers (accuracy drop, consecutive losses, pattern divergence, capability unlock, stale strategy).
+Bash: bash core/scripts/evolution-trigger-check.sh   # accuracy_drop and consecutive_losses per category, from the pipeline
 Read aspiration state: Bash: `aspirations-read.sh --active`
 Read evolution history: Bash: meta-cat.sh evolution-log.jsonl
-1. Review accuracy trends
+1. Review the fired triggers and accuracy trends
 2. Review meta-memory changes since last evolution
 3. Propose aspiration changes
 4. Output evolution recommendations in the report
@@ -830,7 +636,7 @@ Read evolution history: Bash: meta-cat.sh evolution-log.jsonl
 - **Called by**: `/start` (user command), `/aspirations` session-end consolidation (inline restart)
 - **Calls**: `/prime` (context priming — Step 2.7 full, Step 8.5 continuation), `/review-hypotheses --resolve` (catch-up on resolutions, NO learning), `/aspirations` completion checks (Phase 0), `/aspirations loop` (handoff to perpetual heartbeat)
 - **Does NOT call**: `/reflect` (learning happens downstream via `/aspirations` goals calling `/review-hypotheses --learn`)
-- **Auto-session**: When `agents/<agent>/session/handoff.yaml` exists, runs in continuation mode (abbreviated report, fast handoff). See `/aspirations` Auto-Session Continuation Protocol for details.
+- **Auto-session**: When `agents/<agent>/session/handoff.yaml` exists, runs in continuation mode (abbreviated report, fast handoff).
 
 ## Return Protocol
 

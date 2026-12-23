@@ -39,8 +39,12 @@ done
 # A line whose name is not a shell identifier runs as a command: under set -e it
 # aborts this script (rc=127), and its stderr prints NAME=VALUE. Load every valid
 # line and print nothing ().
+# A preset STORAGE_BACKEND wins over the file, as get_backend()'s setdefault
+# does, so a STORAGE_BACKEND=local run stays local (guard-4096, ).
 if [ -f "$PROJECT_ROOT/.env.local" ]; then
+    _had_pin="${STORAGE_BACKEND+set}"; _pin="${STORAGE_BACKEND-}"
     set -a; . "$PROJECT_ROOT/.env.local" 2>/dev/null || true; set +a
+    if [ -n "$_had_pin" ]; then export STORAGE_BACKEND="$_pin"; fi
 fi
 BACKEND="${STORAGE_BACKEND:-local}"
 

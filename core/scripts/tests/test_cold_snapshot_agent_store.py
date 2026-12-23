@@ -402,6 +402,10 @@ def test_a_degraded_snapshot_still_lands_but_does_not_read_ok(fleet, monkeypatch
     rc, result, err, puts = _run_main(monkeypatch, capsys)
     assert rc == 1 and result["verdict"] == "degraded-agent-stores"
     assert result["verified"] is True and "receipt.json" in puts
+    # landed whole with a warning: degraded.json, never verified.json, so the prune
+    # keeps it only as the copy of a month that has no clean one
+    assert "verified.json" not in puts
+    assert json.loads(puts["degraded.json"])["verdict"] == "degraded-agent-stores"
     assert result["agent_store_errors"] == {"agents/alpha": "RuntimeError: denied"}
     assert "[cold-snapshot] DEGRADED" in err
 
@@ -557,3 +561,5 @@ def test_an_unlistable_directory_lands_the_archive_and_reads_degraded(fleet, mon
     assert rc == 1 and result["verdict"] == "degraded-unlisted-dirs"
     assert result["verified"] is True and result["unlisted_dirs"] == ["zz/dd"]
     assert "receipt.json" in puts
+    assert "verified.json" not in puts
+    assert json.loads(puts["degraded.json"])["verdict"] == "degraded-unlisted-dirs"

@@ -104,6 +104,28 @@ MAX_BLOB_BYTES = 64 * 1024 * 1024
 # these keys is DRIFT. Any other key changing is CONTENT.
 COUNTER_KEYS = frozenset({"retrieval_stats"})
 
+# Top-level keys an ordinary write nulls or pops ON PURPOSE without moving any other
+# value, so a tip that clears only these is the record's lifecycle, not an old copy
+# (stale_copy below). Two writers produce that shape, and this set mirrors both:
+#   * the claim triple, which the merge layer pops from a closed goal without a
+#     recency stamp (coordination_merge._merge_goal, terminal-status clear);
+#   * the closed-goal defer and blocker fields aspirations._normalize_terminal_goal
+#     nulls at EVERY store write, whichever goal the write was for.
+# Before this set, either write held the drain NOT CLEARED. A dropped key outside the
+# set (a field main added that the Body's snapshot predates) is still a stale copy.
+# Both writers clear only a CLOSED goal, so the exemption holds only when the record's
+# status is in CLOSED_GOAL_STATUSES: on an open goal the claim is live work and a
+# defer or blocker is a hold someone set, and a tip that only clears them is an old
+# copy (stale_copy). test_the_exempt_keys_cover_what_the_normalizer_and_release_clear
+# pins both mirrors.
+LIFECYCLE_CLEAR_KEYS = frozenset({
+    "claimed_by", "claimed_at", "claimed_by_sid",
+    "defer_reason", "defer_reason_set_at", "deferred_until",
+    "blocker_ref", "blocked_since",
+})
+# Mirror of aspirations.TERMINAL_GOAL_STATUSES, the statuses both writers clear on.
+CLOSED_GOAL_STATUSES = frozenset({"completed", "skipped", "expired", "decomposed", "superseded"})
+
 SAMPLE_N = 5
 
 # The one ledger whose lines share a check id: `x` ties the several lines of one check body
@@ -233,7 +255,11 @@ def _stale_copy_dropped_keys(tip_record, base_record):
     or None if the tip is not a stale copy. A stale copy is a tip record that, against
     the base record, only removes top-level keys or sets them to null, and changes no
     other value. All shared keys must have equal values. This is the shape a Body's
-    stale snapshot takes when it predates a field main added (rb-12157 class)."""
+    stale snapshot takes when it predates a field main added (rb-12157 class).
+    On a closed goal (status in CLOSED_GOAL_STATUSES), keys in LIFECYCLE_CLEAR_KEYS
+    are not counted as dropped: clearing them there is an ordinary write, so a tip
+    that clears only those is delivered. On any other record they count like any
+    key, so an old copy cannot wipe a live claim or a hold."""
     try:
         tip_obj = json.loads(tip_record[0])
         base_obj = json.loads(base_record[0])
@@ -258,6 +284,12 @@ def _stale_copy_dropped_keys(tip_record, base_record):
             continue
         if tip_obj[k] != base_obj[k]:
             return None
+    # On a closed goal, a clear confined to LIFECYCLE_CLEAR_KEYS is a release or a
+    # normalizer pass, not an old copy. Beside a real drop it is left out of the
+    # sample, which names the key that matters. The status is read from the tip,
+    # whose shared keys equal the base's here; a tip that drops status is not closed.
+    if tip_obj.get("status") in CLOSED_GOAL_STATUSES:
+        dropped = [k for k in dropped if k not in LIFECYCLE_CLEAR_KEYS]
     return sorted(dropped) if dropped else None
 
 
@@ -351,6 +383,8 @@ def audit(pre, tip, merged, base=UNKNOWN, path=""):
             delivered += 1
             continue
         fields = _fields(rp, rm)
+        if cls == "stale_copy":
+            fields = dropped  # name the dropped keys, never the lifecycle clears beside them
         if fields is not None and set(fields) <= COUNTER_KEYS:
             drift += 1
             continue

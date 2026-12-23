@@ -10,8 +10,9 @@ learns the same thing. The registry now carries the scope as `path_needles` and 
     paths (Windows and mixed separators, case, suffixes, newlines, non-ASCII) and seeded random compositions, and declines to judge
     what it cannot read (not JSON, no file_path, a path that is not a string, one over PATH_LIMIT, a lone surrogate), which leaves
     the child in.
-  * THE REGISTRY. Only the three PreToolUse `tree-write-fence.sh check` entries and the Read, Grep and Glob rewrite (`read-path-resolve-hook.sh`, g-115-8127, g-378-17410)
-    declare path needles, and the port reads them. The rewrite's needle is a necessary condition of the hook, proved over its own corpus.
+  * THE REGISTRY. Only the three PreToolUse `tree-write-fence.sh check` entries, the Read, Grep and Glob rewrite (`read-path-resolve-hook.sh`, g-115-8127,
+    g-378-17410) and the three PostToolUse `write-time-lint.sh` entries (g-306-795) declare path needles, and the port reads them. The rewrite's
+    needle and the lint's are each a necessary condition of the hook, proved over its own corpus.
   * THE DISPATCHER. A child whose path needles the path lacks is not started, under both harness semantics; the sequential chain
     judges each child on the path the earlier rewrites left; a hook that declares raw needles too is left out when either says so.
   * EQUIVALENCE. Through the real wrapper, the dispatcher answers the same with the path needles as without them and leaves the
@@ -47,6 +48,9 @@ REGISTRY = json.loads((ROOT / "core" / "config" / "hook-registry.json").read_tex
 FENCE_CHECK = "bash $CLAUDE_PROJECT_DIR/core/scripts/tree-write-fence.sh check"
 FENCE_TOOLS = ("Write", "Edit", "MultiEdit")
 READ_RESOLVE = "bash $CLAUDE_PROJECT_DIR/core/scripts/read-path-resolve-hook.sh"
+LINT = "bash $CLAUDE_PROJECT_DIR/core/scripts/write-time-lint.sh"
+WORLD_WRITE = "bash $CLAUDE_PROJECT_DIR/core/scripts/bare-bash-world-write-gate.sh"
+WORLD_WRITE_NEEDLES = ["scripts/.*\\.py$"]
 
 
 def _entries(event="PreToolUse"):
@@ -82,6 +86,15 @@ CURATED_PATHS = [
     "/a/knowledge\\tree/x.md", "/a/knowledge/tree/caf\u00e9.md", "/a/caf\u00e9/knowledge/tree/x.md", "/a/knowledge/tree/x.md\n",
     "/a/knowledge/tree/\nx.md", "/a/knowledge/tree\n.md", "/a/knowledge/tree/x.md ", " /a/knowledge/tree/x.md", "/core/scripts/hook_registry.py",
     "/etc/passwd", "relative/readme.md", "x.md", "md", ".md", "knowledge/tree", "knowledge/tree/", "knowledge/tre.md",
+    #  defect forms: a Windows host opens the SAME node under spellings a literal glob misses.
+    # Each must be IN scope and collapse to ONE key (outcomes 1+2): upper case, a name ending in a dot,
+    # an NTFS ::$DATA stream suffix, a \\?\ extended-length prefix.
+    "/srv/mind/world/knowledge/tree/system/demo-node.MD",
+    "/srv/mind/world/knowledge/tree/system./demo-node.md",
+    "/srv/mind/world/knowledge/tree/system/demo-node.md.",
+    "/srv/mind/world/knowledge/tree/system/demo-node.md::$DATA",
+    "/srv/mind/world/knowledge/tree/system/demo-node.md:stream",
+    "\\\\?\\srv\\mind\\world\\knowledge\\tree\\system\\demo-node.md",
 ]
 SEGMENTS = ["", "/", "\\", "a", "world", "C:", "..", "caf\u00e9", " ", "knowledge", "tree", "knowledge/tree", "knowledge\\tree", "Knowledge/Tree",
             "knowledge/trees", "x", "x.md", ".md", ".MD", "md", ".md.bak", "\n", "node"]
@@ -180,18 +193,100 @@ def test_a_hook_that_declares_both_kinds_is_left_out_when_either_says_so():
     assert hr.can_fire({"needles": ["a{2}"], "path_needles": NEEDLES}, _file_payload(outside)) is False
 
 
-# --------------------------------------------------------------------------- the registry
+def test_the_defect_spellings_collapse_to_one_key_and_fence_under_all_three_layers():
+    """ outcome 1+2 sabotage. A Windows host opens the SAME tree node under spellings the file
+    system folds — upper case, a name ending in a dot, an NTFS ::$DATA stream suffix, a \\?\\ extended-length
+    prefix. Before this goal all of them slipped past the fence and the dispatcher: the bash hint and the
+    registry port judged the path by its words as written, so a folded spelling missed the `knowledge/tree`
+    marker and the fence silently skipped the node. This test fails if canonicalisation is reverted, by
+    asserting, for every defect spelling: (1) the port, the bash hint and the python fence all ADMIT it
+    (outcome 1: the same node is fenced under every spelling), and (2) the fence records and checks the
+    node under ONE key however it is spelled (outcome 2: a read recorded under one spelling satisfies a
+    check under another). The key is `fence._key`; one key per node is the whole of outcome 2."""
+    spellings = [
+        "/srv/mind/world/knowledge/tree/system/demo-node.md",   # plain
+        "/srv/mind/world/knowledge/tree/system/demo-node.MD",   # upper case
+        "/srv/mind/world/knowledge/tree/system./demo-node.md",  # directory name ending in a dot
+        "/srv/mind/world/knowledge/tree/system/demo-node.md.",  # file name ending in a dot
+        "/srv/mind/world/knowledge/tree/system/demo-node.md::$DATA",  # NTFS stream suffix
+        "\\\\?\\srv\\mind\\world\\knowledge\\tree\\system\\demo-node.md",  # extended-length prefix
+    ]
+    spec = _spec()
+    keys = set()
+    for spelling in spellings:
+        # (1) all three layers admit it: port, python fence, and the bash hint over the real wrapper source
+        assert hr.can_fire(spec, _file_payload(spelling)) is True, "port left out the defect spelling: " + repr(spelling)
+        assert bool(fence.in_scope(spelling)) is True, "fence scoped out the defect spelling: " + repr(spelling)
+        # (2) one key per node, however spelled
+        keys.add(fence._key(spelling))
+    assert len(keys) == 1, "the defect spellings did not collapse to ONE key: " + repr(sorted(keys))
+
+    # the bash hint, run as written over the real wrapper, admits every defect spelling too
+    hint = _hint_admits(spellings)
+    assert all(hint), "the bash hint left out a defect spelling: " + repr([s for s, h in zip(spellings, hint) if not h])
 
 
-def test_only_the_known_pre_tool_use_entries_declare_path_needles():
+def test_the_defect_spellings_are_a_real_regression_guard_not_a_free_pass():
+    """The negative control: a path that is NOT a tree node stays out under every spelling. Canonicalisation
+    must not turn the fence into a blanket-admit gate — the scope marker `knowledge/tree` is still required,
+    just matched on the folded form. These stay out, and the three layers agree they stay out. (`knowledge/trees`
+    and `xknowledge/tree` are deliberately NOT here: the marker is the loose substring `knowledge/tree`, so
+    those keep their existing admitted verdict — tightening it is out of scope for this goal, outcome 4.)"""
+    outside = [
+        "/srv/mind/world/core/scripts/demo-node.md",       # not under knowledge/tree
+        "/srv/mind/world/knowledge/tree/system/x.txt",     # wrong suffix
+        "/srv/mind/world/knowledge/tree/system/x.md.bak",  # wrong suffix
+        "/srv/mind/world/CORE/scripts/x.md",              # not under knowledge/tree (case-folded still wrong dir)
+    ]
+    spec = _spec()
+    for spelling in outside:
+        assert hr.can_fire(spec, _file_payload(spelling)) is False, "port admitted a non-node: " + repr(spelling)
+        assert bool(fence.in_scope(spelling)) is False, "fence scoped in a non-node: " + repr(spelling)
+    hint = _hint_admits(outside)
+    assert not any(hint), "the bash hint admitted a non-node: " + repr([s for s, h in zip(outside, hint) if h])
+
+
+def test_a_folded_spelling_satisfies_a_record_under_another_spelling():
+    """Outcome 2 end to end through the REAL fence: record the node under the plain spelling, check it under a
+    folded spelling, and the check must find the baseline (it is the same node). Before canonicalisation the
+    folded spelling hashed to a different key and the check returned no_baseline, silently skipping the node.
+    The folded file is created so check can hash it; the point is that the KEY collapses, not the hash."""
+    import tree_write_fence as F
+    with tempfile.TemporaryDirectory() as d:
+        store = Path(d) / "store"
+        node = Path(d) / "knowledge" / "tree" / "system" / "demo-node.md"
+        node.parent.mkdir(parents=True)
+        node.write_text("body", encoding="utf-8")
+        plain = str(node)
+        folded = str(node)[:-3] + ".MD"  # upper-case spelling of the same node
+        # the key must collapse (outcome 2's core claim), whatever the file system does with the spelling
+        assert F._key(plain) == F._key(folded), "the key did not collapse: " + repr((F._key(plain), F._key(folded)))
+        # record under the plain spelling
+        r = F.record(plain, store)
+        assert r.get("recorded") is True, r
+        # make the folded spelling exist on disk so check can hash it (a real Windows host has ONE file,
+        # reached under both spellings; here we stand in for that by writing the same body under both)
+        Path(folded).write_text("body", encoding="utf-8")
+        # check under the folded spelling: same node, same key, same baseline -> it must find it (clean, not no_baseline)
+        c = F.check(folded, store)
+        assert c.get("verdict") == "clean", "the folded check did not find the plain record: " + repr(c)
+        assert c.get("verdict") != "no_baseline", "the folded check returned no_baseline — the key did not collapse: " + repr(c)
+
+
+def test_only_the_known_entries_declare_path_needles():
     declared = [(event, m, h["command"]) for event in REGISTRY["hooks"] for m, h in _entries(event) if "path_needles" in h]
     assert [d for d in declared if d[2] == FENCE_CHECK] == [("PreToolUse", tool, FENCE_CHECK) for tool in FENCE_TOOLS], (
         "a new declaration needs its own proof that the gate does nothing for a path outside its needles; add it here with the proof")
-    assert [d for d in declared if d[2] != FENCE_CHECK] == [
+    # proof: test_bare_bash_world_write_gate.py::test_the_needles_start_it_only_where_it_can_act
+    assert [d for d in declared if d[2] == WORLD_WRITE] == [("PreToolUse", tool, WORLD_WRITE) for tool in FENCE_TOOLS], (
+        "a new declaration needs its own proof that the gate does nothing for a path outside its needles; add it here with the proof")
+    assert [d for d in declared if d[2] not in (FENCE_CHECK, LINT, WORLD_WRITE)] == [
         ("PreToolUse", "Read", READ_RESOLVE),
         ("PreToolUse", "Grep", READ_RESOLVE),
         ("PreToolUse", "Glob", READ_RESOLVE)
     ], (
+        "a new declaration needs its own proof that the gate does nothing for a path outside its needles; add it here with the proof")
+    assert [d for d in declared if d[2] == LINT] == [("PostToolUse", tool, LINT) for tool in FENCE_TOOLS], (
         "a new declaration needs its own proof that the gate does nothing for a path outside its needles; add it here with the proof")
     lists = {json.dumps(_fence_hook(t)["path_needles"]) for t in FENCE_TOOLS}
     assert lists == {json.dumps(NEEDLES)}
@@ -231,6 +326,35 @@ def test_the_read_rewrite_does_nothing_for_a_path_its_needles_lack(tool):
     assert acts < admitted and len(paths) - len(admitted) >= 200, "a necessary condition admits more than the hook acts on, and still declines most paths"
 
 
+@pytest.mark.parametrize("tool", FENCE_TOOLS)
+def test_the_write_time_lint_says_nothing_for_a_path_its_needles_lack(tool):
+    """The path needles of write-time-lint.sh (a skill's SKILL.md, an agent's self.md, a plan file) are a NECESSARY condition of the lint, not
+    its decision (g-306-795): its own `rule_for` reads the canonical text the needles read, with patterns no wider than theirs, so wherever the
+    lint would speak the needles admit the path and the dispatcher never leaves out a write the lint had something to say about. Over the
+    fence corpus and the lint's own paths and near misses, in the spellings a path arrives in with this project's root among them, because a
+    skill must also sit in this project's skills directory."""
+    spec = next(r for r in hr.select_children(REGISTRY, "PostToolUse", tool) if r["command"] == LINT)
+    loaded = importlib.util.spec_from_file_location("write_time_lint", SCRIPTS / "write-time-lint.py")
+    lint = importlib.util.module_from_spec(loaded)
+    loaded.loader.exec_module(lint)
+    ag = Path(lint.AGENTS_PARENT_DIR).name
+    rels = [".claude/skills/prime/SKILL.md", ".claude/skills/prime/Skill.MD", ".claude/skills/SKILL.md", ".claude/skills/a/b/SKILL.md",
+            ".claude/skills/prime/../prime/SKILL.md", "x/../.claude/skills/prime/SKILL.md", ".claude/skills//prime/SKILL.md",
+            ".claude/skills/./prime/SKILL.md", ".claude/skill/prime/SKILL.md", "x.claude/skills/prime/SKILL.md", ".claude/skills/prime/SKILL.md.",
+            ".claude/skills/prime/SKILL.md.bak", f"{ag}/a/self.md", f"{ag}/a/SELF.MD", f"{ag}/self.md", f"{ag}/a/b/self.md", f"x{ag}/a/self.md",
+            f"{ag}/a/myself.md", f"{ag}/a/self.md.", f"{ag}/a/./self.md", f"{ag}//a/self.md", f"{ag}/a/../b/self.md", ".claude/plans/p.md",
+            ".claude-second/plans/p.md", ".claude/plans/sub/p.md", ".claude/plans/P.MD", ".claude/plan/p.md", "docs/plans/p.md",
+            "x.claude/plans/p.md", ".claude/plans/p.markdown", ".claude/plans/.md", ".claude/plans//p.md", ".claude/plans/../plans/p.md"]
+    root = lint.SKILLS_DIR.parent.parent.as_posix()
+    spellings = READ_SPELLINGS + [lambda rel: root + "/" + rel, lambda rel: root + "//" + rel, lambda rel: (root + "/" + rel).replace("/", "\\")]
+    paths = sorted(set(_paths()) | {spell(rel) for rel in READ_RELS + rels for spell in spellings})
+    acts = {p for p in paths if lint.rule_for(p) is not None}
+    admitted = {p for p in paths if hr.can_fire(spec, _file_payload(p, tool=tool), tool_name=tool)}
+    assert acts <= admitted, sorted(acts - admitted)[:5]
+    assert {lint.rule_for(p) for p in acts} == {"skill", "self", "plan"}, "a corpus one rule never acts on proves nothing for that rule"
+    assert acts < admitted and len(paths) - len(admitted) >= 200, "a necessary condition admits more than the lint acts on, and still declines most paths"
+
+
 def test_every_declared_path_needle_list_is_readable_by_the_port():
     for _event, _m, hook in [(e, m, h) for e in REGISTRY["hooks"] for m, h in _entries(e) if "path_needles" in h]:
         assert hr.compile_needles(hook["path_needles"]) is not None, hook["command"]
@@ -246,7 +370,7 @@ def test_select_children_carries_path_needles_and_nothing_else_changes():
     for tool in FENCE_TOOLS:
         rows = hr.select_children(REGISTRY, "PreToolUse", tool)
         declared = {r["command"]: r["path_needles"] for r in rows if "path_needles" in r}
-        assert declared == {FENCE_CHECK: NEEDLES}, tool
+        assert declared == {FENCE_CHECK: NEEDLES, WORLD_WRITE: WORLD_WRITE_NEEDLES}, tool
         assert all(set(r) <= {"command", "timeout", "needles", "path_needles", "silent_when", "in_process", "answers_on"} for r in rows)
     bare = {"hooks": {"PreToolUse": [{"matcher": "Edit", "hooks": [{"type": "command", "command": "bash $CLAUDE_PROJECT_DIR/x.sh", "timeout": 5}]}]}}
     assert hr.select_children(bare, "PreToolUse", "Edit") == [{"command": "bash $CLAUDE_PROJECT_DIR/x.sh", "timeout": 5}]
@@ -368,6 +492,8 @@ class FenceWorld:
         # The seam is the agent THIS checkout is bound to (conftest fills MIND_AGENT when the shell has none), never a name baked in from
         # the authoring box: agents/<name>/local-paths.conf is gitignored, and a fence child run as an agent without one writes a _paths
         # WARN to stderr that the run with the path needles (child left out) cannot, so two cases read red on every other checkout ().
+        if not os.environ.get("MIND_AGENT"):  # no agents/<name>/local-paths.conf here (a clean clone, CI): a KeyError said nothing of why
+            pytest.skip("the fence seam needs the agent this checkout is bound to, and conftest found none (g-115-14795)")
         self.env = {**os.environ, "CLAUDE_PROJECT_DIR": str(ROOT), "MIND_AGENT_DIR": str(self.agent), "MIND_AGENT": os.environ["MIND_AGENT"]}
         self.record(self.node)  # the baseline a later check compares with
         self.node.write_text(NODE_BODY + "\n## Added by another writer\nB\n", encoding="utf-8")  # ... and the writer that landed in between
@@ -406,7 +532,10 @@ def _cases():
         ("windows script path", "Edit", "C:\\Mind\\core\\scripts\\x.py", True, False),
         ("tree index", "Write", lambda w: str(w.node.parent.parent / "_tree.yaml"), True, False),
         ("tree node, wrong suffix", "Write", lambda w: str(w.node) + ".txt", True, False),
-        ("tree node, upper-case suffix", "Edit", lambda w: str(w.node)[:-3] + ".MD", True, False),
+        # : the canonicaliser folds case, so an upper-case .MD spelling of a tree node is IN scope -- the path needle
+        # admits it (left_out False). The fence still says nothing (the .MD file is absent on this filesystem, so check reads
+        # unreadable/clean, not DIVERGED), so speaks stays False.
+        ("tree node, upper-case suffix", "Edit", lambda w: str(w.node)[:-3] + ".MD", False, False),
         ("a directory called x.md under the tree", "MultiEdit", lambda w: str(w.node.parent / "x.md" / "y.txt"), True, False),
         ("non-ASCII path", "Edit", "/srv/caf\u00e9/core/x.py", True, False),
         ("relative path", "Edit", "core/scripts/x.py", True, False),

@@ -88,7 +88,7 @@ Returns all context as JSON. Fails open — if nothing relevant, proceed without
 - `tree_growth_log` in `world/knowledge/tree/_tree.yaml` is written by the
   tree write paths, not by the caller (`core/scripts/_growth_log.py` SSOT,
   shared by `core/scripts/tree.py` and `mind_api/src/world/tree_write.py`).
-  Logged ops: DECOMPOSE, PRUNE, REPARENT, L1_ADD, L1_RENAME. Ordinary
+  Logged ops: DECOMPOSE, PRUNE, REPARENT, RENAME (with a PRUNE row for the old key), L1_ADD, L1_RENAME. Ordinary
   child-add is intentionally excluded. Do not hand-append rows — extend the
   SSOT instead, so both write paths stay in agreement (g-115-3210)
 

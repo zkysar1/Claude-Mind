@@ -362,7 +362,7 @@ def _file_investigate(sentinel: str, stuck: int, dry_run: bool) -> dict:
             f"stale-sentinel-canary: origin_signal "
             f"investigate:stale-sentinel-canary:{sentinel} already dedup'd upstream "
             f"(_recent_investigate_exists, fail-closed); dup-gate prose-overlap on "
-            f"canary vocabulary is a structural false-positive (g-115-2504)"
+            f"canary vocabulary is a structural false-positive"
         )
         try:
             result = _run_add(["--override-duplication", reason])

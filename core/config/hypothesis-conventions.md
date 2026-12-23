@@ -42,6 +42,8 @@ reads them from there — fail-loud, no hardcoded fallback (guard-424). Any new
 consumer of a horizon window MUST read the yaml rather than re-hardcode the
 literal (rb-335 writer-without-reader). This table is the human-readable mirror;
 the yaml is authoritative for code.
+The `resolves_by` days (`short` 7, `long` 90) are `hypothesis_resolves_by_days` in
+`core/config/aspirations.yaml`; `hypothesis-form.sh` computes both goal defaults from these.
 
 ### Discovered-Stage `resolves_by` Exemption (and the stall it can create)
 

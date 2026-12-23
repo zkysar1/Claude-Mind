@@ -47,7 +47,11 @@ WHAT IT CHECKS
                                 Never a title heuristic: zeta has both a read-only and
                                 a read-write key registered, so only body-matching
                                 identifies the one the box actually holds.
-  (e) path config shape       — local-paths.conf key names + AGENT_WRITE_PATH root count
+  (e) path config shape       — local-paths.conf key names + AGENT_WRITE_PATH root count,
+                                read from the conf of the agent the node's manifest row
+                                names: a box can carry several agents' confs, and the first
+                                one in glob order is some other agent's file (g-378-19361).
+                                A row that names no agent keeps the first conf found.
   (f) ROSTER PARITY           — the manifest node list vs the LIVE fleet roster.
                                 (a)-(e) can only measure nodes the manifest LISTS, and
                                 that list is hardcoded — so an agent that joins the
@@ -444,15 +448,26 @@ else
   say cli_lane_error "${CLI_ERRCLASS:-no_interpreter}"
 fi
 
-# (e) path config shape — key NAMES; AGENT_WRITE_PATH reported as a ROOT COUNT only
+# (e) path config shape — key NAMES; AGENT_WRITE_PATH reported as a ROOT COUNT only.
+# The conf read is the one of the agent this node's manifest row names (NODE_AGENT): a
+# box can carry several agents' confs, and the first in glob order is some other agent's
+# file, which is how a healthy node read DRIFT (). A row that names no agent
+# keeps the first conf found. paths_conf_agent says whose conf was read. The roots of
+# AGENT_WRITE_PATH are ';'-separated, as every consumer in the framework splits them.
+NODE_AGENT=%(agent)s
 PC=""
-for c in "$R"/agents/*/local-paths.conf; do [ -r "$c" ] && PC="$c" && break; done
+if [ -n "$NODE_AGENT" ]; then
+  [ -r "$R/agents/$NODE_AGENT/local-paths.conf" ] && PC="$R/agents/$NODE_AGENT/local-paths.conf"
+else
+  for c in "$R"/agents/*/local-paths.conf; do [ -r "$c" ] && PC="$c" && break; done
+fi
 if [ -n "$PC" ]; then
   say paths_conf found
+  say paths_conf_agent "$(basename "$(dirname "$PC")")"
   say paths_keys "$(grep -oE '^[A-Za-z_][A-Za-z0-9_]*=' "$PC" 2>/dev/null | tr -d '=' | sort -u | paste -sd, -)"
   AWP="$(grep -m1 '^AGENT_WRITE_PATH=' "$PC" 2>/dev/null | cut -d= -f2- | tr -d '"')"
   if [ -n "$AWP" ]; then
-    say agent_write_roots "$(printf '%%s' "$AWP" | tr ':,' '\n\n' | grep -c .)"
+    say agent_write_roots "$(printf '%%s' "$AWP" | tr ';' '\n' | grep -c .)"
   else
     say agent_write_roots 0
   fi
@@ -584,7 +599,11 @@ def _collect(node, timeout=45, shape_spec=""):
     Returns (fields, error). error is None on success.
     """
     root = node.get("root") or "/opt/ayoai-mind"
-    script = _COLLECTOR % {"root": shlex.quote(root), "shape_spec": shape_spec}
+    # The agent the row names, quoted for the remote shell like the root: the collector
+    # reads that agent's local-paths.conf, not the first one on the box ().
+    agent = shlex.quote(str(node.get("agent") or ""))
+    script = _COLLECTOR % {"root": shlex.quote(root), "shape_spec": shape_spec,
+                           "agent": agent}
     if _is_self(node):
         try:
             from _runtime_bash import BASH  # rb-1472: not bare "bash"
@@ -898,17 +917,22 @@ def _check_node(node, fields, manifest, deploy_keys):
                     drift.append("INFO %s declared in value_shape_expectations but no "
                                  "verdict returned — shape unverified" % key)
 
-    # (e) path config shape
+    # (e) path config shape — of the conf the collector read: this node's own agent's when
+    # its row names one, else the first on the box. A finding names that conf: a DRIFT row
+    # that does not say whose file it measured reads as a fact about the node, and this one
+    # was chased for a day as echo's own config while it was alpha's file ().
     if fields.get("paths_conf") == "missing":
-        drift.append("no agents/*/local-paths.conf found")
+        drift.append("no agents/%s/local-paths.conf found" % (agent or "*"))
     else:
+        of = (" [agents/%s/local-paths.conf]" % fields["paths_conf_agent"]
+              if fields.get("paths_conf_agent") else "")
         have = set(x for x in (fields.get("paths_keys") or "").split(",") if x)
         need = set(manifest.get("required_paths_keys") or [])
         miss = sorted(need - have)
         if miss:
-            drift.append("local-paths.conf missing key(s): %s" % ", ".join(miss))
+            drift.append("local-paths.conf missing key(s): %s%s" % (", ".join(miss), of))
         if fields.get("agent_write_roots") == "0":
-            drift.append("AGENT_WRITE_PATH empty or unset")
+            drift.append("AGENT_WRITE_PATH empty or unset%s" % of)
 
     # (d) deploy key read_only — matched by BODY, never by title
     dk_cfg = manifest.get("deploy_key") or {}
@@ -1491,6 +1515,9 @@ def run(nodes_filter=None, want_json=False, file_investigate=False, strict=False
                 "environment_id_cli": fields.get("cli_ENVIRONMENT_ID"),
                 "machine_id_cli": fields.get("cli_MACHINE_ID"),
                 "env_key_count": len([x for x in (fields.get("env_keys") or "").split(",") if x]),
+                # Whose local-paths.conf check (e) read: the row's own agent's, or the first
+                # on the box for a row that names none ().
+                "paths_conf_agent": fields.get("paths_conf_agent"),
                 # Coverage counter for check (h), NOT a verdict list ().
                 # A PASS node emits no shape drift, so without this a reader cannot
                 # tell whether every value was ok or the check never ran — the two
@@ -1901,14 +1928,15 @@ def _file_investigate(nodes, payload, kind="drift"):
     # every future firing. The precise dedup for this filing is the exact-origin_signal
     # probe above (one open drift Investigate at a time) — which is strictly tighter
     # than structural_overlap here, not weaker. Override the gate, keep the real guard.
+    # The text names no goal id: the gate reads each one as a named match, which scopes the override.
     justification = (
         "structural_overlap is inherent and permanent for this filer: the auto-filed "
         "%s report names core/scripts/fleet-config-parity.sh and "
         "world/config/fleet-manifest.yaml, which are ALSO named by the recurring sweep "
-        "goal g-353-02 step (f) that invokes it — a permanently-pending match that can "
+        "goal that invokes it (its step f) — a permanently-pending match that can "
         "never clear. Real dedup is the exact origin_signal probe "
         "(%s) run immediately above, which allows at most "
-        "one open %s Investigate. g-115-3071." % (kind, signal, kind)
+        "one open %s Investigate." % (kind, signal, kind)
     )
     def _add(extra):
         from _runtime_bash import bash_cmd  # guard-580 + guard-581
@@ -1964,7 +1992,7 @@ def self_test():
             % (secret, secret), encoding="utf-8")
         (root / "agents" / "x").mkdir(parents=True)
         (root / "agents" / "x" / "local-paths.conf").write_text(
-            "WORLD_PATH=/w\nMETA_PATH=/m\nAGENT_WRITE_PATH=/a:/b\n", encoding="utf-8")
+            "WORLD_PATH=/w\nMETA_PATH=/m\nAGENT_WRITE_PATH=/a;/b\n", encoding="utf-8")
         # (h) value-shape fixture (). SYNTHETIC key names only — the
         # self-test must never need a real credential to prove the contract, and a
         # spec naming real keys would make this test's result depend on the box's
@@ -1974,7 +2002,7 @@ def self_test():
         shape_spec = ("FCP_SELFTEST_GOOD:8:token FCP_SELFTEST_BAD:8:token "
                       "FCP_SELFTEST_SHORT:8:token FCP_SELFTEST_MISSING:8:token")
         script = _COLLECTOR % {"root": shlex.quote(str(root)),
-                               "shape_spec": shape_spec}
+                               "shape_spec": shape_spec, "agent": "''"}
         env = dict(os.environ)
         env["FCP_SELFTEST_GOOD"] = "abcd-1234-EFGH"
         env["FCP_SELFTEST_BAD"] = poison

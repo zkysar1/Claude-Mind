@@ -62,14 +62,14 @@ SENTINELS: list[dict] = [
         "phase": "0-pre2",
         "skill_section": (
             "aspirations-precheck Phase 0-pre2 (Experience Archival Gate; compose + experience-add.sh"
-            " — FIRST run `bash core/scripts/experience-read.sh --id exp-<goal-id>`. Use --id,"
-            " NOT --goal: --id reads LIVE THEN ARCHIVE while --goal is live-only, and"
-            " experience-add.sh validates uniqueness across BOTH — so on an ARCHIVED record a"
-            " --goal check returns [] and the write is then refused duplicate_id (measured"
-            " 2026-09-19, zeta, g-115-1655: archive 1 / live 0). If --id returns a record,"
-            " the bare `exp-<goal-id>` id AND `agents/<agent>/experience/exp-<goal-id>.md` path"
-            " are BOTH taken and ANY overwrite-mode write (Write OR `cat >`) silently destroys"
-            " it. Use a CONTENT slug, not a date — a recurring goal can close twice in one day."
+            " — FIRST run `bash core/scripts/experience-read.sh --goal <goal-id> --summary`: one line"
+            " per live record of the goal, whatever its id (experience-gate.sh stores"
+            " exp-<goal-id>-recovery); no line means none. It does not list ARCHIVED records, and"
+            " experience-add.sh refuses an id taken in EITHER store (measured 2026-09-19,"
+            " g-115-1655), so never write under the bare `exp-<goal-id>` id or"
+            " `agents/<agent>/experience/exp-<goal-id>.md` path, nor under one with only a date (a"
+            " recurring goal can close twice in one day): ANY overwrite-mode write (Write OR `cat >`)"
+            " silently destroys a file that is there. Use exp-<goal-id>-<content-slug>-<YYYYMMDDHHMMSS>."
             " See guard-2939, guard-5686, guard-4080)"
         ),
         "fired_key": False,

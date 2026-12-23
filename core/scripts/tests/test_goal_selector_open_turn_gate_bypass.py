@@ -356,7 +356,11 @@ def test_claim_top_retries_recurring_not_due_with_open_turn(tmp_path, monkeypatc
             stdout = '{"goal": {"id": "g-370-09"}}'
             stderr = ""
         # first claim attempt fails recurring_not_due; the retry (with --allow-early) succeeds
-        return _ClaimFail() if len(calls) == 1 else _ClaimOk()
+        res = _ClaimFail() if len(calls) == 1 else _ClaimOk()
+        # _claim_once reads the wrapper's output back from the files it hands run() ()
+        kw["stdout"].write(res.stdout)
+        kw["stderr"].write(res.stderr)
+        return res
 
     monkeypatch.setattr(we.subprocess, "run", _run)
     out_rc = we._main(["claim-top"])

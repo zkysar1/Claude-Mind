@@ -148,7 +148,7 @@ def test_one_reminder_per_window_and_a_new_act_starts_over():
     "py -3 core/scripts/worker_execute.py claim-top --top 10",
     "python3 core/scripts/worker_execute.py select-walk --json",
     "bash core/scripts/worker-cycle-preamble.sh 2>&1 | tail -60",
-    "cd /opt/ayoai-mind && bash core/scripts/aspirations-claim.sh g-1-2 --source world",
+    "cd /opt/acme-mind && bash core/scripts/aspirations-claim.sh g-1-2 --source world",
 ])
 def test_a_selection_call_restarts_the_wait(command):
     with _body("close", 1200) as (_sdir, env):
@@ -173,7 +173,7 @@ def test_a_selection_long_ago_no_longer_holds_it_back():
 
 @pytest.mark.parametrize("command", [
     "sed -n 1,40p core/scripts/worker-cycle-preamble.sh",
-    'find /opt/ayoai-mind -name "aspirations-claim.sh"',
+    'find /opt/acme-mind -name "aspirations-claim.sh"',
     "grep -n claim-top core/scripts/worker_execute.py",
 ])
 def test_reading_a_selection_script_is_not_a_selection(command):

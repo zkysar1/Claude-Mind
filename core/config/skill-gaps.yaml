@@ -6,8 +6,8 @@
 
 config:
   forge_threshold: 2
-  max_gaps: 20
-  encounter_log_limit: 5
+  # No cap on gap count or log length: lanes read the registry through
+  # skill-gap-record.sh {"find"}. Rationale: core/config/rationale/forge-gap-write.md
 
 gap_types:
   utility:
@@ -61,7 +61,7 @@ gap_statuses:
   # test_skill_gaps_hardening.py::test_terminal_set_matches_declared_vocabulary.
   # Current copies, all drift-checked: coordination_merge.py
   # (_SKILL_GAP_TERMINAL / _SKILL_GAP_DEFERRED), aspirations-evolve/SKILL.md
-  # Step 9, aspirations-spark/SKILL.md Phase 6.5.
+  # Step 9, spark-forge-digest.md (aspirations-spark Phase 6.5).
   #
   # Enforcement of the vocabulary itself is skill-gaps-validate.py, which reads
   # this map and refuses any gap carrying a status not declared here. Adding a
@@ -101,6 +101,55 @@ gap_statuses:
       no gap_ref, so the forged-skills.yaml registry cross-check cannot see it —
       status is the only signal.
 
+# --- DISPOSITION SWEEP (, declared 2026-12-22) ---
+#
+# WHY THIS BLOCK EXISTS. forge-gate-check decides WHETHER a gap is forge-ready;
+# it never asks whether the decision was ever RECORDED. A gap that passes the
+# gate, is estimated high-value, and has no open forge goal stays `registered`
+# forever -- it re-qualifies every pass and nobody decides it. Measured at
+# declaration (2026-12-22, 608 gaps): 209 PASS, 16 high-value PASS, of which 6
+# carried a forge goal and 10 carried NO disposition at all.
+#
+# THE RULE. A gap in the sweep scope is DECIDED when either:
+#   (a) an open forge goal tracks it -- the gap names a tracker
+#       (resolution_tracked_by / forge_goal) that resolves to a pending /
+#       in-progress / blocked aspiration goal, or the live store shows an open
+#       goal whose title names the gap's procedure (forge-ready-file.sh dedup);
+#   (b) the gap carries a terminal or deferral disposition status -- any
+#       suppresses_forge status of the gap_statuses map above (forged,
+#       dismissed, satisfied-by-extension, deferred-to-goal). A suppression is
+#       itself a recorded decision: the vocabulary declares them, so they count.
+# Otherwise the gap is UNDECIDED and must be surfaced: file a forge goal or
+# record a disposition. A gap the sweep cannot decide must never silently pile
+# up -- an unrun sweep and a measured zero are indistinguishable.
+#
+# SCOPE. Gaps the forge gate passes or waives (PASS | WAIVED), whose
+# estimated_value leads with `high` (the gate's own value axis), and whose
+# status is `registered` (open, non-suppressing). The other 193 PASS gaps are
+# medium/low-value: they stay forge-eligible without a decision obligation.
+#
+# READERS (guard-426 -- reference this block, never re-copy it):
+#   core/scripts/skill-gap-disposition-sweep.py  (the sweep itself)
+#   aspirations-evolve/SKILL.md Step 9           (the forge-ready loop)
+#   aspirations-consolidate/SKILL.md Step 7     (gap review)
+#
+# WRITER. Status changes are reducer-only encoding (probe-verified 2026-12-22:
+# the gap store's write lane is reducer-only on this box). The sweep EMITS the
+# undecided set; the disposition write goes through the reducer's encoding
+# capture, never a worker write.
+disposition_sweep:
+  scope_value: high               # leading word of estimated_value; the gate's own axis
+  scope_verdicts: [PASS, WAIVED]  # what the forge gate lets through
+  scope_statuses: [registered]    # open, non-suppressing statuses in scope
+  # The disposition vocabulary: what "decided" means. Both arms are the
+  # existing vocabulary -- no new status is coined (guard-426 / guard-334: a
+  # new value needs a real writer, and this block adds none).
+  decided_when:
+    forge_goal_open: true         # an open goal tracks the gap (arm a)
+    suppresses_forge: true        # a suppresses_forge status (arm b)
+  # The sweep never writes the store. It reports; the write is reducer-side.
+  write_lane: reducer-only
+
 experience_mining:
   min_cluster_size: 3           # Min similar executions to register a gap
   scan_window_days: 30          # Only scan recent experiences
@@ -114,8 +163,6 @@ quality_thresholds:
 
 modifiable:
   forge_threshold: {min: 1, max: 5, default: 2}
-  max_gaps: {min: 10, max: 40, default: 20}
-  encounter_log_limit: {min: 3, max: 10, default: 5}
   max_skills: {min: 10, max: 100, default: 100}
 
 # --- INITIAL STATE ---

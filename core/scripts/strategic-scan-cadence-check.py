@@ -7,6 +7,13 @@ Exits 0 when the strategic scan SHOULD fire this iteration:
 Exits 1 on noop OR ANY error (fail-open — the cadence gate must NEVER block the
 loop). guard-424: errors print to stderr; they are never silently swallowed.
 
+--all-triggers [--json] (item 362) is orchestrator Phase 1.5's call: it decides
+all three triggers, not the time one alone. Exit 0 due, 1 not due, 2 when it
+cannot read the execution diary or the last_strategic_scan slot (never "not
+due" on an unread input). It prints `trigger` (time_cadence | goal_cadence |
+recurring_settling | none), every trigger that fired, and the counts behind
+them. The default mode above, and its exit codes, are unchanged for the battery.
+
 WHY THIS EXISTS (g-115-4691). Orchestrator Phase 1.5 is an LLM-enumerated
 conditional ("IF scan_due (goal_cadence, recurring_settling, OR time_cadence)
 THEN Skill(aspirations-strategic-scan)", core/config/aspirations-loop-digest.md
@@ -40,9 +47,32 @@ SCOPE — this gate covers the TIME trigger only, and that is deliberate:
                       not a cheap read-only WM lookup.
 Both ungated triggers can only make the scan fire SOONER. They cannot starve it,
 because any fire stamps the slot and resets every trigger — so the time bound
-enforced here is the binding constraint on starvation. Phase 1.5 keeps them.
+enforced here is the binding constraint on starvation. Phase 1.5 decides
+them with --all-triggers (below).
 Stated explicitly per guard-1760: a gate must not let its coverage be mistaken
 for the whole predicate.
+
+HOW --all-triggers COUNTS (item 362). Both counts come from this agent's
+execution diary, not from the stamp (which still carries no goal baseline):
+  * a close is a `phase_end phase-12-learning-gate` marker with a goal_id after
+    the stamp. iteration-close.sh::_emit_marker writes it on every learning-gate
+    run, and recurring-close.sh runs that same iteration-close.sh phase, so a
+    recurring close leaves the same marker shape (checked in the code, not
+    assumed). A learning-gate re-run for a goal with no phase-5-verify marker
+    since its last close is a retry, not a second close, and is not counted.
+  * a close is recurring when its goal also has the `phase_end phase-4-execute`
+    row recurring-close.sh writes (note "emitted by recurring-close ..."):
+    recurring-close is the close path for recurring goals, and no other writer
+    emits that note. Reading goal records instead would need the compact
+    refreshed, which writes; this check writes nothing.
+  * a unit a worker Body closed is NOT counted: a Body skips the learning gate, so
+    its close leaves no such marker. Where Bodies do most of the work goal_cadence
+    fires late; the time trigger still bounds the wait.
+  * recurring_settling needs RECURRING_MIN_CLOSES closes in the window: one
+    recurring close is a ratio of 1.0 and would fire a scan after every
+    recurring goal. The journals record the trigger firing at 3 of 3 and 4 of 4.
+The diary is trimmed to 8h each iteration (iteration-close.sh); with the 4h
+time cadence every window these counts decide is inside what the diary keeps.
 
 Idempotent with orchestrator Phase 1.5 via the shared `last_strategic_scan`
 stamp — whichever fires first stamps it and the other sees a fresh stamp and
@@ -52,7 +82,9 @@ via last_evolution_at_time).
 READ-ONLY on the slot (guard-155): this script never writes `last_strategic_scan`.
 
 State in:  <agent>/session/working-memory.yaml -> last_strategic_scan slot
-Params in: core/config/aspirations.yaml -> strategic_scan.hours_cadence
+           <agent>/session/execution-diary.jsonl (--all-triggers only)
+Params in: core/config/aspirations.yaml -> strategic_scan.hours_cadence,
+           goal_cadence, recurring_ratio_trigger
 """
 from __future__ import annotations
 
@@ -74,6 +106,19 @@ import _rt  # noqa: E402  canonical Python -> daemon client (post-cutover; see _
 CONFIG_PATH = _paths.CONFIG_DIR / "aspirations.yaml"
 
 DEFAULT_HOURS_CADENCE = 4
+DEFAULT_GOAL_CADENCE = 5
+DEFAULT_RECURRING_RATIO = 0.80
+RECURRING_MIN_CLOSES = 3
+EXIT_UNREADABLE = 2
+
+CLOSE_PHASE = "phase-12-learning-gate"
+VERIFY_PHASE = "phase-5-verify"
+RECURRING_PHASE = "phase-4-execute"
+RECURRING_NOTE = "emitted by recurring-close"
+
+
+class Unreadable(Exception):
+    """An input --all-triggers needs could not be read (exit 2, never noop)."""
 
 
 def _warn(msg: str) -> None:
@@ -155,7 +200,149 @@ def decide(last_iso, last_epoch, hours_cadence, now_epoch):
     )
 
 
+def count_closes(entries, since_epoch):
+    """Pure (unit-tested). Closes after since_epoch (None = the whole diary).
+
+    Returns (close_goal_ids, recurring_count), in diary order. See the module
+    docstring for what counts as a close and as a recurring one."""
+    recurring_ids, gated, verified, closes = set(), set(), {}, []
+    for e in entries:
+        if not isinstance(e, dict) or not e.get("goal_id"):
+            continue
+        gid, kind, phase = e["goal_id"], e.get("entry_type"), e.get("phase")
+        if (kind == "phase_end" and phase == RECURRING_PHASE
+                and str(e.get("content") or "").startswith(RECURRING_NOTE)):
+            recurring_ids.add(gid)
+        elif phase == VERIFY_PHASE and kind in ("phase_start", "phase_end"):
+            verified[gid] = True
+        elif kind == "phase_end" and phase == CLOSE_PHASE:
+            if gid in gated and not verified.get(gid):
+                continue  # learning-gate re-run with no new verify: a retry
+            gated.add(gid)
+            verified[gid] = False
+            ep = _parse_iso_epoch(e.get("timestamp"))
+            if ep is not None and (since_epoch is None or ep > since_epoch):
+                closes.append(gid)
+    return closes, sum(1 for g in closes if g in recurring_ids)
+
+
+def decide_all(last_iso, last_epoch, now_epoch, goals_since, recurring_since,
+               hours_cadence, goal_cadence, ratio_trigger):
+    """Pure (unit-tested). The three Phase 1.5 triggers, in report order."""
+    age = None if last_epoch is None else (now_epoch - last_epoch) / 3600.0
+    ratio = (recurring_since / goals_since) if goals_since else 0.0
+    fired = []
+    if age is None or age >= hours_cadence:  # unset stamp: the scan never ran
+        fired.append("time_cadence")
+    if goals_since >= goal_cadence:
+        fired.append("goal_cadence")
+    if goals_since >= RECURRING_MIN_CLOSES and ratio >= ratio_trigger:
+        fired.append("recurring_settling")
+    return {
+        "scan_due": bool(fired),
+        "trigger": fired[0] if fired else "none",
+        "fired": fired,
+        "last_strategic_scan": last_iso or None,
+        "age_hours": None if age is None else round(age, 2),
+        "goals_since": goals_since,
+        "recurring_since": recurring_since,
+        "recurring_ratio": round(ratio, 2),
+        "hours_cadence": hours_cadence,
+        "goal_cadence": goal_cadence,
+        "recurring_ratio_trigger": ratio_trigger,
+        "recurring_min_closes": RECURRING_MIN_CLOSES,
+    }
+
+
+def _read_stamp():
+    """last_strategic_scan, strictly: (iso or None when unset, epoch or None).
+    Raises Unreadable when the daemon read fails or the stamp will not parse."""
+    try:
+        raw = (_rt.wm_read(slot="last_strategic_scan", as_json=True) or "").strip()
+    except _rt.RtError as e:
+        raise Unreadable(f"cannot read last_strategic_scan: {e}")
+    if not raw or raw == "null":
+        return None, None
+    try:
+        val = json.loads(raw)
+    except json.JSONDecodeError:
+        raise Unreadable(f"last_strategic_scan is not JSON: {raw[:80]!r}")
+    if isinstance(val, dict):  # tolerate a {"timestamp": ...} shape
+        val = val.get("timestamp")
+    if not val:
+        return None, None
+    epoch = _parse_iso_epoch(val)
+    if epoch is None:
+        raise Unreadable(f"unparseable last_strategic_scan={val!r}")
+    return val, epoch
+
+
+def _read_diary(path):
+    """Every JSON row of the diary; Unreadable when it is absent or unreadable.
+    Torn lines are skipped, as execution-diary.py read_entries skips them."""
+    if path is None:
+        raise Unreadable("no agent dir resolved — cannot find the execution diary")
+    try:
+        text = Path(path).read_text(encoding="utf-8", errors="replace")
+    except OSError as e:
+        raise Unreadable(f"cannot read execution diary {path}: {e}")
+    rows = []
+    for line in text.splitlines():
+        try:
+            rows.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+    return rows
+
+
+def _cfg_num(cfg, key, default):
+    try:
+        return float(cfg.get(key, default))
+    except (TypeError, ValueError):
+        _warn(f"strategic_scan.{key} is not a number; using {default}")
+        return float(default)
+
+
+def all_triggers(as_json, now_epoch=None):
+    """Phase 1.5's call. Returns the exit code: 0 due, 1 not due, 2 unreadable."""
+    asp = _load_yaml(CONFIG_PATH)
+    cfg = (asp.get("strategic_scan") or {}) if isinstance(asp, dict) else {}
+    try:
+        last_iso, last_epoch = _read_stamp()
+        agent_dir = getattr(_paths, "AGENT_DIR", None)
+        diary = agent_dir / "session" / "execution-diary.jsonl" if agent_dir else None
+        closes, recurring = count_closes(_read_diary(diary), last_epoch)
+    except Unreadable as e:
+        _warn(f"{e} — scan_due unknown (exit {EXIT_UNREADABLE}, not a noop)")
+        if as_json:
+            print(json.dumps({"scan_due": None, "error": str(e)}))
+        return EXIT_UNREADABLE
+    r = decide_all(
+        last_iso, last_epoch,
+        datetime.now().timestamp() if now_epoch is None else now_epoch,
+        len(closes), recurring,
+        _cfg_num(cfg, "hours_cadence", DEFAULT_HOURS_CADENCE),
+        _cfg_num(cfg, "goal_cadence", DEFAULT_GOAL_CADENCE),
+        _cfg_num(cfg, "recurring_ratio_trigger", DEFAULT_RECURRING_RATIO),
+    )
+    if as_json:
+        print(json.dumps(r))
+    else:
+        print(
+            f"scan_due={str(r['scan_due']).lower()} trigger={r['trigger']} "
+            f"fired={','.join(r['fired']) or '-'} goals_since={r['goals_since']} "
+            f"recurring_since={r['recurring_since']} "
+            f"recurring_ratio={r['recurring_ratio']:.2f} age_hours={r['age_hours']} "
+            f"(last={r['last_strategic_scan']}; due at {r['hours_cadence']:g}h, "
+            f"{r['goal_cadence']:g} closes, or ratio >= {r['recurring_ratio_trigger']:g} "
+            f"over >= {RECURRING_MIN_CLOSES} closes)"
+        )
+    return 0 if r["scan_due"] else 1
+
+
 def main() -> int:
+    if "--all-triggers" in sys.argv[1:]:
+        return all_triggers("--json" in sys.argv[1:])
     # --- config (SSOT; fail-open to the documented default on any read error) ---
     asp = _load_yaml(CONFIG_PATH)
     hours_cadence = DEFAULT_HOURS_CADENCE
@@ -188,5 +375,8 @@ if __name__ == "__main__":
     try:
         sys.exit(main())
     except Exception as e:  # ultimate fail-open (guard-424: loud, never block)
+        if "--all-triggers" in sys.argv[1:]:  # unknown is not "not due"
+            _warn(f"unexpected error: {e} — scan_due unknown")
+            sys.exit(EXIT_UNREADABLE)
         _warn(f"unexpected error: {e} — fail-open noop")
         sys.exit(1)

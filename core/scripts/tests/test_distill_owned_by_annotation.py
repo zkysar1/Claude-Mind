@@ -373,7 +373,8 @@ class AnnotateNeverSuppressTest(unittest.TestCase):
 
     def _owner_strength_paragraph(self):
         """OWNER STRENGTH paragraph of /tree maintain, whitespace-normalised."""
-        skill_path = MODULE_PATH.parents[2] / ".claude" / "skills" / "tree" / "SKILL.md"
+        # /tree maintain lives in its own mode file since LLM-reduction item 68.
+        skill_path = MODULE_PATH.parents[2] / "core" / "config" / "tree-modes" / "maintain.md"
         skill = " ".join(skill_path.read_text(encoding="utf-8").split())
         marker = "OWNER STRENGTH (g-115-10095"
         self.assertIn(marker, skill, "the consumer lost its owner-strength paragraph")

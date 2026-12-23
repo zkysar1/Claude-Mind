@@ -307,11 +307,17 @@ declare -a HEADER_ARGS=()
 [ -n "$OVERRIDE_ALL" ] && HEADER_ARGS+=(--header "X-Mind-Override-All: $OVERRIDE_ALL")
 [ -n "$ALLOW_NEW_FIELD" ] && HEADER_ARGS+=(--header "X-Mind-Allow-New-Field: $ALLOW_NEW_FIELD")
 
+# A refused filing tells the open goal it duplicates (). The 4xx body
+# arrives on stderr, so this call's stderr is kept in a file and re-emitted unchanged.
+_ERR_FILE="$(mktemp 2>/dev/null || true)"
+[ -n "$_ERR_FILE" ] && trap 'rm -f "$_ERR_FILE"' EXIT
+
 rc=0
 RESPONSE="$(rt_call POST /v1/aspirations/add-goal \
     --query "$QUERY" \
     --body-string "$BODY" \
-    "${HEADER_ARGS[@]+"${HEADER_ARGS[@]}"}")" || rc=$?
+    "${HEADER_ARGS[@]+"${HEADER_ARGS[@]}"}" 2>"${_ERR_FILE:-/dev/stderr}")" || rc=$?
+[ -n "$_ERR_FILE" ] && { cat "$_ERR_FILE" >&2 || true; }
 
 case $rc in
     0)
@@ -338,6 +344,15 @@ else:
         exit 0;;
     2)
         # Daemon answered 4xx/5xx; body already written to stderr by rt_curl.
+        _gn_py="$CORE_ROOT/scripts/gates/notify_goal.py"
+        if [ -n "$_ERR_FILE" ] && [ -f "$_gn_py" ] && grep -q goal_duplication_blocked "$_ERR_FILE"; then
+            _gn_err="$_ERR_FILE"
+            if command -v cygpath >/dev/null 2>&1; then
+                _gn_py="$(cygpath -m "$_gn_py")"; _gn_err="$(cygpath -m "$_ERR_FILE")"
+            fi
+            # shellcheck disable=SC2046
+            printf '%s' "$BODY" | $(rt_python_launcher) "$_gn_py" duplicate --refusal-file "$_gn_err" || true
+        fi
         exit 1;;
     3)
         # DAEMON-ONLY (2026-05-14 cutover): no Python CLI fallback. Try one

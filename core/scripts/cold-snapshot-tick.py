@@ -125,8 +125,8 @@ goal cannot suppress the other's. A box that runs no agent records `nothing-to-a
 which reads ok.
 
 Callers: iteration-close.sh runs it beside the fleet tick (the reducer's close). A worker box
-has no close, so it needs a world tick job (world-tick-jobs.md) that runs this command: until
-one exists a worker box's own ledgers have no cold copy.
+has no close, so the framework tick job `cold-snapshot-local-lane` (core-tick-jobs.yaml, off
+until a world turns it on: world-tick-jobs.md) runs this command there.
 
 THE DETECTOR (g-115-6406): WHY decide() IS NOT ENOUGH
 -----------------------------------------------------
@@ -719,6 +719,29 @@ def do_check(args) -> int:
         return 3
 
 
+def _error_classes(errors) -> list:
+    """Collapse the copier's first per-object error rows to `phase:ExceptionType`
+    strings, preserving order, without the object key or the error message.
+
+    The copier's error rows (owncloud-store-enumerate.py) carry `key`, `phase`
+    and `error` ("<ExceptionType>: <message>"). The marker and the filed
+    Investigate are readable fleet-wide, so a key and a message must not go
+    there; phase plus exception class is enough to tell a transient store
+    error from a source object that changed while it was read (g-115-15477).
+    A row that is not a dict is kept as its truncated repr, so an unexpected
+    shape never drops out silently.
+    """
+    classes = []
+    for row in (errors or [])[:3]:
+        if isinstance(row, dict):
+            cls = (str(row.get("error") or "").split(":", 1)[0].strip()
+                   or "Unknown")
+            classes.append(f"{row.get('phase') or 'unknown'}:{cls}")
+        else:
+            classes.append(str(row)[:120])
+    return classes
+
+
 def _transcripts_leg() -> dict:
     """Copy the `transcripts/` prefix to the pinned DR target, as a SECOND leg
     of this one daily claim.
@@ -754,18 +777,31 @@ def _transcripts_leg() -> dict:
         # : the copier's own stderr and errors ride in the JSON on
         # STDOUT; the wrapper's stderr alone is just the [target] lines, so a
         # verdict=error read as an empty cause. Keep both.
+        # : the rows are collapsed to phase:class — this detail rides
+        # into the filed Investigate, which is readable fleet-wide, so no object
+        # key and no message goes there — and the copier's failed count rides
+        # alongside so a partial failure is visible without opening the copier's
+        # report. failed=0 writes nothing (the marker stays as it was).
+        failed = out.get("failed")
+        parts = []
+        if failed:
+            parts.append(f"failed={failed}")
         inner = ((out.get("detail") or "").strip()
-                 + " " + "; ".join(str(e) for e in (out.get("errors") or []))).strip()
+                 + " " + "; ".join(_error_classes(out.get("errors")))).strip()
         if inner:
-            detail = (detail + " | copier: " + inner)[-900:]
+            parts.append(inner)
+        if parts:
+            detail = (detail + " | copier: " + " ".join(parts))[-900:]
     except Exception as exc:
         out, verdict = {}, "error"
         detail = str(exc)[:500]
+        failed = None
     # The two skip verdicts are correct no-ops (not own-cloud; the live store IS
     # the DR target), exactly as `skipped-local-backend` is for the snapshot.
     ok = verdict in ("ok", "skipped-local-backend", "skipped-live-is-dr")
     return {"verdict": verdict, "ok": ok, "detail": detail,
-            "copied": out.get("copied"), "copied_gib": out.get("copied_gib")}
+            "copied": out.get("copied"), "copied_gib": out.get("copied_gib"),
+            "failed": failed}
 
 
 # ---------------------------------------------------------------------------
@@ -787,8 +823,11 @@ def _transcripts_leg() -> dict:
 # and the month's first: a stamp with verified.json, or with neither marker (written
 # before the markers existed). A stamp with started.json and no verified.json is a
 # run that never verified; it is held while fewer than N good stamps are newer, then
-# deleted. Only the files a snapshot writes (its archive, receipt.json and the two
-# markers) are deleted; anything else under an old stamp is reported and left.
+# deleted. One exception: a calendar month with no good stamp keeps, for good, its
+# newest stamp that landed with a warning (degraded.json: the archive's size verified
+# but the verdict was degraded), so a month whose every run warned still keeps a copy.
+# Only the files a snapshot writes (its archive, receipt.json and the three markers)
+# are deleted; anything else under an old stamp is reported and left.
 # The deletes leave delete markers (the pinned principal may not delete versions,
 # measured 2026-12-12) and the bucket's noncurrent expiry removes the bytes. Listing
 # was measured ALLOWED for the pinned principal on 2026-12-12; a failed listing skips
@@ -810,7 +849,7 @@ def prune_old_snapshots(backend, prefix: str, lane: str, new_archive_key, keep: 
     store error: the result says what was kept, pruned, left and why it skipped."""
     import cold_snapshot as cs
     out = {"keep": keep, "kept": [], "monthly": {}, "pruned": [], "deleted_keys": 0,
-           "left": [], "unverified": [], "skipped": None}
+           "left": [], "unverified": [], "monthly_from_warning": [], "skipped": None}
     if keep < 1:
         out["skipped"] = "disabled (COLD_SNAPSHOT_KEEP below 1)"
         return out
@@ -856,13 +895,20 @@ def prune_old_snapshots(backend, prefix: str, lane: str, new_archive_key, keep: 
     out["kept"] = good[-keep:]
     for stamp in good:                      # the first good one in its month, for good
         out["monthly"].setdefault(stamp[:7], stamp)
+    # A month with no good stamp keeps its newest warning stamp (landed whole, verdict
+    # degraded) for good: a copy with a warning beats no copy of that month at all.
+    clean_months = set(out["monthly"])
+    for stamp in out["unverified"]:         # oldest first, so the newest wins
+        if cs.DEGRADED_MARKER in names[stamp] and stamp[:7] not in clean_months:
+            out["monthly"][stamp[:7]] = stamp
+    out["monthly_from_warning"] = sorted(set(out["monthly"]) - clean_months)
     keepers = set(out["kept"]) | set(out["monthly"].values())
     # a failed run waits until `keep` good runs have landed after it, so a reader can
     # still see what went wrong while the newest backups are failing
     held = {s for s in out["unverified"]
             if sum(1 for g in good if order.index(g) > order.index(s)) < keep}
     expected = {"receipt.json", "world-meta.tar.gz", cs.LOCAL_ARCHIVE_NAME,
-                cs.STARTED_MARKER, cs.VERIFIED_MARKER}
+                cs.STARTED_MARKER, cs.VERIFIED_MARKER, cs.DEGRADED_MARKER}
     for stamp in order:
         if stamp in keepers or stamp in held:
             continue
@@ -916,7 +962,8 @@ def do_run(args) -> int:
 
     # The transcripts copy is the fleet lane's second leg: the per-box lane carries none.
     tr = (_transcripts_leg() if lane == "fleet" else
-          {"verdict": "not-run", "ok": True, "detail": "", "copied": None, "copied_gib": None})
+          {"verdict": "not-run", "ok": True, "detail": "", "copied": None,
+           "copied_gib": None, "failed": None})
 
     backend = _backend()
     prune = None
@@ -943,8 +990,16 @@ def do_run(args) -> int:
                 "transcripts_gib": tr.get("copied_gib"),
                 "prune": prune,
             }
+            # : the copier's failed count joins the marker only when
+            # it is above 0, so a marker this script wrote before the fix and a
+            # run with no failures both stay key-for-key as they were, and the
+            # error classes themselves ride in the Investigate Detail (the
+            # marker is a store object, not a diagnostic surface).
+            if tr.get("failed"):
+                marker["transcripts_failed"] = tr["failed"]
             if lane == "local":
-                for k in ("transcripts_verdict", "transcripts_copied", "transcripts_gib"):
+                for k in ("transcripts_verdict", "transcripts_copied",
+                          "transcripts_gib", "transcripts_failed"):
                     marker.pop(k, None)
                 marker.update(_lane_fields(lane),
                               agents_run_here=result_json.get("agents_run_here"))

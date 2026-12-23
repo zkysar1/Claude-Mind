@@ -235,8 +235,9 @@ BASHPATH = "bash-path-resolution-hook"
 
 
 @pytest.mark.parametrize("command", ["ls -la", "echo hi", "mkdir -p notes/today", "cp a.txt b.txt", "sed -n '1,3p' a.txt",
-                                     "cp a.txt $HOME/zz"],
-                         ids=["no-verb", "echo", "relative-mkdir", "relative-cp", "sed-read", "variable-target-unseen"])
+                                     "cp a.txt $HOME/zz", "rm old.txt", "mv a.txt b.txt", "git mv a.txt b.txt"],
+                         ids=["no-verb", "echo", "relative-mkdir", "relative-cp", "sed-read", "variable-target-unseen",
+                              "rm-source", "mv-source", "git-mv-source"])
 def test_the_bash_path_gate_answers_as_the_script_does(running_daemon, command):
     _, port = running_daemon
     payload = _bash(command)

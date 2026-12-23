@@ -193,11 +193,26 @@ class TestTheAdvisoryIsWiredWhereBothOrchestratorsReachIt:
         assert SRC.count("_post_claim_effects \"$GOAL_ID\"") == 2
 
     def test_both_orchestrators_call_this_wrapper(self):
-        """The premise of the placement: one insertion covers reducer + worker."""
-        skills = SCRIPTS.parents[1] / ".claude" / "skills"
-        for path in ("aspirations/SKILL.md", "worker-loop/SKILL.md"):
-            text = (skills / path).read_text(encoding="utf-8", errors="replace")
-            assert "aspirations-claim.sh" in text, path
+        """The premise of the placement: one insertion covers reducer + worker.
+
+        The reducer's per-iteration body is core/config/aspirations-loop-digest.md:
+        aspirations/SKILL.md is the envelope, and its single-iteration step runs
+        load-loop-digest.sh and Reads the path it returns. So the reducer's claim
+        call is pinned in the digest, with the envelope-to-digest load beside it.
+        (Before the loop body left aspirations/SKILL.md, the pin there matched
+        only a comment.)
+        """
+        root = SCRIPTS.parents[1]
+        skills = root / ".claude" / "skills"
+        worker = (skills / "worker-loop" / "SKILL.md").read_text(encoding="utf-8", errors="replace")
+        assert "aspirations-claim.sh" in worker, "worker-loop/SKILL.md"
+        digest = (root / "core" / "config" / "aspirations-loop-digest.md").read_text(
+            encoding="utf-8", errors="replace")
+        assert "aspirations-claim.sh" in digest, "core/config/aspirations-loop-digest.md"
+        envelope = (skills / "aspirations" / "SKILL.md").read_text(encoding="utf-8", errors="replace")
+        assert "load-loop-digest.sh" in envelope, "aspirations/SKILL.md no longer loads the loop digest"
+        loader = (SCRIPTS / "load-loop-digest.sh").read_text(encoding="utf-8")
+        assert "aspirations-loop-digest.md" in loader, "load-loop-digest.sh no longer names the digest"
 
     def test_the_wrapper_is_not_in_a_hot_path_budget_set(self):
         """The other half of the placement argument: zero hot-path bytes.

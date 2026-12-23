@@ -40,6 +40,7 @@ sys.path.insert(0, str(SCRIPT_DIR.parent))
 sys.path.insert(0, str(SCRIPT_DIR))
 PROJECT_ROOT = SCRIPT_DIR.parents[2]
 
+pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
 import owncloud_sweep_owner as owner  # noqa: E402
 import owncloud_sync as _mod  # noqa: E402
 from test_owncloud_sync_merge_lanes import MergeBackend, _jl  # noqa: E402

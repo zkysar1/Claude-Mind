@@ -151,6 +151,7 @@ class _StubBackend:
 
 def test_try_merge_put_records_merge_event(tmp_path):
     # gate-firings.jsonl is merge-registered by basename in coordination_merge
+    pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
     target = tmp_path / "gate-firings.jsonl"
     target.write_text('{"a": 1}\n', encoding="utf-8")
     stats = {"errors": 0}
@@ -169,6 +170,7 @@ def test_try_merge_put_persists_durable_event(tmp_path):
     pushed/diverged/nobaseline merge stays observable post-hoc after the
     in-memory stats['merge_events'] list dies with the sweep. The autouse
     fixture points _merge_events_path at tmp."""
+    pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
     import hashlib
     target = tmp_path / "gate-firings.jsonl"      # merge-registered by basename
     target.write_text('{"a": 1}\n', encoding="utf-8")

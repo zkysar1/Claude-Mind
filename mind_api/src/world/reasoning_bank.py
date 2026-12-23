@@ -425,8 +425,18 @@ def guard_read(ctx) -> "Response":  # type: ignore[name-defined]
         items = _load(jc, paths)
         lines = []
         for rec in items:
+            # : filter to active only. The manifest (the prime /
+            # worker-loop id index) is documented as covering every ACTIVE rule;
+            # retired records leaked in because this branch iterated all items.
+            if rec.get("status") != "active":
+                continue
             cat = rec.get("category", "?")
-            rule = (rec.get("rule") or "(no rule)")[:80]
+            # : flatten the rule to one line. A rule whose text
+            # contains an embedded newline wrapped onto extra summary lines
+            # (measured 2026-11-18: 3 of 4,102). The manifest's build() already
+            # folds continuations, but the summary output itself should be
+            # one line per record so a line-count is a record-count.
+            rule = (rec.get("rule") or "(no rule)")[:80].replace("\n", " ").replace("\r", " ")
             lines.append(f"{rec.get('id', '?')}: [{cat}] {rule}")
         return plain_lines(lines)
 

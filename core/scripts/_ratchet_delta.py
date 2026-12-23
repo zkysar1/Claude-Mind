@@ -29,6 +29,11 @@ from datetime import datetime
 
 STAMP_FORMAT = "%Y-%m-%dT%H:%M:%S"
 
+# Breakdown keys that say WHERE a reading was taken, never WHAT it read. They move with every
+# commit (`head`) or edit (`dirty`, `untracked`), so comparing them would make every run on a
+# working checkout look like news. They stay in the row, which is how a floor traces to a tree.
+PROVENANCE_KEYS = frozenset({"head", "dirty", "untracked"})
+
 
 def box_name() -> str:
     """The host a history row is attributed to (the expression the census lane used inline)."""
@@ -112,6 +117,19 @@ def _parse(at):
         return None
 
 
+def _content_breakdown(breakdown):
+    """A breakdown without the provenance keys — what a reading READ, not where ().
+
+    head, dirty and untracked say which checkout was read, not what it held, and move with
+    every commit, so two readings of the same population on different checkouts differ only
+    in these keys. None stays None (it means the lane's rows carry no breakdown at all); a
+    non-dict passes through so a malformed value still compares unequal and reads as news.
+    """
+    if not isinstance(breakdown, dict):
+        return breakdown
+    return {k: v for k, v in breakdown.items() if k not in PROVENANCE_KEYS}
+
+
 def reading_is_news(history, host: str, drift_total, verdict, now_at: str,
                     heartbeat_hours: float = 24.0, breakdown=None) -> bool:
     """Whether this reading is NEW information worth a history row ().
@@ -129,8 +147,10 @@ def reading_is_news(history, host: str, drift_total, verdict, now_at: str,
         another box's or carries no hostname);
       * this box's newest earlier row (found by recorded_at, NEVER by list position: the
         merge sorts by canonical content) differs in drift_total or verdict;
-      * that row carries a breakdown and it differs from this reading's breakdown, so an
-        equal count with a different composition still records;
+      * that row carries a breakdown and it differs from this reading's breakdown outside
+        the PROVENANCE_KEYS {head, dirty, untracked}, so an equal count with a different
+        real composition still records; a difference only in the provenance keys is not
+        news, because those keys say which checkout was read and not what it held;
       * that row is at least heartbeat_hours old — the per-box liveness signal: a box whose
         newest row is older than the heartbeat has stopped, and the row is the evidence;
       * that row's stamp is unparseable or in the future (it cannot be aged, so it cannot
@@ -141,7 +161,8 @@ def reading_is_news(history, host: str, drift_total, verdict, now_at: str,
 
     `breakdown` is the breakdown dict this reading would write, or None when the lane's rows
     carry none. A row WITH a breakdown is compared even when this reading has none (the
-    mismatch is news); a row without one is not compared.
+    mismatch is news); a row without one is not compared. Both sides are compared with the
+    provenance keys removed (g-374-17220).
     """
     rows = [r for r in (history or []) if isinstance(r, dict)]
     mine = [r for r in rows
@@ -153,7 +174,7 @@ def reading_is_news(history, host: str, drift_total, verdict, now_at: str,
     last = _newest(mine)
     if last.get("drift_total") != drift_total or last.get("verdict") != verdict:
         return True
-    if "breakdown" in last and last["breakdown"] != breakdown:
+    if "breakdown" in last and _content_breakdown(last["breakdown"]) != _content_breakdown(breakdown):
         return True
     last_at = _parse(last["recorded_at"])
     now = _parse(now_at)

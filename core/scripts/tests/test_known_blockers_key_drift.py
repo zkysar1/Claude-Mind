@@ -195,14 +195,24 @@ def test_skill_pseudocode_tolerates_legacy_shape():
         encoding="utf-8"
     )
     assert "blocker.blocker_id or blocker.id" in precheck
-    assert "blocker.detected_at or blocker.created_at" in precheck
+    # The escalation lane (Phase 0.5b.1) moved into blocker-escalation-due.py:
+    # the SKILL must call it, and the script must normalize both legacy names.
+    assert "blocker-escalation-due.sh --json" in precheck
+    assert "blocker-escalation-due.sh --record {entry.blocker_id}" in precheck
+    esc = (SCRIPT_DIR / "blocker-escalation-due.py").read_text(encoding="utf-8")
+    assert 'b.get("blocker_id") or b.get("id")' in esc
+    assert 'b.get("detected_at") or b.get("created_at")' in esc
     # cooldown lookup and the log write must key on the SAME normalized value,
     # or an escalation can never match what /notify-user Step 3 wrote
-    assert "where blocker_id == bid" in precheck
-    assert '{"blocker_id":"{bid}"' in precheck
+    assert 'newest.get(bid)' in esc
+    assert '{"blocker_id": blocker_id' in esc
 
     all_blocked = (repo / ".claude/skills/aspirations-all-blocked/SKILL.md").read_text(
         encoding="utf-8"
     )
-    assert "blocker.detected_at or blocker.created_at" in all_blocked
-    assert "blocker.reason or blocker.failure_reason" in all_blocked
+    # all-blocked B7.1 reads blockers through all-blocked-notice.py, which
+    # carries the same tolerance.
+    assert "bash core/scripts/all-blocked-notice.sh" in all_blocked
+    notice = (SCRIPT_DIR / "all-blocked-notice.py").read_text(encoding="utf-8")
+    assert 'b.get("detected_at") or b.get("created_at")' in notice
+    assert 'b.get("reason") or b.get("failure_reason")' in notice

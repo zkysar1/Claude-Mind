@@ -330,6 +330,7 @@ emit() {
   RCK="${RESIDUE_CHECK:-unavailable}" \
   MSC="${MUTANT_SYNTAX_CHECKED:-unchecked}" \
   BKP="${BACKUP:-}" BKPR="$( [[ -n "${BACKUP:-}" && -e "${BACKUP:-}" ]] && echo true || echo false )" \
+  SSO="${SAB_OLD:-}" SSN="${SAB_NEW:-}" SSS="${SAB_SED:-}" \
   $PY -c '
 import os, json
 try:
@@ -348,6 +349,18 @@ try:
     sites = json.loads(os.environ.get("SS") or "null")
 except (ValueError, TypeError):
     sites = None
+# : carry the sabotage edit text so a verdict file proves WHICH
+# mutant was caught. Length-capped at 500 chars to prevent unbounded verdict size.
+_CAP = 500
+_sab_old = os.environ.get("SSO") or None
+_sab_new = os.environ.get("SSN") or None
+_sab_sed = os.environ.get("SSS") or None
+if _sab_old and len(_sab_old) > _CAP:
+    _sab_old = _sab_old[:_CAP] + "…[truncated]"
+if _sab_new and len(_sab_new) > _CAP:
+    _sab_new = _sab_new[:_CAP] + "…[truncated]"
+if _sab_sed and len(_sab_sed) > _CAP:
+    _sab_sed = _sab_sed[:_CAP] + "…[truncated]"
 print(json.dumps({
   "verdict": os.environ["VERDICT"], "reason": os.environ["REASON"],
   "target": os.environ["TARGET"], "baseline_green": os.environ["BG"],
@@ -420,6 +433,12 @@ print(json.dumps({
   # sabotage_sites_basis already take. An invalid mutant never reaches emit() with
   # a PASS: it exits 1 at Step 2b.
   "mutant_syntax_checked": os.environ["MSC"],
+  # : the sabotage edit text itself, so a verdict file proves WHICH
+  # mutant was caught without needing the caller to re-derive it from the args.
+  # None when the mode was not used. Length-capped at 500 chars (see _CAP above).
+  "sabotage_old": _sab_old,
+  "sabotage_new": _sab_new,
+  "sabotage_sed": _sab_sed,
 }))'
 }
 

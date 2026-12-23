@@ -25,9 +25,10 @@ WHAT IT MEASURES. "Last precheck activity" = the newest of
 and "iterations closed since" = the count of execution-diary
 `phase-12-productivity` `phase_end` entries stamped AFTER it. Both stores are
 written by SCRIPTS the precheck runs early, not by an LLM-elective diary marker
-(the digest's `phase-0-precheck` markers are LLM-emitted and were measured
+(the digest's `phase-0-precheck` markers were LLM-emitted and were measured
 absent while the precheck did run — same caveat the digest gives for the
-strategic-scan markers).
+strategic-scan markers. Since item 368 `iteration-open.sh --phase-marker`
+writes the start; the end is still the model's).
 
 VERDICT is one line on stdout, always exit 0 (fail-open: this is a detector
 that must never block a close). gap >= 1 additionally prints a loud banner

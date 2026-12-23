@@ -258,6 +258,7 @@ SPAWN_RULE_LINES = (
     '1. Your parent keeps the claim, the verification and the close: never claim, close or mark a goal complete, and never post to the board.',
     '2. Your report is a claim, not a write receipt: your parent re-derives what it uses from the stores before relying on it, and your own writes are one source, not corroboration (guard-7624@ayoai-mind, guard-6737@ayoai-mind).',
     '3. Make it checkable: name the durable home of every artifact and the command that printed every figure, and say what you did not check (guard-7561@ayoai-mind, rb-12871@ayoai-mind).',
+    '4. Do not stop, kill or signal any process; if one looks stale, report it instead (guard-7937@ayoai-mind).',
 )
 
 

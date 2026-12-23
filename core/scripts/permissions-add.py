@@ -52,7 +52,7 @@ from pathlib import Path
 # file-editing tool.
 BASELINE_DENY = [
     # Auto-memory blocks (the original anti-pattern this defends against —
-    # see .claude/rules/no-auto-memory.md)
+    # see core/config/conventions/learning-routing.md)
     "Edit(*/.claude/projects/*/memory/*)",
     # Settings-structural-validator self-protection (rb-931 bootstrap paradox)
     "Edit(*core/scripts/settings-structural-validator.py)",

@@ -160,5 +160,92 @@ def main():
             assert "Found" in stdout or "ADVISORY" in stdout
 
 
+# ── Wiring pin (, verification outcome 3) ─────────────────────────
+# The scanner is only useful if a commit actually runs it. core/githooks/pre-commit
+# carries the advisory slot that invokes it over staged core/scripts/*.py. This test
+# goes RED when that slot is removed from the hook (deleting the slot in a scratch
+# copy makes it fail; restoring it makes it green) — the outcome-3 evidence. It is a
+# wiring pin, NOT a _gate pin: the slot is advisory (`|| true`), so it is deliberately
+# not in test_precommit_gate_coverage.py's _gate argv table.
+import re
+
+REPO = Path(__file__).resolve().parents[3]
+PRECOMMIT_HOOK = REPO / "core" / "githooks" / "pre-commit"
+
+# The exact invocation the slot makes. Pinned as a literal so a rewiring (renamed
+# script, changed flag, moved to a _gate that would BLOCK) fails here.
+EXIT1_SLOT_INVOCATION = '$PY "$REPO/core/scripts/exit1-verdict-check.py" --file "$REPO/$_e1f"'
+
+
+def test_precommit_hook_wires_exit1_verdict_advisory():
+    """The pre-commit hook invokes exit1-verdict-check.py over staged core/scripts/*.py."""
+    assert PRECOMMIT_HOOK.is_file(), f"hook missing: {PRECOMMIT_HOOK}"
+    hook_text = PRECOMMIT_HOOK.read_text(encoding="utf-8")
+
+    # (a) The scanner is invoked.
+    assert "exit1-verdict-check.py" in hook_text, (
+        "the pre-commit hook no longer references exit1-verdict-check.py — the "
+        "advisory slot (g-378-18999) was removed"
+    )
+
+    # (b) The exact invocation shape is present.
+    assert EXIT1_SLOT_INVOCATION in hook_text, (
+        f"the exit1 advisory invocation changed or was removed; expected: {EXIT1_SLOT_INVOCATION}"
+    )
+
+    # (c) The slot is scoped to staged core/scripts/*.py and starts no python when
+    #     none is staged (outcome 2): the scanner call sits inside a staged-scope
+    #     conditional, not at the top level of the hook.
+    assert re.search(r"^if git diff --cached.*core/scripts/.*\.py", hook_text, re.M), (
+        "the exit1 advisory is not gated on a staged core/scripts/*.py conditional"
+    )
+
+    # (d) The slot is ADVISORY, never blocking: its scanner call carries `|| true`,
+    #     so a hit (scanner rc 1) does not abort the hook and block the commit.
+    assert re.search(
+        r"exit1-verdict-check\.py.*\|\|\s*true", hook_text
+    ), "the exit1 advisory is not non-blocking (missing `|| true`); it must never block a commit"
+
+
+def _slot_block() -> str:
+    """The exit1 advisory block of the hook, from its comment to the closing `fi`."""
+    text = PRECOMMIT_HOOK.read_text(encoding="utf-8")
+    start = text.index("# ADVISORY: exit-1-as-verdict scan")
+    return text[start:text.index("\nfi\n", start) + len("\nfi\n")]
+
+
+def test_precommit_advisory_prints_one_line_per_hit_and_nothing_when_clean(tmp_path):
+    """Runs the slot itself: one line naming an exit-1 script, silence for an exit-3 one, and
+    one line per file when the scanner cannot run. Reading the hook's text alone passed while a
+    clean script still printed a message and a hit printed six lines (g-378-18999)."""
+    import os
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from _bash_helpers import BASH
+
+    scripts = tmp_path / "core" / "scripts"
+    scripts.mkdir(parents=True)
+    scanner = scripts / "exit1-verdict-check.py"
+    scanner.write_text(CHECK_SCRIPT.read_text(encoding="utf-8"), encoding="utf-8")
+    (scripts / "blocks.py").write_text('"""Gate. exit 1 = block the write."""\n', encoding="utf-8")
+    (scripts / "exits3.py").write_text('"""Gate. exit 3 = block the write."""\n', encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, env=env)
+    subprocess.run(["git", "-C", str(tmp_path), "add", "core/scripts/blocks.py", "core/scripts/exits3.py"],
+                   check=True, env=env)
+    script = (f'REPO="{tmp_path.as_posix()}"\n_py() {{ "{Path(sys.executable).as_posix()}" "$@"; }}\n'
+              f'PY=_py\ncd "$REPO"\n{_slot_block()}')
+
+    def run_slot():
+        cp = subprocess.run([BASH, "-c", script], capture_output=True, text=True, env=env, timeout=120)
+        assert cp.returncode == 0, cp.stderr
+        return [ln for ln in (cp.stdout + cp.stderr).splitlines() if ln.strip()]
+
+    lines = run_slot()
+    assert len(lines) == 1 and "core/scripts/blocks.py documents exit 1" in lines[0], lines
+    scanner.unlink()
+    lines = run_slot()
+    assert len(lines) == 2 and all("did not run on core/scripts/" in ln for ln in lines), lines
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

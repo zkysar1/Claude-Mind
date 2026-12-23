@@ -33,12 +33,13 @@ candidate -> pending row, so §3a's "HIGH is never parked" holds in the write
 path as well as at filing (g-115-13783).
 
 Ledger (spec §5): every ALLOWED candidate transition appends one row to
-world/candidate-grooming-ledger.jsonl shaped
+the grooming ledger, shaped
   {ts, agent, goal_id, verdict, evidence}
 matching the §5 spec line "LEDGER: append JSONL {ts, agent, goal_id,
 verdict, evidence}". The grooming recurring (B2) reads per-firing numbers
-from this file, and sprint-planning oversight samples >=5 verdicts/cycle
-(I4). The file location is the SSOT: LEDGER_NAME below.
+from it, and sprint-planning oversight samples >=5 verdicts/cycle (I4).
+World rows go to a day segment under world/telemetry/; the file locations
+are the SSOT: ledger_path, segment_path and ledger_paths below.
 
 FAIL-OPEN for the ledger, FAIL-CLOSED for the table:
   - a table refusal must never be skipped because a helper read failed —
@@ -334,7 +335,14 @@ def append_progress(prior: Any, text: str):
 #                        progress_note companion opens "GROOM promote (" and
 #                        carries the NECESSITY line check_necessity() built (a
 #                        HIGH goal carries none, as there).
-#   starvation-failsafe  §4's fail-safe (precheck-eval.py); the stamp is its reason.
+#   starvation-failsafe  §4's fail-safe (precheck-eval.py). The stamp is NOT its
+#                        reason (): a non-HIGH promote's companion
+#                        carries the NECESSITY line the fail-safe measured
+#                        (blocker or closing, or supply citing a parked worker's
+#                        own park post, ), or opens INTAKE_NOTE_PREFIX
+#                        (the candidate-intake lane, which runs only where
+#                        grooming is declined); refused otherwise. Before the
+#                        rule, 301 promotes in 24 h carried the stamp and no reason.
 #   kill-switch-drain    §9's drain (groom.py drain); the stamp is its reason.
 #   owner                the owner's own context, a world write with no agent
 #                        behind it (origin_signal.world_user_context, the
@@ -351,8 +359,18 @@ def append_progress(prior: Any, text: str):
 #: the stamp of a promote the owner directed
 OWNER_PROMOTER = "owner"
 
+#: the §4 fail-safe's stamp (precheck-eval.py STARVATION_PROMOTED_BY)
+STARVATION_PROMOTER = "starvation-failsafe"
+
+#: the candidate-intake lane's companion opener (precheck-eval.py
+#: INTAKE_TRIGGER_PREFIX). The lane promotes oldest-first and runs only where the
+#: grooming skill is declined by configuration (an embedded Mind). This gate
+#: cannot see the caller's configuration, so goal-flow-report counts every intake
+#: promote as unvetted: a lane firing where it should not shows there.
+INTAKE_NOTE_PREFIX = "INTAKE candidate-intake"
+
 #: the promoted_by values a STATUS write may carry
-STATUS_PROMOTERS = (OWNER_PROMOTER, "starvation-failsafe", "kill-switch-drain")
+STATUS_PROMOTERS = (OWNER_PROMOTER, STARVATION_PROMOTER, "kill-switch-drain")
 
 #: what every refusal below names
 PROMOTE_RULE = ("goal-intake-management.md §2: a promote names its promoter "
@@ -372,6 +390,18 @@ NECESSITY_CLASSES = {
 }
 CITE_RE = _re.compile(r"(g-\d+-\d+(?:-[a-z0-9]+)*|asp-\d+"
                       r"|msg-\d{8}-\d{6}-[a-z][a-z0-9-]*-\d+|rb-\d+|guard-\d+)\Z")
+
+#: the classes the §4 fail-safe can measure (precheck-eval.py _promote_reasons,
+#: and supply from a parked worker's own park post, _supply_pull). A starvation
+#: promote naming any other class is refused: the stamp skips the groomer's cap,
+#: so a class only the groomer judges must go through the groomer.
+STARVATION_CLASSES = ("blocker", "closing", "supply")
+
+#: the supply class's window and the board-message id it reads the post's UTC
+#: time and author from. COPIES of groom.py's SUPPLY_PARK_MAX_AGE_HOURS and
+#: _MSG_AT_RE, for the reason NECESSITY_CLASSES is one; the test pins them equal.
+SUPPLY_PARK_MAX_AGE_HOURS = 6
+_MSG_AT_RE = _re.compile(r"msg-(\d{8})-(\d{6})-([a-z][a-z0-9-]*)-\d+\Z")
 
 #: the groomer's progress_note block, as groom.py's note_block() opens it
 GROOM_PROMOTE_RE = _re.compile(r"GROOM promote \(")
@@ -405,6 +435,71 @@ def _cites_error(cites: str, goal_id: str) -> Optional[str]:
         return f"names {bad}, which are not goal, aspiration, board-message, rb or guard ids"
     if goal_id in ids:
         return "cites the goal it promotes"
+    return None
+
+
+def _utc_now():
+    """Naive UTC now, the clock a board-message id is stamped on."""
+    return _dt.datetime.now(_dt.timezone.utc).replace(tzinfo=None)
+
+
+def _supply_cite_error(cites: str, goal: Optional[Dict[str, Any]]) -> Optional[str]:
+    """What is wrong with a starvation promote's supply cites, or None ().
+
+    groom.py check_necessity's supply test: a board message from the last
+    SUPPLY_PARK_MAX_AGE_HOURS (its id carries its UTC time and author), a goal a
+    worker may execute, and a routed goal cites its own agent's post. The fail-safe
+    cites the park post the parked Body recorded (precheck-eval.py _supply_pull).
+    """
+    now = _utc_now()
+    window = _dt.timedelta(hours=SUPPLY_PARK_MAX_AGE_HOURS)
+    parked = set()
+    for cite in (c.strip() for c in cites.split(",")):
+        m = _MSG_AT_RE.match(cite)
+        if not m:
+            continue
+        try:
+            at = _dt.datetime.strptime(m.group(1) + m.group(2), "%Y%m%d%H%M%S")
+        except ValueError:
+            continue
+        if _dt.timedelta(0) <= now - at <= window:
+            parked.add(m.group(3))
+    if not parked:
+        return (f"names NECESSITY supply but cites no board message from the last "
+                f"{SUPPLY_PARK_MAX_AGE_HOURS} h (a parked worker's park post)")
+    goal = goal or {}
+    if str(goal.get("executable_by_role") or "").strip().lower() == "reducer":
+        return "names NECESSITY supply for a goal only the reducer may execute"
+    routed = str(goal.get("intended_agent") or "").strip().lower()
+    if routed not in ("", "either", "any") and routed not in parked:
+        return (f"names NECESSITY supply for a goal routed to {routed}, and no cited "
+                f"park post is {routed}'s")
+    return None
+
+
+def _starvation_reason_error(progress: Optional[str], goal_id: str,
+                             goal: Optional[Dict[str, Any]] = None) -> Optional[str]:
+    """What is wrong with a non-HIGH starvation-failsafe promote's reason, or None.
+
+    The reason is the progress_note companion (precheck-eval.py writes it on every
+    promote): a NECESSITY line naming a class and its cites, or the intake lane's
+    opener. Pure; it builds strings only, so a refusal cannot raise (guard-3803).
+    """
+    if not isinstance(progress, str):
+        return "carries no progress_note companion, so it names no reason"
+    if progress.startswith(INTAKE_NOTE_PREFIX + ":"):
+        return None
+    line = NECESSITY_LINE_RE.search(progress)
+    if line is None:
+        return "names no NECESSITY class in its progress_note companion"
+    if line.group(1) not in STARVATION_CLASSES:
+        return (f"names NECESSITY {line.group(1)!r}, and the fail-safe measures only "
+                f"{', '.join(STARVATION_CLASSES[:-1])} and {STARVATION_CLASSES[-1]}")
+    err = _cites_error(line.group(2), goal_id)
+    if err:
+        return f"has a NECESSITY line that {err}"
+    if line.group(1) == "supply":
+        return _supply_cite_error(line.group(2), goal)
     return None
 
 
@@ -462,6 +557,17 @@ def promote_check(goal: Dict[str, Any], evidence: Dict[str, Any],
             return {**evidence, "promoted_by": OWNER_PROMOTER}, None
         return None, (f"BLOCKED: {gid}: candidate -> pending names no recognised "
                       f"promoter ({PROMOTE_RULE}). {remedy}")
+    if who == STARVATION_PROMOTER and str(goal.get("priority") or "").upper() != "HIGH":
+        err = _starvation_reason_error(progress, gid, goal)
+        if err:
+            return None, (f"BLOCKED: {gid}: this {STARVATION_PROMOTER} promote {err} "
+                          f"({PROMOTE_RULE}; g-353-13767). The fail-safe promotes a "
+                          f"non-HIGH candidate only with a measured need: \"NECESSITY "
+                          f"blocker cites <the open goals that wait on it>\", \"NECESSITY "
+                          f"closing cites <its aspiration>\", or on a parked worker's call "
+                          f"\"NECESSITY supply cites <its park post from the last "
+                          f"{SUPPLY_PARK_MAX_AGE_HOURS} h>\"; the candidate-intake lane "
+                          f"opens its note \"{INTAKE_NOTE_PREFIX}: \". {remedy}")
     if who == OWNER_PROMOTER and not owner_context:
         try:
             proven = owner_proof is not None and bool(owner_proof(goal, cites))
@@ -478,13 +584,45 @@ def promote_check(goal: Dict[str, Any], evidence: Dict[str, Any],
 
 
 # --- The ledger (spec §5) ----------------------------------------------------
+#
+# The world store's rows go to one segment per day, telemetry/candidate-grooming-
+# ledger-YYYY-MM-DD.jsonl (, the seam of ): the own-cloud
+# store PUTs the whole object on every append, so one ever-growing file
+# re-uploaded its whole history per row. The old single file stays, read and no
+# longer appended. An agent store (the daemon ledgers an agent-queue promote
+# there) keeps its one file: it is small and its readers glob that name.
+# telemetry/ already merges as a line union by its prefix, so a segment needs no
+# registry row. The writer rule (segment_path) and the reader rule (ledger_paths)
+# sit together so they cannot drift: a reader that misses segments reports a
+# short ledger as the whole one.
 
 LEDGER_NAME = "candidate-grooming-ledger.jsonl"
+SEGMENT_DIR = "telemetry"
+#: the EXACT segment shape, never a prefix glob: a sibling sharing the stem is not a segment
+_SEGMENT_RE = _re.compile(r"^candidate-grooming-ledger-\d{4}-\d{2}-\d{2}\.jsonl$")
 
 
 def ledger_path(world_dir: Path) -> Path:
-    """SSOT for the §5 ledger location: world/candidate-grooming-ledger.jsonl."""
+    """The single file: an agent store's ledger, and the world's pre-segment file."""
     return Path(world_dir) / LEDGER_NAME
+
+
+def segment_path(world_dir: Path, day=None) -> Path:
+    """The world store's segment for `day` (a date; default today, the clock of the rows' ts)."""
+    day = day or _dt.datetime.now().date()
+    return Path(world_dir) / SEGMENT_DIR / f"candidate-grooming-ledger-{day.isoformat()}.jsonl"
+
+
+def ledger_paths(world_dir: Path) -> list:
+    """Every file holding a store's rows, oldest first: the single file, then the
+    day segments in date order. A missing file or directory is not an error."""
+    base = Path(world_dir)
+    paths = [p for p in (base / LEDGER_NAME,) if p.is_file()]
+    seg_dir = base / SEGMENT_DIR
+    if seg_dir.is_dir():
+        paths += sorted(p for p in seg_dir.glob("candidate-grooming-ledger-*.jsonl")
+                        if _SEGMENT_RE.match(p.name) and p.is_file())
+    return paths
 
 
 def append_ledger(world_dir: Path, *, goal_id: str, new_status: str,
@@ -492,7 +630,8 @@ def append_ledger(world_dir: Path, *, goal_id: str, new_status: str,
                   verdict: Optional[str] = None,
                   evidence: Optional[Dict[str, Any]] = None,
                   from_status: str = CANDIDATE) -> bool:
-    """Append one §5-shaped row for an ALLOWED candidate transition.
+    """Append one §5-shaped row for an ALLOWED candidate transition: to today's
+    world segment, or to an agent store's single file.
 
     Row shape (spec §5): {ts, agent, goal_id, verdict, evidence}.
 
@@ -523,8 +662,10 @@ def append_ledger(world_dir: Path, *, goal_id: str, new_status: str,
     if _pytest_suppressed():
         return True
     from _fileops import locked_append_jsonl  # local: _fileops is heavy
+    from _paths import is_under_agent_dir
+    now = _dt.datetime.now()  # one clock for the row's ts and its segment's day
     record = {
-        "ts": _dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
+        "ts": now.strftime("%Y-%m-%dT%H:%M:%S"),
         "agent": agent or "unknown",
         "goal_id": goal_id,
         "verdict": verdict or ALLOWED_TRANSITIONS.get(new_status, "close-moot"),
@@ -536,7 +677,9 @@ def append_ledger(world_dir: Path, *, goal_id: str, new_status: str,
         },
     }
     try:
-        locked_append_jsonl(str(ledger_path(world_dir)), record)
+        base = Path(world_dir)
+        path = ledger_path(base) if is_under_agent_dir(base) else segment_path(base, now.date())
+        locked_append_jsonl(str(path), record)
         return True
     except Exception as exc:  # noqa: BLE001 — fail-open is the contract
         import sys as _sys

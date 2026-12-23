@@ -146,4 +146,4 @@ report on that box.
 * `core/scripts/check-no-hardcoded-secrets.sh` header (`WHY --scan-password-class EXISTS`)
 * `core/scripts/tests/test_secret_scanner_password_class.py`
 * `core/scripts/tests/test_secret_scanner_scan_head.py` (the token audit this mode sits beside)
-* `core/config/conventions/secrets.md`, `.claude/rules/no-auto-memory.md`
+* `core/config/conventions/secrets.md`

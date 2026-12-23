@@ -30,8 +30,26 @@ from .agent_paths import assert_not_cruft
 # to PROJECT_ROOT/mind_api/state as part of the daemon/ consolidation. See the
 # daemon-only-architecture.md tree node "Phase 2" section.
 
+def checkout_deleted() -> bool:
+    """True when the directory this process was started in, its checkout, has been deleted.
+
+    It asks the process and not the path: a new worktree at the same path is another directory,
+    and a daemon of the old one must not adopt it. Only a POSIX system can delete the directory
+    of a running process. Any other error reads False, so an unreadable answer stops nothing.
+    """
+    try:
+        os.getcwd()
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
 def runtime_dir(project_root: Path) -> Path:
-    """Return the runtime state directory. Creates it if missing.
+    """Return the runtime state directory. Creates it if missing, unless this process's
+    checkout was deleted: the folder would bring the checkout's root back, and the next
+    git worktree add at that path fails on it (rb-103423).
 
     Honors RUNTIME_DIR (B16): an absolute override points the daemon's
     runtime files (daemon.pid/port/parent.pid, logs) at an ISOLATED directory so
@@ -43,6 +61,8 @@ def runtime_dir(project_root: Path) -> Path:
     core/scripts/owncloud_sync.py and mind-api-start.sh's RT_DIR."""
     override = os.environ.get("RUNTIME_DIR")
     d = Path(override) if override else (project_root / "mind_api" / "state")
+    if checkout_deleted():
+        return d
     assert_not_cruft(d, "mkdir (runtime_dir)")
     d.mkdir(parents=True, exist_ok=True)
     return d
@@ -442,6 +462,22 @@ def stale_pair_reason(project_root: Path) -> Optional[str]:
     if pid == os.getpid():
         return "own-pid"
     return None
+
+
+def owns_published_pair(project_root: Path) -> bool:
+    """True iff the runtime files name THIS process, not some other daemon's pair.
+
+    g-115-16131: is_daemon_alive answers "is ANY daemon published here?" — it
+    reads whichever pid sits on the root. A caller that must know whether the
+    files are ITS OWN (a post-start readiness gate, a sweep-start decision)
+    needs this: daemon.pid == os.getpid() AND daemon.host not held by another
+    live host (a pid number matching on another host is a collision, not ours —
+    the g-374-159 foreign-host invariant the gate inherits). Deliberately no
+    liveness check: a pair naming us with a dead pid is still OUR pair to fix.
+    """
+    if read_pid(project_root) != os.getpid():
+        return False
+    return foreign_host_hold(project_root) is None
 
 
 def log_event(project_root: Path, event: str, version: str, **extra: object) -> str:

@@ -36,23 +36,13 @@ regressions in adjacent code paths that the change broke as a side effect.
 
 ## The second axis: ENVIRONMENT (guard-1515@ayoai-mind)
 
-Everything below this line is about breadth of TEST SELECTION. A regression can
-satisfy that axis completely and still ship, because a suite result is a claim
-about **one box's environment**, not about the code (g-335-264: a full Gradle
-suite green on a box with a populated API key, red wherever it is unset).
-
-**When a change reads any environment input — env var, credential, locale, TZ,
-`$HOME`, a file outside the repo — a green suite on your box is not evidence
-until you re-run the affected tests with that input ABSENT:**
-
-```bash
-env -u OPENAI_API_KEY -u GROQ_API_KEY ./gradlew cleanTest test --no-daemon  # not a bare test: UP-TO-DATE (guard-2621@ayoai-mind)
-```
-
-Generalise per input, not per name: `env -u <VAR>` for each var the diff reads.
-The unset case is the one CI runs and the one your box hides. This axis is
-ORTHOGONAL to test selection: a closure claiming "all tests pass" on an
-env-reading change owes both.
+A suite result is a claim about **one box's environment**, not about the code:
+when a change reads any environment input (env var, credential, locale, TZ,
+`$HOME`, a file outside the repo), re-run the affected tests with that input
+ABSENT — `env -u <VAR>` per var the diff reads, never a bare test (UP-TO-DATE,
+guard-2621@ayoai-mind). This axis is ORTHOGONAL to test selection: a closure
+claiming "all tests pass" on an env-reading change owes both. Detail and the
+measured incident: `core/config/conventions/full-suite-run-reading.md`.
 
 ## Scope
 
@@ -95,6 +85,11 @@ Body. The verdict is TRI-STATE and **an empty selection is NOT a pass**:
 (c) `selected_share_pct` is small — a hub change fanning out to a large share is
     the tier telling you to run the full one;
 (d) the change touches none of the machinery in the next paragraph.
+
+**THE TREE-SCANNER SET (g-306-811).** The fast tier ADDS a maintained
+`tree_scanner` marker set to any selection holding a source file under a scanner
+root; a PASS that did NOT add it over a source change is INCOMPLETE. Detail:
+`core/config/conventions/full-suite-run-reading.md`.
 
 **THE FULL RUN IS GENUINELY REQUIRED when ANY holds:** the tier returns
 INCONCLUSIVE for any reason (empty selection, an unmapped file, timeout) or a
@@ -144,8 +139,8 @@ a transient `LocalBackend`, and leave local-only write residue (split-brain).
      one.** Any daemon-backed wrapper reaches `rt_ensure_running` → rc=3 →
      `rt_spawn`, or `mind-api-start.sh` directly. With `RUNTIME_DIR` unset, that
      claims the SHARED `mind_api/state/daemon.port` and force-kills the live
-     daemon. Both chokepoints now REFUSE the spawn when `PYTEST_CURRENT_TEST` is
-     set and `RUNTIME_DIR` is not (g-115-3329), so a test that needs its own daemon
+     daemon. Both chokepoints now REFUSE the spawn when a pytest process is the
+     caller and `RUNTIME_DIR` is not (g-115-3329); a test that needs its own daemon
      MUST set `RUNTIME_DIR`.
    - Without the pin, the suite is NOT hermetic on an own-cloud box. A test
      subprocess inherits own-cloud through `env = os.environ.copy()`, and
@@ -185,8 +180,8 @@ Advisory Enforcement and Cross-references, is
 heads: check for a live run first,
 `bash core/scripts/proc-match.sh run-full-suite`; read the `VERDICT` line
 before any number; never pipe the runner; a worker must not detach a run,
-because that voids it. `full-suite-imperative-gate` re-delivers the VERDICT and
-pipe heads when a suite starts.
+because that voids it. `full-suite-imperative-gate` repeats the VERDICT and
+pipe heads when the runner starts.
 
 ## Required Full-Suite Commands (per code area)
 

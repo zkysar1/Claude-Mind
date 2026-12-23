@@ -92,11 +92,14 @@ def ledger_path(world_dir=None):
     return world / LEDGER_NAME if world else None
 
 
-def grant_heads(world_dir=None):
-    """{grant id: scope head} from the standing-grants table, or None if unreadable.
+# A cell ends at the first pipe that is neither escaped nor inside a code span.
+_CELL = re.compile(r"(?:\\.|`[^`]*`|[^|])*")
 
-    None and {} differ on purpose: None = the table could not be read (no verdict
-    on any citation), {} = the table was read and holds no grant rows.
+
+def grant_rows(world_dir=None):
+    """{grant id: full scope cell, unclipped} from the standing-grants table, or
+    None if unreadable. Same None-versus-{} contract as grant_heads, which reads
+    through this. felt-sense-ownership.py --grants matches blocked goals against it.
     """
     world = _resolve_world(world_dir)
     if world is None:
@@ -106,7 +109,7 @@ def grant_heads(world_dir=None):
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
         return None
-    heads = {}
+    rows = {}
     in_section = False
     for line in lines:
         stripped = line.strip()
@@ -117,9 +120,20 @@ def grant_heads(world_dir=None):
             continue
         m = _TABLE_ROW.match(stripped)
         if m:
-            scope = m.group(2).split("|")[0].replace("**", "").strip()
-            heads[m.group(1)] = _clip(scope, 90)
-    return heads
+            rows[m.group(1)] = _CELL.match(m.group(2)).group(0).replace("\\|", "|")
+    return rows
+
+
+def grant_heads(world_dir=None):
+    """{grant id: scope head} from the standing-grants table, or None if unreadable.
+
+    None and {} differ on purpose: None = the table could not be read (no verdict
+    on any citation), {} = the table was read and holds no grant rows.
+    """
+    rows = grant_rows(world_dir)
+    if rows is None:
+        return None
+    return {gid: _clip(cell.replace("**", "").strip(), 90) for gid, cell in rows.items()}
 
 
 def record(grant_id, action, target, *, goal_id=None, writer="manual", note=None,

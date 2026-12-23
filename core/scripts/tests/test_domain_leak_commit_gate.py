@@ -517,3 +517,45 @@ def test_block_mode_check_exits_one_and_staged_report_exits_zero(repo, gate, mon
     rc = gate.main(["--repo", str(repo["root"]), "--staged-report"])
     out = capsys.readouterr().out
     assert rc == 0 and "REFUSED" in out, out
+
+
+# ─── STORAGE PIN () ───────────────────────────────────────────────
+# A sitecustomize on PYTHONPATH runs in every python child of the hook chain. It records the process
+# and any own-cloud backend import, and refuses the import, so no run of this test reaches a store.
+
+_BACKEND_PROBE = """import json, os, sys
+def _record(row):
+    with open(os.environ["BACKEND_PROBE_LOG"], "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(row) + "\\n")
+_record({"start": " ".join(getattr(sys, "orig_argv", []))})
+def _audit(event, args):
+    if event == "import" and args[0] == "owncloud_backend":
+        _record({"own_cloud": " ".join(getattr(sys, "orig_argv", [])), "backend": os.environ.get("STORAGE_BACKEND")})
+        raise ImportError("own-cloud backend refused by the storage pin test")
+sys.addaudithook(_audit)
+"""
+
+
+def test_pinned_commit_never_selects_the_own_cloud_backend(repo, tmp_path):
+    """This file's commits run pinned to local storage (guard-955). They stay on it even where the
+    checkout's .env.local declares own-cloud, which a `set -a` loader in the hook chain would let
+    override the pin (guard-4096)."""
+    probe = tmp_path / "probe"
+    probe.mkdir()
+    (probe / "sitecustomize.py").write_text(_BACKEND_PROBE, encoding="utf-8")
+    log = tmp_path / "backend-probe.log"
+    _write(repo, ".env.local", "STORAGE_BACKEND=own-cloud\n")
+    _write(repo, ".gitignore", "core/scripts\n.env.local\n")
+    env = {k: v for k, v in repo["env"].items() if not k.startswith(("AWS_", "MIND_AWS_"))}
+    env["BACKEND_PROBE_LOG"] = str(log)
+    env["PYTHONPATH"] = os.pathsep.join(p for p in (str(probe), env.get("PYTHONPATH")) if p)
+    repo = {**repo, "env": env}
+
+    # The override trailer takes the path that writes the audit ledger through the storage layer.
+    _write(repo, ".claude/rules/fixture.md", f"the {TERM} token is a literal fixture\n")
+    r = _commit(repo, "add fixture\n\ndomain-leak-override: the term is a literal test fixture value")
+
+    rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    assert any("domain-leak-commit-gate.py" in x.get("start", "") for x in rows), rows  # probe reached the gate
+    assert not [x for x in rows if "own_cloud" in x], rows
+    assert r.returncode == 0, r.stdout + r.stderr

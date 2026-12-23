@@ -67,6 +67,11 @@ EXPECTED = {
     "check-framework-origin-writes":   '$PY "$REPO/core/scripts/check-framework-origin-writes.py" "$REPO"',
     # Gate 17 (): covered by test_check_tree_index_parses.py.
     "check-tree-index-parses":         '$PY "$REPO/core/scripts/check-tree-index-parses.py" --staged --repo "$REPO"',
+    # Gate 18 (): covered by test_check_staged_blob_size.py.
+    "check-staged-blob-size":          '$PY "$REPO/core/scripts/check-staged-blob-size.py"',
+    # Gate 19 (): covered by test_check_bare_store_ids.py.
+    "check-bare-store-ids":            ('$PY "$REPO/core/scripts/check-bare-store-ids.py" --staged '
+                                        '--root "$REPO" <<< "$_STAGED_FW_MD"'),
 }
 
 # Gates with NO test that exercises them. Measured 2026-08-29 with the corrected

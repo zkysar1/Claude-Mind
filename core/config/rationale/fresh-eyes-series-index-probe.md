@@ -312,6 +312,47 @@ documents (`guard-1238` — never probe with a pattern the probe itself contains
 >
 > **Append new readings directly under `## Series — alpha`, newest-first.**
 
+## Moved from the skill's Phase 2.0(a) (item 470)
+
+Moved word for word from `.claude/skills/fresh-eyes-review/SKILL.md` Phase 2.0(a) on 2026-12-22 (LLM-reduction item 470). The skill keeps the call line and the use-time rules (write the index bold and re-run, re-run as the last step before the row or heading is written at Phase 5.6, no mirror fallback, positive-control the result) and points here. The notes around the call, above it and then below it:
+
+```text
+  #     ⚠ THE PROBE IS A SCRIPT, `core/scripts/fresh-eyes-series-n.sh` — NEVER INLINE IT
+  #     HERE (g-115-10980). A skill body is rewritten with its invocation arguments, so
+  #     the inline probe's positional parameter was replaced by its first argument,
+  #     `--cadence`, and its table-row branch silently returned nothing (zeta read 34
+  #     against 202).
+  #     ⚠ ITS THREE BRANCHES ARE LOAD-BEARING. Do NOT union them, drop `-vi`, take the
+  #     max WITHIN a row, take a row's FIRST `N=` (a row's own index is the bold `N=`
+  #     that OPENS a cell; an earlier "carried from N=182" is not the row), or re-anchor
+  #     branch 3 on `^[^N]*` (g-115-10215). Each returns a wrong-but-WELL-FORMED N, which
+  #     reads as plausible rather than as an error. Every one is measured in
+  #     `core/config/rationale/fresh-eyes-series-index-probe.md` — read it BEFORE
+  #     touching the script. Write your own row's index BOLD (`| **N=k`) and re-run the
+  #     script after the write: it must return the N you wrote (guard-4614).
+  #     ⚠ READ THE AUTHORITATIVE STORE COPY, NOT $WORLD_PATH — AND RE-RUN THIS PROBE
+  #     IMMEDIATELY BEFORE THE PHASE-8 WRITE (g-115-8055). Two independent defects, and
+  #     fixing only the first leaves the collision intact: SOURCE ($WORLD_PATH is a
+  #     read-through cache — guard-157) and SHELF LIFE, the load-bearing half (the PUT
+  #     fence proves no LOST UPDATE and says NOTHING about whether the allocated VALUE
+  #     is unique, so two boxes can mint the SAME N while every drift and integrity
+  #     probe reports [match] — guard-5322, guard-1876). SO: allocate at WRITE time.
+  #     Re-run this as the last step before writing the section heading and use THAT
+  #     max+1; if the value moved, a peer allocated in the gap — take the new max.
+  #     ⚠ FAIL LOUD, NEVER FALL BACK TO THE MIRROR. A failed authoritative read means N
+  #     is unallocatable this pass; silently re-reading $WORLD_PATH restores the SOURCE
+  #     defect at precisely the moment it is most likely to bite.
+```
+
+```text
+  #     ⚠ POSITIVE-CONTROL WHATEVER THIS PROBE RETURNS (guard-2421) against a shard
+  #     whose N you have confirmed FROM THE ROWS — and NOT against the shard-index
+  #     table, a hand-maintained prose cell with no writer and no check that produced a
+  #     live off-by-three. A wrong index is embarrassing; the real cost is the wrong
+  #     PRIOR POINT it carries into Decision Rule 11 — a wrong drift score and therefore
+  #     a wrong verdict.
+```
+
 ## Cross-references
 
 - guard-1922, guard-3487 — shard divergence and vacuous ordering classifiers

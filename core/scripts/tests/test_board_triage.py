@@ -951,6 +951,164 @@ class TestClaimReplies:
         assert [p["id"] for p in got] == ["msg-early", "msg-late"]
 
 
+# ---------------------------------------------------------------------------
+# Test: short-form author-sequence resolution ()
+# ---------------------------------------------------------------------------
+
+SHORT_FORM_NOTE = "See alpha-287 for the ruling and bravo-522 for the counter."
+
+
+class TestShortFormSeqs:
+    def test_extracts_own_agent_sequences(self):
+        assert board_triage.short_form_seqs(SHORT_FORM_NOTE, "alpha") == {"287"}
+
+    def test_extracts_peer_sequences_too(self):
+        assert board_triage.short_form_seqs(SHORT_FORM_NOTE, "bravo") == {"522"}
+
+    def test_does_not_match_inside_a_full_msg_id(self):
+        # The full id contains "alpha-464" as a substring but must not be
+        # extracted as a short-form seq (guard-7651: full-id match).
+        note = "See msg-20261215-093000-alpha-464 for details."
+        assert board_triage.short_form_seqs(note, "alpha") == set()
+
+    def test_empty_text_yields_empty_set(self):
+        assert board_triage.short_form_seqs("", "alpha") == set()
+
+    def test_no_agent_yields_empty_set(self):
+        assert board_triage.short_form_seqs(SHORT_FORM_NOTE, "") == set()
+
+
+class TestResolveShortForm:
+    def test_resolves_unique_sequence_to_full_id(self):
+        posts = [_make_post(ASK, "alpha", ptype="directive", text="the ask")]
+        assert board_triage.resolve_short_form({"464"}, "alpha", posts) == {ASK}
+
+    def test_refuses_ambiguous_sequence(self):
+        # Two posts with the same sequence number but different full ids:
+        # guard-7651 ambiguity refusal — resolve nothing.
+        dup = "msg-20261210-110244-alpha-464"
+        posts = [
+            _make_post(ASK, "alpha", ptype="directive", text="ask v1"),
+            _make_post(dup, "alpha", ptype="directive", text="ask v2"),
+        ]
+        assert board_triage.resolve_short_form({"464"}, "alpha", posts) == set()
+
+    def test_ignores_other_agents_posts(self):
+        # A bravo post with seq 464 must not resolve alpha-464.
+        posts = [_make_post(OTHER_ASK, "bravo", ptype="directive", text="bravo ask")]
+        assert board_triage.resolve_short_form({"464"}, "alpha", posts) == set()
+
+    def test_empty_seqs_yields_empty_set(self):
+        posts = [_make_post(ASK, "alpha", ptype="directive", text="ask")]
+        assert board_triage.resolve_short_form(set(), "alpha", posts) == set()
+
+
+class TestClaimRepliesShortForm:
+    """End-to-end: a goal note citing alpha-287 in short form still finds
+    unhandled replies to that post."""
+
+    def test_short_form_citation_finds_reply(self):
+        ask = _make_post("msg-20261215-093000-alpha-287", "alpha",
+                         ptype="directive", text="the ask")
+        reply = _peer_reply(reply_to="msg-20261215-093000-alpha-287",
+                            msg_id="msg-20261216-100000-omni-700", author="omni")
+        goal_text = "Address alpha-287 feedback before merging."
+        hits = board_triage.claim_replies([ask, reply], "alpha", goal_text)
+        assert len(hits) == 1
+        assert hits[0]["id"] == "msg-20261216-100000-omni-700"
+
+    def test_ambiguous_short_form_finds_nothing(self):
+        # Two alpha posts with seq 287 — resolution refuses, no replies listed.
+        ask1 = _make_post("msg-20261215-093000-alpha-287", "alpha",
+                          ptype="directive", text="ask v1")
+        ask2 = _make_post("msg-20261210-093000-alpha-287", "alpha",
+                          ptype="directive", text="ask v2")
+        reply = _peer_reply(reply_to="msg-20261215-093000-alpha-287",
+                            msg_id="msg-20261216-100000-omni-700", author="omni")
+        goal_text = "Address alpha-287 feedback."
+        hits = board_triage.claim_replies([ask1, ask2, reply], "alpha", goal_text)
+        assert hits == []
+
+    def test_full_id_still_works_alongside_short_form(self):
+        # Mixed note: one full-id ask, one short-form ask. Both resolve.
+        full_ask = _make_post(ASK, "alpha", ptype="directive", text="full ask")
+        short_ask = _make_post("msg-20261215-093000-alpha-287", "alpha",
+                               ptype="directive", text="short ask")
+        reply_full = _peer_reply(reply_to=ASK,
+                                 msg_id="msg-20261216-110000-omni-800", author="omni")
+        reply_short = _peer_reply(reply_to="msg-20261215-093000-alpha-287",
+                                  msg_id="msg-20261216-120000-omni-900", author="omni")
+        goal_text = "See {} and alpha-287.".format(ASK)
+        hits = board_triage.claim_replies(
+            [full_ask, short_ask, reply_full, reply_short], "alpha", goal_text)
+        assert len(hits) == 2
+        ids = {h["id"] for h in hits}
+        assert ids == {"msg-20261216-110000-omni-800", "msg-20261216-120000-omni-900"}
+
+    def test_resolution_posts_defaults_to_posts(self):
+        # When resolution_posts is None, claim_replies uses posts for resolution.
+        ask = _make_post("msg-20261215-093000-alpha-287", "alpha",
+                         ptype="directive", text="the ask")
+        reply = _peer_reply(reply_to="msg-20261215-093000-alpha-287",
+                            msg_id="msg-20261216-100000-omni-700", author="omni")
+        goal_text = "Address alpha-287."
+        hits = board_triage.claim_replies([ask, reply], "alpha", goal_text)
+        assert len(hits) == 1
+
+
+class TestClaimRepliesCommandShortForm:
+    """CLI-level: _cmd_claim_replies does a wider read when short-form cites exist."""
+
+    @staticmethod
+    def _run(monkeypatch, capsys, stdin, posts=None, wide_posts=None):
+        calls = []
+
+        def fake_read(channel, since, unhandled_only=False):
+            calls.append((channel, since, unhandled_only))
+            if not unhandled_only and wide_posts is not None:
+                return wide_posts
+            return posts or []
+
+        monkeypatch.setattr(board_triage, "_board_read", fake_read)
+        monkeypatch.setattr(sys, "stdin", io.StringIO(stdin))
+        board_triage._cmd_claim_replies(
+            board_triage._build_parser().parse_args(
+                ["claim-replies", "--goal-file", "-"]), "alpha")
+        cap = capsys.readouterr()
+        return cap.out, cap.err, calls
+
+    @staticmethod
+    def _record(note=SHORT_FORM_NOTE):
+        goal = {"id": "g-9-9", "progress_note": note}
+        return json.dumps({"goal": goal})
+
+    def test_wider_read_when_short_form_and_no_full_asks(self, monkeypatch, capsys):
+        # No full-id asks in the note, only short-form: the command should do
+        # a second wider read (unhandled_only=False) to resolve.
+        ask = _make_post("msg-20261215-093000-alpha-287", "alpha",
+                         ptype="directive", text="the ask")
+        reply = _peer_reply(reply_to="msg-20261215-093000-alpha-287",
+                            msg_id="msg-20261216-100000-omni-700", author="omni")
+        out, err, calls = self._run(
+            monkeypatch, capsys, self._record(),
+            posts=[reply], wide_posts=[ask, reply])
+        # Should have done at least 2 reads: one unhandled, one wide
+        assert len(calls) >= 2
+        assert any(not u for _, _, u in calls)  # at least one wide read
+        assert "msg-20261216-100000-omni-700" in out
+
+    def test_no_wide_read_when_full_asks_exist(self, monkeypatch, capsys):
+        # Note has a full-id ask: no need for the wider resolution read.
+        note_with_full = "See {} for the ruling.".format(ASK)
+        reply = _peer_reply()
+        out, err, calls = self._run(
+            monkeypatch, capsys, self._record(note=note_with_full),
+            posts=[reply])
+        # Only one read (the normal unhandled read), no wide read
+        assert all(u for _, _, u in calls)  # all reads are unhandled_only=True
+        assert "msg-20261102-151842-omni-624" in out
+
+
 class TestClaimRepliesCommand:
     @staticmethod
     def _run(monkeypatch, capsys, stdin, posts=None, read_error=None):
@@ -996,11 +1154,15 @@ class TestClaimRepliesCommand:
             monkeypatch, capsys, self._record(wrapped=False), [_peer_reply()])
         assert "msg-20261102-151842-omni-624" in out
 
-    def test_a_goal_naming_no_ask_of_mine_reads_no_board(
+    def test_a_goal_naming_no_ask_of_mine_reads_no_board_and_prints_nothing(
             self, monkeypatch, capsys):
+        # Both kinds of cite, full id and short form (), are read off
+        # the record itself, so with neither there is no ask a post could answer
+        # and the read would be a wasted daemon call on every such claim.
         out, err, calls = self._run(
             monkeypatch, capsys, self._record(note="names {} only".format(OTHER_ASK)))
-        assert (out, err, calls) == ("", "", [])
+        assert (out, err) == ("", "")
+        assert calls == []
 
     def test_no_reply_prints_nothing(self, monkeypatch, capsys):
         out, err, calls = self._run(monkeypatch, capsys, self._record(), [])

@@ -65,11 +65,4 @@ Applies to:
 
 ## Cross-references
 
-- `.claude/rules/verify-before-assuming.md` — gates claims; this rule gates edits
-- `.claude/rules/pre-completion-review.md` — re-read AFTER editing; this rule reads BEFORE
-- `core/scripts/pre-edit-context-gate.sh` — automated advisory hook (PARTIAL
-  backstop — covers the trackable subset only; see Rule 4)
-- `core/scripts/context-reads-record.sh` — PostToolUse[Read] hook that records reads
-- `core/scripts/context-reads.py` — context-reads tracker engine
-- `core/config/conventions/retrieval-triggers.md` — G14 + the gate's full
-  history and scope (moved from rule 4)
+Moved to `core/config/rule-cross-references.md` § `read-before-edit.md` (loaded on demand).

@@ -178,6 +178,28 @@ def test_an_open_goal_suppresses_filing_and_mail(tmp_path, monkeypatch):
 
 # --- 3. closing --------------------------------------------------------------------
 
+def _with_a_body(tmp_path):
+    """A workspace with the vessel's body verb beside it (body_manners.body_present)."""
+    verb = tmp_path / "bin" / "body.sh"
+    verb.parent.mkdir()
+    verb.write_text("#!/bin/sh\n", encoding="utf-8")
+    (tmp_path / "workspace").mkdir()
+    return tmp_path / "workspace"
+
+
+def test_a_mind_with_a_body_files_nothing_into_its_own_queue(tmp_path, monkeypatch):
+    """: the goal ranked first in a new resident's queue, and its fix is not the resident's work."""
+    p = _probe(_with_a_body(tmp_path), monkeypatch, [_row("box-a")])
+    assert [p.check(), _again(p), _again(p)] == [[], [], []], "no goal, no mail, and no event about either"
+    assert (p.reads, p.filed_calls, p.mails, p.unsent) == (3, [], [], [])
+
+
+def test_a_mind_with_a_body_still_closes_a_goal_already_open(tmp_path, monkeypatch):
+    p = _probe(_with_a_body(tmp_path), monkeypatch, [_row("box-a", ON)], open_goals={SIG: [_goal(SIG)]})
+    p.check()
+    assert p.closed_calls == [("embedding", "box-a", "ok")]
+
+
 def test_a_recovered_box_mails_once_and_closes_its_goal(tmp_path, monkeypatch):
     p = _probe(tmp_path, monkeypatch, [_row("box-a", ON)], open_goals={SIG: [_goal(SIG)]})
     events = p.check()

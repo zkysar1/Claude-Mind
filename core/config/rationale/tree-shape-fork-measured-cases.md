@@ -1,6 +1,6 @@
 # Rationale: Shape-fork measurement cases (tree maintain DISTILL step 1.6)
 
-Referenced from `.claude/skills/tree/SKILL.md` DISTILL Step 1.6 (SHAPE FORK). The
+Referenced from `core/config/tree-modes/distill.md` Step 1.6 (SHAPE FORK). The
 measured cases behind two instructions there: measure BYTES per section, and route a
 node by what its dominant section IS. The tool's own WHY (bytes are the primary unit,
 thresholds are read and never hardcoded) lives in the docstring of
@@ -41,7 +41,7 @@ by the crit3 label); these numbers are the evidence for it.
 ## Cross-references
 
 - `core/scripts/tree_shape_fork.py` docstring -- why bytes are the primary unit
-- `.claude/skills/tree/SKILL.md` DISTILL Step 1.6 -- the consumer (guard-2109, rb-6055)
+- `core/config/tree-modes/distill.md` Step 1.6 -- the consumer (guard-2109, rb-6055)
 - `core/config/verify-learning-checks.jsonl` -- `tree-shape-fork-precedes-archive`
 - g-115-10095 -- needed about 1 KB of room in the skill and paid for it with this
   extraction (`core/config/conventions/hot-path-size-budget.md`, Tier 2 ceiling)

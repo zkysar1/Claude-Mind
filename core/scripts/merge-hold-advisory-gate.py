@@ -30,20 +30,37 @@ except Exception:
 _PREFILTER = ("merge", "push")
 
 
-def _refuse(P, targets, world, root):
-    """The deny text for the first merge whose turn has not come, or None."""
-    started = time.monotonic()
+def _refuse(P, targets, world, root, deadline):
+    """The deny text for the first merge whose turn has not come, or None.
+
+    Draws from the shared deadline (g-378-19130): the turn check gets min(TURN_BUDGET_S,
+    remaining) per merge, so the hook always ends by itself. Uses turn_outcome to tell
+    whether the check completed, so a TURN NOT CHECKED line is emitted only when the
+    check truly did not answer, never when the turn was simply open."""
+    P._turn_not_checked = False
     for hit, kind, name in targets:
-        left = P.TURN_BUDGET_S - (time.monotonic() - started)
+        left = min(P.TURN_BUDGET_S, deadline - time.monotonic())
         if hit.kind == "merge" and kind == "target" and left >= 0.5:
-            reason = P.turn_refusal(world, root, hit, name, left)
+            # Check if a turn checker is expected: the checker must exist and the PR must be readable.
+            checker_exists = os.path.isfile(os.path.join(world, P.TURN_CHECKER_RELPATH))
+            pr_readable = hit.pr is not None
+            
+            completed, reason = P.turn_outcome(world, root, hit, name, left)
             if reason:
                 return P.TURN_HEAD + reason
+            if not completed and checker_exists and pr_readable:
+                # The turn check was expected (checker exists, PR readable) but did not complete.
+                # Per the fail-open contract the merge is not denied, but the model
+                # must be told the turn was not verified.
+                P._turn_not_checked = True
     return None
 
 
-def _advise(P, targets, world, root):
-    """The advisory text for `targets`, or None when there is nothing to say."""
+def _advise(P, targets, world, root, deadline):
+    """The advisory text for `targets`, or None when there is nothing to say.
+
+    Draws from the shared deadline (g-378-19130): the hold check gets whatever the turn
+    check left, so the two checks together always end inside the registry limit."""
     if not os.path.isfile(os.path.join(world, P.CHECKER_RELPATH)):
         return None
     names, unresolved = [], []
@@ -52,14 +69,21 @@ def _advise(P, targets, world, root):
             names.append(value)
         elif kind == "unresolved" and hit.kind == "merge" and value not in unresolved:
             unresolved.append(value)
-    budget, started, verdicts = P.check_budget_s(), time.monotonic(), []
+    verdicts = []
     for name in names[:P.MAX_TARGETS]:
-        left = budget - (time.monotonic() - started)
+        left = deadline - time.monotonic()
         if left < 0.5:
-            verdicts.append(P.Verdict("NOT CHECKED", name, reason="the check budget was spent on an earlier target"))
+            verdicts.append(P.Verdict("NOT CHECKED", name, reason="the overall deadline was spent on an earlier check"))
         else:
             verdicts.append(P.check_target(world, root, name, left))
-    return P.advisory_text(verdicts, unresolved, max(0, len(names) - P.MAX_TARGETS))
+    text = P.advisory_text(verdicts, unresolved, max(0, len(names) - P.MAX_TARGETS))
+    # When the turn check did not complete (it returned None for every merge), append a
+    # TURN NOT CHECKED line so the merge is not silently given the green light ().
+    if getattr(P, "_turn_not_checked", False):
+        line = P._render_turn_unchecked("the turn check did not answer within its budget")
+        text = (text + "\n\n" + line) if text else line
+        P._turn_not_checked = False  # reset for the next call
+    return text
 
 
 def main():
@@ -82,8 +106,12 @@ def main():
             if WORLD_DIR:
                 world, root = str(WORLD_DIR), str(PROJECT_ROOT)
                 targets = [(hit,) + P.resolve_target(hit, root) for hit in hits]
-                deny = _refuse(P, targets, world, root)
-                text = None if deny else _advise(P, targets, world, root)
+                # One shared deadline for both checks (): the turn check and the
+                # hold check draw from the same clock, so the hook always ends inside the
+                # registry limit even when interpreter start-up and git reads eat into it.
+                deadline = time.monotonic() + P.overall_deadline_s()
+                deny = _refuse(P, targets, world, root, deadline)
+                text = None if deny else _advise(P, targets, world, root, deadline)
     except Exception:
         approve_no_mutation()
     if deny:

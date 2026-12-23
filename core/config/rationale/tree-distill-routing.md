@@ -1,6 +1,6 @@
 # Rationale: DISTILL Action Routing (the read-cap arm)
 
-Referenced from `.claude/skills/tree/SKILL.md` § "1.75. DISTILL" step 2.a0.
+Referenced from `core/config/tree-modes/maintain.md` (the `/tree maintain` procedure) § "1.75. DISTILL" step 2.a0.
 Explains why the read-cap arm routes away from REGROUP, where the 28369-token
 floor comes from, and why the split-overcap fork may not be shortened.
 
@@ -101,7 +101,7 @@ for them: the false-positive class the conjunction originally existed to
 prevent. A branched action that no caller reads changes no behavior.
 
 ## Cross-references
-- `.claude/skills/tree/SKILL.md` § 1.75 DISTILL step 2.a0 — the consumer
+- `core/config/tree-modes/maintain.md` § 1.75 DISTILL step 2.a0 — the consumer
 - `guard-2006` / `rb-5894` — splitting an under-cap node is a net harm
 - `guard-1478` — judge the read cap in TOKENS, never bytes
 - `rb-2085` — the archive + keep-newest-N rollup these candidates cannot use

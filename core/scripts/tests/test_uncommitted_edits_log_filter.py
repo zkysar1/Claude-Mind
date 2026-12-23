@@ -31,12 +31,15 @@ sweep for Unblock-parent-status — different scope but same recurrence shape).
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
+
+import pytest
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 CORE_SCRIPTS = SCRIPT_DIR.parent
@@ -335,6 +338,239 @@ def test_own_log_exempts_double_recorded_path():
             f"g-115-1620 own-log exemption marker missing. combined={combined!r}"
         assert "shared-edit.py" in combined, \
             f"Retained file missing from staging. combined={combined!r}"
+
+
+# ---------------------------------------------------------------------------
+#  — an own row that is stale, or a scan of a partner's write, is no proof
+# ---------------------------------------------------------------------------
+
+SHARED = "core/scripts/shared.py"
+
+
+def _git(repo: Path, *args, **env) -> str:
+    return subprocess.run(["git", *args], cwd=repo, check=True, timeout=15, capture_output=True,
+                          text=True, env={**os.environ, **env}).stdout
+
+
+def _land_day_old_commit(repo: Path, merge_commit: bool = False) -> int:
+    """Fast-forward onto a commit of SHARED made a day ago in another checkout, as a
+    merge of origin does; returns the second HEAD's reflog gives the landing. With
+    merge_commit a local commit is in the way, so git makes a merge commit here."""
+    wt = repo.parent / "remote-wt"
+    _git(repo, "worktree", "add", "-q", "-b", "feat", str(wt))
+    (wt / SHARED).write_text("# remote\n")
+    _git(wt, "add", SHARED)
+    old = f"@{int(time.time()) - 86400} +0000"
+    _git(wt, "commit", "-qm", "remote work", GIT_COMMITTER_DATE=old, GIT_AUTHOR_DATE=old)
+    if merge_commit:
+        _git(repo, "commit", "-q", "--allow-empty", "-m", "local work")
+    time.sleep(1.1)  # the landing must not share a second with the setup
+    _git(repo, "merge", "-q", "--no-edit" if merge_commit else "--ff-only", "feat")
+    gd = _git(repo, "reflog", "--date=unix", "--format=%gd %gs", "-1", "HEAD").strip()
+    assert ("Merge made by" in gd) == merge_commit, gd
+    return int(gd[gd.index("{") + 1:gd.index("}")])
+
+
+# A row as its recorder writes it: the edit tool's own, a Bash scan with one or several
+# of the agent's sessions running a command at that second, a scan with none.
+WITNESS = {"tool": {"sid": "s-1", "rec": 2}, "ran": {"sid": "s-1"},
+           "several": {"sid": "", "candidates": ["s-1", "s-2"]}, "saw": {"sid": ""}}
+OLD = "2026-01-01T00:00:00"  # an edit_ts far beyond the partner age cutoff
+
+
+def _append_row(repo: Path, agent: str, mtime, witness="saw", edit_ts=None, rel=SHARED) -> None:
+    rec = {"file": rel, "mtime": mtime, "goal_id": "", **WITNESS[witness],
+           "edit_ts": edit_ts or time.strftime("%Y-%m-%dT%H:%M:%S")}
+    if mtime is None:
+        del rec["mtime"]
+    with (repo / "agents" / agent / "session" / "uncommitted-edits.jsonl").open("a", encoding="utf-8") as f:
+        f.write(json.dumps(rec, separators=(",", ":")) + "\n")
+
+
+def _close_as_alpha(repo: Path, shim: Path) -> tuple[set, str]:
+    """What a goal close by alpha commits, and what it prints."""
+    (repo / "core" / "scripts" / "alpha-own.py").write_text("# alpha's own work\n")
+    result = _run_bash([str(shim), "--goal-id", "g-test-819-01", "--title", "Apply: alpha goal",
+                        "--outcome", "deep", "--repo", str(repo)], env={"MIND_AGENT": "alpha"})
+    assert result.returncode == 0, result.stderr
+    committed = set(_git(repo, "show", "--name-only", "--format=", "HEAD").split())
+    assert "core/scripts/alpha-own.py" in committed, result.stderr
+    return committed, result.stderr
+
+
+def _assert_left_to(owner: str, rel: str, repo: Path, committed: set, stderr: str) -> None:
+    assert rel not in committed, f"the partner's edit was committed:\n{stderr}"
+    assert rel in _git(repo, "status", "--porcelain", "--untracked-files=all"), "the partner's edit is gone from the tree"
+    assert f"filtered (partner-uncommitted-log): {rel} (partner={owner}" in stderr, stderr
+
+
+@pytest.mark.parametrize("own, partner, owner", [
+    # older than the file's last commit here
+    ([0], [0, 30], "zeta"),     # the incident: a merge wrote alpha's row, zeta edited after it
+    ([-500, 0], [30], "zeta"),  # an older edit of alpha's, committed before the landing
+    ([0, 30], [30], None),      # alpha has a row after the landing as well: kept ()
+    ([None], [30], None),       # an own row with no time is not known to be old: kept
+    ([0], [0], None),           # both rows are the merge's, so nobody's edit is on record: kept
+    ([0], [None], None),        # a partner row with no time is not proof either: kept
+    ([0], [0, (30, "tool", OLD)], None),          # nor is a partner row past the age cutoff: kept
+    ([0, (30, "tool", OLD)], [(60, "tool")], None),  # an own row has no age cutoff: kept
+    # a scan of the partner's own write, copied into alpha's log by alpha's next Bash call
+    ([0, (30, "saw")], [(30, "tool")], "zeta"),
+    ([0, (30, "ran")], [(30, "tool")], "zeta"),       # one of alpha's commands was running then
+    ([0, (30, "several")], [(30, "tool")], "zeta"),
+    ([0, (30, "ran")], [(30, "saw"), (30, "tool")], "zeta"),  # zeta's strongest row counts, not its first
+    ([0, (30, "ran")], [(30, "tool"), (30, "saw")], "zeta"),  # and not its last
+    ([0, (30, "saw")], [(30, "ran")], "zeta"),        # zeta edited it with a Bash command
+    ([0, (30, "saw")], [(30, "several")], "zeta"),
+    ([0, (30, "saw"), (60, "saw")], [(30, "tool"), (60, "ran")], "zeta"),
+    ([(30, "tool")], [(30, "saw")], None),            # the reverse, alpha's edit and zeta's scan: kept
+    ([(30, "tool")], [(30, "ran")], None),
+    ([(30, "ran")], [(30, "ran")], None),             # both ran a command: the logs do not say who, kept
+    ([(20, "tool"), (60, "saw")], [(60, "tool")], None),  # alpha edited it after the landing too: kept
+    ([(20, "saw"), (60, "saw")], [(60, "tool")], None),   # a write only alpha's log knows: kept
+])
+def test_own_rows_that_prove_nothing_do_not_claim_a_partners_edit(own, partner, owner):
+    """Rows are seconds from the moment the file's last commit landed here. A goal close
+    committed two files a partner was still editing, because alpha's log held rows a
+    merge had written days before (measured 2026-12-22)."""
+    _assert_owner_after_landing(own, partner, owner)
+
+
+@pytest.mark.parametrize("own, partner, owner", [
+    ([1], [1, (90, "tool")], "zeta"),    # alpha's one row is the merge's write, zeta edited the file later
+    ([60], [(90, "tool")], "zeta"),      # a slow disk: the last second that can still be the merge's
+    ([61], [(90, "tool")], None),        # after that it is a change, and only alpha's log knows it: kept
+    ([1], [1, (30, "tool")], "zeta"),    # an edit in that minute, for the edit tool logs no write of git's
+    ([1, (30, "tool")], [1, (90, "tool")], None),  # alpha's edit in it: kept
+    ([1], [1], None),                    # both rows are the merge's, so nobody's edit is on record: kept
+])
+def test_a_merge_commit_made_here_writes_files_after_its_reflog_second(own, partner, owner):
+    """: a fast-forward has written its files by then, a merge commit has not.
+    Its rows looked like alpha's live changes in every file the merge had brought."""
+    _assert_owner_after_landing(own, partner, owner, merge_commit=True)
+
+
+def test_only_a_merge_commit_at_the_landing_itself_can_write_later(monkeypatch):
+    """Another merge in the reflog says nothing about a file a fast-forward brought."""
+    import _cross_agent_attribution_filter as module
+    monkeypatch.setitem(module._REFLOGS, "repo", [
+        (100, "a", "merge feat: Merge made by the 'ort' strategy."), (200, "b", "merge feat: Fast-forward")])
+    assert module._may_be_merge_write(101, 1, 100, "repo")
+    assert not module._may_be_merge_write(201, 1, 200, "repo")
+
+
+def _assert_owner_after_landing(own, partner, owner, merge_commit=False) -> None:
+    PROJECT_TMP.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=PROJECT_TMP) as td:
+        tmp = Path(td)
+        repo = _setup_repo(tmp)
+        shim = _shim_iteration_commit(tmp)
+        landed = _land_day_old_commit(repo, merge_commit)
+        for agent, rows in (("alpha", own), ("zeta", partner)):
+            for row in rows:
+                offset, *rest = row if isinstance(row, tuple) else (row,)
+                _append_row(repo, agent, None if offset is None else landed + offset, *rest)
+        (repo / SHARED).write_text("# remote\n# half-done\n")
+
+        committed, stderr = _close_as_alpha(repo, shim)
+
+        if owner:
+            _assert_left_to(owner, SHARED, repo, committed, stderr)
+        else:
+            assert SHARED in committed, f"the exemption was lost:\n{stderr}"
+            assert f"retained (committer-authored-log): {SHARED}" in stderr, stderr
+
+
+@pytest.mark.parametrize("witness, copied", [("tool", False), ("ran", True)])
+def test_the_real_bash_recorder_does_not_hand_a_partners_edit_to_the_committer(witness, copied):
+    """The same with the recorder itself: zeta changes a tracked file and writes a new one,
+    alpha's next Bash call scans, alpha closes a goal. The scan leaves out what zeta's edit
+    tool logged (g-378-17490) and copies what a command of zeta's wrote."""
+    import _bash_edit_record
+    PROJECT_TMP.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=PROJECT_TMP) as td:
+        tmp = Path(td)
+        repo = _setup_repo(tmp)
+        shim = _shim_iteration_commit(tmp)
+        landed = _land_day_old_commit(repo)
+        _append_row(repo, "alpha", landed)
+        time.sleep(1.1)  # the edit must not share the landing's second
+        new = "core/scripts/new-tool.py"
+        (repo / SHARED).write_text("# remote\n# half-done\n")
+        (repo / new).write_text("# half-done\n")
+        for rel in (SHARED, new):
+            _append_row(repo, "zeta", int(os.path.getmtime(repo / rel)), witness, rel=rel)
+        _bash_edit_record.record(
+            proot=str(repo), logp=str(repo / "agents" / "alpha" / "session" / "uncommitted-edits.jsonl"),
+            cur=landed, nowe=int(time.time()), sid="s-1", sroot="", key="")
+        log = repo / "agents" / "alpha" / "session" / "uncommitted-edits.jsonl"
+        scanned = [json.loads(row)["file"] for row in log.read_text(encoding="utf-8").splitlines()[1:]]
+        assert sorted(scanned) == (sorted([SHARED, new]) if copied else []), scanned
+
+        committed, stderr = _close_as_alpha(repo, shim)
+
+        for rel in (SHARED, new):
+            _assert_left_to("zeta", rel, repo, committed, stderr)
+
+
+def test_the_partner_with_the_newest_edit_is_the_one_named():
+    PROJECT_TMP.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=PROJECT_TMP) as td:
+        tmp = Path(td)
+        repo = _setup_repo(tmp, agents=("alpha", "echo", "zeta"))
+        shim = _shim_iteration_commit(tmp)
+        landed = _land_day_old_commit(repo)
+        _append_row(repo, "alpha", landed)
+        _append_row(repo, "echo", landed + 60, "ran")
+        _append_row(repo, "zeta", landed + 30, "tool")
+        (repo / SHARED).write_text("# remote\n# half-done\n")
+
+        committed, stderr = _close_as_alpha(repo, shim)
+
+        _assert_left_to("echo", SHARED, repo, committed, stderr)
+
+
+def test_a_lookup_that_fails_keeps_the_exemption_and_says_so():
+    PROJECT_TMP.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=PROJECT_TMP) as td:
+        tmp = Path(td)
+        repo = _setup_repo(tmp)
+        shim = _shim_iteration_commit(tmp)
+        landed = _land_day_old_commit(repo)
+        _append_row(repo, "alpha", landed)
+        _append_row(repo, "zeta", landed + 30, "tool")
+        (repo / SHARED).write_text("# remote\n# half-done\n")
+        module = repo / "core" / "scripts" / "_cross_agent_attribution_filter.py"
+        module.write_text(module.read_text(encoding="utf-8").replace("def partner_with_live_edit(", "def _renamed("))
+
+        committed, stderr = _close_as_alpha(repo, shim)
+
+        assert SHARED in committed, stderr
+        assert f"could not tell whose edit {SHARED} carries" in stderr, stderr
+
+
+def test_an_own_edit_committed_in_this_checkout_does_not_claim_a_later_partner_edit():
+    """The same, where the last commit was made here and not landed by a merge."""
+    PROJECT_TMP.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=PROJECT_TMP) as td:
+        tmp = Path(td)
+        repo = _setup_repo(tmp)
+        shim = _shim_iteration_commit(tmp)
+        (repo / SHARED).write_text("# alpha\n")
+        _git(repo, "add", SHARED)
+        _git(repo, "commit", "-qm", "by pathspec, so alpha's row stays in the log")
+        committed_at = int(_git(repo, "log", "-1", "--format=%ct").strip())
+        _append_row(repo, "alpha", committed_at - 60)
+        _append_row(repo, "zeta", committed_at + 30)
+        (repo / SHARED).write_text("# alpha\n# zeta, half-done\n")
+
+        result = _run_bash(
+            [str(shim), "--goal-id", "g-test-819-02", "--title", "Apply: alpha goal",
+             "--outcome", "deep", "--repo", str(repo), "--dry-run"],
+            env={"MIND_AGENT": "alpha"},
+        )
+
+        assert f"filtered (partner-uncommitted-log): {SHARED} (partner=zeta; " in result.stderr, result.stderr
 
 
 def test_include_untracked_disables_partner_log_filter():

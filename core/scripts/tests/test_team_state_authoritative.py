@@ -210,6 +210,8 @@ def main() -> int:
 
 def test_load_rows_authoritative():
     """Pytest entry point — runs the 4-case suite (tmp-world isolated)."""
+    import pytest  # pytest-only path; the standalone run below does not need it
+    pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
     assert main() == 0
 
 

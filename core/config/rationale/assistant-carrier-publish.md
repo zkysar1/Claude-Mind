@@ -49,7 +49,12 @@ hook always exits 0 and never returns a block (guard-141).
 ## What it does not cover
 
 - A commit made outside any turn, by hand after the last turn ended, waits for the next turn end.
-- A session with no agent binding has no ref name, so nothing is published.
+- A session with no agent binding has no ref name, so nothing is published. The hook then calls
+  `iteration-push.sh --publish-assistant` with an empty agent, which prints `ASSISTANT-PUBLISH-UNBOUND n=N`
+  once per HEAD when N commits are at stake on a box with no loop, and the hook relays it as one message
+  naming the push to run by hand (g-378-19258). A box where a loop runs, and a box with nothing unpushed,
+  stay silent. The stale-binding sweep, which took such a binding from a resumed idle session, no longer
+  sweeps the session whose hook called it.
 - An amend or rebase of already published commits makes the next push from the same session
   non-fast-forward: git refuses it, the hook surfaces the failure, and nothing is forced.
 - A harness that runs no Stop hooks.

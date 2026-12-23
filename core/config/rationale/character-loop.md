@@ -3,6 +3,12 @@
 Referenced from `core/config/conventions/character-loop.md` and the code it lists. Why the
 profile's pieces look the way they do, for the developer who sees only the surface.
 
+> **Plan v5 (2026-12-19):** the loop this page explains is being merged into the fleet's one
+> loop and then deleted (g-391-336 to g-391-339; tree node `one-body-body-loop-tree-plan`,
+> sections 9 and 12). The reasons below stay the record of why each manner exists; g-391-336
+> decides from its keep-or-retire list which manners the one loop takes. See the pointer at
+> the top of `core/config/conventions/character-loop.md`. Pointer added for g-398-13.
+
 ## Why it branches at /start's hand-off, not in a new entry skill
 
 The minutes a seeded Mind spent before its first act were its orientation, not the vessel and
@@ -14,7 +20,8 @@ loop, all of which run after /start. /start already owns the two writes the Mind
 smallest change that removes the cost is one branch at its hand-off marker: run init-mind.sh,
 set persona (the ready latch, Q17), name the small skill. A new entry skill would need a new
 authorized writer of agent state for no gain. /start's own steps still run before the latch;
-they are outside the first-aspire clock by construction.
+they are outside the first-aspire clock by construction. The branch is in `start-handoff.sh`, not in
+/start's page: `start-handoff-stop-route.md`, "Why the choice is a script".
 
 The fall-through to `Skill(boot)` when a write fails is deliberate and visible: the failed
 command's output stands above the boot marker, and /boot runs both writes again and fails in
@@ -51,8 +58,11 @@ interruptible-sleep.sh counts one-second steps, which ran 32 steps in 38-40 s on
 so the code also bounds the wait by the wall clock, and the 100 s left covers the call's reads,
 its process starts and an error pause. The skill then runs the command again; a quiet hour costs
 about seven small calls. This is the same in-turn bridge rb-101350 validated for mid-goal waits.
-The sleep's output goes to DEVNULL, so a killed sleep leaves no pipe for the caller to wait on
-(rb-101179).
+The sleep's stdout is captured, for one line: since g-374-17498 the script prints
+`WAKE_SOURCE <name>` before its exit 2, so the wake row can name what broke the wait. stderr goes
+to DEVNULL, and the wall-clock timeout kills the sleep at once; the script spawns no descendant
+that outlives it, so the captured pipe closes with the kill (rb-101179 was a pipe an orphaned
+descendant keeps open — not this shape).
 
 It is not the fleet's paced sleep. guard-1230 and guard-967 govern a sleep the turn ENDS on,
 which must register as a background job so the stop hook allows that turn end. Here no turn
@@ -119,6 +129,24 @@ Linux and several seconds on Windows, by reading. This unit reproduced the mecha
 width: a perception written in the gap before a 3 s sleep returned rc 0 after the whole 3 s, with
 the file consumed. It is guard-4540's hazard, a signal swallowed by a consumer, inside this loop's
 own use of the script.
+
+## Why the wake row names its source
+
+A wake row that says only "woke" cannot attribute the wake: in the two-resident measurement
+(g-374-17100, deposit speech-d-20261208) the second resident woke 39 times in about 14 minutes and
+heard no line, because every environment change envelope reaching the vessel raises
+`perception-received` and the wait runs with the debounce off. The fix does not drop those wakes —
+each is the world reaching the character (`perception-reaction.md`) — it makes each attributable.
+The sleep script prints one line, `WAKE_SOURCE <name>`, on stdout before its exit 2 (basename
+fallback when the caller passes no name); `wait()` captures stdout and parses that line, so the
+wake row carries `wake_source`. Fail-open both ways: a sleep that prints no name leaves the field
+absent, and a wake row is never lost to the naming. For `perception-received` the row classifies
+the envelope the vessel staged: `perception-received:change` or `perception-received:farewell`
+when its `kind` says so, the bare name otherwise. What the row does NOT claim is whether the
+character caused the change: the version-1 envelope carries no producer field this loop can read,
+so attribution stops at signal plus kind, and a saved record that needs more must re-measure.
+The exit codes are unchanged (rc 2 is load-bearing at seven-plus sites); a caller that discards
+stdout, as every other consumer of the script does, is unaffected.
 
 The fix gives the script the caller's own clock. `character-next.sh` takes the second the call began
 as its very first act (before the `source` lines, which are slow on Windows) and exports it as
@@ -208,9 +236,11 @@ the Mind to cite its entry when the body log shows it.
 so a restarted Mind's picker holds as the last one did. The gap was the first context, which told every
 Mind at iteration 1 to send one aspire. A restart inside the wait therefore sent a new aspire that replaced
 the one waiting, and that goal could only lapse, never close with proof. The first context now reads the
-same waiting sends: while one waits it asks for no aspire, names the aspire that waits and when its wait
+same waiting sends: while one waits it asks for no new aspire, names the aspire that waits and when its wait
 ends, and points at the body log; an urgent survival goal that is due is named as the one goal to aspire
-for. Its goal list reads the hold as the picker does, so no held goal is listed as due.
+for. Its goal list reads the hold as the picker does, so no held goal is listed as due. When the body's
+record counts no aspire of this run, the one that waits is sent once more, unchanged (`first-aspire.md`, "Why
+the same aspire again while one waits").
 
 **Why each check on the entry.** Each closes a way a wrong entry could pass for the right one: the
 kind, outcome and origin (a failed or stuck goal is `failed`, an event or the vessel's own goal is not
@@ -293,6 +323,24 @@ stand-ins above. If the aspire carried the queue goal's id and the goal entry re
 would be by id, not by phrase and time, and two sends with the same phrase could be told apart. If the
 engine wrote an entry for a goal it superseded or whose time ran out, an unproven goal would have an
 outcome, and the 30-minute wait and the lapse after it would have no case left to cover.
+
+**Why a goal keeps its phrase.** The engine files every Mind aspire under one key, `mind-aspire`, and its body log
+tells Mind goals apart only by their name: the goal entry's `title` is the phrase sent, and the Mind's goal id never
+reaches the body. Until 2026-12-19 the Mind chose a new wording at every send, and the goal row showed the last
+phrase only while that send waited for its proof, so after a proven `done`, a lapse or a death the next aspire for
+the same goal was free to read differently. Reworded, one goal reads in the body log as two. The research repo's
+test of whether a death lesson carries into the next body (its hypothesis H7) counts a death as a repeat when the
+goal in progress matches the death before by title; a goal sent under a new phrase in the next body would miss the
+repeat, and a lesson that only made the Mind reword its goal would read as a gain. The owner approved the hand-off
+asking for this on 2026-12-19 ("Mind hand-off: a kept goal keeps its phrase across bodies", in the research repo's
+`Cross-Repo-Analysis/outbox/`). The phrase was already kept: `body_aspire` holds the last one until the next `sent`
+replaces it, the park writes only its own file, a lapse adds `lapsed_at` beside the phrase, and nothing else in the
+Mind clears the field. So the change is what the Mind is shown: every `goal` row and the first context's goal list
+carry the phrase whenever one is there, and the skill says to send it as written. A goal the Mind aims somewhere new
+(a new target or end state) may take a new phrase, which is a new goal in the body's terms too. The record does not
+refuse a changed phrase: it runs after the aspire went out, so refusing would only lose the phrase that was really
+sent and with it the proof. Reusing a phrase does not confuse the proof: an entry must be in the body's current log
+and no older than the send.
 
 **Why the record's budget grew.** A proven `done` reads the log (45 s), writes the note (75 s) and
 closes (75 s) before its diary line (10 s), 205 s in all, past the 120 s a Bash call gets by default.
@@ -663,6 +711,13 @@ it still count; the journal record of the old run is dropped, because a new run 
 start and a new run look the same from here, so a carried ask never brings the first ask forward: it comes no
 sooner than ten minutes into the run, whenever the last ask was (a new run was asked five seconds in, research
 desk finding of 2026-12-16).
+
+**Why a reaction offer does not move the clock.** The offer made for a reaction reaches the Mind with the
+reaction's own frame, and the Mind answers the frame first. In one DEV setup run 11 keep offers went out,
+every one with a reaction, and no line was kept: each had moved the clock, so the timed offer never came due
+(g-391-357). The reaction offer stays (the act and the reaction are held together when it arrives, g-391-311)
+and stamps `reaction_at`, so the timed offer comes on its own schedule, on the first call that carries no new
+reaction. If a new reaction rides on every call, no offer arrives alone: this does not cover that case.
 
 **Why two stores.** The reasoning bank is where a later visit finds the line, by tag for the first
 context and by its words for a retrieval. The journal is the record of the day, and the only thing a

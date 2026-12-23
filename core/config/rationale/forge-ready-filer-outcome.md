@@ -2,7 +2,7 @@
 
 Referenced from the forge-ready goal-building blocks of
 `.claude/skills/aspirations-evolve/SKILL.md` (Step 9, forge check),
-`.claude/skills/aspirations-spark/SKILL.md` (forge awareness) and
+`core/config/spark-forge-digest.md` (spark's forge awareness) and
 `.claude/skills/reflect-on-outcome/SKILL.md` (gap detection). Explains why all
 three file one disposition-neutral outcome, and records the prose that moved
 here to keep the two loop skills byte-neutral.

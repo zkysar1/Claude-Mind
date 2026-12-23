@@ -15,8 +15,8 @@ to find a value it has found before has failed to encode a stable fact.
 
 Applies to "resource locators": values that are stable across sessions and
 required to access an external resource. Does NOT apply to transient values
-(session tokens, one-off IDs), secrets (see `core/config/conventions/secrets.md`
-and `.claude/rules/no-auto-memory.md`), or values already provided by
+(session tokens, one-off IDs), secrets (see `core/config/conventions/secrets.md`),
+or values already provided by
 `agents/<agent>/local-paths.conf`.
 
 ## Rules

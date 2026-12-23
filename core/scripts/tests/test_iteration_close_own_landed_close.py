@@ -79,7 +79,9 @@ def _real_script_tree(tmp_path, reply):
     """A scripts dir whose iteration-close.sh is the REAL file, run as a process. Every sibling is a
     symlink to core/scripts except the helper (copied: it resolves its own dir, and a symlink would
     send it back to the real aspirations-query.sh), a stand-in query returning `reply`, and a
-    board-post.sh that records each call. Nothing reaches a live store or the board."""
+    board-post.sh and an execution-diary.sh that record each call. Nothing reaches a live store or
+    the board. The diary stub is load-bearing: reached through a symlink, the real writer resolved the
+    real repo and wrote the close's phase markers into the running agent's live diary (g-378-19261)."""
     import os
     import shutil
     core = Path(__file__).resolve().parents[1]
@@ -87,7 +89,7 @@ def _real_script_tree(tmp_path, reply):
     scripts.mkdir()
     for f in core.iterdir():
         if f.is_file() and f.name not in {"iteration-close.sh", "aspirations-query.sh", "board-post.sh",
-                                          "goal-store-resolve.py", "_runtime_bash.py"}:
+                                          "execution-diary.sh", "goal-store-resolve.py", "_runtime_bash.py"}:
             try:
                 os.symlink(f, scripts / f.name)
             except OSError:  # Windows without the symlink privilege (WinError 1314): a copy finds its siblings in this tree
@@ -99,7 +101,17 @@ def _real_script_tree(tmp_path, reply):
         '#!/usr/bin/env bash\ncat "$(dirname "$0")/../reply.json"\n', encoding="utf-8")
     (scripts / "board-post.sh").write_text(
         '#!/usr/bin/env bash\necho "$*" >> "$(dirname "$0")/../board-posts"\ncat > /dev/null\n', encoding="utf-8")
+    (scripts / "execution-diary.sh").write_text(
+        '#!/usr/bin/env bash\necho "$*" >> "$(dirname "$0")/../diary-calls"\n', encoding="utf-8")
     return scripts
+
+
+def _assert_markers_reached_the_stub(tmp_path):
+    """The close's phase markers went to the recording stub: the real writer was never reached."""
+    assert (tmp_path / "diary-calls").exists(), "no diary call reached the stub: the real writer ran"
+    calls = (tmp_path / "diary-calls").read_text(encoding="utf-8").splitlines()
+    assert f"phase-start phase-5-verify --goal {G369}" in calls, calls
+    assert f"phase-end phase-5-verify --goal {G369}" in calls, calls
 
 
 def _close(scripts, sid):
@@ -123,6 +135,7 @@ def test_the_real_close_run_a_second_time_exits_3_and_posts_nothing(tmp_path):
     assert f"{G369} is already closed by this session" in p.stderr
     assert "Select the next goal" in p.stderr
     assert not (tmp_path / "board-posts").exists()
+    _assert_markers_reached_the_stub(tmp_path)
 
 
 
@@ -188,3 +201,4 @@ def test_the_real_close_run_a_second_time_on_a_recurring_goal_exits_3_and_calls_
     assert "Select the next goal" in p.stderr
     assert not (tmp_path / "board-posts").exists()
     assert not (tmp_path / "writer-calls").exists(), (tmp_path / "writer-calls").read_text()
+    _assert_markers_reached_the_stub(tmp_path)

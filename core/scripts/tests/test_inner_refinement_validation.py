@@ -10,7 +10,7 @@ non-empty str}.
 
 The max_iters upper bound (INNER_REFINEMENT_MAX_ITERS_CAP) is the TERMINATION
 guarantee: a stored max_iters can never exceed the cap, so the Phase 4
-generate -> critique -> regenerate loop (aspirations-execute SKILL.md), which
+generate -> critique -> regenerate loop (execute-branches/inner-refinement.md), which
 clamps to min(max_iters, CAP), is provably bounded. This test pins both the
 constant and the rejection of out-of-range values.
 
@@ -53,7 +53,7 @@ def _base_goal(**overrides):
 
 def test_cap_constant_is_five():
     """The structural termination bound is a small, fixed integer. If this
-    changes, the SKILL.md execution clamp + goal-schemas.md doc must follow."""
+    changes, the inner-refinement.md execution clamp + goal-schemas.md doc must follow."""
     assert INNER_REFINEMENT_MAX_ITERS_CAP == 5
     assert isinstance(INNER_REFINEMENT_MAX_ITERS_CAP, int)
 

@@ -15,9 +15,9 @@ sys.path.insert(0, str(SCRIPTS))
 
 import xw_origin  # noqa: E402
 
-ENVS = {"ayoai-mind": ["alpha", "bravo", "echo", "foxtrot", "zeta"],
+ENVS = {"acme-mind": ["alpha", "bravo", "echo", "foxtrot", "zeta"],
         "zds-mind": ["omni", "zeta"], "claude-mind": [], "local": []}
-ME = "ayoai-mind"
+ME = "acme-mind"
 
 
 def _r(goal, asp=None, roster=("alpha", "bravo", "echo", "foxtrot", "zeta")):
@@ -76,7 +76,7 @@ def test_collision_or_local_filer_never_guesses_a_peer():
 
 
 def test_this_worlds_own_env_and_unregistered_envs_are_not_peers():
-    assert _r({"id": "g-1", "cross_world_origin": "alpha@ayoai-mind"}) is None
+    assert _r({"id": "g-1", "cross_world_origin": "alpha@acme-mind"}) is None
     assert _r({"id": "g-1", "cross_world_origin": "omni@mars-mind"}) is None
     assert _r({"id": "g-1"}) is None
 

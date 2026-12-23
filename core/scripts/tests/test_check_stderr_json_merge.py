@@ -91,6 +91,26 @@ CLEAN=$(some-cmd emit-json || true)
 echo "$CLEAN" | python3 -c "import sys, json; print(json.loads(sys.stdin.read()))"
 """
 
+# --- a json.load of a FILE inside the window is not a consumer of the piped value ---
+# The grep consumer is followed, within the window, by an unrelated file read
+# (the store-hygiene-sweep.sh shape): the merged stream never reaches that parse.
+FILE_LOAD = r"""#!/usr/bin/env bash
+OUT="$(verify_thing 2>&1 || echo VERIFY_ERROR)"
+MISSING=$(echo "$OUT" | { grep -oP 'missing=\K\d+' || true; } | awk '{s+=$1}END{print s+0}')
+python3 -c "
+import json
+doc = json.load(open('$SCRATCH/apply.json', encoding='utf-8'))
+print(doc)
+"
+"""
+
+# --- a stdin-fed parse beside a file read keeps the site flagged ---
+FILE_AND_STDIN_LOAD = """#!/usr/bin/env bash
+RAW=$(some-cmd emit-json 2>&1 || true)
+RESULT=$(echo "$RAW" | python3 -c "import sys, json; print(json.load(sys.stdin))")
+python3 -c "import json; print(json.load(open('/tmp/apply.json')))"
+"""
+
 # --- clean: no command substitution captures at all ---
 CLEAN = """#!/usr/bin/env bash
 echo hello
@@ -135,6 +155,22 @@ def test_clean_file(tmp_path) -> None:
     assert scanned == 1
 
 
+def test_file_load_is_not_a_consumer(tmp_path) -> None:
+    """json.load(open(<file>)) in the window reads a file, never the merged stream."""
+    flagged, exempt, scanned = _scan_text(tmp_path, "fileload.sh", FILE_LOAD)
+    assert flagged == [], f"file read wrongly counted as a consumer: {flagged}"
+    assert exempt == [], f"nothing to exempt-list here: {exempt}"
+
+
+def test_stdin_consumer_still_flagged_beside_file_load(tmp_path) -> None:
+    """A real stdin-fed parse in the same window keeps the site flagged, however
+    stdin is reached: json.load(sys.stdin), open(0) or open('/dev/stdin')."""
+    for variant in ("json.load(sys.stdin)", "json.load(open(0))", "json.load(open('/dev/stdin'))"):
+        text = FILE_AND_STDIN_LOAD.replace("json.load(sys.stdin)", variant)
+        flagged, exempt, scanned = _scan_text(tmp_path, "stdin.sh", text)
+        assert len(flagged) == 1, f"{variant}: expected flagged; flagged={flagged} exempt={exempt}"
+
+
 def test_repo_core_scripts_clean() -> None:
     """The live core/scripts/*.sh tree must currently scan clean (exit 0) —
     the same invariant the verify-learning Section SMJ check enforces."""
@@ -157,6 +193,8 @@ if __name__ == "__main__":
         test_line_extraction_exempt(tp)
         test_no_merge_not_flagged(tp)
         test_clean_file(tp)
+        test_file_load_is_not_a_consumer(tp)
+        test_stdin_consumer_still_flagged_beside_file_load(tp)
     test_repo_core_scripts_clean()
     print("PASS: check-stderr-json-merge detector behavior pinned "
-          "(5 synthetic paths + live-tree clean)")
+          "(7 synthetic paths + live-tree clean)")

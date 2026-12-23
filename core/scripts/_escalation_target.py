@@ -230,6 +230,23 @@ def resolve(core_root, world_dir=None, agent_dir=None,
     return candidates[0], "fallback:none-exist"
 
 
+#: The maintenance aspiration init-agent.sh seeds in every agent's own queue.
+AGENT_HOME_CANDIDATES = ("asp-001",)
+
+
+def agent_home(agent_dir) -> str:
+    """The live aspiration in ONE AGENT's own queue that its maintenance goals go to.
+
+    For a goal only that agent may pick up (its temp drain, its health regression): in the
+    world queue a peer would take it. File with --source agent. The seeded asp-001, or the
+    live maintenance home of an agent that retired it; asp-001 again when neither exists: the
+    add then fails loudly, unless the queue file still holds the retired asp-001 row (the add
+    looks up the id, not its status). No operator override: that names a target for the
+    shared queue.
+    """
+    return resolve(None, None, agent_dir, candidates=AGENT_HOME_CANDIDATES)[0]
+
+
 def source_flag(asp_id, world_dir=None, agent_dir=None) -> str:
     """'world' or 'agent' — which --source aspirations-add-goal.sh needs.
 

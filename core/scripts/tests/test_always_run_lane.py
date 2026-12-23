@@ -299,7 +299,9 @@ LANE_GOAL = goal(interval_hours=100, lastAchievedAt="2026-09-21T06:00:00")  # 12
 
 
 def wire_main(monkeypatch, tmp_path, top_record, lane_goals=(LANE_GOAL,)):
-    """Stub the queue reads and point the streak at a resident tmp agent dir."""
+    """Stub the queue reads and the diary append (a yield here must not add a row to the bound
+    agent's real diary), and point the streak at a resident tmp agent dir."""
+    capture_diary(monkeypatch)
     agent_root = tmp_path / "alpha"
     (agent_root / "session").mkdir(parents=True)
     (agent_root / "local-paths.conf").write_text("x\n", encoding="utf-8")
@@ -432,13 +434,14 @@ def test_a_failed_diary_append_does_not_stop_the_yield(monkeypatch, tmp_path, ca
     assert json.loads(state.read_text(encoding="utf-8"))["last"] == "yield"
 
 
-def test_wiring_phase_2_03_passes_the_top_and_advances():
+def test_wiring_phase_2_03_passes_the_top_the_candidates_flag_and_advances():
     """Source-text pin: the script's flags and the pseudocode that calls them must
     agree, or the rule ships inert (the lane is invoked only from this Phase)."""
     with open(os.path.join(ROOT, ".claude", "skills", "aspirations-select", "SKILL.md"),
               encoding="utf-8") as fh:
         text = fh.read()
-    assert "always-run-lane.sh --top <ranked_goals[0].goal_id> --advance" in text
+    assert ("always-run-lane.sh --top <ranked_goals[0].goal_id> --candidates-only --advance"
+            in text)
 
 
 def test_state_file_is_registered_machine_local_in_the_session_manifest():
@@ -508,3 +511,101 @@ def test_run_dispatch_when_exit_codes_timeout_and_unusable_names(tmp_path, monke
     assert arl.run_dispatch_when({"dispatch_when": "slow.py"}, timeout=1) is False
     for bad in ("missing.py", "../due.py", str(tmp_path / "due.py"), "", None, 5):
         assert arl.run_dispatch_when({"id": "g", "dispatch_when": bad}) is False, bad
+
+
+# --- a held goal does not hold the goals behind it () ------------------------
+# The two holds seen live. The lane reads neither field, so both goals are due here (3.33x);
+# the selector lists neither. test_always_run_lane_candidates.py runs the selector's side.
+HELD_GOALS = (
+    goal(id="g-900-50", deferred_until="2026-10-03T00:00:00"),
+    goal(id="g-900-50", verification={"preconditions": [
+        {"type": "command_succeeds", "command": "false"}]}),
+)
+# What goal-selector leaves behind, exactly CANDIDATES_MAX_AGE_S old at NOW.
+RECORD = {"top_goal_id": "g-900-99", "ts": "2026-09-26T11:50:00", "sid": "sid-a",
+          "candidate_ids": ["g-900-99", "g-900-01"]}
+
+
+def leave_record(monkeypatch, state, record=RECORD, sid="sid-a"):
+    """Put `record` where goal-selector writes it, to be read by session `sid`."""
+    state.with_name(arl.VERDICT_FILE).write_text(
+        record if isinstance(record, str) else json.dumps(record), encoding="utf-8")
+    monkeypatch.setenv("MIND_SID", sid)
+
+
+def test_a_held_head_hands_the_pin_to_the_next_listed_goal():
+    for held in HELD_GOALS:
+        assert arl.decide([held, LANE_GOAL], NOW, "alpha")["pin"] == "g-900-50"  # the defect
+        r = arl.decide([held, LANE_GOAL], NOW, "alpha", candidates={"g-900-99", "g-900-01"})
+        assert (r["pin"], r["source"], r["overdue_x"]) == ("g-900-01", "world", 1.26)
+        assert r["due"] == ["g-900-50", "g-900-01"] and r["held"] == ["g-900-50"]
+
+
+def test_the_most_overdue_listed_goal_is_the_one_pinned():
+    second = goal(id="g-900-51", interval_hours=60)  # 120 h = 2.0x
+    r = arl.decide([LANE_GOAL, HELD_GOALS[0], second], NOW, "alpha",
+                   candidates={"g-900-01", "g-900-51"})
+    assert r["pin"] == "g-900-51" and r["overdue_x"] == 2.0 and r["held"] == ["g-900-50"]
+
+
+def test_no_due_goal_listed_pins_nothing():
+    r = arl.decide([HELD_GOALS[0], LANE_GOAL], NOW, "alpha", candidates={"g-900-99"})
+    assert (r["pin"], r["source"], r["overdue_x"]) == (None, None, None)
+    assert r["held"] == r["due"] == ["g-900-50", "g-900-01"]
+
+
+def test_main_candidates_only_pins_the_next_listed_goal(monkeypatch, tmp_path, capsys):
+    state = wire_main(monkeypatch, tmp_path, None, lane_goals=(HELD_GOALS[0], LANE_GOAL))
+    leave_record(monkeypatch, state)
+    assert run_main(capsys)["pin"] == "g-900-50"
+    out = run_main(capsys, "--candidates-only")
+    assert out["pin"] == "g-900-01" and out["held"] == ["g-900-50"]
+    assert "candidates_error" not in out
+
+
+def test_a_pin_the_selector_does_not_list_never_advances_the_streak(monkeypatch, tmp_path,
+                                                                    capsys):
+    """test_main_yields_after_k_advanced_selections is this run without the flag: the select
+    phase refuses each of the K pins, and the lane still counts K displacements and yields."""
+    state = wire_main(monkeypatch, tmp_path, reducer_goal())
+    leave_record(monkeypatch, state, dict(RECORD, candidate_ids=["g-900-99"]))
+    outs = [run_main(capsys, "--top", "g-900-99", "--candidates-only", "--advance")
+            for _ in range(K + 1)]
+    assert [(o["pin"], o["yield"], o["consecutive"]) for o in outs] == [(None, False, 0)] * (K + 1)
+    assert json.loads(state.read_text(encoding="utf-8"))["consecutive"] == 0
+
+
+def test_the_goal_pinned_behind_a_held_head_still_yields_after_k(monkeypatch, tmp_path, capsys):
+    """The held head is past the ceiling, where a pin never yields; the 1.26x goal really
+    pinned is under it, so its displacements count and the protected top gets its turn."""
+    state = wire_main(monkeypatch, tmp_path, reducer_goal(),
+                      lane_goals=(HELD_GOALS[0], LANE_GOAL))
+    leave_record(monkeypatch, state)
+    outs = [run_main(capsys, "--top", "g-900-99", "--candidates-only", "--advance")
+            for _ in range(K + 1)]
+    assert [o["pin"] for o in outs] == ["g-900-01"] * K + [None]
+    assert outs[-1]["yield"] is True and outs[-1]["yielded_pin"] == "g-900-01"
+
+
+def test_an_unusable_record_pins_as_without_the_flag_and_says_why(monkeypatch, tmp_path, capsys):
+    state = wire_main(monkeypatch, tmp_path, None, lane_goals=(HELD_GOALS[0], LANE_GOAL))
+    plain = run_main(capsys)
+
+    def without(key):
+        return {k: v for k, v in RECORD.items() if k != key}
+
+    def falls_back():
+        out = run_main(capsys, "--candidates-only")
+        return bool(out.pop("candidates_error", "")) and out == plain
+
+    monkeypatch.setenv("MIND_SID", "sid-a")
+    assert falls_back(), "no record at all"
+    for record in ("{not json", [], without("candidate_ids"), without("sid"), without("ts"),
+                   dict(RECORD, candidate_ids="g-900-01"), dict(RECORD, candidate_ids=[]),
+                   dict(RECORD, sid="sid-b"),
+                   dict(RECORD, ts="2026-09-26T11:49:59"),    # 601 s old
+                   dict(RECORD, ts="2026-09-26T12:00:01")):   # from the future
+        leave_record(monkeypatch, state, record)
+        assert falls_back(), record
+    leave_record(monkeypatch, state, dict(RECORD, sid=""), sid="")
+    assert falls_back(), "a session with no id matches no record, an unsigned one included"

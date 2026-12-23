@@ -21,6 +21,7 @@ from __future__ import annotations
 import datetime
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -138,6 +139,172 @@ def _normalize_rel_path(p, project_root):
         if pre and s.startswith(pre + "/"):
             return s[len(pre) + 1:]
     return s
+
+
+def _git_stdout(project_root, *args):
+    """git's stdout in this checkout, or None when it could not be read."""
+    try:
+        r = subprocess.run(["git", "-C", str(project_root), *args],
+                           capture_output=True, text=True, timeout=30)
+    except Exception:
+        return None
+    return r.stdout if r.returncode == 0 else None
+
+
+_REFLOGS = {}
+
+# git times the reflog entry of a merge commit first and writes the files after it: 388 files
+# of one merge came 1 and 2 s later, 3 s later on a slowed disk (git 2.43.0, 2026-12-22,
+# ). A fast-forward writes its files before its entry.
+MERGE_WRITES_S = 60
+
+
+def _reflog_entries(project_root):
+    """HEAD's reflog as (unix time, commit, what moved HEAD), oldest first; [] when unreadable."""
+    key = str(project_root)
+    if key not in _REFLOGS:
+        rows = []
+        out = _git_stdout(project_root, "reflog", "--date=unix", "--format=%gd%x09%H%x09%gs", "HEAD")
+        for ln in (out or "").splitlines():
+            gd, sha, what = (ln.split("\t", 2) + ["", ""])[:3]
+            ts = gd[gd.find("{") + 1:gd.find("}")]
+            if ts.isdigit() and sha:
+                rows.append((int(ts), sha, what))
+        rows.reverse()
+        _REFLOGS[key] = rows
+    return _REFLOGS[key]
+
+
+def last_landing(project_root, path):
+    """(time, strict): when the path's last commit reached THIS checkout, for
+    row_is_live; (None, False) when it was never committed or is unreadable.
+
+    %ct is when the commit was MADE, often on another box. A merge that lands it here
+    later rewrites the file then, and the Bash recorder logs that mtime (g-115-15993,
+    rb-102013). So the time is the earliest HEAD reflog entry, at or after %ct, whose
+    commit contains it; %ct when no entry does. strict is True when the commit landed
+    after it was made: git refuses a merge over a dirty path it must update, so the
+    landing write is the file's merged content and its mtime sits at or before the
+    reflog second. That second is not an edit; only a row AFTER it is."""
+    out = _git_stdout(project_root, "log", "-1", "--format=%ct %H", "--", path)
+    made, _, commit = (out or "").strip().partition(" ")
+    if not (made.isdigit() and commit):
+        return None, False
+    made = int(made)
+    checked = 0
+    for ts, sha, _ in _reflog_entries(project_root):
+        if ts < made:
+            continue
+        checked += 1
+        if checked > 300:
+            break
+        if sha == commit or _git_stdout(project_root, "merge-base", "--is-ancestor", commit, sha) is not None:
+            return ts, ts > made
+    return made, False
+
+
+def row_is_live(mtime, since, strict):
+    """True when an edit row was made after the path's last commit landed here, so its
+    change can still be uncommitted. An undatable row counts as live. So does a row in
+    the landing's own second, except when strict: that write is the merge's."""
+    return since is None or mtime is None or (mtime > since if strict else mtime >= since)
+
+
+def _may_be_merge_write(mtime, witness, since, project_root):
+    """True when a scan row can be the write of a merge commit made here at `since`, which
+    row_is_live takes for an edit. The edit tool never logs a write of git's."""
+    if witness == 2 or since is None or mtime is None or not since <= mtime <= since + MERGE_WRITES_S:
+        return False
+    return any(ts == since and "Merge made by" in what for ts, _, what in _reflog_entries(project_root))
+
+
+def _witness(rec):
+    """How strongly a row suggests that its own agent made the edit: 2, the edit tool
+    logged it; 1, a Bash scan found it and a command of that agent was open at the time,
+    which does not show that the command wrote it; 0, a scan found it with none open."""
+    if rec.get("rec") == 2:
+        return 2
+    return 1 if rec.get("sid") or rec.get("candidates") else 0
+
+
+def _edit_rows(log_path, path, project_root, fresh_only=False):
+    """(mtime, _witness) of each row a log holds for path; mtime None when undatable."""
+    rows = []
+    max_age_sec = _max_age_sec()
+    now_epoch = int(datetime.datetime.now().timestamp())
+    name = path.rsplit("/", 1)[-1]
+    try:
+        with open(log_path, "r", encoding="utf-8") as f:
+            for line in f:
+                if name not in line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(rec, dict) or _normalize_rel_path(rec.get("file"), project_root) != path:
+                    continue
+                if fresh_only and _entry_is_stale(rec, max_age_sec, now_epoch):
+                    continue
+                try:
+                    mtime = int(rec.get("mtime"))
+                except (TypeError, ValueError):
+                    mtime = None
+                rows.append((mtime, _witness(rec)))
+    except OSError:
+        pass
+    return rows
+
+
+def partner_with_live_edit(path, self_agent, project_root):
+    """The partner whose uncommitted edit a double-recorded path carries, or None.
+
+    An own row proves authorship only while its edit can still be uncommitted and no
+    partner's log is the better witness of that same write. It proves nothing when it is
+      * older than the path's last commit here: that edit is in HEAD already, or it never
+        was one, because the Bash recorder also logs what a merge writes. Measured
+        2026-12-22 (g-306-819): a goal close committed two files another agent was still
+        editing, on own rows a merge had written days before. For a merge commit made here
+        that goes for the scans of the next minute too (_may_be_merge_write).
+      * a scan that a partner's log outranks. The Bash recorder logs every changed file
+        under core/ and .claude/, whoever changed it, so the committer's next Bash call
+        copies a partner's fresh change into the committer's log. A stronger _witness for
+        the same second in the partner's log makes the partner the likelier writer. That
+        day 38 of one agent's 166 edit-tool rows were in another agent's log as well; since
+        g-378-17490 the scan leaves those out and copies only what a command wrote.
+        A write the committer made outside its own commands (a background job) while a
+        partner had one open is misjudged here: it stays uncommitted and is listed, and
+        the committer can commit it by path. The other way round, half-done work lands.
+
+    None, which keeps the own-log exemption, in every other case: no own row, an own row
+    that still proves something or has no time, or no partner row that is live, datable
+    and inside the age cutoff. Equal witnesses keep it too: the logs do not say who wrote.
+    This is not an age test on own rows: an old one still counts while no commit has
+    touched the path since."""
+    agents_dir = Path(project_root) / "agents"
+    own = _edit_rows(agents_dir / self_agent / "session" / "uncommitted-edits.jsonl", path, project_root)
+    if not own:
+        return None
+    since, strict = last_landing(project_root, path)
+
+    def live(mtime, witness):
+        return (row_is_live(mtime, since, strict)
+                and not _may_be_merge_write(mtime, witness, since, project_root))
+
+    theirs = []
+    for log in sorted(agents_dir.glob("*/session/uncommitted-edits.jsonl")):
+        partner = log.parts[-3]
+        if partner != self_agent:
+            theirs += [(mtime, witness, partner)
+                       for mtime, witness in _edit_rows(log, path, project_root, fresh_only=True)
+                       if mtime is not None and live(mtime, witness)]
+    best = {}
+    for mtime, witness, _ in theirs:
+        best[mtime] = max(witness, best.get(mtime, 0))
+    for mtime, witness in own:
+        if live(mtime, witness) and witness >= best.get(mtime, 0):
+            return None
+    return max(theirs)[2] if theirs else None
 
 
 def _read_team_state(world_dir):

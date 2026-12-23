@@ -6,7 +6,7 @@ re-derives from the stores. The rule's text has ONE source, SPAWN_RULE_LINES in
 build-agent-context.py: the primer prints it for both roles, and
 core/config/conventions/agent-spawning.md quotes it verbatim.
 
-This suite pins three things. (1) The rule is at most three single lines and
+This suite pins three things. (1) The rule is at most four single lines and
 names its load-bearing terms. (2) The REAL build_context prints every line, in
 order, directly under its header, for both roles, at a roomy budget and at one
 tight enough that the trim loops run (asserted, so the survival claim is not
@@ -68,9 +68,9 @@ def bac(tmp_path, monkeypatch):
     return mod
 
 
-def test_rule_is_at_most_three_single_lines():
+def test_rule_is_at_most_four_single_lines():
     lines = _load().SPAWN_RULE_LINES
-    assert 1 <= len(lines) <= 3, len(lines)
+    assert 1 <= len(lines) <= 4, len(lines)
     assert all(isinstance(l, str) and l.strip() and "\n" not in l for l in lines)
 
 
@@ -83,7 +83,8 @@ def test_rule_names_its_load_bearing_terms():
                  "never claim, close or mark a goal complete",
                  "never post to the board",
                  "re-derives what it uses from the stores",
-                 "guard-7624", "guard-6737"):
+                 "guard-7624", "guard-6737",
+                 "Do not stop, kill or signal any process", "report it instead", "guard-7937"):
         assert term in text, term
 
 

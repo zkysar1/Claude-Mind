@@ -264,6 +264,40 @@ def test_dormant_takeover_is_recorded_to_override_ledger():
                 f"row; ledger grew to {len(hits2)} hits: {rows2}")
 
 
+# --- 4a2. the take-over is LISTED ON THE GOAL () ----------------
+def test_dormant_takeover_lists_the_displaced_claim_on_the_goal():
+    """The take-over must record what it displaced ON THE GOAL, not only in the
+    ledger: coordination_merge._displaced_pair reads the listing to let the
+    taker's claim stand over the claim it displaced, and the compact projection
+    keeps it so the listing survives a read. Without this stamp the merge falls
+    back to first-claim-wins and reverts the take-over against a peer copy."""
+    with tempfile.TemporaryDirectory() as tmpd:
+        world = _make_world(Path(tmpd), claimed_by="alpha",
+                            claimed_by_sid=OTHER_SID)
+        displaced_at = _goal(world).get("claimed_at")
+        with DaemonFixture(world, agent="alpha") as df:
+            # holder is NOT the running session -> dormant -> take-over allowed
+            _seed_session(df.project_root, "alpha", running_sid=LIVE_SID,
+                          heartbeat_age_s=0.0)
+            code, body = _claim(df.port, "alpha", LIVE_SID)
+            assert code == 200, f"take-over must succeed; got {code}: {body}"
+
+            rec = _goal(world)
+            listed = rec.get("displaced_claims")
+            assert isinstance(listed, list) and listed, (
+                "the take-over recorded NO displaced_claims on the goal -- the "
+                "merge cannot tell it from a race, which is the g-115-14652 "
+                f"defect; goal: {rec}")
+            entry = listed[-1]
+            assert entry.get("sid") == OTHER_SID, (
+                f"the listing must name the DISPLACED session, not the taker; "
+                f"goal: {rec}")
+            assert entry.get("claimed_at") == displaced_at, (
+                f"the entry must carry the displaced claim's own stamp; "
+                f"goal: {rec}")
+            assert rec.get("claimed_by_sid") == LIVE_SID, rec
+
+
 # --- 4b. holder IS the runner but heartbeat STALE -> fail open, allow -------
 def test_stale_heartbeat_fails_open_and_allows():
     with tempfile.TemporaryDirectory() as tmpd:

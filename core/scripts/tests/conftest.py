@@ -45,6 +45,7 @@ any polluter module has imported) and restores them before each test.
 """
 import os
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -126,6 +127,16 @@ os.environ.pop("TREE_RETRIEVAL_SPOOLED", None)
 # (test_retrieval_trace_segments). Same shape as the pins above: the box's live
 # setting must not decide what a hermetic test observes.
 os.environ.pop("RETRIEVAL_TRACE_SEGMENTED", None)
+
+# The no-autospawn gate () is a scoped-CI runner flag: the runner
+# exports RT_NO_AUTOSPAWN=1 to prevent accidental daemon spawns during test runs.
+# However, this causes 33 launcher/runtime tests to fail because they invoke
+# mind-api-start.sh or rt_spawn, which now refuse when this variable is set.
+# Pin it OFF for the session so a hermetic test sees the pre-gate behavior its
+# assertions were written against; the refusal tests opt in with monkeypatch.setenv
+# or by passing it explicitly in their env dict. Same shape as the pins above:
+# the runner's setting must not decide what a hermetic test observes.
+os.environ.pop("RT_NO_AUTOSPAWN", None)
 
 # The own-cloud lock lease () is a PER-BOX flag too: its kill switch,
 # MIND_LOCK_LEASE_RENEW, is read on every acquire, and a lock taken on an own-cloud
@@ -298,6 +309,9 @@ _BOOTSTRAP_ALLOW_TMP_PUT = os.environ.get("MIND_ALLOW_TMP_OWNCLOUD_PUT", _UNSET)
 # fixture that pinned RT_DIR and never put it back (an __enter__ that raised, and a
 # monkeypatch undo that ran after the fixture's own restore) left every later test in
 # the process routed at a deleted runtime dir. Restored per test like the names above.
+# RT_PORT_FILE is dropped first, so the restore cannot hand it back: it beats a test's own
+# RT_DIR, and a suite launched with it exported wrote to the live stores (measured 2026-12-21).
+os.environ.pop("RT_PORT_FILE", None)
 _BOOTSTRAP_RT_ENV = {k: os.environ.get(k, _UNSET) for k in ("RT_DIR", "RT_PORT_FILE", "RUNTIME_DIR")}
 
 
@@ -426,6 +440,35 @@ def _restore_env_per_test():
     if _sb is not None and hasattr(_sb, "reset_backend_for_tests"):
         _sb.reset_backend_for_tests()
     yield
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _pin_paths_identity(request):
+    """Run a test file that binds `_paths` at import with that same object in sys.modules.
+
+    Some test files drop `_paths` from sys.modules and leave a fresh copy behind.
+    A later file that patches the `_paths` it imported at collection then patches a
+    stale object, while the code under test reads the fresh one through a deferred
+    `from _paths import ...` and sees the real paths (guard-1415, guard-7706).
+    Measured for g-306-810: of the 40 files that bind it at import, 13 went red right
+    after test_recent_window_staleness_guard.py (108 tests), and none of them alone.
+
+    Module scope, so a file's own fixtures and tests may still replace the module
+    after this ran. It acts only where the two objects differ, and it puts back what
+    it found.
+    """
+    bound = next((v for v in vars(request.module).values()
+                  if isinstance(v, types.ModuleType) and v.__name__ == "_paths"), None)
+    held = sys.modules.get("_paths")
+    if bound is None or bound is held:
+        yield
+        return
+    sys.modules["_paths"] = bound
+    yield
+    if held is None:
+        sys.modules.pop("_paths", None)
+    else:
+        sys.modules["_paths"] = held
 
 
 @pytest.fixture(autouse=True)

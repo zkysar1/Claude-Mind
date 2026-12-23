@@ -288,7 +288,17 @@ TERMINAL_STATUSES = {
 # Clocks, in no particular order — every one is consulted and the OLDEST wins.
 # Adding a field here can only ever make a stall look LONGER, never shorter,
 # which is the safe direction for this metric.
-STALL_CLOCK_FIELDS = ("blocked_since", "defer_reason_set_at", "deferred_at")
+# `defer_first_set_at` (): the sticky first-defer stamp — written once
+# by cmd_update_goal when a goal first gets a defer_reason and cleared only when
+# the defer clears. It closes the restate hole: `defer_reason_set_at` re-stamps
+# on every defer write (the 120 h expiry reads it), so on a row whose ONLY clock
+# was defer_reason_set_at, a re-affirmation or a reason rewrite reset the age to
+# ~0 and dropped the row out of drift_total with the block unchanged (12 of 23
+# counted rows on 2026-11-08). With this field consulted, the re-affirmation
+# cannot shorten a measured stall. Rows deferred before the fix carry no stamp
+# here — their defer_reason_set_at is still read, exactly as before.
+STALL_CLOCK_FIELDS = ("blocked_since", "defer_reason_set_at", "deferred_at",
+                      "defer_first_set_at")
 
 _HUMAN_BLOCKED_PREFIX = "human_blocked:"
 

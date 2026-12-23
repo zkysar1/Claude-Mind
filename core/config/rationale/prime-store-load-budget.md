@@ -251,6 +251,33 @@ retire rules, or re-derive the budget on purpose).
 Collapsing runs of consecutive ids into ranges was measured and rejected: it
 saves 2.8 KB more and makes a row harder to read.
 
+## Measurements behind Steps 3 and 4 (moved from the skill, 2026-12-18)
+
+Moved word for word from `.claude/skills/prime/SKILL.md` Steps 3 and 4; the skill keeps the instruction each one supports.
+
+```text
+   `--active` is not an option: measured 2026-07-27 at 1398 records / 2.66 MB
+   (~665k tokens), larger than the whole context window — so the former
+   unconditional-load instruction could never have executed.
+```
+
+```text
+     severity=CRITICAL rule IN FULL. Measured 2026-08-19 (zeta): id
+     manifest **52 KB / 4099 records / ~21k tokens**; ~70 KB / ~28k with the
+     CRITICAL section — inside the budget. It replaced `--summary` (468 KB,
+     ~3.2x over): that breach was count-driven and per-line compression was
+     measured EXHAUSTED, while the safety floor the callers state is id
+     coverage, not text coverage (g-115-6703; evidence in the transformer
+     docstring). Growth is COUNT-only (~41 records/day ≈ +0.4 KB/day) —
+     re-breach needs ~4x today's count. `--summary` remains correct for
+     callers that want the truncated text.
+```
+
+```text
+   `--universal` measured 4123 records / 10.8 MB (~2.7M tokens) — 79% of the
+   store, so it was never a budget.
+```
+
 ## Cross-references
 
 - guard-1421 — a truncating survey display leaves the entry UNREAD; the two

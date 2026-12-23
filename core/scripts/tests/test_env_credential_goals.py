@@ -1,0 +1,156 @@
+"""env-credential-goals: /boot Phase -0.5 in one command.
+
+check() takes the run function and a project root, so no test reads the live
+store or the repo's own .env files.
+"""
+import importlib.util
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+SCRIPTS = Path(__file__).resolve().parent.parent
+REPO = SCRIPTS.parent.parent
+sys.path.insert(0, str(SCRIPTS))
+
+import _paths  # noqa: E402
+from _bash_helpers import BASH  # noqa: E402
+
+CMD_PY = SCRIPTS / "env-credential-goals.py"
+CMD_SH = SCRIPTS / "env-credential-goals.sh"
+SKILL = REPO / ".claude" / "skills" / "boot" / "SKILL.md"
+
+spec = importlib.util.spec_from_file_location("env_credential_goals", CMD_PY)
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+
+
+@pytest.fixture(autouse=True)
+def queues(tmp_path, monkeypatch):
+    """The world and agent queues are a fixture (both empty), never the box's live ones."""
+    for name in ("WORLD_DIR", "AGENT_DIR"):
+        (tmp_path / name).mkdir()
+        monkeypatch.setattr(_paths, name, tmp_path / name)
+
+
+class Store:
+    source = "world"
+
+    def __init__(self, status, missing, goals=None, fail=None):
+        self.status, self.missing, self.goals, self.fail = status, missing, goals or {}, fail
+        self.filed = []
+
+    def __call__(self, script, *args, stdin=None):
+        if self.fail and self.fail in (script,) + args:
+            raise m.CallFailed("boom")
+        if script == "env-read.sh":
+            return self.status if args[0] == "status" else self.missing
+        if script == "aspirations-query.sh":
+            assert args[2:] == ("--goal-status", m.OPEN_STATUSES)
+            return self.goals.get((args[0], args[1]), [])
+        if script == "aspirations-add-goal.sh":
+            assert args[:2] == ("--source", self.source)
+            self.filed.append((args[2], json.loads(stdin)))
+            return {"id": "g-9-%d" % len(self.filed)}
+        raise AssertionError(script)
+
+
+def root(tmp_path, example=True, local=True):
+    if example:
+        (tmp_path / ".env.example").write_text("# A_KEY=\n", encoding="utf-8")
+    if local:
+        (tmp_path / ".env.local").write_text("A_KEY=x\n", encoding="utf-8")
+    return tmp_path
+
+
+def test_no_example_skips(tmp_path):
+    line, rows = m.check(root(tmp_path, example=False), Store([], []))
+    assert line == "ENV: skipped (no .env.example)" and rows == []
+
+
+def test_all_present_reports_the_count(tmp_path):
+    line, rows = m.check(root(tmp_path), Store([{"key": "A"}, {"key": "B"}], []))
+    assert line == "ENV: 2 credentials configured" and rows == []
+
+
+def test_missing_keys_are_checked_against_open_goals(tmp_path):
+    store = Store([{"key": "A"}, {"key": "B"}], ["A", "B"],
+                  goals={("--description-contains", "B"): [{"goal_id": "g-1-2"}]})
+    line, rows = m.check(root(tmp_path), store)
+    assert line == "ENV: Missing credentials: A, B"
+    assert rows == [{"key": "A", "state": "needs a goal"},
+                    {"key": "B", "state": "covered", "goal": "g-1-2"}]
+    assert store.filed == []
+
+
+def test_the_goal_goes_to_the_queue_that_holds_the_aspiration(tmp_path):
+    (tmp_path / "AGENT_DIR" / "aspirations.jsonl").write_text(
+        '{"id": "asp-7", "title": "t", "status": "active", "goals": []}\n', encoding="utf-8")
+    store = Store([{"key": "A"}], ["A"])
+    store.source = "agent"
+    _line, rows = m.check(root(tmp_path), store, apply=True, asp="asp-7")
+    assert rows == [{"key": "A", "state": "filed", "goal": "g-9-1"}]
+
+
+def test_no_local_file_line_and_apply_files_only_uncovered(tmp_path):
+    store = Store([{"key": "A"}, {"key": "B"}], ["A", "B"],
+                  goals={("--title-contains", "B"): [{"goal_id": "g-1-2"}]})
+    line, rows = m.check(root(tmp_path, local=False), store, apply=True, asp="asp-7")
+    assert line.startswith("ENV: No .env.local found")
+    assert [r["state"] for r in rows] == ["filed", "covered"]
+    asp, body = store.filed[0]
+    assert asp == "asp-7" and body["title"] == "Add A to .env.local"
+    assert body["participants"] == ["user"] and body["priority"] == "MEDIUM"
+    assert body["verification"]["checks"][0]["command"] == "bash core/scripts/env-read.sh has A"
+    assert body["origin_signal"] == "detector:env-missing-a"
+
+
+def test_a_failed_query_leaves_the_key_unfiled(tmp_path):
+    store = Store([{"key": "A"}], ["A"], fail="aspirations-query.sh")
+    line, rows = m.check(root(tmp_path), store, apply=True, asp="asp-7")
+    assert rows[0]["state"] == "unchecked" and store.filed == []
+
+
+def test_unreadable_env_read(tmp_path):
+    line, rows = m.check(root(tmp_path), Store([], [], fail="env-read.sh"))
+    assert line.startswith("ENV: unreadable") and rows == []
+
+
+def test_origin_signal_is_allowed():
+    from gates.origin_signal import is_valid
+    assert is_valid(m.goal_body("SOME_API_KEY")["origin_signal"])
+
+
+def test_apply_needs_asp():
+    assert m.main(["--apply"]) == 2
+
+
+def test_wrapper_runs_help():
+    proc = subprocess.run([BASH, str(CMD_SH), "--help"], capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0 and "--asp" in proc.stdout
+
+
+def test_skill_phase_minus_half_calls_the_command():
+    text = SKILL.read_text(encoding="utf-8")
+    phase = text[text.index("## Phase -0.5: Environment Check"):text.index("## Step 0:")]
+    assert "bash core/scripts/env-credential-goals.sh" in phase
+    assert "Bash: env-read.sh status" not in phase
+
+
+@pytest.mark.parametrize("asp", ["asp-mind-0a1b2c3d4e5f", "g-101-02", "asp-7"])
+def test_apply_refuses_an_id_no_goal_can_be_filed_under(monkeypatch, capsys, asp):
+    """The add-goal endpoint takes asp-NNN only. A home's own aspiration can have another id, and
+    each missing key then cost one refused call (8 in one start, 2026-12-23)."""
+    monkeypatch.setattr(m, "check", lambda *a, **k: pytest.fail("no call is made for such an id"))
+    assert m.main(["--apply", "--asp", asp]) == 2
+    err = capsys.readouterr().err
+    assert repr(asp) in err and "asp-NNN" in err
+
+
+@pytest.mark.parametrize("asp", ["asp-001", "asp-xw-20260717T220413"])
+def test_apply_takes_every_id_the_endpoint_takes(monkeypatch, asp):
+    seen = []
+    monkeypatch.setattr(m, "check", lambda root, apply, asp: (seen.append(asp), ("ENV: ok", []))[1])
+    assert m.main(["--apply", "--asp", asp]) == 0 and seen == [asp]

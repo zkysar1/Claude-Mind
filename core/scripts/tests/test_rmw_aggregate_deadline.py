@@ -185,6 +185,7 @@ def _capture_client_configs(monkeypatch):
 
 
 def test_transport_timeouts_are_explicit_by_default(monkeypatch):
+    pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
     monkeypatch.delenv("MIND_S3_CONNECT_TIMEOUT", raising=False)
     monkeypatch.delenv("MIND_S3_READ_TIMEOUT", raising=False)
     captured = _capture_client_configs(monkeypatch)
@@ -198,6 +199,7 @@ def test_dynamodb_client_inherits_the_same_bounds(monkeypatch):
     """The lock table rides the SAME _cfg. A DDB hang wedges the RMW just as a
     an S3 hang does, so leaving DDB on the 60s defaults would bound half the path
     and read as bounded."""
+    pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
     monkeypatch.delenv("MIND_S3_CONNECT_TIMEOUT", raising=False)
     monkeypatch.delenv("MIND_S3_READ_TIMEOUT", raising=False)
     captured = _capture_client_configs(monkeypatch)
@@ -208,6 +210,7 @@ def test_dynamodb_client_inherits_the_same_bounds(monkeypatch):
 
 def test_transport_timeouts_are_env_overridable(monkeypatch):
     """A box on a slow link must be able to raise them without a code change."""
+    pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
     monkeypatch.setenv("MIND_S3_CONNECT_TIMEOUT", "5")
     monkeypatch.setenv("MIND_S3_READ_TIMEOUT", "15")
     captured = _capture_client_configs(monkeypatch)
@@ -220,5 +223,6 @@ def test_retry_attempts_are_unchanged(monkeypatch):
     """Guard against a future edit 'simplifying' the config and dropping the
     retry policy while adding the timeouts -- the arithmetic in the source
     comment (3 x (10+30)) depends on max_attempts staying 3."""
+    pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
     captured = _capture_client_configs(monkeypatch)
     assert captured["s3"].retries["max_attempts"] == 3

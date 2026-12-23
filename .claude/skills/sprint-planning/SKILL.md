@@ -45,6 +45,13 @@ autonomous mode — it writes queue state.
 
 ## Phase 1: Foundation Reports
 
+Start with `bash core/scripts/sprint-facts.sh` (reads only). Its one sheet holds
+step 3's counts, step 4's ledger line, Phase 2 step 2's top picks for every live
+agent, L2's routing mismatches with the key's presence count, L4's fiction and
+stale ratios, L6's zombie candidates and L7's tier counts. Use those numbers
+instead of re-deriving them; a NOT READ line means do that read by hand below.
+Every judgment in Phases 2-4 stays yours.
+
 ```
 1. Invoke Skill(backlog-report) — produces agents/<agent>/BACKLOG.md and the
    structural indexes this skill reuses (score map, blocked map, user goals,
@@ -107,8 +114,12 @@ reported it fired).
 
 2. Per-agent vantage probe (bounded — top ~20 each):
    FOR each live agent A:
-     Bash: MIND_AGENT=<A> bash core/scripts/goal-selector.sh select
+     Bash: MIND_AGENT=<A> bash core/scripts/goal-selector.sh select --probe
      Record: top goals, and whether any standing-directive lane surfaces.
+     (--probe = READ-ONLY: suppresses drain-lane-state, scorer-verdict,
+     applications_log, and predicate-cache writes for the probed agent even
+     when it is resident on this box — g-115-15747. A probe must never
+     fabricate a partner's selector state.)
 
 3. Directive verdict: for each standing directive (strategic-focus entries,
    directive board posts, program-level mandates): is its work EXECUTABLE
@@ -126,8 +137,10 @@ reported it fired).
    status pending AND absent from `goal-selector.sh blocked` AND not a
    recurring goal that is not yet due, so a precondition-held goal is
    neither invisible nor exhausted (guard-6723); a CLOSING SET = the
-   aspiration's closing_set joined to archived_census.evicted_ids, so an
-   id missing from the active read is evicted, not open (guard-4024).
+   aspiration's closing_set joined to archived_census.evicted_ids (a map
+   keyed by terminal status: read one id through the Phase 4 id lookup),
+   so an id missing from the active read is evicted, not open
+   (guard-4024).
 ```
 
 ## Phase 3: Hygiene Lanes (bounded, analysis only — no writes yet)
@@ -172,9 +185,9 @@ L4 RECURRING HEALTH: overdue-by list from Phase 1. A stopped recurring has
    TWO distinct causes needing OPPOSITE fixes (guard-2004): cadence fiction
    (interval smaller than reality → widen, with the overdue evidence) vs
    execution wedge (goal broken → file Unblock, do NOT widen to hide it).
-   Classify from the goal record itself (guard-4732, guard-5039): average
-   achieved gap = (lastAchievedAt - created_at) / achievedCount; fiction =
-   that gap ÷ interval_hours; stale = hours since lastAchievedAt ÷ that gap.
+   Classify from the goal record itself (guard-4732, guard-5039): run
+   recurring-cadence-gap.sh ONCE (all overdue goals): average gap, fiction
+   (gap ÷ interval), stale (hours since ÷ gap), sign and park.
    Never from experience-read, a sparse per-agent archive (guard-4732: pruned
    by archive-sweep; measured 2026-11-09: 8 records across all five agents
    against achievedCount 64, newest 76 days behind lastAchievedAt). A
@@ -250,21 +263,29 @@ FOR each proposed change (canonical scripts ONLY — never edit stores):
      NOTE: query projections omit most fields (only asp_id, category,
      goal_id, source, status, title) — a None for an unprojected field is
      NOT evidence; read the update echo or a full dump for field values.
-     NOTE: goal id field in query output is `goal_id`; archived goals
-     VANISH from live queries. Before concluding absence run
-     `aspirations-read.sh --archive` (archived ASPIRATIONS only;
-     aspirations-query.sh has no --archive). A goal evicted from a live
-     aspiration is in neither: git log on the queue file plus
-     `experience-read.sh --goal <id>` settled one on 2026-10-25.
+     NOTE: goal id field in query output is `goal_id`. Status, title and
+     description sweeps read LIVE goals only, but an id lookup falls
+     through (g-115-7310): `--goal-field id <id>` answers an archived
+     goal with its row (`disposition=archived`) and a goal evicted from
+     a live aspiration with a 6-key tombstone (`disposition=evicted`,
+     `terminal_status`, no `status` or title; rb-102121). `[]` is the
+     honest unknown, not "never filed" (the census has blind lanes);
+     `goal-resolve.py` is the full-store resolver. Never test
+     `id in archived_census.evicted_ids`: it is a map keyed by terminal
+     status, so that test reads False for every id (measured
+     2026-12-20: tombstone for two evicted ids, `[]` for a never-filed
+     one). `aspirations-read.sh --archive` lists archived ASPIRATIONS only.
      NOTE: a groom verdict (move-on-touch) can rehome a goal to asp-378
      under the SAME id and leave a superseded stub (outcome_note starts
      "REHOMED"), so `--goal-field id <id> --full` returns TWO rows, live copy
      first since g-115-13308 (older daemons: stub first). Pick by status,
      never rows[0] (rb-13077; 5 false FAILs).
-  2. Closure guards: refuse skip/expire when target is in-progress, is
-     terminal, is absent from the live set, or is referenced by any live
-     goal's blocked_by (guard-1690). Recurring retire = recurring=false +
-     status=expired + outcome_note (guard-1031) — never bare skip.
+  2. Closure guards: before any skip/expire/retire run
+     `bash core/scripts/sprint-closure-guard.sh --action <skip|expire|retire> --goal <id>`
+     (repeatable) and write only an ALLOW. It refuses an in-progress,
+     terminal, absent or two-live-row target, one named in a live goal's
+     blocked_by (guard-1690), and a recurring goal not retired as
+     recurring=false + status=expired + outcome_note (guard-1031). Exit 3: unread.
   3. Write via aspirations-update-goal.sh / aspirations-add-goal.sh /
      aspirations-update.sh / agent-aspirations-update.sh. After add-goal,
      re-query the REAL id via --title-contains (never parse ids out of
@@ -282,19 +303,20 @@ FOR each proposed change (canonical scripts ONLY — never edit stores):
 ## Phase 5: Publish
 
 ```
-1. PLAN-VS-STORE CONSISTENCY CHECK (do this BEFORE publishing): every goal
-   the plan names as a top item must have store state matching the plan
-   (priority, intended_agent, status, and no live defer_reason: the selector
-   also offers a goal whose free-form hold passed 120 h, so a named pick is
-   read from its store row, never from the selector order; 2 of 15 named picks
-   failed this on 2026-11-24). A plan that says "X is agent A's #1"
-   while X sits at MEDIUM/either is a contradiction shipped to the fleet.
-   This is the second read of every Phase 4 write, and the one that counts: a
-   read-back right after a write shows it landed, not that it survives (a stale
-   whole-body write can put the pre-write segment back minutes later,
-   g-378-13859). Re-read the record with `--full` after the delay guard-7724
-   names (past the cache TTL and one later daemon write) and report any write
-   that no longer reads as written as FAIL.
+1. PLAN-VS-STORE CONSISTENCY CHECK (BEFORE publishing). Write every goal the
+   plan names as a top item, with the fields the plan states for it, to a JSON
+   list in the session scratch dir, e.g.
+   [{"goal": "g-12-3", "priority": "HIGH", "intended_agent": "alpha"}], and,
+   after the delay guard-7724 names (past the cache TTL and one later daemon
+   write), run:
+   Bash: bash core/scripts/sprint-plan-store-check.sh --plan <that file>
+   It re-reads each goal with --full and fails a named field that reads
+   otherwise and a live defer_reason (the selector offers a goal whose hold
+   passed 120 h, so a pick is judged by its store row; 2 of 15 failed on
+   2026-11-24). This is the read of the Phase 4 writes that counts: a stale
+   whole-body write can put the pre-write segment back minutes later
+   (g-378-13859). Fix or re-plan every line not OK, and report it as FAIL.
+   Exit 3: a goal was not read; read it by hand, never as a pass.
 
 2. Decisions board (required outcome of the recurring goal). The post OPENS
    with the FLOW LEDGER line from Phase 1 step 4, verbatim, as its first line

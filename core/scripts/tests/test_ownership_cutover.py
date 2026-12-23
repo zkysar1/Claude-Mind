@@ -38,6 +38,7 @@ SCRIPTS = Path(__file__).resolve().parents[1]  # core/scripts
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
+pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
 import owncloud_sync as _mod  # noqa: E402 — module under test
 import storage_backend  # noqa: E402 — monkeypatch target for get_backend
 from owncloud_backend import RunnerClaim, OwnCloudPermissionError  # noqa: E402

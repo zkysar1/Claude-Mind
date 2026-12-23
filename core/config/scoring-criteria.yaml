@@ -184,10 +184,9 @@ criteria:
     expected_distinct_min: 5
     sparse_by_design: false
     notes: |
-      _resolve_category() falls back through three strategies (goal.category > category-suggest
-      from text > first asp tag > 'uncategorized'), so direct goal.category presence isn't
-      strictly required. Still useful to track: a goal corpus with low direct goal.category
-      coverage means the suggester runs more often (slower selection, less stable).
+      _resolve_category() reads goal.category, then the first asp tag, then 'uncategorized',
+      which never earns the bonus. Nothing guesses a category from the text (g-378-19078), so
+      low goal.category coverage means this criterion is blind for those goals.
 
   # ─── Universal goal scalars (low-information but checked) ───────────────
 

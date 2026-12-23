@@ -119,10 +119,11 @@ def test_unparseable_ts_fail_open():
 
 
 def test_all_enum_codes_allow_on_divergence():
-    """Every code in the closed enum is accepted on a divergence."""
-    assert len(svg.VALID_DEVIATION_CODES) == 11
+    """Every code in the closed enum is accepted on a divergence; reducer-policy only against
+    this session's own record (g-306-759, below)."""
+    assert len(svg.VALID_DEVIATION_CODES) == 12
     assert "always-run-lane" in svg.VALID_DEVIATION_CODES  # 
-    for code in svg.VALID_DEVIATION_CODES:
+    for code in (c for c in svg.VALID_DEVIATION_CODES if c != svg.REDUCER_POLICY_CODE):
         rc, _, ev = svg.evaluate(_verdict("g-1"), "g-2", code, NOW)
         assert rc == 0, code
         assert ev["code"] == code
@@ -283,9 +284,12 @@ def test_decision_by_path_covers_every_branch_and_uses_valid_decisions():
     make `block` and `pass` indistinguishable in the log."""
     import importlib
     gate_log = importlib.import_module("_gate_log")
-    # resume_held_claim needs the `held` callable, which _branch_cases does not pass; the
-    #  tests below reach it.
-    reachable = {c[0] for c in _branch_cases()} | {"path_resolution_failed", "resume_held_claim"}
+    # resume_held_claim needs the `held` callable, and the two reducer-policy labels the
+    # record, neither of which _branch_cases passes; the  and  tests below
+    # reach them.
+    reachable = {c[0] for c in _branch_cases()} | {
+        "path_resolution_failed", "resume_held_claim", "reducer_policy_pick",
+        "unverified_reducer_policy"}
     assert reachable == set(svg.DECISION_BY_PATH), (
         "DECISION_BY_PATH must cover exactly the reachable branch labels")
     for path, decision in svg.DECISION_BY_PATH.items():
@@ -305,6 +309,8 @@ def test_decisions_match_caller_control_flow_effect():
     assert d["claimed_yielded_goal"] == "block"      # caller exits 2: a yield binds the claim
     assert d["top_pick_match"] == "pass"             # validated, claim proceeds
     assert d["resume_held_claim"] == "pass"          # already held, claim proceeds
+    assert d["reducer_policy_pick"] == "pass"        # the session's own policy run, not a bypass
+    assert d["unverified_reducer_policy"] == "block"  # caller exits 2
     for path in ("no_verdict", "malformed_verdict", "stale_verdict",
                  "path_resolution_failed"):
         assert d[path] == "fail_open", path
@@ -937,3 +943,90 @@ def test_a_resolver_that_cannot_run_is_not_held(monkeypatch):
 
     monkeypatch.setattr(svg.subprocess, "run", run)
     assert _REAL_HELD_CHECK("g-2", "world") is False
+
+
+# ── the reducer's own policy pick () ──────────────────────────
+#
+# With enough live workers the reducer selection policy yields its top slot to a prior hoist, and a
+# reducer taking its reducer-only nominee over that top had only force-override.
+
+def _policy(nominees=("g-2",), branch="prefer-reducer-only", ts=NOW):
+    return {"ts": ts.strftime(svg.TS_FMT), "sid": "sid-r", "branch": branch,
+            "nominees": list(nominees), "picked": None, "yielded": True}
+
+
+def test_a_policy_nominee_over_a_hoisted_top_is_a_pass_not_an_override():
+    path, rc, msg, ev = svg._classify(_verdict("g-1"), "g-2", "reducer-policy", NOW,
+                                      reducer_policy=_policy())
+    assert (path, rc, msg, ev) == ("reducer_policy_pick", 0, "", None)
+    assert svg.DECISION_BY_PATH[path] == "pass"
+
+
+@pytest.mark.parametrize("record, why", [
+    (None, "no record"),
+    (_policy(nominees=("g-9",)), "not a nominee"),
+    (_policy(branch="below-threshold"), "the policy did not prefer reducer-only work"),
+    (_policy(ts=NOW - timedelta(minutes=11)), "stale"),
+    ({**_policy(), "nominees": "g-2"}, "malformed nominees"),
+])
+def test_the_code_alone_is_refused_without_this_sessions_record(record, why):
+    path, rc, msg, ev = svg._classify(_verdict("g-1"), "g-2", "reducer-policy", NOW,
+                                      reducer_policy=record)
+    assert (path, rc, ev) == ("unverified_reducer_policy", 2, None), why
+    assert "reducer-policy" in msg and "g-2" in msg and "g-1" in msg
+
+
+def test_a_walk_yield_still_binds_a_policy_nominee():
+    census = _yielded_census(forecasts=[_yield_entry("g-2")])
+    path = svg._classify(_verdict("g-1"), "g-2", "reducer-policy", NOW, census=census,
+                         census_now=NOW, reducer_policy=_policy())[0]
+    assert path == "claimed_yielded_goal"
+
+
+def test_a_held_goal_is_resumed_without_the_record():
+    path, rc, _, _ = svg._classify(_verdict("g-1"), "g-2", "reducer-policy", NOW,
+                                   held=lambda: True)
+    assert (path, rc) == ("resume_held_claim", 0)
+
+
+def test_the_record_name_and_branch_are_the_writers_own():
+    import reducer_selection_policy as rsp
+    assert svg.REDUCER_POLICY_RECORD_FILENAME == gs.REDUCER_POLICY_RECORD_FILENAME
+    assert svg.REDUCER_POLICY_BRANCH == rsp.BRANCH_PREFER_REDUCER_ONLY
+
+
+def _main_with_code(tmp_path, monkeypatch, record):
+    """main() claiming g-2 over top g-1 with --deviation reducer-policy; the gate-log and
+    diary writers are captured, so nothing reaches a real store."""
+    import importlib
+    vf = tmp_path / "scorer-verdict.json"
+    vf.write_text(json.dumps(_verdict("g-1", ts=datetime.now())), encoding="utf-8")
+    argv = ["--agent", "alpha", "--goal-id", "g-2", "--verdict-file", str(vf),
+            "--deviation", "reducer-policy"]
+    if record is not None:
+        rf = tmp_path / "reducer-policy.json"
+        rf.write_text(json.dumps(record), encoding="utf-8")
+        argv += ["--reducer-policy-file", str(rf)]
+    firings, overrides = [], []
+    monkeypatch.setattr(importlib.import_module("_gate_log"), "log",
+                        lambda gate_id, decision, **kw: firings.append((decision, kw)))
+    monkeypatch.setattr(svg, "_log_override", lambda ev, agent: overrides.append(ev))
+    monkeypatch.delenv("MIND_SID", raising=False)
+    return svg.main(argv), firings, overrides
+
+
+def test_main_reads_the_record_and_the_firing_names_the_policy(tmp_path, monkeypatch):
+    rc, firings, overrides = _main_with_code(tmp_path, monkeypatch, _policy(ts=datetime.now()))
+    assert rc == 0 and overrides == []
+    (decision, kw), = firings
+    assert decision == "pass" and kw["override_reason"] is None
+    assert kw["extra"]["policy"] == "reducer_selection_policy"
+    assert (kw["extra"]["claimed"], kw["extra"]["scorer_top"]) == ("g-2", "g-1")
+
+
+def test_main_with_no_record_blocks_and_names_no_policy(tmp_path, monkeypatch, capsys):
+    rc, firings, overrides = _main_with_code(tmp_path, monkeypatch, None)
+    assert rc == 2 and overrides == []
+    (decision, kw), = firings
+    assert decision == "block" and "policy" not in kw["extra"]
+    assert "reducer-policy" in capsys.readouterr().err

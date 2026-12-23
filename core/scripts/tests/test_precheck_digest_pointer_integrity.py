@@ -3,12 +3,11 @@
 g-115-6583 moved the PROSE of aspirations-precheck's 19 deferrable-tier phases
 into core/config/aspirations-precheck-digest.md, leaving a one-line pointer
 
-    ▸ Body in `core/config/aspirations-precheck-digest.md` (§ Phase 0.5b.17) — ...
+    ▸ Body: `bash core/scripts/load-precheck-digest.sh 1 --section 'Phase 0.5b.17'` ...
 
-The glyphs are load-bearing: POINTER below matches ▸ and § literally, so an
-ASCII-ised example here would document a shape the parser rejects (probed:
-POINTER.search() on the old '>' / 'SS' form returned False), and the vacuity
-guard would not catch one reworded pointer -- it trips below 16 against 23.
+The pointer IS the loader call that prints the one section, so a reader copies it
+and gets 2-4 KB, never a 25-52 KB part. The ▸ glyph is load-bearing: every line
+that starts with it is counted below, so one reworded pointer fails the count.
 
 in SKILL.md where each body used to be. That created a NEW invariant with no
 guard: the pointer and the digest heading are two strings in two files that
@@ -49,18 +48,30 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 SKILL = ROOT / ".claude" / "skills" / "aspirations-precheck" / "SKILL.md"
 DIGEST = ROOT / "core" / "config" / "aspirations-precheck-digest.md"
+# The digest is split in three parts so each fits one Read (part 1 is DIGEST,
+# parts 2 and 3 are -2.md and -3.md); a section may live in any of them.
+DIGEST_PARTS = [DIGEST] + sorted(
+    DIGEST.parent.glob("aspirations-precheck-digest-[0-9]*.md"))
 
-# `> Body in `<path>` (SS <section>) - ...`  -- capture the section name only.
-POINTER = re.compile(r"▸ Body[^\n]*?\(§ ([^)]+)\)")
+# Every pointer line, whatever its shape: the count the strict form must reach.
+POINTER_LINE = re.compile(r"^\s*▸ Body\b", re.M)
+# The one shape: (part number, section id).
+POINTER_PART = re.compile(
+    r"^\s*▸ Body: `bash core/scripts/load-precheck-digest\.sh (\d+) --section '([^']+)'`",
+    re.M)
 HEADING = re.compile(r"^##\s+(.+?)\s*$", re.M)
 
 
 def _pointers() -> list[str]:
-    return [m.strip() for m in POINTER.findall(SKILL.read_text(encoding="utf-8"))]
+    return [sec.strip() for _n, sec in POINTER_PART.findall(SKILL.read_text(encoding="utf-8"))]
+
+
+def _part_headings(part: Path) -> list[str]:
+    return [h.strip() for h in HEADING.findall(part.read_text(encoding="utf-8"))]
 
 
 def _headings() -> list[str]:
-    return [h.strip() for h in HEADING.findall(DIGEST.read_text(encoding="utf-8"))]
+    return [h for part in DIGEST_PARTS for h in _part_headings(part)]
 
 
 def _ids(headings: list[str]) -> set[str]:
@@ -77,6 +88,7 @@ def test_the_parser_is_not_vacuous():
     hollow. (Same guard, same reason, as test_precheck_phase_chain.py's.)
     """
     assert DIGEST.exists(), f"digest missing: {DIGEST}"
+    assert len(DIGEST_PARTS) >= 3, f"digest parts found: {DIGEST_PARTS}"
     assert SKILL.exists(), f"skill missing: {SKILL}"
     pointers, headings = _pointers(), _headings()
     assert len(pointers) > 15, f"pointer parser found only {len(pointers)}"
@@ -119,3 +131,25 @@ def test_no_duplicate_digest_section_ids():
         "ambiguously and the set() comparisons above cannot see it:\n  "
         + "\n  ".join(dupes)
     )
+
+
+def test_every_pointer_names_the_part_that_holds_its_section():
+    """The split adds a second string that must agree: the part number a pointer
+    passes the loader. A pointer that resolves to SOME section but names the wrong
+    part gets the loader's exit 2 instead of a body.
+    """
+    text = SKILL.read_text(encoding="utf-8")
+    parsed = POINTER_PART.findall(text)
+    lines = len(POINTER_LINE.findall(text))
+    assert len(parsed) == lines, (
+        f"{lines - len(parsed)} of {lines} `▸ Body` lines are not the runnable "
+        "load-precheck-digest.sh call for their section")
+    bad = []
+    for n, section in parsed:
+        part = DIGEST.parent / ("aspirations-precheck-digest.md" if n == "1"
+                                else f"aspirations-precheck-digest-{n}.md")
+        ids = _ids(_part_headings(part)) if part.exists() else set()
+        if section.strip() not in ids:
+            bad.append(f"{section} (loader part {n})")
+    assert not bad, (
+        "pointers whose loader part does not hold the section:\n  " + "\n  ".join(bad))

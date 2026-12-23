@@ -86,6 +86,115 @@ Passing `--agent` to `--hold` no longer changes the ledger. On the `(unattribute
 it used to create `agents/(unattributed)/session/`, a directory for a bucket key that is
 not an agent (path-resolution.md L1 cruft).
 
+## Moved from Phase 0.5g.7
+
+The WHY prose below was moved word for word from the Phase 0.5g.7 body of
+`.claude/skills/aspirations-precheck/SKILL.md`, which keeps every step and command and
+points at these sections.
+
+### What the drain consumes
+
+```text
+Phase 0.5g.6 REPORTS the backlog on a cadence; this phase CONSUMES it, a few
+goals per iteration, as an obligation the reducer discharges before selecting new
+work. Worker-loop Phase 4a now closes each unit at end of unit (so steady-state
+inflow is ~0), and THIS phase drains what still lands here (crashed Bodies,
+pre-fix backlog, Phase 3.7 STRANDED holds).
+```
+
+### Why the drain is always-run
+
+```text
+Tier is **always-run**: it is bounded (default 3 rows, `completed_not_closed_drain
+.per_iteration` in `core/config/aspirations.yaml`), costs one ~1s daemon read,
+and it is an obligation, not a sweep — the tight zone is exactly when a backlog
+would otherwise be deferred forever.
+```
+
+### The slate's population
+
+```text
+# Report-only (no --apply exists, and none must be added — see the 0.5g.6 note
+# above for the two measured-rejected remedies). Prints the FULL population beside
+# the bounded slate (guard-3830: a batch bound is never a scan result), the OLDEST
+# eligible rows first, each with the note's OWN first line and any other goal
+# ids the note names. Rows younger than `min_claim_age_hours` are held back
+# (a live Body closes its own unit at Phase 4a; a fresh open+noted row is a Body
+# mid-close, not backlog) and the reducer's own SID is excluded.
+#
+# POPULATION (widened 2026-08-16, zeta msg-20260816-195023-zeta-5111): OPEN
+# (in-progress OR pending), non-recurring, `outcome_note` set, NO `defer_reason`.
+# "Yours" = claimed_by you, OR unclaimed with `executed_by` you (a released
+# claim keeps the note and the executor stamp, loses the holder). The first cut
+# read only in-progress+claimed and reported ~clean while 220 pending goals
+# carried a note (guard-1802: predicate narrower than the creating path).
+# Each slate row prints `<status>/via-<claim|executed_by>`: a `pending/via-
+# executed_by` row is one you executed and released — dispose it the same way;
+# the close needs no live claim. Deferred rows are deliberately absent: the
+# defer/precondition lanes own and re-probe them.
+```
+
+### Why the drain reads through --show
+
+```text
+Do NOT use
+       `aspirations-query.sh --goal-field id … --full` here: that is 10k+ chars
+       per goal, three per iteration, twice each, and a triage agent following
+       exactly that instruction died of autocompact thrash on 2026-08-16.
+```
+
+### Why a hold is recorded
+
+```text
+RECORD it — a HOLD that writes nothing
+                 is re-served next iteration, and because the slate is
+                 oldest-first and bounded, three permanent holds starve every
+                 row behind them forever (found by the 2026-08-16 review):
+```
+
+### Why the peer leg exists
+
+```text
+PEER LEG — "completions across agents" (2026-08-16). The slate is
+holder-scoped by design (the HOLDER's reducer judges its own units), which
+leaves one population with no drainer at all: a DORMANT or RETIRED holder's
+finished work. stranded-claim-sweep KEEPs noted claims (never a close),
+SKIP_STATUSES hides them from every selector, and no peer's slate enumerates
+them — so they sit at in-progress until the holder returns, which for a
+retired agent is never.
+```
+
+Since LLM-reduction item 369 the leg runs in code (`completed-not-closed-slate.sh
+--peers`, module docstring "THE PEER LEG"): one store read, the canonical
+`liveness-check.sh` call per stale peer, one shared `per_iteration` bound, exit 3
+on an unread verdict. It drains on `dormant` or `retired`, as the prose did
+(`_PEER_DRAIN_VERDICTS`): a retired holder's finished work is the case this leg exists
+for, and draining it routes no new work to that holder.
+
+### The hold-ledger rule as the phase stated it
+
+```text
+`--hold` writes to YOUR OWN ledger
+        (`agents/<you>/session/cnc-drain-holds.jsonl`) on EVERY lane including
+        this one, and the slate reads the file it wrote (g-115-6494). A hold is
+        a decision YOU made about a row, not a property of the row's holder.
+        Do NOT pass `--agent` to `--hold` to "match" the read (history:
+        core/config/rationale/completed-not-closed-drain.md). Consequence to
+        expect: a hold you take on a peer lane suppresses that row for YOU only;
+        another agent draining the same lane holds it independently.
+```
+
+### The drain and g-115-6337
+
+```text
+**Relationship to the recurring drain goal g-115-6337.** That goal is the DEEP
+pass (batch 10, full population census + trend, findings post) on a 12h cadence
+and stays. This phase is the trickle that runs whether or not the selector ever
+picks that goal, so a backlog can no longer accumulate merely because fresher
+work outranked it. Both use the same canonical writers, so there is nothing to
+reconcile between them; the only shared rule is: never bulk, always by evidence.
+```
+
 ## Cross-references
 
 - guard-7587: verify is the only writer of a close

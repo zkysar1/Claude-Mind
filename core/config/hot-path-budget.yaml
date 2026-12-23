@@ -67,6 +67,24 @@ sets:
   - name: loop-digest
     paths: ["core/config/aspirations-loop-digest.md"]
     new_file_cap: 40960
+  # The /tree maintain body (LLM-reduction item 68): the maintain, --backlog and
+  # --stop-mode procedure moved out of tree/SKILL.md into its own file, read only
+  # when maintain runs, so a /tree read, add or edit load stops carrying ~30KB.
+  # Registered so the move does not leave the body an UNRATCHETED surface that
+  # can regrow. Cap is above the moved body (~30KB) with room for one section.
+  - name: tree-modes
+    paths: ["core/config/tree-modes/*.md"]
+    new_file_cap: 40960
+  # The reflection mode bodies (LLM-reduction item 43): /reflect's --full-cycle
+  # section and /reflect-on-outcome's three modes moved to one file each, read
+  # only in that mode, so an execution or batch-micro reflection stops loading
+  # ~120KB it does not run. Registered so the move does not leave the bodies an
+  # UNRATCHETED surface that can regrow. Cap is above the largest (full-cycle,
+  # ~46KB) and under the ~25k-token Read cap even at 2.2 B/token, which is why
+  # the hypothesis mode is two files.
+  - name: reflect-modes
+    paths: ["core/config/reflect-modes/*.md"]
+    new_file_cap: 49152
   # The precheck digest () holds the PROSE of aspirations-precheck's
   # 19 deferrable-tier phases; the chain skeleton (## Phase headings, meter
   # checks, drop branches) stayed inline in SKILL.md. Registered here so the
@@ -74,12 +92,77 @@ sets:
   # the 57KB it just removed. Cap is above loop-digest's because this file is
   # deduped by load-precheck-digest.sh (context-reads check-file), so it is not
   # re-paid per iteration the way the loop digest is. It grew once on purpose
-  # (size-budget-override, Ayoai-research item 46): the bodies of the always-run
+  # (size-budget-override, research item 46): the bodies of the always-run
   # and medium lanes iteration-open.sh runs, and of the sentinel consumers, moved
-  # in from SKILL.md, which shrank by about as much.
+  # in from SKILL.md, which shrank by about as much. At 118,952 B it no longer
+  # fit one Read (~65,320 B, the 2.613 B/tok measure below), and a cut-short
+  # Read never counts as loaded, so it was split into three parts in file
+  # order. A new part is capped at 58,000 B, the same one-Read ceiling the
+  # identity files use; test_precheck_digest_fits_one_read.py holds every part
+  # under it.
   - name: precheck-digest
-    paths: ["core/config/aspirations-precheck-digest.md"]
-    new_file_cap: 73728
+    paths: ["core/config/aspirations-precheck-digest.md", "core/config/aspirations-precheck-digest-*.md"]
+    new_file_cap: 58000
+  # The spark question handlers (LLM-reduction item 26): each of
+  # aspirations-spark's eleven handlers moved to its own file, read only when
+  # its question fires, so a spark pass stops loading ~66KB of handlers it does
+  # not use. Registered so the extraction does not leave the handlers an
+  # UNRATCHETED surface that can regrow; cap is above the largest (sq-018).
+  - name: spark-handlers
+    paths: ["core/config/spark-handlers/*.md"]
+    new_file_cap: 32768
+  # The rare-branch bodies of aspirations-execute (LLM-reduction item 44): the
+  # cross-agent routing detail, Phase 3.96 and its consumer, the long-execution
+  # drift check and chunking, probe-outcome surprise (E7) and batched execution.
+  # Each is read only when its gate fires, so the skill that loads on every
+  # iteration stops carrying ~13KB it rarely runs. Registered so the bodies do
+  # not become an UNRATCHETED surface that regrows; the cap sits above the
+  # largest (~4.7KB) with room for one more short branch.
+  - name: execute-branches
+    paths: ["core/config/execute-branches/*.md"]
+    new_file_cap: 8192
+  # The lanes of /encode-session that only some passes run (LLM-reduction item
+  # 63): 1.6 and Lanes 2-3 (full and --quick) and 4.2-7 (full only). Moved out
+  # so --quick, --at-stop (/stop --save) and --relay (/stop's worker branch) stop
+  # loading ~26KB they skip. Registered so the moved text cannot regrow
+  # unratcheted; the cap sits above the larger file (~20KB).
+  - name: encode-session-lanes
+    paths: ["core/config/encode-session-lanes/*.md"]
+    new_file_cap: 24576
+  # The two modes of /reflect-maintain (LLM-reduction item 55), moved out of
+  # the skill so each invocation loads only the mode it runs: a full reflection
+  # calls the skill twice (steps 1.75 and 5.5) and used to load ~40KB each time.
+  # Registered so the moved text cannot regrow unratcheted; the cap sits above
+  # the larger file (~21KB).
+  - name: reflect-maintain-modes
+    paths: ["core/config/reflect-maintain-modes/*.md"]
+    new_file_cap: 24576
+  # The /review-hypotheses mode bodies (LLM-reduction item 65): its resolve,
+  # learn and accuracy-report procedures moved to one file each, read only in
+  # that mode, so a --learn load stops carrying the ~42KB resolve body and a
+  # --resolve load the ~13KB of the other two. Registered so the move does not
+  # leave the bodies an UNRATCHETED surface that can regrow. Cap is above the
+  # largest (resolve, ~42KB) and under the ~25k-token Read cap at 2.2 B/token.
+  - name: review-hypotheses-modes
+    paths: ["core/config/review-hypotheses-modes/*.md"]
+    new_file_cap: 49152
+  # The precheck mode bodies (research item 70): the curriculum cadence
+  # dispatch and the per-row CNC-drain disposition, moved word for word out of
+  # aspirations-precheck SKILL.md so an iteration reads them only when a
+  # curriculum fire happens or the slate has a row. Registered so the moved
+  # text cannot regrow unratcheted.
+  - name: precheck-modes
+    paths: ["core/config/precheck-modes/*.md"]
+    new_file_cap: 8192
+  # The orchestrator's by-hand branch bodies (LLM-reduction item 384): Phase
+  # -0.5c.2's pending-spark pseudocode, moved word for word out of
+  # aspirations/SKILL.md once the entry battery decides that row itself; read
+  # only on `decision: unknown` or a battery error; and Phase -0.5c.1's
+  # possible-displacement reading (item 417), read only when the sweep prints
+  # that verdict. Registered so the moved text cannot regrow unratcheted.
+  - name: orchestrator-branches
+    paths: ["core/config/orchestrator-branches/*.md"]
+    new_file_cap: 8192
 
   # ── IDENTITY FILES () ───────────────────────────────────────────
   # agents/<agent>/self.md is re-read WHOLE at every post-compaction identity
@@ -105,7 +188,7 @@ sets:
   # are unconstrained by this line. foxtrot 62,766 (96.2% of cap, ~3 KB from
   # truncating a SECOND time) is over it, so its self.md may shrink or stay
   # flat but not grow — which is the intended signal, not a side effect.
-  # Trimming an identity file is destructive: read .claude/rules/self.md
+  # Trimming an identity file is destructive: read .claude/rules/self-front-matter-hygiene.md
   # "Do NOT trim a self.md on byte count alone" before acting on a firing.
   - name: identity-files
     paths: ["agents/*/self.md"]
@@ -131,6 +214,12 @@ sets:
   # its later content silently absent — for verify-learning/SKILL.md at
   # 1,208,426 B that is most of the file, which is why a VERIFICATION skill
   # could not see most of its own checks ().
+  # LATER EVIDENCE (Dec 2026): the cut is not always at 65,536 B. A heading at
+  # byte 99,686 of reflect-on-outcome/SKILL.md is named on 13 journal lines
+  # from all five agents (Dec 8 to 15), and precheck's drain line once at
+  # 133.5 KB (indirect: a journal line can also come from a separate Read).
+  # The ceiling stands on COST, every injected byte is paid per load; it is
+  # not a proven truncation point. Detail: hot-path-size-budget.md.
   #
   # Blast radius when introduced: 16 of 120 skills were over the line, holding
   # 62% of all skill bytes; 104 already complied. Nine of the sixteen were

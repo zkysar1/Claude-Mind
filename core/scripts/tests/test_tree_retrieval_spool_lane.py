@@ -215,8 +215,10 @@ def test_a_busy_tree_lock_drops_the_bump_and_still_returns_the_retrieval(
 
 # --- : the four store lanes the trace allowlist never carried -------
 
+# beliefs retired with the beliefs.yaml stub (); the trace allowlist
+# and this fixture carry the same lane set.
 _LANES = {"tree_nodes": 3, "reasoning_bank": 2, "guardrails": 1, "pattern_signatures": 0,
-          "experiences": 0, "beliefs": 4, "forged_skills": 5, "meta_lessons": 6,
+          "experiences": 0, "forged_skills": 5, "meta_lessons": 6,
           "framework_rules": 7}
 
 
@@ -232,8 +234,8 @@ def test_every_items_returned_lane_is_carried_and_no_dropped_warn_prints(
     monkeypatch.setattr(_retrieve, "WORLD_DIR", tmp_path)
     _retrieve._log_retrieval_trace("cat", "medium", False, dict(_LANES), None, False, True)
     (row,) = _trace_rows(tmp_path)
-    assert (row["n_beliefs"], row["n_forged_skills"], row["n_meta_lessons"],
-            row["n_framework_rules"]) == (4, 5, 6, 7)
+    assert (row["n_forged_skills"], row["n_meta_lessons"],
+            row["n_framework_rules"]) == (5, 6, 7)
     assert "retrieve trace dropped" not in capsys.readouterr().err
 
 

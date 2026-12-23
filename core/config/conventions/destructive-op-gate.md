@@ -58,6 +58,20 @@ read at hook time, so archive, verify, THEN delete are separate commands.
 
 The refusal names this proof and no override. Do not add a waiver flag (guard-5502@ayoai-mind).
 
+## A WORLD_PATH target on an own-cloud store (g-115-14911)
+
+On an own-cloud box `WORLD_PATH` is the synced world store, and the proof above ends in a plain `rm`. The gate lets that `rm` run once the archive verifies, and on that store it does not stick: `world_delete.py` gives it as the reason the tool exists ("On own-cloud a plain delete does not stick"; guard-7748@ayoai-mind). Observed 2026-11-11 (the relay behind g-115-14911, from g-376-362): an `rm -rf` of a world directory returned 0 and listed clean, and about two minutes later 132 of the 161 deleted files were back. Plausible mechanism (inferred, not re-verified: the sweep log on the box that re-read this on 2026-12-18 starts 2026-12-16, so that window is not in it): the store copy survives a local `rm`, and the own-cloud sync materializes a file that is absent locally.
+
+The tool that makes a world delete stick is `core/scripts/world-delete.sh` (`world_delete.py`): it archives each file offsite and verifies the copy, records the deletion in `world/deletions.jsonl` where every box reads it, deletes both lanes and reads back. It is a dry run until `--apply`.
+
+The refusal for a `WORLD_PATH` target therefore ends with that command, in both branches that finish in a plain `rm`: no proof at all, and a proof that does not verify. The text is added only when the target's label is exactly `WORLD_PATH`. For `META_PATH`, an agent directory, and an ancestor that contains a governed root (the world root itself reads `contains WORLD_PATH`) it would send the reader to a tool that cannot take the target, because `world-delete.sh` takes world-relative paths (guard-5593@ayoai-mind). Like the rest of the refusal it names no bypass flag; the tool's own refusals (a JSONL store, the tree index, a file live text still cites) are listed in its docstring.
+
+`world-delete.sh` takes **file paths, not directories**. Measured 2026-12-18 (g-115-14911) on a world directory of 15 files: the dry run for the directory read `SKIP <dir>  absent from the store and from this box` (`PLAN delete=0 refuse=0 skip=1`), the dry run for one file inside it read `DELETE <file>  bytes=2041` (`PLAN delete=1 refuse=0 skip=0`), and neither wrote a row to the record. To remove a tree, pass every file under it, one path each, or a `--from-file` JSONL. Teaching the tool a directory is a larger change with its own consultation; the refusal says what the tool takes today.
+
+`world-delete.sh` is a script that deletes internally, so this gate does not see its calls (Known limits): its own archive, record, delete and read-back is the protocol that holds there.
+
+Pinned in `test_destructive_op_gate.py` by `test_world_path_refusal_*`, `test_world_delete_is_named_only_for_a_world_path_target` and `test_hook_deny_payload_for_a_world_path_*`: ten single-site sabotages of the note, one per property, are each killed (`mutation-partition-proof.sh`, 10 of 10).
+
 ## The remote registry (world overlay)
 
 `world/config/destructive-op-registry.yaml`, read through `_world_config`; absent or
@@ -152,6 +166,6 @@ recorded corpus only shows the shapes people happened to type.
 ## Cross-references
 
 - `.claude/rules/archive-before-delete.md` — the rule this enforces
-- `core/scripts/tests/test_destructive_op_gate.py` — 292 cases incl. the real hook entry point and the Windows spellings
+- `core/scripts/tests/test_destructive_op_gate.py` — 301 cases incl. the real hook entry point and the Windows spellings
 - `core/config/rationale/destructive-op-gate.md` — why the parser is built this way
 - `core/config/conventions/governed-store-write-classes.md` — the store-write half of the same hook

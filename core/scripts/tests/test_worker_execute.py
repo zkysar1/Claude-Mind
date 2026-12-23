@@ -21,6 +21,8 @@ import importlib.util
 import sys
 from pathlib import Path
 
+import pytest
+
 CORE_SCRIPTS = Path(__file__).resolve().parent.parent      # core/scripts/
 if str(CORE_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(CORE_SCRIPTS))
@@ -285,6 +287,7 @@ def test_probe_unset_env_on_an_owncloud_box_drops_the_agent_row(monkeypatch):
     # OUTCOME 1: the probe used to answer (True, 'local-backend') here, so the walk judged every
     # agent-queue row eligible and the claim endpoint then refused each one no_claim. It now
     # answers from the live claims, and the row is dropped as reducer-only before the claim.
+    pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
     _real_resolver_with_claim_on(monkeypatch, "reducer-box")
     assert we._agent_queue_claim_probe("alpha") == (False, "live-claims")
     v = we.goal_eligibility(None, None, source="agent", agent="alpha")
@@ -293,6 +296,7 @@ def test_probe_unset_env_on_an_owncloud_box_drops_the_agent_row(monkeypatch):
 
 def test_probe_unset_env_on_the_claim_holding_box_keeps_the_agent_row(monkeypatch):
     # Positive control: the same resolution on the box that holds the claim keeps the row.
+    pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
     _real_resolver_with_claim_on(monkeypatch, "worker-box")
     assert we._agent_queue_claim_probe("alpha") == (True, "live-claims")
     assert we.goal_eligibility(None, None, source="agent", agent="alpha").eligible

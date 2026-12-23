@@ -57,8 +57,6 @@ Detailed architectural documentation read on demand by skills. Contains the skil
   │     ├── /reflect-maintain → memory curation, aspiration grooming
   │     ├── /reflect-tree-update → shared tree update protocol (Steps 1-4)
   │     ├── updates → world/pattern-signatures.jsonl (DG/CA3 learning, via script)
-  │     ├── updates → world/knowledge/beliefs.yaml (belief confidence)
-  │     ├── updates → world/knowledge/transitions.yaml (contradictions)
   │     ├── updates → world/reasoning-bank.jsonl + world/guardrails.jsonl (via script)
   │     ├── updates → world/knowledge/meta/step-attribution.yaml (step labels)
   │     └── feeds → /aspirations evolve (strategy changes)
@@ -94,7 +92,7 @@ The system tracks its own accuracy over time, identifies patterns in what it rea
 - **Strategy archive**: When strategies change, old versions are preserved with performance data in `meta/strategy-archive.yaml`
 - **Step-level attribution**: Label evaluation steps as GOOD/BAD/NEUTRAL during reflection to identify chronically weak steps (`world/knowledge/meta/step-attribution.yaml`)
 - **Preventive guardrails**: Failure-extracted "check this before acting" rules loaded during evaluation (`world/guardrails.jsonl`, script-accessed via `guardrails-read.sh`)
-- **Belief registry**: Formally separates beliefs from facts, tracks confidence trajectories, detects contradictions (`world/knowledge/beliefs.yaml`, `world/knowledge/transitions.yaml`)
+- **Belief registry** (RETIRED g-395-10): beliefs.yaml and transitions.yaml stubs retired. Belief confidence now lives implicitly in outcome ledgers.
 - **Horizon-gated hypotheses**: `micro` (seconds, in working memory), `session` (hours, lightweight pipeline), `short` (days, standard), `long` (weeks+, full suite). Overhead scales with time horizon.
 - **Self-regulated effort**: A per-goal rule in Phase 2.5 sets effort_level: `full` on a repeat failure or a stalled aspiration, otherwise `standard`; `skip` comes from a focus mismatch or the blocker gate. It sets only how execute reads tree nodes (whole, or active content first), not retrieval or sparks. Optional user focus directive (`agents/<agent>/profile.yaml` `focus` field) is what the focus check compares against.
 
@@ -136,8 +134,6 @@ Maps the filesystem structure to memory types (inspired by "Everything is Contex
 | Signatures | `world/pattern-signatures.jsonl` | DG separation + CA3 completion via `pattern-signatures-read.sh` | `/reflect`, `/replay` |
 | Reasoning | `world/reasoning-bank.jsonl` | Category + tag matching via `reasoning-bank-read.sh` | `/reflect` differentiated extraction |
 | Guardrails | `world/guardrails.jsonl` | Category filter via `guardrails-read.sh` | `/reflect` failure extraction |
-| Beliefs | `world/knowledge/beliefs.yaml` | Entity + category matching | `/reflect` reinforce/weaken/contradict |
-| Transitions | `world/knowledge/transitions.yaml` | Contradiction detection | `/reflect` interference detection |
 | Attribution | `world/knowledge/meta/step-attribution.yaml` | Step name lookup | `/reflect` step labeling |
 
 **Context traceability**: Every `short`/`long` horizon hypothesis record includes a `context_consulted` manifest listing which tree nodes, pattern signatures, data sources, and articles were loaded during evaluation. `/reflect` compares this against available resources to detect context gaps. `session` horizon records may optionally include this. `micro` horizon predictions do not use context manifests.

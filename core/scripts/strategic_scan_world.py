@@ -58,9 +58,22 @@ a function of who asked (skill S3 method rule 1; rb-12853). The world figure is 
 one every box computes identically, so `n` here is not comparable with older rows
 that include a private queue.
 
-EXIT CODES. 0 REUSED or COMPUTED. 1 `status`: no valid snapshot. 2 a control failed
-or an input could not be read -- nothing was published; run the phase bodies in the
-skill by hand and say so in the ledger row. 3 setup (world directory missing).
+RECORDING (`ensure --record`). The model used to copy the printed LEDGER BLOCK or LEDGER
+LINE into world/readings/strategic-scan-readings.md and type the S3c figures into the
+portfolio_health_signal slot. `--record` does both after printing the report: it appends
+the same text, under the same dated heading, to the ledger in the folder the snapshot
+uses (refresh, read, append, atomic write, under the file's lock and the conflict retry,
+then a read-back), and writes the slot through verified-wm-set.sh when S3c fires. An
+entry whose heading line is already in the ledger is not appended again: the merge
+handler refuses two entries with one opener, and a second run inside one ten-minute
+bucket is the same pass. A missing ledger is never created. Nothing is recorded on exit
+2 or 3, or for a --no-publish preview. Why: the rationale file, "Why --record".
+
+EXIT CODES. 0 REUSED or COMPUTED (and, with --record, everything recorded). 1 `status`:
+no valid snapshot. 2 a control failed or an input could not be read -- nothing was
+published; run the phase bodies in the skill by hand and say so in the ledger row. 3
+setup (world directory missing). 4 `--record` only: the report stands, but the ledger
+entry or the slot write named on stderr did not land; do that one by hand.
 """
 from __future__ import annotations
 
@@ -88,6 +101,9 @@ import _paths  # noqa: E402
 
 SCHEMA = 1
 SNAPSHOT_RELPATH = ("readings", "strategic-scan-world-snapshot.json")
+LEDGER_RELPATH = ("readings", "strategic-scan-readings.md")
+S3C_SLOT = "portfolio_health_signal"
+EXIT_NOT_RECORDED = 4
 # A peer's clock may run ahead by seconds; a snapshot dated further ahead than this
 # cannot be told from a corrupt stamp, so it is not reusable.
 SKEW_TOLERANCE_HOURS = 5.0 / 60.0
@@ -491,7 +507,7 @@ def analyze_s4b(categories: dict, max_cat: Optional[str], runner: Callable[[str]
 # ------------------------------------------------------------------------ snapshot
 
 def build_snapshot(tree: dict, compact: list, *, now: dt.datetime, cfg: dict, world_dir: Path,
-                   agent: str, machine_id: Optional[str],
+                   agent: str,
                    read_head: Callable[[Path], Optional[str]] = read_node_head,
                    run_s4b: Callable[[str], dict] = run_cross_pollination) -> dict:
     nodes = tree.get("nodes") if isinstance(tree, dict) else None
@@ -519,7 +535,7 @@ def build_snapshot(tree: dict, compact: list, *, now: dt.datetime, cfg: dict, wo
         "computed_at": started,
         "expires_at": iso(now + dt.timedelta(hours=window)),
         "computed_by": agent or "unknown",
-        "machine_id": machine_id,
+        "machine_id": None,  # box identity stays out of the shared store ()
         "window_hours": window,
         "config": meaning(cfg),
         "inputs": {"tree_nodes": len(nodes), "aspirations": len(compact),
@@ -587,7 +603,7 @@ def ledger_block(snap: dict) -> str:
         parts.append(f"S4b {c5.get('category')} unavailable")
     return (ledger_heading(snap["computed_at"], snap["computed_by"], "world-scoped phases computed") + "\n"
             + f"- World-scoped phases (S2a/S2b/S3/S4a/S4b), snapshot {snap['snapshot_id']} computed {snap['computed_at']} "
-            f"by {snap['computed_by']}" + (f" on {snap['machine_id']}" if snap.get("machine_id") else "")
+            f"by {snap['computed_by']}"
             + f" (window {snap['window_hours']:g}h, controls {sum(ctl.values())}/{len(ctl)} PASS): " + "; ".join(parts) + ".")
 
 
@@ -597,7 +613,7 @@ def render_report(outcome: str, snap: dict, *, age: Optional[float], ledger_owne
     ctl = snap["controls"]
     lines = []
     head = (f"strategic-scan-world: {outcome} snapshot {snap['snapshot_id']} (computed {snap['computed_at']} by "
-            f"{snap['computed_by']}" + (f" on {snap['machine_id']}" if snap.get("machine_id") else "")
+            f"{snap['computed_by']}"
             + (f"; age {age:.1f}h of {snap['window_hours']:g}h window" if age is not None else "")
             + f"; expires {snap['expires_at']})")
     lines.append(head)
@@ -645,10 +661,129 @@ def render_report(outcome: str, snap: dict, *, age: Optional[float], ledger_owne
         lines.append(snap["ledger_block"])
     else:
         lines.append("LEDGER LINE:")
-        lines.append(ledger_heading(iso(now or utcnow()), agent, "world-scoped phases reused"))
-        lines.append(f"- World-scoped phases: reused snapshot {snap['snapshot_id']} (computed {snap['computed_at']} by "
-                     f"{snap['computed_by']}); no recompute.")
+        lines.append(reuse_line(snap, agent, now or utcnow()))
     return "\n".join(lines)
+
+
+def reuse_line(snap: dict, agent: str, now: dt.datetime) -> str:
+    """The reusing agent's ledger entry: its own dated heading, then the one bullet."""
+    return (ledger_heading(iso(now), agent, "world-scoped phases reused") + "\n"
+            + f"- World-scoped phases: reused snapshot {snap['snapshot_id']} (computed {snap['computed_at']} by "
+            f"{snap['computed_by']}); no recompute.")
+
+
+# ------------------------------------------------------------------------ recording
+
+def ledger_entry(res: Result, agent: str, now: dt.datetime) -> Optional[str]:
+    """The entry the report tells this pass to append, or None when it names none (a
+    --no-publish preview). The ledger owner's block, else the reuse line."""
+    if res.outcome in ("COMPUTED", "COMPUTED-UNPUBLISHED"):
+        return res.doc["ledger_block"] if res.ledger_owner else None
+    return reuse_line(res.doc, agent, now)
+
+
+def s3c_slot_value(snap: dict, now: dt.datetime) -> Optional[dict]:
+    """The portfolio_health_signal value when S3c fires (the S3c line says WRITE), else None.
+    priority_inflation is read from the counts, not the rounded share, so it cannot disagree
+    with the trigger at the 0.70 edge."""
+    s3 = snap["s3"]
+    s3c = s3["s3c"]
+    if not s3c.get("triggered"):
+        return None
+    active = s3.get("active_aspirations") or 0
+    return {"priority_inflation": bool(active and s3c["high"] / active > 0.70), "high_pct": s3c["high_pct"],
+            "completed_unarchived": s3c["completed_unarchived"], "detected_at": iso(now)}
+
+
+def append_ledger_entry(path: Path, entry: str) -> str:
+    """Append `entry` to the readings ledger as one whole dated entry: 'appended', or 'present'
+    when its heading line is already there. Raises on any failure, with nothing claimed.
+
+    The lock, the in-cycle refresh and the conflict retry are locked_modify_json's, for a text
+    file: under the remote backend the write goes through its fenced put, so a peer's concurrent
+    append meets merge_readings_ledger, which unions two tails that each open at a dated heading.
+    The existing bytes are kept as they are (read as bytes, written with no newline translation);
+    the entry follows one blank line, in the file's own line ending."""
+    import _fileops
+    from storage_backend import get_backend
+
+    heading = entry.split("\n", 1)[0]
+    base_dir = _fileops.resolve_base_dir(path)
+    lock_path = path.with_suffix(".lock")
+    verdict: dict = {}
+    _fileops.acquire_lock(lock_path)
+    try:
+        agent = _fileops._agent_name()
+
+        def cycle():
+            get_backend().refresh(path)
+            if not path.is_file():
+                raise FileNotFoundError(f"ledger {path} does not exist (not created)")
+            current = path.read_bytes().decode("utf-8")
+            if heading in current.replace("\r\n", "\n").split("\n"):
+                verdict["state"] = "present"
+                return
+            nl = "\r\n" if "\r\n" in current else "\n"
+            sep = "" if not current or current.endswith(nl + nl) else (nl if current.endswith(nl) else nl + nl)
+            new = current + sep + entry.replace("\n", nl) + nl
+            _fileops._validate_no_surrogates(new, path)
+            if base_dir:
+                _fileops.save_history(path, base_dir, agent)
+            _fileops._atomic_write_with_fallback(path, lambda fh: fh.write(new),
+                                                 fallback_counter_key="strategic_scan_ledger")
+            verdict["state"] = "appended"
+
+        _fileops._rmw_with_conflict_retry(path, cycle)
+        if verdict["state"] == "appended" and base_dir:
+            _fileops.append_changelog(base_dir, agent, path, "edit", lines_changed=entry.count("\n") + 1)
+    finally:
+        _fileops.release_lock(lock_path)
+    if verdict["state"] == "appended":
+        back = path.read_bytes().decode("utf-8").replace("\r\n", "\n").split("\n")
+        if heading not in back:
+            raise RuntimeError(f"read-back of {path} does not hold the heading just written")
+    return verdict["state"]
+
+
+def write_wm_slot(slot: str, value: dict) -> None:
+    """Write a working-memory slot through verified-wm-set.sh (write, read back, retry once)."""
+    from _runtime_bash import bash_cmd
+
+    proc = subprocess.run(bash_cmd(HERE / "verified-wm-set.sh", slot), input=json.dumps(value, sort_keys=True),
+                          capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+                          check=False)
+    if proc.returncode != 0:
+        raise RuntimeError(f"verified-wm-set.sh rc={proc.returncode}: "
+                           f"{(proc.stderr or proc.stdout or '').strip()[-200:]}")
+
+
+def record(res: Result, deps: Deps, now: dt.datetime) -> tuple:
+    """Append this pass's ledger entry and write the S3c slot when it fires. Returns (done, failed):
+    one phrase per part, each attempted whatever the other did."""
+    done, failed = [], []
+    entry = ledger_entry(res, deps.agent, now)
+    path = deps.world_dir.joinpath(*LEDGER_RELPATH)
+    if entry is None:
+        done.append("ledger nothing (this outcome names no entry)")
+    else:
+        heading = entry.split("\n", 1)[0]
+        try:
+            state = deps.append_ledger(path, entry)
+            done.append(f"ledger {'appended' if state == 'appended' else 'already held, not appended again'}: {heading}")
+        except Exception as e:  # noqa: BLE001 -- reported, exit 4, the printed text is the fallback
+            failed.append(f"ledger entry NOT appended to {path} ({type(e).__name__}: {str(e)[:160]}); "
+                          f"append the printed LEDGER {'BLOCK' if res.ledger_owner else 'LINE'} by hand")
+    value = s3c_slot_value(res.doc, now)
+    if value is None:
+        done.append(f"{S3C_SLOT} not triggered")
+    else:
+        try:
+            deps.write_slot(S3C_SLOT, value)
+            done.append(f"{S3C_SLOT} written")
+        except Exception as e:  # noqa: BLE001 -- reported, exit 4
+            failed.append(f"{S3C_SLOT} NOT written ({type(e).__name__}: {str(e)[:160]}); "
+                          f"write {json.dumps(value, sort_keys=True)} by hand")
+    return done, failed
 
 
 # -------------------------------------------------------------------------- driver
@@ -658,7 +793,6 @@ class Deps:
     path: Path
     world_dir: Path
     agent: str = ""
-    machine_id: Optional[str] = None
     now: Callable[[], dt.datetime] = utcnow
     read_raw: Callable[[Path], Optional[bytes]] = read_authoritative
     fetch_tree: Callable[[], dict] = fetch_tree_summary
@@ -666,6 +800,8 @@ class Deps:
     read_head: Callable[[Path], Optional[str]] = read_node_head
     run_s4b: Callable[[str], dict] = run_cross_pollination
     publish: Optional[Callable[..., tuple]] = None  # set by default_deps
+    append_ledger: Callable[[Path, str], str] = append_ledger_entry
+    write_slot: Callable[[str, dict], None] = write_wm_slot
 
 
 @dataclasses.dataclass
@@ -734,7 +870,7 @@ def ensure(deps: Deps, cfg: dict, *, force: bool = False, publish: bool = True) 
         tree = deps.fetch_tree()
         compact = deps.fetch_compact()
         snap = build_snapshot(tree, compact, now=now, cfg=cfg, world_dir=deps.world_dir, agent=deps.agent,
-                              machine_id=deps.machine_id, read_head=deps.read_head, run_s4b=deps.run_s4b)
+                              read_head=deps.read_head, run_s4b=deps.run_s4b)
     except Exception as e:  # noqa: BLE001 -- a crash is not a zero: nothing is published
         return Result("ERROR", reason=f"{type(e).__name__}: {str(e)[:200]}")
     if not snap["controls_pass"]:
@@ -757,10 +893,9 @@ def ensure(deps: Deps, cfg: dict, *, force: bool = False, publish: bool = True) 
 
 def default_deps() -> Deps:
     world_dir = Path(_paths.WORLD_DIR)
-    mid = os.environ.get("MACHINE_ID", "").strip()
     return Deps(path=world_dir.joinpath(*SNAPSHOT_RELPATH), world_dir=world_dir,
                 agent=os.environ.get("MIND_AGENT") or str(getattr(_paths, "AGENT_NAME", "") or ""),
-                machine_id=None if not mid or mid.lower() == "unknown" else mid, publish=publish_snapshot)
+                publish=publish_snapshot)
 
 
 def cmd_ensure(args, deps: Deps) -> int:
@@ -778,12 +913,23 @@ def cmd_ensure(args, deps: Deps) -> int:
         else:
             _warn(f"ERROR -- {res.reason}. Run the phase bodies by hand and say so in the ledger row.")
         return res.exit_code
+    now = deps.now()
     if args.json:
         print(json.dumps(dict(res.doc, _outcome=res.outcome, _ledger_owner=res.ledger_owner), indent=1, sort_keys=True))
     else:
         print(render_report(res.outcome, res.doc, age=res.age, ledger_owner=res.ledger_owner, published=res.published,
-                            agent=deps.agent, now=deps.now()))
-    return 0
+                            agent=deps.agent, now=now))
+    if not args.record:
+        return 0
+    out = sys.stderr if args.json else sys.stdout
+    if args.no_publish:
+        print("recorded: nothing -- a --no-publish preview writes nothing", file=out)
+        return 0
+    done, failed = record(res, deps, now)
+    print("recorded: " + "; ".join(done or ["nothing"]), file=out)
+    for f in failed:
+        _warn(f"NOT RECORDED -- {f}")
+    return EXIT_NOT_RECORDED if failed else 0
 
 
 def cmd_status(args, deps: Deps) -> int:
@@ -817,6 +963,8 @@ def main(argv: Optional[list] = None, deps: Optional[Deps] = None) -> int:
     e.add_argument("--force", action="store_true", help="recompute even if a valid snapshot exists")
     e.add_argument("--no-publish", action="store_true", help="compute and print, write nothing")
     e.add_argument("--json", action="store_true", help="print the whole snapshot as JSON")
+    e.add_argument("--record", action="store_true",
+                   help="also append the ledger entry and write the S3c slot when it fires (exit 4 if either fails)")
     s = sub.add_parser("status", help="state of the shared snapshot (exit 0 only when VALID)")
     s.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)

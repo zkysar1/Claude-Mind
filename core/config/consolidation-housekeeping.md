@@ -22,27 +22,17 @@ Read only paths returned. If output is empty, all conventions already loaded.
 
 ```
 Bash: experience-archive.sh
-Bash: experience-read.sh --meta → get by_type, by_category stats
-IF script errors or returns empty: log "No experience metadata available" and continue
-IF total_live + total_archived < 10:
-    Log: "Encoding weight adjustment: insufficient data ({total} experiences, need >= 10)"
-ELSE:
-    Read core/config/memory-pipeline.yaml → encoding_weight_adaptation section
-    Read world/memory-pipeline.yaml → current weight_performance_log
-    IF world/memory-pipeline.yaml does not exist: log "No weight performance log yet — skipping"
-    ELSE:
-        Compare utility_ratio (>0.7 = high, <0.3 = low) against encoding weights used.
-        Adjust ±0.05 toward high-utility weights, bounded by min/max from config.
-        Log adjustment to weight_performance_log in world/memory-pipeline.yaml
+Encoding weight adjustment: RETIRED until experience records carry the weights
+they were encoded with. They carry none (experience.py DEFAULT_FIELDS), and
+utility_ratio reads times_useful, which is never written (experience.py, g-115-6898).
+Report it as `retired`.
 ```
 
 ## Step 2.7: Conclusion Quality Sweep [summary-only]
 
 ```
-Bash: wm-read.sh conclusions --json
-IF conclusions non-empty:
-    total, negative, correct, wrong, pending = count by type/outcome
-    avg_signals = mean evidence weights
+tally = Bash: conclusion-audit.sh stats   # the same tally the full skill reads
+IF tally.total > 0:
     Log: "Judgment quality: {total} conclusions ({negative} negative), {correct} correct, {wrong} wrong, {pending} pending. Avg signals: {avg_signals:.1f}"
     # Precheck confirmed conclusions == 0. If wrong conclusions ARE found
     # here (race condition), invoke /aspirations-consolidate for full pipeline.
@@ -62,27 +52,15 @@ sweep went, with its last reading: `core/config/rationale/precheck-gates.md`.
 
 ```
 # Reads from experience archive, NOT WM queues — independent of encoding state
-Bash: experience-read.sh --type goal_execution --recent 30
-# NO --summary (g-115-5730) — two independent reasons, both measured:
-#   1. --summary renders "id: [type] category - summary" lines carrying NO
-#      tree_nodes_related, so the grouping on the next line cannot be done
-#      from its output at all. This step json.load'ed it, which also raised:
-#      --summary is plain text BY DESIGN (--summary ALONE returns the same
-#      lines), so that half was never a combination defect.
-#   2. Until 2026-09-05 /v1/experience/read was a first-match-wins if/return
-#      chain, so the `summary` branch returned BEFORE `type` and `recent` were
-#      read. This call therefore rendered the LIFETIME store on every
-#      consolidation on every box, and "since last distillation" had never
-#      been what was measured. Measured at filing: 13 clusters reached the 3+
-#      threshold lifetime vs 0 when correctly scoped to that session's 14.
-# Filters now COMPOSE with selectors, so the JSON form is scoped and groupable.
-# Do not re-add --summary here; see the endpoint docstring's composition
-# contract in mind_api/src/endpoints/experience.py.
-Group experiences by tree_nodes_related field.
+Bash: experience-clusters.sh
+# One JSON read of the 30 most recent goal_execution records, grouped by
+# tree_nodes_related (never --summary, which carries no tree_nodes_related;
+# g-115-5730). Prints the nodes with 3+ records, the 5 largest, each with its
+# records' content_path, then the deferred and below-threshold counts.
 
-FOR EACH tree node with 3+ related experiences since last distillation:
-    FOR EACH experience in cluster:
-        Read agents/<agent>/experience/{exp.content_file}
+FOR EACH printed node:
+    FOR EACH printed record of that node:
+        Read {content_path}
         Extract: verbatim_anchors, key findings, exact values, failure sequences
     Read target tree node .md file
     Compose multi-paragraph synthesis preserving:
@@ -96,33 +74,20 @@ FOR EACH tree node with 3+ related experiences since last distillation:
     Check growth triggers (decompose_threshold, D_max)
     Log: "EXPERIENCE DISTILLATION: {node_key} enriched from {count} experiences"
 
-Budget: max 5 nodes per consolidation (largest clusters first)
-Report: "Experience distillation: {distilled_count} nodes enriched, {skipped_count} below threshold"
+Report: "Experience distillation: {distilled_count} nodes enriched, {printed below count} below threshold"
 ```
 
 ## Step 3 [MANDATORY]: Journal
 
 ```
-Bash: wm-read.sh sensory_buffer --json
-Log to journal (EXACT format, zeros for encoding fields):
-"## Consolidation — {date}
-Observations processed: {total_sensory_buffer}
-Encoded to long-term: 0
-Discarded: 0
-Flagged for review: 0
-Context gaps detected: 0
-Judgment quality: {total_conclusions} conclusions, 0 wrong
-Articles updated: []
-Triage: lean (fast path)"
+Bash: consolidation-journal.sh --tier lean --reason "fast path" --articles "{Step 2.9 node keys, comma-joined}"
+# Writes the entry (encoding counts 0) and Step 4's archive from one WM read.
+# Exit 2 (WM unreadable, nothing written) or 3: log it, go on to Step 5.
 ```
 
 ## Step 4 [MANDATORY]: WM Archive
 
-```
-Bash: wm-read.sh --json
-Archive working memory to journal entry (summary only).
-This captures remaining WM state before destruction.
-```
+The Step 3 call, before Step 5's reset. Its stdout `carry` holds `counted_goals_this_session` (Step 8.65) and `known_blockers` (Step 9).
 
 ## Step 5: WM Reset
 
@@ -151,14 +116,14 @@ invocation, instead of a zero cost that lets debt grow forever.
 
 ```
 IF stop_mode != true:
-  7. Read meta/skill-gaps.yaml
-     Report: new gaps, forge-ready gaps, dismissed gaps
+  7. Bash: forge-gate-check.sh --all   # rc 2: gate failed
+     Report counts, BLOCK reasons; PASS/WAIVED = forge-ready
 
   7.5. Bash: experience-read.sh --type goal_execution --recent 30
 # NO --summary (g-115-5730): the grouping below keys on category AND skill,
 # and the --summary line carries neither `skill` nor the full record.
-       Read meta/skill-gaps.yaml + core/config/skill-gaps.yaml
-       Group by category+skill. Clusters of 3+ → register new gaps (max 3 per pass)
+       Read core/config/skill-gaps.yaml
+       Group by category+skill. Clusters of 3+ → skill-gap-record.sh {"find"}; no match → register (max 3)
        Report: "{N} scanned, {M} new gaps, {K} strengthened"
 
   8. Read .claude/skills/_tree.yaml
@@ -179,12 +144,11 @@ IF stop_mode != true:
 ## Step 8.65: Meta-Strategy Session Review
 
 ```
-Read meta/meta.yaml — IF missing: log skip and continue
-Read meta/improvement-velocity.yaml — IF missing: log skip and continue
-session_imp_k = mean of this session's learning_value entries
-delta = session_imp_k - overall_imp_k
-IF |delta| > 0.1: log direction
-Edit meta/meta.yaml: update overall_imp_k (rolling avg), last_session_imp_k, sessions_evaluated++
+Bash: meta-session-impk.sh --since <WM session_start> [--goal-ids <session's goal ids>]
+Log the printed line (session imp@k, delta, UP/DOWN past 0.1, values to write)
+IF status ok: meta-set.sh meta.yaml overall_imp_k / last_session_imp_k / sessions_evaluated
+  with the printed values (overall = cumulative mean over sessions)
+ELSE (meta files absent, or no entries this session): write nothing
 ```
 
 ## Step 8.7: User Goal Recap (skip in stop_mode)
@@ -198,21 +162,17 @@ IF stop_mode != true:
 
 ## Step 8.9: Release Held Claims
 
-Enumerates BOTH queues and threads `--source` through to the release. Agent-queue
-goals began carrying claims at g-306-238, so a world-only predicate — correct by
-construction before that — now strands exactly the recurring cadence
-(`g-001-01`..`g-001-10`) at session end. Full rationale in the authoritative copy;
-see `aspirations-consolidate/SKILL.md` Step 8.9 (g-306-258).
+Releases only what THIS session holds, from both queues, with a pairable release
+post per world goal: the same call /stop makes (producer C in
+test_release_announce_pairing.py). The old loop here keyed on the agent name, so
+it also released a worker Body's live claims (same agent name, other box;
+g-306-194) and posted one untagged "Session ending" status no claim check can
+pair. Legacy claims with no `claimed_by_sid` stay for stranded-claim-sweep.
 
 ```
-# aspirations-query.sh, NOT aspirations-read.sh --active-compact: the query
-# endpoint reads BOTH queues and tags each row with `source`, which is what makes
-# the release below addressable. (verification-checklist.md item 30 already
-# declares the query shape canonical for this step — this copy had drifted.)
-Bash: MIND_AGENT={agent} aspirations-query.sh --goal-field claimed_by {agent_name} --goal-status pending,in-progress,blocked
-FOR EACH returned goal:                      # NOT `FOR EACH world goal`
-    Bash: aspirations-release.sh <goal-id> --source {goal.source}
-echo "Session ending: released all held claims" | Bash: board-post.sh --channel coordination --type status
+Bash: MIND_AGENT={agent} py -3 core/scripts/body-claims-release.py --agent {agent} --sid "$MIND_SID" || true
+# nothing-held / released: clean. residue (rc 1): name what it lists in the
+# handoff. error (rc 2, e.g. empty $MIND_SID): nothing was released; say why.
 ```
 
 ## Step 9: Continuation Handoff
@@ -254,13 +214,6 @@ Write agents/<agent>/session/handoff.yaml:
     consecutive_lean_sessions: {prior_lean + 1}  # read from previous handoff, default 0
 ```
 
-## Step 9.5: Transfer Profile Update
-
-```
-Read meta/experiments/completed-experiments.yaml
-IF missing: log skip. ELSE: filter adopted → Edit meta/transfer-profile.yaml
-```
-
 ## Execution Checklist (MANDATORY)
 
 Output this checklist before Step 10. Each step: `done`, `empty`, `skipped (stop_mode)`, `skipped (file missing)`.
@@ -274,7 +227,7 @@ CONSOLIDATION CHECKLIST:
   Step 2  Tree Encoding:           empty (fast path)
   Step 2.25 Knowledge Debt:        empty (fast path)
   Step 2.6  Experience Archive:    {done}
-  Step 2.6  Encoding Weights:      {done|skipped (insufficient data)|skipped (file missing)}
+  Step 2.6  Encoding Weights:      {retired}
   Step 2.7  Conclusion Quality:    {done|empty}
   Step 2.8  Pending Questions:     retired (now goals)
   Step 2.9  Experience Distill:    {done|empty}
@@ -291,7 +244,6 @@ CONSOLIDATION CHECKLIST:
   Step 8.7 User Goal Recap:        {done|skipped (stop_mode)}
   Step 8.9 Release Claims:         {done}
   Step 9  Handoff:                 {done}
-  Step 9.5 Transfer Profile:       {done|skipped (file missing)}
 ```
 
 ## Step 10: Restart (skip in stop_mode)

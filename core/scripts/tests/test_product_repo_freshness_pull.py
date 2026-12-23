@@ -27,10 +27,12 @@ kept (notably, the off-default and dirty tests were run against a build whose
 ladder ran in the wrong order, and both went red).
 """
 
+import importlib.util
 import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -408,3 +410,119 @@ def test_no_upstream_off_default_checkout_is_on_the_hazard_list(tmp_path):
     hazard = p.stdout.split("OFF-DEFAULT", 1)[1]
     assert "merged" in hazard and "live" in hazard
     assert "MERGED" in hazard and "UNMERGED" in hazard
+
+
+# --------------------------------------------------------------------------
+# A leftover .git/index.lock (). A refused fast-forward clears a lock
+# the helper proves stale, leaves a live one alone and names it, and says which
+# repo and which git error.
+# --------------------------------------------------------------------------
+
+def _plant_lock(repo, age_s):
+    lock = Path(repo) / ".git" / "index.lock"
+    lock.write_bytes(b"")
+    old = time.time() - age_s
+    os.utime(lock, (old, old))
+    return lock
+
+
+def test_stale_index_lock_is_cleared_and_the_pull_goes_through(tmp_path):
+    work, bare = _make_pair(tmp_path, "work")
+    _advance_origin(tmp_path, bare, n=2)
+    _git(work, "fetch", "-q", "origin")
+    lock = _plant_lock(work, 4000)
+    before = _head(work)
+
+    r = rec_for(run_pull(work), "work")
+
+    assert r["action"] == "pulled", r
+    assert r["lock_note"].startswith("cleared stale index.lock"), r
+    assert not lock.exists()
+    assert _head(work) != before
+    assert _head(work) == _git(work, "rev-parse", "@{u}").stdout.strip()
+
+
+def test_fresh_index_lock_is_left_alone_and_named_with_gits_error(tmp_path):
+    work, bare = _make_pair(tmp_path, "work")
+    _advance_origin(tmp_path, bare, n=1)
+    _git(work, "fetch", "-q", "origin")
+    lock = _plant_lock(work, 5)
+    before = _head(work)
+
+    r = rec_for(run_pull(work), "work")
+
+    assert r["action"] == "ff-failed", r
+    assert r["detail"].startswith(("fatal: ", "error: ")), r   # git's own line
+    assert "index.lock" in r["detail"] and "left alone (fresh:" in r["detail"], r
+    assert lock.exists()
+    assert _head(work) == before
+
+
+def test_old_lock_held_by_a_live_git_process_is_left_alone(tmp_path):
+    work, bare = _make_pair(tmp_path, "work")
+    _advance_origin(tmp_path, bare, n=1)
+    _git(work, "fetch", "-q", "origin")
+    lock = _plant_lock(work, 4000)
+    holder = subprocess.Popen(["git", "-C", str(work), "cat-file", "--batch"],
+                              stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+    try:
+        r = rec_for(run_pull(work), "work")
+    finally:
+        holder.stdin.close()
+        holder.wait(timeout=30)
+
+    assert r["action"] == "ff-failed", r
+    assert "left alone (live-process:" in r["detail"], r
+    assert lock.exists()
+
+
+def test_refused_repos_and_cleared_locks_lead_the_output():
+    """The loop preamble keeps only the head of this banner."""
+    spec = importlib.util.spec_from_file_location("prf_lock_order", SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    off = [{"name": "off-%02d" % i, "action": "skipped-off-default",
+            "branch": "b", "default_branch": "main", "behind_default": 1,
+            "behind": 0} for i in range(40)]
+    records = off + [
+        {"name": "locked", "action": "ff-failed", "behind": 1,
+         "detail": "fatal: Unable to create index.lock"},
+        {"name": "freed", "action": "skipped-off-default", "branch": "b",
+         "default_branch": "main", "behind_default": 0, "behind": 0,
+         "lock_cleared": True,
+         "lock_note": "cleared stale index.lock (age 4000s)"},
+        {"name": "busy", "action": "current", "behind": 0,
+         "lock_cleared": False,
+         "lock_note": "index.lock left alone (fresh: age 5s)"},
+    ]
+
+    head = mod.render_pull(records).splitlines()[:10]
+
+    text = "\n".join(head)
+    assert "FF REFUSED" in text and "locked" in text
+    assert "STALE index.lock CLEARED" in text and "freed" in text
+    assert "index.lock LEFT IN PLACE" in text and "busy" in text
+
+
+def test_stale_lock_is_cleared_on_checkouts_that_are_not_pulled(tmp_path):
+    """A lock also blocks commit and checkout where nothing is fast-forwarded."""
+    parked, _b1 = _make_pair(tmp_path, "parked")
+    _git(parked, "checkout", "-q", "-b", "feature")
+    _git(parked, "push", "-q", "-u", "origin", "feature")
+    synced, _b2 = _make_pair(tmp_path, "synced")
+    busy, _b3 = _make_pair(tmp_path, "busy")
+    locks = [_plant_lock(parked, 4000), _plant_lock(synced, 4000),
+             _plant_lock(busy, 5)]
+    before = [_head(parked), _head(synced), _head(busy)]
+
+    payload = run_pull(parked, synced, busy)
+
+    for name, action in (("parked", "skipped-off-default"), ("synced", "current")):
+        r = rec_for(payload, name)
+        assert r["action"] == action, r
+        assert r["lock_cleared"] is True, r
+    r = rec_for(payload, "busy")
+    assert r["action"] == "current", r
+    assert r["lock_cleared"] is False and "left alone (fresh:" in r["lock_note"], r
+    assert [p.exists() for p in locks] == [False, False, True]
+    assert [_head(parked), _head(synced), _head(busy)] == before

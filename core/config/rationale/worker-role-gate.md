@@ -464,3 +464,43 @@ get one edited.
 **What it does not change.** The governed JSONL stores, working memory and an
 undeclared `.md` store file answer reducer-only as before, and a `.md` store file the
 outcomes name is still the worker's (g-115-5582).
+
+## Why a role release names its act (g-378-18833)
+
+**The defect.** A `role` release hides the goal from every worker for 24 h, and since
+g-378-18929 it also writes `executable_by_role: reducer`, which does not age out. The
+word was free to use, so it carried whatever the releasing Body meant by "not mine".
+Measured 2026-12-22 over the releases of the 14 days before it that the queue and its
+saved copies still held: 146 of 2,165 were `role`, on 102 goals, and the judge read none
+of them as reducer-only from the goal's skill. Read by hand, 93 named one of the six
+acts a worker leaves to the reducer. 10 named one and misapplied it, such as "pushing
+main" for a product repository. 43 named none: another box or seat is needed, "I may not
+review my own work", "filing goals is reducer-side", too long for this window. So 53 of
+the 146, on 47 goals, hid work from every worker on a reason no contract gives. One of
+them was a sweep due every 1.2 h: it closed 53 times in the five and a half days before
+the stamp and 3 times in the 34 h the stamp stood.
+
+**The ruling.** A `role` release names the act with `--role-act`, one token of
+`reducer_selection_policy.ROLE_RELEASE_ACTS`. Without one the daemon records the release
+as `other`, which skips the releasing box for 1 h and hides the goal from nobody else,
+and the caller sees a warning that says so. The kind stays `role` when the record is
+already marked `executable_by_role: reducer` and when a reducer released it. A goal that
+only its skill reserves reads `other`: the skill keeps every worker off it whatever the
+release says, and asking the skill bridge would load `worker_execute.py` and seven modules
+behind it into the daemon, so every commit to one of them would restart it. None of the 146
+was such a goal.
+
+**Why a token and not a reading of the reason.** Classifying release prose was tried and
+measured at 62.5% false positives (`core/config/conventions/aspirations.md`, *Typed
+release negatives*). Only the releasing Body knows which act it met, and having to pick
+one of six words is the check: naming the acts at claim time had already cut invented
+role releases from 8 of 10 claims to 1 of 11 (rb-101743@ayoai-mind).
+
+**Why a retype and not a refusal.** A release must never fail closed, because a refused
+one strands the claim. A wrong `other` costs one more claim by another Body, whose ROLE
+line lists the six words. A wrong `role` costs every worker the goal. The wrapper refuses
+only a word that is no act, as it refuses an unknown kind.
+
+**What it does not change.** A named act still hides the goal and stamps it, and nothing
+checks that the act is true: a Body that names the wrong one leaves a typed claim the
+next reader can test.

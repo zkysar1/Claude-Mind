@@ -45,6 +45,22 @@ that makes the table worth having. Subtraction is only elegance when what goes i
 carrying cost; here the prose IS the value, and the drift is in the FILE SET
 alone. So the file set is derived and checked, and the prose is left to people.
 
+A SECOND SHAPE: THE LAYOUT JOIN (g-115-14901). Not every cross-agent consumer calls
+`.glob("*/...")`. Lane L of housekeeping-tick and the corpus walk of session-scratch-sweep
+list the agents root and join a layout name onto each entry (`adir / "sessions"`). No glob
+scan matches that, and the CLAUDE.md constant-name greps cannot see a layout name spelled
+as a literal, so those consumers were in no audit at all: rename SESSIONS_DIRNAME and they
+stop finding their directories, and a census that finds nothing reads as "nothing to find"
+(rb-1346: audit the literal VALUE, not only the constant name). A site of this shape is a
+join, in one scope, whose left side is a name standing for ONE agent dir (the target of a
+for-loop or comprehension over an agents-root expression) and whose right side is a layout
+directory name (LAYOUT_DIRS), spelled as a quoted literal or through a layout constant. It
+is listed beside the glob sites, and a file that holds one must be in the block like any
+other consumer. It is not a finding by itself: `temp` has no constant, so a literal is
+sometimes the only spelling. The list is what a rename of a layout constant must re-check.
+A name bound by an assignment to an agent-dir helper (`adir = agent_dir(name)`) stays out,
+as the constant-routed glob does.
+
 EXIT CODES
   0  clean: no drift, no undocumented consumer
   1  findings: a depth-1 drift, an undocumented consumer, or an unresolved receiver
@@ -127,6 +143,11 @@ PER_AGENT_ARTIFACTS = (
     "temp/",
 )
 
+# The directory names an agent dir holds as layout: the entries above that end in a slash.
+# A join of one of them onto a per-agent name is the second shape this audit lists (see
+# "A SECOND SHAPE" in the module docstring).
+LAYOUT_DIRS = frozenset(a.rstrip("/") for a in PER_AGENT_ARTIFACTS if a.endswith("/"))
+
 
 def _names_per_agent_artifact(pattern: str) -> bool:
     """True when a glob pattern reaches a file that lives inside an agent dir."""
@@ -134,9 +155,10 @@ def _names_per_agent_artifact(pattern: str) -> bool:
     return any(a in p for a in PER_AGENT_ARTIFACTS)
 
 
-def _scope_bindings(scope: ast.AST) -> set:
-    """Names bound, in ONE function scope, to an agents-root expression and to a
-    constant-built agent path -- returned as the pair (agents_root, constant).
+def _scope_bindings(scope: ast.AST) -> tuple:
+    """Names bound, in ONE function scope, to an agents-root expression, to a
+    constant-built agent path, and to ONE agent dir by a for-loop or comprehension
+    over an agents root -- returned as the triple (agents_root, constant, agent_vars).
 
     PER-FUNCTION, not per-module, and that is not fastidiousness — a module-wide
     version of this produced a live false positive on the first run. In
@@ -152,6 +174,7 @@ def _scope_bindings(scope: ast.AST) -> set:
     pass), which is why the walk is hand-rolled rather than `ast.walk`.
     """
     bound, const_bound = set(), set()
+    loops = []  # (target, iterable) of every for-loop and comprehension in this scope
     if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
         # A parameter NAMED for the agents root is the documented
         # take-the-root-as-an-argument pattern (_frontier.py, skill-latency-
@@ -179,9 +202,18 @@ def _scope_bindings(scope: ast.AST) -> set:
                 for t in node.targets:
                     if isinstance(t, ast.Name):
                         target.add(t.id)
+        elif isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
+            loops.append((node.target, node.iter))
         for child in ast.iter_child_nodes(node):
             stack.append(child)
-    return bound, const_bound
+    # Resolved AFTER the walk, never inside it: the stack is LIFO, so a loop is reached
+    # before the assignment that binds the root it iterates (lane L assigns `ar` first
+    # in the source, and the walk meets the `for` first).
+    agent_vars = set()
+    for tgt, it in loops:
+        if AGENTS_ROOT_RE.search(_unparse(it)) or (_receiver_names(it) & bound):
+            agent_vars |= {n.id for n in ast.walk(tgt) if isinstance(n, ast.Name)}
+    return bound, const_bound, agent_vars
 
 
 def _receiver_names(expr: ast.AST) -> set:
@@ -194,6 +226,30 @@ def _receiver_names(expr: ast.AST) -> set:
     one of them match.
     """
     return {n.id for n in ast.walk(expr) if isinstance(n, ast.Name)}
+
+
+def _unparse(node: ast.AST) -> str:
+    """ast.unparse, best-effort: an empty string when it cannot render the node."""
+    try:
+        return ast.unparse(node)
+    except Exception:  # noqa: BLE001 — unparse is best-effort
+        return ""
+
+
+def _layout_join(node: ast.BinOp, agent_vars: set):
+    """`<one agent dir> / <layout name>`: "literal" for a quoted layout name, "constant"
+    for one spelled through a layout constant, None for any other node.
+
+    Only the FIRST join off the agent name matches, so `adir / SESSION_DIRNAME / "scratch"`
+    is one site. The left side must be a name in `agent_vars`: `x / "temp"` on a path that
+    is not one agent dir is everywhere and none of this table's business."""
+    if not (isinstance(node.op, ast.Div) and isinstance(node.left, ast.Name)
+            and node.left.id in agent_vars):
+        return None
+    right = node.right
+    if isinstance(right, ast.Constant) and isinstance(right.value, str):
+        return "literal" if right.value in LAYOUT_DIRS else None
+    return "constant" if CONSTANT_ROUTED_RE.search(_unparse(right)) else None
 
 
 def scan_file(path: Path, rel: str) -> list:
@@ -216,8 +272,8 @@ def scan_file(path: Path, rel: str) -> list:
     scopes = [tree] + [n for n in ast.walk(tree)
                        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
     for scope in scopes:
-        bound, const_bound = _scope_bindings(scope)
-        for node in _calls_in_scope(scope):
+        bound, const_bound, agent_vars = _scope_bindings(scope)
+        for node in _nodes_in_scope(scope, ast.Call):
             fn = node.func
             if not (isinstance(fn, ast.Attribute) and fn.attr == "glob"):
                 continue
@@ -251,18 +307,24 @@ def scan_file(path: Path, rel: str) -> list:
 
             out.append({"file": rel, "line": node.lineno, "kind": kind,
                         "receiver": recv, "pattern": pattern})
+        for node in _nodes_in_scope(scope, ast.BinOp):
+            spelled = _layout_join(node, agent_vars)
+            if spelled is not None:
+                out.append({"file": rel, "line": node.lineno, "kind": "routed-join",
+                            "receiver": node.left.id, "expr": _unparse(node),
+                            "spelled": spelled})
     return out
 
 
-def _calls_in_scope(scope: ast.AST):
-    """Call nodes directly inside one scope, not descending into nested defs."""
+def _nodes_in_scope(scope: ast.AST, node_type: type):
+    """Nodes of one type directly inside one scope, not descending into nested defs."""
     stack = list(getattr(scope, "body", []) or [])
     while stack:
         node = stack.pop()
         if node is not scope and isinstance(
                 node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
-        if isinstance(node, ast.Call):
+        if isinstance(node, node_type):
             yield node
         for child in ast.iter_child_nodes(node):
             stack.append(child)
@@ -316,8 +378,15 @@ def documented_files(root: Path) -> tuple:
     return files, None
 
 
+def _site_text(s: dict) -> str:
+    """How one site reads in the block and in a finding: the glob call, or the join."""
+    if s["kind"] == "routed-join":
+        return s["expr"]
+    return f"{s['receiver']}.glob({s['pattern']!r})"
+
+
 def render_generated_block(res: dict) -> str:
-    """The generated block's body: every derived cross-agent glob site."""
+    """The generated block's body: every derived cross-agent glob site and layout join."""
     rows = ["", GEN_BEGIN,
             "<!-- Derived from code by core/scripts/cross-agent-glob-audit.py.",
             "     DO NOT HAND-EDIT: regenerate with",
@@ -325,13 +394,16 @@ def render_generated_block(res: dict) -> str:
             "     The PROSE table above carries the incident history and IS",
             "     hand-maintained; this block carries only the file SET, which",
             "     is what silently drifted (19 consumers missing, 2026-09-06). -->",
+            "<!-- A line without .glob( is a layout join: a per-agent loop variable",
+            "     joined with sessions, session or temp, as a quoted literal (no",
+            "     constant rename reaches it) or through a layout constant (g-115-14901). -->",
             "",
-            f"Derived cross-agent glob consumers ({len(res['routed'])} sites, "
-            f"{len(res['code_files'])} files):",
+            f"Derived cross-agent consumers ({len(res['routed'])} glob sites, "
+            f"{len(res['joins'])} layout-join sites, {len(res['code_files'])} files):",
             ""]
-    for site in sorted(res["routed"], key=lambda s: (s["file"], s["line"])):
-        rows.append(f"- `{site['file']}:{site['line']}` — "
-                    f"`{site['receiver']}.glob({site['pattern']!r})`")
+    for site in sorted(res["routed"] + res["joins"],
+                       key=lambda s: (s["file"], s["line"], _site_text(s))):
+        rows.append(f"- `{site['file']}:{site['line']}` — `{_site_text(site)}`")
     rows += ["", GEN_END, ""]
     return "\n".join(rows)
 
@@ -375,6 +447,7 @@ def audit(root: Path) -> dict:
                     sites.append(s)
 
     routed = [s for s in sites if s["kind"] == "routed"]
+    joins = [s for s in sites if s["kind"] == "routed-join"]
     drift = [s for s in sites if s["kind"] == "drift"]
     unresolved = [s for s in sites if s["kind"] == "unresolved"]
     constant_routed = [s for s in sites if s["kind"] == "constant-routed"]
@@ -383,17 +456,18 @@ def audit(root: Path) -> dict:
     if doc_err:
         scan_errors.append(doc_err)
 
-    code_files = sorted({s["file"] for s in routed})
+    code_files = sorted({s["file"] for s in routed + joins})
     undocumented = sorted(f for f in code_files if f not in doc)
-    # A documented file with no live glob is NOT a failure: several rows describe
-    # non-glob consumers (git pathspecs, bash enumerations) that this Python
-    # scan cannot see by design. Advisory only.
+    # A documented file with no live glob or join is NOT a failure: several rows
+    # describe non-glob consumers (git pathspecs, bash enumerations) that this
+    # Python scan cannot see by design. Advisory only.
     doc_without_glob = sorted(f for f in doc if f not in set(code_files))
 
     return {
         "scanned_roots": list(SCAN_ROOTS),
-        "glob_sites_total": len(sites),
+        "glob_sites_total": len(sites) - len(joins),
         "routed": routed,
+        "joins": joins,
         "drift": drift,
         "unresolved": unresolved,
         "constant_routed": constant_routed,
@@ -412,6 +486,10 @@ def render(res: dict) -> int:
           f"{len(res['drift'])} DRIFTED, {len(res['unresolved'])} unresolved, "
           f"{len(res['constant_routed'])} constant-routed (covered by the "
           f"CLAUDE.md audit greps, not by this table)")
+    spelled = [s["spelled"] for s in res["joins"]]
+    print(f"  {len(res['joins'])} layout join(s) on a per-agent loop variable "
+          f"({spelled.count('literal')} spelled as a literal, "
+          f"{spelled.count('constant')} through a layout constant)")
     print(f"  table documents {len(res['documented_files'])} file(s); "
           f"code has {len(res['code_files'])} routed consumer file(s)")
 
@@ -429,11 +507,11 @@ def render(res: dict) -> int:
         print(f"\n  UNDOCUMENTED — routed cross-agent consumers absent from the "
               f"table ({len(res['undocumented'])}):")
         for f in res["undocumented"]:
-            for s in res["routed"]:
+            for s in res["routed"] + res["joins"]:
                 if s["file"] == f:
-                    print(f"    {f}:{s['line']}  {s['receiver']}.glob({s['pattern']!r})")
+                    print(f"    {f}:{s['line']}  {_site_text(s)}")
     if res["documented_without_python_glob"]:
-        print(f"\n  advisory — documented rows with no Python depth-1 glob "
+        print(f"\n  advisory — documented rows with no Python depth-1 glob or layout join "
               f"(bash / git-pathspec / non-glob consumers are expected here): "
               f"{', '.join(res['documented_without_python_glob'])}")
     if res["scan_errors"]:

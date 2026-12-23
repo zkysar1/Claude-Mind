@@ -970,15 +970,23 @@ def supply_gap_check(sid: str, agent: str, decline_args=(),
 #: invisible to it. The model used to write this post from the convention, and on 2026-12-14 a
 #: worker parked at 11:09Z with none, so the first park now writes it.
 PARK_POST_TAGS = "supply-gap,body-parked"
+#: Where the park records its post beside the select census (). precheck-eval's
+#: park-time call cites it for ONE supply pull and marks it spent; its PARK_POST_FILENAME is a
+#: copy, pinned equal by test_precheck_worker_census.
+PARK_POST_FILENAME = "park-post.json"
 PARK_POST_TIMEOUT_SECONDS = 60
 _PARK_POST_MAX_REASONS = 6
 _PARK_POST_IDS_PER_REASON = 3
 _PARK_POST_REASON_CHARS = 160
+#: One reason over at least this many rows is a limit, not a shortage of goals (). On
+#: 2026-12-22 four worker Bodies each declined 40 committed goals because the shared login was about
+#: to run out; their posts still opened "no eligible goal", and the owner read a missing supply.
+_PARK_POST_ONE_LIMIT_ROWS = 10
 
 
 def supply_park_post_text(sid: str, summary: str, decline_args=()) -> str:
     """The supply-gap park's post: the reason, the census line, and one count per distinct
-    decline reason, so a reader sees at once when one pasted reason covers every row."""
+    decline reason. When one reason covers every row of a real walk, the post opens with it."""
     declines = {}
     for arg in decline_args or ():
         goal_id, _, reason = str(arg).partition("=")
@@ -990,8 +998,13 @@ def supply_park_post_text(sid: str, summary: str, decline_args=()) -> str:
         if len(reason) > _PARK_POST_REASON_CHARS:
             reason = reason[:_PARK_POST_REASON_CHARS - 3] + "..."
         groups.setdefault(reason, []).append(goal_id)
-    text = (f"SELECT returned no eligible goal; this Body (sid {sid[:8]}) PARKED awaiting supply "
-            f"(re-poll on the park orbit). {summary}.")
+    if len(groups) == 1 and len(declines) >= _PARK_POST_ONE_LIMIT_ROWS:
+        text = (f'PARKED ON ONE LIMIT, not for lack of goals: this Body (sid {sid[:8]}) declined all '
+                f'{len(declines)} goals it walked for one reason, "{next(iter(groups))}". It looks again '
+                f"at its next re-poll, within the hour; if the limit is gone, say so here. {summary}.")
+    else:
+        text = (f"SELECT returned no eligible goal; this Body (sid {sid[:8]}) PARKED awaiting supply "
+                f"(re-poll on the park orbit). {summary}.")
     if groups:
         ranked = sorted(groups.items(), key=lambda kv: -len(kv[1]))   # ties keep first-seen order
         parts = []
@@ -1031,6 +1044,25 @@ def _post_park_finding(agent: str, text: str) -> tuple:
     if proc.returncode != 0 or not lines:
         return False, f"board-post.sh rc={proc.returncode}: {(proc.stderr or '').strip()[:200]}"
     return True, lines[-1].strip()
+
+
+def _record_park_post(sid: str, agent: str, msg_id) -> str | None:
+    """Record this park's board post in the session dir, beside the select census, so the
+    park-time pipeline-depth call can cite it for ONE supply pull (g-353-13772). A park whose
+    post failed passes None and clears the record, so a pull only ever cites the post of the
+    park it follows. Returns why nothing was recorded, or None."""
+    try:
+        _adir, session_dir, _state = _agent_paths(agent, sid)
+        target = session_dir / PARK_POST_FILENAME
+        if msg_id is not None and re.fullmatch(
+                rf"msg-\d{{8}}-\d{{6}}-{re.escape(agent)}-\d+", str(msg_id)):
+            _write_atomic(target, json.dumps({"msg_id": msg_id,
+                                              "recorded_at": _now_iso_local()}) + "\n")
+            return None
+        _unlink_quiet(target)
+    except (OSError, ValueError) as e:
+        return f"{type(e).__name__}: {e}"
+    return None if msg_id is None else f"{msg_id!r} is not a board message id by {agent}"
 
 
 def resume_body(sid: str, agent: str, project_root: Path | None = None) -> str:
@@ -2244,6 +2276,11 @@ def main(argv=None):
                           f"board-post.sh --channel coordination --type finding --tags {PARK_POST_TAGS}")
                     if text:
                         print(text)
+                # : the supply pull cites this post; stdout stays as it was.
+                unrecorded = _record_park_post(args.sid, args.agent, detail if posted else None)
+                if unrecorded:
+                    print(f"park-post: not recorded for the supply pull ({unrecorded})",
+                          file=sys.stderr)
         elif args.cmd == "resume":
             print(resume_body(args.sid, args.agent))
         elif args.cmd == "park-expired":

@@ -19,7 +19,8 @@ loop_state.productive_goals.
 Invocation:
   loop-state-bump-counters.py --outcome <routine|deep> [--goal-id <id>] [--recurring <true|false>]
   loop-state-bump-counters.py --reset-alignment    # zero alignment_check_at ()
-  loop-state-bump-counters.py --evolution-fired     # bump evolutions, stamp last_evolution_at (), record the pass ()
+  loop-state-bump-counters.py --evolution-fired     # bump evolutions, stamp last_evolution_at (), record the pass (), stamp the last_evolution_at_time slot
+  loop-state-bump-counters.py --all-blocked-sleep --sleep-seconds N [--advance-blocked-sleeps]  # stamp the all-blocked marker; optionally +1 consecutive_blocked_sleeps
 
 g-115-1785 extension: on the --outcome path WITH --recurring false, this is ALSO
 the single writer for the NON-RECURRING signal-mutation streak fields
@@ -67,6 +68,13 @@ increments loop_state.evolutions and stamps last_evolution_at = goals_completed
 (aspirations-evolve, every invocation). Call sites + the full ownership table
 live in core/config/aspirations-loop-digest.md.
 
+LLM-reduction item 468: --evolution-fired also stamps the last_evolution_at_time
+WM slot (the cadence stamp Phase 8.8 and precheck 0.5j read) in the same locked
+write. aspirations-evolve used to write it with its own wm-set.sh call just before
+this one, and keeps that call only as the fallback for the NOT STAMPED line this
+op prints whenever the stamp is not on disk (a missing WM file included). Still
+one writer at one call site (rb-254 / guard-155: the actor writes, observers read).
+
 Invariant (g-115-3687, measured 2026-11-25 — documented rather than gated): this script takes
 no status argument by design, and the caller already holds the status gate. do_state_update runs
 _assert_verify_landed first (iteration-close.sh, g-115-5573, 2026-08-09), which REFUSES a
@@ -109,11 +117,25 @@ from pathlib import Path
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
+def _not_stamped(reason):
+    """--evolution-fired's line for a last_evolution_at_time stamp that did not land.
+
+    The op exits 0 whatever happens, so this line is how a lost stamp stays visible:
+    aspirations-evolve runs its wm-set fallback when it sees it.
+    """
+    print(f"[loop-state-bump-counters] last_evolution_at_time NOT STAMPED ({reason}): "
+          f"run the wm-set fallback in aspirations-evolve Maintenance Cadence Write",
+          file=sys.stderr)
+
+
 try:
     import yaml
     from _paths import AGENT_DIR, CORE_ROOT
     from _fileops import acquire_lock, release_lock, loop_state_cas_retry, durable_write_text
-except Exception:
+except Exception as _import_error:
+    # argparse accepts a unique prefix, so any prefix of the flag names it.
+    if any(len(a) > 2 and "--evolution-fired".startswith(a) for a in sys.argv[1:]):
+        _not_stamped(f"import failed: {_import_error}")
     sys.exit(0)
 
 
@@ -335,6 +357,11 @@ def _field_op_mutate_factory(op, payload=None):
                 pass_times = []
             pass_times.append(_time.time())
             slots["evolution_pass_times"] = pass_times[-50:]
+            # The cadence stamp Phase 8.8 and precheck 0.5j read, in this same
+            # locked write: the bare ISO string wm-set.sh stored, and the slot_meta
+            # update wm-set makes (wm-prune's _at_time protection reads it).
+            slots["last_evolution_at_time"] = (payload or {}).get("stamp") or _now_iso()
+            _update_modified(wm, "last_evolution_at_time")
         elif op == "all-blocked-marker":
             # : SCRIPT-WRITTEN record that the previous iteration routed
             # to all_blocked. Written by goal-selector's all_blocked branch, read
@@ -364,10 +391,21 @@ def _field_op_mutate_factory(op, payload=None):
             # cycle that was never observed.
             signals = loop_state.get("signals")
             marker = (signals or {}).get("last_all_blocked")
-            if not isinstance(signals, dict) or not isinstance(marker, dict):
+            advance = bool((payload or {}).get("advance"))
+            if advance:
+                # B7's backoff counter, advanced under this lock instead of the
+                # model's read-merge-write of loop_state (blocked-backoff-sleep.py).
+                # It advances whether or not the marker exists: the sleep happened.
+                if not isinstance(signals, dict):
+                    signals = {}
+                    loop_state["signals"] = signals
+                signals["consecutive_blocked_sleeps"] = _to_int(signals.get("consecutive_blocked_sleeps", 0))
+                signals["consecutive_blocked_sleeps"] += 1
+            elif not isinstance(signals, dict) or not isinstance(marker, dict):
                 return False
-            marker["sleep_registered"] = True
-            marker["sleep_seconds"] = _to_int((payload or {}).get("sleep_seconds"), 0)
+            if isinstance(marker, dict):
+                marker["sleep_registered"] = True
+                marker["sleep_seconds"] = _to_int((payload or {}).get("sleep_seconds"), 0)
         else:
             return False
         slots["loop_state"] = loop_state
@@ -377,9 +415,16 @@ def _field_op_mutate_factory(op, payload=None):
     return _mutate
 
 
-def _run_field_op(wm_path, op, payload=None):
-    """Lock + CAS RMW for a single-field accumulator op. Fail-open (exit 0)."""
+def _run_field_op(wm_path, op, payload=None, report=None):
+    """Lock + CAS RMW for a single-field accumulator op. Fail-open (exit 0).
+
+    With a `report` dict (--evolution-fired), the outcome lands in it and nothing
+    printed changes: report["error"] says why nothing was written, or report["wm"]
+    is the file read back under the lock after the write.
+    """
     if not wm_path.exists():
+        if report is not None:
+            report["error"] = f"working memory file missing: {wm_path}"
         return 0
     lock_path = wm_path.with_suffix(".lock")
     try:
@@ -387,6 +432,8 @@ def _run_field_op(wm_path, op, payload=None):
     except Exception as e:
         print(f"[loop-state-bump-counters] WARN: lock acquire failed for {op} ({e})",
               file=sys.stderr)
+        if report is not None:
+            report["error"] = f"lock acquire failed: {e}"
         return 0
     try:
         def _read():
@@ -398,15 +445,40 @@ def _run_field_op(wm_path, op, payload=None):
             tmp.replace(wm_path)
 
         try:
-            loop_state_cas_retry(_read, _field_op_mutate_factory(op, payload), _write)
+            result = loop_state_cas_retry(_read, _field_op_mutate_factory(op, payload), _write)
         except Exception as e:
             print(f"[loop-state-bump-counters] WARN: {op} RMW failed ({e})",
                   file=sys.stderr)
+            if report is not None:
+                report["error"] = f"write failed: {e}"
         else:
             print(f"[loop-state-bump-counters] {op} applied", file=sys.stderr)
+            if report is not None:
+                if isinstance(result, dict) and result.get("noop"):
+                    report["error"] = "nothing written: working memory is not a mapping"
+                else:
+                    try:
+                        report["wm"] = _read()
+                    except Exception as e:
+                        report["error"] = f"read-back failed: {e}"
     finally:
         release_lock(lock_path)
     return 0
+
+
+def _report_evolution_stamp(stamp, report):
+    """Print whether the last_evolution_at_time stamp is on disk; never claim one that is not."""
+    if report.get("error"):
+        _not_stamped(report["error"])
+        return
+    wm = report.get("wm")
+    slots = (wm.get("slots") if isinstance(wm, dict) else None) or {}
+    landed = slots.get("last_evolution_at_time") if isinstance(slots, dict) else None
+    if landed == stamp:
+        print(f"[loop-state-bump-counters] last_evolution_at_time stamped {stamp}",
+              file=sys.stderr)
+    else:
+        _not_stamped(f"read-back shows {landed!r}, not {stamp!r}")
 
 
 def _log_evolution_pass():
@@ -532,6 +604,8 @@ def main():
             "last_evolution_at = goals_completed. Also appends the pass time to "
             "the evolution_pass_times slot (the trailing-window cap counts it) and "
             "one canonical evolution_pass row to the evolution log (g-378-17919). "
+            "Stamps the last_evolution_at_time slot in the same locked write, or "
+            "prints a NOT STAMPED line. "
             "Invoked when an evolution completes (Phase 8.8). Mutually exclusive "
             "with --outcome."
         ),
@@ -559,6 +633,15 @@ def main():
         ),
     )
     parser.add_argument(
+        "--advance-blocked-sleeps",
+        action="store_true",
+        help=(
+            "With --all-blocked-sleep: also add one to "
+            "loop_state.signals.consecutive_blocked_sleeps in the same locked "
+            "write, marker or not. Used by blocked-backoff-sleep.py (Step B7)."
+        ),
+    )
+    parser.add_argument(
         "--sleep-seconds",
         type=int,
         default=None,
@@ -567,10 +650,17 @@ def main():
     args = parser.parse_args()
 
     if AGENT_DIR is None:
+        if args.evolution_fired:
+            _not_stamped("no agent directory resolved")
         sys.exit(0)
 
-    from wm import wm_path as _resolve_wm_path  # Phase 1A per-Body WM routing ()
-    wm_path = _resolve_wm_path()
+    try:
+        from wm import wm_path as _resolve_wm_path  # Phase 1A per-Body WM routing ()
+        wm_path = _resolve_wm_path()
+    except Exception as e:
+        if args.evolution_fired:
+            _not_stamped(f"working memory path unresolved: {e}")
+        raise
 
     # : read-only verify path runs BEFORE the existence guard below —
     # a missing WM file read-throws to the conservative exit 0 (indeterminate).
@@ -584,7 +674,10 @@ def main():
     if args.reset_alignment:
         sys.exit(_run_field_op(wm_path, "reset-alignment"))
     if args.evolution_fired:
-        rc = _run_field_op(wm_path, "evolution-fired")
+        stamp = _now_iso()
+        report = {}
+        rc = _run_field_op(wm_path, "evolution-fired", {"stamp": stamp}, report)
+        _report_evolution_stamp(stamp, report)
         _log_evolution_pass()
         sys.exit(rc)
     # 
@@ -594,7 +687,8 @@ def main():
         if args.sleep_seconds is None:
             parser.error("--all-blocked-sleep requires --sleep-seconds")
         sys.exit(_run_field_op(wm_path, "all-blocked-sleep",
-                               {"sleep_seconds": args.sleep_seconds}))
+                               {"sleep_seconds": args.sleep_seconds,
+                                "advance": args.advance_blocked_sleeps}))
 
     if not args.outcome:
         parser.error(

@@ -657,6 +657,50 @@ def _prose_only_dependency_census(index, sample=10):
                     "evidence these are unblocked — guard-2298."}
 
 
+# . The cycle checker (precheck 0.5b.16) reads STRUCTURED blocked_by
+# edges, so a wait written as PROSE in a defer_reason is invisible to it: a
+# goal A whose defer names B while B's blocked_by already holds A forms a wait
+# loop neither sweep can see. The defer_names_goal gate now catches that at the
+# WRITE; this census reports the live count so a cycle that formed elsewhere
+# (or predates the gate) is named within one dependency-age pass, per the goal's
+# description. Reuses the gate's own predicate — ONE source for the cycle
+# definition, so the census and the write gate cannot drift.
+_CROSS_FIELD_GID_RE = re.compile(r"\bg-\d{1,5}-\d+\b")  # sequence OPEN per guard-1161
+_CROSS_FIELD_PREFIX_RE = re.compile(r"^\s*precondition_unmet\s*:", re.IGNORECASE)
+
+
+def _cross_field_cycle_census(index, sample=10):
+    """Live goals whose prose defer names a goal whose blocked_by holds them back.
+
+    Counts the cross-field wait cycles the STRUCTURAL cycle checker cannot see:
+    goal A defers with `precondition_unmet:` naming B, and B's blocked_by
+    closure already reaches A. Returns {count, sample, note} beside the filtered
+    counts, per guard-2298 — a zero here means "no prose-cycle the structural
+    sweep could miss", never "no cycle anywhere" (the structural sweep owns that).
+    """
+    from gates.defer_names_goal import _waits_on
+    hits = []
+    for gid, g in index.items():
+        if g.get("status") in TERMINAL_FOR_UNBLOCK or g.get("status") == "blocked-archived":
+            continue
+        defer = g.get("defer_reason") or ""
+        if not defer or not _CROSS_FIELD_PREFIX_RE.match(defer):
+            continue
+        named = [x for x in _CROSS_FIELD_GID_RE.findall(defer) if x != gid]
+        if not named:
+            continue
+        cyclic = [n for n in named if _waits_on(gid, n, index)]
+        if cyclic:
+            hits.append({"goal_id": gid, "status": g.get("status"),
+                         "cycle_with": cyclic,
+                         "defer_excerpt": defer[:120]})
+    hits.sort(key=lambda h: h["goal_id"])
+    return {"count": len(hits), "sample": hits[:sample],
+            "note": "Prose defers that close a wait loop the structural cycle "
+                    "checker cannot see (defer_names_goal gate, g-378-19499). "
+                    "A zero here is not evidence the structural sweep is clean."}
+
+
 # A root can be genuinely user-gated while its `participants` still reads
 # ["agent"] — the gate lives in defer_reason instead. Observed on 
 # (defer_reason "credentials-required: ...", participants ["agent"]), the very
@@ -1163,6 +1207,11 @@ def run(args) -> dict:
         "candidates": candidates,
         "stale_dependency": stale_dependency,
         "prose_only_dependencies": _prose_only_dependency_census(index),
+        # : live cross-field wait cycles the structural cycle checker
+        # cannot see (a prose defer naming a goal whose blocked_by holds the
+        # deferrer). Named within one dependency-age pass so a cycle that forms
+        # elsewhere is surfaced here, not left to strand silently.
+        "cross_field_cycles": _cross_field_cycle_census(index),
         "escalated": escalated,
         "boosted": boosted,
         "needs_user_notification": needs_notify,

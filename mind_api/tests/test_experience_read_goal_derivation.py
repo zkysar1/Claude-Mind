@@ -181,3 +181,14 @@ def test_the_two_regex_copies_are_still_identical():
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))
+
+
+def test_a_recovery_record_is_found_by_goal(running_daemon):
+    """The experience gate stores exp-{goal}-recovery. The precheck's line asks --goal with --summary:
+    200 with that record's line, and 200 with nothing for a goal that has none."""
+    project_root, port = running_daemon
+    _seed(project_root, [_rec("exp-g-101-03-recovery", goal_id=None)])
+    code, body = _get(port, {"goal": "g-101-03", "summary": "1"})
+    assert code == 200 and body.startswith("exp-g-101-03-recovery:")
+    code, body = _get(port, {"goal": "g-101-04", "summary": "1"})
+    assert code == 200 and body.strip() == ""

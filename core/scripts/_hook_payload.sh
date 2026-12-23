@@ -24,6 +24,10 @@
 # them are refused at the capture. A served value therefore needs no decoder — dropping one of each pair's two backslashes IS the JSON
 # decode of a string whose only escape is `\\`. The Windows wire shape `C:\\Users\\x` thus serves as `C:\Users\x`, the form the hooks
 # compare against; the printable-ASCII and pipe checks run on that served value, unchanged.
+# THE PREFIX TAKES THE SAME ONE ESCAPE (). A Windows host writes its transcript path and its working folder before
+# "tool_input", each backslash doubled. While the strings of the prefix took no backslash at all, no real payload of such a box was
+# served for the file shapes (2026-12-17: 67 of 67 Read calls). A prefix string is stepped over, never served, so it needs no decoding;
+# any other escape in it still ends the match, and python decodes the call. The session id inside the prefix proof takes none, as before.
 #
 # WHAT IS CLAIMED, and nothing else. The payload is one JSON object that begins with "session_id" (both hosts write it first for the
 # shapes this serves: Claude Code spreads the session fields ahead of the event; a host that writes it later is simply not served) and,
@@ -51,7 +55,7 @@
 
 _HP_WSC=$' \t\r\n'                      # the four JSON whitespace characters, REAL ones: $'..' is not expanded inside "..", so build them here
 _HP_WS="[$_HP_WSC]*"
-_HP_SCALAR='("[^"\\]*"|-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?|true|false|null)'
+_HP_SCALAR='("(\\\\|[^"\\])*"|-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?|true|false|null)'
 _HP_KEY='"[A-Za-z_][A-Za-z0-9_]*"'
 _HP_KV="$_HP_KEY$_HP_WS:$_HP_WS$_HP_SCALAR"
 _HP_OBJ='\{'"$_HP_WS"'('"$_HP_KV"'('"$_HP_WS,$_HP_WS$_HP_KV"')*)?'"$_HP_WS"'\}'

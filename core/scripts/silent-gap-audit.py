@@ -44,6 +44,27 @@ Four detectors:
       detector is mostly-suppressing by design until the invocation log is
       lifetime-complete — faithful to the g-318-08 INCONCLUSIVE finding)
 
+Design (moved from aspirations-strategic-scan Phase S4.5, word for word, by
+LLM-reduction item 418; HERE below means that phase):
+
+Systematizes the g-318-08 manual audit. Runs four detectors -- (a)
+written-never-read stores, (b) stale telemetry/probes, (c) zero-input
+mechanisms, (d) never-invoked skills -- behind the two LOAD-BEARING suppression
+gates the manual run proved are the whole point: the **rb-245 zero-count
+verification gate** (verify a field-name / grep-pattern / content-timestamp
+against a live record before concluding "orphaned") and **dedup-against-open-
+goals** (skip any gap already tracked by an open goal's title/description/
+origin_signal). Only genuinely-NEW, verified gaps are filed as Investigate
+goals. The COMMON CASE IS 0 NEW GAPS (per g-318-08, every gap is usually already
+tracked or resolved) -- the audit's value is the TAIL: catching the NEXT gap
+early, before it festers 24 days like ohs-trend did.
+
+This belongs HERE (the strategic-scan step-back point, ~5-goal/4h cadence) and
+NOT in a high-frequency precheck sweep: low cadence + strict dedup + rb-245
+keep signal/noise high. The audit self-files via `--apply` (its own dedup +
+rb-245 are the gate spurious/duplicate finds never pass), so its gaps do NOT
+also feed the S5 `signals` list -- that would double-file.
+
 Guards honored: guard-420 (datetime — fromisoformat + Z-strip + tolerant),
 guard-645 (field reads with defaults), guard-614 (structured JSON output),
 guard-383 (fatal on source read error — a silent empty aggregate would hide
@@ -690,13 +711,29 @@ def file_investigate(gap, target_asp=ESCALATION_ASP):
     return gid
 
 
+def summary_lines(result):
+    """The report lines strategic-scan S4.5 prints, built from the JSON result
+    (LLM-reduction item 376): one header line, at most five NEW rows, one row per
+    filing. Pure, so the lines are tested against the same result the JSON carries."""
+    lines = [f">> Silent-gap audit: {result['new_gap_count']} NEW filed | "
+             f"{len(result['suppressed_dedup'])} dedup-suppressed | "
+             f"{len(result['suppressed_rb245'])} rb-245-suppressed"]
+    for g in result["new_gaps"][:5]:
+        lines.append(f"  NEW [{g['detector']}] {g['target']}: {g['summary'][:80]}")
+    for f in result["filed"]:
+        lines.append(f"  filed {f['goal_id']} ({f['detector']}:{f['target']})")
+    return lines
+
+
 def main():
     ap = argparse.ArgumentParser(
         description=("Silent-gap / orphaned-asset audit — 4 detectors + rb-245 "
                      "gate + dedup-against-open-goals. Detective by default; "
                      "--apply files NEW gaps as Investigate goals. (g-318-11)"),
     )
-    ap.add_argument("--output", choices=["json", "human"], default="json")
+    ap.add_argument("--output", choices=["json", "human", "summary"], default="json",
+                    help="summary: only the report lines strategic-scan S4.5 prints "
+                         "(LLM-reduction item 376); json stays the default.")
     ap.add_argument("--apply", action="store_true",
                     help="File genuinely-NEW gaps as Investigate goals into --target-asp.")
     ap.add_argument("--target-asp", default=ESCALATION_ASP,
@@ -771,7 +808,16 @@ def main():
         "applied": bool(args.apply),
     }
 
-    if args.output == "human":
+    if args.output == "summary":
+        for line in summary_lines(result):
+            print(line)
+        if not all_goals:
+            # Zero goals from BOTH queues: the dedup ran against nothing, so the
+            # counts above are not a clean result. Say so and exit nonzero.
+            print("  BLIND: the goal store returned 0 goals (world and agent); "
+                  "dedup ran against nothing")
+            return 1
+    elif args.output == "human":
         print(f"ran_at={result['ran_at']} detectors={','.join(result['detectors_run'])}")
         print(f"scanned={scanned}")
         print(f"NEW gaps: {len(new_gaps)} | suppressed rb-245: {len(supp_rb245)} | suppressed dedup: {len(supp_dedup)}")

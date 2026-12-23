@@ -131,7 +131,10 @@ and exits 4 with nothing on stdout.
 
 - No live-tree differential and no red attribution (g-306-579): a `new-reds` STOP still owes one live run of
   the named tests. No control for a file the merge adds. No filter for a changed file whose AST is identical.
-- Runs are sequential. There is no xdist on this box, and the scoped tier has the same 1800 s bound.
+- Runs are sequential. There is no xdist on this box, and the scoped tier has the same 3000 s bound
+  (g-306-840 raised it from 1800: the occ552 payload measured 2398 s per arm at load average 12–22, so
+  1800 s cut both arms with no verdict; 3000 s carries ~25% margin and stays under the drain claim's
+  3900 s staleness window). Override per run with `WORKER_REF_VERIFY_TIMEOUT_S`.
 - A test with a hard-coded absolute live path cannot be seen by a snapshot; daemon-dependent tests are
   blind on both trees. `.mind-data` is signalled, not carried.
 - argv holds the whole file list: a Windows command line limit is untested here.

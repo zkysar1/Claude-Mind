@@ -228,3 +228,74 @@ def test_module_writes_nothing_to_audit_baselines():
     code = source.split('"""', 2)[2]  # strip the docstring, which discusses it at length
     assert "audit-baselines" not in code
     assert "locked_modify_yaml" not in code
+
+
+# --------------------------------------------------------------------------
+# 6. The live mirror is refreshed too ()
+# --------------------------------------------------------------------------
+# The measured cc-02 defect: rows moved live -> archive after this box's last
+# pull, so the local pipeline.jsonl still carried 4 ids at `resolved` while the
+# refreshed archive carried them at `archived`. Live-wins then kept the STALE
+# stage and the stage_reconcile control refused the whole corpus. The refresh
+# used to be gated on `-archive.jsonl` only, so the live file was never pulled.
+
+class _StoreBackend:
+    """Own-cloud stand-in carrying `_roots` so the REAL
+    owncloud_sync.refresh_would_clobber classifies the path, and holding a
+    store copy per file name that refresh() pulls over the local mirror
+    (same shape as tests/test_fresh_read.py)."""
+
+    def __init__(self, roots, store=None):
+        self._roots = roots
+        self.store = store or {}
+        self.refreshed = []
+
+    def refresh(self, path):
+        path = Path(path)
+        self.refreshed.append(path)
+        if path.name in self.store:
+            _write(path, self.store[path.name])
+
+
+def _patched_world(tmp_path, monkeypatch, store):
+    import storage_backend
+    import _fileops  # noqa: F401 - binds get_backend by name; import pre-patch
+    world = tmp_path / "world"
+    world.mkdir(exist_ok=True)
+    be = _StoreBackend([(str(world.resolve()), "world")], store=store)
+    monkeypatch.setattr(storage_backend, "get_backend", lambda: be)
+    return world, be
+
+
+def test_stale_live_mirror_is_refreshed_before_the_live_wins_dedup(
+        tmp_path, monkeypatch):
+    """A STORE-AHEAD local pipeline.jsonl beside a refreshed archive must yield
+    the STORE's stages, not the stale mirror's (g-115-16544).
+
+    Positive control: the local live copy really does carry the stale record,
+    so a loader that skipped the refresh would return exactly `stale_recs`."""
+    stale_recs = [{"id": "h-1", "stage": "resolved", "outcome": "CONFIRMED"},
+                  {"id": "h-2", "stage": "resolved", "outcome": None}]
+    store_live = [{"id": "h-2", "stage": "archived", "outcome": None}]
+    store_archive = [{"id": "h-1", "stage": "resolved", "outcome": "CONFIRMED"}]
+    world, be = _patched_world(
+        tmp_path, monkeypatch,
+        store={"pipeline.jsonl": store_live, "pipeline-archive.jsonl": store_archive})
+    _write(world / "pipeline.jsonl", stale_recs)
+    _write(world / "pipeline-archive.jsonl", store_archive)
+
+    # POSITIVE CONTROL: the local mirror is stale right now.
+    on_disk = [json.loads(ln) for ln in
+               (world / "pipeline.jsonl").read_text().splitlines() if ln.strip()]
+    assert on_disk == stale_recs
+
+    records, diag = hc.load_corpus(world)
+
+    assert records["h-1"]["stage"] == "resolved", "archive copy survives the refresh"
+    assert records["h-2"]["stage"] == "archived", "the stale live stage must not win"
+    assert records["h-1"]["outcome"] == "CONFIRMED"
+    # Both files were refreshed, not just the archive.
+    assert be.refreshed == [world / "pipeline-archive.jsonl", world / "pipeline.jsonl"]
+    # Archive loads first; live is deduped per id, so overlap stays 0. What the
+    # refresh buys is visible in the VALUES: h-2 comes back at the store's stage.
+    assert diag["overlap_ids"] == 0

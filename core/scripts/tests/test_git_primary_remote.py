@@ -122,6 +122,16 @@ def test_one_push_url_reaching_the_primary_is_enough(tmp_path):
     assert rc == 0, msg
 
 
+def test_several_push_urls_none_a_primary_is_refused(tmp_path):
+    """Every pushurl is a mirror: no push reaches the primary, however many there are."""
+    reg = _registry(tmp_path, [PRIMARY])
+    repo = _split_origin(tmp_path, PRIMARY,
+                         ["mirror:/srv/bulk/mind.git", "backup:/srv/bulk/mind.git"])
+    rc, msg = gpr.check(repo, "test-env", reg)
+    assert rc == 1, msg
+    assert msg.count(",") >= 1, msg  # both push URLs are named by digest
+
+
 @pytest.mark.parametrize("env_id, urls, origin", [
     ("", [PRIMARY], PRIMARY),          # no ENVIRONMENT_ID on the box
     ("other-env", [PRIMARY], PRIMARY),  # no registry entry for it
@@ -248,6 +258,40 @@ def test_delivery_check_states_an_unchecked_origin(tmp_path, monkeypatch):
     verdict, detail = we.git_ref_delivery(["framework-file-edit"], agent=AGENT, sid=SID)
     assert verdict == "verified", (verdict, detail)
     assert "origin not checked against the primary: not this deployment's repo" in detail
+
+
+def _bare(tmp_path, name):
+    b = tmp_path / name
+    subprocess.run(["git", "init", "--bare", "-q", "-b", "main", str(b)], check=True)
+    return b
+
+
+def test_delivery_reads_the_ref_back_from_the_push_url(tmp_path, monkeypatch):
+    """origin fetches from one store and pushes to another: the ref is read back
+    where it was pushed. Reading the fetch URL called a delivered ref "stranded"
+    (PR 58 follow-up)."""
+    work = _delivered_clone(tmp_path)  # pushes the ref to origin.git
+    fetch_only = _bare(tmp_path, "fetch-mirror.git")  # never sees the ref
+    _git(work, "remote", "set-url", "origin", str(fetch_only))
+    _git(work, "config", "remote.origin.pushurl", str(tmp_path / "origin.git"))
+    monkeypatch.setattr(we, "PROJECT_ROOT", work)
+    verdict, detail = we.git_ref_delivery(["framework-file-edit"], agent=AGENT, sid=SID)
+    assert verdict == "verified", (verdict, detail)
+
+
+def test_delivery_reads_the_primary_among_several_push_urls(tmp_path, monkeypatch):
+    """git pushes to each pushurl in turn; the reducer reads only the primary, so the
+    ref is read back from the push URL that is a declared primary, not the first one."""
+    work = _delivered_clone(tmp_path)
+    primary = tmp_path / "origin.git"  # holds the ref
+    mirror = _bare(tmp_path, "mirror.git")  # its push failed, say
+    _git(work, "remote", "set-url", "origin", str(mirror))
+    _git(work, "config", "--add", "remote.origin.pushurl", str(mirror))
+    _git(work, "config", "--add", "remote.origin.pushurl", str(primary))
+    monkeypatch.setattr(we, "PROJECT_ROOT", work)
+    monkeypatch.setattr(we, "_declared_primaries", lambda: {gpr.normalize(str(primary))})
+    verdict, detail = we.git_ref_delivery(["framework-file-edit"], agent=AGENT, sid=SID)
+    assert verdict == "verified", (verdict, detail)
 
 
 def test_check_outputs_exits_1_on_misrouted(monkeypatch, capsys):

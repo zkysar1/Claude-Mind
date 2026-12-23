@@ -172,8 +172,9 @@ def merge_readings_ledger(ours: bytes, theirs: bytes):
 
     RESIDUAL, stated rather than discovered later. The pair carries no base, so an
     entry deleted on one side comes back from the other (guard-1816). None of the
-    six has a deleting writer: each skill appends by instruction, no script writes
-    any of them and store-hygiene.yaml names no path under world/readings. And an
+    six has a deleting writer: each skill appends by instruction, the one script
+    writer (strategic-scan-world.sh ensure --record) only appends, and
+    store-hygiene.yaml names no path under world/readings. And an
     entry rewritten from its heading to its last line, sharing no long line with
     the old copy, reads as a second entry and is kept next to it.
 

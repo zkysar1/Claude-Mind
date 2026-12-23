@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import signal
 import stat
@@ -376,6 +377,25 @@ SCENARIOS = [
 IDS = [s.name for s in SCENARIOS]
 
 
+_STOP_AGE = re.compile(r"has been set for (\d+)s")
+
+
+def _same_but_age(a: str, b: str) -> bool:
+    """The relay prints the stop file's age in whole seconds, read at each run. The body and the hook run one after the
+    other, so under load they land either side of a second boundary: equal text with ages less than 60 s apart is equal."""
+    if _STOP_AGE.sub("has been set for Ns", a) != _STOP_AGE.sub("has been set for Ns", b):
+        return False
+    ages = [int(n) for n in _STOP_AGE.findall(a) + _STOP_AGE.findall(b)]
+    return not ages or max(ages) - min(ages) < 60
+
+
+def test_the_age_alone_may_differ_between_the_two_runs():
+    base = '{"x": "STOP REQUESTED: has been set for %ds.\\nrest"}'
+    assert _same_but_age(base % 5, base % 6)
+    assert not _same_but_age(base % 5, base % 400), "an age a minute or more apart is a different reading"
+    assert not _same_but_age(base % 5, (base % 5).replace("rest", "other")), "text outside the age still compares"
+
+
 def check(st: Stage, s: Scn) -> list:
     """The ways the new hook disagrees with its body or with the mechanism pinned for this scenario (empty = green)."""
     st.reset()
@@ -393,7 +413,7 @@ def check(st: Stage, s: Scn) -> list:
         got = st.run_hook(s.hook, payload)
     if got.rc != 0:
         problems.append(f"rc {got.rc}")
-    if got.out != oracle.out:
+    if not _same_but_age(got.out, oracle.out):
         problems.append(f"stdout differs: hook {got.out[:120]!r} body {oracle.out[:120]!r}")
     if got.err != "":
         problems.append(f"stderr not empty: {got.err[:120]!r}")
@@ -546,7 +566,7 @@ def fallback_problems(st: Stage, hooks=None) -> list:
                 if called:
                     problems.append(f"{tag}: timeout was called with {called}, a Windows pipe read cannot be bounded by it")
                 continue
-            if got.out != oracle.out:
+            if not _same_but_age(got.out, oracle.out):
                 problems.append(f"{tag}: stdout differs: hook {got.out[:80]!r} body {oracle.out[:80]!r}")
             if s.must_emit and not got.out:
                 problems.append(f"{tag}: positive control: the hook printed nothing")

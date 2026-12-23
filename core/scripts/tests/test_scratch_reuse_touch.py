@@ -76,7 +76,15 @@ class Proj:
     @staticmethod
     def age(path):
         t = time.time() - IDLE
-        os.utime(path, (t, t), follow_symlinks=False)
+        # Windows Python raises NotImplementedError on utime's follow_symlinks
+        # at CALL time; os.supports_follow_symlinks is the membership test
+        # (same NOFOLLOW convention as test_session_scratch_sweep.py:43).
+        # Aged paths are never symlinks at age() time, so the plain call is
+        # safe where the flag is unavailable ( class A).
+        if os.utime in os.supports_follow_symlinks:
+            os.utime(path, (t, t), follow_symlinks=False)
+        else:
+            os.utime(path, (t, t))
 
     def entry(self, name, root=None):
         """A directory entry holding two files, aged IDLE (the entry and everything in it)."""

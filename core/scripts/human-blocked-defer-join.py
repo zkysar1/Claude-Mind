@@ -117,6 +117,7 @@ sys.path.insert(0, str(SCRIPT_DIR))
 
 import _pending_question_goal as pqg  # noqa: E402  how a question goal is recognised and read
 import _rt  # noqa: E402  canonical daemon client
+import _lane_routing as _lr  # noqa: E402  shared breadcrumb + cooldown (item 329)
 from _dt import parse_naive_iso  # noqa: E402
 from _paths import agents_root  # noqa: E402
 
@@ -464,6 +465,14 @@ def _match_board(goal_id: str, defer_set_at: str | None, msgs: list[dict]) -> li
     return hits
 
 
+def _describe(r: dict, lane: str) -> str:
+    names = ",".join(sorted({s["signal"] for s in r.get("signals") or []}))
+    return (f"Human-blocked join (0.5b.15): [{r.get('goal_id')}] {names} "
+            f"({r.get('best_confidence')}) — routing to lane {lane}. Read the cited pq "
+            f"or post before acting; a mention is not a grant (guard-1249). "
+            f"Detective-only: no goal was mutated. {r.get('title') or ''}")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--since", default="168h",
@@ -471,6 +480,7 @@ def main() -> int:
     ap.add_argument("--channels", default="decisions,coordination,general",
                     help="comma-separated board channels to join against")
     ap.add_argument("--output", choices=("text", "json"), default="text")
+    _lr.add_arguments(ap)
     args = ap.parse_args()
 
     errors: list[str] = []
@@ -586,6 +596,7 @@ def main() -> int:
             "goal_id": gid, "source": g.get("_source"),
             "aspiration_id": g.get("_aspiration_id"),
             "status": g.get("status"), "intended_agent": g.get("intended_agent"),
+            "claimed_by": g.get("claimed_by"),
             "title": str(g.get("title") or "")[:110],
             "defer_reason": reason[:240],
             "defer_reason_set_at": g.get("defer_reason_set_at"),
@@ -628,6 +639,14 @@ def main() -> int:
         "shared_premise_clusters": {k: v for k, v in premise_counts.items() if v > 1},
         "mutates": False,
     }
+    if args.post_routing:
+        # A breadcrumb to the owner's lane for each record, never a clear: the
+        # join proves a message MENTIONS a goal, not that it GRANTS the condition.
+        result.update(_lr.route_hits(
+            records, lane="human-blocked", owner_of=_lr.owner_of_goal,
+            describe=_describe, cooldown_hours=args.cooldown_hours, post=True,
+            board_log_path=args.board_routing_log, no_board=args.no_board,
+            who="human-blocked-defer-join"))
 
     if args.output == "json":
         print(json.dumps(result, indent=2))
@@ -639,6 +658,8 @@ def main() -> int:
     print(f"[human-blocked-defer-join] {len(deferred)} human_blocked defer(s) of "
           f"{len(goals)} goals examined; {len(records)} with an arriving signal "
           f"({result['deterministic_count']} deterministic) verdict={verdict}")
+    if args.post_routing:
+        print(f"    {_lr.summary(result)}")
     for k, v in result["shared_premise_clusters"].items():
         print(f"    NOTE {v} defers share premise '{k}' — guard-1249: probe each "
               f"premise separately, never batch-clear the cluster")

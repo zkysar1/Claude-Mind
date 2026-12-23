@@ -60,8 +60,10 @@ def test_retrieve_basic_returns_full_shape(running_daemon):
     # load_forged_skills() DIRECTLY and none went through the endpoint, so the
     # three wiring lines could be deleted with the whole suite green while
     # retrieve.sh silently stopped returning the lane.
+    # beliefs retired with the beliefs.yaml stub (): the endpoint no
+    # longer emits it, so the shape tuple must not pin it either.
     for key in ("meta", "tree_nodes", "reasoning_bank", "meta_lessons",
-                "guardrails", "pattern_signatures", "experiences", "beliefs",
+                "guardrails", "pattern_signatures", "experiences",
                 "experiential_index", "forged_skills"):
         assert key in data, f"missing key: {key}"
 
@@ -90,6 +92,35 @@ def test_retrieve_matches_tree_node(running_daemon):
     data = json.loads(body)
     keys = [n["key"] for n in data["tree_nodes"]]
     assert "alpha-test-node" in keys
+
+
+def test_retrieve_matches_a_node_when_only_the_store_has_the_index(
+        running_daemon, project_root, monkeypatch):
+    """A mirror that has not pulled _tree.yaml yet still serves its nodes: the
+    index is read through the backend, as the JSONL stores are (g-378-19687)."""
+    import storage_backend  # core/scripts is on sys.path once the daemon is up
+
+    index = project_root / "world" / "knowledge" / "tree" / "_tree.yaml"
+    stored = index.read_bytes()
+    index.unlink()
+    real = storage_backend.get_backend()
+
+    class _ColdMirror:
+        def ensure_local(self, path):
+            if Path(path).resolve() == index.resolve() and not index.exists():
+                index.write_bytes(stored)
+            return real.ensure_local(path)
+
+        def __getattr__(self, name):
+            return getattr(real, name)
+
+    backend = _ColdMirror()
+    monkeypatch.setattr(storage_backend, "get_backend", lambda: backend)
+
+    _, port = running_daemon
+    _, body = _get(port, "/v1/retrieve",
+                   {"category": "alpha", "depth": "deep", "read_only": "1"})
+    assert "alpha-test-node" in [n["key"] for n in json.loads(body)["tree_nodes"]]
 
 
 def test_retrieve_partitions_universal_vs_domain_rb(running_daemon):

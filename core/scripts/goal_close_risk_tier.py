@@ -57,6 +57,17 @@ _ENTITY_RE = re.compile(
     r")\b"
 )
 
+# A uuid (whole, or cut after its third group) and a run of 10 or more digits are
+# session, account and run identifiers, never an enumerated entity. The regex
+# above keeps their pieces, and the close-review record would store them
+# (), so they are blanked before it runs.
+_OPAQUE_ID_RE = re.compile(
+    r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}"
+    r"(?:-[0-9a-f]{4}(?:-[0-9a-f]{1,12})?)?(?![0-9a-f])"
+    r"|\b\d{10,}\b",
+    re.IGNORECASE,
+)
+
 # Directive/mission provenance markers. Matched case-insensitively against the
 # goal's description + title.
 _DIRECTIVE_RE = re.compile(
@@ -97,6 +108,7 @@ def named_entities(text: Optional[str]) -> set:
     """
     if not isinstance(text, str) or not text:
         return set()
+    text = _OPAQUE_ID_RE.sub(" ", text)
     return {m.group(0).lower() for m in _ENTITY_RE.finditer(text)}
 
 

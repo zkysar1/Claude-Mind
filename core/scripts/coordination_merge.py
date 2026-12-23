@@ -66,6 +66,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sys
 from typing import Callable, Dict, List, Optional, Tuple
 
@@ -1188,7 +1189,7 @@ _GOAL_MAX_FIELDS = (
 # clear stays distinguishable: it advances last_modified past the stamp, and the
 # clear rule in _merge_goal lets it hold.
 _GOAL_NEWER_FIELDS = ("lastAchievedAt", "last_substantive_at", "completed_at")
-_TERMINAL_STATUSES = ("completed", "skipped", "expired")
+_TERMINAL_STATUSES = ("completed", "skipped", "expired", "decomposed", "superseded")
 # Goal-level keys that get their own both-sides-aware merge inside _merge_goal;
 # the one-sided-key preservation there must not pre-empt them. Goal-level twin of
 # _ASP_EXPLICIT_MERGE (). DERIVED from the two field tuples rather than
@@ -1270,6 +1271,37 @@ def _carry_claim_executor(out: dict, claim_side: dict, losing_sid=None) -> None:
     elif losing_sid and out.get("executed_by_sid") == losing_sid:
         out.pop("executed_by", None)
         out.pop("executed_by_sid", None)
+
+
+def _lists_sid(rec: dict, sid) -> bool:
+    """True iff ``rec``'s displaced_claims names ``sid`` ()."""
+    displaced = rec.get("displaced_claims")
+    if not isinstance(displaced, list):
+        return False
+    return any(isinstance(e, dict) and e.get("sid") == sid for e in displaced)
+
+
+def _displaced_pair(a: dict, b: dict, ca_sid, cb_sid):
+    """(listing, listed) for a same-agent take-over, else (None, None) ().
+
+    The take-over's goal record LISTING the displaced claim is the one whose
+    ``displaced_claims`` carries an entry naming the OTHER side's
+    ``claimed_by_sid``. The listing side is chosen by field value (which record
+    lists), so the merge stays commutative (guard-907). Both sides listing is
+    impossible from the write path (a take-over replaces the claim, so the
+    displaced session cannot also hold and list the taker), but if a torn or
+    hand-edited record ever produced it, the pair stays (None, None) in BOTH
+    argument orders and the ordering below decides -- never a side picked by
+    argument role."""
+    if not ca_sid or not cb_sid or ca_sid == cb_sid:
+        return None, None
+    a_lists = _lists_sid(a, cb_sid)
+    b_lists = _lists_sid(b, ca_sid)
+    if a_lists and not b_lists:
+        return a, b
+    if b_lists and not a_lists:
+        return b, a
+    return None, None
 
 
 def _merge_goal(a: dict, b: dict) -> dict:
@@ -1492,7 +1524,30 @@ def _merge_goal(a: dict, b: dict) -> dict:
                   and bool(ca_sid) and bool(cb_sid) and ca_sid != cb_sid)
     if _diff_agent or _diff_body:
         ca_at, cb_at = a.get("claimed_at"), b.get("claimed_at")
-        if ca_at and cb_at:
+        # : a take-over claim LISTING the claim it displaced stands
+        # over it, and only over it. The write-side half stamps displaced_claims
+        # on the goal at the take-over; without a merge rule the base pick (LWW)
+        # already chose the taker's record, and the pair-merge below then put the
+        # DISPLACED session's triple back -- taker's last_modified with displaced
+        # claimed_by_sid/claimed_at, the two-owner shape this goal names.
+        # Symmetric by construction: the LISTING side is chosen by field value
+        # (which side lists), and it stands only when the side it lists carries
+        # the claimed_by_sid named in its own entry -- so a taker that lists a
+        # claim it does NOT hold falls through to the ordering below, unchanged.
+        # Two takers of the same dormant claim list nothing about each other and
+        # stay first-claim-wins.
+        # The take-over stands ONLY when it is the NEWER of the two claims --
+        # which is what "takes over a dormant claim" means (the displaced claim
+        # is strictly older). A listing whose claimed_at does not postdate the
+        # one it lists is not a take-over ordering-wise, so the ordering below
+        # decides, unchanged. Commutative: the listing side comes from field
+        # values (which record lists), the newer-claim comparison is on stamps.
+        listing, listed = (None, None)
+        if ca_sid and cb_sid and ca_sid != cb_sid:
+            listing, listed = _displaced_pair(a, b, ca_sid, cb_sid)
+        if listing is not None and _ts_key(listed.get("claimed_at")) < _ts_key(listing.get("claimed_at")):
+            first = listing
+        elif ca_at and cb_at:
             if ca_at != cb_at:
                 first = a if ca_at < cb_at else b   # older claim stands
             elif ca_by != cb_by:
@@ -5810,6 +5865,29 @@ _HANDLERS: Dict[str, Callable[[bytes, bytes], bytes]] = {
     #     verify-phase observations.
     "alert-sweep-seen.jsonl": merge_append_only_jsonl,
     "missing-verification-criteria.jsonl": merge_append_only_jsonl,
+    # Candidate-grooming verdict ledger (): one {ts, agent, goal_id,
+    # verdict, evidence} row per candidate-tier transition or keep, written by ONE
+    # function, gates/candidate_transition.append_ledger, through
+    # _fileops.locked_append_jsonl. Its callers are the update-goal path (the daemon
+    # endpoint and its CLI mirror) and groom.py's keep and demote rows; an
+    # agent-store goal's rows land in the agent dir, which is why a per-agent copy
+    # (agents/<name>/...) sits beside the world file and takes this entry too.
+    # Verified strictly append-only by reading EVERY writer (rb-3153, guard-1816):
+    # no caller filters, prunes or rewrites it and no store-hygiene entry caps,
+    # rotates or compacts it (test_candidate_grooming_ledger_merge_registration
+    # pins that premise), so a line-union cannot resurrect a removed row. Measured
+    # on the live ledger, 2026-12-19 (14,762 rows): 0 byte-identical duplicate rows,
+    # every `ts` a YYYY-MM-DDTHH:MM:SS stamp, every line already in the ensure_ascii
+    # form _dump_jsonl emits (each row carries a non-ASCII character in
+    # evidence.rule). A first merge of that file moves 15 positions (9 same-second
+    # ties, 6 around 3 out-of-order stamps), keeps every row, and a later sweep over
+    # the result changes nothing.
+    # WITHOUT THIS ENTRY the store is class (b) fence-only and a both-diverged
+    # ledger is a permanent wedge, not a retry: the fenced PUT keeps a stale
+    # fence, every later append 412s, append_ledger is fail-open by contract, and
+    # the status change stands with its audit row LOST (8 rows of one grooming
+    # pass never landed that way).
+    "candidate-grooming-ledger.jsonl": merge_append_only_jsonl,
     # NOT REGISTERED — MACHINE-LOCAL, so a both-diverged 412 is IMPOSSIBLE and a
     # handler would be dead code (). The originating measurement counted
     # "routed to merge=ayoai-ledger + absent from this registry" as the unhandled
@@ -5882,12 +5960,7 @@ _HANDLERS: Dict[str, Callable[[bytes, bytes], bytes]] = {
     #     other three. Whichever of these first acquires a real writer + real
     #     churn needs a PATH-PATTERN branch in merge_handler_for (the
     #     merge_team_state_shard precedent), not a basename entry.
-    #   world/knowledge/beliefs.yaml, world/knowledge/transitions.yaml ->
-    #     writerless empty stubs (31B/16B), mtime still the 2026-07-14T13:23
-    #     init-world.sh stamp 15 days on. Same disposition as world/journal.jsonl
-    #     above: freeze is a no-op on a file nothing writes. beliefs.yaml is READ
-    #     (retrieve.py + the daemon twin) and has one potential writer
-    #     (bitemporal-backfill.py); revisit if it ever accumulates content.
+    #   (beliefs.yaml and transitions.yaml retired,  — no longer present.)
     # DELIBERATELY NOT REGISTERED (rb-245 disqualified -- the audit's whole point):
     #   dead-ends.jsonl        -> meta-dead-ends.py write_all() does
     #                             locked_write_jsonl(DE_PATH, records) = full-file
@@ -6461,12 +6534,84 @@ def merge_tree_node_md(ours: bytes, theirs: bytes, base: Optional[bytes] = None)
 merge_tree_node_md.takes_base = True
 
 
+# , its second shape: the goal-note archive sinks
+# ``world/audit-reports/goal-note-archive/<goal>.<field>.md``. A field past its
+# cap has its oldest blocks moved here (goal-field-append.py rotate_oversize),
+# and a replaced closure note is kept here (closure-note-archive.py); each write
+# APPENDS one chunk that opens with a stamped header line. Unregistered, a
+# both-diverged sink froze: measured 2026-12-18 on .progress_note.md, a
+# rotation appended on a stale local copy while the store had taken a peer's
+# rotation, diverged_skipped for 29+ consecutive sweeps until a hand repair.
+# That repair was this chunk union: replayed on the frozen pair, this function
+# returns the repaired bytes exactly, in both argument orders.
+#
+# WRITER INVENTORY (guard-1816, guard-6064, guard-7566, rb-3786): both code
+# writers open the sink in append mode ("a" / "ab") and never truncate or
+# rewrite it; no store-hygiene entry caps or rotates it; every other script
+# that names it only reads it. Agents also hand-append chunks under an
+# ``archived`` header, so that kind splits too. Nothing removes a chunk, so a
+# union cannot resurrect a deletion. tests/test_merge_note_archive_md.py pins
+# both writers' header templates to the pattern below (rb-5493): a writer that
+# changes its header fails a test instead of silently gluing chunks together.
+#
+# COMMUTATIVE (guard-907), every step a function of content, never of which
+# side is local: the longer head (the bytes before the first header; heads
+# that are not prefix-related REFUSE, keeping the backend's safe-freeze), then
+# the leading run of chunks both sides hold in the same positions, then every
+# other chunk once, sorted by (header stamp, bytes). A chunk that is a strict
+# byte prefix of another is dropped: it is a shared chunk that one side
+# extended with a note no header pattern recognises, and keeping both would
+# print it twice.
+#
+# RESIDUAL: chunk text that quotes a complete header line, on a line of its own
+# after a blank line, splits there; when that chunk is not shared, its two
+# halves sort apart by their own stamps. Nothing is lost.
+_NOTE_ARCHIVE_HEADER = re.compile(
+    rb"\r?\n\r?\n<!-- (?:rotated|superseded|archived) "
+    rb"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)[^\r\n]*-->\r?\n")
+
+
+def _split_note_archive(data: bytes) -> Tuple[bytes, List[bytes]]:
+    """``data`` as (head, chunks). A chunk runs from one header's leading blank
+    line up to the next header's; the head is whatever precedes the first. The
+    CRLF form matches too: some sinks were written on a Windows box."""
+    starts = [m.start() for m in _NOTE_ARCHIVE_HEADER.finditer(data)]
+    if not starts:
+        return data, []
+    ends = starts[1:] + [len(data)]
+    return data[:starts[0]], [data[a:b] for a, b in zip(starts, ends)]
+
+
+def merge_note_archive_md(local: bytes, remote: bytes) -> Optional[bytes]:
+    """Chunk union of two goal-note archive sinks; None refuses (see above)."""
+    if remote.startswith(local):
+        return remote
+    if local.startswith(remote):
+        return local
+    head_l, chunks_l = _split_note_archive(local)
+    head_r, chunks_r = _split_note_archive(remote)
+    if head_r.startswith(head_l):
+        head = head_r
+    elif head_l.startswith(head_r):
+        head = head_l
+    else:
+        return None
+    n = 0
+    while n < min(len(chunks_l), len(chunks_r)) and chunks_l[n] == chunks_r[n]:
+        n += 1
+    tail = (set(chunks_l[n:]) | set(chunks_r[n:])) - set(chunks_l[:n])
+    tail = sorted((c for c in tail
+                   if not any(o != c and o.startswith(c) for o in tail)),
+                  key=lambda c: (_NOTE_ARCHIVE_HEADER.match(c).group(1), c))
+    return head + b"".join(chunks_l[:n]) + b"".join(tail)
+
+
 def merge_handler_for(path) -> Optional[Callable[[bytes, bytes], bytes]]:
     """Return the commutative merge handler for ``path``, or None when the
     store is not merge-registered (the backend then keeps its safe-freeze
     behavior for that path).
 
-    Dispatch is by basename EXCEPT for ELEVEN path-pattern branches that run
+    Dispatch is by basename EXCEPT for TWELVE path-pattern branches that run
     BEFORE the _HANDLERS lookup, so a basename grep alone is NOT a complete
     classifier (see each branch's own comment below for why it exists):
       1. per-agent team-state shards  ``.../team-state/agents/<name>.yaml``
@@ -6495,10 +6640,13 @@ def merge_handler_for(path) -> Optional[Callable[[bytes, bytes], bytes]]:
           variant, merge_rotated_board_jsonl (g-358-81)
       11. retrieval-trace date segments ``retrieval-trace-<YYYY-MM-DD>.jsonl``
           -- inherit whatever _HANDLERS registers for the legacy file (g-358-220)
-    Branches 1-4, 7-9 and 11 register stores whose basenames are DYNAMIC and therefore
+      12. goal-note archive sinks ``world/audit-reports/goal-note-archive/*.md``
+          -- chunk-union, merge_note_archive_md (g-115-15006); ``.history``
+          copies excluded for branch 9's reason
+    Branches 1-4, 7-9, 11 and 12 register stores whose basenames are DYNAMIC and therefore
     unenumerable; branch 5 un-registers a path whose basename is AMBIGUOUS. So
     the answer to "is this store merge-protected?" can be YES with no basename
-    entry (1-4, 7, 8, 11) and NO despite one (5) -- always resolve through this function,
+    entry (1-4, 7, 8, 11, 12) and NO despite one (5) -- always resolve through this function,
     never through a grep of the dict. Branch 10 changes WHICH handler, never
     whether one exists, so for it a dict grep names the wrong function.
 
@@ -6686,6 +6834,17 @@ def merge_handler_for(path) -> Optional[Callable[[bytes, bytes], bytes]]:
             and parts[-1].endswith(".jsonl")
             and ".history" not in parts):
         return merge_append_only_jsonl
+    # TWELFTH path-pattern case (): the goal-note archive sinks, one
+    # file per <goal>.<field>, so the basenames are dynamic (630 on one box,
+    # 2026-12-18). Beside branch 9 because both key on audit-reports, and
+    # IMMEDIATE-PARENT matched for the same reason: the directory above holds
+    # other .md files that are not sinks. `.history` is excluded for branch 9's
+    # reason. Writer inventory and merge rules: merge_note_archive_md.
+    if (len(parts) >= 3 and parts[-3] == "audit-reports"
+            and parts[-2] == "goal-note-archive"
+            and parts[-1].endswith(".md")
+            and ".history" not in parts):
+        return merge_note_archive_md
     # TENTH path-pattern case (): the ROTATED board stores. Every
     # *.jsonl under world/board/ is rotated by the store-hygiene glob, and the
     # ones registered below to merge_append_only_jsonl (the channels and their

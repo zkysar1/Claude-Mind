@@ -39,7 +39,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
-from botocore.exceptions import ClientError
+ClientError = pytest.importorskip("botocore.exceptions").ClientError  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 SCRIPT_DIR = PROJECT_ROOT / "core" / "scripts"

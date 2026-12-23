@@ -42,6 +42,7 @@ from _bash_helpers import BASH  # guard-580: never a bare "bash" argv[0]
 REPO = Path(__file__).resolve().parents[3]
 STOP = REPO / ".claude" / "skills" / "stop" / "SKILL.md"
 ENCODE = REPO / ".claude" / "skills" / "encode-session" / "SKILL.md"
+ENCODE_MAINTENANCE = REPO / "core" / "config" / "encode-session-lanes" / "maintenance.md"
 
 sys.path.insert(0, str(REPO / "core" / "scripts"))
 import experience  # noqa: E402
@@ -339,8 +340,9 @@ def test_at_stop_mode_runs_only_the_save_lanes():
 
 def test_each_skipped_lane_says_so_where_it_starts():
     # The mode is stated once, and each lane it skips repeats it in its heading (guard-387), so a model that
-    # reads lane by lane meets the skip at the lane.
-    text = _text(ENCODE)
+    # reads lane by lane meets the skip at the lane. Lanes 1.6, 2 and 3 live in the maintenance lanes file
+    # (LLM-reduction item 63), so their headings are read from there.
+    text = _text(ENCODE) + "\n" + _text(ENCODE_MAINTENANCE)
     for heading in ("### 1.2 Reasoning Bank", "### 1.3 Guardrails", "### 1.4 Pattern Signatures",
                     "### 1.5 Experience Archive", "### 1.6 Knowledge-Debt Sweep", "## Lane 2: Out-of-Cycle Work",
                     "## Lane 3: Unblock Re-probe"):
@@ -350,8 +352,8 @@ def test_each_skipped_lane_says_so_where_it_starts():
     final5 = _flat(_section(text, "### Phase Final.5", "```"))
     assert ("With --at-stop, run steps 1-2 only where `git remote get-url origin` succeeds, and step 3 once, "
             "with no repair") in final5
-    # The repair loop inside step 3's own comment carries the same exception, for a model that reads the block alone.
-    step3 = _flat(re.sub(r"(?m)^#", "", _section(text, "# 3. OWN-CLOUD ONLY", "rc=2 (blind)")))
+    # The readback's rc-1 repair instruction carries the same exception, for a model that reads it alone.
+    step3 = _flat(_section(text, "**readback rc 1", "**rc 2 (blind)**"))
     assert "re-run until OK, and say so in the summary (--at-stop: no repair, name it)" in step3
 
 

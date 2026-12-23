@@ -22,6 +22,9 @@ verdict, the first that holds:
   keep-symlink / keep-pinned / keep-unreadable   never followed / --keep NAME, or a
                                                  .pin-<name> file beside it / a
                                                  subtree could not be read
+  delete-rebuildable   the entry holds a .scratch-rebuildable file, nothing in it was
+                   touched for --rebuild-age-days (1 by default), no process is inside
+                   it and it holds no unsaved git work
   keep-young       newest mtime-or-ctime in the tree is inside --min-age-days (14 by
                    default; ctime too: cp -a and tar x keep old mtimes on new copies)
   keep-live        a running process has its cwd, an open file or an argv path
@@ -46,6 +49,32 @@ create an empty file named .pin-<name> beside it (touch .pin-notes.md pins notes
 same folder): the sweep keeps the entry and the marker, and removing the marker unpins it.
 A marker whose entry is gone is an ordinary entry and is swept when old.
 
+A REBUILDABLE COPY GOES AFTER A DAY, WHEREVER IT SITS (g-378-19263). A directory that holds a file
+named .scratch-rebuildable is a copy its maker can make again from what is recorded beside it (an
+export of a commit, a variant of an export). The idle window above never reaches one that sits inside
+a working folder touched every day, and such a folder held 84 of them: 24 GiB, 1.75 million files. So
+a marked directory with nothing inside touched for --rebuild-age-days (1), no process inside and no
+unsaved git work is moved out of an entry that stays, as a row of its own named <entry>/<path>, into a
+scratch-rebuild-<agent>-<stamp> run, which is deleted REBUILD_GRAVE_DAYS (2) later. It is never
+archived and no citation is looked up for it. The marker's own times count as no use, and neither do
+the times of the directory that holds it, so a marker written into an old copy does not make the copy
+young. A pin keeps everything inside the pinned entry, copies too. Whatever makes such a copy writes
+the marker; nothing else should carry one.
+
+A SIZE BUDGET PER AGENT AND BOX (g-378-19263). Age alone bounds nothing: 24 boxes held 350 GiB of
+scratch and 337 GiB of it was inside the idle window. When what an agent keeps after this run is over
+--budget-gib (10), its largest entries idle --pressure-age-days (3) or more are judged as old ones,
+largest first, until the rest fits: the live-process, citation and git checks all still apply, and
+each such entry goes to the same graveyard and archive as an old one. An entry touched inside the
+pressure window, a held one and a pinned one are never taken, so an agent can stay over its budget; the
+report then says STILL OVER and how much stays.
+
+A LISTING OF SCRATCH IS NOT A CITATION (g-378-19263). A find or ls of scratch that was kept in a store
+names every entry it walked. One such file named 613 of the 690 "cited" entries on one box, and each
+then waited for an archive copy nobody would read. A corpus file read in loose mode that names
+LISTING_MIN_NAMES (100) entries or more is counted as a listing and cites none; the report names it.
+The narrative stores, read in plain mode, are never treated so.
+
 A symlink or a Windows directory junction inside an entry is counted and removed
 as a link and never walked into, and an archive records a junction without
 copying through it. Python reports a junction as a plain directory, so os.walk
@@ -53,8 +82,8 @@ descends into it even with followlinks=False, and a delete that walked in emptie
 the junction's target (measured 2026-11-10, guard-7858's class). A top-level one
 is keep-symlink.
 
-A regenerable dependency tree inside an entry (node_modules or .next beside its
-package.json, a virtualenv holding its pyvenv.cfg) is moved with the entry but never
+A regenerable tree inside an entry (node_modules or .next beside its package.json, a
+virtualenv holding its pyvenv.cfg, a rebuildable copy) is moved with the entry but never
 copied into the archive: one clean worktree held 153,238 of its 153,636 files in
 node_modules (g-115-14860). The archive's RECEIPT.md lists what it left out; the
 graveyard keeps it until it is deleted. A git checkout is judged by the
@@ -64,10 +93,10 @@ also holds, such as the one behind a fetched release tag, is not counted as unsa
 
 NOTHING IS REMOVED IN PLACE (archive-before-delete.md step 5: move-aside over hard
 delete). --apply MOVES each entry into a box-local graveyard,
-core/logs/scratch-graveyard/<run>/tombstones/<root>/<name>, in two kinds of run:
+core/logs/scratch-graveyard/<run>/tombstones/<root>/<name>, in three kinds of run:
 scratch-sweep-<agent>-<stamp> (delete, archive-then-delete) is deleted GRAVEYARD_DAYS
 (7) after the time in its name, scratch-hold-<agent>-<stamp> (hold-then-delete)
-RETAIN_DAYS (30). A run whose RECEIPT still says IN-PROGRESS (its sweep died) is left
+RETAIN_DAYS (30), scratch-rebuild-<agent>-<stamp> (delete-rebuildable) REBUILD_GRAVE_DAYS (2). A run whose RECEIPT still says IN-PROGRESS (its sweep died) is left
 alone STALE_RUN_DAYS (60) longer. The 7 days cover the scan's known blind spot: a
 citation in a goal already evicted from the queue is invisible to it. On Windows
 the move is also the open-file check: Windows refuses to move a directory while
@@ -130,6 +159,8 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+from _paths import SESSION_DIRNAME, SESSIONS_DIRNAME  # noqa: E402  (the agent-dir layout: never a literal, )
+
 DEFAULT_MIN_AGE_DAYS = 14.0  # was 7 until : at 7 days 181 of 221 reused entries were still there at their first later read, at 14 days 207 ()
 PIN_PREFIX = ".pin-"       # an empty file ".pin-<name>" beside an entry keeps <name> past any idle window ()
 GRAVEYARD_DAYS = 7.0       # a tombstoned entry stays recoverable this long
@@ -137,8 +168,26 @@ RETAIN_DAYS = 30.0         # a held entry and an archive stay this long (the own
 STALE_RUN_DAYS = 60.0      # a run whose RECEIPT still says IN-PROGRESS (its sweep died) is left alone this much longer
 MIN_APPLY_S = 120.0         # a slow scan still leaves the apply phase this long: every run moves something
 DEFAULT_ARCHIVE_CAP_GIB = 2.0   # per agent and run: bounds the copy, which holds an entry's bytes twice until its graveyard run goes
+# A REBUILDABLE COPY is a directory that holds a file named REBUILD_MARKER: whatever made the copy says with it
+# that the copy can be made again from what is recorded beside it (an export of a commit, a variant of an
+# export). Nobody needs one once it sits idle, wherever it sits: in one working folder touched every day, 84 such
+# copies held 24.3 of its 31.8 GiB and 1.75 of its 1.95 million files, none touched for a day ().
+REBUILD_MARKER = ".scratch-rebuildable"
+DEFAULT_REBUILD_AGE_DAYS = 1.0  # a marked copy idle this long is moved aside (0 = never)
+REBUILD_GRAVE_DAYS = 2.0        # and deleted this long after that: it can be rebuilt, the hold covers a wrong marker
+# A SIZE BUDGET per agent and box. Age alone bounds nothing: 24 boxes held 350 GiB of scratch and 337 GiB of
+# it was younger than the idle window (). Over the budget, the largest entries idle
+# DEFAULT_PRESSURE_AGE_DAYS go first, until what stays fits.
+DEFAULT_BUDGET_GIB = 10.0       # 0 = no budget
+DEFAULT_PRESSURE_AGE_DAYS = 3.0
+# A corpus file that names this many scratch entries is a LISTING of scratch, not a citation of any of them:
+# one stored file listing named 613 of 690 "cited" entries on one box, so each was copied before it could go.
+LISTING_MIN_NAMES = 100
 LOOSE_LABEL = "temp/scratch"    # root for files left directly in temp/scratch/, outside any <SID>
-RUN_RE = re.compile(r"^(scratch-sweep|scratch-hold)-.+-(\d{8}T\d{6})$")
+RUN_RE = re.compile(r"^(scratch-sweep|scratch-hold|scratch-rebuild)-.+-(\d{8}T\d{6})$")
+RUN_KEEP_DAYS = {"sweep": GRAVEYARD_DAYS, "hold": RETAIN_DAYS, "rebuild": REBUILD_GRAVE_DAYS}   # a run's kind -> days kept
+RUN_VERDICTS = {"sweep": ("delete", "archive-then-delete"), "hold": ("hold-then-delete",),
+                "rebuild": ("delete-rebuildable",)}
 # scratch-archive-retire.py's tombs (housekeeping lane X, ). gc_graveyard leaves them alone unless it is given
 # retire_days: the deletion ships OFF (guard-1301) and is armed after a restore positive control on a real tomb.
 RETIRE_TOMB_RE = re.compile(r"^(scratch-retire)-.+-(\d{8}T\d{6})$")
@@ -152,7 +201,7 @@ COPY_CHUNK = 4 * 1024 * 1024
 TEXT_EXTS = {".md", ".jsonl", ".json", ".yaml", ".yml", ".txt", ".out", ".tsv", ".csv"}
 MAX_TEXT_BYTES = 512 * 1024 * 1024
 WORLD_SKIP_TOP = {".history", ".git", "body-staged-wm", "telemetry"}
-AGENT_SKIP_DIRS = {"sessions", "temp", "session", ".history", ".git", "node_modules"}
+AGENT_SKIP_DIRS = {SESSIONS_DIRNAME, "temp", SESSION_DIRNAME, ".history", ".git", "node_modules"}
 # Regenerable dependency trees (; the module docstring says why): the archive-first copy leaves
 # them out. The name is not enough: node_modules and .next need the package manifest beside them and a
 # virtualenv its pyvenv.cfg, so a source package called venv, or a tree nothing can rebuild, is archived
@@ -203,14 +252,24 @@ def _real_dir(p: Path) -> bool:
     return p.is_dir() and not _is_link(p)
 
 
-def _regen_tree(parent: str, name: str) -> bool:
-    """True when parent/name is a regenerable dependency tree: node_modules or .next with the package
-    manifest beside it, or a virtualenv (venv, .venv, virtualenv) holding its pyvenv.cfg. Callers ask only
-    about a real directory: walk_entry and copy_tree route a symlink or a junction before they get here."""
+def _regen_kind(parent: str, name: str) -> str | None:
+    """What makes parent/name regenerable, or None. "dependency": node_modules or .next with the package
+    manifest beside it, or a virtualenv (venv, .venv, virtualenv) holding its pyvenv.cfg. "copy": a
+    directory that holds REBUILD_MARKER. Callers ask only about a real directory: walk_entry and copy_tree
+    route a symlink or a junction before they get here."""
     manifest = REGEN_MANIFEST.get(name)
-    if manifest is not None:
-        return os.path.isfile(os.path.join(parent, manifest))
-    return name in REGEN_VENV_NAMES and os.path.isfile(os.path.join(parent, name, "pyvenv.cfg"))
+    if manifest is not None and os.path.isfile(os.path.join(parent, manifest)):
+        return "dependency"
+    if name in REGEN_VENV_NAMES and os.path.isfile(os.path.join(parent, name, "pyvenv.cfg")):
+        return "dependency"
+    if os.path.isfile(os.path.join(parent, name, REBUILD_MARKER)):
+        return "copy"
+    return None
+
+
+def _regen_tree(parent: str, name: str) -> bool:
+    """True when parent/name is regenerable (_regen_kind): the archive-first copy leaves it out."""
+    return _regen_kind(parent, name) is not None
 
 
 def discover(adir: Path, sessions_root: Path, state_dir: Path,
@@ -270,8 +329,14 @@ def _disk(s: os.stat_result) -> int:
 
 def walk_entry(path: str) -> dict:
     """Stats of one top-level scratch entry. Never follows a symlink or a junction. "regen" holds what each
-    regenerable dependency tree inside it contributes ({rel path: files, bytes, disk_bytes}); the entry's
-    own totals still count those files."""
+    regenerable tree inside it contributes ({rel path: files, bytes, disk_bytes, newest, marked}); the
+    entry's own totals still count those files. A tree's "marked" says it is a rebuildable copy (it holds
+    REBUILD_MARKER) and not a dependency tree; the entry's own "marked" that the entry itself holds one.
+    A marker file is a label, and so is a marked directory that sits inside the entry: their own times move
+    no clock, so writing a marker into a copy that already exists makes neither the copy nor its entry look
+    used. A tree's "newest" is the newest time INSIDE the tree; a tree with nothing inside takes its
+    directory's mtime, so a copy that was only just started is never taken for an idle one. An entry that is
+    itself marked starts from its own directory's mtime like any entry: the kit's backfill restores it."""
     path = _ext_path(path)
     st = os.lstat(path)
     w = {"files": 0, "dirs": 0, "other": 0, "bytes": 0, "disk_bytes": 0, "unreadable": 0,
@@ -279,7 +344,7 @@ def walk_entry(path: str) -> dict:
          # sweep's own move-back is a rename, which restarted the age clock for 7 more days ().
          "newest": (st.st_mtime if stat.S_ISDIR(st.st_mode) and not _junction(st)
                     else max(st.st_mtime, st.st_ctime)), "newest_mtime": st.st_mtime,
-         "git_roots": [], "core_scripts_py": 0, "regen": {}}
+         "git_roots": [], "core_scripts_py": 0, "regen": {}, "marked": False}
     if stat.S_ISLNK(st.st_mode) or _junction(st):
         w["other"] = 1
         return w
@@ -290,8 +355,10 @@ def walk_entry(path: str) -> dict:
             w["other"] = 1
         return w
     w["dirs"] = 1
+    w["marked"] = os.path.isfile(os.path.join(path, REBUILD_MARKER))
     seen: set = set()
-    stack = [(path, 0, None)]           # (dir, depth, the dependency tree it sits in, as a key of w["regen"])
+    own: dict = {}                      # {regenerable tree: its directory's own mtime}
+    stack = [(path, 0, None)]           # (dir, depth, the regenerable tree it sits in, as a key of w["regen"])
     while stack:
         d, depth, tree = stack.pop()
         try:
@@ -307,23 +374,31 @@ def walk_entry(path: str) -> dict:
                 except OSError:
                     w["unreadable"] += 1
                     continue
-                w["newest"] = max(w["newest"], s.st_mtime, s.st_ctime)
-                w["newest_mtime"] = max(w["newest_mtime"], s.st_mtime)
+                m = s.st_mode
+                r = w["regen"][tree] if tree is not None else None
+                real_dir = stat.S_ISDIR(m) and not _junction(s)     # a junction falls to "other", as a symlink does
+                why = _regen_kind(d, e.name) if real_dir and tree is None else None
+                # A marker is a label, and so is the directory it marks: their own times are not use.
+                if not ((e.name == REBUILD_MARKER and stat.S_ISREG(m)) or why == "copy"):
+                    w["newest"] = max(w["newest"], s.st_mtime, s.st_ctime)
+                    w["newest_mtime"] = max(w["newest_mtime"], s.st_mtime)
+                    if r is not None:
+                        r["newest"] = max(r["newest"], s.st_mtime, s.st_ctime)
                 if (e.name == ".git" and depth < KIND_DEPTH
                         and len(w["git_roots"]) < GIT_ROOT_CAP):
                     w["git_roots"].append(os.path.relpath(d, path))
-                m = s.st_mode
-                if stat.S_ISDIR(m) and not _junction(s):   # a junction falls to "other", as a symlink does
+                if real_dir:
                     w["dirs"] += 1
                     sub = tree
-                    if sub is None and _regen_tree(d, e.name):      # the root of a dependency tree
+                    if why:                                             # the root of a regenerable tree
                         sub = os.path.relpath(e.path, path)
-                        w["regen"][sub] = {"files": 0, "bytes": 0, "disk_bytes": 0}
+                        w["regen"][sub] = {"files": 0, "bytes": 0, "disk_bytes": 0, "newest": 0.0,
+                                           "marked": why == "copy"}
+                        own[sub] = s.st_mtime
                     stack.append((e.path, depth + 1, sub))
                 elif stat.S_ISREG(m):
                     w["files"] += 1
                     w["bytes"] += s.st_size
-                    r = w["regen"][tree] if tree is not None else None
                     if r is not None:
                         r["files"] += 1
                         r["bytes"] += s.st_size
@@ -341,6 +416,8 @@ def walk_entry(path: str) -> dict:
                     w["other"] += 1
         if py_here >= SNAPSHOT_PY_MIN and d.replace(os.sep, "/").endswith("/core/scripts"):
             w["core_scripts_py"] = max(w["core_scripts_py"], py_here)
+    for rel, r in w["regen"].items():           # a tree with nothing in it is as old as its own directory
+        r["newest"] = r["newest"] or own[rel]
     return w
 
 
@@ -417,9 +494,9 @@ def corpus_plan(world_dir: Path | None, agents_dir: Path | None) -> list[tuple[P
             # live state that can still point at a scratch dir: the cross-session dir's files, temp/'s
             # working docs and each session dir's own top-level files (working memory, binding) - never
             # the scratch trees
-            live_dirs = [adir / "session", adir / "temp"]
-            if (adir / "sessions").is_dir():
-                live_dirs += [sd for sd in sorted((adir / "sessions").iterdir()) if sd.is_dir()]
+            live_dirs = [adir / SESSION_DIRNAME, adir / "temp"]
+            if (adir / SESSIONS_DIRNAME).is_dir():
+                live_dirs += [sd for sd in sorted((adir / SESSIONS_DIRNAME).iterdir()) if sd.is_dir()]
             for ld in live_dirs:
                 if ld.is_dir():
                     for f in sorted(ld.iterdir()):
@@ -497,7 +574,8 @@ def _scan_one(path: Path, mode: str, wanted_b: frozenset, odd_b: tuple):
 def scan_citations(names: set, plan: list, control: str | None = None,
                    workers: int = SCAN_WORKERS) -> tuple[dict, dict]:
     """{name: {'hits': n, 'sources': [labels]}}, stats. A name counts as cited when it
-    appears as a whole token (path segments split) in a corpus file under the file's mode.
+    appears as a whole token (path segments split) in a corpus file under the file's mode. A loose
+    file that names LISTING_MIN_NAMES of the names or more is a listing of scratch and cites none.
     The files are read by 'workers' threads: on a Windows desktop 150,000 opens, not the
     tokenizing, took 5 of the 7 minutes of one pass."""
     wanted = {n for n in names if TOKEN_RE.fullmatch(n)}
@@ -509,7 +587,7 @@ def scan_citations(names: set, plan: list, control: str | None = None,
     odd_name = dict(zip(odd_b, odd))
     cited: dict = {}
     stats = {"files": 0, "bytes": 0, "unreadable": 0, "control": control, "control_ok": None,
-             "workers": workers}
+             "workers": workers, "listings": 0, "listing_files": []}
 
     def record(tok: str, label: str, n: int) -> None:
         d = cited.setdefault(tok, {"hits": 0, "sources": []})
@@ -522,13 +600,21 @@ def scan_citations(names: set, plan: list, control: str | None = None,
         return _scan_one(path, mode, wanted_b, odd_b)
 
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
-        for (_path, _mode, label), res in zip(plan, pool.map(job, plan)):
+        for (_path, mode, label), res in zip(plan, pool.map(job, plan)):
             if res is None:
                 stats["unreadable"] += 1
                 continue
             hits, size = res
             stats["files"] += 1
             stats["bytes"] += size
+            if mode == "loose" and len(hits) >= LISTING_MIN_NAMES:
+                # A listing of scratch (a find or an ls kept as evidence) names every entry it walked: a
+                # reference to none of them. The narrative stores (mode plain) are never read this way: one
+                # of them names many entries because many records each name their own.
+                stats["listings"] += 1
+                if len(stats["listing_files"]) < 5:
+                    stats["listing_files"].append(label)
+                continue
             for tok, n in hits.items():
                 record(odd_name.get(tok) or tok.decode("ascii"), label, n)
     if control:
@@ -626,7 +712,9 @@ def live_holders(roots: list[tuple]) -> tuple[dict, dict]:
     """{(root key, entry): [pids]} for processes whose cwd, open fd or argv path is inside a scratch
     root; the entry name is spelled by _norm. A root key is whatever the caller labels the root with
     (main passes (agent, label)). An entry of "" is a process whose cwd IS the root, which keeps an
-    emptied root from being removed under it. {'available': False} when no process could be read."""
+    emptied root from being removed under it. {'available': False} when no process could be read.
+    stats["deep"] is {(root key, held path under the root, spelled by _norm): {pids}}, for a caller that
+    must ask about a directory INSIDE an entry; main takes it out before the stats are printed."""
     prefixes: dict = {}
     for s, sc in roots:             # processes report resolved paths; argv may carry the unresolved spelling
         for p in (os.path.realpath(sc), os.path.abspath(sc)):
@@ -635,6 +723,7 @@ def live_holders(roots: list[tuple]) -> tuple[dict, dict]:
     stats = {"available": False, "scanned": 0, "unreadable": 0,
              "source": "psutil" if os.name == "nt" else "/proc"}
     holders: dict = {}
+    deep: dict = {}
     for pid, targets in (_psutil_targets(stats) if os.name == "nt" else _proc_targets(stats)):
         for t in targets:
             if t.endswith(" (deleted)"):
@@ -644,12 +733,15 @@ def live_holders(roots: list[tuple]) -> tuple[dict, dict]:
                 continue
             for prefix, session in prefixes.items():
                 if t.startswith(prefix):
-                    entry = t[len(prefix):].split(os.sep, 1)[0]
+                    rest = t[len(prefix):].rstrip(os.sep)
+                    entry = rest.split(os.sep, 1)[0]
                     if entry:
                         holders.setdefault((session, entry), set()).add(pid)
+                        deep.setdefault((session, rest), set()).add(pid)
                 elif t == prefix.rstrip(os.sep):
                     holders.setdefault((session, ""), set()).add(pid)
     stats["available"] = stats["scanned"] > 0
+    stats["deep"] = deep
     return {k: sorted(v) for k, v in holders.items()}, stats
 
 
@@ -708,10 +800,20 @@ def pin_target(name: str) -> str | None:
     return None
 
 
+def _git_work(git_roots: list, base: str, git_check) -> str | None:
+    """Why the first checkout at base/<git_roots> with unsaved git work has some, or None."""
+    for gr in git_roots if git_check is not None else ():
+        risk = git_check(os.path.normpath(os.path.join(base, gr)))
+        if risk:
+            return risk
+    return None
+
+
 def annotate(entries: list[dict], *, now: float, min_age_days: float, keep: set,
              archive_ok: bool, cited: dict, cited_ok: bool, holders: dict, live_ok: bool,
-             git_check=git_risk, archive_why: str | None = None) -> None:
+             git_check=git_risk, archive_why: str | None = None, rebuild_age_days: float = 0.0) -> None:
     cutoff = now - min_age_days * 86400
+    rebuild_cutoff = now - rebuild_age_days * 86400 if rebuild_age_days > 0 else None
     present = {(e["scratch"], _norm(e["name"])) for e in entries}
     pinned = {(e["scratch"], _norm(t)) for e in entries for t in [pin_target(e["name"])] if t}
     for e in entries:
@@ -729,7 +831,24 @@ def annotate(entries: list[dict], *, now: float, min_age_days: float, keep: set,
             e["verdict"], e["reason"] = "keep-pinned", "the pin marker of %s" % pin_target(e["name"])
         elif e["unreadable"]:
             e["verdict"], e["reason"] = "keep-unreadable", "%d unreadable path(s)" % e["unreadable"]
-        elif e["newest"] >= cutoff:
+        elif (rebuild_cutoff is not None and e.get("marked") and e["newest"] < rebuild_cutoff
+              and not e["held_by"] and not _git_work(e["git_roots"], e["path"], git_check)):
+            # The entry is itself a rebuildable copy: whatever made it can make it again, so no citation is
+            # looked up and nothing is archived. It goes to a rebuild run, kept REBUILD_GRAVE_DAYS.
+            e["verdict"], e["reason"] = "delete-rebuildable", "rebuildable copy (holds %s), idle %.1f d" % (
+                REBUILD_MARKER, e["age_days"])
+        elif e["newest"] >= cutoff and not e.get("pressure"):   # press() marks the entries the size budget takes early
+            # : a young entry a durable store names must carry its cited_by and git_risk,
+            # so the dry run can show what the first armed run will copy (the archive cap then decides).
+            c = cited.get(e["name"])
+            if c:
+                e["cited_by"] = c["sources"]
+            if e["git_roots"] and git_check is not None:
+                for gr in e["git_roots"]:
+                    risk = git_check(os.path.normpath(os.path.join(e["path"], gr)))
+                    if risk:
+                        e["git_risk"] = risk
+                        break
             e["verdict"], e["reason"] = "keep-young", "touched %.1f d ago" % e["age_days"]
         elif e["held_by"]:
             e["verdict"], e["reason"] = "keep-live", "held by pid %s" % e["held_by"]
@@ -759,6 +878,8 @@ def annotate(entries: list[dict], *, now: float, min_age_days: float, keep: set,
                 e["reason"] = "; ".join(why)
             else:
                 e["verdict"], e["reason"] = "delete", "uncited, idle %.1f d" % e["age_days"]
+            if e.get("pressure"):
+                e["reason"] = "%s; %s" % (e["pressure"], e["reason"])
 
 
 def copy_bytes(e: dict) -> int:
@@ -796,6 +917,101 @@ def totals(entries: list[dict]) -> dict:
         r["bytes"] += e["bytes"]
         r["disk_bytes"] += e["disk_bytes"]
     return t
+
+
+# -- rebuildable copies and the size budget -----------------------------------
+
+MOVED = tuple(v for vs in RUN_VERDICTS.values() for v in vs)      # the verdicts that leave the scratch root
+KEPT = ("keep-young", "keep-live", "keep-cited-no-archive")        # an entry that stays: its idle rebuildable copies still go
+
+
+def _held_inside(deep: dict, session: str, rel: str) -> list[int]:
+    """Pids holding a path at or below rel, a path under the scratch root `session` (live_holders' deep)."""
+    rel = _norm(rel)
+    pre = rel + os.sep
+    return sorted({p for (s, t), pids in deep.items() if s == session and (t == rel or t.startswith(pre))
+                   for p in pids})
+
+
+def idle_copies(e: dict, *, now: float, rebuild_age_days: float, deep: dict) -> list[str]:
+    """The rebuildable copies inside entry e that may go now, as paths under the entry: each holds
+    REBUILD_MARKER, nothing inside it was touched for rebuild_age_days, and no process is inside it."""
+    if rebuild_age_days <= 0:
+        return []
+    cutoff = now - rebuild_age_days * 86400
+    return [rel for rel in sorted(e.get("regen") or {})
+            if e["regen"][rel].get("marked") and e["regen"][rel]["newest"] < cutoff
+            and not _held_inside(deep, e["session"], os.path.join(e["name"], rel))]
+
+
+def press(entries: list[dict], *, now: float, budget: int, pressure_age_days: float,
+          rebuild_age_days: float, deep: dict) -> dict:
+    """One agent's size budget, applied after annotate. Over the budget, the largest keep-young entries
+    idle pressure_age_days are marked (e["pressure"] holds the reason) until what stays fits; the caller then
+    has annotate judge each marked entry as it judges an old one. What already leaves in this run (an old
+    entry, an idle rebuildable copy) is counted out first. An entry a process holds is never marked: it
+    could not move, and every later run would spend itself on it again. Returns {budget_bytes, disk_bytes,
+    after_bytes, pressed}; after_bytes is what stays on disk if every planned move happens."""
+
+    def stays(e: dict) -> int:
+        if e["verdict"] in MOVED:
+            return 0
+        if e["verdict"] not in KEPT:
+            return e["disk_bytes"]
+        return e["disk_bytes"] - sum(e["regen"][rel]["disk_bytes"] for rel in idle_copies(
+            e, now=now, rebuild_age_days=rebuild_age_days, deep=deep))
+
+    left = sum(stays(e) for e in entries)
+    info = {"budget_bytes": budget, "disk_bytes": sum(e["disk_bytes"] for e in entries), "after_bytes": left,
+            "pressed": 0}
+    if budget <= 0 or left <= budget:
+        return info
+    floor = now - pressure_age_days * 86400
+    why = "scratch over its budget (%.1f GiB of %g)" % (info["disk_bytes"] / GIB, budget / GIB)
+    for e in sorted((e for e in entries if e["verdict"] == "keep-young" and e["newest"] < floor
+                     and not e["held_by"]), key=lambda x: -stays(x)):
+        if left <= budget:
+            break
+        left -= stays(e)
+        e["pressure"] = why
+        info["pressed"] += 1
+    info["after_bytes"] = left
+    return info
+
+
+def carve_copies(entries: list[dict], *, now: float, rebuild_age_days: float, deep: dict,
+                 git_check=git_risk) -> list[dict]:
+    """One row for each rebuildable copy that goes now out of an entry that stays (KEPT, so never out of a
+    pinned one). A row is an entry of its own, named <entry>/<path inside it>, with the verdict
+    delete-rebuildable; its files and bytes leave the row of the entry it sat in, so nothing is counted
+    twice. A copy with unsaved git work, or with a part that cannot be read, stays where it is. Moving a
+    copy out changes the directory it sat in, which the entry's own idle clock reads as a touch: an entry
+    that would have aged out waits one window longer, once."""
+    rows: list[dict] = []
+    for e in entries:
+        if e["verdict"] not in KEPT:
+            continue
+        for rel in idle_copies(e, now=now, rebuild_age_days=rebuild_age_days, deep=deep):
+            p = os.path.join(e["path"], rel)
+            try:
+                w = walk_entry(p)               # read again, close to the move: apply_entry compares with this
+            except OSError:
+                continue
+            if w["unreadable"] or _git_work(w["git_roots"], p, git_check):
+                continue
+            r = e["regen"].pop(rel)
+            for k in ("files", "bytes", "disk_bytes"):
+                e[k] -= r[k]
+            age = round((now - (r["newest"] or w["newest_mtime"])) / 86400, 1)
+            w.update({"session": e["session"], "scratch": e["scratch"], "path": p, "kind": "rebuildable-copy",
+                      "name": "%s/%s" % (e["name"], rel.replace(os.sep, "/")), "age_days": age,
+                      "cited_by": [], "held_by": [], "git_risk": None, "verdict": "delete-rebuildable",
+                      "reason": "rebuildable copy (holds %s) inside %s, idle %.1f d" % (
+                          REBUILD_MARKER, e["name"], age)})
+            if "agent" in e:
+                w["agent"] = e["agent"]
+            rows.append(w)
+    return rows
 
 
 # -- archive / delete ---------------------------------------------------------
@@ -1119,8 +1335,16 @@ def write_receipt(run_dir: Path, header: dict, results: list[dict], status: str)
     arch = [r for r in done if r["verdict"] == "archive-then-delete"]
     other = [r for r in results if r["outcome"] != "deleted"]
     hold = header.get("kind") == "hold"
+    rebuild = header.get("kind") == "rebuild"
     days = header.get("keep_days", GRAVEYARD_DAYS)
-    if hold:
+    if rebuild:
+        what = ("rebuildable copies inside agents/%s's scratch roots, each a directory that holds a file named "
+                "%s, with nothing inside it touched for %s days and no process inside it, were MOVED into "
+                "tombstones/<root>/<entry>/<path inside the entry> here. Whatever made a copy can make it again "
+                "from what is recorded beside it, so none was archived. This whole directory is deleted %g days "
+                "after the time in its name." % (
+                    header["agent"], REBUILD_MARKER, header.get("rebuild_age_days", DEFAULT_REBUILD_AGE_DAYS), days))
+    elif hold:
         what = ("top-level entries of agents/%s's scratch roots (temp/scratch/<SID>, and the retired "
                 "sessions/<SID>/scratch and session/scratch) untouched for %s days that a durable store names, "
                 "or that hold unsaved git work, and that no archive could be made for, were MOVED, whole, into "
@@ -1132,11 +1356,11 @@ def write_receipt(run_dir: Path, header: dict, results: list[dict], status: str)
                 "tombstones/<root>/<name> here. This whole directory is deleted %g days after the time in "
                 "its name. Entries named in a durable store, or holding unsaved git work, were also copied to "
                 "%s and verified there first, except their regenerable dependency trees (node_modules, .next, "
-                "virtualenvs): those are moved here and not copied." % (
+                "virtualenvs) and rebuildable copies: those are moved here and not copied." % (
                     header["agent"], header["min_age_days"], days,
                     header.get("archive_dir") or "an archive (none this run)"))
     _write_text(run_dir / "RECEIPT.md", [
-        "# RECEIPT: session scratch %s" % ("hold" if hold else "sweep"),
+        "# RECEIPT: session scratch %s" % ("rebuildable copies" if rebuild else "hold" if hold else "sweep"),
         "",
         "status: %s" % status,
         "when: %s (UTC) by agent %s, goal %s" % (header["started"], header["agent"], GOAL_ID),
@@ -1177,7 +1401,7 @@ def write_archive_receipt(adir: Path, header: dict, results: list[dict], status:
         "what: scratch entries untouched for %s days that a durable store names, or that hold "
         "uncommitted or unpushed git work, copied here before the sweep moved them to %s (box-local, "
         "deleted after %s days). Every file was read back and compared (sha256, count, bytes). "
-        "Regenerable dependency trees (node_modules, .next, virtualenvs) are not copied."
+        "Regenerable dependency trees (node_modules, .next, virtualenvs) and rebuildable copies are not copied."
         % (header["min_age_days"], header["run_dir"], GRAVEYARD_DAYS),
         "",
         "archived: %d entries, %d files, %.2f GiB" % (
@@ -1185,8 +1409,9 @@ def write_archive_receipt(adir: Path, header: dict, results: list[dict], status:
         "files: <root>/<name> per entry; SHA256SUMS (verify: cd <this dir> && sha256sum -c SHA256SUMS)",
         *(["junctions, recorded and not copied (a junction's target is not part of its entry):"]
           + junctions if junctions else []),
-        *(["regenerable dependency trees, not copied (rebuild them from the manifest beside them; the "
-           "graveyard run holds the originals until it is deleted):"] + set_aside if set_aside else []),
+        *(["regenerable dependency trees and rebuildable copies, not copied (rebuild a dependency tree from the "
+           "manifest beside it and a copy with whatever made it; the graveyard run holds the originals until it "
+           "is deleted):"] + set_aside if set_aside else []),
         "",
         "KEEP: the sweep deletes this folder %g days after the time in its name. It is box-local: it never "
         "syncs, so no other machine holds a copy. To keep something longer, copy it out into a NEW "
@@ -1245,16 +1470,16 @@ def _log_row(r: dict, kind: str, now_fn) -> dict:
 def run_apply(entries: list[dict], *, agent: str, min_age_days: float, graveyard: Path,
               archive_base: Path | None, temp_dir: Path | None, limit: int | None,
               now_fn=time.time, kind: str = "sweep", deadline: float | None = None,
-              clock=time.monotonic, stats: dict | None = None) -> tuple[Path, list[dict], Path | None]:
+              clock=time.monotonic, stats: dict | None = None,
+              rebuild_age_days: float = DEFAULT_REBUILD_AGE_DAYS) -> tuple[Path, list[dict], Path | None]:
     """Apply every verdict of one kind, oldest first: "sweep" = delete and archive-then-delete (its
-    run dir is kept GRAVEYARD_DAYS), "hold" = hold-then-delete (its own run dir, kept RETAIN_DAYS).
+    run dir is kept GRAVEYARD_DAYS), "hold" = hold-then-delete (its own run dir, kept RETAIN_DAYS),
+    "rebuild" = delete-rebuildable (its own run dir, kept REBUILD_GRAVE_DAYS).
     Returns the graveyard run dir, the per-entry results and the archive folder (None if unused). Past
     deadline (a clock() reading) no new entry is started: how many were left goes to stats["deferred"]
     and the receipt says PARTIAL."""
-    hold = kind == "hold"
-    keep_days = RETAIN_DAYS if hold else GRAVEYARD_DAYS
-    want = ("hold-then-delete",) if hold else ("delete", "archive-then-delete")
-    todo = sorted((e for e in entries if e["verdict"] in want), key=lambda e: e["newest"])
+    keep_days = RUN_KEEP_DAYS[kind]
+    todo = sorted((e for e in entries if e["verdict"] in RUN_VERDICTS[kind]), key=lambda e: e["newest"])
     if limit is not None:
         todo = todo[:limit]
     stamp = time.strftime("%Y%m%dT%H%M%S", time.gmtime(now_fn()))
@@ -1262,7 +1487,7 @@ def run_apply(entries: list[dict], *, agent: str, min_age_days: float, graveyard
     os.makedirs(run_dir)
     header = {"agent": agent, "kind": kind, "keep_days": keep_days, "retain_days": RETAIN_DAYS,
               "started": utc_stamp(now_fn()), "min_age_days": min_age_days,
-              "run_dir": str(run_dir), "archive_dir": None}
+              "rebuild_age_days": rebuild_age_days, "run_dir": str(run_dir), "archive_dir": None}
     write_receipt(run_dir, header, [], "IN-PROGRESS")
     with open(run_dir / "manifest.jsonl", "w", encoding="utf-8") as mf:
         for e in todo:
@@ -1378,11 +1603,13 @@ def gc_graveyard(base: Path, now: float, days: float, apply: bool,
                  deadline: float | None = None, clock=time.monotonic,
                  retire_days: float | None = None) -> dict:
     """Delete graveyard runs past their keep time: scratch-sweep-* after days, scratch-hold-* after
-    RETAIN_DAYS. Dry run unless apply. Anything not named like a run is left alone.
+    RETAIN_DAYS, scratch-rebuild-* after REBUILD_GRAVE_DAYS. Dry run unless apply. Anything not named
+    like a run is left alone.
 
     scratch-retire-* tombs (scratch-archive-retire.py, lane X) are deleted after retire_days, and ONLY when it
     is set: None leaves every tomb, however old, and `retire_tombs` reports how many wait (guard-1301)."""
-    out = _expire(base, RUN_RE, lambda m: RETAIN_DAYS if m.group(1) == "scratch-hold" else days,
+    out = _expire(base, RUN_RE, lambda m: {"scratch-hold": RETAIN_DAYS,
+                                           "scratch-rebuild": REBUILD_GRAVE_DAYS}.get(m.group(1), days),
                   now, apply, deadline, clock)
     if retire_days is None:
         waiting = 0
@@ -1433,7 +1660,7 @@ def remove_empty_roots(roots: list[tuple[str, str]], holders: dict, cutoff: floa
 
 # -- rendering / CLI ----------------------------------------------------------
 
-VERDICT_ORDER = ("delete", "archive-then-delete", "hold-then-delete", "keep-cited-no-archive", "keep-live",
+VERDICT_ORDER = ("delete", "delete-rebuildable", "archive-then-delete", "hold-then-delete", "keep-cited-no-archive", "keep-live",
                  "keep-young", "keep-pinned", "keep-unreadable", "keep-symlink")
 
 
@@ -1442,9 +1669,11 @@ def render(entries: list[dict], meta: dict, top: int, verdicts: list[str]) -> st
     arch, gy, cs, lv = meta["archive"], meta["graveyard"], meta["corpus"], meta["live"]
     multi = meta["agent"] == "*"
     corpus = ("citation corpus: not read (no entry is old enough to need it)" if cs.get("skipped") else
-              "citation corpus: %d files, %.2f GB read, %d unreadable, control %s (%s)" % (
+              "citation corpus: %d files, %.2f GB read, %d unreadable, control %s (%s)%s" % (
                   cs["files"], cs["bytes"] / 1e9, cs["unreadable"], cs["control"],
-                  {True: "found", False: "NOT FOUND", None: "none"}[cs["control_ok"]]))
+                  {True: "found", False: "NOT FOUND", None: "none"}[cs["control_ok"]],
+                  "; %d listing(s) of scratch not counted as citations (%s)" % (
+                      cs["listings"], ", ".join(cs.get("listing_files") or [])) if cs.get("listings") else ""))
     live = ("live scan: not run (no entry is old enough to need it)" if lv.get("skipped") else
             "live scan (%s): %s, %d processes read, %d unreadable" % (
                 lv.get("source"), "available" if lv["available"] else "UNAVAILABLE",
@@ -1474,8 +1703,30 @@ def render(entries: list[dict], meta: dict, top: int, verdicts: list[str]) -> st
         k[1] += e["disk_bytes"]
     out.append("kinds: " + ", ".join("%s %d (%.0f MiB)" % (k, v[0], v[1] / MIB) for k, v in sorted(kinds.items())))
     a = sum(copy_bytes(e) for e in entries if e["verdict"] == "archive-then-delete")   # a tree is moved, not copied
-    d = sum(t.get(v, {}).get("disk_bytes", 0) for v in ("delete", "archive-then-delete", "hold-then-delete")) - a
+    d = sum(t.get(v, {}).get("disk_bytes", 0) for v in MOVED) - a
     out.append("to move aside now: %.2f GiB outright + %.2f GiB archived first" % (d / GIB, a / GIB))
+    for name, b in sorted((meta.get("budget") or {}).items()):
+        if b["budget_bytes"] and b["disk_bytes"] > b["budget_bytes"]:
+            out.append("budget %s: %.2f GiB against %g; %.2f GiB stays after this run%s" % (
+                name, b["disk_bytes"] / GIB, b["budget_bytes"] / GIB, b["after_bytes"] / GIB,
+                "" if b["after_bytes"] <= b["budget_bytes"] else
+                " — STILL OVER: the rest was touched inside %g d, is held or pinned, or waits for an archive" % (
+                    meta.get("pressure_age_days", DEFAULT_PRESSURE_AGE_DAYS))))
+    # : what the first armed run will copy from the young rows — the arming review reads
+    # this from the report, not from a throwaway script.
+    named = [e for e in entries if e["verdict"] == "keep-young" and e.get("cited_by")]
+    if named:
+        due = sum(copy_bytes(e) for e in named)
+        out.append("young entries named by a durable store: %d (%.0f MiB, %.2f GiB) vs cap %.1f GiB/run%s" % (
+            len(named), due / MIB, due / GIB, meta["archive"]["cap_gib"],
+            "" if due <= meta["archive"]["cap_gib"] * GIB else
+            " — OVER CAP: the first armed run copies what fits, the rest wait for the next run"))
+        big = [e for e in named if e["files"] > 50000 or e["disk_bytes"] > GIB]
+        if big:
+            out.append("  young named row(s) over 50,000 files or 1 GiB (renaming avoids neither the copy nor the citations):")
+            for e in big:
+                out.append("    %-22s %6d files %9.1f MiB  %s" % (e["name"][:22], e["files"], e["disk_bytes"] / MIB,
+                                                                  ("git: " + e["git_risk"]) if e.get("git_risk") else "git: clean"))
     if multi:
         out.append("")
         for name in meta["agents"]:
@@ -1510,6 +1761,15 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--archive-cap-gib", type=float, default=DEFAULT_ARCHIVE_CAP_GIB,
                     help="most GiB one agent's run copies into the archive; a bigger entry is moved aside whole, one that "
                          "merely does not fit waits for the next run")
+    ap.add_argument("--rebuild-age-days", type=float, default=DEFAULT_REBUILD_AGE_DAYS,
+                    help="a directory holding a %s file with nothing inside touched for this many days is moved "
+                         "aside, wherever it sits inside an entry that stays, and deleted %g days later (0 = never)" % (
+                             REBUILD_MARKER, REBUILD_GRAVE_DAYS))
+    ap.add_argument("--budget-gib", type=float, default=DEFAULT_BUDGET_GIB,
+                    help="one agent's scratch on this box: over it, the largest entries idle --pressure-age-days "
+                         "go first until the rest fits (0 = no budget)")
+    ap.add_argument("--pressure-age-days", type=float, default=DEFAULT_PRESSURE_AGE_DAYS,
+                    help="the budget never takes an entry touched inside this many days")
     ap.add_argument("--apply", action="store_true", help="archive and move aside for real (default: list only)")
     ap.add_argument("--limit-entries", type=int, help="with --apply: at most N entries per run, oldest first")
     ap.add_argument("--time-budget-s", type=float, default=0.0,
@@ -1548,6 +1808,9 @@ def main(argv: list[str] | None = None, *, now: float | None = None, clock=time.
     graveyard = Path(PROJECT_ROOT) / "core" / "logs" / "scratch-graveyard"
     archive_root = Path(PROJECT_ROOT) / "core" / "logs" / "scratch-archive"
     cutoff = now - args.min_age_days * 86400
+    budget = int(max(0.0, args.budget_gib) * GIB)
+    floor = now - args.pressure_age_days * 86400            # the budget never takes an entry touched since this
+    rebuild_cutoff = now - args.rebuild_age_days * 86400 if args.rebuild_age_days > 0 else None
     ctxs: list[dict] = []
     for name in (_agent_names(agents_root()) if args.all_agents else [args.agent]):
         adir = agent_dir(name)
@@ -1560,21 +1823,36 @@ def main(argv: list[str] | None = None, *, now: float | None = None, clock=time.
         ctxs.append({"agent": name, "temp": adir / "temp", "roots": roots, "entries": entries})
     entries_all = [e for c in ctxs for e in c["entries"]]
     old = {e["name"] for e in entries_all if e["newest"] < cutoff}
-    world = Path(WORLD_DIR) if WORLD_DIR else None
-    control = None
-    if old:
+    young = {e["name"] for e in entries_all if e["newest"] >= cutoff}   # : a young row that a durable
+    world = Path(WORLD_DIR) if WORLD_DIR else None                       # store names must carry its cited_by, so
+    control = None                                                       # the dry run can show what the first armed
+    #                                                                      run will copy: both sets ride ONE scan.
+    # Two more things move an entry that is not old, and each needs its scan: an agent over its budget has
+    # its entries idle past the pressure window judged as old ones (both scans), and an idle rebuildable
+    # copy goes unless a process is inside it (the live scan alone).
+    for c in ctxs:
+        c["over"] = budget > 0 and sum(e["disk_bytes"] for e in c["entries"]) > budget
+    pressed = any(c["over"] and any(cutoff <= e["newest"] < floor for e in c["entries"]) for c in ctxs)
+    copies = rebuild_cutoff is not None and any(
+        (e["marked"] and e["newest"] < rebuild_cutoff)
+        or any(r["marked"] and r["newest"] < rebuild_cutoff for r in e["regen"].values()) for e in entries_all)
+    deep: dict = {}                             # {((agent, root), held path under the root): pids}
+    if old or pressed:
         control = world_control(world)
-        cited, cstats = scan_citations(old, corpus_plan(world, agents_root()), control)
+        cited, cstats = scan_citations(old | young, corpus_plan(world, agents_root()), control)
         cited_ok = cstats["files"] > 0 and cstats["control_ok"] is True
-        holders, lstats = live_holders([((c["agent"], label), sc) for c in ctxs for label, sc in c["roots"]])
-    else:                                       # nothing is old enough to judge: neither scan can change a verdict
-        cited, cited_ok = {}, True
+    else:                                       # nothing is old enough to judge: a citation cannot move a verdict,
+        cited, cited_ok = {}, True              # so no corpus read
         cstats = {"files": 0, "bytes": 0, "unreadable": 0, "control": None, "control_ok": None, "skipped": True}
+    if old or pressed or copies:
+        holders, lstats = live_holders([((c["agent"], label), sc) for c in ctxs for label, sc in c["roots"]])
+        deep = lstats.pop("deep", {})
+    else:                                       # and no process table read either
         holders = {}
         lstats = {"available": True, "scanned": 0, "unreadable": 0, "skipped": True,
                   "source": "psutil" if os.name == "nt" else "/proc"}
     held: list[str] = []                        # every ref of the primary checkout: a commit it holds is not lost
-    if not args.no_git_check and any(e["git_roots"] for e in entries_all if e["newest"] < cutoff):
+    if not args.no_git_check and any(e["git_roots"] for e in entries_all if e["newest"] < cutoff or pressed or copies):
         try:
             fr = subprocess.run(["git", "-C", str(PROJECT_ROOT), "for-each-ref", "--format=%(objectname)"],
                                 capture_output=True, text=True, timeout=60,
@@ -1586,23 +1864,43 @@ def main(argv: list[str] | None = None, *, now: float | None = None, clock=time.
     by_agent: dict = {}                         # {(root, entry): pids} of each agent
     for (key, entry), pids in holders.items():
         by_agent.setdefault(key[0], {})[(key[1], entry)] = pids
+    deep_by: dict = {}
+    for (key, rest), pids in deep.items():
+        deep_by.setdefault(key[0], {})[(key[1], rest)] = pids
+    git_check = None if args.no_git_check else (lambda d: git_risk(d, held=held))
     for c in ctxs:
-        old_c = {e["name"] for e in c["entries"] if e["newest"] < cutoff}
         probe = nearest_existing(archive_root / c["agent"])     # made on first use: judge the one it is made in
-        need = min(cap, sum(copy_bytes(e) for e in c["entries"] if e["name"] in old_c))
+        # What this run may archive is what annotate can judge old: idle past the window and, over the budget,
+        # also whatever is idle past the pressure window. The free space asked for covers that, never the cap.
+        reach = max(cutoff, floor) if c["over"] else cutoff
+        need = min(cap, sum(copy_bytes(e) for e in c["entries"] if e["newest"] < reach))
         c["why"] = dest_check(probe, [sc for _, sc in c["roots"]], need)
         c["holders"] = by_agent.get(c["agent"], {})
-        annotate(c["entries"], now=now, min_age_days=args.min_age_days, keep=set(args.keep),
-                 archive_ok=c["why"] is None, archive_why=c["why"], cited=cited, cited_ok=cited_ok,
-                 holders=c["holders"], live_ok=lstats["available"],
-                 git_check=None if args.no_git_check else (lambda d: git_risk(d, held=held)))
+        c["deep"] = deep_by.get(c["agent"], {})
+        judge = dict(now=now, min_age_days=args.min_age_days, keep=set(args.keep),
+                     archive_ok=c["why"] is None, archive_why=c["why"], cited=cited, cited_ok=cited_ok,
+                     holders=c["holders"], live_ok=lstats["available"], git_check=git_check,
+                     rebuild_age_days=args.rebuild_age_days)
+        annotate(c["entries"], **judge)
+        c["budget"] = press(c["entries"], now=now, budget=budget, pressure_age_days=args.pressure_age_days,
+                            rebuild_age_days=args.rebuild_age_days, deep=c["deep"])
+        if c["budget"]["pressed"]:
+            annotate([e for e in c["entries"] if e.get("pressure")], **judge)
         spend_cap(c["entries"], cap, args.archive_cap_gib)
+        c["entries"] += carve_copies(c["entries"], now=now, rebuild_age_days=args.rebuild_age_days,
+                                     deep=c["deep"], git_check=git_check)
+        # What this plan leaves on disk, exactly: press() could only estimate it, because the archive cap may
+        # make an entry it marked wait, and a copy with unsaved git work is not carved.
+        c["budget"]["after_bytes"] = sum(e["disk_bytes"] for e in c["entries"] if e["verdict"] not in MOVED)
+    entries_all = [e for c in ctxs for e in c["entries"]]      # with the rows carve_copies added
     gc = gc_graveyard(graveyard, now, GRAVEYARD_DAYS, apply=False, retire_days=retire_days)
     agc = gc_archives(archive_root, now, RETAIN_DAYS, apply=False)
     arch_why = next((c["why"] for c in ctxs if c["why"]), None)
     meta = {"mode": "APPLY" if args.apply else "DRY RUN (nothing changed)",
             "agent": "*" if args.all_agents else args.agent, "agents": [c["agent"] for c in ctxs],
-            "min_age_days": args.min_age_days, "at": utc_stamp(now),
+            "min_age_days": args.min_age_days, "rebuild_age_days": args.rebuild_age_days,
+            "pressure_age_days": args.pressure_age_days, "budget": {c["agent"]: c["budget"] for c in ctxs},
+            "at": utc_stamp(now),
             "sessions": sum(len(c["roots"]) for c in ctxs),
             "corpus": cstats, "live": lstats, "graveyard": gc, "archive_gc": agc,
             "archive": {"ok": arch_why is None, "why": arch_why, "cap_gib": args.archive_cap_gib,
@@ -1614,7 +1912,7 @@ def main(argv: list[str] | None = None, *, now: float | None = None, clock=time.
     doc = {"meta": meta, "totals": totals(entries_all), "apply": None,
            "agents": {c["agent"]: {"roots": len(c["roots"]), "entries": len(c["entries"]),
                                    "disk_bytes": sum(e["disk_bytes"] for e in c["entries"]),
-                                   "totals": totals(c["entries"])} for c in ctxs},
+                                   "budget": c["budget"], "totals": totals(c["entries"])} for c in ctxs},
            "entries": sorted(entries_all, key=lambda x: -x["disk_bytes"])[: args.top]}
     as_json = args.format == "json"             # json: ONE document on stdout, printed last
     if not as_json:
@@ -1638,7 +1936,7 @@ def main(argv: list[str] | None = None, *, now: float | None = None, clock=time.
     meta["graveyard"] = gc_graveyard(graveyard, now, GRAVEYARD_DAYS, apply=True, deadline=deadline, clock=clock,
                                      retire_days=retire_days)
     meta["archive_gc"] = gc_archives(archive_root, now, RETAIN_DAYS, apply=True, deadline=deadline, clock=clock)
-    movable = {"sweep": ("delete", "archive-then-delete"), "hold": ("hold-then-delete",)}
+    movable = RUN_VERDICTS
     run_dirs: list = []
     archive_dirs: list = []
     results_all: list[dict] = []
@@ -1647,17 +1945,17 @@ def main(argv: list[str] | None = None, *, now: float | None = None, clock=time.
     first_root = next((sc for c in ctxs for _, sc in c["roots"]), None)
     before = device_free(first_root) if first_root else None
     # Smallest backlog first: a big one cannot use up the time budget before a small one is started.
-    for c in sorted(ctxs, key=lambda x: sum(e["disk_bytes"] for e in x["entries"]
-                                            if e["verdict"] in movable["sweep"] + movable["hold"])):
+    for c in sorted(ctxs, key=lambda x: sum(e["disk_bytes"] for e in x["entries"] if e["verdict"] in MOVED)):
         mine = {"moved": 0, "archived": 0, "not_moved": 0, "deferred": 0}
-        for kind in ("sweep", "hold"):
+        for kind in ("rebuild", "sweep", "hold"):   # the copies first: they are the cheapest bytes to give back
             if not any(e["verdict"] in movable[kind] for e in c["entries"]):
                 continue
             st: dict = {}
             run_dir, results, archive_dir = run_apply(
                 c["entries"], agent=c["agent"], min_age_days=args.min_age_days, graveyard=graveyard,
                 archive_base=archive_root / c["agent"] if c["why"] is None else None, temp_dir=c["temp"],
-                limit=args.limit_entries, kind=kind, deadline=deadline, clock=clock, stats=st)
+                limit=args.limit_entries, kind=kind, deadline=deadline, clock=clock, stats=st,
+                rebuild_age_days=args.rebuild_age_days)
             run_dirs.append(run_dir)
             if archive_dir:
                 archive_dirs.append(archive_dir)

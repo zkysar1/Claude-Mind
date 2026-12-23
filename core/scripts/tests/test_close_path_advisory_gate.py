@@ -43,7 +43,7 @@ INJECTED = 'export PATH="core/scripts/.python-shim:$PATH"; export MIND_AGENT=alp
 # (tool, input, what detect returns): each silent row sits next to the twin that fires.
 CORPUS = [
     # a reader on a close file fires; running the same file does not
-    ("Bash", {"command": "sed -n 150,280p /opt/ayoai-mind/core/scripts/verify-preflight.py"}, "verify-preflight.py"),
+    ("Bash", {"command": "sed -n 150,280p /opt/acme-mind/core/scripts/verify-preflight.py"}, "verify-preflight.py"),
     ("Bash", {"command": "py -3 core/scripts/verify-preflight.py --goal g-1"}, None),
     ("Bash", {"command": "grep -n reason-kind core/scripts/iteration-close.sh"}, "iteration-close.sh"),
     ("Bash", {"command": "bash core/scripts/iteration-close.sh --phase verify --goal g-1 --status completed"}, None),
@@ -54,7 +54,7 @@ CORPUS = [
     # the env prefix the agent-inject hook prepends, and a cd, do not hide the reader
     ("Bash", {"command": INJECTED + 'grep -n -E "defer|NOT MET" core/scripts/gates/closure_evidence.py'},
      "gates/closure_evidence.py"),
-    ("Bash", {"command": "cd /opt/ayoai-mind && sed -n '1,80p' .claude/skills/aspirations-verify/SKILL.md"},
+    ("Bash", {"command": "cd /opt/acme-mind && sed -n '1,80p' .claude/skills/aspirations-verify/SKILL.md"},
      "aspirations-verify/SKILL.md"),
     # a later segment that reads fires; a pipe into a reader that names no close file does not
     ("Bash", {"command": "ls core/scripts | grep -i closure; grep -n not-due core/scripts/gates/residual_work.py"},
@@ -77,9 +77,9 @@ CORPUS = [
      "closure-evidence-write.sh"),
     ("Bash", {"command": "cat > note.txt <<'EOF'\nit's noted\nEOF\necho core/scripts/closure-evidence-write.sh"}, None),
     # Read and Grep tools by path, under both harnesses' spellings and either key
-    ("Read", {"path": "/opt/ayoai-mind/core/scripts/gates/residual_work.py"}, "gates/residual_work.py"),
-    ("Read", {"path": "/opt/ayoai-mind/core/scripts/aspirations.py"}, None),
-    ("read_file", {"file_path": "C:\\Users\\x\\ayoai-mind\\core\\scripts\\iteration-close.sh"}, "iteration-close.sh"),
+    ("Read", {"path": "/opt/acme-mind/core/scripts/gates/residual_work.py"}, "gates/residual_work.py"),
+    ("Read", {"path": "/opt/acme-mind/core/scripts/aspirations.py"}, None),
+    ("read_file", {"file_path": "C:\\Users\\x\\acme-mind\\core\\scripts\\iteration-close.sh"}, "iteration-close.sh"),
     ("Grep", {"pattern": "NOT MET", "path": "core/scripts/gates/closure_evidence.py"}, "gates/closure_evidence.py"),
     ("Grep", {"pattern": "gates/closure_evidence.py", "path": "core/scripts"}, None),
     # other tools never fire, even on a close file
@@ -148,7 +148,7 @@ def test_the_advisory_points_at_a_recipe_that_exists():
     hits = [i for i, line in enumerate(lines) if anchor in line]
     assert len(hits) == 1, hits
     window = "\n".join(lines[hits[0]:hits[0] + after + 1])
-    for promised in ("aspirations-release.sh", "not-due", "precondition_unmet"):
+    for promised in ("worker-release.sh", "not-due", "precondition_unmet"):
         assert promised in window, promised
 
 
@@ -297,8 +297,6 @@ def test_wrapper_advises_in_the_harness_environment(tmp_path):
     assert proc.returncode == 0, proc.stderr
     assert json.loads(proc.stdout)["hookSpecificOutput"]["additionalContext"] == P.ADVISORY
     assert stamp.exists()
-    sentinel = PROJECT_ROOT / "core" / "logs" / "hook-fires" / "close-path-advisory-gate"
-    assert sentinel.exists(), "hook-fire sentinel not written"
 
 
 def test_wrapper_is_silent_and_quick_on_an_ordinary_command(tmp_path):

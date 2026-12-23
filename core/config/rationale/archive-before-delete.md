@@ -34,6 +34,19 @@ Measured (g-115-4471): `seed-transplant`'s orphan sweep deleted destination file
 
 On 2026-12-12 the owner set the fleet's backup rules (guard-8026): two copies only, a daily backup keeping the newest 3 plus the first of each month forever, deleted things kept 30 days in one off-site copy, old file versions kept 3 days and copied nowhere. Read literally, two clauses of this rule contradicted that policy: steps 2 and 3 would demand an archive of old versions the owner said to copy nowhere, and step 3(b) forbids an archive that any retention clock touches, while the owner's 30-day keep for deleted things IS such a clock. The policy names how many copies exist and for how long, so it sets the METHOD, not only the goal; that is what separates it from the one-off 'go ahead and purge' of the anti-pattern list, which still sets only the goal. What survives the clause: step 1 (enumerate what the change will remove, e.g. the versions a shortened lifecycle rule makes due at once) and step 6 (a receipt for the change). The 2026-12-12 MinIO step from 7 to 6 days is the worked case: 22,580 versions enumerated with a checksum, no copy, a receipt beside the enumeration.
 
+## Why step 5 names world-delete.sh for world tree files (g-115-13260)
+
+`core/scripts/world-delete.sh` already implements steps 1-6 for world files:
+enumerate, archive to the cold target and GET it back, record one row per file
+in `world/deletions.jsonl`, two-lane delete, RECEIPT. The record is what makes
+a delete stick fleet-wide (guard-7748): sync honors the deletion log, so a
+recorded delete is not resurrected by a read-through pass. Before g-115-9601
+deleted the tombstone stubs (1400 rows in `world/deletions.jsonl`,
+2026-12-12) this rule's step 5 said only "prefer tombstone/move-aside over hard
+delete" and named no world tool. Tombstone/move-aside stays right for stores
+that have no record lane — moving is a delete of the original (anti-pattern
+list) and the record is the load-bearing half of the fleet-wide stick.
+
 ## Cross-references
 
 - `.claude/rules/archive-before-delete.md` — the imperatives this file explains

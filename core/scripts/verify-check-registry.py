@@ -43,8 +43,11 @@ import argparse
 import hashlib
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
+
+from _runtime_bash import BASH  # guard-580: never a bare "bash" argv[0]
 
 SKILL = Path(".claude/skills/verify-learning/SKILL.md")
 REGISTRY = Path("core/config/verify-learning-checks.jsonl")
@@ -472,6 +475,87 @@ def cmd_show(args) -> int:
     return 0
 
 
+_VERDICT_RE = re.compile(r"^\s*(PASS|FAIL)\b")
+
+
+def _named_command(block: dict, bodies: dict) -> str:
+    """The shell text of a `Bash (name):` record: its first line after the
+    `):`, plus any indent-0 body lines that carry its `parent_seq`."""
+    head = block["raw"].split("):", 1)[1]
+    return (head + "".join(b["raw"] for b in bodies.get(block["seq"], []))).strip()
+
+
+def _verdict(output: str) -> str:
+    """FAIL if any output line starts with FAIL, else PASS if any starts with
+    PASS, else OTHER. FAIL wins because a check that prints both has failed a
+    part of what it checks."""
+    found = {m.group(1) for m in map(_VERDICT_RE.match, output.splitlines()) if m}
+    return "FAIL" if "FAIL" in found else "PASS" if "PASS" in found else "OTHER"
+
+
+def cmd_run(args) -> int:
+    """Run the `Bash (name):` checks of a slice and report each one's verdict.
+
+    WHY: these rows are written to answer for themselves (each prints a line
+    starting PASS or FAIL), yet /verify-learning had the model paste and run
+    every one by hand, one tool call per row and up to 406 rows, only to read
+    the first word of the output. `run` does that part. The model still judges
+    every `Check:` line and every row reported FAIL, OTHER or TIMEOUT, which is
+    where a reading is needed.
+
+    Rows run one at a time, from the repo root, with the caller's environment,
+    exactly as the model's own Bash call would run them. A check may start a
+    helper daemon or write a scratch file, as it does when run by hand; `run`
+    leaves those alone.
+    """
+    root = Path(__file__).resolve().parents[2]
+    blocks = load_registry(root / REGISTRY)
+    bodies = {}
+    for b in blocks:
+        if b["kind"] == "body" and b["parent_seq"] is not None:
+            bodies.setdefault(b["parent_seq"], []).append(b)
+    sel = [b for b in blocks if b["kind"] == "bash_named"
+           and (args.section is None or b["section"] == args.section)
+           and (args.step is None or (b["step"] or "").startswith(args.step))
+           and (args.id is None or b["id"] == args.id)]
+    if not sel:
+        print(f"no Bash (name): rows match section={args.section!r} "
+              f"step={args.step!r} id={args.id!r}", file=sys.stderr)
+        return 2
+    results, counts, per_section = [], {}, {}
+    for b in sel:
+        try:
+            p = subprocess.run([BASH, "-c", _named_command(b, bodies)], cwd=root,
+                               stdin=subprocess.DEVNULL, capture_output=True,
+                               text=True, timeout=args.timeout)
+            out = (p.stdout or "") + (p.stderr or "")
+            v = _verdict(out)
+        except subprocess.TimeoutExpired:
+            out, v = "", "TIMEOUT"
+        counts[v] = counts.get(v, 0) + 1
+        sec = per_section.setdefault(str(b["section"]), {})
+        sec[v] = sec.get(v, 0) + 1
+        row = {"seq": b["seq"], "section": b["section"], "id": b["id"], "verdict": v}
+        if v != "PASS":
+            row["tail"] = out.strip().splitlines()[-args.tail:] if args.tail else []
+        results.append(row)
+    if args.output == "json":
+        print(json.dumps({"ran": len(sel), "counts": counts, "sections": per_section,
+                          "not_passed": [r for r in results if r["verdict"] != "PASS"]},
+                         indent=1))
+    else:
+        print(f"ran {len(sel)} Bash (name): rows: " +
+              ", ".join(f"{k} {counts[k]}" for k in sorted(counts)))
+        for sec, c in per_section.items():
+            print(f"  {sec:<10} " + ", ".join(f"{k} {c[k]}" for k in sorted(c)))
+        for r in results:
+            if r["verdict"] != "PASS":
+                print(f"{r['verdict']:<8} {r['section']} {r['id']} (block {r['seq']})")
+                for t in r.get("tail", []):
+                    print(f"         | {t}")
+    return 1 if counts.get("FAIL") or counts.get("TIMEOUT") else 0
+
+
 def cmd_add(args) -> int:
     """Insert a check into a section — the documented add path.
 
@@ -589,6 +673,16 @@ def main(argv=None) -> int:
                     help="cap the emitted window (default 40000, under the "
                          "63,515 B skill-injection ceiling)")
     sh.set_defaults(fn=cmd_show)
+
+    r = sub.add_parser("run", help="run a slice's Bash (name): checks; report verdicts")
+    r.add_argument("--section", help="section code, e.g. 4T")
+    r.add_argument("--step", help="step-title prefix, e.g. 'Step 4'")
+    r.add_argument("--id", help="one check by its name")
+    r.add_argument("--timeout", type=int, default=60, help="seconds per row (default 60)")
+    r.add_argument("--tail", type=int, default=3,
+                   help="output lines kept for each row that did not pass (default 3)")
+    r.add_argument("--output", choices=["text", "json"], default="text")
+    r.set_defaults(fn=cmd_run)
 
     args = ap.parse_args(argv)
     return args.fn(args)

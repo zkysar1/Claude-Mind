@@ -18,8 +18,10 @@ must all register NOTHING.
 """
 from __future__ import annotations
 
+import ast
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -123,6 +125,63 @@ def test_tracker_missing_store_lists_empty():
 
 # ── Hook tests (subprocess, temp mind repo + temp product git repo) ─────────
 
+STAND_IN_SCRIPTS = ("deploy-detect-hook.sh", "pending-deploys.py", "_paths.sh",
+                    "_repo_slug.sh", "_executing_goal.py", "_team_state.py",
+                    "_runtime_bash.py", "_yaml_load.py")
+
+# Scripts a copy names that the stand-in project leaves out ON PURPOSE. Copying the whole
+# folder would let these tests resolve the real agent folders and the real store.
+LEFT_OUT_ON_PURPOSE = {
+    "_paths.py": "path resolution: would resolve the real agent folders (guard-708)",
+    "storage_backend.py": "storage layer: would reach the real store (guard-2534)",
+    "owncloud_backend.py": "storage layer: would reach the real store (guard-2534)",
+    "_fileops.py": "store write path over the storage layer (guard-2534)",
+}
+
+_SHELL_CALL = re.compile(
+    r"""(?:^|[;&|({]|\bthen\b|\bdo\b|\belse\b)\s*(?:\.|source|bash|python3?)\s+"""
+    r"""["']?[^\s"']*?([\w-][\w.-]*\.(?:sh|py))\b""")
+_PY_IMPORT = re.compile(r"^\s*(?:from\s+(\w+)\s+import\b|import\s+(\w+))")
+
+
+def _script_references(name: str) -> set:
+    """Scripts of core/scripts that `name` sources, runs or imports."""
+    text = (CORE_SCRIPTS / name).read_text(encoding="utf-8")
+    found = set()
+    if name.endswith(".py"):
+        for node in ast.walk(ast.parse(text)):
+            if isinstance(node, ast.Import):
+                found.update(a.name + ".py" for a in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                found.add(node.module + ".py")
+    else:
+        for line in text.splitlines():
+            if line.lstrip().startswith("#"):
+                continue
+            found.update(_SHELL_CALL.findall(line))
+            imported = _PY_IMPORT.match(line)  # python inside a heredoc
+            if imported:
+                found.add((imported.group(1) or imported.group(2)) + ".py")
+    return {r for r in found if r != name and (CORE_SCRIPTS / r).is_file()}
+
+
+def test_the_stand_in_project_holds_every_script_its_copies_name():
+    """A script missing from the copy list shows as a missing EFFECT, because the hook's
+    dependencies fail open (rb-11268). Name the missing file here instead (g-378-19155)."""
+    missing = {
+        ref: name
+        for name in STAND_IN_SCRIPTS
+        for ref in _script_references(name)
+        if ref not in STAND_IN_SCRIPTS and ref not in LEFT_OUT_ON_PURPOSE
+    }
+    if HOOK.name not in STAND_IN_SCRIPTS:  # no copy names it: the tests run it directly
+        missing[HOOK.name] = "_run_hook"
+    assert not missing, (
+        "not copied into the stand-in project (add to STAND_IN_SCRIPTS, or to "
+        "LEFT_OUT_ON_PURPOSE with a reason): "
+        + ", ".join(f"{ref} (named by {name})" for ref, name in sorted(missing.items())))
+
+
 def _setup_mind_repo(tmp: Path, agent="zeta") -> Path:
     repo = tmp / "repo"
     (repo / "agents" / agent / "session").mkdir(parents=True)
@@ -138,9 +197,10 @@ def _setup_mind_repo(tmp: Path, agent="zeta") -> Path:
     # _executing_goal.py + _team_state.py () are the same kind: the goal id
     # resolver imports them inside a try/except, so omitting them reads as an EMPTY
     # goal_id, which is also the correct answer for a session with no claim row.
+    # _runtime_bash.py: run_gh() starts a GH_BIN that is a shell script through it on Windows,
+    # and without it every gh call there is "gh-error": nothing registers.
     # _yaml_load.py is _team_state.py's own import (), so its absence reads the same.
-    for fname in ("deploy-detect-hook.sh", "pending-deploys.py", "_paths.sh",
-                  "_repo_slug.sh", "_executing_goal.py", "_team_state.py", "_yaml_load.py"):
+    for fname in STAND_IN_SCRIPTS:
         dst = core_scripts / fname
         dst.write_bytes((CORE_SCRIPTS / fname).read_bytes())
         dst.chmod(0o755)
@@ -1189,7 +1249,8 @@ def test_hook_registers_on_gh_pr_merge_of_a_merged_pr():
         assert len(rows) == 1, f"merge not registered; gh calls={_gh_calls(d)} rows={rows}"
         e = rows[0]
         assert (e["repo"], e["sha"], e["goal_id"]) == ("owner/prod", _MERGE_SHA, "g-115-6625-t"), e
-        assert (e["via"], e["pr"], e["dir"]) == ("pr-merge", 218, _to_bash_path(prod)), e
+        # git-bash hands a Windows python the folder in its drive spelling
+        assert (e["via"], e["pr"], _to_bash_path(e["dir"])) == ("pr-merge", 218, _to_bash_path(prod)), e
 
 
 def test_hook_registers_nothing_for_an_open_pr_but_does_consult_gh():
@@ -1321,9 +1382,10 @@ def test_hook_hot_path_spawns_no_python_for_unrelated_commands():
         prod = _setup_product_repo(Path(td))
         shim = Path(td) / "logshim"
         shim.mkdir()
-        py = shim / "python3"
-        py.write_text('#!/usr/bin/env bash\necho "$1" >> "$PYLOG"\n' f'exec "{sys.executable}" "$@"\n')
-        py.chmod(0o755)
+        # On Windows _paths.sh puts the project's own .python-shim before everything on PATH
+        for py in (shim / "python3", repo / "core" / "scripts" / ".python-shim" / "python3"):
+            py.write_text('#!/usr/bin/env bash\necho "$1" >> "$PYLOG"\n' f'exec "{sys.executable}" "$@"\n')
+            py.chmod(0o755)
         log = Path(td) / "py.log"
         env = {"PYLOG": str(log), "PATH": str(shim) + os.pathsep + os.environ["PATH"],
                **_gh_env(_fake_gh(Path(td), {}))}   # the merge control must not reach the real gh

@@ -14,6 +14,7 @@ Hook contract under test: empty stdout + exit 0 = approve; structured JSON on
 stdout carrying permissionDecision=deny = refuse.
 """
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -125,6 +126,83 @@ def test_non_tree_file_is_approved():
         r = _run(payload)
         assert r.returncode == 0
         assert r.stdout.strip() == "", f"non-tree file must approve, got {r.stdout!r}"
+
+
+CONFIG = "routes:\n- prefix: 'fix:'\n  rationale: a plain sentence\n"
+
+
+def _config_run(tmp, new_line, *, folder="config", name="routing.yaml", start=CONFIG):
+    """Edit the rationale of <world>/<folder>/<name>, with <tmp>/overlay as the world."""
+    world = Path(tmp) / "overlay"          # the world directory may have any name
+    d = world / folder
+    d.mkdir(parents=True, exist_ok=True)
+    p = d / name
+    p.write_text(start, encoding="utf-8")
+    return subprocess.run(
+        [PY, str(HOOK)],
+        input=json.dumps({
+            "tool_name": "Edit",
+            "tool_input": {
+                "file_path": str(p),
+                "old_string": "  rationale: a plain sentence",
+                "new_string": new_line,
+            },
+        }),
+        text=True, capture_output=True, timeout=30,
+        env={**os.environ, "MIND_WORLD": str(world)},
+    )
+
+
+BREAKING = "  rationale: demoted (investigate: the earlier case) for a reason"
+
+
+def test_a_world_config_edit_that_breaks_the_yaml_is_denied():
+    """: this very shape turned every goal route off, with no error."""
+    with tempfile.TemporaryDirectory() as tmp:
+        r = _config_run(tmp, BREAKING)
+        assert r.returncode == 0
+        assert _is_deny(r), r.stdout[:400]
+        assert "world config file" in r.stdout
+
+
+def test_a_world_config_edit_that_parses_is_approved():
+    with tempfile.TemporaryDirectory() as tmp:
+        r = _config_run(tmp, '  rationale: "demoted (investigate: the earlier case)"')
+        assert r.returncode == 0 and r.stdout.strip() == "", r.stdout[:400]
+
+
+def test_repairing_a_broken_world_config_is_approved():
+    with tempfile.TemporaryDirectory() as tmp:
+        broken = CONFIG + "- prefix: a: b\n"
+        r = _config_run(tmp, "  rationale: still broken elsewhere", start=broken)
+        assert r.returncode == 0 and r.stdout.strip() == "", r.stdout[:400]
+
+
+def test_a_duplicate_key_in_a_world_config_is_denied():
+    with tempfile.TemporaryDirectory() as tmp:
+        r = _config_run(tmp, "  rationale: one\n  rationale: two")
+        assert _is_deny(r) and "duplicate-key" in r.stdout, r.stdout[:400]
+
+
+def test_yaml_outside_the_config_directory_is_not_gated():
+    """Same world, another folder; and a config/ folder that is not the world's."""
+    with tempfile.TemporaryDirectory() as tmp:
+        r = _config_run(tmp, BREAKING, folder="reports")
+        assert r.returncode == 0 and r.stdout.strip() == "", r.stdout[:400]
+        other = Path(tmp) / "product" / "config"
+        other.mkdir(parents=True)
+        p = other / "routing.yaml"
+        p.write_text(CONFIG, encoding="utf-8")
+        r = subprocess.run(
+            [PY, str(HOOK)],
+            input=json.dumps({"tool_name": "Edit", "tool_input": {
+                "file_path": str(p),
+                "old_string": "  rationale: a plain sentence",
+                "new_string": BREAKING}}),
+            text=True, capture_output=True, timeout=30,
+            env={**os.environ, "MIND_WORLD": str(Path(tmp) / "overlay")},
+        )
+        assert r.returncode == 0 and r.stdout.strip() == "", r.stdout[:400]
 
 
 def test_edit_to_already_broken_tree_is_approved():

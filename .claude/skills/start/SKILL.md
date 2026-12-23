@@ -294,9 +294,9 @@ W1. **Fork canonical WM** (FORK-BODY Phase 1B — private WM snapshot for the wo
     Bash: `mkdir -p "agents/<agent-name>/sessions/$MIND_SID" && cp "agents/<agent-name>/session/working-memory.yaml" "agents/<agent-name>/sessions/$MIND_SID/working-memory.yaml" 2>/dev/null && echo "WM_FORKED" || echo "[start-worker] WM fork failed — worker starts with empty WM (degraded but operational)" >&2`
 
 
-W0.5. **Open session telemetry** (session-telemetry WP1 — fire-and-forget):
+W0.5. **Open session telemetry** (session-telemetry WP1; never blocks the start):
 
-    Bash: `TSID="$MIND_SID" TAGENT="<agent-name>" TMODE="worker" $(command -v py >/dev/null && echo "py -3" || echo python3) -c 'import os,sys; sys.path.insert(0,"core/scripts"); from _session_telemetry import write_open; write_open(sid=os.environ["TSID"], agent=os.environ["TAGENT"], mode=os.environ["TMODE"], started_by="claude-code")' >/dev/null 2>&1 || true`
+    Bash: `bash core/scripts/session-telemetry.sh open --agent "<agent-name>" --mode worker`
 
 W2. **Ensure daemon** (fail-open):
 
@@ -363,7 +363,7 @@ branch and as recovery-gate.sh's `_perform_recovery`.
 
   **Session-telemetry crash close (WP5)** — BEFORE manifest-clear deletes `running-session-id`.
   # Rationale (WHY crash-close before manifest-clear): core/config/rationale/start-recovery-ceremony.md
-  Bash: `RECSID=$(cat "agents/<agent-name>/session/running-session-id" 2>/dev/null | tr -d '\r\n'); [ -n "$RECSID" ] && TSID="$RECSID" TAGENT="<agent-name>" $(command -v py >/dev/null && echo "py -3" || echo python3) -c 'import os,sys; sys.path.insert(0,"core/scripts"); from _session_telemetry import write_crash; write_crash(sid=os.environ["TSID"], agent=os.environ["TAGENT"])' >/dev/null 2>&1 || true`
+  Bash: `bash core/scripts/session-telemetry.sh crash --agent "<agent-name>"`
 
   Bash: `MIND_AGENT=<agent-name> bash core/scripts/runner-claim.sh release --agent <agent-name> || true`
   DDB claim release with the crashed session's OLD on-disk runner-token —
@@ -466,7 +466,7 @@ DONE.
 
 0.5. **Open session telemetry** (session-telemetry WP1, 2026-06-03): write the
 # Rationale: core/config/rationale/start-observer-and-worker-activation.md — initial status=active record so this observer sess
-   Bash: `TSID="$MIND_SID" TAGENT="<agent-name>" TMODE="<target-mode>" $(command -v py >/dev/null && echo "py -3" || echo python3) -c 'import os,sys; sys.path.insert(0,"core/scripts"); from _session_telemetry import write_open; write_open(sid=os.environ["TSID"], agent=os.environ["TAGENT"], mode=os.environ["TMODE"], started_by="claude-code")' >/dev/null 2>&1 || true`
+   Bash: `bash core/scripts/session-telemetry.sh open --agent "<agent-name>" --mode "<target-mode>"`
 
 1. **Ensure daemon is running** (fail-open):
    - Bash: `bash core/scripts/mind-api-start.sh || echo "[start] daemon-start failed (non-fatal)" >&2`
@@ -619,26 +619,18 @@ DONE.
 
    The PreToolUse[Bash] hook will auto-inject `MIND_AGENT=<agent-name>` on subsequent Bash calls from the binding file. Write `MIND_AGENT=<other> <cmd>` explicitly if you need a deliberate cross-agent probe (the hook detects and preserves explicit overrides).
 
-0.4. **Write Body manifest** (FORK-BODY, Phase 1B — g-306-62) — reader/assistant
-   modes ONLY here. These observer-class sessions are recorded now with
-   `--role observer` (never forks; INERT for routing). For **autonomous** mode
-   the reducer body manifest is written INSIDE the Step 2
-   `start-state-writes.sh` call (between the acquire verdict and the RUNNING
-   flip) — so the reducer-aware fork decision reads the freshly-claimed
-   running-session-id. Writing it here for autonomous
-   would read a stale/empty running-session-id and could wrongly fork the
-   reducer, so autonomous is intentionally skipped at this site. Fail-open.
-   - IF target-mode is `reader` or `assistant`:
-     Bash: `bash core/scripts/body-manifest.sh write --sid "$MIND_SID" --agent "<agent-name>" --role observer >/dev/null || echo "[start] body-manifest write failed (non-fatal, Phase 1B inert)" >&2`
-   - IF target-mode is `autonomous`: skip — the worker FORK-BODY step after the
-     runner claim (Step 3) writes it.
+0.4. **Open the session** — the Step 2 call's `--open` runs, fail-open and before
+   write 1: `mind-api-start.sh` (all modes), then for reader/assistant ONLY the
+   observer Body manifest (`--role observer`, FORK-BODY Phase 1B, g-306-62: never
+   forks, INERT for routing). Autonomous gets its reducer manifest inside the
+   script after the acquire; written here it would read a stale running-session-id
+   and could wrongly fork the reducer.
 
-0.5. **Open session telemetry** (session-telemetry WP1, 2026-06-03): write the
+0.5. **Open session telemetry** (session-telemetry WP1): `--open` then writes this
+   session's initial `status=active` record, mode `<target-mode>`.
 # Rationale: core/config/rationale/start-runner-claim-and-body-fork.md — initial status=active record for THIS session so i
-   Bash: `TSID="$MIND_SID" TAGENT="<agent-name>" TMODE="<target-mode>" $(command -v py >/dev/null && echo "py -3" || echo python3) -c 'import os,sys; sys.path.insert(0,"core/scripts"); from _session_telemetry import write_open; write_open(sid=os.environ["TSID"], agent=os.environ["TAGENT"], mode=os.environ["TMODE"], started_by="claude-code")' >/dev/null 2>&1 || true`
 
-
-2. Land the mode, claim, and state writes in ONE script (g-374-2960): Bash: `MIND_AGENT=<agent-name> bash core/scripts/start-state-writes.sh --agent "<agent-name>" --mode "<target-mode>"` (add ` --reducer-only` if Step 0.5 set `reducer_only`)
+2. Land the mode, claim, and state writes in ONE script (g-374-2960): Bash: `MIND_AGENT=<agent-name> bash core/scripts/start-state-writes.sh --agent "<agent-name>" --mode "<target-mode>" --open --tidy` (add ` --reducer-only` if Step 0.5 set `reducer_only`)
 
    The script performs, in /start's order with a read-back after every write and a
    loud `FAILED: <step> — <why>` exit without cascading on any mismatch: agent-mode;
@@ -648,7 +640,9 @@ DONE.
    from the acquire rc by `runner-claim-acquire-verdict.sh`), the
    fail-open intermediates (team-state clears, reducer body manifest, checkpoint
    removal, loop-active clear, session_start seed, first heartbeat), and the
-   agent-state RUNNING flip LAST (rb-323/guard-403). It exits: 0 all landed; 1 bad
+   agent-state RUNNING flip LAST (rb-323/guard-403); `--open` / `--tidy` wrap Steps
+   0.4-0.5 and 2.5-2.6 around it, each step one `open:`/`tidy:` line that never
+   changes the exit code (`--tidy` runs only when every write landed). It exits: 0 all landed; 1 bad
    usage/unknown mode; 2 agent-mode FAILED; 3 persona-active FAILED; 4 runner-claim
    FAILED; 5 halt-or-unrecognized verdict (never writes RUNNING); 6 RUNNING flip
    FAILED; 10 join-as-worker; 11 refuse.
@@ -704,47 +698,28 @@ DONE.
 
 
 2.5. Clear stale stop signals (runs for ALL modes — this is the single cleanup
-   site for stop-requested / stop-loop on IDLE entry):
-   Bash: `MIND_AGENT=<agent-name> bash core/scripts/session-signal-clear.sh stop-requested`
-   Bash: `MIND_AGENT=<agent-name> bash core/scripts/session-signal-clear.sh stop-loop`
-
-   Hoisted here so a partial /stop that left `stop-requested` on disk (e.g., the
-   session was closed after graceful-stop D1 ran but before D3 cleared it)
-   doesn't survive into reader or assistant mode. Clear is REFUSED (rc=1) on a live
+   site for stop-requested / stop-loop on IDLE entry): `--tidy` clears
+   `stop-requested` then `stop-loop` after the last write, so a partial /stop's
+   leftover does not survive into any mode. Clear is REFUSED (rc=1) on a live
    stop: core/config/rationale/vessel-stop-clear-guard.md. Do NOT also
    do this clear in the autonomous sub-path below — it's already done HERE.
    Do NOT add this clear to the RUNNING observer branch above — observers MUST
    NOT touch signal files (that's the observer contract).
 
 2.6. Pull continuity files from S3 (own-cloud machine-move resume — runs for ALL modes):
-   Bash: `MIND_AGENT=<agent-name> bash core/scripts/owncloud-pull.sh --agent "<agent-name>" || echo "[owncloud-pull] WARN: continuity pull returned non-zero — resuming from local state (may be stale on a just-moved machine; the periodic sweep reconciles next tick)"`
-
-
-
+   `--tidy` then runs `owncloud-pull.sh`; non-zero warns and resumes from local state.
+   For reader/assistant it then seeds the WM `session_start` slot, read by
+   `session-artifacts-count.sh` for the productivity-stop-gate encoding_ratio
+   (autonomous seeds it inside the script); /stop's `wm-clear-identity.sh` clears it.
 
 3. Based on target mode:
 
    **Reader mode:**
-   - Bash: `bash core/scripts/mind-api-start.sh || echo "[start] daemon-start failed (non-fatal)" >&2`
-     (Ensure runtime daemon is up. Fail-open — same rationale as autonomous mode above.)
-   - Seed session_start: Bash: `date +%Y-%m-%dT%H:%M:%S | MIND_AGENT=<agent-name> bash core/scripts/wm-set.sh session_start`
-     (Populates the WM top-level `session_start` key declared in wm.py:41.
-     Consumed by `session-artifacts-count.sh` to bound "created-since-session-start"
-     counts for the productivity-stop-gate encoding_ratio; the helper exits 2
-     on unset, which makes the gate treat total artifacts as 0. Seeded here on
-     every /start entry; preserved across autocompact via
-     `wm.py::SESSION_IDENTITY_FIELDS`; cleared by /stop's
-     `wm-clear-identity.sh` (graceful-stop D4.5).)
    - Invoke `/prime` (with `--read-only` context — reader mode)
    - Load mode instructions: Read `core/config/modes/reader.md`
    - Output: "Reader mode active. I have access to all accumulated knowledge. Ask me anything."
 
    **Assistant mode:**
-   - Bash: `bash core/scripts/mind-api-start.sh || echo "[start] daemon-start failed (non-fatal)" >&2`
-     (Ensure runtime daemon is up. Fail-open — same rationale as autonomous mode above.)
-   - Seed session_start: Bash: `date +%Y-%m-%dT%H:%M:%S | MIND_AGENT=<agent-name> bash core/scripts/wm-set.sh session_start`
-     (Same rationale as reader mode above — populates the WM top-level
-     `session_start` key consumed by `session-artifacts-count.sh`.)
    - Invoke `/prime`
    - Load mode instructions: Read `core/config/modes/assistant.md`
    - Output: "Assistant mode active. I can learn when you teach me — give me directives like 'learn about X' or 'remember that Y'."
@@ -801,7 +776,7 @@ DONE.
      no PID file, no /start spawn. Add new probes to `build_probes()` in
      `core/scripts/agent-watchdog.py`.)
    - Bash, with a 600000 ms timeout (deterministic hand-off marker — mirrors `iteration-close.sh`'s loop-reentry imperative):
-     `if MIND_AGENT=<agent-name> bash core/scripts/session-signal-exists.sh stop-requested; then echo "═══ /start COMPLETE — <agent-name> STOP PENDING ═══"; echo "NEXT ACTION REQUIRED: invoke Skill(aspirations-graceful-stop) NOW, not Skill(boot) — a stop was raised during /start."; elif [ "$(MIND_AGENT=<agent-name> bash core/scripts/loop-profile-get.sh)" = game-character ] && MIND_AGENT=<agent-name> bash core/scripts/init-mind.sh <agent-name> && [ "$(MIND_AGENT=<agent-name> bash core/scripts/loop-profile-get.sh)" = game-character ] && MIND_AGENT=<agent-name> bash core/scripts/session-persona-set.sh true; then echo "═══ /start COMPLETE — <agent-name> RUNNING (game-character) ═══"; echo "NEXT ACTION REQUIRED: invoke Skill(character-loop) NOW, not Skill(boot). Do NOT summarize."; else echo "═══ /start COMPLETE — <agent-name> RUNNING (autonomous) ═══"; echo "NEXT ACTION REQUIRED: invoke Skill(boot) NOW — the non-optional terminal step of autonomous /start. Do NOT summarize what /start did and do NOT ask the user to confirm booting; invoking /start WAS the authorization."; fi`
+     `bash core/scripts/start-handoff.sh --agent <agent-name>`
    - **Invoke the Skill the marker names — this turn's terminal action, not an offer.** Autonomous `/start` from IDLE ALWAYS chains into it, unconfirmed (only UNINITIALIZED first-boot gates — `start-phase-c.md` C1.9). Ending on a summary or a question strands the agent RUNNING-but-not-looping, or its stop unhonored.
 # Rationale (WHY it branches): core/config/rationale/start-handoff-stop-route.md
 # Rationale (WHY game-character skips /boot): core/config/rationale/character-loop.md

@@ -63,6 +63,10 @@ COPIES = [
     ("insight-trigger-sweep.py", "TERMINAL_GOAL_STATES"),
     ("insight-trigger-gate.py", "TERMINAL_GOAL_STATES"),
     ("unblock-parent-status-sweep.py", "TERMINAL_STATES"),
+    # coordination_merge._TERMINAL_STATUSES drives the terminal-dominates rule
+    # in _merge_goal: a copy missing a terminal status lets a stale open copy
+    # revert a closed one (). Tuple, not set -- compared via set().
+    ("coordination_merge.py", "_TERMINAL_STATUSES"),
 ]
 
 _RESYNC = (

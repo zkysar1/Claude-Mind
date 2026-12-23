@@ -220,12 +220,40 @@ def _skill_lines(pattern_text):
     Backslash-newline continuations are joined first, so a call written over two lines is
     ONE call line (aspirations-evolve prints one that way)."""
     out = []
-    for path in sorted(SKILLS.glob("*/SKILL.md")):
+    # A skill's text may live in files it Reads (reflect-maintain's modes, item 55; the spark
+    # handlers, reflect-on-outcome's modes and create-aspiration's from-self phases, which the
+    # LLM-reduction PRs moved out of those skills' SKILL.md).
+    paths = [(path.parent.name, path) for path in sorted(SKILLS.glob("*/SKILL.md"))]
+    paths += [("reflect-maintain", path) for path in
+              sorted((PROJECT_ROOT / "core" / "config" / "reflect-maintain-modes").glob("*.md"))]
+    paths += [("aspirations-spark", path) for path in
+              sorted((PROJECT_ROOT / "core" / "config" / "spark-handlers").glob("*.md"))]
+    paths += [("reflect-on-outcome", path) for path in
+              sorted((PROJECT_ROOT / "core" / "config" / "reflect-modes").glob("outcome-*.md"))]
+    paths += [("create-aspiration", PROJECT_ROOT / "core" / "config" / "create-aspiration-from-self-phases.md")]
+    for skill, path in paths:
         text = re.sub(r"\\\n\s*", " ", path.read_text(encoding="utf-8"))
         lines = text.splitlines()
         for i, line in enumerate(lines):
             if pattern_text in line:
-                out.append((path.parent.name, i, line, lines))
+                out.append((skill, i, line, lines))
+    return out
+
+
+# A call as any reader of the tree sees it: the wrapper run with bash, however its body arrives. The
+# collector reads only bodies piped from echo, so a call that gets its body another way (a here-string,
+# a heredoc, a file) counts here and not there, and the equality below names it.
+ANY_CALL = re.compile(r"\bbash\s+(?:\S*/)?evolution-log-append\.sh")
+
+
+def _calls_in_the_tree():
+    """Every call in the skill and config texts, found without the collector's path list."""
+    out = []
+    for root in (SKILLS, PROJECT_ROOT / "core" / "config"):
+        for path in sorted(root.rglob("*.md")):
+            text = re.sub(r"\\\n\s*", " ", path.read_text(encoding="utf-8"))
+            out += [(path.relative_to(PROJECT_ROOT).as_posix(), line.strip()[:110])
+                    for line in text.splitlines() if ANY_CALL.search(line)]
     return out
 
 
@@ -237,9 +265,22 @@ def _evolution_call_lines():
 def test_the_collector_sees_every_skill_this_goal_edited():
     skills = {skill for skill, _, _ in _evolution_call_lines()}
     for wanted in ("aspirations-consolidate", "aspirations-evolve", "aspirations-spark",
-                   "aspirations-state-update", "reflect-maintain", "create-aspiration",
-                   "reflect-tree-update"):
+                   "reflect-maintain", "create-aspiration"):
         assert wanted in skills, "the collector found no call line in %s: %s" % (wanted, sorted(skills))
+    # aspirations-state-update and reflect-tree-update no longer type the capability_unlock
+    # body: capability-propagate.sh writes it (test_capability_propagate.py checks the body).
+    for moved in ("aspirations-state-update", "reflect-tree-update"):
+        text = (PROJECT_ROOT / ".claude" / "skills" / moved / "SKILL.md").read_text(encoding="utf-8")
+        assert "capability-propagate.sh" in text, "%s names neither call" % moved
+
+
+def test_each_moved_text_file_is_read_by_the_skill_it_is_counted_for():
+    # _skill_lines credits a core/config file's call lines to a skill; that is only true while
+    # the skill still tells its reader to load the file.
+    for skill, loads in (("aspirations-spark", "core/config/spark-handlers/"),
+                         ("reflect-on-outcome", "core/config/reflect-modes/outcome-"),
+                         ("create-aspiration", "core/config/create-aspiration-from-self-phases.md")):
+        assert loads in (SKILLS / skill / "SKILL.md").read_text(encoding="utf-8"), (skill, loads)
 
 
 def test_every_skill_line_that_calls_the_wrapper_names_a_body():
@@ -267,7 +308,11 @@ def test_every_skill_line_that_calls_the_wrapper_names_a_body():
 
 def test_every_documented_evolution_call_line_lands_through_the_wrapper(df):
     calls = _evolution_call_lines()
-    assert len(calls) >= 30, "collector regressed: only %d call lines" % len(calls)
+    # Not a fixed floor: call lines keep moving into scripts that write the row themselves. What must
+    # hold is that the collector misses none that is left, wherever a later change puts it.
+    in_tree = _calls_in_the_tree()
+    assert calls and len(calls) == len(in_tree), "the collector sees %d of %d call lines; in the tree:\n  %s" % (
+        len(calls), len(in_tree), "\n  ".join("%s: %s" % c for c in in_tree))
     env = dict(active_count="7", avg_completion="0.3", justification="because")   # interpolated by a few sites
     failures, before = [], 0
     today = {_utc_today()}
@@ -301,7 +346,12 @@ FILL = {
 
 
 def _reflect_on_outcome_experience_calls():
-    text = (SKILLS / "reflect-on-outcome" / "SKILL.md").read_text(encoding="utf-8")
+    # The skill routes to its mode files (core/config/reflect-modes/outcome-*.md), which
+    # carry the Step 2.6b and Step 4 calls; read the skill and every mode file together.
+    modes = [PROJECT_ROOT / "core" / "config" / "reflect-modes" / f"outcome-{m}.md"   # skill order
+             for m in ("hypothesis-1", "hypothesis-2", "execution", "batch-micro")]
+    text = "\n".join(f.read_text(encoding="utf-8")
+                     for f in [SKILLS / "reflect-on-outcome" / "SKILL.md", *modes])
     return [m.group(0) for m in EXPERIENCE_CALL.finditer(text)]
 
 
@@ -316,12 +366,29 @@ def _body_of(command):
     return json.loads(EXPERIENCE_CALL.search(command).group("body"))
 
 
-def test_reflect_on_outcome_names_both_experience_calls_with_a_body():
+def test_reflect_on_outcome_names_the_experience_call_with_a_body():
+    # Step 2.6b types its body. Execution reflection Step 4's body is built by
+    # exec-reflection-record.py; the next test lands that body on the daemon.
     calls = _reflect_on_outcome_experience_calls()
-    assert len(calls) == 2, "expected the Step 2.6b and Step 4 calls, found %d" % len(calls)
+    assert len(calls) == 1, "expected the Step 2.6b call, found %d" % len(calls)
     for command in calls:
         body = _body_of(_instantiate(command))
         assert {"id", "type", "category", "summary", "content_path"} <= set(body), body
+
+
+def test_the_exec_reflection_script_body_lands_when_its_content_file_exists_first(df):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("exec_reflection_record", CORE_SCRIPTS / "exec-reflection-record.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    d = {"title": "probe", "category": "framework", "signals": ["sig-a"], "takeaway": "none"}
+    body = mod.experience_body("g-001-01", d, "agents/alpha/experience/exp-exec-g-001-01.md")
+    content = df.project_root / body["content_path"]
+    content.parent.mkdir(parents=True, exist_ok=True)
+    content.write_text(mod.render("g-001-01", d, "2026-12-20") + "x" * 120, encoding="utf-8")
+    res = _shell(df, "echo '%s' | bash core/scripts/experience-add.sh" % json.dumps(body))
+    assert res.returncode == 0, _both(res)
+    assert json.loads(res.stdout)["id"] == "exp-exec-g-001-01"
 
 
 def test_each_documented_experience_body_lands_when_its_content_file_exists_first(df):

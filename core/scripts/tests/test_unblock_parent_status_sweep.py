@@ -1020,3 +1020,102 @@ def test_positive_control_pre_fix_path_still_resolves_the_killing_case():
     resolved, why = mod._recurring_parent_resolved(7.8, fresh)
     assert resolved is True
     assert "recurring cadence has resumed" in why
+
+
+# ──  — the detector's basis, not the declared interval ─────────────
+#
+# TWO CAUSES, both pinned here (OUTCOME 3 of the goal record).
+#
+# Cause B: recurring-starvation-check files a starvation Unblock at
+# `3 x max(interval_hours, recent p50)`. The sweep's resolution predicate used
+# the DECLARED interval alone, so a parent whose demonstrated cadence is slower
+# than its declared one (: declared 2.7h, p50 ~16.5h) read "still
+# starved" at an age the detector itself would never file. The fix computes the
+# detector's OWN basis (via the detector's functions, so the two cannot drift).
+#
+# Cause A: the shared _provenance_fp_guard reads the parent's completed_date,
+# which for a recurring parent is a stale bare-date fallback while
+# lastAchievedAt advances — so it vetoed healed Unblocks on the recurring
+# fall-through lane. The fix skips that guard on the lane the cadence test
+# already resolved.
+
+
+def test_recurring_parent_resolved_uses_the_detector_basis_not_the_interval():
+    """Cause B, the predicate: a parent whose DECLARED interval is BELOW its
+    demonstrated p50 must resolve on the p50 basis. Declared 2.7h, last fired
+    18h ago — under 3 x 16.5 = 49.5h, so the detector would never file, and the
+    sweep must resolve. Without the basis the same input reads 'still starved'
+    (18h > 3 x 2.7h = 8.1h) — the exact bug."""
+    import datetime
+    mod = _import_sweep()
+    last = (datetime.datetime.now()
+            - datetime.timedelta(hours=18)).strftime("%Y-%m-%dT%H:%M:%S")
+    # The bug shape: declared interval alone, no basis -> still starved.
+    ok, why = mod._recurring_parent_resolved(2.7, last)
+    assert ok is False and "still starved" in why
+    # The fix: the detector's basis (16.5) raises the limit to 49.5 -> resolved.
+    ok, why = mod._recurring_parent_resolved(2.7, last, basis_hours=16.5)
+    assert ok is True and "resumed" in why
+    # The reason names the BASIS, not the declared interval.
+    assert "16.5" in why
+
+
+def test_detector_basis_hours_matches_the_detector_own_functions(monkeypatch):
+    """The basis must be COMPUTED through the detector's own functions, not a
+    re-implementation. Pin that _detector_basis_hours returns the detector's
+    p50 (and its lifetime fallback) for a goal, and falls back to the declared
+    interval when no samples exist."""
+    import importlib.util
+    from pathlib import Path
+    mod = _import_sweep()
+    # Load the detector to build an expected value the same way.
+    spec = importlib.util.spec_from_file_location(
+        "rsc_for_test",
+        Path(__file__).resolve().parent.parent / "recurring-starvation-check.py")
+    rsc = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(rsc)
+    # 3 samples -> p50 = median = 16.5; declared 2.7 -> basis 16.5.
+    goal = {"id": "g-1-9", "interval_hours": 2.7}
+    breaks = {"g-1-9": [16.5, 16.5, 16.5]}
+    monkeypatch.setattr(mod, "_load_detector", lambda: rsc)
+    monkeypatch.setattr(rsc, "_load_break_actuals", lambda *a, **k: breaks)
+    assert mod._detector_basis_hours(goal, 2.7) == 16.5
+    # Below BASIS_MIN_SAMPLES -> p50 None -> basis None (caller keeps interval).
+    monkeypatch.setattr(rsc, "_load_break_actuals",
+                        lambda *a, **k: {"g-1-9": [16.5]})
+    assert mod._detector_basis_hours(goal, 2.7) is None
+    # Detector unavailable -> None (fail-open to declared interval).
+    monkeypatch.setattr(mod, "_load_detector", lambda: None)
+    assert mod._detector_basis_hours(goal, 2.7) is None
+
+
+def test_recurring_goal_index_keeps_the_whole_record():
+    """The detector's lifetime fallback needs the goal's OWN
+    achievedCount/created_at/lastAchievedAt, so the index that feeds the basis
+    must keep the whole record, not the 2-tuple recurrence_idx keeps."""
+    mod = _import_sweep()
+    asps = [({"id": "asp-1", "status": "active", "goals": [
+        {"id": "g-1-1", "recurring": True, "interval_hours": 6.0,
+         "achievedCount": 9, "created_at": "2026-01-01T00:00:00",
+         "lastAchievedAt": "2026-01-02T00:00:00"},
+        {"id": "g-1-2", "status": "pending"},
+    ]}, "world")]
+    idx = mod._build_recurring_goal_index(asps)
+    assert set(idx) == {"g-1-1"}
+    assert idx["g-1-1"]["achievedCount"] == 9
+
+
+def test_provenance_guard_is_skipped_on_the_recurring_resumed_lane():
+    """Cause A, the lane gate: a healed recurring Unblock must not be vetoed by
+    the rb-3887 created-after-parent-completion guard. The guard reads the
+    parent's completed_date (a stale bare-date for a recurring parent that
+    cycles via lastAchievedAt), so created>=done fires and would skip the
+    goal the cadence test already resolved. The sweep must gate the guard on
+    the recurring-resumed lane — pinned here at the source level so the gate
+    cannot be quietly removed."""
+    mod = _import_sweep()
+    src = Path(__file__).resolve().parent.parent / "unblock-parent-status-sweep.py"
+    text = src.read_text()
+    # The guard call must be gated on the recurring-resumed flag, not unconditional.
+    assert "if not recurring_resumed:" in text
+    assert "recurring_resumed = True" in text

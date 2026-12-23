@@ -104,7 +104,38 @@ fi
 # The world-level  ("Explore and Learn") is a DIFFERENT aspiration sharing
 # the canonical bootstrap ID by convention — seeded in init-world.sh.
 # See core/config/conventions/aspirations.md → Dual-Scope Bootstrap IDs.
-if [ -f "$CONFIG/agent-aspirations-initial.jsonl" ]; then
+# A Mind with a body (the vessel's verb beside the workspace) KEEPS the learning-loop seeds
+# ():  "Maintain Agent Health" — its recurring reflect, hypothesis review,
+# tree upkeep, replay and encoding goals are the Mind's own background learning and run under
+# the body. The fleet-only seeds (world /002/003 and agent ) stay out.
+# body_manners.py KEPT_SEED_KEYS is the one predicate.
+# : _agent_block() starts here, so the body-present detection is part of the replayed block.
+BODY_HERE=0
+if python3 "$CORE_ROOT/scripts/body_manners.py" present; then BODY_HERE=1; fi
+
+if [ "$BODY_HERE" = "1" ]; then
+    # CORE_ROOT is unexported on purpose (_paths.sh) and CONFIG and AGENT are plain locals: hand all three to the child
+    CORE_ROOT="$CORE_ROOT" CONFIG="$CONFIG" AGENT="$AGENT" python3 - <<'PYEOF'
+import json, os, sys
+sys.path.insert(0, os.path.join(os.environ["CORE_ROOT"], "scripts"))
+from body_manners import KEPT_SEED_KEYS, _seed_key
+src = os.path.join(os.environ["CONFIG"], "agent-aspirations-initial.jsonl")
+dst = os.path.join(os.environ["AGENT"], "aspirations.jsonl")
+kept = []
+with open(src) as f:
+    for line in f:
+        line = line.strip()
+        if not line:
+            continue
+        asp = json.loads(line)
+        if _seed_key(asp) in KEPT_SEED_KEYS:
+            kept.append(asp)
+with open(dst, "w") as f:
+    for asp in kept:
+        f.write(json.dumps(asp) + "\n")
+print("  Body present: seeded agent queue with learning-loop seeds (%s) only" % ", ".join(str(a["id"]) for a in kept))
+PYEOF
+elif [ -f "$CONFIG/agent-aspirations-initial.jsonl" ]; then
     cp "$CONFIG/agent-aspirations-initial.jsonl" "$AGENT/aspirations.jsonl"
     echo "  Seeded agent aspirations (maintenance goals)"
 else
@@ -112,8 +143,8 @@ else
     echo "  Created empty agent aspirations.jsonl (no template found)"
 fi
 
-# Subsequent agents get an onboarding aspiration too
-if [ "$AGENT_MODE" = "subsequent" ] && [ -f "$CONFIG/agent-aspirations-onboard.jsonl" ]; then
+# Subsequent agents get an onboarding aspiration too (body Minds do not: fleet work)
+if [ "$BODY_HERE" = "0" ] && [ "$AGENT_MODE" = "subsequent" ] && [ -f "$CONFIG/agent-aspirations-onboard.jsonl" ]; then
     cat "$CONFIG/agent-aspirations-onboard.jsonl" >> "$AGENT/aspirations.jsonl"
     echo "  Added onboarding aspiration (Orient and Specialize)"
 fi

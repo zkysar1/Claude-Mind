@@ -1368,11 +1368,27 @@ def _check_one_repo(repo: Path, fresh_hours: int, goal_id: str = "",
 # and the edit records naming the path. Fail-open: no Body start or no
 # evidence at all checks nothing and waives as before.
 
-_OVERRIDE_PEER_RE = re.compile(r"another\s+session|another\s+agent|other\s+session|other\s+agent"
-                               r"|another\s+body|peer\s+session|not\s+this\s+(unit|body|session)",
-                               re.IGNORECASE)
+# : broadened to catch attribution claims in natural language beyond
+# the original narrow patterns. Foreign-attribution: the reason says another
+# session/agent/writer owns the dirty files. Self-denial: the reason says this
+# unit changed nothing / made no edits / is read-only.
+_OVERRIDE_PEER_RE = re.compile(
+    r"another\s+session|another\s+agent|other\s+session|other\s+agent"
+    r"|another\s+body|peer\s+session|not\s+this\s+(unit|body|session)"
+    # --- broadened () ---
+    r"|parallel\s+session|sibling\s+agent|the\s+other\s+worker"
+    r"|different\s+session|concurrent\s+session|other\s+worktree"
+    r"|someone\s+else\s+edited|external\s+change"
+    r"|was\s+modified\s+by|already\s+handled|taken\s+care\s+of\s+elsewhere"
+    r"|pre-existing\s+dirty|was\s+already\s+modified"
+    r"|not\s+mine|not\s+this\s+unit|written\s+by\s+another",
+    re.IGNORECASE)
 _OVERRIDE_NO_CHANGES_RE = re.compile(
-    r"changed?\s+no\s+files?|no\s+files?\s+(were|was)\s+changed?|changed?\s+nothing",
+    r"changed?\s+no\s+files?|no\s+files?\s+(were|was)\s+changed?|changed?\s+nothing"
+    # --- broadened () ---
+    r"|didn't\s+touch|did\s+not\s+touch|made\s+no\s+edits"
+    r"|read-only|no\s+edits\s+were\s+made|made\s+no\s+changes"
+    r"|didn't\s+write|did\s+not\s+write|no\s+writes?\s+(were|was)\s+(made|done)",
     re.IGNORECASE)
 
 
@@ -1409,18 +1425,21 @@ def _body_started_at(agent_name: str, sid: str, repo_path: Path) -> Optional[flo
 
 
 def _ledger_naming(agent_name: str, repo_path: Path, files: List[str]) -> Dict[str, dict]:
-    """{rel_path: newest edit row naming it} across this agent's edit logs.
+    """{rel_path: newest edit row naming it} across ALL agents' edit logs on this box.
 
     Reads the closing agent's agent-level ledger (session/uncommitted-edits.jsonl)
-    and its per-session ledgers when present. A row "names" a path when its `file`
-    matches the repo-relative path (normalised). Newest wins on mtime.
-    Fail-open: unreadable logs contribute nothing.
+    and its per-session ledgers, then every OTHER agent's agent-level ledger
+    (g-378-19131, following the worker_unit_dirty co-resident pattern at L137).
+    A row "names" a path when its `file` matches the repo-relative path
+    (normalised). Newest wins on mtime. Fail-open: unreadable logs contribute
+    nothing.
     """
     out: Dict[str, dict] = {}
     if not agent_name:
         return out
     repo_root = Path(repo_path).resolve()
     wanted = {f.replace("\\", "/") for f in files}
+    agents_dir = repo_root / "agents"
     logs: List[Path] = [repo_root / "agents" / agent_name / "session" / "uncommitted-edits.jsonl"]
     sess_dir = repo_root / "agents" / agent_name / "sessions"
     if sess_dir.is_dir():
@@ -1429,6 +1448,18 @@ def _ledger_naming(agent_name: str, repo_path: Path, files: List[str]) -> Dict[s
                 p = sub / "uncommitted-edits.jsonl"
                 if p.is_file():
                     logs.append(p)
+        except OSError:
+            pass
+    # : read other agents' agent-level ledgers too, so a foreign sid
+    # on a co-resident agent's row is visible (the CORROBORATED state).
+    if agents_dir.is_dir():
+        try:
+            for peer in sorted(agents_dir.iterdir()):
+                if not peer.is_dir() or peer.name == agent_name:
+                    continue
+                peer_ledger = peer / "session" / "uncommitted-edits.jsonl"
+                if peer_ledger.is_file():
+                    logs.append(peer_ledger)
         except OSError:
             pass
     for lg in logs:
@@ -1471,24 +1502,18 @@ def _check_override_evidence(override: str, dirty: List[str], repo_path: Path,
     """Test an override's attribution claim against mtime + edit-record evidence.
 
     Returns:
-        {"falsified": bool, "unattributed": [rel, ...], "evidence": [str, ...],
-         "checked": bool, "dirty_files": [rel, ...]}
+        {"falsified": bool, "unattributed": [str, ...], "dirty_files": [str, ...],
+         "evidence": [str, ...], "checked": bool}
     `checked` is False when the reason names no attributable claim (a normal
     override, e.g. "PR #N open") or the evidence is unreadable — those waive as
-    before. The caller must refuse when `falsified` is True or `unattributed` is
-    not empty. Both mean a dirty file's mtime is AFTER the Body started_at and no
-    other session's edit record names it; they differ in what the edit records
-    show. `falsified`: no edit record names the file, or the newest one names the
-    closing session, so the file is read as this Body's work. `unattributed`: the
-    newest edit record names no session (the shell-call recorder credits nobody
-    when no session of this agent had a call in flight, and lists the sessions
-    under `candidates` when several had), so the records do not show whose work
-    the file is. Measured 2026-12-17 on a checkout several sessions shared: three
-    files other sessions had written carried such a record, the refusal read
-    "it is this Body's work", and its remedy was to commit or revert them.
+    before. `falsified` True means at least one dirty file's mtime is AFTER the
+    Body started_at AND an edit record names THIS Body's session — the claim is
+    contradicted. `unattributed` lists files whose mtime is after the Body
+    started but no edit record proves self-authorship (absence is not proof,
+    rb-1794 / rb-12528); the caller records a waive when the list is non-empty.
     """
-    out: Dict[str, object] = {"falsified": False, "unattributed": [], "evidence": [],
-                              "checked": False}
+    out: Dict[str, object] = {"falsified": False, "unattributed": [],
+                              "dirty_files": list(dirty), "evidence": [], "checked": False}
     ev: List[str] = []
     reason = (override or "").strip()
     if not dirty:
@@ -1518,17 +1543,27 @@ def _check_override_evidence(override: str, dirty: List[str], repo_path: Path,
         row_sid = (row or {}).get("sid", "")
         row_ts = (row or {}).get("edit_ts", "")
         after_start = mtime >= started
-        # An edit record naming a DIFFERENT session proves another writer.
+        # CORROBORATED: a non-empty, foreign sid on a row naming the file is
+        # positive proof of another-session authorship (Decision 1).
         named_other = bool(row_sid) and row_sid != sid
+        # CONTRADICTED: a non-empty, self sid after started_at proves self-authorship.
+        named_self = bool(row_sid) and row_sid == sid
         if named_other:
             ev.append(f"OK {rel}: newest edit record names session {row_sid} at {row_ts} "
                       f"(mtime {mt_str}) — another session's work.")
         elif not after_start:
             ev.append(f"OK {rel}: mtime {mt_str} is BEFORE the Body started — not this Body's "
                       f"work; the attribution stands.")
+        elif after_start and named_self:
+            falsified = True
+            ev.append(f"FALSIFIED {rel}: mtime {mt_str} is AFTER the Body started, and an "
+                      f"edit record names THIS session ({row_sid}) at {row_ts} — the file "
+                      f"is this Body's own work.")
         elif row is not None and not row_sid:
-            # The newest record names no session, so it cannot make the file this Body's
-            # work. No record names another writer either, so the claim stays refused.
+            # UNATTRIBUTED: the recorder saw a Write/Edit tool call but could
+            # not attribute it to a session (empty sid). This is the Bash-
+            # recorder gap (rb-1761); absence of a session id is NOT proof of
+            # self-authorship (rb-1794, rb-12528).
             unattributed.append(rel)
             cands = row.get("candidates")
             cands = ([c for c in cands if isinstance(c, str) and c]
@@ -1542,19 +1577,22 @@ def _check_override_evidence(override: str, dirty: List[str], repo_path: Path,
                           + ")")
             else:
                 detail = "names no session"
-            ev.append(f"UNATTRIBUTED {rel}: mtime {mt_str} is AFTER the Body started, and the "
-                      f"newest edit record ({row_ts}) {detail}. The edit records do not show "
-                      f"whose work it is.")
-        else:
-            falsified = True
-            ev.append(f"FALSIFIED {rel}: mtime {mt_str} is AFTER the Body started, and no "
-                      f"other session's edit record names it — it is this Body's work.")
+            ev.append(f"UNATTRIBUTED {rel}: mtime {mt_str} is after the Body started; the "
+                      f"newest edit record ({row_ts}) {detail} — the recorder could not "
+                      f"attribute the write (Bash-tool gap, rb-1761). Not proven "
+                      f"either way; the claim cannot be verified.")
+        elif after_start:
+            # No edit record at all for this file. Absence is not proof
+            # (rb-1794: absence → keep, never absence → drop; rb-12528).
+            unattributed.append(rel)
+            ev.append(f"UNATTRIBUTED {rel}: mtime {mt_str} is after the Body started but "
+                      f"no edit record names it — the authorship log is incomplete "
+                      f"(rb-1794); cannot prove self-authorship or another writer.")
     if peer_claim and no_changes:
         ev.append("The reason both attributes the files to another session AND says this unit "
                   "changed no files; the two are contradictory.")
     out["falsified"] = falsified
     out["unattributed"] = unattributed
-    out["dirty_files"] = list(dirty)
     out["evidence"] = ev
     return out
 
@@ -1993,11 +2031,15 @@ def evaluate(*, goal_id: str, override: Optional[str], repo_path: Path,
                               [f"{f['repo']}:{c}" for f in own_stranded
                                for c in f["stranded_commits"]])
 
-    # OVERRIDE EVIDENCE CHECK (). An override whose reason attributes
-    # a dirty path to another session, or says the unit changed no files, is
-    # tested against the path's mtime vs the closing Body's started_at and the
-    # edit records naming the path. A claim the evidence falsifies is REFUSED,
-    # with the evidence printed — the free-text reason no longer waives it.
+    # OVERRIDE EVIDENCE CHECK (, ). An override whose
+    # reason attributes a dirty path to another session, or says the unit changed
+    # no files, is tested against the path's mtime vs the closing Body's
+    # started_at and the edit records naming the path. A claim the evidence
+    # CONTRADICTS (self-sid after start) is REFUSED. When all dirty files are
+    # UNATTRIBUTED (no record proves self-authorship, rb-1794 / rb-12528), the
+    # closer's override IS the evidence: the gate PASSES with a recorded
+    # unattributed-waive verdict (Decision 2, ). A truthful claim
+    # no longer waits on the other session's commit.
     override_evidence: Optional[dict] = None
     if effective_override is not None and dirty:
         try:
@@ -2005,27 +2047,20 @@ def evaluate(*, goal_id: str, override: Optional[str], repo_path: Path,
                 effective_override, dirty, repo_path, agent_name, sid or "")
         except Exception as exc:  # noqa: BLE001 — the check fails open, never crashes a close
             override_evidence = {"falsified": False, "checked": False,
+                                 "unattributed": [], "dirty_files": [],
                                  "evidence": [f"check error: {exc}"]}
-        unattributed_files = list(override_evidence.get("unattributed") or [])
-        if override_evidence.get("falsified") or unattributed_files:
-            only_unattributed = not override_evidence.get("falsified")
+        if override_evidence.get("falsified"):
+            # CONTRADICTED: an edit record names THIS session after the Body
+            # started. The claim is false. Refuse.
             lines = [f"uncommitted-work-gate: REFUSED: the --override-uncommitted reason for "
-                     f"{goal_id} is "
-                     + ("not shown by" if only_unattributed else "falsified by")
-                     + " the evidence on this box:"]
+                     f"{goal_id} is CONTRADICTED by the evidence on this box:"]
             lines += [f"  {e}" for e in override_evidence.get("evidence", [])]
-            lines += ["Reason given: " + effective_override.strip()[:200]]
-            if not only_unattributed:
-                lines += ["Remedy: commit the files (or revert them), or pass an override the "
-                          "evidence supports — the dirty files marked FALSIFIED changed AFTER "
-                          "this Body started and no other session's edit record names them, so "
-                          "they are this unit's work (g-378-18695)."]
-            if unattributed_files:
-                lines += [("Remedy" if only_unattributed else "Also")
-                          + ": the edit records do not show who wrote the files marked "
-                          "UNATTRIBUTED, so the close stays refused. Commit them if they are "
-                          "this unit's work."]
-            lines += ["Never commit or revert a file this unit did not write: if another "
+            lines += ["Reason given: " + effective_override.strip()[:200],
+                      "Remedy: commit the files (or revert them), or pass an override the "
+                      "evidence supports — the dirty files above changed AFTER this Body "
+                      "started and an edit record names THIS session, so they are this "
+                      "unit's work (g-378-18695, g-378-19131).",
+                      "Never commit or revert a file this unit did not write: if another "
                       "session wrote a file above, retry after that session has committed it."]
             print("\n".join(lines), file=sys.stderr)
             try:
@@ -2051,8 +2086,28 @@ def evaluate(*, goal_id: str, override: Optional[str], repo_path: Path,
                 "scan_incomplete": (scan if scan.get("probed", 0) < scan.get("total", 0)
                                     else None),
             }
-        for e in (override_evidence or {}).get("evidence", []):
-            print(f"[uncommitted-gate] NOTE override-evidence: {e}", file=sys.stderr)
+        if override_evidence.get("unattributed"):
+            # Decision 2 (): all dirty files are UNATTRIBUTED — no
+            # record proves self-authorship. The closer's override attests to
+            # the evidence gap. Recorded waive: PASS with a distinct verdict in
+            # the audit trail. Never commit or revert a file this unit did not
+            # write; if another session wrote a file above, it should have
+            # committed it already (rb-1794, rb-12528).
+            unattr = override_evidence["unattributed"]
+            ev_lines = override_evidence.get("evidence", [])
+            print(f"[uncommitted-gate] NOTE override-evidence: UNATTRIBUTED-WAIVE for "
+                  f"{goal_id}: {len(unattr)} file(s) changed after Body start but no "
+                  f"edit record proves self-authorship (rb-1794, rb-12528):", file=sys.stderr)
+            for e in ev_lines:
+                print(f"[uncommitted-gate] NOTE override-evidence: {e}", file=sys.stderr)
+            print(f"[uncommitted-gate] NOTE override-evidence: the closer's override is "
+                  f"the evidence of the gap. Files: {', '.join(unattr[:20])}.", file=sys.stderr)
+            override_evidence["waived"] = True
+            override_evidence["waive_verdict"] = "unattributed-waive"
+            override_evidence["waive_files"] = list(unattr)
+        else:
+            for e in (override_evidence or {}).get("evidence", []):
+                print(f"[uncommitted-gate] NOTE override-evidence: {e}", file=sys.stderr)
 
     would_block = own_stranded_blocks or (
         (bool(dirty) or delivery_blocks or stranded_blocks)
@@ -2078,11 +2133,16 @@ def evaluate(*, goal_id: str, override: Optional[str], repo_path: Path,
                 # so the audit row says which files were set aside as peer or
                 # unattributed, not only what was waived.
                 attribution=worker_attribution,
-                # : name the override-evidence verdict so an auditor
-                # sees whether the attribution claim was checked and held.
+                # , : name the override-evidence verdict
+                # so an auditor sees whether the attribution claim was checked,
+                # held, or waived. A recorded waive (Decision 2) carries the
+                # waive_verdict and the file list.
                 override_evidence=(None if override_evidence is None else {
                     "checked": override_evidence.get("checked", False),
-                    "falsified": False,
+                    "falsified": bool(override_evidence.get("falsified", False)),
+                    "waived": bool(override_evidence.get("waived", False)),
+                    "waive_verdict": override_evidence.get("waive_verdict"),
+                    "unattributed_files": override_evidence.get("unattributed", []),
                     "evidence": (override_evidence.get("evidence") or [])[:10]}),
                 own_commits=(None if answer is None else {
                     "kind": answer["kind"], "carrier": answer["carrier"],
@@ -2329,3 +2389,33 @@ def refusal_body(goal_id: str, result: dict, describe=describe_commit,
                         f"--goal-id {goal_id} --scan-budget-s 0"),
         "gate_output": {k: v for k, v in result.items() if k not in omit},
     }
+
+
+# ---------------------------------------------------------------------------
+# The pass-path warning a capped scan must carry ()
+# ---------------------------------------------------------------------------
+# The refusal path (above) names what the capped scan did not probe; the pass
+# path used to drop it. A close that PASSES under a partial census read as a
+# pass on the whole census. This builds the plain-string entry the daemon's
+# `warnings` list (and the wrapper's stderr re-emission) already consume, so
+# surfacing it changes no exit code.
+def scan_incomplete_warning(scan: Optional[dict]) -> Optional[str]:
+    """One-line warning naming the unprobed checkout count, or None when the
+    census ran to completion. Shape is pinned by test_capped_scan_pass_warning:
+    a plain string callers can append verbatim."""
+    if not scan:
+        return None
+    total = scan.get("total")
+    probed = scan.get("probed")
+    if total is None or probed is None:
+        return None
+    unprobed = total - probed
+    if unprobed <= 0:
+        return None
+    budget = scan.get("budget_s", "?")
+    first = (scan.get("first_unprobed") or [None])[0]
+    named = f", first: {first}" if first else ""
+    return (f"scan_incomplete: the cross-repo scan stopped at its {budget}s "
+            f"budget after {probed} of {total} delivery checkouts "
+            f"({unprobed} unprobed, fail-open for them){named} — the close "
+            f"passed on a partial census; blockers may sit in the rest.")

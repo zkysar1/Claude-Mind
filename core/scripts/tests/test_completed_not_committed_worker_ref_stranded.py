@@ -672,3 +672,70 @@ def test_carries_ledger_reader_missing_is_empty_readably(tmp_path,
     records, readable = cnc._read_carries_ledger()
     assert readable is True
     assert records == []
+
+
+def test_mixed_fixture_held_ref_beside_uncarried_one(
+        tmp_path, monkeypatch):
+    """: ONE run with a held ref beside an uncarried one. The lane
+    must hold the held ref quiet AND still name the uncarried ref's commits —
+    the two dispositions in the same report, so a reader joining a row to the
+    ledger sees evaluate()'s own word.
+
+    ANTI-MUTANT (the criteria gap the close review named): muting the WHOLE
+    lane — every carrier ref treated as held, every carry_quiet row stamped
+    held — passes every g-306-722 fixture above (each holds ONE ref), but it
+    fails HERE: the uncarried ref must still be named and its row must NOT
+    carry a carry_state. The held row's carry_state is the discriminating
+    field: evaluate() returned held for it and nothing else."""
+    origin = tmp_path / "origin.git"
+    work = tmp_path / "work"
+    subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True)
+    subprocess.run(["git", "init", "-q", "-b", "main", str(work)], check=True)
+    _run(work, "config", "user.email", "fixture@example.invalid")
+    _run(work, "config", "user.name", "fixture")
+    _run(work, "remote", "add", "origin", str(origin))
+    base = _commit(work, "base.txt", "chore: base", "2026-12-08T00:00:00Z")
+    _run(work, "push", "-q", "origin", "main")
+    # Ref A: a goal commit the ledger holds on its exact tip (quiet).
+    _run(work, "checkout", "-q", "-b", "wkA", base)
+    tip_a = _commit(work, "held.txt", "fix(g-391-49): held deliverable",
+                    "2026-12-08T00:00:00Z")
+    _run(work, "push", "-q", "origin",
+         "wkA:refs/workers/fixture-agent/sid-hold")
+    # Ref B: a goal commit with NO carry record (named).
+    _run(work, "checkout", "-q", "-b", "wkB", base)
+    tip_b = _commit(work, "uncarried.txt", "fix(g-391-46): uncarried deliverable",
+                    "2026-12-08T00:00:00Z")
+    _run(work, "push", "-q", "origin",
+         "wkB:refs/workers/fixture-agent/sid-open")
+    _run(work, "checkout", "-q", "main")
+    cnc._fetch_origin([work])
+    ledger = _carry_ledger(tmp_path)
+    monkeypatch.setenv("WORKER_REF_CARRY_LEDGER", ledger)
+    with open(ledger, "w") as f:
+        for rec in _hold_records(tip_a,
+                                 ref="refs/workers/fixture-agent/sid-hold"):
+            f.write(json.dumps(rec) + "\n")
+    now = cnc.dt.datetime(2026, 12, 9, 15, 0, 0)
+    entries, _cf, unreadable, _quiet, _drain, carry_quiet = (
+        cnc.build_worker_ref_stranded(
+            [work], {str(work): "origin/main"}, GOALS, now, 24.0))
+    assert unreadable == []
+    # The held ref stays quiet and its row says WHY, with the ledger's own word.
+    assert len(carry_quiet) == 1, f"held ref not quiet: {carry_quiet}"
+    cq = carry_quiet[0]
+    assert cq["ref"] == "refs/workers/fixture-agent/sid-hold"
+    assert cq["carry_state"] == "held"
+    assert cq["tip"] == tip_a
+    assert cq["owner_goal"] == "g-306-722"
+    assert "placement hold" in cq["reason"]
+    # The uncarried ref is STILL named: the lane did not mute itself.
+    assert any(e["goal_id"] == "g-391-46" and e["sha"] == tip_b
+               for e in entries), f"uncarried ref was swallowed: {entries}"
+    assert not any(e["ref"] == "refs/workers/fixture-agent/sid-hold"
+                   for e in entries), \
+        f"held ref's commit was named anyway: {entries}"
+    # No named row carries a carry_state (the field belongs to carry_quiet
+    # only) — a mutant that stamps held on everything fails on the row above.
+    assert all("carry_state" not in e for e in entries), \
+        f"named rows carry carry_state: {entries}"

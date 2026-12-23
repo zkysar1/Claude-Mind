@@ -627,6 +627,23 @@ def _emit_phase_marker(kind, phase, iteration, goal_id, note):
                 extras.append(tok)
         if extras:
             note = f"{note} {' '.join(extras)}" if note else " ".join(extras)
+    entry = write_phase_marker(kind, phase, iteration, goal_id, note)
+    if entry is None:  # the observer gate, re-read inside the writer
+        sys.exit(0)
+    print(f"ok: {kind} {phase} @ {entry['timestamp']}")
+
+
+def write_phase_marker(kind, phase, iteration=None, goal_id=None, note=None):
+    """Append one phase marker and run its side effects; return the entry written.
+
+    The one writer of a marker row, shared by the CLI above and by
+    iteration-open.py, which writes the loop's phase-0-precheck start in its own
+    process (item 368) so the row cannot differ from the one this CLI writes.
+    Returns None when the observer gate drops the write. Never prints and never
+    exits; a failed write raises to the caller.
+    """
+    if _is_observer_session():
+        return None
     entry = {
         "entry_type": kind,
         "phase": phase,
@@ -647,7 +664,7 @@ def _emit_phase_marker(kind, phase, iteration, goal_id, note):
     _carry_worker_diary_line(_line)
     _advance_heartbeat()
     _maintain_execute_in_flight(kind, phase)
-    print(f"ok: {kind} {phase} @ {entry['timestamp']}")
+    return entry
 
 
 def cmd_phase_start(args):

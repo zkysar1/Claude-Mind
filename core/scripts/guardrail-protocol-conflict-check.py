@@ -289,11 +289,48 @@ def line_matches(line: str, script: str, args: tuple[str, ...]) -> bool:
     return True
 
 
+# A core/config path as a SKILL.md names it, placeholders (<id>, {name}) included.
+LOADED_REF_RE = re.compile(r"core/config/[A-Za-z0-9_.<>{}*/-]+")
+
+
 def scan(root: Path, index: dict) -> list[dict]:
     hits: list[dict] = []
+    # A skill's protocol is its SKILL.md, the other markdown in its own directory,
+    # and the core/config markdown it loads on demand. The 2026-12-18 LLM-reduction
+    # moves put many step bodies in digests and phase files a SKILL.md names, and
+    # they run every time the skill does: reading SKILL.md alone lost 26 of this
+    # corpus's hits to those moves (). Each file is scanned once, under
+    # the first skill (sorted) that names it. conventions/ and rationale/ hold
+    # reference text, not protocol, and a ref with a literal `*` is a prose glob,
+    # not a file the skill loads.
+    files: list[tuple[str, Path]] = []
+    seen: set[Path] = set()
     for skill_md in sorted(root.glob(".claude/skills/*/SKILL.md")):
         try:
-            lines = skill_md.read_text(encoding="utf-8").splitlines()
+            text = skill_md.read_text(encoding="utf-8")
+        except Exception:
+            continue
+        loaded: set[Path] = {p for p in skill_md.parent.glob("*.md") if p != skill_md}
+        for m in LOADED_REF_RE.finditer(text):
+            ref = m.group(0).rstrip(".,;:)`'\"")
+            if "*" in ref or ref.startswith(("core/config/conventions/", "core/config/rationale/")):
+                continue
+            pat = re.sub(r"<[^>]*>|\{[^}]*\}", "*", ref)
+            if pat.endswith("/") or (root / pat).is_dir():
+                pat = pat.rstrip("/") + "/*.md"
+            elif not pat.endswith(".md"):
+                pat += "*.md"
+            try:
+                loaded.update(p for p in root.glob(pat) if p.is_file())
+            except ValueError:  # a pattern pathlib refuses names no file to load
+                continue
+        for path in [skill_md] + sorted(loaded):
+            if path not in seen:
+                seen.add(path)
+                files.append((skill_md.parent.name, path))
+    for skill, path in files:
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
         except Exception:
             continue
         for lineno, line in enumerate(lines, 1):
@@ -331,8 +368,8 @@ def scan(root: Path, index: dict) -> list[dict]:
                 all_owners_prescribe = bool(owners) and set(prescribed_by) == set(owners)
                 hits.append(
                     {
-                        "skill": skill_md.parent.name,
-                        "file": f".claude/skills/{skill_md.parent.name}/SKILL.md",
+                        "skill": skill,
+                        "file": path.relative_to(root).as_posix(),
                         "line": lineno,
                         "script": script,
                         "args": list(args),
@@ -393,23 +430,19 @@ def _load_cadence_config() -> dict:
     return cfg
 
 
-def _count_completed_goals() -> int:
-    """Total completed goals, via fresh-eyes-cadence-check so every cadence ritual
-    shares ONE definition of 'completed'. Returns 0 on EVERY failure path — the
-    zero-guard in _cadence_gate exists because that sentinel is indistinguishable
-    from a real zero."""
-    import subprocess
+def _count_completed_goals():
+    """Total completed goals, via the shared _cadence_counter every cadence
+    ritual uses (g-115-16455).
+
+    Returns None when the count could NOT be read (timeout/rc!=0/OSError/parse)
+    — callers treat None as FAILED MEASUREMENT. A real zero returns 0. The old
+    shape returned 0 on EVERY failure path, which the zero-guard could only
+    infer from a sentinel indistinguishable from empty."""
+    from _cadence_counter import count_current, CadenceCountError
     try:
-        script = str(_project_root() / "core" / "scripts"
-                     / "fresh-eyes-cadence-check.py")
-        result = subprocess.run(
-            [sys.executable, script, "--print-current"],
-            cwd=str(_project_root()), capture_output=True, text=True, timeout=10)
-        if result.returncode != 0:
-            return 0
-        return int(result.stdout.strip() or 0)
-    except Exception:
-        return 0
+        return count_current()
+    except CadenceCountError:
+        return None
 
 
 def _wm_read(slot):
@@ -424,15 +457,15 @@ def _wm_read(slot):
 
 
 def _wm_set(slot, value):
-    import subprocess
-    try:
-        wm_script = str(_project_root() / "core" / "scripts" / "wm.py")
-        subprocess.run([sys.executable, wm_script, "set", slot],
-                       input=json.dumps(value), capture_output=True,
-                       text=True, check=True, timeout=10)
-    except Exception as e:
-        print("[guardrail-protocol-conflict] wm-set failed: " + str(e),
-              file=sys.stderr)
+    """: the private subprocess shell-out to wm.py with timeout=10
+    and a swallowed except is GONE. The stamp now goes through the shared
+    daemon-backed writer (_wm_stamp.wm_set_checked), which reads the slot back
+    and surfaces a lost stamp as a non-zero exit + an execution-diary line
+    instead of one stderr line nobody reads (rb-922: silent fail-open
+    exceptions in subprocess wrappers mask broken integrations). The cadence
+    logic is not at fault and is unchanged."""
+    from _wm_stamp import wm_set_checked
+    wm_set_checked("guardrail-protocol-conflict", slot, value)
 
 
 def _post_board(message: str) -> bool:
@@ -506,6 +539,15 @@ def _cadence_gate():
     """
     cfg = _load_cadence_config()
     current = _count_completed_goals()
+    # FAILED MEASUREMENT (): None means the read failed (timeout/
+    # rc/OSError/parse), NOT an empty store. Noop WITHOUT re-stamping so the
+    # next check retries. The zero-guard/failed_measurement path below inferred
+    # this from a 0 sentinel; the counter now signals failure directly.
+    if current is None:
+        print("[guardrail-protocol-conflict] completed-goal count FAILED to "
+              "read (not a real zero) — noop WITHOUT re-stamp, retries next "
+              "check", file=sys.stderr)
+        return False, None, cfg, None
     last = _wm_read(cfg["wm_slot"])
 
     state, diff = _cadence_eval(current, last, cfg["goal_cadence"])
@@ -608,6 +650,23 @@ def main(argv=None) -> int:
     if args.cadence_status:
         cfg = _load_cadence_config()
         current = _count_completed_goals()
+        # FAILED MEASUREMENT (): None means the read failed, not an
+        # empty store. Report it explicitly rather than letting _cadence_eval
+        # misread a None as a zero-basis diff.
+        if current is None:
+            print(json.dumps({
+                "state": "failed_measurement",
+                "due": False,
+                "current": None,
+                "last_count": None,
+                "slot_set": False,
+                "diff": None,
+                "goal_cadence": cfg["goal_cadence"],
+                "wm_slot": cfg["wm_slot"],
+                "count_error": "completed-goal count could not be read (timeout/"
+                               "rc/OSError/parse), not a real zero",
+            }))
+            return 0
         last = _wm_read(cfg["wm_slot"])
         state, diff = _cadence_eval(current, last, cfg["goal_cadence"])
         print(json.dumps({
@@ -691,6 +750,9 @@ def main(argv=None) -> int:
     # ── cadence fire: post a BOUNDED slate, then re-stamp the seen-set ──
     if args.cadence and cad_cfg is not None:
         cap = int(cad_cfg.get("slate_cap", 10))
+        # The rows this fire delivered. Without --post-board its own output listed
+        # every row; with it, only the posted slate, and none when the post fails.
+        delivered = novel
         if args.post_board and novel:
             # Quiet on a clean bill of health (no novel rows -> no post). An
             # instrument that posts on every fire trains its readers to skip it;
@@ -714,11 +776,11 @@ def main(argv=None) -> int:
                     f"- {h['file']}:{h['line']} — {' '.join(h['guardrails'])} "
                     f"constrains {h['script']} {' '.join(h['args'])}"
                 )
-            _post_board("\n".join(lines))
-        # Re-stamp AFTER the post so a failed post re-fires next cadence rather
-        # than being silently marked seen.
+            delivered = slate if _post_board("\n".join(lines)) else []
+        # Re-stamp AFTER the post, from the delivered rows only, so a row past the
+        # cap or a failed post fires again next cadence ().
         seen = set(known)
-        for h in novel:
+        for h in delivered:
             seen |= {str(g) for g in h["guardrails"]}
         _wm_set(cad_cfg["wm_slot"], {
             "goals_count_at_last_fire": cad_current,

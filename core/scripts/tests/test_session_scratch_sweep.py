@@ -135,7 +135,7 @@ def verdicts(capsys_out):
     rows = {}
     for line in capsys_out.splitlines():
         parts = line.split()
-        if len(parts) >= 3 and parts[0] in ("delete", "archive-then-delete", "hold-then-delete", "keep-young",
+        if len(parts) >= 3 and parts[0] in ("delete", "delete-rebuildable", "archive-then-delete", "hold-then-delete", "keep-young",
                                            "keep-live", "keep-cited-no-archive", "keep-symlink", "keep-pinned"):
             rows[parts[0]] = int(parts[1])
     return rows
@@ -153,6 +153,42 @@ def test_dry_run_changes_nothing_and_counts_verdicts(tmp_path, monkeypatch, caps
     assert "DRY RUN (nothing changed)" in out
     assert verdicts(out) == {"delete": 1, "keep-young": 1}
     assert tree_state(env.root) == before
+
+
+def test_a_young_entry_named_by_a_store_carries_its_cited_by_on_a_dry_run(tmp_path, monkeypatch, capsys):
+    """: a keep-young row that a durable store names must show what the first armed
+    run will copy — cited_by populated, and the dry-run report saying so. A young row used to
+    fall out of annotate() with cited_by [] and git_risk None, so a dry run could not tell
+    whether its first armed run would copy it (the archive cap then decides)."""
+    env = Env(tmp_path)
+    env.entry("old-uncited")                                    # an old entry exists: the corpus is read at all
+    env.entry("young-named", days_old=1)
+    env.cite("scratch notes about young-named/out.log")          # a durable store names the young entry
+    assert env.run(monkeypatch) == 0
+    out = capsys.readouterr().out
+    assert verdicts(out) == {"delete": 1, "keep-young": 1}       # old-uncited deletes, young-named is kept
+    assert "young-named" in out and "keep-young" in out          # the report names the entry
+    env.run(monkeypatch, "--format", "json")
+    doc = json.loads(capsys.readouterr().out)
+    young = [e for e in doc["entries"] if e["verdict"] == "keep-young"]
+    assert len(young) == 1
+    assert young[0]["cited_by"], "a keep-young row named by a durable store must carry its cited_by"
+
+
+def test_the_report_flags_a_young_named_row_over_the_copy_thresholds(tmp_path, monkeypatch, capsys):
+    """: the dry run must name a young row a durable store cites when it holds over
+    50,000 files or over 1 GiB, so the arming review sees what the first armed run will copy."""
+    env = Env(tmp_path)
+    env.entry("old-uncited")
+    env.entry("young-big", {"blob.bin": "x"}, days_old=1)
+    env.cite("scratch notes about young-big/blob.bin")
+    monkeypatch.setattr(SW, "GIB", 64)                  # the 100-byte blob is now "over 1 GiB"; cap 2.0*64 B still fits it
+    assert env.run(monkeypatch) == 0
+    out = capsys.readouterr().out
+    assert "young entries named by a durable store: 1" in out
+    assert "over 50,000 files or 1 GiB" in out and "young-big" in out
+    # With GIB patched to 64 the whole tree also exceeds the cap, so the OVER CAP line is expected
+    # here; the point of the test is that the big-row line names young-big.
 
 
 def test_age_gate_uses_newest_touch_in_the_tree(tmp_path, monkeypatch, capsys):
@@ -361,6 +397,30 @@ def test_junction_is_true_only_for_the_mount_point_tag(monkeypatch):
     assert SW._junction(_Lstat(MOUNT_POINT_TAG)) is True
     assert SW._junction(_Lstat(SYMLINK_TAG)) is False       # a symlink is _is_link's S_ISLNK branch
     assert SW._junction(_Lstat(0)) is False                 # a Windows file that is no reparse point
+
+
+# -- the layout names come from _paths () -----------------------------------
+
+def test_the_corpus_plan_reads_the_layout_names_from_the_constants(tmp_path, monkeypatch):
+    """Rename the layout in _paths and the sweep follows it. AGENT_SKIP_DIRS is computed at
+    import, so the module is loaded fresh after the patch. The old spellings stop being
+    layout: scratch under a new session dir is never read, and a dir that only carries an old
+    name is an ordinary one."""
+    monkeypatch.setattr(_paths, "SESSIONS_DIRNAME", "runs")
+    monkeypatch.setattr(_paths, "SESSION_DIRNAME", "state")
+    sw = load_mod()
+    agents = tmp_path / "agents"
+    for rel in ("a1/runs/sid1/wm.yaml",              # a session dir's own top-level file: live state
+                "a1/runs/sid1/scratch/deep.md",      # scratch: never read
+                "a1/state/note.md",                  # the cross-session dir: live state
+                "a1/sessions/old.md"):               # no longer a layout dir: read like any other
+        p = agents / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("x", encoding="utf-8")
+    labels = {label.replace("\\", "/") for _, _, label in sw.corpus_plan(None, agents)}
+    assert {"agents/a1/runs/sid1/wm.yaml", "agents/a1/state/note.md",
+            "agents/a1/sessions/old.md"} <= labels
+    assert "agents/a1/runs/sid1/scratch/deep.md" not in labels
 
 
 # -- junctions (Windows) ------------------------------------------------------
@@ -1750,3 +1810,420 @@ def test_a_move_back_does_not_restart_the_age_clock(tmp_path):
     assert os.lstat(d).st_ctime >= time.time() - 5
     w = SW.walk_entry(str(d))
     assert w["newest"] < time.time() - 20 * 86400     # judged by its contents, not its own ctime
+
+
+# -- rebuildable copies, the size budget and listings of scratch () --------------------------------
+# One agent's scratch reached 66 GiB on one box: 24 GiB of it copies a kit could rebuild, nothing bounded the
+# rest, and a 130 MB listing of scratch paths made 613 of 690 entries look named by a durable store.
+
+def _copy(entry_dir, rel, days_old=3, files=None, marker=True):
+    """A directory inside entry_dir the way a kit leaves one: its content, then the marker file; all idle days_old."""
+    d = entry_dir / rel
+    d.mkdir(parents=True)
+    for name, data in (files or {"f.txt": "x" * 50}).items():
+        (d / name).parent.mkdir(parents=True, exist_ok=True)
+        (d / name).write_text(data, encoding="utf-8")
+    if marker:
+        (d / SW.REBUILD_MARKER).write_text("", encoding="utf-8")
+    set_age(d, days_old)
+    return d
+
+
+def _only_run(base, kind):
+    runs = [p for p in base.iterdir() if p.name.startswith("scratch-%s-" % kind)]
+    assert len(runs) == 1
+    return runs[0]
+
+
+def _sized(env, name, mib, days_old):
+    return env.entry(name, {"data.bin": "x" * (mib * 1024 * 1024)}, days_old=days_old)
+
+
+def _gib(mib):
+    """A --budget-gib or --archive-cap-gib value for mib MiB."""
+    return repr(mib / 1024)
+
+
+@pytest.mark.skipif(not HAVE_LIVE, reason="needs /proc or psutil")
+def test_an_idle_marked_copy_goes_and_the_entry_it_sat_in_stays(tmp_path, monkeypatch, capsys):
+    env = Env(tmp_path)
+    d = env.entry("groom", {"notes.md": "n" * 10}, days_old=0.5)
+    _copy(d, "v/one", days_old=3, files={"f.txt": "x" * 50, "sub/g.txt": "y" * 30})
+    assert env.run(monkeypatch, "--apply") == 0
+    capsys.readouterr()
+    assert (d / "notes.md").is_file() and not (d / "v" / "one").exists()
+    run = _only_run(env.graveyard, "rebuild")
+    moved = run / "tombstones" / LABEL / "groom" / "v" / "one"
+    assert (moved / "f.txt").read_text() == "x" * 50 and (moved / "sub" / "g.txt").read_text() == "y" * 30
+    assert (moved / SW.REBUILD_MARKER).is_file()                 # moved whole: a restore is a move back
+    assert [r["item"] for r in env.deletions()] == [LABEL + "/groom/v/one"]
+    assert not env.archives()                                    # a copy is never archived
+    assert "rebuildable copies" in (run / "RECEIPT.md").read_text(encoding="utf-8")
+    assert not [p for p in env.graveyard.iterdir() if p.name.startswith(("scratch-sweep-", "scratch-hold-"))]
+
+
+def test_a_copy_that_goes_leaves_the_row_of_the_entry_it_sat_in(tmp_path, monkeypatch, capsys):
+    env = Env(tmp_path)
+    d = env.entry("groom", {"notes.md": "n" * 10}, days_old=0.5)
+    _copy(d, "v/one", days_old=3, files={"f.txt": "x" * 50, "sub/g.txt": "y" * 30})
+    assert env.run(monkeypatch) == 0                              # the human report names the new verdict
+    assert verdicts(capsys.readouterr().out) == {"delete-rebuildable": 1, "keep-young": 1}
+    doc = _doc(env, monkeypatch, capsys)
+    got = _by_name(doc)
+    assert (got["groom"]["verdict"], got["groom"]["files"], got["groom"]["bytes"]) == ("keep-young", 1, 10)
+    row = got["groom/v/one"]
+    assert (row["verdict"], row["kind"], row["files"], row["bytes"]) == (
+        "delete-rebuildable", "rebuildable-copy", 3, 80)          # the marker counts as a file; nothing is counted twice
+    assert doc["totals"]["delete-rebuildable"]["files"] == 3 and doc["totals"]["keep-young"]["files"] == 1
+    assert (d / "v" / "one" / "f.txt").is_file()                  # a dry run moves nothing
+
+
+def test_a_copy_touched_within_the_day_stays_and_one_idle_a_day_goes(tmp_path, monkeypatch, capsys):
+    env = Env(tmp_path)
+    d = env.entry("groom", {"notes.md": "n"}, days_old=0.25)
+    _copy(d, "v/fresh", days_old=0.5)
+    _copy(d, "v/idle", days_old=2)
+    doc = _doc(env, monkeypatch, capsys)
+    got = _by_name(doc)
+    assert doc["meta"]["rebuild_age_days"] == 1.0
+    assert "groom/v/fresh" not in got and got["groom/v/idle"]["verdict"] == "delete-rebuildable"
+
+
+def test_the_marker_and_the_copy_directory_never_count_as_use(tmp_path, monkeypatch, capsys):
+    env = Env(tmp_path)
+    d = env.entry("groom", {"notes.md": "n"}, days_old=0.5)
+    c = _copy(d, "v/one", days_old=3)
+    os.utime(c / SW.REBUILD_MARKER, (NOW, NOW))                   # a marker written just now ...
+    os.utime(c, (NOW, NOW))                                       # ... and the directory it marks touched
+    row = _by_name(_doc(env, monkeypatch, capsys)).get("groom/v/one")
+    assert row is not None and row["verdict"] == "delete-rebuildable" and row["age_days"] == 3.0
+
+
+def test_a_copy_directory_touched_just_now_does_not_make_its_old_entry_young(tmp_path, monkeypatch, capsys):
+    env = Env(tmp_path)
+    d = env.entry("big", {"notes.md": "n"}, days_old=20)
+    c = _copy(d, "v/one", days_old=20)
+    os.utime(c / SW.REBUILD_MARKER, (NOW, NOW))
+    os.utime(c, (NOW, NOW))                                       # what a backfilled marker does to the directory
+    got = _by_name(_doc(env, monkeypatch, capsys))
+    assert got["big"]["verdict"] == "delete" and got["big"]["age_days"] == 20.0
+
+
+@pytest.mark.skipif(not HAVE_LIVE, reason="needs /proc or psutil")
+def test_a_copy_a_process_stands_in_stays(tmp_path, monkeypatch, capsys):
+    env = Env(tmp_path)
+    d = env.entry("groom", {"notes.md": "n"}, days_old=0.5)
+    held = _copy(d, "v/held", days_old=3)
+    _copy(d, "v/free", days_old=3)
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], cwd=str(held))
+    try:
+        time.sleep(1.0)
+        got = _by_name(_doc(env, monkeypatch, capsys))
+        assert got["groom/v/free"]["verdict"] == "delete-rebuildable" and "groom/v/held" not in got
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+def test_a_copy_inside_a_pinned_entry_stays(tmp_path, monkeypatch, capsys):
+    env = Env(tmp_path)
+    d = env.entry("groom", {"notes.md": "n"}, days_old=0.5)
+    _copy(d, "v/one", days_old=3)
+    _pin(env, "groom", days_old=0.5)
+    got = _by_name(_doc(env, monkeypatch, capsys))
+    assert got["groom"]["verdict"] == "keep-pinned" and "groom/v/one" not in got
+
+
+def test_a_copy_holding_unsaved_git_work_stays(tmp_path, monkeypatch, capsys):
+    env = Env(tmp_path)
+    d = env.entry("groom", {"notes.md": "n"}, days_old=0.5)
+    c = _copy(d, "v/one", days_old=3)
+    repo = c / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    (repo / "f").write_text("1")
+    _git(repo, "add", "f")
+    _git(repo, "commit", "-q", "-m", "one")                       # a commit no remote holds
+    set_age(c, 3)
+    assert "groom/v/one" not in _by_name(_doc(env, monkeypatch, capsys))
+    got = _by_name(_doc(env, monkeypatch, capsys, "--no-git-check"))
+    assert got["groom/v/one"]["verdict"] == "delete-rebuildable"  # the git check, and nothing else, kept it
+
+
+@pytest.mark.skipif(not HAVE_LIVE, reason="needs /proc or psutil")
+def test_a_marked_entry_goes_within_the_window_even_when_cited_and_is_never_archived(tmp_path, monkeypatch, capsys):
+    env = Env(tmp_path)
+    snap = env.entry("snap", {"f.txt": "x" * 50}, days_old=2)     # under the 14 days, over the 1
+    (snap / SW.REBUILD_MARKER).write_text("", encoding="utf-8")
+    set_age(snap, 2)
+    fresh = env.entry("newsnap", {"f.txt": "x" * 50}, days_old=0.5)
+    (fresh / SW.REBUILD_MARKER).write_text("", encoding="utf-8")
+    set_age(fresh, 0.5)
+    env.entry("old-cited")
+    env.cite("scratch/old-cited scratch/snap")
+    assert env.run(monkeypatch, "--apply") == 0
+    capsys.readouterr()
+    assert not snap.exists() and fresh.exists() and not (env.scratch / "old-cited").exists()
+    assert (_only_run(env.graveyard, "rebuild") / "tombstones" / LABEL / "snap" / "f.txt").is_file()
+    adir = env.archive_dir()
+    assert (adir / LABEL / "old-cited").is_dir() and not (adir / LABEL / "snap").exists()
+
+
+@pytest.mark.skipif(not HAVE_LIVE, reason="needs /proc or psutil")
+def test_an_old_cited_entry_is_archived_without_the_rebuildable_copy_inside_it(tmp_path, monkeypatch, capsys):
+    env = Env(tmp_path)
+    d = env.entry("work", {"keep.txt": "k" * 40}, days_old=20)
+    _copy(d, "v/one", days_old=20, files={"big.bin": "z" * 5000})
+    env.cite("scratch/work")
+    assert env.run(monkeypatch, "--apply") == 0
+    capsys.readouterr()
+    adir = env.archive_dir()
+    assert (adir / LABEL / "work" / "keep.txt").read_text() == "k" * 40 and sums_ok(adir)
+    assert not (adir / LABEL / "work" / "v" / "one").exists()     # not copied ...
+    run = only_run_dir(env.graveyard)
+    assert (run / "tombstones" / LABEL / "work" / "v" / "one" / "big.bin").is_file()    # ... and moved whole
+    rec = json.loads((run / "results.jsonl").read_text(encoding="utf-8").splitlines()[0])
+    assert rec["archive"]["not_copied"] == {os.path.join("v", "one"): {"files": 2, "bytes": 5000}}
+
+
+def test_graveyard_gc_keeps_a_rebuild_run_two_days_and_the_other_runs_longer(tmp_path):
+    base = tmp_path / "gy"
+    old_rebuild = _mk_run(base, "scratch-rebuild-alpha-" + _stamp(3))
+    new_rebuild = _mk_run(base, "scratch-rebuild-alpha-" + _stamp(1))
+    sweep = _mk_run(base, "scratch-sweep-alpha-" + _stamp(3))
+    hold = _mk_run(base, "scratch-hold-alpha-" + _stamp(3))
+    stuck = _mk_run(base, "scratch-rebuild-beta-" + _stamp(5), "IN-PROGRESS")      # its sweep died: left alone
+    done = SW.gc_graveyard(base, NOW, SW.GRAVEYARD_DAYS, apply=True)
+    assert (done["runs"], done["errors"], done["in_progress_kept"]) == (1, 0, 1)
+    assert not old_rebuild.exists() and new_rebuild.exists() and sweep.exists() and hold.exists() and stuck.exists()
+
+
+def test_rebuild_age_zero_turns_the_copies_off(tmp_path, monkeypatch, capsys):
+    env = Env(tmp_path)
+    d = env.entry("groom", {"notes.md": "n"}, days_old=0.5)
+    _copy(d, "v/one", days_old=3)
+    snap = env.entry("snap", {"f.txt": "x"}, days_old=2)
+    (snap / SW.REBUILD_MARKER).write_text("", encoding="utf-8")
+    set_age(snap, 2)
+
+    def boom(*a, **k):
+        raise AssertionError("a scan ran with nothing to judge")
+    monkeypatch.setattr(SW, "scan_citations", boom)
+    monkeypatch.setattr(SW, "live_holders", boom)
+    doc = _doc(env, monkeypatch, capsys, "--rebuild-age-days", "0")
+    assert "delete-rebuildable" not in doc["totals"] and doc["totals"]["keep-young"]["entries"] == 2
+    assert doc["meta"]["live"]["skipped"] and (d / "v" / "one").is_dir()
+
+
+def test_walk_entry_reads_a_marked_copy_as_a_tree_with_a_clock_of_its_own(tmp_path):
+    env = Env(tmp_path)
+    d = env.entry("groom", {"notes.md": "n", "package.json": "{}"}, days_old=1)
+    c = _copy(d, "v/one", days_old=6)
+    nm = d / "node_modules"
+    nm.mkdir()
+    (nm / "x.js").write_text("1")
+    set_age(nm, 2)
+    os.utime(c / SW.REBUILD_MARKER, (NOW, NOW))
+    os.utime(c, (NOW, NOW))                                       # neither the marker nor its directory is use
+    w = SW.walk_entry(str(d))
+    key = os.path.join("v", "one")
+    assert set(w["regen"]) == {key, "node_modules"} and w["marked"] is False
+    assert w["regen"][key]["marked"] is True and w["regen"]["node_modules"]["marked"] is False
+    assert w["regen"][key]["files"] == 2 and abs((NOW - w["regen"][key]["newest"]) / 86400 - 6) < 0.01
+    assert abs((NOW - w["newest"]) / 86400 - 1) < 0.01            # the entry is judged by notes.md, not the copy's directory
+
+
+def test_a_marked_copy_with_nothing_in_it_is_as_old_as_its_own_directory(tmp_path):
+    env = Env(tmp_path)
+    d = env.entry("groom", {"notes.md": "n"}, days_old=1)
+    c = d / "v" / "empty"
+    c.mkdir(parents=True)
+    (c / SW.REBUILD_MARKER).write_text("", encoding="utf-8")
+    set_age(c, 0.1)                                               # a copy that was only just begun
+    r = SW.walk_entry(str(d))["regen"][os.path.join("v", "empty")]
+    assert abs((NOW - r["newest"]) / 86400 - 0.1) < 0.01          # never taken for an idle one
+
+
+def test_a_marked_entry_is_read_by_what_it_holds(tmp_path):
+    env = Env(tmp_path)
+    snap = env.entry("snap", {"f.txt": "x"}, days_old=5)
+    (snap / SW.REBUILD_MARKER).write_text("", encoding="utf-8")
+    set_age(snap, 5)
+    os.utime(snap / SW.REBUILD_MARKER, (NOW, NOW))
+    w = SW.walk_entry(str(snap))
+    assert w["marked"] is True and abs((NOW - w["newest"]) / 86400 - 5) < 0.01
+
+
+# -- the size budget ----------------------------------------------------------------------------------------
+
+def test_over_its_budget_the_largest_idle_entries_go_first_until_the_rest_fits(tmp_path, monkeypatch, capsys):
+    env = Env(tmp_path)
+    _sized(env, "big", 3, 5)
+    _sized(env, "mid", 2, 4)
+    _sized(env, "small", 1, 6)
+    _sized(env, "fresh", 1, 1)                                    # inside the pressure window: never taken
+    doc = _doc(env, monkeypatch, capsys, "--budget-gib", _gib(4.5))
+    got = _by_name(doc)
+    assert got["big"]["verdict"] == "delete" and got["big"]["reason"].startswith("scratch over its budget")
+    assert {n: got[n]["verdict"] for n in ("mid", "small", "fresh")} == {
+        "mid": "keep-young", "small": "keep-young", "fresh": "keep-young"}
+    b = doc["agents"]["alpha"]["budget"]
+    assert b["pressed"] == 1 and b["after_bytes"] <= b["budget_bytes"] < b["disk_bytes"]
+    assert not doc["meta"]["corpus"].get("skipped")               # nothing was 14 days old: the budget alone read the corpus
+
+
+def test_under_its_budget_nothing_is_pressed(tmp_path, monkeypatch, capsys):
+    env = Env(tmp_path)
+    _sized(env, "big", 3, 5)
+    _sized(env, "mid", 2, 4)
+    doc = _doc(env, monkeypatch, capsys)                          # the default budget is 10 GiB
+    assert {e["verdict"] for e in doc["entries"]} == {"keep-young"}
+    assert doc["agents"]["alpha"]["budget"]["pressed"] == 0 and doc["meta"]["corpus"]["skipped"]
+
+
+def test_a_budget_of_zero_is_no_budget(tmp_path, monkeypatch, capsys):
+    env = Env(tmp_path)
+    _sized(env, "big", 3, 5)
+    _sized(env, "mid", 2, 4)
+    doc = _doc(env, monkeypatch, capsys, "--budget-gib", "0")
+    assert {e["verdict"] for e in doc["entries"]} == {"keep-young"} and doc["agents"]["alpha"]["budget"]["pressed"] == 0
+
+
+def test_an_entry_touched_inside_the_pressure_window_is_never_taken(tmp_path, monkeypatch, capsys):
+    env = Env(tmp_path)
+    _sized(env, "a", 3, 2)
+    _sized(env, "b", 2, 1)
+    assert env.run(monkeypatch, "--budget-gib", _gib(1)) == 0
+    out = capsys.readouterr().out
+    assert verdicts(out) == {"keep-young": 2}
+    assert "budget alpha:" in out and "STILL OVER" in out         # the report says what the budget could not reach
+
+
+@pytest.mark.skipif(not HAVE_LIVE, reason="needs /proc or psutil")
+def test_a_held_entry_is_not_taken_by_the_budget(tmp_path, monkeypatch, capsys):
+    env = Env(tmp_path)
+    big = _sized(env, "big", 3, 5)
+    _sized(env, "mid", 2, 4)
+    _sized(env, "small", 1, 6)
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], cwd=str(big))
+    try:
+        time.sleep(1.0)
+        got = _by_name(_doc(env, monkeypatch, capsys, "--budget-gib", _gib(3.5)))
+        assert got["big"]["verdict"] == "keep-young"              # it could not move, and every run would spend itself on it
+        assert got["mid"]["verdict"] == "delete" and got["small"]["verdict"] == "delete"
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+def test_a_pinned_entry_is_not_taken_by_the_budget(tmp_path, monkeypatch, capsys):
+    env = Env(tmp_path)
+    _sized(env, "big", 3, 5)
+    _sized(env, "mid", 2, 4)
+    _sized(env, "small", 1, 6)
+    _pin(env, "big", days_old=5)
+    got = _by_name(_doc(env, monkeypatch, capsys, "--budget-gib", _gib(3.5)))
+    assert got["big"]["verdict"] == "keep-pinned" and got["mid"]["verdict"] == "delete"
+
+
+def test_what_already_leaves_is_counted_out_before_the_budget_presses(tmp_path, monkeypatch, capsys):
+    env = Env(tmp_path)
+    _sized(env, "gone", 3, 20)                                    # old and uncited: leaves whatever the budget says
+    _sized(env, "idle", 2, 5)
+    _sized(env, "other", 1, 5)
+    doc = _doc(env, monkeypatch, capsys, "--budget-gib", _gib(3.5))   # 6 MiB in all, 3 of them leave anyway
+    got = _by_name(doc)
+    assert got["gone"]["verdict"] == "delete" and got["idle"]["verdict"] == "keep-young" and got["other"]["verdict"] == "keep-young"
+    assert doc["agents"]["alpha"]["budget"]["pressed"] == 0
+
+
+@pytest.mark.skipif(not HAVE_LIVE, reason="needs /proc or psutil")
+def test_a_pressed_entry_a_store_names_is_archived_before_it_goes(tmp_path, monkeypatch, capsys):
+    env = Env(tmp_path)
+    _sized(env, "big", 3, 5)
+    _sized(env, "small", 1, 5)
+    env.cite("scratch/big")
+    assert env.run(monkeypatch, "--apply", "--budget-gib", _gib(2)) == 0
+    capsys.readouterr()
+    assert not (env.scratch / "big").exists() and (env.scratch / "small").exists()
+    adir = env.archive_dir()
+    assert (adir / LABEL / "big" / "data.bin").stat().st_size == 3 * 1024 * 1024 and sums_ok(adir)
+
+
+@pytest.mark.skipif(not HAVE_LIVE, reason="needs /proc or psutil")
+def test_the_budget_report_counts_what_the_archive_cap_leaves_in_place(tmp_path, monkeypatch, capsys):
+    env = Env(tmp_path)
+    _sized(env, "a", 3, 6)
+    _sized(env, "b", 2, 5)
+    _sized(env, "c", 1, 5)
+    env.cite("scratch/a scratch/b")
+    doc = _doc(env, monkeypatch, capsys, "--budget-gib", _gib(1.5), "--archive-cap-gib", _gib(3.5))
+    got = _by_name(doc)
+    assert got["a"]["verdict"] == "archive-then-delete" and got["b"]["verdict"] == "keep-cited-no-archive"
+    b = doc["agents"]["alpha"]["budget"]
+    stays = sum(e["disk_bytes"] for e in doc["entries"] if e["verdict"] not in SW.MOVED)
+    assert b["after_bytes"] == stays and stays > b["budget_bytes"]    # b waits for the next run's cap: still over
+
+
+def test_the_free_space_asked_for_the_archive_is_what_can_be_archived_not_the_cap(tmp_path, monkeypatch, capsys):
+    env = Env(tmp_path)
+    _sized(env, "big", 3, 5)
+    _sized(env, "small", 1, 5)
+    seen = []
+    real = SW.dest_check
+
+    def spy(dest, scratch_dirs, need):
+        seen.append(need)
+        return real(dest, scratch_dirs, need)
+    monkeypatch.setattr(SW, "dest_check", spy)
+    _doc(env, monkeypatch, capsys, "--budget-gib", _gib(2))
+    assert seen == [4 * 1024 * 1024]                              # the two idle entries, not the 2 GiB cap
+
+
+# -- a listing of scratch is not a citation -------------------------------------------------------------------
+
+def _listing(env, names, rel="notes/listing.txt"):
+    p = env.world / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("\n".join("temp/scratch/sid-aaa/%s/out.log" % n for n in names) + "\n", encoding="utf-8")
+    return p
+
+
+def test_a_loose_file_naming_a_hundred_entries_cites_none_of_them(tmp_path):
+    env = Env(tmp_path)
+    names = ["e%03d" % i for i in range(SW.LISTING_MIN_NAMES)]
+    _listing(env, names)
+    cited, stats = SW.scan_citations(set(names), SW.corpus_plan(env.world, env.agents), "asp-001")
+    assert cited == {} and stats["control_ok"] is True
+    assert stats["listings"] == 1 and stats["listing_files"] == ["world/notes/listing.txt"]
+
+
+def test_one_name_short_of_a_listing_still_cites(tmp_path):
+    env = Env(tmp_path)
+    names = ["e%03d" % i for i in range(SW.LISTING_MIN_NAMES - 1)]
+    _listing(env, names)
+    cited, stats = SW.scan_citations(set(names), SW.corpus_plan(env.world, env.agents), "asp-001")
+    assert set(cited) == set(names) and stats["listings"] == 0
+
+
+def test_the_same_names_in_a_narrative_store_still_cite_them(tmp_path):
+    env = Env(tmp_path)
+    names = ["e%03d" % i for i in range(SW.LISTING_MIN_NAMES + 20)]
+    env.cite("scratch/" + " scratch/".join(names))                # aspirations.jsonl is plain: many records name many entries
+    cited, stats = SW.scan_citations(set(names), SW.corpus_plan(env.world, env.agents), "asp-001")
+    assert set(cited) == set(names) and stats["listings"] == 0
+
+
+@pytest.mark.skipif(not HAVE_LIVE, reason="needs /proc or psutil")
+def test_an_old_entry_named_only_by_a_listing_is_deleted_and_a_real_reference_still_archives(tmp_path, monkeypatch, capsys):
+    env = Env(tmp_path)
+    names = ["e%03d" % i for i in range(SW.LISTING_MIN_NAMES + 20)]
+    for n in names:
+        env.entry(n)
+    _listing(env, names)
+    (env.world / "notes" / "ref.txt").write_text("the numbers are in scratch/e007\n", encoding="utf-8")
+    doc = _doc(env, monkeypatch, capsys, "--top", "500")
+    got = _by_name(doc)
+    assert got["e007"]["verdict"] == "archive-then-delete" and got["e007"]["cited_by"] == ["world/notes/ref.txt"]
+    assert {got[n]["verdict"] for n in names if n != "e007"} == {"delete"}
+    assert doc["meta"]["corpus"]["listings"] == 1 and doc["meta"]["corpus"]["listing_files"] == ["world/notes/listing.txt"]

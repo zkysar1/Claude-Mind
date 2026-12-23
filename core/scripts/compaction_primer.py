@@ -119,9 +119,33 @@ def live_flag(session_dir, now=None):
     return doc
 
 
-def read_budget(session_dir, now, max_age_s=BUDGET_MAX_AGE_S):
-    """(fields, why): fields is None unless the budget file is a fresh, classified reading."""
-    doc = _read_json(Path(session_dir) / BUDGET_NAME)
+def read_budget(session_dir, now, max_age_s=BUDGET_MAX_AGE_S, sid=None):
+    """(fields, why): fields is None unless the budget file is a fresh, classified reading.
+
+    g-378-19367: when `sid` is given and a per-session budget copy exists, read THAT
+    (this session's own reading) instead of the agent-wide file's last-writer reading;
+    a stamped reading for another session is refused (the helper returns None), which
+    here reads as an unknown budget — the primer changes nothing, which is the safe
+    failure. Falls back to `session_dir` (the caller's dir) when there is no per-session
+    copy, so a body pointed at a per-session dir keeps working unchanged.
+    """
+    doc = None
+    if sid:
+        try:
+            from _context_budget_read import read_budget as _cb_read
+            doc = _cb_read(Path(session_dir).parent, sid)
+        except Exception:
+            doc = None
+    if doc is None:
+        # Fallback for callers whose session_dir is not the layout the helper
+        # assumes. Same rule, applied to the caller's own file: a reading stamped
+        # with ANOTHER session's id is refused (the last-writer bug this goal
+        # fixes); an unstamped or same-session reading is used as before. With no
+        # sid there is nothing to compare, so the old behavior stands.
+        direct = _read_json(Path(session_dir) / BUDGET_NAME)
+        if direct is not None and sid and direct.get("session_id") not in (None, "", sid):
+            return None, "missing-or-unreadable"
+        doc = direct
     if doc is None:
         return None, "missing-or-unreadable"
     zone = doc.get("zone")
@@ -146,7 +170,7 @@ def arm(session_dir, now=None, sid=""):
     current = _read_json(flag)
     if current is not None and _flag_expired(current, now):
         _unlink(flag)
-    budget, why = read_budget(sd, now)
+    budget, why = read_budget(sd, now, sid=sid)
     if budget is None:
         return {"state": "unknown", "why": why}
     if budget["zone"] not in ARM_ZONES:

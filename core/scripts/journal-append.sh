@@ -16,7 +16,9 @@
 # Usage:
 #   journal-append.sh --goal <goal-id> --outcome-class <routine|deep> \
 #                     [--summary "<one-line>"] [--session <N>] \
-#                     [--retrieval-influence "<one-line>"]
+#                     [--retrieval-influence "<one-line>"] \
+#                     [--line "<Label: text>" ...] [--entry-kind reflection]
+#   journal-append.sh --block "<title>" --body-file <file|->
 #
 # Required:
 #   --goal           Goal id this entry attributes to (e.g., )
@@ -39,6 +41,23 @@
 #                      "no influence (retrieval was orthogonal)".
 #                    Cited rb-/guard- IDs increment times_cited just like
 #                    --summary citations. Empty / unset → no line emitted.
+#   --line           Repeatable "Label: text" line, written after Summary: in
+#                    the order given (an execution reflection's Signals,
+#                    Pattern, ...). Not scanned for citations.
+#   --entry-kind     `reflection` heads the row "## HH:MM — Reflection: ..."
+#                    instead of "— Goal:", so a second row for a goal that
+#                    already has its close row is not read as that close
+#                    (obligation-audit's current section, skill-attribution's
+#                    outcome map). The index entry is the same union either way.
+#
+# Block mode (--block + --body-file, LLM-reduction item 344): appends one
+# `## <title>` section with the file's text (`-` reads stdin) to today's .md
+# for a caller that writes a titled report rather than a goal row (/boot
+# Step 11's boot block, via boot-report.sh). No goal row, no citation scan and
+# no index merge: the session's index record is made at its first goal
+# completion (conventions/journal.md). Refuses the goal flags beside it, a
+# multi-line title or an empty body (exit 2). Exit 0 and an `ok:` line naming
+# file=<agent>/journal/YYYY/MM/<day>.md once written; the caller reads it back.
 #
 # Behavior:
 #   - Appends a stable-format `## HH:MM — Goal: ...` block to today's .md,
@@ -68,6 +87,10 @@ SUMMARY=""
 SESSION_NUM=""
 RETRIEVAL_INFLUENCE=""
 WORK_CLASS=""
+ENTRY_KIND="Goal"
+EXTRA_LINES=()
+BLOCK_TITLE=""
+BODY_FILE=""
 
 # Argument parsing — mirrors iteration-close.sh's flag style for consistency
 while [[ $# -gt 0 ]]; do
@@ -78,6 +101,16 @@ while [[ $# -gt 0 ]]; do
         --session) SESSION_NUM="$2"; shift $(( $# >= 2 ? 2 : 1 )) ;;
         --retrieval-influence) RETRIEVAL_INFLUENCE="$2"; shift $(( $# >= 2 ? 2 : 1 )) ;;
         --work-class) WORK_CLASS="$2"; shift $(( $# >= 2 ? 2 : 1 )) ;;
+        --line) EXTRA_LINES+=("${2:-}"); shift $(( $# >= 2 ? 2 : 1 )) ;;
+        --entry-kind)
+            case "${2:-}" in
+                goal) ENTRY_KIND="Goal" ;;
+                reflection) ENTRY_KIND="Reflection" ;;
+                *) echo "[journal-append] --entry-kind takes goal or reflection, got: ${2:-}" >&2; exit 2 ;;
+            esac
+            shift $(( $# >= 2 ? 2 : 1 )) ;;
+        --block) BLOCK_TITLE="$2"; shift $(( $# >= 2 ? 2 : 1 )) ;;
+        --body-file) BODY_FILE="$2"; shift $(( $# >= 2 ? 2 : 1 )) ;;
         *)
             echo "[journal-append] unknown arg: $1" >&2
             exit 2
@@ -85,7 +118,37 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-if [[ -z "$GOAL_ID" || -z "$OUTCOME" ]]; then
+_ja_what="$GOAL_ID"
+if [[ -n "$BLOCK_TITLE" || -n "$BODY_FILE" ]]; then
+    if [[ -z "$BLOCK_TITLE" || -z "$BODY_FILE" ]]; then
+        echo "[journal-append] --block and --body-file go together" >&2
+        exit 2
+    fi
+    if [[ -n "$GOAL_ID$OUTCOME$SUMMARY$SESSION_NUM$RETRIEVAL_INFLUENCE$WORK_CLASS" || ${#EXTRA_LINES[@]} -gt 0 || "$ENTRY_KIND" != "Goal" ]]; then
+        echo "[journal-append] --block takes no goal flags (--goal, --outcome-class, --summary, --session, --retrieval-influence, --work-class, --line, --entry-kind)" >&2
+        exit 2
+    fi
+    if [[ "$BLOCK_TITLE" == *$'\n'* || "$BLOCK_TITLE" == *$'\r'* ]]; then
+        echo "[journal-append] --block title must be one line" >&2
+        exit 2
+    fi
+    if [[ "$BODY_FILE" == "-" ]]; then
+        # Bounded read: an idle, never-closed stdin is refused (exit 2), not waited on ().
+        source "$CORE_ROOT/scripts/_stdin_body.sh"
+        stdin_body_read "journal-append.sh" '--block "<title>" --body-file -'
+        BLOCK_BODY="$STDIN_BODY"
+    elif [[ -r "$BODY_FILE" ]]; then
+        BLOCK_BODY="$(<"$BODY_FILE")"
+    else
+        echo "[journal-append] --body-file not readable: $BODY_FILE" >&2
+        exit 2
+    fi
+    if [[ -z "${BLOCK_BODY//[[:space:]]/}" ]]; then
+        echo "[journal-append] --block body is empty" >&2
+        exit 2
+    fi
+    _ja_what="block '$BLOCK_TITLE'"
+elif [[ -z "$GOAL_ID" || -z "$OUTCOME" ]]; then
     echo "[journal-append] --goal and --outcome-class are required" >&2
     exit 2
 fi
@@ -116,7 +179,7 @@ if [ -n "${MIND_SID:-}" ] && [ -n "${MIND_AGENT:-}" ]; then
     _jr_agent_dir="$(agent_dir "$MIND_AGENT" 2>/dev/null || echo "")"
     if [ -n "$_jr_agent_dir" ] && \
        [ -f "$_jr_agent_dir/sessions/$MIND_SID/working-memory.yaml" ]; then
-        echo "[journal-append] BODY=worker — SKIPPED agent-wide journal append for $GOAL_ID. A worker should not reach this reducer-only writer; investigate the phase partition (g-306-125)." >&2
+        echo "[journal-append] BODY=worker — SKIPPED agent-wide journal append for $_ja_what. A worker should not reach this reducer-only writer; investigate the phase partition (g-306-125)." >&2
         exit 0
     fi
 fi
@@ -129,6 +192,17 @@ journal_dir="$AGENT_DIR/journal/$year/$month"
 journal_file="$journal_dir/$day.md"
 mkdir -p "$journal_dir"
 timestamp="$(date +%H:%M)"
+
+# Block mode: the titled section, then the view refresh, and done (see header).
+if [[ -n "$BLOCK_TITLE" ]]; then
+    printf '\n## %s\n%s\n' "$BLOCK_TITLE" "$BLOCK_BODY" >> "$journal_file"
+    if [[ -n "${JOURNAL_VIEW_FILE:-}" ]]; then
+        python3 "$CORE_ROOT/scripts/_journal_view.py" --root "$PROJECT_ROOT" \
+            --journal-dir "$AGENT_DIR/journal" --target "$JOURNAL_VIEW_FILE" || true
+    fi
+    echo "[journal-append] ok: block=$BLOCK_TITLE file=$AGENT_NAME/journal/$year/$month/$day.md"
+    exit 0
+fi
 
 # Value framing (FW-5 / R2, ): a DERIVED, presentation-only affirming
 # label for the (outcome_class, work_class) pair, so a recorded `routine`
@@ -295,9 +369,12 @@ fi
 # Retrieval influence) so the Section BE order check is unaffected.
 {
     echo ""
-    echo "## $timestamp — Goal: ${SUMMARY:-$GOAL_ID} ($GOAL_ID)"
+    echo "## $timestamp — $ENTRY_KIND: ${SUMMARY:-$GOAL_ID} ($GOAL_ID)"
     echo "Outcome: $OUTCOME"
     [[ -n "$SUMMARY" ]] && echo "Summary: $SUMMARY"
+    for _ja_line in ${EXTRA_LINES[@]+"${EXTRA_LINES[@]}"}; do
+        [[ -n "$_ja_line" ]] && echo "${_ja_line//$'\n'/ }"
+    done
     [[ -n "$RETRIEVAL_INFLUENCE" ]] && echo "Retrieval influence: $RETRIEVAL_INFLUENCE"
     [[ -n "$VALUE_FRAMING" ]] && echo "Value: $VALUE_FRAMING"
 } >> "$journal_file"

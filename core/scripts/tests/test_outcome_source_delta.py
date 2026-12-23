@@ -199,7 +199,8 @@ def test_a_live_file_with_no_sources_measured_nothing():
 
 # --- a declaration that cannot be read fails, it does not ignore nothing -----------------------------------------
 
-@pytest.mark.parametrize("roles", [{"ci": {"identity": "status"}}, {"ci": {"windowed": [1]}}, {"ci": "identity"}, ["ci"]])
+@pytest.mark.parametrize("roles", [{"ci": {"identity": "status"}}, {"ci": {"windowed": [1]}}, {"ci": {"windowed_signal": "runs_total"}},
+                                  {"ci": "identity"}, ["ci"]])
 def test_a_malformed_field_roles_fails_loudly(roles):
     with pytest.raises(ValueError):
         delta(doc(), doc(roles=roles))
@@ -246,8 +247,11 @@ def test_the_cli_prints_the_delta_of_two_files(tmp_path):
     prior, now = doc(git={"mind_repo": "/srv/box-a/checkout"}, ci={"runs_total": 2}), doc()
     p = _cli("--prior", _yaml(tmp_path / "prior.yaml", prior), "--now", _yaml(tmp_path / "now.yaml", now))
     assert p.returncode == 0, p.stderr
-    assert json.loads(p.stdout) == json.loads(json.dumps(delta(prior, now)))
-    assert json.loads(p.stdout)["any_outcome_moved"] is False
+    out = json.loads(p.stdout)
+    timing = out.pop("timing")  # the CLI adds the interval it took from the prior file's mtime
+    assert timing["interval_hours"] is not None and timing["baseline_age_note"] is None
+    assert out == json.loads(json.dumps(delta(prior, now)))
+    assert out["any_outcome_moved"] is False
 
 
 def test_the_cli_without_a_prior_is_a_first_report(tmp_path):
@@ -336,6 +340,204 @@ def test_a_malformed_coverage_block_is_ignored_not_fatal(bad):
     now = doc(git={**BASE["git"], "coverage": bad})
     r = delta(doc(git=BASE["git"]), now)
     assert r["sources"]["git"]["moved"] is False and "Scope:" not in r["sources"]["git"]["delta_summary"]
+
+
+# --- interval vs window: comparability of windowed sources (, guard-3461) -------------------------------
+
+def test_a_windowed_source_is_not_comparable_when_interval_exceeds_window():
+    """interval_hours > window_hours marks a windowed source comparable=false with a note naming both numbers."""
+    r = osd.compute_outcome_delta(doc(), doc(), interval_hours=27.0)
+    ci = r["sources"]["ci"]
+    assert ci["comparable"] is False
+    assert any("interval 27.0h exceeds window_hours 24h" in n for n in r["notes"])
+
+
+def test_a_windowed_source_is_comparable_when_interval_is_within_window():
+    """interval_hours <= window_hours marks a windowed source comparable=true."""
+    r = osd.compute_outcome_delta(doc(), doc(), interval_hours=23.0)
+    ci = r["sources"]["ci"]
+    assert ci["comparable"] is True
+    assert not any("exceeds window_hours" in n for n in r["notes"])
+
+
+def test_a_source_without_windowed_fields_is_always_comparable():
+    """git and operator have no windowed fields, so they stay comparable regardless of interval."""
+    r = osd.compute_outcome_delta(doc(), doc(), interval_hours=50.0)
+    assert r["sources"]["git"]["comparable"] is True
+    assert r["sources"]["operator"]["comparable"] is True
+
+
+def test_no_interval_means_all_sources_comparable():
+    """Without --interval-hours, every source is comparable=true (preserving prior behaviour)."""
+    r = osd.compute_outcome_delta(doc(), doc())
+    for src in r["sources"].values():
+        assert src["comparable"] is True
+
+
+def test_the_boundary_is_inclusive_at_exactly_window_hours():
+    """interval_hours == window_hours is still comparable (the two samples share the last member)."""
+    r = osd.compute_outcome_delta(doc(), doc(), interval_hours=24.0)
+    assert r["sources"]["ci"]["comparable"] is True
+
+
+def test_a_missing_window_hours_in_the_live_file_means_no_comparability_test():
+    """If the live file omits window_hours, no source is marked non-comparable even with an interval."""
+    now = doc()
+    del now["window_hours"]
+    r = osd.compute_outcome_delta(doc(), now, interval_hours=50.0)
+    for src in r["sources"].values():
+        assert src["comparable"] is True
+
+
+def test_a_malformed_window_hours_is_treated_as_missing():
+    """A non-numeric or negative window_hours is ignored, not crashed on."""
+    for bad in ["24", -1, 0, None, []]:
+        now = doc()
+        now["window_hours"] = bad
+        r = osd.compute_outcome_delta(doc(), now, interval_hours=50.0)
+        for src in r["sources"].values():
+            assert src["comparable"] is True
+
+
+def test_the_cli_accepts_interval_hours_and_prints_comparable(tmp_path):
+    """The CLI flag --interval-hours flows through to the output."""
+    prior = _yaml(tmp_path / "prior.yaml", doc())
+    now = _yaml(tmp_path / "now.yaml", doc())
+    p = _cli("--prior", prior, "--now", now, "--interval-hours", "27.0")
+    assert p.returncode == 0, p.stderr
+    out = json.loads(p.stdout)
+    assert out["sources"]["ci"]["comparable"] is False
+    assert out["sources"]["git"]["comparable"] is True
+
+
+# --- a window count that is its source's only signal () -----------------------------------------------
+
+def forge_doc(count):
+    """The live file with one more source, whose only signal is a count over the window (here: merged PRs)."""
+    d = doc(roles={**ROLES, "forge": {"identity": ["status"], "windowed_signal": ["pr_merged"]}})
+    d["sources"]["forge"] = {"status": "ok", "pr_merged": count}
+    return d
+
+
+def test_a_window_signal_is_not_substantive_when_the_interval_exceeds_the_window():
+    """The measured case: 32 -> 8 merged over 89h on a 24h window read as movement and silenced the warning."""
+    r = osd.compute_outcome_delta(forge_doc(32), forge_doc(8), interval_hours=89.0, goals_completed=7)
+    forge = r["sources"]["forge"]
+    assert forge["moved"] is True and forge["comparable"] is False and forge["substantive"] is False
+    assert r["any_substantive_move"] is False and r["divergence"] is True
+    assert "now: pr_merged 8 over the last 24h" in forge["delta_summary"]
+
+
+def test_a_window_signal_is_movement_while_the_two_samples_share_the_window():
+    forge = osd.compute_outcome_delta(forge_doc(5), forge_doc(9), interval_hours=4.0)["sources"]["forge"]
+    assert forge["comparable"] is True and forge["substantive"] is True
+
+
+def test_a_window_signal_shows_its_level_when_flat_and_on_a_first_reading():
+    flat = osd.compute_outcome_delta(forge_doc(8), forge_doc(8), interval_hours=89.0)["sources"]["forge"]
+    assert flat["delta_summary"] == "flat [now: pr_merged 8 over the last 24h]"
+    first = osd.compute_outcome_delta({}, forge_doc(8))["sources"]["forge"]["delta_summary"]
+    assert "initial reading" in first and first.endswith("[now: pr_merged 8 over the last 24h]")
+
+
+# --- substantive, the baseline check and divergence (2026-12-18: moved out of the skill's step 12) ---------------
+
+def test_window_turnover_moves_but_is_not_substantive():
+    """The 2026-09-11 case: interval 51.1h on a 24h window, runs 23 -> 1, pass_rate 0.957 -> 1.0."""
+    prior = doc(ci={"runs_total": 23, "runs_passed": 22, "pass_rate": 0.957})
+    now = doc(ci={"runs_total": 1, "runs_passed": 1, "pass_rate": 1.0})
+    r = osd.compute_outcome_delta(prior, now, interval_hours=51.1, goals_completed=7)
+    ci = r["sources"]["ci"]
+    assert ci["moved"] is True and ci["comparable"] is False and ci["substantive"] is False
+    assert "not comparable" in ci["artifact_reasons"][0] and "not substantive" in ci["delta_summary"]
+    assert "pass_rate 0.957 -> 1.0" in ci["delta_summary"], "a suppressed move still says what changed"
+    assert r["any_substantive_move"] is False and r["divergence"] is True
+
+
+@pytest.mark.parametrize("before,after", [(2, 0), (0, 6)])
+def test_a_window_count_crossing_zero_either_way_is_not_substantive(before, after):
+    prior = doc(ci={"runs_total": before, "pass_rate": 1.0})
+    now = doc(ci={"runs_total": after, "pass_rate": 0.5})
+    ci = osd.compute_outcome_delta(prior, now, interval_hours=1.0)["sources"]["ci"]
+    assert ci["moved"] is True and ci["substantive"] is False
+    assert any("crossed zero" in reason for reason in ci["artifact_reasons"])
+
+
+def test_a_shape_change_is_not_substantive():
+    now = doc(ci={"flaky_rate": 0.1})
+    ci = osd.compute_outcome_delta(doc(), now, interval_hours=1.0)["sources"]["ci"]
+    assert ci["moved"] is True and ci["substantive"] is False
+    assert any("shape changed" in reason and "flaky_rate" in reason for reason in ci["artifact_reasons"])
+
+
+def test_every_field_changing_with_one_landing_on_zero_is_not_substantive():
+    prior, now = with_source(doc(), "queue", {"depth": 3, "age_s": 50}), with_source(doc(), "queue", {"depth": 0, "age_s": 1})
+    q = osd.compute_outcome_delta(prior, now)["sources"]["queue"]
+    assert q["moved"] is True and q["substantive"] is False
+
+
+def test_one_field_falling_to_zero_alone_is_substantive():
+    """The two-field floor: a rate that really fell to 0.0 with the run count held is the product talking."""
+    prior, now = doc(ci={"runs_total": 6, "pass_rate": 1.0}), doc(ci={"runs_total": 6, "pass_rate": 0.0})
+    ci = osd.compute_outcome_delta(prior, now, interval_hours=2.0)["sources"]["ci"]
+    assert ci["substantive"] is True and ci["artifact_reasons"] == []
+
+
+def test_a_real_move_is_substantive_and_clears_divergence():
+    """The 2026-08-31 case: the rate itself 1.0 -> 0.875 inside the window."""
+    prior, now = doc(ci={"runs_total": 8, "pass_rate": 1.0}), doc(ci={"runs_total": 8, "pass_rate": 0.875})
+    r = osd.compute_outcome_delta(prior, now, interval_hours=6.0, goals_completed=9)
+    assert r["sources"]["ci"]["substantive"] is True and r["any_substantive_move"] is True
+    assert r["divergence"] is False and "not substantive" not in r["sources"]["ci"]["delta_summary"]
+
+
+def test_an_unmoved_source_is_never_substantive():
+    r = osd.compute_outcome_delta(doc(), doc(), interval_hours=1.0)
+    assert all(s["substantive"] is False and s["artifact_reasons"] == [] for s in r["sources"].values())
+
+
+def test_divergence_needs_five_goals_a_read_source_and_a_count():
+    assert osd.compute_outcome_delta(doc(), doc(), goals_completed=4)["divergence"] is False
+    assert osd.compute_outcome_delta(doc(), doc(), goals_completed=5)["divergence"] is True
+    assert osd.compute_outcome_delta(doc(), doc())["divergence"] is None
+    nothing = {"window_hours": 24, "sources": {"ci": None}}
+    assert osd.compute_outcome_delta(nothing, nothing, goals_completed=9)["divergence"] is False, "g-115-2394"
+
+
+def test_divergence_is_unmeasurable_when_no_source_is_comparable():
+    only_ci = {"window_hours": 24, "field_roles": copy.deepcopy(ROLES), "sources": {"ci": copy.deepcopy(BASE["ci"])}}
+    r = osd.compute_outcome_delta(only_ci, only_ci, interval_hours=30.0, goals_completed=9)
+    assert r["any_comparable_source"] is False and r["divergence"] == "UNMEASURABLE"
+
+
+def test_the_baseline_check_catches_a_skipped_snapshot_and_passes_a_healthy_tail():
+    t = osd._parse_time
+    foxtrot = osd.baseline_timing(t("2026-08-21T03:53:00", "x"), t("2026-08-22T16:53:06", "x"), t("2026-08-23T04:00:00", "x"))
+    assert "OVER-STATES" in foxtrot["baseline_age_note"] and "37.0 extra hours" in foxtrot["baseline_age_note"]
+    assert foxtrot["interval_hours"] == 48.12
+    healthy = osd.baseline_timing(t("2026-09-16T18:59:41", "x"), t("2026-09-16T19:01:52", "x"), t("2026-09-16T23:00:00", "x"))
+    assert healthy["baseline_age_note"] is None, "131s is a report's own tail, not a skipped snapshot"
+    edge = osd.baseline_timing(t("2026-09-16T18:00:00", "x"), t("2026-09-16T18:30:00", "x"), t("2026-09-16T19:00:00", "x"))
+    assert edge["baseline_age_note"] is None, "exactly 30 minutes passes"
+    assert osd.baseline_timing(t("2026-08-21T03:53:00", "x"), None, t("2026-08-23T04:00:00", "x"))["baseline_age_note"] is None
+    assert osd.baseline_timing(None, None, t("2026-08-23T04:00:00", "x"), 3.0)["interval_hours"] == 3.0
+
+
+def test_the_cli_runs_the_baseline_check_and_the_divergence_flag(tmp_path):
+    prior = _yaml(tmp_path / "prior.yaml", doc())
+    now = _yaml(tmp_path / "now.yaml", doc())
+    p = _cli("--prior", prior, "--now", now, "--prior-mtime", "2026-08-21T03:53:00", "--since", "2026-08-22T16:53:06Z",
+             "--now-time", "2026-08-23T04:00:00", "--goals-completed", "7")
+    assert p.returncode == 0, p.stderr
+    out = json.loads(p.stdout)
+    assert out["timing"]["interval_hours"] == 48.12 and out["notes"][0] == out["timing"]["baseline_age_note"]
+    assert out["sources"]["ci"]["comparable"] is False and out["divergence"] is True
+
+
+def test_the_cli_refuses_an_unreadable_timestamp(tmp_path):
+    now = _yaml(tmp_path / "now.yaml", doc())
+    p = _cli("--now", now, "--since", "yesterday")
+    assert p.returncode == 2 and p.stdout == "" and "--since" in p.stderr
 
 
 # --- the seam with the skill: the helper the skill calls must exist (rb-1976) -------------------------------------

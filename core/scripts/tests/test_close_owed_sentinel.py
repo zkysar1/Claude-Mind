@@ -583,6 +583,7 @@ def test_slot_is_only_ever_written_through_the_verified_wrapper():
     ".claude/skills/aspirations/SKILL.md",
     ".claude/skills/aspirations-spark/SKILL.md",
     "core/scripts/spark-fire-dedup.py",
+    "core/scripts/spark-fire-record.sh",
     "core/scripts/recurring-close.sh",
 ])
 def test_spark_side_code_never_touches_the_slot(rel):

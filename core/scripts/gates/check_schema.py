@@ -152,6 +152,11 @@ WORK_STATE_REASONS = (
                                             # which this list substring-matches (guard-3296)
     "unparseable completion timestamp",     # bad data in ANOTHER record
     "unparseable lastAchievedAt",
+    "no close-review verdict on file yet",  # : review_verdict waits for a
+    "does not answer a wait since",         # reviewer who has not written, or wrote
+                                            # before the wait began
+    "verdict ledger unreadable",            # environmental, as is a box with no world
+    "no world directory to read",           # directory; both fail closed
 )
 
 # THE THIRD DISPOSITION. classify() consults the two lists above only AFTER testing

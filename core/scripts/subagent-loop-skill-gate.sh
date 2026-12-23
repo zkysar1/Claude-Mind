@@ -21,6 +21,8 @@ if source "$_HOOK_DIR/_hook_bash_cheap.sh" 2>/dev/null \
 source "$_HOOK_DIR/_python_launcher.sh" 2>/dev/null || exit 0
 rt_python_launcher_into PYLAUNCH || exit 0
 _ERR_DIR="$_HOOK_DIR/../logs/hook-fires"
-mkdir -p "$_ERR_DIR" 2>/dev/null
-$PYLAUNCH "$_HOOK_DIR/subagent-loop-skill-gate.py" 2>>"$_ERR_DIR/subagent-loop-skill-gate.err"
+_HF_ERR="$_ERR_DIR/subagent-loop-skill-gate.err"
+[[ -z ${PYTEST_CURRENT_TEST-} ]] || _HF_ERR=/dev/null  # a test run is not a fire: no breakage log ()
+[[ $_HF_ERR == /dev/null ]] || mkdir -p "$_ERR_DIR" 2>/dev/null
+$PYLAUNCH "$_HOOK_DIR/subagent-loop-skill-gate.py" 2>>"$_HF_ERR"
 exit 0

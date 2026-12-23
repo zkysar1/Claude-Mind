@@ -13,7 +13,7 @@ to ~12 other concerns (journal, team-state, WM, etc.).
 
 Origin incident: g-115-744 recovery of f72fd70 (LOGIT zero-clamp fix)
 that sat 3 days uncommitted because the 2026-05-14 g-250-85 close
-hardcoded --repo "$PROJECT_ROOT" and skipped Ayoai-Environment-Server.
+hardcoded --repo "$PROJECT_ROOT" and skipped Acme-Environment-Server.
 g-115-746 is the structural fix; this test pins it.
 """
 
@@ -193,13 +193,13 @@ def test_deep_outcome_with_two_product_repos_invokes_iteration_commit_for_each()
         # Build the product workspace root with TWO git repos.
         product_root = tmp / "product-root"
         product_root.mkdir()
-        repo_a = product_root / "Ayoai-Environment-Server"
-        repo_b = product_root / "Ayoai-Roblox-Integration"
+        repo_a = product_root / "Acme-Environment-Server"
+        repo_b = product_root / "Acme-Roblox-Integration"
         _init_git_repo(repo_a, with_dirty_file=True)
         _init_git_repo(repo_b, with_dirty_file=True)
         # A non-git directory in the same root should be ignored.
-        (product_root / "Ayoai-Docs").mkdir()
-        (product_root / "Ayoai-Docs" / "README.md").write_text("not a git repo\n")
+        (product_root / "Acme-Docs").mkdir()
+        (product_root / "Acme-Docs" / "README.md").write_text("not a git repo\n")
 
         _write_local_paths_conf(project / "alpha", product_root)
 
@@ -213,7 +213,7 @@ def test_deep_outcome_with_two_product_repos_invokes_iteration_commit_for_each()
         )
         # Compare on basenames since the shim records the path as bash passed it.
         basenames = sorted(Path(r).name for r in repos_called)
-        assert basenames == ["Ayoai-Environment-Server", "Ayoai-Roblox-Integration"], \
+        assert basenames == ["Acme-Environment-Server", "Acme-Roblox-Integration"], \
             f"basenames mismatch: {basenames}"
         # Goal metadata propagates correctly.
         for e in entries:
@@ -237,7 +237,7 @@ def test_routine_outcome_short_circuits_no_iteration_commit_calls():
         _replace_iteration_commit_with_shim(project, log_file)
         product_root = tmp / "product-root"
         product_root.mkdir()
-        _init_git_repo(product_root / "Ayoai-Environment-Server", with_dirty_file=True)
+        _init_git_repo(product_root / "Acme-Environment-Server", with_dirty_file=True)
         _write_local_paths_conf(project / "alpha", product_root)
 
         result = _source_and_call(project, log_file, agent="alpha", outcome="routine")
@@ -285,8 +285,8 @@ def test_agent_write_path_directory_with_no_git_repos_emits_no_log():
         _replace_iteration_commit_with_shim(project, log_file)
         product_root = tmp / "product-root"
         product_root.mkdir()
-        (product_root / "Ayoai-Docs").mkdir()
-        (product_root / "Ayoai-Docs" / "README.md").write_text("not a git repo\n")
+        (product_root / "Acme-Docs").mkdir()
+        (product_root / "Acme-Docs" / "README.md").write_text("not a git repo\n")
         _write_local_paths_conf(project / "alpha", product_root)
 
         result = _source_and_call(project, log_file, agent="alpha", outcome="deep")
@@ -352,3 +352,31 @@ if __name__ == "__main__":
             print(f"ERR  {t.__name__}: {type(e).__name__}: {e}")
             fail += 1
     sys.exit(1 if fail else 0)
+
+
+def test_linked_worktree_child_is_committed_too():
+    """A direct child that is a linked worktree has a .git FILE, not a
+    directory. It is still a repo and still gets its iteration-commit
+    (PR 72 follow-up: the -d test skipped it silently)."""
+    PROJECT_TMP.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=PROJECT_TMP) as td:
+        tmp = Path(td)
+        project = _setup_project_root(tmp)
+        log_file = tmp / "shim.log"
+        _replace_iteration_commit_with_shim(project, log_file)
+
+        main_repo = tmp / "main-repo"
+        _init_git_repo(main_repo, with_dirty_file=False)
+        product_root = tmp / "product-root"
+        product_root.mkdir()
+        wt = product_root / "Acme-Worktree"
+        subprocess.run(["git", "worktree", "add", "-q", str(wt)],
+                       cwd=main_repo, check=True, timeout=10)
+        assert (wt / ".git").is_file()
+
+        _write_local_paths_conf(project / "alpha", product_root)
+        result = _source_and_call(project, log_file, agent="alpha", outcome="deep")
+        assert result.returncode == 0, result.stderr
+        entries = _read_shim_log(log_file)
+        assert [Path(e["repo"]).name for e in entries] == ["Acme-Worktree"], (
+            f"worktree child skipped; stdout={result.stdout!r}")

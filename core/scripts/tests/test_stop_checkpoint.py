@@ -96,3 +96,53 @@ def test_corrupt_checkpoint_returns_none(tmp_path):
     assert sc.read_checkpoint(tmp_path) is None
     # safe: garbage must not trigger an auto-resume
     assert sc.resume_info(tmp_path)["resume_needed"] is False
+
+
+# --- begin: graceful-stop GS-0 in one call ---------------------------------
+
+import json as _json  # noqa: E402
+
+
+def _desync_rows(d):
+    p = d / "desync-warnings.jsonl"
+    return [_json.loads(x) for x in p.read_text().splitlines()] if p.exists() else []
+
+
+def test_begin_reads_the_mode_file_and_writes_the_checkpoint(tmp_path):
+    (tmp_path / "stop-target-mode").write_text("reader\r\n")
+    res = sc.begin_stop(tmp_path, sid="sid-1")
+    assert res["target_mode"] == "reader" and res["source"] == "file" and not res["desync_logged"]
+    assert sc.read_checkpoint(tmp_path)["target_mode"] == "reader"
+    assert res["checkpoint"]["stopping_sid"] == "sid-1" and _desync_rows(tmp_path) == []
+
+
+def test_begin_missing_or_empty_defaults_to_assistant_with_one_desync_row(tmp_path):
+    res = sc.begin_stop(tmp_path)
+    assert res["target_mode"] == "assistant" and res["source"] == "default"
+    rows = _desync_rows(tmp_path)
+    assert len(rows) == 1 and rows[0]["id"] == "stop_target_mode_missing_at_gs0"
+    (tmp_path / "stop-target-mode").write_text("\n")
+    sc.clear_checkpoint(tmp_path)
+    assert sc.begin_stop(tmp_path)["source"] == "default" and len(_desync_rows(tmp_path)) == 2
+
+
+def test_begin_resume_takes_the_checkpoint_and_logs_nothing(tmp_path):
+    sc.write_checkpoint(tmp_path, "reader")
+    res = sc.begin_stop(tmp_path, resume=True)   # mode file already gone (D7 deleted it)
+    assert res["target_mode"] == "reader" and res["source"] == "checkpoint"
+    assert res["checkpoint"]["resume_count"] == 1 and _desync_rows(tmp_path) == []
+
+
+def test_begin_invalid_mode_becomes_assistant(tmp_path):
+    (tmp_path / "stop-target-mode").write_text("autonomous")
+    assert sc.begin_stop(tmp_path)["target_mode"] == "assistant"
+
+
+def test_begin_cli_prints_the_cache_line(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("MIND_AGENT", "t")
+    monkeypatch.setattr(sc, "agent_state_dir", lambda agent: tmp_path)
+    (tmp_path / "stop-target-mode").write_text("assistant")
+    assert sc.main(["begin"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[0] == "▸ GRACEFUL STOP: target_mode = assistant (cached for D7)"
+    assert _json.loads(out[1])["source"] == "file"

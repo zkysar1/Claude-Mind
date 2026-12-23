@@ -318,21 +318,45 @@ class TestDigestProse:
     def _digest() -> str:
         return DIGEST.read_text(encoding="utf-8")
 
+    # The Phase 8.8 arms moved from digest prose into tree-maintain-cadence.py
+    # (research item 196); these pin the same rules on the script, which
+    # the digest reaches through loop-tail.sh (item 402).
+    @staticmethod
+    def _cadence():
+        spec = importlib.util.spec_from_file_location(
+            "tree_maintain_cadence", CORE_SCRIPTS / "tree-maintain-cadence.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
     def test_floor_arm_consumes_unowned_actionable(self):
-        text = self._digest()
-        assert "IF (last_maintain_at older than hours_cadence) OR (unowned_actionable >= debt_floor):" in text, (
-            "the Phase 8.8 FLOOR arm must compare unowned_actionable against "
-            "debt_floor — comparing `total` re-arms the defect: the floor "
-            "counted rows a standard pass may only CITE and re-fired forever "
-            "on debt it cannot drain (g-115-12249)")
+        assert "Bash: loop-tail.sh" in self._digest()
+        assert '"tree-maintain-cadence.sh"' in (CORE_SCRIPTS / "loop-tail.py").read_text(encoding="utf-8")
+        mod = self._cadence()
+        from datetime import datetime
+        now = datetime(2026, 12, 19, 12, 0, 0)
+        fresh = {"last_maintain_at": "2026-12-19T11:00:00"}
+        cfg = {"hours_cadence": 8.0, "debt_floor": 50, "tight_zone_skip": False}
+        # total over the floor but unowned under it: the floor arm must NOT fire
+        # (comparing `total` re-arms : rows a pass may only CITE).
+        out = mod.decide(fresh, {"unowned_actionable": 10, "total": 90}, cfg, now)
+        assert out["fire"] is False, out
+        out = mod.decide(fresh, {"unowned_actionable": 50, "total": 60}, cfg, now)
+        assert out["reasons"] == ["debt_floor"], out
 
     def test_cadence_arm_and_backlog_arm_keep_total(self):
         # The cadence arm (last_maintain_at older than hours_cadence) and the
-        # backlog-mode arm (--backlog when debt >= debt_floor * 3) are
+        # backlog-mode arm (--backlog when total >= debt_floor * 3) are
         # unchanged: the split applies to the FLOOR comparison only.
-        text = self._digest()
-        assert "last_maintain_at older than hours_cadence" in text
-        assert "→ /tree maintain (--backlog when debt >= debt_floor * 3)" in text
+        mod = self._cadence()
+        from datetime import datetime
+        now = datetime(2026, 12, 19, 12, 0, 0)
+        cfg = {"hours_cadence": 8.0, "debt_floor": 50, "tight_zone_skip": False}
+        stale = {"last_maintain_at": "2026-12-19T02:00:00"}
+        out = mod.decide(stale, {"unowned_actionable": 0, "total": 150}, cfg, now)
+        assert out["reasons"] == ["cadence"] and out["args"] == "--backlog", out
+        out = mod.decide(stale, {"unowned_actionable": 0, "total": 149}, cfg, now)
+        assert out["args"] == "", out
 
     def test_phase_87_still_uses_total(self):
         # Phase 8.7 (interval_goals AND debt>threshold) is the OTHER debt

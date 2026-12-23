@@ -48,9 +48,11 @@ class Fake:
             **{k.replace("_", "-") + ".sh": v for k, v in answers.items()},
         }
         self.calls: list[tuple[str, tuple[str, ...]]] = []
+        self.kwargs: dict[str, dict | None] = {}
 
-    def run(self, script: str, *args: str) -> Ran:
+    def run(self, script: str, *args: str, env_extra: dict[str, str] | None = None) -> Ran:
         self.calls.append((script, args))
+        self.kwargs[script] = env_extra
         return self.answers.get(script, Ran(0, "ok"))
 
     def machine_ids(self) -> set[str]:
@@ -302,3 +304,124 @@ def test_telemetry_failure_never_aborts_the_join(monkeypatch):
 def test_bad_usage_exits_2(capsys):
     assert sjw.main(["--agent", "Not A Name"]) == 2
     assert "usage" in capsys.readouterr().err
+
+
+# --- : CW0.6 INIT_BACKFILL=0 + the rc-124 HALT remedy ------------
+
+def test_backfill_skippable_is_true_only_when_both_markers_exist(tmp_path, monkeypatch):
+    world, meta = tmp_path / "world", tmp_path / "meta"
+    world.mkdir()
+    meta.mkdir()
+    monkeypatch.setenv("MIND_WORLD", str(world))
+    monkeypatch.setenv("MIND_META", str(meta))
+    assert sjw.backfill_skippable() is False, "neither marker: a fresh box must still seed"
+    (world / ".initialized").write_text("", encoding="utf-8")
+    assert sjw.backfill_skippable() is False, "world marker only is not enough"
+    (meta / ".initialized").write_text("", encoding="utf-8")
+    assert sjw.backfill_skippable() is True, "both markers present: backfill is the reducer's job"
+    monkeypatch.delenv("MIND_WORLD")
+    monkeypatch.delenv("MIND_META")
+    monkeypatch.delenv("WORLD_PATH", raising=False)
+    monkeypatch.delenv("META_PATH", raising=False)
+    assert sjw.backfill_skippable() is False, "unresolved paths are NOT skippable"
+    monkeypatch.setenv("WORLD_PATH", str(world))
+    monkeypatch.setenv("META_PATH", str(meta))
+    assert sjw.backfill_skippable() is True, "the conf-tier names resolve the same markers"
+
+
+def test_the_join_passes_init_backfill_zero_when_both_markers_exist(box, monkeypatch):
+    """Outcome 1: on a box whose world AND meta .initialized markers both exist, CW0.6's
+    init-mind.sh call gets INIT_BACKFILL=0 — the seed-backfill walk is the reducer's job and
+    outran the join budget on a large world cache (g-115-16389). The real Gateway runs the
+    stub, which records the env it actually received."""
+    root, state, log = box
+    world, meta = root / "world", root / "meta"
+    world.mkdir()
+    meta.mkdir()
+    (world / ".initialized").write_text("", encoding="utf-8")
+    (meta / ".initialized").write_text("", encoding="utf-8")
+    (sjw.SCRIPTS / "init-mind.sh").write_text(
+        '#!/usr/bin/env bash\nprintf \'init-mind.sh|INIT_BACKFILL=%s\\n\' "${INIT_BACKFILL:-UNSET}" >> "{log}"\n'.replace("{log}", str(log)),
+        encoding="utf-8")
+    monkeypatch.setenv("MIND_WORLD", str(world))
+    monkeypatch.setenv("MIND_META", str(meta))
+    assert run(AGENT, SID, Gateway(AGENT, SID, root), lambda line: None) == 0
+    assert f"init-mind.sh|INIT_BACKFILL=0" in log.read_text(encoding="utf-8")
+
+
+def test_the_join_does_not_pass_init_backfill_when_a_marker_is_missing(box, monkeypatch):
+    """Outcome 1 (negative leg): one marker missing (or none) — the step gets NO
+    INIT_BACKFILL override, so init-mind.sh seeds as it would on a fresh box."""
+    root, state, log = box
+    world = root / "world"
+    world.mkdir()
+    (world / ".initialized").write_text("", encoding="utf-8")  # meta marker deliberately absent
+    (sjw.SCRIPTS / "init-mind.sh").write_text(
+        '#!/usr/bin/env bash\nprintf \'init-mind.sh|INIT_BACKFILL=%s\\n\' "${INIT_BACKFILL:-UNSET}" >> "{log}"\n'.replace("{log}", str(log)),
+        encoding="utf-8")
+    monkeypatch.setenv("MIND_WORLD", str(world))
+    monkeypatch.delenv("MIND_META", raising=False)
+    monkeypatch.delenv("META_PATH", raising=False)
+    assert run(AGENT, SID, Gateway(AGENT, SID, root), lambda line: None) == 0
+    assert "init-mind.sh|INIT_BACKFILL=UNSET" in log.read_text(encoding="utf-8")
+
+
+def test_no_step_other_than_init_mind_ever_gets_the_backfill_override(box, monkeypatch):
+    """The override is scoped to CW0.6: with both markers present, no other step's env
+    carries INIT_BACKFILL (the stubs record what each step actually received)."""
+    root, state, log = box
+    world, meta = root / "world", root / "meta"
+    world.mkdir()
+    meta.mkdir()
+    (world / ".initialized").write_text("", encoding="utf-8")
+    (meta / ".initialized").write_text("", encoding="utf-8")
+    for name in ("session-binding-write.sh", "sid-collision-check.sh",
+                 "owncloud-pull.sh", "body-manifest.sh"):
+        (sjw.SCRIPTS / name).write_text(
+            '#!/usr/bin/env bash\nprintf \'%s|INIT_BACKFILL=%s\\n\' "$(basename "$0")" "${INIT_BACKFILL:-UNSET}" >> "{log}"\n'.replace("{log}", str(log)),
+            encoding="utf-8")
+    # session-mode-get.sh keeps printing "autonomous" (the join halts at CW0 otherwise)
+    # while still recording the env it received.
+    (sjw.SCRIPTS / "session-mode-get.sh").write_text(
+        '#!/usr/bin/env bash\nprintf \'session-mode-get.sh|INIT_BACKFILL=%s\\n\' "${INIT_BACKFILL:-UNSET}" >> "{log}"\necho autonomous\n'.replace("{log}", str(log)),
+        encoding="utf-8")
+    monkeypatch.setenv("MIND_WORLD", str(world))
+    monkeypatch.setenv("MIND_META", str(meta))
+    assert run(AGENT, SID, Gateway(AGENT, SID, root), lambda line: None) == 0
+    rows = [l.rsplit("|", 1) for l in log.read_text(encoding="utf-8").splitlines()
+            if l.startswith(("init-mind.sh|INIT_BACKFILL=", "session-mode-get.sh|INIT_BACKFILL=",
+                             "session-binding-write.sh|INIT_BACKFILL=", "sid-collision-check.sh|INIT_BACKFILL=",
+                             "owncloud-pull.sh|INIT_BACKFILL=", "body-manifest.sh|INIT_BACKFILL="))]
+    assert rows, "no env-recording stub fired"
+    for script, value in rows:
+        if script == "init-mind.sh":
+            assert value == "INIT_BACKFILL=0"
+        else:
+            assert value == "INIT_BACKFILL=UNSET", f"{script} must not see the override"
+
+
+def test_an_init_mind_timeout_halts_naming_init_backfill_as_the_remedy(box):
+    """Outcome 2: the HALT text for init-mind rc 124 names INIT_BACKFILL=0, so an operator
+    on a large world cache does not have to re-run the identical call that cannot converge."""
+    root, state, log = box
+    (sjw.SCRIPTS / "init-mind.sh").write_text("#!/usr/bin/env bash\nexit 124\n", encoding="utf-8")
+    lines: list[str] = []
+    rc = run(AGENT, SID, Gateway(AGENT, SID, root), lines.append)
+    assert rc == 4
+    halt = [l for l in lines if l.startswith("RESULT=HALT")]
+    assert halt, "no HALT line emitted"
+    assert halt[-1].startswith("RESULT=HALT step=CW0.6 ")
+    assert "INIT_BACKFILL=0" in halt[-1]
+    assert "start-join-worker.sh" in halt[-1] and AGENT in halt[-1]
+
+
+def test_an_init_mind_plain_failure_does_not_name_the_remedy(box):
+    """The remedy text is scoped to rc 124: a plain init failure keeps its original message."""
+    root, state, log = box
+    (sjw.SCRIPTS / "init-mind.sh").write_text("#!/usr/bin/env bash\necho pull errors\nexit 1\n", encoding="utf-8")
+    lines: list[str] = []
+    rc = run(AGENT, SID, Gateway(AGENT, SID, root), lines.append)
+    assert rc == 4
+    halt = [l for l in lines if l.startswith("RESULT=HALT")]
+    assert halt[-1].startswith("RESULT=HALT step=CW0.6 reason=init-mind rc 1")
+    assert "INIT_BACKFILL=0" not in halt[-1]
