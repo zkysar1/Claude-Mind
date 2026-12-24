@@ -20,10 +20,10 @@ USAGE — record from bash:
     bash core/scripts/trigger-firings.sh record T1 --context '{"node":"foo"}'
 
 USAGE — report:
-    py -3 core/scripts/trigger-firings.py report
-    py -3 core/scripts/trigger-firings.py report --since 24h
-    py -3 core/scripts/trigger-firings.py report --trigger T1
-    py -3 core/scripts/trigger-firings.py report --json
+    py -3 core/scripts/trigger_firings.py report
+    py -3 core/scripts/trigger_firings.py report --since 24h
+    py -3 core/scripts/trigger_firings.py report --trigger T1
+    py -3 core/scripts/trigger_firings.py report --json
 
 Fail-open: any write failure logs to stderr but never crashes the caller.
 """

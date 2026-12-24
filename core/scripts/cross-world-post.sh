@@ -233,9 +233,6 @@ check_rate_limit() {
     local board_dir="$target_dir/board"
     [ -d "$board_dir" ] || return 0
 
-    local one_hour_ago
-    one_hour_ago="$(date -d '1 hour ago' +%Y-%m-%dT%H:%M:%S 2>/dev/null || date +%Y-%m-%dT%H:%M:%S)"
-
     # Count records from our origin across all board channels in the last hour.
     # Use a simple grep + python count for robustness.
     local count
@@ -298,6 +295,14 @@ INJECT_GOAL=""
 DRY_RUN=false
 
 while [[ $# -gt 0 ]]; do
+    # One word that starts with "--" is the next option, not a value: `--reason
+    # --dry-run` wrote to the target world for real.
+    case "$1" in
+        --target|--channel|--reason|--type|--tags|--inject-goal)
+            if [[ "${2:-}" == --* && "$2" != *[[:space:]]* ]]; then
+                die "$1 needs a value, got the option '$2'. Nothing was written."
+            fi ;;
+    esac
     case "$1" in
         --target)    TARGET="$2"; shift $(( $# >= 2 ? 2 : 1 )) ;;
         --channel)   CHANNEL="$2"; shift $(( $# >= 2 ? 2 : 1 )) ;;

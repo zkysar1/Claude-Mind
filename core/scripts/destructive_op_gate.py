@@ -183,9 +183,22 @@ class Ctx:
         self.env = dict(env or {})
         self.registry = registry or {}
         self.roots = []  # (label, [segments])
+        led = []
         for label, p in (("an agent directory", agents_root), ("WORLD_PATH", world_path), ("META_PATH", meta_path)):
             if p:
                 self.roots.append((label, _split_abs(p, self.win)))
+                if not self.win and _real(p) != p:  # configured through a link: also where it leads
+                    led.append((label, _split_abs(_real(p))))
+        self.roots += led  # after every typed root, so what matched before still matches first
+
+
+def _real(path):
+    """os.path.realpath, or `path` itself when the host cannot follow it: one name the gate cannot resolve must not
+    stop it judging the others, since an exception here empties the whole verdict."""
+    try:
+        return os.path.realpath(path)
+    except (OSError, ValueError, RecursionError):
+        return path
 
 
 def _split_abs(p, win=False):
@@ -587,7 +600,10 @@ def _walk(text, env, cwd, depth, remote_only, out, created, ctx, notes):
             for w in words[1:]:
                 if not w.startswith("-"):
                     for e in _expand(w, prefix):
-                        created.append(_abs_segments(e, cwd, ctx.win))
+                        made = _abs_segments(e, cwd, ctx.win)
+                        # and where it leads, for a delete that reaches it through a link
+                        led = made if ctx.win or (made and made[0] is None) else _led_to(e, cwd)
+                        created.append((made, led))
         if base in SHELLS:
             script = _shell_script(words)
             if script is not None:
@@ -697,6 +713,18 @@ def _seg_path(segs, win=False):
     if win and segs and _DRIVE_RE.match(segs[0]):
         return segs[0] + "/" + "/".join(segs[1:])  # `c:/x`: a leading slash would make it `/c:/x`, which names nothing
     return "/" + "/".join(segs)
+
+
+def _led_to(value, cwd, upto=None):
+    """Segments of the directory `value` leads to, with every link on the way followed, as rm follows them. A last name
+    without a slash behind it stays as typed: if that is a link, rm removes the link alone. So does a name the gate
+    cannot read, with everything after it; what stands in front of it is followed, since an empty variable there
+    leaves that directory as the target. `upto` follows only the links among the first `upto` names."""
+    parts = os.path.join(cwd, value).split("/")
+    cut = next((i for i, p in enumerate(parts) if UNRES in p), len(parts) - 1)
+    if upto is not None:
+        cut = min(cut, upto)
+    return _abs_segments("/".join([_real("/".join(parts[:cut]) or "/")] + parts[cut:]), "")
 
 
 def _native_path(value, cwd, win):
@@ -891,12 +919,23 @@ def _local_findings(cmd, ctx, created, notes):
             for p in paths:
                 segs = _abs_segments(p, cmd.cwd, ctx.win)
                 label = _classify(segs, ctx)
+                followed = label is None and not ctx.win and not (segs and segs[0] is None)  # a leading variable has no base
+                if followed:
+                    parts = os.path.join(cmd.cwd, p).split("/")
+                    segs = _led_to(p, cmd.cwd)
+                    label = _classify(segs, ctx)
+                    # a link further down may lead out of the governed tree: also follow only the links in front of it
+                    for upto in range(len(parts) - 2, 1, -1):
+                        if label is not None or ".." in parts[upto:]:
+                            break
+                        segs = _led_to(p, cmd.cwd, upto)
+                        label = _classify(segs, ctx)
                 if label is None:
                     if segs and segs[0] is None:
                         notes.append("unresolved_target:" + raw[:80])
                     continue
                 if any(s is None for s in segs) and any(
-                        all(_match(a, b) for a, b in zip(c, segs)) for c in created):
+                        all(_match(a, b) for a, b in zip(led if followed else made, segs)) for made, led in created):
                     continue  # a wildcard path this command mkdir'd itself: nothing existed to lose
                 if any(s is None for s in segs):
                     found.append(Finding(

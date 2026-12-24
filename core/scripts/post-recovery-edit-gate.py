@@ -294,7 +294,7 @@ def evaluate(payload, env):
 
     # GRACEFUL-STOP EXEMPTION (). Second population the tuple
     # mis-describes, found the same way the worker one was: the deferred
-    # stop sequence sets IDLE at D1 (aspirations-graceful-stop/SKILL.md:268)
+    # stop sequence sets IDLE at D1 (aspirations-graceful-stop/SKILL.md)
     # and the target mode only at D7, so D4 consolidation — and every other
     # step in that window — runs at (IDLE, autonomous) BY DESIGN. Without
     # this the gate refuses framework edits for the whole stop and the only
@@ -305,7 +305,7 @@ def evaluate(payload, env):
     # false-positive was real. A ledger of ACCEPTED overrides cannot count
     # REFUSALS; do not read its emptiness as evidence the gate never fired.
     #
-    # Predicate: stop-checkpoint.json, written at GS-0 (SKILL.md:134) and
+    # Predicate: stop-checkpoint.json, written at graceful-stop GS-0 and
     # cleared ONLY by D7's mode-flip call, so its presence brackets exactly
     # the stop sequence and nothing else. Derived LOCALLY per guard-2445
     # rather than shelling out to stop-checkpoint.sh — this is a PreToolUse

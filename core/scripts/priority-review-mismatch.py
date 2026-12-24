@@ -167,7 +167,7 @@ def main() -> int:
     try:
         # : locked RMW prevents concurrent /priority-review runs from
         # last-writer-wins clobbering the consecutive-run counter. Helper holds
-        # the lock across read+modify+write — see core/scripts/_fileops.py:341.
+        # the lock across read+modify+write — see core/scripts/_fileops.py.
         locked_modify_yaml(history_path, _modify, initial={})
     except OSError as exc:
         print(f"priority-review-mismatch: failed to save history: {exc}", file=sys.stderr)

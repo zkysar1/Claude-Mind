@@ -35,6 +35,8 @@
 #
 # FAIL LOUD, NEVER FALL BACK TO THE MIRROR: a failed authoritative read means N is
 # unallocatable this pass (, guard-157). Exit 1, reason on stderr.
+# A world whose store has no series folder keeps no series, so there is no N to collide with:
+# `series: none`, exit 0. A folder without this agent's shard stays fatal.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -57,6 +59,10 @@ ERR="$(mktemp)"
 trap 'rm -f "$S" "$ERR"' EXIT
 
 bash "$SCRIPT_DIR/backend-cat.sh" cat "$P" > "$S" 2> "$ERR" || {
+    if grep -q 'not found in' "$ERR" && bash "$SCRIPT_DIR/backend-cat.sh" list "${P%/*}" 2>&1 >/dev/null | grep -q 'empty or absent in'; then
+        echo "series: none (this world keeps no directive-lane series)"
+        exit 0
+    fi
     echo "FATAL: authoritative read of $P failed — N is UNALLOCATABLE this pass. Do NOT fall back to \$WORLD_PATH (g-115-8055). Reason: $(head -c 300 "$ERR" | tr '\n' ' ')" >&2
     exit 1
 }

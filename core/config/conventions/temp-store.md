@@ -74,7 +74,7 @@ used to scatter across `reports/` and ad-hoc locations.
 ## Why this exists
 
 The knowledge retrieval pipeline searches a fixed set of stores (knowledge
-tree, reasoning bank, guardrails, pattern signatures, experience, beliefs,
+tree, reasoning bank, guardrails, pattern signatures, experience,
 experiential index). A working document written ONLY to a slush directory
 (historically `agents/<agent>/reports/`) is in none of them — it is
 invisible to `/prime` and `retrieve.sh` forever. A second, disconnected

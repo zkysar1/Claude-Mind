@@ -125,7 +125,7 @@ Step 2.6b, moved word for word; the template keeps the field line and the live r
     goal_id: "{goal.id}"   # CANONICAL join key (experience.md schema) — the id of the
       # ENCLOSING loop goal whose iteration invoked this reflection, NOT the hypothesis.
       # experience-read --goal and the recurring-close Phase 4.25 canary match on THIS
-      # field (recurring-close.sh ~L894), so a record without it is invisible to both:
+      # field (recurring-close.sh), so a record without it is invisible to both:
       # the canary then false-fires force_experience_archival on the deep close and
       # precheck Phase 0-pre2 tells the next agent to compose a DUPLICATE of a record
       # that already exists. Measured live 2026-07-31 (echo, g-001-08): the record was

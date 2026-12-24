@@ -26,7 +26,7 @@ That is why world-source ids are left alone below — they are already globally
 unique, and rewriting them would orphan every key already filed under the old
 form, re-filing each exactly once.
 
-SEMANTICS (copied deliberately from recurring-starvation-check.py:446-453,
+SEMANTICS (copied deliberately from recurring-starvation-check.py,
 which shipped this pattern in g-115-4241 — that local copy is intentionally
 left in place; this module is for the sweeps fixed in g-115-4110)
 -------------------------------------------------------------------

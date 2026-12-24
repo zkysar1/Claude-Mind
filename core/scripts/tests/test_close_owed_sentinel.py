@@ -580,7 +580,6 @@ def test_slot_is_only_ever_written_through_the_verified_wrapper():
 
 
 @pytest.mark.parametrize("rel", [
-    ".claude/skills/aspirations/SKILL.md",
     ".claude/skills/aspirations-spark/SKILL.md",
     "core/scripts/spark-fire-dedup.py",
     "core/scripts/spark-fire-record.sh",
@@ -594,6 +593,17 @@ def test_spark_side_code_never_touches_the_slot(rel):
     p = PROJECT_ROOT / rel
     assert p.is_file(), f"{rel} moved -- update this pin"
     assert SLOT not in p.read_text(encoding="utf-8")
+
+
+def test_loop_skill_points_at_the_slot_and_never_writes_it():
+    """The loop skill names the slot since 028620864e: the wiring check
+    orchestrator-entry-battery-wiring wants one pointer per battery entry. Reading
+    the battery's payload is fine; a write there would drop the steps still owed."""
+    text = (PROJECT_ROOT / ".claude/skills/aspirations/SKILL.md").read_text(encoding="utf-8")
+    assert f"battery payload for {SLOT}" in text, "the pointer the wiring check wants is gone"
+    writes = [ln.strip() for ln in text.splitlines()
+              if SLOT in ln and re.search(r"wm-(set|append|clear|reset|prune)", ln)]
+    assert writes == [], f"the loop skill writes the owed-close slot: {writes}"
 
 
 # ===========================================================================

@@ -27,8 +27,6 @@ FIELD=""
 VALUE=""
 # ONE literal, shared by the help text and the refusal message — never two.
 _ACCEPTED_FLAGS="--source <world|agent>"
-declare -a PASSTHROUGH=()
-declare -a PASSTHROUGH_SOURCE=()
 
 # Positional: first is field, second is value.
 _take_positional() {
@@ -37,14 +35,12 @@ _take_positional() {
     elif [ -z "$VALUE" ]; then
         VALUE="$1"
     fi
-    PASSTHROUGH+=("$1")
 }
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --source)
             SOURCE_VAL="${2-}"
-            PASSTHROUGH_SOURCE=(--source "${2-}")
             shift $(( $# >= 2 ? 2 : 1 ));;
         --)
             # END OF OPTIONS (). Everything after it is positional, so
@@ -58,7 +54,7 @@ while [[ $# -gt 0 ]]; do
             argv_strict_help "aspirations-meta-update.sh" "[--source world|agent] <field> <value>" "$_ACCEPTED_FLAGS";;
         -*)
             # REFUSE (). "passthrough for argparse on fallback" named
-            # a fallback deleted 2026-05-14; PASSTHROUGH has had no reader since.
+            # a fallback deleted 2026-05-14; PASSTHROUGH had no reader after that.
             # The swallowed flag's VALUE slid into the `*)` arm below and became
             # FIELD (or VALUE), so this wrote the WRONG META FIELD — on the
             # counter store the loop reads every iteration — and exited 0.

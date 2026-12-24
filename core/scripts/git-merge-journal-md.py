@@ -75,7 +75,7 @@ REFUSE above stands, on three grounds:
      NO minute component at all — ``## Consolidation — <date>`` (31),
      ``## Hippocampal Replay — <date> (g-N-N)``, ``## What landed``,
      ``## Changes Made``. Those come from aspirations-consolidate, replay and
-     boot SKILL.md, NOT from journal-append.sh (whose :143 heading is
+     boot SKILL.md, NOT from journal-append.sh (whose heading is
      minute-AND-goal-id keyed by construction). So the genuine same-heading
      collision class is real but lives in those three writers; widening
      journal-append.sh's key would not touch it. Coalescing them concatenates two
@@ -95,7 +95,7 @@ THE REPORTED omni COLLISION WAS NOT A SAME-HEADING COLLISION (g-115-4259,
 2026-08-31). Still do NOT widen journal-append.sh's key on its account.
 
 The cited evidence was agents/omni/journal/2026/07/2026-07-31.md diverging with
-entries timed 03:12 and 03:20. journal-append.sh:143 emits
+entries timed 03:12 and 03:20. journal-append.sh emits
 ``## $(date +%H:%M) — Goal: <summary> (<goal-id>)`` unconditionally, so entries
 eight minutes apart carry DIFFERENT headings by construction and this driver
 unions them cleanly. omni's own file is unreadable from a fleet box too (no agents/omni
@@ -114,7 +114,7 @@ So the reported symptom is fully explained WITHOUT identical headings. The
 driver landed here 2026-07-27 and the conflict was 2026-07-31 on a deployment
 two promotion stages downstream; registration is per-clone in .git/config (NOT
 version-controlled), written by install-git-hooks.sh via a fail-open ``|| true``
-at sessionstart-orchestrator.sh:103. check-merge-driver-registered.sh
+at sessionstart-orchestrator.sh. check-merge-driver-registered.sh
 (g-306-333, 2026-08-20) was built for precisely this failure mode three weeks
 later. Diagnose an add/add journal conflict by running that check FIRST.
 """

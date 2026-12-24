@@ -20,7 +20,8 @@
 #
 #   --graded   : this launch is a graded DEV resident run (the checklist applies).
 #   --env      : the env key being launched (for the error message and the record).
-#   --strict   : refuse even if PEARL_ENCODE_STEPS is set to a non-arming value (0/false/no/off).
+#   --strict   : accepted for callers that pass it. A lever that is switched off (0/false/no/off)
+#                is refused without it too.
 #
 # Exit codes:
 #   0  : the launch is OK to proceed (lever 2 armed, or not a graded run).
@@ -41,7 +42,7 @@ if [ -f "${SCRIPT_DIR}/_paths.sh" ]; then
 fi
 
 die() {
-  echo "graded-run-precheck: REFUSED — $*" >&2
+  echo "graded-run-precheck: REFUSED${ENV_KEY:+ (env $ENV_KEY)} — $*" >&2
   exit 1
 }
 
@@ -52,12 +53,11 @@ err() {
 
 # --- parse args ---
 GRADED=0
-STRICT=0
 ENV_KEY=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --graded) GRADED=1; shift ;;
-    --strict) STRICT=1; shift ;;
+    --strict) shift ;;   # an explicit off is refused either way (see USAGE)
     --env)
       [ $# -ge 2 ] || err "--env requires a value"
       ENV_KEY="$2"; shift 2 ;;
@@ -87,13 +87,10 @@ case "$_norm" in
     echo "graded-run-precheck: lever 2 armed (PEARL_ENCODE_STEPS='$_raw') — graded run OK (exit 0)."
     exit 0 ;;
   0|false|no|off)
-    # Explicitly disarmed. In strict mode, refuse; otherwise this is the same as unset
-    # (the launch would proceed without lever 2, producing a 0-lesson bundle).
-    if [ "$STRICT" -eq 1 ]; then
-      die "graded run with --strict: PEARL_ENCODE_STEPS='$_raw' is explicitly disarmed; a graded run needs lever 2 armed (1/true/yes/on)."
-    fi
-    # Fall through to the unset case below (same outcome: refuse).
-    : ;;
+    # Explicitly disarmed: the launch would proceed without lever 2 and produce a 0-lesson
+    # bundle, exactly as with an unset value, so it is refused the same way.
+    die "graded run with lever 2 switched off: PEARL_ENCODE_STEPS='$_raw' is explicitly disarmed; a graded run needs lever 2 armed (1/true/yes/on)."
+    ;;
   "")
     # Unset — the omission that caused  run 3's 0-lesson bundle.
     die "graded run without lever 2: PEARL_ENCODE_STEPS is unset (empty). A graded DEV resident run MUST arm PEARL_ENCODE_STEPS=1 (fileworld-smoke-launch-recipe.md § 'Fresh-birth graded resident run', item: lever 2). Without it, the planted first goal does not name the three encode steps (bin/note-hypothesis.sh, bin/note-guardrail.sh, bin/note-tree.sh), the resident writes tree notes and findings but 0 lessons (reasoning-bank.jsonl stays 0 lines), and the run grade is unrepresentative. Set PEARL_ENCODE_STEPS=1 before launching, or relabel this as a non-graded run (drop --graded)."

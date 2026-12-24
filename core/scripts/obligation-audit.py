@@ -304,7 +304,7 @@ def _file_investigate_goal(session_false_claims: int, audit_log_path: Path,
         # failed, target_id stayed None, and this function NEVER filed. Since it is
         # the enforcement arm for false abbreviation claims (Phase 9.5d), the whole
         # escalation path was structurally dead.
-        # Mirrors findings-gate.py:192-205 — refresh best-effort FIRST so the target
+        # Mirrors findings-gate.py — refresh best-effort FIRST so the target
         # is picked from a FRESH snapshot; a bare path swap would merely trade
         # not-found for the  stale-read defect.
         target_id = None

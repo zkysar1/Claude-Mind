@@ -551,8 +551,10 @@ def main() -> int:
                                     f"(rc={rc}): {(err or out)[-800:]}")
                 print(json.dumps(result))
                 return 1
-            # Red when the commits are reverted (mutation proof, guard-1780).
-            rc, _, err = _git(wt, "revert", "--no-edit", *[s for s in shas],
+            # Red when the commits are reverted (mutation proof, guard-1780). Revert the
+            # commits as landed here, newest first, so a commit that builds on an earlier
+            # one is undone before it (git revert walks a range newest first).
+            rc, _, err = _git(wt, "revert", "--no-edit", f"{args.target_ref}..{tip}",
                               timeout=300)
             if rc != 0:
                 _git(wt, "revert", "--abort")
@@ -569,11 +571,10 @@ def main() -> int:
                                     f"(guard-1780)")
                 print(json.dumps(result))
                 return 1
-            # Restore the commits for the push.
-            rc, _, err = _git(wt, "revert", "--no-edit",
-                              *[s for s in reversed(shas)], timeout=300)
+            # Restore the commits for the push: back to the landed tip. Reverting the
+            # originals a second time cannot apply, since they are already undone.
+            rc, _, err = _git(wt, "reset", "--hard", tip, timeout=300)
             if rc != 0:
-                _git(wt, "revert", "--abort")
                 result["verdict"] = INCONCLUSIVE
                 result["reason"] = f"restore-revert failed: {err}"
                 print(json.dumps(result))

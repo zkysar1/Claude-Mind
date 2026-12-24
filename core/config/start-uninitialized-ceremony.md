@@ -162,12 +162,12 @@ inside the project root (simplest, single-machine) OR at external user-supplied
 paths (shared drive / NAS / cloud-sync folder for multi-machine sharing).
 
 **Why a content check, not an existence check (F3, 2026-05-20)**: A2 above
-calls `touch local-paths.conf` to satisfy `session-binding-write.py:77`'s
+calls `touch local-paths.conf` to satisfy `session-binding-write.py`'s
 "conf-file-must-exist" gate (the binding writer refuses to write the binding
 without a conf file present, even if empty). That leaves an EMPTY conf on
 disk after A2. A literal-minded reading of an existence check would conclude
 "conf exists, skip Phase B" — bypassing path elicitation entirely and leaving
-`_paths.sh:164` resolving `WORLD_DIR` to empty string. Phase B's check (here
+`_paths.sh` resolving `WORLD_DIR` to empty string. Phase B's check (here
 and at "skip Phase B entirely" below) is content-aware: empty conf from A2
 fails the WORLD_PATH= grep, so Phase B runs and B7 populates the conf.
 Populated conf passes the grep, so Phase B skips on legitimate resume.
@@ -369,7 +369,7 @@ B10. AskUserQuestion for confirmation
      with legacy `.active-agent-<SID>` fallback). If the hook times out
      cold-starting Python (Windows `bash-agent-inject.sh` failure mode —
      see `core/config/conventions/python-invocation.md`) the script would
-     fall back to `_paths.sh:146-154` first-available-conf. On
+     fall back to `_paths.sh`'s first available conf. On
      UNINITIALIZED first-run this is the ONLY conf so it resolves
      correctly anyway — but hardening the call site against future
      multi-agent installs costs nothing.

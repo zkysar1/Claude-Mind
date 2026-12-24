@@ -48,8 +48,8 @@ PYLAUNCH="$(rt_python_launcher)" || PYLAUNCH=python3
 # ── RESOLVED 2026-08-15 (measured, alpha worker). THE REMEDY LANDED; the
 # paragraphs above are now HISTORY, not a live defect. worker_retrospective.py
 # RUN_LANES is ("team_state", "journal", "findings", "experience", "impk") and
-# `_lane_experience` exists (~L525) with EXP_SLOT = "exp_capture" / EXP_SKILL_SLUG
-# / EXP_TYPE at L138-140. So exp_capture HAS a drain, 's deferral target
+# `_lane_experience` exists with EXP_SLOT = "exp_capture" / EXP_SKILL_SLUG
+# / EXP_TYPE. So exp_capture HAS a drain, 's deferral target
 # now exists, and its "do not re-add here" IS settled. Do not re-derive the lane's
 # status from the text above — read the module; that text is retained because the
 # reasoning about WHY the drain belongs there rather than here is still correct.
@@ -60,12 +60,12 @@ PYLAUNCH="$(rt_python_launcher)" || PYLAUNCH=python3
 # CLOSED 2026-08-22 () — encoding_capture NOW HAS A CONSUMER, and it
 # took exactly the shape this paragraph prescribed. `worker_retrospective.py`
 # RUN_LANES is ("team_state","journal","findings","experience","encoding","impk")
-# at L133; ENC_SLOT = "encoding_capture" (L164); `_lane_encoding` (L666) is
-# dispatched at L788 and `load_enc_captures` (L496) is called at L933/L947. So
+# there; ENC_SLOT = "encoding_capture"; `_lane_encoding` is
+# dispatched and `load_enc_captures` called. So
 # 's reducer half landed: it feeds an existing writer rather than
 # becoming a second encoder, exactly as advised. All four capture lanes now have
-# drains. Corrected in the same change: wm.py (~L513), wm_write.py (~L113),
-# iteration-close.sh (~L1656). ORIGINAL, retained because its census discipline
+# drains. Corrected in the same change: wm.py, wm_write.py,
+# iteration-close.sh. ORIGINAL, retained because its census discipline
 # and its "feed an existing writer" advice are still right:
 #   "STILL OPEN, and it is the LAST of the four: encoding_capture has no consumer
 #    at all ... Owner is  (HIGH, pending), half-shipped: producer landed,
@@ -74,7 +74,7 @@ PYLAUNCH="$(rt_python_launcher)" || PYLAUNCH=python3
 #
 # The surviving lanes are MERGE-scoped, not
 # slot-scoped: argparse REQUIRES --goal-ids or --from-merge-summary, and
-# `merged_goal_ids` is computed in body-merge.py (~L609, whose own comment calls
+# `merged_goal_ids` is computed in body-merge.py (whose own comment calls
 # it "the only place that can"). So iteration-close.sh — the site the goal
 # originally named — has no input to pass it; THIS wrapper is the bash-owned
 # site where the input actually exists. That satisfies guard-399's operative

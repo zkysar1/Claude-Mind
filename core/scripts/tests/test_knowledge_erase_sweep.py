@@ -200,7 +200,8 @@ class _Daemon:
                 raise _rt.RtError("daemon HTTP 500")
             if params["field"] in self.lie:
                 return json.dumps({"ok": True, "record": _stored(self.world, params["id"])})
-            ctx = SimpleNamespace(query=params, paths=SimpleNamespace(world=self.world), headers={})
+            ctx = SimpleNamespace(query=params, paths=SimpleNamespace(world=self.world), headers={},
+                                  body=body.encode("utf-8") if body else b"")
             resp = pipeline_write.update_field(ctx)
         elif path in ("/v1/store/append", "/v1/store/set-field"):
             if path.endswith("set-field"):

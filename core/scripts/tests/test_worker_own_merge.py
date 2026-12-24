@@ -1189,6 +1189,49 @@ def test_fold_that_would_drop_ledger_rows_is_refused_before_merging(tmp_path):
     assert _tip(worker) == head_before and _carrier_sha(origin) == foreign
 
 
+def test_fold_is_not_refused_for_a_ledger_row_the_slot_side_deleted(tmp_path, monkeypatch):
+    """The real count, on two merge bases: one holds a row the slot's side later removed, the
+    other never had it, and git names the other. The fold lands (g-378-19772)."""
+    def dated(day):
+        when = f"2026-12-{day:02d}T00:00:00Z"
+        monkeypatch.setenv("GIT_AUTHOR_DATE", when)
+        monkeypatch.setenv("GIT_COMMITTER_DATE", when)
+
+    dated(1)
+    origin, worker = _setup_repos(tmp_path)
+    ledger = "agents/test-agent/journal.jsonl"
+    r1, r2 = '{"id": "r1"}\n', '{"id": "r2"}\n'
+    _commit_file(worker, ledger, r1, "seed the ledger")
+    _must(worker, "push", "-q", "origin", "main")
+    dated(2)
+    _commit_file(worker, ledger, r1 + r2, "worker: append r2")
+    with_r2 = _tip(worker)
+    _push_carrier(worker, origin)
+    dated(3)
+    _advance_main_on_origin(origin, tmp_path, "core/scripts/m.sh", "#!/bin/bash\n", "main moves on")
+    dated(4)
+    seat = _other_seat_at_carrier(origin, tmp_path)
+    _must(seat, "merge", "-q", "--no-ff", "-m", "seat merges main", "origin/main")
+    _commit_file(seat, ledger, r1, "seat: remove r2")
+    _must(seat, "push", "-q", "origin", "HEAD:refs/workers/test-agent/sid-001")
+    slot = _tip(seat)
+    _must(worker, "fetch", "-q", "origin")
+    _must(worker, "merge", "-q", "--no-ff", "-m", "worker merges main", "origin/main")
+    _must(worker, "fetch", "-q", "origin", "refs/workers/test-agent/sid-001")
+    main_tip = _origin_main_sha(origin)
+    assert sorted(_must(worker, "merge-base", "--all", "HEAD", slot).split()) == sorted([with_r2, main_tip])
+    assert _must(worker, "merge-base", "HEAD", slot) == main_tip  # the base that never had r2
+    monkeypatch.delenv("GIT_AUTHOR_DATE")
+    monkeypatch.delenv("GIT_COMMITTER_DATE")
+
+    r = _run_own_merge(worker, "start")
+
+    assert r.returncode == 0, f"rc={r.returncode}\nstderr: {r.stderr}"
+    assert "would drop append-only ledger rows" not in r.stderr
+    assert _is_ancestor(worker, slot, "HEAD")
+    assert (worker / ledger).read_text(encoding="utf-8") == r1
+
+
 # --------------------------------------------------------------------------- #
 # : untrack-ahead before merge + post-merge agents/-ignore assert
 # --------------------------------------------------------------------------- #

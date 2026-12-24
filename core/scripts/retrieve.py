@@ -2,8 +2,8 @@
 """Unified retrieval engine — single script call replaces the 5-phase retrieval protocol.
 
 Reads ALL relevant data stores (tree nodes, reasoning bank, guardrails, pattern
-signatures, experiences, beliefs, experiential index), increments retrieval
-counters, and returns a single JSON blob to stdout.
+signatures, experiences, experiential index), increments retrieval counters, and
+returns a single JSON blob to stdout.
 
 Usage:
     retrieve.sh --category <cat> --depth shallow|medium|deep   # metadata-only (default)
@@ -14,14 +14,16 @@ Usage:
 DEFAULT IS METADATA-ONLY (Paper-Idea-1, 2026-04-23). Returns node keys,
 summaries, match scores, utility counters — but NULLS the long-form body
 text in supplementary stores (reasoning bank `content`, meta lesson `content`,
-pattern signature long `description`). Forces the LLM to triage before
-deep-reading. Request supplementary bodies explicitly with `--full-content`
-when the triage decision is already made.
+pattern signature long `description`) and cuts the other long fields (a
+guardrail's `action_hint`, signature markers, experience summaries and anchors)
+to their head and tail. Forces the LLM to triage before deep-reading. Request
+whole fields explicitly with `--full-content` when the triage decision is
+already made.
 
 Tree node `.md` BODIES ARE NEVER RETURNED INLINE, in either mode. Retrieve
 is the tree index; the LLM uses the Read tool on `entry["file"]` for any node
 body it actually needs. Guardrail `rule` is preserved in both modes because
-rules are short AND are the actionable content.
+rules are what a caller acts on.
 
 `--depth` controls TWO things, both depth-aware since 2026-05-09:
   1. Sibling/parent inclusion on tree-node matching: `deep` (default) adds
@@ -44,12 +46,12 @@ rules are short AND are the actionable content.
      `_relevance_floor`).
 
 Experiences are governed by EXP_LIMITS (10/15/25); when a goal is in hand, up
-to that many of the goal's own records are added on top (g-115-5619). Beliefs and
-experiential_index remain unfiltered/uncapped — beliefs are tiny and
-experiential_index is already category-keyed at the file level.
+to that many of the goal's own records are added on top (g-115-5619).
+experiential_index stays unfiltered and uncapped: it is already category-keyed at
+the file level.
 
 Use --supplementary-only to skip tree node matching and only load reasoning bank,
-guardrails, pattern signatures, experiences, beliefs, and experiential index.
+guardrails, pattern signatures, experiences, and experiential index.
 
 Matching strategies (applied in order, results merged):
   1. Substring: category appears in key/summary/topic (bidirectional)
@@ -2064,14 +2066,14 @@ def load_reasoning_bank(categories, depth="medium", read_only=False, entry_type=
     # the `is None` arm: the consumer pops on the way out, so the carrier is
     # normally empty by the time the next request arrives — but a request that
     # populates it and then RAISES before _log_retrieval_trace (anything between
-    # endpoints/retrieve.py:339 and :534) leaves it dirty, and the next request
+    # those two calls in endpoints/retrieve.py) leaves it dirty, and the next request
     # that reaches the trace write WITHOUT running the split then inherits the
     # previous request's numbers. Measured leak: an as_of read emitted
     # status="ran" with a prior request's picked/backfilled counts, and because
     # the rate contract selects exactly status=="ran" rows, the contaminated row
     # is COUNTED — corrupting the metric this instrument exists to produce.
     # Every request that can reach the trace write passes through here
-    # (endpoints/retrieve.py:339 is unconditional), so clearing here closes the
+    # (endpoints/retrieve.py calls it unconditionally), so clearing here closes the
     # window entirely. Pop-on-read protects the request AFTER the consumer;
     # this protects the request after a FAILED one. ( fresh-eyes;
     # guard-1663 — never let a process-global carry across owners.)
@@ -3565,27 +3567,73 @@ def _distinctive_tokens(text):
     ordered += [t for t in seen if not _is_structural_token(t)]
     return ordered[:_MAX_DISTINCTIVE_TOKENS]
 
+# Metadata-only also cuts these fields, as item counts do not bound bytes ().
+# Head and tail stay, as amendments are appended at the end; --full-content returns a
+# field whole. A guardrail `rule` and `trigger_condition` are never cut.
+LONG_FIELD_CHARS = 600
+ANCHOR_CONTENT_CHARS = 200
+
+
+def _clip(value, limit):
+    """A str over `limit` chars cut to its head and tail; anything else as is."""
+    if not isinstance(value, str) or len(value) <= limit:
+        return value
+    half = limit // 2
+    return (f"{value[:half].rstrip()}… [+{len(value) - 2 * half} chars] …"
+            f"{value[-half:].lstrip()}")
+
+
+def _clip_list(value, limit):
+    """A list over `limit` chars in all keeps its first and newest (last) entries,
+    each cut to half; the ones between are counted. A str is cut like any other."""
+    if not isinstance(value, list):
+        return _clip(value, limit)
+    if sum(len(str(v)) for v in value) <= limit:
+        return value
+    if len(value) < 3:
+        return [_clip(v, limit // 2) for v in value]
+    return [_clip(value[0], limit // 2), f"… {len(value) - 2} more …",
+            _clip(value[-1], limit // 2)]
+
+
+def _clip_anchors(value, limit):
+    """Anchors keep every key, the handle to grep for; each content is cut."""
+    if not isinstance(value, list):
+        return _clip(value, limit)
+    return [{**a, "content": _clip(a["content"], limit)}
+            if isinstance(a, dict) and "content" in a else _clip(a, limit)
+            for a in value]
+
+
+_LONG_FIELDS = (
+    ("guardrails", "action_hint", _clip, LONG_FIELD_CHARS),
+    ("pattern_signatures", "expected_outcome", _clip, LONG_FIELD_CHARS),
+    ("pattern_signatures", "separation_markers", _clip_list, LONG_FIELD_CHARS),
+    ("experiences", "summary", _clip, LONG_FIELD_CHARS),
+    ("experiences", "verbatim_anchors", _clip_anchors, ANCHOR_CONTENT_CHARS),
+    ("experiences", "anchors", _clip_anchors, ANCHOR_CONTENT_CHARS),
+)
+
+
 def _strip_long_form(result):
     """Strip long-form body fields from supplementary stores for metadata-only mode.
 
-    Scope: reasoning_bank + meta_lessons (`content`, `description`) and pattern
-    signature long `description`. Tree nodes are NOT touched here — they never
-    carry inline body content (see `load_tree_nodes` note; tree bodies are
-    always loaded via the Read tool after triage). Guardrail `rule` is preserved
-    because rules are short AND ARE the actionable content. Experiences are
-    preserved (already bounded by EXP_LIMITS + retrieval_count sort, plus up to
-    EXP_LIMITS of the goal's own records when a goal is in hand).
+    Scope: reasoning_bank + meta_lessons (`content`, `description`), pattern
+    signature long `description`, and the fields in `_LONG_FIELDS` above (cut,
+    not dropped). Tree nodes are NOT touched here — they never carry inline body
+    content (see `load_tree_nodes` note; tree bodies are always loaded via the
+    Read tool after triage).
 
     Preserves every discriminative field the LLM needs to decide whether to
-    load deeper: title, summary, when_to_use, trigger_condition, category,
-    tags, utilization counters, confidence, capability_level, match_channel,
-    match_score.
+    load deeper: title, summary (an experience's is cut), when_to_use,
+    trigger_condition, category, tags, utilization counters, confidence,
+    capability_level, match_channel, match_score.
 
     Replaces the affected ROWS with stripped COPIES; it never mutates a record
     in place. Callers wanting full bodies should pass `--full-content`.
 
     *** THE COPY IS LOAD-BEARING (g-115-3387, 2026-07-27). *** These rows are
-    the SHARED jsonl-cache dicts -- `mind_api/src/jsonl_cache.py:53` warns in
+    the SHARED jsonl-cache dicts -- `mind_api/src/jsonl_cache.py` `get()` warns in
     capitals that "the returned list and its dicts are the SHARED cache copy
     ... copy.deepcopy first if you need to modify". The previous in-place form
     (`r["content"] = None`) did exactly what that forbids, so a single
@@ -3630,6 +3678,19 @@ def _strip_long_form(result):
                 p["description"] = desc[:240].rstrip() + "…"
             out.append(p)
         result["pattern_signatures"] = out
+    for bucket, field, cut, limit in _LONG_FIELDS:
+        rows = result.get(bucket)
+        if not rows:
+            continue
+        out = []
+        for r in rows:
+            value = r.get(field)
+            short = cut(value, limit) if value else value
+            if short != value:
+                r = dict(r)  # copy-on-write: the cache's dicts are shared (above)
+                r[field] = short
+            out.append(r)
+        result[bucket] = out
     return result
 
 def _item_text_for_tokens(item, item_type):

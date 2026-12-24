@@ -433,6 +433,18 @@ def test_uncovered_gate_skips_are_a_finding_with_count_and_goal_ids():
     assert found[0]["detail"] == ["uncovered_gate_goals=2: g-374-162, g-115-9"]
 
 
+def test_holds_that_would_clear_are_printed_beside_the_uncovered_goals():
+    """: the reader needs which held goals rest on the extra reference
+    alone, so both lists reach the report."""
+    rep = _run_with_payloads({"precondition-defer-recheck.sh": {
+        "cleared": 0, "would_clear": [], "uncovered_gate_goals": ["g-374-162", "g-115-9"],
+        "uncovered_gate_would_clear": ["g-115-9"],
+    }})
+    found = _defer_lane_findings(rep)
+    assert found[0]["detail"] == ["uncovered_gate_goals=2: g-374-162, g-115-9",
+                                  "uncovered_gate_would_clear=1: g-115-9"]
+
+
 def test_no_uncovered_gate_skip_is_no_finding():
     """NEGATIVE control: an empty list must leave the lane clean, otherwise the
     finding above is noise that fires every iteration."""

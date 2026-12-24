@@ -255,7 +255,7 @@ LOOPS = {
 @pytest.mark.parametrize("name", sorted(LOOPS))
 def test_a_loop_session_with_no_news_due_is_answered_with_nothing_to_leave(tmp_path, name):
     said = agrees(tmp_path, tick(0, 4, deliberate=0, mode=LOOPS[name]))
-    assert said[1:] == (None, None)             # and the launcher left the counter as it was: agrees() compared the two folders
+    assert said[1] is None                      # and the launcher left the counter as it was: agrees() compared the two folders
 
 
 def test_a_loop_session_whose_news_is_not_due_is_answered_too(tmp_path):
@@ -385,7 +385,7 @@ def test_a_threshold_of_the_environment_moves_the_tick_that_fires(tmp_path, valu
 @pytest.mark.parametrize("value", ["0", "-1", "-20"])
 def test_a_pulse_that_is_off_is_answered_with_nothing_written(tmp_path, value):
     said = agrees(tmp_path, tick(0, 4, deliberate=0), env={"RETRIEVAL_PULSE_THRESHOLD": value})
-    assert said[1:] == (None, None)
+    assert said[1] is None
 
 
 # --------------------------------------------------------------------------- who is calling
@@ -579,6 +579,58 @@ def child_ticks(p):
     """One child's tick, the engine's own as the launcher's python start makes it, and that child."""
     scope = fast._scope(engine, str(p.root), str(p.agent), AGENT)
     return fired() if engine.run_retrieval_pulse(scope, session_id=SID, threshold=THRESHOLD)[0] == 0 else child()
+
+
+NEWS = {"hookSpecificOutput": {"hookEventName": "PostToolUse",
+                               "additionalContext": "[held-goal-news] You hold g-1, and b posted about it at 12:53Z (msg-1)"}}
+
+
+def news(stderr=b""):
+    """A child whose tick was silent and that printed the held-goal news."""
+    return child(json.dumps(NEWS).encode("utf-8"), stderr)
+
+
+@pytest.mark.parametrize("mode", ["autonomous\n", "assistant\n"])
+@pytest.mark.parametrize("read_at,stderr,tally", [(GUARD + 1, b"", {"unpaired": 1}), (GUARD, b"", {"mismatch": 1}),
+                                                  (GUARD + 1, b"warning", {"mismatch": 1})],
+                         ids=["past the guard", "within the guard", "past the guard, with a word on stderr"])
+def test_news_the_child_found_due_is_a_mismatch_unless_its_clock_was_past_the_guard(tmp_path, monkeypatch, mode, read_at, stderr, tally):
+    """Live 2026-12-23T12:58: a child printed the held-goal news where the answer said nothing. The launcher reads the clock after the
+    answer was worked out, and more than the guard later the news can have fallen due in between; answered, it goes out on the next call."""
+    clocked(monkeypatch, NOW)
+    p, notes = Proj(tmp_path / "p"), []
+    tick(0, 3, deliberate=0, mode=mode, after=lambda q: q.stamp(EVERY - GUARD - 1, NOW))(p)
+    asked = ask(p, notes)
+    assert asked.stdout == b""
+    p.news_raw("%d\n" % (NOW + read_at))
+    asked.compare(news(stderr), notes)
+    assert tallied(p) == tally
+
+
+def test_news_that_was_due_at_the_answer_is_a_mismatch_however_late_the_child(tmp_path, monkeypatch):
+    """A due check that misses a news is not excused by a child that tells it past the guard."""
+    clocked(monkeypatch, NOW)
+    monkeypatch.setattr(fast, "_news_may_be_due", lambda *args: False)      # the broken check
+    p, notes = Proj(tmp_path / "p"), []
+    tick(0, 3, deliberate=0, after=lambda q: q.stamp(3600, NOW))(p)
+    asked = ask(p, notes)
+    assert asked.stdout == b""
+    p.news_raw("%d\n" % (NOW + GUARD + 1))
+    asked.compare(news(), notes)
+    assert tallied(p) == {"mismatch": 1}
+
+
+@pytest.mark.parametrize("claimed_at,tally", [(NOW + 1, {"unpaired": 1}), (NOW, {"unpaired": 1}), (NOW - 60, {"mismatch": 1})],
+                         ids=["since the answer", "in its second", "before it"])
+def test_news_of_a_goal_claimed_after_the_answer_proves_nothing(tmp_path, monkeypatch, claimed_at, tally):
+    clocked(monkeypatch, NOW)
+    p, notes = Proj(tmp_path / "p"), []
+    tick(0, 3, deliberate=0)(p)                      # nothing claimed yet, so no news to fall due
+    asked = ask(p, notes)
+    p.news_raw("%d\n" % (NOW + 1))
+    os.utime(p.sdir / "body-claims", (claimed_at, claimed_at))
+    asked.compare(news(), notes)
+    assert tallied(p) == tally
 
 
 @pytest.mark.parametrize("calls,read,tally", [(9, "as each child ends", {"match": 1, "unpaired": 8}), (9, "once all have ended", {"unpaired": 9}),
@@ -804,4 +856,4 @@ def test_an_answerer_that_raises_is_the_childs(tmp_path, monkeypatch):
 
 def test_the_registry_and_the_dispatcher_name_the_answerer_as_the_one_beside_the_launcher():
     command, answerer, version = hi.ANSWERERS["retrieval-pulse"]
-    assert command == "bash $CLAUDE_PROJECT_DIR/core/scripts/" + LAUNCHER and callable(answerer) and version == 2
+    assert command == "bash $CLAUDE_PROJECT_DIR/core/scripts/" + LAUNCHER and callable(answerer) and version == 3

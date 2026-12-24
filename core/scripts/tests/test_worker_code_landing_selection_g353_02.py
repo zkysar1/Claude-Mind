@@ -366,3 +366,43 @@ def test_no_session_id_means_no_ledger_row_counts(tmp_path):
     # from the missing session id and not from a ledger the reader cannot parse.
     assert gate._edit_ledger_files(None, str(ledger), {_SID}) == [("core/b.py", _WHEN)]
     assert gate._edit_ledger_files(None, str(ledger), set()) == []
+
+
+def test_a_discriminating_test_that_discriminates_lets_the_landing_through(tmp_path):
+    """--discriminating-test: green with the commits, red with them reverted, then the
+    commits are restored and pushed. Two dependent commits (the second edits the line the
+    first wrote) need the revert to run newest first, and the restore must put the landed
+    tip back rather than revert the originals a second time (mind-code-findings, 2026-12-14
+    overnight entry, finding 5)."""
+    remote = tmp_path / "remote.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True, env=_ENV)
+    git(remote, "symbolic-ref", "HEAD", "refs/heads/main")
+    work = tmp_path / "work"
+    subprocess.run(["git", "clone", "-q", str(remote), str(work)], capture_output=True, env=_ENV)
+    git(work, "symbolic-ref", "HEAD", "refs/heads/main")
+    commit_file(work, "core/mod.py", "VALUE = 1\n", "base")
+    commit_file(work, "core/test_disc.py",
+                "from mod import VALUE\n\n\ndef test_value():\n    assert VALUE == 3\n", "base test")
+    git(work, "push", "-q", "origin", "main")
+    git(work, "fetch", "-q", "origin")
+    c1 = commit_file(work, "core/mod.py", "VALUE = 2\n", "fix(g-222-22): first step")
+    c2 = commit_file(work, "core/mod.py", "VALUE = 3\n", "fix(g-222-22): second step")
+    # The containment probe runs from the repo root; it is self-contained.
+    (work / "core/scripts").mkdir(parents=True)
+    shutil.copy(SCRIPTS / "commit-reachability.py", work / "core/scripts/commit-reachability.py")
+    ledger = _ledger_file(tmp_path, [])
+    # No bytecode cache: a revert inside the same second leaves a same-size mod.py whose
+    # cached .pyc would still read as current.
+    env = dict(_ENV, PYTHONPATH=str(SCRIPTS), PYTHONDONTWRITEBYTECODE="1")
+    p = subprocess.run(
+        [sys.executable, str(GATE_PATH), "--goal", "g-222-22", "--source", "world",
+         "--repo", str(work), "--target-ref", "origin/main", "--remote", "origin",
+         "--ledger", str(ledger), "--sid", _SID, "--claim-ts", "2026-01-01T00:00:00",
+         "--discriminating-test", "core/test_disc.py", "--json"],
+        capture_output=True, text=True, cwd=str(tmp_path), env=env)
+    out = json.loads(p.stdout.strip().splitlines()[-1])
+    assert out["commits"] == [c1, c2], out
+    assert out["verdict"] == "LANDED", out
+    assert p.returncode == 0, p.stderr
+    landed = git(remote, "show", "main:core/mod.py")
+    assert landed == "VALUE = 3", landed

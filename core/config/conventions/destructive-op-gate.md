@@ -18,6 +18,11 @@ in `core/config/gates.yaml`. Design reasons: `core/config/rationale/destructive-
 **Governed** = an agent directory, a direct or deeper child of `WORLD_PATH` or
 `META_PATH`, any ancestor that contains one of those roots, and the filesystem root.
 Roots resolve through the bound agent's `local-paths.conf`, the way the path hooks do.
+On a POSIX host a name that matches no root is read again as the directory it leads to, with
+every link on the way followed, as `rm` follows them (and again with only the links in front of a
+later one followed, so a link inside a root that leads out of it stays inside), and a root configured through a link
+counts under both names: where `world` is a link to `WORLD_PATH`, `rm -rf world/knowledge` is refused.
+A variable the gate cannot read is not followed, but the path in front of it is (`rm -rf world/$X` is refused).
 
 **Exempt** (not data the system cannot regenerate): any path component in
 `temp tmp scratch __pycache__ .pytest_cache node_modules .cache`; anything under

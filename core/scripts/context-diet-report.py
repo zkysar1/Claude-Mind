@@ -157,7 +157,7 @@ def _transcript_path(agent: str, explicit: str | None) -> Path | None:
         return p if p.exists() else None
     sid = os.environ.get("MIND_SID")
     if not sid:
-        sid_file = PROJECT_ROOT / "agents" / agent / "session" / "running-session-id"
+        sid_file = agent_state_dir(agent) / "running-session-id"
         if sid_file.exists():
             sid = sid_file.read_text(errors="replace").strip()
     if not sid:

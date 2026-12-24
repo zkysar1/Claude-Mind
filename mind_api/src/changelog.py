@@ -63,7 +63,7 @@ def append(base_dir: Path, agent_name: str, file_path: Path,
 
     try:
         with file_locks.locked(changelog):
-            with changelog.open("a", encoding="utf-8") as f:
+            with changelog.open("a", encoding="utf-8") as f:  # raw-append-guard-exempt: machine-local, owncloud_sync.py _EXCLUDE_NAMES
                 f.write(json.dumps(entry, ensure_ascii=True) + "\n")
     except OSError:
         pass

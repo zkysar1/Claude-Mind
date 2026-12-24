@@ -15,9 +15,8 @@
 # stdin before json.load runs).
 #
 # SAFETY: fail open on ANY error. Empty stdout + exit 0 = "approve with no
-# mutation" per Claude Code's PreToolUse hook contract. Exit 2 = deny (the
-# Python body emits the JSON block response). NEVER propagate unexpected rcs
-# other than the documented deny (guard-591).
+# mutation" per Claude Code's PreToolUse hook contract. A deny is the Python
+# body's JSON on stdout, also with exit 0. NEVER propagate its rc (guard-591).
 
 # Cheap prefilter: leave before _paths.sh when the raw payload lacks any of
 # the gate's trigger words (a superset of what the gate needs to see).
@@ -41,8 +40,4 @@ SCRIPT_PATH="$PROJECT_ROOT/core/scripts/mind-free-pr-gate.py"
 PYBIN="${PYTHON_BIN:-python3}"
 command -v "$PYBIN" >/dev/null 2>&1 || PYBIN=python
 "$PYBIN" "$SCRIPT_PATH" 2>/dev/null
-rc=$?
-# The Python body exits 2 ONLY for a documented deny (it prints the JSON block
-# response itself). Every other non-zero is an internal error: approve.
-if [ "$rc" -ne 2 ] && [ "$rc" -ne 0 ]; then exit 0; fi
-exit "$rc"
+exit 0

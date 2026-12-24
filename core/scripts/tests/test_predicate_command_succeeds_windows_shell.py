@@ -92,7 +92,8 @@ def _eval(pid, command, timeout=30):
 
 
 @pytest.mark.parametrize("name", sorted(SHAPES))
-def test_windows_hands_the_whole_command_to_git_bash_as_one_dash_c_argument(name, windows, recorded):
+def test_windows_hands_the_whole_command_to_git_bash_as_one_dash_c_argument(name, windows, recorded, monkeypatch):
+    monkeypatch.delenv("MSYS_NO_PATHCONV", raising=False)  # the one variable the evaluator drops; see below
     command = SHAPES[name]
     assert predicate._command_allowed(command), "the shape must be one a goal can store"
     assert predicate._resolve_run_command(command) == command, (
@@ -126,6 +127,30 @@ def test_windows_hands_over_the_resolved_command_not_the_stored_text(command, wi
     _eval("win-resolved", command)
     (args, kw), = recorded
     assert args == [windows, "-c", resolved]
+
+
+def test_windows_runs_a_stored_command_without_msys_no_pathconv(windows, recorded, monkeypatch):
+    """: the selector and predicate-eval export MSYS_NO_PATHCONV=1, and a gate script run under it
+    hands native python its own /c/... directory. Only that variable is dropped; the rest is inherited."""
+    monkeypatch.setenv("MSYS_NO_PATHCONV", "1")
+    monkeypatch.setenv("WIDGET_PROBE_MARK", "kept")
+    _eval("win-msys", SHAPES["quoted-pipe"])
+    (args, kw), = recorded
+    assert args == [windows, "-c", SHAPES["quoted-pipe"]]
+    assert "MSYS_NO_PATHCONV" not in kw["env"]
+    assert kw["env"]["WIDGET_PROBE_MARK"] == "kept"
+    assert kw["env"]["PATH"] == os.environ["PATH"], "the python3 shim dir must still be on PATH (guard-133)"
+
+
+@windows_only
+def test_a_gate_script_opens_its_own_directory_under_msys_no_pathconv(monkeypatch, tmp_path):
+    """The real route: a stored command runs a script that hands its `pwd` directory to native python."""
+    (tmp_path / "stub.py").write_text("raise SystemExit(7)\n", encoding="utf-8")
+    (tmp_path / "gate.sh").write_text(
+        'HERE="$(cd "$(dirname "$0")" && pwd)"\npython3 "$HERE/stub.py"\n[ $? -eq 7 ]\n', encoding="utf-8", newline="\n")
+    monkeypatch.setenv("MSYS_NO_PATHCONV", "1")
+    res = _eval("win-here", f'source core/scripts/_paths.sh && bash "{(tmp_path / "gate.sh").as_posix()}"', timeout=120)
+    assert res.passed is True, f"{res.observed_value}: {res.reason}"
 
 
 def test_windows_without_a_git_bash_keeps_the_previous_route(monkeypatch, recorded):

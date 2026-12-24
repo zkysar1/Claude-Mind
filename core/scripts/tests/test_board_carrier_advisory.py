@@ -124,7 +124,9 @@ SILENT = [
     ("cross-world", "request", "Cross-world peer: take the widget fix.",
      ["requires_action_by:echo@other-mind"]),
     #  (F1): a target: tag is carrier evidence ONLY when the goal EXISTS.
-    #  is a real goal in this world, so the tag routes and the post is silent.
+    # : the store answer for this row is supplied by the test (a canned
+    # target answer), NOT read from the live goal store — an empty world (or a
+    # scoped-suite throwaway) proves  absent and reddens the row.
     ("target-tag-existing-goal", "request", "Carried by the widget-fix goal.",
      ["target:g-378-19181"]),
     # a mechanical-type post whose only routing tag is a NON-ask shape stays mechanical
@@ -147,7 +149,12 @@ def test_fires_on_a_genuine_ask_with_no_carrier(post_type, text, tags):
 
 
 @pytest.mark.parametrize("post_type,text,tags", [c[1:] for c in SILENT], ids=[c[0] for c in SILENT])
-def test_silent_on_mechanical_or_carrier_evidence(post_type, text, tags):
+def test_silent_on_mechanical_or_carrier_evidence(post_type, text, tags, monkeypatch):
+    # : the target: row's store answer is CANNED, not read from the live
+    # goal store — an empty world (or a scoped-suite throwaway) proves 
+    # absent and reddens the row. Every other SILENT row carries no target: tag, so
+    # the probe never runs and the delegation is a no-op for them.
+    _canned_target_exists(monkeypatch, {"g-378-19181": True})
     assert ps.carrier_goal_advisory(post_type, text, tags) is None, (post_type, text, tags)
 
 
@@ -165,12 +172,36 @@ def test_message_names_the_fix():
     assert "requires_action_by:" not in msg
 
 
-def test_absent_target_fires_and_existing_target_silences():
+def _canned_target_exists(monkeypatch, answers):
+    """: patch _carrier_target_exists so a test's target: rows resolve from
+    `answers` instead of the live goal store. Ids outside `answers` delegate to the REAL
+    resolver, so the malformed-id guard (a non-goal-shaped value returns None) keeps its
+    live behaviour; ids inside it are canned, so the test no longer depends on a goal that
+    exists only in some worlds."""
+    real = ps._carrier_target_exists
+
+    def fake(goal_id):
+        gid = str(goal_id or "")
+        if gid in answers:
+            return answers[gid]
+        return real(goal_id)
+
+    monkeypatch.setattr(ps, "_carrier_target_exists", fake)
+    return fake
+
+
+def test_absent_target_fires_and_existing_target_silences(monkeypatch):
     """ (F1): silence must test a GOAL, not a tag shape. The old predicate
     went silent on ANY target: tag — including one naming a goal that does not exist
     (target:g-999-99), the close review's re-derived case. Now the tag is resolved
     against the store: proven absent -> the advisory fires; existing -> silent; the
-    resolver's own id guard keeps a malformed value from ever being 'proven absent'."""
+    resolver's own id guard keeps a malformed value from ever being 'proven absent'.
+
+    g-378-19798: the store answers are CANNED here, so the test passes in an empty world
+    (or a scoped-suite throwaway) instead of requiring g-378-19181 to exist in the live
+    goal store — the defect the goal names. The malformed-id guard still runs the REAL
+    resolver (delegated), keeping that assertion live."""
+    _canned_target_exists(monkeypatch, {"g-999-99": False, "g-378-19181": True})
     absent = ps.carrier_goal_advisory("request", "File a goal for the widget fix.",
                                       ["target:g-999-99"])
     assert absent is not None and MARKER in absent, absent

@@ -251,7 +251,7 @@ AFFECTS_RE = re.compile(r"^affects:(g-\d+-\d+)$")
 # WHY A TAG SET AND NOT "require action_type: everywhere": the fresh-eyes-code
 # contract DELIBERATELY emits no `action_type:` — on its β path it posts
 # `requires_action_by:{reviewed_agent}` with none, because it writes for
-# insight-trigger-gate.py, not for this sweep (fresh-eyes-code/SKILL.md:249-257).
+# insight-trigger-gate.py, not for this sweep (fresh-eyes-code-io.py `tags_for`).
 # So "target, no action" is a LEGITIMATE shape for one consumer and a silent
 # drop for the other, and any fix that forces the tag breaks fresh-eyes-code.
 # These two tags are the discriminator: fresh-eyes-code posts carry NEITHER, so
@@ -268,7 +268,7 @@ CORRECTION_INTENT_TAGS = {"correction", "addendum"}
 INFERRED_ACTION = "correction"
 
 # : terminal statuses that mean "no Apply needed — target already
-# resolved". Mirrors unblock-parent-status-sweep.py:112 (rb-908 lineage).
+# resolved". Mirrors unblock-parent-status-sweep.py (rb-908 lineage).
 # Audit-time -> apply-time staleness gap (rb-1150): zeta's 06:37 audit
 # spawned a supersession-Apply at 18:11; the target had already closed at
 # 15:32. Re-probe at filing time catches that drift.
@@ -1560,13 +1560,13 @@ def file_goal(trigger, *, dry_run=False):
     #
     # Route via _rt.aspirations_add_goal — the canonical Python -> daemon
     # client identified by  (zeta investigation, 2026-05-17) and
-    # adopted by the sibling insight-trigger-gate.py:386. The prior
+    # adopted by the sibling insight-trigger-gate.py. The prior
     # subprocess.run(['bash', 'aspirations-add-goal.sh', ...]) shape resolved
     # 'bash' to the WSL stub on Windows (rc=127 / WinError 193) and inherited
     # CRLF under autocrlf=true. _rt skips bash entirely: pure urllib POST to
     # the local daemon. `overrides={"All": justification}` maps to the
     # X-Mind-Override-All header that --override-all used to set
-    # (see _rt.py:117-128).
+    # (see _rt.aspirations_add_goal).
     justification = (
         f"insight-trigger conversion (sweep): {trigger['msg_id']} "
         f"from {trigger['author']} (msg-id dedup'd; source post is "

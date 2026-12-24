@@ -426,6 +426,29 @@ advanced; stamped after, a first stall-park read the base hour and nothing else 
 Not addressed: a Body that text-died while parked arms no wake, so a short interval
 cannot help it.
 
+## A Body's own cue wakes its park (g-378-18286)
+
+A parked Body may wait for something only it watches: a post that names its goal, a holder tag, a
+window that opens with a short pass rule. It launches a background watcher for it. A supply-gap park
+answered `park-due` from the clock alone (the claim read is kept to reducer-gone parks, above), so the
+watcher's exit opened a turn that could only re-arm the wakeup. Measured 2026-12-11: a post opened a
+window with a 35-minute pass rule at 23:30:53Z, the Body's watcher exited at 23:31:15Z, its next full
+re-poll was not due until 23:50:44Z, and the window passed.
+
+The watcher records the cue (`body-manifest.py cue-fired`, writing `sessions/<SID>/park-cue.json`) and
+`park-due` answers DUE for it, whatever the park's cause:
+
+- **The watcher writes; nothing polls.** A background command's exit opens the Body's next turn, so
+  whoever raises the signal also starts its reader (rb-11244). No new loop or daemon.
+- **Only a watch that found its cue writes.** The launch line chains with `&&`, so a watcher that timed
+  out or failed leaves the orbit as it was.
+- **Counted from the last re-poll, not from the park.** The rejoin signal counts only while newer than
+  `last_parked_at`. A cue that fires after the walk that found nothing but before the park would be
+  older than the park and lost. It counts until a re-poll opens (`repoll_opened_at`), which the DUE
+  answer stamps, so one cue opens at most one re-poll. That bound is what keeps it safe beside a live
+  reducer, where a claim test would loop. `resume_body` deletes it: an awake Body's cue is spent.
+- **Cost.** A cue the walk had already seen when the Body parked costs one extra walk.
+
 ## Context pressure is not a close condition — the Phase 1 text, measured
 
 Moved verbatim from worker-loop Phase 1 (the no-goal branch) on 2026-09-23
@@ -491,6 +514,8 @@ IF no goal: PARK AWAITING SUPPLY — the same resumable park as Phase 0.5 rc=1,
 - g-115-14761 — a parked Body that holds a goal resumes at `park-due` once its reducer is
   back (`resume_held_claim_on_return`); guard-7418 — a parked manifest through the resume
   turn is by design until the Phase 0.5 re-poll succeeds
+- g-378-18286 — a Body's own cue (`body-manifest.py cue-fired`, `park-cue.json`,
+  `_cue_signalled`); the launch line is in `worker-loop-rare-branches.md` "Park awaiting supply"
 - `core/scripts/body-manifest.py` (`park`, `resume`, `park-expired`,
   `PARK_MAX_HOURS`), `core/scripts/stop-reason-record.py` (`NO_NOTIFY_PATHS`),
   `core/scripts/deadman-directive.sh` (resumable branch),

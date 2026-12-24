@@ -302,7 +302,9 @@ bash core/scripts/history-list.sh <file>
 ```bash
 bash core/scripts/history-restore.sh <file> <version-name>
 ```
-Saves current state before restoring (so restores are reversible).
+Saves current state before restoring (so restores are reversible). A JSONL store
+without one readable record is refused by the history, so its file is kept as
+`<file>.corrupt` instead.
 
 ### Diff current vs historical
 ```bash
@@ -318,6 +320,10 @@ Retention policy:
 - Keep all versions from the last 7 days
 - Keep one daily snapshot for days 8-30
 - Keep one weekly snapshot for days 31+
+
+Pruning keeps manifests; content is dropped sooner. A snapshot older than
+`metadata_only_after_days` (`core/config/aspirations.yaml`, 3) still lists but
+cannot be loaded, so recover a clobbered or evicted value inside that window.
 
 ### Manual save (non-Python scripts)
 ```bash

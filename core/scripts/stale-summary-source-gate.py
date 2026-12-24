@@ -81,7 +81,7 @@ def _claimed_at_epoch(goal_id, source):
     """Read the goal's claimed_at. Returns (epoch|None, error|None).
 
     Uses aspirations-query.sh --goal-field id --full, the same reader
-    closure-evidence-write.sh:155 already uses for this record — one reader
+    closure-evidence-write.sh already uses for this record — one reader
     shape for one record, so the two cannot disagree about what they see.
     """
     if not goal_id:

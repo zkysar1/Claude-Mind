@@ -57,5 +57,9 @@ def parse_naive_iso(val):
     # Normalize to naive local time so age math against a naive ``now`` is
     # consistent whether the source carried a tz offset or not.
     if dt.tzinfo is not None:
-        dt = dt.astimezone().replace(tzinfo=None)
+        try:
+            dt = dt.astimezone()
+        except (OverflowError, OSError):  # "9999-12-31T23:59:59Z" as "never", in a zone east of UTC
+            pass  # the calendar's edge: the source's own clock is near enough
+        dt = dt.replace(tzinfo=None)
     return dt

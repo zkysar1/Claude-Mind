@@ -72,7 +72,9 @@ which names one shared record a partner genuinely can contend.
 Omitting the flag on a cross-agent goal silently disables the only
 real race this lane still catches.
 
-Note added by LLM-reduction item 392: `goal-claim-start.sh pre` now takes the source as written and does this split itself (`cross-agent:<owner>` becomes `--source agent --cross-agent-owner <owner>` for the probe, the raw form for the partner in_flight check), so the digest passes `{source}` unchanged; an explicit `--cross-agent-owner` that disagrees exits 2. An unreadable partner check still holds nothing back, as before: `pre` reports it as `partner_check_error` (and an UNREAD line on stderr) and the probe verdict stands.
+Note added by LLM-reduction item 392: `goal-claim-start.sh pre` now takes the source as written and does this split itself (`cross-agent:<owner>` becomes `--source agent --cross-agent-owner <owner>` for the probe, the raw form for the partner in_flight check), so the digest passes `{source}` unchanged; an explicit `--cross-agent-owner` that disagrees exits 2. An unreadable partner check used to hold nothing back: `pre` reported it and the probe verdict stood.
+
+Since 2026-12-23 (owner's word) an unreadable partner check stops the claim: `pre` answers `partner_unread`, with the reason in `partner_check_error` and an UNREAD line on stderr, and the digest aborts as it does on `partner_held`. A reply with no JSON is treated the same way. WHY: the claim endpoint refuses a partner's goal only while the claim is younger than `claim_timeout_hours` (4). Past that, or with no claim on record, it hands the goal over without a liveness check, so this gate is the only thing protecting a partner who is still working. The cost: `agent_status` is one read for every goal, so while it stays unreadable no goal is claimed, and the next iteration's check is the retry. Selection (`partner-held-goals.sh filter`) still keeps every goal on a broken read: it is a hint, and this gate decides.
 
 ## the IF source==world guard (Phase 4) — why it is gone
 

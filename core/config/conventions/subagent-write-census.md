@@ -135,7 +135,7 @@ showed `CLAUDECODE` and `CLAUDE_PROJECT_DIR` present and `MIND_SID`, `MIND_AGENT
 `ZAKCODE_SESSION` absent. The nested process had `CLAUDECODE` unset, so its presence in
 the hook is the harness's own doing: that is the positive control. The hook command
 was the probe, not `stop-hook.sh`; the environment of a hook subprocess is built by the
-harness, not by the script. This confirms what `stop-hook.sh:784-786` states ("MIND_SID
+harness, not by the script. This confirms what `stop-hook.sh` Gate 2.5 states ("MIND_SID
 is NOT set in the hook environment (it is injected only into Bash tool calls)").
 
 NOT measured: StopFailure and UserPromptExpansion, and any hook subprocess on a
@@ -163,8 +163,8 @@ ${VAR:+"NAME=$VAR"} cmd` form passes the mark only when the id is non-empty.
 
 Not a site, with the evidence:
 
-- `reducer-self-fence.sh` -> `stop-reason-record.py` runs under `heartbeat-tick.sh`
-  (`heartbeat-tick.sh:658`). The hook launchers of that tick (`bash-agent-inject.py`
+- `reducer-self-fence.sh` -> `stop-reason-record.py` runs under `heartbeat-tick.sh`.
+  The hook launchers of that tick (`bash-agent-inject.py`
   and `presence-tick.py`, both through `_shared_tick.spawn_detached`) set
   `env["MIND_AGENT"]` and `env["MIND_SID"]` on the Popen, so the recorder
   inherits a mark and needs none of its own.

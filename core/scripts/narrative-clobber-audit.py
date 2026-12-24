@@ -102,7 +102,6 @@ FIELD_RE = re.compile(r"update-goal\s+(g-\d+-\d+)\s+(progress_note|outcome_note)
 CE_AUTO_MARK = "[closure-evidence:auto]"
 CE_DEFER_MARK = "[closure-evidence:deferred]"
 CE_AUTO_SHAPE = " by closure-evidence-write.sh (achievedCount="
-CE_SUPERSEDE_MARK = "[closure-evidence] SUPERSEDES a prior-occurrence note"
 
 # ANCHORED, LITERAL MARKER MATCH — mirrors goal-field-append.py::ROTATE_NOTICE_HEAD.
 # Keep the two in lockstep; tests/test_narrative_clobber_audit.py pins them together.

@@ -156,9 +156,9 @@ the closer took an irregular path — a bare `update-goal status` typed instead 
 `complete-by` / `iteration-close.sh --phase verify`. **On a non-recurring goal
 that inference does not hold, because the correct path emits no `complete-by`
 row either.** `iteration-close.sh` calls `aspirations-complete-by.sh` only inside
-its recurring branch (`iteration-close.sh:1366-1404`, whose own comment reads
+its recurring branch (in `do_verify`, whose own comment reads
 "CRITICAL — recurring goals MUST go through aspirations-complete-by.sh"), since
-what `cmd_complete_by` exists to do — bump `lastAchievedAt`, `achievedCount`,
+what `complete_by` exists to do — bump `lastAchievedAt`, `achievedCount`,
 the streak pair — is meaningless for a goal that closes once. Its absence is
 therefore a property of RECURRENCE, not of how the close was typed.
 

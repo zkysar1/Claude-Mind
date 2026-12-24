@@ -63,9 +63,8 @@ LITERAL_RX = re.compile(
 # of a backslash escape — `\t:`, `\u2014:` — reads as `t:\`, `u2014:\` and a
 # character-strip set like `lstrip("*_ \t:\u2014\u2013-")` produced 4 phantom
 # drive roots (, a fleet box's row). A backslash before the letter is an
-# escape, not a path: drop the match instead of reporting a literal that is not
-# there.
-_ESCAPED_DRIVE_RX = re.compile(r'\\[A-Za-z]:[\\/]')
+# escape, not a path: scan() drops the match instead of reporting a literal that
+# is not there.
 
 # --- structural shape rules (): absence OUTCOMES the line itself ----
 # The 2026-09-24 adjudication found the whole code-side active-scope tier
@@ -87,7 +86,6 @@ _ESCAPED_DRIVE_RX = re.compile(r'\\[A-Za-z]:[\\/]')
 #      (install / cp / mkdir / tee / ln / touch / mv) on that line: an install
 #      target is absent before install by design.
 _FOR_TUPLE_RX = re.compile(r'\bfor\s+(?P<var>[A-Za-z_]\w*)\s+in\s*\(')
-_BASH_TEST_INLINE_RX = re.compile(r'\[\s*!\s*-[dxefslrwa]\s+"?')
 _PY_PROBE_VAR_RX = r'(?:Path\(\s*{var}\s*\)\s*\.exists\(\s*\))|(?:os\.path\.exists\(\s*{var}\s*\))|(?:{var}\s*\.\s*exists\(\s*\))|(?:shutil\.which\(\s*{var}\s*\))'
 _INSTALL_VERB_RX = re.compile(r'(?<![\w./-])(?:install|cp|mkdir|tee|ln|touch|mv)\b')
 
@@ -121,7 +119,6 @@ MARKER_HINTS = (
     "candidate", "fallback", "is_file", ".exists(", "shutil.which", "first that",
     "try each", "whichever", "if os.path.exists", "-x ",
 )
-DEFAULT_TIERS_DOC = "active-scope | unclassified | absence-is-signal | prose | test-fixture"
 # Narrative / quoted / dated -> almost always prose.
 PROSE_HINTS = (
     "for example", "e.g.", "example", "such as", "measured", "observed",

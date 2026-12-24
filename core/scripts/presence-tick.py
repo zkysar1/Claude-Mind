@@ -30,8 +30,8 @@ agent owns its own file).
 
 Schema: {ts, agent, tool, goal_id, phase, seq, session_id}
 
-Activation: LIVE -- bound by .claude/settings.json PostToolUse hook with
-matcher='*' (settings.json ~L360-367; fires on every tool call). The
+Activation: LIVE -- bound by core/config/hook-registry.json PostToolUse hook
+with matcher='*' (fires on every tool call). The
 "deny-list-blocked / dormant" note from g-115-411 is STALE: the hook is
 active on this install (g-115-1578, 2026-06-20 -- confirmed by live orphan
 evidence in core/logs/stale-scanner-report.jsonl + the settings.json

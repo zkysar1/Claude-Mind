@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
 """Working memory script — dedicated access layer for <agent>/session/working-memory.yaml.
 
-All shell scripts (wm-*.sh) are thin wrappers around this. Subcommands managed via argparse.
+The wm-*.sh store wrappers call the daemon, not this file: the live code is
+mind_api/src/endpoints/wm.py (reads) and wm_write.py (writes). This file has no
+`read` subcommand. It keeps the helpers other scripts import (read_wm, wm_path
+and others) and the subcommands that some scripts still run directly.
 
-Provides slot-level read/write/append/clear with automatic timestamp tracking via slot_meta,
+Provides slot-level write/append/clear with automatic timestamp tracking via slot_meta,
 mid-session pruning, and template initialization/reset.
 
 Slot addressing:
-  - Slots live under 'slots:' key: wm.py read active_context → data["slots"]["active_context"]
-  - Top-level keys (encoding_queue, session_id, etc.) addressed directly: wm.py read encoding_queue
-  - Dot-path subfields: wm.py read active_context.retrieval_manifest → navigates into slot
+  - Slots live under 'slots:' key: wm-read.sh active_context → data["slots"]["active_context"]
+  - Top-level keys (encoding_queue, session_id, etc.) addressed directly: wm-read.sh encoding_queue
+  - Dot-path subfields: wm-read.sh active_context.retrieval_manifest → navigates into slot
 """
 
 import argparse
@@ -134,7 +137,8 @@ def wm_lock():
 # array_limits cap (written top-level by cmd_append/body-merge). Its TOP-LEVEL
 # placement is deliberate and must not be "fixed" into slot_meta: slot_meta is
 # reducer-wins at generalize-down, so a Body's tally there is DROPPED on merge
-# (body-merge.py:299, wm.py:1082). Membership here is the READ path — without it
+# (body-merge.py, "slot_meta: reducer-wins"). Membership here is the READ path —
+# without it
 # resolve_slot looks under slots:, misses, and returns null, which is byte-identical
 # to the answer for a key that does not exist. Measured 2026-08-22 (alpha):
 # on-disk {exp_capture: 2, sensory_buffer: 45} read back as null. What this counter
@@ -180,7 +184,7 @@ ARRAY_SLOTS = {
     "recent_violations", "sensory_buffer", "conclusions",
     # spark_capture (): the worker->reducer spark bridge. Membership
     # here is load-bearing for SURVIVAL, not just for clear-to-[] semantics —
-    # cmd_maintain's scalar-eviction predicate is `slot_name not in ARRAY_SLOTS
+    # _do_prune's scalar-eviction predicate is `slot_name not in ARRAY_SLOTS
     # and ... slot_val is not None`, and a non-empty list is not None, so an
     # unregistered spark_capture would be nulled at evict_threshold_minutes
     # (120) while its Body waited for the next consolidation.
@@ -755,7 +759,7 @@ MAP_SLOTS = {
 # Non-JSON stdin that falls through cmd_set's int/float scalar fallbacks
 # (e.g. a Python traceback piped via `echo "$(py -3 ... 2>&1)"`) would
 # otherwise land as a raw string in the slot, breaking downstream consumers
-# (loop-state-bump-counters.py, productivity-gate.sh, compact-restore-slots.sh).
+# (loop-state-bump-counters.py, productivity-stop-gate.sh, compact-restore-slots.sh).
 #  traced the exact pattern;  is the structural refusal.
 STRUCTURED_DICT_SLOTS = {"loop_state"}
 # Top-level slots holding a LIST OF ROWS and nothing else — a scalar written
@@ -821,7 +825,7 @@ CADENCE_TRACKER_PATTERNS = (
 # post-reset for handoff key_outcomes, then clears it). Content payloads, not
 # timestamps — CADENCE_TRACKER_PATTERNS cannot cover them. Staleness
 # self-heals: the next consolidation's Step 0.65 overwrites the slot, and
-# cmd_maintain's evict path cleans a crashed-consolidation leftover.
+# _do_prune's evict path cleans a crashed-consolidation leftover.
 # MIRRORED in mind_api/src/endpoints/wm_write.py (the LIVE runtime path —
 # wm-reset.sh routes to POST /v1/wm/reset, not to cmd_reset). Keep both in
 # sync; parity asserted by test_wm_reset_cadence.py. ()
@@ -864,11 +868,11 @@ CADENCE_TRACKER_PATTERNS = (
 # │ THE CONSUMER NOW EXISTS. The narrative below is the record of a defect     │
 # │ that has since been FIXED — read it as history, not as current state.      │
 # │ `worker_retrospective.py` RUN_LANES is now ("team_state", "journal",       │
-# │ "findings", "experience", "encoding", "impk") at L133; ENC_SLOT =          │
-# │ "encoding_capture" (L164); `load_enc_captures` (L496) is called at L933    │
-# │ and L947; `_lane_encoding` (L666) is dispatched at L788. So 's    │
+# │ "findings", "experience", "encoding", "impk"); ENC_SLOT =                  │
+# │ "encoding_capture"; `load_enc_captures` is called there and                │
+# │ `_lane_encoding` is dispatched. So 's                             │
 # │ reducer half LANDED. Twin stale claims corrected in the same change:       │
-# │ iteration-close.sh (~L1656) and body-merge.sh (~L57).                      │
+# │ iteration-close.sh and body-merge.sh.                                      │
 # │ Placed ABOVE the narrative per guard-4079: the next reader's entry point   │
 # │ is the TOP of the block, and a defect narrative with the fix buried below  │
 # │ reads as a live defect report.                                             │
@@ -888,7 +892,7 @@ CADENCE_TRACKER_PATTERNS = (
 #  (HIGH, pending, unclaimed since 2026-08-06), which is HALF-shipped:
 # its worker/producer half landed, its reducer half did not.
 #
-# DO NOT apply the L167-176 "expect it empty / consider RETIRING it" branch on
+# DO NOT apply the "expect it empty / consider RETIRING it" branch (ARRAY_SLOTS) on
 # the strength of that: measured the same day, alpha's agent-wide WM held 132
 # encoding_capture entries (spark 162, exp 72, hyp 28) — the second-largest
 # capture lane, not an empty one. The retirement branch is conditioned on the
@@ -1430,7 +1434,7 @@ def cmd_set(args):
     # Without this, a Python traceback piped via `echo "$(py -3 ... 2>&1)"`
     # falls through the scalar fallbacks above and lands as a 700+ char
     # string in loop_state, breaking productivity-gate / bump-counters /
-    # compact-restore. The merge-gate at line 410 catches subdict-clobber
+    # compact-restore. The merge-gate below catches subdict-clobber
     # (rb-715) but pass-throughs non-dict, so this writer-side check is
     # the only structural defense against type-transition.
     if args.slot in STRUCTURED_DICT_SLOTS and value is not None and not isinstance(value, dict):
@@ -1468,7 +1472,7 @@ def cmd_set(args):
             # by exit 1 (rb-748 / ), which made
             # fresh-eyes-cadence-check seed-stagger () fail-open
             # and fire all 4 sibling rituals simultaneously on a fresh dir.
-            # cmd_append (~line 473) keeps the exit-1 behavior — array
+            # cmd_append keeps the exit-1 behavior — array
             # writes against a missing WM are ambiguous (append-to-what?)
             # and the goal description scopes the self-heal to cmd_set only.
             data = _default_wm_data()
@@ -1838,6 +1842,7 @@ def cmd_append(args):
                 # policy is then the hand-off rows alone. TWIN of the daemon loop
                 # in wm_write.py::append_slot, the LIVE path.
                 _worked = set()
+                _worked.add("worker-stop")  # : the stop relay writes under the session-level goal id worker-stop (worker-relay.md), which no claim ledger holds, so its notes were the first victims of the very append that relays the next one.
                 _rows = data.get("goals_completed_this_session")
                 for _r in (_rows if isinstance(_rows, list) else []):
                     _g = _r.get("goal_id") if isinstance(_r, dict) else _r
@@ -2346,7 +2351,7 @@ def cmd_reset(args):
         # last_strategic_scan, etc). Eviction at reset causes duplicate
         # firings the next time their gate evaluates. Mirrors the cadence-
         # tracker exemption in maintain prune (see _is_cadence_tracker and
-        # the _is_cadence_tracker check in cmd_maintain). Iterates existing
+        # the _is_cadence_tracker check in _do_prune). Iterates existing
         # slots (not slot_types) because cadence-trackers are typically
         # added dynamically and may not appear in slot_types config.
         # RESET_SURVIVING_SLOTS members survive the same way — their reader

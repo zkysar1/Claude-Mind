@@ -481,6 +481,40 @@ unit at end of unit (so steady-state inflow is ~0), and THIS phase drains what
 still lands here (crashed Bodies, pre-fix backlog, Phase 3.7 STRANDED holds).
 ```
 
+## Entry battery
+
+Rationale, composition contract, worker-vs-reducer meter split: the
+`core/scripts/iteration-open.py` docstring; dark-window trace and
+execution-record design: `core/scripts/precheck-medium-battery.py`.
+
+## Invocation column
+
+The **Invocation** column is the exact command (g-115-6207 — 4 of the names below did NOT resolve to a runnable command by name alone, and every one of those failures prints to stderr and exits non-zero, which a batched `2>/dev/null` loop renders as an empty-stdout all-clear). The always-run rows' standalone fallback scripts DO exist independently and are what a blind battery falls back to; the column half is not a duplicate. Every invocation in the table was run 2026-08-14 with rc recorded (report forms).
+
+## 0a meter drop history
+
+The former wall-clock drop path was REMOVED
+(g-115-1489: `elapsed` measured LLM latency between calls, not script cost).
+
+## 0.5.0-pre signal-refresh
+
+The hook slot is read by goal-selector criterion 7d (`user_signal_boost`); with no snapshot the scorer adds zero, so an absent convention is correct fail-open.
+
+## 0.5b.8.5 sweep surface
+
+The three sweeps (0.5b.6/7/8) mutate a goal's status to a TERMINAL value but nothing surfaces it — a swept goal leaves BOTH the selector candidate list AND its blocked list (rb-4149), so the filer never notices. Canonical incident (2026-07-19): 7 goals silently skipped for days, one a heartbeat-writer fix whose absence had already produced a live near-miss. This consumer reads the EXISTING per-sweep metrics logs (no sweep edits — decoupled, single-source-of-truth) and surfaces apply-mutations newer than a per-agent watermark. ALWAYS-RUN (no budget meter): a visibility surface must never be dropped, else the invisibility bug returns. Cheap (3 tail reads + a watermark r/w); quiet on the common empty case. `--announce` is own-only because, with per-agent watermarks, an un-filtered announce would have every agent re-announce the same mutation (N board posts); the stdout header line surfaces ALL new mutations to this agent (that IS the cross-agent visibility), and the board post is the single cross-agent notification, made once by the applier.
+
+## 0.5e read-only battery
+
+The battery is READ-ONLY (the cadence checks only read goal-count vs last-fire)
+and does NOT read the budget meter — the checks are cheap, so the meter's
+tight-zone `deferrable` drop is applied at DISPATCH time here (gating the
+EXPENSIVE skill invocation, not the cheap check).
+
+## 0.5g.7 disposition protocol move
+
+The per-row protocol was moved word for word to `core/config/precheck-modes/cnc-drain-disposition.md` by LLM-reduction item 70, so an iteration whose slate is empty does not load it.
+
 ## Cross-references
 
 - `.claude/skills/aspirations-precheck/SKILL.md` — the skill these blocks were moved from.

@@ -102,7 +102,7 @@ sys.path.insert(0, str(SCRIPTS_DIR))
 from _paths import PROJECT_ROOT, agent_dir as _agent_dir, agent_session_dir, enumerate_agent_confs  # noqa: E402
 from _fileops import locked_append_jsonl_many  # noqa: E402
 
-# SSOT: the experience TYPE enum is OWNED by the write side (experience.py:35).
+# SSOT: the experience TYPE enum is OWNED by the write side (experience.py VALID_TYPES).
 # This audit used to carry its own copy of the set, and the two drifted the day
 # after this file was written: `chat_session` entered experience.py 2026-05-08
 # (50ba8a0b1), one day after this file landed (86a6e5950, 2026-05-07), and was

@@ -13,6 +13,31 @@ _RUNTIME_SELF="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "$_RUNTIME_SELF/../.." && pwd)"
 CORE_ROOT="$PROJECT_ROOT/core"
 
+# --- Parse args -----------------------------------------------------------
+source "$CORE_ROOT/scripts/_argv_strict.sh"
+
+# ONE literal, shared by the help text and the refusal message — never two
+# copies (see argv_strict_refuse_unknown's header in _argv_strict.sh).
+_ACCEPTED_FLAGS="-h | --help"
+
+# This script takes NO arguments, and it used to look at none: `--help`
+# moved the agent up a stage when its gates passed.
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -h|--help)
+            argv_strict_help "$(basename "$0")" "(no arguments)" \
+                "$_ACCEPTED_FLAGS" \
+"  This command MUTATES: it moves the agent to the next curriculum stage when all
+  gates of the present one pass. Never call it by hand: /curriculum-gates runs it
+  once the user has confirmed the promotion. To look, use curriculum-status.sh."
+            ;;
+        -*)
+            argv_strict_refuse_unknown "$(basename "$0")" "$1" "$_ACCEPTED_FLAGS";;
+        *)
+            argv_strict_refuse_extra_positional "$(basename "$0")" "$1" 0 "$_ACCEPTED_FLAGS";;
+    esac
+done
+
 # shellcheck disable=SC1091
 source "$CORE_ROOT/scripts/_runtime.sh"
 

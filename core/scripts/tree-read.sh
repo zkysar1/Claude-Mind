@@ -41,7 +41,7 @@ _ACCEPTED_FLAGS="--node <key> | --path <key> | --ancestors <key> | --children <k
 # argument from --validate / --by-l1 / --*-candidates / --active-content / --find.
 declare -a PASSTHROUGH=()
 declare -a FLAG_KEYS=()
-NODE=""; PATH_KEY=""; ANCESTORS=""; CHILDREN=""; LEAVES_UNDER=""; FIND=""
+NODE=""; PATH_KEY=""; ANCESTORS=""; CHILDREN=""; LEAVES_UNDER=""
 CHILD_PATH_P=""; CHILD_PATH_S=""
 BY_L1=0
 FORCE_FALLBACK=0
@@ -67,7 +67,7 @@ while [[ $# -gt 0 ]]; do
         --find)
             # Use tree-find-node.sh for richer matching; fall through here so
             # behavior parity with the pre-migration CLI is preserved.
-            FIND="${2-}"; PASSTHROUGH+=(--find "${2-}")
+            PASSTHROUGH+=(--find "${2-}")
             FORCE_FALLBACK=1
             shift $(( $# >= 2 ? 2 : 1 ));;
         # Computationally-heavy flags — fall through unconditionally.

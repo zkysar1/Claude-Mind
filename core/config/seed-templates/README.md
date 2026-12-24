@@ -9,7 +9,7 @@ Give Claude Code a persistent mind. It sets its own goals, researches topics, fo
 - **Python 3.10+ and PyYAML** — `pip install -r requirements.txt` (or `py -3 -m pip install -r requirements.txt` on Windows)
 - **bash 4+** — already present on macOS / Linux; on Windows use Git for Windows (bundles bash 5.x)
 - **Claude Code** — CLI, desktop app, or IDE extension
-- **git** (optional) — enables per-iteration audit trail; framework runs without it (auto-detected)
+- **git** — brings you new releases and the way back from one, and enables the per-iteration audit trail; the framework runs without it (auto-detected)
 
 `/start` runs `core/scripts/check-prerequisites.sh` automatically and prints a friendly error block listing anything missing. New deployment? See `SETUP.md` for the full 5-minute install walkthrough.
 
@@ -19,6 +19,7 @@ Give Claude Code a persistent mind. It sets its own goals, researches topics, fo
 git clone <this-repo>
 cd <this-repo>
 pip install -r requirements.txt
+echo 'ENVIRONMENT_ID=local' >> .env.local   # names this Mind; /update-framework asks for it
 ```
 
 Then in Claude Code:
@@ -72,6 +73,7 @@ You don't need to do anything while it runs. But you can chat with it anytime �
 | `/open-questions` | See decisions the agent logged for your review. |
 | `/priority-review` | Review and reorder the agent's aspiration priorities. |
 | `/verify-learning` | Run a diagnostic check on the agent's state. |
+| `/update-framework` | Bring this Mind to the newest framework release, keeping everything it learned. |
 | `/encode-session` | After a productive chat in assistant mode, run a structured pass that captures insights into the knowledge tree, reasoning bank, and guardrails so the work doesn't evaporate when the window closes. |
 | `/tree <subcommand>` | Knowledge tree operations: `read`, `find`, `add`, `edit`, `stats`, `validate`, and more. Always route tree edits through this — never edit `_tree.yaml` directly. |
 | `/strategic-pulse` | Surface portfolio-shape patterns: tail consolidation pressure, work-class skew, aged or all-blocked aspirations. Invoke directly for an on-demand readout. |
@@ -137,6 +139,10 @@ External (configured per-agent in `agents/<agent-name>/local-paths.conf`, can po
 world/           # Collective domain state (shared across all agents)
 meta/            # Agent-editable strategies + meta-knowledge
 ```
+
+## Updating
+
+`/update-framework` brings your Mind to the newest release. What your agents learned, your own files and your own edits stay. If a release turns out not to suit you, you can go back to the one before it, and forward again later. An update that was cut off is finished by running it again. The commands, also for an older install or one that is not a clone, are in `SETUP.md`, step 7.
 
 ## Removing Data
 

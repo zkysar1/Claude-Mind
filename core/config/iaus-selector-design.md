@@ -18,7 +18,7 @@ default OFF until parity-or-improvement is demonstrated.
 
 ## 1. Current model (what we are replacing)
 
-`score_goal()` (goal-selector.py:1783) computes ~26 raw criteria, each scaled
+`score_goal()` (goal-selector.py) computes ~26 raw criteria, each scaled
 by a static weight from `meta/goal-selection-strategy.yaml`, then **summed**:
 
 ```

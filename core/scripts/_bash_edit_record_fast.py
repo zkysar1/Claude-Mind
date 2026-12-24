@@ -12,9 +12,10 @@ agent, session or path (HOOK_PATHS_FROM_FILES, as for _context_reads_fast.py), a
 holds plain digits, and no scan a daemon still owes (.bash-edit-pending). Every other call is the child's: a first run, a cursor that
 cannot be read, no binding or two, a daemon that ended with a scan queued (g-378-19178).
 
-WHAT COMMIT LEAVES, in the launcher's order: the cursor, the rows, then the window of the command closed. A row a call beside this one
-logged since the walk is not appended again, nor one the Write/Edit recorder of another agent logged, and the window is closed only
-while it is the one that was there before the walk.
+WHAT COMMIT LEAVES: what the launcher leaves, with the cursor written last: the rows, the window of the command closed, the cursor.
+The dispatcher abandons a commit at its deadline and starts no child after it, so one stopped on the way leaves the cursor, and the next
+call scans the window again. A row a call beside this one logged since the walk is not appended again, nor one the Write/Edit recorder of
+another agent logged, and the window is closed only while it is the one that was there before the walk.
 
 THE COMPARED CALL. Every call of every session of the agent shares one cursor and one log, and calls run side by side: one may log what
 another found, move the cursor between the answer and the child, or append rows of its own. So "unlike" allows for nothing by number
@@ -164,16 +165,16 @@ def record(payload, project_dir, env):
         return None
 
     def commit():
-        try:
-            with open(cursor, "wb") as fh:
-                fh.write(b"%d\n" % nowe)
-        except OSError:
-            pass                         # the launcher goes on too
         fresh = rows
         if rows:                         # the launcher scans after it moves the cursor: a row logged since the walk is left alone
             logged = engine._logged_rows(logp) | engine._other_agents(logp, sroot, inflight.open_windows)[0]
             fresh = [row for row in rows if (row["file"], row["mtime"]) not in logged]
         engine.write_rows(logp, fresh, sid=sid, sroot=sroot, key=key, started=own)
+        try:                             # last: a commit abandoned at the deadline before here leaves this window to the next call
+            with open(cursor, "wb") as fh:
+                fh.write(b"%d\n" % nowe)
+        except OSError:
+            pass                         # the launcher goes on too
 
     def unlike(child):
         """The files the child left otherwise than commit would have, "", or None where the calls beside it moved what both read."""

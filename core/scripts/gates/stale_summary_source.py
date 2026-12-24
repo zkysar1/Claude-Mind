@@ -42,10 +42,11 @@ Session start is the FALLBACK for the rare goal with no claim (agent-queue work
 is not claimed), where it still catches a file older than the whole session.
 
 Verified live before choosing this chokepoint: `--summary-file` is resolved at
-ARGUMENT-PARSE time in both consumers (`iteration-close.sh` ~line 703,
-`closure-evidence-write.sh` ~line 190), which is strictly before any terminal
-transition — and `aspirations.py:2698` pops `claimed_at` only on a terminal
-status write. So the reference is live at both call sites.
+ARGUMENT-PARSE time in both consumers (`iteration-close.sh` and
+`closure-evidence-write.sh`, each where it runs `stale-summary-source-gate.py`),
+which is strictly before any terminal transition — and update-goal pops
+`claimed_at` only on a terminal status write. So the reference is live at both
+call sites.
 
 NO DAEMON HALF, and do not add one (guard-547/2323 does not apply here).
 `gates.field_shrink` is deliberately byte-parallel across the CLI and the daemon

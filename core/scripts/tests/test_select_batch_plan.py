@@ -364,3 +364,69 @@ def test_wrapper_an_unread_budget_file_shows_as_unread_never_a_zone(tmp_path):
     first = proc.stdout.split("\n", 1)[0]
     assert first == "CTX: banner failed (rc 1: KeyError: 'used_pct')" and "| zone" not in first
     assert proc.returncode == 0, "the plan read its zone; the banner's failure leaves the exit alone"
+
+
+# --- a Mind with a body: no status line runs there, so there is no budget file --------------------
+
+def _with_body(tmp_path):
+    """A workspace that is a real copy of this command beside a vessel's body verb, and its agent dir."""
+    import shutil
+    ws = tmp_path / "home" / "workspace"
+    (ws / "core" / "scripts").mkdir(parents=True)
+    for f in SCRIPTS.iterdir():
+        if f.is_file():
+            shutil.copy(f, ws / "core" / "scripts" / f.name)
+    shutil.copytree(SCRIPTS.parent / "config", ws / "core" / "config")
+    (tmp_path / "home" / "bin").mkdir()
+    (tmp_path / "home" / "bin" / "body.sh").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+    return ws
+
+
+def test_a_mind_with_a_body_plans_without_a_zone_and_says_so(tmp_path):
+    """End to end through the real wrapper, both ways: where a Mind has a body nothing writes the file, so the
+    plan states that it has no zone, takes the top goal alone and still answers the trigger. The same call without
+    the body verb beside the workspace still fails loud (guard-160)."""
+    agent, env = _real_env(tmp_path)
+    ws = _with_body(tmp_path)
+    argv = [str(ws / "core" / "scripts" / "select-batch-plan.sh"), "--banner", "--goals-since-alignment", "3"]
+    proc = _run(argv, env, json.dumps(RANKED))
+    first, rest = proc.stdout.split("\n", 1)
+    r = json.loads(rest)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert first.startswith("CTX: unavailable (no budget file")
+    assert r["zone"] is None and r["pct_to_autocompact"] is None and "no budget file" in r["zone_unread"]
+    assert (r["batch"], r["batch_mode"], r["tight_candidates"]) == (["g-1"], False, [])
+    assert r["fire_alignment"] is True and r["alignment_reasons"] == ["cadence"]
+    (tmp_path / "home" / "bin" / "body.sh").unlink()
+    proc = _run(argv, env, json.dumps(RANKED))
+    assert proc.returncode == 3 and "error" in json.loads(proc.stdout.split("\n", 1)[1])
+
+
+def test_only_a_missing_file_is_excused_and_only_beside_a_body(tmp_path, monkeypatch):
+    """A file that is there and unreadable, or holds no zone, is a fault wherever the Mind lives; and a
+    zone that is there is used as ever, body or not."""
+    import body_manners
+    monkeypatch.setattr(body_manners, "body_present", lambda root=None: True)
+    missing, b = tmp_path / "none.json", tmp_path / "context-budget.json"
+    rows = json.dumps(RANKED)
+    rc, out, _ = _main(["--budget", str(missing)], stdin=io.StringIO(rows))
+    assert rc == 0 and json.loads(out)["zone"] is None
+    rc, out, _ = _main(["--budget", str(missing)], stdin=io.StringIO("[]"))
+    assert rc == 0 and json.loads(out)["batch"] == [], "no goal is made up either"
+    for bad in ("", "{", json.dumps({"zone": "huge"}), json.dumps({})):
+        b.write_text(bad)
+        rc, out, _ = _main(["--budget", str(b)], stdin=io.StringIO(rows))
+        assert rc == 3 and "error" in json.loads(out), bad
+    b.write_text(json.dumps({"zone": "normal", "pct_to_autocompact": 60}))
+    rc, out, _ = _main(["--budget", str(b)], stdin=io.StringIO(rows))
+    r = json.loads(out)
+    assert (rc, r["zone"], r["batch"]) == (0, "normal", ["g-1", "g-3"]) and "zone_unread" not in r
+    monkeypatch.setattr(body_manners, "body_present", lambda root=None: False)
+    rc, out, _ = _main(["--budget", str(missing)], stdin=io.StringIO(rows))
+    assert rc == 3 and "no fallback" in json.loads(out)["error"]
+
+
+def test_the_skill_says_what_a_mind_with_a_body_gets():
+    text = SKILL.read_text(encoding="utf-8")
+    s = text[text.index("### Context-Aware Batching"):text.index("work-alignment.sh check")]
+    assert "a Mind with a body: exit 0, `zone` null" in s

@@ -125,7 +125,7 @@ while [[ $# -gt 0 ]]; do
         --as-of)
             # : bi-temporal point-in-time read. ISO-8601 instant T —
             # returns the record versions valid at T (valid_from<=T<valid_to)
-            # across RB/guardrails/patterns/beliefs. Forwarded as as_of param.
+            # across RB/guardrails/patterns. Forwarded as as_of param.
             AS_OF="${2-}"
             shift $(( $# >= 2 ? 2 : 1 ));;
         *)

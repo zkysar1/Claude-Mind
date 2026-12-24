@@ -77,7 +77,6 @@ _real_publish = lifecycle.write_pid_and_port_atomic
 
 
 def _publish_refused(*a, **k):
-    publish_tried.set()
     # : publish OUR pair first, then fail. The readiness gate now names this
     # process (owns_published_pair), so a start that never published its own pair is
     # refused at the gate (exit 2, no sweep) — pinned by
@@ -85,6 +84,7 @@ def _publish_refused(*a, **k):
     # for is the supervisor loop noticing a server thread that died AFTER publishing:
     # shutdown.set(), the sweep told to stop, main() returns 0.
     _real_publish(*a, **k)
+    publish_tried.set()  # not before: main() would look for a pair that is not on disk yet, and exit 1
     raise PermissionError("simulated: daemon.port is held open by another process")
 
 

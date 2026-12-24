@@ -306,6 +306,17 @@ def test_save_history_skips_blacklisted_detection_verdict_ledger_world(sandbox, 
 
 
 @with_sandbox
+def test_save_history_skips_blacklisted_drain_lane_picks_world(sandbox, meta_sandbox, _fileops):
+    """world/telemetry/drain-lane-picks-* takes no .history snapshot ():
+    one append per lane pick, and the file is its own history."""
+    name = "telemetry/drain-lane-picks-2026-12-23.jsonl"
+    assert_true(_fileops._is_snapshot_blacklisted(sandbox, name),
+                f"{name} must be blacklisted under world")
+    assert_true(not _fileops._is_snapshot_blacklisted(meta_sandbox, name),
+                "world entry must not bleed into the meta base")
+
+
+@with_sandbox
 def test_save_history_skips_blacklisted_utilization_sidecars_world(sandbox, meta_sandbox, _fileops):
     """world/<kind>-utilization.jsonl must NOT create a .history snapshot.
 
@@ -901,6 +912,7 @@ TESTS = [
     # in pytest and simply ABSENT from `run-invisible-suites.sh`. Caught during
     # this addition — pytest said 22 passed while main() said 20/20.
     test_save_history_skips_blacklisted_utilization_sidecars_world,
+    test_save_history_skips_blacklisted_drain_lane_picks_world,
     test_utilization_blacklist_widening_is_exactly_two_names,
     test_save_history_skips_the_per_box_changelog_sinks_world,
     test_save_history_does_not_skip_same_name_in_wrong_base,

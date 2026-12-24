@@ -5,33 +5,33 @@ Daemonises the two imp@k subcommands (Batch 6):
   GET  /v1/meta/impk/compute   (cmd_compute)   ?window=<int>&metric=<str>
   POST /v1/meta/impk/snapshot  (cmd_snapshot)  ?goal_id=&learning_value=&category=&active_changes=&close_key=
 
-SCOPE: META. Both operate on META_DIR/improvement-velocity.yaml
-(meta-impk.py:92/130). base_dir = ctx.paths.meta; resolve_base_dir returns
+SCOPE: META. Both operate on META_DIR/improvement-velocity.yaml.
+base_dir = ctx.paths.meta; resolve_base_dir returns
 META_DIR for the CLI, so the write path snapshots + changelogs. No
 X-Mind-Agent header REQUIRED (meta is agent-agnostic); attribution uses the
 header when present, defaulting to "system" like _fileops._agent_name.
 
 BYTE-COMPATIBILITY:
   - compute (read): json.dumps(result, ensure_ascii=False) + "\n"
-    (meta-impk.py:125). The result dict's KEY ORDER is significant — replicate
+    (meta-impk.py cmd_compute). The result dict's KEY ORDER is significant — replicate
     the two CLI dict literals exactly (insufficient_data branch vs computed
-    branch, lines 97-103 / 117-123).
+    branch).
   - snapshot (write): improvement-velocity.yaml via _fileops.locked_write_yaml
     -> yaml.dump(data, handle, Dumper=yaml.CSafeDumper, default_flow_style=False,
-    allow_unicode=True, sort_keys=False) (_fileops.py:1721) + save_history(...)
+    allow_unicode=True, sort_keys=False) + save_history(...)
     [no summary] + append_changelog(..., "edit") [NO lines_changed -> 0, NO
-    summary] (_fileops.py:1718/1728). The appended entry stamps date=now()
-    (meta-impk.py:138), so the file is NOT byte-identical run-to-run; the test
+    summary]. The appended entry stamps date=now()
+    (cmd_snapshot), so the file is NOT byte-identical run-to-run; the test
     normalises the date. STDOUT: json.dumps({"status":"recorded","goal_id",
-    "learning_value"}) + "\n" (meta-impk.py:162).
+    "learning_value"}) + "\n".
 
-NUL-byte guard (g-115-1271, meta-impk.py:48): a transiently un-synced OneDrive
+NUL-byte guard (g-115-1271, meta-impk.py read_yaml): a transiently un-synced OneDrive
 replica reads as NUL bytes; the CLI raises ValueError and the write ABORTS (no
 clobber). Replicated in _read_yaml so the daemon snapshot path also refuses to
 overwrite a corrupt replica.
 
 sys.exit MAPPING: the only command-level sys.exit is the import-time PyYAML
-guard (meta-impk.py:26), which cannot fire in the daemon (yaml is already
+guard at the top of meta-impk.py, which cannot fire in the daemon (yaml is already
 imported). Structural-validation failures (validate_velocity_structure) raise
 ValueError -> propagate to the server's 500 handler, exactly as the CLI crashes
 loudly with a traceback + non-zero exit and writes nothing.
@@ -61,7 +61,7 @@ def _path(ctx) -> Path:
 
 
 def _read_yaml(path: Path, force_fresh: bool = False) -> Dict[str, Any]:
-    """Mirror meta-impk.py:read_yaml (line 31) incl. the NUL-byte guard.
+    """Mirror meta-impk.py:read_yaml incl. the NUL-byte guard.
 
     force_fresh=True force-pulls the latest remote object AND records its ETag
     as the If-Match fence token (get_backend().refresh), so a locked_rmw retry
@@ -90,7 +90,7 @@ def _read_yaml(path: Path, force_fresh: bool = False) -> Dict[str, Any]:
 
 
 def _validate_velocity_structure(data: Any, label: str = "") -> None:
-    """Mirror meta-impk.py:validate_velocity_structure (line 66)."""
+    """Mirror meta-impk.py:validate_velocity_structure."""
     prefix = f"[{label}] " if label else ""
     if not isinstance(data, dict):
         raise ValueError(f"{prefix}Expected dict, got {type(data).__name__}")
@@ -409,7 +409,7 @@ def snapshot(ctx) -> "Response":  # type: ignore[name-defined]
 
         vel["entries"].append(entry)
 
-        # Recompute rolling averages (meta-impk.py:149-156).
+        # Recompute rolling averages (meta-impk.py).
         entries = vel["entries"]
         for w in (5, 10, 20):
             key = f"window_{w}"

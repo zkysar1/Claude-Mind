@@ -305,9 +305,9 @@ def git(repo, *args, timeout=180):
         return 127, "", str(exc)
 
 
-def fetch_tags(repo):
+def fetch_tags(repo, *remote):
     """rb-4716: NEVER conclude staleness from an unfetched repo. Fetch FIRST."""
-    return git(repo, "fetch", "--tags", "--quiet", timeout=300)
+    return git(repo, "fetch", "--tags", "--quiet", *remote, timeout=300)
 
 
 def list_tags(repo) -> list:
@@ -340,6 +340,34 @@ def dirty_files(repo) -> list:
 def range_files(repo, a: str, b: str) -> list:
     rc, out, _ = git(repo, "diff", "--name-only", f"{a}..{b}")
     return out.splitlines() if rc == 0 else []
+
+
+_VERSION_RE = re.compile(r"""^__version__\s*=\s*["']([^"']+)["']""", re.M)
+
+
+def tree_version(repo, ref: str = "HEAD") -> str | None:
+    """The release a commit's files say they are ("v2.12.150"), or None.
+
+    A release's tag is "v" + the version its files carry, so this names what a
+    checkout HOLDS. The record (world/installed-release.yaml) and `git describe`
+    name what was once merged, and go on naming it after a step back.
+    """
+    m = _VERSION_RE.search(show_file(repo, ref, "mind_api/src/__init__.py"))
+    return "v" + m.group(1) if m else None
+
+
+def files_as_in(repo, paths, source, ref: str) -> set:
+    """Those of `paths` that the working tree of `repo` holds exactly as `source` has them at `ref`
+    (a path that neither has counts)."""
+    rc, out, _ = git(source, "ls-tree", "-r", ref)
+    if rc != 0:
+        return set()
+    there = {rel: meta.split()[2] for meta, rel in (line.split("\t", 1) for line in out.splitlines())}
+    present = [p for p in paths if (Path(repo) / p).is_file()]
+    r = subprocess.run(["git", "-C", str(repo), "hash-object", "--stdin-paths"], capture_output=True, text=True,
+                       encoding="utf-8", input="".join(f"{p}\n" for p in present), timeout=300)
+    here = dict(zip(present, r.stdout.split())) if r.returncode == 0 else {}
+    return {p for p in paths if (p in here or p not in present) and here.get(p) == there.get(p)}
 
 
 def tag_sha(repo, tag: str) -> str | None:
@@ -1274,6 +1302,15 @@ def build_plan(*, project_root: Path, source_repo: Path, agent: str | None,
         return report
     step("source-repo", True, detail=str(source_repo))
 
+    if git(project_root, "rev-parse", "-q", "--verify", "HEAD")[0] != 0:
+        step("deployment-in-git", False,
+             detail="this deployment is not a git repository with a commit, and an update needs one: git keeps your own "
+                    "changes and takes a bad release back. Run `git init` and commit everything; give it the releases "
+                    "(git remote add framework <the staging repo's URL>; git fetch framework --tags); then run the "
+                    "update-framework skill, which merges a release in place")
+        report["blockers"].append("deployment-not-in-git")
+        return report
+
     # rb-4716: fetch BEFORE any staleness conclusion.
     rc, _, err = fetch_tags(source_repo)
     step("fetch-tags", rc == 0, rc=rc, detail=err[:200] if err else "")
@@ -1289,8 +1326,23 @@ def build_plan(*, project_root: Path, source_repo: Path, agent: str | None,
         installed_path.read_text(encoding="utf-8", errors="replace")
         if installed_path.exists() else "")
     installed = installed_doc.get("installed_tag")
+    held = tree_version(project_root)
+    if held and held != installed and tag_sha(source_repo, held):
+        # A `git revert` of an adoption takes the files back and leaves the record, and a copy
+        # made by hand never had one: the files say what is installed.
+        step("installed-release", True, detail=f"the record says {installed}, the files here are {held}")
+        installed = held
     status = tag_status(installed, newest)
-    step("tag-compare", status in ("newer-available", "current", "ahead", "unknown-installed"),
+    rc, log, _ = git(project_root, "log", "--format=%h %s", "HEAD")
+    if status == "newer-available" and rc == 0:
+        lines = log.splitlines()
+        undone = [l.split()[0] for l in lines if l.split(" ", 1)[-1] == f'Revert "{_ADOPT_SUBJECT}{newest}"']
+        if undone or any(l.split(" ", 1)[-1] == f"{_ADOPT_SUBJECT}{newest}" for l in lines):
+            # Adopted once and left: not taken again by itself, or every scheduled check would.
+            status = "stepped-back"
+            report["detail"] = (f"this deployment went back from {newest} to {installed} and stays there until a newer "
+                                f"release" + (f"; to take it again: git revert {undone[0]}" if undone else ""))
+    step("tag-compare", status in ("newer-available", "current", "ahead", "unknown-installed", "stepped-back"),
          installed_tag=installed, newest_tag=newest, status=status, tags_seen=len(tags))
     report["installed_tag"] = installed
     report["newest_tag"] = newest
@@ -1302,6 +1354,8 @@ def build_plan(*, project_root: Path, source_repo: Path, agent: str | None,
     if status == "current":
         report["detail"] = "already on the newest tag; nothing to adopt"
         report["proceed"] = False
+        return report
+    if status == "stepped-back":
         return report
 
     # C5 quiesce half 2 -- disjointness. (Half 1, the liveness probe, is the
@@ -1334,6 +1388,18 @@ def build_plan(*, project_root: Path, source_repo: Path, agent: str | None,
         report["blockers"].append("preflight-unreadable")
         return report
     step("preflight", pf_rc in (0, 2), rc=pf_rc, verdict=preflight.get("verdict"))
+    if installed:
+        # The preflight reads "edited here" off commit dates, so a deployment that committed its copy after the
+        # release's last edit of a file had that file flagged. One that is byte for byte the installed release's
+        # holds no work of this deployment and needs no decision.
+        ours = files_as_in(project_root, collect_flagged(preflight), source_repo, installed)
+        for bucket in (*BLOCKING_BUCKETS, "kernel_up_conflict"):
+            rows = preflight.get(bucket)
+            if isinstance(rows, dict):
+                preflight[bucket] = {k: v for k, v in rows.items() if k not in ours}
+            elif rows:
+                preflight[bucket] = [r for r in rows if r not in ours]
+        step("unmodified-since-installed", True, not_drift=len(ours), release=installed)
 
     gate = gate_drift(preflight, decisions)
     report["gate"] = gate
@@ -1381,7 +1447,8 @@ def build_plan(*, project_root: Path, source_repo: Path, agent: str | None,
 
     report["rollback"] = {
         "source_sha": installed_doc.get("source_sha"),
-        "command": "framework-pull.sh --rollback (scoped: reset --soft to <source_sha>, then restore the framework paths only); bash core/scripts/mind-api-start.sh --restart",
+        "command": f"git revert --no-edit \"$(git log -1 --format=%H --fixed-strings --grep='{_ADOPT_SUBJECT}{newest}')\"; "
+                   "bash core/scripts/mind-api-start.sh --restart",
         "note": "prefer the RELEASES.json entry's own rollback_recipe when it carries one",
     }
     report["proceed"] = not report["blockers"]
@@ -1416,6 +1483,8 @@ def render_plan(report: dict) -> str:
         L.append("The Mind keeps running its installed tag, which is a correct and safe state.")
     elif report.get("tag_status") == "current":
         L.append("VERDICT: CURRENT — already on the newest tag; nothing to adopt.")
+    elif report.get("tag_status") == "stepped-back":
+        L.append(f"VERDICT: STEPPED BACK — {report['detail']}.")
     else:
         L.append("VERDICT: CLEAR TO ADOPT")
     return "\n".join(L)
@@ -1591,6 +1660,7 @@ def _default_restart(project_root: Path) -> bool:
 # under the verify's refusal check. The executor owns the recycle for its own
 # commits (adopt() below), so they fire no hook at all.
 _NO_HOOKS = ("-c", f"core.hooksPath={os.devnull}")
+_ADOPT_SUBJECT = "chore: adopt framework "  # + the tag; build_plan reads a step back off it
 
 
 def adopt(*, project_root: Path, source_repo: Path, newest: str, plan: dict,
@@ -1759,7 +1829,7 @@ def adopt(*, project_root: Path, source_repo: Path, newest: str, plan: dict,
                 else:
                     rc_c, _, err_c = git(
                         project_root, *_NO_HOOKS, "commit", "-m",
-                        f"chore: adopt framework {newest}", "--no-verify")
+                        f"{_ADOPT_SUBJECT}{newest}", "--no-verify")
                     if rc_c != 0:
                         failure = f"adopt commit failed rc={rc_c}: {err_c[:200]}"
                     else:
@@ -1906,9 +1976,9 @@ def resolve_source_repo(project_root: Path, explicit: "str | None") -> "Path | N
         conf_val = ""
     if conf_val:
         return Path(conf_val).expanduser().resolve()
-    sibling = (project_root.parent / "claude-mind").resolve()
-    if (sibling / ".git").exists():
-        return sibling
+    for sibling in sorted(project_root.parent.glob("[Cc]laude-[Mm]ind")):  # `git clone` keeps the repository's own case
+        if (sibling / ".git").exists() and sibling.resolve() != project_root.resolve():
+            return sibling.resolve()
     return None
 
 
@@ -1945,6 +2015,10 @@ def record_installed(*, project_root: Path, world_dir: Path, tag: str,
     if not sha:
         return {"ok": False,
                 "error": f"tag {tag!r} does not resolve in {project_root}"}
+    held = tree_version(project_root)
+    if held and held != tag:
+        return {"ok": False, "error": f"the files here are {held}, not {tag}: nothing recorded. Merge it first "
+                                      "(core/scripts/framework-merge.sh)"}
     doc = {
         "installed_tag": tag,
         "adopted_at": datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),

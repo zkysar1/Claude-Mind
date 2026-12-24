@@ -37,4 +37,5 @@ The LLM NEVER reads or edits `meta/spark-questions.jsonl` directly. All operatio
 | `spark-questions-retire.sh <id>` | Set status to retired | — |
 | `spark-questions-promote.sh <id> <new-id>` | Promote candidate to active question | — |
 
-All backed by `core/scripts/spark-questions.py` (Python 3, stdlib only).
+The daemon serves them: `mind_api/src/meta/spark_questions.py` (reads), `spark_questions_write.py`
+(increment, promote) and `/v1/store/*` with `mind_api/src/store_registry.py` (every other write).

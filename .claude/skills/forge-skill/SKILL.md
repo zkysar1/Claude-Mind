@@ -31,25 +31,9 @@ Claude Code discovery. Metadata is tracked in `world/forged-skills.yaml` (not `_
 
 ## How Claude Code discovers skills (read first)
 
-At startup the harness loads each skill's `name`+`description` into the system prompt — ALL
-Claude knows until it fires — so the description is the ONLY signal that decides whether a
-skill fires; a vague one silently undertriggers (see ## Writing Effective Descriptions).
-
-## Prior art — Anthropic's `skill-creator`
-
-Anthropic publishes a generic skill-authoring skill at
-`anthropics/skills/skills/skill-creator/SKILL.md`
-(https://github.com/anthropics/skills/blob/main/skills/skill-creator/SKILL.md)
-and a normative best-practices doc at
-https://platform.claude.com/docs/en/agents-and-tools/agent-skills/best-practices.
-
-`/forge-skill` layers THIS agent's domain on top of that generic reference:
-
-- Gap detection via `meta/skill-gaps.yaml` (encounter counts, value estimates)
-- Curriculum and developmental gates (CALIBRATE+ / EXPLOIT+ thresholds)
-- Companion-script generation for restricted operations (SSH, API scopes)
-- Registration in `world/forged-skills.yaml` + git-commit of the skill body (fleet distribution)
-- Message-board announcement and aspirations-loop validation goal
+The description is the ONLY signal that decides whether a skill fires (see ## Writing Effective
+Descriptions). Background and the relation to Anthropic's generic `skill-creator`:
+core/config/rationale/forge-skill-gates.md.
 
 ## Sub-commands
 
@@ -243,30 +227,23 @@ core/config/rationale/forge-skill-gates.md.
      side-effects verify.
    - **If the suite carries a SUMMARY assertion as its anti-vacuity guard, mutate
      against THAT ASSERTION ALONE — not against the suite as a whole** (guard-1793).
-     Rationale (g-335-439; distinct from guard-1220 self-supplied / guard-920 wrong-shape /
-     guard-1462 absent-layer): core/config/rationale/forge-skill-gates.md.
-   - **NAME the layers your fixture seam EXCLUDES** (guard-1462). Wherever the
-     injection point is a silent scope declaration — everything UPSTREAM is unfalsifiable by any
-     fixture (the SELECT-vs-INTERPRET split). State excluded layers in the forge log. Rationale:
+     Rationale: core/config/rationale/forge-skill-gates.md.
+   - **NAME the layers your fixture seam EXCLUDES** — everything upstream of the injection point
+     (guard-1462). State excluded layers in the forge log. Rationale:
      core/config/rationale/forge-skill-gates.md.
    - **Run it LIVE at least once before registration** when the script's
      correctness depends on an EXTERNAL SYSTEM (remote fs, API, remote store) — one real
-     end-to-end run against the real source. It ADDS to the fixtures (they prove the interpreter
-     discriminates; the live run proves the excluded upstream layers). BUDGET IT AS A
-     SUCCESS-PATH AUDIT: for every write, read the record back and DIFF stored vs supplied; for
-     every non-zero exit, read the contract first — a success that stores the wrong thing is
-     unreachable by fixtures (g-115-4466; rb-6343/guard-2329). Rationale (why not redundant, a
-     THIRD failure mode, g-250-269): core/config/rationale/forge-skill-gates.md.
+     end-to-end run against the real source. BUDGET IT AS A SUCCESS-PATH AUDIT: for every write,
+     read the record back and DIFF stored vs supplied; for every non-zero exit, read the contract
+     first (g-115-4466, guard-2329). Rationale: core/config/rationale/forge-skill-gates.md.
 
    For a verifier / state-mutating script the `mutation-proof-regression-test` forged skill
    (`core/scripts/mutation-proof-test.sh`) IS this harness; a pure computation needs a 3-fixture
    inline assertion. SCOPE: verification / computation / state-mutating gaps ONLY — a thin API
    wrapper (one documented command, no correctness-critical branch) is EXEMPT (note it in the log).
 
-   JUDGE THE EXEMPTION PER SUBCOMMAND, NEVER PER SCRIPT (g-115-3475, rb-5355).
-   A companion script BUNDLES subcommands of heterogeneous risk; a whole-artifact verdict
-   launders the riskiest through the average. Walk the subcommand list, one verdict per entry
-   (guard-1220, rb-4004, rb-4124). Rationale (launch-env-server-session): core/config/rationale/forge-skill-gates.md.
+   JUDGE THE EXEMPTION PER SUBCOMMAND, NEVER PER SCRIPT (g-115-3475, rb-5355): walk the
+   subcommand list, one verdict per entry. Rationale: core/config/rationale/forge-skill-gates.md.
 
 4. **Register in Forged Skills** (`world/forged-skills.yaml` + git-commit the body):
    - **BODY GATE FIRST — the registry row may not be written until this exits 0**
@@ -278,29 +255,20 @@ core/config/rationale/forge-skill-gates.md.
      board, do not report the forge done. Write the body at
      `.claude/skills/{new-skill-name}/SKILL.md` and re-run. rc=2 → you passed no
      skill name; a usage error is NOT approval.
-     WHY: a registry row over an absent body is a PHANTOM registration (guard-2242, rb-10227);
-     the gate checks DISK PRESENCE at the load path, not catalog listing, because a script cannot
-     read the model's catalog (guard-7539, which supersedes guard-2335). Rationale:
-     core/config/rationale/forge-skill-gates.md.
+     Rationale: core/config/rationale/forge-skill-gates.md.
    - Add entry under `skills:` with `parent`, `type`, `forged_date`, `forged_by: {agent-name}`, `gap_ref`, `triggers`
    - **AMENDING an EXISTING row (adding a trigger, fixing a `companion_scripts`
      path, appending a `note`): you MUST also set `amended_at` to the current
-     naive ISO timestamp** (`date +%Y-%m-%dT%H:%M:%S`). This is not bookkeeping —
-     it is what makes the amendment SURVIVE: `merge_forged_skills` resolves same-name conflicts
-     WHOLE-RECORD, and an amendment (no new field, no bumped date) can lose to an untouched peer
-     via a `_canon` tiebreak. `amended_at` is tier 0 of `_merge_forged_skill` (guard-1153).
-     Rationale (the 10-to-6 loss): core/config/rationale/forge-skill-gates.md.
+     naive ISO timestamp** (`date +%Y-%m-%dT%H:%M:%S`): without it the amendment can silently lose
+     the merge (guard-1153). Rationale: core/config/rationale/forge-skill-gates.md.
    - **Verify the row landed** — do not assume. `bash core/scripts/backend-cat.sh
      head world/forged-skills.yaml` prints the authoritative size/version plus a
-     `[match]`/`[DRIFT]` verdict, then re-read the row. Two rows were lost this way while
-     `mirror-health.sh` read `healthy` throughout.
+     `[match]`/`[DRIFT]` verdict, then re-read the row.
    - **Git-commit the skill body for fleet distribution** (g-115-2373, 2026-07-16):
      `git add .claude/skills/{new-skill-name}/` — the iteration close-commit sweeps
-     it to origin; every fleet box pulls it on its next `iteration-push`. `.claude/` is NOT an
-     own-cloud governed root, so a gitignored body strands on its birth box (g-115-2373). Do NOT
-     write a nested `.gitignore` and do NOT add a ROOT `.gitignore` line — both ignore forms are
-     retired; disjoint new skill DIRS cannot conflict (g-115-2272); seed purity is auto-derived
-     (g-306-88). Rationale: core/config/rationale/forge-skill-gates.md.
+     it to origin; every fleet box pulls it on its next `iteration-push`. Do NOT write a nested
+     `.gitignore` and do NOT add a ROOT `.gitignore` line — both ignore forms are retired
+     (g-115-2373). Rationale: core/config/rationale/forge-skill-gates.md.
    - Do NOT touch `_tree.yaml` or `_triggers.yaml` — those are static framework files
 
 5. **Update Skill Gaps** (`meta/skill-gaps.yaml`):
@@ -322,9 +290,8 @@ core/config/rationale/forge-skill-gates.md.
    - IF notification fails: continue (best-effort)
 
 8. **File a Follow-up Successor ONLY If There Is Real Work** — decide before filing; file NOTHING
-   when the forged skill is complete on its own. A placeholder "Validate forged skill" goal that
-   only asks for 3 invocations is noise (the owner closed 14 of them as noise on 2026-10-27; the
-   10 still live all stayed uncompleted). File a successor ONLY when it names BOTH:
+   when the forged skill is complete on its own (a bare "Validate forged skill" goal is noise).
+   File a successor ONLY when it names BOTH:
    (a) the UNCARRIED pieces — the parts the forge did NOT carry, each with a named source (the
    encounter log, a prior goal's note, or a measured gap), and
    (b) an EVIDENCE rule — the measurement that proves the successor is done.
@@ -462,10 +429,9 @@ Pattern: `{verb}-{domain}-{noun}` — keeps names scannable and predictable.
 - Only forge when developmental gate is met (CALIBRATE+ for utility gaps, EXPLOIT+ for analytical gaps)
 - Forged skills are always `user-invocable: false` (internal sub-skills — hyphen per Claude Code spec)
 - Never forge a skill that duplicates an existing one. Do the overlap check BY
-  HAND. Per guard-4841 and guard-2119, do NOT reach for
+  HAND. Do NOT reach for
   `skill-relations.sh read --similar {candidate_name}` here: it returns `[]` for
-  EVERY input (guard-4841) — ZERO signal, not evidence of no overlap; even a working matcher
-  wouldn't suffice (overlapping procedures share no name tokens; guard-2119). Instead grep the
+  EVERY input (guard-4841, guard-2119). Instead grep the
   PROCEDURE'S OWN vocabulary across `.claude/skills/` and `core/scripts/`, grep `forged_from`
   across `.claude/skills/*/SKILL.md`, read the nearest neighbours' front matter. If a similar
   skill exists, strengthen it or register a `compose_with` relation. Rationale: core/config/rationale/forge-skill-gates.md.
@@ -481,20 +447,13 @@ rushed forge becomes a zombie skill that undertriggers forever.
 
 - [ ] Named the closest EXISTING skill and stated why it cannot absorb this gap.
       "None is close" is a valid answer; not having looked is not.
-- [ ] Re-read the GAP RECORD itself, not a goal's paraphrase of it. gap-074 carried
-      an "evaluate satisfied-by-extension first" instruction that the forge GOAL's
-      description had dropped — executing from the goal text alone would have forged
-      a skill the gap record said not to.
+- [ ] Re-read the GAP RECORD itself, not a goal's paraphrase of it.
 - [ ] If extension wins: add the capability to the existing skill (a companion script
       and an amended registry row is the usual shape), set the gap's status to
       `satisfied-by-extension`, and do NOT create a SKILL.md.
 
-**Why this is a gate and not a suggestion.** A forge is not free and its cost is
-permanent: Claude Code loads every description at startup, so each SKILL.md is standing
-per-turn weight forever, while extension costs zero; the corpus is an additive ratchet and
-`max_skills` is ratchet-down-only. Enforced-by-visibility only (`/verify-learning`
-`skill-corpus-count-under-cap` counts dirs; nothing refuses a forge). Rationale (the measured
-116-vs-100 overrun): core/config/rationale/forge-skill-gates.md.
+**Nothing refuses a forge** (`/verify-learning` `skill-corpus-count-under-cap` only counts
+dirs), so this gate is yours to keep. Rationale: core/config/rationale/forge-skill-gates.md.
 
 ### Discovery signal
 - [ ] Description passes all items in "Writing Effective Descriptions" → Pre-forge description check
@@ -533,10 +492,8 @@ The terminal action is the last `aspirations-add-goal.sh` (test goal) or
 `skill-relations.sh` write. Never end with a text summary of the forge.
 
 **Before reporting the forge done, re-run the body gate** (g-115-9043). Step 4
-gated the registry write; this re-run gates the CLAIM OF COMPLETION, and they
-are not the same moment — the coach incident ended with a model announcing
-success over an empty skill directory, so "I registered it" and "a body exists"
-must be established separately:
+gated the registry write; this re-run gates the CLAIM OF COMPLETION, so "I registered
+it" and "a body exists" are established separately:
 
 ```bash
 bash core/scripts/forged-skill-body-gate.sh --skill {new-skill-name}

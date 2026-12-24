@@ -65,7 +65,7 @@ CREATE_BLOCKER(failure_skill, failure_reason, goal, aspiration_id, diagnostic_co
      (resolution null; Step 4) and persists known_blockers (Step 7).
      Bash: bash core/scripts/create-blocker.sh \
               --failure-skill <skill> --failure-reason "<reason>" \
-              --goal-id <goal.id> --aspiration-id <aspiration_id> \
+              --goal-id <goal.id> --source <world|agent> --aspiration-id <aspiration_id> \
               --blocker-type <infrastructure|resource|user_action|...> \
               --evidence '[...]' --probe-command "<exact command>" \
               [--infra-health-check '{...}'] [--schema-probe-evidence '{...}'] \

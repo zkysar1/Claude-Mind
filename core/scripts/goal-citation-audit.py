@@ -132,8 +132,6 @@ PATH_RE = re.compile(
     r"|(?:CLAUDE\.md))"
     r"(?::(?P<line>\d+))?"
 )
-# Root-level files goals legitimately cite without a directory prefix.
-BARE_ROOT_FILES = ("CLAUDE.md",)
 
 # Roots that ARE this repo. A path under none of these is in some OTHER repo
 # (the fleet works across ~40 sibling product repos) and CANNOT be checked from

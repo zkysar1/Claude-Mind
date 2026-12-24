@@ -374,8 +374,8 @@ def test_a_candidate_lease_is_released_when_the_condition_clears(
     assert out["closed"] == ["g-new"], out
     writes = _status_writes(runner.calls)
     assert [(gid, field) for gid, field, _ in writes] == [
-        ("g-new", "outcome_note"), ("g-new", "status")], (
-        "outcome_note MUST land before status: a failed second write then leaves "
+        ("g-new", "outcome_note"), ("g-new", "skip_kind"), ("g-new", "status")], (
+        "outcome_note MUST land before status: a failed later write then leaves "
         "an open goal WITH an explanation, never a closed one without")
     assert writes[-1][2] == "skipped", "never `completed`: nothing was investigated"
     assert all(c[-2:] == ["--source", "world"] for c in runner.calls)

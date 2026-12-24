@@ -220,7 +220,7 @@ def _receiver_names(expr: ast.AST) -> set:
     """Every bare NAME appearing in a receiver expression.
 
     Splitting on `.` and `(` — the obvious approach — reads `Path(ar())` as the
-    name `Path` and never looks at `ar`, so `housekeeping-tick.py:304`
+    name `Path` and never looks at `ar`, so `housekeeping-tick.py`
     (`Path(ar()).glob("*/experience.jsonl")`, with `ar` bound to `agents_root`)
     came back UNRESOLVED on the first run. Collect every Name instead and let any
     one of them match.

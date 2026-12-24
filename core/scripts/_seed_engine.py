@@ -7,6 +7,7 @@ CLI sub-commands (consumed by core/scripts/seed-*.sh wrappers):
   backup            — back up dest framework files before overwrite
   clean-cruft       — remove cruft_patterns at destination
   verify-completeness  — assert manifest includes exist at destination
+  verify-python     — assert every shipped .py compiles after the transforms (a seed-preflight.sh check)
   diff              — source-vs-destination diff (post-transform aware)
   list-includes     — list resolved include file set (also domain-leak-check.sh's scope)
 
@@ -24,7 +25,9 @@ import re
 import shutil
 import subprocess
 import sys
+from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 
 # Allow import from sibling modules
@@ -843,10 +846,6 @@ _OPERATIONAL_DIRS = {
     "mind_api/state",
 }
 
-# Backward-compatible alias — existing code that references _ORPHAN_PRESERVE_FILES
-# continues to work, but the canonical set is _DEPLOYMENT_LOCAL_FILES.
-_ORPHAN_PRESERVE_FILES = _DEPLOYMENT_LOCAL_FILES
-
 
 def _is_preserved_at_dest(rel: str, extra_tops=frozenset()) -> bool:
     if rel.split("/", 1)[0] in extra_tops:
@@ -1642,6 +1641,36 @@ def do_verify_integrity(dest_root: Path, manifest: dict, source_root: Path) -> d
 
 
 # ============================================================================
+# Shipped Python compiles (source side, writes nothing)
+# ============================================================================
+
+def _python_error(rel: str, transformations: list, source_root: Path) -> str | None:
+    """What stops one shipped .py from compiling once the transforms ran, or None.
+
+    compile(), not ast.parse(): only the compiler refuses a keyword given twice, and that is
+    what a rename makes of dict(env, OLD_X=v, NEW_X=v) when it turns OLD_ into NEW_.
+    """
+    try:
+        text = (source_root / rel).read_text(encoding="utf-8")
+        shipped, _, _ = xform.transform_file(rel, text, transformations, source_root)
+        compile(shipped, rel, "exec", dont_inherit=True)
+    except (SyntaxError, ValueError) as e:
+        return f"{rel}: {e}"
+    return None
+
+
+def do_verify_python(source_root: Path, manifest: dict) -> dict:
+    """Compile every .py of the include set as the plant would write it."""
+    files = [f for f in resolve_include_set(manifest, source_root) if f.endswith(".py")]
+    check = partial(_python_error, transformations=manifest.get("transformations", []),
+                    source_root=source_root)
+    with ProcessPoolExecutor() as pool:
+        errors = [e for e in pool.map(check, files, chunksize=32) if e]
+    # No .py at all means the include set was read wrong: not a pass.
+    return {"checked": len(files), "errors": errors, "pass": bool(files) and not errors}
+
+
+# ============================================================================
 # Diff
 # ============================================================================
 
@@ -2245,6 +2274,10 @@ def _parse_args():
     sp.add_argument("--source", default=str(PROJECT_ROOT))
     sp.add_argument("--dest", required=True)
 
+    sp = sub.add_parser("verify-python")
+    sp.add_argument("--manifest", required=True)
+    sp.add_argument("--source", default=str(PROJECT_ROOT))
+
     # : the git-level exec-bit carry and its verifier. --manifest is
     # accepted (seed-verify's formatter always passes one) and unused: index
     # modes are compared for every path BOTH repos carry, manifest-free.
@@ -2352,6 +2385,11 @@ def main():
         # cruft is a WARN not a FAIL — exit 0 even with hits
     elif args.cmd == "verify-integrity":
         result = do_verify_integrity(dest_root, manifest, source_root)
+        print(json.dumps(result, indent=2))
+        if not result["pass"]:
+            sys.exit(1)
+    elif args.cmd == "verify-python":
+        result = do_verify_python(source_root, manifest)
         print(json.dumps(result, indent=2))
         if not result["pass"]:
             sys.exit(1)

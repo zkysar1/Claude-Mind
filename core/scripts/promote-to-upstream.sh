@@ -179,7 +179,7 @@ source_provenance_drift() {
   # the exit code, so ANY git failure produced an empty string that this
   # function read as "working tree is clean". stderr is now routed INTO the
   # capture and rc is checked explicitly, so a failure yields NON-empty output
-  # and reads as dirty. Sanctioned sibling idiom: iteration-commit.sh:492.
+  # and reads as dirty. Sanctioned sibling idiom: iteration-commit.sh.
   #
   # The likeliest failure here is .git/index.lock contention from a partner's
   # concurrent iteration-commit.sh — so the check was least trustworthy exactly
@@ -254,7 +254,7 @@ else
   fail "target $TARGET has no mind_api/src/__init__.py (not a framework repo?)"
 fi
 
-# --- Step 3: seed-preflight (7 checks, incl. releases-current) -------------
+# --- Step 3: seed-preflight (8 checks, incl. releases-current) -------------
 say "running seed-preflight (publishability gate)..."
 if ! bash "$SCRIPT_DIR/seed-preflight.sh" --quiet; then
   fail "seed-preflight FAILED — not publishable; fix the failing checks before promoting"
@@ -680,8 +680,8 @@ if [[ $DO_PR -eq 1 ]]; then
           #     .mergeable shifted every field left and PR_BAD — the safety
           #     predicate — ended up EMPTY, defaulting to 0. Same fail-open,
           #     different cause. US is not IFS whitespace, so empties survive.
-          # House pattern: mutation-partition-proof.sh:150 and
-          # pending-deploys-gate.sh:241 both read US for exactly this reason.
+          # House pattern: mutation-partition-proof.sh and
+          # pending-deploys-gate.sh both read US for exactly this reason.
           # jq's @tsv cannot emit US, hence the explicit join() above; `join`
           # maps null -> "" (measured on jq-1.7), which is what we want.
           # The `| tr` does NOT mask gh's exit status because `set -euo

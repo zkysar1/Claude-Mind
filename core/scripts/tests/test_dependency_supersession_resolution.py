@@ -493,6 +493,13 @@ def test_every_done_ids_build_site_is_expanded():
     pass, its all-blocked retry, and `blocked`), so the old anchors matched
     nothing and this test read 0-of-3 red while the invariant still held. The
     count is the same three; only the anchor moved.
+
+    RE-PINNED AGAIN: an id can name a goal in each queue, so each queue's goals
+    get sets of their own. `dependency_id_sets` builds AND expands them, so there
+    is one build site now, and what this test counts beside it is that every
+    collection goes through it: two in the select pass, two in its retry, one in
+    `collect_blocked_by_queue` (`blocked` and the all-blocked report) and one for
+    a sibling's queue.
     """
     path = os.path.join(os.path.dirname(__file__), "..", "goal-selector.py")
     with open(path, encoding="utf-8") as fh:
@@ -501,7 +508,9 @@ def test_every_done_ids_build_site_is_expanded():
         src.count("def global_goal_id_sets(")
     calls = src.count("expand_done_ids_via_supersession(") - \
         src.count("def expand_done_ids_via_supersession(")
-    assert builds == 3, f"build sites moved: found {builds}, expected 3"
+    assert builds == 1, f"build sites moved: found {builds}, expected 1"
     assert calls == builds, (
         f"{builds} done-ids build sites but {calls} expansion calls — a build "
         "site is resolving supersession differently from its siblings")
+    users = src.count("dependency_id_sets(") - src.count("def dependency_id_sets(")
+    assert users == 6, f"collections moved: found {users}, expected 6"

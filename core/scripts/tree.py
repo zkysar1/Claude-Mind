@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Memory tree engine for _tree.yaml mechanical operations.
 
-All shell scripts are thin wrappers around this. Subcommands managed via argparse.
+The tree-*.sh store wrappers call the daemon: the live code is
+mind_api/src/world/tree.py (find), tree_read.py and tree_write.py, which import
+helpers from this file. For the flags the daemon does not serve (--validate,
+--maintain-plan and others), tree-read.sh runs `read` here.
 The LLM keeps semantic reasoning (which node best matches a category?), while
 this script handles mechanical YAML parsing (get node metadata, walk ancestors,
 compute paths, increment counters).
@@ -3260,7 +3263,7 @@ def cmd_record_maintenance(args):
     # Maintenance metadata writes can race against any other tree-modifier
     # that's also producing post-run debt counts; locked_modify_yaml holds
     # the lock so the maintenance block reflects the SAME tree snapshot the
-    # debt counts were computed from. See _fileops.py:638.
+    # debt counts were computed from. See _fileops.py.
     now = datetime.now().isoformat(timespec="seconds")
 
     # Auto-detect cleared state: post-run debt vs threshold.
@@ -3458,7 +3461,7 @@ def cmd_set(args):
     # _propagate_in_memory walks the parent chain in memory; a clobbered
     # write loses the propagation upward. locked_modify_yaml holds the
     # lock across read, modify, propagate, AND write — atomically. See
-    # _fileops.py:638 for the helper.
+    # _fileops.py for the helper.
     if len(args.set) != 3:
         print("--set requires exactly 3 args: <key> <field> <value>", file=sys.stderr)
         sys.exit(1)
@@ -3569,7 +3572,7 @@ def cmd_add_child(args):
     # duplicate sibling", process B adds an identically-named child, process
     # A writes its add — duplicate keys collide and one of the two children
     # is silently overwritten in the YAML map. Same atomicity reason for
-    # the parent-existence and unique-key validations. See _fileops.py:638.
+    # the parent-existence and unique-key validations. See locked_modify_yaml in _fileops.py.
     parent_key = args.add_child
 
     if sys.stdin.isatty():
@@ -3768,7 +3771,7 @@ def cmd_remove_child(args):
     # → process A writes the removal, leaving B's new child orphaned.
     # locked_modify_yaml holds the lock across read, gate-check, AND
     # write so the gate decision and the removal are atomic. See
-    # _fileops.py:638 for the helper.
+    # _fileops.py for the helper.
     if len(args.remove_child) != 2:
         print("--remove-child requires exactly 2 args: <parent-key> <child-key>", file=sys.stderr)
         sys.exit(1)
@@ -3906,7 +3909,7 @@ def cmd_increment(args):
     # silently dropping one increment. journal-append.sh's tree-cite scan
     # and retrieve.py's locked retrieval-count bumps all hit this path
     # under multi-agent contention. locked_modify_yaml holds the lock
-    # across read AND write, closing the race. See _fileops.py:638.
+    # across read AND write, closing the race. See _fileops.py.
     if len(args.increment) != 2:
         print("--increment requires exactly 2 args: <key> <field>", file=sys.stderr)
         sys.exit(1)
@@ -3956,7 +3959,7 @@ def cmd_batch(args):
     lock (process A reads "no children" → passes gate → process B adds a
     child → process A writes the removal → orphaned). Same atomicity reason
     applies to add-child's dedup gate, the forward-reference validation,
-    and the propagate-walks-children phase. See _fileops.py:638.
+    and the propagate-walks-children phase. See _fileops.py.
     """
     if sys.stdin.isatty():
         print("Error: expected JSON on stdin (not a terminal)", file=sys.stderr)
@@ -4409,7 +4412,7 @@ def cmd_propagate(args):
     Propagation walks ancestor children to compute averages; running the
     walk OUTSIDE the lock means a concurrent cmd_set on a sibling can
     invalidate the average between read and write. locked_modify_yaml
-    holds the lock across the whole walk. See _fileops.py:638.
+    holds the lock across the whole walk. See _fileops.py.
     """
     key = args.propagate
 
@@ -4452,7 +4455,7 @@ def cmd_reconcile_capabilities(args):
     The whole-tree walk must run inside the lock; otherwise a concurrent
     cmd_set on a node's confidence can land BETWEEN this walk's read and
     write, and the walk's stale snapshot will overwrite the cmd_set value.
-    See _fileops.py:638.
+    See _fileops.py.
     """
     from _fileops import locked_modify_yaml
 
@@ -4507,7 +4510,7 @@ def cmd_reparent(args):
     any concurrent writer between the validation and the write can
     invalidate a check the validation thought it had nailed down.
     locked_modify_yaml holds the lock across the whole sequence. See
-    _fileops.py:638.
+    _fileops.py.
     """
     node_key, new_parent_key = args.reparent
 

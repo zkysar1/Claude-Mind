@@ -14,6 +14,7 @@ previous_revision_id: null
 # Phase 4: Goal Execution
 
 Invoked as Phase 4 of the aspirations loop after goal selection (Phase 2) and decomposition (Phase 3). Covers the full execution pipeline: precondition checking, intelligent LLM-driven retrieval, memory deliberation, agent delegation, primary execution, fail-fast cascade, experience archival, context utilization feedback, domain post-execution steps, knowledge reconciliation, and batch execution.
+Rationale (WHY for each phase below, by phase name): core/config/rationale/aspirations-execute-phase-notes.md
 
 ## Inputs (from orchestrator)
 
@@ -71,10 +72,8 @@ When the selector pulled this goal from a sibling agent's queue,
 `aspirations-select` Phase 2.95 split `source='cross-agent:<sib>'` into
 `effective_source='agent'` + `cross_agent_owner='<sib>'` and wrote the latter
 into `iteration-checkpoint.json` (validated by `loop-state-save.py` SCHEMA).
-This setup fires BEFORE the precondition re-check so every subprocess call
-in Phase 4 — including pre-claim update-goal and depth-estimate — routes
-through the owner's identity. Without it, calls write to THIS agent's queue
-and the cross-pulled goal never lands back in the sibling's `aspirations.jsonl`.
+This setup fires BEFORE the precondition re-check, so every Phase 4 call routes through the
+owner's identity.
 
 ```
 # Through the wrapper, never a hardcoded session path (g-306-136). rc 1: no
@@ -103,20 +102,14 @@ See: guard-009
 
 ### Pre-Claim Structured Precondition Re-Check
 
-Catches the selector→claim race. The selector already filtered goals with
-failing structured preconditions at COLLECT time, but state may have flipped
-between selection and now (another agent completed a dependency, a pipeline
-produced new output, an upstream process restarted, etc.). Re-evaluate the
-goal's structured preconditions cheaply here — before any SSH / API / large
-retrieval costs are incurred.
+Re-evaluate the goal's structured preconditions here (the selector→claim race), before any SSH /
+API / large retrieval cost.
 
 ```
 Bash: ${ENV_PREFIX} pre-claim-precondition-check.sh --goal {goal.id} --source {source}
 # Runs predicate-eval.sh --goal {goal.id} --types structured. On a failure it
 # writes defer_reason "precondition_unmet:<failed ids>" + defer_reason_set_at,
-# then ALWAYS runs aspirations-release.sh {goal.id} --source {source}: a
-# sourceless release defaults to the world queue and leaves an agent-queue
-# claim held (MAC14).
+# then ALWAYS runs aspirations-release.sh {goal.id} --source {source} (MAC14).
 IF verdict in ("deferred", "error"):
     Journal: "pre-claim precondition unmet for {goal.id}: {failed_ids} {errors}"
     GOTO Phase 7 (select next goal)
@@ -189,24 +182,11 @@ Read core/config/execute-branches/anticipatory-reflection.md § "Phase 3.96" and
 
 ## Phase 3.97: Inbound Signal Sweep (G6 / R10)
 
-Between goal selection and execution, inbound signals may have arrived —
-board posts from partner agents or partner team-state shifts. Without an
-explicit sweep, execution proceeds on stale assumptions.
-
-Per `.claude/rules/retrieve-before-deciding.md` decision point 6 ("acting on
-an inbound signal"). Note: the access-email skill handles email-class inbound
-signals via its own G6/R10 retrieval (Inbound Signal Retrieval section); this
-sweep covers the board + team-state surface that the executor sees.
+Sweep what arrived between selection and execution: partner board posts and team-state shifts
+(retrieve-before-deciding.md decision point 6). Email-class signals are the access-email skill's.
 
 ```
-# One fail-open command (never blocks execution; a probe that errors is noted
-# under `errors`). It reads coordination posts from the last 30m and keeps those
-# another agent wrote (author != MIND_AGENT), and finds partner claims on this
-# goal, its blocked_by goals or its aspiration, from BOTH in_flight and
-# in_flight_bodies (coordination.md: in_flight alone misses worker claims).
-# When any signal fired it runs the retrieval for them (goal.category + the
-# first 200 chars of the signals, --depth shallow --read-only) and writes the
-# diary line.
+# One fail-open command (never blocks execution; a probe that errors is listed under `errors`).
 Bash: bash core/scripts/inbound-signal-sweep.sh --goal {goal.id} --category "{goal.category}" --blocked-by "{goal.blocked_by joined by ,}"
 IF count > 0: use `signals` and `retrieved` to decide:
     - a partner claimed a prerequisite or this goal: defer with reason, exit to Phase 7
@@ -249,16 +229,7 @@ IF count > 0: use `signals` and `retrieved` to decide:
 # ── Intelligent Retrieval Protocol ──────────────────────────────────
 # Full pseudocode lives in the execute-protocol digest. Load on-demand:
 Bash: load-execute-protocol.sh → IF path returned: Read it
-# The digest covers Steps 1-5c (tree summary → primary nodes → supplementary
-# → memory deliberation → codebase/web escalation → deliberation-on-hypothesis
-# → retrieval influence articulation). Follow the digest's Retrieval Protocol
-# section inline; the SKILL.md no longer duplicates it.
-# Key side effects to remember:
-#   - retrieve.sh --goal auto-writes retrieval-session.json (utilization tracking)
-#   - iteration-close.sh do_state_update runs the utilization repair before the
-#     Phase 4.26 gate, so feedback lands even if Phase 4.26 skips (g-115-3123)
-#   - Step 4b (strategy-apply.sh) closes the meta-strategy → execution loop
-#   - Step 5b.1 persists deliberation onto the linked hypothesis record when present
+# Follow the digest's Retrieval Protocol section inline (Steps 1-5c).
 # ── End Intelligent Retrieval ───────────────────────────────────────
 
 # ── Step 5e: Gate D commons-pattern injection (DORMANT — DEFAULT OFF) ──────
@@ -349,20 +320,10 @@ IF goal.skill is null AND goal.title matches (forge|create.*skill|make.*skill|sk
 
 # Pre-apply consult gate (g-115-826, rb-987 / g-115-796 incident;
 # WIDENED by g-115-2201 on 2026-07-14):
-# When this goal's title or description references a framework-file path
-# (core/, .claude/, world/conventions/, core/config/, SKILL.md, CLAUDE.md),
-# emit an advisory-loud directive BEFORE the first Edit to surface
-# guardrails/reasoning-bank entries that may contradict the spec.
-# Triggers on ANY such goal — OWN-AUTHORED included. handoff_from is NOT a
-# trigger; it is an ESCALATOR that makes the banner louder on an inherited
-# spec (extra rb-987 hazard: a test suite pinning the spec pins its violation
-# too). Silent when retrieval is ALREADY recorded for the goal — a gate that
-# fires when satisfied is one the agent learns to ignore. Fail-open on
-# env/path errors. The gate exits 0 unconditionally — it shifts the
-# consult-before-edit discipline from after-the-fact learning-gate audit to
-# before-the-fact directive but does not block the loop.
+# Advisory, exits 0: on a goal naming a framework-file path it prints the consult owed before
+# the first Edit; silent once retrieval is recorded.
 # SSOT for the predicate is the docstring in core/scripts/pre-apply-consult-gate.py
-# (re-sync this comment when it changes; why: that docstring, g-115-4358).
+# (re-sync this comment when it changes).
 Bash: bash core/scripts/pre-apply-consult-gate.sh <goal.id>
 
 # Execute primary goal inline (host does ALL writing)
@@ -434,10 +395,6 @@ Bash: outcome-class.sh --goal <id> --source <world|agent> --outcome <succeeded|f
 
 After Phase 4-post outcome classification, before proceeding to Phase 4.0/4.1,
 check if this goal should be retried with accumulated reflection context.
-Inspired by MR-Search (arXiv 2603.11327): chaining N attempts with structured
-self-reflection between each episode enables the agent to learn *through*
-failure within the same problem context.
-
 Full pseudocode (chain_trigger determination, context-zone-overridden
 max_episodes, structured mini-reflection schema, goal-state rewiring for
 re-execution, and breadcrumb emission) lives in its own digest. Load
@@ -500,23 +457,16 @@ those actions are emitted in the script's `next_steps_for_llm` array.
 ```
 Bash: bash core/scripts/create-blocker.sh \
          --failure-skill <skill> --failure-reason "<reason>" \
-         --goal-id <id> --aspiration-id <asp-id> \
+         --goal-id <id> --source <world|agent> --aspiration-id <asp-id> \
          --evidence '[...]' --probe-command "<exact>" \
          [--infra-health-check '{...}'] \
          [--schema-probe-evidence '{...}'] \
          --diagnostic-context '{...}' \
          --intended-participants agent
-Read JSON: act on flags; for each entry in next_steps_for_llm, perform
-the LLM-level action (notify user / journal entry).
+Read JSON: act on flags; perform each entry in next_steps_for_llm.
 ```
 
-Why two gates are non-negotiable: `blocker-create-gate.py` rejects four
-structural failure modes — synthetic probe, single-signal negation,
-statistical-without-schema-probe, infrastructure-without-health-check.
-`capability-gate.py` matches `failure_reason` against agent-provisionable
-capabilities to prevent unjustified `participants:[user]` routing.
-Skipping either has historically produced false-positive blockers that put
-the agent to sleep on non-problems.
+Both gates are non-negotiable: never skip `blocker-create-gate.py` or `capability-gate.py`.
 
 Cross-references: `.claude/rules/capability-before-user.md`,
 `.claude/rules/verify-before-assuming.md`,
@@ -524,14 +474,8 @@ Cross-references: `.claude/rules/capability-before-user.md`,
 
 ## Phase 4.1: Post-Execution Guardrail Consultation + Error Response
 
-After goal execution, consult learned guardrails and reasoning bank for
-checks relevant to this goal's outcome. This is how the agent applies
-lessons from experience — the specific checks are learned behaviors stored
-in world/ (guardrails, reasoning bank), not hardcoded here.
-
-For infrastructure goals, this enables learned behaviors to fire even when
-the goal appeared to succeed. A "successful" goal can mask real infrastructure
-errors that only guardrails know to check for.
+After goal execution, consult learned guardrails and reasoning bank for checks relevant to this
+goal's outcome, on apparent success too.
 
 Phase 4.1 does NOT fire guardrail checks on local/tooling errors: script
 validation rejections, file not found in world/ or agent dir, build/compile errors during
@@ -562,9 +506,7 @@ IF guardrail_found_issues OR (NOT goal_succeeded AND involved_infrastructure):
     # Exit paths (do NOT merge): NOT goal_succeeded → status pending, continue (skip 4.25-9);
     #   goal_succeeded + guardrail issue → fall through to Phase 4.25+.
 
-# SAFETY: Guardrail findings override routine classification.
-# Phase 4-post classified before guardrails ran — if guardrails found
-# real issues, this IS new information regardless of skill result.
+# SAFETY: guardrail findings override routine classification.
 IF guardrail_found_issues:
     outcome_class = "deep"  # guardrail issues → override to deep
 
@@ -600,12 +542,8 @@ ELSE:
 
 SKIP if outcome_class == "routine". Otherwise:
 
-**NOTE (rb-428 compliance gate)**: If you skip this step, `experience-staleness-check.sh`
-will set `force_experience_archival` in working memory. The next iteration's precheck
-Phase 0-pre2 (`aspirations-precheck/SKILL.md`) reads that sentinel and BLOCKS goal
-selection until you compose the record retroactively. Drift is self-correcting within
-one iteration — but composing it now, while context is fresh, avoids the retro-compose
-tax.
+**NOTE (rb-428 compliance gate)**: skipping this step BLOCKS the next goal selection (precheck
+Phase 0-pre2) until the record is composed retroactively.
 
 
 ```
@@ -652,24 +590,9 @@ ELSE:
     # Retrieval informed nothing: pass --no-retrieval-applicable "<why>" on the FIRST state-update.
 ```
 
-BACKSTOP (hot path): `iteration-close.sh`'s `_repair_utilization_pending` runs
-inside `do_state_update` immediately BEFORE `phase-4-26-gate.sh`, applying
-`--infer --confidence balanced` (falling back to `--all-unknown` on schema<2)
-when this phase left `utilization_pending=true`. `do_learning_gate` calls the
-same helper again as a no-op backstop for crash-resume paths.
-
-BACKSTOP (direct-skill path only): the `utilization-gate.sh` PreToolUse[Skill]
-hook covers `Skill(aspirations-state-update)` invocations that bypass
-iteration-close. It does NOT cover the Bash hot path — a PreToolUse[Skill]
-matcher structurally cannot (g-115-3123).
-
 phase-4-26-gate is ARMED: a backstop-only close (all_noise, all_unknown, infer with 0
 helpful) halts state-update until the LLM attests with --helpful or passes
 `--no-retrieval-applicable "<reason>"` to iteration-close.sh or recurring-close.sh.
-
-MR-Search reflection-quality tracking: helpful items with `source_reflection_id`
-write positive downstream signal to `meta/reflection-strategy.yaml →
-reflection_quality_log`.
 
 ## Phase 4.27: Causal Enabler Scan (MR-Search Temporal Credit)
 
@@ -695,18 +618,11 @@ Bash: skill-coinvoke-goal.sh --goal {goal.id} --skill "{goal.skill}"
 ## Phase 4.5: Knowledge Reconciliation Check
 
 After executing a goal, check if the knowledge that informed it needs updating.
-This closes the loop: knowledge -> action -> knowledge update.
 
 ### Cooperative Stop-Check (runs first)
 
-If `/stop` fired during primary execution, commit/push (Phase 4.2) has already
-completed — no uncommitted changes at risk. Reconciliation is defer-safe:
-stale nodes get caught by the next session's reconciliation pass or by
-`/reflect --curate-memory`. Skip this phase so the iteration reaches
-Phase 8-stop faster. `iteration-close.sh --phase verify` and `--phase
-state-update` still run afterwards in the orchestrator — they are the
-mandatory obligations, they are fast, and Phase -1.4 of the next iteration
-then invokes graceful-stop for clean finalization.
+If `/stop` fired during primary execution, skip the Reconciliation block: commit/push already ran,
+and `iteration-close.sh --phase verify` and `--phase state-update` still run in the orchestrator.
 
 INVARIANT (do not reorder): this check must stay ABOVE the Reconciliation
 block. The whole point is to skip reconciliation under stop. Do NOT also

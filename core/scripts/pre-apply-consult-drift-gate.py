@@ -32,7 +32,7 @@ This is the CONSUMER for the learning gate's already-logged, previously-ignored
 
 PURE decision helper: NO working-memory I/O. iteration-close.sh owns the WM
 read/write (bash `wm-read.sh` / `wm-set.sh`, mirroring the force_tree_maintain
-template at iteration-close.sh:1545-1557); this helper only decides. That split
+template in iteration-close.sh); this helper only decides. That split
 keeps the hot path thin and makes the decision unit-testable in isolation — the
 ACCEPTANCE regression tests target `decide()` directly. Same shape as
 `spark-fire-dedup.py` (pure args -> stdout; bash owns the state).

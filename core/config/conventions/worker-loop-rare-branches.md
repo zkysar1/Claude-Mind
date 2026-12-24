@@ -21,7 +21,7 @@ step below says to Read this file, go to that section here.
 # Phase -0-stop: USER STOP STANDS DOWN — FIRST, before role, closure and the park orbit (g-115-9461).
 Bash: test -n "$MIND_SID" && test -f "agents/$MIND_AGENT/sessions/$MIND_SID/stop-requested" && echo "user-stop" || echo "no-stop-or-unreadable:sid=${MIND_SID:-EMPTY}"
 IF `user-stop`: END THE TURN on a Bash echo naming the file read. Do NOT re-arm
-  the net, do NOT poll, do NOT SELECT, do NOT run a work unit. stop-hook.sh:387
+  the net, do NOT poll, do NOT SELECT, do NOT run a work unit. stop-hook.sh
   ALLOWs it (gate=worker-net-stop-requested-session), so it is not trapped.
 IF `no-stop-or-unreadable`: continue below — but `sid=EMPTY` means the predicate
   COULD NOT EVALUATE, not that no stop exists (guard-6178@ayoai-mind). Continuing is still
@@ -164,7 +164,7 @@ At entry: the output you branched on. Do not re-run `iteration-push.sh` here, ex
         Every other blocked-on path is an earlier unit's leftover. Split it by class:
         # agents/* and .mind-data/* are SHARED STORES. worker-own-merge.sh clear-leftovers
         # REFUSES the whole call on any such path ("escalate it, never clear it",
-        # _is_shared_store_path, worker-own-merge.sh:533) and clears NOTHING, so one
+        # _is_shared_store_path in worker-own-merge.sh) and clears NOTHING, so one
         # agents/ path in the list blocks the entire call. Route them to the pathspec-
         # limited commit remedy that start's dirty-overlap arm already prints (g-115-15910):
         #   commit exactly those paths, then run start again
@@ -181,6 +181,8 @@ At entry: the output you branched on. Do not re-run `iteration-push.sh` here, ex
         # naming the post, it is filed by the reducer's precheck (board-ask-age-check, Phase 0.5b.2c)
         # as a HIGH Unblock, with a reply on your post (g-378-18896). Write `box <host>` and the
         # blocked paths in the body: the goal carries them.
+        # WHEN IT CLEARS: reply to your escalation (--reply-to its id, tag merge-wedge), opening
+        # "RESOLVED:". The precheck then files nothing for it (g-378-19839).
     Never git-merge or clear files by hand outside own-merge, /reconcile-fleet-fork included (it is
     for whole boxes: a hand merge here has no recorded paths and nothing in the loop finishes it).
     Do NOT stop the loop; post and sq-013 once per streak.
@@ -267,6 +269,12 @@ At entry: your latest select-walk rows; the `--decline` rows below come from the
   rows for this Body, and the park records its id in `park-post.json` beside the
   census for the supply pull above (a failed post clears the record). Escalate a
   yank as above. Then the same 3600s wakeup as the LAST call.
+  A CUE OF YOUR OWN (a post or holder tag you wait for, such as the lift of a posted limit you
+  parked on; g-378-18286): launch its watcher with run_in_background and timeout 7200000,
+  chaining the signal, so its exit re-polls at once instead of at the next wakeup (`park-due`
+  answers DUE for it once):
+    <watch command> && py -3 core/scripts/body-manifest.py cue-fired --sid "$MIND_SID" \
+      --agent "$MIND_AGENT" --what "<the cue>"
 ```
 
 ## Claim lost mid-unit (Phase 3.4 rc 0)

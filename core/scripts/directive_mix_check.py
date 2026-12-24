@@ -79,7 +79,7 @@ def focus_aspirations(team_state):
     THE FIELDS ARE PART OF "THE SAME APPROACH" (g-115-10389). Matching the
     regex is not enough -- the INPUT has to match too. This scanned
     `json.dumps(sf)`, i.e. the whole dict including `rationale`, while
-    load_strategic_focus (goal-selector.py:4386-4389) joins ONLY
+    load_strategic_focus (goal-selector.py) joins ONLY
     `primary` + `secondary`. A directive's rationale necessarily NAMES the
     lanes it moved work out of, so the surface counted them as in-lane.
     MEASURED 2026-09-20 (bravo, Linux 6.8.0-139-generic) through

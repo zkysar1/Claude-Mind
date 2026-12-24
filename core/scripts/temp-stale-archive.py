@@ -218,6 +218,17 @@ def inventory(path, hashes: bool = True) -> dict:
     return inv
 
 
+def open_each(path, inv: dict) -> None:
+    """Open every file of an inventory for reading and close it again. The final check does not
+    hash (that is the move's own work), and a stat reads a file with mode 000 as fine, so without
+    this such an item got "move", the apply failed at its pre-move hash, and the lane ran its full
+    census again on every tick. Raises OSError on the first file that cannot be opened."""
+    top = _x(path)
+    for rel in inv["files"]:
+        with open(os.path.join(top, rel) if rel else top, "rb"):
+            pass
+
+
 def primary_refs(project_root) -> list[str]:
     """The object names of every ref of the primary checkout, as lane S's main() reads them for
     SW.git_risk's `held`: a temp clone's commit that the project itself holds (a release tag) is not
@@ -314,6 +325,7 @@ def _final(agent: str, e: dict, planned: dict, held=()) -> tuple[str, str]:
             return "keep-git", why
     try:
         inv = inventory(e["path"], hashes=False)
+        open_each(e["path"], inv)
     except OSError as exc:
         return "keep-unreadable", str(exc)[:160]
     why = long_path(os.path.join(planned[agent], "items", e["name"]), inv)

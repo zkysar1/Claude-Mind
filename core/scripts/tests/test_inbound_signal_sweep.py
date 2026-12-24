@@ -44,7 +44,8 @@ class Fake:
         if script in self.fail:
             return 1, "", "down"
         if script == "board-read.sh":
-            return 0, json.dumps(self.posts), ""
+            # board-read.sh --json prints JSONL, one object per line (guard-726).
+            return 0, "".join(json.dumps(p) + "\n" for p in self.posts), ""
         if script == "team-state-read.sh":
             return 0, json.dumps(self.status), ""
         if script == "retrieve.sh":
@@ -69,6 +70,12 @@ def test_keeps_other_agents_posts_and_reads_both_claim_surfaces():
                                     "content": "Inbound signal sweep: %d signals, retrieved context" % r["count"]}
     retrieve = [c for c in f.calls if c[0] == "retrieve.sh"][0][1]
     assert retrieve[-3:] == ("--depth", "shallow", "--read-only")
+
+
+def test_reads_a_single_post_from_the_jsonl_board_read_prints():
+    r = m.sweep("g-7-1", "infra", [], "alpha", run=Fake(posts=[POSTS[1]]))
+    assert r["errors"] == []
+    assert [s["id"] for s in r["signals"] if s["type"] == "board_post"] == ["p2"]
 
 
 def test_no_signals_runs_no_retrieval_and_writes_nothing():

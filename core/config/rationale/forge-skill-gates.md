@@ -173,7 +173,8 @@ fixture could reach that layer; one voluntary live run surfaced it in seconds.
 This is distinct from its neighbours: guard-920 is the right layer with the wrong
 input shape, guard-1220 is the right layer with a self-supplied expectation, and
 this one is a layer that is not in the suite at all — so satisfying both of those
-does NOT protect you here.
+does NOT protect you here. The live run ADDS to the fixtures: they prove the interpreter
+discriminates; the live run proves the excluded upstream layers.
 
 **Success-path audit on the live run (g-115-4466, rb-6343, guard-2329).** Budget
 the live run as a SUCCESS-PATH audit, not a smoke test that the thing runs. For
@@ -222,7 +223,8 @@ a 4-trigger addition lost 10-to-6 via the Edit tool, a plain python write, AND
 `OwnCloudBackend.write_text`, and was byte-identical with the merge arguments
 swapped, so retrying could never win. `amended_at` is tier 0 of
 `_merge_forged_skill` (LWW on a timestamp written BY THE SAME MUTATION that
-writes the field).
+writes the field). Two rows were lost this way while `mirror-health.sh` read `healthy`
+throughout.
 
 **Git-distribution of forged bodies (g-115-2373, 2026-07-16).** The registry
 syncs fleet-wide through the governed store and advertises triggers on every box,
@@ -252,6 +254,10 @@ at exactly the moment it was needed. Enforced-by-visibility only: `/verify-learn
 check `skill-corpus-count-under-cap` counts the directories, and nothing refuses a
 forge.
 
+Why the gap record is re-read and not a goal's paraphrase: gap-074 carried an "evaluate
+satisfied-by-extension first" instruction that the forge GOAL's description had dropped —
+executing from the goal text alone would have forged a skill the gap record said not to.
+
 ## Why the overlap check is by-hand (guard-4841, guard-2119)
 
 Do NOT reach for `skill-relations.sh read --similar {candidate_name}` in the
@@ -267,6 +273,37 @@ skills covering overlapping procedures routinely share no name tokens
 the front matter of the nearest neighbours before concluding the capability is
 absent. If a similar skill exists, strengthen it or register a `compose_with`
 relation instead of forging a new one.
+
+## Background: how skills are discovered, and prior art
+
+At startup the harness loads each skill's `name`+`description` into the system prompt — ALL
+Claude knows until it fires — so the description is the ONLY signal that decides whether a
+skill fires; a vague one silently undertriggers.
+
+Anthropic publishes a generic skill-authoring skill at
+`anthropics/skills/skills/skill-creator/SKILL.md`
+(https://github.com/anthropics/skills/blob/main/skills/skill-creator/SKILL.md)
+and a normative best-practices doc at
+https://platform.claude.com/docs/en/agents-and-tools/agent-skills/best-practices.
+
+`/forge-skill` layers THIS agent's domain on top of that generic reference:
+
+- Gap detection via `meta/skill-gaps.yaml` (encounter counts, value estimates)
+- Curriculum and developmental gates (CALIBRATE+ / EXPLOIT+ thresholds)
+- Companion-script generation for restricted operations (SSH, API scopes)
+- Registration in `world/forged-skills.yaml` + git-commit of the skill body (fleet distribution)
+- Message-board announcement and aspirations-loop validation goal
+
+## Why the body gate runs twice
+
+Step 4 gates the registry write; the run before reporting gates the CLAIM OF COMPLETION, and
+they are not the same moment. The coach incident ended with a model announcing success over an
+empty skill directory, so "I registered it" and "a body exists" must be established separately.
+
+## Why a follow-up successor is filed only for real work
+
+A placeholder "Validate forged skill" goal that only asks for 3 invocations is noise: the owner
+closed 14 of them as noise on 2026-10-27, and the 10 still live all stayed uncompleted.
 
 ## Cross-references
 

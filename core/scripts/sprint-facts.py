@@ -235,7 +235,7 @@ def gather(top):
     facts["counts"] = snapshot_counts(asps, now)
     facts["counts"]["selectable_for_" + str(me)] = n_scan
     if n_scan is not None:
-        out, err = _run(["python3", str(HERE / "goal-flow-report.py"), "--ledger",
+        out, err = _run([sys.executable, str(HERE / "goal-flow-report.py"), "--ledger",
                          "--selector-scan", str(n_scan)])
         facts["flow_ledger"] = out.strip() if out else None
         if err:

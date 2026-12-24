@@ -56,6 +56,14 @@ PERCEPTION_RECEIVED_FILE="$AGENT_DIR/session/perception-received"
 # same pattern as MIND_AGENT_DIR in _paths.sh: PROJECT_ROOT resolves from the
 # script's own location, so a test cannot point it at a tmp root otherwise.
 SAY_FILE="${MIND_SAY_FILE:-$PROJECT_ROOT/.say}"
+# urgent-event wake (): the vessel queues the events it wants answered (a person speaks, danger, a goal
+# ends) in <project root>/.observation-urgent, apart from the reading in .observation (Zak-Code
+# observation_inbox.py). The harness DELETES the queue when it hands it over at an iteration boundary, so a file
+# still there has not reached the Mind. The signal that came with it is not enough: an event that lands while the
+# model writes the wait's command carries a signal older than this call, which is read as stale. Polled like
+# .say and never consumed here. `.observation` is NOT polled: the harness may leave a reading staged for 30 s after a
+# delivery, and a wait that ended on it would spin.
+URGENT_FILE="$PROJECT_ROOT/.observation-urgent"
 
 # ─── SIGNAL SYNC SITES — MEASURED, NOT THREE () ───────────────────
 # guard-374 says a new wake signal is a THREE-site change (session.py
@@ -169,7 +177,7 @@ HEARTBEAT_TICK_SCRIPT="$(dirname "${BASH_SOURCE[0]}")/heartbeat-tick.sh"
 # Callers MAY override by exporting WAKE_DEBOUNCE_SECONDS=<N> before invoking.
 # The bug shape this scaling fixes: idle-tick.sh + aspirations-all-blocked B7.2
 # pass long sleeps without overriding the default — partner signal fanout from
-# touch_peer_signals (board.py, aspirations.py:cmd_release) fires every 30s+
+# touch_peer_signals (a board post, a claim release) fires every 30s+
 # during partner-active periods, exiting 2 on every fire. Pre-fix bravo
 # iter-150 worked around manually with WAKE_DEBOUNCE_SECONDS=3600; this makes
 # the workaround the default.
@@ -281,7 +289,7 @@ handle_wake_signal() {
 
 # ─── Quiescence bg-job registration (, 2026-07-10) ──────────────
 # WHY: during RUNNING quiescence troughs the loop launches THIS script as a
-# harness background task and ends its turn (quiescence-cycle-cache.py:193
+# harness background task and ends its turn (quiescence-cycle-cache.py
 # directive; all-blocked B7.2 same shape). stop-hook.sh fires on that
 # turn-end and BLOCKs unless an ALLOW gate matches; its Gate 2.6 allows when
 # `background-jobs.sh has-pending` is true. The bare bg-sleep was never
@@ -389,6 +397,13 @@ elif [ "${QUIESCENCE_SLEEP:-0}" = "1" ] || [ "${DRY_SLEEP:-0}" = "1" ] || [ "${E
   fi
 fi
 
+# : an idle sleep's end names what the body is owed, in the words of the SELECTION line (a Mind that sleeps runs no
+# battery). Silent without a body, or with nothing owed; _qs_deregister is a no-op for a sleep that registered nothing.
+if [ "${QUIESCENCE_SLEEP:-0}" = "1" ] || [ "${DRY_SLEEP:-0}" = "1" ]; then
+  # An end asked for by a stop says nothing: a stopping Mind has nothing to act on, and /stop must not wait for a body read.
+  trap '_qs_deregister; [ -f "$STOP_FILE" ] || [ -f "$STOP_REQ_FILE" ] || python3 "${_QS_BGJOBS_SCRIPT%/*}/body_manners.py" owes 2>/dev/null || true' EXIT
+fi
+
 for (( i=0; i<SECONDS_TO_SLEEP; i++ )); do
   [ -f "$STOP_FILE" ] && exit 0
   [ -f "$STOP_REQ_FILE" ] && exit 0
@@ -423,6 +438,12 @@ for (( i=0; i<SECONDS_TO_SLEEP; i++ )); do
   if [ -f "$SAY_FILE" ]; then
     date +%s > "$WAKE_DEBOUNCE_FILE"
     echo "WAKE_SOURCE say"
+    exit 2
+  fi
+  # urgent-event wake (): same shape as .say, no stale rule, not consumed (URGENT_FILE above).
+  if [ -f "$URGENT_FILE" ]; then
+    date +%s > "$WAKE_DEBOUNCE_FILE"
+    echo "WAKE_SOURCE observation-urgent"
     exit 2
   fi
   # Class "informational" — partner activity, demoted during quiescence.

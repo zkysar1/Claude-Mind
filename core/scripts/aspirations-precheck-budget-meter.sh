@@ -256,15 +256,6 @@ print(z if z else 'fresh')
 PYEOF
 }
 
-# Append a record to the drop-log. JSON line.
-append_drop_log() {
-    local record="$1"
-    local logdir
-    logdir="$(dirname "$DROP_LOG")"
-    mkdir -p "$logdir" 2>/dev/null || true
-    echo "$record" >> "$DROP_LOG" 2>/dev/null || true
-}
-
 # ─────────────────────────── operations ───────────────────────────
 
 case "$OP" in

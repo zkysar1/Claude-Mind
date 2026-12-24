@@ -1185,8 +1185,8 @@ class OwnCloudBackend:
     def _machine_local(self, path: PathLike) -> bool:
         """True iff this path is machine-local per owncloud_sync's exclusion
         policy -- the SAME _EXCLUDE_DIRS directory-prune + _is_machine_local
-        basename rules the periodic sync-walk applies (owncloud_sync L724 +
-        L751). The per-operation backend MUST honor it too: otherwise a per-op
+        basename rules the periodic sync-walk of owncloud_sync applies.
+        The per-operation backend MUST honor it too: otherwise a per-op
         write/refresh to an excluded path (e.g. jsonl_hygiene truncating
         world/presence/<agent>.jsonl via get_backend()._put under
         STORAGE_BACKEND=own-cloud) reaches S3 even though the walk prunes it,
@@ -1195,7 +1195,7 @@ class OwnCloudBackend:
         rb-2396). NOTE _is_machine_local does NOT itself test _EXCLUDE_DIRS
         (that is the walk's dirnames prune, not a per-file rule) -- so this
         checks BOTH the directory-segment exclusion AND the basename policy.
-        Lazy import mirrors _overwrite_decision (L401): owncloud_sync is a peer
+        Lazy import mirrors _overwrite_decision: owncloud_sync is a peer
         module imported at call time to avoid an import cycle. Fail-open: a
         path under no configured root, or any owncloud_sync import error,
         returns False (treat as syncable -- the exact pre-fix behavior)."""
@@ -1525,7 +1525,7 @@ class OwnCloudBackend:
             # putting MIND_API_TOKEN in a CLIENT box's .env.local does two
             # unrelated things — it supplies this Bearer (wanted), AND it flips
             # THAT box's own daemon to FR-4 auth-required at its next start
-            # (server.py:298, which reads the same key server-side). The second
+            # (server.py's bearer check, which reads the same key). The second
             # effect is a fleet-wide security-posture change no goal decided,
             # and under daemon-only architecture its blast radius is a total
             # agent wedge rather than degradation. With this key a client gets
@@ -2526,13 +2526,13 @@ class OwnCloudBackend:
                 return local
             # A synced copy of an OLDER store version: fall through to the pull.
         # --- No-clobber guard (g-115-1574 / rb-2096) -------------------------
-        # self._etags (L151) is in-process and EMPTY after a daemon restart, so
+        # self._etags is in-process and EMPTY after a daemon restart, so
         # the equality check above CANNOT stop the first post-restart refresh
         # from overwriting local with stale S3 -- even when local holds unpushed
         # writes a non-backend writer made during a backend-down window (the
         # g-115-1573 reasoning-bank.jsonl 2020->0 valid_from revert). Gate the
         # overwrite on the PERSISTENT sync-manifest baseline, symmetric to
-        # owncloud_sync._pull_one (L781-805), so the read path and the sweep
+        # owncloud_sync._pull_one, so the read path and the sweep
         # path share ONE clobber-safety semantics.
         lread: dict = {}  # the mirror's bytes and md5 as _overwrite_decision read them (g-378-13964)
         if local.exists():
@@ -2870,7 +2870,7 @@ class OwnCloudBackend:
                             remote_plain_md5: Optional[str] = None,
                             read_out: Optional[dict] = None) -> str:
         """Classify whether _refresh may overwrite an EXISTING local file with
-        the S3 object at ``etag``, mirroring owncloud_sync._pull_one (L781-805)
+        the S3 object at ``etag``, mirroring owncloud_sync._pull_one
         so the read path shares the sweep path's no-clobber semantics
         (g-115-1574 / rb-2096). ``remote_plain_md5`` (g-358-11) is the
         writer-recorded plaintext md5 of a transport-ENCODED object (None for a
@@ -2887,7 +2887,7 @@ class OwnCloudBackend:
                        (owncloud_sync import raised, or the manifest read raised),
                        so local == baseline cannot be verified and a download risks
                        PERMANENT loss of an unpushed-not-yet-committed record. Both
-                       surfaced loudly via _LOG.warning; the caller (L637) flags the
+                       surfaced loudly via _LOG.warning; the caller (_refresh_pass) flags the
                        key diverged so a following _put reconciles.
           "download"   safe (or freeze-avoiding) to pull S3 over local: local ==
                        baseline and S3 moved (a peer/other machine wrote), or there
@@ -2939,7 +2939,7 @@ class OwnCloudBackend:
             # cannot verify local == baseline, so we cannot prove an S3 pull is
             # safe. Overwriting an unverifiable local can PERMANENTLY lose an
             # unpushed-not-yet-committed record (rb-3422). Keep local + surface
-            # loudly; the caller (L637) flags the key diverged so _put reconciles.
+            # loudly; the caller (_refresh_pass) flags the key diverged so _put reconciles.
             _LOG.warning(
                 "owncloud _overwrite_decision FAIL-CLOSED: owncloud_sync import "
                 "failed for %s -- keeping local, refusing S3 overwrite "
@@ -2990,7 +2990,7 @@ class OwnCloudBackend:
             # record clobbered before its first git commit is PERMANENTLY lost
             # (no git/S3/.history trace -- the write->first-commit exposure
             # window). A data-protection guard's failure mode must be PRESERVE,
-            # not overwrite (rb-3422): keep local; the caller (L637) flags the key
+            # not overwrite (rb-3422): keep local; the caller (_refresh_pass) flags the key
             # diverged so a following _put reconciles. Surface loudly so a genuine
             # manifest fault is seen, not silently disarmed.
             # SCOPE (g-115-2178): a baseline that is merely ABSENT (no manifest
@@ -3651,8 +3651,8 @@ class OwnCloudBackend:
         # ordinary fenced PUT, because on those this box may in fact own the dir
         # and merely failed to prove it -- asserting a structural impossibility
         # there would be the same confident-and-wrong error this fix removes.
-        # Function-local import: the house pattern for this module pair (five
-        # existing owncloud_sync imports in this file, L684/784/1000/1078).
+        # Function-local import: the house pattern for this module pair (every
+        # owncloud_sync import in this file is one).
         try:
             from _paths import agents_root
             from owncloud_sync import (
@@ -3834,11 +3834,11 @@ class OwnCloudBackend:
                 self._cas_conflicts += 1  # g-328-21: 412 event (conflict-rate numerator)
                 # g-115-1741: a HOT coordination store (team-state.yaml, written
                 # every iteration by every agent) 412s HERE with an EMPTY
-                # _diverged_keys, because _refresh's warm-cache early-return
-                # (L456) returns BEFORE the no_clobber divergence detection that
+                # _diverged_keys, because _refresh_pass's warm-cache early-return
+                # returns BEFORE the no_clobber divergence detection that
                 # would have populated _diverged_keys -- the cache is ALWAYS warm
                 # for a per-iteration store, so that detection NEVER runs. The
-                # L663 merge PRE-check therefore misses and we reach here with a
+                # merge PRE-check above therefore misses and we reach here with a
                 # stale self._etags fence. Raising into the _fileops locked-RMW
                 # retry just re-hits the SAME warm-cache-stale-fence 412
                 # deterministically -- the >22min single-writer deadlock zeta
@@ -4113,7 +4113,7 @@ class OwnCloudBackend:
         writes ``content`` to the local file, which the hand-made-union repair
         (guard-4778, rb-9443) relies on: its bytes differ from the local file.
 
-        Used by ``core/scripts/owncloud-sync.py`` (the governed-dir mirror sweep)
+        Used by ``core/scripts/owncloud_sync.py`` (the governed-dir mirror sweep)
         and its PostToolUse single-file push. Not on the StorageBackend Protocol:
         it is an own-cloud-only reconciliation primitive; the sweep refuses to run
         under any other backend (no S3 to mirror to)."""

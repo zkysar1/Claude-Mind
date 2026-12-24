@@ -376,7 +376,9 @@ def is_receipted_dir(path):
 
 def tracked_names(temp_dir):
     """Depth-1 names git tracks in temp_dir; empty when not a work tree; None
-    when git could not answer (callers decide what unknown means)."""
+    when git could not answer (callers decide what unknown means). A box with no
+    git program can still answer: with no .git at or above temp_dir, nothing is
+    tracked."""
     try:
         r = subprocess.run(["git", "-C", str(temp_dir), "rev-parse",
                             "--is-inside-work-tree"],
@@ -385,6 +387,9 @@ def tracked_names(temp_dir):
             return set()
         r = subprocess.run(["git", "-C", str(temp_dir), "ls-files", "-z"],
                            capture_output=True, text=True, timeout=30)
+    except FileNotFoundError:
+        here = Path(temp_dir).resolve()
+        return None if any((d / ".git").exists() for d in (here, *here.parents)) else set()
     except (OSError, subprocess.SubprocessError):
         return None
     if r.returncode != 0:

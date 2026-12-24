@@ -10,9 +10,11 @@ either side of it.
         --cross-agent-owner that disagrees exits 2). First runs the partner in_flight
         check (partner-held-goals.sh check, given cross-agent:<owner> so it can scope
         partners): held gives partner_held with holder and surface, and no probe.
-        An unreadable check holds nothing back, as partner-held-goals itself does: the
-        reason goes in partner_check_error and on stderr, and the probe verdict stands.
-        Then runs goal-pickup-coordination-check.sh
+        An unreadable check gives partner_unread, and no probe: "cannot tell" is not
+        "free", so the goal is not claimed. The reason goes in partner_check_error and on
+        stderr. (The selection hint, partner-held-goals.sh filter, still keeps every goal
+        on an unreadable state: a broken read must not freeze selection.)
+        Otherwise runs goal-pickup-coordination-check.sh
         (with --cross-agent-owner on a cross-agent goal, g-115-5570; omitting it
         disables the only race that lane still catches) and reads it:
           claim              race_risk is false.
@@ -97,16 +99,14 @@ def pre(goal_id: str, source: str, owner: str | None, run=None) -> dict:
     run = run or _run
     source, owner = split_source(source, owner)
     try:
-        held, partner_error = partner_check(goal_id, source, owner, run), None
+        held = partner_check(goal_id, source, owner, run)
     except RuntimeError as exc:
-        held, partner_error = {"held": False}, str(exc)
+        return {"verdict": "partner_unread", "goal_id": goal_id,
+                "partner_check_error": str(exc)}
     if held["held"]:
         return {"verdict": "partner_held", "goal_id": goal_id,
                 "holder": held.get("holder"), "surface": held.get("surface")}
-    out = _probe(goal_id, source, owner, run)
-    if partner_error:
-        out["partner_check_error"] = partner_error
-    return out
+    return _probe(goal_id, source, owner, run)
 
 
 def _probe(goal_id: str, source: str, owner: str | None, run) -> dict:
@@ -202,7 +202,7 @@ def main(argv=None) -> int:
             print("goal-claim-start: %s" % exc, file=sys.stderr)
             return 2
         if res.get("partner_check_error"):
-            print("partner check: UNREAD (%s): not held back" % res["partner_check_error"],
+            print("partner check: UNREAD (%s): do not claim" % res["partner_check_error"],
                   file=sys.stderr)
         print(json.dumps(res, indent=2))
         return 0 if res["verdict"] == "claim" else 3

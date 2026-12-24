@@ -1,7 +1,7 @@
 # Work-class taxonomy and category mapping (CORE — framework-universal).
 #
 # Consumed by _work_class.py → resolve(category) → work_class string.
-# Writers: aspirations.py cmd_add_goal (new goals), backfill-work-class.py
+# Writers: aspirations_write.py in the daemon (new goals), backfill-work-class.py
 # (one-shot historical fill). Reader: goal-selector.py criterion 7e and
 # self-drift-gate.py (both index on session_completions[].work_class).
 #

@@ -65,6 +65,9 @@ VOLATILE_FIELDS = frozenset({"last_modified", "amended_fields"})
 WARN_AFTER = 4
 HANDBACK_AFTER = 6
 HANDBACK_MIN_HOURS = 3.0
+#: A run of the goal that its holder opened and nobody has ended keeps the goal held this much
+#: past HANDBACK_MIN_HOURS (): the holder is the one session that knows the run.
+OPEN_RUN_KEEP_HOURS = 6.0
 COOLDOWN_HOURS = 24.0
 
 

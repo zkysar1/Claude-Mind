@@ -71,7 +71,10 @@ reading that failed is never counted as a number or as a "no"; the line goes bli
 3. files the agreed answer of each line in trouble as one HIGH goal, origin `detector:risk-line:<line>:<date>:<try>`.
    While an answer is open it files nothing. When one closes, the readings get 48 hours to follow; if the line is
    still in trouble it files again, names what was tried, and asks for a different answer;
-4. in a world whose list nobody has checked against the Program, files one goal to derive it.
+4. in a world whose list nobody has checked against the Program, files one goal to derive it;
+5. copies the newest `derived` stamp into a month whose readings file holds none yet, with the stamp's own time and
+   a `carried_into` month. The readings are read two months at a time and the stamp is written once, so without the
+   copy a list derived two months ago would read as never derived.
 
 The trouble ends when the line reads inside its limit, never because a goal closed.
 

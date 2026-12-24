@@ -242,6 +242,30 @@ def test_dry_run_lists_and_changes_nothing(box, capsys):
     assert rc == 0 and "DRY RUN" in out and "agent-a/notes.md" in out
 
 
+def test_a_file_the_lane_cannot_open_keeps_its_item(box, capsys, monkeypatch):
+    """The final check inventories without hashing, so a file with mode 000 read as readable and
+    its item got "move"; --apply then failed at the pre-move hash (exit 4, nothing moved), the
+    tick read that as no progress and did not stamp, and the whole census reran on every tick.
+    Opening each file is the check: the item is kept as unreadable, in the dry run and on apply.
+    (The test runs as any user, so the refusal is simulated for the one file.)"""
+    import builtins
+    _item(box.temp(), "proj", files={"a.txt": "a\n", "locked.bin": "secret\n"})
+    _item(box.temp(), "loose.md")
+    real_open = builtins.open
+
+    def guarded_open(path, mode="r", *a, **k):
+        if str(path).endswith("locked.bin") and "r" in mode:
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_open(path, mode, *a, **k)
+
+    monkeypatch.setattr(builtins, "open", guarded_open)
+    rc, doc = _run(box, capsys)
+    assert rc == 0 and _verdicts(doc) == {"proj": "keep-unreadable", "loose.md": "move"}
+    rc, doc = _run(box, capsys, "--apply")
+    assert rc == 0, doc
+    assert (box.temp() / "proj" / "locked.bin").exists() and not (box.temp() / "loose.md").exists()
+
+
 def test_a_young_item_stays(box, capsys):
     _item(box.temp(), "notes.md")
     rc, doc = _run(box, capsys, "--apply", now=YOUNG_NOW)

@@ -15,7 +15,7 @@ world/meta reads are agent-agnostic and the daemon's path resolver falls back to
 the first configured agent for world/meta resolution.
 
 BYTE-COMPATIBILITY: all 3 commands print json.dumps(obj, indent=2,
-ensure_ascii=False) + "\n" (CLI lines 530/541/556). Determinism: build_report
+ensure_ascii=False) + "\n". Determinism: build_report
 uses datetime.now(), and days_between() uses only delta.days +
 delta.seconds/86400 (microseconds ignored), while generated_at is
 isoformat(timespec="seconds"). So injecting now = fromisoformat(<CLI

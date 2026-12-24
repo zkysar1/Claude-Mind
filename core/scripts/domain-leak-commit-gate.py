@@ -40,26 +40,14 @@ there leaves work uncommitted iteration after iteration (guard-5335), so the cla
 the commit until the same replay reads near zero (under 2% of such commits across 7 days); then flip the
 one constant to "block". Terms from the blocklist are unaffected and still refuse.
 
-THE MARKER PREDICATE IS ANCHORED HERE, AND THAT IS A DELIBERATE DIVERGENCE
-(guard-6989 / g-115-10246). domain-leak-check.sh:193 honours the exemption with
-an unanchored substring test, so a file that merely MENTIONS the token in prose
-exempts itself from the entire wall. Inherited into a BLOCKING gate that is not
-a quirk, it is the bypass: any commit could clear this gate by adding one line
-of prose naming the marker. This gate therefore requires the token to OPEN A
-COMMENT, which is the construct that actually claims the exemption per
+THE MARKER MUST OPEN A COMMENT (guard-6989). _domain_leak_marker.py decides that,
+for this gate and for domain-leak-check.sh alike (g-115-10246). The scanner used
+to honour the exemption with an unanchored substring test, so a file that merely
+MENTIONED the token in prose exempted itself from the entire wall. In a BLOCKING
+gate that is not a quirk, it is the bypass: any commit could clear this gate by
+adding one line of prose naming the marker. Opening a comment is the construct
+that actually claims the exemption per
 .claude/rules/domain-free-examples.md § Marker Placement.
-
-The divergence is MEASURED to be a no-op on the current tree, not assumed
-(guard-6989 action_hint 1). Census over the real scan scope 2026-09-18 (alpha,
-a fleet box): 3,394 files walked, 118 token-carrying, 110 anchored/deliberate, 8
-unanchored-only. Of those 8, three are already suppressed by other filters
-(domain-leak-check.sh and domain-free-examples.md by the self-reference filter,
-test_session_manifest_write_gate.py by the test-file filter); the remaining five
--- learning-routing.md, domain-recipe-seed-purity.md, retrieve.py,
-rule-vs-convention-gate.py, marker-placement-gate.py -- carry ZERO blocklist
-terms between them, verified with a planted positive control proving the matcher
-discriminates (guard-2421). So no file's verdict changes today. When g-115-10246
-anchors the scanner's own predicate the two converge and this note can shrink.
 
 FAIL-OPEN BY CONTRACT. An unreadable blocklist, an unparseable diff, a missing
 world dir or any unexpected exception ALLOWS the commit with a WARN. A commit

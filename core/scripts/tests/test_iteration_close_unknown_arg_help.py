@@ -17,6 +17,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = ROOT / "core" / "scripts" / "iteration-close.sh"
 
@@ -80,3 +82,23 @@ def test_an_unrelated_invention_gets_the_set_but_no_guess():
     assert "unknown arg: --executed-by" in proc.stderr
     assert "accepted:" in proc.stderr
     assert "did you mean" not in proc.stderr
+
+
+@pytest.mark.parametrize("args", [("--help",), ("-h",), ("--phase", "verify", "--help")])
+def test_asking_for_help_prints_what_each_phase_needs(args):
+    """A judged run's Mind asked for help before its first close and got `unknown arg`. Its
+    next two closes failed: one named no --status, one called a one-off goal routine."""
+    proc = _run(*args)
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stderr == ""
+    for need in ("--phase verify", "--phase state-update", "--phase learning-gate",
+                 "--goal <id>", "--source <world|agent>"):
+        assert need in proc.stdout, proc.stdout
+    assert re.search(r"--status <status>\s+required for verify", proc.stdout)
+    assert re.search(r"--outcome <deep\|routine> required.*\n\s+one-off goal closes deep", proc.stdout)
+
+
+def test_the_help_ends_where_the_header_stops_naming_flags():
+    out = _run("--help").stdout
+    assert out.startswith("Phases (")
+    assert "--key-finding" in out and "Returns exit 0" not in out and "INVARIANT" not in out

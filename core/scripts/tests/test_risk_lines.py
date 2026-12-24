@@ -398,6 +398,41 @@ def test_a_young_world_asks_for_its_first_lines_once(cli, world, monkeypatch):
     assert cli.ask_to_derive(cli.World(str(world), NOW), False) is None, "an empty Program has nothing to derive from"
 
 
+def test_the_derived_stamp_is_carried_into_each_new_month_by_the_tick(cli, world, monkeypatch, capsys):
+    """The stamp is written once, and the readings hold only this month and the one before, so a stamp two months
+    old used to age out: derived_at went None, every review read "look" and a new "Derive this world's risk lines"
+    goal was asked for. The tick copies the newest stamp into a month whose file holds none, keeping its time and
+    parts (finding of 2026-12-15, the risk list forgets its derivation)."""
+    filer(cli, monkeypatch)
+    monkeypatch.setattr(cli, "take", lambda ln: {"line": ln["id"], "kind": "reading", "value": 1})
+    derived = NOW - timedelta(days=60)
+    past(world, dict(stamp(PROGRAM), _at=derived))
+    args = type("A", (), {"dry_run": False})()
+    assert cli.cmd_tick(cli.World(str(world), NOW - timedelta(days=35)), args) == 0
+    assert cli.cmd_tick(cli.World(str(world), NOW - timedelta(days=34)), args) == 0  # once a month, not every tick
+    capsys.readouterr()
+    copies = [r for r in rl.load_readings(world, NOW) if r.get("kind") == "derived"]
+    assert len(copies) == 1 and copies[0]["_at"] == derived
+    w = cli.World(str(world), NOW)
+    assert w.verdict()["coverage"]["derived_at"] == derived.isoformat()
+    assert cli.ask_to_derive(w, True) is None
+
+
+def test_an_unreadable_program_is_not_hashed_and_asks_for_no_derive(cli, world, monkeypatch, capsys):
+    """A program.md that cannot be decoded reads as the marker UNREADABLE_PROGRAM. That
+    marker is not Program text: it has no parts, so no goal asks to derive lines from
+    it, and the stamp is refused with the reason rather than hashing the marker."""
+    filed = filer(cli, monkeypatch)
+    (world / "program.md").write_bytes(b"\xff\xfe\x00\x01 not utf-8")
+    assert rl.program_parts(rl.UNREADABLE_PROGRAM) == {}
+    assert rl.part_hashes(rl.UNREADABLE_PROGRAM) == {}
+    assert cli.ask_to_derive(cli.World(str(world), NOW), False) is None
+    assert filed == []
+    args = type("A", (), {"dry_run": False})()
+    assert cli.cmd_derived(cli.World(str(world), NOW), args) == 1
+    assert "cannot be read" in capsys.readouterr().err
+
+
 def test_the_stamp_is_refused_until_every_part_is_thought_about(cli, world, capsys):
     args = type("A", (), {"dry_run": False})()
     text = rl.node_path(world).read_text(encoding="utf-8")

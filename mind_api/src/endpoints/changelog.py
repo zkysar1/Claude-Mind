@@ -5,7 +5,7 @@ The changelog APPEND primitive is already daemonized as a write side-effect
 endpoints daemonize the READ side — the query/stats tools the CLI exposes via
 `changelog.py read` / `changelog.py stats`.
 
-Both are WORLD-SCOPED: they read only world/changelog.jsonl (changelog.py:27),
+Both are WORLD-SCOPED: they read only world/changelog.jsonl (changelog.py's CHANGELOG_PATH),
 mirroring the CLI's limitation. _fileops.append_changelog writes to multiple
 bases (world/meta/agent/.claude per resolve_base_dir) but the CLI query tools
 only surface the world changelog — the daemon mirrors that for byte-compat.
@@ -16,10 +16,10 @@ Byte-compat target is the CLI's STDOUT (not a file): the eventual wrapper cut
 prints the response body verbatim, so the body must equal what
 `python3 changelog.py read|stats` prints today. That means:
   - read --json:  json.loads(line) -> json.dumps(e, ensure_ascii=False)+"\n"
-    per entry (changelog.py:87). NOT a raw echo of the stored ensure_ascii=True
+    per entry (cmd_read). NOT a raw echo of the stored ensure_ascii=True
     line — the round-trip converts \\uXXXX escapes to literal UTF-8.
-  - read text:    the f-string at changelog.py:90-92 + "\n" per entry.
-  - stats:        the exact multi-line format at changelog.py:115-131, with
+  - read text:    the f-string in cmd_read + "\n" per entry.
+  - stats:        the exact multi-line format in cmd_stats, with
     collections.Counter.most_common() tie-ordering (insertion order, CPython
     3.7+) and the most_common(10) cap on Top files.
 """
@@ -103,7 +103,7 @@ def read(ctx) -> "Response":  # type: ignore[name-defined]
     q = ctx.query
     entries = _read_entries(_path(ctx))
 
-    # --since (silent-skip on unparseable, matching changelog.py:66-71).
+    # --since (silent-skip on unparseable, matching cmd_read).
     since = q.get("since")
     if since:
         delta = _parse_duration(since)
@@ -112,19 +112,19 @@ def read(ctx) -> "Response":  # type: ignore[name-defined]
             entries = [e for e in entries
                        if datetime.strptime(e["timestamp"], "%Y-%m-%dT%H:%M:%S") >= cutoff]
 
-    # --agent (exact-match content filter, changelog.py:74-75).
+    # --agent (exact-match content filter, as in cmd_read).
     agent = q.get("agent")
     if agent:
         entries = [e for e in entries if e.get("agent") == agent]
 
-    # --file (substring content filter, changelog.py:78-79; backslash rows fold onto the slash spelling exactly as
+    # --file (substring content filter, as in cmd_read; backslash rows fold onto the slash spelling exactly as
     # the CLI does, ).
     file_filter = q.get("file")
     if file_filter:
         want = file_filter.replace("\\", "/")
         entries = [e for e in entries if want in e.get("file", "").replace("\\", "/")]
 
-    # --last (changelog.py:82-83). argparse type=int then `if args.last:`, so a
+    # --last (cmd_read). argparse type=int then `if args.last:`, so a
     # value of 0 is falsy → no slice. Replicate that exact truthiness gate.
     last = q.get("last")
     if last is not None and last != "":
@@ -162,7 +162,7 @@ def stats(ctx) -> "Response":  # type: ignore[name-defined]
         # Replicate print(): content + "\n" (print() with no args -> just "\n").
         out.append(s + "\n")
 
-    # Empty-FILE early return (changelog.py:99-101) fires BEFORE the --since
+    # Empty-FILE early return (cmd_stats) fires BEFORE the --since
     # filter. A file with entries that --since filters to empty does NOT take
     # this path — it proceeds to the full stats format with 0 entries.
     if not entries:
@@ -181,7 +181,7 @@ def stats(ctx) -> "Response":  # type: ignore[name-defined]
     file_counts = Counter(e.get("file", "unknown").replace("\\", "/") for e in entries)  # CLI parity, 
     action_counts = Counter(e.get("action", "unknown") for e in entries)
 
-    # period uses the raw `since` directly (changelog.py:115): an unparseable
+    # period uses the raw `since` directly (cmd_stats): an unparseable
     # value like "5x" shows "(last 5x)" with NO filtering applied.
     period = f" (last {since})" if since else " (all time)"
     emit(f"Changelog stats{period}: {len(entries)} entries")

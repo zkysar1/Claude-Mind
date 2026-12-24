@@ -5,10 +5,10 @@ deployment and just want to add an agent, you can skip straight to step 4.
 
 ## What you're setting up
 
-You're copying two folders (`core/` + `.claude/`) into a fresh directory and
-launching Claude Code there. The agent's memory and knowledge will live in
-two other folders you choose. After this, type one slash-command and the
-agent walks you through the rest.
+You're cloning the framework into a fresh directory and launching Claude Code
+there. The agent's memory and knowledge will live in two other folders you
+choose. After this, type one slash-command and the agent walks you through the
+rest.
 
 ## 1. Prerequisites
 
@@ -19,14 +19,14 @@ proceed if anything is missing — but it's friendlier to install them up front.
 |------|-----|-----|
 | **Python 3.10 or newer** | The framework's scripts and the local helper daemon are Python (they use PEP 604 union-type annotations, which require 3.10+). | https://www.python.org/downloads/ (on Windows, check "Add to PATH" during install) |
 | **PyYAML** | Reads the framework's config files. | `pip install pyyaml` (or `py -3 -m pip install pyyaml` on Windows) |
-| **bash 4 or newer** | Shell scripts. Already present on macOS and Linux. | On Windows: install **Git for Windows** (which bundles bash 5.x). Same install gives you git, which is optional but helpful. |
+| **bash 4 or newer** | Shell scripts. Already present on macOS and Linux. | On Windows: install **Git for Windows** (which bundles bash 5.x). Same install gives you git. |
 | **Claude Code** | The UI you'll type slash-commands into. | https://claude.ai/code or the desktop app |
 
 Optional but nice:
-- **git** — enables the framework's per-iteration audit trail (commits each
-  goal). Without it, learning still works fine; you just lose the per-iteration
-  commit log. The framework auto-detects whether git is installed and skips
-  the audit step when absent.
+- **git** — brings you new releases, and the way back from one (step 7), and
+  enables the framework's per-iteration audit trail (commits each goal).
+  Without it, learning still works fine; you just lose both. The framework
+  auto-detects whether git is installed and skips the audit step when absent.
 - **psutil** (Python package) — enables richer process inspection in the
   agent-watchdog. Degrades gracefully if missing. `pip install psutil`.
 
@@ -84,23 +84,24 @@ multi-agent / multi-machine collaboration. If you're not sure, start with
 
 Both directories will be created on first `/start` if they don't exist yet.
 
-## 3. Copy the framework into a fresh directory
+## 3. Get the framework
 
 Pick where you want to keep the framework itself. This is a different folder
 from the world/meta directories — it holds the code, not the agent's memory.
 
 ```bash
-mkdir my-mind-project
+git clone <this-repo> my-mind-project
 cd my-mind-project
+echo 'ENVIRONMENT_ID=local' >> .env.local
 ```
 
-Copy these two folders from the source repo into your fresh directory:
-- `core/`
-- `.claude/`
+The last line names this Mind, which the update in step 7 asks for. `local` is
+the name for a Mind on one machine; the file stays on this machine.
 
-That's the whole framework. You can also copy `README.md`, `requirements.txt`,
-and this `SETUP.md` if you want them handy — but `core/` + `.claude/` are
-the only things that have to be there.
+**Without git**, download the repository and copy **everything** in it into your
+fresh directory, hidden files and folders included. `core/`, `.claude/`,
+`mind_api/` and `CLAUDE.md` all have to be there: without `mind_api/` the agent
+cannot save or look up anything.
 
 > **About `.claude/settings.local.json`** — this file is per-machine and
 > per-deployment. If you have one from another machine, copy it too; if not,
@@ -174,10 +175,62 @@ the same world/meta — what one learns, the other can use.
 You can have many agents working on the same domain simultaneously, each in
 its own Claude Code window. They coordinate via a shared message board.
 
-## 7. Removing or resetting
+## 7. Updating to a new release, and going back
 
-- **Reset one agent**: delete its directory (e.g., `rm -rf teacher/`). Next
-  `/start teacher` creates it fresh.
+Type `/update-framework`. The agent brings this checkout to the newest release,
+restarts the helper daemon and runs the test suite. What your agents learned,
+your own files and your own edits to the framework stay. Where a release and one
+of your edits change the same lines, it stops before changing anything and names
+the file.
+
+By hand, to any release, newer **or older** than the one you have:
+
+```bash
+git fetch --all --tags
+git show HEAD:core/scripts/framework-merge.sh | bash -s -- v2.12.150
+bash core/scripts/mind-api-start.sh --restart
+bash core/scripts/framework-pull.sh --record-installed v2.12.150
+```
+
+- **The update was cut off** (a closed laptop, a full disk): run the second line
+  again. It puts the half-replaced files back and starts over. Never delete
+  files or reset the checkout to get out of it.
+- **Your release is older than this command** (`git show` says the path does not
+  exist): take the command from the new release, with that release's tag in
+  place of `HEAD`. Do the same after going back to such a release: its own
+  `/update-framework` cannot take you forward again.
+- **You go back from a release that `RELEASES.json` gives a `rollback_recipe`**:
+  run that script first. Such a release changed how your agents' data is stored.
+- **You cloned the framework before 19 December 2026**: its history starts anew
+  since then, so the update stops and changes nothing. On Windows, first close
+  every window, editor and agent that is open in the folder. Clone again in the
+  same place, and carry your own agents, world and meta folders over:
+  ```bash
+  cd .. && mv my-mind-project old-mind
+  git clone <this-repo> my-mind-project && cd my-mind-project
+  cp -a ../old-mind/agents .
+  for d in world meta .mind-data; do if [ -d "../old-mind/$d" ]; then cp -a "../old-mind/$d" .; fi; done
+  if [ -f ../old-mind/.claude/settings.local.json ]; then cp -a ../old-mind/.claude/settings.local.json .claude/; fi
+  cp -a ../old-mind/.env.local . || echo 'ENVIRONMENT_ID=local' > .env.local
+  ```
+  A world or meta outside the old folder stays where it is
+  (`agents/<name>/local-paths.conf` says where). Then the rules, skills and edits
+  that you made yourself.
+- **Your copy has no release history** (you downloaded it, or keep it in a
+  repository of your own; `git tag --list 'v*'` prints nothing): give it one,
+  once, then update as above. `--no-verify` is for this one commit: the commit
+  checks look at changes, and refuse the whole framework at once.
+  ```bash
+  git init            # only if this directory is not a git repository yet
+  git add -A && git commit --no-verify -m "My Mind"
+  git remote add framework <this-repo>
+  git fetch framework --tags
+  ```
+
+## 8. Removing or resetting
+
+- **Reset one agent**: delete its directory (e.g., `rm -rf agents/teacher/`).
+  Next `/start teacher` creates it fresh.
 - **Reset all shared knowledge**: delete the world directory at its external
   path. Then on next `/start`, the agent will re-init the world.
 - **Reset improvement strategies**: delete the meta directory.
@@ -189,6 +242,8 @@ its own Claude Code window. They coordinate via a shared message board.
 | Symptom | Likely cause | Fix |
 |---------|--------------|-----|
 | `/start` says "prerequisites not met" with a list | Missing Python / PyYAML / bash | Install the listed item; re-run `/start`. |
+| The prerequisite check says "Framework files are missing" | Only part of the repository was copied | Copy the whole repository (step 3). |
+| `/update-framework` says this checkout "cannot identify itself" | The Mind has no name yet | `echo 'ENVIRONMENT_ID=local' >> .env.local` (step 3) |
 | `/start` says "AGENT_WRITE_PATH not configured" | First-time setup interrupted | Re-run `/start <name>` and complete the path prompts. |
 | Agent never says anything after `/start` | Daemon may not have spawned | Check `core/logs/` for errors. Try `/stop <name>` then `/start <name>`. |
 | `pip install pyyaml` fails on Windows | `py` launcher needed | Run `py -3 -m pip install pyyaml` instead. |

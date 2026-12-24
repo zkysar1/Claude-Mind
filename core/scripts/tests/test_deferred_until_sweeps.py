@@ -243,7 +243,7 @@ def _def_goal(deferred_until, *, defer_text=None):
 
 
 def _run_def(monkeypatch, capsys, goals, apply=False, clears=None):
-    def fake_read_goals(source):
+    def fake_read_goals(source, asps_out=None):
         if source != "world":
             return []
         out = []
@@ -255,7 +255,7 @@ def _run_def(monkeypatch, capsys, goals, apply=False, clears=None):
         return out
 
     monkeypatch.setattr(DEF, "_read_goals", fake_read_goals)
-    monkeypatch.setattr(DEF, "_read_archived_goals", lambda source: [])
+    monkeypatch.setattr(DEF, "_read_archived_goals", lambda source, asps_out=None: [])
     argv = ["defer-recheck.py", "--max-age-hours", "2", "--metrics-log", "",
             "--output", "json"]
     if apply:

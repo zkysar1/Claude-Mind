@@ -46,11 +46,14 @@ print(json.dumps(rec, indent=2, ensure_ascii=False))
 "
 }
 
-QUERY="store=spark-questions&id=$(rt_url_encode "$REC_ID")&field=$(rt_url_encode "$FIELD")&value=$(rt_url_encode "$VALUE")"
+# The value rides the request body (): in the query it dies HTTP 414 once the
+# request line passes the HTTP server's 65536 bytes.
+QUERY="store=spark-questions&id=$(rt_url_encode "$REC_ID")&field=$(rt_url_encode "$FIELD")"
 
 rc=0
 RESPONSE="$(rt_call POST /v1/store/set-field \
-    --query "$QUERY")" || rc=$?
+    --query "$QUERY" \
+    --body-string "$VALUE")" || rc=$?
 
 case $rc in
     0) _print_record "$RESPONSE"; exit 0;;
@@ -60,7 +63,8 @@ case $rc in
         if rt_try_autospawn; then
             rc=0
             RESPONSE="$(rt_call POST /v1/store/set-field \
-                --query "$QUERY")" || rc=$?
+                --query "$QUERY" \
+                --body-string "$VALUE")" || rc=$?
             if [ "$rc" = "0" ]; then _print_record "$RESPONSE"; exit 0; fi
         fi
         rt_no_daemon_error "spark-questions-update-field.sh";;

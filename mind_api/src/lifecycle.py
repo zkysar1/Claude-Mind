@@ -46,10 +46,64 @@ def checkout_deleted() -> bool:
     return False
 
 
+# The home this process serves, set by main(): an open descriptor on the directory, and its path.
+_home: "Optional[tuple[int, Path]]" = None
+
+
+def hold_home(project_root: Path) -> None:
+    """Remember which directory this process serves, so that home_moved() can tell when it moves.
+
+    The open descriptor stays on the directory itself, whatever its path becomes. Windows opens
+    no directory this way, and does not rename one that is a running process's directory.
+    """
+    global _home
+    try:
+        _home = (os.open(project_root, os.O_RDONLY), project_root)
+    except OSError:
+        _home = None
+
+
+def home_moved() -> bool:
+    """True when the path of this process's home leads to another directory, or to none.
+
+    The stores are absolute paths. After "mv mind my-mind" the daemon found nothing at them: it
+    answered every question with an empty store, and put new lessons into a folder it made at the
+    old path. Any other error reads False, so an unreadable answer stops nothing.
+    """
+    if _home is None:
+        return False
+    try:
+        return not os.path.samestat(os.fstat(_home[0]), os.stat(_home[1]))
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return False
+
+
+def home_copied(named: str, project_root: Path) -> bool:
+    """True when `named`, the home that a request says it comes from, is a copy of this one: it has
+    a daemon.port of its own, and that names this daemon.
+
+    "cp -a" brings the file along, so a lesson written in the copy landed in the original, with
+    rc 0. A git worktree is no copy: whoever gave it that file, as a link or by hand (guard-5702),
+    wants this daemon. What cannot be read or means nothing here (another machine's path) is
+    served as before.
+    """
+    try:
+        home = Path(os.fsdecode(named.encode("latin-1")))  # http.server reads a header's bytes as latin-1
+        if home.samefile(project_root):
+            return False
+        theirs, mine = home / "mind_api" / "state" / "daemon.port", port_file(project_root)
+        return (not theirs.samefile(mine) and theirs.read_bytes().strip() == mine.read_bytes().strip()
+                and not (home / ".git").is_file())  # a worktree's .git is a file
+    except (OSError, ValueError):
+        return False
+
+
 def runtime_dir(project_root: Path) -> Path:
     """Return the runtime state directory. Creates it if missing, unless this process's
-    checkout was deleted: the folder would bring the checkout's root back, and the next
-    git worktree add at that path fails on it (rb-103423).
+    checkout was deleted or moved: the folder would bring the checkout's root back, and the
+    next git worktree add at that path fails on it (rb-103423).
 
     Honors RUNTIME_DIR (B16): an absolute override points the daemon's
     runtime files (daemon.pid/port/parent.pid, logs) at an ISOLATED directory so
@@ -61,7 +115,7 @@ def runtime_dir(project_root: Path) -> Path:
     core/scripts/owncloud_sync.py and mind-api-start.sh's RT_DIR."""
     override = os.environ.get("RUNTIME_DIR")
     d = Path(override) if override else (project_root / "mind_api" / "state")
-    if checkout_deleted():
+    if checkout_deleted() or home_moved():
         return d
     assert_not_cruft(d, "mkdir (runtime_dir)")
     d.mkdir(parents=True, exist_ok=True)
@@ -501,7 +555,7 @@ def log_event(project_root: Path, event: str, version: str, **extra: object) -> 
         **extra,
     }, ensure_ascii=False)
     try:
-        with daemon_log(project_root).open("a", encoding="utf-8") as f:
+        with daemon_log(project_root).open("a", encoding="utf-8") as f:  # raw-append-guard-exempt: the daemon's runtime dir
             f.write(line + "\n")
     except OSError:
         pass

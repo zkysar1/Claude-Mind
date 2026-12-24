@@ -153,6 +153,17 @@ def test_no_literal_asp_id_as_primary_value():
         "file to ALLOWLIST above WITH the reason.\n  " + "\n  ".join(offenders))
 
 
+def test_the_fresh_eyes_reviews_file_where_this_world_files():
+    """The same defect in a skill text: `aspirations-add-goal.sh asp-115` answers
+    aspiration_not_found in every world but the upstream one."""
+    literal = re.compile(r"aspirations-add-goal\.sh[^`\n]*\basp-\d{3}\b")
+    assert literal.search("`bash core/scripts/aspirations-add-goal.sh asp-115` with stdin")
+    for skill in ("fresh-eyes-review", "fresh-eyes-program"):
+        text = (REPO / ".claude" / "skills" / skill / "SKILL.md").read_text(encoding="utf-8")
+        assert not literal.search(text), skill
+        assert "escalation-target.sh" in text, skill
+
+
 def test_escalation_target_imports_are_fail_open():
     """Every import of _escalation_target must be inside a guarded try/except.
 

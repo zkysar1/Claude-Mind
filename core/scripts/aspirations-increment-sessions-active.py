@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """aspirations-increment-sessions-active.py — atomic per-aspiration sessions_active
 counter increment. Implements the Phase 8.1 promise from
-core/config/aspirations-loop-digest.md:154 ("asp.sessions_active += 1") that was
+core/config/aspirations-loop-digest.md ("asp.sessions_active += 1") that was
 previously LLM-residue pseudocode never bashified.
 
 Filed by g-001-217 (HIGH Unblock) after g-001-216 investigation found:
 - All 17 active aspirations had sessions_active=0 (counter never advances)
-- Read in 3 places (aspirations.py:2031 maturity gate, precheck-eval.py:399
-  stalled detection, aspirations-complete-review:346 Phase 7.6 deepening)
+- Read in 3 places (the maturity gate, now in the daemon's aspirations_write.py,
+  precheck-eval.py stalled detection, aspirations-complete-review Phase 7.6 deepening)
 - Written nowhere
 - Maturity gate would falsely deepen near-complete aspirations on closure
 - Stalled-detection branch was effectively dead code

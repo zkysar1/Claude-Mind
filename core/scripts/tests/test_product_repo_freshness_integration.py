@@ -30,6 +30,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -388,3 +389,42 @@ def test_check_read_wants_dev_on_a_split_repo(tmp_path):
                          split_names=split)
     assert rec["safe"] is True, rec
     assert "matches origin/dev" in PRF.render_check_read(rec)
+
+
+def test_no_upstream_lag_says_how_old_its_origin_ref_is(tmp_path):
+    """A no-upstream repo returns before any fetch, so behind_integration is counted against
+    the clone's last-fetched origin/<integration> ref. The line now says how old that ref is,
+    so a never-fetched "behind origin/dev: 0" cannot read as a fresh measurement."""
+    work, bare = _make_split(tmp_path, "AgedRef", dev_commits=0)
+    world = _world(tmp_path, "AgedRef")
+    _git(work, "switch", "-q", "-c", "local-dev", "origin/dev")
+    _git(work, "branch", "--unset-upstream", "local-dev")
+    _side_push(tmp_path, bare, "dev", "ahead-0.txt")
+    _side_push(tmp_path, bare, "dev", "ahead-1.txt")
+    (work / ".git" / "FETCH_HEAD").unlink()
+
+    def line():
+        p = _run(world, "--pull", "--no-fetch", "--repo", str(work))
+        rows = [l for l in p.stdout.splitlines() if "AgedRef" in l and "behind origin/dev" in l]
+        assert rows, p.stdout
+        return rows[0]
+
+    stale = line()
+    assert "behind origin/dev: 0" in stale and "never fetched" in stale, stale
+    _git(work, "fetch", "-q", "origin")
+    three_h = time.time() - 3 * 3600
+    os.utime(work / ".git" / "FETCH_HEAD", (three_h, three_h))
+    fresh = line()
+    assert "behind origin/dev: 2" in fresh and "fetched 3 h ago" in fresh, fresh
+
+
+def test_a_failed_fetch_is_not_read_as_a_fresh_one(tmp_path):
+    """git empties FETCH_HEAD before it connects, so a fetch that fails leaves the file empty
+    with a new mtime, and the line said "fetched 0 min ago" about refs nobody had refreshed."""
+    work, _bare = _make_split(tmp_path, "FailedFetch", dev_commits=0)
+    _git(work, "fetch", "-q", "origin")
+    assert isinstance(PRF._fetch_age_min(work), int)
+    _git(work, "remote", "set-url", "origin", str(tmp_path / "gone.git"))
+    assert _git(work, "fetch", "-q", "origin").returncode != 0
+    assert (work / ".git" / "FETCH_HEAD").stat().st_size == 0   # what a failed fetch leaves
+    assert PRF._fetch_age_min(work) is None

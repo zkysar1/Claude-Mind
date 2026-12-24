@@ -29,7 +29,9 @@ A record is also flagged resolving_soon when resolves_by is within 48 hours.
 Usage: hypothesis-due-list.sh [--hypothesis <id>] [--today YYYY-MM-DD] [--json]
 --hypothesis keeps only that record and bypasses the time filter.
 Exit 0 answered; 2 the pipeline file is missing, unreadable or holds no record
-(never read as "nothing due", guard-2298).
+(never read as "nothing due", guard-2298). A blank file whose stored counts
+(pipeline-meta.json) hold none at the live stages either is no failed read: nothing has
+been formed there yet, and the list answers zero.
 """
 from __future__ import annotations
 
@@ -43,6 +45,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
 STAGES = ("active", "measurement-pending")
+LIVE_STAGES = STAGES + ("discovered", "resolved")  # what pipeline.jsonl holds; the rest is archived
 
 
 
@@ -62,9 +65,19 @@ class Unreadable(Exception):
     pass
 
 
+def none_formed_yet(path):
+    """True where the counts the daemon stored beside `path` at its last write hold no
+    record at a live stage. Absent or unreadable counts prove nothing: False."""
+    try:
+        counts = json.loads((path.parent / "pipeline-meta.json").read_text(encoding="utf-8"))["stage_counts"]
+        return not any(counts[s] for s in LIVE_STAGES)
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
 def read_records(path=None):
     """Every record in the live pipeline file; Unreadable when it is missing,
-    unreadable or empty."""
+    unreadable, or empty while the stored counts do not say so too."""
     if path is None:
         import _paths
         if not _paths.WORLD_DIR:
@@ -86,7 +99,7 @@ def read_records(path=None):
             continue
         if isinstance(rec, dict):
             out.append(rec)
-    if not out:
+    if not out and (any(line.strip() for line in lines) or not none_formed_yet(path)):
         raise Unreadable(f"{path} holds no record ({len(lines)} lines)")
     return out
 

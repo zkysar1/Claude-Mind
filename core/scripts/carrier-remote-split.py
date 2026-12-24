@@ -30,6 +30,15 @@ remote (names and tips only; nothing local changes), then reports:
               Telling the two apart needs the tip objects: --fetch-dir <dir> fetches
               them into a scratch bare repo there (objects borrowed from this repo
               through alternates), never into this repo.
+  same ref, newer tip -- a ref on BOTH remotes whose secondary tip differs. A host
+              report is one ref per box, rewritten on every push, so a box that
+              pushed to the primary before its origin moved to the mirror leaves a
+              frozen copy on the primary and every later push lands on the mirror
+              only; a carrier whose sid the primary already held does the same.
+              With --fetch-dir, a secondary tip that is not an ancestor of the
+              primary's tip for that ref (nor, for a carrier, on the primary's
+              branch) is a split. Without it they are counted, unclassified
+              (research desk, 2026-12-12).
 
 EXIT: 0 no split | 1 split (a secondary-only host report, or with --fetch-dir an
 unmerged secondary-only carrier) | 2 usage | 3 a read failed, or there is no
@@ -95,16 +104,42 @@ def _scratch(repo, fetch_dir):
     return d
 
 
-def classify_carriers(repo, fetch_dir, primary, secondary, branch, refs):
-    """Fetch the secondary's carriers and the primary's branch into the scratch
-    repo; return ([unmerged rows], merged_count) for the given secondary-only refs."""
-    d = _scratch(repo, fetch_dir)
+def _urls(repo, primary, secondary):
     urls = {}
     for r in (primary, secondary):
         rc, url, err = _git(repo, "remote", "get-url", r)
         if rc != 0:
             raise RuntimeError(f"remote {r} has no URL: {_scrub(err)}")
         urls[r] = url.strip()
+    return urls
+
+
+def _fetch_prefix(d, url, prefix, dest, what):
+    # Glob refspec on purpose, as below: naming one dropped ref makes the fetch fatal.
+    rc, _, err = _git(d, "fetch", "-q", url, f"+{prefix}*:{dest}*", timeout=600)
+    if rc != 0:
+        raise RuntimeError(f"fetch of {what} failed: {_scrub(err)}")
+
+
+def classify_hosts(repo, fetch_dir, primary, secondary, shared):
+    """Host refs on both remotes at different tips: {ref: (secondary tip, primary tip)}.
+    Return the names whose secondary tip is NOT an ancestor of the primary's tip: the
+    box's newer reports reach the secondary only."""
+    d = _scratch(repo, fetch_dir)
+    urls = _urls(repo, primary, secondary)
+    _fetch_prefix(d, urls[secondary], HOSTS, f"refs/split/{secondary}/hosts/", f"{secondary} host reports")
+    _fetch_prefix(d, urls[primary], HOSTS, "refs/split/primary/hosts/", f"{primary} host reports")
+    return sorted(ref[len(HOSTS):] for ref, (sec, pri) in shared.items()
+                  if _git(d, "merge-base", "--is-ancestor", sec, pri)[0] != 0)
+
+
+def classify_carriers(repo, fetch_dir, primary, secondary, branch, refs, pri_tips=None):
+    """Fetch the secondary's carriers and the primary's branch into the scratch
+    repo; return ([unmerged rows], merged_count) for the given refs. pri_tips holds the
+    primary's own tip for a ref it also holds: a secondary tip on that tip is not a split."""
+    d = _scratch(repo, fetch_dir)
+    pri_tips = pri_tips or {}
+    urls = _urls(repo, primary, secondary)
     # Glob refspecs on purpose: naming one ref the remote has since dropped makes
     # the whole fetch fatal and updates nothing.
     rc, _, err = _git(d, "fetch", "-q", urls[secondary],
@@ -115,11 +150,14 @@ def classify_carriers(repo, fetch_dir, primary, secondary, branch, refs):
                       f"+refs/heads/{branch}:refs/split/primary/{branch}", timeout=600)
     if rc != 0:
         raise RuntimeError(f"fetch of {primary} {branch} failed: {_scrub(err)}")
+    if pri_tips:
+        _fetch_prefix(d, urls[primary], WORKERS, "refs/split/primary/workers/", f"{primary} carriers")
     base = f"refs/split/primary/{branch}"
     unmerged, merged = [], 0
     for ref in sorted(refs):
         tip = refs[ref]
-        if _git(d, "merge-base", "--is-ancestor", tip, base)[0] == 0:
+        if _git(d, "merge-base", "--is-ancestor", tip, base)[0] == 0 or (
+                ref in pri_tips and _git(d, "merge-base", "--is-ancestor", tip, pri_tips[ref])[0] == 0):
             merged += 1
             continue
         rc, cnt, _ = _git(d, "rev-list", "--no-merges", "--count", tip, "^" + base)
@@ -178,16 +216,30 @@ def main(argv=None):
                 report["errors"].append(e)
                 continue
             only = {r: s for r, s in refs.items() if r not in pri[prefix]}
+            # the same ref on both remotes at another tip: the primary may hold a frozen copy
+            moved = {r: (s, pri[prefix][r]) for r, s in refs.items()
+                     if r in pri[prefix] and pri[prefix][r] != s}
             row[key + "_total"] = len(refs)
+            row[key + "_tip_differs"] = len(moved)
             if key == "hosts":
                 row["hosts_only_here"] = sorted(r[len(HOSTS):] for r in only)
                 split = split or bool(only)
+                if moved and a.fetch_dir:
+                    try:
+                        ahead = classify_hosts(a.repo, a.fetch_dir, a.primary, sec, moved)
+                    except RuntimeError as exc:
+                        report["errors"].append(str(exc))
+                        continue
+                    row["hosts_ahead_here"] = ahead
+                    split = split or bool(ahead)
             else:
                 row["carriers_only_here"] = len(only)
-                if only and a.fetch_dir:
+                if (only or moved) and a.fetch_dir:
                     try:
                         unmerged, merged = classify_carriers(
-                            a.repo, a.fetch_dir, a.primary, sec, a.branch, only)
+                            a.repo, a.fetch_dir, a.primary, sec, a.branch,
+                            {**only, **{r: t[0] for r, t in moved.items()}},
+                            {r: t[1] for r, t in moved.items()})
                     except RuntimeError as exc:
                         report["errors"].append(str(exc))
                         continue
@@ -204,6 +256,9 @@ def main(argv=None):
         if row.get("hosts_only_here"):
             summary.append(f"{len(row['hosts_only_here'])} host(s) push to {sec}, not "
                            f"{a.primary}: {', '.join(row['hosts_only_here'])}")
+        if row.get("hosts_ahead_here"):
+            summary.append(f"{len(row['hosts_ahead_here'])} host(s) report newer on {sec} than on "
+                           f"{a.primary}: {', '.join(row['hosts_ahead_here'])}")
         um = row.get("carriers_only_here_unmerged") or []
         if um:
             short = sorted({u["ref"].split("/", 1)[0] + "/" + u["ref"].split("/", 1)[-1][:8]
@@ -222,10 +277,19 @@ def main(argv=None):
             for h in hosts:
                 print(f"  SPLIT: {h} pushes to {sec}, not {a.primary}: its carriers never "
                       f"reach a reducer that reads {a.primary}")
+            for h in row.get("hosts_ahead_here", []):
+                print(f"  SPLIT: {h}'s report on {sec} is newer than the copy on {a.primary}: "
+                      f"it now pushes to {sec}, not {a.primary}")
+            if row.get("hosts_tip_differs") and "hosts_ahead_here" not in row:
+                print(f"{sec}: host reports on both remotes at another tip: "
+                      f"{row['hosts_tip_differs']} (unclassified: re-run with --fetch-dir)")
             n = row.get("carriers_only_here")
             if n is None:
                 continue
+            m = row.get("carriers_tip_differs") or 0
             line = f"{sec}: carrier refs {row.get('carriers_total', '?')}, on {sec} only: {n}"
+            if m:
+                line += f", on both at another tip: {m}"
             if "carriers_only_here_unmerged" in row:
                 um = row["carriers_only_here_unmerged"]
                 line += (f" ({row['carriers_only_here_merged']} already on {a.primary}/"
@@ -236,7 +300,7 @@ def main(argv=None):
                           f"{u['commits_not_on_branch']} commit(s) not on {a.primary}/{a.branch}")
             else:
                 print(line + (" (unclassified: re-run with --fetch-dir to split merged "
-                              "leftovers from unmerged work)" if n else ""))
+                              "leftovers from unmerged work)" if n or m else ""))
         for e in report["errors"]:
             print(f"READ FAILED: {e}", file=sys.stderr)
     if report["errors"]:

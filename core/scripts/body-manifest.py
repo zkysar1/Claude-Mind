@@ -26,6 +26,7 @@ CLI:
   py -3 core/scripts/body-manifest.py read     --sid <unitKey> --agent <mindKey>
   py -3 core/scripts/body-manifest.py set-state --sid <unitKey> --agent <mindKey> <state>
   py -3 core/scripts/body-manifest.py is-reducer --sid <unitKey> --agent <mindKey>
+  py -3 core/scripts/body-manifest.py cue-fired --sid <unitKey> --agent <mindKey> [--what "..."]
 
 `write` prints the manifest path; `read` prints the manifest as JSON; `set-state`
 prints the path; `is-reducer` prints `true`/`false`. Non-zero exit + stderr
@@ -298,6 +299,14 @@ PARK_LIVE_EXIT = 6
 # The clause runner-claim.sh prints on its LIVE line: "heartbeat {age}s old". The
 # age is negative when the reducer's clock runs ahead of this box's.
 _HEARTBEAT_AGE_RE = re.compile(r"heartbeat (-?\d+)s old")
+
+# A BODY'S OWN CUE (). A parked Body that waits for something of its own
+# (a post that names it) runs a background watcher, and a supply-gap park answers
+# park-due from the clock alone, so the watcher's exit opened a turn that could only
+# re-arm the wakeup. The watcher records its cue (`cue-fired`) and park-due answers
+# DUE once for it. Why it counts until the next re-poll rather than from the park:
+# core/config/rationale/worker-park.md "A Body's own cue wakes its park".
+CUE_SIGNAL_FILENAME = "park-cue.json"
 
 # PARK CAUSE (). A park taken while this box's meta tier cannot serve
 # selection (goal-selector rc 10) is due once the tier is ready, not when the
@@ -1091,6 +1100,7 @@ def resume_body(sid: str, agent: str, project_root: Path | None = None) -> str:
     data.pop("repoll_opened_at", None)
     data.pop("park_cause", None)   # : it belongs to the park that ends here
     _write_atomic(session_dir / _MANIFEST_FILENAME, _render_manifest(data))
+    _unlink_quiet(session_dir / CUE_SIGNAL_FILENAME)   # : an awake Body's cue is spent
     # : same reason as park_body -- direct manifest write, so its own
     # mirror. Leaving a resumed Body's carrier reading `parked` would suppress a
     # genuine stall (the benign side of the split), which is the failure
@@ -1182,6 +1192,8 @@ def park_due(sid: str, agent: str, project_root: Path | None = None,
 
     DUE EARLY on the rejoin waiter's signal (g-375-103): once the reducer's claim
     is live again, waiting out the orbit only idles a worker the reducer can use.
+    And DUE EARLY on the Body's own cue (g-378-18286, `cue-fired`), for any park:
+    a watcher that found what it waited for opens one re-poll.
     And DUE EARLY when the park's recorded cause has cleared (g-115-13654): a park
     on an unready meta tier is due the moment the tier is ready.
 
@@ -1197,6 +1209,8 @@ def park_due(sid: str, agent: str, project_root: Path | None = None,
         return True, 0
     _, session_dir, _ = _agent_paths(agent, sid, project_root)
     if _rejoin_signalled(session_dir, data):
+        return True, 0
+    if _cue_signalled(session_dir, data):
         return True, 0
     if data.get("park_cause") == META_NOT_READY_CAUSE and _meta_tier_ready():
         return True, 0
@@ -1342,6 +1356,45 @@ def _rejoin_signalled(session_dir: Path, data: dict) -> bool:
         # AttributeError: a signal that parses as JSON but is not an object.
         return False
     return at > parked
+
+
+def _cue_signalled(session_dir: Path, data: dict) -> bool:
+    """True iff this Body's cue fired and no park re-poll has opened since.
+
+    Measured from repoll_opened_at, not last_parked_at: a cue that fires after the
+    walk that found nothing but before the park would be older than the park, and
+    the turn its watcher's exit opens would be held by the orbit. A DUE answer opens
+    a re-poll, which stamps past the cue, so one cue opens at most one re-poll;
+    resume_body deletes it. FAILS TOWARD THE SCHEDULE on the signal (missing or
+    unreadable is False) and toward polling on the stamp (none or unreadable).
+    """
+    try:
+        signal = json.loads((session_dir / CUE_SIGNAL_FILENAME)
+                            .read_text(encoding="utf-8"))
+        at = datetime.datetime.strptime(str(signal.get("at") or ""),
+                                        "%Y-%m-%dT%H:%M:%S")
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False
+    try:
+        opened = datetime.datetime.strptime(str(data.get("repoll_opened_at") or ""),
+                                            "%Y-%m-%dT%H:%M:%S")
+    except (ValueError, TypeError):
+        return True
+    return at > opened
+
+
+def cue_fired(sid: str, agent: str, what: str = "",
+              project_root: Path | None = None) -> str:
+    """Record that a cue this Body watches for has fired: 'signalled', or
+    'no-forked-wm' (not a worker Body; nothing written). The watcher runs it as its
+    last step, chained with &&, so only a watch that found its cue writes it."""
+    _, session_dir, _ = _agent_paths(agent, sid, project_root)
+    if not (session_dir / _WM_FILENAME).is_file():
+        return "no-forked-wm"
+    _write_atomic(session_dir / CUE_SIGNAL_FILENAME,
+                  json.dumps({"at": _now_iso_local(), "what": what[:200],
+                              "pid": os.getpid()}) + "\n")
+    return "signalled"
 
 
 def _parse_heartbeat_age(output: str):
@@ -2144,7 +2197,7 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="cmd", required=True)
     for name in ("write", "read", "set-state", "is-reducer",
                  "close-body-on-genuine", "close-body-late", "push-staged",
-                 "park", "resume", "park-expired", "park-due", "rejoin-wait"):
+                 "park", "resume", "park-expired", "park-due", "rejoin-wait", "cue-fired"):
         sp = sub.add_parser(name)
         sp.add_argument("--sid", required=True)
         sp.add_argument("--agent", required=True)
@@ -2169,6 +2222,9 @@ def main(argv=None):
                                  "from this machine and must never be passed")
         if name == "set-state":
             sp.add_argument("state", choices=VALID_STATES)
+        if name == "cue-fired":
+            sp.add_argument("--what", default="",
+                            help="what the watcher found, kept in the signal for the record")
         if name == "park-expired":
             sp.add_argument("--max-hours", type=float, default=PARK_MAX_HOURS)
         if name == "park":
@@ -2356,6 +2412,13 @@ def main(argv=None):
                 detail += f"; wrote {REJOIN_SIGNAL_FILENAME}, so park-due now answers due"
             print(f"{action}: {detail}")
             return 0 if action == "rejoin" else 1
+        elif args.cmd == "cue-fired":
+            # : a Body's own watcher found its cue. EXIT 0 = written, so
+            # park-due now answers due once; 1 = not a worker Body, nothing written.
+            result = cue_fired(args.sid, args.agent, args.what)
+            print(f"{result}: park-due now answers due" if result == "signalled"
+                  else f"{result}: nothing written")
+            return 0 if result == "signalled" else 1
         elif args.cmd == "push-staged":
             # --sid IS the unitKey here. Used by cleanup-stale-bindings.sh's
             # crash-preserve path, which stages in bash and cannot reach the

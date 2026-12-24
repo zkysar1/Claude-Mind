@@ -138,8 +138,8 @@ fi
 # an empty dir could therefore NEVER be verified. The `(goal=${_gid:-?})` rendering
 # in every message below was the visible symptom, and it reads as an ORPHANED entry
 # — which is how it was first diagnosed, wrongly. Same defect and same US remedy as
-# core/scripts/mutation-partition-proof.sh:79 and the two expansion-parsed sites in
-# iteration-close.sh (394, 1705); this was the site that missed that sweep.
+# core/scripts/mutation-partition-proof.sh and the two expansion-parsed sites in
+# iteration-close.sh; this was the site that missed that sweep.
 ls=(list --json)
 [ -n "$GOAL" ] && ls+=(--goal-id "$GOAL")
 entries_json="$(python3 "$PD" --agent "$AGENT" "${ls[@]}" 2>/dev/null || echo '[]')"

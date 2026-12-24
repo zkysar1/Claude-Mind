@@ -174,19 +174,40 @@ def _repo_named(gate, repos):
     return found.pop() if len(found) == 1 else None
 
 
+def _load_script(name):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(name.replace("-", "_"), SCRIPT_DIR / f"{name}.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def _hand_backs(goal, source):
     """The goal's hand-back rows, or None when its record could not be read.
 
     goal-field-append.py owns the read of one whole goal record; it exits on a read it cannot
     trust."""
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("goal_field_append", SCRIPT_DIR / "goal-field-append.py")
-    gfa = importlib.util.module_from_spec(spec)
     try:
-        spec.loader.exec_module(gfa)
-        return gfa.read_goal(goal, source).get("release_negatives") or []
+        return _load_script("goal-field-append").read_goal(goal, source).get("release_negatives") or []
     except (Exception, SystemExit):  # noqa: BLE001 — an unread history takes the longest net
         return None
+
+
+def _with_claim_since(a, predicate_text):
+    """A review_verdict entry with `since` read from the claim this release is about to end.
+
+    The writer fills it from the claim too, but it runs after the release, which clears
+    claimed_at: it would fall back to its own clock, and a verdict written between the claim
+    and that write would never open the wait. Any other entry, one that brings its own since,
+    and a goal that cannot be read are passed on as given."""
+    entry = json.loads(predicate_text)
+    if entry.get("type") != "review_verdict" or entry.get("since"):
+        return predicate_text
+    try:
+        claimed_at = _load_script("goal-field-append").read_goal(a.goal, a.source).get("claimed_at")
+    except (Exception, SystemExit):  # noqa: BLE001 — the writer reads the goal again and decides
+        return predicate_text
+    return json.dumps({**entry, "since": claimed_at}) if claimed_at else predicate_text
 
 
 def _wait_check_refusal(goal, gate, source, now=None):
@@ -349,6 +370,9 @@ def main(argv=None) -> int:
             if not isinstance(json.loads(pred), dict):
                 raise ValueError("--predicate-file must hold one JSON object (the precondition entry)")
         steps = plan(a, pred, holds=True)  # refuse bad arguments before anything runs
+        if pred is not None:
+            pred = _with_claim_since(a, pred)
+            steps = plan(a, pred, holds=True)
         holds = None
         if a.kind == "not-due" and pred is not None and a.window is None:
             holds = holds_now(a, pred)

@@ -2,7 +2,7 @@
 
 WHY THIS EXISTS AS A MODULE rather than a heredoc inside stop-hook-analyze.sh:
 the predicate needs a regression test, and AGENTS_PARENT_DIR is an unconditional
-sync-critical constant in _paths.sh (line 141) that a test cannot override — so a
+sync-critical constant in _paths.sh that a test cannot override — so a
 shell-embedded scanner can only be exercised by planting a fake agent dir in the
 LIVE agents/ tree. That is exactly the fixture-pollution class the roster tripwire
 in test_capability_route_gate.py detects, so the test would create the defect it

@@ -127,7 +127,7 @@ def file_goal(a, run=_run, now=None):
         back = _read_back(run, a.gap_id)
         if not back:
             raise Skip("readback_failed", "added twice; neither reads back on origin_signal")
-    row = {"date": (now or datetime.now()).strftime("%Y-%m-%dT%H:%M:%S"), "event": "forge-ready",
+    row = {"date": (now or datetime.now()).strftime("%Y-%m-%d"), "event": "forge-ready",
            "details": a.details, "trigger_reason": a.trigger_reason}
     rc, out, err = run("evolution-log-append.sh", stdin=json.dumps(row))
     res = {"filed": True, "goal_id": back or gid, "skipped_reason": None}

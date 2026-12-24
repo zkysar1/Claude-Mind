@@ -5,7 +5,8 @@ After the planned merges are committed, this runs the checks the g-306-284 proto
 of them, and prints one verdict with every reason listed:
 
   record audit   merge_record_audit.py <pre>: did the merges lose or regress a record in a ledger?
-  scoped suite   run-scoped-suite.sh --since <pre>: the tests that reference a module the merges changed
+  scoped suite   run-scoped-suite.sh --since <pre>: the tests that reference a module the merges changed, and
+                 for a deleted one, the files that still name it
   touched tests  the test files the merges added or modified, run explicitly: the scoped runner maps from
                  changed SOURCE files, so a test file nothing else changed is selected by nothing
   domain leak    domain-leak-check.sh: no domain terms in the framework files
@@ -270,6 +271,13 @@ def check_scoped_suite(ctx):
                                "the scoped suite exited %d but its report says %s (which exits %d): the two "
                                "disagree, so neither is trusted" % (rc, verdict, _SUITE_RC[verdict]))], detail, **facts)
     reasons = []
+    refs = d.get("deleted_referrers")
+    if refs:
+        # A deletion is checked for files that still name it instead of being tested ().
+        reasons.append(_r("suite-deleted-referenced", "UNMEASURED",
+                          "deleted file(s) are still named by files the repository keeps, so the deletion is not "
+                          "verified: %s. Repoint or remove each reference, or read it and decide it is history"
+                          % "; ".join("%s <- %s" % (k, ", ".join(v[:6])) for k, v in refs.items())))
     if verdict == "FAIL":
         reasons.append(_r("suite-red", "STOP",
                           "the scoped suite FAILED (%s). Re-run `bash core/scripts/run-scoped-suite.sh --since %s "
@@ -277,7 +285,7 @@ def check_scoped_suite(ctx):
                           "be this merge's (rb-10266)" % (d.get("reason"), ctx.pre[:12])))
     elif verdict == "INCONCLUSIVE":
         reasons.append(_r("suite-inconclusive", "UNMEASURED", "the scoped suite is INCONCLUSIVE: %s" % d.get("reason")))
-    elif verdict == "PASS_WITH_GAPS":
+    elif verdict == "PASS_WITH_GAPS" and (d.get("unmapped_files") or not refs):
         reasons.append(_r("suite-gaps", "UNMEASURED",
                           "the scoped suite passed what it selected, but these changed files are referenced by NO "
                           "test and were not verified: %s" % ", ".join(d.get("unmapped_files") or ["?"])))

@@ -528,7 +528,7 @@ def cmd_has_pending(args):
       - At least one completion mechanism is registered:
         monitor_goal_id non-empty OR completion_check non-empty.
 
-    Why strict: stop-hook.sh:167-170 and recovery-gate.sh Cond 4 BOTH consume
+    Why strict: stop-hook.sh and recovery-gate.sh Cond 4 BOTH consume
     this gate. A "pending" verdict ALLOWs stop-hook turn-end (alpha 2026-05-14
     failure mode) and SUPPRESSES recovery-gate.
 

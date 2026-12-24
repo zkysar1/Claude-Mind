@@ -1,16 +1,21 @@
 """test_release_announce_pairing.py — bind EVERY release producer to the REAL
 consumer (g-306-194, addendum; producer C, g-378-18648).
 
-WHY THIS FILE EXISTS. Two independent places emit a "I released this goal" board
-post, and a THIRD place parses those posts to clear the claim/release lien:
+WHY THIS FILE EXISTS. Several independent places emit a "I released this goal"
+board post, and another place parses those posts to clear the claim/release lien:
 
     producer A  core/scripts/stranded-claim-sweep.py :: _announce_release
-    producer B  .claude/skills/aspirations-consolidate/SKILL.md Step 8.9
     producer C  core/scripts/body-claims-release.py :: announce_release
                 (a worker Body's /stop; its post carries the Body's session)
+    producer D  core/scripts/aspirations-release.sh :: _announce_release
+                (every other release; bound in test_release_board_post.py,
+                which runs the real wrapper against a daemon)
     consumer    core/scripts/goal-pickup-coordination-check.py
                 :: classify_board_mentions -> _released_ids
                 :: supersede_released_claims
+
+Producer B, aspirations-consolidate Step 8.9, posted by hand until g-306-794;
+the wrapper it calls posts now, so the step posts nothing (pinned below).
 
 Nothing bound them. g-306-169 shipped producer A with six tests, but all six pin
 the PRODUCER half against a fake `_rt` — they assert the call was made, never
@@ -20,7 +25,7 @@ and both files' own suites would stay green: `_released_ids`' three legs could b
 re-specified, or a producer's type/tags/prefix could change, and no test compares
 them.
 
-Producer B is the live proof that this is not hypothetical. Until g-306-194 it
+Producer B was the live proof that this is not hypothetical. Until g-306-194 it
 posted ONE message per session — "Session ending: released all held claims",
 `--type status`, no tags — which matches NONE of the consumer's three legs. Every
 claim it released stayed an unpaired lien. And because a post EXISTED, a reader
@@ -36,14 +41,11 @@ WHAT IS ASSERTED, per producer:
 Both consumer functions are IMPORTED, never re-implemented (guard-2323). The
 whole point is to compare against the code that really runs.
 
-HOW PRODUCER B IS REACHED. It is SKILL.md pseudocode, so there is no function to
-call; the test extracts the emitted `--type`, `--tags` and echoed text from the
-file itself. That is deliberate: pseudocode drift is precisely the failure mode
-here, and parsing the file is the only mechanism that can observe it. The
-extractor FAILS LOUDLY if it cannot find the step or the invocation, so a rename
-or a move produces a red test rather than a silently vacuous pass (guard-2582 —
-a checker's silence is not coverage until you confirm the file is in its
-population).
+HOW STEP 8.9 IS REACHED. It is SKILL.md pseudocode, so there is no function to
+call; the test reads the step from the file itself. It FAILS LOUDLY if it cannot
+find the step or its release call, so a rename or a move produces a red test
+rather than a silently vacuous pass (guard-2582 — a checker's silence is not
+coverage until you confirm the file is in its population).
 """
 
 from __future__ import annotations
@@ -136,47 +138,10 @@ def _step_8_9_block() -> str:
         "_STEP_HEAD; do not delete this assertion." % SKILL_MD)
     tail = _NEXT_STEP.search(text, head.end())
     block = text[head.start(): tail.start() if tail else len(text)]
-    assert "board-post.sh" in block, (
-        "Step 8.9 contains no board-post.sh invocation — either the release "
-        "announce was removed (the g-306-194 defect, reintroduced) or it moved.")
+    assert "aspirations-release.sh" in block, (
+        "Step 8.9 contains no aspirations-release.sh call — the release moved, "
+        "and with it the board post the wrapper makes.")
     return block
-
-
-def _producer_b_post():
-    """Extract what Step 8.9's pseudocode actually emits, from the file."""
-    block = _step_8_9_block()
-
-    post_line = None
-    for line in block.splitlines():
-        if "board-post.sh" in line and "--type" in line:
-            post_line = line
-            break
-    assert post_line, (
-        "Step 8.9 has a board-post.sh call but none carrying --type. The "
-        "consumer's strongest leg is type==\"release\"; a typeless post "
-        "defaults to `status` and matches nothing.")
-
-    mtype = re.search(r"--type\s+(\S+)", post_line)
-    assert mtype, "no --type value on the Step 8.9 board-post line"
-    tags_m = re.search(r'--tags\s+"([^"]*)"', post_line)
-    tags_raw = tags_m.group(1) if tags_m else ""
-
-    # The echoed body — the line above the pipe, or the same line.
-    echo_m = re.search(r'echo\s+"([^"]*)"', block)
-    assert echo_m, "no echoed body found in Step 8.9"
-
-    def _fill(s: str) -> str:
-        return (s.replace("{goal.goal_id}", GOAL_ID)
-                 .replace("{goal.id}", GOAL_ID)
-                 .replace("{agent_name}", AUTHOR)
-                 .replace("{MIND_SID[:8]}", "8ef15025"))
-
-    return {
-        "type": _fill(mtype.group(1)),
-        "tags": [t for t in _fill(tags_raw).split(",") if t],
-        "text": _fill(echo_m.group(1)),
-        "author": AUTHOR,
-    }
 
 
 # ---------------------------------------------------------------- producer C
@@ -206,7 +171,6 @@ def _producer_c_post():
 
 PRODUCERS = [
     pytest.param(_producer_a_post, id="A-stranded-claim-sweep._announce_release"),
-    pytest.param(_producer_b_post, id="B-aspirations-consolidate-Step-8.9"),
     pytest.param(_producer_c_post, id="C-body-claims-release.announce_release"),
 ]
 
@@ -274,6 +238,17 @@ def test_step_8_9_foreign_sid_guard_has_the_right_polarity():
     assert "continue" in code, (
         "the guard has no skip path — a comparison that never skips anything "
         "is decoration.")
+
+
+def test_step_8_9_posts_no_release_of_its_own():
+    """aspirations-release.sh posts the release (), so a post written
+    into the step as well would announce every release twice."""
+    block = _step_8_9_block()
+    code = "\n".join(l for l in block.splitlines()
+                     if not l.lstrip().startswith("#"))
+    assert "board-post.sh" not in code, (
+        "Step 8.9 posts a release by hand again — the wrapper it calls already "
+        "posts one.")
 
 
 @pytest.mark.parametrize("producer", PRODUCERS)

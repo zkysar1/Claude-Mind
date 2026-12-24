@@ -148,8 +148,8 @@ IF output says "entry checks clean — no dispatches":
     -0.5d identity restore).
 FOR EACH "▸ ENTRY: <name> (phase <phase>) payload=<json> → dispatch: <section>" line:
     Handle it via the NAMED phase section below. The payload is on the line —
-    do NOT re-run wm-read for pending_phase_6_spark / blocked_sleep_until (the
-    battery read IS the read; wm-read mutates accessed_at). The phase bodies
+    do NOT re-run wm-read for pending_phase_6_spark / pending_close_owed / blocked_sleep_until (the
+    battery read IS the read). The phase bodies
     keep ownership of action + clear (the battery is READ-ONLY).
 IF output reports wrapper_failed or error=...:
     Fall back to the per-phase checks below unchanged. The battery must never
@@ -181,6 +181,9 @@ Bash: bash core/scripts/stranded-claim-sweep.sh --apply
 signal = Phase -0.5a0 battery payload for pending_phase_6_spark. The battery decides it (fire | skip |
 clear-expired | clear-routine) and its dispatch text is the protocol: aspirations-spark on fire, then one clear.
 decision unknown, or the battery errored: Read core/config/orchestrator-branches/pending-spark-by-hand.md.
+
+# Phase -0.5c.3: Pending Close-Owed Sentinel (g-115-11905). No phase body: the battery's dispatch text IS the protocol.
+signal = Phase -0.5a0 battery payload for pending_close_owed. decision unknown or battery errored: re-read the slot's dispatch text.
 
 # Phase -0.5e.0: Entry idle chain. One call runs -0.5e.0 quiescence cache, Phase -0.5e.0b dry-idle
 # cache, -0.5e.0c dry-spin guard, Phase -0.5e idle-tick.sh and -0.5e' verify-wake, in that

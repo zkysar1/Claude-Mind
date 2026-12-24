@@ -141,13 +141,13 @@ printf 'fenced_at=%s\ntrigger=%s\nreason=%s\nsid=%s\n' \
 
 # ORDER CRITICAL — /stop Phase -1.4 reads stop-target-mode with no fallback, so
 # the file MUST exist before stop-requested is set. Do NOT reorder these two
-# writes. Same invariant as /stop step 1 and productivity-stop-gate.sh L512-518.
+# writes. Same invariant as /stop step 1 and productivity-stop-gate.sh.
 printf 'assistant' > "$SESSION_DIR/stop-target-mode" 2>/dev/null || exit 0
 
 if ! bash "$SCRIPT_DIR/session-signal-set.sh" stop-requested 2>/dev/null; then
     # Leave no dangling stop-target-mode: the file must exist ONLY while a stop
     # is actually in progress, or the next reader sees a stop that is not
-    # happening. Same revert-on-failure as productivity-stop-gate.sh L537-548.
+    # happening. Same revert-on-failure as productivity-stop-gate.sh.
     rm -f "$SESSION_DIR/stop-target-mode" 2>/dev/null || true
     echo "[reducer-self-fence] WARN: stand-down decided ($TRIGGER) but session-signal-set failed; reverted stop-target-mode. Loop continues as reducer — SPLIT-BRAIN RISK." >&2
     exit 0

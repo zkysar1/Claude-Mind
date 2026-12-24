@@ -4,6 +4,7 @@ Covers:
   - Happy path: wrapper invokes daemon and prints aspiration JSON
   - Warnings emitted to stderr
   - Gate block returns non-zero exit code
+  - followup-capture.sh reads back the ids that this wrapper and the goal one print
 """
 from __future__ import annotations
 
@@ -24,13 +25,13 @@ def _bash() -> str:
     return shutil.which("bash") or "bash"
 
 
-def _run(args, *, project_root: Path, agent: str = "alpha", stdin: str = ""):
+def _run(args, *, project_root: Path, agent: str = "alpha", stdin: str = "", script: Path = WRAPPER):
     env = os.environ.copy()
     env["MIND_AGENT"] = agent
     env["MSYS_NO_PATHCONV"] = "1"
     env["RT_DIR"] = str(project_root / "mind_api" / "state")
     proc = subprocess.run(
-        [_bash(), WRAPPER.as_posix(), *args],
+        [_bash(), script.as_posix(), *args],
         env=env, input=stdin, capture_output=True, text=True, check=False,
     )
     return proc.returncode, proc.stdout, proc.stderr
@@ -97,3 +98,23 @@ def test_wrapper_gate_block_returns_nonzero(running_daemon):
                         project_root=project_root, stdin=json.dumps(asp))
     assert rc == 1, f"expected exit 1 on gate block, got {rc}"
     assert "origin_signal" in err.lower()
+
+
+def test_followup_capture_files_each_follow_up_once_with_its_seed_goal(running_daemon):
+    """It read `aspiration_id`, which this wrapper does not print: every call ended in rc 1 with an empty
+    aspiration filed, and a retry filed one more. A second follow-up's seed goal, whose title is fixed, was
+    refused as a copy of the first's."""
+    project_root, _ = running_daemon
+    texts = ("The retry counter resets on every reconnect.", "Two boxes keep a clock that runs ahead.")
+    filed = []
+    for text in texts:
+        rc, out, err = _run(["--text", text, "--category", "framework"], project_root=project_root,
+                            script=WRAPPER.parent / "followup-capture.sh")
+        assert rc == 0, f"exit {rc}: {out} {err}"
+        filed.append(json.loads(out))
+    rows = json.loads(_run(["--source", "world", "--active"], project_root=project_root,
+                           script=WRAPPER.parent / "aspirations-read.sh")[1])
+    for text, one in zip(texts, filed):
+        mine = [a for a in rows if a.get("description") == text]
+        assert [a["id"] for a in mine] == [one["aspiration_id"]]
+        assert [g["id"] for g in mine[0]["goals"]] == [one["goal_id"]]

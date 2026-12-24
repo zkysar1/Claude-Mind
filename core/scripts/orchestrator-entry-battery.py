@@ -15,10 +15,9 @@ the check list, so an entry phase can never silently fall out of the protocol.
 READ-ONLY: the battery enumerates and prints; the SKILL.md phase bodies keep
 ownership of action + clear for each check. Time-dependent entry calls
 (stranded-claim-sweep, quiescence/dry-idle cache checks, idle-tick) are NOT
-invoked here — idle-tick recomputes on every call and wm-read mutates
-accessed_at, so each must be called exactly once by its own phase. The battery
-lists them in protocol order in the footer so the sequence itself survives
-compaction.
+invoked here — idle-tick recomputes on every call, so each must be called
+exactly once by its own phase. The battery lists them in protocol order in the
+footer so the sequence itself survives compaction.
 
 ENTRY_CHECKS is the registry (single consumer today; extract to a shared
 module mirroring _sentinel_registry if a canary consumer appears).

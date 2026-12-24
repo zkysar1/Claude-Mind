@@ -99,7 +99,7 @@ Why slot registration is load-bearing, and why it is two files:
 REGISTRATION IS LOAD-BEARING, AND IT IS TWO FILES, NOT ONE: encoding_capture is
 in ARRAY_SLOTS in BOTH core/scripts/wm.py AND mind_api/src/endpoints/wm_write.py.
 An unregistered slot is NOT refused (wm-append accepts any string as a slot name,
-rc=0, no validation) — it is silently NULLED by cmd_maintain's scalar eviction at
+rc=0, no validation) — it is silently NULLED by the prune's scalar eviction at
 120 min while the Body waits for consolidation, so the loss lands exactly where
 nobody is watching.
 The DAEMON copy is the LIVE one (guard-742/547): wrappers are daemon-only, so

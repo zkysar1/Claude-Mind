@@ -149,12 +149,11 @@ that anchor on the first line**:
 | Python (`.py`) | Top of file, line 1 or 2 | `# domain-leak-exempt: <rationale>` |
 | Shell (`.sh`) | After the shebang | `# domain-leak-exempt: <rationale>` |
 
-The leak-check's marker scan (`domain-leak-check.sh:90`) uses `grep -q
-"domain-leak-exempt:"` against the whole file — so any line containing the
-marker token works. The placement rules above exist not for the leak check
-but for downstream parsers that read the file (`core/scripts/_skill_md.py`
-`parse_front_matter` requires `---` on line 1; an HTML comment above it
-silently breaks every consumer).
+The leak check accepts the marker on any line where it OPENS A COMMENT
+(`core/scripts/_domain_leak_marker.py`); a mention in prose exempts nothing.
+Which line it stands on matters to the parsers that read the file
+(`core/scripts/_skill_md.py` `parse_front_matter` requires `---` on line 1; an
+HTML comment above it silently breaks every consumer).
 
 **Why this matters**: on 2026-05-11, an LLM session running the leak check
 pattern-matched the marker placement from `.claude/rules/probe-before-defer.md`

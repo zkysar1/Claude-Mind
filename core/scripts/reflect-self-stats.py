@@ -367,6 +367,8 @@ def _axis_check(res, acc, failures):
         ours = json.loads(json.dumps({k: [b["total"], b["confirmed"]]
                                       for k, b in res["axes"][axis]["buckets"].items()}))
         block = acc.get(meta_key)
+        if block is None and not ours and not acc.get("total_resolved"):
+            block = {}  # a world's first meta file has no by_* block, and with nothing resolved none is missing
         if not isinstance(block, dict):
             check[axis] = f"meta has no accuracy.{meta_key}"
         else:

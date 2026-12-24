@@ -3,7 +3,7 @@
 canaries whose source goal has since recovered cadence.
 
 Reads <agent>/session/streak-breaks.jsonl entries written by
-aspirations.py cmd_complete_by when a recurring goal's currentStreak
+the daemon's complete_by when a recurring goal's currentStreak
 resets due to a missed interval (elapsed > 2 × interval_hours).
 
 For each unprocessed entry, files an Investigate goal on the parent
@@ -41,7 +41,7 @@ Auto-resolve sweep (added 2026-05-18, g-115-919):
   Rationale: streak_mult is read from
   core/config/aspirations.yaml recurring.streak_mult — single source of
   truth shared with the canary-filing writer at
-  mind_api/src/endpoints/aspirations_write.py cmd_complete_by. The same
+  mind_api/src/endpoints/aspirations_write.py complete_by. The same
   multiplier that fires the canary also defines the "recovered cadence"
   envelope — if next fire is inside the window, the original miss was
   marginal session-gap noise, not real drift. Forward-looking only:
@@ -78,6 +78,7 @@ from _paths import WORLD_DIR, AGENT_DIR  # noqa: E402
 from _owner_qualified_signal import qualified_signal  # noqa: E402  (guard-2107, )
 from _goal_census import TERMINAL_STATUSES  # noqa: E402  (a twin is open unless terminal, P3)
 import _rt  # canonical Python -> daemon client (post-cutover; see _rt.py)
+import standing_subject  # noqa: E402  (: a home's own goal gets a line, never a filing)
 
 DEFAULT_PRIORITY = "MEDIUM"
 DEFAULT_CATEGORY = "framework-maintenance"
@@ -272,7 +273,7 @@ def _load_streak_mult() -> float:
     """Load recurring.streak_mult from core/config/aspirations.yaml.
 
     Single source of truth shared with the writer site at
-    mind_api/src/endpoints/aspirations_write.py cmd_complete_by — the
+    mind_api/src/endpoints/aspirations_write.py complete_by — the
     same multiplier that fires the canary defines the "recovered cadence"
     envelope this script uses to close transient session-gap canaries
     (g-115-929, 2026-05-18). Drift between the two readers is now
@@ -410,6 +411,22 @@ def _aspiration_for_goal(goal_id: str) -> tuple[str, str] | None:
     return None
 
 
+def _standing_in_home(goal_id: str) -> bool:
+    """True when goal_id is this home's standing subject goal (standing_subject.py)."""
+    path = WORLD_DIR / "aspirations.jsonl" if WORLD_DIR is not None else None
+    if path is None or not path.exists():
+        return False
+    for line in path.read_text(encoding="utf-8").splitlines():
+        try:
+            asp = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        for g in asp.get("goals", []):
+            if g.get("id") == goal_id:
+                return standing_subject.in_home(asp, g)
+    return False
+
+
 def _goal_priority(goal_id: str) -> str | None:
     """Return a goal's priority (e.g. "HIGH"/"MEDIUM"/"LOW") or None.
 
@@ -481,7 +498,7 @@ def _recent_investigate_exists(goal_id: str, since_hours: int = DEDUP_HOURS) -> 
                         continue
                     if str(g.get("status") or "") not in TERMINAL_STATUSES:
                         return True  # an open twin, at any age
-                    # cmd_add_goal writes `created_at`; older goals may have
+                    # add-goal writes `created_at`; older goals may have
                     # `created_date` or `created` — check all three so dedup
                     # works regardless of writer vintage.
                     created = (g.get("created_at") or g.get("created_date")
@@ -755,6 +772,7 @@ def main() -> int:
     gap_suppressed_count = 0
     contention_suppressed_count = 0
     basis_suppressed_count = 0
+    standing_count = 0
     session_gap_threshold_h = _load_session_gap_threshold()
     contention_suppress = _load_contention_suppress()
 
@@ -771,6 +789,19 @@ def main() -> int:
         goal_id = entry.get("goal_id")
         if not goal_id:
             entry["processed"] = True
+            continue
+
+        # A home's standing subject goal: the break is written as a line, never
+        # filed as work about the home's own clock (). Agent-queue ids
+        # are per queue, so an agent-source signal is never that world goal.
+        if entry.get("source") != "agent" and _standing_in_home(goal_id):
+            entry["processed"] = True
+            entry["standing_in_home"] = True
+            standing_count += 1
+            print(f"[streak-break-reflector] LATE {goal_id}: "
+                  f"{entry.get('actual_elapsed_hours')}h since its last run, expected "
+                  f"{entry.get('expected_interval_hours')}h. No goal filed: it is this "
+                  f"home's standing subject goal.")
             continue
 
         if _recent_investigate_exists(goal_id):
@@ -918,7 +949,8 @@ def main() -> int:
           f"{gap_suppressed_count} session-gap-suppressed, "
           f"{contention_suppressed_count} contention-suppressed, "
           f"{basis_suppressed_count} basis-suppressed, "
-          f"{resolved_count} auto-resolved")
+          + (f"{standing_count} standing-in-home, " if standing_count else "")
+          + f"{resolved_count} auto-resolved")
     return 0
 
 

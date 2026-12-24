@@ -138,7 +138,7 @@ _rebase_in_progress() {
 }
 
 # Carrier ref: refs/workers/<agent>/<sid> — same derivation as
-# iteration-push.sh line 310.
+# _ip_push_worker_ref in iteration-push.sh.
 _carrier_ref() {
   printf 'refs/workers/%s/%s' "$AGENT" "$SID"
 }
@@ -277,22 +277,21 @@ _require_worker_context() {
 # --- Row count before a fold () --------------------------------
 # The count iteration-push takes before its own merges (row-loss-guard.py, ;
 # guard-6539), taken before a fold: append-only ledger rows that are in HEAD, absent from the
-# merge result and absent from the common base. merge-tree is a dry run (no worktree, no
-# index) and prints the result tree even when the merge conflicts. Exits 1 on a counted loss;
-# a merge that cannot be counted is not stopped.
+# merge result and not deleted by the tip being folded in (every merge base, then the tip's
+# history: ). merge-tree is a dry run (no worktree, no index) and prints the result
+# tree even when the merge conflicts. Exits 1 on a counted loss; a merge that cannot be
+# counted is not stopped.
 _refuse_fold_on_row_loss() {  # $1 = the slot's tip
   [ -f "$SCRIPT_DIR/row-loss-guard.py" ] || return 0
-  local head base tree out rc
+  local head tree out rc
   head="$(git -C "$REPO" rev-parse HEAD 2>/dev/null)" || return 0
-  base="$(git -C "$REPO" merge-base "$head" "$1" 2>/dev/null)" || base=""
-  [ -n "$base" ] || return 0
   tree="$(git -C "$REPO" merge-tree --write-tree --name-only "$head" "$1" 2>/dev/null | head -n 1)" || true
   if [ -z "$tree" ] || [ "$(git -C "$REPO" rev-parse --verify -q "${tree}^{tree}" 2>/dev/null || true)" != "$tree" ]; then
     log "row count skipped: merge-tree printed no tree id for the fold"
     return 0
   fi
   out="$(python3 "$SCRIPT_DIR/row-loss-guard.py" --repo "$REPO" --head "$head" \
-          --merged-tree "$tree" --base "$base" 2>&1)" && rc=0 || rc=$?
+          --merged-tree "$tree" --upstream "$1" 2>&1)" && rc=0 || rc=$?
   if [ "$rc" -eq 3 ]; then
     log "REFUSED — folding ${1:0:12} in would drop append-only ledger rows this checkout holds:"
     printf '%s\n' "$out" | head -20 | while IFS= read -r line; do log "  $line"; done
@@ -313,7 +312,7 @@ _push_carrier() {
   local wref
   wref="$(_carrier_ref)"
   # No --force — the ref only ever advances for a given body (same as
-  # iteration-push.sh line 315-318).
+  # _ip_push_worker_ref in iteration-push.sh).
   if timeout "$_PUSH_TIMEOUT" git -C "$REPO" push origin "HEAD:$wref" 2>&1; then
     log "pushed HEAD ($(git -C "$REPO" rev-parse --short HEAD 2>/dev/null)) -> $wref"
     return 0

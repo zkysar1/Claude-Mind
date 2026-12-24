@@ -23,10 +23,38 @@
 # "simplify" this back to a shell pipe — it WILL silently fail on Windows.
 #
 # Requires MIND_AGENT to be set (or local-paths.conf-bound). Exits 0 on
-# success, 1 only if MIND_AGENT cannot be resolved (caller error).
+# success, 1 only if MIND_AGENT cannot be resolved (caller error), 2 for an
+# argument: it takes none.
 
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+
+# --- Parse args -----------------------------------------------------------
+source "$SCRIPT_DIR/_argv_strict.sh"
+
+# ONE literal, shared by the help text and the refusal message — never two
+# copies (see argv_strict_refuse_unknown's header in _argv_strict.sh).
+_ACCEPTED_FLAGS="-h | --help"
+
+# This script takes NO arguments, and it used to look at none: `--help` took
+# the running session's identity files away.
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -h|--help)
+            argv_strict_help "$(basename "$0")" "(no arguments)" \
+                "$_ACCEPTED_FLAGS" \
+"  This command DELETES: every file under the agent's session folder that the
+  session manifest marks \`recovery_action: clear\`, the running session's
+  identity and its loop marker included. Only /start --recover and the
+  recovery hook call it."
+            ;;
+        -*)
+            argv_strict_refuse_unknown "$(basename "$0")" "$1" "$_ACCEPTED_FLAGS";;
+        *)
+            argv_strict_refuse_extra_positional "$(basename "$0")" "$1" 0 "$_ACCEPTED_FLAGS";;
+    esac
+done
+
 # shellcheck source=/dev/null
 source "$SCRIPT_DIR/_paths.sh"
 

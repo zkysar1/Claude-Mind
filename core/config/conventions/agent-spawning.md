@@ -280,7 +280,7 @@ measured the options the goal named and rejected both:
 6. **Hook-launched calls must mark themselves (g-115-12750).** A hook
    subprocess carries `CLAUDECODE` and `CLAUDE_PROJECT_DIR` but never
    `MIND_SID` (measured on a Claude Code box: 2,181 hook launchers across
-   five hook events, none marked; `stop-hook.sh:784-786` states it for the Stop
+   five hook events, none marked; `stop-hook.sh` Gate 2.5 states it for the Stop
    hook), so layer 2 classifies an unmarked hook-launched call to a guarded
    entry as a subagent and refuses it — silently where the hook discards the
    exit code. Each such call site carries `MIND_SID=<the hook's session id>`

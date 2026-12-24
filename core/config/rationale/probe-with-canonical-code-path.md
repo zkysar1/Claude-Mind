@@ -18,7 +18,7 @@ the code was fine; only the stated reason was wrong.
 
 `post-state-update-gate.sh` was hand-run with no `GOAL_ID` and returned
 `{"fired": false, "core_count": 0}`. That became a HIGH Unblock declaring the
-fresh-eyes gate "structurally dead." But `iteration-close.sh:1212` *always*
+fresh-eyes gate "structurally dead." But `iteration-close.sh` *always*
 passes `GOAL_ID`, and the gate emits `commits_scanned` only when committed scope
 resolves — its absence from the quoted verdict was proof the measurement came
 from a branch the loop never reaches. Re-run with `GOAL_ID` set: `fired:true,

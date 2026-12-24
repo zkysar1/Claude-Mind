@@ -71,6 +71,7 @@ def test_files_the_canonical_goal_and_logs_it(capsys):
     (row,) = s.logged
     assert row["event"] == "forge-ready" and row["trigger_reason"] == "immediate-learning-forge"
     assert row["details"].startswith("Gap gap-007 detected")
+    datetime.strptime(row["date"], "%Y-%m-%d")  # the store refuses a full timestamp (guard-636)
 
 
 def test_gate_block_and_unknown_skip_before_any_probe(capsys):

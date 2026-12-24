@@ -222,6 +222,7 @@ def test_committed_all_mode_only_no_fire():
         out = _run_gate(repo, world, meta, commit_sha=sha)
         assert out["core_count"] == 0, f"mode-only-only commit must count 0: {out}"
         assert out["fired"] is False, f"mode-only-only commit must NOT fire: {out}"
+        assert "mode_only_excluded=4" in out["reason"], f"the reason must say what was left out: {out}"
 
 
 def test_worktree_mode_only_residue_excluded():

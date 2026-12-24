@@ -90,7 +90,7 @@ HERE = Path(__file__).resolve().parent
 PROJECT_ROOT = HERE.parent.parent
 sys.path.insert(0, str(HERE))
 import _paths  # noqa: E402
-from predicate import evaluate_all  # noqa: E402
+from predicate import evaluate_all, normalize_check  # noqa: E402
 
 # Sentinel `id` stamped onto the fire_when predicate so the failing gate can be
 # resolved by IDENTITY rather than by predicate TYPE ().
@@ -132,17 +132,32 @@ def _pending_wake(failed, pcs) -> bool:
         return False
     # Resolved against the goal's pcs list (the fire_when copy carries the
     # FIRE_WHEN_PID sentinel id, which is exactly r.predicate_id).
-    wake_pc = next((p for p in pcs if p.get("id") == r.predicate_id), None)
-    if wake_pc is None or wake_pc.get("wake") is not True:
+    # The id must single out one gate of the failed result's type: with no ids, None
+    # matched the first id-less gate, which may be a passing wake gate, so a goal whose
+    # failing gate was a plain one was counted waiting and never shelved (research
+    # desk, 2026-12-13). An id that names no gate or several is not resolved: fail
+    # closed, shelve as before.
+    # r.type is the canonical type, a stored gate may use an alias (`command_check` is the
+    # commonest spelling, predicate.TYPE_ALIASES), so its type is normalized before comparing.
+    same = [p for p in pcs
+            if p.get("id") == r.predicate_id and normalize_check(p).get("type") == r.type]
+    if len(same) != 1:
+        return False
+    wake_pc = same[0]
+    if wake_pc.get("wake") is not True:
         return False
     wake_after = wake_pc.get("wake_after")
     if wake_after is None:
         return True
     try:
-        net_dt = datetime.fromisoformat(str(wake_after))
+        # Python 3.10 cannot read a trailing Z, only +00:00.
+        net_dt = datetime.fromisoformat(str(wake_after).replace("Z", "+00:00"))
     except (ValueError, TypeError):
         return False  # unreadable net: fail closed, shelve as before
-    return datetime.now() < net_dt  # net still ahead: keep waiting
+    # A net written with a zone is an aware time; a naive now() beside it raises TypeError,
+    # which aborted the whole sweep. Compare like with like.
+    now = datetime.now(net_dt.tzinfo) if net_dt.tzinfo is not None else datetime.now()
+    return now < net_dt  # net still ahead: keep waiting
 
 
 def _hours_since(iso_ts: str | None) -> float | None:
@@ -224,7 +239,7 @@ def _update_goal_field(goal_id: str, source: str, field: str, value: str, dry_ru
     # skip a None-able root (guard-551). Local backend ignores all four.
     env = os.environ.copy()
     # Fill each alias on FALSY (unset OR empty-string), not merely-missing:
-    # from_env's `or` treats "" as unset (owncloud_backend.py:427), and guard-879's
+    # _resolve_root_map's `or` treats "" as unset (owncloud_backend.py), and guard-879's
     # idiom is ${MIND_WORLD:-$WORLD_DIR} — so an ambient MIND_WORLD="" must still be
     # filled (setdefault would leave it empty and the child would still abort). An
     # already-set TRUTHY value wins (guard-879/652); a None-able root is skipped

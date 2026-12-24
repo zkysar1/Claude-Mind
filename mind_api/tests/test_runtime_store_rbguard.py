@@ -672,6 +672,19 @@ def test_guard_increment_counter(running_daemon, monkeypatch):
     assert on_disk["utilization"]["times_helpful"] == 1
 
 
+@pytest.mark.parametrize("store, rec_id", [("reasoning-bank", "rb-002"), ("guardrails", "guard-001")])
+def test_the_first_correction_of_a_counter_is_counted(running_daemon, monkeypatch, store, rec_id):
+    """A record holds no `<counter>__corrected` until its first correction; that one answered 500."""
+    monkeypatch.delenv("UTILIZATION_COUNTERS_SPOOLED", raising=False)
+    _, port = running_daemon
+    for n in (1, 2):
+        status, body = _post(port, "/v1/store/increment",
+                             {"store": store, "id": rec_id,
+                              "field": "utilization.times_helpful__corrected"})
+        assert status == 200
+        assert json.loads(body)["record"]["utilization"]["times_helpful__corrected"] == n
+
+
 def test_guard_increment_invalid_prefix(running_daemon):
     _, port = running_daemon
     status, body = _post_err(port, "/v1/store/increment",

@@ -533,12 +533,12 @@ Slots"). Slots without a default template are on-demand and outside the contract
 The two route elements follow `/start`'s own branching. `session-state-get.sh`
 reads an absent agent-state as `UNINITIALIZED`, which runs the interview only
 when the marker is absent too. The marker is required even beside an `IDLE`
-agent-state. Without it the first boot's `init-agent.sh` treats the agent as new
-and re-seeds `curriculum.yaml`, `profile.yaml` and `developmental-stage.yaml` over
-the provisioned files, so the curriculum then reads as the init seed. At boot both
-route elements always read present, because `init-mind.sh` writes the marker
-before the check and runs the check only when `RUNNING`. They exist for a
-provisioner that runs the check before `/start`.
+agent-state. Without it the first boot runs `init-agent.sh`, which seeds every
+file that is missing or empty and keeps the provisioned ones (before 2026-12-23
+it wrote the seeds over them). At boot both route elements always read present,
+because `init-mind.sh` writes the marker before the check and runs the check
+only when `RUNNING`. They exist for a provisioner that runs the check before
+`/start`.
 
 **The check.** `core/scripts/birth-contract-check.py <agent>` reports each element
 as present or missing, with the reason. Placeholders count as missing. An element
@@ -855,7 +855,7 @@ Full schema and pruning rules: `core/config/conventions/working-memory.md`.
 
 | Script | Purpose |
 |--------|---------|
-| `wm-read.sh [slot] [--json]` | Read slot or full WM (updates accessed_at) |
+| `wm-read.sh [slot] [--json]` | Read slot or full WM (writes nothing) |
 | `echo '<json>' \| wm-set.sh <slot>` | Set slot value (updates updated_at) |
 | `echo '<json>' \| wm-append.sh <slot>` | Append to array slot (auto-adds _item_ts) |
 | `wm-clear.sh <slot>` | Null scalars, empty arrays |
@@ -864,7 +864,7 @@ Full schema and pruning rules: `core/config/conventions/working-memory.md`.
 | `wm-init.sh` | Initialize from template (Phase -1) |
 | `wm-reset.sh` | Reset to template (consolidation Step 5) |
 
-All backed by `core/scripts/wm.py` (Python 3, PyYAML).
+The daemon serves them: `mind_api/src/endpoints/wm.py` (reads) and `wm_write.py` (writes).
 
 ---
 

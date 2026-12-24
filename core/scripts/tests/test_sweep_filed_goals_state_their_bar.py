@@ -100,3 +100,23 @@ def test_an_investigate_goal_states_a_bar_on_both_branches(monkeypatch, entry):
     assert cnc._file_investigate(dict(entry)) == "g-100-99"
     assert len(rt.bodies) == 1 and _states_a_bar(rt.bodies[0])
     assert rt.bodies[0]["origin_signal"], "the key was added beside the existing fields, not instead of them"
+
+
+# : "or its record names why it cannot be" let an ownerless closure pass (). The bar asks
+# who lands the deliverable, and keeps a leg for a deliberate abandonment.
+OWNER_CLAUSES = (
+    "pending or in-progress goal whose own verification outcome is landing it",
+    "ask the sequencer order reads whose holder goal stays open",
+    "closes as blocked with a blocker reference",
+    "deliberately abandoned, the closing note says so",
+    "A recorded reason alone does not meet this",
+)
+
+
+@pytest.mark.parametrize("entry", [STRANDED, ABSENT], ids=["stranded-open-pr", "commit-absent"])
+def test_the_investigate_bar_needs_an_owner_not_a_recorded_reason(monkeypatch, entry):
+    rt = _CapturingRT()
+    monkeypatch.setattr(cnc, "_rt", rt)
+    assert cnc._file_investigate(dict(entry)) == "g-100-99"
+    bar = " ".join(rt.bodies[0]["verification"]["outcomes"])
+    assert [c for c in OWNER_CLAUSES if c not in bar] == []

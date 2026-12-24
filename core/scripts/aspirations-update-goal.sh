@@ -103,8 +103,6 @@ LEDGER_EVIDENCE=""
 LEDGER_VERDICT=""
 COMMIT_SHA=""
 EXPECT_SHA256=""
-declare -a PASSTHROUGH=()
-declare -a PASSTHROUGH_SOURCE=()
 declare -a POSITIONALS=()
 
 # Value-arg pattern: "${2-}" + safe shift handle the no-value case under
@@ -113,12 +111,10 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --source)
             SOURCE_VAL="${2-}"
-            PASSTHROUGH_SOURCE=(--source "${2-}")
             shift $(( $# >= 2 ? 2 : 1 ));;
         --force-defer)
             argv_strict_refuse_multiline_value "$(basename "$0")" "$1" "${2-}"
             FORCE_DEFER="${2-}"
-            PASSTHROUGH+=("$1" "${2-}")
             shift $(( $# >= 2 ? 2 : 1 ));;
         --override-agent-match)
             # : wrong-context flag on the defer path (it is the
@@ -131,31 +127,26 @@ while [[ $# -gt 0 ]]; do
             # cutover deleted it — and the bare -* arm no longer drops anything;
             # it refuses (below). The ENUMERATION is still load-bearing, because
             # without it this flag's VALUE would be the token that gets refused.
-            PASSTHROUGH+=("$1" "${2-}")
             shift $(( $# >= 2 ? 2 : 1 ));;
         --override-uncommitted)
             argv_strict_refuse_multiline_value "$(basename "$0")" "$1" "${2-}"
             OVERRIDE_UNCOMMITTED="${2-}"
-            PASSTHROUGH+=("$1" "${2-}")
             shift $(( $# >= 2 ? 2 : 1 ));;
         --cross-lane)
             # : bypass the cross-lane TAKEOVER guard
             # (status->in-progress / claimed_by on another agent's goal).
             argv_strict_refuse_multiline_value "$(basename "$0")" "$1" "${2-}"
             CROSS_LANE="${2-}"
-            PASSTHROUGH+=("$1" "${2-}")
             shift $(( $# >= 2 ? 2 : 1 ));;
         --override-missing-artifact)
             argv_strict_refuse_multiline_value "$(basename "$0")" "$1" "${2-}"
             OVERRIDE_MISSING_ARTIFACT="${2-}"
-            PASSTHROUGH+=("$1" "${2-}")
             shift $(( $# >= 2 ? 2 : 1 ));;
         --override-residual)
             # : bypass the Layer-B residual-work completion gate
             # (outcome_note names undone work, no live carrier cited).
             argv_strict_refuse_multiline_value "$(basename "$0")" "$1" "${2-}"
             OVERRIDE_RESIDUAL="${2-}"
-            PASSTHROUGH+=("$1" "${2-}")
             shift $(( $# >= 2 ? 2 : 1 ));;
         --override-title)
             # Write a title that breaks a REFUSING rule of the goal-title
@@ -164,7 +155,6 @@ while [[ $# -gt 0 ]]; do
             # in refuse_rules of core/config/goal-titles.yaml.
             argv_strict_refuse_multiline_value "$(basename "$0")" "$1" "${2-}"
             OVERRIDE_TITLE="${2-}"
-            PASSTHROUGH+=("$1" "${2-}")
             shift $(( $# >= 2 ? 2 : 1 ));;
         --override-shrink)
             # : bypass the field-shrink guard (a description /
@@ -172,7 +162,6 @@ while [[ $# -gt 0 ]]; do
             # when that length exceeds 2000 chars). Deliberate condense only.
             argv_strict_refuse_multiline_value "$(basename "$0")" "$1" "${2-}"
             OVERRIDE_SHRINK="${2-}"
-            PASSTHROUGH+=("$1" "${2-}")
             shift $(( $# >= 2 ? 2 : 1 ));;
         --override-net-backoff)
             # Lifts the daemon's net-backoff gate (Layer 0g, gates/net_backoff.py)
@@ -180,7 +169,6 @@ while [[ $# -gt 0 ]]; do
             # --override-net-backoff so the client and daemon gates agree.
             argv_strict_refuse_multiline_value "$(basename "$0")" "$1" "${2-}"
             OVERRIDE_NET_BACKOFF="${2-}"
-            PASSTHROUGH+=("$1" "${2-}")
             shift $(( $# >= 2 ? 2 : 1 ));;
         --outcome-note)
             # : companion outcome_note riding a status write — the
@@ -257,12 +245,10 @@ while [[ $# -gt 0 ]]; do
         --blocker-ref)
             argv_strict_refuse_multiline_value "$(basename "$0")" "$1" "${2-}"
             BLOCKER_REF="${2-}"
-            PASSTHROUGH+=("$1" "${2-}")
             shift $(( $# >= 2 ? 2 : 1 ));;
         --force-unstructured-defer)
             argv_strict_refuse_multiline_value "$(basename "$0")" "$1" "${2-}"
             FORCE_UNSTRUCTURED_DEFER="${2-}"
-            PASSTHROUGH+=("$1" "${2-}")
             shift $(( $# >= 2 ? 2 : 1 ));;
         --override-blocker-gate)
             # : bypass the credential-enumeration check on a
@@ -270,7 +256,6 @@ while [[ $# -gt 0 ]]; do
             # as blocker-create-gate.py's override (Door A).
             argv_strict_refuse_multiline_value "$(basename "$0")" "$1" "${2-}"
             OVERRIDE_BLOCKER_GATE="${2-}"
-            PASSTHROUGH+=("$1" "${2-}")
             shift $(( $# >= 2 ? 2 : 1 ));;
         --allow-new-field)
             # : bypass the goal-field allowlist. Justification-bearing
@@ -279,7 +264,6 @@ while [[ $# -gt 0 ]]; do
             # keystroke slip that silently mutates the shared goal schema.
             argv_strict_refuse_multiline_value "$(basename "$0")" "$1" "${2-}"
             ALLOW_NEW_FIELD="${2-}"
-            PASSTHROUGH+=("$1" "${2-}")
             shift $(( $# >= 2 ? 2 : 1 ));;
         --override-narrative-replace)
             # : justification-bearing bypass of the narrative-replace
@@ -300,9 +284,6 @@ while [[ $# -gt 0 ]]; do
             # `shift $(( $# >= 2 ? 2 : 1 ))` form every value-taking flag above
             # uses (guard-1224 governs those; copying it here would silently eat
             # the next token, which on this wrapper is a POSITIONAL).
-            # Not appended to PASSTHROUGH: this selects an INPUT SHAPE for this
-            # wrapper and is not a daemon-side override (and PASSTHROUGH has no
-            # reader here anyway — see the -*) arm below).
             VALUE_STDIN=1; shift;;
         -h|--help)
             # BEFORE the -*) arm: --help is a `-*` token, and refusing it with
@@ -315,7 +296,7 @@ while [[ $# -gt 0 ]]; do
             # PASSTHROUGH and shift, on the strength of a comment promising that
             # "argparse on the fallback path surfaces a canonical error message".
             # That fallback was deleted by the 2026-05-14 daemon-only cutover this
-            # file announces at line 2, and PASSTHROUGH has no reader in this script
+            # file announces at line 2, and PASSTHROUGH had no reader in this script
             # at all — so the flag vanished and the NEXT token landed in POSITIONALS[2],
             # the VALUE slot. Measured casualty: a --value-file path overwrote a live
             # 1606-char description with rc=0, and a second agent hit the identical
@@ -323,7 +304,7 @@ while [[ $# -gt 0 ]]; do
             argv_strict_refuse_unknown "$(basename "$0")" "$1" "$_ACCEPTED_FLAGS";;
         *)
             POSITIONALS+=("$1")
-            PASSTHROUGH+=("$1"); shift;;
+            shift;;
     esac
 done
 
@@ -699,6 +680,12 @@ declare -a HEADER_ARGS=()
 [ -n "$ALLOW_NEW_FIELD" ] && HEADER_ARGS+=(--header "X-Mind-Allow-New-Field: $ALLOW_NEW_FIELD")
 [ -n "$CROSS_LANE" ] && HEADER_ARGS+=(--header "X-Mind-Cross-Lane: $CROSS_LANE")
 [ -n "$EXPECT_SHA256" ] && HEADER_ARGS+=(--header "X-Mind-Expect-Field-Sha256: $EXPECT_SHA256")
+# : a completed close records its path; the daemon stamps closed_via on the write that closes.
+CLOSE_PATH=""
+if [[ "$FIELD" == "status" && "$VALUE" == "completed" ]]; then
+    CLOSE_PATH="$(bash "$CORE_ROOT/scripts/close-path.sh" 2>/dev/null || true)"
+fi
+[ -n "$CLOSE_PATH" ] && HEADER_ARGS+=(--header "X-Mind-Close-Path: $CLOSE_PATH")
 
 # : rt_call buffers the reply and prints it LAST (since ce44c5c2e5,
 # 2026-07-18;  kept the order), so the `[runtime]` lines it prints for a

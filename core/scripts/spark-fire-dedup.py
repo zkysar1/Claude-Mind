@@ -168,12 +168,10 @@ NONRECURRING_PRODUCER = "nonrecurring-state-update"
 # can decide it; only a signal with a DIFFERENT WRITER can.
 #
 # The execution diary is that signal: script-written (execution-diary.sh, not the
-# LLM), keyed by goal_id, already on disk. This is the phase value its rows carry
-# for a Phase-6 spark.
-DIARY_PHASE = "phase-6-spark"
+# LLM), keyed by goal_id, already on disk.
 
 # : the digest's `phase-6-spark` BRACKET is written around the
-# Skill(aspirations-spark) CALL by the LLM (aspirations-loop-digest.md line 435),
+# Skill(aspirations-spark) CALL by the LLM (aspirations-loop-digest.md, Phase 6),
 # and it is written even when the spark is then DEFERRED (zone tight), ABBREVIATED,
 # or cut by an autocompact BEFORE the skill body runs. So the bracket is a
 # phase-ENTRY marker, not proof the spark RAN — guard-3117's exact inference flaw:
@@ -183,7 +181,7 @@ DIARY_PHASE = "phase-6-spark"
 #
 # The row that a REAL spark writes is the worker-spark-replay provenance row the
 # spark skill emits during its replay-drain step (, on BOTH branches —
-# these are the ONLY two spellings the writer emits today, SKILL.md lines 126/189):
+# these are the ONLY two spellings its writer, spark-capture-batch.py, emits today):
 #   - empty branch : "worker-spark-replay: checked, 0 observations"
 #   - fire branch  : "worker-spark-replay: FIRED, <N> observation(s) from <gids>"
 # A spark deferred (zone tight), abbreviated, or cut by an autocompact BEFORE that

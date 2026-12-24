@@ -3,8 +3,8 @@
 Single source of truth for the cognitive-primitive prefix set described in
 CLAUDE.md "Cognitive Primitives" section.  Different consumers need different
 views of the same canonical data — putting them in one module prevents the
-cross-file invariant rb-657 documented (precheck-eval.py:534 vs.
-backfill-origin-signal.py:57 each carrying their own subset tuple).
+cross-file invariant rb-657 documented (precheck-eval.py vs.
+backfill-origin-signal.py each carrying their own subset tuple).
 
 Schema (per row):
     prefix          : "Apply:", "Unblock:", … — case-sensitive title token

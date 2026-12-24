@@ -39,7 +39,7 @@ THE AMBIGUITY, AND THE EXISTING SIGNAL THAT RESOLVES IT
 phase was SKIPPED, or the phase ran and its bump silently no-op'd (the bump is
 fail-open at every layer and cannot report its own failure through rc).
 
-The second cause already leaves a durable record. iteration-close.sh:2110 runs
+The second cause already leaves a durable record. iteration-close.sh runs
 the same `--verify-counted` predicate immediately after each bump and, on a
 confident absence, appends a `bump_noop_detected` row to
 `agents/<agent>/session/loop-state-bump-failures.jsonl` before re-firing once.
@@ -59,7 +59,7 @@ wiring it here is the sanctioned disposition, not retiring it.
 WHY NOT THE OBVIOUS SIGNAL -- and this was measured, not assumed
 ---------------------------------------------------------------
 The tempting detector is "a completed goal missing `outcome_class`", which
-iteration-close.sh:511 itself calls "the fingerprint" of verify's bookkeeping
+iteration-close.sh itself calls "the fingerprint" of verify's bookkeeping
 not landing, and which IS present on the incident goal (g-326-447 carries
 completed_date with outcome_class and completed_by_role both absent).
 

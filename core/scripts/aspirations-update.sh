@@ -31,21 +31,18 @@ _ACCEPTED_FLAGS="--source"
 
 # --- Parse args -----------------------------------------------------------
 SOURCE_VAL="world"
-declare -a PASSTHROUGH=()
-declare -a PASSTHROUGH_SOURCE=()
 declare -a POSITIONALS=()
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --source)
             SOURCE_VAL="${2-}"
-            PASSTHROUGH_SOURCE=(--source "${2-}")
             shift $(( $# >= 2 ? 2 : 1 ));;
         --)
             # END OF OPTIONS (): the rest is positional, so a value
             # with a leading hyphen can land. Before `-*)` because `--` matches it.
             shift
-            while [[ $# -gt 0 ]]; do POSITIONALS+=("$1"); PASSTHROUGH+=("$1"); shift; done;;
+            while [[ $# -gt 0 ]]; do POSITIONALS+=("$1"); shift; done;;
         -h|--help)
             # BEFORE the -*) arm: --help is a `-*` token, and refusing it with
             # exit 2 would be a regression the refusal introduced rather than a
@@ -59,7 +56,7 @@ while [[ $# -gt 0 ]]; do
             argv_strict_refuse_unknown "$(basename "$0")" "$1" "$_ACCEPTED_FLAGS";;
         *)
             POSITIONALS+=("$1")
-            PASSTHROUGH+=("$1"); shift;;
+            shift;;
     esac
 done
 

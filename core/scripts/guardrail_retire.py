@@ -36,13 +36,15 @@ INVARIANTS (design Section 5 / verify-before-assuming-applied-to-deletion):
     review prompt (assembled by the caller) defaults to keep under uncertainty -
     a wrongly-retired guardrail removes a SAFETY check.
   - guard-707 HARD keep. A guard cited by ID in a LIVE framework file
-    (CLAUDE.md / .claude/skills / .claude/rules / core/config, EXCLUDING
-    .history/) is load-bearing even at evidence=0 and is never retired.
+    (CLAUDE.md / .claude/skills / .claude/rules / core/config) or in this
+    world's own documents (conventions/ and knowledge/tree/, guard-7787),
+    EXCLUDING .history/, is load-bearing even at evidence=0 and is never retired.
     SCOPED BY ORIGIN (g-115-11565): an id cited in promoted framework text names the
     FRONTIER world's record, and guardrail stores are per world (guard-5545). So on a
     world whose `self_role` (world/config/compatibility.yaml) is not "frontier", only the
-    forged skills that world registered count as citations. An unreadable role or
-    registry keeps the full corpus (default-to-keep).
+    forged skills that world registered count as framework citations (the world's
+    own documents count on every world). An unreadable role or registry keeps the
+    full corpus (default-to-keep).
   - SINGLE-WRITER for last_relevant_at + status=retired (guard-155/rb-254): only
     this engine's plan (executed by guardrail-retire.sh via guardrails-update-
     field.sh) writes them.
@@ -89,6 +91,12 @@ _DEFAULTS = {
 # the exact inflation guard-707 names). Paths are repo-root-relative.
 _DOC_REF_TARGETS = ("CLAUDE.md", ".claude/skills", ".claude/rules", "core/config")
 _HISTORY_EXCLUDE = ".history"
+
+# The per-world documents a guardrail id is cited from (guard-7787), relative to the
+# world dir: this world's own text about its own records, so every role scope reads
+# them. Document suffixes only: a backup or a ledger is not a live citation.
+_WORLD_DOC_REF_TARGETS = ("conventions", "knowledge/tree")
+_WORLD_DOC_SUFFIXES = frozenset({".md", ".yaml", ".yml", ".json", ".txt"})
 
 
 # ---------------------------------------------------------------------------
@@ -474,6 +482,33 @@ def _read_doc_corpus(repo_root, scope=None):
     return corpus
 
 
+def _read_world_corpus(world_dir=None):
+    """[("world/<relpath>", text)] of this world's conventions and knowledge tree,
+    EXCLUDING .history/. `world_dir` defaults to the configured world; the list is
+    empty when it cannot be resolved, as _doc_corpus is for an unresolved checkout."""
+    if world_dir is None:
+        try:
+            from _paths import WORLD_DIR
+        except Exception:
+            return []
+        world_dir = WORLD_DIR
+    if world_dir is None:
+        return []
+    root = Path(world_dir)
+    corpus = []
+    for target in _WORLD_DOC_REF_TARGETS:
+        for f in (root / target).rglob("*"):
+            if (_HISTORY_EXCLUDE in f.parts or f.suffix.lower() not in _WORLD_DOC_SUFFIXES
+                    or not f.is_file()):
+                continue
+            try:
+                text = f.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            corpus.append(("world/" + f.relative_to(root).as_posix(), text))
+    return corpus
+
+
 def _id_pattern(guard_id):
     """The compiled matcher for a citation of `guard_id`, shared by doc_referenced and
     doc_citations (g-115-11565) so the two cannot disagree about what counts as one."""
@@ -493,20 +528,22 @@ def _id_pattern(guard_id):
 
 
 def doc_referenced(guard_id, repo_root=None, corpus=None, world_dir=None):
-    """True if `guard_id` is cited by ID in a LIVE framework file, EXCLUDING
-    .history/ (guard-707: copy-on-write snapshots inflate match counts ~78x).
+    """True if `guard_id` is cited by ID in a LIVE framework file or world document,
+    EXCLUDING .history/ (guard-707: copy-on-write snapshots inflate match counts ~78x).
 
     Returns (referenced: bool, files: list[str]). A doc-referenced guard is
     load-bearing even at evidence=0 (the doc reference IS active use) - HARD keep.
     Stdlib only (no grep subprocess, no daemon) so it is testable against a tmp
-    repo. Pass `corpus` (from _doc_corpus) to amortize the file reads across
+    repo. Pass `corpus` (from _guard_corpus) to amortize the file reads across
     many candidates; otherwise it builds the corpus for this single check, scoped by
     the role of `world_dir` (default: the live world; g-115-11565).
     """
     if corpus is None:
-        corpus, _scope = _doc_corpus(repo_root, world_dir)
+        corpus, _scope = _guard_corpus(repo_root, world_dir)
     pat = _id_pattern(guard_id)
-    hits = [rel for rel, text in corpus if pat.search(text)]
+    # The substring test is a necessary condition that keeps a scan cheap: the pattern
+    # search alone takes about a second per id over the framework and world documents.
+    hits = [rel for rel, text in corpus if str(guard_id) in text and pat.search(text)]
     return (bool(hits), hits)
 
 
@@ -525,10 +562,19 @@ def _doc_corpus(repo_root=None, world_dir=None):
     return _read_doc_corpus(repo_root, scope), scope
 
 
+def _guard_corpus(repo_root=None, world_dir=None):
+    """(corpus, scope) a guardrail retire is judged against: the role-scoped framework
+    files (_doc_corpus) plus this world's own documents (_read_world_corpus).
+    bulk-retire-dead-entries.py takes _doc_corpus alone and reads the world itself."""
+    corpus, scope = _doc_corpus(repo_root, world_dir)
+    return corpus + _read_world_corpus(world_dir), scope
+
+
 def _corpus_summary(corpus, scope):
     """What a result says about the corpus it read, so a narrowed run is never mistaken
     for a full one (guard-3252: a scanner prints its own corpus size; g-115-11565)."""
-    return {"scope": "full" if scope is None else "forged-skills", "files": len(corpus)}
+    return {"scope": "full" if scope is None else "forged-skills", "files": len(corpus),
+            "world_files": sum(1 for rel, _ in corpus if rel.startswith("world/"))}
 
 
 _CITATIONS_SHOWN = 3     # citing lines a refusal or an override NAMES; the rest are counted
@@ -662,11 +708,11 @@ def scan(today=None, scope_category=None, cfg=None, records=None, repo_root=None
     allowlist = set(cfg.get("allowlist") or [])
 
     # Build the guard-707 doc-reference corpus ONCE so the per-candidate check is
-    # O(files) not O(files * candidates). _doc_corpus resolves repo_root lazily; on
-    # failure the corpus is empty and doc_referenced returns (False, []) for every
-    # candidate - the same fail-open behavior as the per-candidate path it replaces.
+    # O(files) not O(files * candidates). _guard_corpus resolves both roots lazily; a
+    # root that cannot be resolved contributes nothing, so nothing in it counts as
+    # cited - the same fail-open behavior as the per-candidate path it replaces.
     # The corpus is scoped by this world's role (); the result names which.
-    doc_corpus, doc_scope = _doc_corpus(repo_root, world_dir)
+    doc_corpus, doc_scope = _guard_corpus(repo_root, world_dir)
 
     candidates = []
     for gid, rec in active.items():
@@ -770,7 +816,7 @@ def apply(guard_id, verdict, today=None, cfg=None, force=False, reason="",
                     "error": "already_retired"}
         # guard-707 HARD keep: doc-referenced guards are never retired - unless the
         # caller overrides with a justification, which is recorded ().
-        corpus, scope = _doc_corpus(repo_root, world_dir)
+        corpus, scope = _guard_corpus(repo_root, world_dir)
         corpus_info = _corpus_summary(corpus, scope)
         ref, ref_files = doc_referenced(guard_id, corpus=corpus)
         if ref:
@@ -779,7 +825,7 @@ def apply(guard_id, verdict, today=None, cfg=None, force=False, reason="",
             if override is None:
                 return {"ok": False, "id": guard_id, "verdict": verdict,
                         "error": "doc_referenced_hard_keep",
-                        "detail": "cited in live framework file(s): %s (guard-707). If the "
+                        "detail": "cited in live framework or world file(s): %s (guard-707). If the "
                                   "citing line names a different record than this one, "
                                   "re-run with --override-doc-ref \"<justification>\""
                                   % ", ".join(ref_files[:5]),

@@ -207,7 +207,7 @@ fi
 # keep their own semantics (3b REFUSES, 3e only WARNS). --no-optional-locks
 # stops the probe contending for index.lock at all; verified by running it on
 # git 2.43.0 rather than assumed (the flag was absent from core/scripts before
-# this fix). Sanctioned sibling idiom: iteration-commit.sh:492.
+# this fix). Sanctioned sibling idiom: iteration-commit.sh.
 git_status_or_dirty() {
     _gs_out="$(git --no-optional-locks -C "$1" status --porcelain 2>&1)" || {
         printf 'git status failed (rc=%s) — treating as DIRTY: %s\n' \
@@ -281,7 +281,7 @@ if [ -n "$(git_status_or_dirty "$PROJECT_ROOT")" ]; then
 fi
 
 # Step 3.5: Source publishability gate (preflight)
-# Six publishability invariants run as a single aggregated check. Any FAIL
+# The publishability checks run as a single aggregated gate. Any FAIL
 # refuses the plant — the bad source state must be fixed first, not
 # carried into the destination. The --skip-preflight flag is an emergency
 # override that requires a written justification (audited to stderr).
@@ -307,7 +307,7 @@ else
         echo "  Emergency override: re-run with --skip-preflight \"<justification>\" (audited to stderr)." >&2
         exit 7
     fi
-    echo "  PASS: 6/6 publishability checks green"
+    echo "  PASS: all publishability checks green"
 fi
 
 # Step 4: Build copy plan
@@ -426,8 +426,8 @@ set -e
 if [ $SWAP_RC -ne 0 ]; then
     # Distinguish a PARTIAL swap (per-file failures) from an engine crash by
     # parsing stdout: the engine prints a structured result with failures[]
-    # THEN exits 1 (swap dispatch, _seed_engine.py L1721-1722), whereas a
-    # pre-print crash (the pre-move "No staging dir" SystemExit at do_swap L502,
+    # THEN exits 1 (swap dispatch, _seed_engine.py main()), whereas a
+    # pre-print crash (the pre-move "No staging dir" SystemExit in do_swap,
     # or any traceback) leaves stdout empty/unparseable. : the old
     # blanket `exit 8` labeled EVERY non-zero rc a post-move crash — so the
     # per-file-failure exit-6 branch (formerly below) was unreachable and a
@@ -621,7 +621,7 @@ if [ $DO_COMMIT -eq 1 ] && [ -e "$DEST/.git" ]; then
     # (Step 11) single-purpose publication target, NOT the live shared
     # multi-agent tree. No concurrent autonomous agent stages WIP in $DEST, so
     # guard-741's whole-index-sweep hazard (which motivated the pathspec scoping
-    # in iteration-commit.sh:1105 / release.sh Step 9) does not apply here; the
+    # in iteration-commit.sh / release.sh Step 9) does not apply here; the
     # transplant intends to capture ALL planted + post-action files in one commit.
     git -C "$DEST" add -A
     # : carry the executable bit at the GIT level, now that the add has

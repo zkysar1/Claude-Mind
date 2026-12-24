@@ -179,7 +179,7 @@ whole tree for the other file(s) the same pair of commits touched — the ones
 that merged WITHOUT complaint are where the damage hides.
 
 WHY IT EXISTS: agent-watchdog.py --tick had exactly ONE caller in the tree,
-iteration-close.sh:2554, and this loop deliberately skips iteration-close. So
+in iteration-close.sh, and this loop deliberately skips iteration-close. So
 NO watchdog probe had EVER run on a worker box — not DaemonHealthProbe, not
 MirrorWedgeProbe, none. Same structural fact as g-306-233 (workers never
 pulled) and g-306-235; fourth instance of reducer protections not reaching the

@@ -300,8 +300,13 @@ def record_evicted_relay(wm_path, slot: str, victim, world_dir=None) -> Path | N
     callers (wm.py, wm_write.py) would otherwise each keep a copy of them. Writes
     LOCALLY only; the store push is `push()`, after the caller's lock.
     """
-    if (slot != "spark_capture" or not isinstance(victim, dict)
-            or victim.get("load_bearing") or victim.get("sq_trigger") != "sq-013"):
+    if not isinstance(victim, dict) or victim.get("load_bearing"):
+        return None
+    # : a note the stop relay wrote (goal id worker-stop) is carried from
+    # any capture lane, not only an sq-013 relay: it is protected from eviction until the
+    # ceiling, and past it the bound wins, so it must travel, not sit in the archive.
+    if victim.get("goal_id") != "worker-stop" and (
+            slot != "spark_capture" or victim.get("sq_trigger") != "sq-013"):
         return None
     return record_local(wm_path, slot, dict(victim, load_bearing=True), world_dir)
 

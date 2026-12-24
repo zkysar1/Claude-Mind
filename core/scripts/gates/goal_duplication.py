@@ -95,6 +95,7 @@ from _dt import parse_naive_iso  # type: ignore  (shared tzinfo-stripping naive-
 # : board channels are read through the path-list seam, never by
 # hardcoding `<channel>.jsonl`. See `_board_channel_records` below.
 from _board_paths import channel_paths  # type: ignore
+from _goal_fields import with_text_fields  # type: ignore
 import goal_id_patterns  # type: ignore  (: the goal-id grammar's one source; _override_scope reads it, guard-7875)
 from _pending_question_goal import ORIGIN_PREFIX as _QUESTION_ORIGIN  # type: ignore  (: an owner question is a goal)
 from _spawn_failures import note_child_exit  # type: ignore
@@ -2403,7 +2404,7 @@ def _iter_pending_goals_from_jsonl(jsonl_path: Path, proposed_id: str,
                     continue
                 # A copy: the record is shared with the memo, and a caller that
                 # set a key on it would change what the next filing reads.
-                yield (asp_id, dict(g))
+                yield (asp_id, with_text_fields(dict(g), "goal-duplication-gate"))
     except Exception:
         return
 
@@ -3665,6 +3666,7 @@ def evaluate(goal: dict, *, override_duplication: Optional[str] = None,
         project_root = _DEFAULT_PROJECT_ROOT
 
     self_agent = agent_name or ""
+    goal = with_text_fields(goal, "goal-duplication-gate")  # every check below reads this one
     file_paths, keywords, source_name = _extract_signals(goal)
 
     expected_paths = _expected_coverage_paths(goal, self_agent, world_dir)

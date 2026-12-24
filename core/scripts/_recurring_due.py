@@ -18,11 +18,11 @@ def get_interval_hours(goal):
     """Get the recurring interval in hours for a goal.
 
     Reads interval_hours first, falls back to remind_days * 24, defaults to 24.
-    A cleared interval_hours (None) reads as absent (g-115-11591).
+    A cleared one (None) reads as absent (g-115-11591).
     """
     if goal.get("interval_hours") is not None:
         return goal["interval_hours"]
-    if "remind_days" in goal:
+    if goal.get("remind_days") is not None:
         return goal["remind_days"] * 24
     return 24
 

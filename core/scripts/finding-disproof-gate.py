@@ -9,7 +9,7 @@ THE GAP THIS CLOSES (g-115-2184, 2026-07-14):
   emergency ("the storage layer has no baseline writer; the manifest is
   permanently empty on every box"). The claim was false. The disproof was one
   ten-second command away, INSIDE the very log lines being cited as
-  corroboration: owncloud_sync.py:608 only prints "both changed since baseline"
+  corroboration: owncloud_sync.py only prints "both changed since baseline"
   when `baseline_md5 is not None` — i.e. the cited evidence PROVED baselines
   exist. It shipped anyway.
 

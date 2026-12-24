@@ -12,10 +12,13 @@ own content alone, and reports one row: current, changed, pending, skipped or re
   gate-d      the Gate D corpus out of core/config into <world>/config, checked by sha256, then the
               GATE_D_CORPUS_PATH that named it dropped: the wrapper's default finds it in the world
   settings    .claude/settings.json. The tool events take the dispatcher layout (a hook the release
-              registry runs leaves the file, a deployment's own stay beside the dispatcher slot), and
+              registry runs leaves the file, except on tools the registry does not run it on; a
+              deployment's own stay beside the dispatcher slot), and
               each hook core/config/settings-hooks-required.json lists for the other events is added
               when missing and has a lower timeout raised, never lowered. The result must pass the
               structural validator and lose no hook, or the file is left as it was.
+  beliefs     a row only when <world>/knowledge/beliefs.yaml still holds some: no release reads that
+              file any more, so the install says so instead of dropping them without a word
 
 Install flows call migrate(apply=True) (framework_pull.record_installed). By hand:
     py -3 core/scripts/deployment_migrate.py [--apply] [--root DIR] [--world DIR] [--json]
@@ -23,6 +26,7 @@ Without --apply nothing is written; the exit code says whether anything would be
 A refused step leaves its files as they were and exits 1. Design: core/config/conventions/hook-dispatcher.md.
 """
 import argparse
+import faulthandler
 import hashlib
 import json
 import os
@@ -59,15 +63,56 @@ def _event_commands(settings, registry):
     return {(event, command) for event, _, command, _ in hr.flat_hooks(effective, events=tuple(effective.get("hooks") or {}))}
 
 
+def _spellings(matchers):
+    """Every tool name the name-list matchers among `matchers` hold, with the sequential harness's lower-case spellings."""
+    names = {n.strip() for m in matchers if hr._NAME_LIST.fullmatch(m or "") for n in hr._NAME_SEPARATOR.split(m)} - {""}
+    return names | {a for n in names for a in hr.SEQUENTIAL_TOOL_ALIASES.get(n, ()) if a.islower()}
+
+
+def _uncovered(matcher, registry, event, command):
+    """The matcher for the tools `matcher` runs `command` on and the registry does not, or None when there are none.
+
+    A command the registry runs by a pattern has none: a pattern leaves tools out on purpose (presence-tick), so
+    the wider matcher an older per-slot file carries is the previous release's, not the deployment's choice.
+    """
+    runs = [b.get("matcher") for b in registry["hooks"].get(event) or [] if any(h.get("command") == command for h in b.get("hooks") or [])]
+    if not all(hr._NAME_LIST.fullmatch(m or "") for m in runs):
+        return None
+    covered = _spellings(runs)
+    if not any(hr.matcher_matches(matcher, (name,)) for name in covered):
+        return matcher
+    if hr._NAME_LIST.fullmatch(matcher or ""):
+        return "|".join(n for n in (p.strip() for p in hr._NAME_SEPARATOR.split(matcher)) if n and n not in covered) or None
+    rest = "^(?!(?:%s)$)" % "|".join(sorted(covered))
+    return rest if matcher in (None, "", "*") else "%s.*(?:%s)" % (rest, matcher)
+
+
+def _tool_runs(settings, registry):
+    """{(event, tool, sequential harness?, command)} over every tool a name list in either file names, plus one no list names.
+
+    Leaves out the commands the registry runs by a pattern, whose tools are the release's to choose (`_uncovered`)."""
+    effective = hr.effective_settings(settings, registry)
+    aliases = {a for names in hr.SEQUENTIAL_TOOL_ALIASES.values() for a in names if a.islower()}
+    tools = _spellings(m for doc in (effective, registry) for _, m, _, _ in hr.flat_hooks(doc)) - aliases
+    tools |= {"mcp__any__tool", *hr.SEQUENTIAL_TOOL_ALIASES}
+    by_pattern = {(ev, c) for ev, m, c, _ in hr.flat_hooks(registry) if not hr._NAME_LIST.fullmatch(m or "")}
+    return {(ev, t, seq, c["command"]) for ev in hr.TOOL_EVENTS for t in tools for seq in (False, True)
+            for c in hr.select_children(effective, ev, t, seq) if (ev, c["command"]) not in by_pattern}
+
+
 def migrate_settings(settings, registry, required):
     """(new settings, notes): `settings` brought to what this release's registry and required list ask.
 
     Returns the settings unchanged, with no notes, when they already conform. Raises ValueError when the
-    result would run fewer hooks than the input: the migration only ever moves a hook into the registry.
+    result would run fewer hooks than the input, or one on fewer tools: the migration only ever moves a hook
+    into the registry, and a tool the registry does not run it on keeps a slot of the deployment's own.
     """
     new = json.loads(json.dumps(settings))
     hooks = new.setdefault("hooks", {})
     protected = hr.protected_hooks()
+    # That load runs a hook body here, which arms the hooks' self-destruct timer (hook_helpers.py) in the install
+    # flow that called migrate(). Its own test suite runs far past the timer's 15 minutes: cancel it (guard-2138).
+    faulthandler.cancel_dump_traceback_later()
     notes = []
     for event in hr.TOOL_EVENTS:
         owned = {h.get("command") for b in registry["hooks"].get(event) or [] for h in b.get("hooks") or []}
@@ -75,7 +120,7 @@ def migrate_settings(settings, registry, required):
         floor = slot["hooks"][0]["timeout"]
         present, kept, moved, own = None, [], 0, 0
         for block in hooks.get(event) or []:
-            keep = []
+            keep, narrowed = [], []
             for hook in block.get("hooks") or []:
                 command = hook.get("command") or ""
                 if hr.DISPATCHER_SCRIPT in command:
@@ -83,13 +128,19 @@ def migrate_settings(settings, registry, required):
                 elif any(ev == event and m == block.get("matcher") and sub in command for ev, m, sub in protected):
                     pass  # an anchor hook stays a slot of its own
                 elif command in owned:
-                    moved += 1
-                    continue  # the registry runs it now
+                    rest = _uncovered(block.get("matcher"), registry, event, command)
+                    own += rest is not None
+                    if rest is None or rest != block.get("matcher"):
+                        moved += 1  # the registry runs it now
+                        if rest is not None:
+                            narrowed.append(dict(block, matcher=rest, hooks=[hook]))
+                        continue
                 else:
                     own += 1
                 keep.append(hook)
             if keep:
                 kept.append(dict(block, hooks=keep))
+            kept.extend(narrowed)
         if present is None:
             kept.insert(0, slot)
             notes.append("%s: dispatcher slot added (timeout %d)" % (event, floor))
@@ -120,6 +171,10 @@ def migrate_settings(settings, registry, required):
     lost = sorted(_event_commands(settings, registry) - _event_commands(new, registry))
     if lost:
         raise ValueError("the migration would stop running %d hook(s): %s" % (len(lost), lost[:3]))
+    fewer = sorted(_tool_runs(settings, registry) - _tool_runs(new, registry))
+    if fewer:
+        raise ValueError("the migration would stop running a hook on %d tool(s): %s"
+                         % (len({row[:2] for row in fewer}), fewer[:3]))
     return new, notes
 
 
@@ -249,7 +304,7 @@ def _gate_d(root, world, settings, apply):
 def migrate(root, world=None, apply=False):
     """Run every step. Rows, in step order; `files` of a changed row are the repo files it changed or removed."""
     root = Path(root)
-    rows = [_attributes(root, world, apply)]
+    rows = [_attributes(root, world, apply), *_beliefs(world)]
     path = root / SETTINGS
     try:
         raw = path.read_bytes().decode("utf-8") if path.is_file() else None
@@ -262,7 +317,11 @@ def migrate(root, world=None, apply=False):
     if settings is None:
         rows.append(_row("settings", "skipped", "%s is not in this checkout" % SETTINGS.as_posix()))
         return rows
-    settings_row = _settings(root, path, raw, settings, drop_env, apply)
+    try:
+        settings_row = _settings(root, path, raw, settings, drop_env, apply)
+    except Exception as exc:  # noqa: BLE001 -- the Gate D copy has run: its row must still come back
+        settings_row = _row("settings", "refused", "the settings step failed (%s: %s); %s is left as it was" % (
+            type(exc).__name__, exc, SETTINGS.as_posix()))
     rows.append(settings_row)
     if drop_env and settings_row["status"] not in ("changed", "pending"):
         # The variable stays, so the file it names stays too: Gate D reads that path before the world's.
@@ -282,6 +341,18 @@ def _attributes(root, world, apply):
     status = git_attributes_block.install(root, world, dry_run=not apply)
     kind = "current" if status.startswith("unchanged") else "skipped" if status.startswith("skipped") else ("changed" if apply else "pending")
     return _row("attributes", kind, status)
+
+
+def _beliefs(world):
+    try:
+        import yaml
+        doc = yaml.safe_load((Path(world) / "knowledge" / "beliefs.yaml").read_text(encoding="utf-8"))
+        held = [b for b in doc["beliefs"] if b.get("status") in ("active", "weakened")]
+    except Exception:  # noqa: BLE001 -- no world, no such file, or not one a release ever read
+        return []
+    return held and [_row("beliefs", "skipped", "%d belief(s) in %s are no longer part of what an agent looks up. The file stays as it "
+                          "is: add the ones worth keeping to the reasoning bank (reasoning-bank-add.sh)"
+                          % (len(held), Path(world) / "knowledge" / "beliefs.yaml"))]
 
 
 def _settings(root, path, raw, settings, drop_env, apply):

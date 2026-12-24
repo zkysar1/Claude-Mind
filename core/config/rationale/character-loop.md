@@ -27,12 +27,13 @@ The fall-through to `Skill(boot)` when a write fails is deliberate and visible: 
 command's output stands above the boot marker, and /boot runs both writes again and fails in
 its usual, documented way. A Mind that silently stayed un-ready would be worse.
 
-The selector is read twice, before and after `init-mind.sh`, because a first boot rewrites
-profile.yaml from the framework's template (`init-agent.sh`, when `.initialized` is absent). A
-line written before that would read `game-character` once and `fleet` afterwards, so /start would
-enter this loop while the stop hook and the compaction restore, which read the file later, named
-the fleet's. The second read makes all three readers agree: if it reads `fleet`, /start takes the
-boot path too. The vessel writes the line after `init-agent.sh`, so on a vessel birth both reads
+The selector is read twice, before and after `init-mind.sh`, because that step can write
+profile.yaml. Until 2026-12-23 a first boot wrote the framework's template over it
+(`init-agent.sh`, when `.initialized` is absent): a line written before that read
+`game-character` once and `fleet` afterwards, so /start would enter this loop while the stop hook
+and the compaction restore, which read the file later, named the fleet's. The second read makes
+all three readers agree: if it reads `fleet`, /start takes the boot path too. `init-agent.sh` now
+seeds only a missing or empty profile, and the vessel writes the line after it, so both reads
 agree; the second one is for any other writer.
 
 ## Why the profile keeps no list of urgent kinds
@@ -108,8 +109,8 @@ the call"), so nothing here should register. A new signal file for the purpose w
 three places (guard-374: `VALID_SIGNALS`, the session manifest, the consuming script), where a flag
 in the call's environment touches the script and its one caller.
 
-What still wakes the wait: a stop signal, which the poll checks first, and the four blocker-class
-signals, `perception-received` among them. A perception is how the world reaches a character
+What still wakes the wait: a stop signal, which the poll checks first, the four blocker-class
+signals, `perception-received` among them, and the two inbox files below. A perception is how the world reaches a character
 (`.claude/rules/perception-reaction.md`), so the wait is the world's to break and nobody else's.
 The cost is carried openly: a partner who needs to reach a character through the board will not
 wake it. It can send a perception, or file a goal, which the loop reads at the end of the wait in
@@ -162,7 +163,13 @@ One limit stays, and it is a premise about the harness that this repo cannot che
 before the call began is taken to have been delivered with the previous tool result, which holds
 when the harness hands a perception to the model with the next tool result. A perception that
 lands while the Mind is thinking between two calls is therefore treated as delivered; if the
-harness holds it instead, this loop does not hear it until another arrives. Both clocks count whole
+harness holds it instead, this loop does not hear it until another arrives. Urgent events are
+outside that limit since g-374-17786, and a member's line since g-391-325: each is a file at the
+workspace root that the harness deletes when it hands it over, so the file still being there shows it
+is undelivered, whatever its signal's age, and the sleep script ends the wait on it without
+consuming it (`.observation-urgent`, `.say`). The reading in `.observation` gets no such poll: the
+harness may leave it staged for up to 30 s after a delivery, so a wait that ended on its presence
+would end again at once, turn after turn. Both clocks count whole
 seconds, so a file stamped in the call's first second counts as live: that edge costs at worst one
 `woke` with nothing new, and a lost wake costs more.
 
@@ -317,6 +324,18 @@ refuses `expired` on a goal that carries `protect_class` from any write with no 
 such a goal cannot lapse (the record answers exit 5) until that field is cleared; the classes it marks
 (production health, promotion gates, money paths and the like) are not a game character's goals. A
 lapse asks for no kept line (`reflect`): nothing was measured, so there is nothing to compare.
+
+**Why a record can leave the goal as it is.** The recorder was written for a loop that closes a goal only through it. The one loop
+also closes goals with the fleet's scripts, which ask for no entry, and works on the framework's upkeep goals. In judged run 4 of
+g-391-337 it sent two aspires for upkeep goals and both records were refused, and in run 3 a goal was closed 28 seconds after its
+aspire went out, while the body was still at the act. What the Mind types in these cases is true, and a refusal loses it: the act
+has no record, and its wait no goal. So what became of the aspire is written on the aspire (`body_aspire` with `outcome`), and the
+goal is left to whoever closes it: a second close would count a cycle twice, and the goal's note belongs to its closer. The entry
+is checked as strictly as for any `done`, and a `sent` for an upkeep goal is written from the body's own mark: taken on the Mind's
+word alone, it would let a record pass for an act that never went out, and compared with that word, it would refuse a true one that
+the Mind says in other words. A Mind on the small loop is offered no goal of the upkeep, the Mind's own ones filed there
+included, and its picker does not read their sends: a record taken there would leave a wait that nothing holds, so it is refused,
+with the goals the record takes.
 
 **What the engine would make exact.** Two changes in the engine (not made here) would retire the
 stand-ins above. If the aspire carried the queue goal's id and the goal entry returned it, the match
@@ -614,7 +633,9 @@ leg of g-374-2370.
 A goal id is unique within a queue, not across the world and agent queues: a goal's `source`
 names its queue (rb-12833). Taking the first match would close the world goal when the agent
 goal was the one run. character-next.sh prints each goal's source, the record takes it as
-`--source`, and without it an id found in both queues is refused, not guessed.
+`--source`, and without it an id found in both queues is refused, not guessed. One of the framework's upkeep
+goals does not make an id shared: the loop closes those itself, so without `--source` the record is the
+character's own goal's, and only an id that no goal of its own has is looked for among the upkeep.
 
 ## Why a goal is offered only while the daemon answers
 
@@ -1203,6 +1224,30 @@ A goal's floor is shown and never forced, because forcing a read would have code
 looks at. The owner sets the ceiling, the task asks for a floor, and the Mind decides inside both
 (g-391-80, g-391-91).
 
+## Why the loop's own looks ask for one entry a call
+
+The ceiling is on the Mind's recalls, and the tool cannot tell who asks. In run 5 of g-391-337 the
+one loop's own checks (the park and the waits, once and more a pass) used most of the 150 reads an
+hour. At minute 36.7 the Mind asked its log what its last act had become and was refused, on a loop
+that had asked it for that very line (g-391-386). The tool leaves one form out of the count, the one
+entry after a known place (`--since`, `--log-id`, `--max 1`): it was made for the proof of a `done`,
+which is the loop's own question too. So every look of the loop's asks in that form and remembers how
+far it has read, and a look at a log with nothing new costs one call of well under a tenth of a second.
+
+Each kind has its own place in the log. The first look of a run comes before its first aspire, which
+has two minutes, and `health` entries are few (a change of band, a death, a return), while one body
+can hold a hundred own goal entries: those are read when a wait or a citation first needs them. A page
+of 200 as the fallback would be quicker there and would count again, on the box whose log is longest.
+
+What the memory may say is bounded by what the log still holds. The log drops its oldest entries, a
+citation of a dropped one is refused, and a refused record is an error the loop led the Mind into, so
+the oldest own goal entry is asked for again before any is named. The body's state is not checked that
+way: a death does not stop being true because its entry was dropped, and a return is a newer entry.
+
+Turned down: raising the ceiling, which is the owner's number for the Mind; asking without the Mind's
+name, or past the tool, which would hide the loop's reads from the tool's own record; and a mark for the
+loop's reads in the tool, which is the cleaner way and needs a new version of the vessel's scripts.
+
 ## Why the skill gate exempts it and the compaction restore branches
 
 Both were found by asking what every fleet hook on a character Mind's path would tell it.
@@ -1214,6 +1259,10 @@ on a small window that is every couple of minutes. The fleet's banner opens with
 re-arm and ends "Re-enter /aspirations loop", so it would pull the Mind off its own loop at
 each compaction. The character banner re-arms nothing because the stop hook arms the wake-up
 on every turn end, and it names no goal because a goal left unrecorded simply comes due again.
+What does not come back by itself is what the Mind kept: a run's first context is printed once, and in
+the fourth judged run (2026-12-23) the small loop had its kept lines at the start and none after its
+compaction. So the banner carries them, through the loop's own reader and `recall_push`, and a run
+that measures a Mind without lessons still sees none.
 The profile is read in the bash wrapper and handed to Python as `LOOP_PROFILE`, the same
 hand-off stop-hook.sh uses, so loop-profile-get.sh stays the one reader.
 

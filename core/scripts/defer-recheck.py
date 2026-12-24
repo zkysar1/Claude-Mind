@@ -10,6 +10,8 @@ the defer condition. Currently handles:
       completed inside a since-archived aspiration is absent from every live
       read, and resolving live-only reported it identically to an id that
       never existed — freezing g-005-17 for 37 days. See _read_archived_goals.
+      It also spans the eviction census (g-306-851): a completed goal evicted
+      from its aspiration survives only as an id there.
   (b) "Gated on g-X + g-Y" multi-goal clause — extract ALL g-ids inside the
       gating clause and require all completed before clearing. Excludes
       parenthetical g-ids outside the clause (rb-667 anti-overcapture).
@@ -25,6 +27,9 @@ the defer condition. Currently handles:
       (so only such runners select it), then clears the defer. Every other
       runner leaves it in place and says why; a keystroke/player-input marker
       keeps it user-only everywhere. (g-115-8703)
+
+A `human_blocked:` or `member_paused:` defer is reported and never cleared,
+whatever goals its text names: only a person can say that it is over.
 
 Eligibility (added g-001-193, 2026-04-27; narrowed g-115-14202): goals whose
 `deferred_until` is in the FUTURE are SKIPPED regardless of defer_reason
@@ -86,6 +91,7 @@ if str(SCRIPT_DIR) not in sys.path:
 from _dt import parse_naive_iso  # noqa: E402  (shared tzinfo-stripping naive-ISO parse, )
 from _deferred_until import has_future_deferred_until  # noqa: E402  ( SSOT shared with goal-selector.py and precondition-defer-recheck.py)
 import _rt  # canonical Python -> daemon client (post-cutover; see _rt.py)
+from _goal_census import census_evicted_ids  # noqa: E402  (ids of evicted goals, )
 
 # Canonical path + fileop primitives. _paths.WORLD_DIR is the single source
 # of truth for WORLD_PATH resolution (env var > local-paths.conf > default);
@@ -179,6 +185,11 @@ DEP_GATED_CLAUSE = re.compile(
     re.IGNORECASE,
 )
 _GID_RE = re.compile(r"g-\d+-\d+(?:-[a-z])?", re.IGNORECASE)  # suffix load-bearing — see DEP_STRUCTURED note
+
+# The two prefixes that never auto-clear (gates/defer_classifier.py). The goals such a text names say when
+# the person can act, not that they did. The digest that asks the person also finds a goal by human_blocked:.
+# test_defer_recheck_person_gated.py keeps this equal to goal-selector.py's _NEVER_EXPIRING_DEFER_PREFIXES.
+PERSON_GATED_PREFIXES = ("human_blocked:", "member_paused:")
 
 # Three additional precondition_unmet pattern handlers (, iter-110).
 # Catch chronic narrative defers that the dep regexes above can't match:
@@ -343,6 +354,18 @@ def _try_precon_elapsed(reason: str, by_id: dict) -> dict | None:
                 "reason": f"precon_elapsed: dep {dep_id} status={dep.get('status')}"}
     completed_ts = dep.get("completed_at") or dep.get("completed_date")
     if not completed_ts:
+        # An evicted dep has no timestamp, only a minimum age ().
+        min_age = dep.get("_evicted_min_age_hours")
+        if min_age is not None:
+            if target_hours <= min_age:
+                return {"action": "clear",
+                        "reason": f"precon_elapsed: dep {dep_id} completed and evicted, "
+                                  f"so at least {min_age:.0f}h old >= target={target_hours}h",
+                        "dep_ids": [dep_id]}
+            return {"action": "skipped",
+                    "reason": f"precon_elapsed: dep {dep_id} completed and evicted (no "
+                              f"completion time, at least {min_age:.0f}h old); cannot "
+                              f"show target={target_hours}h"}
         return {"action": "skipped",
                 "reason": f"precon_elapsed: dep {dep_id} completed but no completed_at/completed_date"}
     elapsed = _age_hours(completed_ts)
@@ -761,8 +784,11 @@ def _run(argv, input_text=None):
 # back is a sys.executable hop into a migrated core/scripts CLI.
 
 
-def _read_goals(source):
+def _read_goals(source, asps_out=None):
     """Return list of goals from world or agent queue.
+
+    `asps_out`, when given, collects each aspiration so main() can read its
+    eviction census.
 
     Uses the daemon via _rt (aspirations.py read CLI was deleted in the
     2026-05-14 cutover; _rt is the canonical Python -> daemon client).
@@ -771,12 +797,12 @@ def _read_goals(source):
     prior silent-collapse `except json.JSONDecodeError: return []` that
     would hide corruption behind a "no goals to recheck" no-op.
 
-    RtError is FATAL (sys.exit(1)) per guard-383: the caller at line 702
+    RtError is FATAL (sys.exit(1)) per guard-383: the caller
     merges this function's world+agent reads into a single aggregate
     (`_read_goals("world") + _read_goals("agent")`), and a silent [] from
     one source would poison the merged set with a complete-looking lie —
     cleared defers based on a half-view. Mirrors the canonical pattern in
-    parent-supersession-sweep.py:158-164 / blocker-recheck.py / the rest
+    parent-supersession-sweep.py / blocker-recheck.py / the rest
     of the g-115-797 catalogue. The defer-recheck.sh wrapper swallows
     non-zero exit so a transient daemon outage just leaves the defers
     untouched for the next sweep — no regression on daemon-up.
@@ -795,6 +821,8 @@ def _read_goals(source):
         return []
     goals = []
     for asp in (data.get("aspirations") if isinstance(data, dict) else data) or []:
+        if asps_out is not None:
+            asps_out.append(asp)
         for g in asp.get("goals", []) or []:
             g["_source"] = source
             g["_aspiration_id"] = asp.get("id")
@@ -802,8 +830,10 @@ def _read_goals(source):
     return goals
 
 
-def _read_archived_goals(source):
+def _read_archived_goals(source, asps_out=None):
     """Return goals nested inside ARCHIVED aspirations for one source.
+
+    `asps_out` collects the aspirations, as in `_read_goals`.
 
     The live read (`_read_goals`) sees only aspirations-*.jsonl. When an
     aspiration COMPLETES it moves to aspirations-archive.jsonl and every one
@@ -855,12 +885,32 @@ def _read_archived_goals(source):
     asps = data.get("aspirations") if isinstance(data, dict) else data
     goals = []
     for asp in asps or []:
+        if asps_out is not None:
+            asps_out.append(asp)
         for g in asp.get("goals", []) or []:
             g["_source"] = source
             g["_aspiration_id"] = asp.get("id")
             g["_archived"] = True
             goals.append(g)
     return goals
+
+
+def _eviction_floor_hours():
+    """Hours a completed goal is at least old once evicted ().
+
+    aspirations-evict-completed.py refuses to evict anything younger than
+    aspirations_eviction.age_days. 0.0 (infer nothing) when the config cannot
+    be read, and that is said on stderr.
+    """
+    try:
+        import yaml
+        cfg = CORE_ROOT / "config" / "aspirations.yaml"
+        data = yaml.safe_load(cfg.read_text(encoding="utf-8"))
+        return float(data["aspirations_eviction"]["age_days"]) * 24
+    except Exception as e:  # noqa: BLE001 - any unreadable config infers nothing
+        print(f"[defer-recheck] eviction age unreadable, inferring none: {e}",
+              file=sys.stderr)
+        return 0.0
 
 
 def _age_hours(ts):
@@ -946,7 +996,8 @@ def main():
     runner_caps = load_runner_capabilities()
 
     # Build goal index for dependency lookup (both sources).
-    all_goals = _read_goals("world") + _read_goals("agent")
+    asps_seen = []  # every aspiration read, for its eviction census
+    all_goals = _read_goals("world", asps_seen) + _read_goals("agent", asps_seen)
     by_id = {g.get("id"): g for g in all_goals}
 
     # ARCHIVE INDEX (). Dependency resolution must span BOTH stores:
@@ -970,7 +1021,7 @@ def main():
     dep_origin = {gid: "live" for gid in by_id}
     archive_read_failed = []
     for _src in ("world", "agent"):
-        _arch = _read_archived_goals(_src)
+        _arch = _read_archived_goals(_src, asps_seen)
         if _arch is None:
             archive_read_failed.append(_src)
             continue
@@ -979,6 +1030,19 @@ def main():
             if _gid and _gid not in by_id:
                 by_id[_gid] = _g
                 dep_origin[_gid] = "archive"
+
+    # EVICTION CENSUS (). A completed goal leaves its aspiration's
+    # goals[] after aspirations_eviction.age_days and survives only as an id in
+    # archived_census, so neither read above returns it. Folded in LAST, so a
+    # live or archived record always wins. The census has no timestamps.
+    min_age_hours = _eviction_floor_hours()
+    for _asp in asps_seen:
+        for _status, _ids in census_evicted_ids(_asp).items():
+            for _gid in _ids:
+                if _gid not in by_id:
+                    by_id[_gid] = {"id": _gid, "status": _status,
+                                   "_evicted_min_age_hours": min_age_hours}
+                    dep_origin[_gid] = "evicted"
 
     scanned = 0
     eligible = 0
@@ -1024,6 +1088,12 @@ def main():
 
         reason = g.get("defer_reason") or ""
         dep_ids = _extract_dep_ids(reason)
+        if reason.lower().startswith(PERSON_GATED_PREFIXES):
+            details.append({"goal_id": g["id"], "age_hours": round(age_h, 1),
+                            "dep_ids": dep_ids, "action": "skipped",
+                            "pattern": "person_gated",
+                            "reason": "a person lifts this defer, not a finished goal"})
+            continue
         if not dep_ids:
             # Try the three  precondition_unmet pattern handlers
             # before falling back to "no recognized dependency pattern".
@@ -1092,8 +1162,8 @@ def main():
 
         if missing:
             # DISTINCT from "found, completed" — see the dep_origin comment in
-            # main(). Reaching here now means the id was searched in the live
-            # queue AND the archive and exists in NEITHER, which is an anomaly
+            # main(). Reaching here means the id was searched in the live queues,
+            # the archive and the eviction census and is in none, which is an anomaly
             # (a typo'd or hallucinated dep id, or a hard-deleted goal), not the
             # routine "its aspiration got archived" case that used to land here
             # and freeze the goal silently. The message says which stores were
@@ -1104,10 +1174,10 @@ def main():
             details.append({"goal_id": g["id"], "age_hours": round(age_h, 1),
                             "dep_ids": dep_ids, "action": "skipped",
                             "anomaly": True,
-                            "searched": ["live", "archive"],
+                            "searched": ["live", "archive", "census"],
                             "archive_degraded": bool(archive_read_failed),
-                            "reason": f"dep(s) not found in live queues OR archive: {missing}"
-                                      f"{_degraded}"})
+                            "reason": f"dep(s) not found in live queues, archive or eviction "
+                                      f"census: {missing}{_degraded}"})
             continue
 
         incomplete = [d for d in dep_statuses if d["status"] != "completed"]
@@ -1184,6 +1254,7 @@ def main():
         # real signal too — it means the archive is genuinely empty, not that
         # the lookup silently reverted to live-only ().
         "archive_indexed": sum(1 for v in dep_origin.values() if v == "archive"),
+        "census_indexed": sum(1 for v in dep_origin.values() if v == "evicted"),
         "archive_read_failed": archive_read_failed,
         "metrics_log": str(metrics_path) if metrics_path else None,
         # The vantage this run swept from: a session-requirement defer left in

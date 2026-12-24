@@ -173,6 +173,13 @@ attempt. All three bypass the capability-gate's narrative-defer check via
 `is_narrative_defer()` so machine-written internal markers never
 keyword-collide with forged skills.
 
+Two later prefixes, `human_blocked:` and `member_paused:`, wait for a person.
+This sweep reports such a defer and leaves it, whatever goals its text names:
+"the owner switches it on once g-X lands" is not over when g-X lands. Clearing
+it would offer the goal to agents that can't do it, and take away the prefix by
+which the digest that asks the person finds it. Phase 0.5b.9 clears the one kind
+a probe can judge: a `human_blocked:` defer that waits for a key.
+
 ## Why the pending-questions sentinel sweep existed (Phase 0.5b.5, RETIRED)
 
 RETIRED by g-115-13149 u7b-1a (the lane) and u7b-1c (the script, wrapper and tests):
@@ -347,7 +354,7 @@ trivially-met evidence, closes routine, and feeds cargo-cult.
 
 Distinct from 0.5b.3 (which clears explicit `defer_reason: precondition_unmet:*`).
 This sweep targets recurring goals that are NOT deferred — they silently drop out
-of COLLECT at the selector's predicate filter (goal-selector.py L680–692),
+of COLLECT at the selector's predicate filter (`collect_candidates` in goal-selector.py),
 leaving `lastAchievedAt` frozen.
 
 ## Why health-regression detection is DORMANT and its mode gate (Phase 0.5h)

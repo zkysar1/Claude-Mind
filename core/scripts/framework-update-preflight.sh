@@ -2,7 +2,7 @@
 # framework-update-preflight.sh — thin wrapper over framework-update-preflight.py.
 #
 # The read-only half of /update-framework in one call: refuse / transplant /
-# error / noop / blocked / adopt, with the tags, dirty framework paths and the
+# interrupted / error / noop / blocked / adopt, with the tags, dirty framework paths and the
 # C5 overlap behind the verdict. See the .py docstring.
 #
 #   bash core/scripts/framework-update-preflight.sh             # fetches tags first

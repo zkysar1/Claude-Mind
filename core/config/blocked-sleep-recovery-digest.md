@@ -16,10 +16,9 @@ Two distinct load points in the SKILL.md stub, with different preconditions:
   holds that timestamp; `idle_tick_stdout` is empty.
 
 **DO NOT re-invoke `idle-tick.sh` or `wm-read.sh blocked_sleep_until` inside
-this digest.** `idle-tick.sh` recomputes `REMAINING` on every call (a second
-invocation would produce a different directive — see `idle-tick.sh` L56-82);
-`wm-read.sh` mutates `accessed_at`, distorting WM aging. Each branch uses
-only the input named for it above.
+this digest.** `idle-tick.sh` recomputes `REMAINING` on every call, so a second
+invocation would produce a different directive, and the stub already holds what
+`wm-read.sh` returned. Each branch uses only the input named for it above.
 
 ---
 

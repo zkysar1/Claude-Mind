@@ -136,6 +136,7 @@ def test_worker_mode_integrates_main_into_feature_branch(feature_branch_checkout
     env["STORAGE_BACKEND"] = "local"
     env["MIND_AGENT"] = "testagent"
     env["MIND_SID"] = "testsid-g378-17867"
+    env["BODY_ROLE"] = "worker"
     r = subprocess.run(
         [BASH, str(PUSH_SH), "--repo", str(work), "--no-push",
          "--fetch-interval-min", "0"],
@@ -208,9 +209,10 @@ def test_worker_mode_warns_when_feature_branch_is_ahead(feature_branch_checkout)
     _commit_file(work, "local-work.txt", "local work\n", "local work commit")
     # Do NOT push — this is local-only work
 
-    # Run iteration-push.sh --no-push
+    # Run iteration-push.sh --no-push as a worker body
     env = os.environ.copy()
     env["STORAGE_BACKEND"] = "local"
+    env["BODY_ROLE"] = "worker"
     r = subprocess.run(
         [BASH, str(PUSH_SH), "--repo", str(work), "--no-push",
          "--fetch-interval-min", "0"],
@@ -225,3 +227,28 @@ def test_worker_mode_warns_when_feature_branch_is_ahead(feature_branch_checkout)
     assert "local work exists" in combined or "commit(s) ahead of origin/main" in combined, (
         f"log does not warn about local work. stdout: {r.stdout}\nstderr: {r.stderr}"
     )
+
+def test_a_non_worker_on_a_feature_branch_merges_its_own_branch_not_main(feature_branch_checkout):
+    """An assistant box (or the --ff-only sync tick) also runs --no-push. It is no
+    worker: it must keep merging origin/<feature>, where other boxes push to the same
+    branch, and must not fill the feature branch with main's history (research repo
+    mind-code-findings.md, entry 2026-12-14 early morning ET, finding 1)."""
+    work = feature_branch_checkout["work"]
+    # Another box pushed to origin/fix/test-feature; this clone does not have it yet.
+    _commit_file(work, "other-box.txt", "other box\n", "other box's commit")
+    _must(work, "push", "-q", "origin", "fix/test-feature")
+    _must(work, "reset", "-q", "--hard", "HEAD~1")
+
+    env = os.environ.copy()
+    env["STORAGE_BACKEND"] = "local"
+    env.pop("BODY_ROLE", None)
+    r = subprocess.run(
+        [BASH, str(PUSH_SH), "--repo", str(work), "--no-push",
+         "--fetch-interval-min", "0"],
+        capture_output=True, text=True, timeout=120, env=env,
+    )
+    assert r.returncode == 0, f"iteration-push.sh failed: {r.stderr}"
+    assert (work / "other-box.txt").exists(), (
+        f"origin/fix/test-feature's commit was not merged. stdout: {r.stdout}\nstderr: {r.stderr}")
+    assert not (work / "main-advance.txt").exists(), (
+        f"main was merged into a non-worker's feature branch. stdout: {r.stdout}\nstderr: {r.stderr}")

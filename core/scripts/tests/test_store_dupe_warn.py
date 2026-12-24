@@ -542,6 +542,73 @@ def test_genuine_argument_error_still_records_fail_open(seeded):
 
 
 # --------------------------------------------------------------------------- #
+# The two causes behind the fail_open rows of : a store typed with
+# underscores, and a stderr reader that went away.
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("typed,filename,record", [
+    ("reasoning_bank", "reasoning-bank.jsonl",
+     {"title": "A captured test log classified as binary makes grep emit nothing"}),
+    ("pattern_signatures", "pattern-signatures.jsonl",
+     {"name": "silent binary grep",
+      "description": "A search over a binary-classified log returns nothing at all"}),
+])
+def test_underscore_store_spelling_runs_the_gate(seeded, typed, filename, record):
+    """: the underscore spelling was rejected by the choices check, so
+    nothing was compared and the firing row read fail_open."""
+    world, meta = seeded
+    _write_store(world, filename, [dict(record, id="rec-1", status="active")])
+    r = _run_logged(dict(record, id="rec-2"), typed, world, meta)
+    assert r.returncode == 0, r.stderr
+    assert "rec-1" in r.stderr, r.stderr        # the twin was found and named
+    rows = _firings(meta)
+    assert [row["decision"] for row in rows] == ["pass"], rows
+
+
+def test_argument_error_says_which_argument(seeded):
+    """: the row read ``bad arguments (exit 2)`` and named no cause."""
+    world, meta = seeded
+    r = _run_logged({"rule": "x"}, "no_such_store", world, meta)
+    assert r.returncode == 0, r.stderr
+    rows = _firings(meta)
+    assert len(rows) == 1, rows
+    assert rows[0]["decision"] == "fail_open"
+    assert "invalid choice" in rows[0]["gate_error"]
+    assert "no_such_store" in rows[0]["gate_error"]    # quoted as typed
+
+
+def test_closed_stderr_keeps_the_computed_verdict(seeded):
+    """: a reader that closed stderr turned a computed warning into a
+    fail_open row carrying BrokenPipeError. The verdict stands, the exit code
+    stays 0, and only the delivery is recorded."""
+    world, meta = seeded
+    import os
+    env = dict(os.environ)
+    env.update(_TELEMETRY_ENV)
+    env["MIND_META"] = str(meta)
+    meta.mkdir(parents=True, exist_ok=True)
+    twin = {"id": "guard-9999",
+            "rule": "Always pass grep -a when grepping a captured test log, because a "
+                    "binary-classified log makes grep silently emit nothing."}
+    read_fd, write_fd = os.pipe()
+    os.close(read_fd)          # nobody is reading: the write to stderr fails
+    try:
+        r = subprocess.run(
+            [sys.executable, str(HELPER), "--store", "guardrails",
+             "--world-dir", str(world)],
+            input=json.dumps(twin), stdout=subprocess.PIPE, stderr=write_fd,
+            text=True, timeout=60, env=env)
+    finally:
+        os.close(write_fd)
+    assert r.returncode == 0
+    rows = _firings(meta)
+    assert len(rows) == 1, rows
+    assert rows[0]["decision"] == "pass", rows
+    assert rows[0]["extra"]["warning_delivery"] in ("BrokenPipeError", "OSError")
+
+
+# --------------------------------------------------------------------------- #
 # Empty stdin is NOT a gate invocation ().
 #
 # Every caller is `printf '%s' "$BODY" | store_dupe_warn.py --store <s>` where

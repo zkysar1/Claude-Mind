@@ -59,8 +59,6 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _BLOCK_DECISIONS = {"block", "blocked", "refuse", "refused", "fail", "deny",
                     "denied", "reject", "rejected"}
 
-_AGENTS_FALLBACK = ("alpha", "bravo", "charlie", "delta", "echo", "zeta")
-
 
 def _resolve_dirs(world_dir: str | None, meta_dir: str | None):
     """Return (world_path, meta_path). Explicit flags win; else _paths.py

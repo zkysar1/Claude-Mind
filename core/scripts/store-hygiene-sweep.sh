@@ -17,11 +17,12 @@
 # Verdict block (stdout, last lines):
 #   SWEEP_VERDICT: <PASS|FAIL|DRY-RUN>
 #   SWEEP_SCRATCH: <dir>
-#   SWEEP_ACTIONS: rotated=<N> capped=<N> compacted=<N> disabled=<N> within-bound=<N>
-#   SWEEP_VERIFY:  <PASS|FAIL> (missing=<N> refused=<N>)
+#   SWEEP_ACTIONS: rotated=<N> capped=<N> compacted=<N> disabled=<N> within-bound=<N> error=<N>
+#   SWEEP_VERIFY:  <PASS|FAIL> (missing=<failing stores> refused=<N>)
 #   SWEEP_CANON:   <PASS|FAIL> (head-agrees=<N> byte-identical=<N> differs=<N>)
 #   SWEEP_CADENCE: <text>
 #   SWEEP_ZERO_GOAL: <text>
+# A run that stops early prints SWEEP_VERDICT: FAIL, SWEEP_SCRATCH and SWEEP_ERROR.
 #
 # Exit code: 0 on PASS or DRY-RUN, 1 on FAIL.
 set -euo pipefail
@@ -29,6 +30,9 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=/dev/null
 source "$SCRIPT_DIR/_paths.sh"
+# Git Bash: the paths below go into Python code, and a Windows Python doesn't know /c/...
+# shellcheck source=/dev/null
+source "$SCRIPT_DIR/_platform.sh"
 # shellcheck source=/dev/null
 source "$SCRIPT_DIR/_python_launcher.sh"
 PYLAUNCH="$(rt_python_launcher)" || PYLAUNCH=python3
@@ -69,6 +73,16 @@ LOG="$SCRATCH/sweep.log"
 
 log() { echo "$*" >> "$LOG"; }
 
+# set -e ends the run at the first step that fails. Say so: the reason is only in the log.
+VERDICT=""
+fail_early() {
+  VERDICT="FAIL"
+  echo "SWEEP_VERDICT: FAIL"
+  echo "SWEEP_SCRATCH: $SCRATCH"
+  echo "SWEEP_ERROR: $1"
+}
+trap '[ -n "$VERDICT" ] || fail_early "stopped before the verdict; last log line: $(tail -n 1 "$LOG")"' EXIT
+
 # ── Step 0: cadence reading ─────────────────────────────────────────────────
 # Reads 's own record from the world aspirations store and computes
 # the gap since lastAchievedAt against its interval_hours declaration. No
@@ -108,7 +122,7 @@ log "cadence_end $(date +%Y-%m-%dT%H:%M:%S)"
 # ── Step 1: late dry run ─────────────────────────────────────────────────────
 log "late_dry_start $(date +%Y-%m-%dT%H:%M:%S)"
 S=$(date +%s)
-$PYLAUNCH "$SCRIPT_DIR/jsonl_hygiene.py" sweep > "$SCRATCH/dry.json" 2> "$SCRATCH/dry.err"
+$PYLAUNCH "$CORE_ROOT/scripts/jsonl_hygiene.py" sweep > "$SCRATCH/dry.json" 2> "$SCRATCH/dry.err"
 DRY_RC=$?
 log "late_dry_rc=$DRY_RC secs=$(( $(date +%s) - S )) stdout_bytes=$(wc -c < "$SCRATCH/dry.json") stderr_bytes=$(wc -c < "$SCRATCH/dry.err")"
 
@@ -116,13 +130,13 @@ log "late_dry_rc=$DRY_RC secs=$(( $(date +%s) - S )) stdout_bytes=$(wc -c < "$SC
 $PYLAUNCH -c "
 import json, sys
 sys.stdout.reconfigure(newline='\n')
-ROOTS = (('world', '$WORLD_DIR/'), ('meta', '$META_DIR/'))
+ROOTS = (('world', '$WORLD_DIR/'), ('meta', '$META_DIR/'), ('agents', '$(agents_root)/'))
 def rel_of(p):
     n = p.replace('\\\\', '/')
     for tier, root in ROOTS:
         if n.lower().startswith(root.lower()):
             return tier + '/' + n[len(root):]
-    raise SystemExit('path outside world/meta: ' + p)
+    raise SystemExit('path outside world/meta/agents: ' + p)
 doc = json.load(open('$SCRATCH/dry.json', encoding='utf-8'))
 for r in doc['reports']:
     a = r.get('action', '')
@@ -138,15 +152,21 @@ for r in doc['reports']:
 COPYLIST_ROWS=$(wc -l < "$SCRATCH/copylist.tsv")
 log "copylist_rows=$COPYLIST_ROWS"
 
-# Refuse to apply when the dry run lists acting stores but the copy list is empty
+# Refuse to apply when the copy list misses a store the dry run would act on
 # (the  progress_note bug: set -u without -e let a missing copylist.py
 # log copylist_rows=0 and still run sweep --apply with no pre-apply copies).
-ACTING_COUNT=$(grep -c "^act" "$SCRATCH/copylist.tsv" 2>/dev/null || echo 0)
-if [ "$DO_APPLY" -eq 1 ] && [ "$ACTING_COUNT" -gt 0 ] && [ "$COPYLIST_ROWS" -eq 0 ]; then
-  log "REFUSED: acting stores=$ACTING_COUNT but copylist_rows=0 — no pre-apply copies"
-  echo "SWEEP_VERDICT: FAIL"
-  echo "SWEEP_SCRATCH: $SCRATCH"
-  echo "SWEEP_ERROR: acting stores exist but copy list is empty (apply refused)"
+# Count the acting stores in the dry run, not in the copy list: an empty list would
+# count none, and this could never refuse.
+ACTING_COUNT=$($PYLAUNCH -c "
+import json, sys
+sys.stdout.reconfigure(newline='\n')
+doc = json.load(open('$SCRATCH/dry.json', encoding='utf-8'))
+print(sum(str(r.get('action', '')).startswith('would-') for r in doc['reports']))
+")
+COPY_COUNT=$(grep -c "^act" "$SCRATCH/copylist.tsv" || true)
+if [ "$DO_APPLY" -eq 1 ] && [ "$COPY_COUNT" -lt "$ACTING_COUNT" ]; then
+  log "REFUSED: acting stores=$ACTING_COUNT but the copy list names $COPY_COUNT — no pre-apply copies"
+  fail_early "acting stores=$ACTING_COUNT but the copy list names $COPY_COUNT (apply refused)"
   exit 1
 fi
 
@@ -171,7 +191,7 @@ APPLY_END_TS="$APPLY_START_TS"
 if [ "$DO_APPLY" -eq 1 ]; then
   log "apply_start $APPLY_START_TS"
   S=$(date +%s)
-  $PYLAUNCH "$SCRIPT_DIR/jsonl_hygiene.py" sweep --apply > "$SCRATCH/apply.json" 2> "$SCRATCH/apply.err"
+  $PYLAUNCH "$CORE_ROOT/scripts/jsonl_hygiene.py" sweep --apply > "$SCRATCH/apply.json" 2> "$SCRATCH/apply.err"
   APPLY_RC=$?
   log "apply_rc=$APPLY_RC secs=$(( $(date +%s) - S )) stdout_bytes=$(wc -c < "$SCRATCH/apply.json") stderr_bytes=$(wc -c < "$SCRATCH/apply.err")"
   APPLY_END_TS="$(date +%Y-%m-%dT%H:%M:%S)"
@@ -193,13 +213,13 @@ echo "apply_end $APPLY_END_TS" >> "$SCRATCH/apply.log"
 log "verify_start $(date +%Y-%m-%dT%H:%M:%S)"
 # The rc is taken outside the substitution: "|| echo" inside it made VERIFY_RC read 0 after a crash ().
 VERIFY_RC=0
-VERIFY_OUT="$($PYLAUNCH "$SCRIPT_DIR/store_hygiene_verify.py" "$SCRATCH" 2>&1)" || VERIFY_RC=$?
+VERIFY_OUT="$($PYLAUNCH "$CORE_ROOT/scripts/store_hygiene_verify.py" "$SCRATCH" 2>&1)" || VERIFY_RC=$?
 log "verify_rc=$VERIFY_RC"
 echo "$VERIFY_OUT" > "$SCRATCH/verify.out.txt"
 
-# Parse verify results (guard against pipefail: grep returns 1 on no match)
-VERIFY_MISSING=$(echo "$VERIFY_OUT" | { grep -oP '^VERIFY_FAILURES=\K\d+' || true; } | awk '{s+=$1}END{print s+0}')
-VERIFY_REFUSED=$(echo "$VERIFY_OUT" | { grep -c 'refused' || true; })
+# Parse verify results (by sed: no match is no failure under pipefail)
+VERIFY_MISSING=$(echo "$VERIFY_OUT" | sed -n 's/^VERIFY_FAILURES=\([0-9]\{1,\}\).*/\1/p' | awk '{s+=$1}END{print s+0}')
+VERIFY_REFUSED=$(echo "$VERIFY_OUT" | sed -n 's/^VERIFY_REFUSED=\([0-9]\{1,\}\).*/\1/p' | awk '{s+=$1}END{print s+0}')
 
 # ── Step 4: canonical read ─────────────────────────────────────────────────
 log "canon_start $(date +%Y-%m-%dT%H:%M:%S)"
@@ -263,7 +283,7 @@ CANON_DIFFERS=${CANON_DIFFERS:-0}
 log "zero_goal_start $(date +%Y-%m-%dT%H:%M:%S)"
 ACTIVE_JSON="$SCRATCH/active-aspirations.json"
 bash "$SCRIPT_DIR/aspirations-read.sh" --active > "$ACTIVE_JSON" 2>/dev/null || echo "{}" > "$ACTIVE_JSON"
-ZERO_GOAL_OUT="$($PYLAUNCH "$SCRIPT_DIR/store_hygiene_asp_read.py" "$ACTIVE_JSON" 2>&1 || echo "ZERO_GOAL_ERROR")"
+ZERO_GOAL_OUT="$($PYLAUNCH "$CORE_ROOT/scripts/store_hygiene_asp_read.py" "$ACTIVE_JSON" 2>&1 || echo "ZERO_GOAL_ERROR")"
 log "zero_goal_end $(date +%Y-%m-%dT%H:%M:%S)"
 echo "$ZERO_GOAL_OUT" > "$SCRATCH/zero-goal.out.txt"
 
@@ -285,10 +305,10 @@ for r in doc['reports']:
     a = r.get('action', 'unknown')
     acts[a] = acts.get(a, 0) + 1
 parts = []
-for k in ('rotated', 'capped', 'compacted', 'disabled', 'within-bound'):
+for k in ('rotated', 'capped', 'compacted', 'disabled', 'within-bound', 'error'):
     parts.append(f'{k}={acts.get(k, 0)}')
 print(' '.join(parts))
-" 2>/dev/null || echo "rotated=? capped=? compacted=? disabled=? within-bound=?")
+" 2>/dev/null || echo "rotated=? capped=? compacted=? disabled=? within-bound=? error=?")
 
 echo "SWEEP_VERDICT: $VERDICT"
 echo "SWEEP_SCRATCH: $SCRATCH"

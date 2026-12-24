@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """unknown-flag-caller-scan — who would a wrapper's unknown-flag refusal BREAK?
 
-g-115-5438. 22 wrappers still append every unrecognised flag to a write-only
-PASSTHROUGH array nothing reads, so a caller's typo or stale flag silently
-vanishes and the query answers a BROADER question than it was asked. Adopting
-`argv_strict_refuse_unknown` fixes that — but the refusal turns a silent
+g-115-5438. When this was written, 22 wrappers appended every unrecognised flag
+to a write-only PASSTHROUGH array nothing read, so a caller's typo or stale flag
+silently vanished and the query answered a BROADER question than it was asked.
+Adopting `argv_strict_refuse_unknown` fixes that — but the refusal turns a silent
 over-broad ANSWER into a hard rc=2, so any live caller passing a now-refused
 flag STARTS FAILING the moment it lands.
 
@@ -28,6 +28,9 @@ could not read is worse than no scanner (guard-1760):
     UNRESOLVED, never as clean. An UNRESOLVED call site needs a human read.
   * invocations assembled at runtime (eval, printf-into-a-string, python
     subprocess lists built from parts).
+  * whether a dash-prefixed token is a flag or a flag's VALUE: the `-1` of
+    `--limit -1` is reported as an unknown flag. Read such a row by hand (the
+    wrappers' own rule is in _argv_strict.sh, THE VALUE-POSITION RESIDUAL).
   * callers outside the scanned roots. `world/` is an external gitignored path;
     pass it explicitly with --root if you want it covered, and say in your
     report whether you did.
@@ -43,6 +46,9 @@ Usage:
     python3 core/scripts/unknown-flag-caller-scan.py --wrapper board-read.sh
     python3 core/scripts/unknown-flag-caller-scan.py --json
     python3 core/scripts/unknown-flag-caller-scan.py --root /abs/path/to/world
+
+No wrapper fills a write-only array any more, so a run without --wrapper finds
+only scripts whose comments quote one. Name the wrapper you are about to convert.
 """
 from __future__ import annotations
 
@@ -63,13 +69,6 @@ DEFAULT_ROOTS = (
     PROJECT_ROOT / "mind_api" / "src",
 )
 SCAN_SUFFIXES = (".sh", ".py", ".md", ".yaml", ".yml")
-
-# A flag reaching one of these is consumed as a VALUE and never sees the case
-# statement, so a dash-prefixed token there is swallowed regardless of any
-# refusal. Not this tool's job to fix (that is the goal's VALUE-POSITION
-# RESIDUAL, decided once in the shared helper) but it must not be miscounted as
-# an unknown flag either.
-_VALUE_TAKING = re.compile(r'\$\{?2[-:}]')
 
 _CONT = re.compile(r"\\\s*\n\s*")
 _ARM = re.compile(r"^\s*(-[^)]*?)\)", re.M)

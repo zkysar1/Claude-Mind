@@ -29,23 +29,20 @@ ASP_ID=""
 # (_argv_strict.sh header: two strings that must agree is the failure class
 # the refusal exists to remove).
 _ACCEPTED_FLAGS="--source <world|agent> | --force"
-declare -a PASSTHROUGH=()
-declare -a PASSTHROUGH_SOURCE=()
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --source)
             SOURCE_VAL="${2-}"
-            PASSTHROUGH_SOURCE=(--source "${2-}")
             shift $(( $# >= 2 ? 2 : 1 ));;
         --force)
             FORCE=1
-            PASSTHROUGH+=("$1"); shift;;
+            shift;;
         -h|--help)
             argv_strict_help "aspirations-retire.sh" "<asp-id> [--source world|agent] [--force]" "$_ACCEPTED_FLAGS";;
         -*)
             # REFUSE (). Was `PASSTHROUGH+=("$1"); shift`, and
-            # PASSTHROUGH has NO READER here — a vestige of the Python CLI
+            # PASSTHROUGH had NO READER here — a vestige of the Python CLI
             # fallback deleted 2026-05-14. The unrecognised flag vanished and
             # its VALUE slid into the `*)` arm below to become ASP_ID, so the
             # command retired a DIFFERENT aspiration than the caller named,
@@ -53,7 +50,7 @@ while [[ $# -gt 0 ]]; do
             argv_strict_refuse_unknown "aspirations-retire.sh" "$1" "$_ACCEPTED_FLAGS";;
         *)
             [ -z "$ASP_ID" ] && ASP_ID="$1"
-            PASSTHROUGH+=("$1"); shift;;
+            shift;;
     esac
 done
 

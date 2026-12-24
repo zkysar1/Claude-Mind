@@ -6,9 +6,9 @@
 # NOT option B daemon-level source='cross-agent:<owner>' resolution).
 #
 # THE MECHANISM (already proven, part-i landed 28886f9d): a write issued with
-# MIND_AGENT=<owner> becomes the X-Mind-Agent:<owner> header (_rt.py:81 /
-# _runtime.sh:745); the daemon resolves source=agent via that header
-# (mind_api/src/server.py:180 -> resolver.resolve(<owner>) ->
+# MIND_AGENT=<owner> becomes the X-Mind-Agent:<owner> header (_rt.py,
+# _runtime.sh); the daemon resolves source=agent via that header
+# (mind_api/src/server.py -> resolver.resolve(<owner>) ->
 # ctx.paths.agent = agents/<owner>/) so the write lands in <owner>'s
 # aspirations.jsonl (mind_api/src/endpoints/aspirations.py _resolve_paths).
 #

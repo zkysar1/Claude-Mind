@@ -280,7 +280,7 @@ def _consult_already_done(agent: str, goal_id: str) -> bool:
         # nagging an agent that had just obeyed it, which is precisely the
         # banner-fatigue this suppression exists to prevent (guard-1090).
         #
-        # Credit on goal_id match (the same signal iteration-close.sh:1398 uses), and
+        # Credit on goal_id match (the same signal iteration-close.sh uses), and
         # exclude ONLY the explicit-False stub. A real consult that happened to match
         # nothing still counts -- the agent DID consult; the store was just empty.
         return d.get("retrieval_performed") is not False
@@ -423,7 +423,7 @@ def main(argv=None) -> int:
     out.write("Recommended invocation:\n")
     # --goal is LOAD-BEARING (). Without it, retrieve.sh does the retrieval
     # but never records it against THIS goal, so:
-    #   * iteration-close.sh:1398 (which credits on goal_id match) writes a
+    #   * iteration-close.sh (which credits on goal_id match) writes a
     #     `performed=false` stub -- the consult you actually did is logged as a MISS;
     #   * this gate's own suppression never fires, so it nags you again next time;
     #   * any measurement of the consult miss-rate counts every consult as a failure.

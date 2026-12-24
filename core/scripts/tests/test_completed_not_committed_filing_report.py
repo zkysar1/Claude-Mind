@@ -29,8 +29,12 @@ from __future__ import annotations
 import datetime
 import importlib.util
 import json
+import os
 import sys
+import time
 from pathlib import Path
+
+import pytest
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 CORE_SCRIPTS = SCRIPT_DIR.parent
@@ -42,6 +46,14 @@ _spec = importlib.util.spec_from_file_location(
     "cnc_filing_report", CORE_SCRIPTS / "completed-not-committed-sweep.py")
 cnc = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(cnc)
+
+
+@pytest.fixture(autouse=True)
+def _no_history_purge_state(monkeypatch):
+    """main() scans nothing while a history purge is pending on the checkout it runs from, as a
+    long-lived clone can be (g-378-19797). test_purge_twin.py covers that behaviour."""
+    monkeypatch.setattr(cnc, "_purge_twin", None)
+
 
 HEAD = "6b0d7b6e04d239c843e0f4576f2909cd2f1efa3e"
 GOAL_SHA = "7896aa5470fd203e07798ac373b45448063ee75d"
@@ -438,3 +450,34 @@ def test_human_header_counts_every_disposition_when_applied(monkeypatch, capsys)
     assert "applied=True" in header
     for token in ("created=0", "suppressed=0", "owner_open=0", "failed=1"):
         assert token in header, (token, header)
+
+
+# ── tier 3's clock: the carry ledger's expiries are naive UTC ────────────────
+
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="no tzset on this platform")
+def test_the_worker_ref_lane_runs_on_the_utc_clock_in_any_time_zone(monkeypatch, capsys):
+    """The carry ledger (worker_ref_carries.py) writes expires_at in naive UTC, and
+    worker-ref-consume.sh --check compares it with UTC. Tier 3 was handed the sweep's
+    local clock, so outside TZ=UTC a lapsed hold still read as held and the lane stayed
+    quiet (research repo mind-code-findings.md, entry 2026-12-15 midday ET, the stranded-
+    ref sweep's carry check). The commit ages tier 3 computes are UTC too."""
+    seen = []
+
+    def capture(repos, refs, goals, now, *a, **k):
+        seen.append(now)
+        return ([], 0, [], [], None, [])
+    monkeypatch.setattr(cnc, "build_worker_ref_stranded", capture)
+    old_tz = os.environ.get("TZ")
+    os.environ["TZ"] = "PST+8"          # POSIX form: eight hours behind UTC, no tzdata needed
+    time.tzset()
+    try:
+        _run_main(monkeypatch, capsys, [], _RT(), "flagged")
+    finally:
+        if old_tz is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = old_tz
+        time.tzset()
+    utc = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+    assert len(seen) == 1
+    assert abs((seen[0] - utc).total_seconds()) < 600, (seen[0], utc)

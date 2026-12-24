@@ -18,7 +18,7 @@ side of the system. Warning is the honest strength.
 
 THREE DESIGN CONSTRAINTS, each measured rather than reasoned:
 
-1. **Role-aware ids only.** `_dep_ids()` imports `_extract_dep_ids` from
+1. **Role-aware ids only.** `_extractor()` imports `_extract_dep_ids` from
    `defer-recheck.py` instead of re-typing its regexes, so this warns on
    exactly the population the framework's own clearing path acts on. A wide
    "any goal id in the text" predicate flags 34 goals where the role-aware one

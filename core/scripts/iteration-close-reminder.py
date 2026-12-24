@@ -126,7 +126,7 @@ REMINDER_TEXT_DEEP_RECURRING_DEADMAN = (
     "</system-reminder>"
 )
 
-# Marker emitted by recurring-close.sh:692-694 when OUTCOME=deep. The literal
+# Marker emitted by recurring-close.sh when OUTCOME=deep. The literal
 # uses an em-dash (U+2014) between "OUTCOME=deep" and "NEXT ACTION REQUIRED"
 # — NOT a double-hyphen. The pattern below matches by anchoring on the two
 # stable phrases and accepting any separator between them, so future drift
@@ -181,8 +181,8 @@ INTERVAL_REVIEW_PREFIX = (
 
 # Success marker — the TERMINAL line BOTH closers emit, and the only evidence
 # available in the hook payload that an iteration actually closed:
-#   iteration-close.sh:2462   [iteration-close] ═══ ITERATION COMPLETE ═══
-#   recurring-close.sh:1009   [recurring-close] ═══ ITERATION COMPLETE ═══
+#   iteration-close.sh   [iteration-close] ═══ ITERATION COMPLETE ═══
+#   recurring-close.sh   [recurring-close] ═══ ITERATION COMPLETE ═══
 # The box-drawing rule (U+2550) is matched permissively for the same reason
 # _DEEP_RECURRING_RE tolerates dash drift: anchor on the two STABLE literals
 # (the bracketed producer tag and the phrase) and accept any non-word run

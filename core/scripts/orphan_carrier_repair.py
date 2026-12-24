@@ -3,7 +3,7 @@
 WHY THIS EXISTS AND WHY NO EXISTING PASS COVERS IT. Every carrier repair in the
 tree is keyed on a LOCAL FILE: `_reconcile_orphan_carrier` opens with
 `if not carrier.is_file(): return None`, and its one call site
-(cleanup-stale-bindings.sh:451) iterates `session/body-heartbeat-*.json`. The
+(cleanup-stale-bindings.sh) iterates `session/body-heartbeat-*.json`. The
 population that alerts, however, is enumerated from the STORE OF RECORD --
 `worker_stall.enumerate_carriers`, which unit 29 measured is read by three
 consumers and WRITTEN BY NONE. A row whose owning box lost its session dir, its

@@ -28,7 +28,7 @@ source "$SCRIPT_DIR/_paths.sh"
 #
 # NO `2>&1` HERE, AND DO NOT ADD ONE (guard-1963 / guard-659 / guard-1675). $SUMMARY
 # is a PAYLOAD another program parses, so merging stderr into it poisons the parse.
-# This is not theoretical: _runtime.sh:259 emits `[runtime] WARNING: daemon is running
+# This is not theoretical: _runtime.sh emits `[runtime] WARNING: daemon is running
 # stale code ...` to stderr while the call still returns rc=0 — a state that arises
 # immediately after every framework commit. Measured 2026-08-19 with a positive control
 # (zeta,  fresh-eyes): with 2>&1 the warning lands first, the
@@ -47,6 +47,20 @@ if ! SUMMARY="$(bash "$SCRIPT_DIR/guardrails-read.sh" --summary)"; then
 fi
 
 if [ -z "$SUMMARY" ]; then
+    # A world with no rule yet is not a failed read. In a local world the store IS this
+    # file, and init-world.sh creates it empty. No byte in it settles it only while nothing
+    # ever wrote the store: each write leaves a snapshot and a changelog row, so a store that
+    # held rules and lost them still refuses. Under own-cloud the file is only a mirror and
+    # settles nothing. The storage layer is asked, because an agent's shell does not carry
+    # STORAGE_BACKEND there. A caller that asserts a total is refused too.
+    STORE="${WORLD_DIR:-}/guardrails.jsonl"
+    if [[ -f "$STORE" && ! -s "$STORE" && " $*" != *" --assert"* \
+          && ! -e "$WORLD_DIR/.history/snapshots/guardrails.jsonl" ]] \
+       && ! grep -qs '"file": "guardrails.jsonl"' "$WORLD_DIR/changelog.jsonl" \
+       && python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); from storage_backend import get_backend, LocalBackend; sys.exit(not isinstance(get_backend(), LocalBackend))' "$SCRIPT_DIR" 2>/dev/null; then
+        echo "GUARDRAILS: none yet. This world's store is there and holds no rule."
+        exit 0
+    fi
     echo "[guardrail-manifest] guardrails-read.sh --summary returned EMPTY with rc=0 — refusing to emit an empty manifest (an empty index reads as healthy downstream)." >&2
     exit 1
 fi

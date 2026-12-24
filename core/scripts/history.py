@@ -281,8 +281,10 @@ def cmd_restore(args):
                 print(f"  [{tag}] {snap.name}", file=sys.stderr)
         sys.exit(1)
 
-    from _fileops import acquire_lock, release_lock, save_history, append_changelog
+    from _fileops import (CorruptSourceError, acquire_lock, release_lock,
+                          save_history, append_changelog)
 
+    done = f"Restored {args.file} from {args.version}"
     # Lock the target file during restore to prevent concurrent writes.
     # stale_seconds=10: restore is a copy + atomic rename, sub-second hold.
     lock_path = target.with_suffix(".lock")
@@ -292,7 +294,13 @@ def cmd_restore(args):
         if target.exists():
             agent = os.environ.get("MIND_AGENT", "restore")
             base = resolve_base_dir(target)
-            save_history(target, base, agent, summary=f"Before restore from {args.version}")
+            try:
+                save_history(target, base, agent, summary=f"Before restore from {args.version}")
+            except CorruptSourceError:
+                # As in the daemon's restore: the damaged store is the one somebody
+                # restores, so keep its bytes beside it and go on.
+                shutil.copy(str(target), str(target) + ".corrupt")
+                done += f"\nThe damaged file is kept as {args.file}.corrupt"
 
         _copy_snapshot_to_target(version_path, target)
 
@@ -304,7 +312,7 @@ def cmd_restore(args):
     finally:
         release_lock(lock_path)
 
-    print(f"Restored {args.file} from {args.version}")
+    print(done)
 
 
 def cmd_diff(args):

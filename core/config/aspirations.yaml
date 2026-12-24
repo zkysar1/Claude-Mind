@@ -726,7 +726,7 @@ default_scope: project
 #   2. Evidence quality (every evidence goal is status=completed with verification.outcomes)
 #   3. Rationale >=40 chars with >=1 token overlap with motivation
 # Trailing goals listed in superseded_goal_ids transition to status=superseded.
-# See: core/scripts/aspirations.py cmd_complete, aspirations-complete-review Phase 7.4.
+# See: complete_intent in mind_api/src/endpoints/aspirations_write.py, aspirations-complete-review Phase 7.4.
 
 intent_satisfaction:
   min_evidence_by_scope:
@@ -779,8 +779,8 @@ consolidation_health:
 
 episode_chaining:
   # max_episodes_per_goal removed  — context_zone_override is the live
-  # source of truth; see aspirations-execute/SKILL.md:507 "do not add a
-  # fallback to max_episodes_per_goal; that hides config drift."
+  # source of truth, read by episode-chain-step.py. Do not add a fallback to
+  # max_episodes_per_goal: that hides config drift.
   reflection_budget_per_episode: "mini"  # mini | standard — controls reflection depth between episodes
   chain_on_outcomes:                 # Which outcomes trigger chaining
     - "failed"                       # Goal execution failed (NOT infrastructure — Phase 4.0 handles those)
@@ -1522,7 +1522,7 @@ recurring:
                                   # Single source of truth for two readers
                                   # (, 2026-05-18):
                                   # - mind_api/src/endpoints/aspirations_write.py
-                                  #   cmd_complete_by — fires the streak-break
+                                  #   complete_by — fires the streak-break
                                   #   signal that produces an Investigate canary.
                                   # - core/scripts/streak-break-reflector.py
                                   #   _auto_resolve_recovered_canaries — defines
@@ -1538,7 +1538,7 @@ recurring:
                                   # 2026-06-24 (user directive): raised 2.0 -> 3.0 to give
                                   # recurring cadence more best-effort slack before flagging
                                   # drift. Helps BOTH readers in the same direction:
-                                  # cmd_complete_by fires the streak-break signal later
+                                  # complete_by fires the streak-break signal later
                                   # (fewer FP canaries), and the reflector's recovered-cadence
                                   # auto-resolve window widens (more lingering canaries
                                   # self-close). Pairs with the existing anti-flood gates
@@ -1728,31 +1728,26 @@ stored_waits:
   max_per_goal: 10
 
 # --- USER-SIGNAL BOOST (Tranche C — rb-390) ---
-# Reweights goals based on fresh user-signal evidence collected by the
-# signal-refresh hook (<agent>/session/user-signal-snapshot.yaml).
-# Consumed by goal-selector.py criterion 7d (user_signal_boost).
-#
-# Snapshot shape:
-#   sources.email.replies_last_24h / replies_last_72h  — active thread indicator
+# Raises a goal whose question to the user has gone unanswered for 48h or more.
+# Consumed by goal-selector.py criterion 7d (user_signal_boost), which reads
+# one field of <agent>/session/user-signal-snapshot.yaml:
 #   sources.pending_questions.silent_48h_goal_ids      — per-goal silence list
-#   sources.board_directives.directives_last_24h       — active directive indicator
+# user-signal-refresh.py writes that file at every iteration close.
 #
-# Goals carry three optional fields populated by the scanner (see
-# goal-schemas.md "Optional Outcome & User-Signal Fields"):
-#   user_thread_id       — stable thread identifier
-#   user_signal_kind     — reply / directive / silence_48h / override
-#   user_signal_last     — ISO timestamp of most recent signal
+# Only silence_48h_boost has an effect. The other four values went with the
+# goal fields user_thread_id and user_signal_kind, retired 2026-04-24
+# (, goal-schemas.md "Optional Outcome & User-Signal Fields").
 #
 # The natural gate for this criterion is snapshot existence — no separate
-# `enabled` flag. Missing snapshot, missing fields, or all-zero counts →
+# `enabled` flag. Missing snapshot, missing field, or an empty list →
 # zero contribution to the scorer. No goal ever penalized for lacking
 # signal metadata.
 user_signal_boost:
-  reply_boost: 2.5                  # user_signal_kind == "reply" — user answered on this thread
-  directive_boost: 3.0              # user_signal_kind == "directive" — user explicitly requested
+  reply_boost: 2.5                  # no effect since 2026-04-24
+  directive_boost: 3.0              # no effect since 2026-04-24 (criterion 13b, same name, is separate)
   silence_48h_boost: 1.5            # pending-question silent ≥48h — surface the ask
-  override_penalty: -2.0            # user_signal_kind == "override" — user superseded this thread
-  thread_active_boost: 1.0          # user_thread_id present AND recent replies/directives observed
+  override_penalty: -2.0            # no effect since 2026-04-24
+  thread_active_boost: 1.0          # no effect since 2026-04-24
                                     # Weight: meta/goal-selection-strategy.yaml → user_signal_boost
                                     # (default 1.2)
 

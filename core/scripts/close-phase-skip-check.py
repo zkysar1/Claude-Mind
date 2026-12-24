@@ -135,7 +135,7 @@ def _bump_failures(agent, project_root):
     """goal_ids in loop-state-bump-failures.jsonl — the ledger that discriminates
     'the bump no-op'd' from 'the phase never ran'.
 
-    ONE writer (iteration-close.sh:2113) and, before this script, ZERO readers.
+    ONE writer (iteration-close.sh) and, before this script, ZERO readers.
     Absent/empty is the normal case and means no bump has been OBSERVED to
     no-op — not that none could.
     """

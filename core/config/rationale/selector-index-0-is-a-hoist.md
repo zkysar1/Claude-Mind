@@ -27,8 +27,8 @@ afterwards. All three are conditional, so a run reaching none of them reads
 perfectly sorted. That conditionality is the "intermittency" the goal's title
 named, not noise.
 
-The sidecar follows the hoist: `goal-selector.py:6679` takes `top.get("goal_id")`
-and `:7146` takes `scored[0]["goal_id"]` — both positional. `scorer-verdict-gate.py`
+The sidecar follows the hoist: `write_scorer_verdict` takes `top.get("goal_id")`
+and `cmd_select` takes `scored[0]["goal_id"]` — both positional. `scorer-verdict-gate.py`
 (inside `aspirations-claim.sh`) then enforces that value.
 
 ## Measurement (echo, Linux 6.8.0-139-generic, 2026-09-14T00:0x)

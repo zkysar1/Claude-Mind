@@ -258,7 +258,7 @@ def main():
     # rule emerged" signal from the LLM) MUST bump this marker, otherwise
     # decision-rules-staleness.sh false-positives every session where the
     # LLM responsibly signalled no-rule N times in a row. Parity with
-    # experience-add.sh's staleness-check.sh pairing: the marker proves the
+    # experience-add.sh's experience-staleness-check.sh pairing: the marker proves the
     # wrapper was invoked, orthogonal to whether any append happened.
     bump_last_call_marker()
 

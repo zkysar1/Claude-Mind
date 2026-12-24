@@ -27,7 +27,7 @@ if [ -z "$F" ]; then
     # shellcheck source=/dev/null
     source "$SCRIPT_DIR/_paths.sh" 2>/dev/null || { echo "first-action-pointer: _paths.sh unavailable" >&2; exit 0; }
     [ -n "${MIND_AGENT:-}" ] || { echo "first-action-pointer: MIND_AGENT unset" >&2; exit 0; }
-    F="$(agent_session_dir "$MIND_AGENT")/first-action"
+    F="$(agent_state_dir "$MIND_AGENT")/first-action"
 fi
 NOW="$(date +%s)"
 case "$CMD" in

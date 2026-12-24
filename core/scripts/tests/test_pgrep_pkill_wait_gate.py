@@ -286,7 +286,7 @@ def test_an_advisory_leaves_the_gates_own_stderr_empty():
     # broken gate; the advisory text must ride stdout only (). Run the .py itself,
     # because under the wrapper the stderr goes to the log, not to the caller.
     payload = {"tool_name": "Bash", "tool_input": {"command": "until grep -q DONE /tmp/x.log; do sleep 5; done"}}
-    done = subprocess.run([shutil.which("python3") or "python3", str(GATE_SH.with_suffix(".py"))], input=json.dumps(payload),
+    done = subprocess.run([sys.executable, str(GATE_SH.with_suffix(".py"))], input=json.dumps(payload),
                           capture_output=True, text=True, timeout=60)
     assert done.returncode == 0
     assert _decision(done.stdout.strip()) == "allow" and "no deadline" in done.stdout

@@ -126,8 +126,8 @@ Agent-dir ownership is the LIVE DDB runner claim (`owncloud_sync._owned_agents`,
 fail-safe empty set). A box owns only the agents whose runner claim it holds, so
 an assistant-mode chat session — which holds no claim — owns NOTHING, and
 `sync_file` skips every push under `agents/<peer>/**` with reason `peer_agent`
-(`owncloud_sync.py:1858`). The write lands locally and never reaches S3. The
-owned-prune is scoped to the agents root (`owncloud_sync.py:1541`), so `world/**`
+(`owncloud_sync.py`). The write lands locally and never reaches S3. The
+owned-prune is scoped to the agents root (`owncloud_sync.py` `sweep`), so `world/**`
 is NOT ownership-gated — that asymmetry is what makes a cure possible at all.
 
 Measured 2026-08-22 (zeta, own-cloud): `_owned_agents()` →
@@ -147,7 +147,7 @@ looks exactly like a stale fence.
 
 ### `experience.jsonl` is PERMANENTLY disqualified from class (a)
 
-Do not register a handler for it. `experience.py:933-936` (`cmd_archive_sweep`
+Do not register a handler for it. `experience.py` (`cmd_archive_sweep`
 phase 2) rewrites live as a strict subset —
 `[r for r in live_items if r.get("id") not in archived_ids]` — which is
 guard-1816@ayoai-mind's disqualifying signature exactly. A union handler would silently
@@ -483,7 +483,7 @@ driver**:
 |---|---|---|
 | 1 `_JSONL_ID_UNION` | `experience.jsonl`, `experience-archive.jsonl`, `journal.jsonl` | YES (g-115-4357) |
 | 2 `_COUNTER_JSON` | counter files | n/a — monotone combine, resurrection is not the shape |
-| 3 `cm.merge_handler_for(pathname)` → `handler(ours, theirs)` | every registered `_HANDLERS` store reached through git, incl. `reasoning-bank.jsonl` and `guardrails.jsonl` (`coordination_merge.py:137`, `:431`, both commented "union by record id") | **NO — and here the base EXISTS** |
+| 3 `cm.merge_handler_for(pathname)` → `handler(ours, theirs)` | every registered `_HANDLERS` store reached through git, incl. `reasoning-bank.jsonl` and `guardrails.jsonl` (`coordination_merge.py`, both commented "union by record id") | **NO — and here the base EXISTS** |
 | 4 `_validated_text_merge` | everything else | YES |
 
 Since 2026-12-22 arm 4 has a fallback of its own (g-378-19573): three documents an agent's
@@ -534,7 +534,7 @@ overstates the work" finding, and the first where the overstatement came from th
 | store | verdict | disqualifying writer |
 |---|---|---|
 | `session/desync-warnings.jsonl` | **REGISTERED** (`merge_append_only_jsonl`) | none — 3 writers, all pure appends |
-| `session/execution-diary.jsonl` | refused — REMOVAL | `execution-diary.py cmd_trim`, wired at `iteration-close.sh:2842` every iteration |
+| `session/execution-diary.jsonl` | refused — REMOVAL | `execution-diary.py cmd_trim`, wired in `iteration-close.sh` `do_productivity_check`, every iteration |
 | `insights.jsonl` | refused — MUTATION | `insights-read.sh --mark-processed` sets `processed=True` on every entry and rewrites |
 | `experience.jsonl` | refused — REMOVAL | `archive_sweep` phase 2 filter (already recorded above) |
 | `experience-archive.jsonl` | refused — MUTATION | `experience_write.set_field` targets the archive when the id lives there |
@@ -569,7 +569,7 @@ Everything above decides whether a store may be *registered*. This applies
 AFTER registration: a class-(a) store is only ever as safe as its handler, and a
 handler that picks a whole sub-document by LWW drops every key the loser held
 alone. `team-state.yaml` is registered and passes both axes of the table above —
-and `_merge_strategic_focus` (`coordination_merge.py` L800-826) was losing
+and `_merge_strategic_focus` (`coordination_merge.py`) was losing
 one-sided keys the whole time. So "class (a)" answers *whether* a reconciler
 runs below the write, never *whether it conserves*.
 
@@ -786,8 +786,8 @@ section. Detection worked; nothing cured it.
 
 **The deciding measurement is that no base exists, and none can.** The contract is
 `merge_handler_for(path) -> Optional[Callable[[bytes, bytes], bytes]]`
-(`coordination_merge.py:5021`), called as `handler(body, remote_bytes)`
-(`owncloud_backend.py:1632`) — **two** arguments. `.history` holds 111,264 files but
+(`coordination_merge.py`), called as `handler(body, remote_bytes)`
+(`owncloud_backend.py` `_merge_reconcile_put`) — **two** arguments. `.history` holds 111,264 files but
 **ZERO** snapshots for tree-node `.md` (positive control: 1,555 live nodes; the 5,229
 files under `.history/knowledge/tree/` are all `_tree.yaml`) — as measured 2026-08-21.
 Re-measured 2026-09-15 (g-115-10044): `.history/snapshots/knowledge/tree/` now

@@ -43,7 +43,7 @@ import _rt  # canonical Python -> daemon client (post-cutover; see _rt.py)
 # constant either breaks downstream or is clobbered by the next sync ().
 #  was retired to the archive HERE, and read_asp() below scans only the
 # LIVE store, so main() returned rc=3 on every sweep of any box that had ever
-# written a warnings row — while stop-hook-analyze.sh:262-263 ||-swallowed that
+# written a warnings row — while stop-hook-analyze.sh ||-swallowed that
 # rc into a clean exit. Stall observability failed closed exactly when it fired.
 # Repointing at a second literal would only move the breakage to the next lane
 # rotation; resolve() returns an aspiration that ACTUALLY EXISTS in whichever
@@ -255,10 +255,10 @@ def file_goal(asp_id: str, goal: dict, override_just: str | None = None,
         return None
     # Daemon response: top-level "goal_id"; legacy CLI returned nested "id".
     # Defensive fallback same shape as cargo-cult-detector.py and
-    # blocker-recheck.py:166 (rb-1041 / ). Without this, the daemon's
+    # blocker-recheck.py (rb-1041 / ). Without this, the daemon's
     # successful add returns goal_id=g-... at top-level but record.get("id")
-    # is None — main() at L315 then logs "failed to file goal" for every
-    # successful filing AND skips marking the warning as filed (L318-319).
+    # is None — main() then logs "failed to file goal" for every
+    # successful filing AND skips marking the warning as filed.
     return record.get("goal_id") or record.get("id")
 
 

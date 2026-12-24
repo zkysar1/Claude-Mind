@@ -11,11 +11,12 @@ and reasoning snapshot. No aggressive truncation — fresh context has full budg
 That banner is the reducer's. A worker Body gets its own shorter one: its
 binding, the goal it holds, and the worker-loop re-entry (g-375-04). A
 game-character Mind gets three lines that send it back to its own loop
-(g-384-14). A resident (the Zak-Code harness: ZAKCODE_SESSION set, CLAUDECODE unset)
+(g-384-14), and the lines it kept. A resident (the Zak-Code harness: ZAKCODE_SESSION set, CLAUDECODE unset)
 keeps the reducer's banner, but its IDENTITY and ACTION lines name the loop's entry
 scripts in place of "Re-enter /aspirations loop": a compaction has just discarded
 the loop skill, and re-entering it reloads the whole body (g-374-3030).
 """
+import importlib.util
 import json
 import os
 import socket
@@ -985,6 +986,31 @@ def _resident_action(checkpoint):
     return lines
 
 
+def _kept_lines():
+    """The newest lines a Mind with a body kept, which the compaction took out of its context (); [] for every
+    other Mind. Contract: core/config/conventions/body-manners.md."""
+    try:
+        import body_manners
+        return body_manners.kept_for(AGENT_DIR, WORLD_DIR)
+    except Exception as exc:  # the banner goes on without them
+        log(f"kept lines not read: {type(exc).__name__}: {exc}")
+        return []
+
+
+def _small_loop_kept_lines():
+    """The same lines for a game-character Mind: the block its own loop prints in a run's first context, by that loop's
+    reader and under its switch (profile.yaml `recall_push`), because no later call of that loop prints it."""
+    try:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "character-loop.py")
+        spec = importlib.util.spec_from_file_location("character_loop", path)
+        loop = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loop)
+        return loop._kept_lines() if loop._recall_pushed()[0] else []
+    except Exception as exc:  # the banner goes on without them
+        log(f"kept lines not read: {type(exc).__name__}: {exc}")
+        return []
+
+
 def main():
     # Ahead of every branch: what was refused holds whatever banner follows, and it
     # names no loop, so it is safe in a delegate's context too ().
@@ -1027,6 +1053,7 @@ def main():
         print("\n".join([
             "=== CONTEXT RESTORED (post-compaction, game-character loop) ===",
             "This Mind runs the game-character loop, not the aspirations loop.",
+            *_small_loop_kept_lines(),
             "Your FIRST action: Skill('character-loop'), then run its loop: bash core/scripts/character-next.sh"
             " (Bash timeout 600000 ms)",
             "===========================================",
@@ -1042,6 +1069,7 @@ def main():
 
     if not CHECKPOINT_PATH.exists():
         log("no compact-checkpoint.yaml -- degraded restore")
+        kept = _kept_lines()
         if iter_ckpt is not None:
             # Emit a minimal restore with just the iteration anchor so the
             # model still knows which goal to resume.
@@ -1060,6 +1088,7 @@ def main():
             minimal.append("  terminal pair, so the deadman net must be restored first (rb-4345/g-115-5834).")
             minimal.append("")
             minimal.extend(_format_iteration_ckpt_block(iter_ckpt))
+            minimal.extend(kept)
             if resident:
                 minimal.extend(_resident_action(checkpoint=False))
             else:
@@ -1067,6 +1096,8 @@ def main():
                 minimal.append("(no checkpoint). Phase 0 precheck + Phase 2 select still run.")
             minimal.append("===========================================")
             print("\n".join(minimal))
+        elif kept:
+            print("\n".join(kept))
         return
 
     checkpoint = yaml.safe_load(CHECKPOINT_PATH.read_text(encoding="utf-8")) or {}
@@ -1118,6 +1149,8 @@ def main():
     # iter_ckpt was already read at top of main() for degraded-path handling.
     if iter_ckpt is not None:
         lines.extend(_format_iteration_ckpt_block(iter_ckpt))
+
+    lines.extend(_kept_lines())
 
     # --- Active context (NO truncation — full summary) ---
     if active:

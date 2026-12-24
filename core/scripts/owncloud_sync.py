@@ -20,7 +20,7 @@ WHY A MIRROR SWEEP, NOT 45 CALL-SITE CONVERSIONS (deeper redesign, not quick win
   entirely (those aren't in our code). One content-hash mirror sweep over the
   governed roots catches EVERY write path — daemon, script, LLM, and any future
   one — by construction. It is the closed-by-design answer. A PostToolUse hook
-  (sync-governed-write.sh) calls this in --file mode for real-time push of LLM
+  (owncloud-push-on-write.sh) calls this in --file mode for real-time push of LLM
   writes; the periodic --all sweep is the catch-all for daemon/script raw writes.
 
 MECHANISM (fence-safe, never clobbers local OR a peer's S3)
@@ -3416,7 +3416,7 @@ def _own_sid_carrier_path(be):
     written as `body-heartbeat-*.json` would have admitted it and re-opened the
     exact peer-clobber hole the gate exists to close.
 
-    Writer: heartbeat-tick.sh:175. Reader: stranded-claim-sweep.py:404.
+    Writer: heartbeat-tick.sh. Reader: stranded-claim-sweep.py.
     Manifest: session-manifest.yaml `body-heartbeat-*.json`, sync_tier
     continuity.
     """
@@ -4229,7 +4229,7 @@ def _pull_one(be, full: Path, *, dry_run: bool, stats: dict, baseline_md5=None):
             stats["in_sync"] += 1
             return local_md5  # already current
         # : baseline gate BEFORE the multipart defer, symmetric to
-        # _overwrite_decision (owncloud_backend.py L812-828). Computing
+        # _overwrite_decision (owncloud_backend.py). Computing
         # local_at_baseline FIRST lets a local==baseline (or no-baseline-at-bind)
         # multipart continuity file PULL — S3-authoritative, nothing unpushed
         # masked — instead of the old unconditional bind-time defer that froze it

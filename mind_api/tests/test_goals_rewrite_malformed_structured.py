@@ -127,3 +127,47 @@ def test_shared_helper_used_by_both_twins():
     assert why and "malformed_structured_value" in why and "g-001-01" in why
     why = check(stored, [{"id": "g-001-09", "tags": "infra"}])
     assert why and "g-001-09" in why and "'tags'" in why
+
+
+# ── other wrong types (2026-12-17 midday finding: the rewrite refused strings only) ──
+
+@pytest.mark.parametrize("field,value", [
+    ("blocked_by", 5),
+    ("tags", True),
+    ("participants", 1.5),
+    ("verification", ["outcome one"]),
+    ("verification", 7),
+])
+def test_rewrite_refuses_a_number_a_boolean_or_a_non_object_verification(
+        running_daemon, field, value):
+    root, port = running_daemon
+    assert _put_goals(port, _BASE)[0] == 200
+    status, text = _put_goals(port, [dict(_BASE[0], **{field: value}), _BASE[1]])
+    assert status == 400, text
+    assert "malformed_structured_value" in text and "g-001-01" in text
+    assert field not in _goals(root)["g-001-01"]
+
+
+def test_rewrite_still_accepts_an_object_verification_and_a_null(running_daemon):
+    root, port = running_daemon
+    assert _put_goals(port, _BASE)[0] == 200
+    ver = {"outcomes": ["done"], "checks": [], "preconditions": []}
+    status, text = _put_goals(port, [dict(_BASE[0], verification=ver, blocked_by=None),
+                                     _BASE[1]])
+    assert status == 200, text
+    assert _goals(root)["g-001-01"]["verification"] == ver
+
+
+def test_helper_refuses_wrong_types_but_keeps_an_unchanged_stored_value():
+    import sys
+    scripts = Path(__file__).resolve().parents[2] / "core" / "scripts"
+    if str(scripts) not in sys.path:
+        sys.path.insert(0, str(scripts))
+    from _goal_fields import goals_rewrite_structured_error as check
+
+    for field, value in (("depends_on", 3), ("tags", False), ("verification", ["x"])):
+        why = check([], [{"id": "g-001-01", field: value}])
+        assert why and "malformed_structured_value" in why and repr(field) in why, why
+    stored = [{"id": "g-001-01", "blocked_by": 5}]
+    assert check(stored, [{"id": "g-001-01", "blocked_by": 5}]) is None
+    assert check([], [{"id": "g-001-01", "amended_fields": {"title": "x"}}]) is None

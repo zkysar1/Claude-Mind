@@ -205,6 +205,29 @@ def test_a_bash_command_that_writes_lists_or_only_names_an_entry_does_not(tmp_pa
     assert idle(ent), template
 
 
+def spelled(path, sep):
+    """path written with one separator, whatever this box writes by default."""
+    return str(path).replace(os.sep, "/").replace("/", sep)
+
+
+@pytest.mark.parametrize("sep", ["/", chr(92)], ids=["slash", "backslash"])
+@pytest.mark.parametrize("tool", ["read", "grep", "bash"])
+def test_either_separator_names_the_same_entry(tmp_path, monkeypatch, tool, sep):
+    p = Proj(tmp_path, monkeypatch)
+    ent = p.entry("ent")
+    written = spelled(ent / "a.txt", sep)
+    p.run({"read": read(written), "grep": grep(written), "bash": bash('cat "%s"' % written)}[tool])
+    assert fresh(ent), written
+
+
+@pytest.mark.parametrize("template", ['echo hi > "{p}"', 'rm -rf "{p}"', 'ls -la "{p}"'])
+def test_a_backslashed_write_removal_or_listing_is_still_not_a_read(tmp_path, monkeypatch, template):
+    p = Proj(tmp_path, monkeypatch)
+    ent = p.entry("ent")
+    p.run(bash(template.replace("{p}", spelled(ent / "a.txt", chr(92)))))
+    assert idle(ent), template
+
+
 def test_a_command_naming_no_scratch_path_touches_nothing(tmp_path, monkeypatch):
     p = Proj(tmp_path, monkeypatch)
     ent = p.entry("ent")
@@ -295,7 +318,10 @@ def test_a_symlink_entry_is_left_alone_and_so_is_its_target(tmp_path, monkeypatc
     target = tmp_path / "elsewhere"
     target.mkdir()
     p.age(target)
-    os.symlink(target, p.sid_root / "link")
+    try:
+        os.symlink(target, p.sid_root / "link")
+    except OSError as exc:     # Windows without Developer Mode (WinError 1314)
+        pytest.skip(f"this box cannot create a symlink ({exc}): the symlink rule is checked where it can")
     p.run(read(p.sid_root / "link" / "a.txt"))
     p.run(bash("cat %s/a.txt" % (p.sid_root / "link")))
     assert idle(target)
@@ -455,13 +481,15 @@ def _wrapper_run(tmp_path, payload):
     for f in (mark, got, backend):
         f.write_bytes(b"")
     env = dict(os.environ, STORAGE_BACKEND="not-local", STUB_MARK=str(mark), STUB_IN=str(got), STUB_BACKEND=str(backend),
-               PATH=str(bin_dir) + os.pathsep + os.environ.get("PATH", ""))
+               PATH=str(bin_dir) + os.pathsep + os.environ.get("PATH", ""),
+               MIND_SKIP_PY_SHIM="1")   # on Windows _paths.sh puts its own python3 ahead of this stub ()
     run = subprocess.run([BASH, WRAPPER.as_posix()], input=payload, capture_output=True, timeout=60, env=env)
     return (run.returncode, run.stdout, run.stderr), mark.read_bytes() == b"launched", got.read_bytes(), backend.read_bytes()
 
 
-@pytest.mark.parametrize("call", [read("/etc/hostname"), bash("ls /tmp"), grep("/opt/anything"), bash("cat agents/alpha/temp/notes.txt")],
-                         ids=["read", "bash", "grep", "temp-but-not-scratch"])
+@pytest.mark.parametrize("call", [read("/etc/hostname"), bash("ls /tmp"), grep("/opt/anything"), bash("cat agents/alpha/temp/notes.txt"),
+                                  bash(r'cat "agents\alpha\temp\notes.txt"')],
+                         ids=["read", "bash", "grep", "temp-but-not-scratch", "temp-but-not-scratch-backslash"])
 def test_a_call_that_names_no_scratch_path_never_starts_the_interpreter(tmp_path, call):
     done, launched, _, _ = _wrapper_run(tmp_path, json.dumps(call).encode())
     assert done == (0, b"", b"") and launched is False
@@ -469,7 +497,10 @@ def test_a_call_that_names_no_scratch_path_never_starts_the_interpreter(tmp_path
 
 @pytest.mark.parametrize("call", [read("agents/alpha/temp/scratch/%s/ent/a.txt" % SID),
                                   bash("cat agents/alpha/temp/scratch/%s/ent/a.txt" % SID),
-                                  grep("agents/alpha/temp/scratch/%s/ent" % SID)], ids=["read", "bash", "grep"])
+                                  grep("agents/alpha/temp/scratch/%s/ent" % SID),
+                                  read(r"agents\alpha\temp\scratch\%s\ent\a.txt" % SID),
+                                  bash(r'cat "agents\alpha\temp\scratch\%s\ent\a.txt"' % SID)],
+                         ids=["read", "bash", "grep", "read-backslash", "bash-backslash"])
 def test_a_call_that_names_a_scratch_path_starts_the_interpreter_and_it_reads_the_payload_whole(tmp_path, call):
     payload = json.dumps(call).encode()
     done, launched, fed, backend = _wrapper_run(tmp_path, payload)

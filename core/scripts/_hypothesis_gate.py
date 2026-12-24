@@ -23,20 +23,23 @@ Semantics, moved verbatim from the selector:
   - a date-only value ("2026-07-20")          -> gated until that midnight
   - a datetime at or before ``now``           -> no gate (None)
   - a datetime after ``now``                  -> gated until it (that datetime)
-  - a tz-AWARE value                          -> comparing it with the naive ``now``
-    raises TypeError, exactly as the inline selector code did. Live values are
-    naive UTC; if that changes, make the readers tz-tolerant HERE, once.
+  - a tz-AWARE value (a trailing ``Z``, an offset) -> read on the naive clock that
+    ``now`` uses (``_dt.parse_naive_iso``). Live values are naive UTC, but no writer
+    refuses a zone, and comparing one with ``now`` raised TypeError, which ended the
+    selection of every agent.
 
 ``now`` is injectable so a test can pin the clock.
 """
 
 from datetime import datetime
 
+from _dt import parse_naive_iso
+
 __all__ = ["parse_rne_dt", "hypothesis_gate_until"]
 
 
 def parse_rne_dt(rne):
-    """Parse resolves_no_earlier_than into a datetime, or None on failure.
+    """Parse resolves_no_earlier_than into a naive datetime, or None on failure.
 
     The field arrives in TWO shapes: date-only ("2026-07-20") from older
     records, and full datetime ("2026-07-20T00:00:00") from the sq-009
@@ -46,17 +49,7 @@ def parse_rne_dt(rne):
     g-115-2507 incident: a 3-days-future hypothesis goal top-ranked at 8.57.
     Same inert-gate class as rb-3830/rb-3834 (swallowed-parse gates).
     """
-    if not rne:
-        return None
-    s = str(rne)
-    try:
-        return datetime.fromisoformat(s)
-    except (ValueError, TypeError):
-        pass
-    try:
-        return datetime.fromisoformat(f"{s}T00:00:00")
-    except (ValueError, TypeError):
-        return None
+    return parse_naive_iso(rne)
 
 
 def hypothesis_gate_until(goal, now=None):

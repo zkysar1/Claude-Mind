@@ -19,13 +19,11 @@ CORE_ROOT="$PROJECT_ROOT/core"
 
 # --- Parse args -----------------------------------------------------------
 SOURCE_VAL="world"
-declare -a PASSTHROUGH_SOURCE=()
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --source)
             SOURCE_VAL="${2-}"
-            PASSTHROUGH_SOURCE=(--source "${2-}")
             shift $(( $# >= 2 ? 2 : 1 ));;
         *) shift;;
     esac
@@ -36,10 +34,14 @@ done
 source "$CORE_ROOT/scripts/_runtime.sh"
 
 QUERY="source=${SOURCE_VAL}"
+# : Case 3 retires a goal to completed, so the call carries the close path.
+declare -a HEADER_ARGS=()
+CLOSE_PATH="$(bash "$CORE_ROOT/scripts/close-path.sh" 2>/dev/null || true)"
+[ -n "$CLOSE_PATH" ] && HEADER_ARGS+=(--header "X-Mind-Close-Path: $CLOSE_PATH")
 
 rc=0
 RESPONSE="$(rt_call POST /v1/aspirations/recover-recurring \
-    --query "$QUERY")" || rc=$?
+    --query "$QUERY" "${HEADER_ARGS[@]+"${HEADER_ARGS[@]}"}")" || rc=$?
 
 case $rc in
     0)
@@ -54,7 +56,7 @@ case $rc in
         if rt_try_autospawn; then
             rc=0
             RESPONSE="$(rt_call POST /v1/aspirations/recover-recurring \
-                --query "$QUERY")" || rc=$?
+                --query "$QUERY" "${HEADER_ARGS[@]+"${HEADER_ARGS[@]}"}")" || rc=$?
             if [ "$rc" = "0" ]; then echo "$RESPONSE"; exit 0; fi
         fi
         rt_no_daemon_error "aspirations-recover-recurring.sh";;

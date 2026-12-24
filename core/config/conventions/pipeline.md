@@ -18,9 +18,9 @@ Optional: `outcome_detail`, `outcome_date`, `reflected_date`, `reflected_by`, `v
 ID format: `YYYY-MM-DD_slug` (regex: `^\d{4}-\d{2}-\d{2}_[a-z0-9-]+$`)
 
 Writer-stamped, do not supply, ENFORCED: `resolved_at`, `resolved_by`.
-`_stamp_resolution_provenance` (`mind_api/src/world/pipeline_write.py:600`)
+`_stamp_resolution_provenance` (`mind_api/src/world/pipeline_write.py`)
 sets them once at resolution and never overwrites them, but ONLY on a move INTO
-`resolved` (`:847`) or an add at stage `resolved` (`:944`). A record that
+`resolved` (`move`) or an add at stage `resolved` (`add`). A record that
 reaches `archived` without passing through `resolved` is never stamped (see
 Coverage below).
 
@@ -88,7 +88,7 @@ live-only `--stage resolved` read is its fallback and its lifetime read.
 Non-scoreable outcomes are a different population, and a `resolved_at` window drops most of them.
 Re-measured 2026-09-24 (zeta, g-001-04; same `outcome_date >= 2026-09-01` scope, resolved and
 archived stages): scoreable 184 of 185 (the same one record); EXPIRED 1 of 54; UNRESOLVABLE 35 of 72.
-- EXPIRED lacks the stamp BY DESIGN. The `archive_sweep` expiry branch (`pipeline_write.py:1550-1590`)
+- EXPIRED lacks the stamp BY DESIGN. The `archive_sweep` expiry branch (`pipeline_write.py`)
   writes it straight to `archived` as a non-resolution and calls no stamp. Window EXPIRED on
   `outcome_date`, which that branch sets to the sweep date.
 - UNRESOLVABLE splits by route: a move through `resolved` is stamped, one straight to `archived` is
@@ -151,7 +151,8 @@ echo '{"outcome":"CONFIRMED","surprise":2,"outcome_date":"2026-03-09"}' | pipeli
 ```
 
 Scripts validate JSON schema before writing. On validation failure: exit non-zero with error.
-All backed by `core/scripts/pipeline.py` (Python 3, stdlib only except PyYAML for migration).
+The daemon serves them: `mind_api/src/world/pipeline.py` (reads) and `pipeline_write.py` (writes).
+`pipeline-dashboard.sh` runs `core/scripts/pipeline-dashboard.py`.
 
 ## Tombstone-in-Live Archival (g-115-1986 / g-115-2326)
 
@@ -197,7 +198,7 @@ Why the sweep is what it is, and what it leaves open: `core/config/rationale/kno
 ## The outcome enum — and why there is no REFUTED (g-115-399, 2026-09-05)
 
 `VALID_OUTCOMES = {"CONFIRMED", "CORRECTED", "EXPIRED", "UNRESOLVABLE"}`
-(`core/scripts/pipeline.py:42`). **There is no `REFUTED`, and no lowercase
+(`core/scripts/pipeline.py`). **There is no `REFUTED`, and no lowercase
 form** — either is rejected `validation_failed` at the writer.
 
 A prediction that was simply WRONG therefore has no dedicated value. Record it

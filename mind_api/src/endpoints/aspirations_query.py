@@ -133,7 +133,7 @@ What this endpoint does NOT do (Phase B scope-cut, same as aspirations/read):
     the stale-read gate, which was retired g-115-2107 — so this logging is not
     coming back. Historical context: mind_api/docs/development-history/DECISIONS.md.
 
-INVARIANT: VALID_GOAL_STATUSES mirrors aspirations.py:37. Mirroring keeps the
+INVARIANT: VALID_GOAL_STATUSES mirrors the set of the same name in aspirations.py. Mirroring keeps the
 endpoint independent of aspirations.py's import side effects (utf-8 reconfigure,
 _gate_log import chain) — same rationale as _COMPACT_GOAL_KEEP in
 endpoints/aspirations.py. When VALID_GOAL_STATUSES changes upstream, mirror here.

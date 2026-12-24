@@ -414,7 +414,7 @@ def recompute_utilization_score(rec):
     times_inferred_helpful is half-weighted because it is produced by token-overlap
     inference (utilization-feedback.py --infer) rather than explicit attestation
     or reflect-on-outcome citation. Half-weight matches the tree-node formula at
-    utilization-feedback.py:84.
+    utilization-feedback.py.
 
     Also writes utilization_score_v2 (C.1 parallel field). v2 reads times_active
     and times_cited in addition to helpful/inferred, with weights matching the

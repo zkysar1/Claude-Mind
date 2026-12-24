@@ -990,6 +990,40 @@ def test_a_blocked_close_reads_why_no_table_check_ran(tmp_path):
     assert ce["findings"] == [] and ce["remedy"] is None
 
 
+# ─── a recurring goal's fidelity line reads its title, outcomes and checks () ───
+
+class _GoalRecords:
+    """The fidelity line's record read, for a goal whose description holds appended history blocks."""
+
+    def __init__(self, note, recurring, outcomes=("the widget builds",)):
+        self.note, self.recurring, self.outcomes = note, recurring, outcomes
+
+    def load_goal(self, goal_id, source):
+        return {**GOAL, "recurring": self.recurring, "outcome_note": self.note,
+                "verification": {"outcomes": list(self.outcomes)},
+                "description": "Standing job. History: g-999-91 g-999-92 g-999-93 g-999-94 guard-9991."}
+
+
+def test_a_recurring_goal_is_not_failed_for_ids_in_its_appended_history(tmp_path, monkeypatch):
+    """ reported 32 ids absent from a 32-id source and no override. Control first (guard-6688): the same
+    description on a one-off goal must still FAIL, or the PASS below proves nothing."""
+    monkeypatch.setattr(vp, "_gate", lambda: _GoalRecords(GOOD_NOTE, recurring=False))
+    control = run(Harness(tmp_path, note=GOOD_NOTE))["results"]["fidelity"]
+    assert control["state"] == "FAIL", control
+    monkeypatch.setattr(vp, "_gate", lambda: _GoalRecords(GOOD_NOTE, recurring=True))
+    fid = run(Harness(tmp_path, note=GOOD_NOTE))["results"]["fidelity"]
+    assert fid["state"] == "PASS", fid
+    assert "recurring goal: compared with its title, outcomes and checks" in fid["summary"], fid["summary"]
+
+
+def test_a_recurring_goal_still_fails_for_an_outcome_entity_its_note_omits(tmp_path, monkeypatch):
+    """The recurring read drops the description, not the outcomes: an id a verification outcome names is owed."""
+    monkeypatch.setattr(vp, "_gate", lambda: _GoalRecords(
+        GOOD_NOTE, recurring=True, outcomes=("the widget builds, as g-888-88 asked",)))
+    fid = run(Harness(tmp_path, note=GOOD_NOTE))["results"]["fidelity"]
+    assert fid["state"] == "FAIL" and "g-888-88" in " ".join(fid["findings"]), fid
+
+
 # ─── the production call shapes, and the CLI ────────────────────────────────
 
 def test_each_gate_is_called_the_way_the_skill_called_it(tmp_path):

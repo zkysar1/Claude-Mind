@@ -59,7 +59,7 @@ from __future__ import annotations
 # States that still owe a canonicalisation pass: finished for the asker, not yet
 # settled. The migration lane discharges them to `resolved`.
 TRANSITION_PENDING = frozenset({
-    "answered",        # what pending-questions-close.sh WRITES (close.py:121)
+    "answered",        # what the YAML closer wrote until u7b-2 ()
     "agent_answered",  # closer variant: answered by the agent, not the user
 })
 
@@ -83,7 +83,7 @@ CLOSED_STATUSES = SETTLED | TRANSITION_PENDING
 # unblocks a goal whose blocking question was never answered.
 #
 # NOT invented here -- this repo already carries the distinction, measured and
-# documented, in human-blocked-defer-join.py:83-87, whose ANSWERED_STATUSES and
+# documented, in human-blocked-defer-join.py, whose ANSWERED_STATUSES and
 # RETIRED_STATUSES are deliberately separate because "both are deterministic and
 # both are actionable, but they call for opposite actions". That file is a FIFTH
 # definition of this vocabulary and is CORRECTLY divergent; do not fold it in.

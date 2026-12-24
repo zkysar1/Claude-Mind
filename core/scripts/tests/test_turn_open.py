@@ -327,3 +327,51 @@ def test_goal_has_open_turn_admits_the_base_id_of_a_suffixed_turn(tmp_path):
     _write_board(world, [_turn_post(gid="g-374-2573-widget", pid="msg-turn-widget")])
     assert goal_has_open_turn("g-374-2573", world, now=datetime.now()) is True
     assert goal_has_open_turn("g-374-2573-widget", world, now=datetime.now()) is True
+
+# ── a start closes the TURN it answers, not every later TURN of the goal ─────
+
+def _started_post(pid, *, reply_to, minutes_ago, text=None):
+    return {
+        "id": pid,
+        "type": "turn-started",
+        "text": text or f"TURN STARTED: landing Vinheim-Web-App PR 1470 ({GID})",
+        "reply_to": reply_to,
+        "timestamp": _iso(-minutes_ago),
+        "tags": ["dev-plane-order", "turn-open", "pr-1470", GID, f"target:{GID}"],
+    }
+
+
+def test_an_older_started_turn_does_not_close_a_newer_turn_for_the_same_goal():
+    """A recurring goal's earlier TURN was started; its next TURN is open. The start
+    replied to the OLD TURN, so it closes that one only (research repo
+    mind-code-findings.md, entry 2026-12-15 afternoon ET, finding 1)."""
+    old_turn = _turn_post(pid="msg-turn-old", minutes_ago=600, expires_min=-500)
+    old_start = _started_post("msg-start-old", reply_to="msg-turn-old", minutes_ago=590)
+    new_turn = _turn_post(pid="msg-turn-new", minutes_ago=5)
+    posts = [old_turn, old_start, new_turn]
+    result = parse_open_turns(posts, now=datetime.now())
+    assert [(gid, p["id"]) for gid, p in result] == [(GID, "msg-turn-new")], result
+    assert open_turn_goal_ids(posts, now=datetime.now()) == {GID}
+
+
+def test_an_unthreaded_start_closes_only_the_turns_before_it():
+    """A start with no reply_to that names the goal closes the TURNs posted before
+    it, not one posted after it; a start after the new TURN still closes it."""
+    old_turn = _turn_post(pid="msg-turn-old", minutes_ago=600, expires_min=-500)
+    old_start = _started_post("msg-start-old", reply_to=None, minutes_ago=590)
+    new_turn = _turn_post(pid="msg-turn-new", minutes_ago=5)
+    assert open_turn_goal_ids([old_turn, old_start, new_turn], now=datetime.now()) == {GID}
+    late_start = _started_post("msg-start-new", reply_to=None, minutes_ago=2)
+    assert open_turn_goal_ids([old_turn, old_start, new_turn, late_start],
+                              now=datetime.now()) == set()
+
+
+def test_goal_has_open_turn_sees_the_newer_turn_past_an_older_start(tmp_path):
+    board = tmp_path / "board"
+    board.mkdir()
+    rows = [_turn_post(pid="msg-turn-old", minutes_ago=600, expires_min=-500),
+            _started_post("msg-start-old", reply_to="msg-turn-old", minutes_ago=590),
+            _turn_post(pid="msg-turn-new", minutes_ago=5)]
+    (board / "coordination.jsonl").write_text(
+        "".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    assert goal_has_open_turn(GID, tmp_path, now=datetime.now()) is True

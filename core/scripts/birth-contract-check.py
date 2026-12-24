@@ -33,8 +33,8 @@ Design notes:
 - The two route elements follow /start's own branching. session-state-get.sh
   reads an absent agent-state as UNINITIALIZED, which runs the interview only
   when the `.initialized` marker is absent too. The marker is required on its
-  own: without it the first boot's init-agent.sh treats the agent as new and
-  re-seeds curriculum.yaml, profile.yaml and developmental-stage.yaml.
+  own: without it the first boot runs init-agent.sh, which seeds every file that
+  is missing or empty.
 - The curriculum predicate mirrors curriculum.py cmd_status: a truthy
   current_stage that names an entry of `stages` by id. It is re-implemented
   here because curriculum-status.sh is daemon-only and a boot-time check must
@@ -170,8 +170,7 @@ def check(agent_dir, state_dir, world_dir, templates_dir):
     marker = agent_dir / ".initialized"
     _, marker_reason = _read_text(marker)
     if marker_reason == "file absent":
-        marker_reason = ("marker absent (init-agent.sh would treat the agent as new and re-seed "
-                         "curriculum.yaml, profile.yaml and developmental-stage.yaml)")
+        marker_reason = "marker absent (init-agent.sh would run and seed every missing or empty file)"
     elements = [
         _element("agent-initialized", marker, marker_reason),
         _check_state(state_dir / "agent-state", marker_reason is None),

@@ -47,6 +47,10 @@ clear" survives a mutant that never clears anything and proves nothing, so the
 negative cases assert the specific reason/anomaly fields, not just the absence
 of a clear.
 
+g-306-851 (cases 6 on): the same blindness for a completed goal EVICTED from its
+aspiration, which then exists only as an id in `archived_census`. Unknown ids
+must still not clear.
+
 Run: py -3 -m pytest core/scripts/tests/test_defer_recheck_archive_dependency.py -v
 """
 import contextlib
@@ -217,7 +221,7 @@ def test_nonexistent_dependency_does_not_clear_and_is_flagged_anomaly():
     assert d.get("anomaly") is True, (
         "an id in neither store is an anomaly to REPORT, never a silent skip "
         f"(guard-1555); got {d!r}")
-    assert d.get("searched") == ["live", "archive"], (
+    assert d.get("searched") == ["live", "archive", "census"], (
         f"the reason must record which stores were searched; got {d.get('searched')!r}")
     assert "archive" in d["reason"], (
         "the not-found message must state that the archive was searched too — "
@@ -308,6 +312,99 @@ def test_empty_archive_is_not_reported_as_a_read_failure():
         "the id exists in neither store, so it is still a genuine anomaly")
     assert "archive read failed" not in err, (
         f"no failure diagnostic should be emitted for an empty archive; got {err!r}")
+
+
+# ── Cases 6-11: the EVICTION CENSUS () ───────────────────────────
+def _asp(asp_id, goals, census=None, status="active"):
+    asp = {"id": asp_id, "status": status, "goals": goals}
+    if census:
+        asp["archived_census"] = {"evicted_ids": census}
+    return asp
+
+
+def _elapsed(gid, dep_id, hours):
+    return _goal(gid, defer_reason=f"precondition_unmet: {hours}h_elapsed_since_"
+                                   f"{dep_id}_deploy",
+                 defer_reason_set_at=OLD)
+
+
+def _no_archive():
+    return {"world": [], "agent": []}
+
+
+def test_evicted_completed_dependency_clears_and_unknown_id_does_not():
+    res, _ = run_main(
+        live={"world": [_asp("asp-005", [_deferred("g-005-21", "g-005-30"),
+                                         _deferred("g-005-22", "g-999-99")],
+                             census={"completed": ["g-005-30"]})],
+              "agent": []},
+        archive=_no_archive(),
+    )
+    assert res["would_clear"] == ["g-005-21"], res["details"]
+    assert _detail(res, "g-005-21")["dep_origins"] == {"g-005-30": "evicted"}
+    assert res["census_indexed"] == 1
+    d = _detail(res, "g-005-22")
+    assert d.get("anomaly") is True, d
+    assert d["searched"] == ["live", "archive", "census"], d
+    assert "not found" in d["reason"], d
+
+
+def test_census_of_an_archived_aspiration_is_read_too():
+    res, _ = run_main(
+        live={"world": [_asp("asp-005", [_deferred("g-005-23", "g-316-10")])],
+              "agent": []},
+        archive={"world": [_asp("asp-316", [], census={"completed": ["g-316-10"]},
+                                status="completed")],
+                 "agent": []},
+    )
+    assert res["would_clear"] == ["g-005-23"], res["details"]
+
+
+def test_evicted_non_completed_dependency_does_not_clear():
+    res, _ = run_main(
+        live={"world": [_asp("asp-005", [_deferred("g-005-26", "g-005-31")],
+                             census={"skipped": ["g-005-31"]})],
+              "agent": []},
+        archive=_no_archive(),
+    )
+    assert res["would_clear"] == [], res["details"]
+    assert "not completed" in _detail(res, "g-005-26")["reason"]
+
+
+def test_live_record_wins_over_census_entry():
+    res, _ = run_main(
+        live={"world": [_asp("asp-005", [_deferred("g-005-27", "g-005-32"),
+                                         _goal("g-005-32", status="in-progress")],
+                             census={"completed": ["g-005-32"]})],
+              "agent": []},
+        archive=_no_archive(),
+    )
+    assert res["would_clear"] == [], res["details"]
+    assert res["census_indexed"] == 0
+
+
+def test_elapsed_defer_on_an_evicted_dependency_uses_the_eviction_age():
+    """The census has no timestamps: only the eviction age is known to have passed."""
+    orig = M._eviction_floor_hours
+    M._eviction_floor_hours = lambda: 72.0
+    try:
+        res, _ = run_main(
+            live={"world": [_asp("asp-005", [_elapsed("g-005-24", "g-005-33", 24),
+                                             _elapsed("g-005-25", "g-005-33", 200)],
+                                 census={"completed": ["g-005-33"]})],
+                  "agent": []},
+            archive=_no_archive(),
+        )
+    finally:
+        M._eviction_floor_hours = orig
+    assert res["would_clear"] == ["g-005-24"], res["details"]
+    d = _detail(res, "g-005-25")
+    assert d["action"] == "skipped" and "evicted" in d["reason"], d
+
+
+def test_eviction_age_is_read_from_the_shipped_config():
+    # 0 would mean a wrong path or key, silently turning the inference off.
+    assert M._eviction_floor_hours() > 0
 
 
 if __name__ == "__main__":

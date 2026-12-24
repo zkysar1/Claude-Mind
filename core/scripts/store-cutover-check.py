@@ -634,21 +634,6 @@ def _prove_commit(commit: str, ciso: str, seam_commit: str,
             "committed_at": ciso, "age_days": round(age_days, 1)}
 
 
-def _agents_on_main() -> list[str]:
-    """Agent names present as agents/<name>/ directories on origin/main."""
-    try:
-        out = _git("ls-tree", "--name-only", "origin/main", "agents/")
-        if out.returncode != 0:
-            return []
-        return sorted(
-            p.split("/", 1)[1].rstrip("/")
-            for p in out.stdout.split()
-            if p.startswith("agents/") and p != "agents/"
-        )
-    except Exception:
-        return []
-
-
 def derive_proof(agent: str, seam_commit: str, consumers: list[str],
                  bodies: dict | None = None, seam_symbols=None) -> dict:
     """Evidence-derived attestation for one agent, from git alone.

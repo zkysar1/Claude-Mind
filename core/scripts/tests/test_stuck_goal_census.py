@@ -90,6 +90,21 @@ def test_a_last_hand_back_naming_another_actor_waits():
     assert _cause(_goal(rel=[_rel("not-due")])) == "WAITING"
 
 
+def test_a_wait_word_inside_another_word_is_no_wait():
+    """"turn" in "returned", "gate" in "aggregate" and "review" in "preview" name no actor or clock (finding of
+    2026-12-16, the census's wait pattern matches inside words)."""
+    for reason in ("tests returned errors, will retry", "the aggregate was off by one", "the preview broke"):
+        assert _cause(_goal(rel=[_rel("other", reason=reason)])) == "MOVING", reason
+    assert _cause(_goal(rel=[_rel("other", reason="waits for the merge turn")])) == "WAITING", "control"
+
+
+def test_a_pin_and_its_box_are_compared_without_case():
+    """The host predicate ignores case, so the box `studio` is the box a `Studio` pin names (same finding)."""
+    pin = dict(PIN, host="Studio")
+    assert _cause(_goal(pre=[pin], rel=[_rel("role", box="studio")])) == "ORPHANED"
+    assert _cause(_goal(pre=[pin], rel=[_rel("role", box="box-b")])) != "ORPHANED", "control: another box"
+
+
 def test_status_and_defer_causes():
     assert _cause(_goal(status="candidate")) == "PARKED"
     assert _cause(_goal(status="blocked")) == "BLOCKED"

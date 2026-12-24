@@ -533,8 +533,8 @@ def _cadence_gate():
       forever, so --cadence exits 0 silently for good. Re-baseline (preserving
       the dedup seen-set) and noop. This file carried the other two guards but
       NOT this one until 2026-09-16: the two-level `if diff < 0:` / `if current
-      == 0:` test of scar-tissue-check.py:489, l1-skew-check.py:455 and
-      completed-not-closed-triage.py:636 had been flattened here into a single
+      == 0:` test of scar-tissue-check.py, l1-skew-check.py and
+      completed-not-closed-triage.py had been flattened here into a single
       `and`, which silently dropped the else-branch that does the healing.
     """
     cfg = _load_cadence_config()

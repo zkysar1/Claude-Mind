@@ -37,13 +37,6 @@ And to these **write** scripts for legitimate loop operations:
 Claude MUST NOT write to session state files directly (via Write, Edit, echo, cat, python, etc.):
 `agent-state`, `agent-mode`, `persona-active`, `stop-loop`, `.active-agent-*`
 
-## Response Header (RUNNING state)
-
-When responding to a user message during RUNNING state, always begin output with:
-```
-═══ RESPONSE ══════════════════════════════════
-```
-
 ## Priority
 
 Respond to user FIRST, then resume autonomous work.

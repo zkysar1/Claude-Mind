@@ -321,6 +321,61 @@ def test_a_suppressed_store_is_not_carried_in_unfiled(monkeypatch, tmp_path):
     assert later[0].payload["goal"]["filed"] is True
 
 
+def test_a_suppressed_store_files_once_the_sweep_falls_behind(monkeypatch, tmp_path):
+    """The delay the gate promises, on ONE probe and ONE ratchet log: a store
+    suppressed at 1.30x while the sweep goal was 6h old must file on the first
+    poll after the sweep goal passes its basis, while the store is still over
+    cap at about the same ratio. Before the fix the ratchet had already marked
+    the store, the probe forgot it, and it filed only near 1.95x (the 1.5x
+    regress factor), so the alarm was lost, not delayed (findings 2026-12-18)."""
+    goal = {"rec": _sweep_goal(ago_hours=6.0)}
+    c = _Chain(monkeypatch, tmp_path, sweep_goal=None, gaps=None)
+    monkeypatch.setattr(Probe, "_read_sweep_goal", lambda self, world_dir: goal["rec"])
+    events = c.surface({SHARED: 1.30})
+    assert [e.event for e in events] == ["store_overcap_suppressed"]
+    assert c.world.adds() == []
+
+    # Still suppressed while the sweep goal stays inside its basis: no filing,
+    # and no repeated info event every poll.
+    assert c.poll({SHARED: 1.32}) == []
+    assert c.world.adds() == []
+
+    # The sweep goal is now 40h old, past its 16h basis; the store is at 1.40x.
+    goal["rec"] = _sweep_goal(ago_hours=40.0)
+    later = c.poll({SHARED: 1.40})
+    assert [e.event for e in later] == ["store_overcap"]
+    assert later[0].payload["goal"]["filed"] is True
+    assert len(c.world.adds()) == 1
+
+
+def test_a_held_store_survives_a_restart_and_is_dropped_under_cap(monkeypatch, tmp_path):
+    """The held list is saved with the probe's state, so a restart does not lose
+    it, and a store that falls back under cap is dropped from it."""
+    goal = {"rec": _sweep_goal(ago_hours=6.0)}
+    c = _Chain(monkeypatch, tmp_path, sweep_goal=None, gaps=None)
+    monkeypatch.setattr(Probe, "_read_sweep_goal", lambda self, world_dir: goal["rec"])
+    c.surface({SHARED: 1.30})
+    state = c.probe.to_dict()
+    assert state.get("held") == [SHARED]
+
+    fresh = Probe(c.ctx)
+    fresh.from_dict(state)
+    assert fresh.held == [SHARED]
+    goal["rec"] = _sweep_goal(ago_hours=40.0)
+    later = c.poll({SHARED: 1.35}, probe=fresh)
+    assert [e.event for e in later] == ["store_overcap"]
+    assert fresh.held == []
+
+    # A store held and then back under cap is forgotten.
+    goal["rec"] = _sweep_goal(ago_hours=6.0)
+    c2 = _Chain(monkeypatch, tmp_path / "under", sweep_goal=None, gaps=None)
+    monkeypatch.setattr(Probe, "_read_sweep_goal", lambda self, world_dir: goal["rec"])
+    c2.surface({SHARED_2: 1.30})
+    assert c2.probe.held == [SHARED_2]
+    c2.poll({})
+    assert c2.probe.held == []
+
+
 # -- 2. the gate's real reads, pinned against the real source shapes ------------
 
 def test_read_sweep_goal_finds_the_goal_in_a_real_queue_shape(tmp_path):

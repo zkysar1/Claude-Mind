@@ -58,7 +58,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from _paths import META_DIR  # noqa: E402
 from _gate_log import (  # noqa: E402
-    LEGACY_STORE_NAME, SEGMENTED_ENV, segmented_enabled, store_name,
+    LEGACY_STORE_NAME, SEGMENTED_ENV, store_name,
 )
 from storage_backend import LocalBackend  # noqa: E402
 
@@ -88,7 +88,6 @@ STORE_NAME = LEGACY_STORE_NAME
 # (SEGMENTED_ENV / segmented_enabled / store_name) so this flush lane and the
 # direct locked-append lane inside _gate_log.log() can never disagree about
 # where a firing goes — they did, for the 12h after the fleet flip (2026-08-18).
-_segmented_enabled = segmented_enabled   # name kept for the tests that pin it
 
 
 def _store_path(meta: Path) -> Path:

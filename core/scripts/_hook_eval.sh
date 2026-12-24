@@ -176,7 +176,7 @@ _hook_eval_attempt() {
         "$agent" "$sid" "$cwd" "$event" "$hook_id" "$payload"
     resp="${TMPDIR:-/tmp}/hook-eval.$$.$RANDOM"
     curl -s --fail --noproxy '*' --connect-timeout 1 --max-time "$maxt" -w '\n%{http_code}' \
-        -H "X-Mind-Agent: $agent" -H 'Content-Type: application/json' \
+        -H "X-Mind-Agent: $agent" -H "X-Mind-Home: $root" -H 'Content-Type: application/json' \
         --data-binary @- "http://127.0.0.1:$port/v1/hooks/eval" <<<"$envelope" 2>/dev/null >"$resp" || crc=$?
     if [[ -e $resp ]]; then
         body=$(<"$resp")

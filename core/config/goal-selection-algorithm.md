@@ -90,9 +90,9 @@ bash core/scripts/goal-selector.sh select --field goal_id
 | 8 | a real, measured ZERO candidates |
 | 9 | that field is absent from the payload (stderr names the available keys) |
 
-Handles both legitimate top-level shapes: the ranked LIST (`goal-selector.py:6197`,
+Handles both legitimate top-level shapes: the ranked LIST (`goal-selector.py`,
 rows are FLAT — `goal_id`/`score`/`title` are top-level per row, there is no nested
-`goal` object) and the all-blocked DICT (`:6011`).
+`goal` object) and the all-blocked DICT.
 
 Parsing the FULL array is still correct when you need the whole ranking — capture
 stdout and rc **separately**, never through a pipe, as `iteration-open.py:_selection`

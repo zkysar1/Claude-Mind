@@ -29,8 +29,6 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable, List, Optional
 
-_ACTIONS = ("continue", "stop_met", "stop_blocked", "stop_budget")
-
 
 def _check_score(s: float) -> float:
     if isinstance(s, bool) or not isinstance(s, (int, float)):

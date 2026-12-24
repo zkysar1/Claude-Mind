@@ -57,9 +57,9 @@ def _interlude_happened(wm, prev):
     a dict carrying `_item_ts`), NOT `loop_state.goals_completed_this_session` --
     the latter is the INT counter, so `for item in <int>` raised TypeError on the
     2nd+ dry cycle and silently fail-opened to dry:false (g-115-2228). Same
-    canonical list read by goal-selector.py:1138, self-drift-gate.py:145,
-    session_artifacts_count.py:367, wm-contamination-check.py:209,
-    precompact-checkpoint.py:93."""
+    canonical list read by goal-selector.py, self-drift-gate.py,
+    session_artifacts_count.py, wm-contamination-check.py,
+    precompact-checkpoint.py."""
     last_dry_at = (prev or {}).get("last_dry_at")
     if not last_dry_at:
         return False

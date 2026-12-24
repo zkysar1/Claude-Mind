@@ -55,7 +55,7 @@ dotpath setter, which prints "Updated in_flight" over a NO-OP. The write is
 read back before it is reported as done.
 
 Usage:
-    py -3 core/scripts/worker-close-in-flight-clear.py --agent <name> [--sid <sid>]
+    py -3 core/scripts/worker_close_in_flight_clear.py --agent <name> [--sid <sid>]
 
 Emits one JSON object on stdout:
     {"verdict": "...", "agent": ..., "goal_id": ..., "reason": ...}

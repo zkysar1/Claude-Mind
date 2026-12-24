@@ -291,11 +291,12 @@ def _post_board_decision(entry):
 
     tags = ",".join(t for t in (agent, Path(file_path).stem, revision_id) if t)
 
-    # Call board.py directly via py -3, bypassing the bash wrapper (rb-370 /
-    # guard-335 — the bash shim is a 2-line `exec python3` passthrough that
-    # adds a Windows-path failure mode for no behavior change).
+    # Call board.py directly, bypassing the bash wrapper and its Windows-path
+    # failure mode (rb-370 / guard-335), and with this interpreter: `py` is the
+    # Windows launcher, and on a Linux box without it this post was lost behind
+    # one WARN.
     bp_script = str(SCRIPT_DIR / "board.py")
-    cmd = ["py", "-3", bp_script, "post", "--channel", "decisions",
+    cmd = [sys.executable, bp_script, "post", "--channel", "decisions",
            "--type", board_type, "--tags", tags]
     env = os.environ.copy()
     if agent:
@@ -551,7 +552,7 @@ def _propose_program_change(entry, reasoning):
               "Material program edit finalizes + posts to decisions board for "
               "post-hoc review. Expected state, not a failure.", file=sys.stderr)
         return None
-    cmd = ["py", "-3", propose_script,
+    cmd = [sys.executable, propose_script,
            "--revision-id", revision_id,
            "--file-path", file_path,
            "--history-snapshot", history_snapshot,
@@ -611,7 +612,7 @@ def _register_monitor(entry):
 
     # Sample baseline vector
     snap_script = SCRIPT_DIR / "evolution-snapshot-metrics.py"
-    snap_cmd = ["py", "-3", str(snap_script), "--file-kind", file_kind]
+    snap_cmd = [sys.executable, str(snap_script), "--file-kind", file_kind]
     if file_kind in ("skill_edit", "rule_edit"):
         snap_cmd += ["--file-path", file_path]
     snap_env = os.environ.copy()
@@ -641,7 +642,7 @@ def _register_monitor(entry):
     # Register monitor
     bp_script = SCRIPT_DIR / "meta-backpressure.py"
     bp_cmd = [
-        "py", "-3", str(bp_script), "evolution-monitor",
+        sys.executable, str(bp_script), "evolution-monitor",
         "--monitor-kind", monitor_kind,
         "--revision-id", revision_id,
         "--file-path", file_path,

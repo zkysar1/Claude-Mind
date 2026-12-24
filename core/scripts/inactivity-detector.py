@@ -78,7 +78,7 @@ def _source_for_aspiration(asp_id: str) -> str | None:
     aspiration lives in — the daemon defaults to source='world', so an
     agent-source aspiration (e.g. asp-001 in <agent>/aspirations.jsonl)
     fails with 'aspiration_not_found ... not found in world' without this.
-    Mirrors the g-001-24 fix pattern (streak-break-reflector.py:251).
+    Mirrors the g-001-24 fix pattern (streak-break-reflector.py).
     Returns None when asp_id is in neither queue, in which case the
     caller falls back to 'world'.
     """

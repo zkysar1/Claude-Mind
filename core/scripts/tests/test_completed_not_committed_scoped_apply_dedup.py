@@ -30,6 +30,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 SCRIPT_DIR = Path(__file__).resolve().parent
 CORE_SCRIPTS = SCRIPT_DIR.parent
 sys.path.insert(0, str(CORE_SCRIPTS))
@@ -38,6 +40,14 @@ _spec = importlib.util.spec_from_file_location(
     "cnc_scoped_apply_dedup", CORE_SCRIPTS / "completed-not-committed-sweep.py")
 cnc = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(cnc)
+
+
+@pytest.fixture(autouse=True)
+def _no_history_purge_state(monkeypatch):
+    """main() scans nothing while a history purge is pending on the checkout it runs from, as a
+    long-lived clone can be (g-378-19797). test_purge_twin.py covers that behaviour."""
+    monkeypatch.setattr(cnc, "_purge_twin", None)
+
 
 LANES = ("flagged", "stranded")
 HEAD = "6b0d7b6e04d239c843e0f4576f2909cd2f1efa3e"

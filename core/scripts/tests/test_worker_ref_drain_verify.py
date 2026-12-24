@@ -484,11 +484,71 @@ def test_a_git_archive_still_writing_after_the_tar_end_marker_is_not_a_snapshot_
     assert (dest / "core" / "scripts" / "mod_a.py").read_text(encoding="utf-8").endswith("# tweak\n")
 
 
+def test_a_red_whose_subtest_parameters_hold_the_snapshot_path_stands_on_both_arms(tmp_path, repo, monkeypatch):
+    """: the arms run from <root>/tree and <root>/pre, so a SUBFAILED id that carries the path never matched
+    its twin and a red standing on both trees read as new. Real `SUBFAILED(cmd=...)` text, one short summary per arm,
+    through run_pytest and verify; only the pytest process is faked."""
+    real, seen = vf._run, []
+
+    def fake(argv, cwd=None, env=None, timeout=None):
+        if "pytest" not in argv:
+            return real(argv, cwd=cwd, env=env, timeout=timeout)
+        seen.append(cwd)
+        node = "core/scripts/tests/test_mod_a.py::T::test_u"
+        lines = ["SUBFAILED(cmd='bash %s/core/x.sh') %s - assert 1 == 2" % (cwd, node),
+                 "SUBFAILED[%s] %s - assert 1 == 2" % (os.path.realpath(cwd), node)]
+        if len(seen) == 1:          # the planned tree alone has one more, and it must still be named
+            lines.append("SUBFAILED(cmd='bash %s/core/new.sh') %s - assert 1 == 2" % (cwd, node))
+        return 1, _short(*lines, "%d failed, 1 passed in 0.1s" % len(lines)), ""
+
+    monkeypatch.setattr(vf, "_run", fake)
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    import tempfile
+    monkeypatch.setattr(tempfile, "tempdir", None)
+    _, tree = repo.tip({"core/scripts/mod_a.py": "def value():\n    return 1  # tweak\n"})
+    res = vf.verify(str(repo.path), repo.plan(tree), SimpleNamespace(max_files=450, timeout=60, keep=False))
+    assert len(seen) == 2 and seen[0] != seen[1]        # two arms, two directories
+    node = "core/scripts/tests/test_mod_a.py::T::test_u"
+    assert res["new_reds"] == ["SUBFAILED(cmd='bash <snapshot>/core/new.sh') " + node]
+    assert res["standing_reds"] == ["SUBFAILED(cmd='bash <snapshot>/core/x.sh') " + node, "SUBFAILED[<snapshot>] " + node]
+    assert res["fixed_reds"] == [] and res["verdict"] == "STOP"
+
+
 # ---------------------------------------------------------------- the readers of pytest's text -------------
 
 def _short(*lines):
     """What `-rfE` prints at the end of a run: the section header, the red ids, then the summary line."""
     return "=" * 27 + " short test summary info " + "=" * 28 + "\n" + "".join(l + "\n" for l in lines)
+
+
+def test_a_long_subtest_parameter_holding_the_snapshot_path_stands_on_both_arms(tmp_path):
+    """: pytest keeps only 240 characters of a subtest parameter's repr, cut from the middle, so a long one
+    held a different part of each arm's path (`tree` and `pre` differ in length). Real pytest over the same test file
+    in two directories; the short parameter is the control that compared equal before."""
+    pytest.importorskip("_pytest.subtests")             # pytest 9: each failed subTest is its own SUBFAILED id
+    body = ('import os\nimport unittest\n\nROOT = os.environ["PROJECT_ROOT"]\n\n\n'
+            'class T(unittest.TestCase):\n'
+            '    def test_u(self):\n'
+            '        for cmd in ("short " + ROOT, "x " + ROOT + "/" + "y" * 300, "z" * 100 + ROOT + "z" * 300,\n'
+            '                    "p" * 200 + " - " + ROOT + "q" * 200):\n'
+            '            with self.subTest(cmd=cmd):\n'
+            '                self.fail("boom")\n')
+    reds = []
+    for arm in ("tree", "pre"):
+        snap = tmp_path / arm
+        snap.mkdir()
+        (snap / "test_probe.py").write_text(body, encoding="utf-8")
+        run = vf.run_pytest(str(snap), ["test_probe.py"], vf.hermetic_env(str(snap)), 120)
+        assert run["rc"] == 1 and run["unreconciled"] is False, run
+        reds.append(run["reds"])
+    assert reds[0] == reds[1] and len(reds[0]) == 4
+    assert all("<snapshot>" in r and r.endswith(" test_probe.py::T::test_u") for r in reds[0])
+
+
+def test_a_snapshot_path_is_replaced_in_each_spelling_a_red_id_can_carry_it():
+    root = "C:\\t\\tree"       # a Windows root: printed as is, turned to '/', or doubled by repr()
+    out = vf._without_snapshot("a " + root + " b C:/t/tree c " + root.replace("\\", "\\\\"), root)
+    assert out == "a <snapshot> b <snapshot> c <snapshot>"
 
 
 def test_parse_run_reads_counts_and_every_red_id():
@@ -1070,3 +1130,44 @@ def test_extract_refuses_a_member_that_would_land_outside_the_destination(tmp_pa
     with tarfile.open(fileobj=_tar_with("core/ok2.txt"), mode="r") as tf:
         vf._extract(tf, str(dest))
     assert (dest / "core" / "ok2.txt").read_bytes() == b"x"
+
+
+# ---------------------------------------------------------------- deletions: a referrer check, not a test ---
+
+def _base_with(repo, files):
+    repo.commit(files)
+    return repo.git("rev-parse", "HEAD")
+
+
+def test_a_deletion_no_file_names_is_clean_beside_a_tested_change(tmp_path, repo):
+    base = _base_with(repo, {"core/scripts/zz_gone.sh": "echo old\n"})
+    _, tree = repo.tip({"core/scripts/mod_a.py": "def value():\n    return 1  # tweak\n"},
+                       delete=("core/scripts/zz_gone.sh",))
+    r, res = _cli(tmp_path, repo, repo.plan(tree, pre=base))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert res["verdict"] == "CLEAN" and res["reasons"] == []
+    assert res["deleted"]["files"] == ["core/scripts/zz_gone.sh"] and res["blast"]["unmapped"] == []
+    assert res["runs"]["tree"]["passed"] == 1
+
+
+def test_a_merge_that_only_deletes_an_unnamed_script_is_clean_without_a_run(tmp_path, repo):
+    base = _base_with(repo, {"core/scripts/zz_gone.sh": "echo old\n"})
+    _, tree = repo.tip({}, delete=("core/scripts/zz_gone.sh",))
+    r, res = _cli(tmp_path, repo, repo.plan(tree, pre=base))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert res["verdict"] == "CLEAN" and res["reasons"] == [] and res["runs"]["tree"] is None
+    assert res["deleted"]["scanned"] > 0 and _leftovers(tmp_path) == []
+
+
+def test_a_deletion_a_file_still_names_is_unmeasured_and_names_the_referrers(tmp_path, repo):
+    base = _base_with(repo, {"core/scripts/zz_gone.sh": "echo old\n",
+                             "core/scripts/caller.sh": "#!/bin/sh\nbash core/scripts/zz_gone.sh\n"})
+    _, tree = repo.tip({}, delete=("core/scripts/zz_gone.sh",))
+    r, res = _cli(tmp_path, repo, repo.plan(tree, pre=base))
+    assert r.returncode == 2 and _codes(res) == ["deleted-still-referenced"], r.stdout + r.stderr
+    assert "core/scripts/caller.sh:2" in res["reasons"][0]["text"]
+    assert res["deleted"]["referrers"] == {"core/scripts/zz_gone.sh": ["core/scripts/caller.sh:2"]}
+
+
+def test_the_referrer_check_reads_the_code_paths_the_drain_verifies():
+    assert vf._runner().REFERRER_ROOTS == wd.CODE_PATHS

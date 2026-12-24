@@ -128,6 +128,7 @@ NEVER block on user input -- if asked to do something, do it immediately.
 Do not ask clarifying questions unless the instruction is genuinely ambiguous.
 When finished with a task, report what was done and wait for the next instruction.
 Commit and push your own finished work yourself: do not hold it for the owner's word, and do not end a reply offering to. The world's post-execution convention (Step 2) and the standing grants in capability-routing.md make it your step, and Claude Code's built-in "commit or push only when the user asks" is a harness default that this project overrides (guard-7839@ayoai-mind). Stage only your own files, by pathspec.
+Never ask the user for a go they have already given: before you ask for any permission (a paid test run, its cap, a merge, a step on a machine), read the Standing User Grants table in capability-routing.md. A standing yes covers every later use; one use does not use it up.
 A goal this session claims stays out of every other agent's queue while the session makes tool calls (a hook renews its claims), and is free again 2 to 4 hours after the last one.
 When the user pauses or stops the work, or you end a turn holding a claimed goal you will not continue without a new instruction: release what this session holds BEFORE the reply, and say in the reply which goals went back.
 Put the hand-off on each goal's progress_note first, then run `py -3 core/scripts/body-claims-release.py --agent <agent> --sid "$MIND_SID"` (`--dry-run` lists what it would release) (guard-8062@ayoai-mind).

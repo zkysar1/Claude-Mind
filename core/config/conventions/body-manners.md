@@ -6,7 +6,7 @@ vessel's verb at `<workspace>/../bin/body.sh`. The small game-character loop (`c
 evidence for each decision, and the contract of the ones the one loop keeps. Code: `core/scripts/body_manners.py`
 (wrapper `body-manners.sh`). Tests: `core/scripts/tests/test_body_manners.py`. Built for g-391-336. The small loop is
 deleted at g-391-339 (section 7). Until then it gets no behaviour the one loop lacks (guard-8093@ayoai-mind), so a
-manner both loops need lives in this module and the small loop calls it: today that is the first aspire (section 3).
+manner both loops need lives in this module and the small loop calls it: today that is the first aspire and the kept lines (section 3).
 
 ## 1. Inert without a body (the control)
 
@@ -23,8 +23,9 @@ before the end); every state file in section 5 is keyed by it.
 | Manner | Decision | Where it lives in the one loop | Evidence |
 |---|---|---|---|
 | Seeds out, with the learning-loop seeds KEPT: a body Mind's queue excludes the framework's maintenance seeds except `asp-001 "Maintain Agent Health"` (`KEPT_SEED_KEYS`) | KEEP, built (g-391-352) | `init-agent.sh` copies only the kept seed into a body Mind's queue; `act` retires unrun LEFT-OUT seeds from the agent queue; the selector skips the left-out ones wherever they sit. The seeds left out, each with its reason: world `asp-001/002/003/004` (Explore and Learn, Operating Rhythm, Memory Hygiene, Triage Inbox — the developer fleet's sprints/self-update/hygiene/triage lanes, not a game Mind's own queue), agent `asp-003` (Orient and Specialize — onboarding is fleet work; the vessel's program is written by its provisioning) | g-391-352 (the owner's read of the g-391-337 run-1 verdict: "the mind is meant to close a bunch of mind goals in the background without the body ever knowing"); rb-103174@ayoai-mind; guard-5917@ayoai-mind (seeds are a third excluded disposition in the selector); guard-1031@ayoai-mind (expire a recurring goal before its aspiration is retired) |
-| Send hold: one aspire at a time waits for its proof — ADVISORY since g-391-352, not a goal-level block | KEEP, built (narrowed by g-391-352) | `act` prints HOLD while an aspire waits; the SELECTOR no longer leaves goals out for it. No code stops a second aspire from being sent: the engine keeps ONE aspire slot and a newer one REPLACES the held one, so the held goal loses its proof check — the cost of a second send is stated in the HOLD text (g-391-359), not prevented | the owner's read of the g-391-337 run-1 verdict (Leg O's only goal sat under the send hold for 30 minutes, the one loop read ALL BLOCKED and filled each wait with paid research while its mind goals went unoffered); the engine keeps ONE aspire per Mind and a newer one replaces it |
-| First aspire: the run's first aspire goes before any goal's skill, and is asked for until the body took one | KEEP, built (the asking again: g-370-12522) | `act` prints FIRST while the body's own record counts no aspire of the Mind's in this run; the small loop asks by the same functions | g-115-16422; g-370-12522 (5 of 9 recorded runs were refused model calls for a first aspire that was asked for once, or never, and not checked) |
+| Send hold: one aspire at a time waits for its proof — ADVISORY since g-391-352, not a goal-level block | KEEP, built (narrowed by g-391-352) | `act` prints HOLD while an aspire waits; the SELECTOR no longer leaves goals out for it. No code stops a second aspire from being sent: the engine keeps ONE aspire slot and a newer one REPLACES the held one, so the held goal loses its proof check — the cost of a second send is stated in the HOLD text (g-391-359), not prevented. An aspire that no goal records is held too (g-391-373) | the owner's read of the g-391-337 run-1 verdict (Leg O's only goal sat under the send hold for 30 minutes, the one loop read ALL BLOCKED and filled each wait with paid research while its mind goals went unoffered); the engine keeps ONE aspire per Mind and a newer one replaces it |
+| First aspire: the run's first aspire goes before any goal's skill, and is asked for until the body took one | KEEP, built (the asking again: g-370-12522) | `act` prints FIRST, with the aspire and its record in one command, while the body's own record counts no aspire of the Mind's in this run; the small loop asks by the same functions | g-115-16422; g-370-12522 (5 of 9 recorded runs were refused model calls for a first aspire that was asked for once, or never, and not checked) |
+| Kept lines: the five newest lines the Mind kept are in front of it before its first act | KEEP, built (g-391-372) | `start-handoff.sh` prints them at each start and `postcompact-restore.py` after each compaction, both by `kept_for` | six one-loop sessions: of the four whose Mind had kept lines, one had their wording before its first act, because only /prime handed them out and the Mind can skip it |
 | Keep ask: one line worth keeping, asked on a clock | KEEP, built | `act` prints KEEP on the small loop's clock and state file | g-391-311 (the `--reaction` flag) |
 | Park: a Mind whose body is dead stops itself | KEEP, built | `act` prints PARK and the wait; the selector blocks every goal | the owner's pick of 2026-12-15 (the Mind stops itself, the engine's own pause stays as the backstop); `core/config/rationale/character-loop.md`, "Why a Mind parks while its body is dead" |
 
@@ -33,7 +34,7 @@ before the end); every state file in section 5 is keyed by it.
 | Manner | Carried by |
 |---|---|
 | Urgent first | `.claude/rules/perception-reaction.md` (act, fold or ignore a delivered perception); the `perception-received` signal ends a sleeping loop at once (`observation-received-hook.sh`, `interruptible-sleep.sh`); FIRST repeats the profile's `urgent_kinds` |
-| A member's line ends the wait (g-391-312) | `interruptible-sleep.sh` ends a wait with rc 2 while the say file holds a line; pinned for the one loop's idle wait (`QUIESCENCE_SLEEP=1`) in `test_character_loop_member_wake.py` |
+| A member's line ends the wait (g-391-312) | `interruptible-sleep.sh` ends a wait with rc 2 while the say file holds a line; pinned for the one loop's idle wait (`QUIESCENCE_SLEEP=1`) in `test_character_loop_member_wake.py`, and for the rest of a Mind with a body (section 3) in `test_body_manners.py` |
 | Recall | `.claude/rules/retrieve-before-deciding.md` and `character-recall.sh` |
 | The verbs `record`, `learn`, `promote`, `recall` | `character-record.sh` and `character-recall.sh` test no profile; their code is still `character-loop.py`'s subcommands of those names (section 7) |
 
@@ -60,12 +61,13 @@ Both are relayed to the reducer for filing; a built version replaces its row her
 ## 3. The built manners
 
 One entry-battery row reaches them: `body_manners` (phase `-0.5c.4`, kind `body`, `orchestrator-entry-battery.py`). It is
-read only (`status` as a peek, one body-log read per iteration) and silent for a Mind with no body; when something is
+read only (`status` as a peek, one body-log read per iteration) and silent
+for a Mind with no body; when something is
 due its dispatch text says to run `bash core/scripts/body-manners.sh act` before the selector and do what it prints,
 and ends with `DUE NOW: <what is due>` (g-391-352), so a Mind that ran `act` once can tell a new due from the last.
 `status [--json]` keys: `body, seeds, seeds_with_history, world_seeds, park, park_over, first_due, hold, keep, due`;
 `due` lists what is due in the order `seeds, park, park_over, first, hold, keep`. `act` prints only what is due and
-exits 0, or 1 when a retire failed. The init scripts ask `body_manners.py present`.
+exits 0, or 1 when a retire failed. `kept` prints the kept lines and exits 0. The init scripts ask `body_manners.py present`.
 
 **Seeds out.** The seeds are the aspirations of `FRAMEWORK_SEED_FILES` (`world-aspirations-initial`,
 `agent-aspirations-initial`, `agent-aspirations-onboard` in `core/config`), matched by id AND title: the vessel writes
@@ -87,19 +89,26 @@ Inbox is the empty home for goals that fit no lane, ruled on by the fleet's groo
 leaves a body Mind's world queue empty) and agent `asp-003` (Orient and Specialize — onboarding reads world/program.md and the
 shared tree, fleet work; the vessel's own program is written by its provisioning, not by this loop).
 
-**Send hold.** A goal's `body_aspire {phrase, sent_at, lapsed_at?}` is set by `character-record.sh sent`. While an
+**Send hold.** A goal's `body_aspire {phrase, sent_at, lapsed_at?, outcome?}` is set by `character-record.sh sent`. While an
 aspire waits for its proof (`PENDING_PROOF_MINUTES` = 30; the proof is the body log's goal entry that `done
 --body-entry` checks), `act` prints HOLD with the wait. Since g-391-352 the hold is ADVISORY, NOT a goal-level block:
 the selector no longer leaves goals out for it (run 1 showed the Mind-wide hold left a body Mind all-blocked for 30
 minutes and filling each wait with paid research while its mind goals went unoffered). No code stops a second aspire
 from being sent: the engine keeps ONE aspire slot and a newer one REPLACES the held one, so the held goal loses its
-proof check — a cost, not a block. The HOLD text states the cost (g-391-359), including the one exception it names
+proof check — a cost, not a block. The HOLD text names the next step first (g-391-372: ask the selector now, work the first goal it
+offers, rest only when its answer prints the rest, and pass over a goal that needs an aspire of its own), then states the cost (g-391-359), including the one exception it names
 (the small loop's rule: an URGENT goal tagged survival goes ahead of the wait). The Mind's other goals stay selectable
 and its mind goals run in the background.
-The hold is still computed from BOTH queues on each collection (act and status render it), and a send holds nothing
-once its goal is closed, `lapsed_at` is set, a recurring goal's `lastAchievedAt` is at or after `sent_at`, or a
-deferral reaches the wait's end; the goals of a seed aspiration hold nothing; and a `sent_at` more than 60 s ahead of
-now (`PROOF_SKEW_S`) holds nothing. A wait left over from an EARLIER run still holds, but it is not this run's first
+The hold is still computed from BOTH queues on each collection (act and status render it), and by the queue alone a send holds nothing
+once its goal is closed (whose aspire may still be out: "An aspire whose goal was closed without its entry" below), `lapsed_at` or `outcome` is set, a recurring goal's `lastAchievedAt` is at or after `sent_at`, or a
+deferral reaches the wait's end; the goals of a framework seed that a Mind with a body leaves out hold nothing; and a `sent_at` more than
+60 s ahead of now (`PROOF_SKEW_S`) holds nothing. A goal that was FILED into a seed aspiration (it carries `filed_by_agent`;
+the loop's text files the Mind's one-off goals into `asp-001`) is recorded and waits like any other (`filed_goals`); the asks
+name such goals last. (On the one loop: the small loop's picker does not read such a goal's send, so its record leaves it
+out.) An aspire sent for one of the kept seed's own goals is recorded and waits too (`upkeep_goals`): the selector offers
+those goals, and in judged run 4 both records of such an aspire were refused. The record writes how it went on the send, as
+`outcome`, and the loop closes the goal itself; the asks never name one. A wait left over from an EARLIER run still holds,
+but it is not this run's first
 aspire (g-391-352, run 2 of g-391-337; the rule is under First aspire, and its HOLD lines say it does not hold that first aspire, g-391-358): the vessel, as the run 2 verdict read its source,
 counts only an aspire sent after a run starts as that run's first, never the copy it re-sends from the one it kept.
 Observed: a Mind started inside the last run's wait sent its first aspire
@@ -107,22 +116,48 @@ Observed: a Mind started inside the last run's wait sent its first aspire
 that copy had its model calls refused to the end (g-370-12522). Where the body's record can say, the Mind sends the
 goal that waits once more, so no proof check is lost; where it cannot, the older aspire's own check is lost when the
 run's first replaces it, which costs less than a red leg.
-The HOLD text's proof command puts `--body-entry` before the goal id, as the parser takes it: a flag after `done`
-leaves the note over and the record fails.
+The HOLD text's proof command puts `--body-entry` before the goal id; the record takes its flags in any order since
+g-391-373 (`character-loop.md`, section 4).
+**A wait whose act is over** (g-391-373): once the body log holds an entry about that send, HOLD names it, says how it reads
+(outcome, verdict and reason) and prints the whole record, `done` with the entry cited or `failed "<why>"`, whose answer prints
+the command that keeps a line about the act. The recorder's own rule finds the entry (`entry_of_send`: the phrase as title, no
+earlier than 60 s before the send, a `done` one before any other), so what HOLD names is what the record takes. It records nothing
+itself: the Mind reads the entry and says whether the goal is done. A failed or stuck act may be tried again by the body, so there
+the text says to record it unless the body is still at it. The entries come from the loop's own look at the log (below, "The loop's own
+looks").
+**An aspire that no goal records** is held as well (`unrecorded_aspire`, g-391-373): the body took it in this run, less than
+30 minutes ago, no goal's `sent_at` is as new, and the body log shows no goal entry of the Mind's since. HOLD then names the
+aspire and gives the record that would name its goal, which sends nothing. When the marks show only the tool's own copy of it,
+the wait goes before FIRST and says what to do if the Mind's own call was refused: send that same aspire once more. A log that
+cannot be read ends no wait. Why: `core/config/rationale/first-aspire.md`, "Why an aspire that no goal records is a wait". The
+small loop has no such check.
+**An aspire whose goal was closed without its entry** (g-391-337) is held the same way, and `closed` in the hold names the goal:
+`recurring-close.sh` and `iteration-close.sh` ask for no proof, so the goal's own wait is over while the body is still at the
+act. A goal that was set aside, and one archived with its aspiration, count as closed. HOLD then asks for no record, and one that
+cites the entry is still taken: it goes on the send, and the goal stays closed (an archived one takes none). The wait ends like the
+one above, and also with a `done` that cited its entry (its note names the send, or the send has its `outcome`, so an entry the log
+has dropped since is not missed), a `failed` that puts the goal off or a `lapsed_at`. A log that cannot
+be read holds nothing here: a `done` leaves another writer's note as it was, and then only the log says that the act is over. The
+small loop needs no such check: `character-record.sh` closes its goals and refuses an uncited `done` while the wait is open.
 
 **First aspire.** Only a body that is one character is asked for it (its instance folder is named `<account>+<its key>`,
 `_own_key`). A body that speaks for a whole environment keeps no body log, so its Mind's aspire can never be proven: the
 goal it was recorded for waited out the 30 minutes, and one resident left for the small loop to wait there (g-386-08).
 `act` prints FIRST until the body took this run's first aspire: send one aspire before any goal's skill, as the
-profile's `body_skill` says, then record it with `character-record.sh <goal-id> sent`. The text names up to 10 keys
-from the body's own units list, the Mind's own character last, with the command that sends one; it repeats the
+profile's `body_skill` says, and record it with `character-record.sh <goal-id> sent`. The text names up to 10 keys
+from the body's own units list, without the Mind's own character, with ONE command that sends one and then records it; it repeats the
 profile's `urgent_kinds` when it lists any. It is not printed while the Mind is parked. Whether the body took one is
 read from the record its tool keeps, never from the queue, where a refused aspire can be recorded `sent` all the same
 (g-370-12522). `../aspire.last` is the aspire the Mind asked for. `../aspire.sent` is the mark of a send the body took: 16
 hex of the kept file's sha256, a colon, and which body process took it. The mark counts when it is that file's own, the
 file was written in this run, and the two were written at most 10 s apart (`ASPIRE_OWN_SEND_S`): later than that is the
-tool sending a kept aspire again by itself, which the vessel does not count as the Mind's. What a body process took
-stays taken when the Mind clears it (`first_taken`); a body that restarts in mid-run is owed a new one. While none counts,
+tool sending a kept aspire again by itself, which the vessel does not count as the Mind's.
+The Mind's own call often marks with an EMPTY process id, because its sealed view shows no server process. The body's
+next beat (every 2 minutes) then finds the mark differs from its own, sends the kept aspire again and marks it with the id,
+which hid the Mind's send: one run was asked for its first aspire three times after the body had taken it (g-391-372). So
+`character-record.sh <goal-id> sent`, in the send's own command, remembers the process that took it (`remember_taken`), and
+an id that first shows on the same boot at most 150 s after the aspire was kept (`ASPIRE_BEAT_S`) is that process's own.
+What a body process took stays taken when the Mind clears it (`first_taken`); a body that restarts in mid-run is owed a new one. While none counts,
 the next `act` asks again at once, then every 5 minutes (`FIRST_EVERY_S`), 10 asks in all for each body process
 (`FIRST_ASKS`), each stamped in `body-manners.json` before it is printed. When the units list names nothing to aim at, a
 repeat says so and is not counted.
@@ -139,6 +174,22 @@ first aspire replaces the held one and the older goal loses its proof check.
 The small loop asks by the same functions (`first_aspire`, `stamp_first`, `stamp_taken`, `aspire_ask`): its first context
 names the keys and its `aspire` row asks again (`character-loop.md`, "The aspire owed").
 
+**Kept lines.** A Mind with a body gets the newest 5 lines it kept with `--learn` (`KEPT_MAX_LINES`, at most 200 characters
+each, with the date and the world), under "WHAT YOU KEPT FROM BEFORE (newest first):", at two moments and by plain code, so
+that no skill step has to be followed for it (g-391-372). At each start `start-handoff.sh`, the last call of an autonomous
+/start, runs `body-manners.sh kept` before its marker. After each compaction `postcompact-restore.py` puts them in the banner,
+below the deadman re-arm and the goal in flight, above the loop's next step; with no checkpoint at all they are the banner.
+A small-loop Mind's banner carries them too, by its own loop's reader and switch (`character-loop.md`, section 6).
+It is at most about 1,200 characters, nothing when no line is kept, and a bank that cannot be read is named on stderr. The
+small loop reads and words its own first block by the same functions (`kept_records`, `kept_block`, `environment`), so
+neither printer runs for it. The block holds two kinds in one list, the 5 newest of both together: a line tagged `kept-line`, and a
+lesson saved with `bin/note-lesson.sh`, which is a reasoning-bank row whose own `source` is `autonomous-research` and whose
+`type` is `success` (`LESSON_SOURCE`, `LESSON_TYPE`; the row's mark decides, never its wording). A lesson is shown by its `content`, the whole lesson, because the tool keeps only the first 120 characters in `title`
+(`title` when `content` is empty); one over 200 characters is cut at the last sentence end past the middle of the limit, else at the last
+word, never in mid-word. A row that carries both marks is shown once, by its title as a kept line is, and a retired, superseded or archived row, or another Mind's, is not shown. Only the one loop asks for the lessons
+(`kept_for` passes `lessons=True`); the small loop's own reads of `kept_records` stay as they were. `note-guardrail.sh` stamps the
+same source on the guardrail store, which this read never opens. The small loop's `recall_push` switch does not turn this print off.
+
 **Keep ask.** The first ask comes 10 minutes into the run, then one every 20 minutes after the last, and only when the
 execution diary's newest 64 KiB shows the Mind did something since (the small loop's own error, recall and kept-line
 lines, and a perception the Mind ignored, do not count). The ask is stamped before it is printed: an ask that did not
@@ -150,18 +201,59 @@ the clock to the print moment (g-391-359): with the clock left at `since`, every
 the same ask. The two stamps together keep both properties — a stamped-but-never-printed ask stays due (its stamp is
 before the next due moment, so `_ask_made_since` does not suppress the re-offer), and a printed ask is not offered
 again until the next due. The Mind answers with `character-record.sh --learn --body-entry <logId>:<seq> "<line>"`
-(at most 200 characters) or `--learn --not-an-act`. A body that speaks for a whole environment has no body log to cite,
+(at most 200 characters) or `--learn --not-an-act`. The ask says that only a goal entry of the Mind's own counts and names
+the command that lists them (`body.sh log --kind goal`); a citation that does not count is refused with the newest three that
+would, or with the fact that there is none (g-391-372; `own_goal_entries`, one of the loop's own looks). The ask itself prints the whole command for the newest of the Mind's own entries since its last line that cites
+one, and lists the two before it (g-391-376; `acts_since_kept`). Only a line that cites an entry has used one up: a line kept
+without a citation is about something else, and it hid the act before it from the next ask (g-391-373). A body that speaks for
+a whole environment has no body log to cite,
 so its ask names one command alone, `bash bin/note-lesson.sh <topic-slug> <lesson> <when it applies>`, with the two texts
 in quoted here-documents, so that nothing in them can run. The keep clock is a copy of the small loop's own, and a parity
 test fails when the two copies drift (g-391-336).
 
-**Park.** The body log says whether the body is dead: `body.sh log --max 200 --kind health`, up to 5 pages, 45 s per
-call. The body is down when its newest `health` entry with `event: down`, or its `end`, has no `event: back` after it.
+**The loop's own looks** (`own_look`, g-391-386). The body's tool counts the Mind's reads of its log and refuses the one past the
+hourly ceiling, and it leaves one form out: `log` with `--since`, `--log-id` and `--max 1`. Every look the loop makes for itself asks
+in that form, one entry a call: the park, what a waiting aspire became, the acts a keep ask names, the entries that would count when a
+citation does not, and the small loop's park. So what is counted is what the Mind asks. `session/body-look.json` keeps, per kind, how
+far the look has read and the newest entries it found, and a later look asks only for what came after: one call when nothing did.
+A new log id, or entries dropped unread (`gap`), start it afresh. An own goal entry that the log has dropped since is not named, since a
+record that cites it is refused. One look reads on for at most 45 s (`BODY_LOG_TIMEOUT_S`); one that runs out of time reads as a log
+that cannot be read, and the next goes on from there. `act` looks once for all its texts, and an answer that failed is asked again.
+Why: `core/config/rationale/character-loop.md`, "Why the loop's own looks ask for one entry a call".
+
+**The rest** (`rest`, `take_rest`, g-391-386). While the selector offers a character's Mind nothing, the loop rests. Judged run
+5's Mind went round the loop 29 times in ten minutes instead: of each report it read one line, `SELECTION: 0 candidate(s);
+top: (none)`, and that line named no rest. It now carries the whole call, within the 250 characters that Mind read, and so
+does the report's NEXT ACTION. The selector prints it too, on stderr, because HOLD sends a waiting Mind there. What the body
+is owed is named ahead of it, and in the answer of a rest that is over (`owes`). The record of an aspire is owed as soon as the
+body log holds its `done` or `unmet` entry: the wait ends only with that record, and a Mind that reads nothing but this line would
+rest on until the next keep ask. A `failed` or `stuck` entry is owed only by a Mind with nothing else to do: the body may try again.
+A goal that got its aspire without a claim stays `pending`, so it is offered while its aspire waits, and HOLD has the Mind pass
+over it. When no other goal is offered, that is a rest as well (`only_the_wait`; bravo, 2026-12-24: such a wait counts as one in
+which the selector offers none), and the line names the goal ahead of the call. With one more goal on offer no rest is named.
+The call is `body-manners.sh rest <seconds>`, and it waits inside the call, as the small loop's does and with the same wake
+settings. No turn ends on it. The Stop hook lets a turn end on one kind of sleep only, a registered external wait (its Gate
+2.6), and it counts every turn end: ten in a row with no line in the diary stop the loop (`loop-exhaustion-fence.sh`). A wake from the
+world or a member's line ends the rest at once, however soon it follows the last one, and so does a wake of the 30 s before
+it (`REST_GAP_S`): what comes while the Mind types its call is handed over only with the call's result. A partner's board post
+does not. The rest lasts until the next goal comes due (`next_due`) or the wait for an aspire's entry is over, whichever is first,
+and at most 500 s (`WAIT_MAX_S`), since the harness cuts a call off at 600; then one pass looks for what others filed and what the
+body is owed, a keep ask or a wait that is over.
+An answer in which every goal is blocked is a rest as well, and the line says what blocks them: the all-blocked handler and
+the digest's branch for an empty queue would file new goals and buy research in each wait, and what is blocked is re-checked
+at the loop's entry all the same (`blocker-recheck`, `defer-recheck`). No marker of the all-blocked route is written then: a
+wake that ends a rest within two minutes would read to `dry-spin-guard.py` as a handler that did nothing, and it would order
+a second sleep. A selector that failed is no rest. Every other Mind reads the lines it always did (`rests`): one without a body,
+and the resident that speaks for a whole environment. That one has the body verb too, but with nothing offered it goes on to new
+goals from its own purpose, or to research, which is what it is there for.
+
+**Park.** The body log says whether the body is dead: the look for `health`, which always brings `end` too.
+The body is down when its newest `health` entry with `event: down`, or its `end`, has no `event: back` after it.
 The read answers `up`, `down`, `gone` (the route says no body exists: the saved `down_since` is kept, so a body whose
 log ended stays down, and a Mind whose body never went down is not parked for it) or `unknown` (the log could not be
 read: the Mind runs as it did before the park). The Mind parks when the body has been down or gone for 2 minutes
-(`PARK_AFTER_DOWN_MINUTES`; the engine's own pause comes at 5). While it is parked `act` prints PARK with the wait (500
-s, `QUIESCENCE_SLEEP=1`) and nothing else: no FIRST, HOLD or KEEP. When the saved verdict was parked and the live read
+(`PARK_AFTER_DOWN_MINUTES`; the engine's own pause comes at 5). While it is parked `act` prints PARK with the wait (a
+rest of 500 s, above) and nothing else: no FIRST, HOLD or KEEP. When the saved verdict was parked and the live read
 says up, `act` prints "PARK over" once. `act` saves each read it makes (`peek=False`); `status` and the battery row
 only peek. The park is the owner's pick of 2026-12-15; its reasons and known limits are in
 `core/config/rationale/character-loop.md`, "Why a Mind parks while its body is dead" (g-391-336).
@@ -200,6 +292,7 @@ minutes nor repeats a reaction's offer.
 | `body-manners.json` | `first_run`, `first_at`, `first_asks`, `first_taken` | when this run's first aspire was last asked for, how many times, and the body process that took one; written by this module's functions, whichever loop runs |
 | `character-learn.json` | `run`, `offered_at`, `reaction_seen` | the keep clock; the small loop's file, so one Mind has one clock whichever loop runs |
 | `character-park.json` | `run`, `down_since`, `checked_at` | the small loop's file; `checked_at` is this module's key, the one the selector's freshness test reads |
+| `body-look.json` | per kind: `log_id`, `cursor`, `entries` | how far the loop's own looks have read the body log; keyed by the log's id, not by the run |
 
 ## 6. Known limits
 
@@ -222,8 +315,14 @@ minutes nor repeats a reaction's offer.
    all 10 times.
 8. The mark is told from the tool's own re-send by time alone. A send that takes more than 10 s reads as not taken and is
    asked for again, which costs one repeat of the same aspire; a re-send within 10 s of the kept file reads as the Mind's.
-9. In the one loop `first_taken` is stored when `act` runs. A Mind that aspires and clears it before any `act` is asked
-   for a first aspire again.
+   A body that restarts and is sent the kept aspire within 150 s of the Mind's send, while its process had no id yet, reads
+   as the same process; a beat that comes later than that costs one more ask. A beat that falls between an aspire and the
+   record in the same command, about a second, still hides the Mind's mark: the goal that waits is then asked for once more.
+9. In the one loop `first_taken` is stored when `act` runs and when a send is recorded. A Mind that aspires, records nothing
+   and clears it before any `act` is asked for a first aspire again.
+10. The rest is printed only when the selector offers nothing, or nothing but goals whose own aspire waits. While an aspire
+   waits it may still offer goals that need an aspire of their own. HOLD says to pass over those, and when no other is left it
+   is the Mind's to find a step of one that needs no aspire, or to rest.
 
 ## 7. When the small loop is deleted (g-391-339)
 
@@ -236,15 +335,19 @@ not one of them: the small loop calls this module for it, so its half goes with 
 2. The park's rationale (`core/config/rationale/character-loop.md`, "Why a Mind parks while its body is dead"). It
    explains this module's park, so it moves to a rationale file named for the mechanism before the file it sits in goes.
 3. The parity tests in `test_body_manners.py`. They load `character-loop.py` as the reference (constants, the body-log
-   pattern, the read scenarios, the shared state files). With the file gone each becomes a pin of the constant or answer
-   it compared, and this module is the only copy.
+   pattern, the shared state files; its park and its citations read the log through this module's look). With the file gone
+   each becomes a pin of the constant or answer it compared, and this module is the only copy.
 
 ## 8. Tests
 
 `test_body_manners.py` pins each rule above and the control (no body: every entry point inert, nothing written),
 parity with the small loop, the selector in both directions with the symmetry invariant, the battery row, the init
-scripts, a wait left over from an earlier run, the first aspire in each state the body's record can be in and through a
-body verb run in a real shell, every `character-record.sh` command a text prints (each replayed
+scripts, a wait left over from an earlier run, an aspire that no goal records in each state it can be in, one whose goal was
+closed without its entry, the loop's own looks against a log
+that counts its readers, the rest as printed on the real sleep script (the research gate's half is in `test_idle_sleep_research_gate.py`, the
+report's in `test_iteration_open.py`, the selector's in `test_goal_selector_allblocked_reread.py`), the first aspire in
+each state the body's record can be in and through a body verb run in a real shell, every `character-record.sh` command a text
+prints (each replayed
 through `character-loop.py`'s own parser, rb-103323@ayoai-mind), and a real run of a fake body verb. `test_orchestrator_entry_battery.py` pins the row count and
 `test_character_loop_member_wake.py` the idle wait. Each rule has a test that fails under a one-line sabotage of it
 (`core/scripts/mutation-proof-test.sh`; the table is in the closure of g-391-336).

@@ -1517,10 +1517,6 @@ _SETTLE_INPUT_ERRORS = (
     "stdin_empty", "stdin_not_json", "stdin_not_a_list", "decision_malformed",
     "outcome_invalid", "evidence_required", "no_match", "ambiguous", "already_settled",
 )
-#  micro-void input refusals (exit 2, nothing written).
-_VOID_INPUT_ERRORS = (
-    "no_branch", "both_branches", "older_than_days_invalid", "no_candidates",
-)
 
 
 class _ApplyError(Exception):

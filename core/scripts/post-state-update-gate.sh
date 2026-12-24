@@ -211,7 +211,7 @@ if [ -n "$GOAL_ID" ]; then
       [ -z "$_s" ] && continue
       _dirs=$(git diff --name-only "${_s}~1" "${_s}" 2>/dev/null \
               | sed -n "s#^${AGENTS_PARENT_DIR}/\([^/]*\)/.*#\1#p" | sort -u)
-      if [ -n "$_dirs" ] && ! printf '%s\n' "$_dirs" | grep -qxF -- "$MIND_AGENT"; then
+      if [ -n "$_dirs" ] && ! grep -qxF -- "$MIND_AGENT" <<< "$_dirs"; then
         [ "$_s" = "$COMMIT_SHA" ] || { FOREIGN_SKIPPED=$((FOREIGN_SKIPPED + 1)); continue; }
       fi
       _kept=$(printf '%s\n%s\n' "$_kept" "$_s" | sed '/^$/d')
@@ -241,7 +241,7 @@ COMMITS_SCANNED=0
 SCOPE_DEGRADED=""
 if [ -n "$VALID_SHAS" ]; then
   COMMIT_SHA_VALID=yes
-  COMMITS_SCANNED=$(printf '%s\n' "$VALID_SHAS" | grep -c . || echo 0)
+  COMMITS_SCANNED=$(printf '%s\n' "$VALID_SHAS" | grep -c . || true)
 elif [ -n "$COMMIT_SHA" ] || [ -n "$GOAL_ID" ]; then
   # ── Goal-scope degradation () ────────────────────────────────────
   # The caller ASKED for committed scope — iteration-close.sh always passes
@@ -450,7 +450,7 @@ fi
 # silently drop.
 MODE_ONLY_DROPPED=0
 if [ -n "$CORE_FILES" ]; then
-  PRE_MODE_COUNT=$(printf '%s\n' "$CORE_FILES" | sed '/^$/d' | grep -c . || echo 0)
+  PRE_MODE_COUNT=$(printf '%s\n' "$CORE_FILES" | sed '/^$/d' | grep -c . || true)
   # Concatenate numstat across all ranges ( multi-commit scope). The
   # CONTENT_CHANGED filter below admits a file when ANY range shows a nonzero
   # delta — correct union semantics (mode-only in one commit + content in
@@ -482,7 +482,7 @@ else:
 PYEOF
 )
   CORE_FILES=$(printf '%s\n' "$CORE_FILES" | sed '/^$/d')
-  POST_MODE_COUNT=$(printf '%s\n' "$CORE_FILES" | sed '/^$/d' | grep -c . || echo 0)
+  POST_MODE_COUNT=$(printf '%s\n' "$CORE_FILES" | sed '/^$/d' | grep -c . || true)
   MODE_ONLY_DROPPED=$((PRE_MODE_COUNT - POST_MODE_COUNT))
 fi
 

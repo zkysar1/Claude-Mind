@@ -18,7 +18,7 @@ import pytest
 from _bash_helpers import BASH
 
 SCRIPTS_DIR = Path(__file__).resolve().parent.parent
-SHELL_DEPS = ("_paths.sh", "_python_launcher.sh")
+SHELL_DEPS = ("_paths.sh", "_platform.sh", "_python_launcher.sh")
 # wrapper -> (the python helpers it runs, arguments that keep the run read-only)
 WRAPPERS = {
     "jsonl-hygiene.sh": (("jsonl_hygiene.py",), ("sweep",)),

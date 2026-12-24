@@ -129,6 +129,19 @@ def test_the_same_wait_is_approved_under_claude_code_an_unknown_harness_and_both
     assert ledger.exists()
 
 
+def test_the_rest_a_mind_with_a_body_is_told_to_take_passes_as_printed(ledger):
+    """bravo on run 5: the rest the loop prints has to go through as it is typed (body_manners.py rest_call, which the park prints
+    too). The two long sleeps its Mind made up itself were refused."""
+    import body_manners
+    command = body_manners.rest_call(500).split('"')[1]
+    assert command == "bash core/scripts/body-manners.sh rest 500"
+    s = Session(ledger)
+    for _ in range(4):
+        s.approved(command)
+    assert s.entries() == []  # it uses no research up, and a sleep after it is judged as before
+    s.denied("sleep 540")
+
+
 # ------------------------------------------------------------ research unlocks one sleep
 
 def test_research_started_since_the_last_sleep_unlocks_one_sleep_of_any_length(ledger):

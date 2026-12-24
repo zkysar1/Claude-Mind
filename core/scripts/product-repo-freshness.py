@@ -45,7 +45,7 @@ unreconcilable later (the run-full-suite baseline table spent a day unable to
 reconcile two runs for exactly this omission). Production shape means: invoked
 from PROJECT_ROOT via the Bash tool with `MIND_AGENT` injected by the
 PreToolUse hook, which is how Phase 3.9 reaches it through
-`load-conventions.sh pre-execution` (execute-protocol-digest.md:26-28). Three
+`load-conventions.sh pre-execution` (execute-open.py). Three
 shapes were measured side by side, and the second is the one that mattered:
 with `MIND_AGENT` unset the first build printed NOTHING and exited 0 --
 byte-identical to an all-clear -- which is the defect this script exists to fix,
@@ -120,7 +120,7 @@ def enumerate_repos():
     Routed through `_path_roots.compute_allowed_roots()` — the SAME function the
     L1 path-resolution hook uses to decide what this agent may write to — and
     filtered to its `AGENT_WRITE_PATH` labels. So the semicolon-split lives in
-    exactly one place (`_path_roots.py:153`), and an AGENT_WRITE_PATH edit
+    exactly one place (`_path_roots.py`), and an AGENT_WRITE_PATH edit
     reaches this call site with no second list to update. A root may itself be
     a repo (a single checkout) or a parent holding many; both shapes appear in
     live confs, so handle both rather than assuming one.
@@ -1183,6 +1183,9 @@ def pull_status(repo, interval_min=PULL_INTERVAL_MIN, do_fetch=True,
             rec["integration_branch"] = integ
             _, behind_integ = _off_default_measure(repo, integ)
             rec["behind_integration"] = behind_integ
+            # This branch returns before any fetch, so the count is against the
+            # clone's last-fetched origin/<integ>: say how old that ref is.
+            rec["origin_ref_fetched_age_min"] = _fetch_age_min(repo)
         return rec
 
     dirty = _dirty_paths(repo)
@@ -1308,6 +1311,39 @@ def pull_status(repo, interval_min=PULL_INTERVAL_MIN, do_fetch=True,
     return rec
 
 
+def _fetch_age_min(repo):
+    """Minutes since this checkout last fetched (its FETCH_HEAD's mtime); "never"
+    when a plain .git folder holds no FETCH_HEAD (a clone that never fetched);
+    None when it cannot be told (a worktree's .git file, an unreadable stat, or an
+    EMPTY FETCH_HEAD: a fetch empties it first, so one that failed leaves it empty
+    with a new mtime)."""
+    gitdir = Path(repo) / ".git"
+    if not gitdir.is_dir():
+        return None
+    try:
+        st = (gitdir / "FETCH_HEAD").stat()
+    except FileNotFoundError:
+        return "never"
+    except OSError:
+        return None
+    if st.st_size == 0:
+        return None
+    return max(0, int((time.time() - st.st_mtime) // 60))
+
+
+def _fetch_age_text(age_min):
+    """The clause the NO UPSTREAM line adds about how old its origin ref is."""
+    if age_min is None:
+        return ""
+    if age_min == "never":
+        return " (never fetched: counted against the clone's origin refs)"
+    if age_min < 120:
+        return " (origin refs fetched %d min ago)" % age_min
+    if age_min < 48 * 60:
+        return " (origin refs fetched %d h ago)" % (age_min // 60)
+    return " (origin refs fetched %d d ago)" % (age_min // 1440)
+
+
 def render_pull(records):
     """Pull banner. ALWAYS speaks, for the same reason render_sweep does.
 
@@ -1391,9 +1427,10 @@ def render_pull(records):
         for r in nou:
             bi = r.get("behind_integration")
             ib = r.get("integration_branch") or "?"
-            out.append("    %-42s behind origin/%s: %s"
+            out.append("    %-42s behind origin/%s: %s%s"
                        % (r["name"], ib,
-                          "?" if bi is None else bi))
+                          "?" if bi is None else bi,
+                          _fetch_age_text(r.get("origin_ref_fetched_age_min"))))
 
     for label, key in (("DIRTY — left alone", "skipped-dirty"),
                        ("AHEAD — local commits, left alone", "skipped-ahead"),

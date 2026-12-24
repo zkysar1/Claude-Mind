@@ -34,7 +34,7 @@ COPIES, with no git step that writes over a live file:
 
 A later merge of the re-tracking commit is then a no-op on bytes that already match
 where a box re-tracked its own store-current copies, and the existing
-_ip_setaside_ignored_overwrites helper (iteration-push.sh L1233) keeps a box's local
+_ip_setaside_ignored_overwrites helper (iteration-push.sh) keeps a box's local
 bytes aside before a merge replaces them where they could differ.
 
 STORE-FIRST-ON-HOLDER: the store-first step is a HOLDER operation -- a non-holder

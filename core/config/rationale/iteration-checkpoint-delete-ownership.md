@@ -23,7 +23,7 @@ the file is already gone. The SKILL.md places Step 1.1 *before* the steps that
 call `iteration-close`, so an agent following the pseudocode literally deletes
 the anchor while three downstream probes still need it.
 
-## Why order matters: three readers sit between Step 1.1 and line 3687
+## Why order matters: three readers sit between Step 1.1 and the script's `rm`
 
 All three live inside `do_state_update`, i.e. they run in the SAME invocation
 that later deletes the file:
@@ -75,11 +75,11 @@ check for an early `rm` before concluding anything about `/aspirations-select`.
 
 ## The sibling site is CORRECT — do not "fix" it too
 
-`core/config/aspirations-loop-digest.md:504` carries the same `rm -f
+`core/config/aspirations-loop-digest.md` carries the same `rm -f
 agents/<agent>/session/iteration-checkpoint.json` line, and it is the "LLM-driven
 rm in the loop digest" that `do_productivity_check()`'s comment names. Checked
 2026-08-22: the digest places it **after** `iteration-close.sh --phase
-productivity-check`, i.e. after the phase in which line 3687 already ran — so
+productivity-check`, i.e. after the phase in which the script's own `rm` already ran — so
 there it is a genuine idempotent no-op and the defense-in-depth argument holds
 exactly as written.
 
@@ -88,9 +88,10 @@ sits **before** the steps that call iteration-close. An agent sweeping for
 sibling copies of this instruction will find the digest; leave it alone. The
 discriminator is not the `rm` — it is what runs between it and the script's own delete.
 
-Other `rm`s of this file (`start/SKILL.md:1127`,
-`core/config/start-phase-c.md:497`, `aspirations-graceful-stop/SKILL.md:359`,
-`core/config/conventions/session-state.md:273`) are crash-recovery and
+The other places that remove this file (`core/scripts/start-state-writes.sh`,
+`core/config/start-phase-c.md`, the `loop-state-save.sh clear` calls of
+`aspirations-graceful-stop/SKILL.md`, and the crash-recovery list in
+`core/config/conventions/session-state.md`) are start, crash-recovery and
 stop-path cleanups with no in-flight probes behind them, and are also out of
 scope.
 

@@ -41,6 +41,7 @@
 #     stale  names another host, not refreshed within the window. Its daemon is
 #            gone so the files may go, but its pid is still not this host's to
 #            probe or signal (a same-numbered local process is unrelated).
+#            The same for a copied home: its files name the original's daemon.
 #   _dhh_host  the recorded host (empty when local)
 #   _dhh_age   seconds since the last heartbeat (empty when local)
 #
@@ -62,7 +63,42 @@ _dhh_windows_drive_path() {
     return 1
 }
 
+# _dhh_health PORT SECONDS PROJECT_ROOT: what the daemon on PORT answers that home to a health question, and
+# the HTTP code in a last line. The shell client's own probe asks it, with the token where there is one. The
+# launcher has no such probe and asks without a token. A daemon that wants one answers 401 before it looks at
+# the home: only then the launcher borrows the probe, in this subshell, and goes on without a token itself.
+# When that brings nothing better, the 401 stands.
+_dhh_health() (
+    url="http://127.0.0.1:$1/v1/admin/health" got=""
+    if ! declare -F _rt_health_curl > /dev/null; then
+        got="$(curl -s --noproxy '*' -w '\n%{http_code}' --max-time "$2" -H "X-Mind-Home: $3" "$url" 2>/dev/null)" || true
+        [ "${got##*$'\n'}" != 401 ] || source "${BASH_SOURCE[0]%/*}/_runtime.sh" > /dev/null 2>&1 || true
+    fi
+    if declare -F _rt_health_curl > /dev/null; then
+        again="$(PROJECT_ROOT="$3" _rt_health_curl -s --noproxy '*' -w '\n%{http_code}' --max-time "$2" "$url" 2>/dev/null)" \
+            && got="$again"
+    fi
+    printf '%s' "$got"
+)
+
 daemon_host_hold() {
+    local dir port=""
+    _dhh_by_marker "$1"
+    # A marker of another host has decided: whoever answers on that port here is a daemon of some other home.
+    [ "$_dhh_state" = local ] || return 0
+    # "cp -a" of a home brings the pointer files of the original's daemon along, and a marker that names this
+    # host. That daemon says so itself (421 home_copied, mind_api/src/server.py): the files may go, its pid is
+    # not ours to signal.
+    dir="$(dirname "$1")"
+    { read -r port < "$dir/daemon.port"; } 2>/dev/null || true
+    case "$port" in ''|*[!0-9]*) return 0 ;; esac
+    case "$(_dhh_health "$port" 1 "${dir%/mind_api/state}")" in
+        *'"home_copied"'*) _dhh_state=stale _dhh_host="(the home this one was copied from)" _dhh_age=0 ;;
+    esac
+    return 0
+}
+
+_dhh_by_marker() {
     local pid_file="$1" marker recorded me mtime now
     _dhh_state=local
     _dhh_host=""

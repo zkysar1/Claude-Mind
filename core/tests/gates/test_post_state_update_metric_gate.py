@@ -270,6 +270,7 @@ def test_sentinel_dedup_same_fingerprint_no_op(tmp_path: Path):
     assert "reason" in result
 
 
+@pytest.mark.daemon_integration
 def test_sentinel_dedup_real_agent_fixture():
     """Stronger sentinel-dedup test using a real agent dir under
     PROJECT_ROOT/agents/. Ported from the pre-co-location test at

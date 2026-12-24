@@ -68,14 +68,17 @@ print(json.dumps(rec, indent=2, ensure_ascii=False))
     argv_strict_expect_echo_check "guardrails-update-field.sh" "$1"
 }
 
-QUERY="store=guardrails&id=$(rt_url_encode "$REC_ID")&field=$(rt_url_encode "$FIELD")&value=$(rt_url_encode "$VALUE")"
+# The value rides the request body (): in the query it dies HTTP 414 once the
+# request line passes the HTTP server's 65536 bytes.
+QUERY="store=guardrails&id=$(rt_url_encode "$REC_ID")&field=$(rt_url_encode "$FIELD")"
 if [ -n "$ARGV_EXPECT_KEY" ]; then
     QUERY="$QUERY&expect_key=$(rt_url_encode "$ARGV_EXPECT_KEY")"
 fi
 
 rc=0
 RESPONSE="$(rt_call POST /v1/store/set-field \
-    --query "$QUERY")" || rc=$?
+    --query "$QUERY" \
+    --body-string "$VALUE")" || rc=$?
 
 case $rc in
     0) _print_record "$RESPONSE"; exit 0;;
@@ -85,7 +88,8 @@ case $rc in
         if rt_try_autospawn; then
             rc=0
             RESPONSE="$(rt_call POST /v1/store/set-field \
-                --query "$QUERY")" || rc=$?
+                --query "$QUERY" \
+                --body-string "$VALUE")" || rc=$?
             if [ "$rc" = "0" ]; then _print_record "$RESPONSE"; exit 0; fi
         fi
         rt_no_daemon_error "guardrails-update-field.sh";;

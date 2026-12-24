@@ -23,11 +23,11 @@ is what produced the double execution, not what prevented it.
 WHAT THESE TESTS PIN:
 
   1. the capability: `&source=agent` claims an agent-queue goal and stamps it.
-  2. BACKWARD COMPATIBILITY, which is the whole safety argument for shipping
+  2. BACKWARD COMPATIBILITY, which was the whole safety argument for shipping
      this ahead of the loop-digest change — a claim that does NOT name the
      queue still gets 400 `agent_queue_goal`, byte-identical to before. The
-     loop digest still guards the claim with `IF source==world`, so production
-     behavior is unchanged until that guard is dropped in a later change.
+     loop digest's `IF source==world` guard went in that later change
+     (g-306-249); the answer to a caller that names no queue stayed.
   3. THE FIX ITSELF: a live holder in a DIFFERENT session of the same agent is
      refused 409 on an agent-queue goal — the exact reducer-vs-worker shape
      that was measured double-executing.
@@ -211,10 +211,10 @@ def test_agent_queue_claim_with_source_agent_succeeds():
 def test_agent_queue_claim_without_source_still_refused():
     """No `source` -> the endpoint's "world" default -> 400, exactly as before.
 
-    This is what makes shipping the endpoint ahead of the loop-digest change
-    safe: the digest still guards the claim with `IF source==world`, so no
-    production caller sends `source=agent` yet and nothing changes underneath
-    the running fleet.
+    This is what made shipping the endpoint ahead of the loop-digest change
+    safe: while the digest still guarded the claim with `IF source==world` (it
+    does not since g-306-249), no production caller sent `source=agent` and
+    nothing changed underneath the running fleet.
     """
     os.environ["STORAGE_BACKEND"] = "local"
     with tempfile.TemporaryDirectory() as tmpd:

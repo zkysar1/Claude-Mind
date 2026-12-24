@@ -2,7 +2,7 @@
 # : detect sibling product repos under AGENT_WRITE_PATH and invoke
 # iteration-commit.sh on each. Wraps the cross-repo commit ceremony that
 # iteration-close.sh do_state_update previously skipped (hardcoded to
-# --repo PROJECT_ROOT at core/scripts/iteration-close.sh:709). The hardcoded
+# --repo PROJECT_ROOT in core/scripts/iteration-close.sh). The hardcoded
 # scope left sibling product repos under AGENT_WRITE_PATH with stale
 # uncommitted product code on deep closures — see the  recovery
 # of f72fd70 (LOGIT zero-clamp fix that sat 3 days because the 2026-05-14

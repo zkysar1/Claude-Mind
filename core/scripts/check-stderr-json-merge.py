@@ -5,7 +5,7 @@ check-stderr-json-merge.py -- detect the guard-659 regression class.
 guard-659: a shell command captured with `2>&1` whose output is then fed to
 python `json.loads` / `json.load` silently zeroes out on ANY stderr line --
 the parse fails, the `except` branch returns empty, and the caller reads a
-false-empty result (canonical: infra-streak-notify.sh:58, alert_count -> 0,
+false-empty result (canonical: infra-streak-notify.sh, alert_count -> 0,
 a guard-465 silent-monitoring instance; detected g-249-16, fixed g-249-18).
 
 Three valid mitigations (all recognized here):
@@ -14,7 +14,7 @@ Three valid mitigations (all recognized here):
       so it never enters the flag set.
   (b) keep `2>&1` (unavoidable stream merge, e.g. rt_call) but parse with
       `json.JSONDecoder().raw_decode()` + residual-split instead of
-      `json.loads()` (aspirations-update-goal.sh:143-160, g-115-769) -- the
+      `json.loads()` (aspirations-update-goal.sh, g-115-769) -- the
       `raw_decode` token in the consumer window marks the site EXEMPT.
   (c) keep `2>&1` but extract the JSON line first: iterate stdin line by line,
       skip lines that are not valid JSON (`for line in ...` + a

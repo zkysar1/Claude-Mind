@@ -130,6 +130,15 @@ def declared_testpaths() -> list[Path]:
     return existing
 
 
+def _nodes(tree: ast.AST) -> list[ast.AST]:
+    """ast.walk(tree), done once per tree and kept on it: one file is read about ten times over
+    below, and the walk costs more than what is done with it."""
+    nodes = getattr(tree, "_all_nodes", None)
+    if nodes is None:
+        nodes = tree._all_nodes = list(ast.walk(tree))
+    return nodes
+
+
 WM_WRITER_NAMES = {"WM_SET_SH", "WM_APPEND_SH"}
 WM_WRITER_PATHS = ("wm-set.sh", "wm-append.sh")
 
@@ -201,7 +210,7 @@ def wm_write_subcommands() -> set[str]:
     except (OSError, SyntaxError) as exc:
         raise RuntimeError(f"could not parse {wm_py}: {exc}") from exc
     names: set[str] = set()
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                 and node.func.attr == "add_parser" and node.args):
             first = node.args[0]
@@ -223,7 +232,7 @@ def wm_write_subcommands() -> set[str]:
 # --- The TRANSITIVE writer (, guard-6431) ---------------------------
 # Everything above recognises a writer by its NAME in the test file. A test that runs
 # fresh-eyes-record-tick.sh names no writer: that script's own code pipes to wm-set.sh
-# (fresh-eyes-record-tick.sh:138), one script below anything the AST scan reads. This check
+# (fresh-eyes-record-tick.sh), one script below anything the AST scan reads. This check
 # reported PASS over exactly that file, 2,270 files scanned, while the file advanced the LIVE
 # cadence slots on every run (observed on two boxes: a canary slot seeded, one file run, the
 # canary gone).
@@ -231,7 +240,7 @@ def wm_write_subcommands() -> set[str]:
 # That file's isolation was BODY_WM_PATH and STORAGE_BACKEND=local. A daemon-routed writer is
 # performed by the DAEMON, a separate process with its own environment, so neither reaches it.
 # The hop hands it the agent name, the session id and the tenant and nothing else
-# (_runtime.sh rt_call headers at :1152-1166, _rt.py:148-161), so the only test-side levers
+# (the headers _runtime.sh and _rt.py build), so the only test-side levers
 # that reach it are the one that picks WHICH daemon the wrapper talks to (RT_DIR, guard-1547)
 # and an in-process daemon over a tmp root (DaemonFixture).
 #
@@ -320,15 +329,47 @@ def transitive_wm_writers(scripts_dir: Path, write_subcommands: set[str]) -> dic
     return writers
 
 
-def _parse(path: Path):
+# Two string literals side by side, or a line continued inside one: the AST holds ONE value
+# where the text holds two pieces.
+_LITERAL_SEAM = re.compile(
+    r"""["'](?:\s|\\\n|\#[^\n]*\n)*[rRbBuUfF]{0,2}["']|\\\n""")
+_DIRECT_WRITER_TOKENS = (*sorted(WM_WRITER_NAMES), *WM_WRITER_PATHS, "wm.py", WM_HTTP_ROUTE_PREFIX)
+
+
+def _can_be_reported(text: str, writers: dict[str, str]) -> bool:
+    """False when neither analysis below can say anything about a file with this text.
+
+    Decided on the TEXT, before the parse. Parsing and walking every test file was nearly all
+    of this check's time, and the entry-check lane cut it off at its limit before it gave a
+    verdict, while about one file in ten names a writer at all. Each half is a condition the
+    analysis itself needs, never a guess about what a file is for:
+
+      analyze             a direct writer is named
+      analyze_transitive  a derived writer script is named in the text, and the spawn call is
+                          written subprocess.<attr>
+
+    A direct writer's name split over adjacent literals is one string to the AST, so the text
+    is also read with those seams closed. One spelled with escape sequences is not seen.
+    """
+    if any(n in text for n in _DIRECT_WRITER_TOKENS):
+        return True
+    if "subprocess" in text and any(n in text for n in writers):
+        return True
+    closed = _LITERAL_SEAM.sub("", text)
+    return any(n in closed for n in _DIRECT_WRITER_TOKENS)
+
+
+def _parse(path: Path, writers: dict[str, str] | None = None):
     """(tree, docstring ids, comparison-operand ids, source text), or None when the file does
-    not parse.
+    not parse, or when writers is given and _can_be_reported rules the file out.
 
     Parsed ONCE per file and handed to both analyses: the scan is most of this check's
     wall time and the precheck lane that runs it has a budget.
     """
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
+        if writers is not None and not _can_be_reported(text, writers):
+            return None
         tree = ast.parse(text)
     except SyntaxError:
         return None
@@ -343,7 +384,7 @@ def _names_env(tree: ast.AST, docs: set[int], key: str,
     the predicate, not the value: the value is a fixture path no static read can resolve
     (guard-1802). A string that is a direct operand of a comparison (assert "KEY" not in text)
     checks what a message SAYS and is skipped when the caller passes the comparison operands."""
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if isinstance(node, ast.Call):
             if any(kw.arg == key for kw in node.keywords):
                 return True
@@ -358,7 +399,7 @@ def _names_daemon_fixture(tree: ast.AST) -> bool:
     return any(
         (isinstance(n, ast.Name) and n.id == DAEMON_FIXTURE_NAME)
         or (isinstance(n, ast.Attribute) and n.attr == DAEMON_FIXTURE_NAME)
-        for n in ast.walk(tree)
+        for n in _nodes(tree)
     )
 
 
@@ -408,7 +449,7 @@ def _argv_exprs(tree: ast.AST) -> list[ast.AST]:
     check_output / check_call / call. The env=, input= and cwd= arguments are not argv: a hook
     test that feeds command text to a hook on stdin does not run that command."""
     out: list[ast.AST] = []
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         fn = node.func if isinstance(node, ast.Call) else None
         if (isinstance(fn, ast.Attribute) and isinstance(fn.value, ast.Name)
                 and fn.value.id == "subprocess" and fn.attr in _SPAWN_ATTRS):
@@ -450,12 +491,12 @@ def _launched_writers(tree: ast.AST, writers: dict[str, str]) -> set[str]:
         return set()
     # A file the test WRITES (a stub or stand-in installed in a sandbox) is not the script.
     installed: set[str] = set()
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                 and node.func.attr in _INSTALL_ATTRS and isinstance(node.func.value, ast.Name)):
             installed.add(node.func.value.id)
     seeds: dict[int, str] = {}
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             name = _command_position_writer(node.value, writers)
             if name is not None:
@@ -463,7 +504,7 @@ def _launched_writers(tree: ast.AST, writers: dict[str, str]) -> set[str]:
     if not seeds:
         return set()
     bindings: list[tuple[set[str], ast.AST]] = []
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if isinstance(node, ast.Assign):
             bindings.append(({t.id for t in node.targets if isinstance(t, ast.Name)}, node.value))
         elif isinstance(node, ast.For) and isinstance(node.target, ast.Name):
@@ -585,7 +626,7 @@ def live_roster() -> set[str]:
 
 def _docstring_nodes(tree: ast.AST) -> set[int]:
     out = set()
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             body = getattr(node, "body", None)
             if (body and isinstance(body[0], ast.Expr)
@@ -606,7 +647,7 @@ def _compare_operand_nodes(tree: ast.AST) -> set[int]:
     assignment still counts, which is what keeps ["bash", "wm-append.sh", ...] a write.
     """
     out = set()
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if isinstance(node, ast.Compare):
             for operand in (node.left, *node.comparators):
                 if isinstance(operand, ast.Constant) and isinstance(operand.value, str):
@@ -627,7 +668,7 @@ def _wm_py_write_call(tree: ast.AST, write_subcommands: set[str]) -> bool:
     a live-roster name.
     """
     wm_py_vars: set[str] = set()
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if isinstance(node, ast.Assign) and any(
             isinstance(c, ast.Constant) and isinstance(c.value, str)
             and c.value.endswith("wm.py") for c in ast.walk(node.value)
@@ -636,7 +677,7 @@ def _wm_py_write_call(tree: ast.AST, write_subcommands: set[str]) -> bool:
                 if isinstance(tgt, ast.Name):
                     wm_py_vars.add(tgt.id)
 
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if not isinstance(node, (ast.List, ast.Tuple)):
             continue
         refs_wm_py = any(
@@ -671,7 +712,7 @@ def analyze(path: Path, roster: set[str], write_subcommands: set[str],
     writes_wm = _wm_py_write_call(tree, write_subcommands)
     bound: set[str] = set()
 
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if isinstance(node, ast.Name) and node.id in WM_WRITER_NAMES:
             writes_wm = True
         elif (isinstance(node, ast.Constant) and isinstance(node.value, str)
@@ -715,7 +756,7 @@ def analyze(path: Path, roster: set[str], write_subcommands: set[str],
     # Derived from the same wm.py vocabulary as the subprocess route, so a new
     # subcommand is recognised on both at once rather than on one of them.
     if not writes_wm:
-        for node in ast.walk(tree):
+        for node in _nodes(tree):
             if (isinstance(node, ast.Constant) and isinstance(node.value, str)
                     and id(node) not in docs
                     and WM_HTTP_ROUTE_PREFIX in node.value):
@@ -954,7 +995,7 @@ def main(argv: list[str]) -> int:
         for p in sorted(scan_dir.glob("*.py")):
             scanned += 1
             dir_scanned += 1
-            parsed = _parse(p)
+            parsed = _parse(p, writers)
             bad, isolation = analyze(p, roster, write_subcommands, parsed)
             if isolation:
                 redirect_exempted += 1

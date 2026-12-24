@@ -6,7 +6,7 @@
 { _HF_DIR="${BASH_SOURCE[0]%/*}/../.." ; [[ -n ${PYTEST_CURRENT_TEST-} ]] || { mkdir -p "$_HF_DIR/core/logs/hook-fires" 2>/dev/null && : > "$_HF_DIR/core/logs/hook-fires/store-write-cat-gate" 2>/dev/null ; } ; unset _HF_DIR ; } 2>/dev/null || true
 
 # PreToolUse[Bash] hook — Layer A of the store-write-cat defense ().
-# Refuse $(cat FILE) passed to a store-mutating wrapper unless the same command asserts FILE with test -s and a sentinel grep (guard-2455)
+# Refuse $(cat FILE) passed to a store-mutating wrapper unless the same command asserts FILE with test -s and a grep for one plain word (guard-2455)
 # The rule file (.claude/rules/store-write-payload-assertion.md) is Layer B; store-write-cat-audit.py is the
 # Layer C detective over the committed corpus.
 #

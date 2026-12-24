@@ -3,8 +3,8 @@
 
 THE GAP THIS CLOSES (g-115-3921, measured 2026-07-30 before building):
 every pre-existing recurring-cadence detector is CLOSE-TRIGGERED. The
-streak-break canary is emitted by `cmd_complete_by` (aspirations.py:863 /
-aspirations_write.py:3094) and consumed by streak-break-reflector.py — so a
+streak-break canary is emitted by the daemon's `complete_by`
+(aspirations_write.py) and consumed by streak-break-reflector.py — so a
 recurring goal that eventually closes LATE produces a signal, while a goal
 that simply never closes produces nothing at all. `cadence-stale-canary.py` is
 the sibling for the SIX skill-invocation cadences (_cadence_registry) and has
@@ -85,6 +85,10 @@ heuristic MUST be paired with an evidence gate before it acts):
      nothing shelved the shared record. `scan()` reads and writes the log only
      when handed its path, so a caller that passes none keeps the old
      behaviour.
+  6. STANDING-IN-HOME: in a home (a Mind with a body) the standing subject goal
+     is late whenever the run paused, and an Unblock filed about it outranks it.
+     Such a row is reported as a LATE line and in `stats.standing_late`, never
+     filed. standing_subject.py holds the rule; a fleet agent has no such goal.
 
 Deliberately NOT keyed on selector rank: measured across three consecutive runs
 on identical inputs, g-115-817's rank swung 4 -> 56 -> 8, because
@@ -156,6 +160,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import _paths  # noqa: E402
 import _rt  # noqa: E402  canonical Python -> daemon client
+import standing_subject  # noqa: E402  (: a home's own goal gets a line, never a filing)
 from predicate import evaluate_all  # noqa: E402
 from cadence_signals import evaluate_cadence_signal  # noqa: E402  ()
 from _deferred_until import has_future_deferred_until  # noqa: E402  ()
@@ -177,6 +182,8 @@ SKIP_STATUSES = {"completed", "skipped", "expired", "blocked", "in-progress",
                  "candidate"}
 # Reason 5: this agent's log of the parks that leave the shared clock untouched.
 PARKED_STORE_NAME = "recurring-parked-at.json"
+# One line per episode of a home's late standing subject goal (_report_standing_late).
+STANDING_LATE_LOG = _paths.PROJECT_ROOT / "core" / "logs" / "standing-subject-late.jsonl"
 
 
 def _hours_since(iso_ts) -> float | None:
@@ -555,7 +562,7 @@ def scan(multiplier: float, breaks: dict | None = None,
              "no_interval": 0, "basis_suppressed": 0, "shelve_anchored": 0,
              "unreadable_anchor": 0, "sources_seen": 0, "sources_unreadable": 0,
              "sources_empty_or_absent": 0, "sources_backend_fallback": 0,
-             "sources_enumerate_failed": 0}
+             "sources_enumerate_failed": 0, "standing_late": []}
     # stats is threaded INTO the loader so per-source skips are counted rather
     # than swallowed ( defect 3). An injected `breaks` (unit tests)
     # bypasses the loader, so source counts stay 0 — which is why the caveat
@@ -755,6 +762,18 @@ def scan(multiplier: float, breaks: dict | None = None,
                 # carry the strings so the reader can tell the two apart; the
                 # classification is deliberately unchanged ( remedy a).
                 prose = _prose_gates(goal)
+                if standing_subject.in_home(asp, goal):
+                    # Late, and said so, but no goal is filed about it: see
+                    # standing_subject.py. Out of `starved` so the battery does
+                    # not hand the Mind a finding to disposition either.
+                    stats["standing_late"].append({
+                        "goal_id": goal.get("id"), "age_hours": round(age_h, 1),
+                        "ratio": round(age_h / basis_h, 2),
+                        "interval_hours": interval,
+                        "anchor_field": anchor_field, "anchor": anchor})
+                    _why(goal, source, "standing-in-home",
+                         age_hours=round(age_h, 1), basis_hours=round(basis_h, 2))
+                    continue
                 if prose:
                     stats["gates_unevaluatable"] += 1
 
@@ -784,7 +803,7 @@ def scan(multiplier: float, breaks: dict | None = None,
                     "declared_ratio": round(age_h / float(interval), 2),
                     "basis_measured": basis_measured,
                     # The scale the scorer's exemption ACTUALLY uses (
-                    # defect 2). goal-selector.py:3409 computes
+                    # defect 2). goal-selector.py score_goal computes
                     #     overdue_ratio = max((elapsed - interval) / interval, 0.0)
                     # which is exactly declared_ratio - 1. Neither ratio above sits
                     # on that scale, so a "5.9x" headline reads as comfortably past
@@ -794,7 +813,7 @@ def scan(multiplier: float, breaks: dict | None = None,
                     #
                     # DO NOT rewrite this as "compared against 5.0". The bar is NOT
                     # one constant, and asserting one is the same confident-wrong
-                    # shape this goal was filed about. goal-selector.py:4015
+                    # shape this goal was filed about. goal-selector.py
                     # overdue_exemption_level takes THREE knobs and returns a GRADED
                     # fraction in [0,1]: the pure-ratio arm divides by
                     # substantive_demotion_overdue_exempt_ratio (5.0), but a
@@ -1419,6 +1438,8 @@ _EXPLAIN_MEANING = {
     "box-local-parked": "NOT starved: a box-local gate fails on this box",
     "shelved": "NOT starved: a structured gate fails, so the goal is shelved",
     "recently-parked": "NOT starved: parked on this box within the threshold",
+    "standing-in-home": "LATE, but no goal is filed: it is a home's standing "
+                        "subject goal, and the sweep writes a line instead",
     "claimed": "NOT starved: claimed, and a claim does not advance "
                "lastAchievedAt until the close",
     "defer-reason": "NOT starved: carries a defer_reason, a visible and owned stall",
@@ -1902,6 +1923,36 @@ def _explain_main(args) -> int:
     return 0
 
 
+def _report_standing_late(row: dict, persist: bool) -> None:
+    """Say that a home's standing subject goal is late, instead of filing about it.
+
+    The line goes to stderr on every run (stdout may be the battery's JSON). With
+    --apply it is also kept once per episode (goal + anchor) in STANDING_LATE_LOG,
+    because the battery shows a lane's stderr only when the lane fails. That file
+    is the record a person reads after a run; no code reads it but this function.
+    """
+    line = (f"[recurring-starvation] LATE {row['goal_id']}: {row['age_hours']}h = "
+            f"{row['ratio']}x its cadence (interval {row['interval_hours']}h, "
+            f"{row['anchor_field']} {row['anchor']}). No goal filed: it is this "
+            f"home's standing subject goal, the next pick is the remedy.")
+    print(line, file=sys.stderr)
+    if not persist:
+        return
+    try:
+        # json.dumps writes the key the same way each time, so a text match finds it
+        # and a torn or foreign line cannot stop the keeping.
+        key = json.dumps({"key": f"{row['goal_id']}@{row['anchor']}"})[1:-1]
+        kept = STANDING_LATE_LOG.read_text(encoding="utf-8", errors="replace") if STANDING_LATE_LOG.exists() else ""
+        if key in kept:
+            return
+        STANDING_LATE_LOG.parent.mkdir(parents=True, exist_ok=True)
+        with open(STANDING_LATE_LOG, "a", encoding="utf-8") as f:
+            f.write(("\n" if kept and not kept.endswith("\n") else "") + "{" + key + ", " + json.dumps(
+                {"at": datetime.now().replace(microsecond=0).isoformat(), "line": line})[1:] + "\n")
+    except OSError as e:
+        print(f"[recurring-starvation] WARN late line not kept: {e}", file=sys.stderr)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Detect silently-starved recurring goals.")
     ap.add_argument("--multiplier", type=float, default=DEFAULT_MULTIPLIER,
@@ -1932,6 +1983,9 @@ def main() -> int:
     except Exception as e:  # noqa: BLE001
         print(f"[recurring-starvation] WARN sweep failed: {e}", file=sys.stderr)
         return 0
+
+    for row in stats.get("standing_late", ()):
+        _report_standing_late(row, persist=args.apply)
 
     filed = []
     deduped = 0

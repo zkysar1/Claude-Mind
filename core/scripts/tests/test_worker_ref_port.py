@@ -807,6 +807,13 @@ def test_shell_port_passes_from_tip_and_dry_run_through(fx):
     assert json.loads(dry.stdout)["verdict"] == "WOULD LAND" and fx.head() == pre
 
 
+def test_shell_a_mistyped_dry_run_carries_nothing(fx):
+    fx.chain("t1", {"f.txt": F0.replace("l3", "L3")})
+    pre = fx.head()
+    r = fx.consume("--port", fx.ref("t1"), "--wanted", "f.txt", "--dryrun")
+    assert r.returncode == 1 and "REFUSED: unknown argument: --dryrun" in r.stderr and fx.head() == pre
+
+
 def test_shell_port_without_a_wanted_file_is_refused_by_the_helper(fx):
     fx.chain("t1", {"f.txt": F0.replace("l3", "L3")})
     pre = fx.head()

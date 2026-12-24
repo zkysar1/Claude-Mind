@@ -1275,7 +1275,7 @@ def deliverable_write_verdict(outcomes, target) -> _DeliverableVerdict:
                f"you would write in the encoding_capture lane (Phase 3.66); if it will be "
                f"RELEASED, put it in the release reason or the goal's progress_note: an "
                f"encoding_capture for a goal that is never completed is not routed "
-               f"(guard-7592). (g-115-5582)" + _ONE_WRITE_NOT_THE_GOAL)
+               f"(guard-100016). (g-115-5582)" + _ONE_WRITE_NOT_THE_GOAL)
 
 
 # --------------------------- carrier contract () ---------------------------
@@ -2178,6 +2178,7 @@ _ASPIRATIONS_QUERY = Path(__file__).resolve().parent / "aspirations-query.sh"
 _ASPIRATIONS_RELEASE = Path(__file__).resolve().parent / "aspirations-release.sh"
 _ASPIRATIONS_UPDATE_GOAL = Path(__file__).resolve().parent / "aspirations-update-goal.sh"
 _ITERATION_CLOSE = Path(__file__).resolve().parent / "iteration-close.sh"
+_BODY_CLAIMS_RELEASE = Path(__file__).resolve().parent / "body-claims-release.py"
 
 
 def held_claims(sid):
@@ -2293,6 +2294,35 @@ def _fresh_goal_record(gid, source):
     live = [r for r in fresh if r.get("status") != "superseded"]
     pick = live or fresh
     return pick[0] if len(pick) == 1 else {}
+
+
+def open_runs(gid, sid, agent):
+    """(rows, None): the runs this session opened for goal `gid` on the shared board that have
+    no end there, each {"post", "why"}, as the world's body-standing-release slot names them
+    (`open_runs`, domain-hooks.md); (None, what went wrong) when it gave no answer. A dry run:
+    nothing is posted, and a world without the slot has no runs.
+
+    g-378-17250: on 2026-12-23 a Body ended its unit two minutes after it had launched its own
+    run. Its note said the run was going, and not that nothing was feeding it yet, so no other
+    session could know, and the run was lost. Over the 30 days before, 2 of the 140 units that
+    ended through end-unit or a held-progress hand-back had a run of that goal open."""
+    try:
+        proc = subprocess.run([sys.executable, str(_BODY_CLAIMS_RELEASE), "--agent", agent,
+                               "--sid", sid, "--standing-only", "--dry-run"],
+                              capture_output=True, text=True, timeout=300)
+        board = json.loads(proc.stdout)["standing"]
+        rows, verdict = board.get("open_runs"), board.get("verdict")
+    except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError,
+            AttributeError) as exc:
+        return None, type(exc).__name__
+    if not isinstance(rows, list):
+        return (None, str(board.get("stage") or "error")) if verdict == "error" else ([], None)
+    return [r for r in rows if isinstance(r, dict) and r.get("goal") == gid], None
+
+
+def _run_lines(rows):
+    return "".join("\n  " + str(r.get("post")) + ": " + str(r.get("why") or "no end on the board")
+                   for r in rows)
 
 
 # ── Entry brief: guard-7076's cheap entry path for an oversized record () ──
@@ -2698,8 +2728,10 @@ def hand_back_unmoved(held, sid, agent):
     the measurement). The compactions are the ones the post-compaction banner logged. Just
     before a release the record is read again: the release runs only while this session
     still holds the goal with its record unchanged (guard-5423). A failed read or release
-    keeps the row held. The box records the hand-back so its own walk does not offer the
-    goal again inside held_progress.COOLDOWN_HOURS.
+    keeps the row held, and so does a run of the goal that this session opened and nobody has
+    ended (open_runs), for held_progress.OPEN_RUN_KEEP_HOURS more. The box records the
+    hand-back so its own walk does not offer the goal again inside
+    held_progress.COOLDOWN_HOURS.
     """
     import held_progress
     if not (os.environ.get("BODY_WM_PATH") and sid and agent):
@@ -2746,6 +2778,20 @@ def hand_back_unmoved(held, sid, agent):
                   f"did not confirm that this session still holds it with its record unchanged, "
                   f"so it stays held: judge it yourself", file=sys.stderr)
             continue
+        # A board that cannot be read keeps nothing: the hand-back goes on as before.
+        runs = open_runs(gid, sid, agent)[0] or []
+        limit = held_progress.HANDBACK_MIN_HOURS + held_progress.OPEN_RUN_KEEP_HOURS
+        if runs and hours < limit:
+            keep.append(row)
+            print(f"[select-walk] {gid} is due for a hand-back ({n} compactions, {hours:.1f} h), "
+                  f"but this session opened a run of it and the board shows no end:"
+                  + _run_lines(runs) + f"\nSo it stays held. Finish that run and post its end, "
+                  f"or hand it over with your note: py -3 core/scripts/worker_execute.py end-unit "
+                  f"{gid} --source {source} --note \"...\" --open-run \"...\". From {limit:g} h "
+                  f"on it is handed back without either", file=sys.stderr)
+            continue
+        ran = (" The board shows no end of a run it opened ("
+               + ", ".join(str(r.get("post")) for r in runs) + "): end that first." if runs else "")
         what = (f"compacted {n} times over {hours:.1f} h since {since} without a close or a "
                 f"release (a note written after the first warning does not restart the count)"
                 if freezing else
@@ -2756,9 +2802,9 @@ def hand_back_unmoved(held, sid, agent):
         routed = (" It now requires large-context (a 200k+ token window)."
                   if small and _route_to_large_context(rec, gid, source) else "")
         reason = (f"handed back by the held-progress check: session {sid[:8]} on {box or 'unknown'} "
-                  f"{what}.{routed} Next holder: read "
+                  f"{what}.{ran}{routed} Next holder: read "
                   f"progress_note first; if the goal waits on something outside it, release it "
-                  f"with --reason-kind not-due and the command whose output shows it is ready.")[:500]
+                  f"with --reason-kind not-due and the command whose output shows it is ready.")[:800]
         try:
             proc = subprocess.run(bash_cmd(str(_ASPIRATIONS_RELEASE), gid, "--source", source,
                                            "--reason", reason, "--reason-kind", "other"),
@@ -2799,20 +2845,26 @@ END_UNIT_MIN_NOTE_CHARS = 120
 #: The first words of an end-unit release reason: a reader of release_negatives tells a unit its
 #: holder ended from one the held-progress check took ("handed back by the held-progress check").
 END_UNIT_REASON_PREFIX = "unit ended by its holder"
+#: The shortest --open-run text end-unit takes when a run of the goal is still open.
+END_UNIT_MIN_RUN_CHARS = 80
 
 
-def end_unit(gid, source, note, sid, agent):
+def end_unit(gid, source, note, sid, agent, open_run=None):
     """rc for `end-unit` (2026-12-01): a worker Body ends the unit it holds with its work written
     down, instead of holding the goal until the held-progress check takes it with none of that
     work on it (held_progress.warning has the measurement).
 
     In order: (1) refuse a note too short to say what was done and what is next, or one that
     still holds the template's `<what you did` (rc 2, nothing written); (2) a fresh read must
-    show this session holding the goal (rc 3; guard-5423, as at a hand-back); (3) the
+    show this session holding the goal (rc 3; guard-5423, as at a hand-back); (3) a run of the
+    goal that this session opened and nobody has ended (open_runs) needs `open_run`, the words
+    that hand it over, or the call is refused (rc 4, nothing written); those words go into the
+    note's first line. Leaving a run that goes on by itself is allowed (guard-7010), leaving it
+    unsaid is not. A board that gave no answer refuses nothing; (4) the
     canonical partial-unit close, iteration-close.sh --phase verify --status released
     (guard-7898, rb-102011), appends the note to outcome_note, releases the claim with the
     note's first line as its reason, reads the record back and writes the diary line (rc 1 on a
-    failure: re-run, or claim-top hands the goal back without the note); (4) this box's
+    failure: re-run, or claim-top hands the goal back without the note); (5) this box's
     hand-back ledger keeps its walk off the goal for held_progress.COOLDOWN_HOURS, where a
     kind-other release by this box alone keeps it off for one hour.
 
@@ -2841,6 +2893,22 @@ def end_unit(gid, source, note, sid, agent):
               f"holding {gid} in {source} (status {rec.get('status')!r}). Read it: "
               f"{_ENTRY_BRIEF_CMD} {gid} --source {source}", file=sys.stderr)
         return 3
+    open_run = " ".join((open_run or "").split())
+    runs, unread = open_runs(gid, sid, agent)
+    if unread:
+        print(f"[end-unit] the board gave no answer on whether a run of {gid} is still open "
+              f"({unread}); going on. If you started one, only your note can say so",
+              file=sys.stderr)
+    if runs and (len(open_run) < END_UNIT_MIN_RUN_CHARS or "<what still" in open_run):
+        print("end-unit: refused, nothing written: this session opened a run of " + gid + " and "
+              "the board shows no end of it:" + _run_lines(runs) + "\nTwo ways on. Finish it: "
+              "post its end, or its withdrawal when nothing was started, then run this call "
+              "again. Or hand it over: run this call again with --open-run \"<what still runs "
+              "and until when; what it still needs from a live session, above all a part you "
+              "have not started; where its files and keys are, on a path another box can read; "
+              "who posts its start and its end>\", at least " + str(END_UNIT_MIN_RUN_CHARS)
+              + " characters of plain text", file=sys.stderr)
+        return 4
     now = held_progress.now_iso()
     try:
         n = held_progress.compactions_since(agent_session_dir(agent, sid), rec.get("claimed_at"))
@@ -2849,7 +2917,10 @@ def end_unit(gid, source, note, sid, agent):
     hours = held_progress.hours_since(rec.get("claimed_at"), now)
     span = (f"after {n} compaction(s) and {hours:.1f} h of its claim"
             if n is not None and hours is not None else "before the end of its claim")
-    head = (f"{END_UNIT_REASON_PREFIX} {span}, with its progress written down below. "
+    ran = (f"A RUN OF IT IS STILL OPEN ({', '.join(str(r.get('post')) for r in runs)}): "
+           if runs else "Its holder on an open run: ")
+    ran = f"{ran}{open_run.rstrip('.')}. " if open_run else ""
+    head = (f"{END_UNIT_REASON_PREFIX} {span}, with its progress written down below. {ran}"
             f"Next holder: start from this note.")
     path = agent_session_dir(agent, sid) / "end-unit" / f"{gid}.txt"
     try:
@@ -3670,6 +3741,10 @@ def _main(argv=None) -> int:
     g_eu.add_argument("--note", default=None,
                       help="what you did (paths, shas, PRs, posts) and what is next, plain text")
     g_eu.add_argument("--note-file", default=None, help="a file holding that note")
+    p_eu.add_argument("--open-run", default=None,
+                      help="only when a run you opened for this goal has no end on the board: "
+                           "what still runs and until when, what it still needs from a live "
+                           "session, where its files and keys are, who posts its start and end")
     p_ct.add_argument("--top", type=int, default=10)
     p_ct.add_argument("--agent", default=None,
                       help="whose queue; defaults to this session's agent")
@@ -4121,7 +4196,7 @@ def _main(argv=None) -> int:
                       file=sys.stderr)
                 return 2
         return end_unit(args.goal_id, args.source, note, os.environ.get("MIND_SID") or "",
-                        os.environ.get("MIND_AGENT") or AGENT_NAME or "")
+                        os.environ.get("MIND_AGENT") or AGENT_NAME or "", args.open_run)
     if args.cmd == "entry-brief":
         record = _fresh_goal_record(args.goal_id, args.source)
         if not record:

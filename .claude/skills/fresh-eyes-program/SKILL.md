@@ -424,7 +424,7 @@ Branch on decision:
   is **NOT IMPLEMENTED** (g-115-1619) — the edit is live on finalize, not
   pending ack.
 - **`act_later`** — file an Idea goal:
-  `bash core/scripts/aspirations-add-goal.sh asp-115` with stdin
+  `_et="$(bash core/scripts/escalation-target.sh)"; echo '<JSON>' | bash core/scripts/aspirations-add-goal.sh --source "${_et##* }" "${_et%% *}"`, JSON:
   `{"title":"Idea: Program refinement - <one-line>",
   "priority":"MEDIUM","origin_signal":"idea:fresh-eyes-program-followup",
   "description":"<copy briefing observations + recommended_action>"}`.

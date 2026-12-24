@@ -130,7 +130,7 @@ def main() -> int:
               file=sys.stderr)
         return 1
     last = wm_slot_value() or {}
-    # Defensive type-guard (, mirror of l1-skew-check.py:307): a
+    # Defensive type-guard (, mirror of l1-skew-check.py): a
     # legacy/restored WM slot may hold a bare timestamp string (the
     # pre-dict-migration shape) instead of the {goals_count_at_last_fire: N}
     # dict the recorder writes. Without this, last.get() raises AttributeError

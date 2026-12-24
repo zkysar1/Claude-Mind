@@ -8,15 +8,15 @@ WHY THIS EXISTS (g-001-269)
 and a tuned config block in `aspirations.yaml`. It reads
 `agents/<agent>/session/user-signal-snapshot.yaml`. That file never existed, and
 the token appeared ONLY in the consumer: the "signal-refresh hook" its docstring
-names as the producer was never built.
+then named as the producer was never built.
 
 The consequence is the sharp part. The criterion's job is to surface a goal whose
 pending question has gone unanswered — the loop's only scoring feedback from the
 principal. With no writer it contributed nothing, so an outstanding ask could sit
 indefinitely without ever gaining rank.
 
-THE FRAMEWORK ALREADY DIAGNOSED THIS CLASS AND THEN REPEATED IT. goal-selector
-line 2922 records that Path A (per-goal `user_signal_kind` / `user_thread_id`) was
+THE FRAMEWORK ALREADY DIAGNOSED THIS CLASS AND THEN REPEATED IT. goal-selector's
+criterion 7d records that Path A (per-goal `user_signal_kind` / `user_thread_id`) was
 retired 2026-04-24 because "fields stayed 0/798 for 6+ days — writer never landed",
 and states the lesson outright: "reader-without-writer is the failure mode this
 retire removed." Path B — the `silent_48h_goal_ids` path this script feeds — was
