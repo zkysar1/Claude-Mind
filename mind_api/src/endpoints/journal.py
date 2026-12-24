@@ -1,4 +1,4 @@
-"""GET /v1/journal/read — parity with `journal.py read`.
+"""GET /v1/journal/read — replaces the old `journal.py read`.
 
 Query params (mutually exclusive — exactly one):
     session=<int>        find by session number

@@ -10,7 +10,7 @@
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/context-reads-gate.sh",
             "timeout": 20,
             "in_process": "context-reads-gate",
-            "answers_on": []
+            "answers_on": ["windows"]
           },
           {
             "type": "command",
@@ -889,7 +889,7 @@
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/bash-edit-record.sh",
             "timeout": 15,
             "in_process": "bash-edit-record",
-            "answers_on": []
+            "answers_on": ["windows"]
           },
           {
             "type": "command",

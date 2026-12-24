@@ -149,8 +149,8 @@ def find_blocks(path, text):
         # prefix" matches the opener pattern and ends inside a quote. Without
         # this guard the scanner extracts English as python and reports a
         # confident SyntaxError against a file that is perfectly correct
-        # (measured: 2 of 6 baseline findings, iteration-close.sh:414 and
-        # orphan-root-sweep.sh:186, were both this artifact).
+        # (measured: 2 of 6 baseline findings, iteration-close.sh and
+        # orphan-root-sweep.sh, were both this artifact).
         if line.lstrip().startswith("#"):
             i += 1
             continue

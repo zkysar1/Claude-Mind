@@ -676,11 +676,11 @@ IF goal.skill is set:
         cost_awareness = LLM judgment on retrieval proportionality this iteration
 
     Bash: skill-quality-score.sh score \
-        --skill {skill_arg} --goal {goal.id} \
+        --skill "{skill_arg}" --goal {goal.id} \
         --outcomes-met {outcomes_met} --outcomes-total {outcomes_total} \
         --episode-chain-count {episodes} --guardrail-violations {violations} \
         --cost-awareness {cost_awareness}
-    # Wrapper acquires <meta>/skill-quality.yaml.lock before invoking
+    # Wrapper takes <meta>/skill-quality.yaml.lock before invoking
     # skill-evaluate.py — protects against concurrent-agent write races.
     # Emits a human-readable score line plus a machine-readable JSON trailer
     # with the derived grades (auditable + consumable by downstream steps).

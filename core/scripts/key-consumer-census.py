@@ -162,9 +162,10 @@ def _alias_patterns(key: str):
 
     Found by running this tool on its own motivating incident (g-115-3642): the
     `blocker_ref` census showed `reason` with 8 writers and `why` with none,
-    while the STORED record demonstrably used `why`. The transform was
-    `core/scripts/gates/blocker_ref.py:130  "reason": "why",` — in scope, read,
-    and mis-classified. A census that cannot see alias maps answers the easy
+    while the STORED record demonstrably used `why`. The transform was the
+    `"reason": "why",` line of BLOCKER_REF_KEY_ALIASES
+    (core/scripts/gates/blocker_ref.py) — in scope, read, and
+    mis-classified. A census that cannot see alias maps answers the easy
     half of the question and silently drops the half that matters.
     """
     k = re.escape(key)

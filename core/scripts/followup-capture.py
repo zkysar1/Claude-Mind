@@ -54,6 +54,10 @@ SEED_OUTCOMES = [
     "carrying blocked_by on its prerequisite, OR aspiration archived via aspirations-retire/"
     "complete as not-worth-pursuing",
 ]
+# The duplicate gate refuses an open goal's title, and this one is the same for every follow-up: without a reason
+# of its own the second follow-up's seed goal is refused as a copy of the first's.
+SEED_OVERRIDE = ("the one seed goal of a new from-followup aspiration: its title and text are fixed, and what tells "
+                 "it apart is its aspiration")
 GOAL_RE = re.compile(r"^g-[A-Za-z0-9-]+$")
 
 
@@ -153,23 +157,28 @@ def _write(script, args, payload):
     return _json_out(p.stdout) or {}, None
 
 
+def _filed_id(resp, key):
+    """The id in an add wrapper's answer: it prints the record it filed, or the daemon's ack (`key`) without one."""
+    return (resp or {}).get("id") or (resp or {}).get(key)
+
+
 def file_followup(f, supply_evidence=None, overrides=(), today=None, asp_id=None):
     out = dict(f)
     if asp_id is None:
         resp, err = _write("aspirations-add.sh", list(overrides), aspiration_json(f, supply_evidence))
-        asp_id = (resp or {}).get("aspiration_id")
+        asp_id = _filed_id(resp, "aspiration_id")
         if err or not asp_id:
-            out["error"] = err or "aspirations-add.sh answered with no aspiration_id"
+            out["error"] = err or "aspirations-add.sh answered with no aspiration id"
             return out, 1
     out["aspiration_id"] = asp_id
-    gresp, gerr = _write("aspirations-add-goal.sh", [asp_id, "--source", "world"],
+    gresp, gerr = _write("aspirations-add-goal.sh",
+                         [asp_id, "--source", "world", "--override-duplication", SEED_OVERRIDE],
                          seed_goal_json(asp_id, f["category"]))
     if gerr:
         out["error"] = (f"aspiration {asp_id} filed, seed goal not: {gerr}. Do not file the "
                         f"aspiration again: re-run with --asp-id {asp_id}")
         return out, 1
-    gresp = gresp or {}
-    out["goal_id"] = gresp.get("goal_id") or (gresp.get("goal") or {}).get("id")
+    out["goal_id"] = _filed_id(gresp, "goal_id")
     row = {"date": today or dt.date.today().isoformat(), "event": "aspiration_created",
            "details": f"{asp_id}: {f['title']}", "trigger_reason": "from-followup",
            "origin_signal": f["origin_signal"]}

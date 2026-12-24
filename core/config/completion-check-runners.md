@@ -13,7 +13,7 @@ For each entry in file_candidates:
         Bash: verify-check-eval.sh --goal <goal_id>
         if exit != 0: skip
     Bash: aspirations-update-goal.sh --source <source> <goal_id> outcome_note "<Closure Evidence Table rows citing the matched paths (goal-schemas.md)>"
-    Bash: dependent-unblock.sh --goal <goal_id> --summary "<what completed>"
+    Bash: dependent-unblock.sh --source <source> --goal <goal_id> --summary "<what completed>"
     Bash: aspirations-complete-by.sh <goal_id> $MIND_AGENT --source <source> --key-finding "<matched paths>"
     if the close is refused: leave the goal to selection
 ```

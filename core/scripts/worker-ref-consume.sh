@@ -238,6 +238,8 @@ DO_POST=0
 DRAIN_MERGE=0   # --merge with no ref: the drain's merge step, --drain --merge --plan <file> ()
 PLAN_FILE=""; TESTED_TREE=""; SAVE_FILE=""
 DO_HOLD=0; DRY_RUN=0; ALLOW_LOSES_RECORDS=0; HOLD_PATHS=(); WANTED_PATHS=(); PORT_REF=""; PORT_FROM=""
+UNKNOWN_ARGS=()
+NO_VALUE=()
 MAX_DEPTH="${WORKER_REF_MAX_DEPTH:-30}"
 MAX_AGE_H="${WORKER_REF_MAX_AGE_H:-24}"
 SELF_SID="${MIND_SID:-}"
@@ -302,6 +304,13 @@ _shared_tick.maybe_tick(sys.argv[2], sys.argv[3], Path(agent_dir(sys.argv[2])) /
 }
 
 while [ $# -gt 0 ]; do
+  # An option whose value was forgotten is refused below, beside the unknown ones. It used to take the next option as its
+  # value, so `--merge <ref> --hold --reason --dry-run` merged for real. (The helper refuses --wanted and --hold-path.)
+  case "$1" in
+    --plan|--tested-tree|--save|--max-depth|--max-age-h|--port|--from|--retire|--force-retire-live|--carry|--uncarry|\
+    --tip|--owner-goal|--reason|--ttl-h|--repo)
+      case "${2:-}" in ''|-*) NO_VALUE+=("$1"); shift; continue;; esac;;
+  esac
   case "$1" in
     --no-fetch)   DO_FETCH=0; shift;;
     --json)       AS_JSON=1; shift;;
@@ -336,9 +345,18 @@ while [ $# -gt 0 ]; do
     --ttl-h)      CARRY_TTL_H="${2:-}"; shift $(( $# >= 2 ? 2 : 1 ));;
     --repo)       REPO="${2:-}"; shift $(( $# >= 2 ? 2 : 1 ));;
     -h|--help)    sed -n '1,57p' "${BASH_SOURCE[0]}"; exit 0;;
-    *)            log "unknown arg: $1" >&2; shift;;
+    *)            UNKNOWN_ARGS+=("$1"); shift;;
   esac
 done
+
+# An argument this script does not know is REFUSED. It used to be logged and dropped, and the call went on without it:
+# a mistyped --dry-run merged or committed for real. The refusal's code is chosen as for --tip, below.
+if [ "$(( ${#UNKNOWN_ARGS[@]} + ${#NO_VALUE[@]} ))" -gt 0 ]; then
+  arg_rc=1; [ "$DO_DRAIN$DO_LANDED$DO_VERIFY$DO_POST" = 0000 ] || arg_rc=4
+  [ "${#UNKNOWN_ARGS[@]}" -eq 0 ] || log "REFUSED: unknown argument: ${UNKNOWN_ARGS[*]}; nothing was done (--help prints the usage)" >&2
+  [ "${#NO_VALUE[@]}" -eq 0 ] || log "REFUSED: no value for: ${NO_VALUE[*]}; nothing was done (--help prints the usage)" >&2
+  exit "$arg_rc"
+fi
 
 # --merge with no ref is `--drain --merge --plan <file>`, the drain's merge step (header; ). It takes no
 # other mode with it, so a combined call is REFUSED instead of answering one question and dropping the rest, and a
@@ -1250,7 +1268,7 @@ for ref in ${REF_LIST[@]+"${REF_LIST[@]}"}; do
   #
   # Same content-not-commits rule as `ahead` and `fw_all`: --no-merges drops
   # sync merges, and --invert-grep drops iteration-push.sh's self-heal churn
-  # commit (iteration-push.sh:1083), whose message names  in EVERY
+  # commit, whose message names  in EVERY
   # such commit on EVERY ref — a constant that would otherwise appear as
   # stranded work on refs carrying none. Its diff is agent-namespace only.
   #

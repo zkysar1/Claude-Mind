@@ -222,8 +222,8 @@ For each goal in ranked_goals:
 ```
 # One read-only command prints the CTX banner first (required: quote that line in
 # your response), then batches from the top goal by zone (rules: select-batch-plan.py).
-# Exit 3: no budget file ("error", no fallback: guard-160) or a walk row it lacks (pipe
-# ranked_goals in). In tight, add a `tight_candidates` goal only if it is minimal effort.
+# Exit 3: no budget file (guard-160; a Mind with a body: exit 0, `zone` null) or a walk row
+# it lacks (pipe ranked_goals in). Tight: add `tight_candidates` if minimal effort.
 Bash: bash core/scripts/select-batch-plan.sh --ranked-ids <ranked_goals ids, in order> --banner --goals-since-alignment {goals_since_last_alignment_check} {RM}
 batch, batch_mode = its `batch`, `batch_mode`
 ```
@@ -299,7 +299,6 @@ From the returned JSON, surface to Phase 2.5:
     aspiration patterns)
   - reasoning_bank[] entries describing prior attempts at this goal class
     that should adjust effort_level
-  - beliefs[] that the goal's outcome would reinforce or contradict
 
 Decision overrides this phase can apply:
   - If a guardrail explicitly forbids this goal now: skip to ranked_goals[1]

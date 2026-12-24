@@ -241,7 +241,7 @@ _perform_recovery() {
     # stderr routes to recovery-gate-stderr.log so the rc=$rc log entry below
     # has a corresponding diagnostic — without this, an operator only sees the
     # rc but cannot diagnose WHY (permission denied, traceback, missing path).
-    # Pattern matches iteration-close.sh:514 (post-state-update-gate stderr
+    # Pattern matches iteration-close.sh (post-state-update-gate stderr
     # routing). Filed as fresh-eyes-code bravo-fec-recovery-gate-stderr-swallow
     # F-001, fixed in .
     #
@@ -813,9 +813,9 @@ _check_wedged_loop() {
     # runner-token is the signal, NOT latest-session-id (which the goal
     # suggested) — measured 2026-08-05: /start writes all three of
     # running-session-id, latest-session-id and runner-token in one atomic
-    # triple-write (start/SKILL.md:902), but session-save-id.sh's autocompact
+    # triple-write (start/SKILL.md), but session-save-id.sh's autocompact
     # path re-writes ONLY the first two (`for _SID_TARGET in latest-session-id
-    # running-session-id`, L332-338). runner-token is in no refresh loop, so
+    # running-session-id`). runner-token is in no refresh loop, so
     # its mtime is the runner's START time and nothing can reset it. Keying on
     # latest-session-id would let every autocompact reset the runner age and
     # suppress Path D for another full threshold — silently disabling recovery

@@ -51,7 +51,7 @@
 #      step 2 is about worker INERTNESS. The worker branch below IS the call site
 #      that guardrail was about. One caller satisfies it; a second was never the
 #      requirement.
-#   2. WIRING WOULD HAVE BEEN A DOWNGRADE. iteration-close.sh:2732 carries the
+#   2. WIRING WOULD HAVE BEEN A DOWNGRADE. iteration-close.sh carries the
 #      rb-4345 single-shot-net lesson in full ("Emitting Skill(aspirations) ALONE
 #      keeps THIS iteration alive but leaves the NEXT one unprotected"; "this call
 #      is MANDATORY, do NOT omit it"). The retired reducer branch was one terse
@@ -61,15 +61,15 @@
 #   3. A MACHINE CONSUMER KEYS ON THE EMITTERS' LITERAL TEXT.
 #      iteration-close-reminder.py carries TWO regexes anchored on the emitters'
 #      `[iteration-close]` / `[recurring-close]` PREFIX:
-#        - `_DEEP_RECURRING_RE` (L129) matches
+#        - `_DEEP_RECURRING_RE` matches
 #          `\[recurring-close\]\s+OUTCOME=deep\s*[—\-]+\s*NEXT ACTION REQUIRED`.
 #          This sits INSIDE the very block a wiring would replace
-#          (recurring-close.sh:1000-1010), and this script emits `[deadman]` and
+#          (recurring-close.sh), and this script emits `[deadman]` and
 #          none of those tokens — so wiring would have silently downgraded the
 #          deep-recurring branch to the generic reminder. DECISIVE.
-#        - `_ITERATION_COMPLETE_RE` (L163) gates whether ANY reminder fires at
+#        - `_ITERATION_COMPLETE_RE` gates whether ANY reminder fires at
 #          all. A MINIMAL wiring (move only the pair text, leave the
-#          `═══ ITERATION COMPLETE ═══` line at recurring-close.sh:993) would
+#          `═══ ITERATION COMPLETE ═══` line in recurring-close.sh) would
 #          NOT break it. Recorded anyway, and deliberately not overstated: it
 #          shows the reminder keys on that prefix in two independent places, so
 #          the blast radius of relocating emitter text into a `[deadman]`-prefixed

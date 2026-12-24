@@ -316,6 +316,22 @@ def test_patterns_axis_disagreement_exits_1(mod, monkeypatch):
     assert mod.main(["patterns"]) == 1
 
 
+def test_patterns_in_a_world_with_nothing_resolved_is_no_disagreement(mod, monkeypatch):
+    # The meta file a new world starts with, from the script that writes it: no by_* axis block.
+    seeded = (SCRIPT_DIR / "init-world.sh").read_text(encoding="utf-8").split('pipeline-meta.json" << \'EOF\'\n')[1]
+    first = json.loads(seeded.split("\nEOF\n")[0])
+    assert "by_depth" not in first["accuracy"]
+    monkeypatch.setattr(mod, "_run", FakeStore(meta=first))
+    res = mod.patterns()
+    assert res["scoreable"] == 0 and res["reconciled"] is True and res["failures"] == []
+    assert mod.main(["patterns"]) == 0
+    # The same file over a record that is resolved is a real disagreement, and still fails.
+    monkeypatch.setattr(mod, "_run", FakeStore(resolved=[prec("r1", "CORRECTED")], meta=first))
+    res = mod.patterns()
+    assert res["meta_axis_check"]["depth"] == "meta has no accuracy.by_depth"
+    assert mod.main(["patterns"]) == 1
+
+
 def test_patterns_accuracy_disagreement_and_read_failure(mod, monkeypatch):
     monkeypatch.setattr(mod, "_run", FakeStore(resolved=[prec("r1"), prec("r2", "CORRECTED")],
                                                meta={"accuracy": {"accuracy_pct": 80.0, "total_resolved": 5}}))

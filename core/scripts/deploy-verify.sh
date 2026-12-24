@@ -125,7 +125,7 @@ GH="${GH_BIN-gh}"
 #
 # Core stays domain-free (.claude/rules/domain-free-examples.md): no vendor or
 # product name appears in this file. The DOMAIN supplies the probe, exactly as
-# iteration-close.sh:1838 does for its pipeline gate. No hook => byte-identical
+# iteration-close.sh does for its pipeline gate. No hook => byte-identical
 # behavior to before this seam existed, which is what makes it safe for the
 # many repos and worlds it does not apply to (pinned by
 # test_no_hook_verdict_is_unchanged).

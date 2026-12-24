@@ -353,7 +353,7 @@ def count_structural_progress(cutoff):
 
     # Source 2: framework-class goals from working memory.
     # NOTE — no cutoff filter: `goals_completed_this_session` is reset to []
-    # by wm.py _do_reset() on consolidation (see SESSION_IDENTITY_FIELDS in
+    # by wm.py cmd_reset() on consolidation (see SESSION_IDENTITY_FIELDS in
     # wm.py — only `session_start` is preserved across reset). Every entry
     # in the list is therefore implicitly within the current session by
     # construction. Do NOT add a cutoff filter here — there is no per-entry

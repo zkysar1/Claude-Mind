@@ -15,7 +15,7 @@
 # treat it as "the goal is unblocked". `all([])` returns True, so a goal with
 # zero structured preconditions returns exit 0 from --goal mode. Shell callers
 # that need "at least one predicate was evaluated" must inspect the JSON
-# `results` array length BEFORE trusting the exit code. goal-selector.py L981
+# `results` array length BEFORE trusting the exit code. goal-selector.py
 # demonstrates the correct upstream pattern (`if struct_pcs:` pre-filter), and
 # precondition-defer-recheck.py mirrors it (struct_pc_count==0 → SKIP, NOT
 # clear). aspirations-precheck Phase 0.5b.3 () was specifically

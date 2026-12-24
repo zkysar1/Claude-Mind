@@ -57,29 +57,35 @@ def test_json_shapes():
     assert seed["category"] == "framework" and len(seed["verification"]["outcomes"]) == 2
 
 
-def _fake(monkeypatch, fail=None):
+# What the two add wrappers print: the record they filed. Without one in the daemon's answer, its ack.
+RECORDS = {"aspirations-add.sh": {"title": "Follow-up: x", "goals": [], "id": "asp-42"},
+           "aspirations-add-goal.sh": {"title": fuc.SEED_TITLE, "status": "pending", "id": "g-42-01"}}
+ACKS = {"aspirations-add.sh": {"ok": True, "aspiration_id": "asp-42", "id_allocated": True},
+        "aspirations-add-goal.sh": {"ok": True, "goal_id": "g-42-01"}}
+
+
+def _fake(monkeypatch, fail=None, answers=RECORDS):
     calls = []
 
     def run(script, *args, stdin=None):
         calls.append((script, args, json.loads(stdin) if stdin else None))
         if script == fail:
             return SimpleNamespace(returncode=1, stdout="", stderr="duplicate title")
-        out = {"aspirations-add.sh": {"aspiration_id": "asp-42", "id_allocated": True},
-               "aspirations-add-goal.sh": {"goal_id": "g-42-01"},
-               "aspirations-query.sh": [{"id": "g-1-01", "status": "pending", "category": "ops"}]}
+        out = {**answers, "aspirations-query.sh": [{"id": "g-1-01", "status": "pending", "category": "ops"}]}
         return SimpleNamespace(returncode=0, stdout=json.dumps(out.get(script, {})), stderr="")
     monkeypatch.setattr(fuc, "_run", run)
     return calls
 
 
-def test_files_in_order(monkeypatch, capsys):
-    calls = _fake(monkeypatch)
+@pytest.mark.parametrize("answers", [RECORDS, ACKS], ids=["record", "ack"])
+def test_files_in_order(monkeypatch, capsys, answers):
+    calls = _fake(monkeypatch, answers=answers)
     assert fuc.main(["--text", TEXT, "--source-goal", "g-1-01", "--override-duplication", "why"]) == 0
     out = json.loads(capsys.readouterr().out)
     assert [c[0] for c in calls] == ["aspirations-query.sh", "aspirations-add.sh",
                                      "aspirations-add-goal.sh", "evolution-log-append.sh"]
     assert calls[1][1] == ("--override-duplication", "why")
-    assert calls[2][1] == ("asp-42", "--source", "world")
+    assert calls[2][1] == ("asp-42", "--source", "world", "--override-duplication", fuc.SEED_OVERRIDE)
     assert calls[2][2]["origin_signal"] == "parent_aspiration:asp-42" and calls[2][2]["category"] == "ops"
     assert calls[3][2]["details"].startswith("asp-42: Follow-up: ")
     assert out["aspiration_id"] == "asp-42" and out["goal_id"] == "g-42-01"

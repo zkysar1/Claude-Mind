@@ -28,7 +28,6 @@ STAGE=""
 # the help text and the refusal message cannot drift apart (_argv_strict.sh
 # header: never two literals).
 _ACCEPTED_FLAGS="(none — this wrapper takes two positionals and no flags)"
-declare -a PASSTHROUGH=()
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -36,7 +35,7 @@ while [[ $# -gt 0 ]]; do
             argv_strict_help "pipeline-move.sh" "<rec-id> <stage>" "$_ACCEPTED_FLAGS";;
         -*)
             # REFUSE (). This arm used to be
-            # `PASSTHROUGH+=("$1"); shift` — and PASSTHROUGH has NO READER in
+            # `PASSTHROUGH+=("$1"); shift` — and PASSTHROUGH had NO READER in
             # this file, a vestige of the Python CLI fallback deleted
             # 2026-05-14 (.claude/rules/no-python-cli-fallback.md). So an
             # unrecognised flag was appended to an array nobody reads and
@@ -51,7 +50,7 @@ while [[ $# -gt 0 ]]; do
             elif [ -z "$STAGE" ]; then
                 STAGE="$1"
             fi
-            PASSTHROUGH+=("$1"); shift;;
+            shift;;
     esac
 done
 

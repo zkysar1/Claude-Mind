@@ -90,10 +90,10 @@ def _presence_tick(payload, project_dir, env):
 ANSWERERS = {
     "bash-agent-inject": (_SCRIPTS + "bash-agent-inject.sh", _bash_agent_inject, 3),
     "context-reads-gate": (_SCRIPTS + "context-reads-gate.sh", _context_reads_gate, 2),
-    "context-reads-record": (_SCRIPTS + "context-reads-record.sh", _context_reads_record, 2),
-    "retrieval-pulse": (_SCRIPTS + "retrieval-pulse-hook.sh", _retrieval_pulse, 2),
+    "context-reads-record": (_SCRIPTS + "context-reads-record.sh", _context_reads_record, 3),
+    "retrieval-pulse": (_SCRIPTS + "retrieval-pulse-hook.sh", _retrieval_pulse, 3),
     "bash-edit-record": (_SCRIPTS + "bash-edit-record.sh", _bash_edit_record_hook, 1),
-    "presence-tick": (_SCRIPTS + "presence-tick.sh", _presence_tick, 1),
+    "presence-tick": (_SCRIPTS + "presence-tick.sh", _presence_tick, 4),
 }
 
 

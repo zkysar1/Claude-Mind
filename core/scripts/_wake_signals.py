@@ -1,7 +1,8 @@
 """Wake-signal touch helpers — break partner agents out of long sleeps when
 external state changes (board posts, claim releases, email arrivals).
 
-Used by board.py, aspirations.py:cmd_release, and world/scripts/email-read.sh
+Used by board.py, the daemon's board_write.py (a coordination post) and
+aspirations_write.py (a claim release), and world/scripts/email-read.sh
 (via `py -3 -c "from _wake_signals import ..."`). The receiver side is
 `core/scripts/interruptible-sleep.sh` which polls `<agent>/session/<name>`
 files and exits 2 (light-precheck branch) when any of the three wake signals
@@ -16,7 +17,7 @@ sleep cycle, not a workflow break.
 Signal contract (must match interruptible-sleep.sh + session.py VALID_SIGNALS):
   board-activity         coordination-channel post detected
   email-received         inbox poll found new mail
-  goal-claim-released    aspirations cmd_release ran
+  goal-claim-released    a held claim was released (the daemon's release)
 
 NOT WRITTEN HERE, and listed precisely so the omission does not read as a gap:
   perception-received    an environment CHANGE envelope reached /observe on a

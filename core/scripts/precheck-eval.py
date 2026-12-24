@@ -412,8 +412,8 @@ def cmd_zombies(args, config, compact):
         # the reference text the closure gate validates the rationale against —
         # when a gate checks A against B you cannot supply B on the gate's
         # behalf. Detection coverage is preserved here; only the ROUTE changes,
-        # to the destination aspirations.py:2387's own comment already names
-        # ("retire or complete normally").
+        # to the destination that _validate_intent_satisfaction's own comment
+        # (aspirations.py) already names ("retire or complete normally").
         has_motivation = bool(_motivation_tokens(asp.get("motivation") or ""))
         zombies.append({
             "aspiration_id": asp.get("id"),
@@ -1941,7 +1941,7 @@ def cmd_cycles(args, config, compact):
 # Phase 0.5d — User-goal reclassification sweep
 # ─────────────────────────────────────────────────────────────────────────
 
-# Keyword match for Check 4 in SKILL.md:615. Stays in sync with
+# Keyword match for the user-goals sweep. Stays in sync with
 # .claude/rules/capability-before-user.md.
 # Matched as a substring against the lowercased goal title (see cmd_user_goals
 # below): a [user]-only goal whose title contains any of these is flagged as
@@ -2088,7 +2088,7 @@ def cmd_user_goals(args, config, compact):
 
 
 # Hard scan cap for the full-depth footprint below. NOT a tuning knob: it is a
-# COST bound. temp-drain-purge.sh:629 measured 153,453 files under ONE scratch
+# COST bound. temp-drain-purge.sh measured 153,453 files under ONE scratch
 # dir (npmci-probe/, worker-box local-only) — and that dir is not a git repo, so
 # the clone-prune alone does not bound it. A precheck advisory runs every
 # iteration and must never become an unbounded walk.
@@ -2111,7 +2111,7 @@ def _temp_footprint(temp_dir, file_cap=_FOOTPRINT_FILE_CAP):
     nothing about a third of a gigabyte.
 
     CLONE EXCLUSION uses Lane 3's OWN predicate, `(<dir>/.git).exists()`
-    (temp-drain-purge.sh:615, `-e` so it catches both .git dirs and .git files
+    (temp-drain-purge.sh, `-e` so it catches both .git dirs and .git files
     for worktrees/submodules). Deliberately the same test, not a similar one:
     Lane 3 PRESERVES such dirs (unpushed-work guard g-115-3648), so they persist
     indefinitely and a recursive count that included them would be dominated by
@@ -2629,7 +2629,7 @@ def cmd_peer_thread_relay(args, config, compact):
     if und:
         oldest = max((r.get("age_days") or 0) for r in und)
         # The routing tag is `requires_action_by:`, NOT `forward-to:` ().
-        # This string used to prescribe forward-to, which board.py:143-157 warns
+        # This string used to prescribe forward-to, which board.py's cmd_post warns
         # "routes to NOBODY" because `forward-to:<agent>@<peer-env>` parses to agent
         # `forward-to:<agent>` and matches nothing. Following the instruction exactly
         # therefore produced a relay that CLEARED this flag (_peer_thread_relay
@@ -2790,7 +2790,7 @@ def cmd_claim_integrity(args, config, compact):
         # claims are skewed. Measured 2026-09-14: bravo disposed this flag four
         # times in one session on exactly that basis, while three live claims were
         # invisible to coordination_merge._merge_goal the whole time.
-        # claim-integrity-check.py:444 already exports the list; it was dropped
+        # claim-integrity-check.py main_result already exports the list; it was dropped
         # here, one layer above the producer. Capped at 5 to match `findings`.
         "claim_clock_violations": res.get("claim_clock_violations", [])[:5],
     }
@@ -3127,7 +3127,7 @@ def main():
         if compact is None:
             print(json.dumps({
                 "subcommand": args.subcommand,
-                "summary": "no aspirations-compact.json (run aspirations-compact.sh first)",
+                "summary": "no aspirations-compact.json (run load-aspirations-compact.sh first)",
                 "flags": [],
                 "compact_refresh": refresh_info,
             }))

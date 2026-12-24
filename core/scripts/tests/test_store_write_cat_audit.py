@@ -216,3 +216,27 @@ def test_the_framework_scripts_are_clean_and_every_one_was_read():
         assert m, r.stdout[-500:]
         read += int(m.group(1))
     assert read == len(names)
+
+
+def test_no_shipped_page_prints_a_store_write_that_the_gate_refuses(tmp_path):
+    """An agent copies a code block of a skill, a rule or a page into one Bash call, and the gate judges that call alone.
+    So each block is audited as a file of its own: a check in an earlier block of the page doesn't count for a later one."""
+    root = SCRIPT_DIR.parents[1]
+    pages = [root / "CLAUDE.md"] + [p for d in (".claude/skills", ".claude/rules", "core/config")
+                                    for p in sorted((root / d).rglob("*.md"))]
+    fence = re.compile(r"^[ \t]*(`{3,})[^\n]*\n(.*?)^[ \t]*\1[ \t]*$", re.S | re.M)
+    where = {}
+    for page in pages:
+        text = page.read_text(encoding="utf-8", errors="replace")
+        for m in fence.finditer(text):
+            name = f"{len(where)}.txt"
+            _file(tmp_path, name, m.group(2))
+            where[name] = f"{page.relative_to(root).as_posix()}:{text.count(chr(10), 0, m.start()) + 1}"
+    assert where, "no code block was found, so this test would measure nothing"
+    names, refused = list(where), []
+    for i in range(0, len(names), 1000):  # chunked: one long argv overruns a Windows command line
+        chunk = names[i:i + 1000]
+        r = _audit(tmp_path, *chunk)
+        refused += [where[ln.split(":", 1)[0]] for ln in _hit_lines(r)]
+        assert r.stdout.splitlines()[-1].endswith(f" across {len(chunk)} file(s) scanned"), r.stdout[-500:]
+    assert refused == []

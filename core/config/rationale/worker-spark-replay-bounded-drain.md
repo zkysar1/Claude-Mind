@@ -56,7 +56,7 @@ pointed at the OLDEST end instead of the newest.
 
 Hence the key is pinned in the spec rather than left to the implementer:
 `sorted(rows, key=lambda r: r.get("_item_ts") or "0000")`. The `"0000"` default
-is the same one `wm._eviction_sort_key` uses (wm.py:336-339), so the drain and
+is the same one `wm._eviction_sort_key` uses, so the drain and
 the cap order victims identically instead of two ways. In the measured population
 that default was inert (0 unstamped rows) but it must be written anyway —
 guard-6289: a row added through the read-modify-write + `wm-set` path carries no
@@ -233,7 +233,7 @@ why bravo's Bodies contributed nothing to the lane at all.
   three HIGH Unblocks were filed for this one defect
 - `.claude/rules/archive-before-delete.md` rule 7 — blast radius / donor
   resurrection
-- `core/scripts/wm-drain-goals.sh`, `core/scripts/wm.py:336-339`
+- `core/scripts/wm-drain-goals.sh`, `core/scripts/wm.py`
   (`_eviction_sort_key`), `mind_api/src/endpoints/wm_write.py::append_slot`
   (the LIVE enforcer; wm.py's copy is parity-only)
 - g-115-10001 (this work), g-115-10021 (`load_bearing` is ~100% true and

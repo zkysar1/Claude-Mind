@@ -467,9 +467,9 @@ gc_drained_archive() {
 # filename, so the writer and the reader were free to disagree — and every
 # producer in this tree landed on the far side of that disagreement. Measured
 # 2026-08-08 (bravo, uname -r 6.8.0-136-generic):
-#   _seed_engine.py:1207          writes  RECEIPT.json   (graveyard archives)
-#   history_vacuum_archive.py:167 writes  receipt.json   (local, LOWERCASE)
-#   history_vacuum_archive.py:228 writes  receipt.json   (S3, LOWERCASE)
+#   _seed_engine.py               writes  RECEIPT.json   (graveyard archives)
+#   history_vacuum_archive.py     writes  receipt.json   (local, LOWERCASE)
+#   history_vacuum_archive.py     writes  receipt.json   (S3, LOWERCASE)
 # This predicate previously required RECEIPT.md exactly. ZERO producers write
 # that name, so the preservation guard was structurally unreachable by every
 # archive the framework actually creates — it could only ever fire on a receipt

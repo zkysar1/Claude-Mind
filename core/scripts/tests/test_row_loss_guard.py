@@ -18,6 +18,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 SCRIPT_DIR = Path(__file__).resolve().parent
 CORE_SCRIPTS = SCRIPT_DIR.parent
 for _p in (str(CORE_SCRIPTS), str(SCRIPT_DIR)):
@@ -27,9 +29,14 @@ for _p in (str(CORE_SCRIPTS), str(SCRIPT_DIR)):
 GUARD = CORE_SCRIPTS / "row-loss-guard.py"
 
 
-def _run_guard(repo: Path, head: str, merged_tree: str, base: str, json_flag: bool = False):
+def _run_guard(repo: Path, head: str, merged_tree: str, base: str | None = None,
+               json_flag: bool = False, upstream: str | None = None):
     cmd = ["python3", str(GUARD), "--repo", str(repo), "--head", head,
-           "--merged-tree", merged_tree, "--base", base]
+           "--merged-tree", merged_tree]
+    if base:
+        cmd += ["--base", base]
+    if upstream:
+        cmd += ["--upstream", upstream]
     if json_flag:
         cmd.append("--json")
     p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -215,3 +222,152 @@ def test_a_ledger_the_merge_leaves_unchanged_is_never_read(tmp_path, monkeypatch
     assert why == "" and losses == [{"path": "agents/alpha/journal.jsonl", "count": 1}]
     assert read, "the changed ledger must be read (positive control)"
     assert unchanged not in read
+
+
+def _count(tmp_path, base, local, merged):
+    """The guard's exit code and stdout for one ledger, given its rows on each side."""
+    repo = _init_repo_with_ledger(tmp_path, "three-sides")
+    shas = []
+    for rows in (base, merged, local):
+        _write_jsonl(repo / "agents" / "alpha" / "journal.jsonl", rows)
+        _must(repo, "commit", "--allow-empty", "-am", "rows")
+        shas.append(_must(repo, "rev-parse", "HEAD"))
+    base_sha, merged_sha, head = shas
+    return _run_guard(repo, head, _must(repo, "rev-parse", merged_sha + "^{tree}"), base_sha)[:2]
+
+
+def _session(*goals):
+    """A journal record: it has no `id`, and every close of its session rewrites it in place."""
+    return {"journal_file": "2026/12/2026-12-22.md", "session": 800, "goals_completed": list(goals)}
+
+
+def test_a_journal_record_the_merge_holds_in_a_newer_version_is_not_a_loss(tmp_path):
+    """Two merge bases, measured 2026-12-23: local took the record from the later base, main has
+    rewritten it since, and the base git names holds the version before both. The false loss
+    kept a checkout 440 commits behind."""
+    rc, out = _count(tmp_path, base=[_session("g-1-1")], local=[_session("g-1-1", "g-1-2")],
+                     merged=[_session("g-1-1", "g-1-2", "g-1-3")])
+    assert rc == 0, out
+
+
+@pytest.mark.parametrize("merged", [[_session("g-1-1")], [{"id": "r1"}]],
+                         ids=["older-version", "session-gone"])
+def test_a_journal_record_the_merge_cuts_back_or_drops_is_counted(tmp_path, merged):
+    rc, out = _count(tmp_path, base=[{"id": "r1"}], merged=merged,
+                     local=[{"id": "r1"}, _session("g-1-1", "g-1-2")])
+    assert rc == 3 and "1 row(s)" in out, out
+
+
+@pytest.mark.parametrize("left, lost", [(2, 0), (1, 0), (0, 2)])
+def test_twin_rows_are_a_loss_only_when_no_copy_is_left(tmp_path, left, lost):
+    """A union folds two identical rows into one: the row is still there ()."""
+    twin = {"ts": "2026-12-14T21:00:00Z", "event": "close"}
+    rc, out = _count(tmp_path, base=[{"id": "r1"}], local=[{"id": "r1"}, twin, twin],
+                     merged=[{"id": "r1"}] + [twin] * left)
+    assert (rc, f"{lost} row(s)" in out) == ((3, True) if lost else (0, False)), out
+
+
+# --- two merge bases () ------------------------------------------
+
+LEDGER = "agents/alpha/journal.jsonl"
+R2 = {"id": "r2", "ts": "2026-12-14T21:00:00Z"}
+
+
+def _dated(repo: Path, day: int, *args: str) -> str:
+    """git with fixed author and committer dates, so which of two merge bases git names is set
+    by the test and not by the clock."""
+    when = f"2026-12-{day:02d}T00:00:00Z"
+    env = dict(os.environ, GIT_AUTHOR_DATE=when, GIT_COMMITTER_DATE=when)
+    p = subprocess.run(["git", "-C", str(repo), *args], env=env,
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    assert p.returncode == 0, f"git {' '.join(args)}: {p.stderr}"
+    return p.stdout.strip()
+
+
+def _criss_cross(tmp_path: Path, box_day: int, main_day: int):
+    """The box appends r2 (b1), main commits something else (o1), the box merges main (head).
+    Any upstream that holds b1 then has two merge bases with head: b1 (has r2) and o1 (lacks it)."""
+    repo = _init_repo_with_ledger(tmp_path, "criss-cross")
+    _dated(repo, 1, "commit", "--amend", "-q", "--no-edit")  # no parent newer than its child
+    _must(repo, "checkout", "-q", "-b", "box")
+    _append_jsonl(repo / LEDGER, R2)
+    _dated(repo, box_day, "commit", "-qam", "box appends r2")
+    b1 = _must(repo, "rev-parse", "HEAD")
+    _must(repo, "checkout", "-q", "main")
+    (repo / "other.txt").write_text("other\n", encoding="utf-8")
+    _must(repo, "add", "other.txt")
+    _dated(repo, main_day, "commit", "-qm", "main moves on")
+    o1 = _must(repo, "rev-parse", "HEAD")
+    _must(repo, "checkout", "-q", "box")
+    _dated(repo, 20, "merge", "-q", "--no-ff", "-m", "box merges main", o1)
+    return repo, b1, o1, _must(repo, "rev-parse", "HEAD")
+
+
+def _merged(repo: Path, head: str, upstream: str):
+    """(merge-tree result tree, ids of the rows its ledger holds)."""
+    tree = _must(repo, "merge-tree", "--write-tree", head, upstream).splitlines()[0]
+    return tree, [json.loads(x)["id"] for x in _must(repo, "show", tree + ":" + LEDGER).splitlines()]
+
+
+def _main_deletes_r2(repo: Path, b1: str) -> str:
+    """main merges the box's commit, then removes r2 in an ordinary commit."""
+    _must(repo, "checkout", "-q", "main")
+    _dated(repo, 21, "merge", "-q", "--no-ff", "-m", "main merges the box", b1)
+    _write_jsonl(repo / LEDGER, [{"id": "r1", "ts": "2026-12-01T00:00:00Z"}])
+    _dated(repo, 22, "commit", "-qam", "main removes r2")
+    return _must(repo, "rev-parse", "HEAD")
+
+
+def test_a_row_the_other_side_deleted_is_not_a_loss_with_two_bases(tmp_path):
+    """One base holds r2, the other never had it, and main removed it in a commit of its own.
+    git names the base that lacks it, so a count against that one base refuses the merge."""
+    repo, b1, o1, head = _criss_cross(tmp_path, box_day=5, main_day=6)
+    upstream = _main_deletes_r2(repo, b1)
+    assert sorted(_must(repo, "merge-base", "--all", head, upstream).split()) == sorted([b1, o1])
+    assert _must(repo, "merge-base", head, upstream) == o1
+    tree, ids = _merged(repo, head, upstream)
+    assert ids == ["r1"]
+    assert _run_guard(repo, head, tree, o1)[0] == 3  # the one-base count: a false refusal
+    rc, out, err = _run_guard(repo, head, tree, upstream=upstream)
+    assert rc == 0, f"expected rc=0, got {rc}: {out}{err}"
+
+
+@pytest.mark.parametrize("box_day, main_day", [(5, 6), (6, 5)], ids=["git-names-main", "git-names-carrier"])
+def test_a_hold_landing_loss_is_refused_whichever_base_git_names(tmp_path, box_day, main_day):
+    """The incident: main took the box's commit as a parent but kept its own ledger (a hold
+    landing is a merge commit), then went on appending. The merge drops r2 with no conflict."""
+    repo, b1, o1, head = _criss_cross(tmp_path, box_day, main_day)
+    held_tree = _must(repo, "rev-parse", o1 + "^{tree}")
+    held = _dated(repo, 21, "commit-tree", held_tree, "-p", o1, "-p", b1, "-m", "hold landing")
+    _must(repo, "checkout", "-q", "-B", "main", held)
+    _append_jsonl(repo / LEDGER, {"id": "r9", "ts": "2026-12-15T00:00:00Z"})
+    _dated(repo, 22, "commit", "-qam", "main appends its own row")
+    upstream = _must(repo, "rev-parse", "HEAD")
+    assert sorted(_must(repo, "merge-base", "--all", head, upstream).split()) == sorted([b1, o1])
+    assert _must(repo, "merge-base", head, upstream) == (o1 if main_day > box_day else b1)
+    tree, ids = _merged(repo, head, upstream)
+    assert ids == ["r1", "r9"]
+    rc, out, err = _run_guard(repo, head, tree, upstream=upstream)
+    assert rc == 3 and "1 row(s)" in out, f"expected 1 row refused, got {rc}: {out}{err}"
+
+
+def test_history_excuses_only_rows_a_base_held(tmp_path):
+    """r2 was in a base and main removed it; r3 was appended after both bases and no side ever
+    removed it. A merged result lacking both has lost exactly r3."""
+    repo, b1, o1, _ = _criss_cross(tmp_path, box_day=5, main_day=6)
+    _append_jsonl(repo / LEDGER, {"id": "r3", "ts": "2026-12-20T00:00:00Z"})
+    _dated(repo, 20, "commit", "-qam", "box appends r3")
+    head = _must(repo, "rev-parse", "HEAD")
+    upstream = _main_deletes_r2(repo, b1)
+    rc, out, err = _run_guard(repo, head, _must(repo, "rev-parse", upstream + "^{tree}"),
+                              upstream=upstream)
+    assert rc == 3 and "1 row(s)" in out, f"expected 1 row refused, got {rc}: {out}{err}"
+
+
+def test_histories_with_no_common_commit_are_not_counted(tmp_path):
+    repo = _init_repo_with_ledger(tmp_path, "unrelated")
+    head = _must(repo, "rev-parse", "HEAD")
+    tree = _must(repo, "rev-parse", head + "^{tree}")
+    other = _must(repo, "commit-tree", tree, "-m", "an unrelated root")
+    rc, out, err = _run_guard(repo, head, tree, upstream=other)
+    assert rc == 0, f"expected rc=0, got {rc}: {out}{err}"

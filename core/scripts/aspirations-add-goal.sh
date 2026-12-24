@@ -130,8 +130,6 @@ OVERRIDE_TITLE=""
 OVERRIDE_ALL=""
 ALLOW_NEW_FIELD=""
 SCHEMA=0
-declare -a PASSTHROUGH=()
-declare -a PASSTHROUGH_SOURCE=()
 
 # Value-arg pattern: "${2-}" + safe shift handle the no-value case under
 # set -u (see _runtime.sh "Convention: value-arg parsing under set -u").
@@ -139,7 +137,6 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --source)
             SOURCE_VAL="${2-}"
-            PASSTHROUGH_SOURCE=(--source "${2-}")
             shift $(( $# >= 2 ? 2 : 1 ));;
         --aspiration)
             # Named alias for the positional asp_id. Discoverable via --help;
@@ -158,21 +155,18 @@ while [[ $# -gt 0 ]]; do
             exit 2;;
         --schema)
             SCHEMA=1
-            PASSTHROUGH+=("$1"); shift;;
+            shift;;
         --override-signal)
             argv_strict_refuse_multiline_value "$(basename "$0")" "$1" "${2-}"
             OVERRIDE_SIGNAL="${2-}"
-            PASSTHROUGH+=("$1" "${2-}")
             shift $(( $# >= 2 ? 2 : 1 ));;
         --override-duplication)
             argv_strict_refuse_multiline_value "$(basename "$0")" "$1" "${2-}"
             OVERRIDE_DUPLICATION="${2-}"
-            PASSTHROUGH+=("$1" "${2-}")
             shift $(( $# >= 2 ? 2 : 1 ));;
         --override-no-investigate)
             argv_strict_refuse_multiline_value "$(basename "$0")" "$1" "${2-}"
             OVERRIDE_NO_INVESTIGATE="${2-}"
-            PASSTHROUGH+=("$1" "${2-}")
             shift $(( $# >= 2 ? 2 : 1 ));;
         --override-deadline)
             argv_strict_refuse_multiline_value "$(basename "$0")" "$1" "${2-}"
@@ -181,29 +175,25 @@ while [[ $# -gt 0 ]]; do
         --override-offload)
             argv_strict_refuse_multiline_value "$(basename "$0")" "$1" "${2-}"
             OVERRIDE_OFFLOAD="${2-}"
-            PASSTHROUGH+=("$1" "${2-}")
             shift $(( $# >= 2 ? 2 : 1 ));;
         --override-title)
             argv_strict_refuse_multiline_value "$(basename "$0")" "$1" "${2-}"
             OVERRIDE_TITLE="${2-}"
-            PASSTHROUGH+=("$1" "${2-}")
             shift $(( $# >= 2 ? 2 : 1 ));;
         --override-all)
             argv_strict_refuse_multiline_value "$(basename "$0")" "$1" "${2-}"
             OVERRIDE_ALL="${2-}"
-            PASSTHROUGH+=("$1" "${2-}")
             shift $(( $# >= 2 ? 2 : 1 ));;
         --allow-new-field)
             argv_strict_refuse_multiline_value "$(basename "$0")" "$1" "${2-}"
             ALLOW_NEW_FIELD="${2-}"
-            PASSTHROUGH+=("$1" "${2-}")
             shift $(( $# >= 2 ? 2 : 1 ));;
         -*)
             # REFUSE (). The prior comment here was ACCURATE about the
             # mechanism — the 2026-05-14 cutover removed the Python CLI fallback, so
             # an unknown flag "just hit the daemon (which rejects unknown query/header
             # params silently)" — and that is precisely the defect. A silent reject is
-            # indistinguishable from acceptance at the call site, and PASSTHROUGH has no
+            # indistinguishable from acceptance at the call site, and PASSTHROUGH had no
             # reader in this script, so the flag never reached the daemon either. Correct
             # diagnosis, wrong conclusion: describing a silent drop is a reason to refuse,
             # not a reason to keep passing it through.
@@ -211,7 +201,7 @@ while [[ $# -gt 0 ]]; do
         *)
             # Positional asp_id (first non-flag wins)
             [ -z "$ASP_ID" ] && ASP_ID="$1"
-            PASSTHROUGH+=("$1"); shift;;
+            shift;;
     esac
 done
 
@@ -306,6 +296,9 @@ declare -a HEADER_ARGS=()
 [ -n "$OVERRIDE_TITLE" ] && HEADER_ARGS+=(--header "X-Mind-Override-Title: $OVERRIDE_TITLE")
 [ -n "$OVERRIDE_ALL" ] && HEADER_ARGS+=(--header "X-Mind-Override-All: $OVERRIDE_ALL")
 [ -n "$ALLOW_NEW_FIELD" ] && HEADER_ARGS+=(--header "X-Mind-Allow-New-Field: $ALLOW_NEW_FIELD")
+# : a goal filed already completed closes here, so the daemon stamps closed_via on it.
+CLOSE_PATH="$(bash "$CORE_ROOT/scripts/close-path.sh" 2>/dev/null || true)"
+[ -n "$CLOSE_PATH" ] && HEADER_ARGS+=(--header "X-Mind-Close-Path: $CLOSE_PATH")
 
 # A refused filing tells the open goal it duplicates (). The 4xx body
 # arrives on stderr, so this call's stderr is kept in a file and re-emitted unchanged.

@@ -25,6 +25,7 @@ SCRIPTS = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SCRIPTS))
 
 import framework_pull as fp  # noqa: E402
+from _runtime_bash import BASH  # noqa: E402  (guard-580: never bare "bash")
 
 
 # ------------------------------------------------------------ semver / tags
@@ -77,7 +78,7 @@ def test_resolve_source_repo_env_when_no_explicit(tmp_path, monkeypatch):
 
 
 def test_resolve_source_repo_sibling_when_it_is_a_git_repo(tmp_path, monkeypatch):
-    """No explicit, no env, no conf key -> the ../claude-mind sibling IF it is a repo."""
+    """No explicit, no env, no conf key -> the staging repo beside this one IF it is a repo."""
     import _paths
     monkeypatch.delenv("FRAMEWORK_SOURCE_REPO", raising=False)
     monkeypatch.setattr(_paths, "_read_local_paths", lambda: {})
@@ -86,6 +87,17 @@ def test_resolve_source_repo_sibling_when_it_is_a_git_repo(tmp_path, monkeypatch
     sibling = tmp_path / "claude-mind"
     (sibling / ".git").mkdir(parents=True)
     assert fp.resolve_source_repo(project_root, None) == sibling.resolve()
+
+
+def test_resolve_source_repo_finds_a_sibling_under_the_name_git_clone_gives_it(tmp_path, monkeypatch):
+    """`git clone` names the folder after the repository, capitals and all."""
+    import _paths
+    monkeypatch.delenv("FRAMEWORK_SOURCE_REPO", raising=False)
+    monkeypatch.setattr(_paths, "_read_local_paths", lambda: {})
+    project_root = tmp_path / "client-mind"
+    project_root.mkdir()
+    (tmp_path / "Claude-Mind" / ".git").mkdir(parents=True)
+    assert fp.resolve_source_repo(project_root, None) == (tmp_path / "Claude-Mind").resolve()
 
 
 def test_resolve_source_repo_none_when_nothing_resolves(tmp_path, monkeypatch):
@@ -100,7 +112,7 @@ def test_resolve_source_repo_none_when_nothing_resolves(tmp_path, monkeypatch):
 
 
 def test_resolve_source_repo_sibling_ignored_when_not_a_git_repo(tmp_path, monkeypatch):
-    """A ../claude-mind that is a plain dir (no .git) is NOT a valid source."""
+    """A sibling of that name that is a plain dir (no .git) is NOT a valid source."""
     import _paths
     monkeypatch.delenv("FRAMEWORK_SOURCE_REPO", raising=False)
     monkeypatch.setattr(_paths, "_read_local_paths", lambda: {})
@@ -147,6 +159,22 @@ def test_record_installed_refuses_an_unresolvable_tag(tmp_path):
     assert result["ok"] is False
     assert "v9.9.9" in result["error"]
     assert not (world / "installed-release.yaml").exists()
+
+
+def test_record_installed_refuses_a_release_the_files_are_not(tmp_path):
+    """A merge that kept the old files, or none at all: the record would name a release nobody runs."""
+    repo = _tagged_repo(tmp_path, "v1.0.0")
+    init = repo / "mind_api/src/__init__.py"
+    init.parent.mkdir(parents=True)
+    init.write_text('__version__ = "1.0.0"\n', encoding="utf-8")
+    fp.git(repo, "add", "-A")
+    fp.git(repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "files")
+    fp.git(repo, "tag", "v1.1.0")
+    world = tmp_path / "world"
+    result = fp.record_installed(project_root=repo, world_dir=world, tag="v1.1.0", verified=False)
+    assert result["ok"] is False and "v1.0.0, not v1.1.0" in result["error"]
+    assert not (world / "installed-release.yaml").exists()
+    assert fp.record_installed(project_root=repo, world_dir=world, tag="v1.0.0", verified=False)["ok"] is True
 
 
 def test_record_installed_defaults_verified_false(tmp_path):
@@ -404,6 +432,84 @@ def test_build_plan_blocks_on_dirty_incoming_intersection(repo_pair):
                            script_dir=SCRIPTS, world_dir=world)
     assert "dirty-incoming-intersection" in report["blockers"]
     assert report["proceed"] is False
+
+
+# ------------------------------------------- a deployment that copied the framework by hand
+
+def _release(source: Path, n: int):
+    for rel, body in _release_files(n).items():
+        _commit_at(source, rel, body, f"{rel} {n}", f"2025-01-0{n + 1}T00:00:00")
+    _git(source, "tag", "-a", f"v1.{n}.0", "-m", "r")
+
+
+def _release_files(n: int):
+    return {"mind_api/src/__init__.py": f'__version__ = "1.{n}.0"\n', "core/config/a.yaml": f"a: {n}\n",
+            "core/config/b.yaml": f"b: {n}\n"}
+
+
+@pytest.fixture
+def copied(tmp_path):
+    """Two releases, and a deployment that copied the first into its own repository months after both were written."""
+    source, target = _init_repo(tmp_path / "source"), _init_repo(tmp_path / "target")
+    _release(source, 0)
+    _release(source, 1)
+    for rel, body in _release_files(0).items():
+        _commit_at(target, rel, body, "my own Mind", "2025-06-01T00:00:00")
+    world = tmp_path / "world"
+    world.mkdir()
+    return source, target, world
+
+
+def test_a_file_that_is_still_the_installed_releases_needs_no_decision(copied):
+    """The preflight reads "edited here" off commit dates, and every copied file is dated after the release: a customer
+    who changed nothing was asked for a decision on each. The files also say which release they are, with no record."""
+    source, target, world = copied
+    report = _plan(source, target, world)
+    assert (report["installed_tag"], report["tag_status"]) == ("v1.0.0", "newer-available")
+    assert report["gate"]["flagged"] == [] and report["proceed"] is True, report["blockers"]
+    _commit_at(target, "core/config/a.yaml", "a: my own\n", "an edit", "2025-06-02T00:00:00")
+    report = _plan(source, target, world)
+    assert report["gate"]["unregistered"] == ["core/config/a.yaml"] and report["proceed"] is False
+
+
+def test_the_way_back_the_plan_names_works_and_is_not_undone_by_the_next_check(copied):
+    source, target, world = copied
+
+    def adopt():
+        plan = _plan(source, target, world)
+        assert plan["proceed"], plan["blockers"]
+        result = fp.adopt(project_root=target, source_repo=source, newest=plan["newest_tag"], plan=plan, world_dir=world,
+                          verify=lambda *a, **k: (True, "VERDICT: CLEAN"), restart=lambda *a, **k: True,
+                          pusher=lambda *a, **k: (0, ""))
+        assert result["adopted"], result
+        return plan
+    plan = adopt()
+    assert fp.tree_version(target) == "v1.1.0" and _plan(source, target, world)["tag_status"] == "current"
+
+    back = plan["rollback"]["command"].split("; ")[0]
+    r = subprocess.run([BASH, "-c", back], cwd=target, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert {rel: (target / rel).read_text() for rel in _release_files(0)} == _release_files(0)
+    report = _plan(source, target, world)  # the record still names v1.1.0
+    assert (report["installed_tag"], report["tag_status"], report["proceed"]) == ("v1.0.0", "stepped-back", False)
+    text = fp.render_plan(report)
+    assert "VERDICT: STEPPED BACK" in text and "stays there until a newer release" in text
+
+    again = report["detail"].split("to take it again: ")[1]
+    r = subprocess.run([BASH, "-c", again + " --no-edit"], cwd=target, capture_output=True, text=True)
+    assert r.returncode == 0 and _plan(source, target, world)["tag_status"] == "current", r.stderr
+    assert subprocess.run([BASH, "-c", "git revert --no-edit HEAD"], cwd=target, capture_output=True).returncode == 0
+    _release(source, 2)
+    assert adopt()["newest_tag"] == "v1.2.0" and fp.tree_version(target) == "v1.2.0"
+
+
+def test_a_deployment_outside_git_is_told_what_an_update_needs(copied, tmp_path):
+    source, _, world = copied
+    plain = tmp_path / "plain"
+    (plain / "core").mkdir(parents=True)
+    report = _plan(source, plain, world)
+    assert report["blockers"] == ["deployment-not-in-git"]
+    assert "git init" in fp.render_plan(report) and "git remote add framework" in fp.render_plan(report)
 
 
 # ------------------------------------------- import closure in the plan ()

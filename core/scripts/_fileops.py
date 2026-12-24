@@ -362,6 +362,10 @@ _SNAPSHOT_BLACKLIST = {
         # write. Step 3 was a verified no-op: 0 verdict-ledger snapshots under
         # world/.history at add time (find -iname '*detection-monitor-verdicts*' = 0).
         "telemetry/detection-monitor-verdicts-*.jsonl",
+        # : the drain-lane pick counter, added WITH its writer (the
+        # guard-2415 pair decision). Strictly append-only, so the file is its own
+        # history; a new store, so no .history subtree exists.
+        "telemetry/drain-lane-picks-*.jsonl",
     ),
     "meta": (
         "gate-firings.jsonl",   # append-only gate-decision audit log (file IS the history)

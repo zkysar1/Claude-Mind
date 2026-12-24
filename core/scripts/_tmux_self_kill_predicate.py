@@ -25,6 +25,8 @@ different half of it.
 Filed under g-378-18151.
 """
 
+from __future__ import annotations
+
 import re
 import shlex
 

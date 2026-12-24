@@ -1,29 +1,16 @@
-"""The presence-tick answerer held against its REAL launcher, in the same scenes ().
+"""The presence-tick answerer held against its REAL launcher, in the same scenes (, ).
 
-hook_inprocess.py's presence-tick answerer (``_presence_tick_fast.tick``) says what the PostToolUse presence tick would
-leave on disk, for the calls where that can be shown. These tests drive the REAL ``presence-tick.sh`` and the answerer over
-the same staged project and scene, and hold the answerer's answer against what the launcher left:
-
-  - a PostToolUse call of a plain session id, one flat binding, no agent in the environment: the answerer ANSWERS, and what
-    its commit leaves (the record line and the seq file) is what the launcher leaves;
-  - a PreToolUse call: the answerer DECLINES (the child ticks a liveness carrier, which the answerer does not reproduce) and
-    the call is left to the child;
-  - a PostToolUse call with an empty tool_name, or an event that is not a plain string: the answerer DECLINES, as the child
-    leaves the call on those;
-  - a payload with no session id, or one that is not a plain uuid: the answerer DECLINES;
-  - two bindings for one session: the answerer DECLINES (the resolver picks and logs the shadow, which the answerer will not).
-
-The launcher is run with HOOKS_DAEMON_ENABLED=0 so its daemon fast path is off and the body below it writes the record the
-answerer is held against; the launcher's own body is the authority. The record the two leave is compared field by field,
-with ``ts`` and the seq number excluded (the answerer's record carries the goal_id and phase the child would resolve, both
-empty in a scene with no in-flight goal and no diary tail -- the divergence this unit records, not hides).
+hook_inprocess.py's presence-tick answerer (``_presence_tick_fast.tick``) answers a PreToolUse call on which presence-tick.sh starts
+nothing, and declines every other call. Each scene is staged twice: presence-tick.sh runs over one copy with its daemon hop off,
+and the answerer over the other in a ``python -S`` process, as the dispatcher runs it. Compared is what a tick leaves: its line in the
+tick log, the throttle stamps it moves, and what the detached start was given. Stubs stand in for heartbeat-tick.sh and
+seat-claim-renew.py.
 """
 from __future__ import annotations
 
 import json
 import os
 import shutil
-import stat
 import subprocess
 import sys
 import time
@@ -33,109 +20,183 @@ import pytest
 
 TESTS = Path(__file__).resolve().parent
 SCRIPTS = TESTS.parent
-ROOT = SCRIPTS.parent.parent
 sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(TESTS))
 
-import _presence_tick_fast as fast  # noqa: E402
 import hook_inprocess as hi  # noqa: E402
 from _bash_helpers import BASH  # noqa: E402  guard-580: never a bare "bash" argv
-from _runtime_bash import BASH as RUNTIME_BASH  # noqa: E402
 
 SID = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa"
 AGENT = "alpha"
 
-# The scripts the launcher's body needs, staged into the scratch project so the launcher runs against it, not the real repo.
+# The scripts the two runs need, staged into a scratch project so both run against it, not the real repo.
 STAGED = (
     "presence-tick.sh", "presence-tick.py", "_paths.sh", "_paths.py", "_platform.sh", "_hook_eval.sh",
     "_hook_payload.sh", "_fileops.py", "_shared_tick.py", "_session_binding.py", "_executing_goal.py",
     "_runtime_bash.py", "_stdio.py", "_bash_inject_fast.py", "_path_helpers.py", "storage_backend.py",
     "_write_queue.py", "_history_store.py", "owner_pii_store_gate.py", "outbound_data_class.py",
+    "_presence_tick_fast.py", "hook_inprocess.py",
 )
 
+# What a detached start leaves for the test: its arguments and the identity it was given.
+HEARTBEAT_STUB = rb"""#!/usr/bin/env bash
+printf 'heartbeat-tick %s|%s|%s\n' "$*" "$MIND_AGENT" "$MIND_SID" >> "$(dirname "$0")/stub-calls.txt"
+"""
+SEAT_STUB = rb"""import os, sys
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "stub-calls.txt"), "a", encoding="utf-8") as fh:
+    fh.write("seat-claim-renew %s|%s|%s\n" % (" ".join(sys.argv[1:]), os.environ.get("MIND_AGENT"), os.environ.get("MIND_SID")))
+"""
 
-def put_text(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
-
-
-def _exe(path: Path) -> None:
-    path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+# The served path as the dispatcher takes it (Ask, then take() where the answer is used), for a python -S process.
+DRIVER = """
+import os, sys
+sys.path.insert(0, sys.argv[1])
+import hook_inprocess as hi
+hi.DEADLINE_S = 60.0  # a loaded box can be slower than the dispatcher waits
+notes, name = [], "presence-tick"
+spec = {"command": hi.ANSWERERS[name][0], "in_process": name, "answers_on": list(hi.BOX_KINDS)}
+with open(sys.argv[2], "rb") as fh:
+    ask = hi.Ask(spec, fh.read(), sys.argv[3], dict(os.environ, HOOK_PATHS_FROM_FILES="1"), "parallel", notes)
+out = "answered %r" % ask.take(notes) if ask.answers else "declined"
+sys.stdout.write(out + " " + repr(notes))
+"""
 
 
 class Stage:
-    """A scratch project root with the presence-tick chain staged, one agent bound to one session, and a world folder."""
+    """A scratch project root with the presence-tick chain staged and one agent bound to one session."""
 
     def __init__(self, tmp: Path):
+        self.tmp = tmp
         self.root = (tmp / "repo").resolve()
-        scripts = self.root / "core" / "scripts"
-        scripts.mkdir(parents=True)
+        self.scripts = self.root / "core" / "scripts"
+        self.scripts.mkdir(parents=True)
+        (self.root / "core" / "logs").mkdir()  # without it the dispatcher keeps no tally and describes no failure
         for name in STAGED:
-            text = (SCRIPTS / name).read_text(encoding="utf-8")
-            put_text(scripts / name, text)
-            _exe(scripts / name)
-        (self.root / "world").mkdir(exist_ok=True)
-        self.agent_conf()
-        self.bind(SID, AGENT)
-        self.env_base = {
-            "PATH": os.environ.get("PATH", ""),
-            "HOME": os.environ.get("HOME", "/"),
-            "LANG": os.environ.get("LANG", "C.UTF-8"),
-            "TZ": "UTC", "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8",
-            "HOOKS_DAEMON_ENABLED": "0",  # the launcher's body is the authority; no daemon hop
-        }
+            shutil.copy(SCRIPTS / name, self.scripts / name)
+        (self.scripts / "heartbeat-tick.sh").write_bytes(HEARTBEAT_STUB)
+        (self.scripts / "seat-claim-renew.py").write_bytes(SEAT_STUB)
+        (self.root / "world").mkdir()
+        self.state = self.root / "agents" / AGENT / "session"
+        self.state.mkdir(parents=True)
+        (self.root / "agents" / AGENT / "local-paths.conf").write_bytes(
+            f"WORLD_PATH={self.root.as_posix()}/world\nMETA_PATH={self.root.as_posix()}/meta\n".encode("utf-8"))
+        # A clean environment (no agent, no test marker), with what Windows needs to start a process.
+        self.env = {k: os.environ[k] for k in ("PATH", "SYSTEMROOT", "SYSTEMDRIVE", "TEMP", "TMP", "COMSPEC")
+                    if k in os.environ}
+        self.env.update(HOME=os.environ.get("HOME", str(tmp)), LANG=os.environ.get("LANG", "C.UTF-8"), TZ="UTC",
+                        PYTHONUTF8="1", PYTHONIOENCODING="utf-8", HOOKS_DAEMON_ENABLED="0")
+        self.bind()
 
-    def agent_conf(self, agent: str = AGENT) -> None:
-        a = self.root / "agents" / agent
-        (a / "session").mkdir(parents=True, exist_ok=True)
-        put_text(a / "local-paths.conf",
-                 f"WORLD_PATH={self.root.as_posix()}/world\nMETA_PATH={self.root.as_posix()}/meta\n")
-
-    def bind(self, sid: str, agent: str, mode: str = "autonomous") -> Path:
-        d = self.root / "agents" / agent / "sessions" / sid
+    def bind(self, agent: str = AGENT, mode: str = "autonomous") -> None:
+        d = self.root / "agents" / agent / "sessions" / SID
         d.mkdir(parents=True, exist_ok=True)
-        # bytes, not text: session-binding-write.py writes LF and _flat_binding splits on LF only, so the CRLF write_text
-        # leaves on Windows made the answerer decline every scene here (the decline tests passed for that reason alone).
+        # bytes: session-binding-write.py writes LF and _flat_binding splits on LF only
         (d / "binding.yaml").write_bytes(
-            f"session_id: {sid}\nagent: {agent}\nmode: {mode}\nstarted_at: '2026-10-19T10:00:00'\nstarted_by: claude-code\n".encode("utf-8"))
+            f"session_id: {SID}\nagent: {agent}\nmode: {mode}\nstarted_at: '2026-10-19T10:00:00'\nstarted_by: claude-code\n".encode("utf-8"))
 
-    def env(self, extra: dict | None = None) -> dict:
-        e = dict(self.env_base)
-        e.update(extra or {})
-        return e
+    def carrier(self) -> None:
+        (self.state / f"body-heartbeat-{SID}.json").write_bytes(b"{}\n")
 
-    def presence_file(self, agent: str = AGENT) -> Path:
-        return self.root / "world" / "presence" / f"{agent}.jsonl"
+    def reducer(self) -> None:
+        (self.state / "running-session-id").write_bytes(SID.encode("ascii") + b"\n")
 
-    def seq_file(self, agent: str = AGENT) -> Path:
-        return self.root / "world" / "presence" / f".seq-{agent}"
+    def landed(self) -> None:
+        self.bind(mode="reader")
+        (self.root / "agents" / AGENT / "sessions" / SID / "working-memory.yaml").write_bytes(b"{}\n")
 
-    def run_launcher(self, payload: dict, extra: dict | None = None) -> subprocess.CompletedProcess:
-        raw = json.dumps(payload).encode("utf-8")
-        target = self.root / "core" / "scripts" / "presence-tick.sh"
-        return subprocess.run([BASH, str(target)], input=raw, env=self.env(extra),
-                              cwd=str(self.root), capture_output=True, timeout=120)
+    def ticked(self, age: float, loop: bool = False) -> None:
+        """A tick stamp written ``age`` seconds ago: the session's own, or the loop's renewal stamp."""
+        path = self.state / "claim-renewal-last" if loop else self.root / "core" / "logs" / "heartbeat-hook" / SID
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+        when = time.time() - age
+        os.utime(path, (when, when))
 
-    def answer(self, payload: dict, extra: dict | None = None):
-        raw = json.dumps(payload).encode("utf-8")
-        env = dict(os.environ)
-        env.update(self.env(extra or {}))
-        env["HOOK_PATHS_FROM_FILES"] = "1"  # the dispatcher sets this when nothing in ITS environment names a path
-        env.pop("MIND_AGENT", None)
-        return hi.ANSWERERS["presence-tick"][1](raw, str(self.root), env)
+    def seat_renewed(self) -> None:
+        path = self.root / "core" / "logs" / "heartbeat-hook" / f"seat-{SID}"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+
+    def run_launcher(self, payload: dict) -> subprocess.CompletedProcess:
+        return subprocess.run([BASH, (self.scripts / "presence-tick.sh").as_posix()], input=json.dumps(payload).encode("utf-8"),
+                              env=self.env, cwd=str(self.root), capture_output=True, timeout=180)
+
+    def run_answerer(self, payload: dict) -> subprocess.CompletedProcess:
+        path = self.tmp / "payload.json"
+        path.write_bytes(json.dumps(payload).encode("utf-8"))
+        return subprocess.run([sys.executable, "-S", "-c", DRIVER, str(self.scripts), str(path), str(self.root)],
+                              env=self.env, cwd=str(self.root), capture_output=True, text=True, timeout=180)
 
 
-def _post(tool: str, sid: str = SID, event: str = "PostToolUse") -> dict:
-    return {"session_id": sid, "hook_event_name": event, "tool_name": tool, "cwd": "/tmp"}
+def _call(tool: str, event: str = "PreToolUse") -> dict:
+    return {"session_id": SID, "hook_event_name": event, "tool_name": tool, "cwd": "/tmp"}
 
 
-def _records(path: Path) -> list:
-    if not path.exists():
+def tick_lines(stage: Stage) -> list:
+    log = stage.root / "core" / "logs" / f"heartbeat-hook-{AGENT}.log"
+    if not log.exists():
         return []
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    return [line.split(" ", 1)[1] for line in log.read_text(encoding="utf-8", errors="replace").splitlines()
+            if " tick sid=" in line]
 
 
-# --------------------------------------------------------------------------- the answerer answers, and leaves what the launcher leaves
+def stamps(stage: Stage) -> dict:
+    paths = list((stage.root / "core" / "logs" / "heartbeat-hook").glob("*")) + [stage.state / "claim-renewal-last"]
+    return {p.name: p.stat().st_mtime_ns for p in paths if p.exists()}
+
+
+def calls(stage: Stage, expected: int, timeout: float = 60.0) -> list:
+    """The stubs' lines, waiting for a detached start to write the expected ones."""
+    path = stage.scripts / "stub-calls.txt"
+    deadline = time.monotonic() + timeout
+    while True:
+        lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+        if len(lines) >= expected or time.monotonic() >= deadline:
+            return lines
+        time.sleep(0.1)
+
+
+def left_by(stage: Stage, before: dict, expected_calls: int) -> tuple:
+    """(tick log lines, stamps written, stub calls) since ``before``."""
+    after = stamps(stage)
+    return tick_lines(stage), sorted(k for k in after if after[k] != before.get(k)), calls(stage, expected_calls)
+
+
+# --------------------------------------------------------------------------- an answered call is one the launcher starts nothing on
+
+NOTHING = ([], [], [])
+BODY = ([f"tick sid={SID} body-only via=pre-tool"], [SID], [f"heartbeat-tick --body-only|{AGENT}|{SID}"])
+SEAT = ([f"tick sid={SID} seat-claims via=pre-tool"], [f"seat-{SID}"],
+        [f"seat-claim-renew --agent {AGENT} --sid {SID}|{AGENT}|{SID}"])
+SCENES = {  # name: (prepare, tool, what the launcher starts, whether the answerer answers)
+    "a worker body, a tick due": (lambda s: s.carrier(), "WebFetch", BODY, False),
+    "a worker body, none due": (lambda s: (s.carrier(), s.ticked(age=60)), "WebFetch", NOTHING, True),
+    "a landed body": (lambda s: (s.carrier(), s.landed()), "WebFetch", NOTHING, True),
+    "the loop session, none due": (lambda s: (s.carrier(), s.reducer(), s.ticked(age=60, loop=True)), "WebFetch", NOTHING, True),
+    "the loop session, a renewal due": (lambda s: (s.carrier(), s.reducer()), "WebFetch", NOTHING, False),
+    "an assistant seat": (lambda s: s.bind(mode="assistant"), "WebFetch", SEAT, False),
+    "a session that is no body": (lambda s: None, "WebFetch", NOTHING, True),
+    "a bash start, none due": (lambda s: (s.carrier(), s.ticked(age=60)), "Bash", NOTHING, True),
+}
+
+
+@pytest.mark.parametrize("scene", sorted(SCENES))
+def test_before_a_call_an_answer_is_given_only_where_the_launcher_starts_nothing(scene, tmp_path):
+    prepare, tool, child, answers = SCENES[scene]
+    assert not answers or child == NOTHING
+    launched, answered = Stage(tmp_path / "launcher"), Stage(tmp_path / "answerer")
+    prepare(launched)
+    prepare(answered)
+    before_launched, before_answered = stamps(launched), stamps(answered)
+    run = launched.run_launcher(_call(tool))
+    assert run.returncode == 0 and run.stdout == b"", run.stderr.decode(errors="replace")
+    served = answered.run_answerer(_call(tool))
+    assert served.stdout == ("answered b'' []" if answers else "declined []"), served.stdout + served.stderr
+    assert left_by(launched, before_launched, len(child[2])) == child
+    assert left_by(answered, before_answered, 0) == NOTHING  # answered or declined, the answerer starts nothing
+
+
+# --------------------------------------------------------------------------- what the answerer declines, and what is compared
 
 
 @pytest.fixture
@@ -143,67 +204,70 @@ def stage(tmp_path):
     return Stage(tmp_path)
 
 
-def test_a_post_tool_call_is_answered_and_leaves_what_the_launcher_leaves(stage, tmp_path):
-    payload = _post("Edit")
-    # The launcher, run alone, leaves one record and a seq file.
-    run = stage.run_launcher(payload)
-    assert run.returncode == 0, run.stderr.decode(errors="replace")
-    child = _records(stage.presence_file())
-    assert len(child) == 1
-    assert child[0]["agent"] == AGENT and child[0]["tool"] == "Edit" and child[0]["session_id"] == SID
-    child_seq = int(stage.seq_file().read_text(encoding="utf-8").strip())
-
-    # A second, identical scene, staged fresh, answered in the dispatcher's own process.
-    fresh = Stage(tmp_path / "repo2")
-    ans = fresh.answer(payload)
-    assert ans is not None, "the answerer declined a call it can show"
-    stdout, commit, unlike = ans
-    assert stdout == b""
-    commit()
-    made = _records(fresh.presence_file())
-    assert len(made) == 1
-    assert made[0]["agent"] == AGENT and made[0]["tool"] == "Edit" and made[0]["session_id"] == SID
-    assert int(fresh.seq_file().read_text(encoding="utf-8").strip()) == 1
-    # The two records agree on every field the answerer decides, ts and seq excluded (a second apart is not a divergence).
-    assert {k: made[0][k] for k in ("agent", "tool", "session_id", "goal_id", "phase")} == \
-           {k: child[0][k] for k in ("agent", "tool", "session_id", "goal_id", "phase")}
+def _answer(stage: Stage, payload: dict, **extra):
+    env = dict(stage.env, HOOK_PATHS_FROM_FILES="1", **extra)
+    return hi.ANSWERERS["presence-tick"][1](json.dumps(payload).encode("utf-8"), str(stage.root), env)
 
 
-def test_the_answerer_leaves_nothing_when_it_is_not_used(stage):
-    payload = _post("Edit")
-    ans = stage.answer(payload)
-    assert ans is not None
-    # commit NOT called: nothing on disk, the child's job.
-    assert not stage.presence_file().exists()
-    assert not stage.seq_file().exists()
+def test_a_match_is_a_call_on_which_no_tick_was_started(stage):
+    stage.carrier()
+    stage.ticked(age=60)
+    said = _answer(stage, _call("WebFetch"))
+    assert said is not None and said[0] == b"" and said[1] is None  # nothing to write when used
+    unlike = said[2]
+    assert unlike(None) == ""
+    stage.ticked(age=0)  # a tick 60 s after the last, when none was due
+    assert unlike(None) == "tick"
+    stage.ticked(age=-545)  # one a whole interval after the last fell due while the child ran
+    assert unlike(None) == ""
 
 
-# --------------------------------------------------------------------------- the answerer declines what it cannot show
+def test_a_stamp_that_appears_where_there_was_none_is_a_mismatch(stage):
+    said = _answer(stage, _call("WebFetch"))
+    assert said[2](None) == ""
+    stage.ticked(age=0)
+    assert said[2](None) == "tick"
+
+
+def test_a_due_check_that_wrongly_said_no_is_a_mismatch(stage, monkeypatch):
+    import _bash_inject_fast
+    stage.carrier()
+    stage.ticked(age=700)
+    since = os.stat(stage.root / "core" / "logs" / "heartbeat-hook" / SID).st_mtime
+    monkeypatch.setattr(_bash_inject_fast, "_tick_due", lambda *args: (False, since))
+    said = _answer(stage, _call("WebFetch"))
+    assert said[2](None) == ""  # nothing moved yet
+    stage.ticked(age=0)  # the child ticked a stamp that was due when the answer was asked
+    assert said[2](None) == "tick"
+
+
+def test_a_seat_renewal_on_an_answered_call_is_a_mismatch(stage):
+    said = _answer(stage, _call("WebFetch"))
+    assert said[2](None) == ""
+    stage.seat_renewed()
+    assert said[2](None) == "tick"
 
 
 @pytest.mark.parametrize("payload", [
-    _post("Bash", event="PreToolUse"),          # a liveness carrier the answerer does not reproduce
-    {"session_id": SID, "hook_event_name": "PostToolUse", "tool_name": ""},   # empty tool_name
-    {"session_id": SID, "hook_event_name": "PostToolUse"},                      # no tool_name
-    {"session_id": SID, "hook_event_name": "PreToolUse", "tool_name": "Read"},  # a tick, not a record
-    {"hook_event_name": "PostToolUse", "tool_name": "Read"},                    # no session id
-    {"session_id": "not-a-uuid", "hook_event_name": "PostToolUse", "tool_name": "Read"},
+    _call("Edit", event="PostToolUse"),  # after a call the child also writes the record
+    _call("Edit", event="Stop"),
+    _call(""),
+    {"session_id": SID, "hook_event_name": "PreToolUse"},
+    {"hook_event_name": "PreToolUse", "tool_name": "WebFetch"},
+    {"session_id": "not-a-uuid", "hook_event_name": "PreToolUse", "tool_name": "WebFetch"},
 ])
 def test_the_answerer_declines_a_call_it_cannot_show(stage, payload):
-    assert stage.answer(payload) is None
+    assert _answer(stage, _call("WebFetch")) is not None, "the scene itself must be answerable, or the decline proves nothing"
+    assert _answer(stage, payload) is None
 
 
 def test_two_bindings_for_one_session_are_declined(stage):
-    stage.bind(SID, "bravo")  # a second binding for the same session
-    assert stage.answer(_post("Edit")) is None
+    assert _answer(stage, _call("WebFetch")) is not None
+    stage.bind("bravo")
+    assert _answer(stage, _call("WebFetch")) is None
 
 
-def test_an_agent_named_in_the_environment_is_left_to_the_child(stage):
-    # The dispatcher sets HOOK_PATHS_FROM_FILES only when nothing in ITS environment names an agent; an MIND_AGENT is a decline.
-    payload = _post("Edit")
-    raw = json.dumps(payload).encode("utf-8")
-    env = dict(os.environ)
-    env.update(stage.env())
-    env["HOOK_PATHS_FROM_FILES"] = "1"
-    env["MIND_AGENT"] = AGENT
-    assert hi.ANSWERERS["presence-tick"][1](raw, str(stage.root), env) is None
+def test_a_dispatcher_that_names_an_agent_or_a_path_leaves_the_call_to_the_child(stage):
+    assert _answer(stage, _call("WebFetch"), MIND_AGENT=AGENT) is None
+    env = dict(stage.env)  # HOOK_PATHS_FROM_FILES absent: the dispatcher's environment named a path
+    assert hi.ANSWERERS["presence-tick"][1](json.dumps(_call("WebFetch")).encode("utf-8"), str(stage.root), env) is None

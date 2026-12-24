@@ -266,7 +266,7 @@ def refresh_ledger(world: Path | None = None) -> str:
     BASIS VALUES, which the caller is expected to ACT on, not just log:
       "fetched"                -- refresh() returned; the read is current. On the
                                   local backend that call is a documented no-op
-                                  reading nothing (storage_backend.py:432), which
+                                  reading nothing (storage_backend.py), which
                                   is correct: the local file IS the store there.
       "skipped-would-clobber"  -- per-machine store, a refresh would destroy the
                                   only good copy (guard-881); NOT current

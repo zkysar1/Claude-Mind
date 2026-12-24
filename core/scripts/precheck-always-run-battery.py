@@ -35,8 +35,8 @@ experience-archival-gate, 0-pre2.5 evolution-finalize-gate, 0-pre3
 fresh-eyes-code-gate) have NO standalone script -- they are already dispatched by
 `precheck-sentinel-battery.sh` and their bodies live in SKILL.md phase sections.
 Wrapping them here would run them twice. This battery owns the six lanes that
-have their own scripts; `_uncovered_lanes()` names the other four in the report so
-the split is visible rather than inferred.
+have their own scripts; the report's `uncovered` list (from `_SENTINEL_DISPATCHED`)
+names the other four so the split is visible rather than inferred.
 
 METER NAME != SCRIPT NAME, AND THE MISMATCH IS LOAD-BEARING. The 0.5g.7 lane is
 registered with the budget meter as `completed-not-closed-drain` while its script

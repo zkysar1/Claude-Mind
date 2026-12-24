@@ -39,6 +39,7 @@ the same change that ships the writer — never as a drive-by.
 from __future__ import annotations
 
 import json
+import sys
 
 # Every field name legitimately present on a goal record. Sorted; the trailing
 # comment on each line is the number of live goals carrying it at derivation
@@ -72,7 +73,8 @@ GOAL_KNOWN_FIELDS = frozenset({
     # 0 live (new). The aspire a game-character Mind last sent for the goal:
     # {"phrase": <the aspire's goal phrase>, "sent_at": <naive UTC iso>}, plus
     # "lapsed_at" when a plain done after the proof wait lapsed a recurring
-    # goal's cycle (that send then holds nothing).
+    # goal's cycle, or "outcome" ("done <logId>:<seq>" or "failed <time>") when
+    # the goal is not the record's to close (that send then holds nothing).
     # WRITTEN by character-loop.py record `sent` (and a lapse) through
     # `aspirations-update-goal.sh --source <q> <goal> body_aspire '{...}'`; READ
     # by the same file's picker (holds the goal while the body's proof is
@@ -95,6 +97,10 @@ GOAL_KNOWN_FIELDS = frozenset({
     'claimed_at',                        # 22
     'claimed_by',                        # 24
     'claimed_by_sid',                    # 22
+    # : which path closed the goal (worker, reducer or session), from
+    # close-path.sh via X-Mind-Close-Path; the daemon stamps it on the write that
+    # closes. 0 at introduction; ABSENT or null means unknown.
+    'closed_via',                        # 0 (new)
     'closes_knowledge_debt',             # 1
     # : the adjudication memory of closed-against-own-note-check.py — a
     # {marker-label: reason} dict saying "this closure stands despite that label".
@@ -186,6 +192,11 @@ GOAL_KNOWN_FIELDS = frozenset({
     'executable_by_role',                # 0 (: role-VALUED worker|reducer|any; NO dispatch semantics)
     'executed_by',                       # 886
     'executed_by_sid',                   # 886
+    # documented in goal-schemas.md 'Execution Mode Field' (rule (b) above). WRITER: aspirations-select
+    # "MR-Search Exploration Mode", while the category's capability is low, so at once in a new Mind.
+    # READER: aspirations-state-update (evolution-trigger-check.sh --exploration). As with the Review
+    # Gate's two fields below, it was never registered and so the write was refused: the zero is the finding.
+    'execution_mode',                    # 0 (unwritable until registered)
     'expected_coverage_paths',           # 2
     'experience_ref',                    # 4
     'filed_by_agent',                    # 2683
@@ -260,12 +271,12 @@ GOAL_KNOWN_FIELDS = frozenset({
     #  (alpha, 2026-10-17): the three keys the goal-move TOMBSTONE
     # writer sets on the source copy when a goal moves between aspiration
     # records: core/scripts/aspirations-move-goals.py _tombstone()
-    # (lines 133-135, writer introduced 0f70f50852 2026-09-17, ). It
+    # (writer introduced 0f70f50852 2026-09-17, ). It
     # writes through get_backend() — a path that never consults this allowlist
     # (by design: the tombstone is a direct store write, guard-1072), so the
     # census-derived allowlist was structurally blind to it, the same class as
     # pull_signal below. 75 world carriers each at filing (2026-10-02); reader
-    # of record: gates/goal_duplication.py:2269, which exempts a superseded
+    # of record: gates/goal_duplication.py _post_id_twin_verdict, which exempts a superseded
     # POINTER row by reading moved_as against the live by_id. Registered per
     # rule (a) above: an active writer sets it. Pinned by
     # test_aspirations_move_goals.py TestTombstoneKeysAreRegisteredGoalFields.
@@ -788,9 +799,52 @@ def command_succeeds_allowlist_error(verification, goal_id=None,
     )
 
 
+# Goal fields that hold plain text and nothing else. A null description clears the
+# field; a goal without a title is not a goal record.
+GOAL_TEXT_FIELDS = frozenset({'title', 'description'})
+
+
+def non_text_error(field, value):
+    """Refusal text when a plain text goal field is about to be stored as something else.
+
+    Measured 2026-12-24: a write stored a whole goal object in one goal's description,
+    because aspirations-update-goal.sh decodes a value that opens with { and parses.
+    From then on the duplication gate, which joins title and description of every open
+    goal, raised a TypeError on every filing. Returns None for text and other fields.
+    """
+    if (field not in GOAL_TEXT_FIELDS or isinstance(value, str)
+            or (value is None and field != 'title')):
+        return None
+    return (
+        f"BLOCKED: non_text_value: goal field '{field}' holds plain text, but a value of "
+        f"type {type(value).__name__} was given. Nothing was written. Pass the text "
+        f"itself, not a goal record or a {{\"value\": ...}} wrapper. "
+        f"aspirations-update-goal.sh decodes a value that is only valid JSON (an object, "
+        f"a list, a number, true, false, null), so start such a text with a word."
+    )
+
+
+def with_text_fields(goal, reader):
+    """`goal` with every text field a string, for a check that joins or searches them.
+
+    A field that holds another type is left out (read as empty), with one warning line
+    that names the goal: one stored object once stopped every filing. Returns a copy
+    then, else `goal` itself.
+    """
+    bad = [f for f in ('title', 'description', 'origin_signal', 'discovered_by')
+           if goal.get(f) is not None and not isinstance(goal[f], str)]
+    if not bad:
+        return goal
+    held = ", ".join(f"{f} ({type(goal[f]).__name__})" for f in bad)
+    print(f"warning: {reader}: goal {goal.get('id') or '<proposed>'} holds no text in "
+          f"{held}; left out of the comparison. Repair that goal's record.",
+          file=sys.stderr)
+    return {**goal, **{f: "" for f in bad}}
+
+
 def goals_rewrite_structured_error(queue_goals, new_goals):
     """Refusal text when a whole-aspiration 'goals' rewrite stores a string in a
-    list/object goal field, else None.
+    list/object goal field or no text in a plain text field, else None.
 
     The goals rewrite (POST /v1/aspirations/update and its CLI twin
     aspirations.py update-asp-field ... goals) writes whole goal records, so it is
@@ -807,14 +861,39 @@ def goals_rewrite_structured_error(queue_goals, new_goals):
         if not isinstance(g, dict):
             continue
         prev = stored.get(g.get("id")) or {}
-        for field in sorted(GOAL_STRUCTURED_FIELDS & set(g)):
+        for field in sorted((GOAL_STRUCTURED_FIELDS | GOAL_TEXT_FIELDS) & set(g)):
             value = g[field]
             if field in prev and prev[field] == value:
                 continue
-            why = malformed_structured_error(field, value)
+            why = (non_text_error(field, value) if field in GOAL_TEXT_FIELDS else
+                   malformed_structured_error(field, value) or _rewrite_type_error(field, value))
             if why:
                 return f"{g.get('id')}: {why}"
     return None
+
+
+def _rewrite_type_error(field, value):
+    """Refusal text for a non-string wrong type on the goals rewrite, else None.
+
+    malformed_structured_error refuses strings only, so the rewrite stored 5, True
+    or a list for `verification` and answered 200 (research desk finding,
+    2026-12-17 midday). A number or a boolean is never a legal value for a list or
+    object field, and `verification` must be an object, as the add path already
+    requires. None (clearing the field) passes. A dict in a list field is not
+    judged here: _STRUCTURED_OBJECT_FIELDS does not list every object field
+    (amended_fields is stored as a dict), so the list/object split cannot refuse it.
+    """
+    if isinstance(value, (bool, int, float)):
+        got = type(value).__name__
+    elif field == 'verification' and value is not None and not isinstance(value, dict):
+        got = type(value).__name__
+    else:
+        return None
+    return (
+        f"BLOCKED: malformed_structured_value: goal field '{field}' holds a list or "
+        f"an object, but a {got} was given ({value!r:.60}). Nothing was written. Pass "
+        f"a JSON {('object' if field in _STRUCTURED_OBJECT_FIELDS else 'list')} instead."
+    )
 
 
 NEW_GOAL = object()

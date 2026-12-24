@@ -63,7 +63,7 @@ for _arg in "$@"; do
     # would reasonably pass them here. Refusing the whole unrecognised-flag class is
     # what closes that, not an enumeration of the two flags already observed.
     #
-    # exit 2 with `unknown arg:` mirrors iteration-close.sh:372 — the sibling in
+    # exit 2 with `unknown arg:` mirrors iteration-close.sh — the sibling in
     # this directory that already fails this way.
     if [[ "$_arg" == --* ]]; then
         echo "unknown arg: $_arg" >&2

@@ -129,7 +129,7 @@ if [ -z "$RUNNING_SID" ] || [ "$SID" != "$RUNNING_SID" ]; then
     # stopped still owns a real checkpoint, and the .py reads only that body's
     # own file. If the invariant above ever changes, this rail must change with
     # it — that coupling is why _paths.py names its dependents explicitly.
-    # agent_session_dir (_paths.sh:139), NOT a literal "sessions" segment:
+    # agent_session_dir (_paths.sh), NOT a literal "sessions" segment:
     # SESSIONS_DIRNAME is one of the three sync constants in CLAUDE.md's
     # Agent-dir Resolution table, and a hardcoded segment is invisible to the
     # constant-name audit grep — the separate literal-string-hardcoder class

@@ -510,8 +510,8 @@ def _persist_loop_state(new_streak):
     never escalates).
 
     DO NOT replace this with a direct YAML write to working-memory.yaml —
-    bypassing wm.py skips slot_meta.updated_at and accessed_at bookkeeping,
-    which WM pruning relies on.
+    bypassing wm.py skips the slot_meta.updated_at bookkeeping, which WM
+    pruning relies on.
     """
     merged = dict(loop_state)
     sig = dict(signals)

@@ -99,7 +99,7 @@ def _log(decision, *, path, form=None, error=None):
     that the shared ledger costs a 4.7-10s whole-object remote RMW on the
     interactive path. That premise is STALE (measured 2026-08-27): _gate_log
     routes the hot path to a machine-local lockless O_APPEND spool
-    (_gate_log.py:301-304, `_spool_active()` True on this box) and only
+    (_gate_log.py, `_spool_active()` True on this box) and only
     gate-firings-flush.py batches it into the shared store at iteration-close.
     So the standard mechanism already IS the "one local append, fail-open"
     shape the goal asked to build by hand, and guard-502 requires gates use it.

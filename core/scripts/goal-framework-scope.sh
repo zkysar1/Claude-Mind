@@ -5,7 +5,7 @@
 #
 #   bash core/scripts/goal-framework-scope.sh <goal-id> [--started-at ISO] [--json]
 #
-# Exit 0 = answered (empty included), 2 = usage or not a git work tree.
+# Exit 0 = answered (empty included), 2 = usage, or no git work tree and no --started-at.
 set -euo pipefail
 source "$(cd "$(dirname "$0")" && pwd)/_paths.sh"
 source "$CORE_ROOT/scripts/_platform.sh"

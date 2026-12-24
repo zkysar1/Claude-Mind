@@ -296,13 +296,13 @@ def test_pass_path_runs_pytest_for_real_and_returns_zero():
     assert "VERDICT: PASS" in r.stdout
     # a PASS must never be reachable on an empty selection — the tri-state's
     # whole point; assert the selection was non-empty in the same breath.
-    # The empty-selection verdict never prints "0 test file(s) selected" (it
-    # prints "selection is EMPTY"), so this guard fires only on a MISREAD:
-    # the bare substring "0 test file(s) selected" is CONTAINED in "10 test
-    # file(s) selected", so the old guard read a green 10-file selection as an
-    # empty one (, measured 2026-12-17). The digit lookbehind kills
-    # the contained match while keeping a genuine standalone "0 ..." failing.
-    assert not re.search(r"(?<!\d)0 test file\(s\) selected", r.stdout), r.stdout
+    # The empty-selection verdict prints "selection is EMPTY" and never
+    # "0 test file(s) selected", so a guard on that phrase could not fail. The
+    # check is positive instead: the verdict names a count of at least one
+    # file, read as a whole number so "10 test file(s) selected" is ten, not a
+    # contained "0" (, measured 2026-12-17).
+    assert "selection is EMPTY" not in r.stdout, r.stdout
+    assert re.search(r"(?<!\d)[1-9]\d* test file\(s\) selected", r.stdout), r.stdout
 
 
 # ──  F3: the filter's removals are REPORTED, not silent ──────────────
@@ -804,3 +804,144 @@ def test_the_two_seeded_scanners_are_marked():
                 "core/scripts/tests/test_daemon_import_surface.py"):
         text = (PROJECT_ROOT / rel).read_text(encoding="utf-8")
         assert "pytest.mark.tree_scanner" in text, f"{rel} is not marked tree_scanner"
+
+
+# ── Deleted files: a referrer check in place of a test () ────────────
+
+def _tree(root: Path, files: dict) -> Path:
+    for rel, text in files.items():
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, encoding="utf-8")
+    return root
+
+
+def _git_in(root: Path, *args: str) -> str:
+    r = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, f"git {args}: {r.stderr}"
+    return r.stdout.strip()
+
+
+@pytest.mark.parametrize("line", [
+    pytest.param("bash core/scripts/zz_gone.py --x", id="repo-path"),
+    pytest.param('_tool("X", "zz_gone.py")', id="file-name"),
+    pytest.param("from pkg.zz_gone import thing", id="module-import"),
+    pytest.param('m = importlib.import_module("zz_gone")', id="module-load"),
+    pytest.param("python3 -m core.scripts.zz_gone", id="dotted-module-path"),
+])
+def test_find_referrers_names_every_way_a_file_can_still_name_a_module(mod, tmp_path, line):
+    root = _tree(tmp_path, {"core/scripts/caller.py": "x = 1\n" + line + "\n", "core/other.md": "unrelated\n"})
+    assert mod.find_referrers(root, ["core/scripts/zz_gone.py"]) == (
+        {"core/scripts/zz_gone.py": ["core/scripts/caller.py:2"]}, 2)
+
+
+@pytest.mark.parametrize("line", [
+    pytest.param("bash test_zz_gone.sh", id="longer-name-underscore"),
+    pytest.param("bash my-zz_gone.sh", id="longer-name-dash"),
+    pytest.param("sha256sum zz_gone.sha256", id="longer-suffix"),
+    pytest.param("zz_gone was removed", id="bare-stem"),
+])
+def test_find_referrers_needs_the_whole_file_name(mod, tmp_path, line):
+    root = _tree(tmp_path, {"core/scripts/caller.sh": line + "\n"})
+    assert mod.find_referrers(root, ["core/scripts/zz_gone.sh"]) == ({}, 1)
+
+
+def test_find_referrers_reads_a_moved_file_by_its_old_path_only(mod, tmp_path):
+    """The file name still exists elsewhere, so only the OLD path is a dangling reference."""
+    root = _tree(tmp_path, {"core/scripts/sub/zz_moved.sh": "echo\n",
+                            "core/a.md": "run zz_moved.sh\n",
+                            "core/b.md": "run core/scripts/zz_moved.sh\n"})
+    refs, _ = mod.find_referrers(root, ["core/scripts/zz_moved.sh"])
+    assert refs == {"core/scripts/zz_moved.sh": ["core/b.md:1"]}
+
+
+def test_find_referrers_does_not_read_ignored_files_in_a_checkout(mod, tmp_path):
+    root = _tree(tmp_path, {".gitignore": "*.log\n", "core/scripts/run.log": "zz_gone.sh\n",
+                            "core/scripts/keep.sh": "echo\n"})
+    _git_in(root, "init", "-q")
+    assert mod.find_referrers(root, ["core/scripts/zz_gone.sh"]) == ({}, 1)
+
+
+def _repo_with_runner(tmp_path: Path, files: dict) -> Path:
+    """A git repo holding a copy of the runner, so its PROJECT_ROOT is the fixture."""
+    root = _tree(tmp_path / "repo", {
+        "pytest.ini": "[pytest]\ntestpaths =\n    core/scripts/tests\n",
+        "core/scripts/run-scoped-suite.py": MODULE_PATH.read_text(encoding="utf-8"),
+        "core/scripts/tests/test_keep.py": "def test_keep():\n    assert True\n",
+        **files})
+    _git_in(root, "init", "-q", "--initial-branch=main")
+    _git_in(root, "config", "user.email", "t@t")
+    _git_in(root, "config", "user.name", "t")
+    _git_in(root, "add", "-A")
+    _git_in(root, "commit", "-q", "-m", "base")
+    return root
+
+
+def _commit_all(root: Path) -> None:
+    _git_in(root, "add", "-A")
+    _git_in(root, "commit", "-q", "-m", "change")
+
+
+def _cli_in(root: Path, *args: str) -> tuple:
+    import json
+    r = subprocess.run([sys.executable, str(root / "core/scripts/run-scoped-suite.py"), *args, "--json"],
+                       cwd=root, capture_output=True, text=True, timeout=300)
+    return r.returncode, json.loads(r.stdout)
+
+
+def test_a_deletion_no_file_names_is_verified_without_a_test(tmp_path):
+    root = _repo_with_runner(tmp_path, {"core/scripts/zz_gone.sh": "echo old\n"})
+    _git_in(root, "rm", "-q", "core/scripts/zz_gone.sh")
+    _commit_all(root)
+    rc, out = _cli_in(root, "--since", "HEAD~1")
+    assert (rc, out["verdict"]) == (0, "PASS"), out
+    assert out["deleted_files"] == ["core/scripts/zz_gone.sh"] and out["unmapped_files"] == []
+    assert out["deleted_referrers"] == {} and out["referrer_scan_files"] > 0
+
+
+def test_a_deletion_a_file_still_names_is_not_a_pass(tmp_path):
+    root = _repo_with_runner(tmp_path, {"core/scripts/zz_gone.sh": "echo old\n",
+                                        "core/scripts/caller.sh": "#!/bin/sh\nbash core/scripts/zz_gone.sh\n"})
+    _git_in(root, "rm", "-q", "core/scripts/zz_gone.sh")
+    _commit_all(root)
+    rc, out = _cli_in(root, "--since", "HEAD~1")
+    assert (rc, out["verdict"]) == (2, "INCONCLUSIVE"), out
+    assert out["deleted_referrers"] == {"core/scripts/zz_gone.sh": ["core/scripts/caller.sh:2"]}
+    assert "still named by core/scripts/caller.sh:2" in out["reason"]
+
+
+def test_a_named_deletion_beside_a_green_selection_is_a_gap(tmp_path):
+    root = _repo_with_runner(tmp_path, {
+        "core/scripts/zz_gone.sh": "echo old\n", "core/scripts/zz_mod.py": "X = 1\n",
+        "core/scripts/tests/test_zz_mod.py": "def test_mod():\n    assert True\n",
+        "core/scripts/note.md": "see zz_gone.sh\n"})
+    _git_in(root, "rm", "-q", "core/scripts/zz_gone.sh")
+    (root / "core/scripts/zz_mod.py").write_text("X = 2\n", encoding="utf-8")
+    _commit_all(root)
+    rc, out = _cli_in(root, "--since", "HEAD~1")
+    assert (rc, out["verdict"]) == (2, "PASS_WITH_GAPS"), out
+    assert "still named by core/scripts/note.md:1" in out["reason"]
+    assert "referenced by NO test" not in out["reason"] and out["unmapped_files"] == []
+
+
+def test_a_renamed_script_is_checked_under_its_old_name(tmp_path):
+    root = _repo_with_runner(tmp_path, {"core/scripts/zz_old.sh": "echo one\necho two\necho three\n",
+                                        "core/scripts/caller.sh": "bash core/scripts/zz_old.sh\n"})
+    _git_in(root, "mv", "core/scripts/zz_old.sh", "core/scripts/zz_new.sh")
+    _commit_all(root)
+    rc, out = _cli_in(root, "--since", "HEAD~1")
+    assert rc == 2 and out["deleted_files"] == ["core/scripts/zz_old.sh"], out
+    assert out["deleted_referrers"] == {"core/scripts/zz_old.sh": ["core/scripts/caller.sh:1"]}
+
+
+def test_an_uncommitted_deletion_is_checked_too(tmp_path):
+    root = _repo_with_runner(tmp_path, {"core/scripts/zz_gone.sh": "echo old\n"})
+    (root / "core/scripts/zz_gone.sh").unlink()
+    rc, out = _cli_in(root)
+    assert (rc, out["verdict"], out["deleted_files"]) == (0, "PASS", ["core/scripts/zz_gone.sh"]), out
+
+
+def test_a_path_git_never_had_is_not_a_deletion(tmp_path):
+    root = _repo_with_runner(tmp_path, {})
+    rc, out = _cli_in(root, "--changed", "core/scripts/zz_never.sh")
+    assert (rc, out["deleted_files"], out["unmapped_files"]) == (2, [], ["core/scripts/zz_never.sh"]), out

@@ -43,7 +43,7 @@ answer (16 ledger rows on 2026-10-25, 14 on 10-26). ONE call replaces those anal
 
 ```
 Bash: bash core/scripts/strategic-scan-world.sh ensure --record     # do not pipe it
-IF rc == 0 or 4:   # REUSED or COMPUTED; controls ran; it recorded the ledger entry (and S3c slot on WRITE)
+IF rc == 0 or 4:   # REUSED/COMPUTED (ledger recorded, S3c on WRITE) or HELD (body: nothing read/written)
     S2a, S2b, S3, S4a, S4b are DONE: do NOT re-run their bodies. Add its `signals`. COMPUTED
     ("LEDGER OWNER: yes") runs the S2a attach/stop-condition (Phase S2; strategic-scan-owned-signals.md).
     rc 4: do by hand what stderr names.

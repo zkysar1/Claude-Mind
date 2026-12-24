@@ -454,7 +454,7 @@ GUARD_KNOWN_FIELDS = (
         "retirement_date",
         "retirement_reason",
         # displaced_from (): SOURCE WRITER is
-        # coordination_merge.py::_merge_id_keyed_jsonl (~L321-323), the
+        # coordination_merge.py::_merge_id_keyed_jsonl, the
         # collision-reid path — when two boxes independently mint the same
         # guard-N for different records, one is re-id'd and stamped with the id
         # it was displaced from. The field was never added here, so the strict
@@ -916,7 +916,7 @@ PATSIG_DEFAULT_FIELDS = {
 
 def _recompute_patsig_accuracy(rec):
     """Recompute outcome_stats.accuracy from total/confirmed. Mutates rec.
-    Lifted verbatim from pattern-signatures.py recompute_accuracy (lines 143-150)."""
+    Lifted verbatim from pattern-signatures.py recompute_accuracy."""
     stats = rec.get("outcome_stats", {})
     total = stats.get("total", 0)
     confirmed = stats.get("confirmed", 0)
@@ -925,7 +925,7 @@ def _recompute_patsig_accuracy(rec):
 
 
 def validate_patsig_record(ctx, rec, *, skip_id: bool = False) -> None:
-    """Lifted verbatim from pattern-signatures.py validate_record (lines 117-141).
+    """Lifted verbatim from pattern-signatures.py validate_record.
     Leading ctx param for uniform StoreSpec.validate signature (unused).
     Renamed kw skip_id_check -> skip_id."""
     required = PATSIG_REQUIRED_FIELDS - ({"id"} if skip_id else set())
@@ -995,7 +995,7 @@ _spark_tls = threading.local()
 
 def _spark_prepare(ctx, rec):
     """Type-dispatched defaults for spark-questions. Lifted verbatim from
-    spark-questions.py normalize_record (lines 134-149).
+    spark-questions.py normalize_record.
     Also stashes rec["type"] in thread-local for _spark_allocate."""
     rec_type = rec.get("type")
     # Stash type for the allocator (same thread, same request).
@@ -1004,7 +1004,7 @@ def _spark_prepare(ctx, rec):
         for f, default in SPARK_QUESTION_DEFAULTS.items():
             if f not in rec:
                 rec[f] = default
-        # Always recompute yield_rate (verbatim from normalize_record lines 142-144)
+        # Always recompute yield_rate (verbatim from normalize_record)
         rec["yield_rate"] = round(
             rec.get("sparks_generated", 0) / max(rec.get("times_asked", 0), 1), 4
         )
@@ -1016,8 +1016,7 @@ def _spark_prepare(ctx, rec):
 
 def _recompute_spark_yield_rate(rec):
     """Recompute yield_rate for question-type records. Lifted verbatim from
-    spark-questions.py cmd_update_field (lines 253-256) and cmd_increment
-    (lines 291-293)."""
+    spark-questions.py cmd_increment (and its old cmd_update_field)."""
     if rec.get("type") == "question":
         rec["yield_rate"] = round(
             rec.get("sparks_generated", 0) / max(rec.get("times_asked", 0), 1), 4
@@ -1025,7 +1024,7 @@ def _recompute_spark_yield_rate(rec):
 
 
 def validate_spark_record(ctx, rec, *, skip_id: bool = False) -> None:
-    """Lifted verbatim from spark-questions.py validate_record (lines 105-132).
+    """Lifted verbatim from spark-questions.py validate_record.
     Leading ctx param for uniform StoreSpec.validate signature (unused).
     Renamed kw skip_id_check -> skip_id."""
     rec_type = rec.get("type")
@@ -1055,7 +1054,7 @@ def validate_spark_record(ctx, rec, *, skip_id: bool = False) -> None:
 def _spark_allocate(items: List[dict]) -> str:
     """Type-dispatched id allocation for spark-questions. Reads the record
     type from thread-local state stashed by _spark_prepare (same request
-    thread). Lifted verbatim from spark-questions.py cmd_add (lines 201-207)."""
+    thread). Lifted verbatim from the old spark-questions.py cmd_add."""
     from _fileops import next_id_for_prefix
     rec_type = getattr(_spark_tls, "record_type", "question")
     if rec_type == "question":

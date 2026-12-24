@@ -299,8 +299,9 @@ argv_strict_refuse_flaglike_value() {
 #   int    (--limit, --top)             THE ONLY ARGUABLE CLASS, and it resolves
 #                                       the same way. `--limit -1` looks like an
 #                                       "unlimited" idiom; it is not one here.
-#                                       aspirations.py:199,206 does
-#                                       `limit = int(q.get("limit","5"))` then
+#                                       The daemon's stepping_stones read
+#                                       (mind_api/src/endpoints/aspirations.py)
+#                                       keeps the raw int on purpose and does
 #                                       `archived[:limit]`, so a negative value
 #                                       is a PYTHON SLICE — `archived[:-1]`
 #                                       silently drops the last record and exits

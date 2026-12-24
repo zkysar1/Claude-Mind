@@ -104,7 +104,7 @@ def test_pre_matching_owner_is_accepted_and_conflicting_owner_refused():
     assert run.partner_calls == []
 
 
-def test_pre_unreadable_partner_check_holds_nothing_back():
+def test_pre_unreadable_partner_check_does_not_claim():
     cases = [
         {"held": False, "holder": None, "surface": None, "error": "team-state-read.sh exit 1: down"},
         "not json",
@@ -116,25 +116,18 @@ def test_pre_unreadable_partner_check_holds_nothing_back():
         calls = []
         res = gcs.pre("g-1-11", "world", None,
                       run=probe_runner({"race_risk": False}, calls, partner=partner))
-        assert res["verdict"] == "claim", partner
+        assert res["verdict"] == "partner_unread", partner
         assert res["partner_check_error"] and "holder" not in res
-        assert len(calls) == 1, "the probe still runs after an unread partner check"
+        assert calls == [], "no claim follows, so the probe does not run"
 
 
-def test_pre_unreadable_partner_check_keeps_the_probe_verdict():
-    res = gcs.pre("g-1-13", "world", None, run=probe_runner(
-        {"race_risk": True, "board_partner_activity": [{"kind": "claim"}]}, [],
-        partner={"held": False, "error": "down"}))
-    assert res["verdict"] == "yield_board_claim" and res["partner_check_error"] == "down"
-
-
-def test_pre_partner_runner_raising_holds_nothing_back():
+def test_pre_partner_runner_raising_does_not_claim():
     def run(script, *args):
         if script == "partner-held-goals.sh":
             raise OSError("bash missing")
         return cp(json.dumps({"race_risk": False}))
     res = gcs.pre("g-1-12", "agent", None, run=run)
-    assert res["verdict"] == "claim" and "bash missing" in res["partner_check_error"]
+    assert res["verdict"] == "partner_unread" and "bash missing" in res["partner_check_error"]
 
 
 def test_main_pre_exit_codes_and_unread_message(monkeypatch, capsys):
@@ -145,12 +138,12 @@ def test_main_pre_exit_codes_and_unread_message(monkeypatch, capsys):
                 res["partner_check_error"] = err
             return res
         return pre
-    monkeypatch.setattr(gcs, "pre", fake("claim", "down"))
-    assert gcs.main(["pre", "--goal-id", "g", "--source", "world"]) == 0
+    monkeypatch.setattr(gcs, "pre", fake("partner_unread", "down"))
+    assert gcs.main(["pre", "--goal-id", "g", "--source", "world"]) == 3
     out = capsys.readouterr()
-    assert "partner check: UNREAD (down): not held back" in out.err
+    assert "partner check: UNREAD (down): do not claim" in out.err
     assert json.loads(out.out)["partner_check_error"] == "down"
-    monkeypatch.setattr(gcs, "pre", fake("review_overlap", "down"))
+    monkeypatch.setattr(gcs, "pre", fake("review_overlap"))
     assert gcs.main(["pre", "--goal-id", "g", "--source", "world"]) == 3
     capsys.readouterr()
     monkeypatch.setattr(gcs, "pre", fake("partner_held"))
@@ -173,8 +166,11 @@ def test_digest_phase4_passes_source_as_written_and_drops_the_separate_check():
     block = digest[digest.index("Claim-conflict gate"):digest.index("Phase 4.1.")]
     assert "Bash: goal-claim-start.sh pre --goal-id {goal.id} --source {source}\n" in block
     assert "partner-held-goals.sh check" not in block
-    assert "partner_held" in block and "holds nothing back" in block
-    assert "partner_unread" not in block
+    assert "holds nothing back" not in block
+    stop = block[block.index("verdict partner_held"):block.index("verdict review_overlap")]
+    for verdict in ("partner_held", "partner_unread", "no JSON", "yield_board_claim"):
+        assert verdict in stop, verdict
+    assert "do NOT claim" in stop and "LOOP_CONTINUE" in stop
 
 
 def test_post_writes_phase_start_before_in_flight():

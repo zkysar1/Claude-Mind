@@ -27,8 +27,8 @@ notification (through the forged notification skill) stays with the model.
   wake --until <v> [--dry-run]
                        Branch B's entry: classify the wake from the timer value
                        the caller already holds (never re-reads
-                       blocked_sleep_until, whose read bumps accessed_at) and
-                       last_checkpoint_sleep ("0" when unset). Cases:
+                       blocked_sleep_until) and last_checkpoint_sleep ("0" when
+                       unset). Cases:
       midway           flag "1" and more than 60s left: run the light precheck,
                        then `decide`; `sleep_seconds` = min(remaining, 600)
       residual         time left: sleep inline, then run `clear`

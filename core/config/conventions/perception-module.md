@@ -324,9 +324,9 @@ Source directory:
 
 ### 6.2 Claude-Mind Signal Modules
 
-Three file-touch signal types defined in `_wake_signals.py` (lines 16-19).
-The producer (`touch_peer_signals()` at line 73, `touch_self_signal()` at
-line 105) touches a file at `agents/<agent>/session/<signal_name>`. The
+Three file-touch signal types, listed in the docstring of `_wake_signals.py`.
+The producer (`touch_peer_signals()`, `touch_self_signal()`) touches a file
+at `agents/<agent>/session/<signal_name>`. The
 consumer (`interruptible-sleep.sh`) polls for these files at 1-second
 granularity and exits with code 2 (wake-on-signal) when any are detected.
 Signal files are consumed one-shot (deleted after detection).
@@ -344,7 +344,7 @@ Signal file location:
 |-------------|-------------|-----------------|---------|-------------------|
 | `board-activity` | `agents/<agent>/session/board-activity` | **listen-signal** | `EVENT_DRIVEN` | A coordination or findings post was written to `world/board/*.jsonl`. Writer: `board.py` calls `touch_peer_signals("board-activity")` after appending. Wake class: INFORMATIONAL (consumed but does not break quiescence sleep). |
 | `email-received` | `agents/<agent>/session/email-received` | **listen-signal** | `EVENT_DRIVEN` | An inbound email arrived at the agent inbox (`s3://example-bucket/agent-inbox/`). Writer: `world/scripts/email-read.sh` calls `touch_self_signal("email-received")` after processing. Wake class: BLOCKER (always breaks sleep -- user communication). |
-| `goal-claim-released` | `agents/<agent>/session/goal-claim-released` | **listen-signal** | `EVENT_DRIVEN` | A partner agent released a previously claimed goal (via `aspirations.py cmd_release`). Writer: `aspirations.py` calls `touch_peer_signals("goal-claim-released")` on release. Wake class: INFORMATIONAL (consumed but does not break quiescence sleep). |
+| `goal-claim-released` | `agents/<agent>/session/goal-claim-released` | **listen-signal** | `EVENT_DRIVEN` | A partner agent released a previously claimed goal (via `aspirations-release.sh`). Writer: the daemon's `release` (`aspirations_write.py`) calls `touch_peer_signals("goal-claim-released")`. Wake class: INFORMATIONAL (consumed but does not break quiescence sleep). |
 | `perception-received` | `agents/<agent>/session/perception-received` | **listen-signal** | `EVENT_DRIVEN` | An environment CHANGE envelope, or a body's FAREWELL envelope, reached the vessel's `POST /observe` (g-373-10; the farewell joined the waking set in Zak-Code ADR-0328, merged 2026-10-27). Writer: `core/scripts/observation-received-hook.sh`, which the Zak-Code sidecar runs as its `ObservationReceived` hook (declared in the tracked `.zakcode/settings.json`) on `kind:'change'` and `kind:'farewell'` ONLY (`data.kind` says which; the script does not read it) — never on `kind:'heartbeat'`, which is a periodic full picture and must not wake a sleeping loop. A farewell's report rides forward in the staged frame until the loop reads it. The hook resolves the agent from its session binding; its exit code is the wake disposition the sidecar reports (0 delivered, 1 dropped). The sidecar's built-in signal-file wake, for the agent named by `run_stop_agent`, runs only in a workspace that declares no such hook. Wake class: BLOCKER (a change to the resident's OWN world is the opposite of partner activity, so it is never demoted during quiescence). Autonomous-only: assistant mode runs no loop, so nothing reads it. |
 
 **Wake-signal classification** (from `interruptible-sleep.sh` lines 48-77):

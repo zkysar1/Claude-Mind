@@ -228,7 +228,7 @@ def slug_for(file_path) -> str:
     return slug or "pointer"
 
 
-def open_goal_records(origin_signal: str, world_dir, agent_dir) -> list:
+def open_goal_records(origin_signal: str, world_dir, agent_dir, *, strict: bool = False) -> list:
     """Every OPEN goal carrying this origin_signal, as a list of goal dicts each
     augmented with a "_source" key ("world" or "agent") naming the queue it came
     from -- the value downstream `aspirations-*.sh --source` calls require.
@@ -242,7 +242,7 @@ def open_goal_records(origin_signal: str, world_dir, agent_dir) -> list:
     condition clears -- which is how box-scoped watchdog goals outlived their
     condition by 7-17 days (g-115-4868)."""
     return _open_goal_records_matching(lambda sig: sig == origin_signal,
-                                       world_dir, agent_dir)
+                                       world_dir, agent_dir, strict=strict)
 
 
 def open_goal_records_with_prefix(prefix: str, world_dir, agent_dir) -> list:
@@ -259,9 +259,10 @@ def open_goal_records_with_prefix(prefix: str, world_dir, agent_dir) -> list:
         world_dir, agent_dir)
 
 
-def _open_goal_records_matching(match, world_dir, agent_dir) -> list:
+def _open_goal_records_matching(match, world_dir, agent_dir, *, strict: bool = False) -> list:
     """The queue read behind open_goal_records and open_goal_records_with_prefix:
-    every OPEN goal whose origin_signal satisfies `match`, tagged with `_source`."""
+    every OPEN goal whose origin_signal satisfies `match`, tagged with `_source`.
+    strict=True re-raises the OSError of a queue that exists but cannot be read."""
     out = []
     candidates = []
     if world_dir:
@@ -293,15 +294,20 @@ def _open_goal_records_matching(match, world_dir, agent_dir) -> list:
                             and obj.get("status") in OPEN_STATUSES):
                         out.append(dict(obj, _source=source))
         except OSError:
+            if strict:
+                raise
             continue
     return out
 
 
-def open_goal_exists(origin_signal: str, world_dir, agent_dir) -> bool:
+def open_goal_exists(origin_signal: str, world_dir, agent_dir, *, strict: bool = False) -> bool:
     """True if an OPEN goal with this origin_signal already exists in the world
     or agent aspirations file. Fail-open: any error returns False (we then
-    attempt to file; the daemon's own duplication gate is the backstop)."""
-    return bool(open_goal_records(origin_signal, world_dir, agent_dir))
+    attempt to file; the daemon's own duplication gate is the backstop).
+
+    strict=True raises OSError when a queue file exists but cannot be read, for a
+    caller whose safe answer to an unreadable queue is "open", not "absent"."""
+    return bool(open_goal_records(origin_signal, world_dir, agent_dir, strict=strict))
 
 
 def file_drift_goal(pointer_file, marker: dict, slug: str, project_root) -> dict:

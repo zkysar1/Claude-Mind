@@ -49,9 +49,12 @@ equal the strategies parsed, and field lines may not sit outside a section.
 A file that fails any of these is unparseable: nothing is written and the
 script prints no count.
 
+The first `add` makes the file. Until then `list` answers none, with a note, in
+a world whose setup made the store's folder (its _index.yaml is there).
+
 Exit: 0 ok; 1 refused (duplicate condition, unknown id, bad input; nothing
-written); 2 the store is missing (list, reinforce, apply), unreadable or
-unparseable.
+written); 2 the store is missing (reinforce, apply; list where the folder was
+never set up either), unreadable or unparseable.
 """
 
 import argparse
@@ -435,6 +438,8 @@ def render(r):
              "times_applied 0): %s; counter_live: %s"
              % (r["parsed"], r["bytes"], r["stale_days"], r["stale"] or "none",
                 str(r["counter_live"]).lower())]
+    if r.get("note"):
+        lines.append("  " + r["note"])
     if r["undecided"]:
         lines.append("  undecided (a field unreadable): %s" % r["undecided"])
     for s in r["strategies"]:
@@ -463,8 +468,11 @@ def main(argv=None, *, path=None, today=None, stdin=None):
         raw = _read_body(stdin) if args.cmd == "add" else None
         path = Path(path) if path else store_path()
         if args.cmd == "list":
-            r = listing(read_store(path), today, args.stale_days)
+            text = read_store(path, missing_ok=(path.parent / "_index.yaml").is_file())
+            r = listing(text or "", today, args.stale_days)
             r["path"] = str(path)
+            if text is None:
+                r["note"] = "no store file: no strategy has been added in this world yet"
             print(json.dumps(r, indent=2, sort_keys=True) if args.json else render(r))
             return 0
         if args.cmd == "add":

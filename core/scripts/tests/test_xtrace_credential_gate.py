@@ -781,25 +781,21 @@ def test_credential_scripts_in_cost_time_in_proportion_to_the_word_count():
     the cd context is now computed once in a forward pass and binary-searched).
     Doubling N must multiply the time by about 2, not 4, and N=8000 must finish
     under 2 s -- inside the hook's 15 s budget, which fails open on timeout."""
-    import time
     with tempfile.TemporaryDirectory() as t:
         d = _tree(Path(t))
         root, dirs = str(d.parent), [str(d)]
         # The plus-bearing shape the measurement used: a word-run reading finds
         # nothing ('+' is outside its class), so each word reaches credential
         # lookup only through the whole-word readings.
-        for n in (1000, 2000):
+        def best_of(n):
             text = "bash -x " + "+a.sh " * n
-            best = min(_time_call(pred.credential_scripts_in, text, root, dirs)
-                       for _ in range(3))
-            t0 = time.perf_counter()
-            pred.credential_scripts_in(text, root, dirs)
-            took = time.perf_counter() - t0
-            best = min(best, took)
-            if n == 1000:
-                t_small = best
-            else:
-                t_big = best
+            return min(_time_call(pred.credential_scripts_in, text, root, dirs)
+                       for _ in range(4))
+        # A busy box can stretch one pair of readings; a quadratic scan stretches every pair.
+        for _ in range(3):
+            t_small, t_big = best_of(1000), best_of(2000)
+            if t_big < t_small * 2.6:
+                break
         assert t_big < t_small * 2.6, (
             f"not linear: {t_small:.3f} s at N=1000 vs {t_big:.3f} s at N=2000 "
             f"(ratio {t_big / max(t_small, 1e-6):.1f}; near-4 means quadratic)")

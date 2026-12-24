@@ -139,11 +139,6 @@ def scan_assistant_text(path: Path, offset: int = 0):
     return blocks, pos
 
 
-def _iter_assistant_text(path: Path):
-    """Yield each assistant TEXT block of the whole file (the non-incremental read)."""
-    yield from scan_assistant_text(path, 0)[0]
-
-
 def _load_state(path):
     try:
         with open(path, encoding="utf-8") as f:

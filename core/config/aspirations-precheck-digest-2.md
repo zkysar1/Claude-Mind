@@ -193,7 +193,7 @@ to recent in-window file changes (ranked + constitutional-ring-classified), file
 an `Investigate:` goal, and — when revert-eligible — routes the top candidate to
 a tiered revert.
 
-**LIVE** — `health_regression.mode: full` (`core/config/aspirations.yaml:1921`) and calibrated, since 2026-07-14 under explicit user authorization. Measured 2026-07-30 (bravo): `health-regression-check.sh --json` returns `mode:"full", calibrated:true`, and a non-trip reports `reason:"interval not elapsed (N/10)"` — never `reason:"mode=collect-only"`.
+**LIVE** — `health_regression.mode: full` (`core/config/aspirations.yaml`) and calibrated, since 2026-07-14 under explicit user authorization. Measured 2026-07-30 (bravo): `health-regression-check.sh --json` returns `mode:"full", calibrated:true`, and a non-trip reports `reason:"interval not elapsed (N/10)"` — never `reason:"mode=collect-only"`.
 
 This header asserted **DORMANT (launch default `collect-only`)** in the present tense until 2026-07-30: the launch default, never re-read after the mode advanced. Nothing failed, so nothing surfaced it — the rb-5818 expired-reason class, and the SECOND occurrence of it in this file. Anchor any check on a LIVE claim rather than a bare `grep -q DORMANT` (guard-1685 referent trap — the token survives its own correction).
 

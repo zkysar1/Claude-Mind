@@ -132,6 +132,11 @@ HELD_HEAD_LEASE_DAYS pass, instead of being re-derived by another Body every
 sweep (g-115-13847, g-115-14828). "investigate_suppressed" in the report lists
 each one with the reason.
 
+Nor is a stranded pull request filed while a live goal of another origin already
+names it in its title or description (its URL, or the repo name beside the PR
+number): that goal owns it. The suppression lasts only while that goal is
+non-terminal and not recurring, and the report names it (g-378-18377).
+
 With --apply every flagged and every stranded goal lands in exactly ONE filing
 disposition in the report, so created + suppressed + owner_open + failed always
 adds up to flagged_count + stranded_count (g-115-6009). "investigate_owner_open"
@@ -174,6 +179,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 from _dt import parse_naive_iso  # noqa: E402  (shared tzinfo-stripping naive-ISO parse, )
 from _split_repo import split_repo_names as _shared_split_repo_names  # noqa: E402  (: one registry parse, shared with gates/uncommitted_work.py)
+from _goal_census import TERMINAL_STATUSES  # noqa: E402
 from _owner_qualified_signal import (  # noqa: E402  (guard-2107, )
     qualified_signal, signal_candidates)
 from gates.goal_title import compose_title  # noqa: E402  (goal-title standard)
@@ -2746,6 +2752,10 @@ def build_goalid_status(goals, candidate_repos, now,
 # ─────────────────────────── Investigate filing ───────────────────────────
 
 STRANDED_SIGNAL_PREFIX = "investigate:stranded-unmerged-"
+# The two key families this sweep files under; a goal carrying one is its own
+# finding, never the owner of a pull request ().
+_SWEEP_SIGNAL_PREFIXES = ("investigate:completed-not-committed-", STRANDED_SIGNAL_PREFIX)
+_PR_URL_RE = re.compile(r"https?://[^/\s]+/([^/\s]+)/([^/\s]+)/pull/(\d+)")
 
 # The two Investigate titles (goal-title standard, 2026-12-11): "Investigate:",
 # the flagged goal's title, then the fixed tail; the bare form when that title
@@ -2819,6 +2829,63 @@ def _existing_investigate(goal_id, all_goals,
     return _open_investigate(goal_id, all_goals, key_prefix, source) is not None
 
 
+def _repo_name_forms(repo, sibling_names):
+    """The names a goal may write beside 'PR <N>': the repo name, and the name
+    without its first hyphen segment (acme-widget-server -> widget-server) when
+    that short form still holds a hyphen and no other checked-out repo ends with
+    it."""
+    short = repo.split("-", 1)[1] if "-" in repo else ""
+    if "-" in short and not any(
+            n != repo and (n.lower() == short.lower()
+                           or n.lower().endswith("-" + short.lower()))
+            for n in sibling_names):
+        return [repo, short]
+    return [repo]
+
+
+def _live_owner_goal(pr, all_goals, sibling_names):
+    """Id of a non-terminal, non-recurring goal of another origin whose title or
+    description names this pull request, else None (g-378-18377).
+
+    Such a goal owns the pull request (guard-4262), so a stranded-unmerged
+    Investigate filed beside it only repeats its work. It names it by
+    `<owner>/<repo>/pull/<N>`, or by the repo name beside the number
+    (`<repo> PR <N>`, `<repo>#<N>`, `PR <N> of <repo>`). Goals the sweep filed
+    itself are not owners, and a recurring goal is not one either: it never ends,
+    so the hold would never release (guard-3419)."""
+    m = _PR_URL_RE.match((pr or {}).get("url") or "")
+    if not m:
+        return None
+    owner, repo, number = m.groups()
+    names = "|".join(re.escape(n) for n in _repo_name_forms(repo, sibling_names))
+    num = number + r"(?!\d)"
+    named = re.compile(
+        rf"{re.escape(owner)}/{re.escape(repo)}/pull/{num}"
+        rf"|(?<![\w-])(?:{names})(?:'s)?[ \t]*[(:]?[ \t]*(?:#|(?:PR|pull request)[ \t]*#?[ \t]*){num}"
+        rf"|(?<![\w-])(?:PR|pull request)[ \t]*#?[ \t]*{num}[ \t]+(?:in|of|on)[ \t]+(?:{names})(?![\w-])",
+        re.IGNORECASE)
+    for g in all_goals:
+        if (g.get("status") not in TERMINAL_STATUSES
+                and not g.get("recurring")
+                and not str(g.get("origin_signal") or "").startswith(_SWEEP_SIGNAL_PREFIXES)
+                and named.search(f"{g.get('title') or ''}\n{g.get('description') or ''}")):
+            return g.get("id")
+    return None
+
+
+_SHA_TOKEN_RE = re.compile(r"(?<![0-9A-Za-z])[0-9a-fA-F]{7,40}(?![0-9A-Za-z])")
+
+
+def _names_sha(text, sha):
+    """True when `text` names `sha` in full or abbreviated the way git prints it
+    (7 or more hex characters standing alone). A note records the head it examined
+    in whatever form the Body copied, often 8 characters (g-378-18980's note did)."""
+    sha = (sha or "").lower()
+    if len(sha) < 7:
+        return False
+    return any(sha.startswith(t.lower()) for t in _SHA_TOKEN_RE.findall(text or ""))
+
+
 def _completed_investigate_for_held_head(entry, all_goals, now=None):
     """Id of a COMPLETED stranded-unmerged Investigate whose verdict still stands
     for this entry's open pull request, else None (g-115-13847, g-115-14828).
@@ -2828,7 +2895,8 @@ def _completed_investigate_for_held_head(entry, all_goals, now=None):
     identical HIGH Investigate and a Body repeats a full work unit. Matching ANY
     status instead would silence the detector for that goal for good (guard-3419),
     so this is a lease keyed to the evidence the verdict was reached against: it
-    holds only while the pull request is OPEN, its CURRENT head sha is named in the
+    holds only while the pull request is OPEN, its CURRENT head sha is named (in full
+    or abbreviated to 7 or more characters, _names_sha) in the
     completed Investigate's description OR its outcome note (the outcome note is
     where the Body records the head it actually examined — g-378-18980), the pull
     request is in the draft state
@@ -2862,7 +2930,7 @@ def _completed_investigate_for_held_head(entry, all_goals, now=None):
         # DRAFT" mark is written by the filing text, never by the outcome note.
         text = desc + " " + (g.get("outcome_note") or "")
         if not (g.get("origin_signal") in keys and g.get("status") == "completed"
-                and head in text):
+                and _names_sha(text, head)):
             continue
         # The filing text is the only record of the draft state the verdict was
         # reached against: _file_investigate writes "is still OPEN as a DRAFT" for
@@ -3327,9 +3395,14 @@ def _file_investigate(entry, failure=None):
         }
     #  (folds ): both bodies above state the bar they close against, which the filing
     # used to leave out. The Investigate is done when the flagged goal's deliverable is where it was claimed to be.
+    # : a recorded reason alone let an ownerless closure pass, so the bar asks who lands it.
     body["verification"] = {"outcomes": [
-        "The flagged goal's deliverable is on the default branch, or its record names why it cannot be. The closing "
-        "note cites the commit, the merge or that record."]}
+        "The flagged goal's deliverable is on the default branch (dev on a split repo), or landing it has a named "
+        "owner: the id of a pending or in-progress goal whose own verification outcome is landing it, or an ask "
+        "the sequencer order reads whose holder goal stays open after this close. Failing both, this goal closes "
+        "as blocked with a blocker reference, or, when the work is deliberately abandoned, the closing note says "
+        "so. A recorded reason alone does not meet this. The closing note cites the commit, merge, goal id, ask, "
+        "blocker reference or abandonment it relies on."]}
     try:
         # aspirations_add_goal(asp_id, record, source=...) — record is the dict
         # itself; the daemon returns the parsed created-goal record (a dict).
@@ -3707,7 +3780,10 @@ def main():
      worker_ref_quiet, worker_ref_drain_at,
      worker_ref_carry_quiet) = build_worker_ref_stranded(
         candidate_repos, default_refs, queue_goals,
-        now, args.worker_ref_ceiling_hours)
+        # Tier 3 compares naive-UTC values only (commit epochs, the drain time, the
+        # carry ledger's expires_at), so it runs on the UTC clock, not the local `now`:
+        # outside TZ=UTC a lapsed hold read as held (worker_ref_carries.utcnow).
+        _wrc.utcnow(), args.worker_ref_ceiling_hours)
     route_verdict = (None if args.no_worker_ref_route
                      else route_worker_ref_stranded(
                          worker_ref_entries, candidate_repos, default_refs))
@@ -3759,6 +3835,7 @@ def main():
         # repos and neither owner above covers them. Anyone wiring this bucket to
         # file should scope it to that class — sha resolves in no candidate repo
         # AND no worker ref contains it — rather than to the bucket as a whole.
+        repo_names = {Path(r).name for r in candidate_repos}
         for entry in stranded:
             owner = _open_investigate(entry["goal_id"], queue_goals,
                                       STRANDED_SIGNAL_PREFIX,
@@ -3786,6 +3863,22 @@ def main():
                                + ": its head is unchanged since a COMPLETED "
                                "Investigate named it, inside its "
                                f"{HELD_HEAD_LEASE_DAYS}-day lease"),
+                })
+                continue
+            # : a live goal that already names every open pull request of
+            # this entry owns them, so nothing is filed while it is non-terminal.
+            prs = [entry.get("pull_request") or {}] + [
+                o for o in entry.get("other_pull_requests") or [] if o.get("state") == "OPEN"]
+            owners = [_live_owner_goal(p, queue_goals, repo_names) for p in prs]
+            if all(owners):
+                named = list(dict.fromkeys(owners))
+                investigate_suppressed.append({
+                    "goal_id": entry["goal_id"],
+                    "pull_request": prs[0].get("number"),
+                    "head_sha": prs[0].get("head_sha"),
+                    "draft": prs[0].get("draft") is True,
+                    "owner_goals": named,
+                    "reason": "live_owner_goal:" + ",".join(named),
                 })
                 continue
             failure = {}
@@ -3975,6 +4068,11 @@ def main():
                   f"failed read is never a clean read (g-391-55)")
         for s in investigate_suppressed:
             _what = "a held draft" if s["draft"] else "an open pull request"
+            if s.get("owner_goals"):
+                print(f"  [investigate_suppressed] {s['goal_id']}: PR "
+                      f"#{s['pull_request']} is {_what} that live goal(s) "
+                      f"{', '.join(s['owner_goals'])} already name | not filed")
+                continue
             print(f"  [investigate_suppressed] {s['goal_id']}: PR "
                   f"#{s['pull_request']} is {_what} whose head "
                   f"{(s['head_sha'] or '')[:10]} is unchanged since "

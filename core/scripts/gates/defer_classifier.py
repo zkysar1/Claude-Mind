@@ -37,7 +37,7 @@ STRUCTURED_DEFER_PREFIXES = (
                                   # human-gated block (user approve-click, legal
                                   # counsel, self-IAM). NEVER auto-clears, so
                                   # goal-selector exempts it from the 120h defer
-                                  # fall-through (collect_eligible/collect_blocked)
+                                  # fall-through (collect_candidates/collect_blocked)
                                   # — it stays suppressed-from-selector + counted-in-
                                   # blocked[] so quiescence can fire in gated
                                   # plateaus, instead of re-surfacing every iter.

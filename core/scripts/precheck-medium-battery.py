@@ -68,7 +68,7 @@ object refutes a TRUE claim about the right one, and reads exactly like stalenes
     g-115-6332 is NOT an open blocker -- it is the goal that shipped this guard.
   * NOTE-PRESERVATION (when the write DOES proceed, keep the existing note) --
     ABSENT in all three. Measured `_compose_note` occurrences 0 / 0 / 0 against
-    monitor-stale-check's 2; parent-supersession-sweep.py:405 still builds a
+    monitor-stale-check's 2; parent-supersession-sweep.py still builds a
     ~50-char f-string and hands it straight to `update-goal ... outcome_note`,
     which REPLACES (guard-1691 / guard-3626). THIS is guard-4033's actual claim
     and it STANDS.
@@ -285,17 +285,18 @@ LANES = (
         # tests. The sweep counted them and nothing printed them, so a freeze
         # (up to the 120 h fail-open) was silent. Each is now a finding that names
         # the goals, so a reader tells a true protection from a misparse at a
-        # glance ().
+        # glance (). `uncovered_gate_would_clear` is the part with no
+        # opened safety net, held by the extra reference alone ().
         "finds": {"counts": ("cleared",), "lists": ("would_clear",),
-                  "ids": ("uncovered_gate_goals",), "false": ()},
+                  "ids": ("uncovered_gate_goals", "uncovered_gate_would_clear"), "false": ()},
         # . `reason` is a failing predicate's own text and gains a "(cached
         # from <ts>, ttl N m)" suffix on a re-read, so it moves with the cache and not
         # the world; `scanned` / `skipped_free_form` count populations the payload does
         # not list. `details` is the per-goal working set the comment above already
         # keeps out of what counts as a finding, and `eligible` / `evaluated` count it:
         # all three moved over 31 minutes while only `would_clear` changed what the lane
-        # had to say. The finding (`would_clear`, `cleared`, `uncovered_gate_goals`)
-        # stays in the fingerprint with its members.
+        # had to say. The finding (`would_clear`, `cleared`, `uncovered_gate_goals`,
+        # `uncovered_gate_would_clear`) stays in the fingerprint with its members.
         "fp_ignore": ("reason", "scanned", "skipped_free_form", "details", "eligible",
                       "evaluated"),
     },

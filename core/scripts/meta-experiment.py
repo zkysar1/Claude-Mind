@@ -338,7 +338,7 @@ def cmd_create(args):
     # slot for 6 days and would have held it permanently.
     #
     # Fail-closed is safe here and the enumeration is small (guard-1562): the
-    # ONLY programmatic caller is aspirations-evolve/SKILL.md:251, the active
+    # ONLY programmatic caller is aspirations-evolve/SKILL.md, the active
     # slot is empty, and the sole historical field value across every stored
     # experiment is `weights.x` — the defect itself. Zero legitimate existing
     # patterns are refused by this check.

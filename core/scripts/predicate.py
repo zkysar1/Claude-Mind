@@ -236,6 +236,8 @@ def normalize_check(check: dict) -> dict:
         return check
     out = dict(check)
     raw_type = out.get("type", "")
+    if raw_type is not None and not isinstance(raw_type, str):  # every table is keyed by text
+        raw_type = out["type"] = str(raw_type)
     canon = NOT_MACHINE_CHECKABLE_ALIASES.get(raw_type) or TYPE_ALIASES.get(raw_type)
     if canon:
         out["type"] = canon
@@ -857,7 +859,12 @@ def _bash_run_args(run_command: str):
     if os.name == "nt":
         git_bash = _windows_git_bash()
         if git_bash:
-            return [git_bash, "-c", run_command], {}
+            args = [git_bash, "-c", run_command]
+            # : _platform.sh exports MSYS_NO_PATHCONV=1, so predicate-eval and the selector pass it down.
+            # Under it native python opens a gate's own /c/... directory as C:\c\..., and a fail-open gate passes.
+            if "MSYS_NO_PATHCONV" not in os.environ:
+                return args, {}
+            return args, {"env": {k: v for k, v in os.environ.items() if k != "MSYS_NO_PATHCONV"}}
     return run_command, {"shell": True}
 
 
@@ -1539,6 +1546,37 @@ def _pr_cache_store(path: Optional[Path], key: str, entry: dict) -> None:
                 pass
 
 
+def probe_pr_state(repo: str, pr: int) -> str:
+    """One `gh pr view` read of a pull request's state: MERGED, OPEN or CLOSED. Raises on any failure."""
+    out = subprocess.run(
+        ["gh", "pr", "view", str(pr), "--repo", repo, "--json", "state"],
+        capture_output=True, text=True, timeout=15,
+    )
+    if out.returncode != 0:
+        raise OSError(f"gh rc={out.returncode}: {out.stderr.strip()[:120]}")
+    state = str(json.loads(out.stdout).get("state", "")).upper()
+    if state not in ("MERGED", "OPEN", "CLOSED"):
+        raise ValueError(f"unexpected PR state {state!r}")
+    return state
+
+
+# `gh pr list --state closed` lists the merged ones too, so CLOSED (without merge) leaves them out by search.
+_PR_LIST_ARGS = {"OPEN": ["--state", "open"], "MERGED": ["--state", "merged"],
+                 "CLOSED": ["--state", "closed", "--search", "is:unmerged"]}
+
+
+def listed_pr_numbers(repo: str, state: str) -> list:
+    """The number of one pull request of `repo` that GitHub lists in `state` (OPEN, MERGED or CLOSED), as a list (empty
+    when it has none). Raises on any failure."""
+    out = subprocess.run(
+        ["gh", "pr", "list", "--repo", repo, *_PR_LIST_ARGS[state], "--limit", "1", "--json", "number"],
+        capture_output=True, text=True, timeout=15,
+    )
+    if out.returncode != 0:
+        raise OSError(f"gh rc={out.returncode}: {out.stderr.strip()[:120]}")
+    return [int(row["number"]) for row in json.loads(out.stdout)]
+
+
 def _eval_pr_merged(p: dict) -> PredicateResult:
     """Pass when GitHub PR `pr` in `repo` (owner/name) is MERGED.
 
@@ -1630,15 +1668,7 @@ def _eval_pr_merged(p: dict) -> PredicateResult:
             return _verdict(state, "cache")
 
     try:
-        out = subprocess.run(
-            ["gh", "pr", "view", str(pr), "--repo", repo, "--json", "state"],
-            capture_output=True, text=True, timeout=15,
-        )
-        if out.returncode != 0:
-            raise OSError(f"gh rc={out.returncode}: {out.stderr.strip()[:120]}")
-        state = str(json.loads(out.stdout).get("state", "")).upper()
-        if state not in ("MERGED", "OPEN", "CLOSED"):
-            raise ValueError(f"unexpected PR state {state!r}")
+        state = probe_pr_state(repo, pr)
     except (subprocess.TimeoutExpired, OSError, ValueError) as e:
         if isinstance(entry, dict) and entry.get("state") in ("MERGED", "OPEN", "CLOSED"):
             # Stale-cache grace: a failed probe trusts the last observation

@@ -182,6 +182,22 @@ def test_wired_into_iteration_close_and_compact_restore():
     assert 'exit "$_rc"' in restore, "restore rc must be preserved"
 
 
+def test_a_restore_that_fails_still_prints_the_verdict_and_keeps_its_code(tmp_path):
+    """The wrapper runs under set -e, so a bare restore call ended it before the verdict."""
+    scripts = tmp_path / "core" / "scripts"
+    scripts.mkdir(parents=True)
+    for name, text in {
+        RESTORE.name: RESTORE.read_text(encoding="utf-8"),
+        "_paths.sh": f'PROJECT_ROOT="{tmp_path.as_posix()}"; CORE_ROOT="$PROJECT_ROOT/core"\n',
+        "_platform.sh": f'python3() {{ "{Path(sys.executable).as_posix()}" "$@"; }}\n',
+        "compact-restore-slots.py": "raise SystemExit(1)\n",
+        "precheck-gap-check.sh": "echo 'the verdict'\n",
+    }.items():
+        (scripts / name).write_bytes(text.encode("utf-8"))
+    r = subprocess.run([BASH, (scripts / RESTORE.name).as_posix()], capture_output=True, text=True)
+    assert (r.returncode, r.stdout) == (1, "the verdict\n"), r.stderr
+
+
 if __name__ == "__main__":
     import pytest
     raise SystemExit(pytest.main([__file__, "-v"]))

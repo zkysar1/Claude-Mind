@@ -72,7 +72,8 @@ FORCE=0
 DRY_RUN=0
 while [ $# -gt 0 ]; do
     case "$1" in
-        --agent)   AGENT="${2:-}"; shift ;;
+        --agent)   case "${2:-}" in -*) echo "provision-github-from-vault: --agent needs a name (got '$2'); nothing was registered" >&2; exit 2 ;; esac
+                   AGENT="${2:-}"; shift ;;
         --force)   FORCE=1 ;;
         --dry-run) DRY_RUN=1 ;;
         -h|--help) grep '^#' "$0" | sed 's/^# \?//'; exit 0 ;;

@@ -33,9 +33,8 @@ reads ALL data stores, increments retrieval counters, and returns unified JSON.
    alignment.
 
 Experiences are governed by `EXP_LIMITS = {shallow:10, medium:15, deep:25}`
-(unchanged). Beliefs and experiential_index remain unfiltered/uncapped —
-beliefs are tiny and experiential_index is already category-keyed at the
-file level.
+(unchanged). experiential_index stays unfiltered and uncapped: it is already
+category-keyed at the file level.
 
 Universal RBs (framework-* category OR `applies_to` in {`any`, `framework`},
 per `_rb_helpers.UNIVERSAL_APPLIES_TO_VALUES`; `applies_to: specific` opts out)
@@ -53,6 +52,10 @@ records it called unreachable or reachable split exactly on this predicate
 **Default is metadata-only (2026-04-23).** Long-form body fields in the
 supplementary stores — reasoning bank `content`, meta lesson `content`,
 pattern signature long `description` — are nulled in the output JSON.
+A guardrail's `action_hint`, a signature's `expected_outcome` and
+`separation_markers`, and an experience's `summary` and anchor contents are cut
+to their head and tail (`_LONG_FIELDS` in `retrieve.py`); read one record whole
+with its store's `*-read.sh --id`.
 Discriminative fields (`title`, `summary`, `when_to_use`, `trigger_condition`,
 `category`, `tags`, `utilization`, `confidence`, `capability_level`,
 `match_channel`, `match_score`) are preserved so the LLM can triage without
@@ -73,12 +76,12 @@ versions attempted inline tree-body reads via a PROJECT_ROOT-join that was
 wrong for externally-configured world paths and has been removed.
 
 `--supplementary-only` skips tree node matching entirely, returning only reasoning bank,
-guardrails, pattern signatures, experiences, beliefs, and experiential index. Used by
+guardrails, pattern signatures, experiences, and experiential index. Used by
 the intelligent retrieval protocol in Phase 4, where the LLM reads `_tree.yaml` directly
 and selects tree nodes via the Read tool.
 
 Returns JSON with sections: `tree_nodes`, `reasoning_bank`, `meta_lessons`,
-`guardrails`, `pattern_signatures`, `experiences`, `beliefs`,
+`guardrails`, `pattern_signatures`, `experiences`,
 `experiential_index`, `forged_skills`, plus `meta` (and `framework_rules` only
 under `--include-framework`). `reasoning_bank` holds DOMAIN entries only;
 universal entries arrive under `meta_lessons` (see above).
@@ -316,9 +319,10 @@ concluding the ranker is broken:
   supplementary stores (`reasoning_bank`, `guardrails`, `pattern_signatures`)
   are **plain sorted truncation**, never diversified. Two independent signals,
   2026-08-04: (1) `_mmr_rerank` is called only from the tree path, gated on
-  `if all_nodes and len(scored) > limit` (`retrieve.py:1884,1888`), while the
+  `if all_nodes and len(scored) > limit` (`retrieve.py _score_weight_limit`), while the
   three supplementary loaders apply `SUPPLEMENTARY_CAPS` as a sorted slice
-  (`retrieve.py:1081,1168,1211`) — and `mind_api/src/endpoints/retrieve.py`
+  (`load_reasoning_bank`, `load_guardrails`, `load_pattern_signatures`) — and
+  `mind_api/src/endpoints/retrieve.py`
   delegates to those same `_r.load_*` functions, defining no rerank of its own;
   (2) empirically, one `--read-only` query at `--depth shallow` vs `--depth
   deep` returned a shallow guardrail set that is an EXACT ORDERED PREFIX of
@@ -421,7 +425,8 @@ and for semantic matching (choosing which node fits a category).
 Scripts apply defaults for missing fields: `article_count` (0), `growth_state` ("stable"),
 `node_type` ("leaf" if no children, "interior" if children exist).
 
-All backed by `core/scripts/tree.py` (Python 3 + PyYAML).
+The daemon serves them: `mind_api/src/world/tree.py` (find), `tree_read.py` and `tree_write.py`. For the
+flags it does not take, `tree-read.sh` runs `core/scripts/tree.py read` instead.
 
 A re-home owes no date step (g-115-15306). `tree-update.sh --reparent`, `--rename`, `--set <key> file <path>`
 (it stamps `amended_fields.file` only) and `world-move.sh` write no node `last_updated`, so index and

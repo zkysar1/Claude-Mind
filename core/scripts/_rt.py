@@ -24,6 +24,7 @@ query, raw -d body) so the daemon sees one contract regardless of client.
 import json
 import os
 import pathlib
+import subprocess
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -103,7 +104,7 @@ def _api_token():
     """The bearer token for the Authorization header: env first, .env.local second.
 
     WHY THE FALLBACK EXISTS (g-358-60). Once MIND_API_TOKEN is set on the daemon,
-    FR-4 (server.py:298-306) demands a matching bearer on EVERY request -- LOCAL
+    FR-4 (server.py's bearer check) demands a matching bearer on EVERY request -- LOCAL
     callers included -- but the ambient environment of an ad-hoc Bash tool call
     carries no such variable, so every store call on the box would 401. The one
     surface that reaches every tool call, `.claude/settings.json` env, is
@@ -141,6 +142,8 @@ def rt_call(method, path, query=None, body=None, headers=None):
 
     h = {
         "X-Runtime-Client": "python",
+        # The path's own bytes: http.client sends a header as latin-1 and raises on any other text.
+        "X-Mind-Home": os.fsencode(_PROJECT_ROOT).decode("latin-1"),
         "X-Mind-Tenant": os.environ.get("MIND_TENANT", "default"),
     }
     agent = os.environ.get("MIND_AGENT")
@@ -192,7 +195,7 @@ def rt_call(method, path, query=None, body=None, headers=None):
         # could not catch the one failure mode it most needed to.
         #
         # Measured 2026-08-21 (foxtrot, laptop-host, ):
-        # cargo-cult-detector.py:309 wraps its only daemon call in exactly that
+        # cargo-cult-detector.py wraps its only daemon call in exactly that
         # handler, printed "falling back to Idea path", and then died on an
         # unhandled TimeoutError anyway — the Idea was never filed and the
         # counter never reset, while recurring-close's auto-contract path
@@ -217,12 +220,26 @@ def _q(s):
     return urllib.parse.quote(str(s), safe="")
 
 
+def _close_path_header():
+    """{"X-Mind-Close-Path": worker|reducer|session}, or {} when the box cannot
+    say. Runs the detector the shell wrappers run (close-path.sh), so a completed
+    close written from Python carries closed_via too (g-378-19169)."""
+    try:
+        from _runtime_bash import BASH  # lazy: only close-capable calls pay it
+        script = pathlib.Path(__file__).resolve().with_name("close-path.sh")
+        via = subprocess.run([BASH, script.as_posix()], capture_output=True,
+                             text=True, timeout=30).stdout.strip()
+    except (ImportError, OSError, subprocess.SubprocessError):
+        return {}
+    return {"X-Mind-Close-Path": via} if via else {}
+
+
 def aspirations_add_goal(asp_id, record, source="world", overrides=None):
     """POST /v1/aspirations/add-goal. record: dict|json-str. overrides:
     {"Duplication": "why", ...} -> X-Mind-Override-Duplication header.
     Returns the parsed daemon response (dict)."""
     query = "asp_id=%s&source=%s" % (_q(asp_id), _q(source))
-    hdr = {}
+    hdr = _close_path_header()  # read by the daemon only for a goal filed completed
     for key, val in (overrides or {}).items():
         hdr["X-Mind-Override-%s" % key] = val
     payload = record if isinstance(record, str) else json.dumps(record)
@@ -268,7 +285,8 @@ def aspirations_complete_by(goal_id, source="world", agent_name=None,
     if key_finding:
         query += "&key_finding=%s" % _q(key_finding)
     return json.loads(
-        rt_call("POST", "/v1/aspirations/complete-by", query=query))
+        rt_call("POST", "/v1/aspirations/complete-by", query=query,
+                headers=_close_path_header()))
 
 
 def aspirations_rehome_goal(goal_id, to_asp, reason=None, source="world",
@@ -309,9 +327,13 @@ def aspirations_update_goal(goal_id, field, value, source="world"):
     sid = os.environ.get("MIND_SID")
     if sid:
         query += "&sid=%s" % _q(sid)
+    # A body dict carries the status under "value" (groom.write_status).
+    status = value.get("value") if isinstance(value, dict) else value
+    closing = field == "status" and status == "completed"
     return json.loads(
         rt_call("POST", "/v1/aspirations/update-goal",
-                query=query, body=json.dumps(value)))
+                query=query, body=json.dumps(value),
+                headers=_close_path_header() if closing else None))
 
 
 def aspirations_update_goal_fields(goal_id, fields, source="world"):
@@ -371,7 +393,11 @@ def store_set_field(store, rec_id, field, value, expect_key=None):
     cross-box merge re-identified another record off (daemon: g-115-11557). Leave it None unless
     the daemon refused the plain call as displaced_id_unasserted. A caller that sends one must
     require the answer's precondition echo, because a daemon that predates the parameter ignores
-    it and answers 200 (guard-5505)."""
+    it and answers 200 (guard-5505).
+
+    The .sh wrappers now send the value as the request body (g-378-18502). This helper keeps the
+    query form, which the daemon still serves, because its one caller writes a short flag. A long
+    value must go in the body: a request line over 65,536 bytes is refused with 414."""
     query = "store=%s&id=%s&field=%s&value=%s" % (
         _q(store), _q(rec_id), _q(field), _q(value))
     if expect_key is not None:

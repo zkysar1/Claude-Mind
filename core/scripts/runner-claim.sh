@@ -71,12 +71,12 @@ while [[ $# -gt 0 ]]; do
 done
 
 case "$OP" in
-    acquire)   ENDPOINT="/v1/admin/runner-acquire";   METHOD="POST";;
-    heartbeat) ENDPOINT="/v1/admin/runner-heartbeat"; METHOD="POST";;
-    release)   ENDPOINT="/v1/admin/runner-release";   METHOD="POST";;
+    acquire)   ENDPOINT="/v1/admin/runner-acquire";;
+    heartbeat) ENDPOINT="/v1/admin/runner-heartbeat";;
+    release)   ENDPOINT="/v1/admin/runner-release";;
     # Read-only: a GET with no query params. The agent filter is applied to the
     # returned claim list, so no token is needed or resolved (see below).
-    status)    ENDPOINT="/v1/admin/runner-claims";    METHOD="GET";;
+    status)    ENDPOINT="/v1/admin/runner-claims";;
     *) echo "[runner-claim] usage: runner-claim.sh <acquire|heartbeat|release|status> [--agent N] [--token T]" >&2; exit 2;;
 esac
 

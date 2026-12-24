@@ -32,7 +32,7 @@ shows the correct form. Its utilization reads retrieval_count 18, times_helpful 
 the knowledge exists, is retrieved, and does not reach the moment of use (rb-840).
 
 CLI/DAEMON PARITY IS THE POINT OF THIS BEING A MODULE. The daemon's `_validate_goal`
-is a deliberate subset that "skips verification-schema" (aspirations_write.py:411),
+is a deliberate subset that "skips verification-schema" (aspirations_write.py),
 and goal filing is daemon-routed -- so a validator living only in the CLI's
 `validate_verification` would be INERT on every real filing while its own tests
 passed. That is the guard-547 shape, and `gates.prose_verification` is the existing

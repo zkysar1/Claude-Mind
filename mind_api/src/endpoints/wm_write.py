@@ -31,6 +31,7 @@ ctx (agent / project_root / world), never the wm.py module globals.
 """
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -104,7 +105,7 @@ ARRAY_SLOTS = {
     "encoding_capture",  #  — tree/domain-fact sibling, same reason. THIS
                          # copy is the live one: wrappers are daemon-only, so
                          # wm-append routes here and the scalar-eviction predicate
-                         # at ~L640 reads THIS set. Editing wm.py alone changes
+                         # in _prune_locked reads THIS set. Editing wm.py alone changes
                          # nothing at runtime (guard-742 class); the parity test
                          # test_wm_reset_cadence.py is what makes that loud.
 }
@@ -166,8 +167,8 @@ CADENCE_TRACKER_PATTERNS = (
 #
 # ┌─ HISTORICAL as of 2026-08-22 () — THE CONSUMER NOW EXISTS. ──────┐
 # │ Read the paragraph below as the record of a FIXED defect, not as current  │
-# │ state. worker_retrospective.py RUN_LANES includes "encoding" (L133) and    │
-# │ `_lane_encoding` (L666) is dispatched at L788, so 's reducer half │
+# │ state. worker_retrospective.py RUN_LANES includes "encoding" and           │
+# │ `_lane_encoding` is dispatched there, so 's reducer half          │
 # │ landed. Header placed ABOVE the narrative per guard-4079 (a reader's entry │
 # │ point is the top of the block). Twins corrected in the same change:        │
 # │ core/scripts/wm.py, iteration-close.sh, body-merge.sh.                     │
@@ -975,7 +976,7 @@ def _validate_knowledge_debt_entry(ctx, item) -> None:
 
 
 def _loop_state_merge_check(ctx, value, on_disk, override):
-    """Load + run loop-state-merge-gate.check(). Fail-open (wm.py:441-444)."""
+    """Load + run loop-state-merge-gate.check(). Fail-open (as in wm.py cmd_set)."""
     try:
         gate_path = _gate_path(ctx)
         spec = importlib.util.spec_from_file_location("loop_state_merge_gate", gate_path)
@@ -1012,6 +1013,107 @@ def _carrier_mod(ctx):
         return mod
     except (ImportError, OSError, AttributeError):
         return None
+
+
+def _body_merge_mod(ctx):
+    """core/scripts/body-merge.py, or None ().
+
+    Lazily file-loaded for the same reason `_carrier_mod` above does it: this
+    package's relative imports make a top-level `import` of a core/scripts
+    module fail (the filename carries a hyphen, so a plain import cannot name
+    it at all). Cached in sys.modules by the module itself, so the drain pays a
+    dict lookup per write. Returning None on any failure is the contract —
+    the hash ring is an accelerator in front of a merge that still happens, so
+    a missing helper degrades to today's behaviour rather than failing a drain.
+    """
+    try:
+        mod_path = (ctx.paths.project_root / "core" / "scripts"
+                    / "body-merge.py")
+        cached = sys.modules.get("body_merge_ring")
+        if cached is not None:
+            return cached
+        spec = importlib.util.spec_from_file_location(
+            "body_merge_ring", mod_path)
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules["body_merge_ring"] = mod
+        spec.loader.exec_module(mod)
+        return mod
+    except (ImportError, OSError, AttributeError):
+        sys.modules.pop("body_merge_ring", None)
+        return None
+
+
+#  — the drain must record what it removed, or the next merge of
+# that Body re-delivers it.
+#
+# THE DEFECT (measured, ): body-merge.py `merge_wm` re-appends any
+# Body list item the reducer slot lacks UNLESS its content hash is in
+# `capture_consumed_hashes[slot]` (`_dedup_append`'s `extra_seen`). The ring is
+# filled by capture_fast_lane.py from FLAGGED entries only, so a Body whose WM
+# inherited a drained UNFLAGGED entry re-offers it at its next merge, and the
+# drained entry comes back. The encoding_capture lane measured 2,325 entries /
+# 3.83 MB on 2026-12-23 (1,785 on 2026-11-30) — that growth is the re-delivery.
+#
+# THE FIX: every entry the drain removes gets its content hash into
+# `capture_consumed_hashes[slot]` under the same lock, so `merge_wm`'s existing
+# watermark path suppresses it. `body-merge.py` owns the hash function
+# (`_content_hash`); this helper loads that module by path (hyphenated
+# filename — a plain import cannot name it) and falls back to a local replica
+# of the SAME sha1(json.dumps(..., sort_keys=True, default=str,
+# ensure_ascii=True)) expression if the module cannot be loaded. The replica is
+# the same formula, not a second source of truth, and the drift test in
+# core/scripts/tests/test_drain_consumed_ring.py pins agreement.
+#
+# Bounded append: the ring is keyed by slot and must stay bounded. New hashes
+# are appended and the list capped at CONSUMED_HASHES_CEILING (the same hard
+# bound capture_fast_lane.py uses), newest-first preserved: the ring's whole
+# purpose is to suppress re-delivery of REMOVED entries, so the newest removals
+# are the ones that matter. A cap that evicted newest-first would re-open the
+# defect for exactly the entries most recently drained.
+_CONSUMED_RING_CEILING = 20000
+
+
+def _record_removed_hashes(ctx, data, slot, removed_entries) -> None:
+    """Append removed entries' content hashes to the consumed ring (fail-open).
+
+    Caller holds `_wm_lock` AND has already read `data` — this mutates it in
+    place so the drain's single `_write_wm` persists both the drained slot and
+    the ring atomically (no second read/write round-trip, no interleaving
+    window). Never raises: a failure here must not fail the drain — it degrades
+    to the pre-fix behaviour (the entry may be re-offered), which is what
+    happens today.
+    """
+    try:
+        bmg = _body_merge_mod(ctx)
+        if bmg is not None:
+            hashes = [bmg._content_hash(e) for e in removed_entries]
+        else:
+            def _replica(item):
+                try:
+                    blob = json.dumps(item, sort_keys=True, default=str,
+                                      ensure_ascii=True)
+                except (TypeError, ValueError):
+                    blob = repr(item)
+                return hashlib.sha1(blob.encode("utf-8")).hexdigest()
+            hashes = [_replica(e) for e in removed_entries]
+        slots = data.get("slots")
+        if not isinstance(slots, dict):
+            slots = {}
+            data["slots"] = slots
+        ring = slots.get("capture_consumed_hashes")
+        if not isinstance(ring, dict):
+            ring = {}
+            slots["capture_consumed_hashes"] = ring
+        cur = ring.get(slot)
+        if not isinstance(cur, list):
+            cur = []
+        merged = cur + hashes
+        if len(merged) > _CONSUMED_RING_CEILING:
+            merged = merged[-_CONSUMED_RING_CEILING:]
+        ring[slot] = merged
+        _update_modified(data, "capture_consumed_hashes")
+    except Exception:  # noqa: BLE001 — fail-open by contract (see above)
+        return
 
 
 def _wm_lock(ctx):
@@ -1658,6 +1760,7 @@ def append_slot(ctx) -> "Response":  # type: ignore[name-defined]
                     # the hand-off rows alone. TWIN of core/scripts/wm.py
                     # cmd_append; this daemon copy is the LIVE path (guard-742/547).
                     _worked = set()
+                    _worked.add("worker-stop")  # : the stop relay writes under the session-level goal id worker-stop (worker-relay.md), which no claim ledger holds, so its notes were the first victims of the very append that relays the next one.
                     _rows = data.get("goals_completed_this_session")
                     for _r in (_rows if isinstance(_rows, list) else []):
                         _g = _r.get("goal_id") if isinstance(_r, dict) else _r
@@ -2059,7 +2162,10 @@ def drain_goals(ctx) -> "Response":  # type: ignore[name-defined]
             keep = [e for e in current
                     if not (isinstance(e, dict) and _entry_goal(e) in ids
                             and _entry_goal(e) not in excluded)]
-            removed = len(current) - len(keep)
+            removed_entries = [e for e in current
+                               if isinstance(e, dict) and _entry_goal(e) in ids
+                               and _entry_goal(e) not in excluded]
+            removed = len(removed_entries)
             if excluded and removed:
                 n_excluded = sum(1 for e in keep
                                  if _entry_goal(e) in excluded)
@@ -2068,6 +2174,11 @@ def drain_goals(ctx) -> "Response":  # type: ignore[name-defined]
                     # verdict is read by the replay batch, which must not see
                     # what the seal hides.
                     parent[key] = keep
+                    #  — record the removals in the consumed ring so
+                    # the next merge does not re-deliver them. The excluded
+                    # entries stay in `keep` and are NOT recorded (they are
+                    # still present, so dedup by content already covers them).
+                    _record_removed_hashes(ctx, data, slot, removed_entries)
                     _update_modified(data, slot)
                     _write_wm(_wm_path(ctx), data)
                     return Response.json({"ok": True, "slot": slot,
@@ -2078,6 +2189,10 @@ def drain_goals(ctx) -> "Response":  # type: ignore[name-defined]
                 return Response.json({"ok": True, "slot": slot,
                                       "removed": 0, "kept": len(keep)})
             parent[key] = keep
+            #  — record the removals in the consumed ring BEFORE the
+            # single write below, so the drain's one _write_wm persists the
+            # drained slot AND the ring atomically (no interleaving window).
+            _record_removed_hashes(ctx, data, slot, removed_entries)
             # Capture lanes are never TOP_LEVEL_KEYS, so meta always advances
             # (guard-540). wm-prune reads slot_meta.updated_at for staleness; a
             # drain that left it untouched would age the lane from its last

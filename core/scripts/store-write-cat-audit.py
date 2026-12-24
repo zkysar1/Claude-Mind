@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Layer C detective for the store-write-cat triad ().
 
-Refuse $(cat FILE) passed to a store-mutating wrapper unless the same command asserts FILE with test -s and a sentinel grep (guard-2455)
+Refuse $(cat FILE) passed to a store-mutating wrapper unless the same command asserts FILE with test -s and a grep for one plain word (guard-2455)
 
 Reports only; never mutates. Reuses the SAME predicate the gate uses
 (_store_write_cat_predicate.decide), so a corpus hit here and a deny there cannot

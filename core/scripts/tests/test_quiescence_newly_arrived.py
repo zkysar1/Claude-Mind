@@ -38,6 +38,9 @@ class FakeSelector:
         self._n_world = n_world
         self._n_agent = n_agent
 
+    def readable_queue(self, asps):
+        return asps
+
     def collect_candidates(self, asps, known_blockers=None, source="world", **kw):
         n = self._n_world if source == "world" else self._n_agent
         return [{"goal_id": f"stub-{source}-{i}"} for i in range(n)]

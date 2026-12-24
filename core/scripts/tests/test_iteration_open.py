@@ -1960,6 +1960,35 @@ def test_a_finding_without_a_fingerprint_always_prints_in_full_and_cannot_be_dis
     assert "▸ UNCHANGED" not in _entry(table, capsys, bare)
 
 
+def _ask(entry):
+    """The NEXT ACTION line of an entry."""
+    return [l for l in entry.splitlines() if "NEXT ACTION REQUIRED" in l][0]
+
+
+def test_an_entry_whose_open_findings_take_no_record_does_not_offer_the_command(table, ledger, capsys):
+    """Typed as offered, the command was refused with 2 for every finding a small world has."""
+    ask = _ask(_entry(table, capsys, [(*_HANDOFF, None), (*_BOARD, None)]))
+    assert "--dispose" not in ask
+    assert "None of the open ones takes a record" in ask
+
+
+def test_the_offer_names_exactly_the_findings_the_command_refuses(table, ledger, capsys):
+    ask = _ask(_entry(table, capsys, [(*_HANDOFF, _FP_A), (*_BOARD, None)]))
+    assert "--dispose '<stage>/<name>=<reason>'" in ask
+    assert "It refuses (no fingerprint): %s. " % _K_BOARD in ask
+    assert _dispose(capsys, _K_BOARD + "=nope")[0] == 2, "named as refused, so it is"
+    assert _dispose(capsys, _K_HANDOFF + "=owned")[0] == 0, "not named, so it is taken"
+
+    # The one that took a record is no longer open; the only open one takes none.
+    ask = _ask(_entry(table, capsys, [(*_HANDOFF, _FP_A), (*_BOARD, None)]))
+    assert "--dispose" not in ask and "None of the open ones takes a record" in ask
+
+
+def test_the_offer_reads_as_before_where_every_finding_takes_a_record(table, ledger, capsys):
+    ask = _ask(_entry(table, capsys, [(*_HANDOFF, _FP_A), (*_BOARD, _FP_B)]))
+    assert "for at most 3 entries or 24 h. This entry ran " in ask
+
+
 def test_a_disposition_past_the_bound_prints_in_full_again(table, ledger, capsys, monkeypatch):
     f = [(*_HANDOFF, _FP_A)]
     _entry(table, capsys, f)
@@ -2425,3 +2454,171 @@ def test_a_real_battery_holds_a_cooldown_backed_handoff_list_and_counts_the_firs
     assert "\nHOLDING" not in live, "one handoff off its cooldown is an action: the finding counts"
     assert "▸ %s: candidate_count=3" % _K_HANDOFF in live
     assert "(1 finding(s) need disposition)" in live
+
+
+# --- : what the body is owed rides the SELECTION line, in each of its forms ------------------------------
+
+OWED_WORDS = "body owes: keep (run bash core/scripts/body-manners.sh act)"
+
+
+def _selection_lines(capsys):
+    return [l for l in capsys.readouterr().out.splitlines() if l.startswith("SELECTION:")]
+
+
+@pytest.mark.parametrize("selector", [
+    (0, "[]", None),
+    (0, json.dumps(ALL_BLOCKED_PAYLOAD), None),
+    (0, "not json", None),
+])
+def test_the_selection_line_carries_what_the_body_is_owed(table, capsys, monkeypatch, selector):
+    import body_manners
+    monkeypatch.setattr(body_manners, "body_present", lambda root=None: True)
+    monkeypatch.setattr(body_manners, "owes", lambda *a, **k: OWED_WORDS, raising=False)
+    io_mod.run(runner=make_runner({"goal-selector.sh": selector}), md_path=table)
+    lines = _selection_lines(capsys)
+    assert len(lines) == 1 and OWED_WORDS in lines[0]  # a report cut down to this one line still asks
+
+
+def test_a_mind_without_a_body_gets_the_selection_line_it_always_got(table, capsys, monkeypatch):
+    import body_manners
+    monkeypatch.setattr(body_manners, "body_present", lambda root=None: False)
+    monkeypatch.setattr(body_manners, "owes", lambda *a, **k: pytest.fail("no body, so nothing is read"), raising=False)
+    io_mod.run(runner=make_runner({}), md_path=table)
+    assert _selection_lines(capsys) == ["SELECTION: 0 candidate(s); top: (none)"]
+
+
+# --- : while nothing is offered, a character's Mind is told to rest ----------------------------------------
+
+REST_CALL = 'Bash("bash core/scripts/body-manners.sh rest 500", timeout=600000)'
+
+
+@pytest.fixture()
+def resting(tmp_path, monkeypatch):
+    """A character's Mind that owes nothing, and one goal of its own that comes due in 2099. Returns the module it is read by."""
+    import _paths
+    import body_manners
+    goal = {"id": "g-101-02", "title": "sweep", "status": "pending", "participants": ["agent"], "deferred_until": "2099-01-01T00:00:00"}
+    for name in ("agent", "world"):
+        (tmp_path / name).mkdir()
+        monkeypatch.setattr(_paths, "%s_DIR" % name.upper(), tmp_path / name)
+    (tmp_path / "agent" / "aspirations.jsonl").write_text(
+        json.dumps({"id": "asp-101", "title": "a", "status": "active", "goals": [goal]}) + "\n", encoding="utf-8")
+    monkeypatch.setattr(body_manners, "body_present", lambda root=None: True)
+    monkeypatch.setattr(body_manners, "_own_key", lambda root: "rowan-1")
+    monkeypatch.setattr(body_manners, "owes", lambda *a, **k: "")
+    return body_manners
+
+
+def _report(capsys, selector=(0, "[]", None), md_path=None):
+    """(the SELECTION line, the report's last line, the whole report)."""
+    io_mod.run(runner=make_runner({"goal-selector.sh": selector}), md_path=md_path)
+    out = capsys.readouterr().out
+    [line] = [l for l in out.splitlines() if l.startswith("SELECTION:")]
+    return line, out.rstrip().splitlines()[-1], out
+
+
+def test_a_characters_mind_is_told_to_rest_while_nothing_is_offered(table, capsys, resting):
+    line, last, _ = _report(capsys, md_path=table)
+    assert line == ("SELECTION: 0 candidate(s); top: (none); REST: " + REST_CALL
+                    + ", then the next round; next due: g-101-02 (agent) sweep at 2099-01-01T00:00:00Z")
+    assert last.startswith("[iteration-open] NEXT ACTION REQUIRED:") and last.count(REST_CALL) == 1
+    assert last.index("Run " + REST_CALL) < last.index("go into the next round: Skill('aspirations') with args='loop'")
+    # the digest's branch for an empty queue files new goals and buys research, so the step that leads there is not named
+    assert "Phase 2: Skill(aspirations-select)" not in last and "enter execution" not in last and "body-manners.sh act" not in last
+
+
+@pytest.mark.parametrize("due", [("keep",), ("first", "keep"), ("first", "record", "keep")], ids="-".join)
+def test_the_rests_command_stands_whole_in_what_run_5s_mind_read(table, capsys, monkeypatch, resting, due):
+    """It cut the report down to `grep SELECTION | cut -c1-250`, 29 times in ten minutes: that much has to hold the command, also
+    behind the longest words for what the body is owed. They come first."""
+    owed = "body owes: %s (run bash core/scripts/body-manners.sh act)" % ", ".join(dict(resting.OWED)[name] for name in due)
+    monkeypatch.setattr(resting, "owes", lambda *a, **k: owed)
+    line, last, _ = _report(capsys, md_path=table)
+    assert line.startswith("SELECTION: 0 candidate(s); top: (none) | " + owed + "; then REST: " + REST_CALL)
+    assert REST_CALL in line[:250]
+    assert last.index("First run `bash core/scripts/body-manners.sh act`") < last.index("Then run " + REST_CALL)
+
+
+@pytest.mark.parametrize("due", [(), ("record", "keep")], ids=["owed nothing", "owed most"])
+def test_a_mind_whose_only_offer_is_the_goal_that_waits_is_told_to_rest(table, capsys, monkeypatch, resting, due):
+    """HOLD has it pass over that goal, so nothing is left to take. The call stands within the 250 characters run 5's Mind read,
+    however long the goal's title is, and the report's last line sends it to no claim. With another goal on offer it names no rest."""
+    import _paths
+    from datetime import datetime, timedelta, timezone
+    sent = (datetime.now(timezone.utc) - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%S")
+    waiting = {"id": "g-200-103", "title": "w" * 90, "status": "pending", "participants": ["agent"],
+               "body_aspire": {"phrase": "look at the well", "sent_at": sent}}
+    (_paths.WORLD_DIR / "aspirations.jsonl").write_text(
+        json.dumps({"id": "asp-200", "title": "a", "status": "active", "goals": [waiting]}) + "\n", encoding="utf-8")
+    owed = "body owes: %s (run bash core/scripts/body-manners.sh act)" % ", ".join(dict(resting.OWED)[name] for name in due) if due else ""
+    asked = []
+    monkeypatch.setattr(resting, "owes", lambda *a, **k: asked.append(k["resting"]) or owed)
+    row = {"goal_id": "g-200-103", "source": "world", "score": 7.18, "title": "w" * 90}
+    line, last, _ = _report(capsys, (0, json.dumps([row]), None), table)
+    assert line.startswith("SELECTION: 1 candidate(s); top: g-200-103 (its aspire waits)" + (" | " + owed + "; then" if owed else ";")
+                           + " REST: " + REST_CALL)
+    assert REST_CALL in line[:250]
+    assert "the selector offers nothing but the goal whose aspire waits" in last and "Phase 2: Skill(aspirations-select)" not in last
+    beside = dict(row, goal_id="g-200-104")
+    line, last, _ = _report(capsys, (0, json.dumps([row, beside]), None), table)
+    assert "REST" not in line and "next due" not in line and "Phase 2: Skill(aspirations-select)" in last
+    monkeypatch.setattr(resting, "_own_key", lambda root: "")  # the resident of a whole environment
+    line, last, _ = _report(capsys, (0, json.dumps([row]), None), table)
+    assert "REST" not in line and "Phase 2: Skill(aspirations-select)" in last
+    assert asked == [True, False, False]
+
+
+def test_goals_that_are_all_blocked_are_a_rest_too_and_the_line_says_what_blocks_them(table, capsys, resting):
+    """The all-blocked handler files new goals and buys research, in each wait. A goal recorded as failed is blocked for 30
+    minutes, so with the others done the one loop would have come there."""
+    reasons = dict(ALL_BLOCKED_PAYLOAD["by_reason"], infrastructure={"count": 0, "goal_ids": []})
+    line, last, out = _report(capsys, (0, json.dumps(dict(ALL_BLOCKED_PAYLOAD, by_reason=reasons)), None), table)
+    assert REST_CALL in line and line.endswith("; blocked: 7 (defer_reason=4, blocked_by=3)") and REST_CALL in last
+    assert "ALL BLOCKED" not in out and "all-blocked handler" not in out
+
+
+def test_a_wait_that_ended_since_the_selector_ran_is_no_rest(table, capsys, monkeypatch, resting):
+    """The selector runs some seconds before the line is printed. The goal is on offer again then, and nothing would end the rest
+    before its 500 s."""
+    monkeypatch.setattr(resting, "only_the_wait", lambda *a, **k: True)  # so it stood then; the queue holds no wait any more
+    row = {"goal_id": "g-200-103", "source": "world", "score": 7.18, "title": "sweep"}
+    line, last, _ = _report(capsys, (0, json.dumps([row]), None), table)
+    assert line == "SELECTION: 1 candidate(s); top: g-200-103 (7.18) sweep" and "Phase 2: Skill(aspirations-select)" in last
+
+
+@pytest.mark.parametrize("selector", [(0, "not json", None), (3, "", None),
+                                      (0, json.dumps([{"goal_id": "g-9-9", "score": 1.0, "title": "sweep the yard"}]), None)],
+                         ids=["an answer that does not read", "a selector that failed", "a goal on offer"])
+def test_a_failed_read_and_a_goal_on_offer_are_no_rest(table, capsys, resting, selector):
+    line, last, _ = _report(capsys, selector, table)
+    assert "REST" not in line and "body-manners.sh rest" not in last and "Phase 2: Skill(aspirations-select)" in last
+
+
+def test_a_worker_body_is_not_sent_into_the_reducers_loop(table, capsys, monkeypatch, resting):
+    monkeypatch.setenv("BODY_ROLE", "worker")
+    line, last, _ = _report(capsys, md_path=table)
+    assert "REST" not in line and "dispose, then worker-loop Phase 2 CLAIM" in last and "args='loop'" not in last
+
+
+def test_a_rest_that_cannot_be_worked_out_leaves_the_line_as_it_was(table, capsys, monkeypatch, resting):
+    def broken(*a, **k):
+        raise OSError("the queue does not read")
+    monkeypatch.setattr(resting, "rest", broken)
+    line, last, _ = _report(capsys, md_path=table)
+    assert line == "SELECTION: 0 candidate(s); top: (none); next due: g-101-02 (agent) sweep at 2099-01-01T00:00:00Z"
+    assert "Phase 2: Skill(aspirations-select)" in last
+    monkeypatch.setattr(resting, "next_due", broken)
+    assert _report(capsys, md_path=table)[0] == "SELECTION: 0 candidate(s); top: (none)"
+
+
+@pytest.mark.parametrize("payload", [[], ALL_BLOCKED_PAYLOAD], ids=["nothing", "all blocked"])
+@pytest.mark.parametrize("who", [("body_present", False), ("_own_key", "")], ids=["no body", "a whole environment's resident"])
+def test_only_a_characters_mind_is_told_to_rest(table, capsys, monkeypatch, resting, who, payload):
+    """A resident that speaks for a whole environment has a body verb too. With nothing offered it goes on to new goals from its
+    own purpose, or to research, and a rest here would have ended that."""
+    monkeypatch.setattr(resting, who[0], lambda root=None: who[1])
+    monkeypatch.setattr(resting, "rest", lambda *a, **k: pytest.fail("no rest for it, so nothing is read"))
+    line, last, _ = _report(capsys, (0, json.dumps(payload), None), table)
+    assert "REST" not in line and "Phase 2: Skill(aspirations-select)" in last
+    due = "; next due: g-101-02 (agent) sweep at 2099-01-01T00:00:00Z" if who[0] == "_own_key" else ""  # it has a body
+    assert ("ALL BLOCKED" in line) if payload else line == "SELECTION: 0 candidate(s); top: (none)" + due

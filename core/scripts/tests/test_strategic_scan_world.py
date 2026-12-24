@@ -745,6 +745,36 @@ def test_record_json_mode_keeps_stdout_parseable(tmp_path, monkeypatch, capsys):
     assert json.loads(cap.out)["_outcome"] == "COMPUTED" and "recorded: ledger appended" in cap.err
 
 
+# ---------------------------------------------------------- a Mind with a body ()
+
+def test_with_a_body_the_shared_world_phases_are_held_and_nothing_runs(tmp_path, monkeypatch, capsys):
+    """Every such home ended in an error here: exit 2 in a new one, whose zero counts read as a blind read, and
+    exit 4 in one with goals and notes, which has no ledger to append to."""
+    monkeypatch.setattr(ssw, "load_config", lambda: CFG)
+    slots = []
+    deps, spy = record_deps(tmp_path, [NOW], ledger=None, slots=slots, fetch_compact=lambda: [])
+    before = sorted(p.as_posix() for p in deps.world_dir.rglob("*"))
+    monkeypatch.setattr(ssw.body_manners, "body_present", lambda: True)
+    assert ssw.main(["ensure", "--record"], deps=deps) == 0
+    cap = capsys.readouterr()
+    assert cap.out.strip() == ssw.HELD_WITH_A_BODY and cap.err == ""
+    assert (spy.tree, spy.s4b, slots) == (0, 0, [])
+    assert sorted(p.as_posix() for p in deps.world_dir.rglob("*")) == before
+    # the same world without a body: a zero count is still a blind read
+    monkeypatch.setattr(ssw.body_manners, "body_present", lambda: False)
+    assert ssw.main(["ensure", "--record"], deps=deps) == 2
+    assert "s3_active_nonzero, s3_pending_nonzero" in capsys.readouterr().err
+
+
+def test_the_held_line_names_the_phases_the_skill_takes_from_this_call():
+    """The skill reads exit 0 as "these phases are DONE" and runs the attach step on "LEDGER OWNER: yes"."""
+    skill = (REPO / ".claude/skills/aspirations-strategic-scan/SKILL.md").read_text(encoding="utf-8")
+    assert "S2a, S2b, S3, S4a, S4b are DONE" in skill and "STILL PER-AGENT every scan: S1, S3b, S4.5, S4.6, S5" in skill
+    held, yours = ssw.HELD_WITH_A_BODY.split("LEDGER OWNER: no")
+    assert all(phase in held for phase in ("S2a", "S2b", "S3 ", "S3c", "S4a", "S4b"))
+    assert all(phase in yours for phase in ("S1", "S3b", "S4.5", "S4.6", "S5"))
+
+
 # ------------------------------------------------------------------ box identity
 
 def test_a_seat_with_machine_id_publishes_and_renders_no_box_identity(tmp_path, monkeypatch):

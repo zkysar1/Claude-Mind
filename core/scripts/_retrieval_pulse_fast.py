@@ -21,6 +21,9 @@ here reads it after any number of other ticks, and one of them, its own too, may
 message can start twenty calls. So ``unlike`` allows for nothing by number and says only what can be shown. The counter reads exactly
 what this tick would have left: a match. Nobody has written it since, or it holds a count that no recorded retrieval explains, or the
 child said what no tick of this pulse says: a mismatch. Anything else is what the calls beside it leave, and proves nothing either way.
+One thing a child says is no tick's: the held-goal news, when it fell due after the answer was worked out (the launcher reads the clock
+later, on a loaded box by more than the guard) or a goal was claimed in between. Answered, that news goes out on the next call, so the
+pair proves nothing; told by a child on time, it is a mismatch.
 """
 import os
 import re
@@ -32,6 +35,7 @@ PATHS_FROM_FILES = "HOOK_PATHS_FROM_FILES"
 NEWS_EVERY_S = 120
 NEWS_GUARD_S = 3       # the launcher reads the clock after this answer was worked out, and must not find the news due when this did not
 RELOOK_S = 0.05        # the counter is replaced under its name: a look at that instant can fail on Windows, and is taken once more
+NEWS_MARK = b"[held-goal-news]"       # what every note of held_goal_news.py starts with
 
 _WS = rb"[ \t\r\n]*"
 _RE_SID = re.compile(_WS + rb"\{" + _WS + rb'"session_id"' + _WS + b":" + _WS + rb'"([0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12})"')
@@ -106,6 +110,31 @@ def _news_may_be_due(fast, session_dir, now):
     return now - int(line) >= NEWS_EVERY_S - NEWS_GUARD_S
 
 
+def _news_stamp(session_dir):
+    """The time in the held-goal news stamp, or None where it holds no plain number."""
+    try:
+        with open(os.path.join(session_dir, "held-goal-news.stamp"), "rb") as fh:
+            line = fh.read(64).split(b"\n", 1)[0].strip(b" \t")
+    except OSError:
+        return None
+    return int(line) if _RE_STAMP.fullmatch(line) else None
+
+
+def _told_late(child, session_dir, answered_at, claimed, last):
+    """True where the child told a held-goal news this answer could not have known of: nothing was claimed when it was worked out and
+    a claim was written since, or no news was due then (``last``, the news stamp as it stood) and the child's own stamp shows it read
+    the clock past the guard."""
+    if child.code != 0 or child.stderr.strip() or NEWS_MARK not in child.stdout:
+        return False
+    if not claimed:
+        try:
+            return os.stat(os.path.join(session_dir, "body-claims")).st_mtime >= answered_at
+        except OSError:
+            return False
+    told = _news_stamp(session_dir)
+    return last is not None and answered_at - last < NEWS_EVERY_S and told is not None and told - answered_at > NEWS_GUARD_S
+
+
 def _stamp(path):
     """When the counter was last written, or None where there is none."""
     try:
@@ -138,19 +167,26 @@ def pulse(payload, project_dir, env):
         if found is None:
             return None
         name, folder = found
-        if _news_may_be_due(fast, os.path.join(folder, fast._SESSIONS_DIRNAME, sid), int(time.time())):
+        session_dir, now = os.path.join(folder, fast._SESSIONS_DIRNAME, sid), int(time.time())
+        if _news_may_be_due(fast, session_dir, now):
             return None
+        claimed = fast._isreg(os.path.join(session_dir, "body-claims"))
+        last = _news_stamp(session_dir) if claimed else None       # read apart from the due check: a late news is judged by it
+
+        def late_news(child):
+            return None if _told_late(child, session_dir, now, claimed, last) else ""
+
         loop = _loop(fast, folder)
         if loop is None:
             return None
         if loop:
-            return b"", None, None
+            return b"", None, late_news
         import context_reads as engine
 
         scope = _scope(engine, project_dir, folder, name)
         threshold = engine.pulse_threshold(None, env)
         if threshold <= 0:                # the pulse is off: the launcher's python start ends at once, and writes nothing
-            return b"", None, None
+            return b"", None, late_news
         result, path, state = engine.retrieval_pulse_step(scope, session_id=sid, quiet=True, environ=env)
         if result[0] == 0 or path is None or state is None:
             return None                   # a tick that fires, or has no place to keep its count: the child's
@@ -163,6 +199,8 @@ def pulse(payload, project_dir, env):
 
     def unlike(child):
         """What the counter holds that this tick would not have left, "", or None where the calls beside it have moved it (see above)."""
+        if _told_late(child, session_dir, now, claimed, last):
+            return None
         said = child.stdout.strip() or child.stderr.strip()
         if child.code != 0 or (said and engine.PULSE_ADVISORY.format(n=threshold).split(".")[0].encode("utf-8") not in said):
             return ""                     # no tick of this pulse says that: what the two said parts, and that is the mismatch

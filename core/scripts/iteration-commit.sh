@@ -136,6 +136,14 @@ SESSION_SCOPE=0
 WORKER_STOP_SCOPE=0
 
 while [[ $# -gt 0 ]]; do
+  # One word that starts with "--" is the next option, not a value: `--message
+  # --dry-run` committed for real.
+  case "$1" in
+    --goal-id|--title|--outcome|--repo|--type|--message|--trailer|--override-stash-overlap|--session-sid)
+      if [[ "${2:-}" == --* && "$2" != *[[:space:]]* ]]; then
+        echo "[$SCRIPT_NAME] ERROR: $1 needs a value, got the option '$2'; nothing was committed" >&2; usage >&2; exit 1
+      fi ;;
+  esac
   case "$1" in
     --goal-id) GOAL_ID="${2:-}"; shift $(( $# >= 2 ? 2 : 1 )) ;;
     --title) TITLE="${2:-}"; shift $(( $# >= 2 ? 2 : 1 )) ;;
@@ -1853,7 +1861,7 @@ fi
 #   2. ROOT LEVEL ONLY (-maxdepth 1). Subdirs are goal-scratch and temp/drained/
 #      is an archive of already-encoded material; neither is an undrained
 #      working doc. This is the population the incident was actually about.
-#   3. *.md ONLY. The own-cloud durable contract (owncloud_sync.py:1355-1358)
+#   3. *.md ONLY. The own-cloud durable contract (owncloud_sync.py)
 #      covers root *.md AND *.json, but that contract is itself over-broad: in
 #      real usage every root .json is a scratch dump (an 847 KB table scan, a
 #      1.5 MB bank dump, 0-byte probes — ~3.5 MB synced as if durable). Rather

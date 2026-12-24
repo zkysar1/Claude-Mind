@@ -27,8 +27,8 @@ if [ "$#" -gt 0 ]; then
             ;;
     esac
 fi
-python3 "$CORE_ROOT/scripts/compact-restore-slots.py" "$@"
-_rc=$?
+_rc=0
+python3 "$CORE_ROOT/scripts/compact-restore-slots.py" "$@" || _rc=$?
 # Post-autocompact resume is where the "run the always-run calls from memory,
 # skip Skill(aspirations-precheck)" shape is born (measured 2026-08-17:
 # 4 compactions in 100 min, precheck dark for 4 iterations). Print the

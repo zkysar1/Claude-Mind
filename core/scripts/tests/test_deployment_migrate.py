@@ -149,6 +149,61 @@ def test_a_deployments_own_hooks_stay_where_they_were():
     assert any("of the deployment's own stay" in n and not n.endswith(", 0 of the deployment's own stay") for n in notes)
 
 
+PARKED = "bash $CLAUDE_PROJECT_DIR/core/scripts/parked-body-gate.sh"  # the registry runs it on named tools only
+PRESENCE = "bash $CLAUDE_PROJECT_DIR/core/scripts/presence-tick.sh"  # the registry runs it, before a call, by a pattern
+PROBES = ("Bash", "Write", "Edit", "MultiEdit", "NotebookEdit", "Read", "Agent", "WebFetch", "mcp__own__tool")
+
+
+def tools_running(settings, command, event="PreToolUse", aliases=False):
+    """{tool: how many separate slots start `command` for it}: the registry's through the dispatcher, plus the file's own."""
+    own = {"hooks": {event: [b for b in settings["hooks"][event] if hr.DISPATCHER_SCRIPT not in json.dumps(b)]}}
+    dispatching = own["hooks"][event] != settings["hooks"][event]
+    sources = [own] + ([REGISTRY] if dispatching else [])
+    counts = {t: sum(command == c["command"] for s in sources for c in hr.select_children(s, event, t, aliases)) for t in PROBES}
+    return {t: n for t, n in counts.items() if n}
+
+
+@pytest.mark.parametrize("matcher, kept", [
+    ("NotebookEdit", ["NotebookEdit"]),
+    ("Edit|NotebookEdit", ["NotebookEdit"]),
+    ("^Notebook", ["NotebookEdit"]),
+    ("Edit$", ["NotebookEdit"]),
+    ("*", ["NotebookEdit", "Read", "Agent", "WebFetch", "mcp__own__tool"]),
+    ("Bash|Write", []),
+])
+def test_a_release_hook_the_deployment_runs_on_more_tools_keeps_running_there(matcher, kept):
+    legacy = per_slot()
+    legacy["hooks"]["PreToolUse"].append({"matcher": matcher, "hooks": [{"type": "command", "command": PARKED, "timeout": 7}]})
+    before = tools_running(legacy, PARKED)
+    new, _ = migrated(legacy)
+    after = tools_running(new, PARKED)
+    assert set(after) == set(before) == {"Bash", "Write", "Edit", "MultiEdit", *kept}
+    for aliases in (False, True):
+        assert set(tools_running(new, PARKED, aliases=aliases).values()) == {1}, "no tool may run it twice"
+    assert hr.validate_settings(new)[0]
+    again, notes = migrated(new)
+    assert notes == [] and again == new
+
+
+def test_a_release_hook_the_registry_runs_by_a_pattern_takes_the_releases_tools():
+    # The release moved presence-tick from every tool to a pattern that leaves tools out on purpose, so the
+    # `*` an older per-slot file carries is the old release's, not the deployment's own choice.
+    legacy = per_slot()
+    for block in legacy["hooks"]["PreToolUse"]:
+        block["hooks"] = [h for h in block["hooks"] if h["command"] != PRESENCE]
+    legacy["hooks"]["PreToolUse"].append({"matcher": "*", "hooks": [{"type": "command", "command": PRESENCE, "timeout": 5}]})
+    new, _ = migrated(legacy)
+    assert tools_running(new, PRESENCE) == {t: 1 for t in ("Agent", "WebFetch", "mcp__own__tool")}
+
+
+def test_a_migration_that_would_stop_running_a_hook_on_one_tool_is_refused(monkeypatch):
+    monkeypatch.setattr(dm, "_uncovered", lambda matcher, registry, event, command: None)
+    legacy = per_slot()
+    legacy["hooks"]["PreToolUse"].append({"matcher": "NotebookEdit", "hooks": [{"type": "command", "command": PARKED, "timeout": 7}]})
+    with pytest.raises(ValueError, match="stop running.*NotebookEdit"):
+        migrated(legacy)
+
+
 def test_a_hook_the_deployment_lacked_arrives_from_the_registry():
     legacy = per_slot()
     block = next(b for b in REGISTRY["hooks"]["PreToolUse"] if b["hooks"])
@@ -437,6 +492,27 @@ def test_a_refused_settings_step_leaves_the_corpus_where_it_was(tmp_path):
 
 
 @needs_git
+@pytest.mark.parametrize("error", [TypeError("bad shape"), KeyError("hooks"), OSError("disk full")])
+def test_an_unexpected_error_in_the_settings_step_is_a_refused_row_after_the_copy(tmp_path, monkeypatch, error):
+    """The Gate D copy has already run when the settings step starts. An error there
+    other than ValueError must come back as the settings step's refused row, so the
+    rows still say what the copy did, and the corpus stays where the variable names it."""
+    root, world = gate_d_deployment(tmp_path)
+
+    def boom(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(dm, "migrate_settings", boom)
+    rows = dm.migrate(root, world, apply=True)
+    settings_row = step(rows, "settings")
+    assert settings_row["status"] == "refused" and type(error).__name__ in settings_row["detail"]
+    assert step(rows, "gate-d")["files"] == [] and dm.exit_code(rows, True) == 1
+    assert (root / dm.CORPUS_DIR / NAME).read_bytes() == CORPUS
+    assert (world / "config" / NAME).read_bytes() == CORPUS
+    assert dm.GATE_D_ENV in load(root / dm.SETTINGS)["env"]
+
+
+@needs_git
 def test_a_corpus_already_moved_by_hand_only_drops_the_variable(tmp_path):
     root, world = gate_d_deployment(tmp_path, committed=False)
     (root / dm.CORPUS_DIR / NAME).unlink()
@@ -640,6 +716,38 @@ def test_adopt_migrates_the_kept_files_before_the_adopt_commit_so_the_commit_car
     assert hr.validate_settings(on_disk)[0]
     assert run_git(target, "status", "--porcelain", "--", dm.SETTINGS.as_posix()).stdout.strip() == ""
     assert json.loads(run_git(target, "show", "HEAD:" + dm.SETTINGS.as_posix()).stdout) == on_disk
+
+
+@pytest.mark.parametrize("text, held", [
+    ("beliefs:\n- {id: bel-001, status: active}\n- {id: bel-002, status: weakened}\n- {id: bel-003, status: falsified}\n", 2),
+    ("last_updated: null\nbeliefs: []\n", 0), ("beliefs: null\n", 0), ("- [\n", 0), (None, 0)])
+def test_an_install_says_when_this_world_holds_beliefs_no_release_reads_any_more(tmp_path, text, held):
+    world = tmp_path / "world"
+    (world / "knowledge").mkdir(parents=True)
+    if text is not None:
+        (world / "knowledge/beliefs.yaml").write_text(text, encoding="utf-8")
+    rows = [r for r in dm.migrate(make_deployment(tmp_path, per_slot()), world, apply=True) if r["step"] == "beliefs"]
+    assert [r["detail"].split(" ")[0] for r in rows] == ([str(held)] if held else [])
+    if text is not None:
+        assert (world / "knowledge/beliefs.yaml").read_text(encoding="utf-8") == text
+
+
+def test_an_install_flow_outlives_the_hooks_self_destruct_timer(tmp_path):
+    """migrate() loads the structural validator, a hook body, and loading one arms the hooks' self-destruct timer in
+    the process that called it. framework_pull.adopt then waits for its own test suite, 30 to 40 minutes, and was
+    ended at 15 with rc 1 and no word: the release committed, not verified, not recorded, not rolled back. Run from
+    core/scripts, as framework_pull.py is, with a timer of one second."""
+    (tmp_path / ".claude").mkdir()
+    for rel in (dm.SETTINGS, dm.REGISTRY, dm.REQUIRED):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(REPO / rel, tmp_path / rel)
+    code = ("import sys, time, deployment_migrate as dm; rows = dm.migrate(sys.argv[1]); "
+            "print(rows[-1]['status'], 'hook_helpers' in sys.modules, flush=True); time.sleep(3); print('still here')")
+    env = {k: v for k, v in ENV.items() if not k.startswith("PYTEST")}
+    r = subprocess.run([sys.executable, "-c", code, str(tmp_path)], cwd=str(SCRIPTS), capture_output=True, text=True,
+                       timeout=60, env={**env, "HOOK_WATCHDOG_S": "1"})
+    assert r.stdout.split("\n")[0] == "current True", (r.stdout, r.stderr)  # the hook body was loaded
+    assert (r.returncode, r.stdout.split("\n")[1]) == (0, "still here"), (r.returncode, r.stdout, r.stderr)
 
 
 # --------------------------------------------------------------------------- the command line

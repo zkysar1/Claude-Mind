@@ -8,6 +8,13 @@ With --standing-only it runs the board leg alone: the park sequence's first
 park and the reducer's graceful stop (D3.8) call it that way, because a parked
 or stopped session can no longer answer a board commitment, while a park keeps
 its goal claims to resume them.
+D3.8 adds --run-end. In a home (a Mind with a body, body_manners.body_present())
+the run IS the session: the next Start is a new session, and a goal the ended one
+still claims is offered to nobody (g-374-17727: a home's second Start spent no
+minute on its subject). So there --run-end turns the board leg back into the full
+release, of this SID's claims only. The session gives back its own claims, which
+is the proof that they are over; a claim any other session holds is never read.
+On a fleet agent --run-end changes nothing.
 
 WHAT IT RELEASES, AND THROUGH WHICH EXISTING WRITER (no new write path)
 ----------------------------------------------------------------------
@@ -32,14 +39,19 @@ WHAT IT RELEASES, AND THROUGH WHICH EXISTING WRITER (no new write path)
                 slot is a designed no-op (`no-slot`). WORLD_DIR unresolved is an
                 error, never `no-slot` (guard-2822: "could not look" is not
                 "nothing here").
+  open runs     a run this session opened and cannot end is not given back: the
+                slot names it in `open_runs`. For each one whose goal this
+                session holds, one line goes onto that goal's progress_note
+                BEFORE the claim is released, so the next holder ends that run
+                first (g-378-17250; `run_notes` in the verdict).
   releases      each released WORLD goal gets its matching release post
                 (guard-1610): typed release, tagged with the goal id, sent with
                 this SID, so goal-pickup-coordination-check.py pairs it with
-                this session's own claim post and no other. aspirations-release.sh
-                writes the queue only, so without the post the goal's claim post
-                stays an unpaired lien. An agent-queue goal is private and gets
-                no post, and a goal already terminal is not announced as back in
-                the queue.
+                this session's own claim post and no other. An agent-queue goal
+                is private and gets no post, and a goal already terminal is not
+                announced as back in the queue. aspirations-release.sh posts a
+                release itself (g-306-794), so it is called with --no-announce
+                here: this script's post says more, and a failed one is residue.
 
 WHAT IT LEAVES, ON PURPOSE
 --------------------------
@@ -68,7 +80,7 @@ VERDICTS (one JSON object on stdout; the exit code carries the same answer)
                    With --standing-only: the slot could not answer.
 
 Usage:
-    py -3 core/scripts/body-claims-release.py --agent <name> --sid <sid> [--dry-run] [--standing-only]
+    py -3 core/scripts/body-claims-release.py --agent <name> --sid <sid> [--dry-run] [--standing-only [--run-end]]
 """
 
 from __future__ import annotations
@@ -86,6 +98,7 @@ sys.path.insert(0, str(SCRIPTS))
 
 from _runtime_bash import bash_cmd  # noqa: E402
 from _paths import WORLD_DIR  # noqa: E402
+import body_manners  # noqa: E402
 
 # The world's hook slot (core/config/conventions/domain-hooks.md). Core never
 # names what the slot gives back: it runs the slot and reads its verdict.
@@ -139,7 +152,8 @@ def query_claims(agent: str, sid: str) -> List[Dict[str, Any]]:
 
 def release_goal(agent: str, sid: str, goal_id: str, source: str) -> Dict[str, Any]:
     proc = subprocess.run(
-        bash_cmd(SCRIPTS / "aspirations-release.sh", goal_id, "--source", source),
+        bash_cmd(SCRIPTS / "aspirations-release.sh", goal_id, "--source", source,
+                 "--no-announce"),
         capture_output=True, text=True, env=_env(agent, sid))
     out = {"goal_id": goal_id, "source": source, "rc": proc.returncode}
     if proc.returncode != 0:
@@ -212,6 +226,22 @@ def announce_release(agent: str, sid: str, goal_id: str, *,
     return {"goal_id": goal_id, "posted": True, "id": mid}
 
 
+def note_open_run(agent: str, sid: str, goal_id: str, source: str,
+                  run: Dict[str, Any]) -> Dict[str, Any]:
+    """Leave the next holder one line on a run of this goal that outlives the session."""
+    post = str(run.get("post") or "unnamed")
+    text = (f"OPEN RUN, left by the Body of {agent} in session {sid[:8]}, which stopped on its box: "
+            f"{post} ({run.get('why') or 'no end on the board'}). Next holder: end that run first.")
+    proc = subprocess.run(
+        bash_cmd(SCRIPTS / "goal-field-append.sh", "--source", source, goal_id,
+                 "progress_note", f"open-run-{post}", text),
+        capture_output=True, text=True, env=_env(agent, sid))
+    out = {"goal_id": goal_id, "post": post, "rc": proc.returncode}
+    if proc.returncode != 0:
+        out["stderr"] = proc.stderr.strip()[-300:]
+    return out
+
+
 def standing_hook(world: Optional[Path] = None) -> Optional[Path]:
     """The world's body-standing-release slot file, or None when it is absent."""
     p = Path(world or WORLD_DIR) / STANDING_SLOT
@@ -262,9 +292,10 @@ def release_all(agent: str, sid: str, *,
                 read_row: Callable[[str, str], Any] = read_body_row,
                 announce: Callable[[str, str, str], Dict[str, Any]] = announce_release,
                 standing: Callable[..., Dict[str, Any]] = release_standing,
+                note: Callable[..., Dict[str, Any]] = note_open_run,
                 dry_run: bool = False,
                 standing_only: bool = False) -> Dict[str, Any]:
-    """Pure decision logic; the six I/O legs are injectable for tests.
+    """Pure decision logic; the seven I/O legs are injectable for tests.
 
     The board leg runs FIRST: a board commitment can stall the fleet within
     minutes, while a held claim waits out a lease of hours.
@@ -283,6 +314,9 @@ def release_all(agent: str, sid: str, *,
     if dry_run:
         return {"verdict": "dry-run", "would_release": held, "standing": board}
 
+    run_notes = [note(agent, sid, h["goal_id"], h["source"], r)
+                 for r in board.get("open_runs") or [] for h in held
+                 if h["goal_id"] == r.get("goal") and h.get("status") not in TERMINAL]
     released = [release(agent, sid, h["goal_id"], h["source"]) for h in held]
     announced = [announce(agent, sid, h["goal_id"])
                  for h, r in zip(held, released)
@@ -296,10 +330,10 @@ def release_all(agent: str, sid: str, *,
     except QueryError as e:
         return {"verdict": "error", "stage": "read-back", "detail": str(e),
                 "released": released, "announced": announced, "rows": rows,
-                "standing": board}
+                "run_notes": run_notes, "standing": board}
 
     out = {"released": released, "announced": announced, "rows": rows,
-           "standing": board}
+           "run_notes": run_notes, "standing": board}
     unannounced = [a["goal_id"] for a in announced if not a.get("posted")]
     if after or row is not None or unannounced or board.get("verdict") not in STANDING_CLEAN:
         out.update(verdict="residue",
@@ -321,13 +355,17 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--standing-only", action="store_true",
                     help="run the board leg alone: goal claims and team-state rows stay")
+    ap.add_argument("--run-end", action="store_true",
+                    help="with --standing-only, at the end of a run: in a Mind with a body "
+                         "this session's goal claims are released too")
     args = ap.parse_args(argv)
     if not args.sid.strip():
         print(json.dumps({"verdict": "error", "stage": "args",
                           "detail": "--sid is empty"}))
         return 2
     result = release_all(args.agent, args.sid.strip(), dry_run=args.dry_run,
-                         standing_only=args.standing_only)
+                         standing_only=args.standing_only
+                         and not (args.run_end and body_manners.body_present()))
     print(json.dumps(result))
     return EXIT[result["verdict"]]
 

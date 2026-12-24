@@ -4,7 +4,7 @@ backstop added 2026-05-07.
 Pre-fix, utilization-gate.sh fell back to --all-noise when the LLM skipped
 Phase 4.26. --all-noise increments times_noise on every retrieved item,
 which over many iterations falsely pushed unattested-but-relevant nodes
-toward distill/prune candidacy (tree.py:540-588 has_feedback gate consumes
+toward distill/prune candidacy (tree.py get_distill_candidates consumes
 times_noise).
 
 The new --all-unknown mode is a no-op on counters: it just records

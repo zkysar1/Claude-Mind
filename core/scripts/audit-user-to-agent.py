@@ -75,8 +75,8 @@ sys.path.insert(0, str(SCRIPT_DIR))
 from _fileops import locked_append_jsonl  # noqa: E402
 from _paths import agent_dir as _agent_dir, enumerate_agent_confs  # noqa: E402
 # SSOT for the scope vocabulary — never copy the set. The same module backs the
-# creation-time advisory in aspirations.py (cmd_add_goal / cmd_add /
-# cmd_update_goal), so audit time and creation time cannot drift apart.
+# creation-time advisory in the daemon (aspirations_write.py: add_goal, add and
+# update_goal), so audit time and creation time cannot drift apart.
 from gates.user_leg_scope import VALID_USER_LEG_SCOPES  # noqa: E402
 # SSOT for "is this goal an owner question": the reader, the closer, the digest and the
 # defer join all recognise one through this predicate ().

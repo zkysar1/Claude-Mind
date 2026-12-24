@@ -12,7 +12,9 @@ already read.
 
 ESCALATION: tagged ``merge-wedge``, typed (or tagged) ``escalation``, and not a
 resolution note. RESOLUTION: tagged ``merge-wedge`` and either tagged
-``resolved`` or opening "merge-wedge resolved/cleared".
+``resolved`` or opening "merge-wedge resolved/cleared"; or a reply by the same
+session to one of its escalations, itself no escalation, opening "RESOLVED" or
+"wedge resolved/cleared" (g-378-19839).
 
 A WEDGE is one (author, session) streak of escalations. It is answered up to the
 newest of its escalations that has a reply from another session which is not itself
@@ -47,6 +49,9 @@ OPEN_STATUSES = ("pending", "in-progress", "blocked")
 ALL_STATUSES = ("pending,in-progress,completed,blocked,skipped,expired,"
                 "decomposed,superseded")
 _RESOLVED_RE = re.compile(r"^\W*merge[- ]wedge\W+(?:resolved|cleared)\b", re.IGNORECASE)
+# Only for a reply to the poster's own escalation: there the bare word says which wedge.
+_REPLY_RESOLVED_RE = re.compile(r"^\W*(?:resolved|(?:merge[- ])?wedge\W+(?:resolved|cleared))\b",
+                                re.IGNORECASE)
 # A box name carries a digit, so "the box cannot ..." names none.
 _BOX_RE = re.compile(r"\b(?:box|host|hostname)\b[\s:=]+([A-Za-z0-9._-]*\d[A-Za-z0-9_-]*)",
                      re.IGNORECASE)
@@ -92,6 +97,14 @@ def is_escalation(post):
     return str(post.get("type") or "").strip().lower() == "escalation" or "escalation" in tags
 
 
+def _resolves_own_escalation(post, escalations, session_of):
+    """A reply to one of the poster's own escalations that opens by saying it is over."""
+    target = str(post.get("reply_to") or "")
+    return (target in escalations and not is_escalation(post)
+            and bool(post.get("session_id")) and post["session_id"] == session_of.get(target)
+            and bool(_REPLY_RESOLVED_RE.match(str(post.get("text") or ""))))
+
+
 def _wedge_key(post):
     return (aging.author_agent(post), str(post.get("session_id") or post.get("id")))
 
@@ -106,6 +119,7 @@ def find_wedges(posts, now, cfg, roster=None, environment_id=None):
     unanswered escalation is old enough to act on."""
     posts = [p for p in posts if isinstance(p, dict) and p.get("id")]
     session_of = {str(p["id"]): p.get("session_id") for p in posts}
+    escalations = {str(p["id"]) for p in posts if is_escalation(p)}
     # An answer is another session's reply. The Body's own follow-up adds detail and leaves
     # the ask open; its resolution note is read below.
     replied = {str(p["reply_to"]) for p in posts
@@ -122,7 +136,7 @@ def find_wedges(posts, now, cfg, roster=None, environment_id=None):
         if ts is None:
             continue
         key = _wedge_key(post)
-        if is_resolution(post):
+        if is_resolution(post) or _resolves_own_escalation(post, escalations, session_of):
             resolved_at[key] = max(ts, resolved_at.get(key, ts))
         elif is_escalation(post):
             if aging.post_age_hours(post, now) >= cfg["window_hours"]:

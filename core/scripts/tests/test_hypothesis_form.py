@@ -258,6 +258,21 @@ def test_dry_run_makes_no_call(env, capsys):
     rc, out = run(env, fake, formation(), extra=["--dry-run"], capsys=capsys)
     assert rc == 0 and fake.calls == []
     assert out["id"] == HID and out["goal"]["resolves_by"] == "2026-12-27T00:00:00"
+    assert "write_first" not in out
+
+
+def test_dry_run_names_the_note_that_is_still_to_write(env, capsys):
+    """sq-009: `--dry-run` prints the id and the path, so it runs before the note exists."""
+    note = env["agent_dir"] / "experience" / f"exp-{HID}.md"
+    note.unlink()
+    fake = Fake()
+    rc, out = run(env, fake, formation(), extra=["--dry-run"], capsys=capsys)
+    assert rc == 0 and out["id"] == HID and out["write_first"] == str(note) and fake.calls == []
+    # the run that writes still refuses without it, and so does a dry run with another gap
+    rc, out = run(env, fake, formation(), capsys=capsys)
+    assert rc == 2 and str(note) in out["errors"][0] and fake.calls == []
+    rc, out = run(env, fake, formation(claim=None), extra=["--dry-run"], capsys=capsys)
+    assert rc == 2 and "claim" in out["errors"][0]
 
 
 def test_decompose_shape_blocks_on_its_sub_goals_with_no_experience_or_log(env, capsys):

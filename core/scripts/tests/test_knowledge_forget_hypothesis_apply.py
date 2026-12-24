@@ -150,7 +150,8 @@ class _Pipeline:
             raise _rt.RtError("daemon HTTP 500")
         if params["field"] in self.lie:
             return json.dumps({"ok": True, "record": _stored(self.world, params["id"])})
-        ctx = SimpleNamespace(query=params, paths=SimpleNamespace(world=self.world), headers={})
+        ctx = SimpleNamespace(query=params, paths=SimpleNamespace(world=self.world), headers={},
+                              body=body.encode("utf-8") if body else b"")
         resp = pipeline_write.update_field(ctx)
         if resp.status >= 400:
             raise _rt.RtError(f"daemon HTTP {resp.status}: {resp.body.decode('utf-8')}")

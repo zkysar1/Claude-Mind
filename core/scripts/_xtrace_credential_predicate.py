@@ -169,7 +169,7 @@ OVERRIDE_TOKEN = "XTRACE_CREDENTIAL_GATE_OVERRIDE"
 # comment, a quoted string, or a heredoc of documentation, so the artifact most
 # likely to name the bypass -- the runbook explaining it -- silently disarmed the
 # gate. Shape adopted from the sibling that already does it right
-# (marker-placement-gate.py:92): token + `=` + a NON-EMPTY quoted justification,
+# (marker-placement-gate.py): token + `=` + a NON-EMPTY quoted justification,
 # which is also what makes the override auditable.
 #
 # The prefix is a shell-word boundary, NOT `^` and NOT a line anchor. rb-9764

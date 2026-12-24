@@ -133,7 +133,7 @@ stores:
   # Auto-appended audit trail of all world writes. History matters -> rotate.
   # ENABLED  (zeta, 2026-06-26): activation step. The machine-local
   # clobber gate (prior "machine-local -> blocked" reason) is RESOLVED -- 
-  # added "changelog.jsonl" to owncloud_sync._EXCLUDE_NAMES (owncloud_sync.py:142),
+  # added "changelog.jsonl" to owncloud_sync._EXCLUDE_NAMES,
   # so _is_machine_local classifies it machine-local -> refresh_would_clobber True
   # -> jsonl_hygiene._snapshot SKIPS refresh (no -class clobber of the
   # local-only 57MB file). Verified end-to-end (dry-run + apply, 2026-06-26):
@@ -229,10 +229,11 @@ stores:
   # active-scan file forever (the G1/A2 cached-scan target never shrinks).
   # mode=compact MOVES status in {retired,superseded} records OLDER than
   # grace_days into <stem>-archive.jsonl (recoverable), keeping the cached active
-  # file small. AGE-GRACE (30d) preserves the recent-retire window: guardrails
-  # grace on retirement_date (precise -- guardrail_retire.restore reads retired
-  # records from the LIVE file); reasoning-bank / pattern-signatures fall back to
-  # created. Verified DRY-RUN (2026-06-26): would archive rb 112/125, guard
+  # file small. AGE-GRACE (30d) preserves the recent-retire window
+  # (guardrail_retire.restore reads retired records from the LIVE file). It counts
+  # from retirement: the later of ts_field (guardrails: retirement_date) and the
+  # amended_fields.status stamp of the status write; `created` only when a record
+  # has neither (). Verified DRY-RUN (2026-06-26): would archive rb 112/125, guard
   # 80/82, sig 2/2 non-active; all active records (rb 2209, guard 633, sig 21)
   # untouched. valid_to is unused across these stores so no live bitemporal
   # reader depends on retired-in-place; retrieval already excludes retired.
@@ -269,7 +270,7 @@ stores:
   # ENABLED  (delta, 2026-06-26). All 4 verified NOT machine-local per
   # owncloud_sync._is_machine_local: journal.jsonl not under session/; meta/
   # evolution-log.jsonl is meta-prefix so the world-scoped *-log.jsonl exclusion
-  # (owncloud_sync.py:170) does NOT apply (its own comment confirms it syncs);
+  # (owncloud_sync.py) does NOT apply (its own comment confirms it syncs);
   # skill-evolution.jsonl ends -evolution.jsonl not -log.jsonl; board basenames
   # (coordination/general/findings/decisions/...) none end -log.jsonl. So the
   # jsonl_hygiene _snapshot UNCONDITIONAL refresh pulls correct S3 (no 
@@ -330,7 +331,7 @@ stores:
   # plus a FIXED 4 MiB archive tail.  removed that fixed term: the tail
   # now STEPS BACK with the requested window under a ceiling of
   # _ARCHIVE_TAIL_BYTES_DEFAULT * _ARCHIVE_TAIL_MAX_STEPS = 32 MiB
-  # (mind_api/src/endpoints/board.py:73-74, verified present at the origin/main
+  # (mind_api/src/endpoints/board.py, verified present at the origin/main
   # blob; d7d3d544d0 is an ancestor of origin/main). Reader reach is therefore no
   # longer a function of the live cap until the ceiling binds, and the empty set
   # closes. NOT a hand-raised BOARD_ARCHIVE_TAIL_BYTES (guard-3560).

@@ -91,6 +91,21 @@ def test_strip_does_not_mutate_shared_pattern_signature():
         "_strip_long_form truncated the SHARED cache signature record")
 
 
+def test_strip_does_not_mutate_shared_long_fields():
+    """The  head-and-tail cuts travel the same shared cache rows."""
+    guard = {"id": "guard-1", "rule": "r", "action_hint": "h" * 2000}
+    sig = {"id": "sig-2", "separation_markers": ["m" * 900, "n" * 900, "o" * 900]}
+    exp = {"id": "exp-1", "verbatim_anchors": [{"key": "k", "content": "c" * 900}]}
+    out = _r._strip_long_form({"reasoning_bank": [], "meta_lessons": [], "guardrails": [guard],
+                               "pattern_signatures": [sig], "experiences": [exp]})
+    assert len(out["guardrails"][0]["action_hint"]) < 700
+    assert out["pattern_signatures"][0]["separation_markers"][1] == "… 1 more …"
+    assert len(out["experiences"][0]["verbatim_anchors"][0]["content"]) < 300
+    assert guard["action_hint"] == "h" * 2000
+    assert sig["separation_markers"] == ["m" * 900, "n" * 900, "o" * 900]
+    assert exp["verbatim_anchors"][0]["content"] == "c" * 900
+
+
 def test_repeated_strip_is_stable():
     """Two retrievals over the same cache rows must both see full input.
 

@@ -101,8 +101,16 @@ def test_omitted_source_that_cannot_be_resolved_is_refused():
     assert decide(G, None, [])[0] is None
 
 
-def test_world_wins_when_both_queues_hold_the_id():
-    assert decide(G, "", ["agent", "world"])[0] == "world"
+@pytest.mark.parametrize("given,why", [("", "--source omitted"), (None, "--source omitted"),
+                                       ("external", "--source must be world or agent (got 'external')")])
+def test_an_id_that_both_queues_hold_is_refused_until_one_is_named(given, why):
+    """Each queue numbers its goals itself, so  is two goals (aspirations.md, Dual-Scope
+    Bootstrap IDs). World used to win, and the close went on with a goal nobody had named."""
+    store, note, err = decide(G, given, ["agent", "world"])
+    assert (store, note) == (None, None)
+    assert err.startswith(why) and "both queues hold a goal g-006-22" in err
+    for named in ("world", "agent"):
+        assert decide(G, named, ["agent", "world"]) == (named, None, None)
 
 
 # ------------------------------------------------------------------ probe(): a goal rehomed out of its id-prefix aspiration
@@ -442,6 +450,99 @@ def test_state_update_and_learning_gate_refuse_a_non_store_source_too():
                     "--outcome", "routine")
         assert proc.returncode == 2, proc.stderr
         assert "--source must be world or agent (got 'external')" in proc.stderr
+
+
+def _two_queues(tmp_path, claimant=None):
+    """A SCRIPT_DIR with the real resolver over a store in which both queues hold G: the world's is
+    completed, the agent's own is in progress under `claimant`'s claim."""
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    for name in ("goal-store-resolve.py", "_runtime_bash.py", "_dependency_graph.py", "cadence_signals.py",
+                 "goal_id_patterns.py"):
+        shutil.copy(CORE_SCRIPTS / name, scripts / name)
+    goals = {"world": _row(status="completed"),
+             "agent": _row(source="agent", status="in-progress", claimed_by_sid=claimant)}
+    for queue, row in goals.items():
+        (tmp_path / queue).write_text(json.dumps({"id": "asp-006", "goals": [row]}), encoding="utf-8")
+    (tmp_path / "both").write_text(json.dumps(list(goals.values())), encoding="utf-8")
+    here = tmp_path.as_posix()
+    (scripts / "aspirations-query.sh").write_bytes(f'#!/usr/bin/env bash\ncat "{here}/both"\n'.encode())
+    (scripts / "aspirations-read.sh").write_bytes(f'#!/usr/bin/env bash\ncat "{here}/$2"\n'.encode())
+    return scripts.as_posix()
+
+
+def _close_entry(tmp_path, phase, *source, claimant=None, drain=""):
+    """The real _resolve_source, resolver and EXIT-trap text over _two_queues, run by session ME.
+    Prints the queue it goes on with."""
+    from _bash_script import run_bash_text
+    text = SCRIPT.read_text(encoding="utf-8")
+
+    def cut(name):
+        start = text.index(f"\n{name}() {{\n") + 1
+        return text[start:text.index("\n}\n", start) + 2]
+
+    return run_bash_text("\n".join([
+        "set -uo pipefail", f'SCRIPT_DIR="{_two_queues(tmp_path, claimant)}"', f'GOAL_ID="{G}"; SOURCE="${{1:-}}"',
+        f'GOAL_STATUS="completed"; OUTCOME="deep"; SUMMARY=""; _CURRENT_PHASE="{phase}"',
+        'OVERRIDE_UNCOMMITTED=""; OVERRIDE_MISSING_ARTIFACT=""; OVERRIDE_DOMAIN_SUITE=""',
+        'OVERRIDE_CLOSURE_EVIDENCE=""; OUTCOME_NOTE_FILE=""; _quality_flag_suffix() { :; }',
+        f'MIND_SID="{ME}"; DRAIN="{drain}"',
+        *map(cut, ("_winpath", "_probe_goal_record", "_probe_goal_status", "_resolve_source",
+                   "_print_recovery_instructions")),
+        "trap '_print_recovery_instructions $?' EXIT", "_resolve_source", 'echo "$SOURCE"']),
+        *source, capture_output=True, text=True, timeout=120)
+
+
+@pytest.mark.parametrize("phase", ["verify", "state-update", "learning-gate"])
+def test_a_close_of_an_id_that_both_queues_hold_stops_until_the_queue_is_named(tmp_path, phase):
+    proc = _close_entry(tmp_path, phase)
+    assert (proc.returncode, proc.stdout) == (2, ""), proc.stdout + proc.stderr
+    assert "both queues hold a goal g-006-22" in proc.stderr, proc.stderr
+    # The trap describes neither goal: the world's reads completed, which the one meant need not be.
+    assert "neither direction" in proc.stderr and "completed (verify" not in proc.stderr, proc.stderr
+    assert "--source <world|agent>" in proc.stderr and "--source world" not in proc.stderr, proc.stderr
+
+
+@pytest.mark.parametrize("queue", ["world", "agent"])
+def test_a_named_queue_is_kept_when_both_hold_the_id(tmp_path, queue):
+    proc = _close_entry(tmp_path, "verify", queue)
+    assert (proc.returncode, proc.stdout, proc.stderr) == (0, f"{queue}\n", ""), proc.stdout + proc.stderr
+
+
+@pytest.mark.parametrize("phase", ["verify", "state-update", "learning-gate"])
+def test_a_close_with_the_other_queues_source_stops(tmp_path, phase):
+    """The session claimed its own  and names the world's: that goal closed, with exit 0."""
+    proc = _close_entry(tmp_path, phase, "world", claimant=ME_BARE)
+    assert (proc.returncode, proc.stdout) == (2, ""), proc.stdout + proc.stderr
+    assert "--source world names a goal this session never claimed" in proc.stderr, proc.stderr
+    assert "Close that one with --source agent" in proc.stderr, proc.stderr
+    retry = [line for line in proc.stderr.splitlines() if "iteration-close.sh --phase" in line]
+    assert retry and not [line for line in retry if "--source world" in line], proc.stderr
+
+
+@pytest.mark.parametrize("queue,claimant,drain", [("agent", "me", ""), ("world", "other", ""), ("world", "me", "true")],
+                         ids=["the claimed goal", "another session's claim", "a drained close"])
+def test_any_other_close_with_a_named_queue_goes_on(tmp_path, queue, claimant, drain):
+    proc = _close_entry(tmp_path, "verify", queue, claimant={"me": ME, "other": OTHER}[claimant], drain=drain)
+    assert (proc.returncode, proc.stdout, proc.stderr) == (0, f"{queue}\n", ""), proc.stdout + proc.stderr
+
+
+@pytest.mark.parametrize("source,sid,stops", [("world", "me", True), ("agent", "me", False), ("world", "", False)])
+def test_the_short_close_stops_before_anything_moves(tmp_path, source, sid, stops):
+    """recurring-close.sh asks at entry: its streaks and counters move whether or not verify lands."""
+    from _bash_script import run_bash_text
+    text = (CORE_SCRIPTS / "recurring-close.sh").read_text(encoding="utf-8")
+    start, end = text.index("# Both queues can hold this id"), text.index("# ─────────────────── deliverable-file")
+    assert start < end < text.index("recurring-loop-state-mutate.sh")
+    proc = run_bash_text("\n".join([
+        "set -uo pipefail", f'SCRIPT_DIR="{_two_queues(tmp_path, ME)}"', f'GOAL_ID="{G}"; SOURCE="{source}"',
+        f'MIND_SID="{ME if sid else ""}"', text[start:end], "echo WENT-ON"]),
+        capture_output=True, text=True, timeout=120)
+    if stops:
+        assert (proc.returncode, proc.stdout) == (2, ""), proc.stdout + proc.stderr
+        assert proc.stderr.startswith("recurring-close: --source world names a goal"), proc.stderr
+    else:
+        assert (proc.returncode, proc.stdout, proc.stderr) == (0, "WENT-ON\n", ""), proc.stdout + proc.stderr
 
 
 def test_verify_source_help_text_names_the_blocked_remedy():
@@ -918,3 +1019,49 @@ def test_main_a_claim_another_session_holds_leaves_the_checkpoint_to_date_this_s
 ], ids=["dashed", "bare", "another-session", "no-claim"])
 def test_the_record_dates_only_a_claim_this_session_holds(holder, expected):
     assert _gsr._store_claim_time(_reclaimed("2026-11-24T05:50:00", claimed_by_sid=holder), ME) == expected
+
+
+# ------------------------------------------------------------------ the one of two same-id goals this session never claimed
+
+def _wrong_queue(given="world", sid=ME, named=None, other=None, **drop):
+    """claimed_in_other_queue over two goals G: `given` names one, `sid` has claimed the other."""
+    rest = {"world": "agent", "agent": "world"}[given]
+    found = {given: _row(source=given, **(named or {})),
+             rest: _row(source=rest, **{"status": "in-progress", "claimed_by_sid": ME_BARE, **(other or {})})}
+    for queue in drop.get("without", ()):
+        found.pop({"named": given, "other": rest}[queue])
+    return _gsr.claimed_in_other_queue(G, given, found, sid)
+
+
+@pytest.mark.parametrize("given,other", [("world", "agent"), ("agent", "world")])
+def test_the_refusal_names_the_queue_this_sessions_claim_is_in(given, other):
+    why = _wrong_queue(given)
+    assert why.startswith(f"--source {given} names a goal this session never claimed")
+    assert f"on the {other} queue's" in why and f"with --source {other}" in why
+
+
+@pytest.mark.parametrize("case", [
+    {"named": {"claimed_by_sid": ME}}, {"named": {"executed_by_sid": ME}}, {"named": {"completed_by_sid": ME_BARE}},
+    {"other": {"claimed_by_sid": OTHER}}, {"other": {"claimed_by_sid": None}}, {"other": {"status": "pending"}},
+    {"other": {"status": "completed"}}, {"sid": ""}, {"without": ("other",)}, {"without": ("named",)},
+], ids=["claimed both", "executed the named one", "completed the named one", "another session's claim", "no claim",
+        "stale stamp on a pending goal", "the other is closed", "no session", "only here", "only there"])
+def test_only_a_live_claim_on_the_other_goal_alone_refuses(case):
+    assert _wrong_queue(**case) is None
+
+
+@pytest.mark.parametrize("given", [None, "", "external"])
+def test_a_close_that_names_no_queue_is_not_this_checks(given):
+    found = {"world": _row(), "agent": _row(source="agent", status="in-progress", claimed_by_sid=ME)}
+    assert _gsr.claimed_in_other_queue(G, given, found, ME) is None
+
+
+def test_main_answers_3_only_when_it_is_told_the_session(monkeypatch, capsys):
+    rows = [_row(), _row(source="agent", status="in-progress", claimed_by_sid=ME_BARE)]
+    _install_fake(monkeypatch, {}, rows)
+    assert _gsr.main(["goal-store-resolve.py", "--goal", G, "--source", "world", "--sid", ME]) == 3
+    out = capsys.readouterr()
+    assert out.out == "" and "this session's claim is on the agent queue's" in out.err
+    for args, store in ((("--source", "world"), "world"), (("--source", "agent", "--sid", ME), "agent")):
+        assert _gsr.main(["goal-store-resolve.py", "--goal", G, *args]) == 0
+        assert capsys.readouterr().out == f"{store}\n"

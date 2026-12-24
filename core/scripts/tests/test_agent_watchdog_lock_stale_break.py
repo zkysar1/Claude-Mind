@@ -600,11 +600,11 @@ def test_close_storm_goal_closes_only_what_is_retirable(wd, tmp_path, monkeypatc
     monkeypatch.setattr(wd.subprocess, "run", _fake_run(calls))
     r = probe._close_storm_goal(1)
     assert r["closed"] == ["g-1", "g-2"] and r["held"] == ["g-3:in-progress/claimed"]
-    # per goal: the observation FIRST, then the status; nothing is written to g-3
+    # per goal: the observation FIRST, then the kind, then the status; nothing to g-3
     assert [(c[0][2], c[0][3]) for c in calls] == [
-        ("g-1", "outcome_note"), ("g-1", "status"),
-        ("g-2", "outcome_note"), ("g-2", "status")]
-    assert calls[1][0][4] == "skipped"
+        ("g-1", "outcome_note"), ("g-1", "skip_kind"), ("g-1", "status"),
+        ("g-2", "outcome_note"), ("g-2", "skip_kind"), ("g-2", "status")]
+    assert [c[0][4] for c in calls[1:3]] == ["cleared", "skipped"]
     assert "No investigation was performed" in calls[0][0][4]
 
 

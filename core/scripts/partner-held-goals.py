@@ -26,7 +26,8 @@ Subcommands (each prints one JSON object, exit 0, except as said below):
       stdout, and exits 3: never a filter over an empty list.
 On an unreadable team state both add "error" and hold nothing back (held false,
 every goal kept), so a broken read does not freeze selection; the
-"error" key is the caller's signal to say so.
+"error" key is the caller's signal to say so. The claim gate
+(goal-claim-start.py pre) reads it as "cannot tell" and does not claim.
 """
 from __future__ import annotations
 

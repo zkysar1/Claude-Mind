@@ -31,8 +31,9 @@ def test_window_with_nothing_is_lifetime(tmp_path):
 
 
 class Runner:
-    def __init__(self, session, digest_rc=0, notify_rc=0, html=True):
+    def __init__(self, session, digest_rc=0, notify_rc=0, html=True, goals=""):
         self.session, self.digest_rc, self.notify_rc, self.html = session, digest_rc, notify_rc, html
+        self.goals = goals
         self.calls, self.stamp_at_build = [], None
 
     def __call__(self, script, *args):
@@ -44,6 +45,8 @@ class Runner:
                 (self.session / "fleet-digest.md").write_text("# Fleet digest\n" * 20)
                 (self.session / "fleet-digest.html").write_text("<html><body>x</body></html>" if self.html else "# md")
             return subprocess.CompletedProcess([], self.digest_rc, "", "boom" if self.digest_rc else "")
+        if script == "aspirations-query.sh":
+            return subprocess.CompletedProcess([], 0, self.goals, "")
         return subprocess.CompletedProcess([], self.notify_rc, "", "")
 
 
@@ -88,6 +91,23 @@ def test_rc_meanings_duplicate_override_and_no_html(tmp_path):
     n_args = r.calls[1][1]
     assert out["fallback_needed"] and "--builder-arg=--html-file" not in n_args
     assert n_args[n_args.index("--allow-duplicate") + 1] == "a finding measured after it"
+
+
+def test_an_open_notice_from_an_earlier_report_is_not_filed_twice(tmp_path):
+    """A world without a transport files one notice goal per report, and the duplicate gate refuses a
+    second one with the title of an open goal: the close says which goal holds it."""
+    def close(goals):
+        r = Runner(tmp_path, notify_rc=5, goals=goals)
+        return cr.close("a", "lifetime", "2026-12-19T16:40:00", run=r, session=tmp_path), r
+
+    done = {"goal_id": "g-001-11", "title": cr.NOTICE_TITLE, "status": "completed"}
+    out, r = close(json.dumps([done, {**done, "goal_id": "g-001-13", "status": "pending"}]))
+    assert r.calls[-1] == ("aspirations-query.sh", ("--title-contains", cr.NOTICE_TITLE))
+    assert out["notify_rc"] == 5 and not out["fallback_needed"] and "g-001-13 is still open" in out["meaning"]
+    for goals in (json.dumps([done]), "[]", "", "not json"):
+        assert close(goals)[0]["fallback_needed"], goals
+    skill = (SCRIPT.parents[2] / ".claude/skills/agent-completion-report/SKILL.md").read_text()
+    assert cr.NOTICE_TITLE in skill and "`fallback_needed: true`" in skill
 
 
 def test_bad_args(tmp_path):

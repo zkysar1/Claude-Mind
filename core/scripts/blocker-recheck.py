@@ -206,7 +206,7 @@ def _tolerant_decode(slot, raw):
         # daemon returns 'null\n' (measured), so a leading-only strip left the
         # trailing newline attached, the guard never matched, and the empty slot
         # fell through to tolerant_decode_aggregate -> sys.exit(1) with zero
-        # stdout. Sibling create-blocker.py:109 reads the same slot correctly.
+        # stdout. Sibling create-blocker.py reads the same slot correctly.
         return None
     return _rt.tolerant_decode_aggregate(f"blocker-recheck: {slot}", raw)
 
@@ -376,7 +376,7 @@ def _age_hours(detected_at):
 def _blocker_id(b: dict) -> str | None:
     """Blocker identity, tolerating the legacy key ().
 
-    `blocker_id` is the documented schema key (handoff-working-memory.md:152)
+    `blocker_id` is the documented schema key (handoff-working-memory.md)
     and is what infra-health.py and every other reader use. create-blocker.py
     historically wrote `id` instead, so blockers already in agents' working
     memories carry only that. Without the alias, an aged legacy blocker that
@@ -668,7 +668,7 @@ def main(argv=None):
         # create-blocker.py's `created_at`. Without this alias they stay
         # permanently unreachable: age is None -> `continue` at EVERY age, so
         # the recheck sweep silently reports rechecked=0 forever rather than
-        # "not yet aged". Same shape as unblock-intake-probe.py:469. The two
+        # "not yet aged". Same shape as unblock-intake-probe.py. The two
         # keys are aliases for one fact (both stamped at record creation), not
         # competing sources -- this is a bounded migration shim, removable once
         # fleet blockers have cycled, NOT a permanent fallback chain.

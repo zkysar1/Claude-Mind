@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Shared predicate for the store-write-cat enforcement triad -- THE SINGLE SOURCE OF TRUTH.
 
-Refuse $(cat FILE) passed to a store-mutating wrapper unless the same command asserts FILE with test -s and a sentinel grep (guard-2455)
+Refuse $(cat FILE) passed to a store-mutating wrapper unless the same command asserts FILE with test -s and a grep for one plain word (guard-2455)
 
 Imported by BOTH store-write-cat-gate.py (Layer A, write-time) and store-write-cat-audit.py
 (Layer C, detective). Do NOT inline this logic in either caller: the two layers
@@ -11,6 +11,8 @@ half of it.
 
 Filed under g-115-4790.
 """
+
+from __future__ import annotations
 
 import re
 
@@ -70,22 +72,35 @@ _WRAPPER = re.compile(r"(?:^|[\s/\"'])(?P<n>[A-Za-z0-9][A-Za-z0-9_.-]*\.sh)\b")
 
 _FIX = (
     "Assert the payload file in THIS command before the write (guard-2455): "
-    "`test -s FILE || exit 1` AND `grep -q '<sentinel unique to THIS content>' FILE || exit 1`. "
-    "test -s alone passes on any stale file; the sentinel grep is the load-bearing half. "
+    "`test -s FILE || exit 1` AND `grep -q WORD FILE || exit 1`, WORD being one word only THIS "
+    "content has. Type it without quotes: letters, digits and hyphens only, never a phrase of the text, "
+    "because words of a text do not belong in a command. "
+    "test -s alone passes on any stale file; the grep is the load-bearing half. "
     "Name the file per goal (g-<id>-<purpose>.txt), never newdesc.txt, and read the record back "
-    "afterwards for the sentinel. Prefer --value-file or stdin where the wrapper has them. "
+    "afterwards for that word. Prefer --value-file or stdin where the wrapper has them. "
     "Override (a command that only QUOTES this shape): include " + OVERRIDE_TOKEN + "."
 )
 
 
-def _asserted(text: str, before: int, f: str) -> bool:
-    """True when text[:before] holds BOTH a size test and a sentinel grep on exactly file f."""
+# One word of letters (of any language), digits and hyphens: nothing in it means anything to a shell.
+_CHECK_WORD = re.compile(r"[^\W_](?:[^\W_]|-)*")
+
+
+def _asserted(text: str, before: int, f: str) -> bool | None:
+    """True when text[:before] holds BOTH a size test and a grep for a check word on exactly file f.
+    None when both are there but a grep of f looks for more than a plain check word: a phrase of the
+    text was typed into the command, where a quote mark in it would end the quotes."""
     head = text[:before]
     q = r"[\"']?"
     fe = re.escape(f)
     size = re.search(r"(?:\btest\s+(?:-s|-n)\s+|\[\[?\s+-s\s+)" + q + fe + q + r"(?![\w./-])", head)
-    grep = re.search(r"\bgrep\b[^\n;&|]*?" + q + fe + q + r"(?![\w./-])", head)
-    return bool(size and grep)
+    greps = re.findall(r"\bgrep\b[^\n;&|]*?" + q + fe + q + r"(?![\w./-])", head)
+    if not (size and greps):
+        return False
+    words = [m.group("w") for m in re.finditer(
+        r"\bgrep\s+(?:-[-\w]*\s+)*(?P<w>'[^'\n]*'|\"[^\"\n]*\"|[^\s'\"]+)\s+" + q + fe + q + r"(?![\w./-])", head)]
+    plain = len(words) == len(greps) and all(_CHECK_WORD.fullmatch(re.sub(r"^(['\"])(.*)\1$", r"\2", w)) for w in words)
+    return True if plain else None
 
 
 def decide(payload_text: str) -> str | None:
@@ -93,7 +108,8 @@ def decide(payload_text: str) -> str | None:
 
     Refuse when one clause of the command passes $(cat FILE) / $(<FILE) to a wrapper in
     STORE_WRITE_WRAPPERS and the text BEFORE that clause lacks either half of the assertion
-    on that same FILE: a `test -s` AND a `grep` of FILE (guard-2455). Same-command only:
+    on that same FILE: a `test -s` AND a `grep` of FILE (guard-2455), or when a grep of FILE looks
+    for anything but one plain word. Same-command only:
     a PreToolUse gate has no cross-call state, so provenance across calls cannot be judged.
     Quoting the shape in a comment or a heredoc trips it too: the documented trade.
     """
@@ -115,7 +131,14 @@ def decide(payload_text: str) -> str | None:
                 continue
             for m in subs:
                 f = m.group("f")
-                if not _asserted(text, start, f):
+                asserted = _asserted(text, start, f)
+                if asserted is None:
+                    return (
+                        f"REFUSED: the grep that checks {f} before {sorted(wrappers)[0]} looks for more than "
+                        "one plain word. A phrase of a text typed into a command can end its quotes, and the "
+                        "shell runs what follows. " + _FIX
+                    )
+                if not asserted:
                     return (
                         f"REFUSED: $(cat {f}) is passed to {sorted(wrappers)[0]}, a wrapper that "
                         "writes shared state, with no assertion on that file earlier in this "

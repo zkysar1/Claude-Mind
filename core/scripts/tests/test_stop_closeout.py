@@ -635,6 +635,21 @@ def test_only_an_empty_leftover_folder_is_cleared(sc, repos):
     assert (full / "kept.txt").exists()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="needs a symlink")
+def test_a_link_under_the_worktrees_folder_is_removed_and_its_target_is_left_whole(sc, repos, tmp_path):
+    """A link to an empty folder outside the repo is cleared as a link: its target and the empty folders in it stay
+    (finding of 2026-12-16, the empty-folder sweep follows a symlink)."""
+    _, work = repos
+    outside = tmp_path / "outside"
+    (outside / "empty").mkdir(parents=True)
+    home = work / ".claude" / "worktrees"
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "agent-link").symlink_to(outside, target_is_directory=True)
+    out = run_worktrees(sc, work, [])
+    assert (outside / "empty").is_dir()
+    assert not os.path.lexists(home / "agent-link") and out["empty_dirs"] == 1
+
+
 # ── the loop, the encode check, scratch ──────────────────────────────────────
 
 LIVE = ("[runner-claim] status: LIVE (backend=ddb) — 'alpha' is RUNNING on 'box-04', "
@@ -1161,6 +1176,19 @@ def test_every_delete_lane_runs_dry_while_the_stops_own_code_is_uncommitted(
     seen.clear()
     assert "lanes_dry" not in close(sc, work, dry=True) and seen == dict.fromkeys(LANES, True)
     assert sc.own_code_unsettled(tmp_path / "no-checkout-here").startswith("whether")
+
+
+@pytest.mark.parametrize("helper", ["temp_decisions.py", "_paths.sh", "_runtime.sh"])
+def test_a_helper_the_delete_lanes_load_holds_them_while_mid_edit(sc, repos, helper):
+    # housekeeping-tick.py imports temp_decisions.py (its receipt predicate decides what
+    # the purge deletes) and worktree-teardown.sh sources _paths.sh and _runtime.sh: a
+    # half-written helper is half-written deleting code, the same as the five scripts.
+    _, work = repos
+    (work / "core" / "scripts").mkdir(parents=True)
+    commit(work, "core/scripts/" + helper, "one\n")
+    assert sc.own_code_unsettled(work) == ""
+    (work / "core" / "scripts" / helper).write_text("two\n", encoding="utf-8")
+    assert ("core/scripts/" + helper) in sc.own_code_unsettled(work)
 
 
 def test_a_review_asked_on_a_checkout_behind_main_says_so_and_marks_what_differs(

@@ -72,7 +72,6 @@ MIN_INTERVAL_S = 3600
 # 2-to-5 digit ids, word-bounded: matches the fleet's id formats (guard-97 ..
 # guard-4272, rb-209 .. rb-8546) without matching goal ids or dates.
 CITE_RE = re.compile(r"\b(rb|guard)-(\d{2,5})\b")
-STORE_OF = {"rb": "reasoning-bank", "guard": "guardrails"}
 STORE_FILE = {"reasoning-bank": "reasoning-bank.jsonl",
               "guardrails": "guardrails.jsonl"}
 _INACTIVE = {"retired", "superseded", "archived"}

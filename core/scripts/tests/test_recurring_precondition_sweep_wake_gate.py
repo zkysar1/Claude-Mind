@@ -39,6 +39,7 @@ CORE_SCRIPTS = Path(__file__).resolve().parent.parent
 SWEEP_PY = CORE_SCRIPTS / "recurring-precondition-sweep.py"
 
 sys.path.insert(0, str(CORE_SCRIPTS))
+from predicate import TYPE_ALIASES  # noqa: E402
 
 _ABSENT = str(Path(__file__).resolve().parent / "definitely-not-here-wake-gate.sentinel")
 
@@ -232,3 +233,83 @@ def test_summary_line_appends_waiting_and_keeps_the_battery_substring(run_sweep,
         capsys,
     )
     assert out[-1] == "[precondition-sweep] advanced=1 skipped_on_error=0 waiting=1", out
+
+# ── a wake_after with a timezone, and gates with no id (research desk, 2026-12-13) ──
+
+
+def _utc_iso(delta_hours: float, suffix: str = "Z") -> str:
+    from datetime import timezone
+    t = datetime.now(timezone.utc) + timedelta(hours=delta_hours)
+    return t.replace(microsecond=0, tzinfo=None).isoformat() + suffix
+
+
+def test_wake_after_with_a_timezone_is_compared_not_a_crash(run_sweep, capsys):
+    """fromisoformat reads a trailing Z or +00:00 as an aware time; comparing it with a
+    naive now() raised TypeError and aborted the whole sweep. A future net still waits
+    and a past one shelves, whichever way the time is written."""
+    ahead = _recurring_goal("g-tz-ahead", preconditions=[
+        _command_gate(wake=True, wake_after=_utc_iso(24, "Z"), pid="pc-tz1")])
+    past = _recurring_goal("g-tz-past", preconditions=[
+        _command_gate(wake=True, wake_after=_utc_iso(-1, "+00:00"), pid="pc-tz2")])
+    rc, writes, out = run_sweep([ahead, past], capsys)
+    assert rc == 0
+    assert any("waiting g-tz-ahead (world)" in ln for ln in out), out
+    assert _fields_for(writes, "g-tz-ahead") == {}, writes
+    assert _fields_for(writes, "g-tz-past").get("last_shelve_reason") == \
+        "precondition:command_succeeds", writes
+
+
+def test_an_idless_failing_gate_is_not_read_as_an_idless_wake_gate(run_sweep, capsys):
+    """With no ids, the failed result's predicate_id (None) matched the FIRST id-less gate,
+    here a passing wake gate, so a goal whose failing gate is a plain stale gate was
+    counted waiting and never shelved. An id that does not single out one gate is not
+    resolved, and the shelve keeps its behaviour."""
+    # Passes: the sentinel is absent, and the wrapper turns that into rc 0.
+    wake_ok = {"type": "command_succeeds", "wake": True,
+               "command": "bash core/scripts/definitely-not-here-wake-gate.sentinel || exit 0"}
+    plain = _command_gate(wake=False)
+    del plain["id"]
+    g = _recurring_goal("g-noids", preconditions=[wake_ok, plain])
+    _rc, writes, out = run_sweep([g], capsys)
+    assert not any("waiting g-noids" in ln for ln in out), out
+    assert _fields_for(writes, "g-noids").get("last_shelve_reason") == \
+        "precondition:command_succeeds", writes
+
+
+def test_a_lone_idless_wake_gate_still_waits(run_sweep, capsys):
+    """Matched control: one id-less gate is resolved without an id, so a pending wake
+    with no id keeps waiting as before."""
+    w = _command_gate(wake=True)
+    del w["id"]
+    _rc, writes, out = run_sweep([_recurring_goal("g-lone", preconditions=[w])], capsys)
+    assert any("waiting g-lone (world)" in ln for ln in out), out
+    assert _fields_for(writes, "g-lone") == {}, writes
+
+
+# ── a gate stored under an aliased type ──────────────────────────────────────
+
+_COMMAND_ALIASES = sorted(a for a, t in TYPE_ALIASES.items() if t == "command_succeeds")
+
+
+@pytest.mark.parametrize("alias", _COMMAND_ALIASES)
+@pytest.mark.parametrize("where", ["preconditions", "fire_when"])
+def test_a_pending_wake_gate_stored_under_an_alias_still_waits(run_sweep, capsys, alias, where):
+    """The evaluator reports the canonical type while the stored gate keeps its own
+    spelling, so matching the two raw shelved every pending wake gate not stored as
+    `command_succeeds`."""
+    gate = dict(_command_gate(wake=True), type=alias)
+    g = _recurring_goal("g-alias", preconditions=[gate] if where == "preconditions" else None)
+    if where == "fire_when":
+        g["fire_when"] = gate
+    _rc, writes, out = run_sweep([g], capsys)
+    assert any("waiting g-alias (world)" in ln for ln in out), out
+    assert _fields_for(writes, "g-alias") == {}, writes
+
+
+def test_an_unmarked_gate_stored_under_an_alias_still_shelves(run_sweep, capsys):
+    """Matched control: the alias alone is no wake marker."""
+    gate = dict(_command_gate(wake=False, pid="pc-alias-plain"), type="command_check")
+    _rc, writes, out = run_sweep([_recurring_goal("g-alias-plain", preconditions=[gate])], capsys)
+    assert _fields_for(writes, "g-alias-plain").get("last_shelve_reason") == \
+        "precondition:command_succeeds", writes
+    assert not any("waiting" in ln for ln in out), out

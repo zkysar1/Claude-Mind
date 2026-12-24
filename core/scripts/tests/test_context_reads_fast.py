@@ -253,13 +253,21 @@ def _launch(project, raw):
     return done.returncode, done.stdout, done.stderr
 
 
+def _tree(root):
+    """Every folder and file under root, a file with its bytes."""
+    return {p.relative_to(root).as_posix(): p.read_bytes() if p.is_file() else None for p in root.rglob("*")}
+
+
 @pytest.mark.parametrize("name", ["plain", "offset", "ranged hint path", "empty path", "drive path", "a response after"])
 def test_where_the_gate_answers_the_launcher_says_and_leaves_the_same(project, name):
     raw = SERVED[name][0]
     sentinel = project / "core" / "logs" / "hook-fires" / "context-reads-gate"
     stdout, commit, unlike = fast.gate(raw, str(project), {})
     assert unlike() == "sentinel(missing)"
+    before = _tree(project)
     assert _launch(project, raw) == (0, stdout, b"") and stdout == b""
+    # the launcher leaves nothing but its fire file: on a box that answers, the child does not start and anything more would stop
+    assert _tree(project) == {**before, "core/logs": None, "core/logs/hook-fires": None, "core/logs/hook-fires/context-reads-gate": b""}
     assert sentinel.stat().st_size == 0 and unlike() == ""
     sentinel.write_bytes(b"x")
     assert unlike() == "sentinel(size:1)"
@@ -787,23 +795,9 @@ def test_every_name_the_resolvers_read_from_the_environment_is_on_the_dispatcher
     assert names & set(hd.PATH_ENV_NAMES) | shell == set(hd.PATH_ENV_NAMES)                   # and the list is those names, no other
 
 
-def _launcher_memo(root, **env):
-    """(scope, session folder) in the memo one run of the scratch project's real record launcher leaves."""
-    memo = Path(root, *fast.MEMO_DIR, SID)
-    if memo.exists():
-        memo.unlink()
-    own = ("WORLD_DIR", "META_DIR", "AGENT_DIR", "PROJECT_ROOT")
-    clean = {k: v for k, v in os.environ.items() if k not in hd.PATH_ENV_NAMES + own and not k.startswith(("MIND_", "HOOK_"))}
-    clean.update(STORAGE_BACKEND="local", HOOK_PATHS_FROM_FILES="1", HOOKS_DAEMON_ENABLED="0", HOOK_DISPATCHER_STDIN_EOF="1",
-                 CLAUDE_PROJECT_DIR=str(root), PYTHONPATH=str(SCRIPTS), **env)      # a module the copy does not hold: from this tree
-    done = subprocess.run([BASH, (root / "core" / "scripts" / "context-reads-record.sh").as_posix()], capture_output=True, env=clean,
-                          input=_for(root / "core" / "config" / "conventions" / "x.md"), timeout=300)
-    assert done.returncode == 0 and memo.exists(), (done.returncode, done.stderr[-300:])
-    said = json.loads(memo.read_bytes())["memo"]
-    return said["scope"], said["session_dir"]
-
-
-def test_the_four_names_the_shell_resolver_sets_itself_move_no_scope_when_a_launcher_run_inherits_them(tmp_path):
+def _launcher_project(tmp_path):
+    """(root, the session's folder) of a scratch project that runs the real record launcher: a1 bound to the session, its world,
+    meta and write root under tmp_path."""
     root, session, scripts = _scratch_cli(tmp_path)
     for name in LAUNCHER:
         shutil.copyfile(SCRIPTS / name, scripts / name)
@@ -811,11 +805,86 @@ def test_the_four_names_the_shell_resolver_sets_itself_move_no_scope_when_a_laun
         (tmp_path / "world").as_posix(), (tmp_path / "meta").as_posix(), (tmp_path / "product").as_posix()), encoding="utf-8")
     (session / "binding.yaml").write_text("session_id: %s\nagent: a1\nmode: assistant\nstarted_at: 2026-12-16T00:00:00\nstarted_by: start\n"
                                           % SID, encoding="utf-8")
+    return root, session
+
+
+def _launch_record(root, raw, **env):
+    """One run of the scratch project's real record launcher as the dispatcher starts it. The daemon hop is off, as on Windows, and
+    the run carries no PYTEST_CURRENT_TEST, as a real call does not: a file the launcher leaves only outside a test run is left."""
+    own = ("WORLD_DIR", "META_DIR", "AGENT_DIR", "PROJECT_ROOT", "PYTEST_CURRENT_TEST")
+    clean = {k: v for k, v in os.environ.items() if k not in hd.PATH_ENV_NAMES + own and not k.startswith(("MIND_", "HOOK_"))}
+    clean.update(STORAGE_BACKEND="local", HOOK_PATHS_FROM_FILES="1", HOOKS_DAEMON_ENABLED="0", HOOK_DISPATCHER_STDIN_EOF="1",
+                 PYTHONDONTWRITEBYTECODE="1", CLAUDE_PROJECT_DIR=str(root), PYTHONPATH=str(SCRIPTS), **env)      # a module the copy does not hold: from this tree
+    return subprocess.run([BASH, (root / "core" / "scripts" / "context-reads-record.sh").as_posix()], capture_output=True, env=clean,
+                          input=raw, timeout=300)
+
+
+def _launcher_memo(root, **env):
+    """(scope, session folder) in the memo one run of the scratch project's real record launcher leaves."""
+    memo = Path(root, *fast.MEMO_DIR, SID)
+    if memo.exists():
+        memo.unlink()
+    done = _launch_record(root, _for(root / "core" / "config" / "conventions" / "x.md"), **env)
+    assert done.returncode == 0 and memo.exists(), (done.returncode, done.stderr[-300:])
+    said = json.loads(memo.read_bytes())["memo"]
+    return said["scope"], said["session_dir"]
+
+
+def test_the_four_names_the_shell_resolver_sets_itself_move_no_scope_when_a_launcher_run_inherits_them(tmp_path):
+    root, _ = _launcher_project(tmp_path)
     decoy = (tmp_path / "decoy").as_posix()
     plain = _launcher_memo(root)
     assert plain[0]["agent_name"] == "a1" and Path(plain[0]["world_dir"]).resolve() == (tmp_path / "world").resolve()
     assert _launcher_memo(root, WORLD_DIR=decoy, META_DIR=decoy, AGENT_DIR=decoy, PROJECT_ROOT=decoy) == plain
     assert _launcher_memo(root, MIND_WORLD=decoy) != plain                 # the control: a name on the dispatcher's list moves it
+
+
+def _put_back(root, tree):
+    """Make what is under root an earlier _tree of it again."""
+    for path in sorted(root.rglob("*"), reverse=True):        # what is deepest first, so a folder is empty by its turn
+        if path.relative_to(root).as_posix() not in tree:
+            path.rmdir() if path.is_dir() else path.unlink()
+    for name, body in sorted(tree.items()):                    # a folder before what it holds
+        (root / name).mkdir(exist_ok=True) if body is None else (root / name).write_bytes(body)
+
+
+def test_where_the_recorder_answers_the_launcher_leaves_what_the_commit_leaves(tmp_path):
+    """On a kind of box that answers, no child starts for the calls the answerer serves: what the real launcher wrote and commit()
+    does not would stop being written. Each call is recorded both ways from the same files, by commit() and then by the launcher,
+    and the whole trees are compared."""
+    root, session = _launcher_project(tmp_path)
+    inside, ranged = root / "core" / "config" / "conventions" / "x.md", root / "core" / "config" / "conventions" / "y.md"
+    product, outside = tmp_path / "product" / "a.py", tmp_path / "elsewhere" / "z.txt"
+    held_files = [ranged, product, tmp_path / "world" / "conventions" / "c.md", tmp_path / "world" / "program.md",
+                  root / "agents" / "a1" / "self.md", root / "agents" / "a1" / "temp" / "clone" / "f.py"]
+    part_only = inside.with_name("z.md")                    # read in part and never whole, so its entry stays partial
+    for path in [inside, outside, part_only] + held_files:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(path.name, encoding="utf-8")
+    memo = Path(root, *fast.MEMO_DIR, SID)
+    assert _launch_record(root, _for(inside)).returncode == 0
+    _a_minute_on(memo)
+    assert _launch_record(root, _for(inside)).returncode == 0 and fast.load(str(root), SID, FLAG) is not None
+    # the launcher leaves nothing under core/logs but the memo: a file it touched would be there now, and the trees compare only bytes
+    assert sorted(p.relative_to(root).as_posix() for p in (root / "core" / "logs").rglob("*")) == [
+        "core/logs/context-reads-scope", "core/logs/context-reads-scope/" + SID]
+    (session / "body-context-reads.txt").unlink()           # the first call records into no tracker, as after a compaction
+    calls = [_for(ranged, inside=',"limit":5'), _for(ranged), _for(ranged), _for(ranged, inside=',"offset":1')]
+    calls += [_for(part_only, inside=',"limit":5')] + [_for(path) for path in held_files[1:]] + [_for(outside), _payload("")]
+    for raw in calls:
+        before = _tree(tmp_path)
+        commit = fast.record(raw, str(root), FLAG)[1]
+        if commit is not None:
+            commit()
+        ours = _tree(tmp_path)
+        _put_back(tmp_path, before)
+        done = _launch_record(root, raw)
+        assert (done.returncode, done.stdout, done.stderr) == (0, b"", b""), raw
+        assert _tree(tmp_path) == ours, raw
+    # the control: the calls wrote what they should have, so the trees above were not alike because nothing happened
+    header, full, part = engine.peek_tracker(fast._scope(engine, fast.load(str(root), SID, FLAG)), SID)
+    assert (header, sorted(full), sorted(part)) == (SID, sorted(engine.normalize_path(p) for p in held_files),
+                                                   [engine.normalize_path(part_only)])
 
 
 def test_the_dispatcher_asks_these_answerers_by_the_names_the_registry_gives(tmp_path):
@@ -833,5 +902,7 @@ def test_the_dispatcher_asks_these_answerers_by_the_names_the_registry_gives(tmp
 
     listed = json.loads((SCRIPTS.parent / "config" / "hook-registry.json").read_text(encoding="utf-8"))
     registry = {entry["in_process"]: entry for entry in asked(listed)}
-    for name in ("context-reads-gate", "context-reads-record"):          # compared only, until its tally allows more
-        assert (registry[name]["command"], registry[name]["answers_on"]) == (hi.ANSWERERS[name][0], []), name
+    # A kind of box goes on the list once its tally allows it (core/config/conventions/hook-dispatcher.md): the gate's did on a Windows
+    # desktop on 2026-12-23 (), 6,501 match and no mismatch at version 2. The recorder is still compared everywhere.
+    for name, on in (("context-reads-gate", ["windows"]), ("context-reads-record", [])):
+        assert (registry[name]["command"], registry[name]["answers_on"]) == (hi.ANSWERERS[name][0], on), name

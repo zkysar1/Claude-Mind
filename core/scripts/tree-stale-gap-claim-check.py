@@ -27,7 +27,7 @@ judgment, which is why this is cheap where re-verifying each claim against code
 is not.
 
 ============================================================================
-THE RESOLUTION TRAP — read this before touching resolve_goal_status()
+THE RESOLUTION TRAP — read this before touching build_goal_status_index()
 ============================================================================
 A cited goal-id must be resolved against THREE stores, and a detector that uses
 fewer fails SILENTLY ON ITS ENTIRE TARGET POPULATION — it reports "goal not

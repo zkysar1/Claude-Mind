@@ -776,3 +776,45 @@ def test_the_real_polluter_script_is_a_derived_writer():
     writers = mod.transitive_wm_writers(mod.SCRIPTS_DIR, mod.wm_write_subcommands())
     assert "fresh-eyes-record-tick.sh" in writers, sorted(writers)
     assert "wm-set.sh" in writers, sorted(writers)
+
+
+# --- the text decides which files are parsed ----------------------------------
+# The check was cut off at its lane's time limit because it parsed and walked every test
+# file. It now parses only files whose text can hold a finding. These cases pin that the
+# choice loses no finding, one per route, and that it is really made.
+
+BIND = 'AGENT = "alpha"\n'
+
+
+@pytest.mark.parametrize("source", [
+    BIND + 'cmd = [WM_SET_SH, "slot"]\n',
+    BIND + 'cmd = [WM_APPEND_SH, "slot"]\n',
+    BIND + 'cmd = ["bash", "core/scripts/wm-set.sh"]\n',
+    BIND + 'cmd = ["python3", "core/scripts/wm.py", "set", "slot"]\n',
+    BIND + 'WM = ROOT / "wm.py"\ncmd = [PY, str(WM), "set", "slot"]\n',
+    BIND + 'url = "http://127.0.0.1/v1/wm/set"\n',
+    BIND + 'cmd = ["bash", "core/scripts/wm-" "set.sh"]\n',
+    BIND + "cmd = ['bash', ('core/scripts/wm-'  # split\n    r\"append.sh\")]\n",
+    BIND + 'cmd = ["bash", "core/scripts/wm-\\\nset.sh"]\n',
+    'env = {"MIND_AG" "ENT": "alpha"}\ncmd = ["bash", "wm-set.sh"]\n',
+], ids=["name-set", "name-append", "wrapper", "wm-py", "wm-py-variable", "http",
+        "split-literal", "split-over-lines", "continued-literal", "split-key"])
+def test_a_direct_writer_is_found_whatever_way_it_is_spelled(tmp_path, source):
+    r = _scan(tmp_path, source)
+    assert r.returncode == 1, r.stdout
+    assert "test_probe.py -> ['alpha']" in r.stdout
+
+
+def test_only_a_file_that_can_be_reported_is_parsed(tmp_path, monkeypatch):
+    """Parsing every file is what cost the check its verdict; the count still covers them all."""
+    (tmp_path / "test_plain.py").write_text("def test_x():\n    assert 1\n", encoding="utf-8")
+    (tmp_path / "test_agent_only.py").write_text(BIND, encoding="utf-8")
+    (tmp_path / "test_spawn_only.py").write_text("import subprocess\n", encoding="utf-8")
+    mod = _fast_check()
+    parsed = []
+    real = mod._docstring_nodes
+    monkeypatch.setattr(mod, "_docstring_nodes", lambda tree: parsed.append(1) or real(tree))
+    r = _scan(tmp_path, BIND + 'cmd = ["bash", "wm-set.sh"]\n')
+    assert r.returncode == 1, r.stdout
+    assert "scanned: 4 python file(s)" in r.stdout
+    assert len(parsed) == 1

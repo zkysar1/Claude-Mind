@@ -93,11 +93,6 @@ def _read_tree():
         return yaml.safe_load(f) or {}
 
 
-def _read_tree_config():
-    with open(TREE_CONFIG_PATH, "r", encoding="utf-8") as f:
-        return yaml.safe_load(f) or {}
-
-
 def _append_l1_to_tree_yaml(key, summary):
     """Append the new L1 entry to core/config/tree.yaml l1_domains: list.
 

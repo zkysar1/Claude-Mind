@@ -183,7 +183,7 @@ def _load_manifest_entries():
         if isinstance(tier, str) and tier:
             sync_tiers.add(tier)
         # Precedence: glob first (a glob entry carries no `type`), then dir,
-        # then the file default — mirrors coverage-audit.py entry_type().
+        # then the file default — mirrors session-manifest-coverage-audit.py.
         if entry.get("glob"):
             glob_patterns.append(name)
         elif entry.get("type", "file") == "dir":

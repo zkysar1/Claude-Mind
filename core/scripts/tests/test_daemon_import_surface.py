@@ -58,7 +58,7 @@ SRC = ROOT / "mind_api" / "src"
 PREDICATE = SCRIPTS / "mind-api-code-changed.sh"
 
 # experience.py is in the pathspec but NOT in the daemon's surface:
-# mind_api/src/store_registry.py:327 — "Do NOT `from experience import` —
+# mind_api/src/store_registry.py — "Do NOT `from experience import` —
 # daemon-import-unsafe". It is OVER-INCLUSIVE (forces a restart the daemon does
 # not need). Left in deliberately: removing a pathspec entry moves AWAY from the
 # fail-toward-restart guarantee and deserves its own goal. Allowlisted here so

@@ -168,10 +168,13 @@ def _resolve_self_agent(args) -> str:
 def _read_goal_index() -> dict:
     """goal_id -> goal dict (with _source/_aspiration_id), across both queues.
 
+    One id can name a goal in each queue. The index holds one of the two, with the
+    other beside it as `_twin`; `_meant_by` picks the one a waiting goal means.
+
     FAIL-OPEN per source: a missing source means fewer escalations this run,
     which is recoverable. Aborting the precheck would not be.
     """
-    index = {}
+    held = {"world": {}, "agent": {}}
     for source in ("world", "agent"):
         try:
             out = _rt.aspirations_read(source=source, active=True)
@@ -190,7 +193,7 @@ def _read_goal_index() -> dict:
                 if isinstance(g, dict) and g.get("id"):
                     g["_source"] = source
                     g["_aspiration_id"] = asp.get("id")
-                    index[g["id"]] = g
+                    held[source][g["id"]] = g
 
     # ARCHIVE PASS (, sibling audit of ). The reads above are
     # active=True, so a blocked_by root that COMPLETED inside a since-archived
@@ -200,7 +203,7 @@ def _read_goal_index() -> dict:
     # the blocked_by-edge instance of the same class. Same family as guard-1715:
     # the all-clear was bounded by the population this index declared.
     #
-    # LIVE WINS on collision (`not in index`): an id in both stores means the live
+    # LIVE WINS on collision (`not in held[source]`): an id in both stores means the live
     # record is current (re-opened goal, or a mid-archive race) and the archive
     # copy is a stale snapshot that must never shadow it. Do NOT simplify this to
     # an unconditional assignment.
@@ -229,12 +232,27 @@ def _read_goal_index() -> dict:
         asps = (data.get("aspirations") if isinstance(data, dict) else data) or []
         for asp in asps:
             for g in asp.get("goals", []) or []:
-                if isinstance(g, dict) and g.get("id") and g["id"] not in index:
+                if isinstance(g, dict) and g.get("id") and g["id"] not in held[source]:
                     g["_source"] = source
                     g["_aspiration_id"] = asp.get("id")
                     g["_archived"] = True
-                    index[g["id"]] = g
+                    held[source][g["id"]] = g
+
+    # One goal per id: a live one before an archived one, and of two live ones the agent's.
+    index = {**held["agent"], **held["world"],
+             **{gid: g for gid, g in held["agent"].items() if not g.get("_archived")}}
+    for gid, g in index.items():
+        g["_twin"] = held["world" if g["_source"] == "agent" else "agent"].get(gid)
     return index
+
+
+def _meant_by(source, gid, index):
+    """The goal that a goal of the queue `source` means by `gid`: its own queue's, and
+    the other queue's only when its own has none (aspirations.md, Cross-Aspiration
+    Dependency Enforcement)."""
+    goal = index.get(gid)
+    twin = goal.get("_twin") if goal else None
+    return twin if twin and twin["_source"] == source else goal
 
 
 UNMEASURED_KEY = "_unmeasured_reason"
@@ -501,13 +519,14 @@ def _root_of(goal, index):
     bb = goal.get("blocked_by") or []
     if isinstance(bb, str):
         bb = [bb]
+    own = goal.get("_source")
     for rid in bb:
-        root = index.get(rid)
+        root = _meant_by(own, rid, index)
         if root is None:
             return rid, None  # cross-queue / unknown — still the named root
         if root.get("status") not in ("completed", "skipped", "expired"):
             return rid, root
-    return (bb[0] if bb else None), (index.get(bb[0]) if bb else None)
+    return (bb[0] if bb else None), (_meant_by(own, bb[0], index) if bb else None)
 
 
 # ---------------------------------------------------------------------------
@@ -550,7 +569,7 @@ def _stale_dependency(goal, index):
         return None  # no edges — not this class (prose-only lives in the census)
     resolved = []
     for rid, origin in edges:
-        root = index.get(rid)
+        root = _meant_by(goal.get("_source"), rid, index)
         if root is None:
             return None  # unresolvable != terminal
         st = root.get("status")
@@ -983,7 +1002,7 @@ def run(args) -> dict:
 
     for entry in dep_entries:
         gid = entry.get("goal_id")
-        goal = index.get(gid)
+        goal = _meant_by(entry.get("source"), gid, index)
         if goal is None:
             continue
         # STALE-DEPENDENCY PASS () — deliberately BEFORE the age

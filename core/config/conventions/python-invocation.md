@@ -55,7 +55,7 @@ timeout.
 
 ## Why Failures Can Happen (Residual Failure Mode)
 
-Historical root cause (fixed 2026-04-19 in `bash-agent-inject.py:55-62`):
+Historical root cause (fixed 2026-04-19 in `bash-agent-inject.py`):
 the hook computed the shim path via `pathlib.Path.as_posix()`, which on
 Windows produces `C:/<repo-root>/.../.python-shim`. That form is preserved
 intact as a single PATH entry (bash does NOT split at the `C:` colon —
@@ -80,7 +80,7 @@ Two residual failure modes:
    a form that the harness classifies as background execution. Symptom: the
    Bash call appears to complete but produces an empty stdout file, forcing
    a retry. Not reproducible on demand, but observed under Git Bash / MSYS2.
-   The hook is innocent (`bash-agent-inject.py:83-86` does a faithful
+   The hook is innocent (`bash-agent-inject.py` does a faithful
    passthrough of `run_in_background`; it never injects the flag). Rule #5
    below avoids the pattern entirely from LLM-issued Bash calls. Heredocs
    inside `.sh` wrapper scripts remain safe — the harness sees a single-line
@@ -171,9 +171,16 @@ $PYLAUNCH "$CORE_ROOT/scripts/my-new-script.py" "$@"
   (`test_msys_no_pathconv_inherited.py`); `quiesce-ripeness-check.sh` exited 2
   on every such run until 47b11b8a30.
 
-`core/scripts/tests/test_no_bare_py3_in_scripts.py` enforces this rule: a new
-`py -3` in command position in `core/scripts/*.sh` fails the suite unless the
-test's `ALLOWED` table names the file with a reason.
+**A Python script that starts another one uses `sys.executable`**, never `py` or
+`python3` by name: `subprocess.run([sys.executable, str(script), ...])`. `py` is
+missing on most Linux boxes, and `python3` is the Store stub on Windows. A child
+that isn't found raises `FileNotFoundError`, and where the caller catches that,
+the work is lost behind one warning.
+
+`core/scripts/tests/test_no_bare_py3_in_scripts.py` enforces both rules: a new
+`py -3` in command position in `core/scripts/*.sh`, or a new list that starts a
+Python child by name in `core/` or `mind_api/src/`, fails the suite unless the
+test's `ALLOWED` or `PY_ALLOWED` table names the file with a reason.
 
 ### 4. NEVER — raw `python3 -c "..."` from a Bash tool call
 

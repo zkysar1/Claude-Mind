@@ -211,6 +211,21 @@ def test_worker_claimable_never_exceeds_executable(world):
         + data["shared_pool"]["executable"]
 
 
+def test_shared_pool_worker_claimable_counts_each_goal_once(world):
+    """A shared goal is offered to the whole roster, so every agent's own count
+    includes it, but the shared pool's count is a count of GOALS: one goal any
+    agent can claim counts once, never once per agent (2 goals x 3 agents read 6)."""
+    _write_queue(_world_queue(world), [{
+        "id": "asp-1", "status": "active",
+        "goals": [_goal("g-s1"), _goal("g-s2")]}])
+    data = fcs.collect(["alpha", "bravo", "charlie"])
+    for a in ("alpha", "bravo", "charlie"):
+        assert _wc(data, a) == 2
+    assert data["shared_pool"]["total"] == 2
+    assert data["shared_pool"]["worker_claimable"] == 2
+    assert data["shared_pool"]["worker_claimable"] <= data["shared_pool"]["executable"]
+
+
 # --------------------------------------------------------------------------
 # Release windows are RUN-TIME state, not stored fields (design constraint):
 # the count must say so rather than silently pretend they do not exist.

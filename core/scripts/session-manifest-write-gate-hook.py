@@ -25,7 +25,7 @@ bottom swallows every other uncaught exception. A broken hook never
 accidentally emits a partial deny — empty stdout + exit 0 means "approve, no
 mutation" per Claude Code's contract.
 
-Pattern source: core/scripts/path-resolution-hook.py:113-148 (extract_file_path,
+Pattern source: core/scripts/path-resolution-hook.py (extract_file_path,
 main flow, approve/deny helpers, catch-all fail-open).
 """
 

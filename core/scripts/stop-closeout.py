@@ -1300,8 +1300,11 @@ def lane_worktrees(repo, cfg, dry, budget, log, remover=None, now=None, scan_s=2
             out["empty_dirs"] += 1
             continue
         try:                                # rmdir only: it removes a link, never its target
-            for sub, _, _ in os.walk(d, topdown=False):
-                os.rmdir(sub)
+            if d.is_symlink():              # os.walk would start inside the target and empty it
+                os.unlink(d)
+            else:
+                for sub, _, _ in os.walk(d, topdown=False):
+                    os.rmdir(sub)
             out["empty_dirs"] += 1
         except OSError:
             out["left"] += 1
@@ -2009,10 +2012,12 @@ def session_agent_of(repo, sid, fallback):
     return bound_agent_of(repo, sid) or os.environ.get("MIND_AGENT") or fallback
 
 
-# The stop's own code and the scripts its delete lanes run, as paths in the checkout it tidies.
+# The stop's own code and the scripts its delete lanes run, as paths in the checkout it tidies,
+# with the helpers those lanes load to decide or do a delete: housekeeping-tick.py's receipt
+# predicate (temp_decisions.py) and the two files worktree-teardown.sh sources.
 OWN_CODE = tuple("core/scripts/" + n for n in (
     "stop-closeout.py", "stop-closeout.sh", "repo-hygiene-sweep.py", "worktree-teardown.sh",
-    "housekeeping-tick.py"))
+    "housekeeping-tick.py", "temp_decisions.py", "_paths.sh", "_runtime.sh"))
 
 
 def own_code_unsettled(repo):

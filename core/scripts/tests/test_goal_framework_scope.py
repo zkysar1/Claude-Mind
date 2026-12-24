@@ -130,6 +130,33 @@ def test_not_a_repo_exits_2(tmp_path, capsys):
     assert "not a git work tree" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("git_here", [True, False])
+def test_without_a_checkout_the_goal_scope_is_what_it_wrote(tmp_path, monkeypatch, capsys, git_here):
+    """An installed copy: no .git, and (second case) no git program either."""
+    if not git_here:
+        monkeypatch.setenv("PATH", str(tmp_path / "nothing"))
+    home, now = tmp_path / "home", time.time()
+    for rel, age in {"core/scripts/old.py": 900, "core/scripts/new.py": 5, ".claude/rules/r.md": 5,
+                     "core/scripts/__pycache__/new.pyc": 5, ".claude/logs/x.log": 5,
+                     "knowledge/note.md": 5}.items():
+        p = home / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("x\n")
+        os.utime(p, (now - age, now - age))
+    since = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now - 60))
+    assert M.main([GID, "--repo", str(home), "--started-at", since]) == 0
+    assert capsys.readouterr().out.splitlines() == [".claude/rules/r.md", "core/scripts/new.py"]
+    later = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now + 60))
+    assert M.main([GID, "--repo", str(home), "--started-at", later]) == 0
+    assert capsys.readouterr().out == ""
+    # nothing to compare with, or no framework here: refused, never an empty scope
+    assert M.main([GID, "--repo", str(home)]) == 2
+    assert M.main([GID, "--repo", str(tmp_path), "--started-at", since]) == 2
+    # a checkout that git cannot read is a fault, not an installed copy
+    (home / ".git").write_text("gitdir: /nonexistent\n")
+    assert M.main([GID, "--repo", str(home), "--started-at", since]) == 2
+
+
 def test_bad_started_at_exits_2(repo, capsys):
     _commit(repo, "base", {"core/scripts/a.py": "0\n"})
     (repo / "core/scripts/a.py").write_text("e\n")

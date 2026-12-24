@@ -105,6 +105,18 @@ every box, which is a fleet change, not self-serve.
 * It takes NO tree lock and needs NO quiet window: it is minutes, not hours, so
   the tree-moved class the full suite fights does not apply. Do not add a lock.
 
+── DELETED FILES: A REFERRER CHECK, NOT A TEST (g-306-847) ────────────────────
+A deleted source has no content to test, so "no test references it" could never
+be cleared by writing one (a drain read PASS_WITH_GAPS over a removed script that
+nothing named, 2026-12-22). What its removal can break is a file that still names
+it, so each deletion is checked for referrers across the code tree instead: its
+repo path, its file name (unless another file still carries that name) and, for a
+module, its import and load forms. The tests that name it are still selected and
+run. A deletion that no file names counts as verified; one that a file names is a
+gap that lists file:line. A change made only of deletions that no file names is a
+PASS with no test run. Telling a deletion from a path that never existed needs
+the git history, so a tree with no .git (the drain's snapshot) proves none here.
+
 Exit: 0 PASS | 1 FAIL | 2 INCONCLUSIVE | 3 setup error
 """
 
@@ -246,6 +258,19 @@ def _by_name_re(changed: str) -> "re.Pattern[str]":
     return re.compile(pattern)
 
 
+def _import_re(changed: str) -> "re.Pattern[str]":
+    """Rule (b), an import statement. The module may end a dotted package path
+    ("from pkg.sub.name import x", "import pkg.sub.name") or be one of the names a
+    package import lists ("from pkg.sub import a, name"). Matching only the bare
+    "import name" left out every test that reaches a package module those ways: 8
+    test files for one such module (g-378-18813)."""
+    mod_re = re.escape(Path(changed).stem.replace("-", "_"))
+    return re.compile(
+        rf"^\s*(?:from|import)\s+(?:[\w.]*\.)?{mod_re}\b"
+        rf"|^\s*from\s+[\w.]+\s+import\s*(?:\([^)]*?|[^\n]*?)\b{mod_re}\b",
+        re.M)
+
+
 def select(changed_files: list[str], idx: dict[Path, str]) -> tuple[dict[str, set[Path]], list[str]]:
     """Map each changed file to the test files that reference it.
 
@@ -256,16 +281,7 @@ def select(changed_files: list[str], idx: dict[Path, str]) -> tuple[dict[str, se
     unmapped: list[str] = []
     for changed in changed_files:
         names, alt = _variants(changed)
-        # Rule (b), an import statement. The module may end a dotted package path
-        # ("from pkg.sub.name import x", "import pkg.sub.name") or be one of the
-        # names a package import lists ("from pkg.sub import a, name"). Matching
-        # only the bare "import name" left out every test that reaches a package
-        # module those ways: 8 test files for one such module ().
-        mod_re = re.escape(alt)
-        import_re = re.compile(
-            rf"^\s*(?:from|import)\s+(?:[\w.]*\.)?{mod_re}\b"
-            rf"|^\s*from\s+[\w.]+\s+import\s*(?:\([^)]*?|[^\n]*?)\b{mod_re}\b",
-            re.M)
+        import_re = _import_re(changed)
         by_name_re = _by_name_re(changed)
         hits: set[Path] = set()
         for t, txt in idx.items():
@@ -283,6 +299,85 @@ def select(changed_files: list[str], idx: dict[Path, str]) -> tuple[dict[str, se
     return per_file, unmapped
 
 
+# The code a drain verifies (worker_ref_drain.CODE_PATHS, pinned by a test): a
+# journal or an agent note that records history is not a referrer.
+REFERRER_ROOTS = ("core", ".claude", "mind_api", "CLAUDE.md", "conftest.py", "pytest.ini")
+
+
+def _tree_files(root: Path) -> list[Path]:
+    """Every file the referrer check reads. In a checkout: git's list, tracked and
+    untracked but not ignored (so a log or a cache is not read). In a tree with no
+    .git (the drain's snapshot, tracked files only): a walk."""
+    if (root / ".git").exists():
+        out = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--",
+                              *REFERRER_ROOTS], cwd=root, capture_output=True)
+        if out.returncode == 0:
+            return [root / p.decode("utf-8", "replace") for p in out.stdout.split(b"\0") if p]
+    files: list[Path] = []
+    for name in REFERRER_ROOTS:
+        top = root / name
+        if top.is_file():
+            files.append(top)
+        for d, dirs, names in os.walk(top):
+            dirs[:] = [x for x in dirs if x != "__pycache__"]
+            files += [Path(d) / n for n in names]
+    return files
+
+
+def _referrer_patterns(path: str, names_left: set[str]) -> list["re.Pattern[str]"]:
+    """How a file would name the deleted `path`: its repo path; its file name,
+    unless a remaining file carries it (a moved file is named by its new home);
+    and for a module its import and load forms, rules (b) and (d). A git hook has
+    no suffix and a common word for a name, so only its path counts."""
+    p = Path(path)
+    patterns = [re.compile(re.escape(path))]
+    if p.suffix and p.name not in names_left:
+        patterns.append(re.compile(rf"(?<![\w-]){re.escape(p.name)}(?!\w)"))
+        if p.suffix == ".py":
+            patterns += [_import_re(path), _by_name_re(path)]
+    if p.suffix == ".py":
+        # The full dotted module path, as `python -m` and a patch target string spell it.
+        patterns.append(re.compile(rf"(?<![\w.]){re.escape('.'.join(p.with_suffix('').parts))}(?!\w)"))
+    return patterns
+
+
+def find_referrers(root: Path, deleted: list[str]) -> tuple[dict[str, list[str]], int]:
+    """Map each deleted source to the `file:line` places that still name it ->
+    (referrers, files read). A deleted file has no content to test; a file that
+    still names it is what its removal can break (g-306-847). Zero files read
+    means nothing was looked at, never that nothing names it (guard-5126)."""
+    gone = set(deleted)
+    kept = [(f, f.relative_to(root).as_posix()) for f in _tree_files(root) if f.is_file()]
+    kept = [(f, rel) for f, rel in kept if rel not in gone]
+    names_left = {f.name for f, _ in kept}
+    wanted = [(d, Path(d).stem, _referrer_patterns(d, names_left)) for d in deleted]
+    hits: dict[str, list[str]] = {}
+    scanned = 0
+    for f, rel in kept:
+        try:
+            data = f.read_bytes()
+        except OSError:
+            continue
+        if b"\0" in data[:8192]:
+            continue
+        text = data.decode("utf-8", "replace")
+        scanned += 1
+        for d, stem, patterns in wanted:
+            # Every form holds the stem, or its underscore spelling: skip the rest cheaply.
+            if stem not in text and stem.replace("-", "_") not in text:
+                continue
+            m = next(filter(None, (rx.search(text) for rx in patterns)), None)
+            if m:
+                hits.setdefault(d, []).append(f"{rel}:{text.count(chr(10), 0, m.end()) + 1}")
+    return {d: sorted(at) for d, at in sorted(hits.items())}, scanned
+
+
+def referrer_text(referrers: dict[str, list[str]], cap: int = 6) -> str:
+    return "; ".join(
+        f"{d} is still named by {', '.join(at[:cap])}" + (f" (+{len(at) - cap} more)" if len(at) > cap else "")
+        for d, at in referrers.items())
+
+
 def _git(args: list[str]) -> str:
     out = subprocess.run(["git", *args], cwd=PROJECT_ROOT,
                          capture_output=True, text=True)
@@ -290,12 +385,15 @@ def _git(args: list[str]) -> str:
 
 
 def discover_changed(since: str | None) -> list[str]:
-    """Changed source files: `--since <ref>` diff, else the uncommitted working set."""
+    """Changed source files: `--since <ref>` diff, else the uncommitted working set.
+
+    --no-renames lists a rename's OLD path too: that path is a deletion, and files
+    can still name it (g-306-847)."""
     if since:
-        raw = _git(["diff", "--name-only", f"{since}...HEAD"])
+        raw = _git(["diff", "--name-only", "--no-renames", f"{since}...HEAD"])
         files = [f.strip() for f in raw.splitlines() if f.strip()]
     else:
-        raw = _git(["status", "--porcelain"])
+        raw = _git(["status", "--porcelain", "--no-renames"])
         files = []
         for line in raw.splitlines():
             if len(line) > 3:
@@ -305,6 +403,13 @@ def discover_changed(since: str | None) -> list[str]:
                     path = path.split(" -> ", 1)[1]
                 files.append(path.strip().strip('"'))
     return [f for f in files if _is_source(f)]
+
+
+def _is_deleted(path: str) -> bool:
+    """Gone from the tree and once in its history. A path git never had (a typo, a
+    file never committed) is not a deletion and stays a file no test references."""
+    return (not (PROJECT_ROOT / path).exists() and (PROJECT_ROOT / ".git").exists()
+            and bool(_git(["log", "-1", "--format=%H", "--", path]).strip()))
 
 
 def _log_dir(agent: str) -> Path:
@@ -434,6 +539,15 @@ def main() -> int:
     if scanner_root_hit:
         selected |= scanners
 
+    # A deleted source is checked for referrers, not tested (). The tests
+    # that name it were selected above and still run.
+    deleted = [c for c in changed if _is_deleted(c)]
+    referrers, scanned = find_referrers(PROJECT_ROOT, deleted) if deleted else ({}, 0)
+    if scanned:
+        unmapped = [u for u in unmapped if u not in deleted]
+    else:
+        unmapped += [d for d in deleted if d not in unmapped]
+
     result = {
         "verdict": None,
         "changed_files": changed,
@@ -441,6 +555,9 @@ def main() -> int:
         "dropped_inputs": dropped,
         "dropped_count": len(dropped),
         "unmapped_files": unmapped,
+        "deleted_files": deleted,
+        "deleted_referrers": referrers,
+        "referrer_scan_files": scanned,
         "selected_count": len(selected),
         "corpus_count": len(idx),          # population control beside every count
         "selected_share_pct": round(100.0 * len(selected) / len(idx), 2) if idx else 0.0,
@@ -480,6 +597,18 @@ def main() -> int:
         _emit(result, args.json)
         return 2
     if not selected:
+        if deleted == changed and scanned:
+            # Only deletions: the referrer check is their check, so no test is owed.
+            if referrers:
+                result["verdict"] = "INCONCLUSIVE"
+                result["reason"] = f"every changed file is deleted, and {referrer_text(referrers)}"
+                _emit(result, args.json)
+                return 2
+            result["verdict"] = "PASS"
+            result["reason"] = ("every changed file is deleted and no remaining file names it (referrer "
+                                f"check over {scanned} files): there is nothing to test")
+            _emit(result, args.json)
+            return 0
         result["verdict"] = "INCONCLUSIVE"
         result["reason"] = ("selection is EMPTY: no test in the corpus references any "
                             f"changed file ({', '.join(changed)}). This is a COVERAGE "
@@ -536,12 +665,16 @@ def main() -> int:
         # and `unmapped` still qualifies it; zero-test files are EXECUTED, not
         # just named ( outcome 2) — see the delegation below.
         zero = result["zero_test_files"]
+        gaps = []
+        if referrers:
+            gaps.append(f"deleted files are still named: {referrer_text(referrers)}")
         if unmapped:
-            gaps = [f"these changed files are referenced by NO test: "
-                    f"{', '.join(unmapped)}"]
+            gaps.append(f"these changed files are referenced by NO test: "
+                        f"{', '.join(unmapped)}")
+        if gaps:
             result["verdict"] = "PASS_WITH_GAPS"
             result["reason"] = ("selected tests passed, but " + "; and ".join(gaps)
-                                + ". They were not verified by this run.")
+                                + (". They were not verified by this run." if unmapped else "."))
             _emit(result, args.json, tail)
             return 2      # a gap is not a pass — INCONCLUSIVE for the gate's purposes
         if not zero:
@@ -782,6 +915,11 @@ def _emit(result: dict, as_json: bool, tail: str = "", verdict_printed: bool = F
               f"{', '.join(result['dropped_inputs'])}")
     if result["unmapped_files"]:
         print(f"  UNMAPPED (no test references these): {', '.join(result['unmapped_files'])}")
+    if result.get("deleted_files"):
+        named = result["deleted_referrers"]
+        print(f"  DELETED, checked for referrers instead of tested ({result['referrer_scan_files']} files read): "
+              f"{', '.join(result['deleted_files'])} -- "
+              + (referrer_text(named) if named else "no remaining file names them"))
     if result.get("skipped_module_files"):
         print(f"  SKIPPED AT MODULE LEVEL (importorskip, dep absent on this box — "
               f"the PASS is qualified over these): "

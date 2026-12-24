@@ -1,5 +1,27 @@
 [
   {
+    "version": "2.12.145",
+    "previous_version": "2.12.144",
+    "date": "2026-12-24",
+    "breaking": false,
+    "cross_world": false,
+    "summary": "Release v2.12.144 plus one repair of two files. When nothing else on its subject is open, a home's standing subject goal comes back early, at most four times an hour. One such return could pay for a second round when the first was worked without a claim, because the close of an unclaimed round writes nothing. One return now pays for one round, whether or not its close lands. A standing goal that is itself held is not called back and spends no return. v2.12.144 was tagged and not published, so an update from v2.12.143 brings all of v2.12.144 too; its entry says what that is. Tests of this repair: 37 in its own file, 0 red. 276 related test files: 10,039 tests, 56 red in 13 files, the same 56 as on the unchanged v2.12.144 when an agent and its data folders are missing; with them set up all 56 pass, and the one other red there is red on v2.12.144 too, because it needs a running service. The full run was not repeated. It stood on v2.12.144: CONTROL 4/4 seeded probes red in each of 10 legs, 69,658 tests, 240 red in 59 files, no open product fault.",
+    "upgrade_recipe": null,
+    "rollback_recipe": null,
+    "min_source": null
+  },
+  {
+    "version": "2.12.144",
+    "previous_version": "2.12.143",
+    "date": "2026-12-24",
+    "breaking": false,
+    "cross_world": false,
+    "summary": "What was learned from homes in use since v2.12.143. A home's standing subject goal is told apart from the daily goal and comes back when nothing else on its subject is open. A run that ends gives back the goals it had claimed. The update command goes forward, back, and on after a cut-off. The character loop records the act the body really did and names what ends a wait. A damaged goal store gets its goals back. Commands no longer do the real thing on --help or a mistyped --dry-run. The daemon's accept and shutdown waits have a limit, and a copied or renamed folder uses its own store service. 756 framework files in 572 commits. Deployment-shaped run CONTROL 4/4 seeded probes red in each of 10 legs, 69,658 tests, 240 red in 59 files, 854 skipped; none is red for the first time in a test that v2.12.143 also has when each is run alone, and no open product fault. The same 59 files in a developer's checkout: 758 tests, 16 red, all 16 red at v2.12.143 too. Store tests: 4,672 tests, 0 red. Four test files were not run, because they need files of one particular installation. Cut at the tested commit; what landed on main after it rides the next release.",
+    "upgrade_recipe": null,
+    "rollback_recipe": null,
+    "min_source": null
+  },
+  {
     "version": "2.12.143",
     "previous_version": "2.12.142",
     "date": "2026-12-23",

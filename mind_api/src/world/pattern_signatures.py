@@ -1,4 +1,4 @@
-"""GET /v1/pattern-signatures/read — parity with `pattern-signatures.py read`.
+"""GET /v1/pattern-signatures/read — replaces the old `pattern-signatures.py read`.
 
 Query params (mutually exclusive — exactly one):
     all=1
@@ -8,8 +8,9 @@ Query params (mutually exclusive — exactly one):
     count=1
     category=<cat>[&status=<status>]
 
-Equivalence target: stdout of `python3 core/scripts/pattern-signatures.py read --<flag>`.
-`category` has no CLI twin: it is daemon-only from day 1.
+Written to match the stdout of the old `pattern-signatures.py read --<flag>`, which
+is gone: this endpoint is the only reader now.
+`category` never had a CLI form.
 
 category=<cat> returns every signature whose top-level `category` or
 `conditions.category` equals <cat> (a record may carry it in either place;

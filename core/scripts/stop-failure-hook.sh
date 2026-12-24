@@ -52,7 +52,7 @@ fi
 # class of bug. If HOOK_AGENT stays empty, the `if [ -n "$HOOK_AGENT" ]`
 # guard below skips the crash-marker write entirely — a missed breadcrumb
 # is better than a false breadcrumb. Paired with the same removal in
-# stop-hook.sh:35.
+# stop-hook.sh.
 
 # --- Write crash marker ---
 # The StopFailure payload carries error.error_type (rate_limit | overloaded |
@@ -128,7 +128,7 @@ fi
 
 # --- Housekeeping ---
 # Cleanup stale bindings — but never delete bindings for running agents.
-# Mirrors stop-hook.sh:73-81 identity-pin pattern (rb-673,  audit,  fix).
+# Mirrors stop-hook.sh identity-pin pattern (rb-673,  audit,  fix).
 # Prior implementation `find -delete` had no running-session-id filter and could
 # unbind a still-alive runner whose binding file mtime was >24h old.
 for _AF in "$PROJECT_ROOT"/.active-agent-*; do

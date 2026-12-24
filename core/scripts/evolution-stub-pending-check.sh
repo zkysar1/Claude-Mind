@@ -77,7 +77,7 @@ export EVO_STUB_THRESHOLD_MINUTES="$THRESHOLD_MINUTES"
 # line 47 and never reach here. (fresh-eyes-code, )
 
 # NOTE: stderr is deliberately NOT swallowed (no `2>/dev/null`). The sibling
-# producer experience-staleness-check.sh:63 omits it too, and guard-424's class
+# producer experience-staleness-check.sh omits it too, and guard-424's class
 # ("gate/precheck scripts must fail loud with stderr, not silently") applies:
 # a gate built to catch SILENT non-execution must not itself be able to silently
 # non-execute. `|| exit 0` keeps it fail-OPEN (never blocks the loop) while a

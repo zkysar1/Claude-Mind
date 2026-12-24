@@ -21,6 +21,27 @@ PROJECT_ROOT="$(cd "$_RUNTIME_SELF/../.." && pwd)"
 CORE_ROOT="$PROJECT_ROOT/core"
 
 # --- Parse subcommand + args ------------------------------------------------
+source "$CORE_ROOT/scripts/_argv_strict.sh"
+
+# ONE literal, shared by the help text and the refusal message — never two
+# copies (see argv_strict_refuse_unknown's header in _argv_strict.sh).
+_ACCEPTED_FLAGS="export: --output <path>; import: --input <path> | --dry-run; both: -h | --help"
+
+_help() {
+    argv_strict_help "$(basename "$0")" "export --output <path> | import --input <path> [--dry-run]" \
+        "$_ACCEPTED_FLAGS" \
+"  import MUTATES: without --dry-run it merges the bundle into the live strategy
+  files. --dry-run lists what it would merge."
+}
+_refuse() {
+    case "$1" in
+        -*) argv_strict_refuse_unknown "$(basename "$0")" "$1" "$_ACCEPTED_FLAGS";;
+        *)  argv_strict_refuse_extra_positional "$(basename "$0")" "$1" 0 "$_ACCEPTED_FLAGS";;
+    esac
+}
+# A flag whose value is missing would eat the next flag (`--input --dry-run`).
+_value() { argv_strict_refuse_flaglike_value "$(basename "$0")" "$1" "$2" "$_ACCEPTED_FLAGS"; }
+
 CMD="${1-}"
 if [ -z "$CMD" ]; then
     echo "Usage: meta-transfer.sh {export|import} [options]" >&2
@@ -36,20 +57,23 @@ case "$CMD" in
     export)
         while [[ $# -gt 0 ]]; do
             case "$1" in
-                --output) OUTPUT="${2-}"; shift $(( $# >= 2 ? 2 : 1 ));;
-                *) shift;;
+                --output) _value "$1" "${2-}"; OUTPUT="${2-}"; shift $(( $# >= 2 ? 2 : 1 ));;
+                -h|--help) _help;;
+                *) _refuse "$1";;
             esac
         done
         ;;
     import)
         while [[ $# -gt 0 ]]; do
             case "$1" in
-                --input)   INPUT="${2-}"; shift $(( $# >= 2 ? 2 : 1 ));;
+                --input)   _value "$1" "${2-}"; INPUT="${2-}"; shift $(( $# >= 2 ? 2 : 1 ));;
                 --dry-run) DRY_RUN=1; shift;;
-                *) shift;;
+                -h|--help) _help;;
+                *) _refuse "$1";;
             esac
         done
         ;;
+    -h|--help) _help;;
     *)
         echo "Unknown subcommand: $CMD" >&2
         echo "Usage: meta-transfer.sh {export|import} [options]" >&2

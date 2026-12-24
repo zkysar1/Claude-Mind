@@ -4,9 +4,9 @@ Emits a WARN when a goal's participants include 'user' but user_leg_scope
 is absent. Warn-not-block: legacy goals keep moving; the field is
 backfillable via `aspirations-update-goal.sh <id> user_leg_scope <scope>`.
 
-Single source of truth for the check — used by cmd_add_goal (single-goal
-add), cmd_add (aspiration with embedded goals), and cmd_update_goal
-(when participants is updated).
+Single source of truth for the check — used by the daemon's add_goal
+(single goal), add (aspiration with embedded goals) and update_goal (when
+participants is updated), and by aspirations.py cmd_update_goal.
 
 Public API:
     evaluate(*, goal_id, participants, user_leg_scope,

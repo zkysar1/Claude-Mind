@@ -26,7 +26,7 @@ Lineage: extracted from verify-pseudocode-scripts.py:_resolve_bash (g-115-900);
 audit matrix agents/zeta/reports/g-115-863-bash-subprocess-audit.md; root cause
 g-115-789; rb-577 (two-layer defense); guard-580 (resolve to Git Bash, not WSL);
 guard-581 (.as_posix() script paths). Upstream half of the fix is the
-MIND_SHELL auto-detect in core/scripts/_paths.sh:133-150 — this is the
+MIND_SHELL auto-detect in core/scripts/_paths.sh — this is the
 downstream half for Python-native subprocess callsites that bypass _paths.sh.
 """
 from __future__ import annotations

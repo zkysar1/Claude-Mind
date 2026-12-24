@@ -69,8 +69,9 @@ handler refuses two entries with one opener, and a second run inside one ten-min
 bucket is the same pass. A missing ledger is never created. Nothing is recorded on exit
 2 or 3, or for a --no-publish preview. Why: the rationale file, "Why --record".
 
-EXIT CODES. 0 REUSED or COMPUTED (and, with --record, everything recorded). 1 `status`:
-no valid snapshot. 2 a control failed or an input could not be read -- nothing was
+EXIT CODES. 0 REUSED or COMPUTED (and, with --record, everything recorded), or HELD: in a
+Mind with a body `ensure` reads and writes nothing (HELD_WITH_A_BODY). 1 `status`: no
+valid snapshot. 2 a control failed or an input could not be read -- nothing was
 published; run the phase bodies in the skill by hand and say so in the ledger row. 3
 setup (world directory missing). 4 `--record` only: the report stands, but the ledger
 entry or the slot write named on stderr did not land; do that one by hand.
@@ -98,6 +99,7 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
 import _paths  # noqa: E402
+import body_manners  # noqa: E402  (body_present: is this a Mind with a body)
 
 SCHEMA = 1
 SNAPSHOT_RELPATH = ("readings", "strategic-scan-world-snapshot.json")
@@ -113,6 +115,11 @@ MEANING_KEYS = ("knowledge_staleness_days", "subtree_staleness_days", "concentra
 DEFAULTS = {"hours_cadence": 4.0, "knowledge_staleness_days": 30.0, "concentration_threshold": 0.70}
 STRUCTURAL_TRIGGERS = frozenset({"decompose", "merge", "distill", "re-parent", "reparent",
                                  "backfill", "node_split", "node_fold"})
+# `ensure`'s whole answer in a Mind with a body. Why: the rationale file, "A Mind with a body".
+HELD_WITH_A_BODY = (
+    "strategic-scan-world: HELD in a Mind with a body. S2a, S2b, S3 (its axes and S3c), S4a and S4b measure a world "
+    "that several agents share, and this one is a single Mind's own: they are done for this pass, with no signal. "
+    "LEDGER OWNER: no -- there is no ledger here. S1, S3b, S4.5, S4.6 and S5 stay yours.")
 NODE_HEAD_BYTES = 20000
 SIGNAL_NODE_CAP = 5
 
@@ -968,6 +975,9 @@ def main(argv: Optional[list] = None, deps: Optional[Deps] = None) -> int:
     s = sub.add_parser("status", help="state of the shared snapshot (exit 0 only when VALID)")
     s.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
+    if args.cmd == "ensure" and body_manners.body_present():
+        print(HELD_WITH_A_BODY)
+        return 0
     if deps is None:
         if not _paths.WORLD_DIR or not Path(_paths.WORLD_DIR).is_dir():
             _warn("world directory not resolvable -- cannot read or publish a snapshot")

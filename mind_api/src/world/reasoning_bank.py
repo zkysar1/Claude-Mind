@@ -1,7 +1,6 @@
 """GET /v1/rb/read and GET /v1/guard/read.
 
-Pre-migration parity with `reasoning-bank.py rb read` and
-`reasoning-bank.py guard read`.
+Replaces the old `reasoning-bank.py rb read` and `reasoning-bank.py guard read`.
 
 RB query params (mutually exclusive — exactly one):
     active=1
@@ -20,7 +19,8 @@ Guard query params:
     summary=1
     count=1
 
-Equivalence target: stdout of the corresponding CLI invocation.
+Written to match the stdout of those commands, which are gone: these endpoints
+are the only readers now.
 """
 from __future__ import annotations
 

@@ -2,15 +2,21 @@
 
 Pins the counting rule (goal stamp AND time bound), the window_full flag, the
 read-failure exit, and that iteration-close.sh derives --artifacts-count only
-when the caller passed none and only from a count above zero.
+when the caller passed none, only from a count above zero, and only from an
+anchor that names the goal being closed.
 """
 
 import importlib.util
 import json
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(SCRIPTS))
+from _runtime_bash import bash_cmd  # noqa: E402
+
 _spec = importlib.util.spec_from_file_location(
     "iteration_artifacts_count", SCRIPTS / "iteration-artifacts-count.py")
 iac = importlib.util.module_from_spec(_spec)
@@ -86,3 +92,40 @@ def test_iteration_close_derives_only_when_absent_and_positive():
     assert "|| true" in block
     # the derive runs before the audit args are assembled
     assert text.index(block) < text.index("local audit_args=(")
+
+
+def _derive(tmp_path, checkpoint):
+    """Run iteration-close.sh's two derive blocks, with stub counters that always answer 1."""
+    text = (SCRIPTS / "iteration-close.sh").read_text(encoding="utf-8")
+    start = text.index('    if [[ -z "$FINDINGS_COUNT" ]] && [[ -f')
+    block = text[start:text.index("    local audit_args=(", start)]
+    helper = re.search(r"^_own_goal_anchor\(\) \{.*?^\}\n", text, re.S | re.M)
+    session, stubs = tmp_path / "agent" / "session", tmp_path / "stubs"
+    session.mkdir(parents=True)
+    stubs.mkdir()
+    (session / "iteration-checkpoint.json").write_text(json.dumps(checkpoint), encoding="utf-8")
+    (stubs / "iteration-artifacts-count.py").write_text("print('{\"count\": 1}')\n", encoding="utf-8")
+    (stubs / "execution-diary.py").write_text(
+        "print('[{\"entry_type\": \"finding\"}]')\n", encoding="utf-8")
+    runner = tmp_path / "run.sh"
+    runner.write_text("\n".join([
+        "set -euo pipefail", '_winpath() { echo "$1"; }', helper.group(0) if helper else "",
+        f'AGENT_DIR="{(tmp_path / "agent").as_posix()}"', f'SCRIPT_DIR="{stubs.as_posix()}"',
+        "GOAL_ID=g-115-0099 FINDINGS_COUNT= ARTIFACTS_COUNT=", block,
+        'echo "RESULT findings=$FINDINGS_COUNT artifacts=$ARTIFACTS_COUNT"', ""]),
+        encoding="utf-8", newline="\n")
+    out = subprocess.run(bash_cmd(runner), capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr
+    return out.stdout.strip().splitlines()[-1]
+
+
+def test_the_derives_count_from_this_goals_anchor(tmp_path):
+    cp = {"goal_id": "g-115-0099", "selected_at": SINCE}
+    assert _derive(tmp_path, cp) == "RESULT findings=1 artifacts=1"
+
+
+def test_the_derives_ignore_another_goals_anchor(tmp_path):
+    # A worker closes a recurring goal while the agent-wide checkpoint still names the
+    # reducer's goal: that time can predate the recurring goal's earlier runs.
+    cp = {"goal_id": "g-200-01", "selected_at": SINCE}
+    assert _derive(tmp_path, cp) == "RESULT findings= artifacts="

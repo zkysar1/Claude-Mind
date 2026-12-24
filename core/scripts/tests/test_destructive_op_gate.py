@@ -274,6 +274,93 @@ def test_symlink_without_trailing_slash_removes_only_the_link(tree):
     assert ev(tree, "rm -rf @A@/linkz/").refuse
 
 
+@pytest.mark.parametrize("cmd,led_to", [
+    ("rm -rf world/knowledge", "@W@/knowledge"),  # as a hosted home names it: `world` is a link to WORLD_PATH
+    ("rm -rf @P@/world/knowledge", "@W@/knowledge"),
+    ("cd world && rm -rf knowledge", "@W@/knowledge"),
+    ("rm -rf world/", "@W@"),
+    ("rm -rf world/../meta/strategies", None),  # the shell and rm go up from where the link leads, not from its name
+    ("rm -rf @T@/way-in/agents/zeta", "@A@/zeta"),  # the whole project under a second name
+    ("rm -rf world/$NOPE", None),  # an empty variable would leave `world/`, and so what the link leads to
+    ("rm -rf world/knowledge/$NOPE", None),
+])
+def test_a_governed_directory_reached_through_a_link_is_refused(tree, cmd, led_to):
+    _require_symlinks(tree.tmp)
+    os.symlink(tree.world, tree.proj / "world")
+    os.symlink(tree.proj, tree.tmp / "way-in")
+    v = ev(tree, cmd)
+    assert v.refuse
+    if led_to:
+        assert v.findings[0].target == sub(tree, led_to)
+
+
+def test_a_root_configured_through_a_link_is_the_directory_it_leads_to(tree):
+    _require_symlinks(tree.tmp)
+    os.symlink(tree.world, tree.proj / "world")
+    ctx = dog.Ctx(str(tree.proj), str(tree.agents), str(tree.proj / "world"), str(tree.meta), str(tree.proj), {})
+    assert dog.evaluate(sub(tree, "rm -rf @W@/knowledge"), ctx).refuse
+
+
+def test_links_that_lose_nothing_pass(tree):
+    """A link itself, a link out of the governed data, and scratch behind one."""
+    _require_symlinks(tree.tmp)
+    (tree.tmp / "elsewhere" / "kept").mkdir(parents=True)
+    (tree.tmp / "elsewhere" / "kept" / "f.txt").write_text("not governed")
+    os.symlink(tree.world, tree.proj / "world")
+    os.symlink(tree.tmp / "elsewhere", tree.proj / "out")
+    os.symlink(tree.agents / "alpha", tree.proj / "me")
+    for cmd in ("rm -rf world", "rm -rf out/kept", "rm -rf out/", "rm -rf me/temp", "rm -rf world/knowledge/__pycache__",
+                "rm -rf out/$NOPE"):
+        v = ev(tree, cmd)
+        assert not v.refuse and not fail_opens(v), cmd
+
+
+def test_a_link_inside_a_governed_directory_that_leads_out_is_still_inside_it(tree):
+    _require_symlinks(tree.tmp)
+    (tree.tmp / "elsewhere" / "kept").mkdir(parents=True)
+    (tree.tmp / "elsewhere" / "kept" / "f.txt").write_text("reached only through the world")
+    os.symlink(tree.world, tree.proj / "world")
+    os.symlink(tree.tmp / "elsewhere", tree.world / "ext")
+    assert ev(tree, "rm -rf world/ext/kept").refuse
+    assert not ev(tree, "rm -rf world/ext").refuse  # the inner link alone
+
+
+def test_a_name_the_gate_cannot_follow_does_not_open_the_others(tree):
+    """realpath raises on a lone surrogate; an exception in evaluate() drops every finding."""
+    v = ev(tree, "rm -rf \ud800/x @W@/knowledge")
+    assert v.refuse and not fail_opens(v)
+
+
+def test_a_root_that_is_a_link_does_not_shadow_a_typed_root(tree):
+    """The agents root leads to a directory that holds the world under tmp/, which would read as exempt."""
+    _require_symlinks(tree.tmp)
+    world = tree.tmp / "base" / "tmp" / "w"
+    (world / "knowledge").mkdir(parents=True)
+    (world / "knowledge" / "n.md").write_text("x")
+    os.symlink(tree.tmp / "base", tree.tmp / "agents-link")
+    ctx = dog.Ctx(str(tree.proj), str(tree.tmp / "agents-link"), str(world), str(tree.meta), str(tree.proj), {})
+    assert dog.evaluate("rm -rf " + (world / "knowledge").as_posix(), ctx).refuse
+
+
+@pytest.mark.parametrize("cmd,refused", [
+    ("mkdir -p world/newdir && rm -rf world/newdir/$NOPE", False),  # made by this command, under the same name
+    ("mkdir -p world/run-$$ && rm -rf world/run-$$", False),
+    ("mkdir -p world/ && rm -rf @W@/$NOPE", True),  # a mkdir of the link never exempts the directory's own name
+    ("mkdir -p world && rm -rf world/$NOPE", True),
+])
+def test_what_a_command_makes_is_exempt_under_the_name_it_deletes_by(tree, cmd, refused):
+    _require_symlinks(tree.tmp)
+    os.symlink(tree.world, tree.proj / "world")
+    assert ev(tree, cmd).refuse is refused
+
+
+def test_an_archive_of_a_directory_reached_through_a_link_proves_it(tree):
+    _require_symlinks(tree.tmp)
+    os.symlink(tree.world, tree.proj / "world")
+    arch = archive_of(tree, tree.world / "knowledge")
+    assert not ev(tree, "ARCHIVE_COPY=" + arch.as_posix() + " rm -rf world/knowledge").refuse
+
+
 def test_unresolved_variable_inside_governed_prefix_is_refused(tree):
     v = ev(tree, "rm -rf @A@/$NEWAG")
     assert v.refuse

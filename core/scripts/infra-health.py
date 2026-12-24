@@ -74,54 +74,6 @@ def _blank_component():
 
 
 # ---------------------------------------------------------------------------
-# Credential helper
-# ---------------------------------------------------------------------------
-
-# Cache parsed .env.local — read once, reused across all get_credential() calls.
-# Avoids spawning multiple bash subprocesses (which timeout on Windows due to
-# slow bash startup in Python subprocess).
-_ENV_CACHE = None
-
-
-def _load_env_file():
-    """Parse .env.local directly. Returns dict of KEY=VALUE pairs."""
-    global _ENV_CACHE
-    if _ENV_CACHE is not None:
-        return _ENV_CACHE
-
-    _ENV_CACHE = {}
-    env_file = PROJECT_ROOT / ".env.local"
-    if not env_file.exists():
-        return _ENV_CACHE
-
-    with open(env_file, "r", encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line or line.startswith("#"):
-                continue
-            if "=" in line:
-                k, v = line.split("=", 1)
-                k = k.strip()
-                v = v.strip().strip('"').strip("'")
-                if k:
-                    _ENV_CACHE[k] = v
-    return _ENV_CACHE
-
-
-def get_credential(key):
-    """Load a credential from .env.local. Returns value or None.
-
-    Reads the file directly instead of spawning bash subprocesses,
-    which avoids Windows-specific timeout issues where bash startup
-    in Python subprocess takes >10s and causes all probes to report
-    'no_credentials' despite credentials being configured.
-    """
-    env = _load_env_file()
-    value = env.get(key)
-    return value if value else None
-
-
-# ---------------------------------------------------------------------------
 # Plugin probe discovery
 # ---------------------------------------------------------------------------
 
@@ -894,7 +846,7 @@ def _sync_known_blockers(alerts):
                     "affected_skills": [],
                     "detected_session": session_no,
                     # Documented schema pairs detected_session with detected_at
-                    # (handoff-working-memory.md:159). Only detected_session was
+                    # (handoff-working-memory.md). Only detected_session was
                     # emitted here, so streak blockers carried no parsable age at
                     # all and _age_hours() returned None for every one of them.
                     "detected_at": prior_detected.get(f"streak-{component}") or _now_iso,

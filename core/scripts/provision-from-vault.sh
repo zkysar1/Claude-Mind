@@ -92,6 +92,12 @@ APPEND_KEY=""
 ALLOW_REPLACE=0
 ALSO_VARS=""
 while [ $# -gt 0 ]; do
+    # A forgotten value must not take the next option: `--out --dry-run` wrote
+    # the credentials for real, into a file called "--dry-run".
+    case "$1" in
+        --out|--append-key|--also)
+            case "${2:-}" in ''|-*) echo "provision-from-vault: $1 needs a value (got '${2:-}'); nothing was written" >&2; exit 2 ;; esac ;;
+    esac
     case "$1" in
         --force)   FORCE=1 ;;
         --dry-run) DRY_RUN=1 ;;
@@ -486,7 +492,8 @@ if [ -n "$APPEND_KEY" ]; then
         exit 1
     fi
 
-    _key_count() { [ -f "$1" ] && grep -cE '^[A-Za-z_][A-Za-z0-9_]*=' "$1" 2>/dev/null || echo 0; }
+    # `grep -c` prints 0 AND exits 1 on no match, so `|| echo 0` would print it twice.
+    _key_count() { local n; n="$(grep -cE '^[A-Za-z_][A-Za-z0-9_]*=' "$1" 2>/dev/null)" || true; echo "${n:-0}"; }
     before="$(_key_count "$OUT")"
 
     # Live state, decided WITHOUT printing either value (guard-1270: printing a

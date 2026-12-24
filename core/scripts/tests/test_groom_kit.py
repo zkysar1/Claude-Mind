@@ -217,6 +217,7 @@ def test_prep_writes_one_slice_entry_per_bite_id_with_previous_notes_and_a_brief
     brief = Path(manifest["paths"]["brief"]).read_text()
     assert "WORLD_PATH=/fx/world" in brief and "META_PATH=/fx/meta" in brief
     assert "write NOTHING" in brief and "groom-kit.sh show <id>" in brief
+    assert "never rerun a refused command" in brief
     assert manifest["header"]["promote_budget"]["remaining"] == 2
     assert manifest["ledger_baseline"]["rows"] == 1 and manifest["since"] == manifest["created_at"]
 
@@ -229,6 +230,7 @@ def test_brief_opens_with_the_closed_section_naming_rule_22_and_rb_13275(tmp_pat
     opening = brief.split(headings[1])[0]                # everything before the second section
     assert "Operating rule 22" in opening and "candidate-tier-grooming-operating-rules" in opening
     assert "rb-13275" in opening and "write NOTHING" in opening
+    assert "never by parsing it yourself" in opening and "rb-103535" in opening
     assert "quotes its deferred_until" in brief          # : a dated keep names its date
 
 

@@ -842,7 +842,12 @@ def check_fidelity(goal_id: str, source: str, summary_file: Optional[str], run: 
         if not goal or not isinstance(goal, dict):
             return verdict("fidelity", SKIPPED,
                            f"skipped, NOT a pass: no live goal record for {goal_id}")
-        source_text = _cri().source_text(goal)
+        # A recurring goal's description grows an appended history block every cycle, and each block names that
+        # cycle's ids and transcript name prefixes, which the fleet text rule keeps out of a note: no note can name
+        # them all (: 32 absent of 32, no override). So a recurring goal is compared on its title, outcomes
+        # and checks, the part that stays the same from cycle to cycle ().
+        recurring = bool(goal.get("recurring"))
+        source_text = _cri().source_text({**goal, "description": ""} if recurring else goal)
         # The artifact is the note this close is about to write: the --summary-file when
         # given (a worker keeps its table there), else the goal record's outcome_note.
         if summary_file:
@@ -866,7 +871,9 @@ def check_fidelity(goal_id: str, source: str, summary_file: Optional[str], run: 
         counts = (f"{len(fid['source_entities'])} source, {len(fid['artifact_entities'])} artifact "
                   f"entit{'y' if len(fid['source_entities']) == 1 else 'ies'}")
         if fid.get("passed"):
-            return verdict("fidelity", PASS, f"every source entity is named in the artifact ({counts})",
+            basis = " (recurring goal: compared with its title, outcomes and checks, not its description)" \
+                if recurring else ""
+            return verdict("fidelity", PASS, f"every source entity is named in the artifact ({counts}){basis}",
                            findings, counts=counts)
         return verdict("fidelity", FAIL,
                        f"{len(fid['missing'])} source entit"

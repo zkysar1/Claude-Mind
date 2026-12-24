@@ -300,3 +300,47 @@ Bash: bash core/scripts/team-state-read.sh --field shared_cadences.last_fresh_ey
 # the writer. The 2026-04-04 → 2026-07-29 window is deliberately NOT
 # backfilled: it is a real gap and later reviews should see it as one.
 ```
+
+## Moved from Phase 2.0 (g-393-45): why the series is read first
+
+The explanations that sat inline in Phase 2.0 of the skill, word for word.
+
+```text
+# directive-lane-compliance is the accumulated memory of every prior review: each
+# agent's PM-First rule-1a series, the measurement recipe, and the Decision Rules
+# that prior reviewers recorded so their successors would not re-derive them.
+# Rule 1a REQUIRES a series with >=3 points — a single reading cannot distinguish
+# "under the floor and correcting" from "under the floor and stuck", and those
+# call for opposite responses.
+```
+
+```text
+# output IS NOT reading the series: this step is satisfiable exactly as written
+# while leaving you with no prior series at all (`guard-3312`, which has caught
+# FOUR consecutive passes — including two that followed the instruction). A
+# guardrail cannot outvote the instrument it guards (guard-1984), so the paths
+# are named HERE.
+```
+
+```text
+    (Said "TOP HEADING" until 2026-08-12 — correct only for a newest-first shard;
+    see the divergence measurement in (a) above.) The
+    cadence diff (`current - last`, typically ~25-30) is NOT the series index and
+    the two are never close. Both N=57 and N=65 drafted entire briefings numbered
+    with the diff (32 and 27, against true 57 and 65).
+```
+
+```text
+own** (Decision Rule 11). This is the half that bites hardest: at N=65 the
+    prior fire had scored drift 0.45 → `act_later`, and this pass — four hours
+    later on the same box, after EVERY measured window had fallen — first scored
+    drift 0.35 → `no_change`. A wrong INDEX is embarrassing; a wrong VERDICT is
+    the actual cost, and only the prior point's numbers expose it.
+```
+
+```text
+# WHY 2.0 EXISTS AND WHY IT IS FIRST: a series node read only at encode time
+# catches a re-derivation AFTER its full cost is already paid. Retrieval must
+# precede synthesis (.claude/rules/retrieve-before-deciding.md). Rationale:
+# core/config/rationale/fresh-eyes-series-index-probe.md
+```

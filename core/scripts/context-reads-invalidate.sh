@@ -37,7 +37,7 @@ source "$(cd "$(dirname "$0")" && pwd)/_paths.sh"
 
 # Extract file_path AND session_id from the hook JSON in ONE stdin pass -- stdin
 # is a stream and json.load consumes it, so a second extraction would read an
-# empty stdin and silently yield "" (same shape as tree-write-fence.sh:35).
+# empty stdin and silently yield "" (same shape as tree-write-fence.sh).
 # session_id is what routes the invalidation to the per-Body tracker ();
 # without it this hook always cleared the AGENT-WIDE file while reads were being
 # recorded per-Body, so in a forked Body an edited tree node stayed dedup-BLOCKED.

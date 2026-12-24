@@ -27,13 +27,14 @@ expires_at as expired, so "cannot confirm liveness -> disqualify" was already
 this block's posture. Absence was the one case that slipped through, not a
 deliberate exemption — which is why this is a bug fix and not a policy change.
 
-HOW THE BAD REFS GET WRITTEN (measured 2026-07-27): auto-population lives in
-gates/blocker_ref.validate(), reached ONLY via the --blocker-ref flag paired
+HOW THE BAD REFS GOT WRITTEN (measured 2026-07-27, before g-115-3532 made both
+update-goal writers normalize the direct write): auto-population lives in
+gates/blocker_ref.validate(), then reached ONLY via the --blocker-ref flag paired
 with a defer_reason / status=blocked write. A DIRECT
-`update-goal <id> blocker_ref '<json>'` field write lands verbatim at
-aspirations.py:1905 with no validation and no TTL. 7 of 11 live blocked goals
-carried a ref with no expires_at, and only 1 of 11 matched validate()'s exact
-output shape. This gate is the READ-side backstop.
+`update-goal <id> blocker_ref '<json>'` field write landed verbatim, with no
+validation and no TTL. 7 of 11 live blocked goals carried a ref with no
+expires_at, and only 1 of 11 matched validate()'s exact output shape. This gate
+is the READ-side backstop.
 
 Run: py -3 -m pytest core/scripts/tests/test_quiescence_gate_absent_expires_at.py -v
 """

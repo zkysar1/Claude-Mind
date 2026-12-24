@@ -19,7 +19,7 @@ says nothing about the wiring). A helper this file proves correct, wired to
 nothing, would leave spawn.log growing exactly as before with a green suite.
 
 WHY COPYTRUNCATE AND NOT ``tail > tmp && mv tmp log`` — the trap this file keeps
-shut. The obvious in-repo precedent (iteration-close.sh:2266) uses mv, and mv is
+shut. The obvious in-repo precedent (iteration-close.sh's orphan-log trim) uses mv, and mv is
 WRONG here: spawn.log is held open on fd 1 and fd 2 by a daemon that outlives
 every shell involved (verified cc-08: flags=0102001, O_APPEND). mv swaps the
 inode, so the daemon goes on appending to the orphaned one -- its output

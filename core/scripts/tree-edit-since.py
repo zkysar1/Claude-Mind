@@ -73,7 +73,7 @@ tree mid-iteration. Two corrections:
 
        - `session` is rotated by tree-front-matter-sync.py (Layer A), whose
          `_set_nested_scalar` OVERWRITES the existing child line unconditionally
-         (tree-front-matter-sync.py:341; its docstring says "always ensure").
+         (its docstring says "always ensure").
          But Layer A runs only from tree-sync-check.sh, and that hook is
          registered in .claude/settings.json as PostToolUse on matcher
          Write | Edit | MultiEdit — the TOOL path and nothing else. Verified

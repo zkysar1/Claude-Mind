@@ -115,8 +115,8 @@ When you find yourself wanting to hardcode a domain-specific value in
 ## Cross-references
 
 - `core/scripts/_world_config.py` — the helper module.
-- `core/scripts/init-world.sh` lines 60-130 — the stub-seeding section
-  (one `[[ -f ]] || cat >` per overlay).
+- `core/scripts/init-world.sh` section 1.1, "Seed empty domain-overlay stub
+  files" (one `seed_needed` test and `cat >` per overlay).
 - `PACKAGING-PLAN.md` Phases 2.5–2.7 — the migration that established this
   pattern. Read the "Resolution" sections to see how each overlay was
   carved out from the previous in-core hardcoded form.

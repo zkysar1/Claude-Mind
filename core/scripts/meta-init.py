@@ -4,6 +4,11 @@
 Reads the initial_state section and writes each key to its corresponding file.
 Key name mapping: underscores in key → hyphens in filename.
 
+A target that has content is never written over, in either mode. The default mode
+is the first run on a meta/ without .initialized, which can also be a meta/ that
+lived and lost that marker: until 2026-12-23 it put every evolved strategy back
+to the template.
+
 --missing-only (g-115-2524 backfill mode): write ONLY targets that do not
 already exist — never overwrite an evolved live strategy file. Under
 STORAGE_BACKEND=own-cloud, a locally-missing target is additionally probed
@@ -74,11 +79,12 @@ def main():
         filename = FILE_MAP[key]
         target = META_DIR / filename
 
+        # Never overwrite an existing (potentially agent-evolved) strategy file.
+        # An empty one is what a first run that was cut off leaves: seed it again.
+        if target.exists() and (missing_only or target.stat().st_size):
+            continue
         if missing_only:
-            # Additive backfill (): never overwrite an existing
-            # (potentially agent-evolved) strategy file.
-            if target.exists():
-                continue
+            # Additive backfill ().
             if os.environ.get("STORAGE_BACKEND") == "own-cloud":
                 # Local absence is not authoritative under the read-through
                 # cache — consult the store of record (safe direction on
@@ -92,14 +98,17 @@ def main():
         # Ensure parent directory exists
         target.parent.mkdir(parents=True, exist_ok=True)
 
-        if filename.endswith(".md"):
-            # Markdown files: write as plain text
-            with open(target, "w", encoding="utf-8") as f:
+        # Through a temp file: a run that dies here leaves no half-written strategy
+        # behind for the next one to keep.
+        tmp = target.with_name(target.name + ".tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
+            if filename.endswith(".md"):
+                # Markdown files: write as plain text
                 f.write(str(data))
-        else:
-            # YAML files: write as YAML
-            with open(target, "w", encoding="utf-8") as f:
+            else:
+                # YAML files: write as YAML
                 yaml.dump(data, f, default_flow_style=False, allow_unicode=True, sort_keys=False)
+        os.replace(tmp, target)
 
         print(f"  Seeded {filename} from initial_state.{key}")
 

@@ -132,8 +132,8 @@
 #
 #      tree_lock.py added 2026-11-07 (, found by the release cut's scoped run and its
 #      A/B against the previous tag). _spawn_failures.py (matched by 'core/scripts/_*.py') imports
-#      it inside a function (_spawn_failures.py:41), and core/scripts/gates/uncommitted_work.py:57
-#      and core/scripts/gates/goal_duplication.py:88 import _spawn_failures at module top, so the
+#      it inside a function (_parent_alive), and core/scripts/gates/uncommitted_work.py
+#      and core/scripts/gates/goal_duplication.py import _spawn_failures at module top, so the
 #      daemon holds tree_lock in-process through the gate evaluators while its own path was not in
 #      the pathspec. A commit touching ONLY tree_lock.py would have diffed clean, post-commit would
 #      have skipped the restart, and the daemon would have kept the old process-liveness probe.
@@ -158,8 +158,8 @@
 #      The ninth instance of guard-7548's shape.
 #
 #      intake_pressure.py added 2026-10-30 (, fixed inside the  release
-#      cut). mind_api/src/endpoints/aspirations_write.py:110 imports gates.intake_route at module
-#      top and core/scripts/gates/intake_route.py:55 imports intake_pressure at module top, so the
+#      cut). mind_api/src/endpoints/aspirations_write.py imports gates.intake_route at module
+#      top and core/scripts/gates/intake_route.py imports intake_pressure at module top, so the
 #      daemon holds the module in-process through the gate evaluators while its own path was not
 #      in the pathspec. A commit touching ONLY intake_pressure.py diffed clean, post-commit
 #      skipped the restart, and the daemon kept serving the OLD parking thresholds and burn
@@ -197,7 +197,7 @@
 #
 #      liveness_check.py added 2026-09-05 (, reducer carrier drain on
 #      a fleet box). Same shape as peer_surface above and found the same way:
-#      core/scripts/gates/reallocation_exempt.py:223 does `import liveness_check
+#      core/scripts/gates/reallocation_exempt.py does `import liveness_check
 #      as _lc`, and core/scripts/gates IS in the pathspec — so the GATE triggers a
 #      restart while the module it imports does not. A commit touching ONLY
 #      liveness_check.py therefore diffs clean, post-commit skips the restart, and
@@ -224,7 +224,7 @@
 #
 #      peer_board_post.py + outbound_data_class.py + env.py added 2026-10-07 (, found by a
 #      scoped delta run before the next release cut, desktop-host). peer_surface.py, which is in
-#      the list, imports peer_board_post inside a function (peer_surface.py:447) since df44ec5270
+#      the list, imports peer_board_post inside a function (check_local_copies) since df44ec5270
 #      (); peer_board_post.py:151 imports outbound_data_class at module top, and
 #      outbound_data_class.py:294 imports env inside a function, so all three are held in-process
 #      through mind_api/src/endpoints/board_write.py while none of their own paths was in the
@@ -237,7 +237,7 @@
 #      a fleet box, uname -r 6.8.0-136-generic). Both entered the daemon surface
 #      via 's own commit 0a0b81427, which created
 #      core/scripts/gates/check_schema.py — the only `import predicate` that REACHES
-#      THE DAEMON, via mind_api/src/endpoints/aspirations_write.py:100
+#      THE DAEMON, via mind_api/src/endpoints/aspirations_write.py
 #      (`from gates.check_schema import evaluate`). This line read "the ONLY non-test
 #      `import predicate` in core/scripts + mind_api" until 2026-08-09; measured
 #      (alpha, uname -r 6.8.0-136-generic) that is FALSE —
@@ -274,18 +274,18 @@
 #      The 5 modules added 2026-07-14 () were ALL missing while being
 #      loaded. A grep of top-of-file imports does NOT find them and that is
 #      exactly how the gap survived — most are lazy in-function imports:
-#        coordination_merge <- owncloud_backend.py:122 (LAZY; owns _union_goals +
+#        coordination_merge <- owncloud_backend.py (LAZY; owns _merge_goals +
 #                              the concurrent-mint re-key -> a stale daemon copy
 #                              silently serves OLD merge semantics)
-#        owncloud_sync      <- mind_api/src/endpoints/admin.py:77,149 +
-#                              __main__.py:348 + owncloud_backend.py:537 (LAZY)
+#        owncloud_sync      <- mind_api/src/endpoints/admin.py +
+#                              __main__.py + owncloud_backend.py (LAZY)
 #        retrieve           <- mind_api/src/endpoints/retrieve.py:68 (EAGER!) —
 #                              the retrieval ENGINE was never in the pathspec, so
 #                              every commit to it since the daemon-only cutover
 #                              skipped the restart and the daemon served a stale
 #                              retrieve.py
 #        trigger_firings    <- core/scripts/retrieve.py:82 (eager, via retrieve)
-#        tree_idf           <- retrieve.py:1663 + tree_match.py:520 (LAZY)
+#        tree_idf           <- retrieve.py + tree_match.py (LAZY)
 #
 #      Added 2026-08-20 ( — near-dup refusal at store append):
 #        store_dupe_warn    <- mind_api/src/endpoints/store.py _near_dup_verdict
@@ -297,7 +297,7 @@
 #                              is computed with
 #
 #      NOTE on experience.py: it is in the pathspec but is NOT in the computed
-#      surface — mind_api/src/store_registry.py:327 says "Do NOT `from experience
+#      surface — mind_api/src/store_registry.py says "Do NOT `from experience
 #      import` — daemon-import-unsafe", and nothing under mind_api/src imports it
 #      (the daemon's experience endpoint reimplements via _jsonl_common). It is
 #      therefore OVER-INCLUSIVE: touching it forces a restart the daemon does not

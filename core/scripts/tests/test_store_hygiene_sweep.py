@@ -6,6 +6,8 @@ without touching real stores. Uses a minimal fixture store to keep runs fast.
 """
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -65,20 +67,130 @@ class TestVerdictBlockShape:
                 "sweep.log missing timing entries"
 
 
-class TestRefusalLogic:
-    """The wrapper must refuse apply when acting stores exist but copylist is empty."""
+class TestCopyListStep:
+    """Every store the apply will act on has a pre-apply copy, or the apply is refused.
 
-    def test_refusal_on_empty_copylist_with_acting_stores(self, tmp_path):
-        """If dry run lists acting stores but copylist is empty, apply must be refused.
-        
-        This tests the g-115-15905 progress_note bug fix: set -u without -e let
-        a missing copylist log copylist_rows=0 and still run sweep --apply.
+    Runs the wrapper's own Step 1b text on a dry run written here.
+    """
+
+    @staticmethod
+    def _run(tmp_path, *acting, list_is_empty=False):
+        src = WRAPPER.read_text(encoding="utf-8")
+        early = src[src.index('VERDICT=""\nfail_early()'):src.index("# ── Step 0: cadence")]
+        step = src[src.index("# ── Step 1b: copylist"):src.index("# ── Step 1c: pre-apply")]
+        if list_is_empty:
+            (tmp_path / "copylist.tsv").write_text("")
+            step = step[step.index("COPYLIST_ROWS="):]
+        root = tmp_path.as_posix()
+        reports = [{"path": f"{root}/{s}", "action": "would-rotate", "dropped": 1} for s in acting]
+        reports.append({"path": f"{root}/world/quiet.jsonl", "action": "within-bound"})
+        (tmp_path / "dry.json").write_text(json.dumps({"reports": reports}), encoding="utf-8")
+        script = "\n".join([
+            "set -euo pipefail",
+            f". '{(SCRIPTS_DIR / '_python_launcher.sh').as_posix()}'",
+            'PYLAUNCH="$(rt_python_launcher)" || PYLAUNCH=python3',
+            f"SCRATCH='{root}'; LOG='{root}/sweep.log'; : > \"$LOG\"; DO_APPLY=1",
+            'log() { echo "$*" >> "$LOG"; }',
+            f"WORLD_DIR='{root}/world'; META_DIR='{root}/meta'; agents_root() {{ printf '%s' '{root}/agents'; }}",
+            early, step, 'VERDICT=PASS; echo "GOES ON TO THE APPLY"'])
+        (tmp_path / "step.sh").write_text(script, encoding="utf-8", newline="\n")
+        r = subprocess.run([BASH, (tmp_path / "step.sh").as_posix()], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=60)
+        return r.returncode, r.stdout
+
+    def test_apply_is_refused_when_the_list_misses_an_acting_store(self, tmp_path):
+        """: an empty copy list, and the sweep went on with no pre-apply copies."""
+        rc, out = self._run(tmp_path, "world/a.jsonl", list_is_empty=True)
+        assert rc == 1, out
+        assert out.splitlines()[0] == "SWEEP_VERDICT: FAIL" and out.count("SWEEP_VERDICT") == 1
+        assert "acting stores=1 but the copy list names 0 (apply refused)" in out
+        assert "GOES ON" not in out
+
+    def test_a_quiet_dry_run_needs_no_copies(self, tmp_path):
+        rc, out = self._run(tmp_path)
+        assert (rc, out.strip()) == (0, "GOES ON TO THE APPLY")
+
+
+@pytest.fixture(scope="module")
+def own_tree(tmp_path_factory):
+    """A private copy of the framework: a real apply also bounds the agents/ beside its core/."""
+    root = tmp_path_factory.mktemp("sweep-tree")
+    skip = shutil.ignore_patterns("__pycache__", "tests")
+    for name in ("scripts", "config"):
+        shutil.copytree(SCRIPTS_DIR.parent / name, root / "core" / name, ignore=skip)
+    return root
+
+
+class TestTheVerdictCoversEveryStore:
+    """The whole wrapper on a throwaway tree: a store left unbounded is never a PASS."""
+
+    @staticmethod
+    def _sweep(root, tmp_path, broken_store=False, own_scratch=True, **more_env):
+        world, meta, agent = tmp_path / "world", tmp_path / "meta", root / "agents" / "alpha"
+        for folder in (world, meta, agent):
+            folder.mkdir(parents=True, exist_ok=True)
+        (agent / "local-paths.conf").write_text(
+            f"WORLD_PATH={world.as_posix()}\nMETA_PATH={meta.as_posix()}\n", encoding="utf-8")
+        rows = "".join(json.dumps({"id": f"s-{i}"}) + "\n" for i in range(5003))
+        for store in (world / "skill-evolution.jsonl", agent / "journal.jsonl"):
+            store.write_text(rows, encoding="utf-8", newline="\n")
+        if broken_store:
+            (world / "script-evolution.jsonl").mkdir()  # reading a folder raises
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith(("MIND_", "AGENT_", "WORLD_", "META_", "BODY_"))}
+        env.update(STORAGE_BACKEND="local", MIND_AGENT="alpha", **more_env)
+        r = subprocess.run([BASH, (root / "core" / "scripts" / WRAPPER.name).as_posix(),
+                            *(["--scratch", (tmp_path / "s").as_posix()] if own_scratch else [])],
+                           cwd=root, env=env, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=120)
+        block = dict(ln.split(": ", 1) for ln in r.stdout.splitlines() if ln.startswith("SWEEP_") and ": " in ln)
+        return r.returncode, block, r.stdout + r.stderr
+
+    def test_a_run_that_bounded_every_store_passes(self, own_tree, tmp_path):
+        """One of the two is an agent's own journal, and the world is not under .mind-data."""
+        rc, block, seen = self._sweep(own_tree, tmp_path)
+        assert (rc, block["SWEEP_VERDICT"]) == (0, "PASS"), seen
+        assert "rotated=2 " in block["SWEEP_ACTIONS"] and block["SWEEP_ACTIONS"].endswith(" error=0")
+        assert block["SWEEP_VERIFY"] == "PASS (missing=0 refused=0)"
+
+    def test_a_store_the_sweep_raised_on_fails_it(self, own_tree, tmp_path):
+        rc, block, seen = self._sweep(own_tree, tmp_path, broken_store=True)
+        assert (rc, block["SWEEP_VERDICT"]) == (1, "FAIL"), seen
+        assert "rotated=2 " in block["SWEEP_ACTIONS"] and block["SWEEP_ACTIONS"].endswith(" error=1")
+        assert "FAIL world/script-evolution.jsonl: the sweep raised: " in (
+            tmp_path / "s" / "verify.out.txt").read_text(encoding="utf-8")
+
+    def test_a_run_that_stops_early_says_so(self, own_tree, tmp_path):
+        (tmp_path / "s" / "dry.json").mkdir(parents=True)  # the dry run can't write its report
+        rc, block, seen = self._sweep(own_tree, tmp_path)
+        assert (rc, block["SWEEP_VERDICT"]) == (1, "FAIL"), seen
+        assert block["SWEEP_SCRATCH"].endswith("/s")
+        assert block["SWEEP_ERROR"].startswith("stopped before the verdict; last log line: late_dry_start")
+
+    @pytest.mark.skipif(os.name == "nt", reason="the tests above run in Git Bash itself there")
+    def test_python_gets_no_path_that_only_git_bash_knows(self, own_tree, tmp_path):
+        """Git Bash writes C:/x as /c/x, and a Windows Python finds nothing there.
+
+        Here <tmp>/c is the shell's name for the tree, and a Python that opens a file by that name fails.
         """
-        # We can't easily inject a fake dry.json without modifying the wrapper,
-        # so this test verifies the refusal logic exists in the source.
-        src = WRAPPER.read_text()
-        assert "REFUSED: acting stores" in src, "refusal logic not found in wrapper"
-        assert "copylist_rows=0" in src or "COPYLIST_ROWS" in src, "copylist check not found"
+        shell_name, tools = tmp_path / "c", tmp_path / "tools"
+        shell_name.symlink_to(own_tree, target_is_directory=True)
+        tools.mkdir()
+        (tools / "cygpath").write_text(
+            f"#!/usr/bin/env bash\np=$2; case $p in '{shell_name}'*) p='{own_tree}'${{p#'{shell_name}'}};; esac\n"
+            "printf '%s\\n' \"$p\"\n", encoding="utf-8")
+        (tools / "cygpath").chmod(0o755)
+        (tools / "sitecustomize.py").write_text(
+            "import sys\n"
+            "def refuse(event, args):\n"
+            f"    if event == 'open' and str(args[0]).startswith({str(shell_name)!r}):\n"
+            "        raise FileNotFoundError(2, 'No such file or directory', args[0])\n"
+            "sys.addaudithook(refuse)\n", encoding="utf-8")
+        rc, block, seen = self._sweep(shell_name, tmp_path, own_scratch=False, MSYSTEM="MINGW64",
+                                      PATH=f"{tools}{os.pathsep}{os.environ['PATH']}", PYTHONPATH=str(tools))
+        assert (rc, block["SWEEP_VERDICT"]) == (0, "PASS"), seen
+        assert "rotated=2 " in block["SWEEP_ACTIONS"]
+        assert block["SWEEP_SCRATCH"].startswith(f"{own_tree}/agents/alpha/temp/scratch/")
 
 
 class TestApplyLogCreation:
@@ -98,14 +210,22 @@ class TestApplyLogCreation:
 class TestGrepPipefailGuards:
     """The wrapper must guard grep pipelines against pipefail."""
 
+    # grep answers 1 on no match, and pipefail makes that the answer of the whole pipeline.
+    BARE = re.compile(r"\bgrep\b[^|]*\|(?!\|)")
+
+    def _bare_greps(self, text):
+        return [line for line in text.splitlines()
+                if self.BARE.search(line) and "|| true" not in line and not line.lstrip().startswith("#")]
+
     def test_grep_pipelines_guarded(self):
-        """Source must use { grep ... || true; } pattern, not bare grep | ..."""
-        src = WRAPPER.read_text()
-        # The old pattern was: grep -oP '...' | awk ...
-        # The new pattern is: { grep -oP '...' || true; } | awk ...
-        # Check that the guarded pattern exists.
-        assert "{ grep -oP" in src or "{ grep -c" in src, \
-            "grep pipelines not guarded against pipefail"
+        """No line may pipe a bare grep into another command."""
+        assert self._bare_greps(WRAPPER.read_text(encoding="utf-8")) == []
+
+    def test_the_guard_check_sees_a_bare_grep(self):
+        """Controls: the old bare form is caught, the guarded one and sed are not."""
+        assert self._bare_greps("N=$(echo x | grep -oP 'a' | awk '{print}')")
+        assert not self._bare_greps("N=$(echo x | { grep -oP 'a' || true; } | awk '{print}')")
+        assert not self._bare_greps("N=$(echo x | sed -n 's/a/b/p' | awk '{print}')")
 
 
 class TestSetEInteraction:

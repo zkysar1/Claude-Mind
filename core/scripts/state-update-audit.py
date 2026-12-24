@@ -170,7 +170,7 @@ def _close_key(goal_id):
 
 
 def compute_learning_value(tree_updated, artifacts_count, encoding_score, findings_count):
-    """4-component weighted learning_value per SKILL.md line 561.
+    """4-component weighted learning_value (Step 8.8, state-update-audit-digest.md).
 
     None inputs (measurement sentinels, g-115-2441) coerce to 0 for the
     weighted sum — callers decide separately whether the goal was MEASURED

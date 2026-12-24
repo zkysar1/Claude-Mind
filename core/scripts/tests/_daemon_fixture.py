@@ -123,7 +123,7 @@ def _start_daemon(project_root: Path) -> tuple:
     Originally mirrored test_window_streak.py:_start_daemon; that copy was
     deleted 2026-07-30 (g-115-3947), so this is now the only implementation.
     """
-    from mind_api.src.server import Server, _Handler
+    from mind_api.src.server import Server, _BackloggedHTTPServer, _Handler
     from mind_api.src import lifecycle
 
     server = Server(project_root=project_root, port=0)
@@ -136,7 +136,7 @@ def _start_daemon(project_root: Path) -> tuple:
             "port": 0,
         },
     )
-    httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
+    httpd = _BackloggedHTTPServer(("127.0.0.1", 0), handler_cls)
     port = httpd.server_address[1]
     handler_cls.port = port
     handler_cls.pid = os.getpid()
@@ -264,7 +264,8 @@ class DaemonFixture:
 
     def __exit__(self, *exc):
         if self._httpd:
-            self._httpd.shutdown()
+            from mind_api.src.server import shutdown_bounded
+            shutdown_bounded(self._httpd)
             self._httpd.server_close()
         for k, v in self._prev_env.items():
             if v is None:

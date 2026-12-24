@@ -25,16 +25,38 @@ _RUNTIME_SELF="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "$_RUNTIME_SELF/../.." && pwd)"
 CORE_ROOT="$PROJECT_ROOT/core"
 
+# --- Parse args -----------------------------------------------------------
+source "$CORE_ROOT/scripts/_argv_strict.sh"
+
+# ONE literal, shared by the help text and the refusal message — never two
+# copies (see argv_strict_refuse_unknown's header in _argv_strict.sh).
+_ACCEPTED_FLAGS="--source <world|agent> | --target <live-asp-id> | --dry-run | -h | --help"
+
+# A flag whose value is missing would eat the next flag: `--target --dry-run`
+# moved the goals for real. Refused, like a flag this script doesn't know. An
+# empty value is refused as well: the daemon then chose the target by itself.
+_value() {
+    argv_strict_refuse_flaglike_value "$(basename "$0")" "$1" "$2" "$_ACCEPTED_FLAGS"
+    if [ -z "$2" ]; then
+        printf '%s: %s needs a value — refusing.\n  Accepted flags: %s\n' \
+            "$(basename "$0")" "$1" "$_ACCEPTED_FLAGS" >&2
+        exit 2
+    fi
+}
+
 SOURCE_VAL="world"
 TARGET_VAL=""
 DRY_RUN="false"
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --source)  SOURCE_VAL="${2-}"; shift $(( $# >= 2 ? 2 : 1 ));;
-        --target)  TARGET_VAL="${2-}"; shift $(( $# >= 2 ? 2 : 1 ));;
+        --source)  _value "$1" "${2-}"; SOURCE_VAL="${2-}"; shift $(( $# >= 2 ? 2 : 1 ));;
+        --target)  _value "$1" "${2-}"; TARGET_VAL="${2-}"; shift $(( $# >= 2 ? 2 : 1 ));;
         --dry-run) DRY_RUN="true"; shift;;
         -h|--help) sed -n '2,22p' "$0"; exit 0;;
-        *) shift;;
+        -*)
+            argv_strict_refuse_unknown "$(basename "$0")" "$1" "$_ACCEPTED_FLAGS";;
+        *)
+            argv_strict_refuse_extra_positional "$(basename "$0")" "$1" 0 "$_ACCEPTED_FLAGS";;
     esac
 done
 

@@ -62,7 +62,7 @@ wrong number from a wrong question (`guard-5994@ayoai-mind`).
 <metric_key>:                    # unique, kebab-case (e.g., learning_routing_drift)
   baseline: <int>                # lowest count ever recorded
   last_recorded: <ISO timestamp> # local system time, %Y-%m-%dT%H:%M:%S
-  last_verdict: seeded | stable | ratcheted | regressed
+  last_verdict: seeded | stable | ratcheted | regressed | held
   history:                       # bounded — last 50 entries
     - recorded_at: <ISO>
       drift_total: <int>
@@ -82,6 +82,7 @@ rewrite `baseline` / `last_recorded` / `last_verdict` atomically
 - `stable` — current == baseline. No change.
 - `ratcheted` — current < baseline. Baseline shrinks to current (one-way).
 - `regressed` — current > baseline. Baseline **does not grow**. Surfaces as a warning.
+- `held` — displaced-id lane only: a reading that may not set or lower the floor (see below).
 
 ## Merge across boxes
 
@@ -279,7 +280,7 @@ carry none, match no box and leave through the 50-row cap. Tests:
 `core/scripts/tests/test_ratchet_news_suppression.py`.
 
 The displaced-id lane counts only citations in files every box holds, under its own key,
-`displaced_id_portable_citations`. Its audit reads the checkout and mirrors of the box that runs it,
+`displaced_id_full_reading_citations`. Its audit reads the checkout and mirrors of the box that runs it,
 and two kinds of file exist on some boxes only: a board date segment (a box keeps as many as its
 retention allows) and a `_tmp_*` directory a test left behind. The floor is MIN-merged, so a count
 that included them put the floor at the lowest box and read REGRESSED on every other box with
@@ -289,6 +290,15 @@ fresh key: a MIN merge cannot raise the earlier floor (`displaced_id_stale_citat
 below the corrected count), and a box on the old code keeps reading and recording that key while a
 box on the new code uses this one, so the land-fleet-wide-first rule (guard-6633@ayoai-mind) has
 nothing to order. The earlier key stays in the file as history and current code no longer writes it.
+
+A box that reads less than the corpus may not set or lower that floor (g-378-19778). On 2026-12-23
+one partial box recorded 349 against a floor of 1131, with 15 new dangling ids, and the MIN merge
+kept it, so every full box read `regressed`. A first reading, or one below the floor, takes the
+verdict `held` when it carries a new dangling id or is more than 10 percent under the floor: it is
+printed and recorded, the floor does not move, and the battery lane fires on it. A rise still reads
+`regressed`. A repair large enough to be held needs a fresh key, not a lower floor. The floor moved
+to the key above for the same reason as before; `displaced_id_portable_citations` holds the 349 and
+current code no longer writes it.
 
 ## Localising a regression
 

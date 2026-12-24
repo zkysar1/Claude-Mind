@@ -448,7 +448,7 @@ Bash: bash core/scripts/execution-diary.sh phase-end phase-0.5.0-scripted
 #                                          (all-terminal; a supply_evidence.needle record is
 #                                          REFUSED without --needle-satisfied proof, g-357-86);
 #                                          has_recurring → Phase 7's functionally-complete
-#                                          stamp. Do NOT attempt complete-intent.sh — its
+#                                          stamp. Do NOT call aspirations-complete-intent.sh — its
 #                                          evidence gate is unsatisfiable with no open goals
 #                                          (asp-352).
 #                                        · blocked_stale (high completion, only blocked-and-
@@ -460,7 +460,7 @@ Bash: bash core/scripts/execution-diary.sh phase-end phase-0.5.0-scripted
 #                                        kind == blocked_stale_no_motivation (g-115-4164):
 #                                        the blocked_stale profile on an aspiration whose
 #                                        `motivation` yields no usable tokens. Do NOT send it
-#                                        to Phase 7.4 — complete-intent.sh validates the
+#                                        to Phase 7.4 — it validates the
 #                                        rationale by quoting that motivation, so with none
 #                                        the flag can never be discharged and re-fires every
 #                                        pass (measured: 3+ consecutive passes, ZDS asp-008).
@@ -745,9 +745,9 @@ timeout and allowlist; `metric_threshold` invokes its allowlisted script.
 
 ## Phase 0.5b.4: Stale-Defer Dependency Sweep (g-115-154)
 
-Counterpart to Phase 0.5b.3 for free-form dependency defers. Scans goals
-whose `defer_reason` names one or more dependency goal-ids (`g-NNN-NN`) and
-auto-clears the defer when ALL cited deps are `status: completed`.
+Phase 0.5b.3's counterpart for free-form dependency defers. Clears the
+`defer_reason` when ALL goal-ids it cites as deps are `status: completed`.
+Never `human_blocked:` or `member_paused:`: a person lifts those.
 
 Rationale (WHY stale-defer dependency sweep): `core/config/rationale/precheck-gates.md`
 
@@ -761,7 +761,7 @@ Bash: bash core/scripts/defer-recheck.sh --max-age-hours 2 --apply
 ## Phase 0.5c.1: Recurring-Goal Starvation Detector (g-115-3921)
 
 Every OTHER recurring-cadence detector is CLOSE-TRIGGERED: the streak-break
-canary is emitted by `cmd_complete_by`, so a recurring goal that closes LATE
+canary is emitted by `complete_by`, so a recurring goal that closes LATE
 produces a signal while one that simply STOPS closing produces nothing.
 `cadence-stale-canary.py` covers the seven skill-invocation cadences and has no
 analogue for a goal record. This phase watches the open-loop case.

@@ -9,6 +9,8 @@
 #   2. Positional goal_id, optional --source <world|agent> (default world)
 #   3. POST /v1/aspirations/release?id=<goal_id>&source=<world|agent>
 #   4. On 200, print goal JSON to stdout
+#   5. When the release removed a claim, post the matching release on the
+#      coordination board ()
 #
 set -euo pipefail
 
@@ -36,7 +38,7 @@ GOAL_NORMALIZE_TARGET=positional source "$CORE_ROOT/scripts/_goal-arg-normalize.
 source "$CORE_ROOT/scripts/_argv_strict.sh"
 
 # ONE literal, referenced by BOTH the --help arm and the refusal ().
-_ACCEPTED_FLAGS="--source --reason --reason-kind --role-act --force-release"
+_ACCEPTED_FLAGS="--source --reason --reason-kind --role-act --force-release --no-announce"
 
 # --- Parse args -----------------------------------------------------------
 GOAL_ID=""
@@ -132,6 +134,7 @@ _REASON_KINDS="locus capability role not-due progress other"
 # test_release_reason_kind.py::test_wrapper_and_policy_role_acts_agree.
 ROLE_ACT_VAL=""
 _ROLE_ACTS="store-write hypothesis capture-drain worker-refs push-main agent-memory"
+NO_ANNOUNCE=""
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -195,6 +198,9 @@ while [[ $# -gt 0 ]]; do
             ROLE_ACT_VAL="$2"; shift 2;;
         --role-act=*)
             ROLE_ACT_VAL="${1#--role-act=}"; shift;;
+        --no-announce)
+            # : for a caller that posts its own release post.
+            NO_ANNOUNCE=1; shift;;
         --force-release)
             # : release a LIVE holder's claim anyway; the daemon refuses without it.
             if [ $# -lt 2 ]; then
@@ -206,7 +212,7 @@ while [[ $# -gt 0 ]]; do
             # BEFORE the -*) arm: --help is a `-*` token, and refusing it with
             # exit 2 would be a regression the refusal introduced rather than a
             # defect it fixed (). Help exits 0.
-            argv_strict_help "$(basename "$0")" "<goal-id> [--source world|agent] [--reason <why>] [--reason-kind locus|capability|role|not-due|progress|other] [--role-act ${_ROLE_ACTS// /|}]" \
+            argv_strict_help "$(basename "$0")" "<goal-id> [--source world|agent] [--reason <why>] [--reason-kind locus|capability|role|not-due|progress|other] [--role-act ${_ROLE_ACTS// /|}] [--no-announce]" \
                 "$_ACCEPTED_FLAGS";;
         -*)
             argv_strict_refuse_unknown "$(basename "$0")" "$1" "$_ACCEPTED_FLAGS";;
@@ -440,7 +446,7 @@ declare -a HEADER_ARGS=()
 # implements (guard-2474 clause 2), so it no-ops unless the row names THIS goal —
 # that makes it safe to call unconditionally, including from a worker whose
 # in_flight is legitimately someone else's. The body branch has NO such CAS
-# (clear-body-row.sh takes only --agent/--sid and its arg loop ends in `*) shift;;`,
+# (team-state-clear-body-row.sh takes only --agent/--sid and its arg loop ends in `*) shift;;`,
 # so an invented --if-goal would be SILENTLY DISCARDED — guard-1776), so the
 # ownership test is done HERE by reading the row's goal_id first. A wrong clear
 # misroutes work; a missed clear self-heals on the next close.
@@ -545,6 +551,44 @@ _stamp_progress() {
     return 0
 }
 
+# --- release-announce post () -------------------------------------
+# SYMMETRY with claim, which announces every claim on the coordination board
+# (aspirations-claim.sh, ). A release wrote the queue only, so the
+# claim post stayed unpaired for every reader of the board, including
+# goal-pickup-coordination-check.py (guard-1610).
+#
+# ONCE PER REMOVED CLAIM: the daemon answers had_claim=true only for a release
+# that removed a claim, and released=false for a worker release it skipped, so
+# a second release and a skipped one post nothing. The shape is what the pickup
+# check pairs: typed release, the goal id as a tag, the "Releasing <id>" prefix,
+# and the X-Mind-Sid header rt_call adds, so it clears this session's claim and
+# no other. FAIL-OPEN: the daemon release has already committed.
+_announce_release() {
+    [ -z "$NO_ANNOUNCE" ] || return 0
+    [ -n "${MIND_AGENT:-}" ] || return 0
+    [ -f "$CORE_ROOT/scripts/board-post.sh" ] || return 0
+    local line category title
+    # shellcheck disable=SC2086  # rt_python_launcher is intentionally word-split
+    line="$(printf '%s' "$RESPONSE" | $(rt_python_launcher) -c "
+import json, sys
+resp = json.load(sys.stdin)
+goal = resp.get('goal') or {}
+if resp.get('had_claim') is True and resp.get('released') is not False:
+    category = '-'.join(str(goal.get('category') or '').replace(',', ' ').split())
+    title = ' '.join(str(goal.get('title') or '').split())[:60]
+    print(category + chr(9) + title)
+" 2>/dev/null)" || return 0
+    line="${line%$'\r'}"
+    [ -n "$line" ] || return 0
+    category="${line%%$'\t'*}"
+    title="${line#*$'\t'}"
+    printf '%s' "Releasing ${GOAL_ID}: ${title}" \
+        | bash "$CORE_ROOT/scripts/board-post.sh" --channel coordination --type release \
+              --tags "${GOAL_ID},${MIND_AGENT}${category:+,${category}}" >/dev/null \
+        || echo "[aspirations-release] WARN: release board post failed for ${GOAL_ID} (release still succeeded); the reason is above. Post it by hand (guard-1610)" >&2
+    return 0
+}
+
 # --- The unit's uncommitted edits travel with the goal () --------
 # `save` (before the POST) puts the releasing session's own edits for THIS unit into the
 # goal's progress_note and a local copy; `restore` (after a release the daemon really made)
@@ -616,6 +660,7 @@ if goal is not None:
     print(json.dumps(goal, indent=2, ensure_ascii=False))
 "
         _release_kept_claim || _wip restore
+        _announce_release
         _stamp_progress
         _clear_in_flight
         _clear_iteration_checkpoint
@@ -644,6 +689,7 @@ if goal is not None:
     print(json.dumps(goal, indent=2, ensure_ascii=False))
 "
                 _release_kept_claim || _wip restore
+                _announce_release
                 _stamp_progress
                 _clear_in_flight
                 _clear_iteration_checkpoint

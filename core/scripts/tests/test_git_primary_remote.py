@@ -145,6 +145,35 @@ def test_cannot_check_is_rc3_never_a_pass_or_a_refusal(tmp_path, env_id, urls, o
     assert rc == 3, (rc, msg)
 
 
+def test_an_origin_url_that_is_not_utf8_is_rc3_not_a_crash(tmp_path):
+    # A URL in another code page (Windows) cannot be decoded as UTF-8. That is an
+    # origin the check cannot read (rc 3), never a crash that exits 1, which
+    # iteration-push.sh reads as NOT DELIVERED with a traceback as its reason.
+    reg = _registry(tmp_path, [PRIMARY])
+    repo = _repo_with_origin(tmp_path, PRIMARY)
+    config = repo / ".git" / "config"  # written as bytes: Windows cannot decode this URL into an argument
+    config.write_bytes(config.read_bytes().replace(PRIMARY.encode(), b"acme-store:/srv/bulk/mind-\xe9t\xe9.git"))
+    rc, msg = gpr.check(repo, "test-env", reg)
+    assert rc == 3, (rc, msg)
+    assert "origin unreadable" in msg
+
+
+def test_the_url_is_read_as_bytes_so_windows_text_mode_cannot_drop_it(tmp_path, monkeypatch):
+    # On Windows subprocess decodes text-mode output in a reader thread: the decode error is
+    # raised there and run() returns with stdout None, so the check crashed on None. This stand-in
+    # answers the way run() does there.
+    reg = _registry(tmp_path, [PRIMARY])
+
+    def run_like_windows(cmd, **kw):
+        as_text = kw.get("text") or kw.get("encoding") or kw.get("universal_newlines")
+        return subprocess.CompletedProcess(cmd, 0, None if as_text else b"acme-store:/srv/mind-\xe9.git\n", b"")
+
+    monkeypatch.setattr(gpr.subprocess, "run", run_like_windows)
+    rc, msg = gpr.check(tmp_path, "test-env", reg)
+    assert rc == 3, (rc, msg)
+    assert "origin unreadable" in msg
+
+
 def test_cli_exit_code_carries_the_verdict(tmp_path):
     reg = _registry(tmp_path, [PRIMARY])
     good = _repo_with_origin(tmp_path, PRIMARY, "good")

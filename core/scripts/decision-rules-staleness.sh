@@ -100,7 +100,7 @@ if age_h > threshold_h:
         file=sys.stderr,
     )
     # Record this session as warned so subsequent iterations skip the noise.
-    # Caller (iteration-close.sh:747) already wraps this script in `|| true`,
+    # Caller (iteration-close.sh) already wraps this script in `|| true`,
     # so an I/O failure here surfaces a Python traceback to stderr but cannot
     # break the iteration loop. Intentional fail-loud — see fresh-eyes review.
     if current_sid and last_warned_path:

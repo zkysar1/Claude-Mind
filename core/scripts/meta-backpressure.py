@@ -229,7 +229,7 @@ def _audit_allowlist_for(strategy_file, audit_only_fields):
     daemon writes `body["file"]` (register) with no normalization anywhere. The
     live registrar is `meta-yaml.py::cmd_set`, which gates on a SUBSTRING test
     (`any(s in args.file for s in [...])`) and then forwards `args.file`
-    unchanged — so `meta-yaml.sh set --file meta/reflection-strategy.yaml ...`
+    unchanged — so `meta-yaml.py set --file meta/reflection-strategy.yaml ...`
     registers a monitor keyed `meta/reflection-strategy.yaml`.
 
     The lookup this replaces was an EXACT dict `.get()`, so that monitor missed
@@ -679,7 +679,7 @@ def _sample_vector(kind, file_path, agent):
     if not snap_file_kind:
         return {}
     script = Path(__file__).parent / "evolution-snapshot-metrics.py"
-    cmd = ["py", "-3", str(script), "--file-kind", snap_file_kind]
+    cmd = [sys.executable, str(script), "--file-kind", snap_file_kind]
     if file_path:
         cmd += ["--file-path", file_path]
     env = os.environ.copy()
@@ -726,7 +726,7 @@ def _evolution_rollback(monitor, ev_cfg, current_vector, vote):
         history_script = Path(__file__).parent / "history.py"
         try:
             result = subprocess.run(
-                ["py", "-3", str(history_script), "restore", file_path, version_name],
+                [sys.executable, str(history_script), "restore", file_path, version_name],
                 capture_output=True, text=True, timeout=30,
             )
             if result.returncode == 0:
@@ -819,7 +819,7 @@ def _post_rollback_board(rollback_entry):
         env["MIND_AGENT"] = agent
     try:
         result = subprocess.run(
-            ["py", "-3", bp_script, "post", "--channel", "decisions",
+            [sys.executable, bp_script, "post", "--channel", "decisions",
              "--type", board_type, "--tags", tags],
             input=body, capture_output=True, text=True, env=env, timeout=20,
         )

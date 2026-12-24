@@ -49,21 +49,26 @@ def _load_sibling(name, modname):
 
 
 def _all_goals():
-    """[(source, asp_id, goal)] across both queues, plus an id->goal lookup.
+    """[(source, asp_id, goal)] across both queues, plus an id->goal lookup per queue.
+
+    A lookup per queue, because one id can name a goal in each: for a waiting goal it
+    means its own queue's goal, and the other queue's only when its own has none
+    (aspirations.md, Cross-Aspiration Dependency Enforcement).
 
     The lookup also reads each queue's aspirations-archive.jsonl, because
     complete, complete-intent, retire and the archive sweep hold a dependent
     when its blocker's own aspiration is archived in the same call, and this
     sweep is the only thing that ever releases that hold. Archived goals only
     resolve blocker ids: they are never rows, so nothing here writes to an
-    archived aspiration, and a live copy of an id wins over an archived one.
+    archived aspiration, and within a queue a live copy of an id wins over an
+    archived one.
 
     The archive is refreshed before it is read: under own-cloud the eager pull
     never re-pulls an archive once a box holds one (g-358-125), so the local
     copy can predate the blocker's archiving and the hold would never lift."""
     from _fresh_read import refresh_for_read
-    rows, lookup = [], {}
-    for base in (WORLD_DIR, AGENT_DIR):
+    rows, held = [], {"world": {}, "agent": {}}
+    for source, base in (("world", WORLD_DIR), ("agent", AGENT_DIR)):
         if base is None:
             continue
         path = base / "aspirations-archive.jsonl"
@@ -74,7 +79,7 @@ def _all_goals():
             for goal in asp.get("goals", []) or []:
                 gid = goal.get("id")
                 if gid:
-                    lookup[gid] = goal
+                    held[source][gid] = goal
     for source, base in (("world", WORLD_DIR), ("agent", AGENT_DIR)):
         if base is None:
             continue
@@ -87,8 +92,9 @@ def _all_goals():
                 rows.append((source, asp_id, goal))
                 gid = goal.get("id")
                 if gid:
-                    lookup[gid] = goal
-    return rows, lookup
+                    held[source][gid] = goal
+    return rows, {"world": {**held["agent"], **held["world"]},
+                  "agent": {**held["world"], **held["agent"]}}
 
 
 def sweep(apply=False, update=None):
@@ -107,10 +113,11 @@ def sweep(apply=False, update=None):
     if apply and update is None:
         update = _load_sibling("dependent-unblock.py", "_dependent_unblock")._update
 
-    rows, lookup = _all_goals()
+    rows, lookups = _all_goals()
     released, still_held, checked = [], [], 0
 
     for source, asp_id, goal in rows:
+        lookup = lookups[source]
         bb = goal.get("blocked_by") or []
         if isinstance(bb, str):
             bb = [bb]

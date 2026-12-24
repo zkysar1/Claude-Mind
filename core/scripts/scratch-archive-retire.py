@@ -4,7 +4,7 @@
 session-scratch-sweep.py writes temp/scratch-archive-<run>/ folders (RECEIPT.md +
 SHA256SUMS + the archived entries) and its KEEP line used to say "/drain-temp
 decides this folder's fate". No tool actually retired them: the temp purge spares
-a receipted folder (temp-drain-purge.sh:490, temp_decisions.py:507), and the
+a receipted folder (temp-drain-purge.sh, temp_decisions.py), and the
 sweep's own graveyard only holds tombstones, not archives. This step is the
 retiring step.
 

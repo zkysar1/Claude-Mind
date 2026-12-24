@@ -33,14 +33,16 @@ byte_compat:
     when the file resolves to an agent dir (else 400), optional for world/meta/
     .claude (the agent branch of resolve_base_dir is gated on header-presence,
     so an agent-dir file with no header resolves to None -> 400 automatically).
+    A JSONL store without a readable record has no before-restore snapshot
+    (save_history refuses it), so its bytes are kept as <file>.corrupt.
   - prune/prune-legacy: delete-only on world+meta .history/ legacy trees; body
     == CLI STDOUT. No header, no history/changelog side-effects.
 
 sys.exit conversions (corrected by adversarial verify):
-  cmd_restore: line 216 (version not found) -> 404; line 37 via resolve failure
-    (reachable at restore lines 229/235) -> 400. (sys_exit_count = 2, not 1.)
-  cmd_diff: line 256/261 -> 404; line 37 via _read_snapshot_text new-store
-    resolve -> 400. (sys_exit_count = 3, not 2.)
+  cmd_restore: version not found -> 404; resolve_base_dir failure
+    (reachable from the save and from the changelog step) -> 400. (sys_exit_count = 2, not 1.)
+  cmd_diff: version or current file not found -> 404; resolve_base_dir failure
+    via _read_snapshot_text's new store -> 400. (sys_exit_count = 3, not 2.)
 """
 from __future__ import annotations
 
@@ -62,7 +64,8 @@ if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
 # Pure functions — read no module globals (verified). Safe to call.
-from _fileops import _parse_snapshot_datetime, _is_new_store_snapshot  # noqa: E402
+from _fileops import (  # noqa: E402
+    CorruptSourceError, _is_new_store_snapshot, _parse_snapshot_datetime)
 
 NEW_STORE_TOP_DIRS = ("snapshots", "blobs", "patches")
 
@@ -388,11 +391,18 @@ def restore(ctx) -> "Response":  # type: ignore[name-defined]
     agent = _agent_header(ctx) or "restore"  # CLI fallback is 'restore', NOT 'system'
 
     lock_path = target.with_suffix(".lock")
+    done = f"Restored {file_raw} from {version}\n"
     # stale_seconds=10: restore is copy + atomic rename, sub-second hold.
     with file_locks.locked(target, stale_seconds=10):
         if target.exists():
-            _hist_snapshot.snapshot(target, base_dir, agent,
-                                    summary=f"Before restore from {version}")
+            try:
+                _hist_snapshot.snapshot(target, base_dir, agent,
+                                        summary=f"Before restore from {version}")
+            except CorruptSourceError:
+                # The damaged store is the one somebody restores: keep its bytes where
+                # read_jsonl_with_recovery keeps them, and go on.
+                shutil.copy(str(target), str(target) + ".corrupt")
+                done += f"The damaged file is kept as {file_raw}.corrupt\n"
         try:
             _copy_snapshot_to_target(ctx, version_path, target)
         except _ResolveError:
@@ -401,7 +411,7 @@ def restore(ctx) -> "Response":  # type: ignore[name-defined]
         _changelog.append(base_dir, agent, target, "restore",
                           summary=f"Restored from {version}")
 
-    return Response.text(f"Restored {file_raw} from {version}\n", content_type="text/plain")
+    return Response.text(done, content_type="text/plain")
 
 
 def prune(ctx) -> "Response":  # type: ignore[name-defined]

@@ -127,8 +127,8 @@ fi
 # reasons, either of which alone is fatal:
 #
 #   1. `sessions` (PLURAL) is a member of owncloud_sync._EXCLUDE_DIRS — it is
-#      walk-pruned (owncloud_sync.py:1207) and any path carrying a pruned
-#      segment is rejected (:240). Nothing under it EVER reaches the store, so
+#      walk-pruned (owncloud_sync.py) and any path carrying a pruned
+#      segment is rejected there. Nothing under it EVER reaches the store, so
 #      a store-routed read of it returns nothing on every call, forever — a
 #      PERMANENT false "holder is dead", which would make the sweep MORE likely
 #      to pop a live claim: the exact inverse of this goal.
@@ -136,7 +136,7 @@ fi
 #
 # So the carrier is COPIED to `session/` (SINGULAR, syncable) — the same move,
 # for the same reason, that the staged-Body-WM transport already makes
-# (session-manifest.yaml:532-535 states the constraint verbatim).
+# (session-manifest.yaml states the constraint verbatim).
 #
 # CONTENT, not mtime — and the content carries the WRITER IDENTITY. guard-358:
 # "mtime alone cannot distinguish designated writer is alive from wrong writer
@@ -154,10 +154,10 @@ fi
 # `.json` is load-bearing twice over. Registering the glob in session-manifest
 # is what makes it sync_tier continuity — but an UNREGISTERED basename falls to
 # _session_file_machine_local's fail-safe extension heuristic
-# (owncloud_sync.py:314-316), and an EXTENSIONLESS name is not in
+# (owncloud_sync.py), and an EXTENSIONLESS name is not in
 # _SESSION_DATA_EXTS, so `body-heartbeat-<SID>` would classify machine_local and
 # silently never leave the box. That is precisely the measured `.hash` incident
-# in session-manifest.yaml:537-543. Registered AND synced-extension, so neither
+# in session-manifest.yaml. Registered AND synced-extension, so neither
 # mechanism alone has to hold.
 #
 # Written under the SAME bound-session guard as the touch above: no bound
@@ -580,7 +580,7 @@ elif [ -f "$_RI_META" ] && [ -n "$(find "$_RI_META" -newer "$_RI_STAMP" 2>/dev/n
     _RI_DUE=1                                    # index rebuilt since last publish
 fi
 if [ "$_RI_DUE" = "1" ]; then
-    # `python3`, not `py -3`: this script SOURCES _paths.sh (line 41), which is
+    # `python3`, not `py -3`: this script SOURCES _paths.sh, which is
     # exactly the condition python-invocation.md names for using python3
     # directly. `py` is a Windows-only launcher and dies rc=127 on Linux — and
     # with the fail-open swallow below that would be a publish that never
@@ -662,7 +662,7 @@ fi
 #
 # DO NOT add a running-session-id refresh here either. running-session-id and
 # latest-session-id must be written atomically as a pair under runner-legitimacy
-# gates — see session-save-id.sh:127-142. Refreshing one without the other from
+# gates — see session-save-id.sh. Refreshing one without the other from
 # heartbeat-tick desyncs the pair and re-introduces the /stop runner/observer
 # misclassification class (2026-04-20 hang). Autocompact rotation is handled
 # upstream by session-save-id.sh's four-witness gate. If that gate fails, fix
@@ -689,7 +689,7 @@ bash "$(dirname "$0")/team-state-update.sh" \
 # up until an agent claims one it cannot run — silent and one-directional.
 # SHORT hostname, VERBATIM CASE: locus-sweep's box_profile does
 # host.split(".")[0] and lowercases BOTH sides at compare time
-# (locus-sweep.py:252/257), so an FQDN written here would miss every `box:`
+# (locus-sweep.py), so an FQDN written here would miss every `box:`
 # token and report a confident zero — the one answer nobody re-checks.
 # COST, stated rather than hidden: team-state-update.sh takes ONE --field per
 # call, so this is a second daemon round trip per tick. Written every tick

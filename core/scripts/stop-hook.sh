@@ -83,7 +83,7 @@ unset _RFILE _RSIZE _RTMP
 hook_stdin_read STDIN_JSON 8
 
 # --- Resolve a working Python launcher ONCE (, rb-370/guard-335) ---
-# Every $PY site below (SID extraction at line 75 first, then insight capture,
+# Every $PY site below (the SID extraction first, then insight capture,
 # body-manifest, trailing-text detector, decision payload, timing) used a BARE
 # `py -3`. On any Linux host with NO `py` shim (foxtrot 2026-07-14: WSL/Ubuntu,
 # no shim installed) that is command-not-found; the trailing `2>/dev/null ||
@@ -92,10 +92,10 @@ hook_stdin_read STDIN_JSON 8
 # became a no-op, so the loop died on its first text-death and STAYED dead with
 # no alarm. Resolve py-3-then-python3 ONCE here (test-execute, so a
 # present-but-broken `py` still falls through), then use "$PY" at every site.
-# Matches the established idiom in bring-up-doctor.sh:34 / permissions-add.sh:48.
+# Matches the established idiom in bring-up-doctor.sh / permissions-add.sh.
 # The python3 fallback is what makes a fresh Linux deploy (WSL, new container,
 # seed plant, transplant land) boot with a LIVE stop hook instead of a dead one.
-# Placed here — before line 75, which fires on EVERY hook invocation ahead of
+# Placed here — before the SID extraction, which runs on EVERY hook invocation ahead of
 # any gate — so the resolver is never wasted on an early-exit ALLOW path.
 PY=""
 if command -v py >/dev/null 2>&1 && py -3 -c "pass" >/dev/null 2>&1; then PY="py -3"
@@ -158,7 +158,7 @@ fi
 # was told to run that agent's aspirations loop; rb-386). Strict-match via
 # binding file OR reverse-lookup is the only safe path. If neither resolves,
 # exit 0 with gate=no-agent — identical to the canonical resolver's
-# contract in _resolve_agent_from_sid.py and idle-tick.sh:40.
+# contract in _resolve_agent_from_sid.py and idle-tick.sh.
 
 # Reverse-lookup fallback + RESOLUTION_GAP defense in ONE pass.
 # Single scan of agents/*/session/running-session-id files: (a) try to
@@ -339,7 +339,7 @@ if [ ! -f "$RUNNER_FILE" ] || { [ -n "$RUNNER_SID" ] && [ "$HOOK_SID" != "$RUNNE
         # -d: a worker claims through the SAME contract the reducer uses
         # (aspirations-claim.sh, worker-loop Phase 2), and that claim WRITES
         # team-state in_flight — but the worker loop STOPS at Phase 4 and never
-        # runs iteration-close do_verify Step 3 (L629), the only place the normal
+        # runs iteration-close do_verify Step 3, the only place the normal
         # path clears it. recovery-gate.sh's clear (via session-manifest-clear.sh,
         # rb-671) fires only behind its 6-condition zombie AND-gate, which a
         # CLEANLY-closed worker never trips; stranded-claim-sweep enumerates
@@ -471,7 +471,7 @@ if [ ! -f "$RUNNER_FILE" ] || { [ -n "$RUNNER_SID" ] && [ "$HOOK_SID" != "$RUNNE
             # "port it" was never well-defined. The sentinel's mtime measured
             # TIME SINCE LAST POLL (a live park re-touched the file every cycle)
             # — a liveness clock. `parked_at` measures TOTAL PARK DURATION and is
-            # deliberately preserved across re-parks (body-manifest.py L451), so
+            # deliberately preserved across re-parks (body-manifest.py), so
             # it is a patience cap. Copying 70 minutes onto the patience cap
             # would force-close a correctly-waiting Body after roughly ONE poll
             # cycle, because the park wakeup is armed at 3600s: a 70-minute cap
@@ -826,7 +826,7 @@ if [ -f "$HOOK_AGENT_DIR/session/recovery-log.jsonl" ] \
     _RY_STATE=$(MIND_AGENT="$HOOK_AGENT" bash "$CORE_ROOT/scripts/session-state-get.sh" 2>/dev/null || echo "UNINITIALIZED")
     if [ "$_RY_STATE" = "IDLE" ] \
        && bash "$CORE_ROOT/scripts/recovery-yank-reverse.sh" --agent "$HOOK_AGENT" --sid "$HOOK_SID" >>"$LOG" 2>&1; then
-        # The restore re-wrote running-session-id. RUNNER_SID was read at L242 from
+        # The restore re-wrote running-session-id. RUNNER_SID was read above from
         # the file the demotion had already deleted, so re-read it here or every gate
         # below judges the RESTORED runner on wiped state.
         RUNNER_SID=""
@@ -1282,8 +1282,8 @@ echo "$(date +%Y-%m-%dT%H:%M:%S) TTD sid=$HOOK_SID agent=$HOOK_AGENT verdict=$_T
 #
 # CRITICAL — DO NOT add per-phase hint strings here (tried and reverted
 # 2026-04-24). phase_completed only takes three values: verify, state_update,
-# learning_gate — written by _checkpoint_refresh in iteration-close.sh at
-# lines 202/446/720. Anything else (productivity, selected, unknown) is not
+# learning_gate — written by _checkpoint_refresh in iteration-close.sh, once
+# in each of those phases. Anything else (productivity, selected, unknown) is not
 # produced by this codebase. Per-phase messaging (a) implied coverage of
 # non-existent states and (b) added cognitive load for future readers. The
 # uniform "call Skill(aspirations); here is the checkpoint" form is enough —
@@ -1432,7 +1432,7 @@ if ttd_severity == "high" and ttd_marker:
 # BLOCKs at every streak length, and the "BLOCK unconditionally. No counter. No
 # tiers. No safety valve." contract at the top of this file is untouched. It sets
 # no signal, writes no file, and adds no config key -- STALL_THRESHOLD is the
-# env-with-default convention stop-hook-analyze.sh:39 already uses, with the
+# env-with-default convention stop-hook-analyze.sh already uses, with the
 # SAME meaning and the same default of 3 ("consecutive BLOCKs"), so raising it
 # moves the after-the-fact analyzer and this in-the-moment message together.
 # The two can still disagree, deliberately: the analyzer bounds its streak by a

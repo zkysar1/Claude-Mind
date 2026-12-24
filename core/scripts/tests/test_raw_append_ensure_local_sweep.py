@@ -1,4 +1,4 @@
-""": every raw `open(path, "a")` in the daemon must materialize first.
+""": every raw `open(path, "a")` or `path.open("a")` in the daemon must materialize first.
 
 THE DEFECT. An append does not READ the file, so nothing on a raw-append path
 ever pulls it. On an own-cloud box whose local mirror is behind S3 the append
@@ -31,15 +31,20 @@ is a sweep that can drift to always-clean (guard-1943).
 
 ESCAPE HATCH. A genuinely machine-local append (nothing under a governed root)
 does not need the call. Mark that line `# raw-append-guard-exempt: <reason>` and
-the sweep skips it with the reason on the record. The one known site is the
+the sweep skips it with the reason on the record. The first one was the
 world changelog append in endpoints/hooks_eval.py (machine-local end to end;
 g-115-12620 marker decision, progress_note marker
 g12620-marker-decision-alpha-20261022); the hatch exists so any further one is
 opted out with a stated reason rather than by loosening the predicate.
 
+NOT SEEN. `os.open(path, ... O_APPEND ...)`. Of the three in the daemon two write
+in its runtime dir, and hooks_eval.py `_append_row` writes the agent's edit log
+the way uncommitted-edits-record.sh does.
+
 Run: py -3 -m pytest core/scripts/tests/test_raw_append_ensure_local_sweep.py -v
 """
 import ast
+import re
 import textwrap
 from pathlib import Path
 
@@ -54,19 +59,24 @@ GUARD_NAMES = {"ensure_local_before_append", "ensure_local"}
 
 
 def _is_append_open(node: ast.AST) -> bool:
-    """True for `open(x, "a"...)` — positional or `mode=` keyword."""
+    """True for `open(x, "a"...)` and `x.open("a"...)` — positional or `mode=` keyword."""
     if not isinstance(node, ast.Call):
         return False
     fn = node.func
-    if not (isinstance(fn, ast.Name) and fn.id == "open"):
+    if isinstance(fn, ast.Name) and fn.id == "open":
+        at = 1
+    elif isinstance(fn, ast.Attribute) and fn.attr == "open":
+        at = 0  # Path.open takes the mode first
+    else:
         return False
     mode = None
-    if len(node.args) >= 2 and isinstance(node.args[1], ast.Constant):
-        mode = node.args[1].value
+    if len(node.args) > at and isinstance(node.args[at], ast.Constant):
+        mode = node.args[at].value
     for kw in node.keywords:
         if kw.arg == "mode" and isinstance(kw.value, ast.Constant):
             mode = kw.value.value
-    return isinstance(mode, str) and mode.startswith("a")
+    # A whole mode, not a first letter: `archive.open("aspirations.jsonl")` names a member.
+    return isinstance(mode, str) and re.fullmatch(r"a[bt+]*", mode) is not None
 
 
 def _called_names(fn_node: ast.AST, before_line: int):
@@ -279,12 +289,13 @@ def test_control_exempt_marker_is_honoured():
 # DISCRIMINATION — prove the sweep can go RED (self.md corollary 3, rb-5828).
 # --------------------------------------------------------------------------
 
-@pytest.mark.parametrize("mode_expr", ['"a"', '"ab"', 'mode="a"'])
-def test_sweep_reddens_on_an_injected_unguarded_append(mode_expr):
+@pytest.mark.parametrize("call", ['open(path, "a")', 'open(path, "ab")', 'open(path, mode="a")',
+                                  'path.open("a")', 'path.open("ab")', 'path.open(mode="a")'])
+def test_sweep_reddens_on_an_injected_unguarded_append(call):
     """Without this, every green above could be a parser that finds nothing."""
     src = textwrap.dedent(f'''
         def brand_new_writer(path, item):
-            with open(path, {mode_expr}) as f:
+            with {call} as f:
                 f.write(item)
     ''')
     findings = audit_source(src, "injected.py")
@@ -295,9 +306,11 @@ def test_sweep_reddens_on_an_injected_unguarded_append(mode_expr):
     )
 
 
-def test_read_mode_open_is_not_flagged():
+@pytest.mark.parametrize("call", ['open(p, "r")', 'p.open("r")', 'p.open()', 'p.open(encoding="utf-8")',
+                                  'p.open("aspirations.jsonl")'])
+def test_read_mode_open_is_not_flagged(call):
     """The complement: a sweep that flags every open() would be equally useless."""
-    src = 'def r(p):\n    with open(p, "r") as f:\n        return f.read()\n'
+    src = f'def r(p):\n    with {call} as f:\n        return f.read()\n'
     assert audit_source(src) == []
 
 

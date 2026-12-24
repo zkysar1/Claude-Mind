@@ -489,7 +489,10 @@ def due(line: Dict[str, Any], rows: List[Dict[str, Any]], now: datetime, box: st
 
 def program_parts(text: str) -> Dict[str, str]:
     """{part name: its text}: each ## section with its ### children, and "Opening"
-    for what stands before the first one."""
+    for what stands before the first one. The marker read_world gives for a Program
+    that is present but unreadable is not Program text, so it has no parts."""
+    if text == UNREADABLE_PROGRAM:
+        return {}
     parts: Dict[str, List[str]] = {}
     name, fenced = "Opening", False
     body = re.sub(r"\A---\n.*?\n---\n", "", text.replace("\r\n", "\n"), flags=re.DOTALL)
@@ -650,16 +653,20 @@ def lanes(led: Dict[str, Any], states: Iterable[Dict[str, Any]]) -> Dict[str, An
 
 def risk_list(world_dir, now: datetime):
     """(ids of the active lines, {line id: where it stands} for the lines in trouble).
-    The ids are None when this world has no list or it could not be read. Moved here
+    The ids are None when this world has no list or it could not be read, and an empty
+    list when it was read and holds no active line (then every line id a plan cites is
+    unknown, not unchecked). Moved here
     from core/scripts/aspiration-plan-check.py (g-306-731) so the daemon's add endpoint
     and the CLI pre-flight share ONE reader; per the module contract this never prints
     or raises — a world whose list cannot be read returns (None, {}) and the caller
     decides what to say."""
     try:
         led, rows, _program = read_world(world_dir, now)
+        if not led["present"] or led["error"]:
+            return None, {}
         lines = active(led["lines"])
         if not lines:
-            return None, {}
+            return [], {}
         states = [state_of(ln, rows, now) for ln in lines]
         bad = set(lanes(led, states)["trouble"])
         return ([ln["id"] for ln in lines],

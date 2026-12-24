@@ -226,3 +226,98 @@ def test_the_pins_would_catch_the_cli_banner_served_to_a_resident(monkeypatch, t
         _assert_resident_full(full, agent_dir)
     with pytest.raises(AssertionError):
         _assert_resident_degraded(degraded, agent_dir)
+
+
+# --- what a Mind with a body kept (, bar R12) ------------------------------------------------------------
+
+PLANTED = "- 2026-12-21: an aspire only walks me there, so greet with say"
+
+
+def _plant_kept_line(monkeypatch, tmp_path, body=True):
+    import body_manners
+    root = tmp_path / "home" / "mind"
+    root.mkdir(parents=True)
+    if body:
+        (tmp_path / "home" / "bin").mkdir()
+        (tmp_path / "home" / "bin" / "body.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+    monkeypatch.setattr(body_manners, "project_root", lambda: root)
+    (tmp_path / "world").mkdir(exist_ok=True)
+    (tmp_path / "world" / "reasoning-bank.jsonl").write_text(json.dumps(
+        {"id": "rb-1", "title": PLANTED.split(": ", 1)[1], "tags": ["kept-line"], "status": "active",
+         "encoded_by": "residentagent", "created": "2026-12-21T10:00:00"}) + "\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("banner", [_full, _degraded])
+def test_a_kept_line_is_back_in_front_of_the_mind_after_a_compaction(monkeypatch, tmp_path, capsys, banner):
+    _plant_kept_line(monkeypatch, tmp_path)
+    out, _, _ = banner(monkeypatch, tmp_path, capsys, zakcode="sid-1")
+    assert PLANTED in out
+    assert out.index(DEADMAN) < out.index(PLANTED) < out.index(ENTRY_CALL), "after the re-arm, before the loop's next step"
+
+
+def test_a_kept_line_is_printed_when_the_compaction_left_no_checkpoint_at_all(monkeypatch, tmp_path, capsys):
+    _plant_kept_line(monkeypatch, tmp_path)
+    mod, _ = _load(monkeypatch, tmp_path, zakcode="sid-1")
+    mod.main()
+    assert PLANTED in capsys.readouterr().out
+
+
+def test_a_mind_without_a_body_gets_no_kept_line_from_the_banner(monkeypatch, tmp_path, capsys):
+    _plant_kept_line(monkeypatch, tmp_path, body=False)
+    out, _, _ = _full(monkeypatch, tmp_path, capsys, zakcode="sid-1")
+    assert PLANTED not in out
+
+
+# --- the same for the small loop, whose next call prints no first context ------------------------------------------
+
+SMALL_BANNER = [
+    "=== CONTEXT RESTORED (post-compaction, game-character loop) ===",
+    "This Mind runs the game-character loop, not the aspirations loop.",
+    "Your FIRST action: Skill('character-loop'), then run its loop: bash core/scripts/character-next.sh (Bash timeout 600000 ms)",
+    RULE]
+
+
+def _small(monkeypatch, tmp_path, capsys, profile="loop_profile: game-character\n"):
+    """The banner of a game-character Mind with one kept line, a body, and this profile.yaml."""
+    monkeypatch.setattr(_paths, "AGENT_NAME", "residentagent")
+    monkeypatch.setattr(_paths, "PROJECT_ROOT", tmp_path / "home" / "mind")
+    mod, agent_dir = _load(monkeypatch, tmp_path, zakcode="sid-1", profile="game-character")
+    (agent_dir / "profile.yaml").write_text(profile, encoding="utf-8")
+    mod.main()
+    cap = capsys.readouterr()
+    return cap.out.splitlines(), cap.err
+
+
+def test_the_small_loops_kept_lines_are_back_after_a_compaction(monkeypatch, tmp_path, capsys):
+    """bar R12 on the small loop's leg: character-next.sh prints them in a run's first context only, so the banner has to."""
+    _plant_kept_line(monkeypatch, tmp_path)
+    rows, err = _small(monkeypatch, tmp_path, capsys)
+    assert rows == SMALL_BANNER[:2] + ["WHAT YOU KEPT FROM BEFORE (newest first):", PLANTED, ""] + SMALL_BANNER[2:]
+    assert "kept lines not read" not in err
+
+
+@pytest.mark.parametrize("value,shown", [("off", False), ("'no'", False), ("on", True), ("'of'", True)])
+def test_the_small_loops_recall_switch_rules_the_banner_too(monkeypatch, tmp_path, capsys, value, shown):
+    """A measuring run turns the push off to see a Mind that is shown no lesson; a word the switch does not know leaves it on."""
+    _plant_kept_line(monkeypatch, tmp_path)
+    rows, err = _small(monkeypatch, tmp_path, capsys, f"loop_profile: game-character\nrecall_push: {value}\n")
+    assert (PLANTED in rows) is shown
+    assert shown or rows == SMALL_BANNER
+    assert ("is not on or off" in err) is (value == "'of'")
+
+
+def test_the_small_loops_banner_is_the_three_lines_when_nothing_was_kept_or_nothing_can_be_read(monkeypatch, tmp_path, capsys):
+    _plant_kept_line(monkeypatch, tmp_path)
+    bank = tmp_path / "world" / "reasoning-bank.jsonl"
+    bank.unlink()
+    assert _small(monkeypatch, tmp_path, capsys)[0] == SMALL_BANNER
+    bank.mkdir()  # a bank that cannot be opened
+    rows, err = _small(monkeypatch, tmp_path, capsys)
+    assert rows == SMALL_BANNER and "the kept lines could not be read" in err
+
+
+def test_a_small_loop_that_cannot_be_loaded_still_gets_its_way_back(monkeypatch, tmp_path, capsys):
+    _plant_kept_line(monkeypatch, tmp_path)
+    monkeypatch.setitem(sys.modules, "_wake_timers", None)  # what character-loop.py imports is broken
+    rows, err = _small(monkeypatch, tmp_path, capsys)
+    assert rows == SMALL_BANNER and "kept lines not read: ImportError" in err.replace("ModuleNotFoundError", "ImportError")

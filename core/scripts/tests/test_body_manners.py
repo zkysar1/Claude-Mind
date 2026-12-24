@@ -32,6 +32,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 import types
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -39,6 +40,7 @@ from pathlib import Path
 import pytest
 
 from _bash_helpers import BASH  # noqa: E402 (guard-580: never a bare "bash" argv[0])
+from _body_log import BodyLog  # noqa: E402
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 CORE_SCRIPTS = SCRIPT_DIR.parent
@@ -293,6 +295,7 @@ def _scenarios():
                                                              deferred_until=iso(now - timedelta(minutes=5) + timedelta(minutes=bm.PENDING_PROOF_MINUTES) - timedelta(seconds=1))),
         "survival among tags of the wrong type": goal("g-28", priority="HIGH", tags=[7, None, "survival"]),
         "tags of the wrong type only": goal("g-29", priority="HIGH", tags=[7, None]),
+        "send of a goal still open whose outcome is on it": goal("g-30", recurring=True, body_aspire=send(5, outcome="done rowan-1.a:7")),
     }
 
 
@@ -398,7 +401,7 @@ def test_the_keep_ask_names_the_other_stores_and_asks_for_the_entry_it_came_from
     out = []
     assert bm.act(vessel.agent, vessel.root, vessel.world, NOW, FakeRunner(vessel), out.append) == 0
     keep = next(line for line in out if line.startswith("KEEP:"))
-    assert "body-log entry it came from" in keep
+    assert "cites the body-log goal entry of your own" in keep
     for name in ("character-record.sh --learn --body-entry", "character-record.sh --learn --not-an-act",
                  "note-lesson.sh", "note-guardrail.sh", "reasoning-bank-add.sh", "guardrails-add.sh",
                  "--reaction <envelope-id>"):
@@ -524,6 +527,16 @@ def test_the_first_aspire_text_names_the_profiles_body_skill_and_urgent_kinds(ve
     assert "(gather-wood, your profile's body_skill)" in text
     assert "URGENT (answer before any goal): health, danger" in text
     assert "character-record.sh --source" in text and "sent" in text
+
+
+def test_a_mind_with_no_body_skill_is_pointed_at_no_other_loop(vessel):
+    """An old home's resident, told to "read the body skills", opened the game-character loop and waited there ()."""
+    asked = bm.first_text(vessel.agent, ask=("bash ../bin/body.sh aspire tree-1 'look around'", "tree-1"))
+    assert "the command below is all you need, so stay in the loop you are in" in asked.splitlines()[0]
+    assert "read the body skills" not in asked and "Send it like this: bash ../bin/body.sh aspire" in asked
+    unread = bm.first_text(vessel.agent)
+    assert "read the body skills, and stay in the loop you are in" in unread.splitlines()[0]
+    assert "Send it like this" not in unread
 
 
 # --- hygiene: the seeds already in the agent queue ----------------------------------------------------------------
@@ -981,7 +994,7 @@ def test_the_run_prints_its_first_unless_the_wait_in_flight_was_sent_in_this_run
 # --- every command a manners text prints must run through the real parser (rb-103323) ----------------------------------
 
 PRINTED_FILLS = {"<its source>": "world", "<logId>:<seq>": "rowan-1.a:12", "<goal-id>": "g-001-01", "<note>": "a note",
-                 "<line>": "a line", "<the goal phrase>": "water the garden"}
+                 "<line>": "a line", "<the goal phrase>": "water the garden", "<why>": "no way in"}
 RECORD_HEAD = "bash core/scripts/character-record.sh "
 
 
@@ -1035,6 +1048,8 @@ def test_every_character_record_command_a_manner_prints_runs_through_the_real_pa
     not, so each printed command is replayed through the parser itself, and each value it carries must land in a field of
     its own (a flag the parser reads as part of a line parses, and keeps nothing)."""
     texts = [bm.first_text(vessel.agent), bm.hold_text({"goal": "g-001-01", "until": iso(NOW)}, "zed", NOW),
+             *(bm.hold_text({"goal": "g-001-01", "until": iso(NOW)}, "zed", NOW, None, ("world", "rowan-1.a:9", {"outcome": how}))
+               for how in ("done", "stuck")),
              bm.keep_text({"since": iso(NOW)})]
     commands = [c for text in texts for c in _printed_record_commands(text)]
     assert len(commands) >= 4  # sent, done and the two keep forms: a text that lost its command fails here, not silently
@@ -1049,14 +1064,18 @@ def test_every_character_record_command_a_manner_prints_runs_through_the_real_pa
     capsys.readouterr()
 
 
-def test_the_replay_refuses_what_failed_in_run_2_and_sees_a_flag_read_as_text(monkeypatch, capsys):
-    """THE CONTROLS: the replay is only worth having if it fails on what failed. A flag after done leaves the note over and
-    the parser exits 2; a keep line with its flag after the line parses, with the flag read as part of the line."""
-    assert _replayed(["--source", "world", "g-001-01", "done", "--body-entry", "rowan-1.a:12", "a note"], monkeypatch) == 2
-    swallowed = _replayed(["--learn", "a line", "--body-entry", "rowan-1.a:12"], monkeypatch)
-    assert isinstance(swallowed, tuple) and "rowan-1.a:12" not in {i for i in swallowed[1] if isinstance(i, str)}
-    good = _replayed(["--source", "world", "--body-entry", "rowan-1.a:12", "g-001-01", "done", "a note"], monkeypatch)
-    assert good == ("record", ("g-001-01", "done", "a note", "world", "rowan-1.a:12"))
+def test_the_replay_refuses_a_wrong_command_and_reads_what_failed_in_run_2(monkeypatch, capsys):
+    """THE CONTROLS: the replay is only worth having if it fails on a command that is wrong. What failed in run 2 was right but
+    for its order, and both orders are read the same now (g-391-373): a flag after done, and a keep line's flag after it."""
+    assert _replayed(["--source", "world", "g-001-01", "done", "--proof", "rowan-1.a:12", "a note"], monkeypatch) == 2
+    assert "unrecognized arguments: --proof" in capsys.readouterr().err
+    good = ("record", ("g-001-01", "done", "a note", "world", "rowan-1.a:12"))
+    for args in (["--source", "world", "--body-entry", "rowan-1.a:12", "g-001-01", "done", "a note"],
+                 ["--source", "world", "g-001-01", "done", "--body-entry", "rowan-1.a:12", "a note"]):
+        assert _replayed(args, monkeypatch) == good
+    kept = ("learn", ("a line", "rowan-1.a:12", False, None))
+    for args in (["--learn", "--body-entry", "rowan-1.a:12", "a line"], ["--learn", "a line", "--body-entry", "rowan-1.a:12"]):
+        assert _replayed(args, monkeypatch) == kept
     capsys.readouterr()
 
 
@@ -1312,6 +1331,11 @@ class FakeBody:
         return code, out
 
 
+def _look(place, body=None):
+    """The loop's own look at the log, with `body` as the body verb."""
+    return bm.own_look(place.agent, place.root, body)
+
+
 def _read_scenarios():
     def more(entries, cursor, **kw):
         return log_page(entries, more="true", cursor=cursor, **kw)
@@ -1327,16 +1351,17 @@ def _read_scenarios():
         "a_stamp_with_an_offset": ([(log_page([dict(DOWN, t="2026-12-19T11:55:00.250+00:00")]), 0)],
                                    DOWN_AT.replace(microsecond=250000)),
         "windows_line_endings": ([(log_page([BAND, DOWN]).replace("\n", "\r\n"), 0)], DOWN_AT),
-        "noise_before_the_header": ([("warning: slow route\n" + log_page([DOWN]), 0)], DOWN_AT),
+        "noise_before_the_header": ([("warning: slow route\nrefused: no_body\n" + log_page([DOWN]), 0)], DOWN_AT),
         "an_entry_that_is_not_an_object": ([(raw_page([json.dumps([1, 2]), json.dumps(DOWN)]), 0)], DOWN_AT),
         "two_pages_back_last": ([(more([DOWN], 45), 0), (log_page([BACK]), 0)], None),
         "two_pages_down_last": ([(more([BACK], 52), 0), (log_page([DOWN]), 0)], DOWN_AT),
-        "more_pages_than_it_reads": ([(more([DOWN], 45), 0)], False),
-        "the_log_changed_between_pages": ([(more([DOWN], 45), 0), (log_page([BACK], log_id="rowan-2.b"), 0)], False),
+        "an_answer_that_does_not_move_on": ([(more([DOWN], 45), 0)], False),
+        "the_log_changed_between_pages": ([(more([DOWN], 45), 0), (log_page([], log_id="rowan-2.b"), 0)], None),
         "a_cursor_that_is_no_number": ([(more([DOWN], "abc"), 0)], False),
-        "a_log_id_that_is_no_id": ([(more([DOWN], 45, log_id="bad/id"), 0)], False),
+        "a_log_id_that_is_no_id": ([(log_page([DOWN], log_id="bad/id"), 0)], False),
         "an_entry_that_is_not_json": ([(raw_page(["{not json"]), 0)], False),
         "no_cursor_line": ([(raw_page([json.dumps(DOWN)], trailer=None), 0)], False),
+        "a_page_from_a_call_that_failed": ([(log_page([DOWN]), 1)], False),
         "no_body_exists": ([NO_BODY], "gone"),
     }
     for i, answer in enumerate(UNREADABLE):
@@ -1347,22 +1372,7 @@ def _read_scenarios():
 READ_SCENARIOS = _read_scenarios()
 
 
-def _small_loop_read(vessel, monkeypatch, pages):
-    """What the small loop's own reader answers for the same pages, with the arguments it gave the body verb."""
-    seen = []
-
-    def fake_run(argv, timeout, text=None, env=None, cwd=None):
-        seen.append([str(a) for a in argv[2:]])  # argv[0] is bash and argv[1] the verb
-        out, code = pages[min(len(seen), len(pages)) - 1]
-        return code, out
-
-    monkeypatch.setattr(cl, "PROJECT_ROOT", vessel.root)
-    monkeypatch.setattr(cl, "_run", fake_run)
-    return cl._body_down_read(), seen
-
-
-@pytest.mark.parametrize("name", ["PARK_AFTER_DOWN_MINUTES", "PARK_STATE", "PARK_KINDS", "PARK_MAX_PAGES",
-                                  "PARK_PAGE_MAX", "BODY_LOG_TIMEOUT_S"])
+@pytest.mark.parametrize("name", ["PARK_AFTER_DOWN_MINUTES", "PARK_STATE", "BODY_LOG_TIMEOUT_S"])
 def test_park_constant_is_the_small_loops(name):
     assert getattr(bm, name) == getattr(cl, name), name
 
@@ -1376,36 +1386,25 @@ def test_body_log_pattern_is_the_small_loops(name):
 def test_the_park_waits_as_long_as_the_small_loop_and_trusts_a_verdict_for_two_waits():
     assert bm.WAIT_MAX_S == cl.MAX_WAIT_S
     assert bm.PARK_FRESH_S == 2 * cl.MAX_WAIT_S
-    assert bm.BODY_GONE == cl._BODY_GONE == "gone"
 
 
 @pytest.mark.parametrize("name", sorted(READ_SCENARIOS))
-def test_the_body_log_read_answers_as_the_small_loops_does(vessel, monkeypatch, name):
+def test_what_a_look_at_the_log_says_of_the_body(vessel, name):
     give_body(vessel)
     pages, expected = READ_SCENARIOS[name]
-    small, small_calls = _small_loop_read(vessel, monkeypatch, pages)
-    mine = FakeBody(pages)
-    ours = bm.body_down_read(vessel.root, mine)
-    assert (ours, type(ours)) == (expected, type(expected)), name
-    assert (small, type(small)) == (ours, type(ours)), name  # the small loop's reader answers the same
-    assert mine.seen == small_calls, name  # and asks the verb the same questions, in the same order
+    seen = bm.body_down_read(vessel.root, _look(vessel, FakeBody(pages)))
+    assert (seen, type(seen)) == (expected, type(expected)), name
 
 
-def test_a_root_without_the_body_verb_is_never_read(vessel, monkeypatch):
-    pages = [(log_page([DOWN]), 0)]
-    small, small_calls = _small_loop_read(vessel, monkeypatch, pages)
-    mine = FakeBody(pages)
-    assert bm.body_down_read(vessel.root, mine) is None and small is None
-    assert mine.seen == [] and small_calls == []
+def test_a_root_without_the_body_verb_is_never_read(vessel):
+    body = FakeBody([(log_page([DOWN]), 0)])
+    assert bm.body_down_read(vessel.root, _look(vessel, body)) is None and body.seen == []
 
 
-def test_an_entry_with_no_stamp_is_down_from_the_moment_it_was_read(vessel, monkeypatch):
+def test_an_entry_with_no_stamp_is_down_from_the_moment_it_was_read(vessel):
     give_body(vessel)
-    pages = [(log_page([{"seq": 41, "kind": "health", "event": "down"}]), 0)]
-    small, _ = _small_loop_read(vessel, monkeypatch, pages)
-    ours = bm.body_down_read(vessel.root, FakeBody(pages))
-    for seen in (ours, small):
-        assert isinstance(seen, datetime) and abs((datetime.now() - seen).total_seconds()) < 30
+    seen = bm.body_down_read(vessel.root, _look(vessel, FakeBody([(log_page([{"seq": 41, "kind": "health", "event": "down"}]), 0)])))
+    assert isinstance(seen, datetime) and abs((datetime.now() - seen).total_seconds()) < 30
 
 
 def _park_file(vessel):
@@ -1432,13 +1431,13 @@ def test_the_park_decision_is_two_minutes_down_and_no_less():
     assert bm.park_decision("down", None, NOW) is None and bm.park_decision("gone", None, NOW) is None
 
 
-def test_a_peek_writes_nothing_and_a_read_saves_what_it_saw(vessel):
+def test_a_peek_saves_no_verdict_and_a_read_saves_what_it_saw(vessel):
     give_body(vessel)
     start_run(vessel, 60)
     body = FakeBody([(log_page([BAND, DOWN]), 0)])
-    assert bm.park_read(vessel.agent, vessel.root, NOW, peek=True, run=body) == ("down", DOWN_AT)
+    assert bm.park_read(vessel.agent, vessel.root, NOW, _look(vessel, body), peek=True) == ("down", DOWN_AT)
     assert _park_file(vessel) is None
-    assert bm.park_read(vessel.agent, vessel.root, NOW, run=body) == ("down", DOWN_AT)
+    assert bm.park_read(vessel.agent, vessel.root, NOW, _look(vessel, body)) == ("down", DOWN_AT)
     assert _park_file(vessel) == {"run": iso(NOW - timedelta(minutes=60)), "down_since": iso(DOWN_AT),
                                   "checked_at": iso(NOW)}
 
@@ -1448,25 +1447,25 @@ def test_a_body_that_came_back_or_never_went_down_is_up_and_saves_no_moment(vess
     give_body(vessel)
     start_run(vessel, 60)
     _saved(vessel)  # an earlier read saw it down
-    assert bm.park_read(vessel.agent, vessel.root, NOW, run=FakeBody([(log_page(entries), 0)])) == ("up", None)
+    assert bm.park_read(vessel.agent, vessel.root, NOW, _look(vessel, FakeBody([(log_page(entries), 0)]))) == ("up", None)
     assert _park_file(vessel)["down_since"] is None and bm.saved_park(vessel.agent, NOW) is None
 
 
 def test_a_mind_without_a_body_is_up_and_the_verb_is_never_called(vessel):
     start_run(vessel, 60)
     body = FakeBody([(log_page([DOWN]), 0)])
-    assert bm.park_read(vessel.agent, vessel.root, NOW, run=body) == ("up", None)
+    assert bm.park_read(vessel.agent, vessel.root, NOW, _look(vessel, body)) == ("up", None)
     assert body.seen == [] and _park_file(vessel) is None
 
 
 def test_once_the_ended_log_is_gone_the_saved_moment_keeps_the_mind_parked(vessel):
     give_body(vessel)
     start_run(vessel, 60)
-    assert bm.park_read(vessel.agent, vessel.root, NOW, run=FakeBody([(log_page([BAND, END]), 0)])) == ("down", END_AT)
+    assert bm.park_read(vessel.agent, vessel.root, NOW, _look(vessel, FakeBody([(log_page([BAND, END]), 0)]))) == ("down", END_AT)
     later, gone = NOW + timedelta(minutes=3), FakeBody([NO_BODY])
-    assert bm.park_read(vessel.agent, vessel.root, later, peek=True, run=gone) == ("gone", END_AT)
+    assert bm.park_read(vessel.agent, vessel.root, later, _look(vessel, gone), peek=True) == ("gone", END_AT)
     assert _park_file(vessel)["checked_at"] == iso(NOW)  # a peek leaves the file as it was
-    assert bm.park_read(vessel.agent, vessel.root, later, run=gone) == ("gone", END_AT)
+    assert bm.park_read(vessel.agent, vessel.root, later, _look(vessel, gone)) == ("gone", END_AT)
     assert _park_file(vessel) == {"run": iso(NOW - timedelta(minutes=60)), "down_since": iso(END_AT),
                                   "checked_at": iso(later)}  # the moment is kept and the look is renewed
     assert bm.saved_park(vessel.agent, later + timedelta(seconds=bm.PARK_FRESH_S)) == END_AT  # so the selector holds on
@@ -1476,7 +1475,7 @@ def test_no_body_without_a_saved_death_is_not_parked(vessel):
     """A Mind whose body has not attached yet reads no_body too: it is not parked for a death it never saw."""
     give_body(vessel)
     start_run(vessel, 60)
-    state, since = bm.park_read(vessel.agent, vessel.root, NOW, run=FakeBody([NO_BODY]))
+    state, since = bm.park_read(vessel.agent, vessel.root, NOW, _look(vessel, FakeBody([NO_BODY])))
     assert (state, since) == ("gone", None) and bm.park_decision(state, since, NOW) is None
     assert _park_file(vessel) is None
 
@@ -1484,11 +1483,11 @@ def test_no_body_without_a_saved_death_is_not_parked(vessel):
 def test_another_runs_saved_death_does_not_park_a_new_run(vessel):
     give_body(vessel)
     start_run(vessel, 60)
-    bm.park_read(vessel.agent, vessel.root, NOW, run=FakeBody([(log_page([END]), 0)]))
+    bm.park_read(vessel.agent, vessel.root, NOW, _look(vessel, FakeBody([(log_page([END]), 0)])))
     assert bm.saved_park(vessel.agent, NOW) == END_AT
     start_run(vessel, 5)  # /start rewrites agent-state: a new run begins before its body attaches
     assert bm._park_state(vessel.agent) == {} and bm.saved_park(vessel.agent, NOW) is None
-    assert bm.park_read(vessel.agent, vessel.root, NOW, run=FakeBody([NO_BODY])) == ("gone", None)
+    assert bm.park_read(vessel.agent, vessel.root, NOW, _look(vessel, FakeBody([NO_BODY]))) == ("gone", None)
 
 
 @pytest.mark.parametrize("answer", UNREADABLE)
@@ -1498,7 +1497,7 @@ def test_a_log_that_cannot_be_read_parks_nothing_and_changes_nothing(vessel, ans
     start_run(vessel, 60)
     _saved(vessel)
     before = _park_file(vessel)
-    assert bm.park_read(vessel.agent, vessel.root, NOW, run=FakeBody([answer])) == ("unknown", None)
+    assert bm.park_read(vessel.agent, vessel.root, NOW, _look(vessel, FakeBody([answer]))) == ("unknown", None)
     assert _park_file(vessel) == before  # the saved verdict is neither renewed nor erased: it ages out
     assert bm.saved_park(vessel.agent, NOW + timedelta(seconds=bm.PARK_FRESH_S + 1)) is None
 
@@ -1506,14 +1505,14 @@ def test_a_log_that_cannot_be_read_parks_nothing_and_changes_nothing(vessel, ans
 def test_the_small_loop_and_this_module_share_one_park_file(vessel, monkeypatch):
     give_body(vessel)
     start_run(vessel, 60)
-    bm.park_read(vessel.agent, vessel.root, NOW, run=FakeBody([(log_page([BAND, END]), 0)]))
+    bm.park_read(vessel.agent, vessel.root, NOW, _look(vessel, FakeBody([(log_page([BAND, END]), 0)])))
     monkeypatch.setattr(cl, "AGENT_DIR", vessel.agent)
     assert cl._park_state()["down_since"] == iso(END_AT)  # the small loop reads the moment this module saved
     # and this module reads the moment the small loop saves, which carries no checked_at: the selector's filter trusts
     # only a verdict this module made
     (vessel.session / bm.PARK_STATE).write_text(json.dumps({"run": iso(NOW - timedelta(minutes=60)),
                                                            "down_since": iso(END_AT)}), encoding="utf-8")
-    assert bm.park_read(vessel.agent, vessel.root, NOW, peek=True, run=FakeBody([NO_BODY])) == ("gone", END_AT)
+    assert bm.park_read(vessel.agent, vessel.root, NOW, _look(vessel, FakeBody([NO_BODY])), peek=True) == ("gone", END_AT)
     assert bm.saved_park(vessel.agent, NOW) is None
 
 
@@ -1598,7 +1597,7 @@ def test_status_names_the_park_and_withholds_what_a_parked_mind_is_not_offered(v
     assert st["park"] == {"since": iso(DOWN_AT)} and st["park_over"] is False
     assert st["first_due"] is False and st["keep"] is None  # neither the first aspire nor a line to keep is asked for
     assert st["due"] == ["seeds", "park"]
-    assert _park_file(vessel) is None  # a peek writes nothing
+    assert _park_file(vessel) is None  # a peek saves no verdict
 
 
 def test_with_the_body_up_the_same_mind_is_due_its_first_aspire_and_its_keep(vessel):
@@ -1674,7 +1673,7 @@ def test_a_parked_mind_is_told_to_wait_and_is_asked_for_nothing_else(vessel):
     assert len(out) == 2 and out[0].startswith("body-manners SEEDS: retired asp-003")  # the seed retire still runs
     park = out[1]
     assert park.startswith("PARK: your body has been down since %s." % iso(DOWN_AT))
-    assert "QUIESCENCE_SLEEP=1" in park and "interruptible-sleep.sh 500" in park
+    assert f"Wait with {REST_500}, then the next round." in park
     assert not (vessel.session / bm.MANNERS_STATE).exists()  # the first aspire was not marked sent
     assert not (vessel.session / bm.LEARN_STATE).exists()  # no line to keep was asked for
     assert _park_file(vessel) == {"run": iso(NOW - timedelta(minutes=11)), "down_since": iso(DOWN_AT),
@@ -1876,19 +1875,19 @@ def test_the_real_runner_reads_the_body_log_from_the_workspace_root(vessel):
     assert (bin_dir / "argv.txt").read_text(encoding="utf-8").split("\n")[:-1] == [
         "log", "--max", "200", "--kind", "health"]
     assert Path((bin_dir / "cwd.txt").read_text(encoding="utf-8").strip()).resolve() == vessel.root.resolve()
-    assert bm.body_down_read(vessel.root) == DOWN_AT  # the whole read, through the real runner
+    assert bm.body_down_read(vessel.root, _look(vessel)) == DOWN_AT  # the whole read, through the real runner
 
 
 def test_the_real_runner_hears_that_no_body_exists(vessel):
     _set_verb(vessel, NO_BODY[0], rc=2)
-    assert bm.body_down_read(vessel.root) == "gone"
+    assert bm.body_down_read(vessel.root, _look(vessel)) == "gone"
 
 
 def test_a_verb_that_runs_past_its_cap_is_killed_and_the_log_is_unreadable(vessel, monkeypatch):
     _set_verb(vessel, script="#!/bin/sh\nexec sleep 30\n")
     monkeypatch.setattr(bm, "BODY_LOG_TIMEOUT_S", 0.5)
     assert bm._run_body(vessel.root, ["log"]) == (None, "")
-    assert bm.body_down_read(vessel.root) is False
+    assert bm.body_down_read(vessel.root, _look(vessel)) is False
 
 # --- the first aspire is asked for until the body took one () -------------------------------------------------
 
@@ -1897,13 +1896,14 @@ def test_a_verb_that_runs_past_its_cap_is_killed_and_the_log_is_unreadable(vesse
 RECORDING_VERB = r"""#!/bin/bash
 here="$(cd "$(dirname "$0")/.." && pwd)"
 case "$1" in
-  log|units) cat "$here/$1.txt" ;;
+  log) "@PY@" "@LOG@" "$here/log.txt" "$@" ;;
+  units) cat "$here/units.txt" ;;
   aspire)
     awk -F' [|] ' -v k="$2" '$NF == k {found = 1} END {exit !found}' "$here/units.txt" || { echo "ERROR: no unit $2" >&2; exit 1; }
     printf '{"target": "%s", "goal": "%s"}\n' "$2" "$3" > "$here/aspire.last"
     printf '%s:%s' "$(sha256sum "$here/aspire.last" | cut -c1-16)" "$(cat "$here/pid.txt")" > "$here/aspire.sent" ;;
 esac
-"""
+""".replace("@PY@", Path(sys.executable).as_posix()).replace("@LOG@", (SCRIPT_DIR / "_body_log.py").as_posix())
 UNITS = ("u-1 | Character | Rowan | rowan-1\nu-2 | Prop | The well | old | well-7\nu-3 | Room | Hall | (none)\n"
          "u-4 | Prop | Lamp; rm -rf $HOME | lamp-2\n")
 
@@ -1914,7 +1914,8 @@ def rowan(tmp_path):
     Its run began 3 minutes before NOW."""
     place = _lay_out(tmp_path / "acct+rowan-1")
     _set_verb(place, script=RECORDING_VERB)
-    for name, text in (("log.txt", log_page([])), ("units.txt", UNITS), ("pid.txt", "boot-1:41")):
+    _log_of(place)
+    for name, text in (("units.txt", UNITS), ("pid.txt", "boot-1:41")):
         (place.base / name).write_text(text, encoding="utf-8")
     start_run(place, 3)
     return place
@@ -2021,6 +2022,249 @@ def test_what_a_body_process_took_stays_taken_until_another_process_has_the_aspi
     assert first()["taken"] is True and first()["by"] == "boot-1:97"
 
 
+# Run 3 of  (). The Mind's sealed view shows no server process, so its own call marks the aspire with an
+# empty process id; the body's beat, about a minute on, sees the process, sends the kept aspire again and marks it with the id.
+OWN_MARK, BEAT_MARK, RESTARTED = "boot-1:", "boot-1:26465", "boot-1:31002"
+
+
+def test_the_beats_own_send_does_not_bring_the_first_aspire_ask_back(rowan):
+    """Run 3's marks: kept, taken at once with no process id, then marked 68 s later with one. FIRST was printed three times."""
+    _log_of(rowan, _goal_entry(8))  # and the act is over, so no wait is due
+    keep_aspire(rowan, minutes_ago=2, by=OWN_MARK)
+    bm.remember_taken(rowan.agent, rowan.root, NOW - timedelta(minutes=2))  # what the record of the send does
+    keep_aspire(rowan, minutes_ago=2, marked_after=68, by=BEAT_MARK)
+    assert _acted(rowan) == ["body-manners: nothing is due."]
+    assert bm._json_file(rowan.session / bm.MANNERS_STATE)["first_taken"] == BEAT_MARK  # the process has its id now
+    # the same body later, its marks gone or still there: nothing is owed
+    assert _acted(rowan, NOW + timedelta(minutes=10)) == ["body-manners: nothing is due."]
+    # that process ends and the next one is sent the kept aspire: a new one is owed
+    keep_aspire(rowan, minutes_ago=2, marked_after=100, by=RESTARTED)
+    first = bm.first_aspire(rowan.agent, rowan.root, NOW)
+    assert first["taken"] is False and first["due"] is True
+
+
+def test_a_body_that_restarted_before_its_process_had_an_id_is_still_owed_a_first_aspire(rowan):
+    """The first id is taken over only from the beat that comes after the Mind's send. Run 3's small loop kept a mark with no
+    id for 26 minutes: an id first seen that late is a restarted body's as likely as not."""
+    keep_aspire(rowan, minutes_ago=2, by=OWN_MARK)
+    bm.remember_taken(rowan.agent, rowan.root, NOW)
+    keep_aspire(rowan, minutes_ago=2, marked_after=bm.ASPIRE_BEAT_S, by=BEAT_MARK)
+    assert bm.first_aspire(rowan.agent, rowan.root, NOW)["taken"] is True
+    for late in ({"marked_after": bm.ASPIRE_BEAT_S + 1, "by": BEAT_MARK}, {"marked_after": 68, "by": "boot-2:26465"}):
+        keep_aspire(rowan, minutes_ago=2, **late)  # past the beat, or the machine started again
+        first = bm.first_aspire(rowan.agent, rowan.root, NOW)
+        assert first["taken"] is False and first["due"] is True
+
+
+def test_a_copy_only_the_body_sent_is_still_no_aspire_of_the_minds(rowan):
+    """first-aspire.md: the vessel does not count that copy, so nothing remembers it, with an id or without one."""
+    for by in (BEAT_MARK, OWN_MARK):
+        keep_aspire(rowan, minutes_ago=2, marked_after=68, by=by)
+        bm.remember_taken(rowan.agent, rowan.root, NOW)
+        assert not (rowan.session / bm.MANNERS_STATE).exists()
+        assert bm.first_aspire(rowan.agent, rowan.root, NOW)["due"] is True
+
+
+# --- the kept lines are in front of the Mind at each start and after each compaction (, bar R12) ----------------
+
+def _plant(vessel, *lines):
+    """The bank as --learn leaves it: (day, line) records of this Mind, and three records that are not its kept lines."""
+    rows = [{"id": "rb-%d" % i, "title": line, "tags": ["kept-line"], "status": "active", "encoded_by": "zed",
+             "created": "2026-12-%02dT10:00:00" % day} for i, (day, line) in enumerate(lines)]
+    newest = dict(rows[0], created="2026-12-20T10:00:00")  # each would be the first line shown, if it were one of them
+    rows += [dict(newest, title="another Mind's", encoded_by="bo"), dict(newest, title="a retired one", status="retired"),
+             dict(newest, title="no kept line", tags=["success"])]
+    (vessel.world / "reasoning-bank.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+
+
+def test_the_five_newest_kept_lines_are_printed_by_the_kept_command(vessel, monkeypatch, capsys):
+    import _paths
+    monkeypatch.setattr(_paths, "AGENT_DIR", vessel.agent)
+    monkeypatch.setattr(_paths, "WORLD_DIR", vessel.world)
+    monkeypatch.setattr(bm, "project_root", lambda: vessel.root)
+    _plant(vessel, *((day, "lesson of day %d" % day) for day in (11, 17, 12, 16, 13, 15, 14)))
+    assert bm.main(["kept"]) == 0 and capsys.readouterr().out == ""  # THE CONTROL: a Mind with no body is told nothing
+    give_body(vessel)
+    assert bm.main(["kept"]) == 0
+    assert capsys.readouterr().out.splitlines() == ["WHAT YOU KEPT FROM BEFORE (newest first):"] + [
+        "- 2026-12-%d: lesson of day %d" % (day, day) for day in (17, 16, 15, 14, 13)] + [""]
+
+
+def test_the_kept_block_stays_small_and_a_bank_that_cannot_be_read_stops_nothing(vessel, capsys):
+    give_body(vessel)
+    assert bm.kept_for(vessel.agent, vessel.world, vessel.root) == []  # no bank yet: a first start
+    _plant(vessel, *((day, "x" * 400) for day in range(1, 20)))
+    assert len("\n".join(bm.kept_for(vessel.agent, vessel.world, vessel.root))) <= 1200
+    (vessel.world / "reasoning-bank.jsonl").unlink()
+    (vessel.world / "reasoning-bank.jsonl").mkdir()
+    assert bm.kept_for(vessel.agent, vessel.world, vessel.root) == []
+    assert "the kept lines could not be read" in capsys.readouterr().err
+
+
+def _bank(vessel, rows):
+    (vessel.world / "reasoning-bank.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+
+
+def _lesson(i, day, title, **over):
+    """The row note-lesson.sh writes: a reasoning-bank success whose own marks are its source and its tag."""
+    row = {"id": "rb-%d" % i, "title": title, "type": "success", "source": "autonomous-research",
+           "tags": ["autonomous-research"], "status": "active", "created": "2026-12-%02dT10:00:00" % day}
+    row.update(over)
+    return row
+
+
+def test_a_lesson_saved_with_note_lesson_is_shown_beside_the_kept_lines_newest_first(vessel):
+    """: one block, both kinds together, the five newest; the lessons of a member home are not left out."""
+    give_body(vessel)
+    _bank(vessel, [{"id": "rb-1", "title": "kept on day 14", "tags": ["kept-line"], "status": "active",
+                    "created": "2026-12-14T10:00:00"},
+                   _lesson(2, 16, "lesson on day 16"),
+                   {"id": "rb-3", "title": "kept on day 12", "tags": ["kept-line"], "status": "active",
+                    "created": "2026-12-12T10:00:00"}])
+    assert bm.kept_for(vessel.agent, vessel.world, vessel.root) == [
+        "WHAT YOU KEPT FROM BEFORE (newest first):", "- 2026-12-16: lesson on day 16", "- 2026-12-14: kept on day 14",
+        "- 2026-12-12: kept on day 12", ""]
+
+
+def test_five_lines_in_all_are_shown_whichever_kind_they_are(vessel):
+    give_body(vessel)
+    _bank(vessel, [_lesson(i, 10 + i, "lesson %d" % i) if i % 2 else
+                   {"id": "rb-%d" % i, "title": "kept %d" % i, "tags": ["kept-line"], "status": "active",
+                    "created": "2026-12-%02dT10:00:00" % (10 + i)} for i in range(1, 9)])
+    block = bm.kept_for(vessel.agent, vessel.world, vessel.root)
+    assert [row[:14] for row in block[1:-1]] == ["- 2026-12-18: ", "- 2026-12-17: ", "- 2026-12-16: ", "- 2026-12-15: ",
+                                                  "- 2026-12-14: "]
+
+
+def test_only_a_rows_own_mark_makes_it_a_lesson_never_its_wording(vessel):
+    give_body(vessel)
+    _bank(vessel, [_lesson(1, 11, "lesson: the real one"),
+                   _lesson(2, 20, "lesson: wrong type", type="failure"),
+                   _lesson(3, 20, "lesson: another source", source="worker spark relay"),
+                   _lesson(4, 20, "lesson: no source", source=None),
+                   _lesson(5, 20, "lesson: retired", status="retired"),
+                   _lesson(6, 20, "lesson: another Mind's", encoded_by="bo"),
+                   {"id": "rb-7", "title": "a lesson in words only", "type": "success", "tags": ["lesson"],
+                    "status": "active", "created": "2026-12-20T10:00:00"}])
+    assert bm.kept_for(vessel.agent, vessel.world, vessel.root) == [
+        "WHAT YOU KEPT FROM BEFORE (newest first):", "- 2026-12-11: lesson: the real one", ""]
+
+
+def test_a_row_with_both_marks_is_listed_once_and_a_home_without_lessons_is_unchanged(vessel):
+    """--learn stamps the lesson source on a line that also carries the kept tag; the block must not show it twice."""
+    give_body(vessel)
+    both = _lesson(1, 15, "kept and sourced", tags=["kept-line"])
+    _bank(vessel, [both])
+    assert bm.kept_for(vessel.agent, vessel.world, vessel.root) == [
+        "WHAT YOU KEPT FROM BEFORE (newest first):", "- 2026-12-15: kept and sourced", ""]
+    _plant(vessel, *((day, "lesson of day %d" % day) for day in (11, 12)))  # only --learn lines, as before this change
+    assert bm.kept_for(vessel.agent, vessel.world, vessel.root) == bm.kept_block(
+        bm.kept_records(vessel.world, vessel.agent.name), bm.environment(vessel.root))
+    _bank(vessel, [_lesson(2, 15, "a failure row", type="failure"), {"id": "rb-3", "title": "x", "tags": ["success"]}])
+    assert bm.kept_for(vessel.agent, vessel.world, vessel.root) == []  # a home without lessons prints nothing
+
+
+def test_the_small_loops_reads_stay_as_they_were_unless_lessons_are_asked_for(vessel):
+    """character-loop.py reads kept_records without the flag, so its recall and its keep ask see no note-lesson rows."""
+    _bank(vessel, [_lesson(1, 15, "a saved lesson")])
+    assert bm.kept_records(vessel.world, vessel.agent.name) == []
+    assert bm.kept_records(vessel.world, vessel.agent.name, measured=True) == []
+    assert [k[1] for k in bm.kept_records(vessel.world, vessel.agent.name, lessons=True)] == ["a saved lesson"]
+    assert bm.kept_records(vessel.world, vessel.agent.name, measured=True, lessons=True) == []  # no body-log entry measured it
+
+
+def test_a_lesson_is_shown_by_its_content_whole_not_by_the_title_note_lesson_cuts_at_120(vessel):
+    """echo and alpha read real homes: note-lesson.sh stores a 120 character title and the whole lesson in content."""
+    give_body(vessel)
+    whole = "When a probe returns empty, read one record before you trust the zero, because the field name may differ. " * 1
+    assert len(whole) > 100
+    long_lesson = whole + "Then say what you read."
+    assert len(long_lesson) > 120
+    _bank(vessel, [_lesson(1, 16, long_lesson[:120], content=long_lesson),
+                   _lesson(2, 15, "title only lesson", content=""),
+                   _lesson(3, 14, "both marks keep their title", tags=["kept-line"], content="a different content")])
+    block = bm.kept_for(vessel.agent, vessel.world, vessel.root)
+    assert block[1] == "- 2026-12-16: " + long_lesson
+    assert block[2] == "- 2026-12-15: title only lesson"      # no content: the title
+    assert block[3] == "- 2026-12-14: both marks keep their title"  # a kept line is read by its title, as before
+
+
+def test_a_lesson_over_the_limit_is_cut_at_a_sentence_or_a_word_never_in_mid_word(vessel):
+    give_body(vessel)
+    sentence = "First this is learned, and it is said at some length so that it fills most of the line, with more words added to pass the half. "
+    over = sentence + "Second sentence runs on past the limit with plenty more words " * 4
+    _bank(vessel, [_lesson(1, 16, "t", content=over)])
+    assert bm.kept_for(vessel.agent, vessel.world, vessel.root)[1] == "- 2026-12-16: " + sentence.strip()
+    nosentence = "word " * 80
+    _bank(vessel, [_lesson(2, 16, "t", content=nosentence)])
+    shown = bm.kept_for(vessel.agent, vessel.world, vessel.root)[1][len("- 2026-12-16: "):]
+    assert len(shown) <= bm.LEARN_MAX_CHARS and shown.endswith("word") and not shown.endswith(" ")
+    exact = "x" * bm.LEARN_MAX_CHARS
+    _bank(vessel, [_lesson(3, 16, "t", content=exact)])
+    assert bm.kept_for(vessel.agent, vessel.world, vessel.root)[1] == "- 2026-12-16: " + exact  # at the limit: untouched
+
+
+def test_a_bank_of_only_learn_lines_prints_the_bytes_the_first_release_printed(vessel):
+    """The bytes of run 4's commit for this bank, written out: the dated line, the heading, the blank last row."""
+    give_body(vessel)
+    _plant(vessel, (14, "one"), (16, "two"))
+    assert "\n".join(bm.kept_for(vessel.agent, vessel.world, vessel.root)) == (
+        "WHAT YOU KEPT FROM BEFORE (newest first):\n- 2026-12-16: two\n- 2026-12-14: one\n")
+
+
+def test_the_kept_lines_are_read_by_the_tag_and_field_the_learn_verb_writes():
+    assert (bm.KEPT_TAG, bm.KEPT_ENTRY_FIELD) == (cl.LEARN_TAG, cl.KEPT_ENTRY_FIELD)
+    assert bm.INACTIVE_STATUSES == cl.INACTIVE_STATUSES
+
+
+# --- the texts of the wait and the keep ask say what to do () ---------------------------------------------------
+
+def test_the_wait_names_the_next_step_before_anything_else(vessel):
+    """Run 3: the Mind read the wait, asked the selector once in 30 minutes and slept. A later line is cut by a Mind's head."""
+    for run in (None, NOW):
+        text = bm.hold_text({"goal": "g-200-01", "until": iso(NOW), "sent": iso(NOW - timedelta(minutes=5))}, "zed", NOW, run)
+        step = "\n".join(text.splitlines()[2:5])
+        assert "ask the selector NOW (bash core/scripts/goal-selector.sh) and work the first goal" in step
+        assert "Rest only when its answer prints the rest." in step
+        assert "interruptible-sleep" not in text  # a sleep command here is taken instead of the goal (run 3)
+
+
+def test_the_keep_ask_names_the_goal_entry_and_the_command_that_lists_it(vessel):
+    text = bm.keep_text({"since": iso(NOW)})
+    assert "the body-log goal entry" in text and "bash ../bin/body.sh log --kind goal" in text
+    assert "you read or wrote" not in text  # what run 3's Mind followed to a leave entry
+    assert "bash ../bin/body.sh log --kind goal" in "\n".join(text.splitlines()[-12:])  # it read the ask through tail -12
+
+
+def _goal_entry(seq, outcome="done", origin="mind", title="fill the well"):
+    return {"seq": seq, "t": "2026-12-19T11:58:00.000Z", "kind": "goal", "outcome": outcome, "origin": origin, "title": title}
+
+
+def test_the_minds_own_goal_entries_are_read_newest_first(rowan):
+    body = BodyLog(_goal_entry(8), _goal_entry(20, origin="operator"), _goal_entry(166, "stuck"))
+    log_id, entries = bm.own_goal_entries(rowan.root, _look(rowan, body))
+    assert log_id == "rowan-1.a" and [e["seq"] for e in entries] == [166, 8]
+    assert bm.own_goal_entries(rowan.root, _look(rowan, BodyLog(log_id="rowan-2.b"))) == ("rowan-2.b", [])
+
+
+@pytest.mark.parametrize("answer", UNREADABLE + [NO_BODY])
+def test_goal_entries_that_cannot_be_read_are_not_called_none(rowan, answer):
+    assert bm.own_goal_entries(rowan.root, _look(rowan, FakeBody([answer]))) is None
+
+
+@pytest.mark.parametrize("fault", [OSError, ValueError], ids=["it did not start", "bash_cmd refused a word"])
+def test_a_tool_that_cannot_be_called_reads_as_a_log_that_cannot_be_read(rowan, fault):
+    def no_tool(root, args):
+        raise fault("no")
+    assert bm.own_goal_entries(rowan.root, _look(rowan, no_tool)) is None
+
+
+@pytest.mark.parametrize("odd", [{"kind": "retract"}, {"seq": None}, {"seq": "9"}, {"seq": 0}], ids=str)
+def test_an_entry_that_no_record_could_cite_is_not_offered(rowan, odd):
+    page = raw_page([json.dumps(dict(_goal_entry(9), **odd))])
+    assert bm.own_goal_entries(rowan.root, _look(rowan, FakeBody([(page, 0)]))) == ("rowan-1.a", [])
+
+
 def test_a_stamp_written_before_the_asks_were_counted_is_one_ask(rowan):
     (rowan.session / bm.MANNERS_STATE).write_text(
         json.dumps({"first_run": iso(NOW - timedelta(minutes=3)), "first_at": iso(NOW)}), encoding="utf-8")
@@ -2030,17 +2274,18 @@ def test_a_stamp_written_before_the_asks_were_counted_is_one_ask(rowan):
     assert bm.first_aspire(rowan.agent, rowan.root, NOW)["due"] is False  # a body that cannot say: shown once, as before
 
 
-def test_the_keys_come_from_the_bodys_own_list_with_its_own_character_last(rowan):
-    assert bm._keys_listed(rowan.root) == "well-7 (The well old), lamp-2 (Lamp? rm -rf ?HOME), rowan-1 (Rowan)"
+def test_the_keys_come_from_the_bodys_own_list_without_its_own_character(rowan):
+    """The world takes an aspire at the own key and answers "placeable": false; the body never starts on it."""
+    assert bm._keys_listed(rowan.root) == "well-7 (The well old), lamp-2 (Lamp? rm -rf ?HOME)"
     rows = ["u-1 | Character | Rowan | rowan-1"] + ["u-%d | Prop | Jar | jar-%d" % (n, n) for n in range(12)]
     said = bm._keys_listed(rowan.root, lambda root, args: (0, "\n".join(rows + rows[1:3])))  # two rows share their key
-    assert said.startswith("jar-0 (Jar), jar-1 (Jar)") and said.endswith("jar-9 (Jar), and 3 more")
+    assert said.startswith("jar-0 (Jar), jar-1 (Jar)") and said.endswith("jar-9 (Jar), and 2 more")
     said = bm._keys_listed(rowan.root, lambda root, args: (0, "u-9 | Prop | " + "la " * 200 + "| sign-9"))
     assert said.startswith("sign-9 (la la") and len(said) < 60  # a name is the world's text: it does not fill the line
 
 
 @pytest.mark.parametrize("answer", [(0, ""), (0, "u-3 | Room | Hall | (none)\n"), (0, "u-3 | Room | Hall | a$(id)\n"), (1, UNITS),
-                                    (None, UNITS)])
+                                    (None, UNITS), (0, "u-1 | Character | Rowan | rowan-1\n")])
 def test_a_list_with_nothing_to_aim_at_gives_no_key(rowan, answer):
     assert bm._keys_listed(rowan.root, lambda root, args: answer) is None
 
@@ -2062,8 +2307,16 @@ def test_the_kept_aspire_is_sent_again_word_for_word(rowan, phrase):
 
 
 def _typed(place, command):
-    """The command as the Mind types it: in a shell, from the workspace root."""
+    """The command as the Mind types it: in a shell, from the workspace root, where a record keeps the words it was given."""
+    record = place.root / "core" / "scripts" / "character-record.sh"
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text('#!/bin/bash\nprintf "%s\\n" "$@" > "$(dirname "$0")/recorded.txt"\n', encoding="utf-8")
     return subprocess.run([BASH, "-c", command], cwd=str(place.root), capture_output=True, text=True, timeout=60).returncode
+
+
+def _recorded(place):
+    path = place.root / "core" / "scripts" / "recorded.txt"
+    return path.read_text(encoding="utf-8").splitlines() if path.exists() else None
 
 
 def test_a_refused_first_aspire_is_asked_for_again_and_the_printed_command_ends_the_asking(rowan):
@@ -2071,6 +2324,7 @@ def test_a_refused_first_aspire_is_asked_for_again_and_the_printed_command_ends_
     aspire was refused (or only recorded), was never asked for again, and the Mind spent the run cut off from its model."""
     now = datetime.now().replace(microsecond=0)
     start_run(rowan, 1, now)
+    write_queue(rowan.agent / "aspirations.jsonl", [asp("asp-001", [goal("g-001-01")])])
     said = _acted(rowan, now)
     assert len(said) == 1 and said[0].startswith("FIRST (this run)") and "Keys it lists now: well-7 (The well old)" in said[0]
     assert "counts no aspire" not in said[0]
@@ -2078,10 +2332,14 @@ def test_a_refused_first_aspire_is_asked_for_again_and_the_printed_command_ends_
     assert bm.entry_payload(rowan.agent, rowan.root, rowan.world, now)["due"] == ["first"]
     said = _acted(rowan, now)
     assert len(said) == 1 and "counts no aspire from you yet: the last one was refused" in said[0]
-    command = said[0].split("Send it like this: ", 1)[1].splitlines()[0]
-    assert _typed(rowan, command.replace("<key>", "well-7").replace("<the goal phrase>", "fill Bob's well")) == 0
-    assert bm.entry_payload(rowan.agent, rowan.root, rowan.world, now) is None
-    assert _acted(rowan, now) == ["body-manners: nothing is due."]
+    command = said[0].split("Send it like this: ", 1)[1].splitlines()[0].replace("<the goal phrase>", "fill Bob's well")
+    assert _typed(rowan, command.replace("<key>", "the-village")) != 0 and _recorded(rowan) is None  # refused: nothing recorded
+    assert _typed(rowan, command.replace("<key>", "well-7")) == 0
+    assert _recorded(rowan) == ["--source", "agent", "g-001-01", "sent", "fill Bob's well"]
+    write_queue(rowan.agent / "aspirations.jsonl",  # what that record writes
+                [asp("asp-001", [goal("g-001-01", body_aspire={"phrase": "fill Bob's well", "sent_at": iso(now)})])])
+    assert bm.entry_payload(rowan.agent, rowan.root, rowan.world, now)["due"] == ["hold"]
+    assert [line.split(":")[0] for line in _acted(rowan, now)] == ["HOLD"]
 
 
 def test_a_recorded_aspire_the_body_never_took_is_sent_again_and_not_recorded_again(rowan):
@@ -2112,13 +2370,432 @@ def test_a_second_ask_waits_until_there_is_something_to_aim_at(rowan):
 
 def test_status_reads_a_taken_aspire_and_writes_nothing(rowan):
     keep_aspire(rowan)
+    _log_of(rowan, _goal_entry(8))  # and the body has acted on it
     assert bm.status(rowan.agent, rowan.root, rowan.world, NOW)["due"] == []
     assert not (rowan.session / bm.MANNERS_STATE).exists()
 
 
+# --- the aspire and its record are one command, and an aspire no goal records is a wait too () ---------------------
+
+def _log_of(place, *entries):
+    BodyLog(*entries).save(place.base / "log.txt")
+
+
+def test_the_first_ask_sends_and_records_in_one_command(rowan):
+    """The record came as a call of its own, and when the body's beat came first the mark of the Mind's own send was gone: the
+    body then counted no aspire, and the next ask had the Mind send the waiting one again."""
+    write_queue(rowan.agent / "aspirations.jsonl", [asp("asp-101", [goal("g-101-01", title="fill the well")])])
+    said = _acted(rowan)[0]
+    assert ('  Send it like this: bash ../bin/body.sh aspire "<key>" "<the goal phrase>" && bash core/scripts/character-record.sh '
+            '--source agent g-101-01 sent "<the goal phrase>"') in said.splitlines()
+    assert said.count("character-record.sh") == 1 and "That is ONE command" in said
+    unread = bm.first_text(rowan.agent)  # no keys were read: the body skill says how to send, the record stands alone
+    assert "&&" not in unread and "    bash core/scripts/character-record.sh --source <its source> <goal-id> sent" in unread
+
+
+def test_an_aspire_that_no_goal_records_is_held_like_one_that_is(rowan):
+    """Run 4 of : both records of the first aspire were refused, so the queue showed no wait, and nothing told the Mind
+    to send no second one. The record is asked for by name, with the phrase the body has."""
+    write_queue(rowan.agent / "aspirations.jsonl", [asp("asp-101", [goal("g-101-01", title="look after the well")])])
+    keep_aspire(rowan)
+    _log_of(rowan, dict(_goal_entry(7), t="2026-12-19T11:57:30.000Z"), _goal_entry(9, "done", "seed"))  # neither is its end
+    st = bm.status(rowan.agent, rowan.root, rowan.world, NOW)
+    assert st["due"] == ["hold"] and st["hold"] == {"goal": None, "phrase": "fill the well", "copy": False,
+                                                    "sent": "2026-12-19T11:58:00", "until": "2026-12-19T12:28:00"}
+    assert bm.owes(rowan.agent, rowan.root, rowan.world, NOW) == (
+        "body owes: the record of your aspire (run bash core/scripts/body-manners.sh act)")
+    said = _acted(rowan)
+    assert len(said) == 1 and said[0].startswith("HOLD: your body is at your aspire 'fill the well', sent at 2026-12-19T11:58:00,")
+    assert "Do not send a second aspire before its goal entry is in your body log or 2026-12-19T12:28:00 has passed" in said[0]
+    assert "    bash core/scripts/character-record.sh --source agent g-101-01 sent 'fill the well'" in said[0].splitlines()
+    assert "The goals the record takes: g-101-01 (agent) look after the well." in said[0]
+    assert "ask the selector NOW (bash core/scripts/goal-selector.sh)" in said[0] and "None" not in said[0]
+    assert "body.sh aspire" not in said[0]  # the marks show the Mind's own call was taken: nothing is to be sent
+
+
+def test_the_bodys_copy_of_an_unrecorded_aspire_is_not_answered_with_a_new_one(rowan):
+    """Once the beat has marked the aspire as its own send, the marks do not say whether the Mind's call was taken. Only the
+    Mind knows: a refused call is made again, word for word, and a taken one is left alone. Neither is a second aspire."""
+    write_queue(rowan.agent / "aspirations.jsonl", [asp("asp-101", [goal("g-101-01")])])
+    keep_aspire(rowan, marked_after=68, by=BEAT_MARK)
+    assert bm.first_aspire(rowan.agent, rowan.root, NOW)["due"] is True  # the copy is still no aspire of the Mind's
+    st = bm.status(rowan.agent, rowan.root, rowan.world, NOW)
+    assert st["due"] == ["hold"] and st["hold"]["copy"] is True
+    said = _acted(rowan)
+    assert len(said) == 1 and said[0].startswith("HOLD: your body is at your aspire 'fill the well'")
+    lines = said[0].splitlines()
+    assert lines[lines.index("  Only if your own call for it ended in ERROR, send that same aspire once more: it is not a second "
+                             "one:") + 1] == "    bash ../bin/body.sh aspire well-7 'fill the well'"
+    assert not (rowan.session / bm.MANNERS_STATE).exists()  # no ask was made, so none is counted
+    keep_aspire(rowan, minutes_ago=0, by=OWN_MARK)  # it was made again and taken
+    assert "ERROR" not in _acted(rowan)[0]
+
+
+@pytest.mark.parametrize("why, due", [
+    ("it ended", ["first"]), ("it failed", ["first"]), ("recorded", ["first", "hold"]), ("recorded and answered", ["first"]),
+    ("the window is over", ["first"]), ("cleared", ["first"]), ("refused", ["first"]), ("a body that restarted", ["first"]),
+    ("the log cannot be read", ["hold"]), ("only the act before it is recorded", ["hold"])])
+def test_what_ends_the_wait_of_an_unrecorded_aspire(rowan, why, due):
+    """The marks are the beat's, so the run's first aspire is still owed; the wait only puts that ask off."""
+    keep_aspire(rowan, marked_after=68, by=BEAT_MARK)
+    now, sent = NOW, {"phrase": "fill the well", "sent_at": "2026-12-19T11:57:30"}  # recorded as it was sent, by a clock 30 s off
+    if why in ("it ended", "it failed"):
+        _log_of(rowan, _goal_entry(8, "done" if why == "it ended" else "stuck"))
+    elif why == "recorded":
+        write_queue(rowan.agent / "aspirations.jsonl", [asp("asp-001", [goal("g-001-01", body_aspire=sent)])])
+    elif why == "recorded and answered":  # failed: the goal is put off, so the queue's own wait is over too
+        write_queue(rowan.agent / "aspirations.jsonl", [asp("asp-001", [goal(
+            "g-001-01", body_aspire=sent, deferred_until="2026-12-19T12:29:00")])])
+    elif why == "the window is over":
+        now = NOW + timedelta(minutes=28)
+    elif why == "cleared":
+        for name in ("aspire.last", "aspire.sent"):
+            (rowan.base / name).unlink()
+    elif why == "refused":  # the same aspire once more, refused: the mark is the one from before
+        keep_aspire(rowan, minutes_ago=0, marked_after=-120, by=BEAT_MARK)
+    elif why == "a body that restarted":
+        assert bm.stamp_taken(rowan.agent, "boot-1:41")
+    elif why == "only the act before it is recorded":  # that one was sent, done and closed within the same minute
+        write_queue(rowan.agent / "aspirations.jsonl", [asp("asp-001", [goal(
+            "g-001-01", "completed", body_aspire={"phrase": "light the lamp", "sent_at": "2026-12-19T11:57:30"})])])
+    else:
+        (rowan.base / "log.txt").write_text("not a log page\n", encoding="utf-8")
+    st = bm.status(rowan.agent, rowan.root, rowan.world, now)
+    assert st["due"] == due and "closed" not in (st["hold"] or {})  # no goal of these is said to have recorded this aspire
+
+
+FILL = {"phrase": "fill the well", "sent_at": "2026-12-19T11:58:00"}  # recorded as the aspire of keep_aspire was sent
+
+
+@pytest.mark.parametrize("closed", [
+    goal("g-200-01", recurring=True, lastAchievedAt="2026-12-19T11:59:00", body_aspire=FILL),
+    goal("g-200-01", "completed", body_aspire=FILL)], ids=["a check-up", "a one-off"])
+def test_a_wait_whose_goal_the_fleet_closed_is_still_held(rowan, closed):
+    """The first ask names a home's standing goal, the selector offers that goal next, and the fleet's close asks for no proof: the
+    queue then showed no wait while the body was still on its way, and the next aspire would have replaced this one."""
+    write_queue(rowan.world / "aspirations.jsonl", [asp("asp-200", [closed, goal("g-200-02", title="meet the village")])])
+    keep_aspire(rowan)
+    _log_of(rowan, dict(_goal_entry(7), t="2026-12-19T11:57:30.000Z"), _goal_entry(9, "done", "seed"))  # neither is its end
+    st = bm.status(rowan.agent, rowan.root, rowan.world, NOW)
+    assert st["due"] == ["hold"] and st["hold"] == {
+        "goal": None, "phrase": "fill the well", "copy": False, "closed": "g-200-01",
+        "sent": "2026-12-19T11:58:00", "until": "2026-12-19T12:28:00"}
+    assert bm.owes(rowan.agent, rowan.root, rowan.world, NOW) == ""  # no record is owed for it
+    said = _acted(rowan)
+    lines = said[0].splitlines()
+    assert len(said) == 1 and lines[0] == ("HOLD: your body is still at your aspire 'fill the well', sent at 2026-12-19T11:58:00, "
+                                           "though g-200-01, the goal that recorded it, is closed or set aside.")
+    assert "Do not send a second aspire before its goal entry is in your body log or 2026-12-19T12:28:00 has passed" in lines[1]
+    assert "There is nothing to record." in lines[2] and "character-record.sh" not in said[0] and "body.sh aspire" not in said[0]
+    assert "ask the selector NOW (bash core/scripts/goal-selector.sh)" in said[0]
+    _log_of(rowan, _goal_entry(12))  # the act is over: with proof or without, nothing waits
+    assert bm.status(rowan.agent, rowan.root, rowan.world, NOW)["due"] == [] and _acted(rowan) == ["body-manners: nothing is due."]
+
+
+@pytest.mark.parametrize("queue, status, fields", [
+    ("aspirations-archive.jsonl", "completed", {"status": "completed"}), ("aspirations.jsonl", "paused", {}),
+    ("aspirations.jsonl", "active", {"status": "blocked", "recurring": True})],
+    ids=["archived with its aspiration", "its aspiration set aside", "a check-up that was blocked"])
+def test_a_wait_whose_goal_left_the_live_ones_is_still_that_goals(rowan, queue, status, fields):
+    """The last one-off of an aspiration is archived with it. HOLD then said that no goal records the aspire and printed the record
+    for another goal, which would have taken this act's entry."""
+    record = goal("g-201-01", body_aspire=FILL, **fields)
+    write_queue(rowan.world / "aspirations.jsonl", [asp("asp-200", [goal("g-200-02", title="meet the village")])])
+    write_queue(rowan.agent / queue, [asp("asp-201", [record], status=status)])
+    keep_aspire(rowan)
+    assert bm.status(rowan.agent, rowan.root, rowan.world, NOW)["hold"]["closed"] == "g-201-01"
+    said = _acted(rowan)[0]
+    assert "though g-201-01, the goal that recorded it, is closed or set aside." in said and "character-record.sh" not in said
+    if "status" not in fields or fields.get("recurring"):  # recorded failed, which put it off: nothing waits
+        write_queue(rowan.agent / queue, [asp("asp-201", [dict(record, deferred_until="2026-12-19T12:29:00")], status=status)])
+        assert bm.status(rowan.agent, rowan.root, rowan.world, NOW)["hold"] is None
+
+
+@pytest.mark.parametrize("why, due", [
+    ("the act failed on the Mind's word", []), ("lapsed", []), ("closed with its entry, which the log has dropped since", []),
+    ("its entry was recorded after the close, and the log has dropped it since", []),
+    ("the log cannot be read", []), ("the window is over", []), ("the record names no phrase", []),
+    ("closed before the send", ["hold"]), ("the beat's marks", ["hold"])])
+def test_what_ends_the_wait_of_a_closed_goal(rowan, why, due):
+    keep_aspire(rowan, **({"marked_after": 68, "by": BEAT_MARK} if why == "the beat's marks" else {}))
+    now, fields = NOW, {"body_aspire": FILL, "lastAchievedAt": "2026-12-19T11:59:00"}
+    if why == "the act failed on the Mind's word":
+        fields = {"body_aspire": FILL, "deferred_until": "2026-12-19T12:29:00"}
+    elif why == "lapsed":
+        fields = {"body_aspire": dict(FILL, lapsed_at="2026-12-19T11:59:30")}
+    elif why.startswith("closed with its entry"):  # the recorder's own note says which send was proven
+        fields["outcome_note"] = cl._proof_note(goal("g-200-01"), ("fill the well", NOW - timedelta(minutes=2)), "rowan-1.a", 9,
+                                                "2026-12-19T11:58:40.000Z")
+    elif why.startswith("its entry was recorded after"):
+        fields["body_aspire"] = dict(FILL, outcome="done rowan-1.a:9")
+    elif why == "the log cannot be read":  # a done may leave another writer's note as it was: only a log that was read tells
+        (rowan.base / "log.txt").write_text("not a log page\n", encoding="utf-8")
+    elif why == "the window is over":
+        now = NOW + timedelta(minutes=28)
+    elif why == "the record names no phrase":  # nothing says that this goal is closed
+        fields = {"body_aspire": {"sent_at": FILL["sent_at"]}}
+    elif why == "closed before the send":  # the goal's cycle of before: its own wait is the open one
+        fields["lastAchievedAt"] = "2026-12-19T11:30:00"
+    write_queue(rowan.world / "aspirations.jsonl", [asp("asp-200", [goal("g-200-01", recurring=True, **fields)])])
+    st = bm.status(rowan.agent, rowan.root, rowan.world, now)
+    assert st["due"] == due and (not due or st["hold"]["goal"] == ("g-200-01" if why == "closed before the send" else None))
+
+
+OWED_RECORD = "body owes: the record of your aspire (run bash core/scripts/body-manners.sh act)"
+
+
+@pytest.mark.parametrize("entry, reads, record", [
+    (dict(_goal_entry(9), verdict="hollow", reason="arrival only"), "done (hollow: arrival only)",
+     '--body-entry rowan-1.a:9 g-201-01 done "<note>"'),
+    (_goal_entry(9), "done", '--body-entry rowan-1.a:9 g-201-01 done "<note>"'),
+    (dict(_goal_entry(9, "unmet"), reason="end state not met: open"), "unmet (end state not met: open)", 'g-201-01 failed "<why>"'),
+    (dict(_goal_entry(9, "failed"), reason="no way `in`"), "failed (no way ?in?)", 'g-201-01 failed "<why>"'),
+    (_goal_entry(9, "stuck"), "stuck", 'g-201-01 failed "<why>"')], ids=["done", "done, no verdict", "unmet", "failed", "stuck"])
+def test_a_wait_whose_act_is_over_names_its_entry_and_the_whole_record(rowan, entry, reads, record):
+    """HOLD went on saying the proof was awaited with the entry in the log, and left the source and the entry to look up. No
+    leg of runs 3 and 4 of g-391-337 ever recorded a proven act."""
+    write_queue(rowan.world / "aspirations.jsonl", [asp("asp-201", [goal("g-201-01", body_aspire=FILL)])])
+    keep_aspire(rowan)
+    _log_of(rowan, _goal_entry(4, title="light the lamp"), entry, _goal_entry(11, origin="seed"))
+    said = _acted(rowan)
+    lines = said[0].splitlines()
+    assert len(said) == 1 and lines[0] == f"HOLD: your body log says how your aspire for g-201-01 went: entry rowan-1.a:9 reads {reads}."
+    assert lines[2] == f"    bash core/scripts/character-record.sh --source world {record}"
+    assert "Send no other aspire before this record." in lines[3] and "goal-selector.sh" in said[0]
+    # a body may try a failed or stuck act again, so the wait may go on: only then is there a goal to pass over
+    assert ("Unless your body is still at it" in lines[1]) == ("Pass over the goal that waits" in said[0]) == (entry["outcome"] != "done")
+    # the SELECTION line and a rest's answer carry this, and run 5's Mind read no more than that line: act has to be named there,
+    # but not on every pass while the body tries again, unless the Mind has nothing else to do. An unmet act isn't tried again.
+    assert bm.owes(rowan.agent, rowan.root, rowan.world, NOW) == (OWED_RECORD if entry["outcome"] in ("done", "unmet") else "")
+    assert bm.owes(rowan.agent, rowan.root, rowan.world, NOW, resting=True) == OWED_RECORD
+
+
+def test_a_parked_mind_owes_no_record_of_an_act_its_body_did_before(rowan):
+    """act tells it only to wait for its body, so the line must not send it there for a record. It does once the body is back."""
+    write_queue(rowan.world / "aspirations.jsonl",
+                [asp("asp-201", [goal("g-201-01", body_aspire=dict(FILL, sent_at="2026-12-19T11:50:00"))])])
+    keep_aspire(rowan)
+    did = dict(_goal_entry(9), t="2026-12-19T11:53:00.000Z")
+    _log_of(rowan, did, DOWN)
+    assert bm.owes(rowan.agent, rowan.root, rowan.world, NOW) == "body owes: park (run bash core/scripts/body-manners.sh act)"
+    _log_of(rowan, did, DOWN, BACK)
+    assert bm.owes(rowan.agent, rowan.root, rowan.world, NOW) == OWED_RECORD
+
+
+@pytest.mark.parametrize("log", [
+    [], [_goal_entry(9, title="light the lamp")], [_goal_entry(9, origin="seed")],
+    [dict(_goal_entry(9), t="2026-12-19T11:56:59.000Z")], None], ids=["empty", "another act", "not the Mind's", "older", "unreadable"])
+def test_a_wait_with_no_entry_of_its_own_still_waits(rowan, log):
+    write_queue(rowan.agent / "aspirations.jsonl", [asp("asp-101", [goal("g-101-01", body_aspire=FILL)])])
+    keep_aspire(rowan)
+    if log is None:
+        (rowan.base / "log.txt").write_text("not a log page\n", encoding="utf-8")
+    else:
+        _log_of(rowan, *log)
+    said = _acted(rowan)
+    assert len(said) == 1 and said[0].startswith("HOLD: an aspire for g-101-01 waits for the body log's proof until 2026-12-19T12:28:00.")
+    assert "<its source> --body-entry <logId>:<seq> g-101-01 done" in said[0]
+    assert bm.owes(rowan.agent, rowan.root, rowan.world, NOW) == bm.owes(rowan.agent, rowan.root, rowan.world, NOW, resting=True) == ""
+
+
+def test_an_ended_wait_from_before_this_run_leaves_the_runs_first_aspire_due(rowan):
+    write_queue(rowan.agent / "aspirations.jsonl", [asp("asp-101", [goal("g-101-01", body_aspire=FILL)])])
+    start_run(rowan, 1)
+    _log_of(rowan, _goal_entry(9))
+    said = _acted(rowan)
+    assert [text.split()[0] for text in said] == ["FIRST", "HOLD:"]
+    assert "from before this run and does not hold this run's first one." in said[1] and "Send no other" not in said[1]
+
+
+def test_a_recorders_rule_that_cannot_be_read_names_no_entry(rowan, monkeypatch, capsys):
+    write_queue(rowan.agent / "aspirations.jsonl", [asp("asp-101", [goal("g-101-01", body_aspire=FILL)])])
+    keep_aspire(rowan)
+    _log_of(rowan, _goal_entry(9))
+    monkeypatch.setattr(bm, "SCRIPTS", rowan.base)
+    assert _acted(rowan)[0].startswith("HOLD: an aspire for g-101-01 waits for the body log's proof")
+    assert "the entry that ends the wait was not looked up (FileNotFoundError" in capsys.readouterr().err
+
+
+def test_a_read_of_the_log_that_failed_is_made_again_for_the_next_who_asks(rowan):
+    """The park's read failing for a moment must not cost the wait its entry, nor the keep ask the act it names."""
+    write_queue(rowan.agent / "aspirations.jsonl", [asp("asp-101", [goal("g-101-01", body_aspire=FILL)])])
+    keep_aspire(rowan)
+    body, said = BodyLog(_goal_entry(9), instead=[UNREADABLE[-2]]), []
+    assert bm.act(rowan.agent, rowan.root, rowan.world, NOW, FakeRunner(rowan), said.append, body) == 0
+    assert "entry rowan-1.a:9 reads done." in said[0]
+
+
+# --- the loop's own looks at the body log are not the Mind's recalls () ------------------------------------------
+# Run 5 of : the loop's own checks used most of the 150 reads an hour, and at minute 36.7 the Mind could not read the
+# answer to its own question. The vessel's tool leaves one form uncounted, and every look of the loop's asks in it.
+
+@pytest.mark.parametrize("out", ["a goal's aspire", "an aspire no goal records", "one whose wait is over", "none"])
+def test_no_look_of_the_loops_counts_against_the_minds_recalls(rowan, monkeypatch, out):
+    waits, over = out == "a goal's aspire", out == "one whose wait is over"
+    write_queue(rowan.agent / "aspirations.jsonl", [asp("asp-101", [goal("g-101-01", body_aspire=FILL if waits else None)])])
+    start_run(rowan, 40 if over else 15)
+    write_diary(rowan, [(5, "did a thing")])
+    if out != "none":
+        keep_aspire(rowan, minutes_ago=35 if over else 2)
+    body, said = BodyLog(dict(BACK, seq=6), _goal_entry(8, "stuck"), _goal_entry(20, origin="seed"), _goal_entry(30)), []
+    monkeypatch.setattr(bm, "_run_body", body)
+    assert bm.act(rowan.agent, rowan.root, rowan.world, NOW, FakeRunner(rowan), said.append) == 0
+    assert said[-1].startswith("KEEP") and "rowan-1.a:30" in said[-1]
+    assert not waits or "entry rowan-1.a:30 reads done." in said[0]
+    asked = len(body.asked)
+    bm.status(rowan.agent, rowan.root, rowan.world, NOW)
+    bm.owes(rowan.agent, rowan.root, rowan.world, NOW)
+    assert body.counted == [] and asked >= 1
+    # nothing new was written: each of the two asks what is new of the body, and while an aspire is out what is new of its goals
+    assert len(body.asked) - asked <= 2 * 3
+
+
+def test_the_first_look_of_a_run_asks_only_how_the_body_is(rowan):
+    """The first aspire has two minutes, and the goal entries of a full log take a call each: they wait until one is needed."""
+    body = BodyLog(*(_goal_entry(n, "failed", origin="seed") for n in range(2, 90)))
+    said = []
+    assert bm.act(rowan.agent, rowan.root, rowan.world, NOW, FakeRunner(rowan), said.append, body) == 0
+    assert said[0].startswith("FIRST") and len(body.asked) == 1
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_a_look_says_what_a_read_of_the_whole_log_would(rowan, seed):
+    """A body's log grows, drops its oldest entries, gives no answer now and then, and is replaced by the next body's, with looks
+    in between. The goals named are always the ones the log holds, and the body's state is the newest that the log told."""
+    import random
+    rng, lives = random.Random(seed), 0
+    body, life, upto = BodyLog(past=2), [], 0  # what the log told of the body's life, and the entry the last look ended at
+    for _ in range(120):
+        for _ in range(rng.choice([0, 1, 1, 2, 7])):
+            seq = max(body.last, 2) + rng.choice([1, 1, 2, 15])
+            body.add(rng.choice([dict(DOWN, seq=seq), dict(BACK, seq=seq), dict(BAND, seq=seq), _goal_entry(seq, "failed"),
+                                 _goal_entry(seq), _goal_entry(seq, origin="operator"), {"seq": seq, "kind": "retract"}]))
+        body.first = max(body.first, body.last - rng.choice([400, 60, 20]))
+        if rng.random() < 0.04:
+            lives += 1
+            body, life, upto = BodyLog(log_id=f"rowan-1.{lives}", past=rng.choice([None, 2])), [], 0
+        body.instead = [rng.choice(UNREADABLE)] * rng.choice([0] * 9 + [1])
+        look = _look(rowan, body)
+        for kind in rng.sample(["health", "goal"], rng.choice([1, 2])):
+            seen = look(kind)
+            if seen is False:  # only a call that failed says so, and the next who asks looks again
+                assert body.asked and not body.instead
+                seen = look(kind)
+            assert seen[0] == body.log_id and look(kind) == seen
+            held = [e for seq, e in sorted(body.entries.items()) if seq >= body.first and bm._look_keeps(kind, e)]
+            if kind == "health":
+                missed = upto + 1 < body.first  # entries went by unseen, so nothing from before them stands
+                held = life = held[-1:] or ([] if missed else life)
+                upto = body.last
+            assert seen[1] == held[-bm.LOOK_KEEPS[kind]:]
+        assert body.counted == []
+
+
+def test_an_entry_the_log_dropped_is_no_longer_offered(rowan):
+    """A record that cites one is refused, and a refused record is an error the loop led the Mind into."""
+    body = BodyLog(_goal_entry(9), _goal_entry(30), _goal_entry(31, origin="seed"))
+    assert [e["seq"] for e in bm.own_goal_entries(rowan.root, _look(rowan, body))[1]] == [30, 9]
+    body.first = 25
+    assert [e["seq"] for e in bm.own_goal_entries(rowan.root, _look(rowan, body))[1]] == [30]
+    body.first = 31
+    assert bm.own_goal_entries(rowan.root, _look(rowan, body)) == ("rowan-1.a", [])
+
+
+def test_a_look_asks_no_more_than_it_needs(rowan):
+    """Each call starts the body's tool, and a round looks for the goal entries more than once."""
+    body = BodyLog(*(_goal_entry(n) for n in range(1, 41)))
+    assert len(_look(rowan, body)("goal")[1]) == 40
+    body.first, asked, look = 40, len(body.asked), _look(rowan, body)
+    seen = look("goal")
+    assert [e["seq"] for e in seen[1]] == [40] and look("goal") == seen
+    assert len(body.asked) - asked == 3  # what is new, the oldest entry still held, and that it is the one kept
+
+
+def test_a_log_that_changes_during_a_look_names_nothing_of_the_one_before(rowan):
+    """The body's server starts again between the look's last page and its check of what the log still holds."""
+    old, new = BodyLog(_goal_entry(9)), BodyLog(_goal_entry(9), log_id="rowan-1.b")
+    assert _look(rowan, lambda root, args: (old if "--kind" in args else new)(root, args))("goal") is False
+    log_id, entries = _look(rowan, new)("goal")
+    assert log_id == "rowan-1.b" and [e["seq"] for e in entries] == [9]
+
+
+def test_a_look_that_runs_out_of_time_goes_on_where_it_stopped(rowan, monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(bm, "time", types.SimpleNamespace(monotonic=lambda: clock[0]))
+    body = BodyLog(*(_goal_entry(n) for n in range(1, 13)))
+
+    def slow(root, args):
+        clock[0] += 10
+        return body(root, args)
+    assert bm.own_goal_entries(rowan.root, _look(rowan, slow)) is None and len(body.asked) == 5  # 45 s are up
+    assert bm.own_goal_entries(rowan.root, _look(rowan, slow)) is None and len(body.asked) == 10
+    assert len(bm.own_goal_entries(rowan.root, _look(rowan, slow))[1]) == 12 and len(body.asked) == 13
+
+
+@pytest.mark.parametrize("odd", ["", "{half", "[]", '{"goal": 3, "health": null}', '{"goal": {"log_id": 7, "cursor": 30, "entries": []}}',
+                                 '{"goal": {"log_id": "", "cursor": 30, "entries": []}}',
+                                 '{"goal": {"log_id": "rowan-1.a", "cursor": "30", "entries": []}}',
+                                 '{"goal": {"log_id": "rowan-1.a", "cursor": 30, "entries": [{"kind": "goal"}]}}',
+                                 '{"goal": {"log_id": "rowan-1.a", "cursor": 30}}'])
+def test_a_memory_that_does_not_read_as_one_is_no_memory(rowan, odd):
+    (rowan.session / bm.LOOK_STATE).write_text(odd, encoding="utf-8")
+    body = BodyLog(_goal_entry(9), dict(DOWN, seq=12))
+    look = _look(rowan, body)
+    assert [e["seq"] for e in look("goal")[1]] == [9] and [e["seq"] for e in look("health")[1]] == [12]
+
+
+def test_a_memory_that_cannot_be_written_costs_only_the_next_look(rowan, monkeypatch, capsys):
+    monkeypatch.setattr(bm, "LOOK_STATE", "no-such-folder/body-look.json")
+    body = BodyLog(_goal_entry(9), dict(DOWN, seq=12))
+    for _ in range(2):
+        look = _look(rowan, body)
+        assert [e["seq"] for e in look("goal")[1]] == [9] and bm.body_down_read(rowan.root, look) == DOWN_AT
+    assert "body-look.json could not be written" in capsys.readouterr().err
+
+
+def test_the_wait_says_which_goal_to_pass_over(vessel):
+    """The selector offers the goal that waits too, and often first: its skill would send its aspire again."""
+    text = bm.hold_text({"goal": "g-200-01", "until": iso(NOW), "sent": iso(NOW - timedelta(minutes=5))}, "zed", NOW)
+    assert "Pass over the goal that waits, and any other that needs an aspire of its own: take the next." in text
+
+
+@pytest.mark.parametrize("run", [None, NOW])
+def test_the_wait_says_what_to_do_when_the_body_cannot_find_the_target(vessel, run):
+    """The world takes such an aspire and says so in its answer. No entry comes, so the wait would last its 30 minutes. It counts
+    as no second aspire only when the goal is recorded failed first and the next one goes to another key (g-391-337)."""
+    hold = {"goal": "g-200-01", "until": iso(NOW), "sent": iso(NOW - timedelta(minutes=5))}
+    text = " ".join(bm.hold_text(hold, "zed", NOW, run).split())
+    assert "said \"placeable\": false, no proof will come" in text
+    assert "character-record.sh --source <its source> g-200-01 failed \"<why>\" and aspire at another key, one you have perceived." in text
+    entry = {"seq": 9, "outcome": "done"}
+    assert "placeable" not in bm.hold_text(hold, "zed", NOW, run, ("world", "rowan-1.a:9", entry))  # it has its proof
+    assert "placeable" not in bm.hold_text(hold, "zed", NOW, run, None, False)  # a whole environment's resident
+
+
+def test_a_whole_environments_resident_reads_the_hold_it_always_did(vessel, commons):
+    give_body(vessel)
+    for place, said in ((vessel, True), (commons, False)):
+        write_queue(place.world / "aspirations.jsonl", [asp("asp-201", [goal("g-201-01", **_waiting())])])
+        lines = []
+        bm.act(place.agent, place.root, place.world, NOW, run=lambda *a, **k: (0, ""), out=lines.append, body_run=BodyLog())
+        assert ("placeable" in "\n".join(lines)) is said and "HOLD: an aspire for g-201-01" in "\n".join(lines)
+
+
+def test_the_wait_prints_the_code_a_claim_past_its_goal_needs(vessel):
+    """The goal that waits is often the selector's first, and the claim refuses any other goal without a code. So the text
+    that says to pass over it names one, and the claim's own gate takes it."""
+    gate = _load("scorer_verdict_gate_bm", "scorer-verdict-gate.py")
+    hold = {"goal": "g-200-01", "until": iso(NOW), "sent": iso(NOW - timedelta(minutes=5))}
+    first = {"top_goal_id": "g-200-01", "ts": NOW.strftime("%Y-%m-%dT%H:%M:%S")}
+    code = re.search(r"--deviation (\S+):", bm.hold_text(hold, "zed", NOW)).group(1)
+    assert gate.evaluate(first, "g-300-01", "", NOW)[0] == 2
+    allowed, said, logged = gate.evaluate(first, "g-300-01", code, NOW)
+    assert (allowed, said) == (0, "") and logged["code"] == code
+
+
 # --- the session manifest registers the state files -------------------------------------------------------------------
 
-@pytest.mark.parametrize("const", ["MANNERS_STATE", "LEARN_STATE", "PARK_STATE"])
+@pytest.mark.parametrize("const", ["MANNERS_STATE", "LEARN_STATE", "PARK_STATE", "LOOK_STATE"])
 def test_each_state_file_the_manners_write_is_registered_in_the_session_manifest(const):
     """session-manifest.yaml is the one list of what may live in <agent>/session/: a file it does not name is an orphan
     finding of the desync check (guard-1076 is why the registry is read, not assumed). Renaming a state-file constant
@@ -2241,3 +2918,405 @@ def test_both_init_scripts_ask_the_one_predicate():
     for name in ("init-world.sh", "init-agent.sh"):
         text = (CORE_SCRIPTS / name).read_text(encoding="utf-8")
         assert 'python3 "$CORE_ROOT/scripts/body_manners.py" present' in text, name
+
+
+# --- : what the body is owed reaches the Mind, and the ask names a goal the record takes -----------------
+
+
+def test_owed_words_name_what_is_due_and_say_nothing_without_a_body(vessel):
+    write_diary(vessel, [(3, "walked to the well")])
+    start_run(vessel, bm.LEARN_FIRST_MINUTES + 1)
+    assert bm.owes(vessel.agent, vessel.root, vessel.world, NOW) == ""
+    give_body(vessel)
+    assert bm.owes(vessel.agent, vessel.root, vessel.world, NOW) == (
+        "body owes: a first aspire, keep (run bash core/scripts/body-manners.sh act)")
+
+
+def test_the_first_ask_prints_a_whole_record_command_for_a_goal_the_record_takes(vessel):
+    seed_agent_queue(vessel)
+    seeds = bm._read_queue(vessel.agent / "aspirations.jsonl")
+    write_queue(vessel.agent / "aspirations.jsonl", seeds + [asp("asp-101", [goal("g-101-01", title="walk to the well")])])
+    pairs = bm.recordable_goals(vessel.agent, vessel.world, vessel.root)
+    assert [(s, g["id"]) for s, g in pairs] == [("agent", "g-101-01")]  # the framework's upkeep is left out
+    text = bm.first_text(vessel.agent, goals=pairs)
+    assert 'bash core/scripts/character-record.sh --source agent g-101-01 sent "<the goal phrase>"' in text
+    assert "The goals the record takes: g-101-01 (agent) walk to the well." in text
+    assert "<goal-id>" not in text
+
+
+def _file_into_the_upkeep(place, **fields):
+    """A one-off goal in asp-001 of the agent queue, as aspirations-add-goal.sh leaves it there: the add stamps its filer. The
+    world queue holds a goal of the character's own."""
+    seed_agent_queue(place)
+    seeds = bm._read_queue(place.agent / "aspirations.jsonl")
+    seeds[0]["goals"].append(goal("g-001-11", title="see who sits at the well", filed_by_agent="rowan", **fields))
+    write_queue(place.agent / "aspirations.jsonl", seeds)
+    write_queue(place.world / "aspirations.jsonl", [asp("asp-101", [goal("g-101-01", title="fill the well")])])
+
+
+def test_a_goal_filed_into_the_upkeep_is_named_after_the_characters_own(rowan):
+    _file_into_the_upkeep(rowan)
+    pairs = bm.recordable_goals(rowan.agent, rowan.world, rowan.root)
+    assert [(s, g["id"]) for s, g in pairs] == [("world", "g-101-01"), ("agent", "g-001-11")]  # none of the framework's own
+    said = "\n".join(_acted(rowan))
+    assert "character-record.sh --source world g-101-01 sent" in said and "g-001-11 (agent) see who sits at the well" in said
+
+
+def test_the_asks_print_no_ready_record_for_a_goal_that_may_be_a_scripts(rowan):
+    """omni on 612: a script files goals there too, such as the ritual of a starved cadence. With no goal of the character's own
+    open, a record typed as printed closed the ritual, and it never ran. So the asks name the goal and leave the choice open."""
+    _file_into_the_upkeep(rowan)
+    seeds = bm._read_queue(rowan.agent / "aspirations.jsonl")
+    seeds[0]["goals"].append(goal("g-001-12", "completed", filed_by_agent="rowan"))  # closed, so the record takes it no more
+    write_queue(rowan.agent / "aspirations.jsonl", seeds)
+    write_queue(rowan.world / "aspirations.jsonl", [asp("asp-101", [goal("g-101-01", "completed", title="fill the well")])])
+    pairs = bm.recordable_goals(rowan.agent, rowan.world, rowan.root)
+    assert [(s, g["id"]) for s, g in pairs] == [("agent", "g-001-11")]
+    [first] = _acted(rowan)
+    keep_aspire(rowan, goal="water the garden")
+    [hold] = _acted(rowan)
+    assert hold.startswith("HOLD: your body is at your aspire 'water the garden'")
+    for said, whose in ((first, "your"), (hold, "the")):
+        assert "character-record.sh --source <its source> <goal-id> sent" in said and "--source agent" not in said
+        assert ("The goals the record takes: g-001-11 (agent) see who sits at the well. "
+                f"If {whose} aspire serves none of them, add its goal first.") in said
+
+
+def test_an_aspire_for_a_filed_goal_that_the_body_never_took_is_asked_for_once_more(rowan):
+    _file_into_the_upkeep(rowan, body_aspire=send(1))
+    first, hold = _acted(rowan)
+    assert "so send the one for g-001-11 once more" in first and hold.startswith("HOLD: an aspire for g-001-11 waits")
+    assert "Record nothing: g-001-11 already waits for its proof." in first and "character-record.sh" not in first
+
+
+def test_an_aspire_for_a_goal_filed_into_the_upkeep_waits_and_its_entry_ends_the_wait(rowan):
+    _file_into_the_upkeep(rowan, body_aspire=send(2))
+    keep_aspire(rowan, goal="go and water the garden")
+    st = bm.status(rowan.agent, rowan.root, rowan.world, NOW)
+    assert st["due"] == ["hold"] and st["hold"]["goal"] == "g-001-11"
+    assert "waits for the body log's proof" in "\n".join(_acted(rowan))
+    entry = {"seq": 7, "t": iso(NOW - timedelta(minutes=1)), "kind": "goal", "origin": "mind", "outcome": "done",
+             "title": "go and water the garden"}
+    _log_of(rowan, entry)
+    assert "character-record.sh --source agent --body-entry rowan-1.a:7 g-001-11 done" in "\n".join(_acted(rowan))
+
+
+@pytest.mark.parametrize("outcome, printed", [("done", ["--body-entry", "rowan-1.a:7", "g-001-01", "done", "<note>"]),
+                                              ("failed", ["g-001-01", "failed", "<why>"])])
+def test_an_aspire_for_an_upkeep_goal_waits_and_holds_printed_record_ends_the_wait(rowan, monkeypatch, capsys, outcome, printed):
+    """The framework's own goals are offered to a Mind with a body, and run 4's one loop sent two aspires for them. HOLD names
+    such a wait, and the record it prints is taken: it says how the send went, and the goal stays the loop's to close."""
+    seed_agent_queue(rowan)
+    seeds = bm._read_queue(rowan.agent / "aspirations.jsonl")
+    upkeep = seeds[0]["goals"][0]
+    upkeep["body_aspire"] = send(2)
+    write_queue(rowan.agent / "aspirations.jsonl", seeds)
+    write_queue(rowan.world / "aspirations.jsonl", [asp("asp-101", [goal("g-101-01", title="fill the well")])])
+    keep_aspire(rowan, goal="go and water the garden")
+    st = bm.status(rowan.agent, rowan.root, rowan.world, NOW)
+    assert st["due"] == ["hold"] and st["hold"]["goal"] == upkeep["id"]
+    entry = {"seq": 7, "t": iso(NOW - timedelta(minutes=1)), "kind": "goal", "origin": "mind", "outcome": outcome,
+             "title": "go and water the garden"}
+    _log_of(rowan, entry)
+    said = "\n".join(_acted(rowan))
+    argv = shlex.split(next(l for l in said.splitlines() if "character-record.sh" in l))
+    assert argv[2:] == ["--source", "agent", *printed]
+    _record_on(monkeypatch, rowan)
+    ran = []
+    monkeypatch.setattr(cl, "_run", lambda argv, timeout, text=None, env=None, cwd=None: (
+        (0, raw_page([json.dumps(entry)])) if Path(argv[1]).name == "body.sh" else (ran.append(argv[1:]), (0, ""))[1]))
+    assert cl.main(["record", *argv[2:]]) == 0
+    assert json.loads(capsys.readouterr().out)["recorded"] == outcome
+    assert [Path(a[0]).name for a in ran] == ["aspirations-update-goal.sh", "execution-diary.sh"]
+    upkeep["body_aspire"] = json.loads(ran[0][5])
+    write_queue(rowan.agent / "aspirations.jsonl", seeds)
+    assert "hold" not in bm.status(rowan.agent, rowan.root, rowan.world, NOW)["due"]
+
+
+def test_act_hands_the_first_ask_the_goals_of_the_queue(rowan):
+    write_queue(rowan.agent / "aspirations.jsonl", [asp("asp-101", [goal("g-101-01", title="fill the well")])])
+    said = "\n".join(_acted(rowan))
+    assert "character-record.sh --source agent g-101-01 sent" in said
+
+
+def _record_on(monkeypatch, place):
+    monkeypatch.setattr(cl, "AGENT_DIR", place.agent)
+    monkeypatch.setattr(cl, "WORLD_DIR", place.world)
+    monkeypatch.setattr(cl, "PROJECT_ROOT", place.root)
+    monkeypatch.setattr(cl, "_now", lambda: NOW)
+
+
+def test_a_refused_send_record_still_remembers_the_aspire_the_body_took(rowan, monkeypatch, capsys):
+    keep_aspire(rowan)  # the Mind sent it and the body took it
+    _record_on(monkeypatch, rowan)
+    assert cl.record("g-404-01", "sent", "fill the well") == cl.RC_NOT_SENT
+    for name in ("aspire.last", "aspire.sent"):  # the Mind cleared its finished aspire
+        (rowan.base / name).unlink()
+    assert bm.first_aspire(rowan.agent, rowan.root, NOW)["due"] is False
+    keep_aspire(rowan, marked_after=60, by="boot-1:97")  # a body that restarted is still owed one
+    assert bm.first_aspire(rowan.agent, rowan.root, NOW)["due"] is True
+
+
+def test_an_idle_sleeps_end_says_what_the_body_is_owed(tmp_path):
+    """The real sleep script in a tmp tree; body_manners.py is a stand-in that answers only the owes verb."""
+    scripts = tmp_path / "core" / "scripts"
+    scripts.mkdir(parents=True)
+    agent = tmp_path / "agent"
+    (agent / "session").mkdir(parents=True)
+    shutil.copy(CORE_SCRIPTS / "interruptible-sleep.sh", scripts / "interruptible-sleep.sh")
+    (scripts / "_paths.sh").write_text(f'AGENT_DIR="{agent.as_posix()}"\nPROJECT_ROOT="{tmp_path.as_posix()}"\n',
+                                       encoding="utf-8", newline="\n")
+    (scripts / "background-jobs.sh").write_text("exit 0\n", encoding="utf-8", newline="\n")
+    (scripts / "body_manners.py").write_text(
+        "import sys\nif sys.argv[1:] == ['owes']:\n    print('body owes: keep (stand-in)')\n", encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if k not in ("QUIESCENCE_SLEEP", "DRY_SLEEP", "EXTERNAL_WAIT")}
+
+    def slept(rc=0, **flags):
+        done = subprocess.run([BASH, str(scripts / "interruptible-sleep.sh"), "1"], capture_output=True, text=True,
+                              env={**env, **flags}, timeout=60)
+        assert done.returncode == rc, done.stderr
+        return done.stdout
+
+    assert "body owes: keep (stand-in)" in slept(QUIESCENCE_SLEEP="1")
+    assert "body owes: keep (stand-in)" in slept(DRY_SLEEP="1")
+    assert "body owes" not in slept()  # a short backoff sleep says nothing
+    say = tmp_path / ".say"
+    say.write_text("hello", encoding="utf-8")
+    woken = slept(rc=2, QUIESCENCE_SLEEP="1", MIND_SAY_FILE=say.as_posix())  # a wake keeps its exit code
+    assert "WAKE_SOURCE say" in woken and "body owes: keep (stand-in)" in woken
+    say.unlink()
+    (agent / "session" / "stop-requested").write_text("", encoding="utf-8")
+    assert "body owes" not in slept(QUIESCENCE_SLEEP="1")
+
+
+def test_the_keep_ask_with_nothing_of_its_own_to_cite_offers_only_the_uncited_form():
+    text = bm.keep_text({"since": "2026-12-19T11:00:00"}, acts=("rowan-1.a", []))
+    assert "--not-an-act" in text and "--body-entry" not in text
+
+
+def test_the_acts_offered_are_the_ones_since_the_last_line_that_cites_one(vessel):
+    """A line kept without a citation used no act up (): before, one such line hid the walk it was not about."""
+    give_body(vessel)
+    start_run(vessel, 30)
+    cited = {"created": "2026-12-19T11:00:00", "title": "kept once", "tags": [bm.KEPT_TAG], bm.KEPT_ENTRY_FIELD: "rowan-1.a:3"}
+    uncited = [{"created": "2026-12-19T11:45:00", "title": "the lane is dark", "tags": [bm.KEPT_TAG]},
+               _lesson(9, 19, "Look for the keeper first.", created="2026-12-19T11:46:00")]
+    _bank(vessel, [cited] + uncited)
+    log = BodyLog(dict(_goal_entry(3, title="old"), t="2026-12-19T10:00:00.000Z"),
+                  dict(_goal_entry(9, title="new"), t="2026-12-19T11:30:00.000Z"))
+    log_id, entries = bm.acts_since_kept(vessel.agent, vessel.world, vessel.root, _look(vessel, log))
+    assert log_id == "rowan-1.a" and [e["seq"] for e in entries] == [9]
+
+
+def _due(place):
+    due = bm.next_due(place.agent, place.world, place.root, NOW)
+    return due and (*due[:2], due[2]["id"])
+
+
+def test_next_due_names_the_earliest_goal_that_comes_due(vessel):
+    write_queue(vessel.agent / "aspirations.jsonl", [asp("asp-101", [
+        goal("g-101-01", title="water the garden", recurring=True, interval_hours=4,
+             lastAchievedAt=iso(NOW - timedelta(hours=1))),
+        goal("g-101-02", title="sweep", deferred_until=iso(NOW + timedelta(hours=1))),
+        goal("g-101-03", status="completed", deferred_until=iso(NOW + timedelta(minutes=1)))])])
+    assert _due(vessel) == (NOW + timedelta(hours=1), "agent", "g-101-02")
+    write_queue(vessel.agent / "aspirations.jsonl", [])
+    assert _due(vessel) is None
+
+
+def test_next_due_names_no_goal_the_selector_would_not_offer_then(vessel):
+    soon, later = iso(NOW + timedelta(minutes=5)), iso(NOW + timedelta(hours=2))
+    write_queue(vessel.agent / "aspirations.jsonl", [asp("asp-101", [
+        goal("g-101-01", deferred_until=soon, participants=["user"]),
+        goal("g-101-02", deferred_until=soon, intended_agent="rowan"),
+        goal("g-101-03", deferred_until=soon, defer_reason="precondition_unmet: the gate is shut"),
+        goal("g-101-04", deferred_until=soon, blocked_by=["g-101-05"]),
+        goal("g-101-05", recurring=True, interval_hours=1, lastAchievedAt=iso(NOW), cadence_signal={"type": "x"}),
+        goal("g-101-06", deferred_until=soon, claimed_by="rowan"),
+        goal("g-101-07", title="water the garden", deferred_until=later)])])
+    assert _due(vessel) == (NOW + timedelta(hours=2), "agent", "g-101-07")
+
+
+@pytest.mark.parametrize("fields, hours", [
+    ({"resolves_no_earlier_than": iso(NOW + timedelta(hours=3))}, 3),
+    ({"resolves_no_earlier_than": "2026-12-20"}, 12),
+    ({"resolves_no_earlier_than": iso(NOW + timedelta(hours=3)), "deferred_until": iso(NOW + timedelta(hours=1))}, 3),
+    ({"recurring": True, "interval_hours": 1, "lastAchievedAt": iso(NOW), "deferred_until": iso(NOW + timedelta(hours=5))}, 5)],
+    ids=["a hypothesis", "a hypothesis with a date", "a hypothesis that is deferred too", "a round that is deferred too"])
+def test_a_goal_comes_due_when_the_last_of_its_times_has_passed(vessel, fields, hours):
+    write_queue(vessel.world / "aspirations.jsonl", [asp("asp-101", [goal("g-101-01", **fields)])])
+    assert _due(vessel) == (NOW + timedelta(hours=hours), "world", "g-101-01")
+
+
+def test_a_goal_whose_times_have_all_passed_does_not_end_the_rest(vessel):
+    """The selector holds it back for some other reason. A rest until its time would end at once, round after round."""
+    past = {"deferred_until": iso(NOW - timedelta(hours=1))}
+    write_queue(vessel.agent / "aspirations.jsonl", [asp("asp-101", [goal("g-101-01", **past)])])
+    assert _due(vessel) is None and bm.rest(vessel.agent, vessel.world, vessel.root, NOW)[0] == REST_500
+    write_queue(vessel.world / "aspirations.jsonl", [asp("asp-102", [goal("g-102-01", deferred_until=iso(NOW + timedelta(hours=1)))])])
+    assert _due(vessel) == (NOW + timedelta(hours=1), "world", "g-102-01")
+
+
+# --- : what a Mind with a body does while the selector offers it nothing --------------------------------
+
+REST_500 = 'Bash("bash core/scripts/body-manners.sh rest 500", timeout=600000)'
+NEXT_ROUND = " Next round: Skill('aspirations') with args='loop'."
+
+
+@pytest.mark.parametrize("due_in, seconds", [(None, 500), (7200, 500), (500, 500), (90.2, 91), (0.3, 1)])
+def test_the_rest_lasts_until_the_next_goal_comes_due_and_at_most_as_long_as_the_small_loops_wait(vessel, due_in, seconds):
+    assert bm.WAIT_MAX_S == cl.MAX_WAIT_S
+    now = NOW if due_in is None else NOW - timedelta(seconds=due_in)
+    write_queue(vessel.agent / "aspirations.jsonl", [asp("asp-101", [
+        goal("g-101-01", title="water the garden", **({} if due_in is None else {"deferred_until": iso(NOW)}))])])
+    call, line = bm.rest(vessel.agent, vessel.world, vessel.root, now)
+    assert call == REST_500.replace("500", str(seconds))
+    said = "" if due_in is None else f"; next due: g-101-01 (agent) water the garden at {iso(NOW)}Z"
+    assert line == f"REST: {call}, then the next round{said}"
+
+
+def _waiting(minutes=5, **fields):
+    return dict(body_aspire={"phrase": "look at the well", "sent_at": iso(NOW - timedelta(minutes=minutes))}, **fields)
+
+
+@pytest.mark.parametrize("sent_minutes_ago, due_in, seconds, said", [
+    (25, None, 300, "the wait for g-101-01 ends at 2026-12-19T12:05:00Z"),
+    (5, None, 500, "the wait for g-101-01 ends at 2026-12-19T12:25:00Z"),
+    (25, 400, 300, "the wait for g-101-01 ends at 2026-12-19T12:05:00Z"),
+    (25, 120, 120, "next due: g-101-02 (agent) t at 2026-12-19T12:02:00Z"),
+    (30, None, 500, None)], ids=["its end", "far off", "before the next goal", "after the next goal", "over"])
+def test_a_rest_ends_when_the_wait_for_an_aspires_entry_does(vessel, sent_minutes_ago, due_in, seconds, said):
+    """The goal can be taken up again then. A rest that lasted on would sleep over that, and over an entry whose wake was lost."""
+    other = {} if due_in is None else {"deferred_until": iso(NOW + timedelta(seconds=due_in))}
+    write_queue(vessel.agent / "aspirations.jsonl", [asp("asp-101", [goal("g-101-02", title="t", **other)])])
+    write_queue(vessel.world / "aspirations.jsonl", [asp("asp-101", [goal("g-101-01", status="in-progress", **_waiting(sent_minutes_ago))])])
+    call = REST_500.replace("500", str(seconds))
+    assert bm.rest(vessel.agent, vessel.world, vessel.root, NOW) == (
+        call, f"REST: {call}, then the next round" + (f"; {said}" if said else ""))
+
+
+@pytest.mark.parametrize("world, agent, offered, only", [
+    ([goal("g-101-01", **_waiting())], [], [("world", "g-101-01")], True),
+    ([goal("g-101-01", **_waiting())], [goal("g-101-02", **_waiting(2))], [("world", "g-101-01"), ("agent", "g-101-02")], True),
+    ([goal("g-101-01", **_waiting()), goal("g-101-02")], [], [("world", "g-101-01"), ("world", "g-101-02")], False),
+    ([goal("g-101-01", **_waiting()), goal("g-101-02")], [], [("world", "g-101-02")], False),
+    ([goal("g-101-01", **_waiting())], [goal("g-101-01")], [("agent", "g-101-01")], False),
+    ([goal("g-101-01", **_waiting(31))], [], [("world", "g-101-01")], False),
+    ([goal("g-101-01")], [], [("world", "g-101-01")], False),
+    ([goal("g-101-01", **_waiting())], [], [], False)],
+    ids=["the goal that waits", "two that wait", "another goal beside it", "another goal", "the other queue's goal with its id",
+         "a wait that is over", "no aspire", "nothing offered"])
+def test_only_goals_whose_own_aspire_waits_count_as_nothing_offered(vessel, world, agent, offered, only):
+    write_queue(vessel.world / "aspirations.jsonl", [asp("asp-101", world)])
+    write_queue(vessel.agent / "aspirations.jsonl", [asp("asp-101", agent)])
+    rows = [{"source": source, "goal_id": gid} for source, gid in offered]
+    assert bm.only_the_wait(vessel.agent, vessel.world, rows, vessel.root, NOW) is only
+
+
+def test_a_mind_without_a_world_store_has_the_waits_of_its_own_queue(vessel):
+    write_queue(vessel.agent / "aspirations.jsonl", [asp("asp-101", [goal("g-101-01", **_waiting())])])
+    assert [(source, gid) for source, gid, _ in bm.open_waits(vessel.agent, None, vessel.root, NOW)] == [("agent", "g-101-01")]
+
+
+def test_a_rest_is_for_the_mind_of_one_character(vessel, commons, monkeypatch):
+    """The rest replaces what the fleet's loop does with an empty queue: new goals from the Mind's own purpose, or research. A
+    resident that speaks for a whole environment has the body verb too, and is to go on with those."""
+    assert not bm.rests(vessel.root)
+    give_body(vessel)
+    assert bm.rests(vessel.root) and bm.body_present(commons.root) and not bm.rests(commons.root)
+    for place, rests in ((vessel, True), (commons, False)):  # the report asks without a folder: a fault there would say nothing
+        monkeypatch.setattr(bm, "project_root", lambda place=place: place.root)
+        assert bm.rests() is rests
+
+
+def test_the_rests_command_runs_as_printed(vessel):
+    """As the Mind types it, but for its length. It has to end with 0 and to name the way on."""
+    command = REST_500.split('"')[1].replace("500", "1")
+    env = dict(os.environ, MIND_AGENT="zed", MIND_AGENT_DIR=str(vessel.agent), MIND_SAY_FILE=str(vessel.base / ".say"))
+    done = subprocess.run([BASH, "-c", command], cwd=PROJECT, env=env, capture_output=True, text=True, timeout=120)
+    assert (done.returncode, done.stdout) == (0, "REST over: its time is up." + NEXT_ROUND + "\n"), done.stderr
+
+
+@pytest.fixture()
+def rest_for(vessel, monkeypatch):
+    """bm.take_rest on the real sleep script, for a Mind whose body is owed a line to keep. The wall clock that bounds a rest
+    gets 30 s more, so that a slow start of bash on a loaded box is not read as a rest that ran out."""
+    for name, value in (("MIND_AGENT", "zed"), ("MIND_AGENT_DIR", vessel.agent), ("MIND_SAY_FILE", vessel.base / ".say")):
+        monkeypatch.setenv(name, str(value))
+    monkeypatch.setattr(bm, "owes", lambda *a, **k: "body owes: keep")
+    real = subprocess.run
+    monkeypatch.setattr(bm.subprocess, "run", lambda *a, **kw: real(*a, **dict(kw, timeout=kw["timeout"] + 30)))
+    return lambda seconds: bm.take_rest(vessel.agent, vessel.root, vessel.world, seconds)
+
+
+def _wake(vessel, name, seconds_ago):
+    """A wake signal written that long before the rest; a negative number is one that comes while it runs."""
+    path = vessel.session / name
+    path.write_text("", encoding="utf-8")
+    os.utime(path, (time.time() - seconds_ago,) * 2)
+
+
+@pytest.mark.parametrize("name, seconds_ago, ended", [
+    ("perception-received", -60, "woken by perception-received"), ("perception-received", 15, "woken by perception-received"),
+    ("perception-received", 90, "its time is up"), ("board-activity", -60, "its time is up")],
+    ids=["a perception", "a perception that came while the Mind typed the call", "a perception it was handed before",
+         "a partner's board post"])
+def test_what_ends_a_rest(vessel, rest_for, name, seconds_ago, ended):
+    _wake(vessel, name, seconds_ago)
+    assert rest_for(2) == f"REST over: {ended} | body owes: keep." + NEXT_ROUND
+    assert not (vessel.session / name).exists()  # used up: it can end no second rest
+
+
+def test_a_wake_ends_the_rest_however_soon_it_follows_the_last(vessel, rest_for):
+    """The sleep script keeps a wake that follows the last one within half its length from ending it, unless it is told not to."""
+    for _ in range(2):
+        _wake(vessel, "perception-received", -60)
+        assert "woken by perception-received" in rest_for(30)
+
+
+def test_a_members_line_ends_the_rest_and_is_left_for_the_harness(vessel, rest_for):
+    (vessel.base / ".say").write_text("Is anybody home?\n", encoding="utf-8")
+    assert "woken by say" in rest_for(30) and (vessel.base / ".say").exists()
+
+
+@pytest.mark.parametrize("outcome", ["done", "failed"])
+def test_a_rest_that_the_bodys_own_arrival_ends_names_the_record(rowan, monkeypatch, outcome):
+    """The arrival wakes the Mind out of its rest. The answer named nothing to do, so the next pass sent it to rest again, with
+    the act's entry in the log. A failed act is named too: a resting Mind has nothing else to do."""
+    now = bm._now()
+    write_queue(rowan.agent / "aspirations.jsonl", [asp("asp-101", [
+        goal("g-101-01", body_aspire=dict(FILL, sent_at=iso(now - timedelta(minutes=2))))])])
+    keep_aspire(rowan, now=now)
+    start_run(rowan, 5, now=now)
+    _log_of(rowan, dict(_goal_entry(9, outcome), t=iso(now) + ".000Z"))
+    for name, value in (("MIND_AGENT", "zed"), ("MIND_AGENT_DIR", rowan.agent), ("MIND_SAY_FILE", rowan.base / ".say")):
+        monkeypatch.setenv(name, str(value))
+    _wake(rowan, "perception-received", -60)
+    assert bm.take_rest(rowan.agent, rowan.root, rowan.world, 30) == (
+        f"REST over: woken by perception-received | {OWED_RECORD}." + NEXT_ROUND)
+
+
+@pytest.mark.parametrize("name", ["stop-requested", "stop-loop"])
+def test_a_stop_ends_the_rest_and_asks_nothing_of_the_body(vessel, rest_for, monkeypatch, name):
+    monkeypatch.setattr(bm, "owes", lambda *a, **k: pytest.fail("a stop must not wait for a body read"))
+    (vessel.session / name).write_text("", encoding="utf-8")
+    assert rest_for(30) == "REST over: a stop was asked for." + NEXT_ROUND
+
+
+@pytest.mark.parametrize("asked, slept", [(500, 500), (9999, 500), (0, 1)])
+def test_a_rest_keeps_within_its_bounds_and_the_wall_clock_ends_it(vessel, monkeypatch, asked, slept):
+    seen = []
+
+    def run_out(argv, **kw):
+        seen.append((argv[-1], kw["timeout"]))
+        raise subprocess.TimeoutExpired(argv, kw["timeout"])
+    monkeypatch.setattr(bm.subprocess, "run", run_out)
+    assert bm.take_rest(vessel.agent, vessel.root, vessel.world, asked) == "REST over: its time is up." + NEXT_ROUND
+    assert seen == [(str(slept), slept)]
+
+
+def test_a_sleep_script_that_fails_does_not_turn_the_rest_into_a_spin(vessel, monkeypatch):
+    paused = []
+    monkeypatch.setattr(bm.subprocess, "run", lambda argv, **kw: subprocess.CompletedProcess(argv, 127, "", ""))
+    monkeypatch.setattr(bm.time, "sleep", paused.append)
+    assert "the sleep script failed (127)" in bm.take_rest(vessel.agent, vessel.root, vessel.world, 500) and paused == [60]

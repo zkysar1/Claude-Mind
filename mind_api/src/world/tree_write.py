@@ -13,8 +13,8 @@ holds because:
 
   1. Field computation mirrors core/scripts/tree.py exactly. The stable,
      pure helpers (apply_defaults, parse_value, _recompute_utility_ratio,
-     _UTILITY_RATIO_FIELDS) are copied VERBATIM below with line refs, rather
-     than imported — importing tree.py runs its module-top
+     _UTILITY_RATIO_FIELDS) are copied VERBATIM below, each naming its original,
+     rather than imported — importing tree.py runs its module-top
      `TREE_PATH = str(WORLD_DIR / ...)`, which raises when WORLD_DIR is None
      (the daemon resolves paths per-request via agent_paths, not _paths
      globals; WORLD_DIR is unset in non-bound / test contexts). The
@@ -68,7 +68,7 @@ SCOPE:
   construction; verified by test_runtime_tree_write.py real-CLI diffs.
 
   Batch-3 reparent (2026-05-29): the `reparent` op mirrors cmd_reparent
-  (tree.py:2392-2560) — move a node between parents, recompute the whole
+  (tree.py) — move a node between parents, recompute the whole
   subtree's file paths + depths, dual-chain confidence propagation (new-parent
   chain via the node first, THEN the old-parent chain — order is byte-compat
   significant because shared ancestors are re-read on the second pass). All 9
@@ -81,7 +81,7 @@ SCOPE:
   separate file and does not affect _tree.yaml bytes.
 
   record-maintenance (2026-05-29): the `record-maintenance` op mirrors
-  cmd_record_maintenance (tree.py:1355-1556) — stamps the top-level
+  cmd_record_maintenance (tree.py) — stamps the top-level
   `maintenance` cadence block (last_maintain_at + optional last_backlog_mode_at
   / last_stop_mode_at) and auto-sets last_backlog_clear_at when post-run debt
   (distill + decompose candidate counts) has dropped to/below
@@ -139,9 +139,9 @@ from _growth_log import (  # noqa: E402  # tree_growth_log SSOT,
 # importing tree.py runs its module-top `TREE_PATH = str(WORLD_DIR / ...)`, which
 # raises when WORLD_DIR is None. That reason does NOT apply here, measured rather
 # than assumed: tree.py is ALREADY imported in every live daemon process —
-# endpoints/__init__.py:40 loads .world.tree_read, whose module top does
-# `from tree import ...` (tree_read.py:44), and core/scripts/tree.py is a pinned
-# entry on the daemon import surface (mind-api-code-changed.sh:165). So this
+# endpoints/__init__.py loads .world.tree_read, whose module top does
+# `from tree import ...` (tree_read.py), and core/scripts/tree.py is a pinned
+# entry on the daemon import surface (mind-api-code-changed.sh). So this
 # import adds no new failure mode; it binds a module the process already holds.
 from tree import (  # noqa: E402
     get_distill_candidates as _cli_get_distill_candidates,
@@ -182,7 +182,7 @@ _CHILD_COPY_FIELDS = (
     "poignancy",
 )
 
-# Mirror of core/scripts/tree.py:104-109. DO NOT edit independently — the
+# Mirror of _UTILITY_RATIO_FIELDS in core/scripts/tree.py. DO NOT edit independently — the
 # byte-compat test diffs daemon output against the CLI, which uses this exact
 # set to decide when to recompute utility_ratio on increment.
 _UTILITY_RATIO_FIELDS = (
@@ -194,12 +194,12 @@ _UTILITY_RATIO_FIELDS = (
 
 
 # ---------------------------------------------------------------------------
-# Pure helpers — copied VERBATIM from core/scripts/tree.py (line refs noted).
+# Pure helpers — copied VERBATIM from core/scripts/tree.py (each names its original).
 # Drift is caught by test_runtime_tree_write.py's real-CLI byte-compat diff.
 # ---------------------------------------------------------------------------
 
 def _recompute_utility_ratio(node: Dict[str, Any]) -> None:
-    """Mirror of tree.py:112-126."""
+    """Mirror of tree.py _recompute_utility_ratio."""
     rc = node.get("retrieval_count", 0)
     th = node.get("times_helpful", 0)
     tih = node.get("times_inferred_helpful", 0)
@@ -212,7 +212,7 @@ def _recompute_utility_ratio(node: Dict[str, Any]) -> None:
 
 
 def _apply_defaults(node: Dict[str, Any]) -> Dict[str, Any]:
-    """Mirror of tree.py:347-394. Returns a new dict (does not mutate)."""
+    """Mirror of tree.py apply_defaults. Returns a new dict (does not mutate)."""
     out = dict(node)
     if "article_count" not in out:
         out["article_count"] = 0
@@ -233,7 +233,7 @@ def _apply_defaults(node: Dict[str, Any]) -> Dict[str, Any]:
         out["utility_ratio"] = 0.0
     # : mirror tree.py apply_defaults' trailing fields (poignancy
     # , last_relevant_at ) — inserted before last_updated in
-    # CLI order. This mirror had lagged tree.py:347-394, so daemon-created
+    # CLI order. This mirror had lagged apply_defaults, so daemon-created
     # child nodes dropped both keys vs the CLI (byte-compat drift at the first
     # post-utility_ratio key).
     if "poignancy" not in out:
@@ -251,7 +251,7 @@ def _apply_defaults(node: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _parse_value(value_str: str) -> Any:
-    """Mirror of tree.py:1178-1213 (case-insensitive bools/null)."""
+    """Mirror of tree.py parse_value (case-insensitive bools/null)."""
     lowered = value_str.lower()
     if lowered == "true":
         return True
@@ -407,13 +407,13 @@ def _body_presence_warning(node_key: str, file_field, world_path: Path,
 
 # ---------------------------------------------------------------------------
 # Confidence propagation engine — copied VERBATIM from core/scripts/tree.py
-# (line refs noted). Drift is caught by test_runtime_tree_write.py's real-CLI
+# (each names its original). Drift is caught by test_runtime_tree_write.py's real-CLI
 # byte-compat diff. These power set(field=confidence), propagate, and
 # reconcile-capabilities.
 # ---------------------------------------------------------------------------
 
 def _load_competence_config(ctx) -> Dict[str, Any]:
-    """Mirror of tree.py:2163-2170, reading THIS request's project root.
+    """Mirror of tree.py _load_competence_config, reading THIS request's project root.
 
     BYTE-COMPAT TRAP (cross-check FINDING 1): when core/config/tree.yaml EXISTS
     but `domain_health` or `competence_mapping` is absent, `.get(..., {})`
@@ -432,12 +432,12 @@ def _load_competence_config(ctx) -> Dict[str, Any]:
 
 
 # Only `tree.*`-prefixed override keys apply to tree.yaml — every other config
-# is filtered by its own reader. Mirror of tree.py:42.
+# is filtered by its own reader. Mirror of the same name in tree.py.
 _OVERRIDE_FILE_PREFIX = "tree."
 
 
 def _merged_config(ctx) -> Dict[str, Any]:
-    """Mirror of tree.py:45-84, reading THIS request's project root + meta.
+    """Mirror of tree.py _merged_config, reading THIS request's project root + meta.
 
     Read core/config/tree.yaml and overlay any `tree.*`-prefixed entries from
     meta/config-overrides.yaml. Same dict-entry-with-`value` schema and the
@@ -473,18 +473,18 @@ def _merged_config(ctx) -> Dict[str, Any]:
 
 
 def _config_d_max(ctx) -> int:
-    """Mirror of tree.py:96-98. D_max from tree.yaml + meta overlay."""
+    """Mirror of tree.py _config_d_max. D_max from tree.yaml + meta overlay."""
     return _merged_config(ctx)["config"]["D_max"]
 
 
 def _config_k_max(ctx) -> int:
-    """Mirror of tree.py:101-107. K_max — max children per node (the Zhong K=4
+    """Mirror of tree.py _config_k_max. K_max — max children per node (the Zhong K=4
     fan-out cap). Raises on missing key (rb-215/rb-275 anti-drift)."""
     return _merged_config(ctx)["config"]["K_max"]
 
 
 def _config_leaf_cap(ctx) -> int:
-    """Mirror of tree.py:120-133. Per-retrieval-subtree leaf cap, derived from
+    """Mirror of tree.py _config_leaf_cap. Per-retrieval-subtree leaf cap, derived from
     K_max and D_retrieval (K_max^(D_retrieval-1) = 4^3 = 64 at defaults) unless
     an explicit config.leaf_cap overrides. DERIVED (not a 4th knob) so it can
     never drift from K_max / D_retrieval — single source of truth (rb-215)."""
@@ -496,7 +496,7 @@ def _config_leaf_cap(ctx) -> int:
 
 
 def _graduate_node_level(node: Dict[str, Any], competence: Dict[str, Any]):
-    """Verbatim mirror of tree.py:2173-2196. Recompute a node's
+    """Verbatim mirror of tree.py _graduate_node_level. Recompute a node's
     capability_level from its own confidence vs the competence thresholds.
     Mutates `node` in place when the level changes; returns (old, new) or
     (None, None)."""
@@ -519,7 +519,7 @@ def _graduate_node_level(node: Dict[str, Any], competence: Dict[str, Any]):
 
 def _propagate_in_memory(nodes: Dict[str, Any], key: str,
                          competence: Dict[str, Any]):
-    """Verbatim mirror of tree.py:2199-2299. Propagate confidence up the
+    """Verbatim mirror of tree.py _propagate_in_memory. Propagate confidence up the
     parent chain (and self-graduate the source). Mutates `nodes` in place;
     returns (ancestors_updated, capability_changes)."""
     levels_sorted = sorted(competence.items(), key=lambda x: x[1])
@@ -612,7 +612,7 @@ def _propagate_in_memory(nodes: Dict[str, Any], key: str,
 
 # ---------------------------------------------------------------------------
 # add-child curation gates — dedup (tree-dedup-check.py) + child-limit
-# (tree.py:147-272), reimplemented tenant-correct against ctx.paths. Both are
+# (tree.py _enforce_child_limit), reimplemented tenant-correct against ctx.paths. Both are
 # PURE GATING — they decide WHETHER add-child proceeds, never the bytes written
 # when it does — so they never affect _tree.yaml byte-compat. The CLI's
 # sys.exit() rejections become 409 responses (a daemon thread must not exit).
@@ -635,7 +635,7 @@ _DEDUP_STOPWORDS = frozenset([
     "been", "being", "via", "over", "into", "than", "then",
 ])
 
-# Verbatim from tree.py:158 — the hardcoded child-limit fallback when
+# Verbatim from tree.py _load_child_limits — the hardcoded child-limit fallback when
 # core/config/tree.yaml has no `child_limits:` section.
 _CHILD_LIMITS_DEFAULT = {"mode": "block", "EXPLORE": 2, "CALIBRATE": 4,
                          "EXPLOIT": 8, "MASTER": 8}
@@ -730,7 +730,7 @@ def _check_dedup(parent_key: str, proposed_key: str, proposed_summary: str,
 
 
 def _load_child_limits(ctx) -> Dict[str, Any]:
-    """Mirror of tree.py:147-166 (sans the process-wide cache — wrong for a
+    """Mirror of tree.py _load_child_limits (sans the process-wide cache — wrong for a
     multi-tenant daemon; the file is tiny so a per-call read is fine)."""
     cfg = dict(_CHILD_LIMITS_DEFAULT)
     config_path = ctx.paths.project_root / "core" / "config" / "tree.yaml"
@@ -745,13 +745,18 @@ def _load_child_limits(ctx) -> Dict[str, Any]:
 
 def _write_tree_debt_entry(ctx, entry: Dict[str, Any]) -> None:
     """Append a tree-debt record to world/tree-debt.jsonl. Fail-soft, mirroring
-    tree.py:169-185 — a broken debt log must never block an accept-overflow
+    tree.py _write_tree_debt_entry — a broken debt log must never block an accept-overflow
     acknowledgement. Locked (the daemon is multi-threaded); tree-debt.jsonl is
-    append-only telemetry, NOT byte-compat-tested, so the lock is a pure
-    correctness win over the CLI's unlocked append."""
+    append-only telemetry, NOT byte-compat-tested. The CLI appends through
+    _fileops.locked_append_jsonl since g-358-174; this copy still opens the
+    file itself, so its row never enters the backend's read-modify-write."""
     try:
         debt_path = ctx.paths.world / "tree-debt.jsonl"
         with file_locks.locked(debt_path):
+            # The file is on the shared storage too, and an append never reads it, so nothing
+            # else here fetches a newer copy (). Fail-open.
+            from storage_backend import ensure_local_before_append
+            ensure_local_before_append(debt_path)
             with debt_path.open("a", encoding="utf-8") as f:
                 f.write(json.dumps(entry, ensure_ascii=False, default=str) + "\n")
     except Exception:  # noqa: BLE001 — fail-soft by contract
@@ -761,7 +766,7 @@ def _write_tree_debt_entry(ctx, entry: Dict[str, Any]) -> None:
 def _check_child_limit(parent_key: str, parent_node: Dict[str, Any], ctx,
                        no_limit: bool,
                        accept_overflow: Optional[str]) -> Optional[Dict[str, Any]]:
-    """Mirror of tree.py:188-247 _enforce_child_limit, RETURNING the reject dict
+    """Mirror of tree.py _enforce_child_limit, RETURNING the reject dict
     instead of sys.exit(6). Returns None when the add may proceed (under limit,
     mode off, or accept_overflow acknowledged); returns the reject payload when
     mode=block and the cap is hit without an override."""
@@ -942,7 +947,7 @@ def _apply_add_child(tree: Dict[str, Any], parent_key: str,
         # add-child must flip leaf->interior. add-child updates child_count but
         # historically left node_type stale, mislabeling interior nodes as
         # leaves (misleads retrieval/decompose and trips tree-validate). Mirrors
-        # tree.py cmd_add_child:1866-1867 and the cmd_reparent new-parent idiom.
+        # tree.py cmd_add_child and the cmd_reparent new-parent idiom.
         if parent.get("node_type") == "leaf":
             parent["node_type"] = "interior"
     nodes[parent_key] = parent
@@ -1099,7 +1104,7 @@ def _apply_remove_child(tree: Dict[str, Any], parent_key: str,
 
 # ---------------------------------------------------------------------------
 # Maintenance candidate-scan helpers — ctx-aware ports of core/scripts/tree.py
-# (line refs noted). Copied rather than imported for the SAME reason as the
+# (each names its original). Copied rather than imported for the SAME reason as the
 # pure helpers above: importing tree.py runs its module-top
 # `TREE_PATH = str(WORLD_DIR / ...)`, which raises when WORLD_DIR is None (the
 # daemon / pytest non-bound context). These power op="record-maintenance".
@@ -1110,15 +1115,15 @@ def _apply_remove_child(tree: Dict[str, Any], parent_key: str,
 # ---------------------------------------------------------------------------
 
 def _config_threshold(ctx) -> int:
-    """Mirror of tree.py:87-93 / _paths.py:87-93. decompose_threshold from
+    """Mirror of tree.py _config_threshold. decompose_threshold from
     core/config/tree.yaml + meta/config-overrides.yaml overlay (no fallback —
     a drifted default would silently change decomposition behavior)."""
     return _merged_config(ctx)["config"]["decompose_threshold"]
 
 
 def _resolve_candidate_path(ctx, virtual_path: str) -> str:
-    """ctx-aware mirror of _paths.resolve_file_path (core/scripts/_paths.py:328)
-    INCLUDING the Windows `\\\\?\\` long-path wrap (_longpath_safe, _paths.py:315)
+    """ctx-aware mirror of _paths.resolve_file_path (core/scripts/_paths.py)
+    INCLUDING the Windows `\\\\?\\` long-path wrap (_longpath_safe)
     that gates os.path.exists / line-count on deep tree-node paths. Returns the
     str form the CLI's `str(resolve_file_path(...))` produces. The `world/`
     branch is the only one tree nodes hit; the bare branch resolves to
@@ -1137,7 +1142,7 @@ def _resolve_candidate_path(ctx, virtual_path: str) -> str:
 
 
 def _get_all_leaves(tree: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """Mirror of tree.py:474-484. Leaf nodes (empty children), defaults applied.
+    """Mirror of tree.py get_all_leaves. Leaf nodes (empty children), defaults applied.
     Only file/depth/key/growth_state are read downstream, so _apply_defaults
     field-ORDER is irrelevant here (this output is never dumped to _tree.yaml)."""
     nodes = tree.get("nodes", {})
@@ -1154,7 +1159,7 @@ _CANONICAL_END_SECTIONS = {"verified values", "decision rules"}
 
 
 def _qualifies_for_decomposition(abs_path: str):
-    """Verbatim mirror of tree.py:692-747 (semantic-structure decompose gate).
+    """Verbatim mirror of tree.py _qualifies_for_decomposition (semantic-structure decompose gate).
     Returns (qualifies, skip_reason | None). skip_reason ∈
     {insufficient_sections, short_sections_avg}."""
     try:
@@ -1192,7 +1197,7 @@ def _qualifies_for_decomposition(abs_path: str):
 
 
 def _subtree_leaf_counts(nodes):
-    """Verbatim mirror of tree.py:917-954. Map every node key -> number of leaf
+    """Verbatim mirror of tree.py _subtree_leaf_counts. Map every node key -> number of leaf
     descendants in its subtree. A leaf counts as 1 (itself); an interior node's
     count is the sum of its children's counts. Memoized post-order; cycle- and
     dangling-child-safe (a missing child contributes 0, a back-edge resolves to
@@ -1227,7 +1232,7 @@ def _subtree_leaf_counts(nodes):
 
 
 def _node_maintain_exempt(node):
-    """Verbatim mirror of tree.py:974-990. Return the set of maintenance actions
+    """Verbatim mirror of tree.py _node_maintain_exempt. Return the set of maintenance actions
     a node is durably exempted from via its optional per-node `maintain_exempt`
     field (g-115-1648). Accepts a list/tuple/set (canonical), a bare string
     (single action), or absent/None (no exemption). Permissive — an unknown or
@@ -1282,7 +1287,7 @@ def _get_distill_candidates(ctx, tree, include_skipped=False):
 
 
 def _get_decompose_candidates(ctx, tree, include_skipped=False):
-    """ctx-aware mirror of tree.py:993-1050. STRUCTURAL trigger (): a
+    """ctx-aware mirror of tree.py get_decompose_candidates. STRUCTURAL trigger (): a
     non-root node is a decompose candidate when its retrieval-subtree leaf count
     exceeds the leaf cap (K_max^(D_retrieval-1)) — NOT when its .md body exceeds
     a line count. The line-count trigger is retired per g-306-13 outcome 3
@@ -1296,7 +1301,7 @@ def _get_decompose_candidates(ctx, tree, include_skipped=False):
     diverging the record-maintenance run-record's candidates_pre_filter block —
     the byte-compat parity failure test_byte_compat_record_maintenance_with_run_record
     caught. Same bug class as g-115-1683/g-115-2422. Structural = no .md read, so
-    file_not_found/read_error are structurally impossible here (cf. tree.py:656)."""
+    file_not_found/read_error are structurally impossible here."""
     leaf_cap = _config_leaf_cap(ctx)
     nodes = tree.get("nodes", {})
     leaf_counts = _subtree_leaf_counts(nodes)
@@ -1334,7 +1339,7 @@ def _get_decompose_candidates(ctx, tree, include_skipped=False):
 
 
 def _get_redistribute_candidates(ctx, tree, include_skipped=False):
-    """ctx-aware mirror of tree.py:1053-1106. STRUCTURAL trigger (): an
+    """ctx-aware mirror of tree.py get_redistribute_candidates. STRUCTURAL trigger (): an
     interior node is a regroup candidate when it has more than K_max children
     (the Zhong K=4 fan-out cap) — NOT when its .md body exceeds a line count
     (retired per g-306-13 outcome 3). Honors maintain_exempt (g-115-1648).
@@ -1480,9 +1485,9 @@ def write(ctx) -> "Response":  # type: ignore[name-defined]
                     return Response.error(409, "duplicate_key",
                                           f"node key already exists: {child_key}")
 
-                # Curation gates (mirror cmd_add_child:1667-1681): dedup first,
+                # Curation gates (mirror tree.py cmd_add_child): dedup first,
                 # then child-limit. The CLI binds BOTH bypasses to --no-dedup
-                # (tree.py:1679 passes no_limit=no_dedup), so a single
+                # (it passes no_limit=no_dedup), so a single
                 # `no_dedup` field skips both here too. Dedup is fail-open
                 # (a crash must never block the write — _enforce_dedup contract).
                 if not req.get("no_dedup"):
@@ -1774,7 +1779,7 @@ def write(ctx) -> "Response":  # type: ignore[name-defined]
                                       "parent_child_count": len(_kids_after)})
 
             # ---- propagate --------------------------------------------------
-            # Mirrors cmd_propagate (tree.py:2302-2337). No key-existence 404:
+            # Mirrors cmd_propagate (tree.py). No key-existence 404:
             # _propagate_in_memory returns ([],[]) for a missing key and the
             # tree is still written (last_updated bumped) — identical to the
             # CLI, which the cutover must match exactly.
@@ -1794,7 +1799,7 @@ def write(ctx) -> "Response":  # type: ignore[name-defined]
                                       "capability_changes": p_caps})
 
             # ---- reconcile-capabilities -------------------------------------
-            # Mirrors cmd_reconcile_capabilities (tree.py:2340-2389): recompute
+            # Mirrors cmd_reconcile_capabilities (tree.py): recompute
             # every node's capability_level from its confidence vs the
             # competence thresholds. Always writes (last_updated bumped).
             if op == "reconcile-capabilities":
@@ -1818,7 +1823,7 @@ def write(ctx) -> "Response":  # type: ignore[name-defined]
                                       "changes": changes})
 
             # ---- reparent ---------------------------------------------------
-            # Mirrors cmd_reparent (tree.py:2392-2560). Every CLI sys.exit(1)
+            # Mirrors cmd_reparent (tree.py). Every CLI sys.exit(1)
             # validation becomes a 4xx response. Dual-chain propagation runs in
             # the EXACT CLI order — new-parent chain (via node_key, whose parent
             # was just repointed) first, THEN the old-parent chain — because the
@@ -1896,7 +1901,7 @@ def write(ctx) -> "Response":  # type: ignore[name-defined]
                         f"reparent would exceed D_max={d_max}: deepest "
                         f"descendant would be at depth {new_max_depth}")
 
-                # --- Execute (mirrors tree.py:2481-2531 exactly) ---
+                # --- Execute (mirrors tree.py cmd_reparent, "Execute reparent") ---
                 old_parent = nodes[old_parent_key]
                 old_children = old_parent.get("children", [])
                 if node_key in old_children:
@@ -2094,7 +2099,7 @@ def write(ctx) -> "Response":  # type: ignore[name-defined]
                 })
 
             # ---- batch ------------------------------------------------------
-            # Mirrors cmd_batch (tree.py:1902-2160). Applies a sequence of ops
+            # Mirrors cmd_batch (tree.py). Applies a sequence of ops
             # atomically under the single lock already held: validate ALL ops
             # first (any failure returns 4xx and writes NOTHING), then phase-1
             # mutations IN ORDER (reusing the same _apply_* helpers + gates as
@@ -2294,7 +2299,7 @@ def write(ctx) -> "Response":  # type: ignore[name-defined]
                 return Response.json(resp)
 
             # ---- record-maintenance -----------------------------------------
-            # Mirrors cmd_record_maintenance (tree.py:1355-1556). Records a
+            # Mirrors cmd_record_maintenance (tree.py). Records a
             # /tree maintain completion in the top-level `maintenance` block and
             # (with with_run_record) appends a run record to
             # world/tree-maintenance-log.jsonl. Byte-compat significant:

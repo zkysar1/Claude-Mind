@@ -64,7 +64,9 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import sys
+import time
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -93,6 +95,55 @@ def _bcc():
 
 # Deliberate basename (see module docstring): not a sync-excluded name.
 _BODY_DIARIES_DIRNAME = "body-diaries"
+
+# : the carrier's whole-file push is COALESCED. Measured churn: one
+# Body session key wrote 718 versions and 549 MB in 24 h for 171 KB of net
+# growth — one whole-object PUT per appended row, each from a short-lived
+# process. A coalescing timer cannot live inside the push call (one process per
+# PUT), so the cadence is a MARKER FILE: the push runs at most once per
+# _COALESCE_INTERVAL_S, decided by the marker's mtime, and every append inside
+# the window leaves its row in the local carrier only. The daemon's world/ sync
+# sweep (OWNCLOUD_SYNC_INTERVAL, default 120 s) is the backstop for a Body that
+# goes quiet: it mirrors the local carrier on its own cadence, so the residual —
+# the LAST row before a Body goes quiet — reaches the store via the sweep or the
+# close-time full merge, the SAME residual the whole-file shape already had.
+# The repair contract survives: a FAILED push does not write the marker, so the
+# next append past the window retries it (repair-by-next-append, now
+# repair-by-next-cadence-eligible-append).
+_COALESCE_INTERVAL_S = 900.0
+_COALESCE_INTERVAL_ENV = "MIND_DIARY_CARRIER_COALESCE_S"
+
+
+def _coalesce_interval_s() -> float:
+    """The push cadence, env-overridable (tests use a small value). Fail-open:
+    an unreadable value falls back to the default rather than raising on the
+    diary append hot path."""
+    try:
+        v = float(os.environ.get(_COALESCE_INTERVAL_ENV, "") or "")
+        if v > 0:
+            return v
+    except (TypeError, ValueError):
+        pass
+    return _COALESCE_INTERVAL_S
+
+
+def _push_marker_path(agent_name: str, sid: str, agent_dir=None) -> Path | None:
+    """`agents/<agent>/session/.diary-carrier-<sid>.pushed` — the per-Body push
+    marker, OUTSIDE `world/` so the daemon sweep never mirrors it (the marker is
+    box-local state, not store data). `agent_dir` is injectable for hermetic
+    tests; the default is the lazy `_paths` AGENT_DIR, which honours the
+    MIND_AGENT_DIR test override. Returns None when the agent dir cannot be
+    resolved (fail-open: the caller then pushes unconditionally, the old shape).
+    """
+    if not agent_name or not sid:
+        return None
+    try:
+        if agent_dir is None:
+            from _paths import AGENT_DIR
+            agent_dir = AGENT_DIR
+        return Path(agent_dir) / "session" / f".diary-carrier-{sid}.pushed"
+    except Exception:  # noqa: BLE001 — resolution must never fail a diary append
+        return None
 
 
 def _world_carrier_dir(agent_name: str, world_dir=None) -> Path:
@@ -162,10 +213,48 @@ def push(path) -> bool:
     return _bcc().push(path)
 
 
-def append_row(agent_name: str, sid: str, line: str, world_dir=None) -> bool:
+def push_gated(agent_name: str, sid: str, path, world_dir=None,
+               agent_dir=None) -> bool:
+    """Coalesced push (): push at most once per cadence window.
+
+    Returns True when a store push ran (and succeeded, or was attempted), False
+    when the window is still open (row stays in the local carrier; the daemon
+    sweep backstops delivery). Never raises.
+
+    The marker is the cadence state: its mtime is the last successful push. A
+    FAILED push does NOT write the marker, so the next append past the window
+    retries it — the repair-by-next-append contract, now repair-by-next-
+    cadence-eligible-append. An unresolvable marker path (fail-open) pushes
+    unconditionally, the pre-coalescing shape.
+    """
+    if path is None:
+        return False
+    marker = _push_marker_path(agent_name, sid, agent_dir)
+    if marker is not None:
+        try:
+            if marker.is_file():
+                age = time.time() - marker.stat().st_mtime
+                if age < _coalesce_interval_s():
+                    return False  # window still open: local carrier + sweep backstop
+        except OSError:
+            pass  # unreadable marker: push, the old shape
+    ok = push(path)
+    if ok and marker is not None:
+        try:
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.write_text(str(time.time()), encoding="utf-8")
+        except OSError:
+            pass  # a marker write failure never fails the push that already ran
+    return ok
+
+
+def append_row(agent_name: str, sid: str, line: str, world_dir=None,
+               agent_dir=None) -> bool:
     """Deliver ONE row: write it to the local carrier, then push the carrier to
-    the authoritative store. Never raises. Returns True when the store write
-    returned without raising (an attempt, not a delivery).
+    the authoritative store (COALESCED, g-374-2541). Never raises. Returns True
+    when a store push ran without raising (an attempt, not a delivery); False
+    when the coalescing window is open (the row is in the local carrier and the
+    daemon sweep backstops it) or the write failed.
 
     This is the one-line call `execution-diary.py` makes from its worker append
     path. The local write happens first (it is the durable record and the base
@@ -175,7 +264,7 @@ def append_row(agent_name: str, sid: str, line: str, world_dir=None) -> bool:
     path = record_local(agent_name, sid, line, world_dir)
     if path is None:
         return False
-    return push(path)
+    return push_gated(agent_name, sid, path, world_dir, agent_dir=agent_dir)
 
 
 def _valid_lines(raw: bytes) -> list[str]:

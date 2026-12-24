@@ -2654,3 +2654,29 @@ def test_do_run_carries_lane_t_on_its_own_channel(tmp_path, monkeypatch, capsys)
     assert rec["lane_t"] == lane_t
     assert rec["verdict"] == "ok", "lane T reports on its own channel, never lane A's"
     assert "lane T verdict=partial" in capsys.readouterr().err
+
+
+# ── Lane O: the tick's own lock must not be the lock the sweep takes ─────────
+
+def _lane_o_sweep_stub(script_lock: Path) -> list:
+    """Stands in for temp-orphan-archive.py: it refuses (as the real script does)
+    when its own lock, core/logs/temp-archive.lock, is already held."""
+    code = ("import json, os, sys\n"
+            "if os.path.exists(sys.argv[1]):\n"
+            "    print(json.dumps({'error': \"lock-held: {'held_for_s': 0}\"})); sys.exit(3)\n"
+            "print(json.dumps({'mode': 'APPLY', 'agents': {},"
+            " 'summary': {'moved': 0, 'left': 0, 'deferred': 0}}))\n")
+    return [sys.executable, "-c", code, str(script_lock)]
+
+
+def test_lane_o_does_not_hold_the_lock_its_own_sweep_takes(tmp_path):
+    # In production the machine state lives in core/logs/, beside the sweep's lock
+    # core/logs/temp-archive.lock; the state path here puts both in tmp_path.
+    sp = tmp_path / "housekeeping-state.json"
+    msp = HK._machine_state_path(sp)
+    script_lock = msp.parent / "temp-archive.lock"
+    out = HK.run_lane_o({"temp_orphan_archive_interval_hours": 24}, state_path=sp,
+                        sweep_cmd=_lane_o_sweep_stub(script_lock))
+    assert out["verdict"] == "ok", out
+    assert HK.load_state(msp).get("last_temp_orphan_archive")
+    assert not script_lock.exists()

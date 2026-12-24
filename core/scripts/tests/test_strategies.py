@@ -270,6 +270,24 @@ def test_missing_or_undecodable_store_exits_2(tmp_path, store, capsys):
     assert rc == 2 and "unreadable" in r["error"]
 
 
+def test_list_answers_none_where_no_strategy_was_ever_added(tmp_path, capsys):
+    """init-world makes the folder and its _index.yaml; the first `add` makes the store."""
+    (tmp_path / "_index.yaml").write_text("count: 0\nentries: []\n", encoding="utf-8")
+    p = tmp_path / "extracted-strategies.md"
+    rc, r = run(["list", "--json"], p, capsys)
+    assert rc == 0 and r["status"] == "ok" and r["parsed"] == 0 and r["stale"] == [] == r["strategies"]
+    assert "no store file" in r["note"] and not p.exists()
+    rc, out = run(["list"], p, capsys)
+    assert rc == 0 and "0 parsed" in out and "no store file" in out
+    # only the list has an answer there: the two that change a strategy are refused as before
+    for cmd in (["apply", "1"], ["reinforce", "1"]):
+        rc, r = run(cmd, p, capsys)
+        assert rc == 2 and "missing" in r["error"] and not p.exists()
+    run(["add"], p, capsys, stdin=json.dumps({"condition": "c", "action": "a"}))
+    _, r = run(["list", "--json"], p, capsys)
+    assert r["parsed"] == 1 and "note" not in r
+
+
 def test_concurrent_applies_lose_nothing(store, capsys):
     def worker(sid):
         for _ in range(5):

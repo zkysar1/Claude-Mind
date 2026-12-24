@@ -69,6 +69,7 @@ def _args(tmp_path):
         ledger_dir=str(tmp_path / "ledger"),
         log_dir=str(tmp_path / "logs"),
         monitor=None,
+        standby_for=None,
         force=False,
         dry_run=False,
         status=False,

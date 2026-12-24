@@ -37,7 +37,9 @@ that provably runs on such a cycle is the **selector**, because the all_blocked
 route *is* its verdict. So `goal-selector.py` writes
 `loop_state.signals.last_all_blocked` at the moment it emits `all_blocked: true`
 — a script, at the moment of the route, through the loop_state single writer.
-A narrated handler can neither fake that marker nor suppress it.
+A narrated handler can neither fake that marker nor suppress it. (Not for a
+character's Mind: it rests on that answer and no handler follows, so there is
+nothing to miss — `body-manners.md`, "The rest".)
 
 Coverage is deliberately the **script-emitted route only**. `aspirations-select`
 also returns `selection_reason: "all_blocked"` when a partner holds the only
@@ -118,7 +120,7 @@ framework.
 - `core/scripts/dry-spin-guard.py` — the guard; `core/scripts/tests/test_dry_spin_guard.py` — its controls
 - `core/scripts/goal-selector.py` `_write_allblocked_marker` — the marker writer
 - `core/scripts/loop-state-bump-counters.py` — the loop_state single writer (`--all-blocked-marker`, `--all-blocked-sleep`)
-- `core/config/rationale/dry-idle-backoff.md` siblings / `_dry_idle.py` — the backoff curve this defers to
+- `core/config/rationale/aspirations-orchestrator-phase-notes.md` "Why the dry-idle cache honors the full backoff curve" / `_dry_idle.py` — the backoff curve this defers to
 - guard-967, guard-1230 — the registered-sleep contract the directive satisfies
 - guard-4870 — a re-entry watch is valid only against a signal re-measured between the two reads
 - g-357-89 — sibling: makes the B7.2 yield completable on a no-notify harness

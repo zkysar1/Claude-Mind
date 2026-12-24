@@ -239,10 +239,10 @@ def _py(args, input_text=None):
 def _tolerant_decode(source, raw):
     """-tolerant decode for daemon aspirations_read body.
 
-    Mirrors consolidation-health.py::_tolerant_decode (lines 112-172,
-    landed via g-115-796) and parent-supersession-sweep::_tolerant_decode
-    (A4), adapted for unblock-parent-status-sweep's expected aggregate
-    shapes: dict with "aspirations" key OR bare list.
+    Mirrors consolidation-health.py::_tolerant_decode (landed via g-115-796)
+    and parent-supersession-sweep::_tolerant_decode (A4), adapted for
+    unblock-parent-status-sweep's expected aggregate shapes: dict with
+    "aspirations" key OR bare list.
 
     Contract per g-115-797-A5 / guard-383 / rb-774:
       - Empty / whitespace-only body: return None (caller maps to []).

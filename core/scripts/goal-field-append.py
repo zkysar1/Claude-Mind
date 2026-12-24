@@ -119,6 +119,7 @@ import datetime as _dt
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import urllib.parse
@@ -441,6 +442,10 @@ PIN_MARKERS = ("[hoisted:", "[pin:")
 # (measured on : the PR 1403 and PR 1142 promotion holds). Matching is
 # case-insensitive so "Read before" and "READ BEFORE" both pin.
 PROGRESS_HOLD_MARKERS = ("[hold:", "READ BEFORE")
+# "READ BEFORE" as words of their own: as a bare substring "the PR thread before
+# closing" pinned too, and a block that is pinned for no reason is never rotated
+# (research desk, 2026-12-13).
+_READ_BEFORE_RE = re.compile(r"\bread before\b", re.IGNORECASE)
 
 
 def split_blocks(value: str) -> "list[str]":
@@ -505,7 +510,7 @@ def pinned_progress_note_indices(blocks: "list[str]") -> "list[int]":
     ordinary history, not executable head, so only the marked set pins.
     """
     return [i for i, b in enumerate(blocks)
-            if any(m.lower() in b.lower() for m in PROGRESS_HOLD_MARKERS)]
+            if "[hold:" in b.lower() or _READ_BEFORE_RE.search(b)]
 
 
 def _sink_path(goal_id: str, field: str):

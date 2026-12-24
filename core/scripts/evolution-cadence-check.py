@@ -171,10 +171,18 @@ def decide(last_iso, last_epoch, hours_cadence, evolutions, max_evo, now_epoch,
         return (1, "", f"unparseable last_evolution_at_time={last_iso!r} — fail-open noop")
     age_hours = (now_epoch - last_epoch) / 3600.0
     if age_hours >= hours_cadence:
+        # A FIRE already passed the cap above, so print the count the cap used.
+        # The session counter alone ("16/2") reads as over cap in a long session.
+        if window_ages is not None:
+            n_recent = len([a for a in window_ages if a < window_hours])
+            count = (f"{n_recent}/{max_evo} passes in trailing {window_hours:.0f}h, "
+                     f"session evolutions={evolutions}")
+        else:
+            count = f"evolutions={evolutions}/{max_evo}"
         return (
             0,
             f"fire: evolution stale {age_hours:.1f}h >= cadence {hours_cadence:.0f}h "
-            f"(last={last_iso}, evolutions={evolutions}/{max_evo})",
+            f"(last={last_iso}, {count})",
             None,
         )
     return (

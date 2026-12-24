@@ -18,7 +18,8 @@
 # (core/config/iteration-close-digest.md) for the LLM to read ONCE per session
 # and reference at each phase.
 #
-# Phases (all idempotent / set -e / partial completion retained in checkpoint):
+# Phases (set -e / partial completion retained in checkpoint). Run state-update once per
+# close: a second run writes a second journal entry and a second commit.
 #   --phase verify           bookkeeping previously in aspirations-verify SKILL.md
 #   --phase state-update     bookkeeping previously in aspirations-state-update SKILL.md
 #   --phase learning-gate    bookkeeping previously in aspirations-learning-gate SKILL.md
@@ -35,7 +36,11 @@
 #                            status, NO completed_at. Run no state-update or learning-gate
 #                            after it (both refuse a released unit, by design).
 #   --source <world|agent>   required (except productivity-check which is agent-scoped)
-#   --outcome <deep|routine> required for verify, state-update and learning-gate
+#   --outcome <deep|routine> required for verify, state-update and learning-gate. A
+#                            one-off goal closes deep: verify refuses routine on it.
+#   --tree-updated --artifacts-count <n> --encoding-score <0.0-1.0> --findings-count <n>
+#                            state-update only. Name them on a deep close: without them
+#                            its learning is not measured.
 #   --summary "<text>"       optional; journal entry + dependent unblock + the
 #                            goal record's outcome_note (). MULTI-
 #                            PARAGRAPH IS EXPECTED — this field read "<one-line>"
@@ -234,16 +239,17 @@ _CURRENT_PHASE=""
 # achievedCount, deliberately, so overdue_ratio does not inflate. A shelved goal
 # and a genuinely-closed one are therefore indistinguishable at that field —
 # which is exactly the case the warning must keep firing on. claimed_by carries
-# no such ambiguity: aspirations_write.py L3592-3594 pops it in the recurring
+# no such ambiguity: aspirations_write.py pops it in the recurring
 # branch of complete-by BEFORE touching lastAchievedAt, and both 
 # incidents left the claim live (~19 and ~11 min).
 _probe_goal_record() {
-    local gid="${GOAL_ID:-}" asp src rec st
+    local gid="${GOAL_ID:-}" asp src rec st found=""
     [[ -z "$gid" ]] && return 0
     [[ "$gid" =~ ^g-([0-9]+)- ]] || return 0   # g-xw-* etc: aspiration id not derivable
     asp="asp-${BASH_REMATCH[1]}"
     # ${SOURCE:-world agent} unquoted on purpose: try the caller's source when
     # given, else probe both queues (a missing --source is a common way to land here).
+    # Both hold the id: two goals, and nobody said which, so print nothing (unknown).
     for src in ${SOURCE:-world agent}; do
         rec="$(bash "$SCRIPT_DIR/aspirations-read.sh" --source "$src" --id "$asp" 2>/dev/null \
               | PGS_GID="$gid" python3 -c '
@@ -267,9 +273,11 @@ for g in asp.get("goals", []):
         # which would otherwise stop the loop early where it used to fall
         # through to the next queue.
         st="${rec%%$'\t'*}"
-        if [[ -n "$st" ]]; then printf '%s' "$rec"; return 0; fi
+        [[ -n "$st" ]] || continue
+        [[ -z "$found" ]] || return 0
+        found="$rec"
     done
-    return 0
+    printf '%s' "$found"
 }
 
 # Narrow back-compat contract: prints the live status string alone, exactly as
@@ -295,15 +303,20 @@ for g in asp.get("goals", []):
 # below parroted its own invalid value back as the retry command. Now: a valid
 # --source that does not hold the goal is corrected to the store that does (one
 # extra daemon read, noted on stderr); an omitted or invalid one is resolved
-# from the goal id; a value that is not a store and cannot be resolved is
+# from the goal id. A value that is not a store and cannot be resolved, or an
+# id that both queues hold with neither named (two different goals), is
 # refused HERE, with SOURCE cleared so no hint can echo it. Probe unavailable
 # (daemon down, g-xw-* ids) keeps the caller's valid value — fail open. The
-# decision is goal-store-resolve.py::decide, branch-tested.
+# decision is goal-store-resolve.py::decide, branch-tested. A valid --source is
+# refused the same way (rc 3) when both queues hold the id and this session's
+# claim is on the other one's goal. A DRAINED close finishes a unit its closer
+# never claimed, so it passes no session.
 _resolve_source() {
     [[ -z "$GOAL_ID" ]] && return 0
-    local _given="$SOURCE" _out="" _rc=0 _invalid=""
+    local _given="$SOURCE" _out="" _rc=0 _invalid="" _sid="${MIND_SID:-}"
+    [[ -z "$DRAIN" ]] || _sid=""
     case "$_given" in world|agent|"") ;; *) _invalid="1" ;; esac
-    _out="$(python3 "$(_winpath "$SCRIPT_DIR/goal-store-resolve.py")" --goal "$GOAL_ID" --source "$_given" 2>&1)" || _rc=$?
+    _out="$(python3 "$(_winpath "$SCRIPT_DIR/goal-store-resolve.py")" --goal "$GOAL_ID" --source "$_given" --sid "$_sid" 2>&1)" || _rc=$?
     case "$_rc" in
         0)
             local _store="${_out%%$'\n'*}" _note="${_out#*$'\n'}"
@@ -313,7 +326,7 @@ _resolve_source() {
                 [[ -n "$_note" ]] && echo "[iteration-close] $_note" >&2
             fi
             ;;
-        1)
+        1|3)
             echo "${_CURRENT_PHASE:-iteration-close}: $_out" >&2
             SOURCE=""
             exit 2
@@ -402,7 +415,7 @@ for g in asp.get("goals", []):
 # Echo back the § STATE-UPDATE quality flags THIS invocation was given, so a
 # printed retry line is copy-paste complete (). Without this, every
 # retry line below re-ran state-update at argparse defaults, and the rerun hit
-# the UNMEASURED advisory (~L1673) even though the original caller had passed
+# the UNMEASURED advisory even though the original caller had passed
 # correct flags — so the imp@k hole opened on the DEFAULT path after any
 # state-update block, not only when a closer forgot. Values are already in
 # scope; the verify branch has always echoed its own flags this way.
@@ -657,6 +670,18 @@ _assert_verify_landed() {
     return 1
 }
 
+# True when this session has closed the goal's current occurrence. A recurring goal reads
+# pending again after its close, so its status alone cannot tell a closed one from an open
+# one. The answer is the one do_verify itself refuses a repeat on (goal-store-resolve.py
+# --completed-elsewhere). No session id or no answer is "not known to be closed".
+_own_close_landed() {
+    [[ -n "${GOAL_ID:-}" && -n "${MIND_SID:-}" && -f "$SCRIPT_DIR/goal-store-resolve.py" ]] || return 1
+    local verdict
+    verdict="$(python3 "$(_winpath "$SCRIPT_DIR/goal-store-resolve.py")" --goal "$GOAL_ID" \
+        --source "${SOURCE:-}" --sid "$MIND_SID" --completed-elsewhere 2>/dev/null)" || true
+    [[ "$verdict" == *'"verdict": "completed-by-self"'* ]]
+}
+
 _print_recovery_instructions() {
     # rc passed as first arg from the trap (captured BEFORE other commands
     # in the trap body run, since trap chains reset $? on each call).
@@ -761,7 +786,7 @@ _print_recovery_instructions() {
             #      permissive branch is the silent-wrong class this goal removes,
             #      so make them pick. `<deep|routine>` mirrors the existing
             #      `${SOURCE:-<world|agent>}` placeholder idiom below.
-            local cmd="bash core/scripts/iteration-close.sh --phase verify --goal ${GOAL_ID:-<id>} --status ${GOAL_STATUS:-completed} --source ${SOURCE:-world} --outcome ${OUTCOME:-<deep|routine>}"
+            local cmd="bash core/scripts/iteration-close.sh --phase verify --goal ${GOAL_ID:-<id>} --status ${GOAL_STATUS:-completed} --source ${SOURCE:-<world|agent>} --outcome ${OUTCOME:-<deep|routine>}"
             [[ -n "$SUMMARY" ]] && cmd+=" --summary \"$SUMMARY\""
             [[ -n "$OVERRIDE_UNCOMMITTED" ]] && cmd+=" --override-uncommitted \"$OVERRIDE_UNCOMMITTED\""
             [[ -n "$OVERRIDE_MISSING_ARTIFACT" ]] && cmd+=" --override-missing-artifact \"$OVERRIDE_MISSING_ARTIFACT\""
@@ -815,10 +840,21 @@ _print_recovery_instructions() {
                 "")
                     echo "  Could not read goal ${GOAL_ID:-?}'s live record — verify state UNKNOWN; asserting neither direction." >&2
                     echo "  Probe first: bash core/scripts/aspirations-read.sh --source ${SOURCE:-<world|agent>} --id asp-<NNN>  # check this goal's status" >&2
-                    echo "  If status=completed, retry: bash core/scripts/iteration-close.sh --phase state-update --goal ${GOAL_ID:-<id>} --source ${SOURCE:-world} --outcome ${OUTCOME:-deep}${_qf}" >&2
+                    echo "  If status=completed, retry: bash core/scripts/iteration-close.sh --phase state-update --goal ${GOAL_ID:-<id>} --source ${SOURCE:-<world|agent>} --outcome ${OUTCOME:-deep}${_qf}" >&2
                     echo "  If not, run verify first (--phase verify --status ${GOAL_STATUS:-completed} --outcome ${OUTCOME:-<deep|routine>}), then state-update." >&2
                     ;;
                 *)
+                    if _own_close_landed; then
+                        echo "  Goal ${GOAL_ID:-?} is closed: this session's verify landed, and a recurring goal reads status=$_live again after its close. Do NOT run verify again." >&2
+                        if [[ -n "${_GATE_REFUSED:-}" ]]; then
+                            echo "  ${_GATE_REFUSED} refused state-update. Mark what the retrieval gave you: bash core/scripts/utilization-feedback.sh --goal ${GOAL_ID:-<id>} --helpful <ids you used>" >&2
+                            echo "  (or, when none of it applied, add --no-retrieval-applicable \"<reason>\" to the retry)." >&2
+                        else
+                            echo "  state-update stopped on the failure printed above. Fix that first." >&2
+                        fi
+                        echo "  Then retry only this phase: bash core/scripts/iteration-close.sh --phase state-update --goal ${GOAL_ID:-<id>} --source ${SOURCE:-world} --outcome ${OUTCOME:-deep}${_qf}" >&2
+                        return 0
+                    fi
                     echo "  Goal ${GOAL_ID:-?} is still status=$_live — verify has NOT marked it completed (a claim may still be live on it)." >&2
                     echo "  This rc likely came from entry validation (bad/missing flags): nothing ran, so do NOT trust any prior-phase assumption." >&2
                     echo "  Run verify first: bash core/scripts/iteration-close.sh --phase verify --goal ${GOAL_ID:-<id>} --status ${GOAL_STATUS:-completed} --source ${SOURCE:-world} --outcome ${OUTCOME:-<deep|routine>}" >&2
@@ -837,9 +873,14 @@ _print_recovery_instructions() {
                 "")
                     echo "  Could not read goal ${GOAL_ID:-?}'s live record — closure state UNKNOWN; asserting neither direction." >&2
                     echo "  Probe first: bash core/scripts/aspirations-read.sh --source ${SOURCE:-<world|agent>} --id asp-<NNN>  # check this goal's status" >&2
-                    echo "  If status=completed, retry: bash core/scripts/iteration-close.sh --phase learning-gate --goal ${GOAL_ID:-<id>} --source ${SOURCE:-world} --outcome ${OUTCOME:-deep}" >&2
+                    echo "  If status=completed, retry: bash core/scripts/iteration-close.sh --phase learning-gate --goal ${GOAL_ID:-<id>} --source ${SOURCE:-<world|agent>} --outcome ${OUTCOME:-deep}" >&2
                     ;;
                 *)
+                    if _own_close_landed; then
+                        echo "  Goal ${GOAL_ID:-?} is closed: this session's verify landed, and a recurring goal reads status=$_lg again after its close. Do NOT run verify again." >&2
+                        echo "  learning-gate stopped on the failure printed above. Fix that, then retry only this phase: bash core/scripts/iteration-close.sh --phase learning-gate --goal ${GOAL_ID:-<id>} --source ${SOURCE:-world} --outcome ${OUTCOME:-deep}" >&2
+                        return 0
+                    fi
                     echo "  Goal ${GOAL_ID:-?} is still status=$_lg — it is NOT closed (verify/state-update did not complete)." >&2
                     echo "  Run the close sequence from verify: bash core/scripts/iteration-close.sh --phase verify --goal ${GOAL_ID:-<id>} --status ${GOAL_STATUS:-completed} --source ${SOURCE:-world} --outcome ${OUTCOME:-<deep|routine>}, then state-update, then learning-gate." >&2
                     ;;
@@ -854,7 +895,7 @@ _print_recovery_instructions() {
     return 0  # never modify the script's exit code (trap is informational)
 }
 
-# Trap registration moved below dispatch (line ~1100) so phase-end marker
+# Trap registration moved to just above the dispatch at the end of this file so phase-end marker
 # and recovery instructions fire from the SAME EXIT trap.
 
 while [[ $# -gt 0 ]]; do
@@ -956,6 +997,11 @@ while [[ $# -gt 0 ]]; do
         # what the close of record carries (see do_verify's DRAIN branches).
         --drain) DRAIN="true"; shift ;;
         --key-finding) KEY_FINDING="$2"; shift $(( $# >= 2 ? 2 : 1 )) ;;
+        # The phases and flags as this file's own header states them, read here so the
+        # help cannot drift from it. Nothing has run yet.
+        -h|--help)
+            sed -n '/^# Phases (/,/^# Returns exit 0/{/^# Returns exit 0/d;s/^# \{0,1\}//p;}' "${BASH_SOURCE[0]}"
+            exit 0 ;;
         *)
             # (2026-08-29): a bare `unknown arg: --outcome-class` sent a downstream
             # Body (small local model) into a second invented flag (`--executed-by`),
@@ -978,14 +1024,13 @@ while [[ $# -gt 0 ]]; do
 done
 
 #  fix: normalize --outcome short forms to canonical full forms.
-# The Phase header help (line 189 below pre-fix) advertised <d|r>, but every
-# downstream consumer expects the full word "deep" or "routine":
-#   - line 299: [[ "$OUTCOME" == "deep" ]] (auto-override-uncommitted gate)
-#   - line 332: aspirations-update-goal outcome_class "$OUTCOME"  (goal record)
-#   - line 584: loop-state-bump-counters.py --outcome (argparse choices=routine,deep)
-#   - line 658: state-update-audit.py --outcome-class
-#   - lines 677, 776: [[ "$OUTCOME" == "deep" ]] (deep-only paths)
-#   - line 762: iteration-checkpoint outcome_class=$OUTCOME
+# The Phase header help advertised <d|r>, but every downstream consumer expects
+# the full word "deep" or "routine":
+#   - [[ "$OUTCOME" == "deep" ]] (auto-override-uncommitted gate, deep-only paths)
+#   - the goal record's outcome_class
+#   - loop-state-bump-counters.py --outcome (argparse choices=routine,deep)
+#   - state-update-audit.py --outcome-class
+#   - iteration-checkpoint outcome_class=$OUTCOME
 # Echo's  close (2026-05-17) passed --outcome d per the documented
 # signature and triggered "invalid choice: 'd' (choose from routine, deep)"
 # from loop-state-bump-counters.py, leaving goals_completed_this_session
@@ -1177,6 +1222,15 @@ _checkpoint_refresh() {
         --if-goal "$goal_id" || true
 }
 
+# The iteration anchor (selected_at) of the agent-wide checkpoint, only when it names
+# goal $1; nothing otherwise. A worker Body closes its goals here while that file names
+# the reducer's goal, and its time can predate earlier runs of a recurring goal: counting
+# from it credited those runs' entries to this close. Fail-open (always rc 0).
+_own_goal_anchor() {
+    python3 -c "import json,sys; d=json.load(open(sys.argv[1],encoding='utf-8')); print(d.get('selected_at') or '' if d.get('goal_id')==sys.argv[2] else '')" \
+        "$(_winpath "$AGENT_DIR/session/iteration-checkpoint.json")" "$1" 2>/dev/null | tr -d '\r' || true
+}
+
 # Identity-scoped checkpoint update — the general-purpose sibling of
 # _checkpoint_refresh, for the writes that are NOT phase_completed/last_updated
 # (intent_state, intent_outcome, outcome_class).
@@ -1241,7 +1295,7 @@ _queue_close_stamp() {
 _append_recent_completion() {
     local key_finding="${1:-completed}"
     # Escape backslashes FIRST, then double-quotes, then collapse newlines —
-    # otherwise the L455 heredoc JSON breaks on any Windows path or regex
+    # otherwise the JSON value below breaks on any Windows path or regex
     # pattern in $SUMMARY (a literal `\` would terminate string parsing or
     # land mid-escape). Order matters: backslashes must be doubled BEFORE
     # quote-escape, otherwise the freshly-inserted `\"` from quote-escape
@@ -1707,10 +1761,17 @@ print(json.dumps({"entry_type": "decision", "goal_id": os.environ["REL_GID"],
     # The publish above (moved to before this branch) should have carried them; this
     # check makes the outcome observable so a stranded commit is never silently inherited.
     if [[ "${BODY_ROLE:-}" == "worker" ]]; then
-        local _head_sha _ref_sha
+        # The publish writes origin's ref only, so origin is read (git ls-remote, as iteration-push.sh says,
+        # ): a local refs/workers/... copy is absent, or stale from an earlier fetch. The ref is named
+        # as the push names it, from MIND_AGENT and MIND_SID.
+        local _head_sha _ref_sha _ls _ls_rc
         _head_sha="$(git rev-parse HEAD 2>/dev/null || true)"
-        _ref_sha="$(git rev-parse --verify -q "refs/workers/${AGENT:-}/${MIND_SID:-}" 2>/dev/null || true)"
-        if [[ -n "$_head_sha" && -n "$_ref_sha" && "$_head_sha" != "$_ref_sha" ]]; then
+        _ls="$(timeout 30 git ls-remote origin "refs/workers/${MIND_AGENT:-}/${MIND_SID:-}" 2>/dev/null)" \
+            && _ls_rc=0 || _ls_rc=$?
+        _ref_sha="$(printf '%s\n' "$_ls" | awk 'NR==1{print $1}')"
+        if [[ -z "${MIND_AGENT:-}" || -z "${MIND_SID:-}" || "$_ls_rc" != 0 ]]; then
+            echo "[iteration-close] released: the carrier ref on origin could not be read (agent or session id unset, or git ls-remote exited $_ls_rc); whether HEAD reached it is not known"
+        elif [[ -n "$_head_sha" && -n "$_ref_sha" && "$_head_sha" != "$_ref_sha" ]]; then
             echo "[iteration-close] released: HEAD ${_head_sha:0:12} is ahead of carrier ref ${_ref_sha:0:12} (publish may have failed; commits may be stranded)"
         elif [[ -n "$_head_sha" && -z "$_ref_sha" ]]; then
             echo "[iteration-close] released: no carrier ref exists for HEAD ${_head_sha:0:12} (publish may have failed)"
@@ -2465,17 +2526,14 @@ do_verify() {
             --goal "$GOAL_ID" --repo "$PROJECT_ROOT" 2>/dev/null || true)"
     fi
 
-    # CRITICAL — recurring goals MUST go through aspirations-complete-by.sh (cmd_complete_by).
-    # status=completed is BLOCKED for recurring goals. The LIVE guard is the DAEMON's, at
-    # mind_api/src/endpoints/aspirations_write.py ~L2195 (400 invalid_status_transition) —
-    # aspirations-update-goal.sh is daemon-only (no Python CLI fallback), so the mirrored
-    # aspirations.py cmd_update_goal guard (~L1701, sys.exit(1)) is NOT the path that fires.
-    # This comment previously cited "aspirations.py ~line 669", which is wrong twice over:
-    # wrong layer (CLI, not daemon) and wrong line (669 is find_recurring_goals, an unrelated
-    # helper). Corrected 2026-08-07 () after the stale pointer cost a reader a
-    # detour — the citation is load-bearing precisely because the next person to doubt the
-    # fail-open below will follow it.
-    # cmd_complete_by atomically bumps lastAchievedAt + achievedCount + currentStreak/longestStreak
+    # CRITICAL — recurring goals MUST go through aspirations-complete-by.sh (the daemon's
+    # complete_by). status=completed is BLOCKED for recurring goals. The LIVE guard is the
+    # DAEMON's: update_goal in mind_api/src/endpoints/aspirations_write.py answers 400
+    # invalid_status_transition. aspirations-update-goal.sh is daemon-only (no Python CLI
+    # fallback), so the mirrored guard in aspirations.py cmd_update_goal (sys.exit(1)) is NOT
+    # the path that fires. The citation is load-bearing: the next person to doubt the
+    # fail-open below will follow it, and a stale one cost a reader a detour ().
+    # complete_by atomically bumps lastAchievedAt + achievedCount + currentStreak/longestStreak
     # while keeping status=pending. Removing this branch resurrects the  cargo-cult
     # incident (recurring goal re-selects forever at high score because lastAchievedAt
     # never advances). See plan improve-recurring-goals-kind-yao.md.
@@ -2489,10 +2547,10 @@ do_verify() {
         # It is the whole safety argument for fail-opening, and a mis-probe here is
         # reachable: _probe_is_recurring reads the LOCAL aspirations.jsonl, which on an
         # own-cloud box is a read-through cache (guard-980), and a goal ABSENT from that
-        # file returns "false" with no error (L453). Chain, each link measured:
+        # file returns "false" with no error. Chain, each link measured:
         # the daemon refuses with 400 → aspirations-update-goal.sh exits 1 → do_verify is
         # invoked BARE from the dispatch `case` (not in an if/&&/||), so `set -euo pipefail`
-        # at L53 is NOT suppressed and the failure ABORTS → the EXIT trap runs
+        # above is NOT suppressed and the failure ABORTS → the EXIT trap runs
         # _print_recovery_instructions, which prints the retry command.
         # Consequence for anyone tempted to "harden" this into a fail-CLOSED probe or a
         # store-consulting one: the failure is already LOUD and stops the phase. So a
@@ -2515,7 +2573,7 @@ do_verify() {
         # about `recurring`; write the narrative the old way rather than lose it.
         if (( NOTE_STAGED )); then
             rm -f -- "$OUTCOME_NOTE_FILE"; OUTCOME_NOTE_FILE=""; NOTE_STAGED=0
-            # : this write runs BEFORE cmd_complete_by (below) bumps
+            # : this write runs BEFORE complete-by (below) bumps
             # achievedCount, so pass --pre-increment-count: the occurrence being
             # closed is stored _ach + 1, and the recurring supersede must compare
             # the prior deferral stamp against that effective number, not the
@@ -2599,6 +2657,23 @@ do_verify() {
                          python3 "$(_winpath "$SCRIPT_DIR/recurring_tally.py")" || true)
         fi
     else
+        # : a goal close that follows an OPEN READY or TURN naming that goal
+        # prints a notice naming the post. The DEV merge handoff's harm: a READY names the
+        # goal that holds the merge; when that goal closes on the READY itself, the TURN the
+        # sequencer offers on that READY has no Body able to claim it and lapses without a
+        # merge (seen once: PR 1512, READY msg-20261220-163333-alpha-773 named ,
+        # TURN RESULT msg-20261220-171448-alpha-822 recorded no merge; rb-103289 holds the
+        # timeline). The existing carriers act AFTER that state exists —  makes
+        # the sequencer pass over a READY whose named goal is closed,  covers the
+        # HANDOFF MISSED call — so nothing acted at the close that CREATES it. This is the
+        # notice, the third option the grooming kept; it never refuses and FAILS OPEN (a
+        # board-read fault prints nothing, exit 0). Sited here, before the status write, so
+        # the notice is on the record before the goal reads closed. A notice, not a gate.
+        if [[ -f "$SCRIPT_DIR/close_open_handoff_notice.py" && -n "${WORLD_DIR:-}" ]]; then
+            python3 "$(_winpath "$SCRIPT_DIR/close_open_handoff_notice.py")" \
+                --goal "$GOAL_ID" --world-dir "$WORLD_DIR" \
+                >>"$CORE_ROOT/logs/iteration-close-stderr.log" 2>&1 || true
+        fi
         # The  /  auto-override, decided before the domain-suite gate
         # (the reasons are there). A caller-provided OVERRIDE_UNCOMMITTED takes precedence.
         if [[ -z "$OVERRIDE_UNCOMMITTED" ]]; then
@@ -2694,9 +2769,8 @@ do_verify() {
     # : persist outcome_class to the goal record at completion time.
     # Sits OUTSIDE the recurring/non-recurring branch so both paths benefit:
     # recurring-close.sh already routes through do_verify, so each cycle's
-    # latest outcome_class is captured. cmd_update_goal in aspirations.py has no
-    # known-fields allowlist (sets goal[field]=value directly at line 1273), so
-    # the new field is recorded without a schema migration.
+    # latest outcome_class is captured. The daemon's update-goal refuses a field
+    # name that _goal_fields.py does not list; outcome_class is on that list.
     #
     # The `-n "$OUTCOME"` guard is now UNREACHABLE-BY-FLAG and kept only as a
     # cheap invariant. It was written as a backward-compatibility no-op for
@@ -2708,7 +2782,7 @@ do_verify() {
     # down. Every write from here to the end of do_verify is BOOKKEEPING or
     # NOTIFICATION: the status write above is the only one whose failure means
     # "the close did not happen". Bare, this call runs under `set -euo pipefail`
-    # (L65), so a lock blip on a stamp aborts do_verify and the EXIT trap (L3938)
+    # above, so a lock blip on a stamp aborts do_verify and the EXIT trap
     # prints _print_recovery_instructions — offering a retry that would
     # double-apply the status write and a revert-to-pending that would UNDO a
     # completed goal. Neither remedy matches the actual state.
@@ -3140,7 +3214,7 @@ print(d.get("address") or "-", d.get("agent") or "-", d.get("env") or "-")
     # case being fixed. $GOAL_ID is guaranteed non-empty here, by TWO
     # independent barriers — measured by execution in
     # core/scripts/tests/test_verify_phase_empty_goal_id.py, not inferred:
-    #   1. do_verify's required-arg check (~L487) exits 2 when --goal is absent.
+    #   1. do_verify's required-arg check exits 2 when --goal is absent.
     #   2. even with (1) disarmed, the UNGUARDED "${update_cmd[@]}" above is
     #      reached first; aspirations-update-goal.sh refuses an empty goal id
     #      (rc=1) and `set -euo pipefail` aborts one write short of here.
@@ -3167,7 +3241,7 @@ print(d.get("address") or "-", d.get("agent") or "-", d.get("env") or "-")
     # 6.8.0-136-generic). It read "a claim happens every iteration. Staleness is
     # therefore bounded by one iteration." Both sentences are false: the in_flight
     # stamp lives inside aspirations-claim.sh (~L239), and that script is invoked
-    # ONLY for world-source goals — aspirations-loop-digest.md:255 states it
+    # ONLY for world-source goals — aspirations-loop-digest.md stated it
     # outright, "LOAD-BEARING: agent-queue goals never invoke aspirations-claim.sh".
     # So an agent working a run of AGENT-source goals completes iteration after
     # iteration with no claim, and nothing overwrites the row. The real bound is
@@ -3222,7 +3296,7 @@ print(d.get("address") or "-", d.get("agent") or "-", d.get("env") or "-")
     # Fail-open is DELIBERATELY preserved. guard-139 argues against `|| echo`
     # fallbacks, and is correctly overridden here: this call drives no decision, a
     # team-state blip must not abort a close, and the rc is no longer discarded —
-    # it is recorded. Nothing about the fail-safe direction at L656-698 is reversed.
+    # it is recorded. Nothing about the fail-safe direction above is reversed.
     # KEEP THE INVOCATION ON ITS OWN LINE. test_clear_in_flight_call_site_scoping
     # finds both clear call sites with `ln.strip().startswith("bash ")`, so an
     # inlined `clear_out="$(bash ...)"` drops this site out of that scan — the
@@ -3756,28 +3830,28 @@ print(json.dumps({
     # Still do NOT re-add it HERE: the placement argument below is independent
     # of the false ownership claim and remains correct. The remedy is to BUILD
     # the `experience` lane in worker_retrospective.py, which is where both this
-    # tombstone and body-merge.sh already say it lives. See body-merge.sh (~L25)
+    # tombstone and body-merge.sh already say it lives. See body-merge.sh
     # for the same correction and the reason not to revert .
     #
     # ── RESOLVED 2026-08-15 (measured, alpha worker). THE REMEDY LANDED,
     # so the two paragraphs above are HISTORY and no longer describe live state.
     # worker_retrospective.py RUN_LANES is now ("team_state", "journal",
-    # "findings", "experience", "impk") with `_lane_experience` (~L525) and
-    # EXP_SLOT = "exp_capture" (L138). exp_capture HAS a consumer; it is NOT at
+    # "findings", "experience", "impk") with `_lane_experience` and
+    # EXP_SLOT = "exp_capture". exp_capture HAS a consumer; it is NOT at
     # cap-with-no-drain; the deferral target this tombstone points at exists, so
     # "do not re-add it HERE" is now settled rather than provisional. Read the
     # module before re-deriving the lane's status from this comment — the text
     # above is kept for the placement reasoning, which is still right. Corrected
-    # in body-merge.sh (~L41) in the same change.
+    # in body-merge.sh in the same change.
     #
     # CLOSED 2026-08-22 () — encoding_capture HAS a consumer now, and it
     # landed at the SAME site the exp_capture lane did, not here.
-    # worker_retrospective.py RUN_LANES includes "encoding" (L133); ENC_SLOT =
-    # "encoding_capture" (L164); `_lane_encoding` (L666) dispatched at L788;
-    # `load_enc_captures` (L496) called at L933/L947. All four capture lanes now
+    # worker_retrospective.py RUN_LANES includes "encoding"; ENC_SLOT =
+    # "encoding_capture"; `_lane_encoding` is dispatched and
+    # `load_enc_captures` called there. All four capture lanes now
     # have drains, so "do not re-add a drain HERE" is settled for encoding_capture
     # on the same reasoning it was settled for exp_capture above. Twins corrected
-    # in the same change: wm.py (~L513), wm_write.py (~L113), body-merge.sh (~L57).
+    # in the same change: wm.py, wm_write.py, body-merge.sh.
     # ORIGINAL (retained; its census discipline is still right):
     #   "STILL OPEN — encoding_capture, the LAST orphaned lane of the four, has no
     #    consumer anywhere ... Owner:  (HIGH, pending), half-shipped."
@@ -3829,6 +3903,7 @@ print(json.dumps({
         gate_args+=(--no-retrieval-applicable "$NO_RETRIEVAL_APPLICABLE")
     fi
     if ! bash "$SCRIPT_DIR/phase-4-26-gate.sh" "${gate_args[@]}"; then
+        _GATE_REFUSED="The Phase 4.26 retrieval gate"
         echo "[iteration-close] BLOCKED: Phase 4.26 gate refuses state-update for $GOAL_ID." >&2
         echo "[iteration-close] To proceed: rerun with --no-retrieval-applicable \"<reason>\" OR run utilization-feedback.sh manually with explicit --helpful items." >&2
         exit 1
@@ -4028,10 +4103,11 @@ else:
         # See the `[[ -n "$GOAL_ID" ]]` bump just past the block close.
 
         # : sessions_active counter increment (Phase 8.1 implementation).
-        # The aspirations-loop-digest.md:154 pseudocode "asp.sessions_active += 1"
-        # had no bash writer for months — all 17 active aspirations stuck at 0.
-        # Maturity gate (aspirations.py:2031) and stalled-detection (precheck-eval.py:399)
-        # were systematically wrong. Track first-time-per-session per agent in
+        # The loop digest's pseudocode "asp.sessions_active += 1" had no bash
+        # writer for months — all 17 active aspirations stuck at 0. The maturity
+        # warning (the daemon's complete and complete_intent) and stalled-detection
+        # (precheck-eval.py cmd_consolidation) were systematically wrong.
+        # Track first-time-per-session per agent in
         # <agent>/session/aspirations-incremented-session-{N}.txt; bash-owned for
         # SSOT (rb-686 / rb-428 LLM-residue → bash promotion pattern).
         # Fail-open at every layer — never block iteration-close.
@@ -4049,7 +4125,7 @@ except: print(0)' 2>/dev/null)" || true
             echo "$asp_id" >> "$sa_track"
             # Use $CORE_ROOT/scripts (Windows-converted path) not $SCRIPT_DIR
             # which stays in MSYS /c/... format and confuses Python on Windows.
-            # Same pattern the cmd_state_update python invocation above uses.
+            # Same rule as the CORE_SCRIPTS value of the goal lookup above.
             ASP_ID="$asp_id" SOURCE="$SOURCE" python3 "$CORE_ROOT/scripts/aspirations-increment-sessions-active.py" \
                 || echo "[iteration-close] WARN: sessions_active increment failed for $asp_id (fail-open)" >&2
         fi
@@ -4127,7 +4203,7 @@ except: print(0)' 2>/dev/null)" || true
     # Journal entry — delegated to journal-append.sh (, rb-428 family).
     # The wrapper handles markdown templating, citation scan, and journal-index
     # merge/add fallback as a single bash-enforced unit. See journal-append.sh
-    # for the section-header contract and the active_context session resolution.
+    # for the section-header contract and how it picks the session record.
     #
     # Retrieval influence (G10 / R12): aspirations-execute Phase 4 Step 5c
     # writes a one-line articulation to working-memory slot
@@ -4452,8 +4528,8 @@ print(sha)
             --goal "$GOAL_ID" --min-age-minutes 0 --no-fetch --output json \
             2>>"$CORE_ROOT/logs/iteration-close-stderr.log" || echo '{}')
         # BOTH lists, not just `stranded` (fresh-eyes, same day as the original
-        # commit). The producer PARTITIONS stranded_all by reason at
-        # completed-not-committed-sweep.py:1176-1177 — `stranded` holds ONLY
+        # commit). The producer PARTITIONS stranded_all by reason in
+        # completed-not-committed-sweep.py main() — `stranded` holds ONLY
         # reason=="stranded_open_pr", and `stranded_no_pr` is a DISJOINT sibling
         # key. Reading `stranded` alone was blind to every branch pushed WITHOUT
         # a pull request, which is both the harder case to notice and the exact
@@ -4557,8 +4633,8 @@ for e in list(d.get('stranded') or []) + list(d.get('stranded_no_pr') or []):
     # non-load-bearing DENOMINATOR event (the load_bearing_rate denominator);
     # load-bearing numerator credit requires an explicit citation that a future
     # enhancement supplies. python3 (NOT py -3) + $CORE_ROOT (Windows-form via
-    # _platform.sh, no cygpath) per this file's L49 invariant and the
-    # do_state_update sibling calls (L689/L1009/L1458). Fail-open three ways: the
+    # _platform.sh, no cygpath) like the sibling calls in
+    # do_state_update. Fail-open three ways: the
     # `|| true`, emit()'s never-raises contract, and its disabled/error reason
     # returns -- emission MUST NEVER break the state-update path. Deep-only: the
     # commit artifact it JOINs against exists only on deep closes (logs/ created
@@ -4589,7 +4665,7 @@ for e in list(d.get('stranded') or []) + list(d.get('stranded_no_pr') or []):
     # msg-bravo-309 (2026-04-24 iter 37) documented the swallow.
     #
     #  (rb-428 twin): the previous incarnation of this call passed only
-    # --goal/--outcome-class/--category. compute_learning_value (state-update-audit.py:69)
+    # --goal/--outcome-class/--category. compute_learning_value (state-update-audit.py)
     # requires 4 quality inputs that argparse silently defaulted to 0/false →
     # learning_value=0.0 across 206/206 goals (week 17). Forward the flags when
     # caller observed them; absent flags preserve pre-fix defaults (no regression
@@ -4655,7 +4731,7 @@ for e in list(d.get('stranded') or []) + list(d.get('stranded_no_pr') or []):
             # in tree-edit-since.py's AUTHORSHIP docstring. Naming the reason is
             # what tells an operator that --tree-updated-override is the correct
             # response here rather than a rubber stamp.
-            # `set -euo pipefail` is active (line 103), and rc=1 is this
+            # `set -euo pipefail` is active, and rc=1 is this
             # detector's NORMAL no-edit answer — so the capture must stay inside
             # a `||` list or the common path aborts do_state_update outright.
             # The original `if ! python3 ...` was exempt by being a condition;
@@ -4684,12 +4760,12 @@ for e in list(d.get('stranded') or []) + list(d.get('stranded_no_pr') or []):
     # given the old wiring and wrong as a permanent state — the miss is silent
     # and recurs by construction. --tree-updated has had a baseline since
     #  (the auto-detect ~40 lines above); the other three quality flags
-    # are pure pass-through (parsed L638-640, forwarded L266-268) and are
+    # are pure pass-through (parsed with the other flags, forwarded below) and are
     # exactly the three that go silently missing.
     #
     # Findings are the derivable one. execution-diary.py already records
     # entry_type=finding with a goal_id and an auto-stamped timestamp (it
-    # stamps one when the caller omits it, execution-diary.py:332-334 — 52 of
+    # stamps one when the caller omits it, in cmd_append — 52 of
     # 53 bravo findings carry one; the single exception is a legacy line-1
     # record), and its `read` subcommand already filters by --goal and
     # --since. So this counts the WRAPPER's own JSON rather than hand-parsing
@@ -4703,7 +4779,8 @@ for e in list(d.get('stranded') or []) + list(d.get('stranded_no_pr') or []):
     #     this close out of the deliberate velocity_unmeasured_skip (
     #     — skip rather than record a false 0.0) into a MEASURED close whose
     #     quality inputs are all zero. That is strictly worse than absent.
-    #  3. Fail-open. Missing checkpoint, unparseable anchor, diary read error,
+    #  3. Fail-open. Missing checkpoint, one naming another goal (the reducer's,
+    #     when a worker closes), unparseable anchor, diary read error,
     #     or a non-numeric result all leave FINDINGS_COUNT untouched, so the
     #     worst case is exactly today's behaviour.
     #
@@ -4712,7 +4789,7 @@ for e in list(d.get('stranded') or []) + list(d.get('stranded_no_pr') or []):
     # it is guard-399's "optional enrichment on top of the bash baseline",
     # i.e. the one flag for which a banner IS the right remedy.
     if [[ -z "$FINDINGS_COUNT" ]] && [[ -f "$AGENT_DIR/session/iteration-checkpoint.json" ]]; then
-        FC_ANCHOR=$(python3 -c "import json,sys; d=json.load(open(r'$AGENT_DIR/session/iteration-checkpoint.json',encoding='utf-8')); print(d.get('selected_at',''))" 2>/dev/null || true)
+        FC_ANCHOR=$(_own_goal_anchor "$GOAL_ID")
         if [[ -n "$FC_ANCHOR" ]]; then
             FC_DERIVED=$(python3 "$(_winpath "$SCRIPT_DIR/execution-diary.py")" read --goal "$GOAL_ID" --since "$FC_ANCHOR" --json 2>/dev/null \
                 | python3 -c "import json,sys; print(sum(1 for e in (json.load(sys.stdin) or []) if e.get('entry_type')=='finding'))" 2>/dev/null || true)
@@ -4729,7 +4806,7 @@ for e in list(d.get('stranded') or []) + list(d.get('stranded_no_pr') or []):
     # number is a FLOOR of reasoning-bank entries this goal wrote since the
     # anchor. iteration-artifacts-count.py carries the rule.
     if [[ -z "$ARTIFACTS_COUNT" ]] && [[ -f "$AGENT_DIR/session/iteration-checkpoint.json" ]]; then
-        AC_ANCHOR=$(python3 -c "import json,sys; d=json.load(open(r'$AGENT_DIR/session/iteration-checkpoint.json',encoding='utf-8')); print(d.get('selected_at',''))" 2>/dev/null || true)
+        AC_ANCHOR=$(_own_goal_anchor "$GOAL_ID")
         if [[ -n "$AC_ANCHOR" ]]; then
             AC_DERIVED=$(python3 "$(_winpath "$SCRIPT_DIR/iteration-artifacts-count.py")" --goal "$GOAL_ID" --since "$AC_ANCHOR" 2>/dev/null \
                 | python3 -c "import json,sys; print(json.load(sys.stdin).get('count',''))" 2>/dev/null || true)
@@ -5119,7 +5196,7 @@ print('; '.join(
     # no path left that could produce an entry.
     #
     # Drop-in: the wrapper runs the SAME collector with the same no-arg
-    # invocation (outcome-observation-run.sh:45), adds the audit entry, and
+    # invocation (outcome-observation-run.sh $COLLECTOR), adds the audit entry, and
     # exits 0 by contract. `2>/dev/null` and the `|| echo WARN` are deliberately
     # GONE rather than kept — the wrapper now emits that warning itself (so the
     # signal is preserved for every caller, not just this one), and under its
@@ -5142,39 +5219,60 @@ print('; '.join(
     [[ -f "$WORLD_DIR/aspirations.jsonl" ]] && _canary_targets+=("$WORLD_DIR/aspirations.jsonl")
     [[ -f "$AGENT_DIR/aspirations.jsonl" ]] && _canary_targets+=("$AGENT_DIR/aspirations.jsonl")
     for _canary_target in "${_canary_targets[@]}"; do
+        # `|| _canary_rc=$?` and not a line of its own: set -e would end the phase at
+        # the canary's exit, before the filing below.
+        local _canary_rc=0
         CANARY_TARGET="$_canary_target" CORE_SCRIPTS="$CORE_ROOT/scripts" \
             python3 -c '
 import os, sys, json
 target = os.environ["CANARY_TARGET"]
 sys.path.insert(0, os.environ["CORE_SCRIPTS"])
 try:
-    from _fileops import _parse_jsonl_skip_corrupt, _find_latest_history_snapshot
-    import shutil
+    import atexit, pathlib
+    from _fileops import _parse_jsonl_skip_corrupt, read_jsonl_with_recovery, acquire_lock, release_lock
     items, _errs, total = _parse_jsonl_skip_corrupt(target)
     if total > 0 and len(items) == 0:
-        snap = _find_latest_history_snapshot(target)
-        if snap:
-            shutil.copy(target, target + ".canary-corrupt")
-            shutil.copy(str(snap), target)
-            print(f"[iteration-close] CANARY RESTORED: {target} ({total} lines, 0 parseable) -> restored from {snap.name}; corrupt saved as .canary-corrupt", file=sys.stderr)
+        # Look again under the store lock: a writer that rewrites the file in place shows it half written.
+        lock = pathlib.Path(target).with_suffix(".lock")
+        acquire_lock(lock)
+        atexit.register(release_lock, lock)
+        items, _errs, total = _parse_jsonl_skip_corrupt(target)
+        if total == 0 or items:
+            sys.exit(0)
+        # A snapshot file is a delta manifest or gzip (only a rare old one is a plain
+        # copy), so it must not be copied over the store. This rebuilds the content, and
+        # raises when the clean-up has taken it: on a quiet store even from the newest.
+        try:
+            back = read_jsonl_with_recovery(target)
+        except Exception as e:
+            print(f"[iteration-close] CANARY: the recovery of {target} failed: {e!r}", file=sys.stderr)
+            back = None
+        if back:
+            print(f"[iteration-close] CANARY RESTORED: {target} ({total} lines, 0 parseable); damaged version saved as .corrupt", file=sys.stderr)
             sys.exit(2)
-        else:
-            print(f"[iteration-close] CANARY CRITICAL: {target} corrupt AND no .history snapshot", file=sys.stderr)
-            sys.exit(2)
+        print(f"[iteration-close] CANARY CRITICAL: {target} corrupt AND no .history snapshot gave its records back", file=sys.stderr)
+        sys.exit(3)
 except SystemExit:
     raise
 except Exception as e:
     print(f"[iteration-close] canary-parse error for {target}: {e!r} (non-fatal)", file=sys.stderr)
-' 2>>"$CORE_ROOT/logs/iteration-close-stderr.log"
-        local _canary_rc=$?
-        if [[ $_canary_rc -eq 2 ]]; then
+' 2>>"$CORE_ROOT/logs/iteration-close-stderr.log" || _canary_rc=$?
+        if [[ $_canary_rc -eq 0 ]]; then rm -f "$_canary_target.canary-filed"; fi
+        if [[ $_canary_rc -eq 2 || $_canary_rc -eq 3 ]]; then
+            local _canary_fate="It was restored from a .history snapshot; the damaged version is kept beside it as .corrupt."
+            [[ $_canary_rc -eq 3 ]] && _canary_fate="NOTHING WAS RESTORED: no .history snapshot gave its records back."
+            echo "[iteration-close] CANARY: $_canary_target held no readable line. $_canary_fate" >&2
+            # A store that stays damaged is reported once, not at every close.
+            if [[ $_canary_rc -eq 3 ]] && cmp -s "$_canary_target" "$_canary_target.canary-filed"; then
+                continue
+            fi
             # Canary fired — file an Investigate goal so the corruption is on the queue.
             # aspirations-add-goal.sh takes the goal body via STDIN as JSON, NOT
             # as CLI flags (--title/--priority/etc. are explicitly rejected).
             # Fail-open: if goal filing itself fails, log and continue (never block state-update).
             local _canary_basename="$(basename "$_canary_target")"
             local _canary_payload
-            _canary_payload="$(CANARY_BASENAME="$_canary_basename" CANARY_TARGET="$_canary_target" CANARY_NOW="$NOW_ISO" CANARY_GOAL_ID="$GOAL_ID" \
+            _canary_payload="$(CANARY_BASENAME="$_canary_basename" CANARY_TARGET="$_canary_target" CANARY_NOW="$NOW_ISO" CANARY_GOAL_ID="$GOAL_ID" CANARY_FATE="$_canary_fate" \
                 python3 -c '
 import json, os
 # Env reads hoisted to locals so no subscript appears inside an f-string
@@ -5187,6 +5285,7 @@ name = os.environ["CANARY_BASENAME"]
 now = os.environ["CANARY_NOW"]
 target = os.environ["CANARY_TARGET"]
 goal = os.environ["CANARY_GOAL_ID"]
+fate = os.environ["CANARY_FATE"]
 print(json.dumps({
     "title": f"Investigate: aspirations.jsonl canary fired on {name} ({now})",
     "priority": "HIGH",
@@ -5210,9 +5309,7 @@ print(json.dumps({
     "description": (
         f"iteration-close.sh state-update canary detected corruption in "
         f"{target} after state-update for goal "
-        f"{goal}. File was restored from latest "
-        f".history snapshot in place; corrupted version preserved as "
-        f".canary-corrupt sidecar. Investigate root cause — _fileops.py "
+        f"{goal}. {fate} Investigate root cause — _fileops.py "
         f"outcomes 1+2 should have caught this earlier; canary firing "
         f"means corruption slipped through some path that bypasses the "
         f"writer-layer validation."
@@ -5232,6 +5329,7 @@ print(json.dumps({
             _canary_err="$(printf '%s' "$_canary_payload" \
                 | bash "$SCRIPT_DIR/aspirations-add-goal.sh" \
                       --source "${_canary_et##* }" --aspiration "${_canary_et%% *}" 2>&1 >/dev/null)" \
+                && { [[ $_canary_rc -ne 3 ]] || cp "$_canary_target" "$_canary_target.canary-filed" || true; } \
                 || echo "[iteration-close] WARN: canary-Investigate goal-file failed for $_canary_target (non-fatal): ${_canary_err}" >&2
         fi
     done
@@ -5309,7 +5407,7 @@ except Exception:
 
     if [[ "$current_file_goal" != "$GOAL_ID" || "$current_file_stub" == "stub" ]]; then
         #  acceptance 6: NAME the foreign goal_id BEFORE the overwrite
-        # below destroys it. current_file_goal was read (L2624), tested (L2628)
+        # below destroys it. current_file_goal was read, tested
         # and then silently discarded — 3 occurrences in this whole file, none
         # of them a print — so a MIS-STAMPED manifest was indistinguishable from
         # a genuine no-consult. The close reported only performed=false, which
@@ -5355,8 +5453,8 @@ except Exception:
         # Missing or stale file — write no-retrieval stub so this iteration is
         # detectable in retrospective analysis. utilization_pending=false means
         # neither gate runs feedback (correct — nothing was retrieved to score).
-        # Pass GOAL_ID + ret_file via env vars (matching the safe pattern at
-        # L221-228 above) so no shell interpolation happens inside the Python
+        # Pass GOAL_ID + ret_file via env vars (matching the safe pattern of
+        # _probe_goal_record above) so no shell interpolation happens inside the Python
         # heredoc — fresh-eyes finding bravo-fec-iter-close-injection F-002,
         # fixed in .
         GID="$GOAL_ID" RET_FILE="$ret_file" python3 -c '
@@ -5566,7 +5664,7 @@ print(line.strip().strip('\"').strip(\"'\") if line and line != 'null' else '')
         local should_fire="1"
         if [[ -n "$last_fire" ]]; then
             # Pass last_fire + cooldown_hours via env vars (matching the safe
-            # pattern at L221-228, L661 above) so no shell interpolation
+            # pattern of _probe_goal_record above) so no shell interpolation
             # happens inside the Python heredoc — fresh-eyes finding
             # bravo-769, fixed in .
             should_fire="$(LAST_FIRE="$last_fire" COOLDOWN="$cooldown_hours" python3 -c '
@@ -5604,10 +5702,10 @@ except Exception:
     # The audit was dead code in aspirations-learning-gate/SKILL.md (not on hot path).
     # Path resolution: $CORE_ROOT/scripts (Windows form via _platform.sh) NOT
     # $SCRIPT_DIR (raw MSYS /c/... — Python treats as relative-to-drive-root and
-    # silently fails to resolve). Same fix pattern as L298 CORE_SCRIPTS env var.
+    # silently fails to resolve). Same fix pattern as the CORE_SCRIPTS env var above.
     # stderr → iteration-close-stderr.log (was 2>/dev/null which silently swallowed
-    # tracebacks). Same observability pattern as L519-520 post-state-update-gate
-    # call ( lineage).  fix; companion to  path bug.
+    # tracebacks). Same observability pattern as the post-state-update-gate
+    # call above ( lineage).  fix; companion to  path bug.
     mkdir -p "$CORE_ROOT/logs"
     python3 "$CORE_ROOT/scripts/obligation-audit.py" --goal-id "$GOAL_ID" 2>>"$CORE_ROOT/logs/iteration-close-stderr.log" \
         || echo "[iteration-close] WARN: obligation-audit failed — non-fatal" >&2
@@ -5717,16 +5815,16 @@ do_productivity_check() {
     # is worse than a missed canary tick. Silent-fallback justified.
     # stderr → iteration-close-stderr.log ( — was unredirected, so
     # WARN lines went to default stderr and never persisted; same observability
-    # pattern as L519-520 post-state-update-gate redirect).
+    # pattern as the post-state-update-gate redirect above).
     bash "$SCRIPT_DIR/experience-staleness-check.sh" 2>>"$CORE_ROOT/logs/iteration-close-stderr.log" || true
     # Phase 8e drift backstop (rb-428 follow-up). Warn-only — surfaces when
     # decision-rules-append.sh has NOT been invoked for N hours, indicating
     # Step 8e has drifted out of the hot path. Parallel to Phase 4.25 check.
     # `|| true` justified same as above — script surfaces its own staleness WARN.
-    # stderr → iteration-close-stderr.log ( — same justification as L875).
+    # stderr → iteration-close-stderr.log ( — same justification as above).
     bash "$SCRIPT_DIR/decision-rules-staleness.sh" 2>>"$CORE_ROOT/logs/iteration-close-stderr.log" || true
     # Precheck-phase drift backstop (rb-428 class). recurring-precondition-sweep
-    # is also invoked by aspirations-precheck SKILL.md:544 (LLM-dispatched);
+    # is also invoked by aspirations-precheck Phase 0.5c (LLM-dispatched);
     # running it here as well ensures the bash path keeps the overdue_ratio
     # inflation fixed even if the LLM drops the precheck call. Script is
     # idempotent and cheap (scans recurring goals, advances lastAchievedAt
@@ -5735,7 +5833,7 @@ do_productivity_check() {
     # open /c/... paths — so convert $SCRIPT_DIR via the guarded `_winpath`
     # helper (cygpath on Windows, POSIX passthrough on Linux/macOS). The same
     # helper any future python3 <file-arg> invocation in this file must use.
-    # `|| true` justified: script documented as "Always exits 0" (L730) — the
+    # `|| true` justified: script documented as "Always exits 0" — the
     # `|| true` is belt-and-suspenders against python-level exceptions that would
     # otherwise abort productivity-check. Silent tolerance here is fine because
     # the script itself is the signal path, not its exit code.
@@ -5793,12 +5891,12 @@ do_productivity_check() {
     # Execution-diary trim (,  A1): bound the otherwise-unbounded
     # execution-diary.jsonl. It is appended every phase and full-scanned by
     # presence-tick (on EVERY tool call), postcompact-restore, and skill_discovery.
-    # cmd_trim existed (execution-diary.py:261) with ZERO callers; wired here among
+    # execution-diary.py's cmd_trim existed with ZERO callers; wired here among
     # the idempotent once-per-iteration maintenance sweeps. Cheap: cmd_trim
     # early-returns without rewriting when nothing is older than 8h. Fail-open: the
     # diary is observability — a missed trim is recovered next iteration. `|| true`
-    # + stderr redirect mirror the sibling sweeps; uses the .sh wrapper (proven at
-    # L370) rather than direct python3+cygpath.
+    # + stderr redirect mirror the sibling sweeps; uses the .sh wrapper rather than
+    # direct python3+cygpath.
     bash "$SCRIPT_DIR/execution-diary.sh" trim --hours 8 \
         >>"$CORE_ROOT/logs/iteration-close-stderr.log" 2>&1 || true
     # Gate-firings spool flush (): under own-cloud, _gate_log.log()
@@ -5968,7 +6066,7 @@ do_productivity_check() {
     # stderr log -- a wired lane that is permanently inert while reading
     # healthy, which is the exact defect this lane was added to fix. $AGENT
     # is validated non-empty at the top of this script. Mirrors
-    # agent-watchdog.py:3862 (env={**os.environ, "MIND_AGENT": agent}).
+    # agent-watchdog.py _infra_health_check (env={**os.environ, "MIND_AGENT": agent}).
     MIND_AGENT="$AGENT" \
     python3 "$(_winpath "$SCRIPT_DIR/orphan_carrier_repair.py")" \
         --apply --quiet \
@@ -6046,7 +6144,7 @@ do_productivity_check() {
 
     # user-signal-refresh () -- the WRITER for user-signal-snapshot.yaml,
     # which goal-selector's user_signal_boost criterion reads. Hosted HERE, beside
-    # the watchdog tick, deliberately: the consumer's docstring says the snapshot is
+    # the watchdog tick, deliberately: the consumer's docstring said the snapshot was
     # "refreshed per iteration by the signal-refresh hook in aspirations-precheck",
     # and that LLM-dispatched hook was never built -- so the criterion sat inert
     # with a reader and no writer. An LLM-dispatched refresh would reintroduce the
@@ -6309,6 +6407,11 @@ do_productivity_check() {
     # NOTE: only emits for the productivity-check phase (not verify/state-update/
     # learning-gate) because those are mid-iteration. This line is the iteration
     # boundary marker.
+    # In a member's home the standing subject goal may come back before its clock ().
+    # recurring-close.sh makes this call itself, after the step that clears the goal's pull_signal.
+    if [ "${RECURRING_TALLY_OWNER:-}" != "recurring-close" ]; then
+        python3 "$(_winpath "$SCRIPT_DIR/standing-goal-recall.py")" || true
+    fi
     # Precheck-gap detector (2026-08-17, alpha assistant review): prints
     # whether Phase 0-1 (Skill(aspirations-precheck)) actually ran, measured from
     # the meter's own start/log stamps vs iterations closed. Placed HERE, in the
@@ -6515,13 +6618,13 @@ esac
 # instead (_record_outside_loop_owed_learning). A mode that cannot be read counts as
 # the loop: the old behaviour, which loses nothing.
 # Rationale (WHY a close outside the loop writes neither record): core/config/rationale/owed-close-sentinel.md
-case "$(bash "$SCRIPT_DIR/session-mode-get.sh" 2>/dev/null || true)" in
-    reader|assistant) CLOSE_OUTSIDE_LOOP=1 ;;
-    *)                CLOSE_OUTSIDE_LOOP=0 ;;
-esac
-# A live worker Body reads its box's agent-wide mode, which need not say autonomous on
-# a worker's box; BODY_ROLE (bash-agent-inject.py) is what says it is in the loop.
-if [[ "${BODY_ROLE:-}" == "worker" ]]; then CLOSE_OUTSIDE_LOOP=0; fi
+# close-path.sh is the one detection of who is closing (worker, reducer or session); "session"
+# is the close outside the loop.
+if [[ "$(bash "$SCRIPT_DIR/close-path.sh" 2>/dev/null || true)" == "session" ]]; then
+    CLOSE_OUTSIDE_LOOP=1
+else
+    CLOSE_OUTSIDE_LOOP=0
+fi
 
 # --------------------------- dispatch ---------------------------
 # trap-on-EXIT ensures phase-end fires even when the phase body errors under set -e.

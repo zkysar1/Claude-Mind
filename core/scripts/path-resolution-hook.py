@@ -222,17 +222,6 @@ def _resolve_agent_dir(project_root, agent):
     return os.path.join(project_root, agent)
 
 
-def _resolve_agent_sessions_root(project_root, agent):
-    """Parent dir for per-session dirs. Mirrors agent_sessions_root() in _paths.py."""
-    return os.path.join(_resolve_agent_dir(project_root, agent), SESSIONS_DIRNAME)
-
-
-def _resolve_agent_session_dir(project_root, agent, sid):
-    """Per-session dir. Mirrors agent_session_dir() in _paths.py."""
-    return os.path.join(_resolve_agent_dir(project_root, agent),
-                        SESSIONS_DIRNAME, sid)
-
-
 # norm_path / is_under / is_new_toplevel / read_paths_conf now live in
 # _path_roots.py (imported above) — they were duplicated verbatim in
 # bash-path-resolution-hook.py, which is exactly the silent drift 

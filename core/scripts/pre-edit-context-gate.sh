@@ -35,7 +35,7 @@
 # DENY feeds stderr back to Claude. From 2026-05-30 to 2026-07-28 this gate
 # emitted stderr alone, so even had it run it would have communicated nothing.
 # The measured-arriving shape is copied verbatim from the reference emitter
-# `core/scripts/trailing-echo-exit-gate.py:113-139`, which carries 's
+# `core/scripts/trailing-echo-exit-gate.py`, which carries 's
 # five-probe table. Do NOT narrow it from first principles — `allow` +
 # permissionDecisionReason ALONE was probed and did not deliver. Narrowing is
 # tracked in  (needs a FRESH session per probe: hook-injected context
@@ -168,7 +168,7 @@ esac
 # HAS MIND_AGENT set: the only environment where it failed was the only
 # environment where it ran. Byte-identical to the defect fixed in
 # tree-write-fence.sh () and to rb-1958 / rb-2127; the same fallback
-# is documented at context-reads-record.sh:34.
+# is documented at context-reads-record.sh.
 #
 # Script-call form (not an inlined binding glob) so binding resolution keeps a
 # single point of maintenance. It costs a spawn, but only for paths the

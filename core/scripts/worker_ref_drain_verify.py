@@ -12,17 +12,22 @@ that the tree it replaces does not have?
   blast list  the test files the merge's changed paths reach: the scoped runner's own selection (the
               SNAPSHOT's run-scoped-suite.py --list-only) plus the test files the merge ADDED or MODIFIED,
               which that runner never selects (it maps source -> test)
+  referrers   a source file the merge DELETES has no content to test: a file of the planned tree that still
+              names it is reported instead (run-scoped-suite.py find_referrers, g-306-847)
   one run     the whole list in ONE pytest process inside the snapshot, in a hermetic env
   control     only when that run is red: the SAME list on a snapshot of planned.pre. A red is NEW when the
-              control does not have it, STANDING when both trees do
+              control does not have it, STANDING when both trees do. Each arm's own snapshot path
+              reads <snapshot> in its ids, so one test compares equal across the two directories
 
 CLI:  worker_ref_drain_verify.py --repo R --plan FILE [--json] [--keep] [--max-files N] [--timeout S]
 
 Verdicts, in the family of the landing check (the strongest reason decides):
-  CLEAN        exit 0  a non-empty list ran green, or every red it had is STANDING
+  CLEAN        exit 0  a non-empty list ran green, or every red it had is STANDING; or the merge only
+                       deletes source files that no file of the planned tree names, so nothing was to run
   STOP         exit 1  a red is NEW, or reds exist that could not be attributed
   UNMEASURED   exit 2  nothing was proven: no tree, no list, no run, a count that does not reconcile, a
-                       changed source file no test reaches, or HEAD moved under the run
+                       changed source file no test reaches, a deleted one that a file still names, or HEAD
+                       moved under the run
   no verdict   exit 4  a refusal or an internal fault. NEVER a verdict: read the message
 Exit 0 is the only code that lets the drain go on.
 
@@ -44,6 +49,7 @@ Rationale (WHY a snapshot, one run, a control only on reds, no daemon port, what
 core/config/rationale/worker-ref-drain-verify.md
 """
 import argparse
+import importlib.util
 import json
 import os
 import re
@@ -54,6 +60,7 @@ import sys
 import tarfile
 import tempfile
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -150,6 +157,14 @@ def _names(items, cap=LIST_CAP):
     items = list(items)
     s = ", ".join(items[:cap])
     return s + (" ... (+%d more)" % (len(items) - cap) if len(items) > cap else "")
+
+
+def _runner():
+    """The scoped runner beside this file, for its referrer check: one definition of "still names" ()."""
+    spec = importlib.util.spec_from_file_location("run_scoped_suite", os.path.join(HERE, "run-scoped-suite.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def hermetic_env(snap):
@@ -281,19 +296,65 @@ def parse_run(text):
             "unreconciled": bool(unparsed) or listed != counts["failed"] + counts["errors"]}
 
 
+def _without_snapshot(text, snap):
+    """pytest's output with its own snapshot path replaced by one placeholder. The two arms run from
+    <root>/tree and <root>/pre, so a red id that carries the path (a subtest parameter built from
+    PROJECT_ROOT does) never matched its twin and a standing red read as new (g-306-856)."""
+    spellings = set()
+    for r in (snap, os.path.realpath(snap)):
+        spellings |= {r, r.replace("\\", "/"), r.replace("\\", "\\\\")}     # as is, turned, repr-doubled
+    for s in sorted(spellings, key=len, reverse=True):
+        text = text.replace(s, "<snapshot>")
+    return text
+
+
+# pytest keeps 240 characters of a subtest parameter's repr, cutting its middle out, so a long one kept a different part
+# of each arm's snapshot path (`tree` and `pre` differ in length) and a red standing on both trees read as new
+# (). Every arm starts pytest through this, which turns the cutting off; a pytest without these modules runs
+# as it did. The first argument stays the word `pytest`: _under_pytest.sh reads argv for it before a daemon spawn.
+_PYTEST_BOOT = """\
+import importlib
+import os
+import sys
+
+sys.path[0] = os.getcwd()          # as `python -m pytest` sets it
+
+from _pytest._io.saferepr import saferepr
+
+
+def _whole(obj, *args, **kwargs):
+    # whole, and with no " - " in it: parse_run ends a red's id at the first one, so a long parameter that holds one
+    # would lose its test name now that its middle is kept
+    return saferepr(obj, maxsize=10 ** 9).replace(" - ", " -- ")
+
+
+for name in ("_pytest.subtests", "pytest_subtests.plugin"):
+    try:
+        module = importlib.import_module(name)
+    except ImportError:
+        continue
+    if hasattr(module, "saferepr"):
+        module.saferepr = _whole
+
+import pytest
+
+sys.exit(pytest.main(sys.argv[2:]))
+"""
+
+
 def run_pytest(snap, files, env, timeout):
     """ONE pytest process over `files` from inside `snap` -> the run record (parse_run's fields plus rc)."""
     # addopts is cleared because the repo's own `-q` plus ours makes `-qq`, which prints per-file counts
     # where this parses a summary line (guard-3930); ONE -m, because a second -m silently replaces the first;
     # --color=no because PY_COLORS / FORCE_COLOR colorize without a tty and this parses plain text.
-    argv = [sys.executable, "-m", "pytest", "-o", "addopts=", "-p", "no:cacheprovider", "-m", "not daemon_integration",
-            "-q", "-rfE", "--color=no", "--continue-on-collection-errors", *files]
+    argv = [sys.executable, "-c", _PYTEST_BOOT, "pytest", "-o", "addopts=", "-p", "no:cacheprovider",
+            "-m", "not daemon_integration", "-q", "-rfE", "--color=no", "--continue-on-collection-errors", *files]
     t0 = time.time()
     rc, out, err = _run(argv, cwd=snap, env=env, timeout=timeout)
     run = {"rc": rc, "files": len(files), "elapsed_s": round(time.time() - t0, 1), "err": err}
     if rc is None:
         return run
-    run.update(parse_run(out))
+    run.update(parse_run(_without_snapshot(out, snap)))
     run["tail"] = _tail(out)
     return run
 
@@ -347,7 +408,7 @@ def verify(repo, doc, opts=None):
     opts = opts or SimpleNamespace(max_files=MAX_FILES, timeout=RUN_TIMEOUT_S, keep=False)
     reasons = []
     res = {"verdict": "UNMEASURED", "repo": repo, "pre": None, "tree": None, "head": None, "head_end": None,
-           "changed": None, "blast": None, "runs": {"tree": None, "pre": None}, "new_reds": [],
+           "changed": None, "deleted": None, "blast": None, "runs": {"tree": None, "pre": None}, "new_reds": [],
            "standing_reds": [], "fixed_reds": [], "snapshot": None, "timeout": opts.timeout, "reasons": reasons}
 
     def add(code, verdict, text):
@@ -401,13 +462,14 @@ def verify(repo, doc, opts=None):
         return finish()
     tests = sorted(p for s, p in changed if s != "D" and TEST_RE.search(p))
     sources = sorted(p for s, p in changed if not TEST_RE.search(p))
+    deleted = sorted(p for s, p in changed if s == "D" and not TEST_RE.search(p))
     res["changed"] = {"paths": len(changed), "tests": len(tests), "sources": len(sources)}
 
     root = tempfile.mkdtemp(prefix=ROOT_PREFIX)
     res["snapshot"] = {"root": root if opts.keep else None, "kept": bool(opts.keep), "conf_copied": None,
                        "conf_note": "", "mind_data_in_repo": None}
     try:
-        _steps(repo, res, add, root, pre, tree_o, tests, sources, opts)
+        _steps(repo, res, add, root, pre, tree_o, tests, sources, deleted, opts)
     finally:
         if not opts.keep:
             _remove_root(root)
@@ -426,7 +488,7 @@ def _remove_root(root):
         shutil.rmtree(root, ignore_errors=True)
 
 
-def _steps(repo, res, add, root, pre, tree_o, tests, sources, opts):
+def _steps(repo, res, add, root, pre, tree_o, tests, sources, deleted, opts):
     snap_t = os.path.join(root, "tree")
     why = build_snapshot(repo, tree_o, snap_t)
     if why:
@@ -453,14 +515,35 @@ def _steps(repo, res, add, root, pre, tree_o, tests, sources, opts):
             return
         sel = {"selected": d["selected"], "unmapped": list(d.get("unmapped_files") or []),
                "dropped": list(d.get("dropped_inputs") or []), "corpus": d.get("corpus_count")}
+    # A deleted source has no content to test: the tests that name it were selected above, and a file of the
+    # planned tree that still names it is reported in place of "no test references it" (). Only paths
+    # the runner would map (it dropped the rest) are checked.
+    gone = [p for p in deleted if p not in sel["dropped"]]
+    checked = set()                          # deletions whose referrer check read the tree
+    if gone:
+        runner = _runner()
+        refs, scanned = runner.find_referrers(Path(snap_t), gone)
+        res["deleted"] = {"files": gone, "referrers": refs, "scanned": scanned}
+        if scanned:
+            checked = set(gone)
+        else:
+            add("referrer-scan-empty", "UNMEASURED", "the plan deletes %d source file(s) and the referrer check "
+                "read no file of the planned tree: whether anything still names them is unknown" % len(gone))
+        if refs:
+            add("deleted-still-referenced", "UNMEASURED", "a deleted file is still named by a file the planned tree "
+                "keeps, so the deletion is not verified: %s. Repoint or remove each reference, or read it and "
+                "decide it is history" % runner.referrer_text(refs))
+    unmapped = [u for u in sel["unmapped"] if u not in checked]
     files = sorted({f.replace(os.sep, "/") for f in sel["selected"]} | set(tests))
     files = [f for f in files if os.path.isfile(os.path.join(snap_t, f))]
     res["blast"] = {"files": len(files), "from_touched_tests": len(tests), "from_selection": len(sel["selected"]),
-                    "unmapped": sel["unmapped"], "dropped": len(sel["dropped"]), "corpus": sel["corpus"]}
+                    "unmapped": unmapped, "dropped": len(sel["dropped"]), "corpus": sel["corpus"]}
     if not files:
+        if sources and set(sources) <= checked:
+            return                           # only deletions: the referrer check was their check, nothing to run
         add("nothing-selected", "UNMEASURED", "the plan changes %d source path(s) and no test file reaches any of them, "
             "and it adds or modifies no test: nothing can be run. Unmapped: %s" % (
-                len(sources), _names(sel["unmapped"] or sources)))
+                len(sources), _names(unmapped or sources)))
         return
     if len(files) > opts.max_files:
         add("blast-too-wide", "UNMEASURED", "%d test files (%s%% of the corpus) are reached, over --max-files %d: a "
@@ -541,6 +624,10 @@ def render(res):
                    "the world or meta resolve differently there and may read red on both trees (guard-5253)")
     if s and s["kept"]:
         out.append("  snapshots kept under %s" % s["root"])
+    d = res.get("deleted")
+    if d:
+        out.append("  %d deleted source file(s) checked for referrers in place of a test (%d file(s) read): %s" % (
+            len(d["files"]), d["scanned"], _names(d["files"])))
     for r in res["reasons"]:
         out.append("  - %s: %s" % (r["code"], r["text"]))
     t = res["runs"]["tree"]

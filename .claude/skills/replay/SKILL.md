@@ -152,7 +152,7 @@ Read the original evaluation record (scoring, reasoning)
 #   scoring 0/10 bare is unremarkable (expected ~1.5) rather than evidence the
 #   gate improved. Compare a batch against the CORRECTED row, never the pool row.
 # CONTEXT, so this is not re-derived as a regression: the g-303-15 audit measured
-# ~53% missing (`pipeline.py:322`) and the g-303-27 resolution-evidence gate
+# ~53% missing (see `pipeline.py`) and the g-303-27 resolution-evidence gate
 # (guard-870 / guard-1126) has since roughly HALVED it. The gate is working. What it
 # does not do is normalize the key — it is a WRITE-time "is there >=1 evidence
 # pointer" check scanning its own chain (`outcome_detail, outcome_notes, rationale,
@@ -670,8 +670,8 @@ when the instrument producing it is INDEPENDENT of the write. Before using any
 filtered or derived surface as a read-back, ask whether a field this step just
 wrote appears in that surface's OWN selection criteria. If it does, that surface
 cannot verify the write at ANY value. Here it does: `--replay-candidates` excludes
-on `next_review_date > today` (mind_api/src/world/pipeline.py:283) and on
-`replay_count >= 5` (:272), and this step sets `next_review_date = today+7`, which
+on `next_review_date > today` (mind_api/src/world/pipeline.py) and on
+`replay_count >= 5` (same place), and this step sets `next_review_date = today+7`, which
 is ALWAYS > today. So a batched `--replay-candidates` read-back is GUARANTEED to
 report M=0 on a fully successful stamp — absence CAUSED BY success, an inverted
 signal rather than a lossy one, which no amount of inspecting the reader's field

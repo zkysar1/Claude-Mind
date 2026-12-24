@@ -1435,6 +1435,19 @@ def test_pinned_progress_note_indices_pure_helper():
     assert GFA.pinned_progress_note_indices(ordinary) == []
 
 
+
+def test_read_before_inside_another_word_does_not_pin():
+    """'READ BEFORE' was a bare substring, so "thread before" pinned: "the PR thread
+    before closing" is ordinary history, and pinned blocks are never rotated, so once
+    they alone passed the keep bound the note grew without limit (research desk,
+    2026-12-13). The marker now has to stand as words of its own."""
+    blocks = [_desc_block("directive block", marker="a", pin="[hold:a]"),
+              _desc_block("ordinary note", marker="b"),
+              _desc_block("see the PR thread before closing", marker="c"),
+              _desc_block("CHECK THE DIRECTIVE AGAINST ITS THREAD BEFORE EXECUTING IT", marker="d"),
+              _desc_block("READ BEFORE: directive", marker="e")]
+    assert GFA.pinned_progress_note_indices(blocks) == [0, 4]
+
 # ── 10. The read's status filter covers every status (, 2026-10-02) ──
 # aspirations-query.sh returns a goal only when its status is in --goal-status.
 # A hand-kept copy of the list lacked `candidate` and `superseded`, so an append to

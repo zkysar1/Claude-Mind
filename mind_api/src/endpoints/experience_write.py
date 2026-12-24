@@ -38,7 +38,7 @@ order as the CLI so the line is byte-identical except for `created` (a
 datetime.now() stamp that differs by construction between any two writes).
 history.snapshot + changelog.append use base = ctx.paths.agent (post-G1
 resolve_base_dir returns AGENT_DIR for agent-dir files — see
-core/scripts/_fileops.py:594).
+core/scripts/_fileops.py).
 
 Constants + validate/normalize are lifted VERBATIM from experience.py
 (daemon-import-unsafe: experience.py's module-top `from _paths import
@@ -92,7 +92,7 @@ DEFAULT_FIELDS = {
 MIN_TRACE_BYTES = 200
 MIN_SUMMARY_CHARS = 20
 
-# Archive-sweep staleness thresholds — verbatim from experience.py:91-94 (must
+# Archive-sweep staleness thresholds — the same constants as experience.py (must
 # match config/memory-pipeline.yaml experience_staleness section).
 ARCHIVE_UNUSED_AFTER_DAYS = 30
 ARCHIVE_LOW_UTILITY_AFTER_DAYS = 90
@@ -857,7 +857,7 @@ def archive_goal(ctx) -> "Response":  # type: ignore[name-defined]
                 pass
         return resp
 
-    # Assemble record — key order MUST match cmd_archive_goal (experience.py:533-545).
+    # Assemble record — key order MUST match cmd_archive_goal (experience.py).
     rec = {
         "id": experience_id,
         "type": extra.get("type", "goal_execution"),
@@ -1261,7 +1261,7 @@ def recompute_index(ctx) -> "Response":  # type: ignore[name-defined]
         "by_context_quality": by_context_quality,
     }
 
-    # EXACT string layout of cmd_recompute_index (experience.py:864-887).
+    # EXACT string layout of cmd_recompute_index (experience.py).
     lines = []
     lines.append(f'last_updated: "{today}"')
     lines.append("summary:")

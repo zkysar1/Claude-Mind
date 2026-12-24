@@ -294,7 +294,7 @@ for k in sorted(candidates & keys):
     print(k)
 ' "$tree_path" 2>/dev/null | tr -d '\r' || true)"
         # tree-update --increment auto-recomputes utility_ratio when the
-        # field is in _UTILITY_RATIO_FIELDS (tree.py:104). times_inferred_helpful
+        # field is in _UTILITY_RATIO_FIELDS (tree.py). times_inferred_helpful
         # is in that set, so each match here updates utility_ratio under the
         # write_tree() lock — no race with concurrent retrieve.py bumps.
         for tk in $tree_cites; do

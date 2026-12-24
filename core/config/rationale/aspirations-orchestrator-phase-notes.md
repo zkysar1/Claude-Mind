@@ -446,8 +446,8 @@ common path (no blocked timer, no idle-tick directive) exits this phase
 with only one cheap script call and zero digest load.
 DO NOT call idle-tick.sh or wm-read.sh blocked_sleep_until a second time
 inside the digest — idle-tick is time-dependent (recomputes REMAINING on
-every call) and wm-read.sh mutates accessed_at. The outputs from the two
-calls below MUST be the only ones the digest consumes.
+every call), and the stub already holds what wm-read.sh returned. The outputs
+from the two calls below MUST be the only ones the digest consumes.
 
 ## What the wake-verify checks [Phase -0.5e']
 

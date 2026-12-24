@@ -85,12 +85,21 @@ def test_now_is_injectable_and_the_boundary_is_not_gated():
     assert f(goal, now=datetime(2030, 1, 1, 12, 0, 1)) is None
 
 
-def test_a_tz_aware_value_still_raises_as_the_inline_code_did():
-    """Moved verbatim: the selector compared a tz-aware value with its naive now and
-    raised TypeError. Live values are naive UTC. Pinned so that making the gate
-    tz-tolerant is a deliberate edit of ONE function and this test."""
-    with pytest.raises(TypeError):
-        HG.hypothesis_gate_until({"resolves_no_earlier_than": "2999-01-01T00:00:00+00:00"})
+@pytest.mark.parametrize("value", ["2030-01-01T12:00:00Z", "2030-01-01T12:00:00+00:00",
+                                   "2030-01-01T07:00:00-05:00"])
+def test_a_value_with_a_zone_is_read_on_the_naive_clock(value):
+    """Live values are naive UTC, but no writer refuses a zone, and comparing one with the
+    naive now raised TypeError, which ended the selection of every agent."""
+    f = HG.hypothesis_gate_until
+    goal = {"resolves_no_earlier_than": value}
+    due = datetime(2030, 1, 1, 12, tzinfo=timezone.utc).astimezone().replace(tzinfo=None)
+    assert f(goal, now=due - timedelta(seconds=1)) == due
+    assert f(goal, now=due) is None
+    assert f({"resolves_no_earlier_than": "9999-12-31T23:59:59-14:00"}) is not None
+
+
+def test_a_now_with_a_zone_still_raises():
+    """The caller's clock is the naive one; a zone on it is a fault in the caller."""
     with pytest.raises(TypeError):
         HG.hypothesis_gate_until({"resolves_no_earlier_than": "2000-01-01T00:00:00"},
                                  now=datetime(2026, 1, 1, tzinfo=timezone.utc))

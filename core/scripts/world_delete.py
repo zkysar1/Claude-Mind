@@ -58,6 +58,16 @@ newest row is a delete. A file comes back when a box whose sync predates the rec
 pushes its copy, which store-cutover-check cannot see on a box that runs a daemon but
 no Body, or when a delete failed midway. The tree accounting census runs this daily.
 
+--agents (g-399-12). The same command on agent files: each path is an agents-root
+relative path ("alpha/journal/x.jsonl"), the record is written to the agents root's
+own deletions.jsonl (the file the scheduled agent-file pull reads through
+_deletion_record.agent_rows), and the archive lands under graveyard/agent-deletions.
+The agents-side refusals are narrower than the world's: the agents record itself, a
+JSONL store, a machine-local or session name, a temp dir the sync never pulls, and a
+file the pull never lists (session/, sessions/, temp/, excluded dirs, machine-local
+names -- pull_agent_scheduled skips those anyway). The store-copy-vs-this-box rule and
+the archive-then-record-then-delete order are the same.
+
 Exit codes: 0 ok (or a clean dry run), 2 refused, 3 archive failed, 4 record failed,
 5 delete or read-back failed, 6 environment (no store, no cold target, sync not ready).
 --restore: 0 lifted (and restored), 2 refused, 3 the archived copy did not read back,
@@ -96,6 +106,7 @@ RECORD = "deletions.jsonl"
 TREE_INDEX = "knowledge/tree/_tree.yaml"
 TREE_PREFIX = "knowledge/tree/"
 ARCHIVE_ROOT = "graveyard/world-deletions"
+ARCHIVE_ROOT_AGENTS = "graveyard/agent-deletions"
 FRAMEWORK_PATHS = ("core", ".claude", "CLAUDE.md")
 TEXT_SUFFIXES = {".md", ".py", ".sh", ".yaml", ".yml", ".json", ".txt", ".toml", ".cfg", ".ini"}
 # Tracked framework JSONL is config a reader follows, not a store: the verify-learning check
@@ -169,6 +180,53 @@ def refusal(rel: str, indexed: set) -> str | None:
     if f"world/{rel}" in indexed:
         return "a node _tree.yaml still indexes: retire it from the index first"
     return None
+
+
+def refusal_agents(rel: str, *, pull_lists=None, machine_local=None) -> str | None:
+    """Why an agents-root-relative `rel` must never be deleted as a file, or None
+    (g-399-12). Narrower than the world's refusal(): the agents record itself, a
+    JSONL store, and anything the scheduled pull never lists -- a skip top
+    (session/, sessions/, temp/), an excluded dir, or a machine-local name. The
+    pull-side predicates arrive from owncloud_sync when available and stay None in
+    unit tests, which then check only the shape rules."""
+    if rel == RECORD:
+        return "the agents deletion record itself"
+    if rel.endswith(".jsonl"):
+        return "a JSONL store: retire its rows through the store's own script, never the file"
+    if ".history" in rel.split("/"):
+        return "a history snapshot: history-vacuum owns those"
+    parts = rel.split("/")
+    if len(parts) < 2:
+        return ("the agents root itself: name one file under an agent directory "
+                "(<agent>/<path>)")
+    tops = set(parts[:-1])
+    if tops & {"session", "sessions", "temp"}:
+        return ("a session/scratch temp name the scheduled pull never lists: the "
+                "sync never pushes it, so there is no shared copy to delete")
+    if pull_lists is not None:
+        if any(pull_lists(seg) for seg in parts[:-1]):
+            return "an excluded directory segment: the sync walk prunes it, so it never syncs"
+        if machine_local is not None and machine_local(parts[-1]):
+            return "a machine-local name: the sync never pushes it, so it never comes back"
+    return None
+
+
+def normalize_agent(arg: str, agents_root: Path) -> str:
+    """The agents-root-relative POSIX path for `arg`: "<agent>/<path>", or an
+    absolute path under the agents root (ValueError for anything that leaves it).
+    g-399-12: the key space the scheduled pull's deletion check reads."""
+    s = arg.replace("\\", "/").strip()
+    if not s:
+        raise ValueError("empty path")
+    if s.startswith("/") or re.match(r"^[A-Za-z]:/", s):
+        root = agents_root.resolve().as_posix().rstrip("/") + "/"
+        p = Path(s).resolve().as_posix()
+        if not p.startswith(root):
+            raise ValueError(f"{arg}: not under the agents root {root}")
+        s = p[len(root):]
+    if any(part in ("", ".", "..") for part in s.split("/")):
+        raise ValueError(f"{arg}: not a clean agents-root-relative path")
+    return s
 
 
 def _is_history(rel: str) -> bool:
@@ -778,9 +836,9 @@ class ColdArchive:
     raw: no codec writes this prefix, so a GET returns the very bytes the PUT sent, and a
     decode would gunzip a file whose own bytes begin with the gzip magic."""
 
-    def __init__(self, be, stamp: str):
+    def __init__(self, be, stamp: str, archive_root: str = ARCHIVE_ROOT):
         self.be = be
-        self.base = f"{be._customer_prefix()}{be.env_id}/{ARCHIVE_ROOT}/{stamp}/"
+        self.base = f"{be._customer_prefix()}{be.env_id}/{archive_root}/{stamp}/"
 
     def describe(self):
         return (f"[archive] bucket={self.be.bucket} endpoint={self.be.s3_endpoint_url or 'aws-regional'} "
@@ -1019,6 +1077,208 @@ def run_restore(args) -> int:
         return EXIT_DELETE
 
 
+def _agents_root(be) -> Path:
+    """The backend's agents root, or None when it declares none (: same
+    lookup _deletion_record._agents_root uses, so a backend the pull reads has one
+    here too)."""
+    for root, prefix in getattr(be, "_roots", ()):
+        if prefix == "agents":
+            return Path(root)
+    return None
+
+
+def run_restore_agents(args) -> int:
+    """--restore --agents against the live store and, with --from-archive, the cold
+    target (g-399-12: the agents-root record the scheduled pull reads)."""
+    from storage_backend import _bootstrap_env_defaults, get_backend
+    _bootstrap_env_defaults()
+    be = get_backend()
+    if not hasattr(be, "s3"):
+        print("REFUSED: no own-cloud store backend, so no agent delete was recorded here "
+              "to lift", file=sys.stderr)
+        return EXIT_ENV
+    agents_root = _agents_root(be)
+    if agents_root is None:
+        print("REFUSED: the backend declares no agents root, so there is no agent record "
+              "to lift a delete from", file=sys.stderr)
+        return EXIT_ENV
+    try:
+        rel = normalize_agent(args.restore, agents_root)
+    except ValueError as e:
+        print(f"REFUSED: {e}", file=sys.stderr)
+        return EXIT_REFUSED
+    store = LiveStore(be, agents_root)
+    print(store.describe())
+    fetch = None
+    if args.from_archive:
+        import cold_snapshot
+        target = cold_snapshot.resolve_cold_target(os.environ)
+        print(cold_snapshot.target_line(target))
+        if target["mode"] != "pinned":
+            print(f"REFUSED: --from-archive reads the pinned cold target, but it resolves to "
+                  f"mode={target['mode']} ({target.get('reason', '')})", file=sys.stderr)
+            return EXIT_ENV
+        cold = cold_snapshot.build_cold_backend(target)
+        fetch = lambda row: fetch_archived(cold, row)  # noqa: E731
+    from _fileops import locked_append_jsonl_many
+    from _store_land import land
+    wrote = []  # whether it reached the record write: the stop message says (reviewer C F8f)
+
+    def append_rows(rows):
+        wrote.append(len(rows))
+        locked_append_jsonl_many(agents_root / RECORD, rows)
+
+    try:
+        return restore(rel, store=store, world_root=agents_root, append_rows=append_rows,
+                       stamp=datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ"),
+                       reason=args.reason, goal=args.goal,
+                       by=f"{os.environ.get('MIND_AGENT', '?')}@{socket.gethostname()}",
+                       sid=os.environ.get("MIND_SID"), fetch=fetch, land=land, apply=args.apply)
+    except ArchiveError as e:
+        print(f"ARCHIVE FAILED, nothing written: {e}", file=sys.stderr)
+        return EXIT_ARCHIVE
+    except RecordError as e:
+        print(f"RECORD FAILED, no bytes written: {e}", file=sys.stderr)
+        return EXIT_RECORD
+    except Exception as e:  # noqa: BLE001 -- maybe after its row: say so, never a bare traceback
+        said = (f"the agents record holds every row it wrote; run the same command again "
+                f"to finish." if wrote else "It wrote nothing; run the same command again.")
+        print(f"RESTORE STOPPED: {type(e).__name__}: {e}. {said}", file=sys.stderr)
+        return EXIT_DELETE
+
+
+def run_agents(args) -> int:
+    """--agents: the delete command on agent files (). Paths are
+    agents-root-relative; the record is the agents root's deletions.jsonl, the
+    file the scheduled agent-file pull reads; the archive lands under
+    graveyard/agent-deletions. Same order as the world's: archive+read back,
+    record+read back, delete, read back. Dry run without --apply."""
+    from storage_backend import _bootstrap_env_defaults, get_backend
+    _bootstrap_env_defaults()
+    be = get_backend()
+    if not hasattr(be, "s3"):
+        print("REFUSED: no own-cloud store backend, so there is no shared copy to record "
+              "a deletion against", file=sys.stderr)
+        return EXIT_ENV
+    agents_root = _agents_root(be)
+    if agents_root is None:
+        print("REFUSED: the backend declares no agents root, so there is no agents-root "
+              "record the scheduled pull could read", file=sys.stderr)
+        return EXIT_ENV
+    try:
+        batch = [(normalize_agent(p, agents_root), s, why) for p, s, why in _read_batch(args)]
+    except (ValueError, OSError) as e:  # OSError: a --from-file that cannot be read
+        print(f"REFUSED: {e}", file=sys.stderr)
+        return EXIT_REFUSED
+    unreasoned = [rel for rel, _, why in batch if why is not None and not (isinstance(why, str)
+                                                                           and why.strip())]
+    if unreasoned:
+        print(f"REFUSED: allow_uncontained must be a reason, not a flag: {', '.join(unreasoned[:5])}",
+              file=sys.stderr)
+        return EXIT_REFUSED
+    try:  # the pull-side predicates: refusing what the pull never lists
+        import owncloud_sync as _sync
+        pull_lists = lambda seg: _sync._is_excluded_dir(seg)  # noqa: E731
+        machine_local = lambda name: _sync._is_machine_local(name, "agents")  # noqa: E731
+    except Exception:  # noqa: BLE001 -- a box without the sync module still deletes
+        pull_lists = machine_local = None
+    import cold_snapshot
+    target = cold_snapshot.resolve_cold_target(os.environ)
+    print(cold_snapshot.target_line(target))
+    if target["mode"] != "pinned":
+        print(f"REFUSED: the archive must sit outside the live store's blast radius, but the cold "
+              f"target resolves to mode={target['mode']} ({target.get('reason', '')})", file=sys.stderr)
+        return EXIT_ENV
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    archive = ColdArchive(cold_snapshot.build_cold_backend(target), stamp, ARCHIVE_ROOT_AGENTS)
+    print(archive.describe())
+    store = LiveStore(be, agents_root)
+    print(store.describe())
+    if args.apply:
+        import owncloud_sync
+        if not getattr(owncloud_sync, "HONORS_DELETION_RECORD", False):
+            print("REFUSED --apply: this box's sync does not honor deletions.jsonl yet "
+                  "(owncloud_sync.HONORS_DELETION_RECORD), so a peer's copy would push each file "
+                  "back. Land the record seam fleet-wide first.", file=sys.stderr)
+            return EXIT_ENV
+        safe, why = fleet_verdict()
+        if not safe:
+            print(f"REFUSED --apply: not every live box's sync is known to honor "
+                  f"deletions.jsonl ({why}); a peer still on older code would push each file "
+                  f"back. Per-box detail: bash core/scripts/store-cutover-check.sh "
+                  f"--store deletion_record", file=sys.stderr)
+            return EXIT_ENV
+    rels = list(dict.fromkeys(rel for rel, _, _ in batch))
+    successors = {rel: s for rel, s, _ in batch if s}
+    overrides = {rel: why for rel, _, why in batch if why}
+    # No citation walk on the agents side: the world's walk scans the world root for
+    # tree refs and live links; agent files carry no tree, and the scheduled pull's
+    # contract is the deletion record, not citations. --allow-cited stays accepted so
+    # the two command shapes share their flags, and records nothing.
+    items = []
+    for rel in rels:
+        it = {"path": rel}
+        why = refusal_agents(rel, pull_lists=pull_lists, machine_local=machine_local)
+        succ = successors.get(rel)
+        if why is None and succ is not None:
+            if succ in rels:
+                why = f"its successor {rel} is in this same batch"
+            elif store.head(succ) is None:
+                why = f"its successor {succ} is not in the store"
+        if why:
+            it.update(action="refuse", why=why)
+            items.append(it)
+            continue
+        got = store.read(rel)
+        local = long_path(agents_root / rel)
+        mine = local.read_bytes() if local.is_file() else None
+        if got is None:
+            if mine is None:
+                it.update(action="skip", why="absent from the store and from this box")
+            else:
+                it.update(action="refuse", why="the store has no copy but this box does: deleted "
+                          "elsewhere or never pushed -- resolve it before deleting")
+        elif mine is not None and _md5(mine) != _md5(got[0]):
+            it.update(action="refuse", why="this box's copy differs from the store copy: sync first")
+        else:
+            data, version = got
+            it.update(action="delete", md5=_md5(data), bytes=len(data), store_version=version,
+                      local_copy=mine is not None, data=data)
+        items.append(it)
+    counts = {a: sum(1 for it in items if it["action"] == a) for a in ("delete", "refuse", "skip")}
+    for it in items:
+        tail = f"md5={it['md5']} bytes={it['bytes']}" if it["action"] == "delete" else it["why"]
+        print(f"{it['action'].upper():7} {it['path']}  {tail}")
+    print(f"PLAN delete={counts['delete']} refuse={counts['refuse']} skip={counts['skip']}"
+          f"{'' if args.apply else '  (dry run: nothing written)'}")
+    public = [{k: v for k, v in it.items() if k != "data"} for it in items]
+    if counts["refuse"] and not args.skip_refused:
+        if args.json:
+            print(json.dumps({"plan": public}, indent=1))
+        return EXIT_REFUSED
+    if not args.apply:
+        if args.json:
+            print(json.dumps({"plan": public}, indent=1))
+        return EXIT_OK
+    from _fileops import locked_append_jsonl_many
+    by = f"{os.environ.get('MIND_AGENT', '?')}@{socket.gethostname()}"
+    try:
+        receipt = apply_plan(items, store=store, archive=archive, stamp=stamp, reason=args.reason,
+                             goal=args.goal, successors=successors, by=by,
+                             sid=os.environ.get("MIND_SID"), allow_cited=args.allow_cited,
+                             append_rows=lambda rows: locked_append_jsonl_many(agents_root / RECORD,
+                                                                               rows))
+    except ArchiveError as e:
+        print(f"ARCHIVE FAILED, nothing recorded or deleted: {e}", file=sys.stderr)
+        return EXIT_ARCHIVE
+    except RecordError as e:
+        print(f"RECORD FAILED, nothing deleted: {e}", file=sys.stderr)
+        return EXIT_RECORD
+    if args.json:
+        print(json.dumps(receipt, indent=1, ensure_ascii=False))
+    return EXIT_DELETE if receipt["failures"] else EXIT_OK
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("paths", nargs="*", help="world-relative paths (or world/..., or absolute)")
@@ -1046,9 +1306,14 @@ def main(argv=None) -> int:
                     help="lift the record's newest delete for PATH (a dry run unless --apply)")
     ap.add_argument("--from-archive", action="store_true",
                     help="with --restore: also bring back the archived bytes, md5-checked")
+    ap.add_argument("--agents", action="store_true",
+                    help="agent files: each path is agents-root-relative (<agent>/<path>), "
+                         "the record is the agents root's deletions.jsonl the scheduled agent-file "
+                         "pull reads, and the archive lands under graveyard/agent-deletions "
+                         "(g-399-12)")
     args = ap.parse_args(argv)
     if args.check:
-        if args.paths or args.from_file or args.apply or args.restore:
+        if args.paths or args.from_file or args.apply or args.restore or args.agents:
             ap.error("--check takes no paths, never deletes and never restores")
         return run_check(args)
     if args.restore:
@@ -1057,7 +1322,7 @@ def main(argv=None) -> int:
             ap.error("--restore takes one path and none of the delete options")
         if not args.reason:
             ap.error("the following arguments are required: --reason")
-        return run_restore(args)
+        return run_restore_agents(args) if args.agents else run_restore(args)
     if args.from_archive:
         ap.error("--from-archive goes with --restore")
     if not args.reason:
@@ -1067,6 +1332,8 @@ def main(argv=None) -> int:
     if args.allow_uncontained and args.from_file:
         ap.error('--allow-uncontained is for positional paths; give each --from-file row its own '
                  '"allow_uncontained" reason')
+    if args.agents:
+        return run_agents(args)
 
     from storage_backend import _bootstrap_env_defaults, get_backend
     _bootstrap_env_defaults()

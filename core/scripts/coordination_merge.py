@@ -1736,7 +1736,7 @@ def _merge_goals(goals_a, goals_b, asp_num: str, evicted_ids=frozenset()) -> lis
     - same content-identity (the SAME logical goal edited on both machines)
       -> field-merged via ``_merge_goal``
     - two DISTINCT goals that collided on a PURE-sequential id ``g-{asp}-{seq}``
-      (the decentralized max+1 allocation race — aspirations.py ~L1165, two boxes
+      (the decentralized max+1 allocation race: two boxes
       pick the same next id in one eventual-consistency window) -> the
       earlier-``created_at`` keeps the id, the rest are re-assigned the next free
       ``g-{asp}-{seq}``. ZERO content loss — this REPLACES the old id-keyed union
@@ -5581,9 +5581,9 @@ _HANDLERS: Dict[str, Callable[[bytes, bytes], bytes]] = {
     # agents/<a>/session/desync-warnings.jsonl (, 2026-08-09, alpha
     # worker Body, uname -r 6.8.0-136-generic). Certified
     # append-only by reading ALL THREE writers, not by the name (rb-245):
-    #   session_desync_check.py:239  log_path.open("a")      -- append
-    #   recovery-gate.sh:242         printf '%s\n' >> ...    -- raw shell append
-    #   aspirations-graceful-stop/SKILL.md:110  >> ...       -- raw shell append
+    #   session_desync_check.py  log_path.open("a")   -- append
+    #   recovery-gate.sh         printf '%s\n' >> ... -- raw shell append
+    #   stop_checkpoint.py       open(..., "a")       -- append (graceful-stop GS-0)
     # No mutation flag in the schema (no processed/handled/acked -- contrast
     # insights.jsonl below), no cap/rotate wired (no jsonl_hygiene caller names
     # this path), no mark-processed path. Two of the three writers bypass the
@@ -6016,7 +6016,7 @@ _HANDLERS: Dict[str, Callable[[bytes, bytes], bytes]] = {
     #   agents/<a>/session/execution-diary.jsonl -> REMOVAL PATH, and it is LIVE.
     #     execution-diary.py cmd_trim ("Remove entries older than N hours") builds
     #     `kept` and rewrites via open(tmp,"w") + os.replace, and it is WIRED at
-    #     iteration-close.sh:2842 (`trim --hours 8`) on every iteration -- not dead
+    #     iteration-close.sh (`trim --hours 8`) on every iteration -- not dead
     #     code. A line-union resurrects every trimmed entry. Note the trim is also
     #     backend-BYPASSING with ensure_ascii=False, so this store is a wedge CAUSE
     #     it cannot be cured of by registration.
@@ -6038,7 +6038,7 @@ _HANDLERS: Dict[str, Callable[[bytes, bytes], bytes]] = {
     #     while the archive also holds them, which _check_no_duplicate_id treats as
     #     corrupt. Cured instead by locked_rmw in experience_write.py.
     #   agents/<a>/experience-archive.jsonl -> IN-PLACE MUTATION. set_field
-    #     (experience_write.py:518-519) picks `target = _archive_path(ctx)` when the
+    #     (experience_write.py) picks `target = _archive_path(ctx)` when the
     #     id lives in the archive, then rewrites the file. Same two-lines-per-record
     #     corruption as insights.jsonl. Also already locked_rmw-cured.
     #   RESIDUAL worth stating: locked_rmw cures the conflict-RETRY hazard, NOT the

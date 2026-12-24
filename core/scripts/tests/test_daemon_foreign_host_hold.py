@@ -135,16 +135,21 @@ class _Bystander:
 
 class _Responder:
     """A local HTTP listener answering every GET with 200. The launcher's health probe is a
-    curl on 127.0.0.1:<published port>, so this is what makes a daemon.pid read as healthy."""
+    curl on 127.0.0.1:<published port>, so this is what makes a daemon.pid read as healthy.
+    Given another status and body it answers with those."""
+
+    def __init__(self, status=200, body=b'{"status": "ok"}'):
+        self.answer = status, body
 
     def __enter__(self):
         import http.server
         import threading
 
+        status, body = self.answer
+
         class _Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
-                body = b'{"status": "ok"}'
-                self.send_response(200)
+                self.send_response(status)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
@@ -283,17 +288,20 @@ def test_the_drive_path_test_is_the_same_in_shell_and_python():
 # ── mind-api-start.sh ───────────────────────────────────────────────────────
 
 @posix_only
-def test_launcher_refuses_to_clean_or_spawn_over_a_live_peers_files(tmp_path):
+@pytest.mark.parametrize("on_its_port_here", [None, (421, b'{"error": "home_copied"}')], ids=["nobody", "another homes daemon"])
+def test_launcher_refuses_to_clean_or_spawn_over_a_live_peers_files(tmp_path, on_its_port_here):
     """THE REGRESSION: B's start finds the peer's files, reads its pid as dead, and used to
-    delete them. It must exit non-zero and leave every byte alone."""
-    marker = _publish(tmp_path, PEER, age_seconds=5, pid=_dead_pid())
-    before = {n: (tmp_path / n).read_bytes() for n in ("daemon.pid", "daemon.port", "daemon.host")}
-    mtime = marker.stat().st_mtime
+    delete them. It must exit non-zero and leave every byte alone, also when a daemon of some other
+    home on B listens on a port of the same number: that one reads the peer's files as a copy of its own."""
+    with _Responder(*(on_its_port_here or ())) as listener:
+        marker = _publish(tmp_path, PEER, age_seconds=5, pid=_dead_pid(), port=listener.port if on_its_port_here else None)
+        before = {n: (tmp_path / n).read_bytes() for n in ("daemon.pid", "daemon.port", "daemon.host")}
+        mtime = marker.stat().st_mtime
 
-    proc = subprocess.run(
-        [BASH, str(START_SH)], capture_output=True, text=True, timeout=60,
-        cwd=str(PROJECT_ROOT), env=_no_python_env(tmp_path, RUNTIME_DIR=tmp_path),
-    )
+        proc = subprocess.run(
+            [BASH, str(START_SH)], capture_output=True, text=True, timeout=60,
+            cwd=str(PROJECT_ROOT), env=_no_python_env(tmp_path, RUNTIME_DIR=tmp_path),
+        )
 
     assert proc.returncode == 1, f"stdout={proc.stdout[:300]} stderr={proc.stderr[:600]}"
     assert "REFUSED" in proc.stderr and PEER in proc.stderr, proc.stderr[:600]

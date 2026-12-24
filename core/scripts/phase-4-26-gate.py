@@ -16,11 +16,11 @@ nearly triggered Plan A retire-the-dead-entries (rb-472).
 WHERE IT FIRES, measured rather than assumed (g-115-3148, 2026-08-01).
 This gate runs inside iteration-close.sh `do_state_update`, which is a
 LATER phase invocation than `do_verify` — and `do_verify` is what writes
-`status=completed` (iteration-close.sh:552-562, via aspirations-update-goal.sh
+`status=completed` (via aspirations-update-goal.sh
 or aspirations-complete-by.sh for recurring). So the gate does NOT prevent
 the completion write, and the docstring said it did until this was checked
-against the call site. What it actually does is halt do_state_update (exit 1
-at iteration-close.sh:912-916), stopping every downstream obligation of the
+against the call site. What it actually does is halt do_state_update (exit 1),
+stopping every downstream obligation of the
 close — meta bookkeeping, the WM session-completion append, tree-encoding
 bookkeeping, the Phase-6 spark sentinel, iteration-commit. That is real
 pressure and the iteration cannot proceed past it, but it is post-completion
@@ -160,7 +160,7 @@ def _evaluate(session, goal_id):
     # vacuous pass, which is why this gate was 100% inert since it shipped
     # (). Only the explicit-False stub means "nothing was retrieved".
     # Contract established empirically in  (4 experiments over live
-    # session files); `pre-apply-consult-gate.py:203` is the reference
+    # session files); `pre-apply-consult-gate.py` is the reference
     # implementation of the same predicate.
     if session.get("retrieval_performed") is False:
         return ("pass", "retrieval_performed=false (no-retrieval stub — nothing to gate)",

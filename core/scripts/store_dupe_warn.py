@@ -85,6 +85,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import traceback
 from pathlib import Path
@@ -523,15 +524,58 @@ def _emit(detail: dict, store: Optional[str]) -> None:
         pass
 
 
+def _store_name(raw: str) -> str:
+    """The ``--store`` value, with the underscore spelling accepted.
+
+    retrieve.sh names its result keys ``reasoning_bank`` and
+    ``pattern_signatures``, and hand runs were typed the same way, which the
+    choices check rejected (g-378-19903). A name that matches no store comes
+    back as typed, so the usage error quotes what the caller wrote.
+    """
+    alias = raw.replace("_", "-")
+    return alias if alias in STORES else raw
+
+
+class _UsageRecordingParser(argparse.ArgumentParser):
+    """ArgumentParser that keeps the usage message it prints.
+
+    The SystemExit argparse raises carries only the exit code, so a fail_open
+    row read ``bad arguments (exit 2)`` and gave nothing to act on
+    (g-378-19903).
+    """
+
+    usage_error: Optional[str] = None
+
+    def error(self, message):
+        self.usage_error = message
+        super().error(message)
+
+
+def _discard_stderr() -> None:
+    """Point the stderr descriptor at devnull after it has failed once.
+
+    The text that did not arrive stays buffered, and flushing it again at
+    interpreter exit would fail a second time and change the exit status
+    (g-378-19903).
+    """
+    try:
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, sys.stderr.fileno())
+    except (OSError, ValueError):
+        pass
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     """ALWAYS returns 0. This is an advisory; a crash here must not fail an add."""
     detail: dict = {"decision": "fail_open", "reason": "unreached"}
     store = None
+    ap = None
     _suppress = False   # set only for a clean SystemExit (--help): not an invocation
     try:
-        ap = argparse.ArgumentParser(
+        ap = _UsageRecordingParser(
             description="Advisory add-time near-duplicate warning (never blocks).")
-        ap.add_argument("--store", required=True, choices=sorted(STORES))
+        ap.add_argument("--store", required=True, type=_store_name,
+                        choices=sorted(STORES))
         ap.add_argument("--world-dir", default=None,
                         help="override the store root (tests); defaults to the resolved WORLD_DIR")
         args = ap.parse_args(argv)
@@ -600,7 +644,16 @@ def main(argv: Optional[List[str]] = None) -> int:
 
         warning = check(record, args.store, world_dir=Path(world_dir), detail=detail)
         if warning:
-            print(warning, file=sys.stderr)
+            try:
+                print(warning, file=sys.stderr, flush=True)
+            except OSError as exc:
+                # The reader of stderr closed its end before the advisory got
+                # there. The verdict check() put in `detail` was computed, so it
+                # stands and only the delivery is recorded. The generic handler
+                # below used to replace it with fail_open, which reads as a
+                # broken gate ().
+                detail["warning_delivery"] = type(exc).__name__
+                _discard_stderr()
     except SystemExit as se:
         # argparse failure on a bad --store must not take the add down with it.
         # But DISCRIMINATE on the exit code. `--help` also raises SystemExit —
@@ -614,7 +667,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         if se.code in (0, None):
             _suppress = True
         else:
+            # Stays fail_open, not a decline (): a wrapper wired with a
+            # wrong store name must still reach the investigate lane. gate_error
+            # says which argument it was ().
             detail = {"decision": "fail_open", "reason": f"bad arguments (exit {se.code})"}
+            if ap is not None and ap.usage_error:
+                detail["gate_error"] = f"bad arguments: {ap.usage_error}"
         return 0
     except Exception as exc:
         # gate_error carries the INFORMATIVE TAIL — never a raw format_exc()

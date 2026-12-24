@@ -33,7 +33,8 @@ not write. It is read with three conditions:
 - **It came with the Mind's own call.** After a body restart the tool sends the kept aspire again by itself, and the
   vessel does not count that copy: in one run it was the only aspire on record, and the run was refused throughout.
   The mark does not say who sent, but the two file times do. The Mind's call writes the kept file and the mark within
-  seconds; the tool's own call leaves the kept file as it was.
+  seconds; the tool's own call leaves the kept file as it was. The body's beat can write over the Mind's mark within two
+  minutes, so the record of the send reads it first ("Why the aspire and its record are one command", below).
 - **It is this run's.** A run that starts inside the last run's wait finds that run's mark.
 - **It belongs to one body process.** The vessel's two minutes start again with each process, so a body that restarts
   in mid-run is owed a new aspire. One that was taken and later cleared by the Mind is not owed again, and clearing
@@ -42,13 +43,54 @@ not write. It is read with three conditions:
 When the record cannot say, the ask is made once, as it was before the record was read. Taking "cannot say" for "not
 taken" would nag a Mind whose aspire had landed.
 
+## Why a process may get its id later
+
+A sealed Mind sees no server process, so the mark of its own send names the boot and leaves the process id empty. The
+body's beat sees the process, reads the two as different, sends the kept aspire again and marks it with the id. In judged
+run 3 of g-391-337 that happened 68 s after a send, the loop read the new mark as the tool's own copy, and "Your body counts no
+aspire from you yet" was printed three times over an aspire the body had taken; two of the Mind's three sends came from it
+(g-391-372). The ten-second rule stays, for the reason above. What changed is when the Mind's mark is read (at the record of
+the send) and what a later id means: on the same boot, within one beat of the kept file, it is the same
+process with its id filled in. The time limit is what keeps a restarted body owed: the small loop's mark in that run stayed
+without an id for 26 minutes, and an id first seen then could as well be a new process's.
+
+## Why the aspire and its record are one command
+
+The mark of the Mind's own send can be read until the body's next beat, which comes 0 to about 135 s after the send. A record
+in a call of its own was in time only when the Mind made that call next and the beat did not come first. With the real tools
+and a record later than the beat (offline, g-391-373) no process was remembered, and the ask came back over an aspire the body
+had taken. So the text prints one line, `<the aspire> && <its record>`: the record runs at once, and only when the body took
+the aspire. It reads the mark before anything else, so a record that is refused for a wrong goal or queue has remembered it
+all the same.
+
+A mark the beat wrote is never remembered instead, however late the record comes: the vessel's first-aspire clock does not
+count the tool's own copy, and in one run that copy was all there was ("Why the body's record decides", above).
+
+## Why an aspire that no goal records is a wait
+
+The wait of a send is held by its goal's `body_aspire`, so an aspire whose record was refused, or never made, was held by
+nothing: in judged run 4 of g-391-337 both records of the first aspire were refused, and nothing told the Mind that a second
+aspire replaces the one its body is at. The kept file and its mark say what the body has, so the wait is read from them until
+the record exists. It asks for the record by name, which sends nothing, and it is over with the first goal entry of the
+Mind's own since the send, because after that a record of the send would refuse that entry as an earlier aspire's.
+
+When the mark is only the tool's copy, the files read the same for two cases: the Mind's own call was taken and the beat wrote
+over its mark, or its own call was refused and the beat's later copy was taken. The vessel counts the first and not the second,
+and only the Mind saw which it was. So the text puts it as a condition: if the call ended in an error, send that same aspire
+once more. Either way no second aspire replaces the first, which FIRST would have asked for there.
+
+A body that restarted has the tool's copy too, but its new process has never had a call of the Mind's own, and `first_taken`
+says so: there FIRST asks as before.
+
 ## Why the ask lists the keys
 
 In both runs whose aspire was refused, the Mind had aimed at the world's root, a key the body does not list, and then
 tried it in a second spelling. A right start takes about three model turns after the latch, so two minutes hold no room
 for a wrong guess and a look at the list. The list is one local call, so the ask makes it and names the keys beside the
 command. A name is the world's text: it is cleaned and cut, and a key that could end the quotes around it is left out.
-The Mind's own character comes last, so that the first key it reads is something other than itself.
+The Mind's own character is left out. The world takes an aspire at it and answers `"placeable": false`, the body never starts on
+it, and the goal waits its 30 minutes for a proof that cannot come (measured offline on the server build of judged run 5).
+A new home's first goal is "Check on my body", so a Mind may well pick its own key.
 
 ## Why the same aspire again while one waits
 

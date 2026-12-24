@@ -5,6 +5,15 @@ the parts its gate does not enforce (LLM-reduction item 17 in the research repo)
 incidents, the worked WRONG/RIGHT examples and the full enforcement table; the rule file is the
 short imperative.
 
+## Why the check word is one plain word (2026-12-23)
+
+The text below asks for a `<sentinel unique to THIS content>`. Read literally, that invites a phrase of
+the content, typed into the command. The content is free text: it can hold a quote mark or another
+character the shell acts on, and then part of it is no longer an argument. So the word is limited to
+letters (of any language), digits and hyphens, which mean nothing to a shell, and the gate refuses any
+other pattern in that grep. One rare word tells a stale file from the right one as well as a phrase does.
+Where a wrapper takes `--value-file` or stdin, no word of the content is needed at all: prefer that.
+
 ---
 
 

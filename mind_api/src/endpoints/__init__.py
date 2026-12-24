@@ -8,7 +8,7 @@ endpoint module.
 Adding a new endpoint:
   1. Create mind_api/src/endpoints/<name>.py
   2. Define `register(routes: dict) -> None`
-  3. Import + call from `_load_all()` below
+  3. Import + call from `load_all()` below
 """
 from __future__ import annotations
 

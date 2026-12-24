@@ -30,11 +30,12 @@ BYTE-COMPAT — TWO surfaces:
      and no-indent (early-return/error paths). Each branch is replicated.
 
 CORRECTED TRAP (adversarial verify, blocking): FOUR gate types resolve paths
-relative to the agent/project root — metric_threshold (curriculum.py:122),
-count_check (:136), log_scan (:208) all read AGENT_DIR/<file>, and command_check
-(:225) runs subprocess with cwd=PROJECT_ROOT. ALL are routed through
-ctx.paths.agent / ctx.paths.project_root here. The original spec only flagged
-command_check; the file-reading three are the higher-bug-risk omission.
+relative to the agent/project root — metric_threshold (resolve_metric),
+count_check (count_matching_jsonl), log_scan (evaluate_gate) all read
+AGENT_DIR/<file>, and command_check (evaluate_gate) runs subprocess with
+cwd=PROJECT_ROOT. ALL are routed through ctx.paths.agent /
+ctx.paths.project_root here. The original spec only flagged command_check; the
+file-reading three are the higher-bug-risk omission.
 
 contract-check's CLI sys.exit(0|1) is a SHELL SIGNAL, not an error: exit(1) on
 not-permitted becomes HTTP 200 with permitted=false, never a 4xx.
@@ -90,7 +91,7 @@ def _paths(ctx):
 
 
 # ---------------------------------------------------------------------------
-# File I/O helpers — verbatim from curriculum.py:48-87 (RAW, no lock/history)
+# File I/O helpers — from curriculum.py's four of the same names (RAW, no lock/history)
 # ---------------------------------------------------------------------------
 
 def _read_yaml(path):
@@ -146,8 +147,8 @@ def _append_jsonl(path, item):
 
 
 # ---------------------------------------------------------------------------
-# Gate evaluation — verbatim from curriculum.py:94-234, AGENT_DIR / PROJECT_ROOT
-# routed through agent_dir / project_root parameters
+# Gate evaluation — from curriculum.py's functions of the same names, AGENT_DIR /
+# PROJECT_ROOT / WORLD_DIR routed through parameters
 # ---------------------------------------------------------------------------
 
 def _navigate_dotpath(data, dotpath):

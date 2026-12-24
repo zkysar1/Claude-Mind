@@ -323,7 +323,7 @@ def fast_lane(agent: str, project_root: Path | None = None,
         # honour-system by design) and no cadence reported it.
         #
         # SCOPED TO THE sessions/ PASS ON PURPOSE. The carrier ships ONLY
-        # flagged entries (body_capture_carrier.py:24), so folding it in would
+        # flagged entries (body_capture_carrier.py), so folding it in would
         # report flagged/flagged = 100% for every remote Body — a denominator
         # that is not merely wrong but wrong in the alarming direction. Its
         # flagged entries still count in `flagged_seen`; they are excluded from
@@ -503,7 +503,7 @@ def fast_lane(agent: str, project_root: Path | None = None,
             summary["bodies_scanned"] += 1
             seen_bodies.add(unit_key)
         # None, not a count: the carrier ships ONLY flagged entries
-        # (body_capture_carrier.py:24), so its "total" would equal its flagged
+        # (body_capture_carrier.py), so its "total" would equal its flagged
         # count and report 100% for every remote Body. These entries still
         # count in `flagged_seen`; they are excluded from the ratio pair, and
         # the difference is reported as denominator-unmeasurable rather than

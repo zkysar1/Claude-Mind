@@ -296,8 +296,9 @@ belong in the description or a field. Checked on every title write by
 # Origin Signal (MANDATORY)
 
 Every goal MUST carry an `origin_signal` field citing the upstream cause that
-spawned it. Enforced at write time by `core/scripts/origin-signal-gate.py`,
-invoked from both `cmd_add_goal` and `cmd_add` in `core/scripts/aspirations.py`.
+spawned it. Enforced at write time by `core/scripts/gates/origin_signal.py`, which
+the daemon runs on an added goal and on every goal of an added aspiration
+(`core/scripts/origin-signal-gate.py` is the same check as a command).
 Goals that reach the gate without a valid signal are rejected unless an
 override (`--override-signal "<justification>"`) is supplied, which audit-logs
 to `world/origin-signal-overrides.jsonl`.
@@ -388,7 +389,7 @@ Single source of truth: `VALID_GOAL_SOURCES` in `core/scripts/_goal_source.py`
 importer until 2026-08-26).
 
 **Enforcement is CLI-only, and the CLI is not the live path.** The enum is
-validated at `aspirations.py:571`, but the daemon writer
+validated in `aspirations.py validate_goal`, but the daemon writer
 (`mind_api/src/endpoints/aspirations_write.py`) imports only `apply_default`
 and its `_validate_goal` subset omits the check — the same omission its own
 comments memorialise for `intended_agent` and two sibling fields. Under
@@ -413,10 +414,10 @@ job, via the sanctioned `chat-goal:` prefix in the table below.
 
 ## Auto-derivation from origin_signal
 
-When `goal_source` is absent at goal-add time, `cmd_add_goal` and `cmd_add`
+When `goal_source` is absent at goal-add time, the daemon's `add_goal` and `add`
 infer it from `origin_signal` prefix using the mapping in
 `core/scripts/_goal_source.py::infer` (the single source of truth, imported
-by both the CLI path and the daemon writer endpoint):
+by the daemon's writer and by the scripts that read or backfill the field):
 
 | `origin_signal` prefix | Inferred `goal_source` |
 |------------------------|------------------------|
@@ -1263,7 +1264,7 @@ are NOT self-clearing — `member_paused:` (added 2026-09-04 by g-369-30) is the
 other, and this sentence said "the one" until that landed. It behaves
 differently enough to be worth stating here: it marks a genuinely non-agent-provisionable human gate (an approval
 click, outside counsel, a credential only a person can grant), so it is
-exempt from the 120h defer fall-through in `collect_eligible` /
+exempt from the 120h defer fall-through in `collect_candidates` /
 `collect_blocked`. It stays suppressed-from-selector AND counted-in-blocked,
 which is what lets quiescence fire during a human-gated plateau instead of
 the goal re-surfacing every iteration. User-surfacing is preserved by the
@@ -1350,7 +1351,7 @@ depends_on:
   output-passing payload for the injection protocol below. A goal written with
   `depends_on` alone LOOKS sequenced and is not (guard-4554@ayoai-mind).
 - Do NOT resolve that by teaching the selector to read `depends_on`. Its predicate
-  tests membership against `done_ids`, a **set** (`goal-selector.py:2127`), and a
+  tests membership against `done_ids`, a **set** in `goal-selector.py`, and a
   `{goal_id, expects}` dict is unhashable — a union raises `TypeError` on the first
   dict-shaped carrier it scores, crashing the fleet's mandatory selection entry
   point rather than suppressing anything.
@@ -1401,8 +1402,9 @@ abstention rate in the top model improves overall system quality.
   `defer_reason_set_at` is still read.
 - `blocked_since`: ISO timestamp or `null` — when the goal's `blocked_by` list was first
   populated with unresolved dependencies. Required for dependency timeout expiry. Set
-  automatically by `cmd_add`, `cmd_add_goal`, `cmd_update`, and `cmd_update_goal` when
-  `blocked_by` is non-empty. If missing (legacy), the goal stays blocked (fail-closed since
+  automatically when `blocked_by` is non-empty by the daemon's `add`, `add_goal` and
+  `update_goal`, and by `cmd_update_goal`; a whole-aspiration `goals` rewrite
+  (`aspirations-update.sh`) does not set it. If missing, the goal stays blocked (fail-closed since
   g-115-1344); past the timeout a goal stays blocked while any unmet dependency is open, and runs
   fail-open only once every unmet dependency has ended without completing.
   Cleared to `null` when `blocked_by` becomes empty.
@@ -1470,8 +1472,8 @@ agent is added to the team, BOTH constants must update together.
 
 ## Population
 
-- **Automatic (creation-side)**: `aspirations.py cmd_add_goal` invokes
-  `capability-route-gate.py` (g-282-04) when the field is absent and stores
+- **Automatic (creation-side)**: the daemon's `add_goal` runs
+  `gates/capability_route.py` (g-282-04) when the field is absent and stores
   the gate's `intended_agent` output. Gate is permissive — returns `"either"`
   when uncertain, so legacy/edge-case goals are unrouted.
 - **Manual**: goal authors can set the field explicitly via the JSON payload
@@ -1624,9 +1626,9 @@ corresponding dimension. Introduced to close three feedback-loop gaps
 
 - `work_class`: one of `framework`, `strategic`, `hygiene`, `pm_analysis`,
   `research`, `product`. Populated by goal creators; used by the selector's
-  planned `class_balance_bonus` dimension (Tranche C) to pull
-  under-represented classes up when the last-N-goals distribution drifts from
-  `aspirations.yaml → work_class_targets`. Existing goals default to
+  `class_balance_bonus` dimension to pull under-represented classes up when
+  the last-N-goals distribution drifts from
+  `aspirations.yaml → class_balance.targets`. Existing goals default to
   `unclassified` and are excluded from the balance computation until
   reclassified. (`product` — domain/product-repo work — was omitted from this
   list while being the live majority value: 456 goals at the 2026-08-21
@@ -1644,9 +1646,11 @@ corresponding dimension. Introduced to close three feedback-loop gaps
   scanner detected a reply or new directive on that thread.
 
 - `user_signal_last`: ISO timestamp — most recent user signal on this
-  goal's thread. Updated by the scanner (`world/scripts/user-signal-scan.sh`),
-  not by the goal author. Still actively read by Path B
-  (`user_signal_boost` criterion 7d).
+  goal's thread. Nothing writes it today (`world/scripts/user-signal-scan.sh`
+  writes only the session snapshot). Nothing in this repo reads it: Path B
+  (`user_signal_boost`, criterion 7d) takes its goals from
+  `silent_48h_goal_ids` in the session's `user-signal-snapshot.yaml`, which
+  `user-signal-refresh.py` writes at every iteration close.
 
 - `user_signal_kind`: **RETIRED 2026-04-24 (g-252-03 / commit 95e4df6)** — one of `reply`, `directive`,
   `silence_48h`, `override`, `null`. Path A scoring contribution removed
@@ -1661,10 +1665,11 @@ corresponding dimension. Introduced to close three feedback-loop gaps
   of `git`, `ci`, `api`, `metric` and `<locator>` is a kind-specific path —
   e.g. `git:<owner>/<repo>`, `ci:workflow/<filename>`, `api:<service>/<endpoint>`,
   `metric:<metric_name>`. Domains supply their own concrete locators. Read by
-  `agent-completion-report` when producing the Outcome Delta section.
-  Aspirations whose ALL goals lack this pointer are capped at MEDIUM
-  priority in Tranche C unless flagged `internal_infrastructure: true`
-  on the aspiration.
+  `strategic-pulse-detectors.py`, which counts a completed goal that carries it
+  as having moved its aspiration's objective. The completion report's Outcome
+  Delta section reads the world's `outcome-metrics.yaml` instead. A cap at
+  MEDIUM for aspirations whose goals all lack this pointer was planned and
+  never built.
 
 - `product_outcome`: optional string (g-353-57) — one sentence naming the product
   outcome the work serves. Never required and never a refusal (invariant I2 of
@@ -1686,21 +1691,20 @@ corresponding dimension. Introduced to close three feedback-loop gaps
 
 ## Aspiration-level fields
 
-- `internal_infrastructure`: boolean — opt-out from the outcome-pointer
-  requirement. Legitimate for framework-maintenance aspirations that
-  have no product-layer signal. Must be explicitly set `true` — absence
-  counts as opt-in to the requirement.
+- `internal_infrastructure`: boolean — meant as the opt-out from that cap, for
+  framework-maintenance aspirations that have no product-layer signal. Nothing
+  reads it.
 
 ## Producer / consumer
 
 | Field | Written by | Read by |
 |-------|-----------|---------|
-| `work_class` | goal authors (agents, user directive) | `goal-selector.py` class_balance_bonus (Tranche C) |
+| `work_class` | goal authors (agents, user directive) | `goal-selector.py` class_balance_bonus |
 | `user_thread_id` | goal authors when goal originates from a user signal | _retired 2026-04-24 (g-252-03)_ — historical only |
-| `user_signal_last` | `user-signal-scan.sh` | `goal-selector.py` user_signal_boost (Path B), `agent-completion-report` |
+| `user_signal_last` | _nothing_ | _nothing in this repo_ |
 | `user_signal_kind` | `user-signal-scan.sh` | _retired 2026-04-24 (g-252-03)_ — historical only |
-| `outcome_signal_source` | goal authors | `outcome-metrics-collect.sh`, `agent-completion-report` |
-| `internal_infrastructure` | aspiration authors | `aspirations-precheck` outcome-pointer gate (Tranche C) |
+| `outcome_signal_source` | goal authors | `strategic-pulse-detectors.py` |
+| `internal_infrastructure` | aspiration authors | _nothing_ |
 | `product_outcome` | goal authors (optional) | `groom.py` bite rows and `promote_order` (promotion criterion) |
 | `serves_outcome` | goal authors (the next proof attempt) | `_outcome_ledger.census` (`outcome-ledger.sh status`) |
 
@@ -1717,13 +1721,6 @@ aspirations-update-goal.sh <goal-id> serves_outcome oc-001
 
 Aspiration-level `internal_infrastructure` is set via
 `aspirations-update.sh` with the full aspiration JSON.
-
-## Tranche integration plan
-
-These fields are **documented and writeable** as of Tranche A. The scorer
-dimensions that read them (`class_balance_bonus`, `user_signal_boost`) land
-in Tranche C. Writing these fields before Tranche C is safe — they are
-preserved by the script layer but not yet consumed.
 
 ---
 

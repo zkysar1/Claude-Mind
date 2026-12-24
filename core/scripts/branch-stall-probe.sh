@@ -17,7 +17,7 @@
 # ; this probe is the DETECTOR, not the fix.)
 #
 # The detached state was not merely unnoticed — it was MEASURED AND DISCARDED.
-# iteration-push.sh:291-294 computes the branch with `rev-parse --abbrev-ref
+# iteration-push.sh computes the branch with `rev-parse --abbrev-ref
 # HEAD`, which returns the literal string "HEAD" when detached, and then:
 #
 #     log "detached HEAD or no branch — skip"; soft_exit 0

@@ -28,6 +28,8 @@ import sys
 from contextlib import redirect_stdout
 from pathlib import Path
 
+import pytest
+
 SCRIPT_DIR = Path(__file__).resolve().parent
 CORE_SCRIPTS = SCRIPT_DIR.parent
 sys.path.insert(0, str(CORE_SCRIPTS))
@@ -90,7 +92,7 @@ def _run_cmd_select(monkeypatch, world_reads, agent_list):
     monkeypatch.setattr(gs, "load_recent_class_completions", lambda window_size=20: [])
     monkeypatch.setattr(gs, "load_exploration_params", lambda: (0.0, 0.0))
     monkeypatch.setattr(gs, "score_goal", lambda c, wm, resolved, sc, **kw: {
-        "goal_id": c["goal"]["id"], "aspiration_id": c["aspiration"]["id"],
+        "goal_id": c["goal"]["id"], "aspiration_id": c["aspiration"]["id"], "source": c["source"],
         "title": c["goal"].get("title", ""), "score": 1.0,
         "recurring": bool(c["goal"].get("recurring")), "breakdown": {}, "raw": {}})
     monkeypatch.setattr(gs, "apply_substantive_demotion", lambda scored, cfg: None)
@@ -144,3 +146,79 @@ def test_empty_queue_no_goals_prints_empty_array(monkeypatch):
     """No world/agent goals at all -> '[]' (not all_blocked); retry also empty."""
     out, _ = _run_cmd_select(monkeypatch, world_reads=[[], []], agent_list=[])
     assert out.strip() == "[]", "no goals anywhere -> empty array, never all_blocked"
+
+
+# --- : a character's Mind is told on stderr how to rest; stdout stays the answer ----------------------------
+
+def _goals(**fields):
+    return [{"id": "asp-test", "status": "active", "goals": [
+        dict({"id": "g-test-09", "title": "sweep", "status": "pending", "participants": ["agent"]}, **fields)]}]
+
+
+def _asked(monkeypatch, capsys, tmp_path, world, body="rowan-1"):
+    """(stdout, stderr) of the select, for the Mind of the character `body`, with "" for the resident of a whole environment and
+    with None for a Mind without a body."""
+    import body_manners
+    monkeypatch.setattr(body_manners, "body_present", lambda root=None: body is not None)
+    monkeypatch.setattr(body_manners, "_own_key", lambda root: body)
+    monkeypatch.setattr(gs, "_body_manners_filter", lambda: None)
+    for name in ("world", "agent"):
+        (tmp_path / name).mkdir(exist_ok=True)
+        monkeypatch.setattr(gs, name.upper() + "_ASP_PATH", tmp_path / name / "aspirations.jsonl")
+    (tmp_path / "world" / "aspirations.jsonl").write_text("".join(json.dumps(a) + "\n" for a in world), encoding="utf-8")
+    out, _ = _run_cmd_select(monkeypatch, world_reads=[world, world], agent_list=[])
+    return out, capsys.readouterr().err
+
+
+@pytest.mark.parametrize("fields, due", [
+    ({"status": "completed"}, ""), ({"recurring": True, "interval_hours": 9e5, "lastAchievedAt": "2026-12-19T12:00:00"}, "; next due: g-test-09"),
+    ({"deferred_until": "2099-01-01T00:00:00"}, "; next due: g-test-09"), ({"blocked_by": ["g-test-10"]}, ""), (None, "")],
+    ids=["all done", "a round that is not due", "one set aside", "one that waits on another", "empty queues"])
+def test_an_answer_that_offers_nothing_says_how_a_characters_mind_rests(monkeypatch, capsys, tmp_path, fields, due):
+    """HOLD sends a waiting Mind here, and run 5's got a bare [] and went round the loop again."""
+    world = [] if fields is None else _goals(**fields)
+    out, err = _asked(monkeypatch, capsys, tmp_path, world)
+    assert ('[goal-selector] nothing is offered now. REST: Bash("bash core/scripts/body-manners.sh rest 500", timeout=600000), '
+            'then the next round') in err and due in err
+    for other in ("", None):  # a whole environment's resident has a body verb too, and makes work of its own instead
+        answer = _asked(monkeypatch, capsys, tmp_path, world, body=other)
+        assert "REST" not in out and answer[0] == out and "REST" not in answer[1]
+
+
+def test_a_goal_on_offer_names_no_rest(monkeypatch, capsys, tmp_path):
+    out, err = _asked(monkeypatch, capsys, tmp_path, _goals())
+    assert [g["goal_id"] for g in json.loads(out)] == ["g-test-09"] and "REST" not in out + err
+
+
+def test_the_goal_whose_aspire_waits_is_offered_and_the_rest_is_named(monkeypatch, capsys, tmp_path):
+    """HOLD has the Mind pass over it. The answer on stdout stays what it was, and no other Mind reads the line."""
+    from datetime import datetime, timedelta, timezone
+    sent = (datetime.now(timezone.utc) - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%S")
+    world = _goals(body_aspire={"phrase": "look at the well", "sent_at": sent})
+    out, err = _asked(monkeypatch, capsys, tmp_path, world)
+    assert [g["goal_id"] for g in json.loads(out)] == ["g-test-09"]
+    assert ('[goal-selector] nothing is offered but the goal whose aspire waits. REST: Bash("bash core/scripts/body-manners.sh '
+            'rest 500", timeout=600000), then the next round') in err
+    for other in ("", None):
+        assert "REST" not in _asked(monkeypatch, capsys, tmp_path, world, body=other)[1]
+
+
+@pytest.mark.parametrize("body, marked", [("rowan-1", []), ("", [True]), (None, [True])],
+                         ids=["a character", "a whole environment's resident", "no body"])
+def test_a_rest_is_no_route_to_the_all_blocked_handler(monkeypatch, capsys, tmp_path, body, marked):
+    """The marker of that route tells dry-spin-guard.py that a handler has to leave something behind. A rest leaves nothing, so a
+    wake in its first two minutes would have met "=== DRY-SPIN GUARD ===" and one more sleep instead of the loop."""
+    seen = []
+    monkeypatch.setattr(gs, "_write_allblocked_marker", lambda: seen.append(True))
+    out, _ = _asked(monkeypatch, capsys, tmp_path, _goals(deferred_until="2099-01-01T00:00:00"), body=body)
+    assert json.loads(out)["all_blocked"] is True and seen == marked
+
+
+def test_a_rest_that_cannot_be_worked_out_costs_the_answer_nothing(monkeypatch, capsys, tmp_path):
+    import body_manners
+
+    def broken(*a, **k):
+        raise OSError("the queue does not read")
+    monkeypatch.setattr(body_manners, "rest", broken)
+    out, err = _asked(monkeypatch, capsys, tmp_path, _goals(status="completed"))
+    assert out.strip() == "[]" and "REST" not in err and "Traceback" not in err

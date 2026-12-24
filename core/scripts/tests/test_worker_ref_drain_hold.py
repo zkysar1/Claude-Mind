@@ -860,6 +860,38 @@ def test_shell_dry_run_moves_nothing(fx):
     assert r.returncode == 0 and "WOULD LAND" in r.stdout and fx.head() == pre
 
 
+@pytest.mark.parametrize("mistyped", ["--dryrun", "--dry_run"])
+def test_shell_a_mistyped_dry_run_lands_nothing(fx, mistyped):
+    """It used to be logged as unknown and dropped, and the merge then landed for real."""
+    _diverge(fx)
+    pre = fx.head()
+    r = fx.consume("--merge", fx.ref("t1"), "--hold", mistyped)
+    assert r.returncode == 1 and f"REFUSED: unknown argument: {mistyped}" in r.stderr and fx.head() == pre
+
+
+@pytest.mark.parametrize("option", ["--plan", "--tested-tree", "--save", "--max-depth", "--max-age-h", "--port",
+                                    "--from", "--retire", "--force-retire-live", "--carry", "--uncarry", "--tip",
+                                    "--owner-goal", "--reason", "--ttl-h", "--repo"])
+def test_shell_an_option_whose_value_was_forgotten_lands_nothing(fx, option):
+    """`--hold --reason --dry-run` merged for real, with "--dry-run" for its reason; an empty --tip merged unaudited."""
+    _diverge(fx)
+    pre = fx.head()
+    for forgotten in ([option, "--dry-run"], [option, ""], [option]):
+        r = fx.consume("--merge", fx.ref("t1"), "--hold", *forgotten)
+        assert r.returncode == 1 and f"REFUSED: no value for: {option};" in r.stderr, (forgotten, r.stdout, r.stderr)
+        assert fx.head() == pre, forgotten
+
+
+@pytest.mark.parametrize("mode", [["--drain"], ["--drain", "--landed", "--plan", "p"],
+                                  ["--drain", "--verify", "--plan", "p"], ["--drain", "--post", "--plan", "p"]])
+def test_shell_an_unknown_argument_never_reads_as_a_drain_verdict(fx, mode):
+    """The drain modes answer with 0, 1 or 2, so their refusals exit 4."""
+    r = fx.consume(*mode, "--jsn")
+    assert r.returncode == 4 and "REFUSED: unknown argument: --jsn" in r.stderr, r.stdout + r.stderr
+    r = fx.consume(*mode, "--save", "--json")
+    assert r.returncode == 4 and "REFUSED: no value for: --save" in r.stderr, r.stdout + r.stderr
+
+
 def test_shell_json_mode_reaches_the_helper(fx):
     _diverge(fx)
     r = fx.consume("--merge", fx.ref("t1"), "--hold", "--dry-run", "--json")

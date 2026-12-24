@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""No new bare `py -3` in command position in core/scripts/*.sh ().
+"""No new bare `py -3` in command position in core/scripts/*.sh (), and
+no Python file that starts another Python by name.
 
 `py` is the Windows Python launcher. A Linux box has it only when someone
 provisioned /usr/local/bin/py, which fleet boxes have and WSL and fresh
@@ -39,14 +40,29 @@ with the reason. Each is a resolver (probe `command -v py`, fall back to
 python3), a `py -3 ... || python3 ...` chain, a Windows-only case arm, or not
 a call at all. The count is exact both ways: a new site fails, and so does a
 removed one, which keeps the list honest as it shrinks.
+
+THE PYTHON HALF. `subprocess.run(["py", "-3", script])` raises FileNotFoundError on
+a box without the launcher, and `["python3", script]` reaches the Store stub on
+Windows. Ten children of the evolution and backpressure scripts were started as
+`py`: on a Linux copy the decisions-board note about a self edit was never posted,
+behind one WARN. sys.executable is the interpreter already running, so it exists
+wherever the caller does. PY_ALLOWED lists the files that name one and are right to.
 """
 from __future__ import annotations
 
+import ast
 import re
 import unittest
 from pathlib import Path
 
+import pytest
+
+# Reads every script and every Python file of the framework, so no name reference
+# leads the scoped runner here.
+pytestmark = pytest.mark.tree_scanner
+
 SCRIPTS = Path(__file__).resolve().parent.parent
+REPO = SCRIPTS.parent.parent
 
 # An assignment VALUE may hold "$(cmd "arg")": quotes nested inside a command
 # substitution inside quotes. A plain "[^"]*" stops at the first inner quote,
@@ -84,6 +100,10 @@ ALLOWED = {
     "wm-contamination-check.sh": (2, "(py -3 ... || python3 ...) chains"),
 }
 
+PY_ALLOWED = {
+    "core/scripts/verify-pseudocode-scripts.py": (2, "_launcher_for(): py -3 on win32, python3 elsewhere"),
+}
+
 FIX = ('source "$SCRIPT_DIR/_python_launcher.sh"; '
        'PYLAUNCH="$(rt_python_launcher)" || PYLAUNCH=python3; then $PYLAUNCH ...')
 
@@ -112,7 +132,49 @@ def bare_py3_sites(text: str) -> list[int]:
     return out
 
 
+_INTERPRETERS = {"py", "python", "python3", "py.exe", "python.exe", "python3.exe"}
+_SPELLS_ONE = re.compile(r"""["'](?:py|python3?)(?:\.exe)?["']""")
+
+
+def named_interpreter_sites(source: str) -> list[int]:
+    """Line numbers of list literals that start a Python child by the interpreter's name."""
+    if not _SPELLS_ONE.search(source):  # most files spell none, and the parse is the slow part
+        return []
+    out: list[int] = []
+    for node in ast.walk(ast.parse(source)):
+        if not (isinstance(node, ast.List) and node.elts and isinstance(node.elts[0], ast.Constant)
+                and node.elts[0].value in _INTERPRETERS):
+            continue
+        second = node.elts[1] if len(node.elts) > 1 else None
+        if isinstance(second, ast.Constant) and str(second.value).isalnum():
+            continue  # a list of words, such as file extensions
+        out.append(node.lineno)
+    return sorted(out)
+
+
 class DetectorControls(unittest.TestCase):
+    def test_python_positive_control(self):
+        for snippet in (
+            'subprocess.run(["py", "-3", str(script), "post"])',
+            'cmd = ["python3", script] + extra',
+            "cmd = ['python', '-c', 'print(1)']",
+            'def f(): return ["py", "-3"]',
+            'Popen(["python3.exe", *args])',
+        ):
+            with self.subTest(snippet=snippet):
+                self.assertEqual(named_interpreter_sites(snippet), [1], snippet)
+
+    def test_python_negative_control(self):
+        for snippet in (
+            'subprocess.run([sys.executable, str(script)])',
+            'EXTENSIONS = ["py", "sh", "md"]',
+            'NAMES = {"python", "python3", "py"}',
+            'run("py -3 core/scripts/x.py by hand")',
+            'kind = ("python", name)',
+        ):
+            with self.subTest(snippet=snippet):
+                self.assertEqual(named_interpreter_sites(snippet), [], snippet)
+
     def test_positive_control_finds_every_command_position(self):
         for snippet in (
             "py -3 -c 'print(1)'",
@@ -188,6 +250,29 @@ class NoBarePy3(unittest.TestCase):
         absent_by_design = _scripts_the_seed_never_plants()
         missing = sorted(n for n in ALLOWED if not (SCRIPTS / n).exists() and n not in absent_by_design)
         self.assertFalse(missing, f"ALLOWED names files that no longer exist: {missing}")
+
+
+class NoInterpreterByNameInPython(unittest.TestCase):
+    def setUp(self):
+        self.files = {p.relative_to(REPO).as_posix(): p
+                      for base in ("core", "mind_api/src") for p in (REPO / base).rglob("*.py")
+                      if "tests" not in p.relative_to(REPO).parts}
+
+    def test_a_python_child_is_started_with_sys_executable(self):
+        self.assertGreater(len(self.files), 300, "found too few Python files")
+        problems = []
+        for name, path in sorted(self.files.items()):
+            sites = named_interpreter_sites(path.read_text(encoding="utf-8", errors="replace"))
+            allowed = PY_ALLOWED.get(name, (0, ""))[0]
+            if len(sites) != allowed:
+                problems.append(f"  {name}: {len(sites)} (allowed {allowed}) at lines {sites}")
+        self.assertFalse(problems, "a Python child started by name:\n" + "\n".join(problems)
+                         + "\nStart it with sys.executable. A removed site: lower or delete its PY_ALLOWED entry.")
+
+    def test_python_allowlist_names_existing_files(self):
+        absent_by_design = {f"core/scripts/{n}" for n in _scripts_the_seed_never_plants()}
+        missing = sorted(n for n in PY_ALLOWED if n not in self.files and n not in absent_by_design)
+        self.assertFalse(missing, f"PY_ALLOWED names files that no longer exist: {missing}")
 
 
 if __name__ == "__main__":

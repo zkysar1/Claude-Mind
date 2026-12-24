@@ -271,8 +271,8 @@ if [ "$(_ocp_storage_backend)" = "local" ]; then
     # churn BEFORE the --no-push seam is ever reached (). So reader
     # does not integrate at all; it stays as current as the checkout it opened
     # on, which is the right trade against writing to disk in a read-only
-    # session. /start sets the mode (SKILL.md:634) before calling this script
-    # (SKILL.md:668), so this reads the TARGET mode, not a stale one — verified,
+    # session. /start's start-state-writes.sh sets the mode as its first write and
+    # runs this script after its last, so this reads the TARGET mode, not a stale one — verified,
     # because a reversed order would make every local /start read the "reader"
     # disk-default and skip the integrate silently.
     _ocp_mode="$(bash "$CORE_ROOT/scripts/session-mode-get.sh" 2>/dev/null || true)"
@@ -379,7 +379,7 @@ _pull_one_agent() {
     RESPONSE="$(_do_call "$_a")" || _rc=$?
     if [ "$_rc" = "3" ]; then
         # rc=3 CONFLATES "no daemon" with "request exceeded RT_CURL_TIMEOUT":
-        # _runtime.sh:855 returns 3 for connection-refused, DNS failure AND
+        # _runtime.sh returns 3 for connection-refused, DNS failure AND
         # timeout alike, and curl's own stderr is discarded by 2>/dev/null
         # (guard-114), so the caller cannot tell which happened. Retrying a
         # TIMEOUT is never right — the request was not lost, it was slow, so the

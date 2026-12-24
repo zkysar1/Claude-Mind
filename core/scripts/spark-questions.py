@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Spark questions engine for JSONL-based spark question management.
 
-All shell scripts are thin wrappers around this. Subcommands managed via argparse.
-Follows the same patterns as pipeline.py and experience.py.
+The spark-questions-*.sh wrappers call the daemon, not this file: the live code
+is mind_api/src/meta/spark_questions.py (reads), spark_questions_write.py
+(increment, promote) and endpoints/store.py with store_registry.py (every other
+write). init-meta.sh runs `migrate-yaml` here to seed the store.
 """
 
 import argparse
@@ -303,7 +305,7 @@ def _sync_framework_promotion(candidate_id, new_id, rec):
         print(f"Warning: could not check framework YAML: {e}", file=sys.stderr)
 
 # ---------------------------------------------------------------------------
-# Subcommands: migrate-yaml (for init-mind.sh bootstrap)
+# Subcommands: migrate-yaml (for init-meta.sh bootstrap)
 # ---------------------------------------------------------------------------
 
 def cmd_migrate_yaml(args):
@@ -383,7 +385,7 @@ def main():
     p_promo.add_argument("candidate_id", type=str, help="Candidate ID to promote")
     p_promo.add_argument("new_id", type=str, help="New question ID (sq-NNN format)")
 
-    # migrate-yaml (for init-mind.sh bootstrap)
+    # migrate-yaml (for init-meta.sh bootstrap)
     p_mig = subparsers.add_parser("migrate-yaml", help="Convert YAML spark-questions to JSONL")
     p_mig.add_argument("yaml_path", type=str, help="Source YAML file")
     p_mig.add_argument("jsonl_path", type=str, help="Target JSONL file")

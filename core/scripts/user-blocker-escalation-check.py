@@ -172,6 +172,8 @@ Usage:
                                            [--no-board] [--no-email]       # tests only
 """
 
+from __future__ import annotations
+
 import argparse
 import datetime as dt
 import importlib.util

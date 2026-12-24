@@ -55,7 +55,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 source "$SCRIPT_DIR/_paths.sh"
 
 # Honor RUNTIME_DIR (B16) so a sweep run against an isolated runtime dir reads
-# the right local state — mirrors mind-api-start.sh:30 + lifecycle.runtime_dir.
+# the right local state — mirrors mind-api-start.sh's RT_DIR + lifecycle.runtime_dir.
 RT_DIR="${RUNTIME_DIR:-$PROJECT_ROOT/mind_api/state}"
 PID_FILE="$RT_DIR/daemon.pid"
 PORT_FILE="$RT_DIR/daemon.port"

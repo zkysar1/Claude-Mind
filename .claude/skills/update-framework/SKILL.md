@@ -46,12 +46,17 @@ list are `framework_pull.py`'s own functions, so it cannot disagree with Step 3B
   C3); a tag means GIT-FED (`git remote get-url origin` names staging, C6).
 - **Dirty framework paths**: `git status --porcelain -- core .claude mind_api
   CLAUDE.md`, reported as `dirty_framework`, with `framework_origin` (§g).
+- **An update that was cut off**: the note `framework-merge.sh` leaves while it
+  runs, or uncommitted files that already are the newest release's.
 - **Fetch, then compare**: `git fetch --tags` first (an unfetched repo proves
-  nothing, rb-4716). `installed` comes from `world/installed-release.yaml`, else
-  `git describe --tags --abbrev=0 HEAD`. `newest` is the highest `v*` tag by
-  semver. `push_hop_unfinished` means `origin/main`'s `__version__` is above it.
-- **Disjointness (C5)**: every dirty or untracked file intersected with
-  `git diff --name-only HEAD..newest`, reported as `overlap`.
+  nothing, rb-4716), from the remote `framework` where there is one, else
+  `origin`. `installed` is the release the committed files say they are
+  (`mind_api/src/__init__.py`), else `world/installed-release.yaml`, else
+  `git describe`; `stale_record` names a record that says otherwise. `newest` is
+  the highest `v*` tag by semver. `push_hop_unfinished` means staging's `main`
+  is above it.
+- **Disjointness (C5)**: every dirty or untracked file intersected with the files
+  between `installed` and `newest`, reported as `overlap`.
 
 Act on the verdict, and state it with its evidence (the tags, or the reason):
 
@@ -59,24 +64,43 @@ Act on the verdict, and state it with its evidence (the tags, or the reason):
 |---|---|
 | `refuse` | STOP. Say the reason and end with the Return Protocol. |
 | `transplant` | Step 3B. |
+| `interrupted` | Step 3A.1 with `target` as the tag, before anything else. The half-written files are the release's: never commit, restore or delete them by hand. |
 | `error` | The fetch failed. Keep the installed tag (a safe state), say so, STOP. |
-| `noop` | Skip to Step 5 and close ROUTINE naming both tags: the expected steady state. |
+| `noop` | Skip to Step 5 and close ROUTINE naming both tags: the expected steady state. The same when this install went back from the newest release (`reason` says so): it waits for the next one, and only the user's word takes that one again. |
 | `blocked` | STOP. Resolve or stash every `overlap` path first; never adopt over it. |
 | `adopt` | Step 3A, with `installed` and `newest` from the verdict. |
 
-Whatever the verdict, a non-empty `dirty_framework` is an uncommitted LOCAL
-framework change. With `framework_origin` set (§g) it is stray:
+No verdict at all (the preflight itself dies on a missing name or file) means the
+tree is half one release and half another: Step 3A.1, which needs nothing of it,
+with the last tag of `git tag --list 'v*' --sort=v:refname`.
+
+Whatever the verdict but `interrupted`, a non-empty `dirty_framework` is an
+uncommitted LOCAL framework change. With `framework_origin` set (§g) it is stray:
 `git checkout HEAD -- <path>`. Otherwise commit it first so the merge can
 reconcile it (C2: a pull is a reconcile). Then re-run the preflight.
 `push_hop_unfinished: true` means the push hop was left unfinished: post that
 on the coordination board and still adopt the TAG, never HEAD (C3).
 
-## Step 3A: Git-fed — merge the newest release tag in place
+## Step 3A: Git-fed — merge a release tag in place, forward or back
 
-1. Bash: `git merge --no-edit "$newest"` — a fast-forward when there are no
-   local commits, a real merge when there are. On CONFLICT: `git merge --abort`,
-   STOP, file an Unblock naming the conflicting paths. NEVER `--force`, NEVER
-   `reset --hard` — the tree holds uncommitted store writes.
+1. Bash: `git show HEAD:core/scripts/framework-merge.sh | bash -s -- "$newest"`
+   — from git, not from the tree, which may be half of something. It merges from
+   the release this checkout holds to the named one and keeps this install's own
+   commits (§h says why a plain `git merge` does not).
+   - rc=0 → step 2.
+   - rc=2 → nothing was changed, and it says why. Files that a release and this
+     install's own commits both change: STOP, file an Unblock naming them.
+   - rc=1 → the files could not all be put back (a full disk, or a full `/tmp`).
+     Make room, run it again.
+   - **Cut off** (a kill, a dead session): run the same command again, with
+     `--cut-off` when it asks for that. NEVER `--force`, NEVER `reset --hard`:
+     the tree holds uncommitted store writes.
+   - **Going back** from a release: the same command with the older tag, then
+     steps 2 and 3 with that tag, and file what was wrong with the newer one.
+     Where `RELEASES.json` names a `rollback_recipe` for a release being left,
+     that script comes first: it changed how data is stored.
+   - **`git show` says the path does not exist**: this install is older than the
+     command. Take it from the release: `git show "$newest":core/scripts/framework-merge.sh | bash -s -- "$newest"`.
 2. Daemon (addendum d): Bash:
    `git diff --name-only "$installed".."$newest" -- core/config | grep -q . && bash core/scripts/mind-api-start.sh --restart`
    The `post-merge` hook already recycles for daemon CODE when
@@ -92,6 +116,16 @@ on the coordination board and still adopt the TAG, never HEAD (C3).
    Continue to Step 4.
 
 ## Step 3B: Transplant — run the executor, never re-derive it
+
+**First: does it need the executor?** A deployment that develops framework files
+of its own does (it has rows in `world/promotion-decisions.yaml`). A Mind that
+was copied out of a release, with at most a few edits, does not: give it the
+releases once, with the staging URL C6 names, then re-run the preflight, and it
+is git-fed from then on:
+`git remote add framework <staging-url> && git fetch framework --tags`
+(outside git, `git init` and a commit of everything come first. The commit checks
+look at changes and refuse the whole framework at once, so that one commit is
+`GIT_HOOK_BYPASS_OVERRIDE="first commit of a copied framework" git commit --no-verify -m "My Mind"`).
 
 1. Bash: `bash core/scripts/framework-pull.sh` — the PLAN (default; copies
    nothing). If it prints `No source repo resolved`, this box has no local
@@ -129,6 +163,7 @@ on the coordination board and still adopt the TAG, never HEAD (C3).
   a live daemon do not pin a worktree — guard-5866). On a clean verdict, Bash:
   `bash core/scripts/framework-pull.sh --record-installed "$newest" --verified`.
   A red verdict is a finding, not a reason to reset: file it, leave the merge.
+  Where it breaks what this Mind does, go back (Step 3A.1).
 - **Seed-delta (§b)**: Bash:
   `git diff "$installed".."$newest" -- core/config/world-aspirations-initial.jsonl`
   (transplant: run it in the source clone). Each NEW record is filed in this
@@ -149,7 +184,7 @@ Then the Return Protocol.
   autonomous mode
 - **Calls**: framework scripts only — `load-conventions.sh`,
   `framework-update-preflight.sh` (which runs `env-read.sh`),
-  `framework-pull.sh`, `promotion-plan-triage.sh`, `run-full-suite.sh`,
+  `framework-merge.sh`, `framework-pull.sh`, `promotion-plan-triage.sh`, `run-full-suite.sh`,
   `mind-api-start.sh`, `aspirations-add-goal.sh`; no other skills
 - **Modifies**: the framework checkout (git merge or adopt),
   `world/installed-release.yaml`, `world/promotion-decisions.yaml`, this Mind's

@@ -50,7 +50,8 @@ or a heredoc body, or running it with no operand is not a sleep.
 
 ## Not covered
 
-A sleep inside `bash -c '...'`, `ssh ...` or a script; seconds the command does not spell out (`$((10*60))`, a variable set in an earlier
+A sleep inside `bash -c '...'`, `ssh ...` or a script (the small loop's wait, and the rest that a character's Mind is told to take while
+nothing is offered to it: `body-manners.md`, "The rest"); seconds the command does not spell out (`$((10*60))`, a variable set in an earlier
 call); ScheduleWakeup; a blocking TaskOutput on a background job; research a sub-agent runs under a different session id. The detective
 for all of these is the resident-transcript census's `--sleeps` reading, which counts what happened whatever this predicate saw (the idle share of the
 active span and the distinct ten-minute buckets that carry a finding write; g-374-16861 outcome 3 grades the next first run on it).

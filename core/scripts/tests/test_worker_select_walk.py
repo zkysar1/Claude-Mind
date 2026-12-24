@@ -860,12 +860,14 @@ def _rec(i, role=None, sid=SID, status="in-progress", skill=None):
             "executable_by_role": role, "skill": skill}
 
 
-def _store(tmp_path, monkeypatch, held, fresh=None, release_rc=0, small=False, update_rc=0):
+def _store(tmp_path, monkeypatch, held, fresh=None, release_rc=0, small=False, update_rc=0,
+           runs=([], None)):
     """A stand-in store: the claimed_by_sid query answers `held`, the by-id re-read answers
     `fresh` (the same records by default), and the release writes its argv to a file and
     exits `release_rc`. The session reads as below large-context when `small`, and the field
     writer writes its argv to update-args and exits `update_rc`; both append their name to
-    `order`. Returns the release's argv file."""
+    `order`. The board answers `runs` on open runs and logs each question to `asked`.
+    Returns the release's argv file."""
     fresh = held if fresh is None else fresh
     monkeypatch.setattr(we, "_ASPIRATIONS_QUERY", _fake_query(tmp_path, (
         f"if [ \"$2\" = claimed_by_sid ]; then cat <<'EOF'\n{json.dumps(held)}\nEOF\n"
@@ -883,6 +885,12 @@ def _store(tmp_path, monkeypatch, held, fresh=None, release_rc=0, small=False, u
     update.chmod(0o755)
     monkeypatch.setattr(we, "_ASPIRATIONS_UPDATE_GOAL", update)
     monkeypatch.setattr(we, "_small_window_session", lambda: small)
+
+    def asked(gid, sid, agent):
+        with (tmp_path / "asked").open("a", encoding="utf-8") as fh:
+            fh.write(f"{gid} {sid} {agent}\n")
+        return runs
+    monkeypatch.setattr(we, "open_runs", asked)
     return args
 
 
@@ -1136,6 +1144,61 @@ def test_a_failed_unmoved_release_keeps_the_goal_held(tmp_path, monkeypatch, cap
     assert args.exists(), "the release was tried"
     assert [r["goal_id"] for r in rows] == ["g-900-07"]
     assert "the release failed (rc=1)" in err and _ledger(tmp_path) == {}
+
+
+# --- 8c, an open run (): the holder is the one session that knows its run ---
+
+RUN = {"goal": "g-900-07", "post": "msg-20261223-024546-unit-368", "why": "no start on the board"}
+
+
+def _six_since(hours):
+    return [hours - 0.2 * k for k in range(1, 7)]
+
+
+@pytest.mark.parametrize("hours, kept", [(3.1, True), (8.9, True), (9, False), (20, False)])
+def test_an_open_run_keeps_the_goal_held_six_hours_longer(
+        tmp_path, monkeypatch, capsys, hours, kept):
+    assert hp.HANDBACK_MIN_HOURS + hp.OPEN_RUN_KEEP_HOURS == 9
+    args = _store(tmp_path, monkeypatch, [_unmoved(tmp_path, hours, _six_since(hours))],
+                  small=True, runs=([RUN], None))
+    rows, err, calls = _walk_with_store(tmp_path, monkeypatch, capsys)
+    assert args.exists() is not kept
+    assert [r["goal_id"] for r in rows] == (["g-900-07"] if kept else ["g-900-01"])
+    assert set(_ledger(tmp_path)) == (set() if kept else {"g-900-07"})
+    if kept:
+        assert "g-900-07 is due for a hand-back" in err and f"{RUN['post']}: {RUN['why']}" in err
+        assert "end-unit g-900-07 --source world" in err and "--open-run" in err
+        assert "From 9 h on it is handed back" in err and "HANDED BACK" not in err
+    else:
+        reason = args.read_text(encoding="utf-8").splitlines()
+        reason = reason[reason.index("--reason") + 1]
+        assert f"no end of a run it opened ({RUN['post']}): end that first." in reason
+        assert "large-context" in reason and reason.endswith("the command whose output shows it is ready."), "never cut short"
+
+
+def test_a_board_that_gives_no_answer_keeps_no_goal_held(tmp_path, monkeypatch, capsys):
+    held = _unmoved(tmp_path, 5, SIX_AFTER)
+    args = _store(tmp_path, monkeypatch, [held], runs=(None, "timeout"))
+    rows, err, calls = _walk_with_store(tmp_path, monkeypatch, capsys)
+    assert args.exists() and "HANDED BACK g-900-07" in err
+    assert "a run it opened" not in args.read_text(encoding="utf-8")
+
+
+def test_the_board_is_asked_only_when_a_hand_back_is_due(tmp_path, monkeypatch, capsys):
+    """The question reads a whole board, and select-walk runs at every cycle top."""
+    asked = tmp_path / "asked"
+    held = _unmoved(tmp_path, 5, SIX_AFTER[:5])
+    _store(tmp_path, monkeypatch, [held])
+    _walk_with_store(tmp_path, monkeypatch, capsys)
+    assert not asked.exists(), "four compactions only warn"
+    hp.record_compaction(tmp_path / "sessions" / SID, _ago(1))
+    hp.record_compaction(tmp_path / "sessions" / SID, _ago(0.5))
+    _store(tmp_path, monkeypatch, [held], fresh=[dict(held, claimed_by_sid="another-sid")])
+    _walk_with_store(tmp_path, monkeypatch, capsys)
+    assert not asked.exists(), "nor a goal this session no longer holds"
+    _store(tmp_path, monkeypatch, [held])
+    _walk_with_store(tmp_path, monkeypatch, capsys)
+    assert asked.read_text(encoding="utf-8").splitlines() == [f"g-900-07 {SID} {AGENT}"]
 
 
 # --- 8c, the routing (2026-11-27): a hand-back from a small window asks for large-context ---

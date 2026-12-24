@@ -244,6 +244,42 @@ def test_the_earlier_keys_floor_does_not_make_the_corrected_count_regress(tmp_pa
     assert doc[m.KEY]["baseline"] == 1133
 
 
+def test_a_planted_partial_reading_leaves_the_floor_unchanged(tmp_path, monkeypatch, capsys):
+    """: a box that reads less of the corpus is reported and does not lower the floor, so
+    a full box still reads STABLE after it. The planted reading is the one of 2026-12-23: 334
+    unrelated citations and 15 new dangling ids against a floor of 1131."""
+    m = _load(tmp_path, monkeypatch)
+    _prime(m, monkeypatch, 1131)
+    monkeypatch.setattr(sys, "argv", ["x"])
+    assert m.main() == 0  # a full box seeds the floor
+    capsys.readouterr()
+    m.CACHE.write_text(json.dumps(_reading(334, ["guard-%d" % i for i in range(9000, 9015)])))
+    assert m.main() == 0
+    out = capsys.readouterr().out
+    assert "[displaced-id-ratchet] HELD: drift 349" in out, out
+    assert "floor left unchanged: 15 new dangling ids" in out, out
+    entry = yaml.safe_load(m.BASELINES_PATH.read_text(encoding="utf-8"))[m.KEY]
+    assert (entry["baseline"], entry["history"][-1]["verdict"]) == (1131, "held")
+    m.CACHE.write_text(json.dumps(_reading(1131)))
+    assert m.main() == 0
+    assert "[displaced-id-ratchet] STABLE:" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("prior,cur,new_dangling,expected", [
+    (1131, 349, 0, ("held", 1131)),       # far below the floor with no dangling id at all
+    (1131, 1017, 0, ("held", 1131)),      # just past the 10 percent line
+    (1131, 1018, 0, ("ratcheted", 1018)),  # just inside it
+    (1131, 1130, 1, ("held", 1131)),      # a new dangling id alone holds any lower reading
+    (1131, 1140, 1, ("regressed", 1131)),  # a rise is a rise on any box
+    (None, 349, 15, ("held", None)),      # and a partial first reading seeds nothing
+    (None, 1158, 0, ("seeded", 1158)),
+])
+def test_only_a_reading_that_holds_the_corpus_sets_or_lowers_the_floor(
+        prior, cur, new_dangling, expected, tmp_path, monkeypatch):
+    m = _load(tmp_path, monkeypatch)
+    assert m.verdict_for(prior, cur, new_dangling) == expected
+
+
 def test_the_text_line_says_how_many_box_local_citations_were_left_out(tmp_path, monkeypatch, capsys):
     m = _load(tmp_path, monkeypatch)
     _prime(m, monkeypatch, 0)

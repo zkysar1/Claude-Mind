@@ -124,6 +124,27 @@ def test_read_records_refuses_missing_or_empty_files(tmp_path):
     assert ids(m.read_records(ok)) == ["x", "y"]
 
 
+@pytest.mark.parametrize("counts,answers", [
+    ({"discovered": 0, "active": 0, "measurement-pending": 0, "resolved": 0, "archived": 0}, True),
+    ({"discovered": 0, "active": 0, "measurement-pending": 0, "resolved": 0, "archived": 7}, True),
+    ({"discovered": 0, "active": 3, "measurement-pending": 0, "resolved": 0, "archived": 0}, False),
+    ({"active": 0, "measurement-pending": 0}, False),   # counts that lack a stage prove nothing
+    (None, False),                                      # no counts file
+])
+def test_a_blank_pipeline_is_an_answer_only_where_the_stored_counts_agree(tmp_path, counts, answers):
+    blank = tmp_path / "pipeline.jsonl"
+    blank.write_text("\n")
+    if counts is not None:
+        (tmp_path / "pipeline-meta.json").write_text(json.dumps({"stage_counts": counts}))
+    if answers:
+        assert m.read_records(blank) == []
+        lines = m.render(m.due_list([], TODAY, NOW)).splitlines()
+        assert lines[0] == "active total: 0" and lines[-1] == "skipped_not_due: 0"
+        blank.write_text("not json\n")                  # a garbled line is a failed read all the same
+    with pytest.raises(m.Unreadable):
+        m.read_records(blank)
+
+
 def test_render_prints_three_census_lines_then_due_and_skip_count():
     r = m.due_list([h("a", resolves_by="2026-12-01"), h("b", resolves_no_earlier_than="2027-01-01")],
                    TODAY, NOW)

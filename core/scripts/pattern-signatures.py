@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Pattern signatures engine for JSONL-based pattern signature management.
 
-All shell scripts are thin wrappers around this. Subcommands managed via argparse.
-Follows the same patterns as pipeline.py and experience.py.
+The pattern-signatures-*.sh wrappers call the daemon, not this file: the live
+code is mind_api/src/world/pattern_signatures.py (reads),
+pattern_signatures_write.py (record-outcome) and endpoints/store.py with
+store_registry.py (every other write). init-world.sh runs `migrate-yaml` here to
+seed the store.
 """
 
 import argparse
@@ -239,7 +242,7 @@ def cmd_record_outcome(args):
 # See pattern-signatures-set-status.sh.
 
 # ---------------------------------------------------------------------------
-# Subcommands: migrate-yaml (for init-mind.sh bootstrap)
+# Subcommands: migrate-yaml (for init-world.sh bootstrap)
 # ---------------------------------------------------------------------------
 
 def cmd_migrate_yaml(args):
@@ -317,7 +320,7 @@ def main():
     p_ro.add_argument("rec_id", type=str, help="Record ID")
     p_ro.add_argument("outcome", type=str, help="Outcome: CONFIRMED or CORRECTED")
 
-    # migrate-yaml (for init-mind.sh bootstrap)
+    # migrate-yaml (for init-world.sh bootstrap)
     p_mig = subparsers.add_parser("migrate-yaml", help="Convert YAML pattern-signatures to JSONL")
     p_mig.add_argument("yaml_path", type=str, help="Source YAML file")
     p_mig.add_argument("jsonl_path", type=str, help="Target JSONL file")

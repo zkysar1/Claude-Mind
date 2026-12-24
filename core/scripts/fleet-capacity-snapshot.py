@@ -352,11 +352,15 @@ def collect(agents, aspiration=None, exclude_recurring=False, exclude_hypothesis
             # shared, ), so each agent's claimable set is evaluated per
             # agent; the numbers are NOT disjoint and MUST NOT be summed (the same
             # rule as the AVAILABLE columns).
+            # The shared pool's own count is of GOALS, like its other fields: a shared
+            # goal any agent can claim counts once, not once per agent that can.
+            claimable_by_any = False
             for a in agents:
                 if _worker_claimable(g, a, done_ids, now):
                     rows[a]["worker_claimable"] += 1
-                    if routed_to in SHARED_ROUTING:
-                        shared["worker_claimable"] += 1
+                    claimable_by_any = True
+            if claimable_by_any and routed_to in SHARED_ROUTING:
+                shared["worker_claimable"] += 1
 
     return {
         "agents": rows,

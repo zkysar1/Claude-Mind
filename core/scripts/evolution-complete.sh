@@ -3,7 +3,7 @@
 #
 # Thin wrapper: delegates to evolution-complete.py via py -3.
 # Why bash wrapper exists: matches the project's invocation convention
-# (productivity-stop-gate.sh, reflection-cadence-stamp.sh, wm.sh) and
+# (productivity-stop-gate.sh, reflection-cadence-stamp.sh, wm-set.sh) and
 # survives the Windows python3 stub (rb-370, guard-335).
 #
 # CLI passthrough — see core/scripts/evolution-complete.py --help.

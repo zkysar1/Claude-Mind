@@ -49,3 +49,20 @@ def test_an_old_pointer_is_dropped_unread(tmp_path):
 def test_bad_goal_id_and_unknown_command_exit_3(tmp_path):
     assert run(tmp_path, "save", "--goal", "nonsense")[0] == 3
     assert run(tmp_path, "bogus")[0] == 3
+
+
+def test_without_the_override_the_pointer_lives_in_the_agents_state_dir(tmp_path):
+    """Every test above sets FIRST_ACTION_POINTER_FILE, so none runs the path boot really uses: a helper that needs a
+    session id, called with the agent name only, left the path as /first-action at the filesystem root."""
+    scripts = tmp_path / "core" / "scripts"
+    scripts.mkdir(parents=True)
+    for name in ("first-action-pointer.sh", "_paths.sh"):   # _paths.sh roots PROJECT_ROOT at its own location
+        shutil.copy(SCRIPT.parent / name, scripts / name)
+    env = dict(os.environ, MIND_AGENT="testagent")
+    env.pop("FIRST_ACTION_POINTER_FILE", None)
+    saved = subprocess.run([_BASH, str(scripts / "first-action-pointer.sh"), "save", "--goal", "g-100-01"],
+                           capture_output=True, text=True, env=env)
+    assert saved.returncode == 0, saved.stderr
+    pointer = tmp_path / "agents" / "testagent" / "session" / "first-action"
+    assert pointer.is_file(), saved.stderr
+    assert pointer.read_text().splitlines()[0] == "g-100-01"

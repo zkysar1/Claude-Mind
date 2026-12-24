@@ -3,7 +3,7 @@
 Writer endpoints over the daemon write infrastructure (file_locks +
 history + changelog) PLUS in-process invocation of the extracted gates.
 
-Pipeline (mirrors aspirations.py cmd_add_goal order):
+Pipeline (the only one: aspirations.py has no add-goal command any more):
 
   add-goal:
     Advisories (warn-only, surfaced in `warnings` array on 200 responses):
@@ -116,8 +116,8 @@ import _reopen_stamp  # noqa: E402  #  - shared with the CLI's cmd_update_goal a
 import _goal_field_stamp  # noqa: E402  #  - shared with the CLI's cmd_update_goal, _decomposed_dependents and coordination_merge
 import reducer_selection_policy  # noqa: E402  #  - the selector's own not-due hold reader, shared with the CLI's cmd_update_goal
 # : claim() re-reads a deferred goal's stored gate under the write
-# lock. The SSOT time gate — shared with the selector (L3957/L4715), defer-recheck
-# (L1014) and groom (L923) — so a claim can never agree with a DIFFERENT reading
+# lock. The SSOT time gate — shared with the selector, defer-recheck and
+# groom — so a claim can never agree with a DIFFERENT reading
 # of "still deferred". The defer-prefix list is already imported below as
 # _STRUCTURED_DEFER_PREFIXES (gates.defer_classifier).
 from _deferred_until import has_future_deferred_until as _has_future_deferred_until  # noqa: E402  # 
@@ -317,13 +317,6 @@ def _routes_away_from(intended_agent, agent_name) -> bool:
         return False  # off-roster -> nobody can honor it -> treat as "either"
     return True
 
-# Back-compat shim for any unmigrated reader of the module-level constant.
-# This snapshot is intentionally lazy-recomputed on first access via property
-# isn't possible at module level; the snapshot here is what the gate sees AT
-# IMPORT TIME and serves only as a fall-through display value. All real
-# validation paths must call `_valid_intended_agents()` instead.
-_VALID_INTENDED_AGENTS = _valid_intended_agents()
-
 # Aspiration-level constants — mirrored from aspirations.py (DECISIONS.md #3).
 _VALID_ASP_STATUSES = {"active", "paused", "completed", "retired"}
 _VALID_PRIORITIES = {"HIGH", "MEDIUM", "LOW"}
@@ -365,7 +358,7 @@ _VALID_GOAL_STATUSES = {
     # `candidate` — intake state, NOT terminal ( / goal-intake-management §2).
     "candidate",
 }
-# Mirror of aspirations.py::TERMINAL_GOAL_STATUSES (line 44). Drives the
+# Mirror of aspirations.py::TERMINAL_GOAL_STATUSES. Drives the
 # terminal-status cascade (completed_at stamp, _clear_stale_blockers,
 # claim clearing) — when this set diverges from upstream, the cascade
 # desyncs. THE MIRROR IS RETIRED (): this is now an alias for the
@@ -425,11 +418,15 @@ def _goals_field_problem(value) -> "str | None":
 # agent_name positional/query slot (, 2026-05-14).
 _AGENT_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]*$")
 
-# Mirror of aspirations.py::_UNBLOCK_ACTIVE_STATUSES (line 1452). Drives the
+# Mirror of aspirations.py::_UNBLOCK_ACTIVE_STATUSES. Drives the
 # Layer-D dedup scan: only pending/in-progress Unblock goals block a fresh
 # filing — completed/blocked/skipped/expired/decomposed Unblocks do NOT
 # (the original failure may have recurred and warrant a fresh routing).
 _UNBLOCK_ACTIVE_STATUSES = ("pending", "in-progress")
+# Mirror of aspirations.py's circuit-breaker constants (): N resolved
+# same-parent Unblocks mean the defer->Unblock loop is cycling on a STANDING block.
+_UNBLOCK_RESOLVED_STATUSES = ("completed", "skipped")
+_UNBLOCK_CIRCUIT_BREAKER_THRESHOLD = 3
 
 
 # ---------------------------------------------------------------------------
@@ -532,7 +529,7 @@ def _census_persist(base_dir: Path, count: int) -> None:
             json.dump(meta, f, indent=2, ensure_ascii=True)
             f.write("\n")
         # Path.replace, NOT os.replace: this module has NO module-level
-        # `import os` (only two function-local ones, lines ~1050/~6016), so
+        # `import os` (only function-local ones), so
         # os.replace here raises NameError — which the fail-open `except`
         # below would swallow, leaving the expectation never written and the
         # census permanently blind while every branch looked healthy. Caught
@@ -957,7 +954,7 @@ def _validate_goal(goal: Dict[str, Any], *, require_id: bool = True) -> None:
     if goal.get("interval_hours") is not None:
         v = goal["interval_hours"]
         if not isinstance(v, (int, float)) or v <= 0:
-            raise ValueError(f"Goal {gid}: interval_hours must be positive")
+            raise ValueError(f"Goal {gid}: interval_hours must be a positive number")
 
 
 def _assert_no_prose_drift(goal: Dict[str, Any], *, ctx=None) -> None:
@@ -1048,7 +1045,7 @@ def _assert_depends_on_consistency(goal: Dict[str, Any], *, ctx=None) -> None:
 
     THIRD SIBLING of _assert_no_prose_drift / _assert_no_invalid_checks, and the
     same orphaning story: aspirations.py::validate_goal has enforced
-    goal-schemas.md:636 ("each depends_on.goal_id MUST also appear in
+    goal-schemas.md ("each depends_on.goal_id MUST also appear in
     blocked_by") since the field existed, but the daemon _validate_goal subset
     omits it, and under no-python-cli-fallback the daemon IS the live write path.
     Measured 2026-08-20 over 2771 live goals: 6 non-empty depends_on carriers,
@@ -1414,7 +1411,7 @@ def _emit_e9_skip_observation(ctx, goal_id: str, new_status: str,
         sub_env["BODY_WM_PATH"] = str(_wm_file)
     # MIND_AGENT drives wm.py's _paths.AGENT_NAME resolver.
     sub_env["MIND_AGENT"] = ctx.paths.agent_name
-    # MIND_AGENT_DIR is the test-override hatch on _paths.py line 78. In
+    # MIND_AGENT_DIR is the test-override hatch in _paths.py. In
     # production this is a no-op (AGENT_DIR falls back to PROJECT_ROOT /
     # AGENT_NAME, which equals ctx.paths.agent anyway). In tests, the
     # fixture's tmp agent dir IS ctx.paths.agent — passing it explicitly
@@ -1599,6 +1596,7 @@ def _find_existing_unblock_for(items: List[Dict[str, Any]],
     existing match" so a missing or corrupt file does not block a legitimate
     Unblock filing.
     """
+    from _goal_fields import with_text_fields
     expected_origin = f"unblock:{original_goal_id}"
     title_re = re.compile(
         r"Unblock:.*\bfor\s+" + re.escape(original_goal_id) + r"\b",
@@ -1611,6 +1609,7 @@ def _find_existing_unblock_for(items: List[Dict[str, Any]],
             for g in asp.get("goals", []):
                 if g.get("status") not in _UNBLOCK_ACTIVE_STATUSES:
                     continue
+                g = with_text_fields(g, "unblock-search")
                 if g.get("origin_signal") == expected_origin:
                     return {**g, "_aspiration_id": asp_id,
                             "_source": source_label,
@@ -1673,16 +1672,81 @@ def _route_new_goal(ctx, goal: Dict[str, Any], source: str) -> None:
     _apply_goal_source_default(goal)
 
 
+def _other_queue_live(ctx, source: str) -> Optional[Path]:
+    """The aspirations.jsonl of the queue that is NOT `source` (world <-> agent),
+    or None when this context has no such store."""
+    other = "world" if source == "agent" else "agent"
+    if getattr(ctx.paths, other, None) is None:
+        return None
+    return _resolve_paths(ctx, other)[0]
+
+
+def _count_resolved_unblocks_inline(items: List[Dict[str, Any]],
+                                    original_goal_id: str,
+                                    other_live: Optional[Path]) -> int:
+    """Count RESOLVED Unblocks for original_goal_id ( breaker signal).
+    Mirror of aspirations.py::_count_resolved_unblocks_for, with one fix: it reads
+    `items` (the current source) and `other_live`, the queue that is NOT the
+    current source, so an agent-source write never counts its own queue twice.
+    Matches origin_signal only. Fails open: an unreadable other queue counts 0."""
+    expected_origin = f"unblock:{original_goal_id}"
+
+    def _count(asp_iter) -> int:
+        return sum(1 for asp in asp_iter for g in asp.get("goals", [])
+                   if g.get("origin_signal") == expected_origin
+                   and g.get("status") in _UNBLOCK_RESOLVED_STATUSES)
+
+    total = _count(items)
+    if other_live is not None and other_live.exists():
+        try:
+            total += _count(_read_jsonl(other_live))
+        except Exception:
+            pass  # fail-open: no false escalation on an unreadable queue
+    return total
+
+
+def _escalate_standing_blocker_inline(items: List[Dict[str, Any]],
+                                      original_goal_id: str,
+                                      resolved_count: int) -> Optional[str]:
+    """Promote a churning parent to a tracked standing blocker ().
+    Mirror of aspirations.py::_escalate_standing_blocker. Only adds tracking:
+    the caller still files the Unblock (guard-487). Idempotent on an existing
+    blocker_ref. Returns the external_id on a fresh escalation, else None."""
+    found = _find_goal(items, original_goal_id)
+    if found is None:
+        return None
+    parent = found[2]["goals"][found[1]]
+    if parent.get("blocker_ref"):
+        return None
+    from gates.blocker_ref import validate as _validate_blocker_ref
+    external_id = f"standing-unblock-churn:{original_goal_id}"
+    ok, ref = _validate_blocker_ref({"type": "infrastructure",
+                                     "external_id": external_id})
+    if not ok:
+        return None
+    parent["blocker_ref"] = ref
+    parent["defer_reason"] = (
+        f"Circuit breaker: standing blocker after {resolved_count} resolved "
+        f"same-parent Unblocks — escalated to tracked blocker "
+        f"({external_id}); churn root-fix g-115-2772"
+    )
+    parent["defer_reason_set_at"] = datetime.now().isoformat(timespec="seconds")
+    return external_id
+
+
 def _file_unblock_inline(items: List[Dict[str, Any]],
                          original_goal_id: str,
                          gate_result: Dict[str, Any],
                          original_asp: Optional[Dict[str, Any]],
                          agent_dir: Optional[Path],
                          *,
-                         route
+                         route,
+                         other_live: Optional[Path] = None
                          ) -> Tuple[Optional[str], str, Optional[str]]:
     """Atomically file an Unblock goal into the caller's `items` list.
-    Mirror of aspirations.py::_file_unblock_under_existing_lock.
+    Mirror of aspirations.py::_file_unblock_under_existing_lock, including its
+    circuit breaker (g-115-2772). `other_live` is the queue that is not the
+    current source, read for the breaker's resolved-Unblock count.
 
     Returns (filed_goal_id, status_message, routing_strategy):
       - filed_goal_id is None when no goal was added (existing Unblock
@@ -1747,6 +1811,13 @@ def _file_unblock_inline(items: List[Dict[str, Any]],
                       f"{existing_asp} ({existing_src} queue, "
                       f"strategy={match_strategy}) — idempotent skip"), None
 
+    # Circuit breaker (): no ACTIVE Unblock, and >= N have RESOLVED, so
+    # the block is standing. Escalate the parent to a tracked blocker; the
+    # Unblock is STILL filed below (never suppress; guard-487).
+    resolved_unblocks = _count_resolved_unblocks_inline(items, original_goal_id, other_live)
+    if resolved_unblocks >= _UNBLOCK_CIRCUIT_BREAKER_THRESHOLD:
+        _escalate_standing_blocker_inline(items, original_goal_id, resolved_unblocks)
+
     # The title names the blocked goal by its title, never its id: the id is the
     # origin_signal below, the key the dedup and the parent sweep read.
     _found = _find_goal(items, original_goal_id)
@@ -1800,16 +1871,16 @@ def _file_unblock_inline(items: List[Dict[str, Any]],
 def _gate_log_layer_d(ctx, *, filed_id: str, original_goal_id: str,
                       matched_capability: Dict[str, Any],
                       routing_strategy: Optional[str]) -> None:
-    """Emit Layer-D telemetry. Mirror of aspirations.py cmd_update_goal line
-    1890 _gate_log call. Daemon variant passes ctx.paths.meta + agent_name
+    """Emit Layer-D telemetry. Mirror of aspirations.py cmd_update_goal's
+    _gate_log call. Daemon variant passes ctx.paths.meta + agent_name
     explicitly so the firing record lands in the CALLING agent's
     gate-firings.jsonl (the module-level _gate_log.META_DIR is frozen at
     daemon startup to whichever agent's local-paths.conf was first found —
     wrong for multi-agent requests).
 
     target_aspiration is derived from filed_id (parents the goal-id's
-    middle three digits, e.g. g-001-NN → asp-001) — matches the legacy
-    extraction at line 1903.
+    middle three digits, e.g. g-001-NN → asp-001) — matches the
+    extraction in cmd_update_goal.
     """
     target_asp = "asp-" + filed_id.split("-")[1]
     _gate_log.log(
@@ -2092,6 +2163,20 @@ def _agent_name(ctx) -> str:
     """Read X-Mind-Agent. Required for write paths — history and changelog
     record which agent made the change."""
     return (ctx.headers.get("x-mind-agent") or "").strip() or "system"
+
+
+_CLOSE_PATHS = ("worker", "reducer", "session")
+
+
+def _stamp_closed_via(ctx, goal: Dict[str, Any]) -> None:
+    """closed_via: which path performed this close (), from the
+    client's close-path.sh through X-Mind-Close-Path. Call only on a write that
+    closes. A close whose path is unknown clears an older value (null, not key
+    removal, which a cross-box merge would undo) instead of keeping it."""
+    via = (ctx.headers.get("x-mind-close-path") or "").strip()
+    via = via if via in _CLOSE_PATHS else None
+    if via or goal.get("closed_via"):
+        goal["closed_via"] = via
 
 
 def _require_explicit_agent(ctx, source: str) -> Optional["Response"]:  # type: ignore[name-defined]
@@ -2552,15 +2637,14 @@ def _run_add_goal_pipeline(ctx, goal: Dict[str, Any], source: str,
                            ) -> Tuple[Optional["Response"], List[str], Optional[Tuple[str, List[str]]]]:  # type: ignore[name-defined]
     """Run the full add-goal pipeline: advisories → mutators → blockers.
 
-    Mirrors aspirations.py cmd_add_goal order exactly. Mutates `goal` in
-    place for category/work_class/intended_agent stamps and origin-signal
-    auto-derive.
+    Mutates `goal` in place for category/work_class/intended_agent stamps
+    and origin-signal auto-derive.
 
     Returns (Response if blocked else None, warning messages, bulk_audit).
     bulk_audit is (justification, slots_filled) when X-Mind-Override-All
     fanned into at least one unset per-gate slot, else None — the caller
-    audits it to override-bypass-ledger.jsonl AFTER the write lands (mirror
-    of add(ctx) and legacy cmd_add_goal's post-write audit ordering).
+    audits it to override-bypass-ledger.jsonl AFTER the write lands (as
+    add(ctx) does).
     """
     from ..server import Response
     warnings: List[str] = []
@@ -2745,8 +2829,8 @@ def _run_add_goal_pipeline(ctx, goal: Dict[str, Any], source: str,
                         source=source, agent_name=ctx.paths.agent_name)
 
     # === Phase C.5: goal-source default (, applied 2026-05-19) ===
-    # The asp-creation pipeline at cmd_add() calls _apply_goal_source_default
-    # for every goal (line ~3012); the add-goal hot path here did NOT, so
+    # The asp-creation pipeline in add() calls _apply_goal_source_default
+    # for every goal; the add-goal hot path here did NOT, so
     # goals filed via /v1/aspirations/add-goal landed with goal_source=null
     # until a subsequent backfill run. Wire the same SSOT helper here so
     # both paths produce the same metadata. In-process pure helper, no I/O.
@@ -2754,7 +2838,7 @@ def _run_add_goal_pipeline(ctx, goal: Dict[str, Any], source: str,
 
     # === Phase D: capability-route mutator (sets intended_agent) ===
     # Skipped when caller explicitly set intended_agent — caller's choice
-    # wins; gate never overrides. Mirrors cmd_add_goal lines ~3086-3111.
+    # wins; gate never overrides.
     if not goal.get("intended_agent"):
         route_to = _header_override(ctx, "X-Mind-Route-To")
         handoff_to = goal.get("handoff_to")
@@ -3083,6 +3167,18 @@ def _run_update_goal_gates(ctx, goal_id: str, field: str, value,
             "detail": _malformed,
         }, status=400), None, None
 
+    # PLAIN TEXT FIELDS: title and description take a string only. One stored object made
+    # the duplication gate raise on every filing. The CLI twin calls the same helper.
+    from _goal_fields import non_text_error as _non_text_error
+    _non_text = _non_text_error(field, value)
+    if _non_text:
+        return Response.json({
+            "error": "non_text_value",
+            "gate": "text-field-type",
+            "field": field,
+            "detail": _non_text,
+        }, status=400), None, None
+
     # OWNER-ASK REFUSALS (P7, enforced 2026-12-01). The add path stamps
     # owner_ask_provenance and routes on it, so a write here could launder either
     # half: rewrite the stamp, or relabel a goal the gate already routed. The CLI
@@ -3330,6 +3426,16 @@ def _run_update_goal_gates(ctx, goal_id: str, field: str, value,
                 "detail": problem,
                 "received_preview": repr(value)[:200],
             }, status=400), None, None
+
+    # interval_hours and recurring: the rules _validate_goal applies when a goal is filed and
+    # at every status write. A value that breaks them ("24h", "yes") was stored here with a
+    # 200, and from then on every status write of the goal was refused. CLI twin in
+    # cmd_update_goal.
+    if field in ("interval_hours", "recurring"):
+        try:
+            _validate_goal({"id": goal_id, "status": "pending", field: value})
+        except ValueError as e:
+            return Response.error(400, "validation_failed", str(e)), None, None
 
     if field == "status" and value == "completed":
         unc_result = _uncommitted_work_eval(
@@ -4367,6 +4473,19 @@ def _add_goal_once(ctx, marks: Optional[List[Tuple[str, float]]] = None
                     "detail": _sf_err,
                 }, status=400)
 
+    # PLAIN TEXT FIELDS, ADD half: same helper as _run_update_goal_gates.
+    from _goal_fields import GOAL_TEXT_FIELDS as _text_fields, \
+        non_text_error as _non_text_error
+    for _tf in sorted(_text_fields & set(goal)):
+        _tf_err = _non_text_error(_tf, goal[_tf])
+        if _tf_err:
+            return Response.json({
+                "error": "non_text_value",
+                "gate": "text-field-type",
+                "field": _tf,
+                "detail": _tf_err,
+            }, status=400)
+
     # COMMAND_SUCCEEDS ALLOWLIST, ADD half (). A precondition whose
     # command predicate.py can never evaluate (outside ALLOWED_COMMAND_PREFIXES)
     # is accepted here with 200 and then refused at EVERY evaluation, so the goal
@@ -4430,6 +4549,8 @@ def _add_goal_once(ctx, marks: Optional[List[Tuple[str, float]]] = None
     # on file state. ID allocation MUST happen inside the lock (below) so two
     # concurrent writers can't allocate the same g-NNN-NN sequence.
     goal.setdefault("status", "pending")
+    if goal["status"] == "completed":  # filed already done ()
+        _stamp_closed_via(ctx, goal)
     goal.setdefault("created_at", datetime.now().isoformat(timespec="seconds"))
     # alloc_nonce (): an IMMUTABLE, UNIQUE allocation stamp — the only
     # thing a goal carries that is both. It exists so coordination_merge can tell
@@ -4470,7 +4591,7 @@ def _add_goal_once(ctx, marks: Optional[List[Tuple[str, float]]] = None
     # has the readers that need them).
     _stamp_handoff(goal, agent, goal["created_at"])
     # blocked_since auto-stamp on add: parity with add(ctx) (full-aspiration
-    # add, ~L3186) and cmd_update_goal's blocked_by cascade. A goal added WITH
+    # add) and cmd_update_goal's blocked_by cascade. A goal added WITH
     # blocked_by MUST carry blocked_since: the stamp starts the dependency
     # timeout clock. Since  goal-selector reads a null timestamp
     # as blocked (fail-closed), so an unstamped goal never times out, even
@@ -4489,7 +4610,7 @@ def _add_goal_once(ctx, marks: Optional[List[Tuple[str, float]]] = None
     # lock so slow I/O (git log, target-state probe, tree YAML read) does
     # not hold other writers. Override headers carry caller-supplied
     # justifications; gates audit them to world/*-overrides.jsonl when they
-    # would have blocked. Mirror of cmd_add_goal's --override-* flags.
+    # would have blocked (aspirations-add-goal.sh maps its --override-* flags).
     # DO NOT move this call inside the `file_locks.locked` block below —
     # gates do slow external I/O (git log, target-state file probe, tree
     # YAML read, override-ledger writes). Serializing all writers behind
@@ -4668,9 +4789,9 @@ def _add_goal_once(ctx, marks: Optional[List[Tuple[str, float]]] = None
             f"store (own-cloud write-loss, g-115-2208); retry the add")
     _mark("verify")
 
-    # Audit bulk override AFTER the goal lands (mirror of add(ctx) and legacy
-    # cmd_add_goal's post-write audit ordering — records blast radius only for
-    # goals that actually persisted). Best-effort: helper never raises.
+    # Audit bulk override AFTER the goal lands (as add(ctx) does: it records
+    # blast radius only for goals that actually persisted). Best-effort:
+    # helper never raises.
     if bulk_audit is not None:
         bulk_just, bulk_slots = bulk_audit
         import hashlib as _hashlib
@@ -4768,7 +4889,7 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
     if not field:
         return Response.error(400, "missing_param", "query parameter 'field' required")
     # `field` is treated as a flat top-level key — dotted paths are REJECTED.
-    # Mirror of cmd_update_goal's same check (legacy CLI line ~2064). Pre-fix,
+    # Mirror of cmd_update_goal's same check in aspirations.py. Pre-fix,
     # a dotted name silently created a LITERAL "verification.outcomes" string
     # key on the goal dict instead of nesting into goal["verification"]
     # ["outcomes"]. For nested writes pass the parent field with full nested
@@ -4931,7 +5052,7 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
     )
     if gate_resp is not None:
         # PR 7j Layer-D auto-Unblock filing — mirror of aspirations.py
-        # cmd_update_goal lines 1865-1934. Fires ONLY when the capability
+        # cmd_update_goal. Fires ONLY when the capability
         # gate blocked AND emitted a suggestion; other refusals (uncommitted,
         # blocker_ref_invalid, blocker_ref_required) propagate the 400 as-is.
         # Takes the aspirations.jsonl lock for the duration of dedup + write
@@ -4958,6 +5079,7 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
                             original_asp=original_asp,
                             agent_dir=ctx.paths.agent,
                             route=lambda g: _route_new_goal(ctx, g, source),
+                            other_live=_other_queue_live(ctx, source),
                         )
                     )
                     if filed_id is not None:
@@ -4981,7 +5103,7 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
                 filing_status = f"add-goal write failed: {e}"
                 routing_strategy = None
 
-            # Telemetry: Layer-D firing (mirror of aspirations.py line 1890).
+            # Telemetry: Layer-D firing (mirror of aspirations.py cmd_update_goal).
             # Only the success case emits "block" — when filing was skipped
             # (existing Unblock found, no target asp, validation error), the
             # gate still refused but the routing decision is informational.
@@ -5109,7 +5231,7 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
     #
     # Appending to `warnings` rather than printing is what makes it REACHABLE:
     # daemon stderr goes to the daemon log, not to the caller, but the wrapper
-    # re-emits resp["warnings"] to stderr (aspirations-update-goal.sh:185-186),
+    # re-emits resp["warnings"] to stderr (aspirations-update-goal.sh),
     # which does reach the model.
     if field in ("defer_reason", "description", "outcome_note"):
         try:
@@ -5204,11 +5326,11 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
     # . This ran INSIDE the lock until 2026-08-08, violating this
     # function's own rule at the top ("Gates (run BEFORE the lock — slow I/O
     # must not hold writers)"). _check_schema_eval -> classify() ->
-    # predicate.evaluate() reaches FIVE subprocess.run sites in
-    # core/scripts/predicate.py: L384 command_succeeds and L521
-    # metric_threshold (arbitrary shell, shell=True, up to MAX_COMMAND_TIMEOUT
-    # =120s each), plus L277 resolve_after_ref (git show), L668
-    # vcs_commits_since (git), and L795 pr_merged (`gh pr view` — a NETWORK
+    # predicate.evaluate() reaches the subprocess calls of
+    # core/scripts/predicate.py: command_succeeds and
+    # metric_threshold (an arbitrary shell command, up to MAX_COMMAND_TIMEOUT
+    # =120s each), plus resolve_after_ref (git show),
+    # vcs_commits_since (git), and the pull-request checks (`gh pr view` — a NETWORK
     # round-trip to GitHub). Measured on the two shell handlers alone: a
     # command_succeeds check at timeout_seconds=20 cost 20.0s + 20.0s = 40.0s
     # of lock-held subprocess, and at the 120s ceiling one verification edit
@@ -5718,8 +5840,8 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
                     f"stop it.",
                 )
 
-            # status=blocked blocker_ref requirement (mirror of cmd_update_goal
-            # lines 2018-2050). Fires only on TRANSITION into blocked (current
+            # status=blocked blocker_ref requirement (mirror of
+            # cmd_update_goal). Fires only on TRANSITION into blocked (current
             # status != blocked) — idempotent re-writes are no-op. Accepted
             # evidence (any one passes):
             #   1. blocker_ref_for_blocked_status from X-Mind-Blocker-Ref
@@ -5796,7 +5918,7 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
                 goal["outcome_note"] = companion_note
 
             # Pre-completion artifact-existence gate (, 2026-05-14).
-            # Mirror of aspirations.py cmd_update_goal lines 1849-1907.
+            # Mirror of aspirations.py cmd_update_goal.
             # Action-prefix goals that reference concrete file paths in
             # title/description must have those files on disk at close
             # time. Fires BEFORE the (pre-lock) uncommitted-work gate by
@@ -6025,7 +6147,7 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
             # question with the correct pre-update reference.
             #
             # field=participants → user_leg_scope advisory.
-            # Mirror of cmd_update_goal lines 1775-1776. Pure evaluate() with
+            # Mirror of cmd_update_goal. Pure evaluate() with
             # no I/O — safe inside the lock; runtime is microseconds. Warning
             # text is identical to legacy CLI (gate is single source of truth).
             if field == "participants":
@@ -6149,7 +6271,7 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
             # cascade compares old vs new to stay idempotent on redundant
             # in-progress writes. Moving this read below `goal[field] = value`
             # would inflate selection_count on every resume/retry of the same
-            # in-progress goal (mirror of cmd_update_goal line 2080 invariant).
+            # in-progress goal (mirror of the same invariant in cmd_update_goal).
             old_status = goal.get("status")
             # : capture pre-update interval_hours BEFORE the write so the
             # anchor-persist cascade below records the ORIGINAL cadence, not the
@@ -6309,7 +6431,7 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
                         if extracted.get("matched"):
                             goal["deferred_until"] = extracted["deferred_until"]
                             # Audit trail (PR 7j housekeeping). Mirror of
-                            # aspirations.py line 2166 — every narrative→
+                            # aspirations.py cmd_update_goal — every narrative→
                             # deferred_until conversion writes one record to
                             # world/defer-date-extractions.jsonl so a reviewer
                             # can spot mis-extractions. Without this the
@@ -6388,7 +6510,7 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
                         f"restart (g-378-18689)")
 
             # 3. recurring=false cascade (PR 7g).
-            # Mirror of cmd_update_goal lines 2183-2185. When recurring flips
+            # Mirror of cmd_update_goal. When recurring flips
             # to falsy, interval_hours and lastAchievedAt MUST be cleared here so
             # goal-selector's `hours_since(lastAchievedAt) < interval_hours`
             # filter doesn't treat the dead goal as "not yet due" until the
@@ -6405,7 +6527,7 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
                         goal[key] = None
 
             # 4. blocked_by → blocked_since auto-management (PR 7g).
-            # Mirror of cmd_update_goal lines 2188-2193. blocked_since is the
+            # Mirror of cmd_update_goal. blocked_since is the
             # "how long has this been blocked?" signal consumed by proactive
             # escalation and defer-recheck. Without this, blocked_by writes
             # leave blocked_since null and age-based sweeps miss the goal.
@@ -6438,11 +6560,11 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
 
             # === PR 7i status cascades ===
             # All five fire on field == "status". Order mirrors
-            # cmd_update_goal lines 2100-2200 so anyone reading both files
+            # cmd_update_goal so anyone reading both files
             # sees them line up.
 
-            # 5. selection_count + last_selected bump (mirror of lines
-            # 2100-2106). Fires on the TRANSITION into in-progress so
+            # 5. selection_count + last_selected bump (mirror).
+            # Fires on the TRANSITION into in-progress so
             # selection_count surfaces "which aspirations have actually been
             # worked on" without inflation from resume/retry writes. The
             # idempotency guard (old_status != "in-progress") is load-bearing.
@@ -6452,8 +6574,8 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
                     asp.get("selection_count", 0) or 0) + 1
                 asp["last_selected"] = datetime.now().isoformat(timespec="seconds")
 
-            # 6. completed_at auto-stamp on terminal status (mirror of lines
-            # 2113-2118). Idempotent: only stamps when None — legitimate
+            # 6. completed_at auto-stamp on terminal status (mirror).
+            # Idempotent: only stamps when None — legitimate
             # back-stamps from aspirations-complete-by or external backfill
             # are preserved.
             if (field == "status" and value in _TERMINAL_GOAL_STATUSES
@@ -6514,6 +6636,13 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
                 goal["completed_by"] = agent
                 _stamped_completed_by = True
 
+            # 6c. closed_via (): the write that closes records its
+            # path. A repeat completed write keeps the path of the close that
+            # happened; a real close after a reopen records its own.
+            if (field == "status" and value == "completed"
+                    and old_status != "completed"):
+                _stamp_closed_via(ctx, goal)
+
             # 7. blocker_ref persist for status=blocked (mirror of lines
             # 2131-2136). The pre-lock header parse staged the validated ref
             # in blocker_ref_for_blocked_status; persist it under the canonical
@@ -6524,8 +6653,8 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
                     and blocker_ref_for_blocked_status is not None):
                 goal["blocker_ref"] = blocker_ref_for_blocked_status
 
-            # 8. blocked_since auto-stamp on status=blocked (mirror of lines
-            # 2144-2145). Matches the blocked_by → blocked_since cascade
+            # 8. blocked_since auto-stamp on status=blocked (mirror).
+            # Matches the blocked_by → blocked_since cascade
             # pattern: stamp only when previously unset, never overwrite.
             if (field == "status" and value == "blocked"
                     and not goal.get("blocked_since")):
@@ -6538,7 +6667,7 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
                     and field == "status" and value == "completed"):
                 goal["commit_sha"] = companion_commit_sha
 
-            # 9. Terminal-status cleanup (mirror of lines 2197-2200).
+            # 9. Terminal-status cleanup (mirror).
             # When a goal hits a terminal status: (a) every other goal
             # listing it in blocked_by must drop the reference (otherwise
             # dependents stay blocked forever); (b) the claim — if any —
@@ -6629,7 +6758,7 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
             # Byte-parallel with cmd_update_goal (guard-742).
             _goal_field_stamp.stamp_changes(goal, _stamp_before, goal["last_modified"])
 
-            # 10. recompute_progress (mirror of line 2201). Fires on EVERY
+            # 10. recompute_progress (mirror). Fires on EVERY
             # successful write, not just status. For non-status writes this
             # is a no-op recompute (same goals[] in, same progress out) but
             # is cheap (linear over goal count) so the parity with legacy is
@@ -6774,7 +6903,7 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
 
     # === PR 7i post-lock E9 skip observation ===
     # Fires AFTER the lock releases so the wm-append doesn't hold
-    # aspirations.jsonl. Mirror of cmd_update_goal lines 2210-2211 + the
+    # aspirations.jsonl. Mirror of the end of cmd_update_goal + the
     # _emit_e9_skip_observation hook. Skip rationale is sometimes tree-worthy
     # ("X became moot because Y replaced it"); without this hook the rationale
     # dies on the goal record alone. Fail-open: any subprocess error logs to
@@ -6812,10 +6941,11 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
 # PR 9a — `complete` endpoint (POST /v1/aspirations/complete)
 # ---------------------------------------------------------------------------
 #
-# Mirror of aspirations.py::cmd_complete. The helpers below are
-# `complete`-specific; they DO NOT duplicate `_clear_stale_blockers_inline`
-# or `_recompute_progress` defined earlier in this module — both are
-# reused as the single source of truth for that behavior.
+# The only `complete` path: aspirations.py has no such command any more.
+# The helpers below are `complete`-specific; they DO NOT duplicate
+# `_clear_stale_blockers_inline` or `_recompute_progress` defined earlier in
+# this module — both are reused as the single source of truth for that
+# behavior.
 
 
 def _find_recurring_goals(asp: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -7098,7 +7228,7 @@ def _load_streak_mult_config(project_root: Path) -> float:
 
     Single source of truth for the "streak reset" multiplier — the same
     constant that defines (a) the elapsed window past which a recurring
-    goal's currentStreak resets to 1 (this function's reader, line ~2206),
+    goal's currentStreak resets to 1 (this function's reader, complete_by),
     AND (b) the "recovered cadence" envelope used by
     core/scripts/streak-break-reflector.py _auto_resolve_recovered_canaries
     to close transient session-gap canaries. Sync is now structural —
@@ -7425,8 +7555,9 @@ def _reconcile_resurrected(items: List[Dict[str, Any]],
             else:
                 g["status"] = ag["status"]
                 for f in ("outcome_note", "key_finding", "completed_date",
-                          "completed_by", "outcome_class", "skipped_at",
-                          "disposition_reason", "stranded_on_retire"):
+                          "completed_by", "closed_via", "outcome_class",
+                          "skipped_at", "disposition_reason",
+                          "stranded_on_retire"):
                     if ag.get(f) is not None and g.get(f) in (None, ""):
                         g[f] = ag[f]
             g["resurrection_reconciled_at"] = now
@@ -7464,7 +7595,7 @@ def _reconcile_resurrected(items: List[Dict[str, Any]],
 def complete(ctx) -> "Response":  # type: ignore[name-defined]
     """POST /v1/aspirations/complete?asp_id=<a>&source=<world|agent>
 
-    Mirrors aspirations.py cmd_complete:
+    Steps:
       1. Parse params (asp_id, source, force, intent_satisfied + body)
       2. Lock → read → guards → archive → remove → write → unlock
       3. Return completed aspiration JSON
@@ -8109,9 +8240,8 @@ def _emit_streak_break_signal_daemon(ctx, goal_id: str,
                                      signal_gated: bool = False) -> None:
     """Append a streak-break event to <agent>/session/streak-breaks.jsonl.
 
-    Daemon-side mirror of aspirations.py::_emit_streak_break_signal (the CLI
-    twin has no live caller since the daemon-only cutover; this is the sole
-    emission site). Fail-silent so the recurring close path is never blocked.
+    The sole emission site. Fail-silent so the recurring close path is never
+    blocked.
 
     g-115-2310: emission is UNCONDITIONAL on the raw-interval break test the
     caller already ran — the record additionally carries canary/basis fields
@@ -8163,8 +8293,8 @@ def _emit_streak_break_signal_daemon(ctx, goal_id: str,
 def complete_by(ctx):
     """POST /v1/aspirations/complete-by?goal_id=<g>&source=<s>[&agent_name=<a>][&key_finding=<k>]
 
-    Mark a goal completed with agent attribution. Mirrors
-    aspirations.py::cmd_complete_by exactly.
+    Mark a goal completed with agent attribution. The only complete-by path:
+    aspirations.py has no such command any more.
     """
     import sys
     from ..server import Response
@@ -8187,7 +8317,7 @@ def complete_by(ctx):
     agent = params.get("agent_name", "").strip() or _agent_name(ctx)
     # Reject flag-shaped or otherwise malformed agent names. Catches the
     # 2026-05-14 failure mode (.completed_by = '--completed-by'
-    # literal). Symmetric with cmd_complete_by's _agent_name_type validator.
+    # literal).
     if not _AGENT_NAME_RE.match(agent):
         return Response.error(400, "invalid_agent_name",
                               f"agent_name {agent!r} must match "
@@ -8284,6 +8414,7 @@ def complete_by(ctx):
             # update-goal closed it (see the team-state note below), not a close.
             if goal.get("recurring") or goal.get("status") != "completed":
                 _cwb_obs = _cwb_observe(ctx, goal, _CWB_PATH_COMPLETE_BY)
+                _stamp_closed_via(ctx, goal)  # : this call closes
 
             if goal.get("recurring"):
                 # Recurring: cycle back to pending, update tracking fields.
@@ -8663,6 +8794,7 @@ def release(ctx) -> "Response":  # type: ignore[name-defined]
     nonholder_warning = None
     budget_retype_note = None
     retire_note = None
+    waits_to_measure = None
 
     try:
         with file_locks.locked(live_path):
@@ -8971,39 +9103,11 @@ def release(ctx) -> "Response":  # type: ignore[name-defined]
                         w for w in _wait_hygiene.live_entries(
                             goal.get("verification"), _claimed_at_ending)
                         if not _wait_hygiene.is_crossed(w, _claimed_at_ending)]
+                    # Measured AFTER the lock is released (below): each wait runs
+                    # live, up to 120 s, and inside the lock N waits held every
+                    # world aspiration write for up to N x 120 s.
                     if isinstance(stored_waits, list) and stored_waits:
-                        try:
-                            import predicate as _predicate_mod
-                            passing = []
-                            for _w in stored_waits:
-                                try:
-                                    _r = _predicate_mod.evaluate(
-                                        _w, command_cache=False)
-                                except Exception:
-                                    continue  # a broken wait is not a verdict
-                                if _r.passed and getattr(_r, "evaluable", True):
-                                    _wid = _r.predicate_id
-                                    if not isinstance(_wid, str) or not _wid:
-                                        _wid = (_w.get("id") if isinstance(_w, dict)
-                                                 else None) or "wait"
-                                    passing.append((_wid, _r.type))
-                            if passing:
-                                _names = ", ".join(f"{_w} ({_t})"
-                                                   for _w, _t in passing)
-                                budget_retype_note = (budget_retype_note + "; " if
-                                                      budget_retype_note else "") + (
-                                    f"STORED-WAIT WARNING: released not-due, but "
-                                    f"{len(passing)} of {len(stored_waits)} stored "
-                                    f"wait(s) of {goal_id} already PASS at this "
-                                    f"moment: {_names}. The release reason may be "
-                                    f"stale — the wait's gate has opened, so the "
-                                    f"goal may be due now (g-378-18266). Re-check "
-                                    f"the wait before releasing again; if it "
-                                    f"holds, record the measured reason as the "
-                                    f"release --reason, or re-key the wait with "
-                                    f"goal-precondition-set.sh.")
-                        except Exception:
-                            pass  # warning is advisory; never block a release
+                        waits_to_measure = list(stored_waits)
 
             # : the stored waits this claim crossed go in the write that drops the claim,
             # whatever the release kind (a wait stored DURING the claim, before this release, stays).
@@ -9034,12 +9138,12 @@ def release(ctx) -> "Response":  # type: ignore[name-defined]
             # only when a claim is present looks more principled (it keeps
             # ownership and lifecycle apart) and fixes every path that can
             # strand a goal, not just this one. But collect_candidates runs over
-            # the AGENT queue too (source="agent"), and agent-queue goals never
-            # carry claims at all — release() itself returns 400
-            # `agent_queue_goal` saying so. Every in-progress agent-queue goal
-            # would therefore read as orphaned and be re-offered while it was
-            # being worked. Live population when measured was 0, so the defect
-            # would have shipped silent.
+            # the AGENT queue too (source="agent"), and agent-queue goals then
+            # carried no claims at all (both queues claim since ).
+            # Every in-progress agent-queue goal would therefore have read as
+            # orphaned and been re-offered while it was being worked. Live
+            # population when measured was 0, so the defect would have shipped
+            # silent.
             if goal.get("status") == "in-progress":
                 goal["status"] = "pending"
 
@@ -9091,9 +9195,54 @@ def release(ctx) -> "Response":  # type: ignore[name-defined]
         except Exception:
             pass
 
+    if waits_to_measure:
+        _wait_note = _passing_stored_waits_note(goal_id, waits_to_measure)
+        if _wait_note:
+            budget_retype_note = (budget_retype_note + "; " if budget_retype_note
+                                  else "") + _wait_note
+
     _warnings = [w for w in (nonholder_warning, budget_retype_note, retire_note) if w]
     return Response.json({"ok": True, "goal": goal, "had_claim": had_claim,
                           "warnings": _warnings or None})
+
+
+def _passing_stored_waits_note(goal_id: str, stored_waits: list) -> Optional[str]:
+    """The STORED-WAIT WARNING for a not-due release (), or None.
+
+    Evaluates each stored wait NOW (command_cache=False: the point is to measure
+    this moment, not reuse a verdict from before the work) and names each that
+    already passes. Called by release() after its write, outside the aspirations
+    lock, because a command wait may run up to 120 s. Advisory and fail-open: an
+    unevaluable wait is not counted as passing, and any error gives None."""
+    try:
+        import predicate as _predicate_mod
+        passing = []
+        for _w in stored_waits:
+            try:
+                _r = _predicate_mod.evaluate(_w, command_cache=False)
+            except Exception:
+                continue  # a broken wait is not a verdict
+            if _r.passed and getattr(_r, "evaluable", True):
+                _wid = _r.predicate_id
+                if not isinstance(_wid, str) or not _wid:
+                    _wid = (_w.get("id") if isinstance(_w, dict) else None) or "wait"
+                passing.append((_wid, _r.type))
+        if not passing:
+            return None
+        _names = ", ".join(f"{_w} ({_t})" for _w, _t in passing)
+        return (
+            f"STORED-WAIT WARNING: released not-due, but "
+            f"{len(passing)} of {len(stored_waits)} stored "
+            f"wait(s) of {goal_id} already PASS at this "
+            f"moment: {_names}. The release reason may be "
+            f"stale — the wait's gate has opened, so the "
+            f"goal may be due now (g-378-18266). Re-check "
+            f"the wait before releasing again; if it "
+            f"holds, record the measured reason as the "
+            f"release --reason, or re-key the wait with "
+            f"goal-precondition-set.sh.")
+    except Exception:
+        return None  # warning is advisory; never block a release
 
 
 def _retire_spent_waits(goal: Dict[str, Any], claimed_at: Any,
@@ -10022,7 +10171,7 @@ def _body_carrier_is_fresh(ctx, agent_name: str, holder_sid: str) -> bool:
     `_cross_box_body_liveness` found no `in_flight_bodies[<sid>]` row at all.
 
     WHY A SECOND SIGNAL EXISTS HERE. The per-SID row is written FAIL-OPEN
-    (`coordination.md`:1035 — "a failed body-row write logs a WARN and does NOT
+    (`coordination.md`, the in_flight field — "a failed body-row write logs a WARN and does NOT
     fail the claim (visibility is not correctness)"; with no `MIND_SID` it
     writes no row at all). g-306-318 later promoted that same row to the SOLE
     EVIDENCE for a claim REFUSAL without revisiting its writer's posture, so at
@@ -10194,7 +10343,7 @@ def _cross_box_body_is_live(ctx, agent_name: str, holder_sid: str,
         # re-landed by  inside the tri-state contract).
         # Reaching one means the FAIL-OPEN writer left no evidence — it never
         # ran, its write only WARNed, or the caller had no `MIND_SID`
-        # (`coordination.md`:1035) — which says nothing about the Body. The
+        # (`coordination.md`, the in_flight field) — which says nothing about the Body. The
         # goal record has ALREADY told us `holder_sid` holds THIS goal, so the
         # only open question is whether that session is alive, and the carrier
         # answers exactly that with an INDEPENDENT WRITER.
@@ -10305,7 +10454,7 @@ def _cross_box_body_liveness(ctx, agent_name: str, holder_sid: str,
                             was reached and simply has no row for this SID.
                             An absent row is NOT evidence of dormancy — the
                             writer is fail-open by contract
-                            (`coordination.md:1035`: "a failed body-row write
+                            (`coordination.md`: "a failed body-row write
                             logs a WARN and does NOT fail the claim").
 
     The `False`/`None` split is the whole point: only the `False` reasons are
@@ -10535,7 +10684,7 @@ def _holder_session_is_live_runner(ctx, agent_name: str,
             # not enough on its own: its own docstring says the shard "carries
             # NO session id ... so it cannot answer the session-level question
             # directly", and the `in_flight` row it reads is written for the
-            # REDUCER Body ONLY (coordination.md:1065). Two worker Bodies are
+            # REDUCER Body ONLY (coordination.md). Two worker Bodies are
             # invisible to it by construction, whatever it returns.
             #
             # ORDER MIRRORS THE SIBLING BRANCH: local mtime stat first (free),
@@ -10665,7 +10814,7 @@ def _cross_agent_holder_is_live(ctx, agent_name: str,
     Reading a PEER's shard is the documented purpose of
     `read_shard_authoritative`, not a widening of it — its docstring names
     "a caller that needs exactly one peer's row" and cites `liveness_check`
-    as that caller (core/scripts/liveness_check.py:304 does exactly this).
+    as that caller (core/scripts/liveness_check.py calls its `_with_provenance` form).
     Confirmed by reading the primitive, not assumed.
     """
     import sys
@@ -11063,22 +11212,20 @@ def claim(ctx) -> "Response":  # type: ignore[name-defined]
     # this in both shapes" (communication-clarity rule 5: one claim protocol,
     # not two).
     #
-    # DEFAULT IS "world", so every existing caller is byte-identical: the wrapper
-    # sends no `source` today, and the only production caller is
-    # aspirations-claim.sh. The new capability is strictly opt-in via
-    # `&source=agent`, which nothing calls yet — the loop digest still guards the
-    # claim with `IF source==world`.
+    # DEFAULT IS "world": a caller that names no queue is served as before. The
+    # wrapper (aspirations-claim.sh) sends `&source=` when it is given --source,
+    # and the loop digest gives it on both queues since .
     #
-    # THAT GUARD MUST BE DROPPED **AFTER** THIS SHIPS, NEVER WITH IT. The digest
-    # is LLM-read markdown, so a change there takes effect on every agent's very
-    # NEXT iteration, while this module is only picked up when the daemon
-    # recycles (no autoreload — verified: PID 325497 had held the old module 10h).
-    # Flipping both together therefore opens exactly the window the landmine in
-    # aspirations-claim.sh warns about: agent-source iterations calling a daemon
+    # A DIGEST EDIT THAT NEEDS A CHANGE HERE GOES **AFTER** IT, NEVER WITH IT. The
+    # digest is LLM-read markdown, so a change there takes effect on every
+    # agent's very NEXT iteration, while this module is only picked up when the
+    # daemon recycles (no autoreload — verified: PID 325497 had held the old
+    # module 10h). Flipping both together therefore opens exactly the window the
+    # landmine in aspirations-claim.sh warns about: iterations calling a daemon
     # that still 400s, which the digest reads as "journal abort + LOOP_CONTINUE"
     # — silently halting the entire recurring cadence (.. all
     # live in the agent queue). Order: land this -> commit (post-commit recycles
-    # the daemon) -> verify live -> only then drop the digest guard.
+    # the daemon) -> verify live -> only then the digest.
     #
     # Did the caller NAME a queue, or merely receive the "world" default? The two
     # are the same string in `source`, and the collision 409 below must tell them
@@ -11556,7 +11703,7 @@ def claim(ctx) -> "Response":  # type: ignore[name-defined]
                 claim_summary += " (open-turn: not-yet-due recurring admitted by an open merge TURN)"
             if (existing and existing != agent_name) or orphan_sid_claim:
                 # Staleness take-back (): mirror goal-selector.py's
-                # claim-visibility contract (L1415-1428). The selector makes a
+                # claim-visibility contract. The selector makes a
                 # stale-claimed world goal VISIBLE again once its claim expires;
                 # if claim() keeps hard-409ing, selector and endpoint DISAGREE
                 # and the world queue LIVELOCKS (goal offered to the agent, which
@@ -12199,7 +12346,7 @@ def archive_sweep(ctx) -> "Response":  # type: ignore[name-defined]
     """POST /v1/aspirations/archive-sweep?source=<world|agent>
 
     Batch operation: classify all aspirations, archive completed/retired,
-    recover corrupted recurring goals. Mirrors cmd_archive_sweep exactly.
+    recover corrupted recurring goals.
     """
     from ..server import Response
 
@@ -12396,8 +12543,8 @@ def meta_update(ctx) -> "Response":  # type: ignore[name-defined]
     """POST /v1/aspirations/meta-update?source=<world|agent>
 
     Body: JSON object of {field: value, ...} pairs to set on aspirations-meta.json.
-    Mirrors aspirations.py cmd_meta_update: locked read of the JSON file, apply
-    field updates, atomic write back. Dotted field names are rejected (flat
+    Locked read of the JSON file, apply field updates, atomic write back.
+    Dotted field names are rejected (flat
     top-level keys only — use nested JSON values for sub-objects).
 
     The meta file is plain JSON (not JSONL), so we use json.load / json.dump
@@ -12435,8 +12582,7 @@ def meta_update(ctx) -> "Response":  # type: ignore[name-defined]
         return Response.error(400, "empty_body",
                               "body must contain at least one field to update")
 
-    # Reject dotted field names — symmetric with cmd_meta_update's Option A
-    # reject ().
+    # Reject dotted field names ().
     for field in updates:
         if "." in field:
             return Response.error(400, "dotted_field_rejected",
@@ -12687,10 +12833,13 @@ def _validate_aspiration(asp: Dict[str, Any], *, auto_id: bool = False) -> None:
         # Here and not in _validate_goal, which also validates update candidates
         # and would wedge status changes on goals already stored that way.
         from _goal_fields import GOAL_STRUCTURED_FIELDS as _structured_fields, \
-            malformed_structured_error as _structured_shape_error
-        for _sf in sorted(_structured_fields):
+            GOAL_TEXT_FIELDS as _text_fields, \
+            malformed_structured_error as _structured_shape_error, \
+            non_text_error as _non_text_error
+        for _sf in sorted(_structured_fields | _text_fields):
             if _sf in goal:
-                _sf_err = _structured_shape_error(_sf, goal[_sf])
+                _sf_err = (_structured_shape_error(_sf, goal[_sf])
+                           or _non_text_error(_sf, goal[_sf]))
                 if _sf_err:
                     raise ValueError(_sf_err)
 
@@ -12702,7 +12851,7 @@ def _validate_aspiration(asp: Dict[str, Any], *, auto_id: bool = False) -> None:
 def add(ctx) -> "Response":  # type: ignore[name-defined]
     """Create a new aspiration (with embedded goals).
 
-    Mirrors aspirations.py::cmd_add flow:
+    Steps:
       1. Parse body JSON (the aspiration dict)
       2. Apply defaults (archived, status, goals, blocked_since)
       3. Validate aspiration + embedded goals
@@ -12852,7 +13001,7 @@ def add(ctx) -> "Response":  # type: ignore[name-defined]
     # --- Gates (outside lock — slow I/O) ---
     warnings: List[str] = []
 
-    # user_leg_scope advisory per goal (mirrors cmd_add's inline call)
+    # user_leg_scope advisory per goal
     for g in asp.get("goals", []):
         uls_result = _user_leg_scope_eval(
             goal_id=g.get("id") or "<unassigned>",
@@ -13184,7 +13333,7 @@ def add(ctx) -> "Response":  # type: ignore[name-defined]
     except OSError as e:
         return Response.error(500, "write_failed", str(e))
 
-    # Audit bulk override (mirror of aspirations.py cmd_add lines 1169-1174).
+    # Audit bulk override.
     # Records the blast radius (which gates were silenced) so retrospective
     # review can spot vague justifications suppressing too many checks.
     # Best-effort: helper has internal try/except — never raises.
@@ -13221,8 +13370,8 @@ def add(ctx) -> "Response":  # type: ignore[name-defined]
 def recover_recurring(ctx) -> "Response":  # type: ignore[name-defined]
     """POST /v1/aspirations/recover-recurring?source=<world|agent>
 
-    One-off recovery sweep for corrupted recurring goals.  Mirrors
-    cmd_recover_recurring exactly — three cases, no archival:
+    One-off recovery sweep for corrupted recurring goals.  Three cases, no
+    archival:
       Case 1: recurring=true + status=completed → reset to pending
       Case 2: shape-recurring corrupted (recurring=false + status=completed
               + interval_hours + lastAchievedAt) → reset to pending
@@ -13309,6 +13458,7 @@ def recover_recurring(ctx) -> "Response":  # type: ignore[name-defined]
                             continue
                         g["recurring"] = False
                         g["status"] = "completed"
+                        _stamp_closed_via(ctx, g)  # : a retirement is a close
                         g["completed_date"] = today_iso
                         g["completed_at"] = datetime.now().isoformat(
                             timespec="seconds")
@@ -13553,7 +13703,7 @@ def update_aspiration(ctx) -> "Response":  # type: ignore[name-defined]
 # Bulk maintenance + evolution log (Batch 4)
 # ---------------------------------------------------------------------------
 
-# Mirror of aspirations.py::DATE_RE (line 198), used by evolution-append's
+# Mirror of aspirations.py::DATE_RE, used by evolution-append's
 # validate_evolution_event replica.
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
@@ -13564,7 +13714,7 @@ def recompute_all_progress(ctx) -> "Response":  # type: ignore[name-defined]
     Mirrors aspirations.py cmd_recompute_all_progress: recompute progress for
     EVERY aspiration in the source's aspirations.jsonl, then full-rewrite the
     file. recompute_progress excludes recurring goals from completion counts;
-    _recompute_progress (line 236) is the verbatim mirror used here. The
+    _recompute_progress is the mirror used here. The
     full rewrite is byte-identical to write_jsonl -> locked_write_jsonl
     (`json.dumps(item, ensure_ascii=True) + "\\n"`).
     """
@@ -13612,8 +13762,8 @@ def evolution_append(ctx) -> "Response":  # type: ignore[name-defined]
     Mirrors aspirations.py cmd_evolution_append: validate {date,event,details},
     then single-line append to META_DIR/evolution-log.jsonl. The append is
     byte-identical to _fileops.locked_append_jsonl (validate -> history snapshot
-    -> append-only `json.dumps(evt, ensure_ascii=True) + "\\n"` -> changelog;
-    _fileops.py:1372-1383). base_dir = ctx.paths.meta (evolution-log.jsonl
+    -> append-only `json.dumps(evt, ensure_ascii=True) + "\\n"` -> changelog).
+    base_dir = ctx.paths.meta (evolution-log.jsonl
     lives under META_DIR).
     """
     from ..server import Response
@@ -13626,7 +13776,7 @@ def evolution_append(ctx) -> "Response":  # type: ignore[name-defined]
     if not isinstance(evt, dict):
         return Response.error(400, "invalid_body", "body must be a JSON object")
 
-    # validate_evolution_event (aspirations.py:525) — required fields + date.
+    # validate_evolution_event (aspirations.py) — required fields + date.
     missing = {"date", "event", "details"} - set(evt.keys())
     if missing:
         return Response.error(400, "validation_failed",
@@ -13644,6 +13794,10 @@ def evolution_append(ctx) -> "Response":  # type: ignore[name-defined]
         assert_not_cruft(log_path.parent, "mkdir (evolution-append)")
         log_path.parent.mkdir(parents=True, exist_ok=True)
         with file_locks.locked(log_path):
+            # The log is on the shared storage too, and an append never reads it, so nothing else
+            # here fetches a newer copy (). Before the snapshot, which copies it. Fail-open.
+            from storage_backend import ensure_local_before_append
+            stale_base = ensure_local_before_append(log_path)
             history.snapshot(log_path, base_dir, agent, summary="evolution-append")
             with log_path.open("a", encoding="utf-8") as f:
                 f.write(json.dumps(evt, ensure_ascii=True) + "\n")
@@ -13653,7 +13807,10 @@ def evolution_append(ctx) -> "Response":  # type: ignore[name-defined]
     except OSError as e:
         return Response.error(500, "write_failed", str(e))
 
-    return Response.json({"ok": True, "event": evt})
+    body = {"ok": True, "event": evt}
+    if stale_base is not None:
+        body["stale_base"] = stale_base
+    return Response.json(body)
 
 
 # ---------------------------------------------------------------------------

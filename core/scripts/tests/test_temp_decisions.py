@@ -673,6 +673,22 @@ def test_tracked_names_reads_depth_one_tracked_files(tmp_path):
     assert td.tracked_names(repo / "temp") == {"t.md"}
 
 
+def test_a_box_without_git_still_answers_outside_a_checkout(tmp_path, monkeypatch, capsys):
+    """A Mind's home on a box with no git program: nothing there can be tracked, so a
+    review can record its decisions. In a checkout the same box still does not know."""
+    temp = tmp_path / "home" / "temp"
+    (tmp_path / "bin").mkdir()
+    monkeypatch.setenv("PATH", str(tmp_path / "bin"))
+    monkeypatch.setattr(td, "cited_index", lambda: {})
+    _write(temp, "g-1-01-close.md", "OUTCOME 1: MET\n")
+    assert td.tracked_names(temp) == set()
+    rc, out = _decide(temp, [{"item": "g-1-01-close.md", "decision": "encode",
+                              "where": "g-1-01", "why": "w"}], capsys, monkeypatch)
+    assert rc == 0 and out["recorded"] == 1
+    (tmp_path / "home" / ".git").mkdir()
+    assert td.tracked_names(temp) is None
+
+
 # ── move: /drain-temp Phase 5 for one item ───────────────────────────────────
 
 def _move(temp, argv, capsys, monkeypatch):

@@ -272,6 +272,16 @@ def test_a_world_with_no_list_reads_as_no_list(cli, tmp_path):
     assert cli.risk_list(tmp_path, trl.NOW) == (None, {})
 
 
+def test_a_list_with_no_active_line_is_read_and_checks_every_line_id(cli, world, monkeypatch, capsys):
+    """A list that was read and holds no active line is an empty list, not an unreadable one: a plan that cites a
+    line id is refused with unknown_line, as against a list with lines, and is not passed with "this world's risk
+    list could not be read" (finding of 2026-12-16, the plan check skips an empty risk list)."""
+    trl.rl.node_path(world).write_text(trl.node(), encoding="utf-8")
+    assert cli.risk_list(world, trl.NOW) == ([], {})
+    rc, io_ = said(cli, monkeypatch, capsys, json.dumps(project()), "--world-dir", str(world))
+    assert rc == 3 and "unknown_line" in [f["check"] for f in json.loads(io_.out)["failures"]]
+
+
 def said(cli, monkeypatch, capsys, text, *args):
     monkeypatch.setattr(cli, "_now", lambda: trl.NOW)
     monkeypatch.setattr(sys, "stdin", io.StringIO(text))

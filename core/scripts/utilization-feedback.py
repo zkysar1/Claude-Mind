@@ -16,7 +16,7 @@ The --all-helpful and --all-noise flags apply uniformly. The hook fallback
 counters that simply marks utilization_pending=false. The older --all-noise
 backstop ran the times_noise counter on every retrieved item, which over many
 iterations pushed nodes toward distill/prune candidacy purely from the
-backstop misfiring (tree.py:540-588 has_feedback gate consumes times_noise).
+backstop misfiring (tree.py get_distill_candidates consumes times_noise).
 --all-unknown leaves the retrieval-prioritization floor clamp (utility_weight
 floor 0.5x) doing the conservative work alone, without lying about negative
 signal that pushes toward retirement.
@@ -884,7 +884,7 @@ def infer_feedback(session, confidence="conservative"):
     item was relevant. Such items are reclassified as inferred-helpful.
 
     Returns (helpful_ids, noise_ids, unknown_ids, stats_dict), or None if the
-    session is too old (schema_version < 2) to carry distinctive_tokens.
+    session is too old (schema_version < 3) for its distinctive_tokens to be used.
     """
     # schema_version 3 () is the first version whose distinctive_tokens
     # keep identifier shape AND rank structural tokens ahead of prose. v2 sessions

@@ -17,6 +17,8 @@ GIT_PULL_REBASE_OVERRIDE token in the payload (a written justification, logged t
 core/logs/git-pull-rebase-overrides.jsonl).
 """
 
+from __future__ import annotations
+
 import json
 import os
 import sys

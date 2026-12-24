@@ -1151,7 +1151,9 @@ def _apply_ledger(report, write):
                 f["ledger"] = st
         summary.update(enabled=True, max_age_h=bound, max_runs=runs,
                        unchanged=sum(1 for s in states if s["state"] == "unchanged"),
-                       fingerprinted=sum(1 for s in states if s["state"] != "no-fp"))
+                       fingerprinted=sum(1 for s in states if s["state"] != "no-fp"),
+                       refuses=sorted({finding_ledger.finding_key(f)
+                                       for f, s in zip(rows, states) if s["state"] == "no-fp"}))
     except Exception as exc:
         for f in report.get("findings", []):
             f.pop("ledger", None)
@@ -1277,8 +1279,20 @@ def _emit(report, as_json):
 
     # (3) Selection candidates.
     cands = report.get("candidates")
+    body_rest = None
     if cands is not None:
-        if cands.get("all_blocked"):
+        resting = cands.get("count") == 0 or bool(cands.get("waits"))
+        owes = _body_owes(resting)
+        body_rest = _body_rest(cands.get("waits")) if resting else None
+        if body_rest:
+            # : a character's Mind rests while nothing is offered, also when each goal left is blocked: the
+            # all-blocked handler files new goals and buys research. Run 5's Mind made 29 passes in ten minutes over "0
+            # candidate(s); top: (none)", the one line of this report it read. What the body is owed comes first. A goal
+            # that only waits for its aspire's entry is named by its id alone, so that the call stays within that line's cut.
+            print("\nSELECTION: %s candidate(s); top: %s%s; %s%s"
+                  % (cands["count"], "%s (its aspire waits)" % cands["waits"] if cands.get("waits") else "(none)",
+                     owes, ("then " if owes else "") + body_rest[1], _blocked_words(cands)))
+        elif cands.get("all_blocked"):
             # Every goal is blocked. Surface the routing information the
             # all-blocked handler needs (blocked_count / by_reason) instead of
             # printing "0 candidate(s); top: (none)", which reads as a quiet
@@ -1299,8 +1313,8 @@ def _emit(report, as_json):
                 or "(none reported)"
             if rest:
                 top_reasons += " (+%d more reason(s) not shown)" % len(rest)
-            print("\nSELECTION: ALL BLOCKED — %s blocked goal(s); by_reason: %s"
-                  % (cands.get("blocked_count", "?"), top_reasons))
+            print("\nSELECTION: ALL BLOCKED — %s blocked goal(s); by_reason: %s%s"
+                  % (cands.get("blocked_count", "?"), top_reasons, owes))
             print("[iteration-open] every goal is blocked — route to the "
                   "all-blocked handler (Skill(aspirations-all-blocked)), not to "
                   "a claim.")
@@ -1316,8 +1330,8 @@ def _emit(report, as_json):
             # branch below and MUST keep doing so -- that is the positive
             # control this branch is defined against (guard-4166), not a case
             # to fold in here.
-            print("\nSELECTION: BLIND -- the selector stage did not return: %s"
-                  % cands["error"])
+            print("\nSELECTION: BLIND%s -- the selector stage did not return: %s"
+                  % (owes, cands["error"]))
             print("[iteration-open] the candidate list is UNMEASURED, not "
                   "empty. Do NOT read it as 'no work' and do NOT route to the "
                   "all-blocked handler. Re-run goal-selector.sh directly -- "
@@ -1325,8 +1339,9 @@ def _emit(report, as_json):
                   "before disposing anything.")
         else:
             top = cands.get("top") or "(none)"
-            print("\nSELECTION: %s candidate(s); top: %s"
-                  % (cands.get("count", "?"), top))
+            print("\nSELECTION: %s candidate(s); top: %s%s%s"
+                  % (cands.get("count", "?"), top,
+                     _body_next_due() if cands.get("count") == 0 else "", owes))
             # PREMISE-SUPERSESSION CHECK on the top candidate (gap-142, satisfied
             # by extension rather than by SKILL.md #130 against a 100-skill cap).
             # Placed HERE for the reason the medium-battery comment above gives:
@@ -1478,13 +1493,23 @@ def _emit(report, as_json):
         precheck_leg = "THEN "
     # A no-op is recorded where the next entry can see it (). Offered only
     # when the ledger is on and something is still open: a worker's entry has no ledger.
+    # And only for what --dispose takes: it refuses a finding without a fingerprint, and
+    # in a small world the open ones are often all of that kind ().
     led = report.get("ledger") or {}
+    refuses = led.get("refuses") or []
     dispose_leg = ""
     if led.get("enabled") and n_open:
-        dispose_leg = ("A no-op is recorded with `bash core/scripts/iteration-open.sh "
-                       "--dispose '<stage>/<name>=<reason>'`: the next entry then prints "
-                       "that finding as one UNCHANGED line while its content holds, for "
-                       "at most %d entries or %g h. " % (led["max_runs"], led["max_age_h"]))
+        if all("%s/%s" % (f["stage"], f["name"]) in refuses for f in findings
+               if (f.get("ledger") or {}).get("state") != "unchanged"):
+            dispose_leg = ("None of the open ones takes a record (no fingerprint), so a no-op "
+                           "on one needs no command. ")
+        else:
+            dispose_leg = ("A no-op is recorded with `bash core/scripts/iteration-open.sh "
+                           "--dispose '<stage>/<name>=<reason>'`: the next entry then prints "
+                           "that finding as one UNCHANGED line while its content holds, for "
+                           "at most %d entries or %g h. " % (led["max_runs"], led["max_age_h"]))
+            if refuses:
+                dispose_leg += "It refuses (no fingerprint): %s. " % ", ".join(refuses)
     # A HOLDING row asks for nothing (). Said once, and only when one printed, so the
     # imperative stays byte-identical on an entry without any.
     hold_leg = ("HOLDING rows above need no disposition: no action is available on them now. "
@@ -1500,19 +1525,30 @@ def _emit(report, as_json):
     # insight-trigger scan, self-abstention and the deviation check live ONLY in
     # aspirations-select (Phase 2.07 / 2.55 / 2.94), so skipping the Skill
     # skips all four, silently. test_iteration_open pins the order.
+    # The one entry without them is the rest of a character's Mind (): with
+    # nothing offered, the digest's branch for an empty queue would file new goals.
+    if body_rest:
+        select_leg = ("Phase 2: the selector offers nothing" + (" but the goal whose aspire waits" if cands.get("waits") else "")
+                      + ", so this round is a rest, with no "
+                      "Skill(aspirations-select) and no Skill(aspirations-execute). "
+                      + ("First run `bash core/scripts/body-manners.sh act` and do what it prints. Then run "
+                         if owes else "Run ")
+                      + body_rest[0] + ": it waits inside the call until a goal comes due or a wake ends it. When it "
+                      "returns, go into the next round: Skill('aspirations') with args='loop'.")
+    else:
+        select_leg = ("Phase 2: Skill(aspirations-select) — the candidates printed above "
+                      "are its INPUT, not a substitute: directive ack/honor, the "
+                      "insight-trigger scan of the findings board, self-abstention and the "
+                      "deviation check run ONLY inside that Skill, and claiming the top "
+                      "candidate here skips all four. Only after select returns a goal, "
+                      "enter execution — Skill(aspirations-execute). A worker Body runs NO "
+                      "precheck tail and NO select: dispose, then worker-loop Phase 2 CLAIM.")
     print("[iteration-open] NEXT ACTION REQUIRED: dispose the findings above "
           "(each becomes a goal, a defer, or an explicit no-op). " + dispose_leg + hold_leg +
           "This entry ran "
           "the always-run, medium AND deferrable tiers, so there is no table-lane "
           "tail to resume; a BLIND or DROPPED lane above falls back to its "
-          "tier-table Invocation (g-115-8001). " + medium_leg + precheck_leg +
-          "Phase 2: Skill(aspirations-select) — the candidates printed above "
-          "are its INPUT, not a substitute: directive ack/honor, the "
-          "insight-trigger scan of the findings board, self-abstention and the "
-          "deviation check run ONLY inside that Skill, and claiming the top "
-          "candidate here skips all four. Only after select returns a goal, "
-          "enter execution — Skill(aspirations-execute). A worker Body runs NO "
-          "precheck tail and NO select: dispose, then worker-loop Phase 2 CLAIM.")
+          "tier-table Invocation (g-115-8001). " + medium_leg + precheck_leg + select_leg)
 
 
 def _selection(runner):
@@ -1587,7 +1623,68 @@ def _selection(runner):
         "top": ("%s (%.2f)%s %s" % (top.get("goal_id"), top.get("score", 0.0),
                                     (" [HOIST: %s]" % hoist) if hoist else "",
                                     str(top.get("title", ""))[:70])) if top else None,
+        "waits": _only_the_wait(d),
     }
+
+
+def _only_the_wait(rows):
+    """The id of the first row, when the selector offers a character's Mind only goals whose own aspire waits (body_manners.py
+    only_the_wait), else None: also for every other Mind, and on a failed read."""
+    try:
+        import body_manners
+        from _paths import AGENT_DIR, WORLD_DIR
+        return rows[0]["goal_id"] if body_manners.rests() and body_manners.only_the_wait(AGENT_DIR, WORLD_DIR, rows) else None
+    except Exception:  # noqa: BLE001 - the line is never broken by this read
+        return None
+
+
+def _body_rest(waits=None):
+    """(call, line) of the rest a character's Mind takes while nothing is offered (body_manners.py rest), counted from the
+    moment it is printed; None for every other Mind (body_manners.py rests), for a worker Body, which has a loop of its own, on
+    a failed read, and when the wait of the goal `waits` ended after the selector ran: that goal is on offer again."""
+    try:
+        import body_manners
+        from _paths import AGENT_DIR, WORLD_DIR
+        if not body_manners.rests() or _is_worker_body():
+            return None
+        if waits and waits not in [goal_id for _, goal_id, _ in body_manners.open_waits(AGENT_DIR, WORLD_DIR, None, body_manners._now())]:
+            return None
+        return body_manners.rest(AGENT_DIR, WORLD_DIR)
+    except Exception:  # noqa: BLE001 - the line is never broken by this read
+        return None
+
+
+def _body_next_due():
+    """"; next due: ..." for a measured zero in a Mind with a body that does not rest (), else "": it then has no
+    reason to open its own queue file to learn why nothing is offered. A rest's own line says it (body_manners.py rest)."""
+    try:
+        import body_manners
+        from _paths import AGENT_DIR, WORLD_DIR
+        due = body_manners.next_due(AGENT_DIR, WORLD_DIR) if body_manners.body_present() else None
+        return "; next due: %s at %sZ" % (body_manners.named_goals([due[1:]]), body_manners._iso(due[0])) if due else ""
+    except Exception:  # noqa: BLE001 - the line is never broken by this read
+        return ""
+
+
+def _blocked_words(cands):
+    """"; blocked: 2 (deferred=1, dependency=1)" for the goals a rest leaves behind it, else ""."""
+    counts = {reason: n.get("count", 0) if isinstance(n, dict) else n for reason, n in (cands.get("by_reason") or {}).items()}
+    words = ", ".join("%s=%s" % (reason, n) for reason, n in sorted(counts.items(), key=lambda kv: -(kv[1] or 0)) if n)
+    return "; blocked: %s (%s)" % (cands.get("blocked_count", "?"), words) if words else ""
+
+
+def _body_owes(resting=False):
+    """" | body owes: ..." for the SELECTION line of a Mind that has a body and is owed something, else "" (): the one
+    line every cut of this report keeps. A Mind without a body gets the same bytes as before; a failed read says nothing."""
+    try:
+        import body_manners
+        if not body_manners.body_present():
+            return ""
+        from _paths import AGENT_DIR
+        words = body_manners.owes(AGENT_DIR, resting=resting)
+    except Exception:  # noqa: BLE001 - the line is never broken by this read
+        return ""
+    return " | " + words if words else ""
 
 
 def run(as_json=False, apply=False, runner=None, md_path=None, marker=None) -> int:

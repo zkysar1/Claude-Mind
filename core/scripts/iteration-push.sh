@@ -118,9 +118,10 @@ ASSISTANT_PUBLISH=0
 WORKER_PUBLISH=0
 WORKER_REF_AGENT="${MIND_AGENT:-}"
 WORKER_REF_SID="${MIND_SID:-}"
-# : worker modes (--no-push / --push-worker-ref) integrate origin/main
-# into the current branch when it is not main, so a checkout left on a feature
-# branch keeps receiving main's commits. Default ON; opt out with the env var.
+# : a worker (--push-worker-ref, or --no-push with BODY_ROLE=worker)
+# integrates origin/main into the current branch when it is not main, so a checkout
+# left on a feature branch keeps receiving main's commits. Default ON; opt out with
+# the env var.
 WORKER_MAIN_INTEGRATE="${ITERATION_PUSH_WORKER_MAIN_INTEGRATE:-1}"
 
 # --- Network bound for every push () -------------------------------
@@ -262,6 +263,12 @@ EOF
 }
 
 while [ $# -gt 0 ]; do
+  # An option whose value was forgotten must not take the next one: `--min-commits --dry-run` pushed for real.
+  # REFUSED like an unknown option, below. An EMPTY value stays accepted: --publish-assistant reports it.
+  case "$1 ${2:-}" in
+    "--repo --"*|"--branch --"*|"--min-commits --"*|"--max-age-min --"*|"--fetch-interval-min --"*|"--worker-ref-agent --"*|"--worker-ref-sid --"*)
+      echo "[iteration-push] $1 needs a value, got the option '$2' — refusing: no fetch, merge or push was run." >&2; exit 2;;
+  esac
   case "$1" in
     --repo)        REPO="${2:-}"; shift $(( $# >= 2 ? 2 : 1 ));;
     --branch)      BRANCH_OVERRIDE="${2:-}"; shift $(( $# >= 2 ? 2 : 1 ));;
@@ -1145,7 +1152,11 @@ fi
 # integrate block below merges main's commits into the feature branch. When the
 # feature branch is ahead of main (local work), warn but do not block — the
 # worker's own commits are carried by the carrier ref, not by this integrate.
-if [ "$NO_PUSH" = 1 ] || [ "$PUSH_WORKER_REF" = 1 ]; then
+# Workers only: --push-worker-ref, or --no-push from a worker body (BODY_ROLE=worker,
+# which bash-agent-inject.py exports on a worker session's Bash calls). An assistant
+# box's --no-push and the --ff-only sync tick also set NO_PUSH, and on a feature branch
+# they keep merging origin/<branch>, where other boxes push, and never main.
+if [ "$PUSH_WORKER_REF" = 1 ] || { [ "$NO_PUSH" = 1 ] && [ "${BODY_ROLE:-}" = worker ]; }; then
   if [ "$BRANCH" != "main" ] && [ "$WORKER_MAIN_INTEGRATE" = 1 ]; then
     # Fetch origin/main so the integrate block has a fresh ref to merge.
     if [ "$NO_FETCH" -eq 0 ] && [ "$DRY_RUN" -eq 0 ]; then
@@ -1830,28 +1841,26 @@ IP_MERGE_CONFLICT=0
 IP_CONFLICT_PATHS=""
 _ip_merge_conflicted() { [ "${IP_MERGE_CONFLICT:-0}" = 1 ] || [ -f "$GITDIR/MERGE_HEAD" ]; }
 # _ip_row_loss_guard:  outcome 2. Counts append-only agent-ledger rows that are
-# in local ($_head), absent from the merged result ($_tree), and absent from the last
-# common origin head (merge-base of $_head and $_up), BEFORE the merge commit lands. The
-# 2026-12-14 incident: a hold-route landing kept main's blob for six ledgers and left the
-# carrier's 103 appended rows out; at this box's next merge of main the rows were in local
-# and in the last common origin head but absent from the merged result, so the virtual base
-# of the two merge bases read their absence as a deletion — 0 conflicts, silent. This guard
-# counts exactly that shape and stops the merge above zero.
+# in local ($_head), absent from the merged result ($_tree), and not deleted by the side being
+# merged in ($_up): in no merge base, or in only some of them with no non-merge commit of that
+# side removing them (), BEFORE the merge commit lands. The 2026-12-14 incident: a
+# hold-route landing kept main's blob for six ledgers and left the carrier's 103 appended rows
+# out; at this box's next merge of main one merge base (the carrier tip) held the rows and the
+# virtual base read their absence as a deletion -- 0 conflicts, silent. This guard counts
+# exactly that shape and stops the merge above zero.
 # Returns 0 when it REFUSES (a counted loss: MERGE_OUT/MERGE_RC set, caller must not commit);
 # returns 1 when the merge may proceed — no counted loss, OR an unreadable blob (logged, not
 # blocked, mirroring the hold route's "unreadable is held/reported, never refused on an
 # unknown count"), OR no common base to compare against.
 _ip_row_loss_guard() {  # $1=head $2=merged_tree $3=upstream_id
-  local _head="$1" _tree="$2" _up="$3" _base _out _rc
-  _base="$(git -C "$REPO" merge-base "$_head" "$_up" 2>/dev/null)" || _base=""
-  [ -z "$_base" ] && return 1   # no common base: nothing to compare against, proceed
+  local _head="$1" _tree="$2" _up="$3" _out _rc
   _out="$(python3 "$SCRIPT_DIR/row-loss-guard.py" --repo "$REPO" --head "$_head" \
-          --merged-tree "$_tree" --base "$_base" 2>&1)"
+          --merged-tree "$_tree" --upstream "$_up" 2>&1)"
   _rc=$?
   case "$_rc" in
-    3) MERGE_OUT="error: row-loss-guard (g-378-18698) — the merge would drop append-only ledger rows that the last common origin head (${_base:0:12}) does not contain:
+    3) MERGE_OUT="error: row-loss-guard (g-378-18698) — the merge would drop append-only ledger rows that the incoming side (${_up:0:12}) did not delete:
 $_out
-— refusing to land the merge commit; will retry next iteration. A hold-route landing left these rows off main: restore each with its declared merge driver against the single base before merging."; MERGE_RC=1; return 0;;
+— refusing to land the merge commit; will retry next iteration. A hold-route landing left these rows off main: restore each with its declared merge driver, against a merge base that lacks them, before merging."; MERGE_RC=1; return 0;;
     4) log "row-loss-guard: could not count (unreadable) — proceeding; the merge is not stopped on an unknown count (g-378-18698)"; return 1;;
     *) return 1;;
   esac

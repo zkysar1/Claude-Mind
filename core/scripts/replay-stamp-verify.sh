@@ -10,16 +10,16 @@
 # batched `--replay-candidates` surface. This is not a style preference; a
 # batched read-back is GUARANTEED WRONG here, and wrong in the worst direction.
 #
-# Verified by direct read of mind_api/src/world/pipeline.py:366-376 — the
+# Verified by direct read of mind_api/src/world/pipeline.py — the
 # replay_candidates filter does:
 #       review_date = date.fromisoformat(str(next_review)[:10])
-#       if review_date > today: continue
+#       if review_date > today: excluded = True
 # This operation always sets next_review_date to today+INTERVAL (default +7),
 # so after a FULLY SUCCESSFUL stamp every record it just wrote is EXCLUDED from
 # that surface. A batched read-back therefore reports ZERO VERIFIED on total
 # success — an INVERTED signal, not a lossy one. The repair it invites is a
 # re-stamp, which double-increments replay_count on healthy records and pushes
-# them toward the rc>=5 archive cap early (pipeline.py:358-364).
+# them toward that filter's rc>=5 archive cap early.
 #
 # ── SHELL POSTURE ────────────────────────────────────────────────────────────
 # `set -uo pipefail`, deliberately NOT `set -e` (guard-614): this wrapper emits
@@ -146,7 +146,7 @@ print(json.dumps(m,sort_keys=True))
     fi
 
     # 3. WRITE the whole object. update-field REJECTS dotted field names
-    #    (pipeline_write.py:934-938 dotted_field_rejected), so replay_metadata
+    #    (pipeline_write.py, dotted_field_rejected), so replay_metadata
     #    is written whole — which is why step 2 is a read-modify-write.
     if ! bash "$PROJECT_ROOT/core/scripts/pipeline-update-field.sh" "$rec_id" replay_metadata "$new_meta" >/dev/null; then
         RESULTS+=("$(printf '{"id":%s,"phase":"write","ok":false,"detail":"pipeline-update-field returned non-zero"}' \

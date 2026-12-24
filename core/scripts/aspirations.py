@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Aspiration lifecycle engine for JSONL-based aspiration management.
 
-All shell scripts are thin wrappers around this. Subcommands managed via argparse.
+The aspirations-*.sh store wrappers call the daemon, not this file: the live
+code is in mind_api/src/endpoints/ (aspirations.py, aspirations_query.py,
+aspirations_write.py). This file keeps the validators and constants that other
+scripts import, and a few subcommands that scripts still run directly.
 """
 
 from __future__ import annotations
@@ -66,9 +69,10 @@ VALID_ASP_STATUSES = {"active", "paused", "completed", "retired"}
 VALID_GOAL_STATUSES = {"pending", "in-progress", "completed", "blocked", "skipped", "expired", "decomposed", "superseded", "candidate"}
 
 # Terminal goal statuses — goals in these states are considered resolved for archival purposes.
-# `superseded` means the goal was mooted by aspiration-level intent satisfaction (see cmd_complete --intent-satisfied).
-# ⚠ Single source of truth. Consumed by find_unfinished_goals, cmd_update_goal (blocker
-# clearing), cmd_archive_sweep, _validate_intent_satisfaction, and downstream scoring.
+# `superseded` means the goal was mooted by aspiration-level intent satisfaction (the daemon's complete_intent).
+# ⚠ Single source of truth for the scripts. Consumed here by _normalize_terminal_goal, find_unfinished_goals,
+# cmd_update_goal (blocker clearing) and _validate_intent_satisfaction, and by the scripts that import it. The
+# daemon's _TERMINAL_GOAL_STATUSES must hold the same members (test_update_goal_fields.py compares the two).
 # Adding/removing a member changes archival eligibility across the engine.
 TERMINAL_GOAL_STATUSES = {"completed", "skipped", "expired", "decomposed", "superseded"}
 
@@ -87,7 +91,7 @@ def _normalize_terminal_goal(goal):
     (/encode-session Lane 3, etc.).
 
     Mirrors the field-clearing pattern at cmd_update_goal's defer_reason-
-    cleared branch (~line 2182): set defer_reason and defer_reason_set_at to
+    cleared branch: set defer_reason and defer_reason_set_at to
     None (preserve schema key presence); clear the optional companions to None
     too, never pop them (g-115-11591: a popped key comes back from any peer copy
     at the next merge). The daemon twin already clears to None.
@@ -95,9 +99,9 @@ def _normalize_terminal_goal(goal):
     g-115-661 Layer 2: ALSO backfills `completed_at` when missing on terminal
     goals. The 533-goal completed_at=null gap (g-115-660 investigation)
     surfaced that no writer ever stamped goal.completed_at — Layer 1 writes
-    at the three transition sites (cmd_update_goal, cmd_recover_recurring
-    Case 3, cmd_complete_by), and this normalizer is the safety net for any
-    legacy goals or paths that bypass those sites. Prefers completed_date
+    at the transition sites (cmd_update_goal here; update_goal and complete_by
+    in the daemon), and this normalizer is the safety net for any legacy goals
+    or paths that bypass those sites. Prefers completed_date
     (parsed) when available — preserves day-level history rather than
     overwriting with current time.
 
@@ -134,9 +138,10 @@ def _normalize_terminal_goals_in(asp_or_list):
     """Walk aspiration(s) and normalize each terminal-status goal.
 
     Accepts a single aspiration dict OR a list of aspiration dicts. Called
-    from every disk-write boundary (_write_live_under_lock + the three archive
-    write sites in cmd_complete/cmd_retire/cmd_archive_sweep) so the invariant
-    is enforced at the disk-write boundary rather than per-setter. Idempotent.
+    from _write_live_under_lock, this script's one disk-write boundary, so the
+    invariant is enforced there rather than per-setter. The archive writes are
+    the daemon's (complete, complete_intent, retire, archive_sweep), which call
+    their own twin in mind_api/src/endpoints/aspirations_write.py. Idempotent.
     """
     if isinstance(asp_or_list, dict):
         asps = [asp_or_list]
@@ -302,7 +307,7 @@ import _session_binding  # noqa: E402
 # / 92d9265 pure-CLI wrappers).
 from gates.defer_classifier import STRUCTURED_DEFER_PREFIXES  # noqa: E402,F401
 # BLOCKER_REF_TYPES is interpolated into the structured-defer refusal
-# messages below (cmd_update_goal, ~L1583/L1635). It was referenced without
+# messages below (cmd_update_goal). It was referenced without
 # an import — the refusal branch crashed with NameError instead of printing
 # the educational message + filing the atomic Unblock (refuse-without-queue,
 # surfaced by test_defer_to_unblock_integration.py cases 1/5/7; found during
@@ -338,25 +343,6 @@ def _warn_missing_user_leg_scope(goal_id, participants, user_leg_scope):
     )
     if result["warned"]:
         print(result["message"], file=sys.stderr)
-
-def _emit_description_length_warning(goal, source):
-    """Thin wrapper over gates.description_length.evaluate() — preserved
-    here so existing call sites stay unchanged. Module is the single source
-    of truth for the threshold (80 chars), the warning text, the telemetry
-    record shape, and the recurring-goal exemption.
-    """
-    from gates.description_length import evaluate
-    result = evaluate(goal, source=source, meta_dir=META_DIR)
-    if result["warned"]:
-        print(result["message"], file=sys.stderr)
-        if not result["telemetry_written"]:
-            # Telemetry append failure is non-fatal — warning still emitted.
-            # Mirror the legacy stderr WARN so observers see the same line.
-            print(
-                "[add-goal] WARN: description-length telemetry append failed "
-                "(non-fatal; warning still emitted)",
-                file=sys.stderr,
-            )
 
 VALID_SCOPES = {"sprint", "project", "initiative"}
 ASP_ID_RE = re.compile(r"^asp-(\d{3}|xw-\d{8}T\d{6})$")  # asp-xw-<ts> cross-world ids (companion to GOAL_ID_RE xw branch below)
@@ -570,10 +556,13 @@ def validate_aspiration(asp):
         # nothing. Same ADD-shaped seam and same SSOT as the daemon's add-half
         # check in _add_goal_once; NOT in validate_goal (update-candidate wedge).
         from _goal_fields import GOAL_STRUCTURED_FIELDS as _structured_fields, \
-            malformed_structured_error as _structured_shape_error
-        for _sf in sorted(_structured_fields):
+            GOAL_TEXT_FIELDS as _text_fields, \
+            malformed_structured_error as _structured_shape_error, \
+            non_text_error as _non_text_error
+        for _sf in sorted(_structured_fields | _text_fields):
             if _sf in goal:
-                _sf_err = _structured_shape_error(_sf, goal[_sf])
+                _sf_err = (_structured_shape_error(_sf, goal[_sf])
+                           or _non_text_error(_sf, goal[_sf]))
                 if _sf_err:
                     raise ValueError(_sf_err)
 
@@ -678,7 +667,7 @@ def validate_goal(goal):
     # user_leg_scope: when set, names what the user must approve. Matched by
     # guard-349 against standing grants in capability-routing.md. Legacy goals
     # with participants:[agent,user] but no user_leg_scope still work — the
-    # stderr WARN in cmd_add_goal surfaces them for backfill without blocking.
+    # WARN the daemon returns on add-goal surfaces them for backfill without blocking.
     if "user_leg_scope" in goal:
         val = goal["user_leg_scope"]
         if val is not None and val not in VALID_USER_LEG_SCOPES:
@@ -1076,38 +1065,6 @@ def _regate_defer_until(existing, defer_reason_text: str) -> dict:
     from gates.defer_date import regate
     return regate(existing, defer_reason_text)
 
-def _emit_streak_break_signal(goal_id: str, expected_interval: float,
-                               actual_elapsed: float,
-                               aspiration_id: str | None) -> None:
-    """Append a streak-break event to <agent>/session/streak-breaks.jsonl.
-
-    Read by streak-break-reflector.py post-close to file an Investigate
-    goal asking what disrupted the cadence. Origin: LifingPolls plan
-    item 1 (2026-05-08). Fail-silent caller: any IO error is swallowed
-    so the recurring close never fails on signal emission.
-    """
-    if AGENT_DIR is None:
-        return
-    session_dir = AGENT_DIR / "session"
-    session_dir.mkdir(parents=True, exist_ok=True)
-    log_path = session_dir / "streak-breaks.jsonl"
-    record = {
-        "timestamp": datetime.now().isoformat(timespec="seconds"),
-        "goal_id": goal_id,
-        "aspiration_id": aspiration_id,
-        "expected_interval_hours": expected_interval,
-        "actual_elapsed_hours": round(actual_elapsed, 2),
-        "lateness_ratio": round(actual_elapsed / expected_interval, 2)
-                          if expected_interval > 0 else None,
-        "processed": False,
-    }
-    # Append directly — this is per-agent session state, not shared world data,
-    # so locked_append_jsonl's contention model is overkill. Plain append-only
-    # write works because only complete_by writes here and reflector only reads
-    # + back-patches processed=true under its own lock.
-    with open(log_path, "a", encoding="utf-8") as f:
-        f.write(json.dumps(record, ensure_ascii=False) + "\n")
-
 def _log_defer_date_extraction(goal_id: str, defer_reason_text: str,
                                extraction: dict) -> None:
     """Append extraction record to world/defer-date-extractions.jsonl.
@@ -1157,7 +1114,7 @@ def _run_capability_gate_for_defer(defer_reason_text: str,
     refusing the defer write.
 
     g-115-277 / msg-bravo-456: timeout=15 mirrors the timeout pattern of
-    sibling subprocess.run calls in this file (line 854/2091). Without it,
+    sibling subprocess.run calls in this file. Without it,
     a hang in capability-gate.py (e.g., yaml.safe_load on a malformed
     capability-routing.md) would freeze every defer_reason write
     indefinitely. 15s matches the goal-duplication-gate timeout.
@@ -1342,9 +1299,9 @@ def _find_existing_unblock_for(items: list, original_goal_id: str,
 
     Cross-queue scan reads AGENT_DIR/aspirations.jsonl when also_scan_agent
     is True. Fails open: if the agent file is missing or unreadable, skip
-    that scan (return-as-if-not-found) — matches the contract of
-    _goal_in_agent_queue helper elsewhere in this file.
+    that scan (return-as-if-not-found).
     """
+    from _goal_fields import with_text_fields  # noqa: PLC0415
     from gates.capability import unblock_target  # noqa: PLC0415
     expected_origin = f"unblock:{original_goal_id}"
     title_re = re.compile(
@@ -1358,6 +1315,7 @@ def _find_existing_unblock_for(items: list, original_goal_id: str,
             for g in asp.get("goals", []):
                 if g.get("status") not in _UNBLOCK_ACTIVE_STATUSES:
                     continue
+                g = with_text_fields(g, "unblock-search")
                 # Strategy (a): origin_signal exact match
                 if g.get("origin_signal") == expected_origin:
                     return {**g, "_aspiration_id": asp_id,
@@ -1395,7 +1353,7 @@ def _find_existing_unblock_for(items: list, original_goal_id: str,
                     return hit
             except Exception:
                 # Fail-open: an unreadable agent file should not block defer-gate
-                # work. Same contract as _goal_in_agent_queue (line 2169 region).
+                # work.
                 pass
 
     return None
@@ -1848,8 +1806,8 @@ def cmd_update_asp_field(args):
 
     Mirror of cmd_update_goal but operates at the aspiration level. Used for
     additive metadata fields like chronic_friction (LifingPolls plan item 8)
-    that don't need full aspiration revalidation. Skips the origin-signal
-    batch gate that cmd_update would trigger.
+    that don't need full aspiration revalidation. Runs no origin-signal gate:
+    that one judges goals when they are filed (the daemon's add and add_goal).
     """
     from _fileops import acquire_lock, release_lock
     asp_id = args.asp_id
@@ -1953,8 +1911,9 @@ def cmd_update_goal(args):
 
     # MALFORMED-JSON REFUSAL (). CLI twin of the daemon check in
     # aspirations_write.py::_run_update_goal_gates; one helper, both paths.
-    from _goal_fields import malformed_structured_error as _malformed_error
-    _malformed = _malformed_error(field, value)
+    from _goal_fields import malformed_structured_error as _malformed_error, \
+        non_text_error as _non_text_error
+    _malformed = _malformed_error(field, value) or _non_text_error(field, value)
     if _malformed:
         print(_malformed, file=sys.stderr)
         sys.exit(1)
@@ -2049,6 +2008,15 @@ def cmd_update_goal(args):
             print(f"REFUSED: {problem}", file=sys.stderr)
             sys.exit(1)
 
+    # interval_hours and recurring, evaluated as a one-field goal. CLI twin of the daemon's
+    # refusal in _run_update_goal_gates, which carries the rationale.
+    if field in ("interval_hours", "recurring"):
+        try:
+            validate_goal({"id": goal_id, "status": "pending", field: value})
+        except ValueError as e:
+            print(f"REFUSED: {e}", file=sys.stderr)
+            sys.exit(1)
+
     # intended_agent VOCABULARY REFUSAL on the UPDATE path ().
     # CLI half of a twin (guard-547); the LIVE half is
     # aspirations_write.py::_run_update_goal_gates, which carries the
@@ -2133,7 +2101,7 @@ def cmd_update_goal(args):
 
         # blocker_ref SHAPE REFUSAL (). A blocker_ref must be absent,
         # empty, or a dict -- never a scalar. This is the ONLY generic write path
-        # for the field: cmd_add_goal already routes through
+        # for the field: a goal born deferred already routes through
         # gates.blocker_ref.validate (and so does the unblock circuit breaker),
         # but this function writes whatever parse_value() returns, and
         # parse_value has no per-field type enforcement -- so
@@ -3113,10 +3081,10 @@ def cmd_update_goal(args):
 
         # CRITICAL: `field` is treated as a flat top-level key — dotted paths
         # are REJECTED below. Per zeta/reports/-dotted-path-corruption-
-        # decision.md (Option A), this guard is applied symmetrically across the
-        # six field=value scripts: aspirations.py (here + cmd_meta_update),
-        # pipeline.py, reasoning-bank.py, experience.py, spark-questions.py,
-        # pattern-signatures.py. Pre-2026-05-10 this site silently created a
+        # decision.md (Option A), every field=value writer refuses them alike:
+        # here and experience.py among the scripts, and in the daemon
+        # aspirations_write.py, pipeline_write.py, experience_write.py and
+        # store.py. Pre-2026-05-10 this site silently created a
         # LITERAL "verification.outcomes" string-key on the goal dict instead
         # of nesting into goal["verification"]["outcomes"], corrupting ,
         # , . The contract is "field is flat; callers pass full
@@ -3462,7 +3430,7 @@ def cmd_update_goal(args):
         # Auto-manage defer_reason_set_at timestamp alongside defer_reason.
         # Matches the blocked_since auto-management pattern below. The timestamp
         # is what defer_reason_timeout_hours measures against — required for the
-        # fail-open expiry in goal-selector.py (see goal-schemas.md:286).
+        # fail-open expiry in goal-selector.py (see goal-schemas.md, Deferred Goal Fields).
         # Null check MUST match the gate's null check above (value not in (None, ""))
         # so empty-string clears treat both sites consistently.
         if field == "defer_reason":
@@ -3548,10 +3516,10 @@ def cmd_update_goal(args):
         # cascade or move it to a caller. When recurring flips to falsy, interval_hours
         # and lastAchievedAt MUST drop here, at the data primitive, so any future caller
         # of update-goal recurring=false gets the right behavior automatically. The
-        # archive-sweep at line ~1057 is a SAFETY NET, not the fix — it un-sticks the
-        # goal but cannot retroactively prevent the goal-selector
-        # (`hours_since(lastAchievedAt) < interval_hours` filter at goal-selector.py
-        # line ~432) from treating the dead goal as "not yet due" between sweeps.
+        # daemon's archive_sweep is a SAFETY NET, not the fix — it un-sticks the
+        # goal but cannot retroactively prevent goal-selector.py's
+        # `hours_since(lastAchievedAt) < interval_hours` filter
+        # from treating the dead goal as "not yet due" between sweeps.
         # History fields (achievedCount, currentStreak, longestStreak) are preserved as
         # factual record. See plan improve-recurring-goals-kind-yao.md.
         # "Drop" means clear to None, never pop (): a popped key came
@@ -3735,7 +3703,7 @@ def cmd_update_goal(args):
     if field == "status" and value in ("skipped", "expired"):
         _emit_e9_skip_observation(goal_id, value, goal)
     # Print the updated goal, not its containing aspiration.
-    # Matches cmd_add_goal and cmd_claim. Do NOT change to `asp` — see rb-336.
+    # Matches the daemon's add_goal and claim. Do NOT change to `asp` — see rb-336.
     print(json.dumps(goal, indent=2, ensure_ascii=False))
 
 def _emit_e9_skip_observation(goal_id, new_status, goal):
@@ -3799,7 +3767,7 @@ def _emit_e9_skip_observation(goal_id, new_status, goal):
     # outcome_note IS the skip decision. Reachable, not inert: this function
     # fires on the STATUS write, and the framework's own documented order is
     # "outcome_note FIRST, then set status=skipped" (see the superseded-status
-    # guard above, ~L2017; agent-watchdog.py writes the pair in exactly that
+    # guard in cmd_update_goal; agent-watchdog.py writes the pair in exactly that
     # order), so the note is on the record by the time we read it here.
     # `str(...)` and `.strip()` are both load-bearing, and a fresh-eyes probe
     # (, same goal that added this line) found all three cases the
@@ -3864,8 +3832,8 @@ def _emit_e9_skip_observation(goal_id, new_status, goal):
 def _clear_stale_blockers(items, resolved_goal_ids, delivery_gate=True):
     """Remove blocked_by refs to goals that are resolved AND whose deliverable landed.
 
-    Called from: cmd_complete/cmd_retire/cmd_archive_sweep (archival),
-    cmd_complete_by (goal completion), cmd_update_goal (terminal status).
+    Called from cmd_update_goal (terminal status). Completion, retirement and the
+    archive sweep run in the daemon, on its mirror _clear_stale_blockers_inline.
 
     THE DELIVERY GATE (g-306-442). Terminal STATUS alone used to release a
     dependent, so a worker-closed blocker freed downstream work while its commit

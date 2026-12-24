@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Experience archive engine for JSONL-based full-fidelity experience management.
 
-All shell scripts are thin wrappers around this. Subcommands managed via argparse.
-Follows the same patterns as pipeline.py and aspirations.py.
+The experience-*.sh store wrappers call the daemon, not this file: the live code
+is mind_api/src/endpoints/experience.py (reads) and experience_write.py (writes).
+This file keeps the names other scripts import (ID_RE, VALID_TYPES,
+derive_goal_id_from_id). No wrapper runs the subcommands below.
 """
 
 import argparse
@@ -1164,7 +1166,7 @@ def main():
     p_uf.add_argument("rec_id", type=str, help="Record ID")
     # NOT dot notation: the daemon rejects any field containing "." with
     # 400 dotted_field_rejected ("Option A -- matches reasoning-bank.py",
-    # mind_api/src/endpoints/store.py:496, plus 4 sibling sites). These
+    # mind_api/src/endpoints/store.py set_field, plus 4 sibling sites). These
     # wrappers are daemon-only (.claude/rules/no-python-cli-fallback.md), so
     # a dotted field can never succeed. To change one key of a nested object,
     # read the object, modify it, and write the whole object back under its

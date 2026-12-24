@@ -69,10 +69,10 @@ WHAT IT PRINTS (stdout, before any verdict exists)
   COMMIT      one per own commit: sha, delivery verdict (commit-reachability.py), and for a
               commit not on the target, whether git cherry finds a patch-equivalent commit
               there. A "no" is not "absent": a squash of several commits, or a carry that
-              adjusted a hunk, matches no single commit (guard-4009), so look for the added
-              lines on the target, which this does too: content-on-target is present, absent
-              or partial:k/n over the commit's non-blank added lines, and on-closer-head says
-              whether this clone's HEAD has the commit, which the close's own push phase sends.
+              adjusted a hunk, matches no single commit (guard-4009), so look for the change
+              on the target, which this does too: content-on-target is present, absent or
+              partial:k/n over the commit's non-blank added and removed lines, and
+              on-closer-head says whether this clone's HEAD has the commit, which the close's own push phase sends.
               A merge or a root commit reads "unknown" for both checks, since neither has a
               patch of its own to compare.
               A commit that is not a deliverable says why after its verdict.
@@ -110,6 +110,7 @@ import re
 import subprocess
 import sys
 import threading
+from collections import Counter
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -274,38 +275,45 @@ def patch_equivalent_on_target(repo: str, sha: str, target: str) -> str:
 
 
 def content_on_target(repo: str, sha: str, target: str) -> str:
-    """Whether the lines this commit added are on the target by content, the check
+    """Whether what this commit changed is on the target by content, the check
     /fresh-eyes-close ran by hand after a cherry "no": a carry may merge or adjust hunks, so
     no single commit on the target carries the same patch (guard-3541, guard-4009).
-    'present' when every non-blank added line, stripped, appears in the target's copy of its
-    file; 'partial k/n' when only some do; 'absent' when none do; 'unknown' for a merge, a
-    root commit, a commit that adds no line, or when git cannot say. Files under the
-    agent-state directory are skipped, as in the artifact."""
+    Compares, file by file, how many copies of each non-blank line, stripped, the commit's
+    parent, the commit and the target hold. A line the file already held is no evidence that
+    the commit arrived (`return None`, `fi`), so an added line counts as found only for the
+    copies the target holds beyond the parent's, and a removed line only for the copies gone
+    from the target. 'present' when every changed line is found; 'partial k/n' when only some
+    are; 'absent' when none are; 'unknown' for a merge, a root commit, a commit that changes
+    no line this way (blank lines, indentation, a move within a file), or when git cannot
+    say. Files under the agent-state directory and binary files are skipped."""
     rc, parents = _git(repo, "rev-list", "--parents", "-n", "1", sha)
     if rc != 0 or len(parents.split()) != 2:
         return "unknown"
-    rc, out = _git(repo, "show", "--format=", "--no-renames", "-U0", sha)
-    if rc != 0:
+    rc, out = _git(repo, "diff-tree", "-r", "-z", "--no-commit-id", "--no-renames", "--numstat", sha)
+    if rc != 0 or _git(repo, "rev-parse", "--verify", "--quiet", f"{target}^{{commit}}")[0] != 0:
         return "unknown"
     prefix = f"{AGENTS_PARENT_DIR}/" if AGENTS_PARENT_DIR else None
-    added: dict[str, list[str]] = {}
-    path = None
-    for ln in out.splitlines():
-        if ln.startswith("+++ "):
-            name = ln[4:]
-            path = name[2:] if name.startswith("b/") else None
-            if path and prefix and path.startswith(prefix):
-                path = None
-        elif ln.startswith("+") and path and ln[1:].strip():
-            added.setdefault(path, []).append(ln[1:].strip())
-    total = sum(len(v) for v in added.values())
+    total = found = 0
+    for rec in filter(None, out.split("\0")):
+        plus, _minus, path = rec.split("\t", 2)
+        if plus == "-" or (prefix and path.startswith(prefix)):
+            continue
+        copies = []
+        for rev in (f"{sha}^", sha, target):
+            rc, text = _git(repo, "show", f"{rev}:{path}")
+            copies.append(Counter(t.strip() for t in text.splitlines() if t.strip())
+                          if rc == 0 else None)
+        before, after, have = (c or Counter() for c in copies)
+        # The target lacks a file the commit kept: nothing arrived, its removals included.
+        missing = copies[2] is None and copies[1] is not None
+        for line in before.keys() | after.keys():
+            want = after[line] - before[line]
+            got = have[line] - before[line]
+            total += abs(want)
+            if want and not missing:
+                found += max(0, min(want, got) if want > 0 else min(-want, -got))
     if not total:
         return "unknown"
-    found = 0
-    for path, lines in added.items():
-        rc, text = _git(repo, "show", f"{target}:{path}")
-        have = {t.strip() for t in text.splitlines()} if rc == 0 else set()
-        found += sum(1 for t in lines if t in have)
     return "present" if found == total else "absent" if found == 0 else f"partial {found}/{total}"
 
 

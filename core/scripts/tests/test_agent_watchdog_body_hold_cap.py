@@ -385,11 +385,12 @@ def test_the_retirement_writes_the_note_before_the_status(tmp_path, monkeypatch)
     now = datetime(2026, 12, 7, 10, 30, 0)
     got = p._close_holder_probe_goal(SID, [GOAL], now)
     assert got["closed"] == ["g-115-90005"] and got["held"] == []
-    assert len(calls) == 2
+    assert len(calls) == 3
     assert calls[0][calls[0].index("outcome_note") - 1:calls[0].index("outcome_note") + 1] \
         == ["g-115-90005", "outcome_note"], "the note is written FIRST"
-    assert calls[1][calls[1].index("status") - 1:calls[1].index("status") + 1] \
-        == ["g-115-90005", "status"] and calls[1][calls[1].index("status") + 1] == "skipped"
+    assert calls[1][2:5] == ["g-115-90005", "skip_kind", "cleared"]
+    assert calls[2][calls[2].index("status") - 1:calls[2].index("status") + 1] \
+        == ["g-115-90005", "status"] and calls[2][calls[2].index("status") + 1] == "skipped"
     note_argv = calls[0]
     assert "core/scripts/aspirations-update-goal.sh" in note_argv
     assert "2026-12-07T10:30:00" in note_argv[note_argv.index("outcome_note") + 1]

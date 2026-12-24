@@ -231,7 +231,7 @@ The "resolve automatically" above holds ONLY because the invoked script sources
 `_paths.sh` INTERNALLY (which exports `$WORLD_PATH`/`$META_PATH`). The two
 PreToolUse[Bash] hooks do NOT touch path arguments: `bash-agent-inject.py` only
 PREPENDS env exports (`export PATH=...; MIND_AGENT=...; export MIND_SID=...`) to
-the command (`bash-agent-inject.py:367`), and `bash-path-resolution-hook.sh` only
+the command (its `main()`), and `bash-path-resolution-hook.sh` only
 DENIES new-top-level-entry cruft (it never rewrites a path). So a bare positional
 invocation like `bash world/scripts/<name>.sh ...` is NOT prefix-resolved — `world/`
 stays a literal relative path from cwd (PROJECT_ROOT), where no `world/` directory
@@ -373,7 +373,7 @@ write and lists the standard alternatives.
   resolves snapshots there (both probe-verified). Its real defect is
   unrelated to rooting and still open — no GC sweeps it, since
   `history.py` `cmd_prune` / `cmd_prune_legacy` and
-  `history-vacuum-tick.sh:64` all enumerate WORLD and META only.
+  `history-vacuum-tick.sh` all enumerate WORLD and META only.
 - Writes inside `AGENT_WRITE_PATH` (sibling product repos — also git-tracked)
 
 ### How to legitimately add a new top-level entry

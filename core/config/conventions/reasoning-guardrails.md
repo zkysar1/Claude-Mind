@@ -105,7 +105,8 @@ The LLM NEVER reads or edits `world/reasoning-bank.jsonl` directly. All operatio
 | `reasoning-bank-increment.sh <id> <field> [--expect-key <content_key>]` | Atomic increment of utilization field; `--expect-key` asserts WHICH record the id means (see "Citing a record across a re-id") | — |
 | `utilization-correct.sh --store <s> --id <id> --counter <c> --reason <why> [--by N]` | Correct a MIS-CREDITED utilization counter (both stores) — see “Correcting a mis-credit” below | — |
 
-All backed by `core/scripts/reasoning-bank.py` (Python 3, stdlib only).
+The daemon serves them: `mind_api/src/world/reasoning_bank.py` (reads) and `/v1/store/*` with
+`mind_api/src/store_registry.py` (writes). `utilization-correct.sh` runs `core/scripts/_utilization_correct.py`.
 
 **Response shape differs BY FLAG — three shapes, one wrapper.** Measured
 2026-08-02 (zeta): `--id` returns a **BARE record dict** (25 keys, no

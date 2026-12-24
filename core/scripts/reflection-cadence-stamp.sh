@@ -13,6 +13,7 @@
 # Fail-silent on any error. Never blocks /reflect. Only after the history row is
 # appended does it print its one stdout line, {"status": "stamped", ..., "wm_rc": N}
 # (wm_rc: write 1's exit code, null if it did not run).
+# Refused with exit 2: an option where the mode goes, such as --help.
 #
 # Usage:
 #   reflection-cadence-stamp.sh <mode>
@@ -20,6 +21,10 @@
 # calibration-check | full-cycle | curate-memory | curate-aspirations | batch-micro
 
 set +e
+# A mode never starts with a dash: `--help` was stamped as one, into the shared history.
+case "${1:-}" in
+  -*) echo "usage: reflection-cadence-stamp.sh <mode> (the modes are in this script's header); nothing was stamped" >&2; exit 2 ;;
+esac
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=/dev/null
 source "$SCRIPT_DIR/_paths.sh" 2>/dev/null || exit 0

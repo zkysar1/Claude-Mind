@@ -94,7 +94,7 @@ def retrieval_performed_for(session, goal_id):
     2. The manifest belongs to a DIFFERENT goal. retrieval-session.json is
        SINGLE-SLOT per agent and is overwritten by each goal's retrieval, so a
        prior goal's real manifest sitting in the slot would otherwise read as
-       this goal's success. iteration-close.sh:2539 already treats a goal_id
+       this goal's success. iteration-close.sh already treats a goal_id
        mismatch as stale for its own purposes; this mirrors that rather than
        assuming the file is ours.
     """

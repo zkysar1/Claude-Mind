@@ -19,7 +19,23 @@ PROJECT_ROOT="$(cd "$_RUNTIME_SELF/../.." && pwd)"
 CORE_ROOT="$PROJECT_ROOT/core"
 
 # --- Dispatch subcommand -----------------------------------------------------
+source "$CORE_ROOT/scripts/_argv_strict.sh"
+
+# ONE literal, shared by the help text and the refusal message — never two
+# copies (see argv_strict_refuse_unknown's header in _argv_strict.sh).
+_ACCEPTED_FLAGS="--skill <v> | --goal <v> | --outcomes-met <v> | --outcomes-total <v> | --episode-chain-count <v> | --guardrail-violations <v> | --cost-awareness <v> | --safety-override <v> | --completeness-override <v> | --executability-override <v> | --maintainability-override <v> | --dry-run | -h | --help"
+
+_help() {
+    argv_strict_help "$(basename "$0")" "{score | derive} [flags]" \
+        "$_ACCEPTED_FLAGS" \
+"  score MUTATES: without --dry-run it RECORDS the grades. derive never writes."
+}
+# A flag whose value is missing would eat the next flag: `--goal --dry-run`
+# recorded the grades for real.
+_value() { argv_strict_refuse_flaglike_value "$(basename "$0")" "$1" "$2" "$_ACCEPTED_FLAGS"; }
+
 SUBCMD="${1-}"
+case "$SUBCMD" in -h|--help) _help;; esac
 if [ -z "$SUBCMD" ]; then
     echo "Error: subcommand required (score | derive)" >&2
     exit 1
@@ -37,19 +53,23 @@ DRY_RUN=0
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --skill)                    SKILL="${2-}";                    shift $(( $# >= 2 ? 2 : 1 ));;
-        --goal)                     GOAL="${2-}";                     shift $(( $# >= 2 ? 2 : 1 ));;
-        --outcomes-met)             OUTCOMES_MET="${2-}";             shift $(( $# >= 2 ? 2 : 1 ));;
-        --outcomes-total)           OUTCOMES_TOTAL="${2-}";           shift $(( $# >= 2 ? 2 : 1 ));;
-        --episode-chain-count)      EPISODE_CHAIN_COUNT="${2-}";      shift $(( $# >= 2 ? 2 : 1 ));;
-        --guardrail-violations)     GUARDRAIL_VIOLATIONS="${2-}";     shift $(( $# >= 2 ? 2 : 1 ));;
-        --cost-awareness)           COST_AWARENESS="${2-}";           shift $(( $# >= 2 ? 2 : 1 ));;
-        --safety-override)          SAFETY_OVERRIDE="${2-}";          shift $(( $# >= 2 ? 2 : 1 ));;
-        --completeness-override)    COMPLETENESS_OVERRIDE="${2-}";    shift $(( $# >= 2 ? 2 : 1 ));;
-        --executability-override)   EXECUTABILITY_OVERRIDE="${2-}";   shift $(( $# >= 2 ? 2 : 1 ));;
-        --maintainability-override) MAINTAINABILITY_OVERRIDE="${2-}"; shift $(( $# >= 2 ? 2 : 1 ));;
+        --skill)                    _value "$1" "${2-}"; SKILL="${2-}";                    shift $(( $# >= 2 ? 2 : 1 ));;
+        --goal)                     _value "$1" "${2-}"; GOAL="${2-}";                     shift $(( $# >= 2 ? 2 : 1 ));;
+        --outcomes-met)             _value "$1" "${2-}"; OUTCOMES_MET="${2-}";             shift $(( $# >= 2 ? 2 : 1 ));;
+        --outcomes-total)           _value "$1" "${2-}"; OUTCOMES_TOTAL="${2-}";           shift $(( $# >= 2 ? 2 : 1 ));;
+        --episode-chain-count)      _value "$1" "${2-}"; EPISODE_CHAIN_COUNT="${2-}";      shift $(( $# >= 2 ? 2 : 1 ));;
+        --guardrail-violations)     _value "$1" "${2-}"; GUARDRAIL_VIOLATIONS="${2-}";     shift $(( $# >= 2 ? 2 : 1 ));;
+        --cost-awareness)           _value "$1" "${2-}"; COST_AWARENESS="${2-}";           shift $(( $# >= 2 ? 2 : 1 ));;
+        --safety-override)          _value "$1" "${2-}"; SAFETY_OVERRIDE="${2-}";          shift $(( $# >= 2 ? 2 : 1 ));;
+        --completeness-override)    _value "$1" "${2-}"; COMPLETENESS_OVERRIDE="${2-}";    shift $(( $# >= 2 ? 2 : 1 ));;
+        --executability-override)   _value "$1" "${2-}"; EXECUTABILITY_OVERRIDE="${2-}";   shift $(( $# >= 2 ? 2 : 1 ));;
+        --maintainability-override) _value "$1" "${2-}"; MAINTAINABILITY_OVERRIDE="${2-}"; shift $(( $# >= 2 ? 2 : 1 ));;
         --dry-run)                  DRY_RUN=1;                       shift;;
-        *) shift;;
+        -h|--help)                  _help;;
+        -*)
+            argv_strict_refuse_unknown "$(basename "$0")" "$1" "$_ACCEPTED_FLAGS";;
+        *)
+            argv_strict_refuse_extra_positional "$(basename "$0")" "$1" 1 "$_ACCEPTED_FLAGS";;
     esac
 done
 

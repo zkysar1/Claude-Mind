@@ -461,10 +461,11 @@ preserved: the file on disk IS the deliverable, never a re-summarised prose
 blurb — the 2026-05-20 blank-email incident). `notify-build-payload.py`
 refuses a too-short body with rc=2, so a missing digest fails loud.
 
-If `core/scripts/notify-user.sh` reports rc 5 (no transport slot in this
+If `close` prints `fallback_needed: true` (rc 5: no transport slot in this
 world), fall back to a `participants: [agent, user]` goal via
 `aspirations-add-goal.sh` with title `"User Notice: Fleet digest available"`
-and `origin_signal: "idea:completion-report-available"`. Never block
+and `origin_signal: "idea:completion-report-available"`. `false` beside rc 5:
+an earlier report's goal is still open, file none. Never block
 completion-report generation on notification failure.
 
 The skill ends here. Goal status management (if any) is the caller's responsibility.

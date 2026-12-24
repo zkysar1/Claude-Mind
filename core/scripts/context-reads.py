@@ -71,7 +71,6 @@ from _paths import (
 import context_reads as _engine
 
 SESSION_DIR = AGENT_DIR / "session" if AGENT_DIR else None
-CONVENTIONS_DIR = CONFIG_DIR / "conventions"
 
 
 def tracker_path(session_id=None):

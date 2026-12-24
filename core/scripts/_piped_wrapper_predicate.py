@@ -24,6 +24,8 @@ stdout is redirected off the pipe, a script merely NAMED as an argument (cat X.s
 -n x X.sh | head), quoted text, comments and heredoc bodies, bash -n, and --help / -h / --usage.
 """
 
+from __future__ import annotations
+
 import os
 import re
 

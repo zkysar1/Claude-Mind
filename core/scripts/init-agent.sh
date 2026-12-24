@@ -5,7 +5,8 @@
 # identity, curriculum, experience archive, journal, session state, and
 # local aspiration queue.
 #
-# Idempotent: exits early if <agent>/.initialized marker exists.
+# Idempotent: exits early if <agent>/.initialized marker exists. Without the marker
+# it seeds only what is missing or empty, and never writes over what an agent has.
 # Called by /start after init-world.sh.
 #
 # Usage:
@@ -58,12 +59,24 @@ fi
 
 echo "Initializing agent '$AGENT_NAME_ARG'..."
 
+# --- Helper: should <target> be seeded? ---
+# TRUE only where the file is missing or empty. This script also runs on an agent
+# that has lived: one that lost its .initialized (a restore that left dotfiles out,
+# a clean-up), or one whose first run was cut off. Until 2026-12-23 it then wrote the
+# starter queue, profile, curriculum and counters over the ones the agent had grown.
+# An empty queue beside a filled archive is a finished one: it gets no starter plans back.
+seed_needed() { [ ! -s "$1" ] && { [ ! -e "$1" ] || [ ! -s "${1%.jsonl}-archive.jsonl" ]; }; }
+
 # --- Helper: extract initial_state from config YAML ---
+# Through a temp file, so a run that dies here leaves no half-written file behind for
+# seed_needed to keep.
 extract_initial_state() {
     local config_file="$1"
     local target_file="$2"
+    seed_needed "$target_file" || return 0
     sed -n '/^initial_state:$/,$ { /^initial_state:$/d; s/^  //; p }' "$config_file" \
-        | tr -d '\r' > "$target_file"
+        | tr -d '\r' > "$target_file.tmp"
+    mv -f "$target_file.tmp" "$target_file"
     echo "  Seeded $(basename "$target_file") from $(basename "$config_file")"
 }
 
@@ -109,6 +122,9 @@ fi
 # tree upkeep, replay and encoding goals are the Mind's own background learning and run under
 # the body. The fleet-only seeds (world /002/003 and agent ) stay out.
 # body_manners.py KEPT_SEED_KEYS is the one predicate.
+# The queue takes several writes. .queue-unfinished marks one whose assembly was cut off: it is assembled again.
+if seed_needed "$AGENT/aspirations.jsonl" || [ -e "$AGENT/.queue-unfinished" ]; then
+touch "$AGENT/.queue-unfinished"
 # : _agent_block() starts here, so the body-present detection is part of the replayed block.
 BODY_HERE=0
 if python3 "$CORE_ROOT/scripts/body_manners.py" present; then BODY_HERE=1; fi
@@ -151,18 +167,25 @@ fi
 
 # Single recompute after all aspirations are assembled
 python3 "$CORE_ROOT/scripts/aspirations.py" recompute-all-progress "$AGENT/aspirations.jsonl"
+rm -f "$AGENT/.queue-unfinished"
+fi
 
 touch "$AGENT/aspirations-archive.jsonl"
+if seed_needed "$AGENT/aspirations-meta.json"; then
 cat > "$AGENT/aspirations-meta.json" << 'EOF'
 {"last_updated": null, "last_evolution": null, "session_count": 0, "readiness_gates": {}}
 EOF
+fi
 
 # --- 4. Raw experience archive (per-agent, MemCollab principle) ---
 touch "$AGENT/experience.jsonl"
 touch "$AGENT/experience-archive.jsonl"
+if seed_needed "$AGENT/experience-meta.json"; then
 cat > "$AGENT/experience-meta.json" << 'EOF'
 {"last_updated":null,"total_live":0,"total_archived":0,"by_type":{},"by_category":{}}
 EOF
+fi
+if seed_needed "$AGENT/experiential-index.yaml"; then
 cat > "$AGENT/experiential-index.yaml" << 'EOF'
 last_updated: null
 summary: {total_resolved: 0, total_correct: 0, total_incorrect: 0, accuracy_pct: 0.0}
@@ -170,6 +193,7 @@ by_category: {}
 by_violation_cause: {}
 entries: []
 EOF
+fi
 echo "  Created experience archive"
 
 # --- 5. Activity log ---
@@ -180,17 +204,21 @@ echo "  Created journal"
 # Note: forged-skills.yaml and skill-relations.yaml are world-level (shared across agents).
 # They are created by init-world.sh, not here.
 
+if seed_needed "$AGENT/infra-health.yaml"; then
 cat > "$AGENT/infra-health.yaml" << 'EOF'
 components: {}
 skill_mapping: {}
 category_mapping: {}
 error_check: null
 EOF
+fi
 
+if seed_needed "$AGENT/prep-tasks.yaml"; then
 cat > "$AGENT/prep-tasks.yaml" << 'EOF'
 last_updated: null
 phases: []
 EOF
+fi
 
 echo "  Created domain-specific tool files"
 

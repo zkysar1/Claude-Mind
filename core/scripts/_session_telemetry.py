@@ -239,7 +239,7 @@ def _stop_requested_at(agent, project_root=None):
     satisfied by enumeration, not assumption — the writers are `/stop` and the
     five authorized callers (productivity-stop-gate, reducer-self-fence,
     loop-exhaustion-fence, typed-stop-arm, the vessel sidecar). Each writes it
-    EXACTLY ONCE per stop, and loop-exhaustion-fence.sh:33 explicitly declines
+    EXACTLY ONCE per stop, and loop-exhaustion-fence.sh explicitly declines
     to re-write it to avoid racing /stop. A typed `/stop` is the exception: the
     hook arms at delivery and `/stop`'s Step 1 then rewrites the file before
     its idempotent guard, so the mtime is the skill's write and the hook's own

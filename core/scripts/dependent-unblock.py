@@ -8,10 +8,10 @@ agent aspirations.jsonl):
 
   1. blocked_by cleanup: remove <completed-goal-id> from each dependent
      goal's blocked_by list. For non-recurring predecessors,
-     aspirations.py _clear_stale_blockers already handles this when
-     status reaches a terminal value (see aspirations.py line ~1342).
-     For recurring predecessors (which never set status=completed,
-     guarded at aspirations.py line ~1101) and edge cases where verify
+     the daemon (_clear_stale_blockers_inline in aspirations_write.py)
+     already handles this when status reaches a terminal value.
+     For recurring predecessors (which never set status=completed:
+     update-goal refuses it) and edge cases where verify
      calls this wrapper before the status update, this script ensures
      the cleanup fires.
 
@@ -26,9 +26,16 @@ Replaces the LLM-orchestrated loop in aspirations-verify/SKILL.md Phase 5
 ("Unblock Dependent Goals (with Output Passing)" section). Verify Phase 5
 calls this wrapper instead of orchestrating the loop inline.
 
+Every queue numbers its goals itself, so one id can name a goal in each. In
+`blocked_by` and `depends_on` an id means the goal in the waiting goal's own
+queue, and the other queue's only when its own has none (aspirations.md,
+Cross-Aspiration Dependency Enforcement). So `--source` says whose goal is
+done; without it, an id that both queues hold is refused.
+
 Usage:
   bash dependent-unblock.sh --goal <completed-goal-id>
                             --summary "<text>"
+                            [--source world|agent]
                             [--dry-run]
 
 Stdout (JSON):
@@ -43,7 +50,8 @@ Stdout (JSON):
 
 Exit codes:
   0 success (zero or more goals updated; per-goal failures land in skipped[])
-  1 usage error (missing --goal / --summary, empty summary)
+  1 usage error (missing --goal / --summary, empty summary, or an id that
+    both queues hold without --source): nothing was written
 """
 
 import argparse
@@ -65,8 +73,12 @@ from _paths import WORLD_DIR, AGENT_DIR, PROJECT_ROOT  # noqa: E402
 from aspirations import read_jsonl  # noqa: E402
 
 
-def _scan(completed_id):
+def _scan(completed_id, completed_in=None):
     """Walk world + agent aspirations.jsonl and locate matches.
+
+    completed_in is the queue of the completed goal. The other queue's goals
+    then match only when that queue holds no goal of this id: where it does,
+    the id means that goal, and it is not the one that is done.
 
     Returns (blocked_matches, dep_matches):
       blocked_matches: list of (source, asp_id, goal) where blocked_by
@@ -86,7 +98,11 @@ def _scan(completed_id):
         path = base / "aspirations.jsonl"
         if not path.exists():
             continue
-        for asp in read_jsonl(path):
+        asps = read_jsonl(path)
+        if completed_in not in (None, source) and any(
+                g.get("id") == completed_id for a in asps for g in a.get("goals", [])):
+            continue
+        for asp in asps:
             asp_id = asp.get("id", "")
             for goal in asp.get("goals", []):
                 # `or []` not `.get(..., [])` — the default only fires when the
@@ -107,10 +123,10 @@ def _scan(completed_id):
     return blocked, deps
 
 
-def _fetch_goal(goal_id):
-    """The record for one goal id, or None. Same store walk as _scan."""
-    for _source, base in (("world", WORLD_DIR), ("agent", AGENT_DIR)):
-        if base is None:
+def _fetch_goal(goal_id, queue=None):
+    """The record for one goal id (in `queue`, if named), or None. Same store walk as _scan."""
+    for source, base in (("world", WORLD_DIR), ("agent", AGENT_DIR)):
+        if base is None or queue not in (None, source):
             continue
         path = base / "aspirations.jsonl"
         if not path.exists():
@@ -122,7 +138,7 @@ def _fetch_goal(goal_id):
     return None
 
 
-def _delivery_hold(completed_id):
+def _delivery_hold(completed_id, completed_in=None):
     """(held, detail) — must this predecessor's dependents STAY blocked?
 
     g-306-442. This script performs the transition outcome 1 names: Step 1b
@@ -142,7 +158,7 @@ def _delivery_hold(completed_id):
         import _delivery_gate as dg
     except Exception:
         return False, "delivery gate unavailable"
-    blocker = _fetch_goal(completed_id)
+    blocker = _fetch_goal(completed_id, completed_in)
     if not blocker:
         return False, "predecessor record not found"
     repo = str(PROJECT_ROOT)
@@ -206,6 +222,10 @@ def main(argv=None):
                     help="goal_id of the just-completed predecessor goal")
     ap.add_argument("--summary", required=True,
                     help="output_summary text to inject into dependent goals")
+    # WORLD_AGENT_ONLY: cross-agent routes via MIND_AGENT env override ()
+    ap.add_argument("--source", choices=["world", "agent"],
+                    help="queue of the completed goal (required when both "
+                         "queues hold a goal of this id)")
     ap.add_argument("--dry-run", action="store_true",
                     help="scan + report only; perform no writes")
     ap.add_argument("--ignore-delivery", action="store_true",
@@ -222,8 +242,17 @@ def main(argv=None):
               file=sys.stderr)
         return 1
 
+    holders = [q for q in ("world", "agent") if _fetch_goal(completed_id, q)]
+    completed_in = holders[0] if len(holders) == 1 else args.source
+    if len(holders) == 2 and not completed_in:
+        print("dependent-unblock: both queues hold a goal " + completed_id
+              + " (two different goals). Name the completed one's queue with "
+              "--source world or --source agent. Nothing was written.",
+              file=sys.stderr)
+        return 1
+
     marker = "## Predecessor Output (" + completed_id + ")"
-    blocked_matches, dep_matches = _scan(completed_id)
+    blocked_matches, dep_matches = _scan(completed_id, completed_in)
 
     unblocked = []
     injected = []
@@ -242,7 +271,7 @@ def main(argv=None):
     # commit lands performs both halves cleanly.
     held, hold_detail = (False, "")
     if not args.ignore_delivery:
-        held, hold_detail = _delivery_hold(completed_id)
+        held, hold_detail = _delivery_hold(completed_id, completed_in)
     if held:
         for source, asp_id, goal in blocked_matches:
             delivery_held.append({"goal_id": goal.get("id", ""),
@@ -332,9 +361,9 @@ def main(argv=None):
     seen = set()
     for source, asp_id, goal in dep_matches:
         gid = goal.get("id", "")
-        if gid in seen:
+        if (source, gid) in seen:
             continue
-        seen.add(gid)
+        seen.add((source, gid))
         existing_desc = goal.get("description", "") or ""
         if marker in existing_desc:
             skipped.append({"goal_id": gid, "source": source,

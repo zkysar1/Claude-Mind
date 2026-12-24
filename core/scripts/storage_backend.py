@@ -1142,8 +1142,13 @@ def _bootstrap_env_defaults(root: Optional[Path] = None) -> None:
         if not (os.environ.get("MIND_WORLD") or os.environ.get("WORLD_PATH")) \
                 or not (os.environ.get("MIND_META") or os.environ.get("META_PATH")):
             from _paths import META_DIR, WORLD_DIR
-            os.environ.setdefault("MIND_WORLD", str(WORLD_DIR))
-            os.environ.setdefault("MIND_META", str(META_DIR))
+            # None = a home that is still being set up. str(None) would make "None" the world of
+            # this process for good: the daemon runs before the first setup has made the folders,
+            # and then refused every later request ("world root <home>/None does not exist").
+            if WORLD_DIR is not None:
+                os.environ.setdefault("MIND_WORLD", str(WORLD_DIR))
+            if META_DIR is not None:
+                os.environ.setdefault("MIND_META", str(META_DIR))
     except Exception:
         pass
 

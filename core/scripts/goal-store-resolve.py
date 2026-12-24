@@ -22,12 +22,16 @@ left in asp-115, so `iteration-close.sh --phase verify --source world` refused e
 is keyed on the id. It asks it FIRST: the aspiration read by id went to both queues, and the
 queue that does not hold the aspiration answered 404 at every phase of every close.
 
-    goal-store-resolve.py --goal <id> [--source <given>]
+    goal-store-resolve.py --goal <id> [--source <given>] [--sid <session>]
         stdout line 1: the resolved store (world|agent); line 2 (optional): a
         note when the resolved store differs from the given one.
         rc 0 resolved | 1 refused (stderr says why) | 2 unknown (probe
         unavailable — daemon down or an id with no derivable aspiration): the
-        caller keeps its own value.
+        caller keeps its own value. An id that both queues hold is refused too
+        unless --source names one of them: those are two goals (aspirations.md,
+        Dual-Scope Bootstrap IDs), and only the caller knows which one is meant.
+        With --sid also rc 3: --source names the one <session> never took, and its
+        claim is on the other (stderr names the queue the claim is in).
     goal-store-resolve.py --goal <id> --source <store> --blocker-evidence
         rc 0 the goal carries blocker_ref or a non-empty blocked_by |
         1 it carries neither | 2 unknown.
@@ -77,7 +81,7 @@ queue that does not hold the aspiration answered 404 at every phase of every clo
         1 recurring, or a one-off with --override, which appends one routine-nonrecurring-close row to
         override-bypass-ledger.jsonl (`audited` says whether it landed) | 2 unknown (no clean read).
 
-`decide()`, `completed_elsewhere()`, `claim_state()`, `still_mine()`, `cross_lane_close()` and `routine_label()` are pure and branch-tested;
+`decide()`, `completed_elsewhere()`, `claim_state()`, `still_mine()`, `claimed_in_other_queue()`, `cross_lane_close()` and `routine_label()` are pure and branch-tested;
 the probe is the daemon-only aspirations-read.sh wrapper (never a direct store read — guard-996).
 """
 from __future__ import annotations
@@ -112,6 +116,9 @@ def decide(goal_id: str, given: str | None, holders: list[str] | None):
                     f"--source {given} does not hold {goal_id}; it lives in the "
                     f"{holders[0]} queue — using --source {holders[0]}", None)
         return None, None, f"{goal_id} was found in neither queue (probed world and agent)"
+    if len(holders) > 1:
+        lead = f"--source must be world or agent (got '{given}'), and" if given else "--source omitted and"
+        return None, None, f"{lead} both queues hold a goal {goal_id} (two different goals)"
     if holders:
         why = f"('{given}' is not a store — only world|agent are)" if given else "(--source omitted)"
         return holders[0], f"resolved --source {holders[0]} from the goal id {why}", None
@@ -372,6 +379,25 @@ def still_mine(record: dict | None, sid: str, since: str | None = None) -> tuple
     if verdict in ("completed-elsewhere", "completed-by-self"):
         return verdict, evidence
     return claim_state(record, sid, since)
+
+
+def claimed_in_other_queue(goal_id: str, given: str | None, found: dict, sid: str) -> str | None:
+    """The refusal when `given` names the one of two same-id goals that `sid` never took, else None.
+
+    A session that claimed its own g-001-01 and closed with --source world closed the world's goal of
+    that id, with exit 0, and left its own in progress. Only a clean positive refuses: both queues
+    hold the id, the other goal is in progress under this session's claim, and the named one carries
+    no stamp of this session."""
+    given = (given or "").strip()
+    other = {"world": "agent", "agent": "world"}.get(given)
+    if other is None or given not in found or claim_state(found.get(other), sid)[0] != "held":
+        return None
+    if any(_same_sid(str(found[given].get(stamp) or ""), sid)
+           for stamp in ("claimed_by_sid", "executed_by_sid", "completed_by_sid")):
+        return None
+    return (f"--source {given} names a goal this session never claimed. Both queues hold a goal {goal_id} "
+            f"(two different goals), and this session's claim is on the {other} queue's. Close that one with "
+            f"--source {other}. If you mean the {given} queue's, claim it first.")
 
 
 # --- cross-lane close () -------------------------------------------------------------
@@ -740,6 +766,10 @@ def main(argv: list[str]) -> int:
         if rec is None:
             return 2
         return 0 if has_blocker_evidence(rec) else 1
+    wrong = claimed_in_other_queue(goal_id, given, found, sid)
+    if wrong:
+        print(wrong, file=sys.stderr)
+        return 3
     store, note, error = decide(goal_id, given, list(found) if answered else None)
     if error:
         print(error, file=sys.stderr)

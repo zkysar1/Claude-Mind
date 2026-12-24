@@ -115,6 +115,37 @@ def test_assertion_after_the_write_does_not_satisfy_the_gate():
     assert _denied(t)
 
 
+def _with_check(pattern):
+    return (f"test -s x.txt || exit 1; grep -qF {pattern} x.txt || exit 1; "
+            "bash core/scripts/wm-set.sh k \"$(cat x.txt)\"")
+
+
+def test_a_phrase_of_the_text_as_check_word_is_refused():
+    """The check word is typed into the command, so words of a free text must not be it."""
+    for pattern in ('"the owl asked"', "'the owl asked'", "'it's late'", "owl.*", "a;b", "$W", '"$W"',
+                    "-owl", "-- -owl", "''", "owl_night"):
+        assert _denied(_with_check(pattern)), pattern
+
+
+def test_a_plain_word_beside_a_phrase_does_not_satisfy_the_gate():
+    for phrase in ("'the owl asked'", "'it's late'"):
+        assert _denied(f"grep -q {phrase} x.txt; " + _with_check("owl")), phrase
+
+
+def test_one_plain_word_is_allowed_in_any_language_and_quoted_or_not():
+    for pattern in ("owl", "owl-7", "7", "Eule", "Käuzchen", "夜枭", "'owl'", '"owl"', "-- owl"):
+        assert not _denied(_with_check(pattern)), pattern
+
+
+def test_deny_and_rule_ask_for_a_word_and_never_for_a_sentinel_of_the_content():
+    deny = json.loads(_run(_payload(_with_check("'the owl asked'"))).stdout)
+    rule = (SCRIPT_DIR.parents[1] / ".claude/rules/store-write-payload-assertion.md").read_text(encoding="utf-8")
+    for text in (json.dumps(deny), rule):
+        assert "grep -q WORD FILE" in text
+        assert "letters, digits and hyphens" in text
+        assert "<sentinel" not in text
+
+
 def test_redirect_form_is_refused_too():
     assert _denied("bash core/scripts/meta-set.sh k \"$(<x.txt)\"")
 

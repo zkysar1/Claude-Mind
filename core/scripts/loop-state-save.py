@@ -36,7 +36,7 @@ SCHEMA = {
     # Match the canonical ID regexes in aspirations.py (ASP_ID_RE / GOAL_ID_RE,
     # ~L211-212) — this SCHEMA duplicates them and MUST stay in sync (SSOT).
     # B13: the old goal_id `[a-z]?` (appended, no hyphen) rejected the
-    # decomposition-child form g-NNN-NN-a (/decompose, decompose/SKILL.md:147),
+    # decomposition-child form g-NNN-NN-a (/decompose, decompose/SKILL.md),
     # so checkpoint init aborted on the WARN (~line 136) for any decomposed child.
     # : the xw branch (g-xw-<ts>-NN / asp-xw-<ts> cross-world ids) was
     # widened in canonical () but never mirrored here — so loop-state-save

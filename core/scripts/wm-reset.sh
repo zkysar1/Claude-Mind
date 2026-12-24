@@ -17,6 +17,31 @@ _RUNTIME_SELF="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "$_RUNTIME_SELF/../.." && pwd)"
 CORE_ROOT="$PROJECT_ROOT/core"
 
+# --- Parse args -----------------------------------------------------------
+source "$CORE_ROOT/scripts/_argv_strict.sh"
+
+# ONE literal, shared by the help text and the refusal message — never two
+# copies (see argv_strict_refuse_unknown's header in _argv_strict.sh).
+_ACCEPTED_FLAGS="-h | --help"
+
+# This script takes NO arguments, and it used to look at none: `--help`
+# emptied the working memory of whoever asked.
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -h|--help)
+            argv_strict_help "$(basename "$0")" "(no arguments)" \
+                "$_ACCEPTED_FLAGS" \
+"  This command MUTATES: it sets working memory back to the blank template. Kept:
+  the session's start time, the cadence trackers and the slots and counters that
+  must survive a reset. Everything else is gone."
+            ;;
+        -*)
+            argv_strict_refuse_unknown "$(basename "$0")" "$1" "$_ACCEPTED_FLAGS";;
+        *)
+            argv_strict_refuse_extra_positional "$(basename "$0")" "$1" 0 "$_ACCEPTED_FLAGS";;
+    esac
+done
+
 # --- Daemon path ----------------------------------------------------------
 # shellcheck disable=SC1091
 source "$CORE_ROOT/scripts/_runtime.sh"

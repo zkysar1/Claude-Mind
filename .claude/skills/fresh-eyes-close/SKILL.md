@@ -92,6 +92,12 @@ Exit 1 means no tool-fetch record this session — go fetch it, do not reason fr
 the citation. Keep `--session-id`: the manifest is per-Body, so omitting it reads
 an agent-wide file a worker Body may not even have.
 
+The manifest is session-wide, not per-delegate (g-378-18579): a read a sibling
+delegate made in the same Body session counts for you too. That is by design, not
+a defect — the engine tracks which files are loaded into the context window since
+the last autocompact, and a sibling delegate shares that window, so the credit is
+a true read. If you need per-delegate isolation, run the review in a fresh session.
+
 Fetch each cited source with the Read tool, whole file, no offset or limit,
 before the first q4 run. q4 credits whole-file Reads only (guard-6205): a ranged
 Read stays flagged "retrieved ONLY IN PART", and a file opened with cat or sed
@@ -100,7 +106,10 @@ through Bash is not recorded at all (rb-12572). A compaction clears the manifest
 empty" however well the artifact is cited, until one in-scope file is Read whole
 again. After any compaction re-Read every cited source before the first q4 run,
 and run provenance-check on a file you just Read whole: that is the positive
-control for the instrument. Pick a file INSIDE the recorder's scope for it
+control for the instrument. The negative control is its other half (g-378-18579):
+a file that is in-scope but that NO ONE in the session has Read must answer NOT
+RETRIEVED — a RETRIEVED for a file nobody Read means the manifest is wrong (stale
+tracker, or the wrong `--session-id`). Pick a file INSIDE the recorder's scope for it
 (core/config, .claude/skills, world/knowledge/tree, world/conventions,
 core/scripts). The recorder never sees a source saved under the session scratch
 dir (where `close-review-inputs.py --out-dir` writes below), under
@@ -175,7 +184,7 @@ id finds. close-review-inputs.py above already probes the second set: it fetches
 the target and the worker refs first (its FETCH line; a stale origin/main reads
 landed work as stranded, guard-5797), and each COMMIT line gives the verdict
 (commit-reachability.py) and, for one not LANDED, `patch-equivalent-on-target`
-(git cherry), then `content-on-target` (its added lines in the target's files:
+(git cherry), then `content-on-target` (its changed lines in the target's files:
 present, absent or partial:k/n) and `on-closer-head`, with its landing path below.
 Probe a commit the closure names that the search missed the same way:
 
@@ -195,7 +204,7 @@ git -C <repo> cherry origin/main <sha> <sha>^
   same change under a new sha. `patch-equivalent-on-target=yes` shows it on the
   target by patch, and `content-on-target=present` by content, since a carry may
   merge or adjust hunks. Either passes, and the `--check` says how. `partial` is
-  not present: read the missing lines in `git show origin/main:<path>`.
+  not present: read the changed lines in `git show origin/main:<path>`.
 - A commit on the target by neither test is STRANDED. Record a `--finding` naming
   the sha, the verdict, the containing ref and the landing path, and never write
   a plain APPROVE:

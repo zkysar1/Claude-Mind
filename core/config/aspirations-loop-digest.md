@@ -152,12 +152,12 @@ re-introduces the clobber class g-115-1561 fixed.
               "in_flight Field"):
                # Pass {source} AS WRITTEN: world, agent or cross-agent:<owner> (g-115-5570).
                # pre runs the partner in_flight check first (BOTH surfaces, g-306-276), then the
-               # probe (g-305-03). partner_check_error, or no JSON, holds nothing back: say so.
+               # probe (g-305-03). partner_unread = check unreadable: say why.
                # Rationale (WHY short): core/config/rationale/aspirations-loop-digest-phase-notes.md § Phase 4
               Bash: goal-claim-start.sh pre --goal-id {goal.id} --source {source}
-              verdict partner_held ({holder} in_flight on {surface}) or yield_board_claim (a
-              board_partner_activity claim on another box) → do NOT claim or write team-state,
-              journal the abort ("claim-conflict: {goal.id}, <holder or claim author>") and
+              verdict partner_held ({holder} in_flight on {surface}), partner_unread, no JSON, or
+              yield_board_claim (a board claim on another box) → do NOT claim or write team-state,
+              journal the abort ("claim-conflict: {goal.id}, <holder, author or unread>") and
               LOOP_CONTINUE.   # no phase-end
               verdict review_overlap → read the overlapping commits / board completion: shipped
               → mark it completed (superseded) via aspirations-update-goal.sh, journal it,

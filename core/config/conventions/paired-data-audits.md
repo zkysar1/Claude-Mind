@@ -88,7 +88,7 @@ Each match resolves one of three ways:
 
 Initial grep at convention-ship time (g-275-03 retrofit, 2026-05-07): the
 core/scripts/ codebase contains **zero rb-707@ayoai-mind violations** in
-`audit-*.py`. One unrelated match in `blocker-create-gate.py:294`
+`audit-*.py`. One unrelated match in `gates/blocker_create.py`
 (`silent_count = len(evidence) - len(valid_entries)` — within-list filter,
 not paired audit). One existing paired audit (`experience-reconcile.py`)
 already uses correct set difference for the orphan_md / missing_md pair.

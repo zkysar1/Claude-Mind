@@ -200,3 +200,44 @@ def test_primer_arm_refuses_an_unstamped_another_session_reading(tmp_path, monke
 
     r = m.arm(agent / "session", now=now, sid=SID_A)
     assert r["state"] == "unknown" and r["why"] == "missing-or-unreadable", r
+
+
+# ---- the status command --------------------------------------------------------
+
+
+def _load_status(monkeypatch, agent):
+    """status.py with this agent bound and the collectors that ask the daemon or the world stubbed."""
+    spec = importlib.util.spec_from_file_location("status_under_test", SCRIPTS / "status.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    monkeypatch.setattr(mod, "AGENT_DIR", agent)
+    monkeypatch.setattr(mod, "WORLD_DIR", None)
+    for name, value in {"collect_session": {"state": "IDLE", "mode": "assistant", "persona": "true"},
+                        "collect_team_state": {}, "collect_pipeline_counts": {},
+                        "collect_handoffs_inbound": {"count": 0, "oldest_age_hours": None, "ids": [], "top": []}}.items():
+        monkeypatch.setattr(mod, name, lambda v=value: v)
+    return mod
+
+
+def test_status_reports_this_sessions_own_reading(tmp_path, monkeypatch):
+    """The collector read $MIND_SID without importing os, so `status.sh` ended in a NameError for every
+    bound agent, and /boot's `status.sh --field handoffs_inbound` read UNKNOWN."""
+    agent = _agent(tmp_path, SID_A)
+    _seed(agent / "session" / "context-budget.json", "normal", SID_B)
+    _seed(agent / "sessions" / SID_A / "context-budget.json", "tight", SID_A)
+    monkeypatch.setenv("MIND_SID", SID_A)
+    m = _load_status(monkeypatch, agent)
+    s = m.build_status()
+    assert s["context"]["zone"] == "tight", s["context"]
+    assert json.loads(m.render_field(s, "handoffs_inbound"))["count"] == 0
+    assert "Context zone:      tight" in m.render_pretty(s)
+
+
+def test_status_says_unknown_where_the_only_reading_is_another_sessions(tmp_path, monkeypatch):
+    agent = _agent(tmp_path, SID_A)
+    _seed(agent / "session" / "context-budget.json", "normal", SID_B)  # no copy for A
+    monkeypatch.setenv("MIND_SID", SID_A)
+    m = _load_status(monkeypatch, agent)
+    assert m.build_status()["context"]["zone"] is None
+    monkeypatch.delenv("MIND_SID")  # a caller that names no session gets the agent-wide reading, as before
+    assert m.build_status()["context"]["zone"] == "normal"

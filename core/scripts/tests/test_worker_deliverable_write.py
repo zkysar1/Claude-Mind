@@ -117,7 +117,7 @@ def test_an_undeclared_target_is_reducer_only():
 
 
 def test_the_reducer_only_advice_names_where_a_released_goals_content_goes():
-    """An encoding_capture for a goal that is never completed is not routed (guard-7592),
+    """An encoding_capture for a goal that is never completed is not routed (guard-100016),
     so a Body that releases must be told to put the content on the goal record instead."""
     v = _v(OUTCOMES, "world/knowledge/tree/area/some-other-node.md")
     assert "progress_note" in v.reason

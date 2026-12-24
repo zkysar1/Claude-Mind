@@ -12,6 +12,9 @@ Pipeline records live in two files:
 No gates run in these endpoints — pipeline records have no gate pipeline.
 Validation mirrors pipeline.py: normalize_record, validate_record,
 validate_formation_quality.
+
+pipeline.py keeps one command, recompute-meta. A `pipeline.py cmd_*` named
+below was that script's writer until this module replaced it.
 """
 from __future__ import annotations
 
@@ -1210,7 +1213,11 @@ def update(ctx) -> "Response":  # type: ignore[name-defined]
 
 
 def update_field(ctx) -> "Response":  # type: ignore[name-defined]
-    """POST /v1/pipeline/update-field?id=<rec_id>&field=<field>&value=<value>"""
+    """POST /v1/pipeline/update-field?id=<rec_id>&field=<field> with the value as the request body.
+
+    The body is read first and ?value= second (g-378-18502): a value in the query
+    dies HTTP 414 once the request line passes the HTTP server's 65536 bytes.
+    """
     from ..server import Response
 
     rec_id = (ctx.query.get("id") or "").strip()
@@ -1221,9 +1228,10 @@ def update_field(ctx) -> "Response":  # type: ignore[name-defined]
     if not field:
         return Response.error(400, "missing_param", "query parameter 'field' required")
 
-    value_str = ctx.query.get("value")
+    value_str = ctx.body.decode("utf-8") if ctx.body else ctx.query.get("value")
     if value_str is None:
-        return Response.error(400, "missing_param", "query parameter 'value' required")
+        return Response.error(400, "missing_param",
+                              "send the value as the request body (or query parameter 'value')")
     value = _parse_value(value_str)
 
     # Reject dotted field names (symmetric with pipeline.py update-field).
@@ -1590,7 +1598,7 @@ def _update_meta(live_path: Path, archive_path: Path, meta_path: Path) -> None:
     empty-file window — that window is what produced the all-zero
     stage_counts symptom (g-115-740: pipeline-read.sh band-aid). archive_path
     is read here without its own lock (g-115-11271).
-    meta_path lock mirrors meta_update (line 877) — _atomic_write_with_fallback
+    meta_path lock mirrors meta_update — _atomic_write_with_fallback
     requires the caller hold target_path's lock for fallback-path safety.
     """
     with file_locks.locked(live_path):
@@ -1600,7 +1608,7 @@ def _update_meta(live_path: Path, archive_path: Path, meta_path: Path) -> None:
 
     with file_locks.locked(meta_path):
         # own-cloud read-path fix (2026-07-02): refresh from S3 inside the lock
-        # BEFORE the read, matching meta_update/recompute_meta (L1131/1198).
+        # BEFORE the read, matching meta_update/recompute_meta.
         # Without it, a fresh box (or a stale-lock-break race) reads a missing/
         # stale local pipeline-meta.json and drops a peer's micro_hypothesis_stats.
         # No-op on LocalBackend; no-op for out-of-root paths (keystone).
@@ -2116,7 +2124,7 @@ def recompute_meta(ctx) -> "Response":  # type: ignore[name-defined]
     snapshot + changelog entry (cmd_recompute_meta is an explicit maintenance
     recount, not an incidental refresh). The serialization
     (`json.dump(meta, h, indent=2, ensure_ascii=True)` + trailing "\\n") is
-    byte-identical to _fileops.locked_write_json (_fileops.py:1651-1653).
+    byte-identical to _fileops.locked_write_json.
     """
     from ..server import Response
 

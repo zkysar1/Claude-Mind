@@ -37,6 +37,7 @@ SIGNAL = "session-signal-exists.sh stop-requested"
 PROFILE = "loop-profile-get.sh"
 INIT = "init-mind.sh zed"
 PERSONA = "session-persona-set.sh true"
+KEPT = "body-manners.sh kept"
 
 
 def _stub(path: Path, body: str) -> None:
@@ -56,6 +57,7 @@ def hand(tmp_path):
     _stub(stubs / "loop-profile-get.sh",
           'N=$(grep -c "^loop-profile-get.sh" "$ORDER_FILE"); echo "$FAKE_PROFILES" | cut -d, -f"$N" -s\n')
     _stub(stubs / "init-mind.sh", 'echo "=== Full initialization complete ==="; exit "$FAKE_INIT_RC"\n')
+    _stub(stubs / "body-manners.sh", 'echo "WHAT YOU KEPT FROM BEFORE (newest first):"; echo "- a planted line"; exit 1\n')
     _stub(stubs / "session-persona-set.sh", 'echo "persona-active: $1"; exit "$FAKE_PERSONA_RC"\n')
 
     def go(args=("--agent", "zed"), stop=False, profiles=("game-character", "game-character"), init_rc=0,
@@ -91,7 +93,7 @@ def test_a_pending_stop_goes_first_and_runs_nothing_else(hand):
 def test_a_game_character_is_handed_to_its_loop_after_init_and_persona(hand):
     done, calls = hand()
     assert _marker(done) == GAME
-    # init-mind.sh rewrites profile.yaml on a first boot, so the profile is read again after it.
+    # init-mind.sh can seed profile.yaml on a first boot, so the profile is read again after it.
     assert calls == [SIGNAL, PROFILE, INIT, PROFILE, PERSONA]
     assert "=== Full initialization complete ===" in done.stdout
 
@@ -99,7 +101,19 @@ def test_a_game_character_is_handed_to_its_loop_after_init_and_persona(hand):
 def test_a_fleet_mind_is_handed_to_boot_which_runs_init_and_persona_itself(hand):
     done, calls = hand(profiles=("fleet",))
     assert _marker(done) == BOOT
-    assert calls == [SIGNAL, PROFILE]
+    assert calls == [SIGNAL, PROFILE, KEPT]
+
+
+def test_the_kept_lines_are_printed_at_every_start_of_the_one_loop_ahead_of_its_marker(hand):
+    """, bar R12: /prime was skipped in most recorded sessions, so a planted kept line has to come from here. The stub
+    exits 1: a print that fails costs no marker."""
+    done, _ = hand(profiles=("fleet",))
+    assert "- a planted line" in done.stdout and _marker(done) == BOOT
+
+
+def test_the_small_loop_is_not_handed_the_kept_lines_twice(hand):
+    done, calls = hand()
+    assert "- a planted line" not in done.stdout and KEPT not in calls
 
 
 @pytest.mark.parametrize("kw,ran", [
@@ -111,7 +125,7 @@ def test_a_fleet_mind_is_handed_to_boot_which_runs_init_and_persona_itself(hand)
 def test_a_game_character_whose_step_did_not_land_falls_back_to_boot(hand, kw, ran):
     done, calls = hand(**kw)
     assert _marker(done) == BOOT
-    assert calls == ran
+    assert calls == ran + [KEPT]
 
 
 def test_the_named_agent_wins_over_the_ambient_one(hand):
