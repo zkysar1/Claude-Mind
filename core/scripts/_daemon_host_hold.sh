@@ -42,6 +42,8 @@
 #            gone so the files may go, but its pid is still not this host's to
 #            probe or signal (a same-numbered local process is unrelated).
 #            The same for a copied home: its files name the original's daemon.
+#            And for a number that some other program of this host has now, be it
+#            the daemon of another home.
 #   _dhh_host  the recorded host (empty when local)
 #   _dhh_age   seconds since the last heartbeat (empty when local)
 #
@@ -81,15 +83,44 @@ _dhh_health() (
     printf '%s' "$got"
 )
 
+# _dhh_other_program PID STATE_DIR: true when the process of that number is no daemon of this home. A daemon that
+# a power cut or the end of its container stopped leaves its files, and after that any program can have the number:
+# the next start ended it. With several homes on one machine it is easily the daemon of another one, because they
+# start together. And where the daemon and the agent run in a PID namespace each (arm-pidns-exec), it is always
+# another program: both count from 1, so the daemon's 2 is, seen by the agent's commands, the program they run in,
+# and a daemon that merely stopped cost the agent its session. Not this home's daemon is a process whose command
+# line names none, one without a command line (a kernel thread, or one that has ended), and a daemon that works in
+# another folder. One that is gone or cannot be read counts as this home's, as before. So does each one on Windows:
+# daemon.pid holds a native number there, and the force-kill looks at its command line itself.
+_dhh_other_program() {
+    local line home
+    case "$(uname -s 2>/dev/null)" in MINGW*|MSYS*|CYGWIN*) return 1 ;; esac
+    case "$1" in ''|*[!0-9]*) return 1 ;; esac
+    if ! line="$( (tr '\0' ' ' < "/proc/$1/cmdline") 2>/dev/null)"; then
+        # No /proc on macOS. -ww: its ps cuts the line at 79 characters otherwise, and python's path alone is longer.
+        line="$(ps -ww -o args= -p "$1" 2>/dev/null)" || line=""
+        [ -n "$line" ] || return 1
+    fi
+    case "$line" in *mind_api.src*) ;; *) return 0 ;; esac
+    # A daemon works in its home. Only a state dir in one of its usual places tells which home that is here.
+    case "$2" in */mind_api/state) home="${2%/mind_api/state}" ;; *) return 1 ;; esac
+    [ -d "/proc/$1/cwd/" ] && ! [ "/proc/$1/cwd" -ef "${home%/.mind-data}" ]
+}
+
 daemon_host_hold() {
-    local dir port=""
+    local dir port="" pid=""
     _dhh_by_marker "$1"
     # A marker of another host has decided: whoever answers on that port here is a daemon of some other home.
     [ "$_dhh_state" = local ] || return 0
+    dir="$(dirname "$1")"
+    { read -r pid < "$1"; } 2>/dev/null || true
+    if _dhh_other_program "$pid" "$dir"; then
+        _dhh_state=stale _dhh_host="(this one, where another program has that number now)" _dhh_age="?"
+        return 0
+    fi
     # "cp -a" of a home brings the pointer files of the original's daemon along, and a marker that names this
     # host. That daemon says so itself (421 home_copied, mind_api/src/server.py): the files may go, its pid is
     # not ours to signal.
-    dir="$(dirname "$1")"
     { read -r port < "$dir/daemon.port"; } 2>/dev/null || true
     case "$port" in ''|*[!0-9]*) return 0 ;; esac
     case "$(_dhh_health "$port" 1 "${dir%/mind_api/state}")" in

@@ -2018,7 +2018,8 @@ def test_the_default_stopper_stops_a_daemon_through_the_runtime_helper(tmp_path,
             "s = socket.socket(); s.bind(('127.0.0.1', 0)); s.listen(8)\n"
             "print(s.getsockname()[1], flush=True)\n"
             "time.sleep(120)\n")
-    proc = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True)
+    # Named as a daemon: the helper ends no other program.
+    proc = subprocess.Popen([sys.executable, "-c", code, "mind_api.src"], stdout=subprocess.PIPE, text=True)
     try:
         port = int(proc.stdout.readline())
         rt = tmp_path / "state"

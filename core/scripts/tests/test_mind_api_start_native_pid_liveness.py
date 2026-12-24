@@ -164,10 +164,10 @@ def _wait_dead(proc: subprocess.Popen, seconds: float = 5.0) -> bool:
 
 
 class _Daemon:
-    """A live local process standing in for the daemon: its pid goes in daemon.pid."""
+    """A live local process standing in for the daemon: its pid goes in daemon.pid, its command line names it."""
 
     def __enter__(self):
-        self.proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+        self.proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)", "mind_api.src"])
         deadline = time.monotonic() + 5.0
         while time.monotonic() < deadline and self.proc.poll() is None:
             try:

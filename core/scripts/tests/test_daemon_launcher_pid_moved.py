@@ -49,7 +49,8 @@ pytestmark = pytest.mark.skipif(
     reason="drives the POSIX kill path of the launcher with a python3 PATH shim",
 )
 
-# A live process standing in for a daemon. With a target path it becomes the OLD daemon
+# A live process standing in for a daemon, by its last argument for whoever looks at the command line. With a
+# target path it becomes the OLD daemon
 # whose SIGTERM coincides with another launcher publishing a successor: the handler writes
 # the successor's pid into the target (atomically, as lifecycle does) and exits.
 _SLEEPER = r"""
@@ -95,7 +96,7 @@ class _Proc:
         self.argv = argv
 
     def __enter__(self):
-        self.proc = subprocess.Popen([sys.executable, "-c", _SLEEPER, *self.argv],
+        self.proc = subprocess.Popen([sys.executable, "-c", _SLEEPER, *self.argv, "mind_api.src"],
                                      stdout=subprocess.PIPE, text=True)
         assert self.proc.stdout.readline().strip() == "ready"  # handler installed
         return self.proc

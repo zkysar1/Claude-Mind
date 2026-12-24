@@ -933,13 +933,16 @@ def superseded_by_live_pid(project_root: Path) -> Optional[int]:
     collision, not a successor. A foreign holder's pid never supersedes; this
     daemon keeps serving. Same invariant as the publish guard in
     lifecycle.write_pid_and_port_atomic and the exit guard in clear_runtime_files.
+
+    A successor in another PID namespace of this host is known by its port, not by its pid
+    (lifecycle.published_pid_lives): without that, this daemon stayed beside it for good.
     """
     owner = lifecycle.read_pid(project_root)
     if owner is None or owner == os.getpid():
         return None
-    if not lifecycle.is_pid_alive(owner):
-        return None
     if lifecycle.foreign_host_hold(project_root) is not None:
+        return None
+    if not lifecycle.published_pid_lives(project_root, owner):
         return None
     return owner
 

@@ -15,7 +15,7 @@ recorded owner as local | held | stale and is sourced by BOTH spawn/kill sites:
   * core/scripts/_runtime.sh         (rt_spawn and rt_daemon_kill, the wrapper auto-respawn)
 
 held   -> refuse: no clean, no signal, no spawn over it
-stale  -> the files go, the pid is never signalled
+stale  -> the files go, the pid is never signalled; also where the number is another program's now
 local  -> unchanged (this includes every daemon that predates the marker)
 
 The Python half (lifecycle.foreign_host_hold, clear_runtime_files, touch_host_marker) is
@@ -114,23 +114,22 @@ def _publish(rt_dir: Path, host, age_seconds: float, pid: int, port: int | None 
 
 
 class _Bystander:
-    """A live local process whose pid a peer host's daemon.pid happens to name."""
+    """A live local process whose pid a peer host's daemon.pid happens to name. Its command line names the daemon,
+    so what spares it is whose pid it is; with daemon=False it is any program's."""
+
+    def __init__(self, daemon=True, cwd=None):
+        self.name, self.cwd = ["mind_api.src"] if daemon else [], cwd
 
     def __enter__(self):
-        self.proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
-        deadline = time.monotonic() + 5.0
-        while time.monotonic() < deadline and self.proc.poll() is None:
-            try:
-                os.kill(self.proc.pid, 0)
-                break
-            except OSError:
-                time.sleep(0.01)
+        self.proc = subprocess.Popen([sys.executable, "-c", "import time; print(flush=True); time.sleep(120)", *self.name],
+                                     stdout=subprocess.PIPE, cwd=self.cwd)
+        self.proc.stdout.readline()  # before it runs, its command line can read empty
         return self.proc
 
     def __exit__(self, *exc):
         if self.proc.poll() is None:
             self.proc.kill()
-        self.proc.wait()
+        self.proc.communicate()
 
 
 class _Responder:
@@ -407,6 +406,74 @@ def test_control_launcher_still_recycles_a_local_unresponsive_pid(tmp_path, mark
         assert _wait_dead(bystander, 5.0), "the control layout was not recycled: harness cannot see a kill"
     log = (tmp_path / "spawn.log").read_text(encoding="utf-8")
     assert "alive but not responding" in log, log[-600:]
+
+
+@posix_only
+@pytest.mark.parametrize("marker_host", [THIS_HOST, None], ids=["same-host", "no-marker"])
+@pytest.mark.parametrize("how", ["start", "restart", "wrapper"])
+def test_a_number_that_another_program_has_now_is_never_signalled(tmp_path, marker_host, how):
+    """A power cut leaves daemon.pid behind, and so does the end of a container. After that the number can be any
+    program's: an editor, or the very script that calls the store. The next start ended it. The controls end
+    a process in the same three ways when its command line is a daemon's."""
+    with _Bystander(daemon=False) as program, _Responder() as listener:
+        _publish(tmp_path, marker_host, age_seconds=0, pid=program.pid, port=listener.port if how == "restart" else None)
+
+        if how == "wrapper":
+            proc = _run_runtime(tmp_path, "rt_daemon_kill")
+            assert "RC=0" in proc.stdout, proc.stderr[:400]
+        else:
+            proc = subprocess.run(
+                [BASH, str(START_SH), *(["--restart"] if how == "restart" else [])], capture_output=True, text=True,
+                timeout=90, cwd=str(PROJECT_ROOT), env=_restart_env(tmp_path),
+            )
+            assert "no usable Python launcher" in proc.stderr, "did not reach the spawn step"
+
+        assert not _wait_dead(program, 1.0), f"a program that is no daemon was ended. stderr={proc.stderr[:400]}"
+    assert not (tmp_path / "daemon.pid").exists(), "the files of the daemon that is gone stayed"
+
+
+def test_a_daemon_behind_a_long_path_is_recognised_where_only_ps_can_tell(tmp_path):
+    """macOS has no /proc. Its ps cuts the line at 79 characters unless told not to, and python's path alone is
+    longer there: a daemon that hangs would count as another program and stay. Nor does it tell its folder."""
+    state_dir = tmp_path / "mind_api" / "state"
+    state_dir.mkdir(parents=True)
+    script = f"""source "{HOLD_SH.as_posix()}"
+uname() {{ echo Darwin; }}
+tr() {{ return 1; }}
+[() {{ case "$2" in /proc/*) return 1 ;; esac; builtin [ "$@"; }}
+ps() {{
+    local line="/Library/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python -m $what"
+    case " $* " in *" -ww "*) ;; *) line="${{line:0:79}}" ;; esac
+    echo "$line"
+}}
+what=mind_api.src; _dhh_other_program {os.getpid()} "{state_dir.as_posix()}" && echo "a daemon taken for another program"
+what=http.server; _dhh_other_program {os.getpid()} "{state_dir.as_posix()}" && echo "another program"
+true"""
+    proc = subprocess.run([BASH, "-c", script], capture_output=True, text=True, timeout=30)
+    assert proc.stdout.split("\n") == ["another program", ""], proc.stdout + proc.stderr
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the folder of a program is read from /proc")
+@pytest.mark.parametrize("whose, state", [
+    ("this home's", "local"), ("this home's, by way of a link", "local"), ("this home's, state in .mind-data", "local"),
+    ("another home's", "stale"), ("ended", "stale")])
+def test_only_a_daemon_that_works_in_this_home_is_this_homes(tmp_path, whose, state):
+    """Homes on one machine start together. After a reboot the old number of one is easily the daemon of another
+    one, and an agent's next command ended that one. A daemon works in its home. One that has ended, and that
+    nobody has waited for, still has its number and works nowhere."""
+    home, neighbour, link = tmp_path / "home", tmp_path / "neighbour", tmp_path / "link"
+    home.mkdir()
+    neighbour.mkdir()
+    link.symlink_to(home)
+    state_dir = (link if "link" in whose else home / ".mind-data" if ".mind-data" in whose else home) / "mind_api" / "state"
+    with _Bystander(cwd=neighbour if whose == "another home's" else home) as daemon:
+        if whose == "ended":
+            daemon.kill()
+            os.waitid(os.P_PID, daemon.pid, os.WEXITED | os.WNOWAIT)
+        _publish(state_dir, THIS_HOST, age_seconds=0, pid=daemon.pid)
+        proc = subprocess.run([BASH, "-c", f'source "{HOLD_SH.as_posix()}"; daemon_host_hold "$1"; echo "$_dhh_state"',
+                               "_", str(state_dir / "daemon.pid")], capture_output=True, text=True, timeout=30)
+    assert proc.stdout == state + "\n", proc.stderr
 
 
 @posix_only

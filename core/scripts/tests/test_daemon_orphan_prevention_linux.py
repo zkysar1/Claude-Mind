@@ -138,8 +138,10 @@ def _state(rt: Path) -> dict:
 
 
 def _start(sb, *args):
+    # The one start that is asked for. The launcher obeys RT_NO_AUTOSPAWN too (), so it goes without.
+    env = {k: v for k, v in sb["env"].items() if k != "RT_NO_AUTOSPAWN"}
     return subprocess.run(["bash", str(START_SH), *args], capture_output=True, text=True,
-                          timeout=60, cwd=str(PROJECT_ROOT), env=sb["env"])
+                          timeout=60, cwd=str(PROJECT_ROOT), env=env)
 
 
 def _sweep(sb, *args):

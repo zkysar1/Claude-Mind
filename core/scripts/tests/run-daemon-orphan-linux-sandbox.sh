@@ -17,8 +17,8 @@
 #   bash core/scripts/tests/run-daemon-orphan-linux-sandbox.sh [--clone DIR] [--keep] [-- <pytest args>]
 #   --clone DIR  use (or create) DIR/repo as the clone and keep it; default is a fresh mktemp -d, removed afterwards.
 #   --keep       keep a default clone.
-# Default pytest args: -v on the Linux test file. rc is pytest's rc; rc 4 is raised here when the namespace cannot
-# be created (never read that as a pass).
+# Default pytest args: -v on the Linux test file. rc is pytest's rc; rc 4 is raised here when the namespace
+# cannot be created or has no loopback (never read that as a pass).
 set -uo pipefail
 
 SRC="$(cd "$(dirname "$0")/../../.." && pwd)"
@@ -69,7 +69,8 @@ SEAL="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
 # leave zombies that kill -0 still sees (the start script waits on them).
 env DAEMON_ORPHAN_PIDNS_SEAL="$SEAL" PYTHONDONTWRITEBYTECODE=1 \
     unshare --pid --fork --kill-child --mount-proc --net \
-    bash -c 'ip link set lo up 2>/dev/null; cd "$1" || exit 4; shift; python3 -m pytest -p no:cacheprovider "$@"; exit $?' \
+    bash -c 'ip link set lo up || { echo "[orphan-linux-sandbox] no loopback without it, so no daemon can answer" >&2; exit 4; }
+             cd "$1" || exit 4; shift; python3 -m pytest -p no:cacheprovider "$@"; exit $?' \
     _ "$CLONE" "$@"
 rc=$?
 

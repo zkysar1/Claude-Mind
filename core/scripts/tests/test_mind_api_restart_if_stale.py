@@ -54,7 +54,7 @@ pytestmark = pytest.mark.skipif(
     reason="drives the POSIX kill path of the launcher with a python3 PATH shim",
 )
 
-# A live process standing in for a daemon: SIGTERM ends it at once.
+# A live process standing in for a daemon, named as one in its command line: SIGTERM ends it at once.
 _SLEEPER = r"""
 import os, signal, time
 signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
@@ -87,7 +87,7 @@ def _restart_env(tmp_path: Path) -> dict:
 
 class _Proc:
     def __enter__(self):
-        self.proc = subprocess.Popen([sys.executable, "-c", _SLEEPER],
+        self.proc = subprocess.Popen([sys.executable, "-c", _SLEEPER, "mind_api.src"],
                                      stdout=subprocess.PIPE, text=True)
         assert self.proc.stdout.readline().strip() == "ready"  # handler installed
         return self.proc

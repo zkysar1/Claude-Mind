@@ -10,11 +10,13 @@ from __future__ import annotations
 
 import contextlib
 import gc
+import http.server
 import json
 import os
 import socket
 import subprocess
 import sys
+import threading
 import time
 import types
 from pathlib import Path
@@ -486,16 +488,61 @@ def test_stale_pair_own_pid_from_before_the_marker(project_root):
     assert lifecycle.stale_pair_reason(project_root) == "own-pid"
 
 
-def test_stale_pair_positive_control_another_live_process_of_this_host(project_root):
-    """A pair naming another live process of this host is not provably stale: the refusal stands."""
-    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+def test_stale_pair_positive_control_another_live_process_of_this_host(project_root, tmp_path_factory, monkeypatch):
+    """A pair naming another live daemon of this home is not provably stale: the refusal stands, also
+    while it doesn't answer, when the home is reached by way of a link, and where nobody can tell its folder."""
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "mind_api.src"], cwd=project_root)
     try:
         lifecycle.write_pid_and_port_atomic(project_root, child.pid, 54321)
         assert lifecycle.is_daemon_alive(project_root)
         assert lifecycle.stale_pair_reason(project_root) is None
+        if os.name != "nt":
+            link = tmp_path_factory.mktemp("by") / "link"
+            link.symlink_to(project_root)
+            assert lifecycle.stale_pair_reason(link) is None
+        def unreadable(*_paths):
+            raise PermissionError
+        monkeypatch.setattr(lifecycle.os.path, "samefile", unreadable)
+        assert lifecycle.stale_pair_reason(project_root) is None
     finally:
         child.kill()
         child.wait()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the folder of a program is read from /proc")
+@pytest.mark.parametrize("marker", ["this-host", "none"])
+@pytest.mark.parametrize("answers", [False, True], ids=["silent-port", "a-daemon-answers"])
+@pytest.mark.parametrize("whose", ["any-program", "another-homes-daemon", "ended-daemon"])
+def test_stale_pair_whose_number_another_program_has_now(project_root, tmp_path_factory, marker, answers, whose):
+    """After a reboot the machine has its old name, and the number can be any program's: that pair is stale. Homes
+    on one machine start together, so it is easily the daemon of another one. Seen from a sealed unit, the number of
+    a live daemon in another unit is some program of its own too. That daemon answers on its port, and the refusal
+    stands."""
+    name = [] if whose == "any-program" else ["mind_api.src"]
+    program = subprocess.Popen([sys.executable, "-c", "import time; print(flush=True); time.sleep(60)", *name],
+                               cwd=tmp_path_factory.mktemp("neighbour") if whose == "another-homes-daemon" else project_root,
+                               stdout=subprocess.PIPE)
+    program.stdout.readline()  # before it runs, its command line can read empty
+    if whose == "ended-daemon":  # and nobody has waited for it: it still has its number
+        program.kill()
+        os.waitid(os.P_PID, program.pid, os.WEXITED | os.WNOWAIT)
+    server = http.server.HTTPServer(("127.0.0.1", 0), http.server.BaseHTTPRequestHandler)  # 501 is an answer too
+    if answers:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    else:
+        server.server_close()
+    try:
+        lifecycle.write_pid_and_port_atomic(project_root, program.pid, server.server_port)
+        if marker == "none":
+            lifecycle.host_file(project_root).unlink()
+        assert lifecycle.is_daemon_alive(project_root), "precondition: the number exists here"
+        assert lifecycle.stale_pair_reason(project_root) == (None if answers else "other-program")
+    finally:
+        program.kill()
+        program.communicate()
+        if answers:
+            server.shutdown()
+            server.server_close()
 
 
 def test_stale_pair_without_a_pair(project_root):
@@ -680,6 +727,51 @@ def test_supersession_poll_still_exits_on_a_live_local_successor(project_root):
     finally:
         successor.terminate()
         successor.wait(timeout=10)
+
+
+@pytest.mark.parametrize("who_answers, lives", [
+    ("the successor", True), ("the successor, on another machine", False), ("a daemon with another number", False),
+    ("another home's daemon", False), ("another program", False), ("nobody", False)])
+def test_a_successor_in_another_pid_namespace_is_known_by_its_port(project_root, monkeypatch, who_answers, lives):
+    """Under the PID-namespace seal the daemon and the agent's commands count their processes each for themselves. A
+    successor that a command started has a number that names nothing here. The old daemon took it for a dead one: it
+    served on beside it for good, and once it did stop, it deleted the successor's files, so that for a quarter of a
+    minute no command found the daemon."""
+    from mind_api.src.__main__ import superseded_by_live_pid
+    home, pid, asked = project_root / "\u5bb6", _dead_pid(), set()
+    says = {"a daemon with another number": (200, {"ok": True, "pid": pid + 1}), "another program": (200, ["hello"]),
+            "another home's daemon": (421, {"error": "home_copied", "pid": pid})}.get(who_answers, (200, {"ok": True, "pid": pid}))
+
+    class Daemon(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            asked.add((self.path, self.headers["X-Mind-Home"].encode("latin-1"), self.headers["Authorization"]))
+            self.send_response(says[0])
+            self.end_headers()
+            self.wfile.write(json.dumps(says[1]).encode())
+
+        def log_message(self, *_args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Daemon)
+    monkeypatch.setenv("MIND_API_TOKEN", "a-token")
+    (home / "mind_api" / "state").mkdir(parents=True)
+    lifecycle.write_pid_and_port_atomic(home, pid, server.server_port)
+    held = "another machine" in who_answers
+    if held:
+        lifecycle.host_file(home).write_text(PEER_HOST + "\n")
+    if who_answers == "nobody":
+        server.server_close()
+    else:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        assert superseded_by_live_pid(home) == (pid if lives else None)
+        lifecycle.clear_runtime_files(home)
+        assert lifecycle.read_pid(home) == (pid if lives or held else None)
+    finally:
+        if who_answers != "nobody":
+            server.shutdown()
+            server.server_close()
+    assert asked == (set() if held or who_answers == "nobody" else {("/v1/admin/health", os.fsencode(home), "Bearer a-token")})
 
 
 @pytest.mark.skipif(os.name != "nt", reason="only on Windows does Git Bash name a home /c/...")  # not beside its siblings: that file is skipped on Windows

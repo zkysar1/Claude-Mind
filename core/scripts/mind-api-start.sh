@@ -985,7 +985,7 @@ if [ "$need_recycle" = "1" ] && [ "$_dhh_state" = "local" ]; then
     _kill_escalate "$existing_pid" "$existing_port"
     _force_kill_tree "$existing_pid" "$existing_parent_pid"
 elif [ "$need_recycle" = "1" ]; then
-    _log "not signalling PID $existing_pid: published by host $_dhh_host, not this host (its files are cleaned below)"
+    _log "not signalling PID $existing_pid, published by host $_dhh_host: it is not this home's daemon (its files are cleaned below)"
 fi
 
 # : the kill can wait seconds for a drain. The daemon it stopped clears its own

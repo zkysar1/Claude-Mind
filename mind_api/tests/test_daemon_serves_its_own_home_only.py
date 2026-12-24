@@ -83,12 +83,13 @@ def start(project_root, tmp_path):
     removes tmp_path/"held", so each request has to notice by itself what has happened to the home.
     start(check) looks around every `check` seconds. With a token it wants that of every caller.
     Returns (process, port, stderr file)."""
-    driver, err = tmp_path / "driver.py", tmp_path / "child.err"
+    driver, err = tmp_path / "mind_api.src.py", tmp_path / "child.err"  # its command line names it, as a daemon's does
     driver.write_text(DRIVER.replace("__REPO__", repr(str(REPO))).replace("__SCRIPTS__", repr(str(SCRIPTS))),
                       encoding="utf-8")
     env = {k: v for k, v in os.environ.items() if k not in _DROP}
     env["STORAGE_BACKEND"] = "local"
     port_file = project_root / "mind_api" / "state" / "daemon.port"
+    lock = port_file.with_name("daemon.spawn.lock")  # held until the start is through: a copy made before that loses it midway
     procs = []
 
     def go(check=None, token=None):
@@ -104,7 +105,7 @@ def start(project_root, tmp_path):
             assert time.monotonic() < deadline, "the daemon never started"
             time.sleep(0.05)
         port = int(port_file.read_text(encoding="utf-8"))
-        while _ask(port, "GET", "/v1/admin/health")[0] is None or held and not held[0].exists():
+        while _ask(port, "GET", "/v1/admin/health")[0] is None or lock.exists() or held and not held[0].exists():
             assert time.monotonic() < deadline, "the daemon never answered"
             time.sleep(0.05)
         return proc, port, err
