@@ -45,12 +45,16 @@ them ready:
 
 ### The simple default (single machine, single repo)
 
-Use **`./world`** and **`./meta`** — these expand to `<project_root>/world`
-and `<project_root>/meta`, sitting alongside `core/`, `mind_api/`, and
-`agents/`. Everything lives in one place; nothing external to manage.
+Use **`.mind-data/world`** and **`.mind-data/meta`** — these lie in the project
+folder, alongside `core/`, `mind_api/`, and `agents/`. Everything lives in one
+place; nothing external to manage. If you rename the folder or copy it later, do
+what step 7 says about that.
+
+**Take both or neither.** As soon as the project has a folder `.mind-data/`, world
+and meta are both looked for in it, whatever `local-paths.conf` says.
 
 When `/start` asks "where should the world directory be?", just reply
-`./world` (or "default", or "you pick" — it'll take the suggestion).
+`.mind-data/world` (or "default", or "you pick" — it'll take the suggestion).
 
 ### When to use external paths instead
 
@@ -68,7 +72,11 @@ Examples:
 The trade-off: external paths add a coordination layer (the agent has to
 have read/write access to that location across machines), but they enable
 multi-agent / multi-machine collaboration. If you're not sure, start with
-`./world` — you can migrate later.
+`.mind-data/world` — you can migrate later: stop your agents, move both folders,
+delete the empty `.mind-data/`, name the new places in each
+`agents/<name>/local-paths.conf`, and run
+`bash core/scripts/mind-api-start.sh --restart`: without that, the store service
+goes on writing to the old place and makes `.mind-data/` anew.
 
 > **Use forward slashes on every platform**, including Windows. Bash sources
 > the path file at runtime, and backslashes get interpreted as escape sequences.
@@ -169,8 +177,12 @@ Each agent is one directory. To add another:
 /start <second-name>
 ```
 
-It'll ask you for its specialization and first aspiration. Both agents share
-the same world/meta — what one learns, the other can use.
+It'll ask you for its specialization and first aspiration, and for the two
+folders again. Name the same two as for the first agent; they are in
+`agents/<first-name>/local-paths.conf`. Both agents share the same world/meta —
+what one learns, the other can use. If the first agent's folders are somewhere
+else, don't take `.mind-data/` for the second: the first would look there, too,
+and no longer see what it has learned.
 
 You can have many agents working on the same domain simultaneously, each in
 its own Claude Code window. They coordinate via a shared message board.
@@ -196,15 +208,27 @@ bash core/scripts/framework-pull.sh --record-installed v2.12.150
   again. It puts the half-replaced files back and starts over. Never delete
   files or reset the checkout to get out of it.
 - **Your release is older than this command** (`git show` says the path does not
-  exist): take the command from the new release, with that release's tag in
-  place of `HEAD`. Do the same after going back to such a release: its own
+  exist): update by hand this once, and take the command from the new release,
+  with that release's tag in place of `HEAD`. The older `/update-framework` runs a
+  plain `git merge`: on a nearly full disk that can lose what is not committed
+  yet. Do the same after going back to such a release: its own
   `/update-framework` cannot take you forward again.
 - **You go back from a release that `RELEASES.json` gives a `rollback_recipe`**:
   run that script first. Such a release changed how your agents' data is stored.
+- **You renamed this folder, or try a release on a copy of it first**: before
+  anything else, run `bash core/scripts/mind-api-start.sh --restart` in the new
+  place. Up to v2.12.143, commands there reach the old folder's daemon until you
+  do, and what a copy learns lands in the original. Where
+  `agents/<name>/local-paths.conf` names a world or meta inside the old folder,
+  `.mind-data/` included, write the new place's path there first: until then, what
+  an agent reads as `world/...` and what it notes about its own edits still go to
+  the old place. Then `bash core/scripts/permissions-add.sh`, with
+  `MIND_AGENT=<name>` before it: the rules in `.claude/settings.local.json` name
+  the old folder, too.
 - **You cloned the framework before 19 December 2026**: its history starts anew
-  since then, so the update stops and changes nothing. On Windows, first close
-  every window, editor and agent that is open in the folder. Clone again in the
-  same place, and carry your own agents, world and meta folders over:
+  since then, so the update stops and changes nothing. First close every window,
+  editor and agent that is open in the folder. Clone again in the same place,
+  and carry your own agents, world and meta folders over:
   ```bash
   cd .. && mv my-mind-project old-mind
   git clone <this-repo> my-mind-project && cd my-mind-project

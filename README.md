@@ -33,7 +33,7 @@ Pick a short lowercase name (`teacher`, `alpha`, `pokemon-research`). If the nam
 The agent then walks you through:
 
 1. **Where to store shared data** — Two paths: one for collective knowledge ("world"), one for improvement strategies ("meta").
-   > **Suggested default**: `./world` and `./meta` (inside the project root, alongside `core/`, `mind_api/`, `agents/`) — simplest single-machine / single-repo layout. For multi-machine or multi-repo sharing, point at a shared remote (NAS, OneDrive / SharePoint / Dropbox / iCloud) instead.
+   > **Suggested default**: `.mind-data/world` and `.mind-data/meta` (inside the project root, alongside `core/`, `mind_api/`, `agents/`) — simplest single-machine / single-repo layout. For multi-machine or multi-repo sharing, point both at a shared remote (NAS, OneDrive / SharePoint / Dropbox / iCloud) instead. A second agent gets the same two folders as the first.
    > **`/start` never picks for you** — it suggests the default and waits for your explicit reply. Even in "auto mode", path selection is a non-skippable user-confirmation gate.
    > Use forward slashes on every platform, including Windows (`C:/Users/you/OneDrive/my-mind-world`). If you paste a Windows backslash path from Explorer, `/start` normalizes it for you.
 2. **Permissions confirmation** — The agent shows you the exact `.claude/settings.local.json` rules it wants to add (read/write on your world + meta + project paths, plus the framework's constitutional safety baseline). One yes/no.

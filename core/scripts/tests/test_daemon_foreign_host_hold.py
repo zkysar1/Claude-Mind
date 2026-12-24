@@ -136,19 +136,24 @@ class _Bystander:
 class _Responder:
     """A local HTTP listener answering every GET with 200. The launcher's health probe is a
     curl on 127.0.0.1:<published port>, so this is what makes a daemon.pid read as healthy.
-    Given another status and body it answers with those."""
+    Given another status and body it answers with those, and it leaves the first `silent` requests unanswered."""
 
-    def __init__(self, status=200, body=b'{"status": "ok"}'):
-        self.answer = status, body
+    def __init__(self, status=200, body=b'{"status": "ok"}', silent=0):
+        self.answer, self.silent = (status, body), silent
 
     def __enter__(self):
         import http.server
         import threading
 
-        status, body = self.answer
+        (status, body), left, over = self.answer, [None] * self.silent, threading.Event()
+        self.over = over
 
         class _Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
+                if left:
+                    left.pop()
+                    over.wait()  # the client gives up long before
+                    return
                 self.send_response(status)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
@@ -163,6 +168,7 @@ class _Responder:
         return self
 
     def __exit__(self, *exc):
+        self.over.set()
         self.httpd.shutdown()
         self.httpd.server_close()
 
@@ -401,6 +407,25 @@ def test_control_launcher_still_recycles_a_local_unresponsive_pid(tmp_path, mark
         assert _wait_dead(bystander, 5.0), "the control layout was not recycled: harness cannot see a kill"
     log = (tmp_path / "spawn.log").read_text(encoding="utf-8")
     assert "alive but not responding" in log, log[-600:]
+
+
+@posix_only
+def test_launcher_asks_whose_daemon_it_is_once_more_before_it_signals(tmp_path):
+    """The pid file of a copied home names the original's daemon, and that one says so (421 home_copied).
+    Busy for some seconds it says so late: when the launcher has given it up, but has not signalled it."""
+    with _Bystander() as original, _Responder(421, b'{"error": "home_copied"}', silent=4) as listener:
+        _publish(tmp_path, THIS_HOST, age_seconds=0, pid=original.pid, port=listener.port)
+
+        proc = subprocess.run(
+            [BASH, str(START_SH)], capture_output=True, text=True, timeout=60,
+            cwd=str(PROJECT_ROOT), env=_no_python_env(tmp_path, RUNTIME_DIR=tmp_path),
+        )
+
+        assert not _wait_dead(original, 1.0), f"the original's daemon was killed. stderr={proc.stderr[:400]}"
+    log = (tmp_path / "spawn.log").read_text(encoding="utf-8")
+    assert "alive but not responding" in log and "not signalling PID" in log, log[-600:]
+    assert "no usable Python launcher" in proc.stderr, "did not reach the spawn step"
+    assert not (tmp_path / "daemon.pid").exists()
 
 
 # ── mind-api-start.sh --restart (the recycle of a HEALTHY daemon) ───────────

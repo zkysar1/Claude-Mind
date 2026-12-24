@@ -11,6 +11,9 @@ pipe, as the update-framework skill runs it.
 * an update killed at every file it writes, by this command and by a plain `git merge`, then run again;
 * no room for one of the command's own work lists (a full /tmp): it never takes the empty list for a whole tree;
 * no room while git calls a merge off, or while a copy is joined to the releases: nothing stays that stops a later run;
+* no room for the release's files, and an agent that writes meanwhile: nothing but those files is ever touched;
+* a git before 2.38, which sets uncommitted work aside while it merges, and no room to bring it back after a merge that
+  failed: the command does it, now or in the next run;
 * own work that stands in the way is named and never touched.
 """
 from __future__ import annotations
@@ -109,7 +112,7 @@ def origin(tmp_path_factory):
     g(repo, "init", "-q", "-b", "main")
     for n in range(4):
         commit(repo, release_files(n), f"release {n}", gone=["core/retired.txt"] if n == 1 else (), day=n)
-        g(repo, "tag", f"v1.{n}.0")
+        g(repo, "tag", "-m", f"release {n}", f"v1.{n}.0")  # annotated, as the real ones are
     return repo
 
 
@@ -165,14 +168,20 @@ def shallow(clone, origin, tmp_path):
 
 
 HISTORIES = [plain, taken_back_by_hand, copied_into_its_own_repository, shallow]
+# A git before 2.38: it knows no `git merge-tree --write-tree`. Where this machine's own is one, every case here takes that way.
+OLD_GIT = 'case " $* " in *" merge-tree "*) exit 129 ;; esac\n'
+IS_NEW = "--write-tree" in str(subprocess.run(["git", "merge-tree", "-h"], capture_output=True))
+needs_new_git = pytest.mark.skipif(not IS_NEW, reason="this git cannot work a merge out in its store")
 
 
+@pytest.mark.parametrize("old_git", [False, True], ids=["", "a git before 2.38"])
 @pytest.mark.parametrize("history", HISTORIES, ids=lambda f: f.__name__)
-def test_forward_back_forward_and_on_keeps_the_installs_own_work(history, clone, origin, tmp_path):
+def test_forward_back_forward_and_on_keeps_the_installs_own_work(history, old_git, clone, origin, tmp_path):
     repo = history(clone, origin, tmp_path)
+    env = shimmed(tmp_path / "bin", OLD_GIT + 'exec {real} "$@"\n', "git") if old_git else None
     on(repo, 0)
     for n in (1, 0, 1, 2, 0, 3, 2):
-        r = merge(repo, f"v1.{n}.0")
+        r = merge(repo, f"v1.{n}.0", env=env)
         assert r.returncode == 0, (n, r.stdout, r.stderr)
         assert f"this checkout holds v1.{n}.0" in r.stdout and "CLAUDE.md" in r.stdout  # it names the file it differs in
         on(repo, n)
@@ -423,6 +432,34 @@ def test_a_plain_merge_that_was_cut_off_is_finished_once_the_caller_says_so(clon
 
 
 @needs_proc
+@pytest.mark.parametrize("to", ["v1.3.0", "v1.1.0"], ids=["the newest", "an older one"])
+def test_a_plain_merge_that_was_cut_off_can_be_left_for_the_release_that_is_committed(to, clone, tmp_path):
+    """The last commit says v1.0.0 all along. "Already holds v1.0.0" was the answer, over files of two releases."""
+    for k in (1, 2, 6, WRITES):
+        repo = tmp_path / f"p{k}"
+        g(tmp_path, "clone", "-q", str(clone), str(repo))
+        cut_at(repo, tmp_path, k)
+        g(repo, "merge", "--no-edit", to, check=False)
+        half = held(repo)
+        r = merge(repo, "v1.0.0")
+        assert r.returncode == 2 and "--cut-off" in r.stderr and held(repo) == half, (k, r.stdout, r.stderr)
+        r = merge(repo, "v1.0.0", "--cut-off")
+        assert r.returncode == 0 and "already holds v1.0.0" in r.stdout, (k, r.stdout, r.stderr)
+        on(repo, 0)
+
+
+def test_a_plain_merge_that_stopped_without_a_lock_is_told_from_a_whole_tree(clone):
+    """What a full disk leaves behind: git ended by itself, and could not put its files back."""
+    put(clone, {rel: release_files(3)[rel] for rel in (*MANY[:3], "core/added.txt")})
+    half = held(clone)
+    r = merge(clone, "v1.0.0")
+    assert r.returncode == 2 and "4 file(s) that v1.3.0 changes are not as the last commit has them" in r.stderr, (r.stdout, r.stderr)
+    assert held(clone) == half
+    assert merge(clone, "v1.0.0", "--cut-off").returncode == 0
+    on(clone, 0)
+
+
+@needs_proc
 def test_a_file_neither_release_holds_is_kept_before_it_is_put_back(origin, tmp_path):
     """And no name or address is needed for it: a clone nobody ever committed in is recovered too."""
     repo = tmp_path / "mind"
@@ -523,9 +560,30 @@ def test_a_finished_merge_is_called_finished_whatever_git_answers(clone, tmp_pat
 
 
 def test_an_update_begins_only_once_its_note_is_written(clone):
+    was = unsaved(clone)
     (clone / ".git/framework-merge").mkdir()  # nothing can be written at that name, whoever runs this
     r = merge(clone, "v1.1.0")
-    assert r.returncode == 2 and "nothing changed" in r.stderr and held(clone) == want(0), (r.stdout, r.stderr)
+    assert r.returncode == 2 and "nothing changed" in r.stderr and state(clone) == was, (r.stdout, r.stderr)
+    (clone / ".git/framework-merge").rmdir()
+    nothing_left_over(clone)
+
+
+def test_an_update_begins_only_with_room_for_gits_index(clone, tmp_path):
+    """git writes it last, beside the old one, forward and back: without that room two releases stayed mixed."""
+    was, head = unsaved(clone), g(clone, "rev-parse", "HEAD")
+    r = merge(clone, "v1.1.0", env=shimmed(tmp_path / "bin", '{real} "$1"; echo "no room" >&2; exit 1\n', "cat"))
+    assert r.returncode == 2 and "no room for another copy of git's index; nothing changed" in r.stderr, (r.stdout, r.stderr)
+    assert state(clone) == was and g(clone, "rev-parse", "HEAD") == head
+    nothing_left_over(clone)
+    assert merge(clone, "v1.1.0").returncode == 0
+
+
+def test_an_update_begins_only_once_the_uncommitted_work_has_a_name(clone, tmp_path):
+    was = unsaved(clone)
+    full = OLD_GIT + 'case " $* " in *" refs/worktree/framework-merge "*) [ "$2" = -d ] || exit 128 ;; esac\nexec {real} "$@"\n'
+    r = merge(clone, "v1.1.0", env=shimmed(tmp_path / "bin", full, "git"))
+    assert r.returncode == 2 and "nothing changed" in r.stderr and state(clone) == was, (r.stdout, r.stderr)
+    nothing_left_over(clone)
 
 
 @needs_proc
@@ -560,17 +618,22 @@ def test_a_copy_that_could_not_be_joined_is_as_it_was(at, clone, origin, tmp_pat
     on(repo, 1)
 
 
-def test_a_commit_that_an_agent_makes_while_a_copy_is_joined_is_kept(clone, origin, tmp_path):
+@pytest.mark.parametrize("when", ["update-ref HEAD", pytest.param("merge --ff-only", marks=needs_new_git)])
+def test_a_commit_that_an_agent_makes_while_a_copy_is_joined_is_kept(when, clone, origin, tmp_path):
     """HEAD moves only from the commit the join was made on. Over any other it would take that commit off the branch."""
     repo = copied_into_its_own_repository(clone, origin, tmp_path)
-    at_work = """case " $* " in *" update-ref HEAD "*) echo 'day two' >> agents/a/journal.txt; {real} commit -qam 'an agent at work' ;; esac
-exec {real} "$@"
+    put(repo, {"agents/a/journal.txt": "day one\nnot committed yet\n"})
+    at_work = (OLD_GIT if when == "update-ref HEAD" else "") + f"""case " $* " in *" {when} "*)
+  echo 'day two' >> agents/a/journal.txt; {{real}} commit -qam 'an agent at work' ;;
+esac
+exec {{real}} "$@"
 """
     r = merge(repo, "v1.1.0", env=shimmed(tmp_path / "bin", at_work, "git"))
-    assert r.returncode == 2 and "nothing changed" in r.stderr and not (repo / ".git/framework-merge").exists(), (r.stdout, r.stderr)
+    assert r.returncode == 2 and ("nothing changed" in r.stderr or "holds v1.0.0 as before" in r.stderr), (r.stdout, r.stderr)
+    nothing_left_over(repo)
     assert g(repo, "log", "-1", "--format=%s") == "an agent at work"
     assert merge(repo, "v1.1.0").returncode == 0
-    assert held(repo) == {**want(1), "agents/a/journal.txt": "day one\nday two\n"} and g(repo, "status", "--porcelain") == ""
+    assert held(repo) == {**want(1), "agents/a/journal.txt": "day one\nnot committed yet\nday two\n"} and g(repo, "status", "--porcelain") == ""
 
 
 def test_an_abort_that_had_no_room_for_the_index_is_finished_later(clone, tmp_path):
@@ -578,7 +641,7 @@ def test_an_abort_that_had_no_room_for_the_index_is_finished_later(clone, tmp_pa
     commit(clone, {MANY[3]: "my own line\n"}, "my own change of a line both releases have")
     was, aside = held(clone), tmp_path / "aside"
     aside.mkdir()
-    full = """case " $* " in *" merge --abort "*|*" reset -q "*)
+    full = """case " $* " in *" merge-tree "*) exit 129 ;; *" merge --abort "*|*" reset -q "*)
   cp .git/index .git/MERGE_HEAD '{aside}' && {real} "$@" && cp '{aside}/index' '{aside}/MERGE_HEAD' .git; exit 128 ;;
 esac
 exec {real} "$@"
@@ -590,13 +653,206 @@ exec {real} "$@"
     assert g(clone, "status", "--porcelain") == "" and not (clone / ".git/MERGE_HEAD").exists()
 
 
+# --------------------------------------------------------------------------- work that is not committed, and no room for it
+
+INSTEAD_OF_THE_MERGE = OLD_GIT + 'case " $* " in *" merge --ff "*) %s ;; esac\n'
+# What a git before 2.38 does when a merge fails: it makes every file as the last commit has it, then brings back what was not committed.
+# Here it finds no room for the second half.
+NO_WAY_BACK = INSTEAD_OF_THE_MERGE % "{real} read-tree --reset -u HEAD; exit 128"
+CUTS = {"cut off before that": "", "cut off after that": "{real} read-tree --reset -u HEAD; ", "cut off when all is done": '{real} "$@"; '}
+PAGES = ["agents/a/journal.txt", "agents/a/a page, très long.txt"] + ['agents/a/"so\\so" she said.txt'] * (os.name != "nt")
+
+
+def unsaved(repo):
+    """What a loop leaves between two commits: pages with a line more, one put away, a script made runnable. Returns what the
+    install holds then, and the names of the files that can be run."""
+    commit(repo, {**dict.fromkeys(PAGES, "day one\n"), "agents/a/old.txt": "read and done\n", "agents/a/run.sh": "echo ok\n"}, "so far")
+    put(repo, dict.fromkeys(PAGES, "day one\nday two\n"))
+    (repo / "agents/a/old.txt").unlink()
+    (repo / "agents/a/run.sh").chmod(0o755)
+    return state(repo)
+
+
+def state(repo):
+    return held(repo), {p.name for p in (repo / "agents").rglob("*") if p.is_file() and os.access(p, os.X_OK)} if os.name != "nt" else None
+
+
+def nothing_left_over(repo):
+    assert g(repo, "for-each-ref", "refs/framework-merge/", "refs/worktree/") == "" and g(repo, "stash", "list") == ""
+    assert not list(repo.rglob("*.framework-merge")) and not list((repo / ".git").glob("framework-merge*"))
+
+
+@pytest.mark.parametrize("then", ["room again", "still no room", *(pytest.param(cut, marks=needs_proc) for cut in CUTS)])
+def test_uncommitted_work_is_brought_back_after_a_merge_without_room(then, clone, tmp_path):
+    was = unsaved(clone)
+    git = INSTEAD_OF_THE_MERGE % (CUTS[then] + "kill -9 $PPID; exit 137") if then in CUTS else NO_WAY_BACK
+    half = 'case " $* " in *" cat-file --filters "*) echo "day o"; exit 128 ;; esac\n'
+    for n, fault in enumerate([git + half, half] if then == "still no room" else [git]):
+        r = merge(clone, "v1.1.0", env=shimmed(tmp_path / f"bin{n}", fault + 'exec {real} "$@"\n', "git"))
+        assert r.returncode == {"room again": 2, "still no room": 1}.get(then, -9), (r.stdout, r.stderr)
+        if then == "room again":
+            assert state(clone) == was
+            nothing_left_over(clone)
+        elif then in ("still no room", "cut off after that"):  # out of the files, and not half in them
+            assert {held(clone)[p] for p in PAGES} == {"day one\n"} and not list(clone.rglob("*.framework-merge"))
+    r = merge(clone, "v1.1.0")
+    assert r.returncode == 0 and "written to since" not in r.stdout, (r.stdout, r.stderr)
+    assert state(clone) == ({**want(1), **{f: text for f, text in was[0].items() if f.startswith("agents/")}}, was[1])
+    nothing_left_over(clone)
+
+
+def test_work_that_was_written_over_since_is_kept_in_a_commit(clone, tmp_path):
+    """An agent went on writing between the update that had no room and the next one."""
+    unsaved(clone)
+    git = NO_WAY_BACK + 'case " $* " in *" cat-file --filters "*) exit 128 ;; esac\nexec {real} "$@"\n'
+    assert merge(clone, "v1.1.0", env=shimmed(tmp_path / "bin", git, "git")).returncode == 1
+    put(clone, {PAGES[0]: "day one\nday three\n"})
+    r = merge(clone, "v1.1.0")
+    ref = re.search(r"1 file\(s\) .* is kept in (refs/framework-merge/\S+)", r.stdout).group(1)
+    now = held(clone)
+    assert r.returncode == 0 and now[PAGES[0]] == "day one\nday three\n" and now[PAGES[1]] == "day one\nday two\n", (r.stdout, r.stderr)
+    assert g(clone, "show", f"{ref}:{PAGES[0]}") == "day one\nday two"
+
+
+def test_the_work_comes_back_also_when_somebody_deleted_the_note(clone, tmp_path):
+    was = unsaved(clone)
+    git = NO_WAY_BACK + 'case " $* " in *" cat-file --filters "*) exit 128 ;; esac\nexec {real} "$@"\n'
+    assert merge(clone, "v1.1.0", env=shimmed(tmp_path / "bin", git, "git")).returncode == 1
+    (clone / ".git/framework-merge").unlink()
+    r = merge(clone, "v1.1.0")
+    now = held(clone)
+    assert r.returncode == 0 and {p: now.get(p) for p in PAGES} == {p: was[0][p] for p in PAGES} and "agents/a/old.txt" not in now, (r.stdout, r.stderr)
+    nothing_left_over(clone)
+
+
+def test_staged_work_is_refused_before_git_takes_it_out_of_the_files(clone, tmp_path):
+    """git finds out late that something is staged: it has every file as the last commit has it by then."""
+    put(clone, {"agents/a/new.txt": "a new page\n"})
+    g(clone, "add", "agents")
+    was, index = held(clone), g(clone, "status", "--porcelain")
+    r = merge(clone, "v1.1.0", env=shimmed(tmp_path / "bin", NO_WAY_BACK + 'exec {real} "$@"\n', "git"))
+    assert r.returncode == 2 and "agents/a/new.txt" in r.stderr and "Commit them" in r.stderr, (r.stdout, r.stderr)
+    assert held(clone) == was and g(clone, "status", "--porcelain") == index
+    nothing_left_over(clone)
+    g(clone, "commit", "-qm", "a new page")
+    assert merge(clone, "v1.1.0").returncode == 0 and held(clone) == {**want(1), "agents/a/new.txt": "a new page\n"}
+
+
+def test_staged_work_is_no_reason_to_refuse_a_step_along_the_history(clone):
+    g(clone, "reset", "-q", "--hard", "v1.0.0")
+    put(clone, OWN)
+    g(clone, "add", "core/mine.txt")
+    assert merge(clone, "v1.1.0").returncode == 0
+    assert held(clone) == {**release_files(1), **OWN} and "A  core/mine.txt" in g(clone, "status", "--porcelain")
+
+
+def test_what_an_old_git_cannot_note_is_refused_in_its_own_words(clone, tmp_path):
+    put(clone, {"agents/a/new.txt": "announced, not added\n"})
+    g(clone, "add", "-N", "agents/a/new.txt")
+    was = held(clone)
+    r = merge(clone, "v1.1.0", env=shimmed(tmp_path / "bin", OLD_GIT + 'exec {real} "$@"\n', "git"))
+    assert r.returncode == 2 and "nothing changed" in r.stderr and "new.txt" in r.stderr and held(clone) == was, (r.stdout, r.stderr)
+    if IS_NEW:
+        assert merge(clone, "v1.1.0").returncode == 0 and held(clone) == {**want(1), "agents/a/new.txt": "announced, not added\n"}
+
+
+@pytest.mark.parametrize("old_git", [False, True], ids=["", "a git before 2.38"])
+def test_the_work_stays_in_its_files_while_git_merges(old_git, clone, tmp_path):
+    """With merge.autoStash in the customer's own settings git would take it out for the whole merge."""
+    was = unsaved(clone)
+    g(clone, "config", "merge.autoStash", "true")
+    g(clone, "config", "filter.look.smudge", "cat agents/a/journal.txt > .git/seen; cat")  # git runs it for each file it writes
+    (clone / ".git/info/attributes").write_text("* filter=look\n")
+    env = shimmed(tmp_path / "bin", OLD_GIT + 'exec {real} "$@"\n', "git") if old_git else None
+    assert merge(clone, "v1.1.0", env=env).returncode == 0 and state(clone)[0].items() >= {p: was[0][p] for p in PAGES}.items()
+    assert (clone / ".git/seen").read_text(encoding="utf-8") == "day one\nday two\n"
+
+
+@pytest.mark.parametrize("room", ["at once", "later"])
+def test_a_file_that_an_old_git_cut_short_is_not_taken_for_written_since(room, clone, tmp_path):
+    """The last commit's text of a file that got shorter, or that was put away, needs room too when git resets the tree."""
+    was = unsaved(clone)
+    cut = "printf 'day o' > agents/a/journal.txt; rm -f 'agents/a/a page, très long.txt'; : > agents/a/run.sh; printf read > agents/a/old.txt; "
+    git = INSTEAD_OF_THE_MERGE % ("{real} read-tree --reset -u HEAD; " + cut + "exit 128")
+    git += 'case " $* " in *" cat-file --filters "*) echo "day o"; exit 128 ;; esac\n' * (room == "later") + 'exec {real} "$@"\n'
+    r = merge(clone, "v1.1.0", env=shimmed(tmp_path / "bin", git, "git"))
+    assert r.returncode == (2 if room == "at once" else 1), (r.stdout, r.stderr)
+    if room == "at once":
+        assert "written to since" not in r.stdout and state(clone) == was
+        nothing_left_over(clone)
+    r = merge(clone, "v1.1.0")
+    assert r.returncode == 0 and "written to since" not in r.stdout, (r.stdout, r.stderr)
+    assert state(clone) == ({**want(1), **{f: text for f, text in was[0].items() if f.startswith("agents/")}}, was[1])
+    nothing_left_over(clone)
+
+
+# --------------------------------------------------------------------------- only the release's files are written
+
+@needs_new_git
+@pytest.mark.parametrize("kept", [False, True], ids=["cut short by git", "one written to by somebody"])
+def test_no_room_for_the_release_costs_an_agent_that_goes_on_writing_nothing(kept, clone, tmp_path):
+    """git stops in the middle of the release's files while an agent writes a line and stages a page."""
+    unsaved(clone)
+    longer = release_files(1)[MANY[3]] + "and a line of my own\n"
+    half = f"""case " $* " in *" merge --ff-only "*)
+  echo 'day three' >> agents/a/journal.txt; echo 'a new page' > agents/a/new.txt; {{real}} add agents/a/new.txt
+  printf 'core/lib/m0' > {MANY[0]}; : > {MANY[1]}; rm {MANY[2]}; {f"printf '%s' '{longer}' > {MANY[3]}" if kept else ":"}
+  echo 'no room' >&2; exit 128 ;;
+esac
+exec {{real}} "$@"
+"""
+    r = merge(clone, "v1.1.0", env=shimmed(tmp_path / "bin", half, "git"))
+    assert r.returncode == 2 and "holds v1.0.0 as before" in r.stderr and "no room" in r.stderr, (r.stdout, r.stderr)
+    now, was = held(clone), {**want(0), "agents/a/new.txt": "a new page\n", "agents/a/run.sh": "echo ok\n",
+                             **dict.fromkeys(PAGES, "day one\nday two\n"), PAGES[0]: "day one\nday two\nday three\n"}
+    assert now == was and "A  agents/a/new.txt" in g(clone, "status", "--porcelain")
+    refs = g(clone, "for-each-ref", "--format=%(refname)", "refs/framework-merge/").split()
+    assert [g(clone, "show", f"{ref}:{MANY[3]}") + "\n" for ref in refs] == [longer] * kept, r.stdout
+    assert merge(clone, "v1.1.0").returncode == 0
+    assert held(clone) == {**want(1), **{f: text for f, text in was.items() if f.startswith("agents/")}}
+
+
+@needs_new_git
+@pytest.mark.parametrize("room_at, rc", [(3, 2), (4, 1)], ids=["room at the third try", "no room"])
+def test_the_files_are_put_back_in_three_tries(room_at, rc, clone, tmp_path):
+    """What an agent writes can be all the room there is for a moment, and two releases stayed mixed because of it."""
+    was, count = unsaved(clone), tmp_path / "count"
+    git = f"""case "$0 $* " in
+  */sleep*) exit 0 ;;
+  *" merge --ff-only "*) printf 'core/lib/m0' > {MANY[0]}; echo 'no room' >&2; exit 128 ;;
+  *" checkout -q HEAD "*) echo again >> '{count}'; [ "$(grep -c again '{count}')" -ge {room_at} ] || exit 128 ;;
+esac
+exec {{real}} "$@"
+"""
+    r = merge(clone, "v1.1.0", env=shimmed(tmp_path / "bin", git, "git", "sleep"))
+    assert r.returncode == rc and count.read_text().split() == ["again"] * 3, (r.stdout, r.stderr)
+    if rc == 2:
+        assert state(clone) == was
+        nothing_left_over(clone)
+    assert merge(clone, "v1.1.0").returncode == 0
+    assert held(clone) == {**want(1), **{f: text for f, text in was[0].items() if f.startswith("agents/")}}
+    nothing_left_over(clone)
+
+
+@needs_new_git
+def test_a_merge_that_git_cannot_work_out_changes_nothing(clone, tmp_path):
+    was, head = unsaved(clone), g(clone, "rev-parse", "HEAD")
+    for n, answer in enumerate(["echo 'no room' >&2; exit 128", "echo 'no tree id'; exit 0", "exit 1", "{real} rev-parse 'HEAD^{{tree}}'; exit 1"]):
+        git = 'case " $* " in *" merge-tree --write-tree --name-only "*) ' + answer + ' ;; esac\nexec {real} "$@"\n'
+        r = merge(clone, "v1.1.0", env=shimmed(tmp_path / f"bin{n}", git, "git"))
+        assert r.returncode == 2 and "could not work out the merge; nothing changed" in r.stderr, (n, r.stdout, r.stderr)
+        assert state(clone) == was and g(clone, "rev-parse", "HEAD") == head
+        nothing_left_over(clone)
+
+
 # --------------------------------------------------------------------------- own work in the way
 
 
-def test_lines_both_sides_changed_are_named_and_nothing_changes(clone):
+@pytest.mark.parametrize("old_git", [False, True], ids=["", "a git before 2.38"])
+def test_lines_both_sides_changed_are_named_and_nothing_changes(old_git, clone, tmp_path):
     commit(clone, {MANY[2]: "my own version\n"}, "my change")
     before, head = held(clone), g(clone, "rev-parse", "HEAD")
-    r = merge(clone, "v1.1.0")
+    r = merge(clone, "v1.1.0", env=shimmed(tmp_path / "bin", OLD_GIT + 'exec {real} "$@"\n', "git") if old_git else None)
     assert r.returncode == 2 and f"  {MANY[2]}\n" in r.stderr and MANY[3] not in r.stderr, r.stderr
     assert held(clone) == before and g(clone, "rev-parse", "HEAD") == head and g(clone, "status", "--porcelain") == ""
     # What it says to do, done.

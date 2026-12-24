@@ -58,7 +58,7 @@ def test_a_missing_root_is_refused_by_name(tmp_path, missing):
     msg = str(exc.value)
     assert f"{missing} root" in msg and "does not exist" in msg
     assert str(world if missing == "world" else meta) in msg
-    assert "g-115-11554" in msg
+    assert "g-115-11554" in msg and "--restart" in msg  # a daemon keeps the paths that it was started with
 
 
 def test_a_refusal_is_not_cached(tmp_path):

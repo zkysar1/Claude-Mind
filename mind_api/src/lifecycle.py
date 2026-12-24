@@ -80,6 +80,15 @@ def home_moved() -> bool:
         return False
 
 
+def _from_git_bash(path: str) -> str:
+    """/c/Users/me, as Git Bash names a folder on Windows, in the form that Windows knows: c:/Users/me."""
+    return re.sub(r"^/([A-Za-z])(?=/)", r"\1:", path)
+
+
+# The copies that this process has refused, by the (device, inode) of their directories.
+_copies: "set[tuple[int, int]]" = set()
+
+
 def home_copied(named: str, project_root: Path) -> bool:
     """True when `named`, the home that a request says it comes from, is a copy of this one: it has
     a daemon.port of its own, and that names this daemon.
@@ -88,14 +97,25 @@ def home_copied(named: str, project_root: Path) -> bool:
     rc 0. A git worktree is no copy: whoever gave it that file, as a link or by hand (guard-5702),
     wants this daemon. What cannot be read or means nothing here (another machine's path) is
     served as before.
+
+    A copy that was refused stays refused: it starts a daemon of its own, which replaces that file
+    while commands that had read it are still on their way here.
     """
     try:
-        home = Path(os.fsdecode(named.encode("latin-1")))  # http.server reads a header's bytes as latin-1
-        if home.samefile(project_root):
+        named = os.fsdecode(named.encode("latin-1"))  # http.server reads a header's bytes as latin-1
+        home = Path(_from_git_bash(named) if os.name == "nt" else named)
+        if home.samefile(project_root) or (home / ".git").is_file():  # a worktree's .git is a file
             return False
+        st = home.stat()
         theirs, mine = home / "mind_api" / "state" / "daemon.port", port_file(project_root)
-        return (not theirs.samefile(mine) and theirs.read_bytes().strip() == mine.read_bytes().strip()
-                and not (home / ".git").is_file())  # a worktree's .git is a file
+        try:
+            if theirs.samefile(mine):
+                return False
+            if theirs.read_bytes().strip() == mine.read_bytes().strip():
+                _copies.add((st.st_dev, st.st_ino))
+        except FileNotFoundError:
+            pass  # its own daemon is starting
+        return (st.st_dev, st.st_ino) in _copies
     except (OSError, ValueError):
         return False
 

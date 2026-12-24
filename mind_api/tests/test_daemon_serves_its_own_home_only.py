@@ -186,9 +186,32 @@ def test_a_copy_is_refused_and_the_original_is_served_on(start, project_root):
     for method, path, body in REQUESTS:
         assert _ask(port, method, path, body, home=project_root)[0] == 200, (method, path)
     assert LINE in _board(project_root) and LINE not in _board(copy)
-    (copy / "mind_api" / "state" / "daemon.port").write_text(str(port + 1), encoding="utf-8")
-    assert _ask(port, "GET", "/v1/admin/health", home=copy)[0] == 200  # a daemon of its own: no proof of a copy
+    other = _copy(project_root, "other")
+    (other / "mind_api" / "state" / "daemon.port").write_text(str(port + 1), encoding="utf-8")
+    assert _ask(port, "GET", "/v1/admin/health", home=other)[0] == 200  # a daemon of its own: no proof of a copy
     assert proc.poll() is None
+
+
+@pytest.mark.parametrize("then", ["its daemon is starting", "its daemon is there"])
+def test_a_command_of_a_copy_that_had_read_the_old_port_is_refused_too(start, project_root, then):
+    """The copy's first command is refused and starts a daemon there, which replaces the copied port file. A
+    second command had read the old port before that, and arrives after it."""
+    proc, port, _err = start(0.1)
+    copy = _copy(project_root, "trial")
+    theirs = copy / "mind_api" / "state" / "daemon.port"
+    assert _ask(port, "GET", "/v1/admin/health", home=copy)[0] == 421
+    if then == "its daemon is starting":
+        theirs.unlink()
+    else:
+        theirs.write_text(str(port + 1), encoding="utf-8")
+    for method, path, body in REQUESTS:
+        status, text = _ask(port, method, path, body, home=copy)
+        assert (status, "home_copied" in text) == (421, True), (method, path, status, text)
+    assert LINE not in _board(project_root)
+    theirs.unlink(missing_ok=True)
+    theirs.symlink_to(project_root / "mind_api" / "state" / "daemon.port")
+    assert _ask(port, "GET", "/v1/admin/health", home=copy)[0] == 200  # somebody wants it to use this daemon now
+    assert _ask(port, "GET", "/v1/admin/health", home=project_root)[0] == 200 and proc.poll() is None
 
 
 @pytest.mark.parametrize("what", ["renamed", "copied"])
@@ -358,6 +381,12 @@ def test_only_a_moved_home_reads_as_moved(monkeypatch, tmp_path):
         assert lifecycle.home_moved() is False
     finally:
         os.close(fd)
+
+
+def test_the_home_that_git_bash_names_is_read_as_windows_says_it():
+    for named, native in (("/c/Users/Zoë/my mind", "c:/Users/Zoë/my mind"), ("/D/mind", "D:/mind"), ("C:/Users/me", None),
+                          ("C:\\Users\\me", None), ("/home/me/mind", None), ("//server/share/mind", None), ("/c", None), ("", None)):
+        assert lifecycle._from_git_bash(named) == (named if native is None else native)
 
 
 def test_a_home_is_no_copy_of_itself_wherever_its_port_file_lies(monkeypatch, tmp_path):

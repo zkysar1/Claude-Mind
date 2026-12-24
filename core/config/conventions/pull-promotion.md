@@ -909,17 +909,27 @@ Measured on synthetic installs with 8,203 files of their own, v2.12.141 and v2.1
 | a clone from before 19 December 2026, when the public history started anew | refused: no commit in common | refused: clone again (`SETUP.md` step 7), the two histories are never joined |
 | a copy in a repository of its own, after one fetch of the tags | refused: no commit in common | merged |
 
-- **It never stashes, rebases or forces, and resets nothing but git's index.** Whatever stops it, the tree goes
-  back to the release it held, and it names the files where the release and this install's own commits change the
-  same lines. Uncommitted work where the release writes is refused, elsewhere left alone.
+- **It leaves no stash entry, never rebases or forces, and resets nothing but git's index.** Whatever stops it, the
+  tree goes back to the release it held, and it names the files where the release and this install's own commits change
+  the same lines. Uncommitted work where the release writes is refused. Everything else is left alone.
 - **A cut-off update is not this install's work.** The command leaves `.git/framework-merge` while it runs;
   the preflight answers `interrupted` from that note, or from uncommitted files that already are the incoming
-  release's. A file there that neither release holds is kept in a commit under `refs/framework-merge/` first.
+  release's. A file there that neither release holds is kept in a commit under `refs/framework-merge/` first, unless it is
+  only the beginning of the incoming one: git had no room for the rest.
 - **A work list that finds no room (a full `/tmp`) ends the run**: exit 2 before anything changed, exit 1 while a cut-off
   update is being put back, and then the note stays. An empty list read as "nothing to do" once called a half tree whole.
-- **Nor does git's own lack of room leave anything that stops a later run.** `git merge --abort` puts the files back first
-  and writes the index last; without room for the index, git refuses every later abort of that merge. The command then makes
-  the index anew (`git reset`, which touches no file) and looks at the files itself.
+- **Nor does git's own lack of room leave anything that stops a later run.** git writes its index last and beside the old
+  one, forward and back, so an update begins only with room for two more copies of it. `git merge --abort` puts the files
+  back first and writes the index last; without room for the index, git refuses every later abort of that merge. The
+  command then makes the index anew (`git reset`, which touches no file) and looks at the files itself.
+- **Uncommitted work outlasts a merge that finds no room, and what an agent writes meanwhile does too.** Plain `git merge`
+  sets uncommitted work aside first. When the merge fails, it makes every file as the last commit has it and brings the
+  work back last of all: what was written in between is gone, and without room all of it is. So the command works the merge
+  out in git's store (`git merge-tree --write-tree`) and lets git write only the release's files, by a step along the
+  history. A git before 2.38 cannot do that. There staged work is refused, the command names the work's commit first
+  (`refs/worktree/framework-merge`) and puts it back into the files itself, in the same run or, with exit 1, in the next
+  one. A file that was written to in the meantime stays as it is, and what it held before is kept under
+  `refs/framework-merge/`.
 - **A release that was left on purpose is not taken again** by the recurring check: its files are in this
   checkout's history while the files in hand say an older release. The next release is adopted as usual.
   A release older than this command knows none of that: its skill merges the tag, git answers "Already up to date"
