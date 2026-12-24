@@ -38,10 +38,14 @@ for (method, path), handler in sorted(load_all().items()): print(method, path, h
 1. A wrapper in `core/scripts/` checks its flags, then runs `rt_call <METHOD> <path>` from
    `_runtime.sh`. `tree-find-node.sh` is a short example.
 2. `_runtime.sh` finds the port in the runtime folder, sends the caller's agent name in the
-   `X-Mind-Agent` header, starts a daemon when none answers, and restarts one whose code is older
-   than the checkout's (`mind-api-code-changed.sh` decides what counts as the daemon's code).
+   `X-Mind-Agent` header and the checkout's path in `X-Mind-Home`, starts a daemon when none
+   answers, and restarts one whose code is older than the checkout's (`mind-api-code-changed.sh`
+   decides what counts as the daemon's code).
 3. The server matches the method and exact path in the route table and calls the handler with a
    `RequestContext`. `ctx.paths` resolves that agent's world, meta and agent folders per request.
+   Before that it answers 421 when its checkout was renamed (`home_moved`), or when the caller runs
+   in a copy that brought `daemon.port` along (`home_copied`). To the wrapper that is no reply: it
+   starts a daemon in its own checkout and sends the call to that one.
 4. `rt_call` returns 0 (answered), 2 (an error reply, or a write that may already have landed and so
    is not sent again) or 3 (no reply). On 3 the wrapper tries `rt_try_autospawn` once, then ends
    with `rt_no_daemon_error`: a message on stderr and exit 1.

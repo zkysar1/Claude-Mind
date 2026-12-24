@@ -209,6 +209,9 @@ def test_wedged_pinned_port_names_the_port_and_the_recovery(tmp_path):
     assert "daemon-orphan-sweep.sh" in err, f"must name the recovery tool; got:\n{err}"
     assert "--clean" in err, f"must name the reaping flag; got:\n{err}"
 
+    # Another Mind may hold it: a copied home brings its .env.local along, and the pinned port with it.
+    assert "MIND_API_PORT" in err, f"must say where the number comes from; got:\n{err}"
+
     # Tells the caller retrying is futile — the 7-retry behaviour this fixes.
     assert "NOT help" in err, f"must say retrying will not help; got:\n{err}"
 

@@ -680,3 +680,14 @@ def test_supersession_poll_still_exits_on_a_live_local_successor(project_root):
     finally:
         successor.terminate()
         successor.wait(timeout=10)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="only on Windows does Git Bash name a home /c/...")  # not beside its siblings: that file is skipped on Windows
+def test_a_copy_that_git_bash_names_is_a_copy_on_windows(tmp_path):
+    home, copy = tmp_path / "mind", tmp_path / "trial"
+    for folder in (home, copy):
+        (folder / "mind_api" / "state").mkdir(parents=True)
+        (folder / "mind_api" / "state" / "daemon.port").write_text("8700")
+    for folder, copied in ((copy, True), (home, False)):
+        drive, rest = folder.as_posix().split(":", 1)
+        assert lifecycle.home_copied(f"/{drive.lower()}{rest}", home) is copied

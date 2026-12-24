@@ -369,7 +369,8 @@ class AgentPathResolver:
                 "reads as an empty store, so every read answers 'nothing found' and a "
                 "write lands in a tree nobody reads (g-115-11554). Create the root "
                 "(init-world.sh / init-meta.sh) or fix MIND_WORLD / MIND_META / "
-                "local-paths.conf."
+                "local-paths.conf, then restart the daemon: it keeps the paths that it was "
+                "started with (mind-api-start.sh --restart)."
             )
         agent_dir = self._agent_dir(agent_name)
 

@@ -192,15 +192,16 @@ Rules — ALL mandatory, in order, BEFORE B7 (the conf write):
    C1.9: "fabricating identity by inference" became "fabricating paths by
    inference" — same shape, same gate.
 
-2. **Suggest, then ask.** Show the suggested default (`./world` and `./meta`
-   inside the project root, alongside `core/`, `mind_api/`, `agents/`) AND
-   the alternative shapes (shared remote / cloud-sync for multi-machine).
+2. **Suggest, then ask.** Show the suggested default (`.mind-data/world` and
+   `.mind-data/meta` inside the project root; where another agent here has its
+   folders already, the same two as that one, see B1) AND the alternative shapes
+   (shared remote / cloud-sync for multi-machine).
    Always pose the question — even if the user is expected to accept the
    default.
 
 3. **What counts as user authorization** (any one is sufficient):
    - **Explicit path**: "use /Users/me/foo" — proceed with that path
-   - **Confirm suggestion**: "yes, use the default", "go with `./world`",
+   - **Confirm suggestion**: "yes, use the default", "go with `.mind-data/world`",
      "the suggestion is fine" — proceed with default
    - **Explicit delegation**: "you pick", "I don't care", "this is a test,
      do whatever", "make it simple", "use whatever makes sense" — proceed
@@ -221,7 +222,16 @@ Rules — ALL mandatory, in order, BEFORE B7 (the conf write):
 
 Only after this gate passes (rules 1-4 satisfied), proceed to B1.
 
-B1. Ask for the **world directory** path. NON-SKIPPABLE per B0.5 gate:
+B1. First look where the other agents of this project have theirs:
+   `grep -H '^[A-Z]*_PATH=' agents/*/local-paths.conf`
+
+   **If one of them names a world and a meta, suggest those two** in B1 and B4,
+   in place of the `.mind-data/` default: agents of one project share them. And if
+   they are not under `.mind-data/`, never create that folder: once it exists,
+   every agent here looks for world and meta in it, and the others no longer see
+   what they have learned.
+
+   Ask for the **world directory** path. NON-SKIPPABLE per B0.5 gate:
 
    ```
    First, I need to know where to store collective knowledge.
@@ -285,7 +295,9 @@ B3. Validate the world path:
    - If **populated** (has `knowledge/` or `.initialized`): confirm "Found an existing world at {path} — I'll connect to it"
    - If **not writable**: tell user, ask for a different path
 
-B4. Ask for the **meta directory** path. NON-SKIPPABLE per B0.5 gate:
+B4. Ask for the **meta directory** path. NON-SKIPPABLE per B0.5 gate. **If the
+   world is not under `.mind-data/`, suggest a folder beside the world** in place of
+   `.mind-data/meta`: with `.mind-data/` here, that world would not be used.
 
    ```
    **Meta Directory** — This is where domain-agnostic improvement strategies
@@ -329,6 +341,10 @@ B7. Write `agents/<agent>/local-paths.conf`:
    IMPORTANT: Use forward slashes on all platforms (e.g., `C:/Users/Shared/world`,
    not `C:\Users\Shared\world`). Backslashes are interpreted as escape sequences
    when bash sources the file. Python handles both slash styles.
+
+   **One of the two under `.mind-data/`, the other one elsewhere**: write the other
+   one into `.mind-data/.env.local` as well (`WORLD_PATH=...` or `META_PATH=...`).
+   As soon as `.mind-data/` exists, a path that only this conf names is ignored.
 
 B8. Confirm paths:
    ```

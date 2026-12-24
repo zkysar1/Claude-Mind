@@ -942,6 +942,10 @@ elif [ -n "$existing_pid" ]; then
     fi
 fi
 
+# The pid file of a copied home names the original's daemon, and one that was busy above may answer by now
+# whose it is: ask once more, right before anything is signalled.
+if [ "$need_recycle" = "1" ]; then daemon_host_hold "$PID_FILE"; fi
+
 #  (fresh-eyes finding): a fresh heartbeat from ANOTHER host and no pid file at all. Every
 # refusal above needs an existing_pid, so this case fell through to the clean below, which deleted
 # the live peer's marker and port file, and then spawned a second daemon over them. The peer writes
@@ -1156,6 +1160,7 @@ if [ -n "$wedged_port" ]; then
     echo "[daemon-start]     bash core/scripts/daemon-orphan-sweep.sh            # report" >&2
     echo "[daemon-start]     bash core/scripts/daemon-orphan-sweep.sh --clean    # reap (cross-repo safe)" >&2
     echo "[daemon-start]     bash core/scripts/mind-api-start.sh                 # restart" >&2
+    echo "[daemon-start]   If another Mind at work here holds it (a copied home brings the MIND_API_PORT of its .env.local along), give this one another number there." >&2
     echo "[daemon-start]   Do NOT hand-kill by PID and do NOT rm the state files." >&2
     _log "ERROR: did not become ready within 10s — port $wedged_port WEDGED (bind_failed); ${alive_n:-?} mind_api.src alive; recovery: daemon-orphan-sweep.sh --clean then mind-api-start.sh"
     exit 1

@@ -1341,7 +1341,7 @@ def main(argv=None) -> int:
             server_thread.start()
 
             # Wait for the daemon to be FULLY published — both bind succeeded
-            # AND PID/port files written to disk. Using is_daemon_alive (not
+            # AND PID/port files written to disk. Reading the files (not
             # bare actual_port) closes the narrow race where server.start sets
             # actual_port (server.py) a few lines before write_pid_and_port_atomic
             # runs — a concurrent rt_spawn racing in that window
@@ -1349,13 +1349,17 @@ def main(argv=None) -> int:
             # lock through write_pid_and_port_atomic so future spawns see
             # is_daemon_alive() == True and bail via the "already running"
             # branch. DO NOT relax this back to checking actual_port alone.
+            # Wait for OUR pair, not for any living pid: the stale pair of a machine
+            # that is gone (stale_pair_reason) stays through the clear above when its
+            # number is some other program's here, and with is_daemon_alive this loop
+            # ended before ours was written: the gate below then refused the start.
             deadline = time.monotonic() + 2.0
             while time.monotonic() < deadline:
-                if lifecycle.is_daemon_alive(project_root) or not server_thread.is_alive():
+                if lifecycle.owns_published_pair(project_root) or not server_thread.is_alive():
                     break
                 time.sleep(0.01)
 
-            # : the readiness loop above breaks on is_daemon_alive, which
+            # : is_daemon_alive, which this loop used to break on,
             # reads WHICHEVER pid is on the root — so a start whose OWN publish failed
             # (write_pid_and_port_atomic raised) passed the loop when ANOTHER daemon's
             # pair sat on the root, and the sweep thread started for a daemon that never

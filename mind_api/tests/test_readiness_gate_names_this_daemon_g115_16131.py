@@ -185,15 +185,32 @@ def test_a_refused_publish_with_a_live_foreign_pair_does_not_start_the_sweep(pro
         "the sweep thread started for a daemon that never published its own pair")
 
 
-def test_a_healthy_start_still_starts_its_sweep(project_root, tmp_path):
+@pytest.mark.parametrize("files", ["none", "of-a-machine-that-is-gone"])
+def test_a_healthy_start_still_starts_its_sweep(project_root, tmp_path, files):
     """The positive twin: a normal start publishes its own pair, the gate passes, the
-    sweep starter runs. The fix must not regress the healthy path."""
+    sweep starter runs. The fix must not regress the healthy path.
+
+    Also over the pair of a machine that is gone, on a shared drive that takes its time, when the number in it
+    is some living program's here (the parent test process): the start is allowed (g-115-12404), so the gate
+    must wait for this start's own pair. It took the old one for a live daemon's, and the start was refused."""
     driver = """
-import pathlib, sys, threading
+import os, pathlib, signal, sys, threading, time
 sys.path.insert(0, __REPO__)
 from mind_api.src import __main__ as m
+from mind_api.src import lifecycle
 
 root = pathlib.Path(sys.argv[1])
+if sys.argv[3] == "of-a-machine-that-is-gone":
+    lifecycle.runtime_dir(root).mkdir(parents=True, exist_ok=True)
+    lifecycle.pid_file(root).write_text(str(os.getppid()) + "\\n")
+    lifecycle.port_file(root).write_text("4321\\n")
+    lifecycle.host_file(root).write_text("a-machine-that-is-gone\\n")
+    os.utime(lifecycle.host_file(root), (1, 1))
+    _publish = lifecycle.write_pid_and_port_atomic
+    def _publish_slowly(*a, **k):
+        time.sleep(0.5)
+        return _publish(*a, **k)
+    lifecycle.write_pid_and_port_atomic = _publish_slowly
 m._project_root = lambda: root
 for _name in ("_load_env_local", "_apply_environment_registry", "_ensure_owncloud_roots"):
     setattr(m, _name, lambda *a, **k: None)
@@ -210,19 +227,18 @@ def _sweep_starter(project_root, shutdown):
     return t
 m._start_owncloud_sync_thread = _sweep_starter
 
-# Ask the daemon to stop itself right after it publishes: send SIGTERM to us from a
-# short timer so main() returns 0 through the normal path.
-import os, signal, threading as _t
+# Ask the daemon to stop itself once its sweep has started: main() returns 0 through the normal path.
 def _stop_soon():
-    import time; time.sleep(1.0)
+    while not (pathlib.Path(sys.argv[2]) / "sweep-started").exists():
+        time.sleep(0.05)
     os.kill(os.getpid(), signal.SIGTERM)
-_t.Thread(target=_stop_soon, daemon=True).start()
+threading.Thread(target=_stop_soon, daemon=True).start()
 
 rc = m.main([])
 (pathlib.Path(sys.argv[2]) / "main-returned").write_text(str(rc))
 sys.exit(rc)
 """
-    rc, text, marks = _run_driver(project_root, tmp_path, None, driver)
+    rc, text, marks = _run_driver(project_root, tmp_path, None, driver, argv_extra=(files,))
     assert rc == 0, f"healthy start should exit 0, got {rc}. stderr tail: {text[-1500:]}"
     assert (marks / "sweep-started").exists(), (
         "the sweep thread did NOT start on a healthy publish — the fix regressed the "
