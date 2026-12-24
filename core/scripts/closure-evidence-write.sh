@@ -114,11 +114,11 @@ OVERRIDE_STALE_SOURCE=""
 STAGE_FILE=""
 CLOSING_STATUS=""
 # : caller asserts achievedCount has NOT been incremented for THIS
-# occurrence yet (the worker path stages/writes BEFORE cmd_complete_by bumps it),
+# occurrence yet (the worker path stages/writes BEFORE complete-by bumps it),
 # so the effective occurrence is _ach + 1, not the stored _ach. The recurring
 # supersede compares the deferral stamp against that effective occurrence, not
 # the stored count. Never passed by the reducer path, whose evidence write runs
-# AFTER cmd_complete_by incremented.
+# AFTER complete-by incremented.
 PRE_INCREMENT=0
 # The caller supplies its OWN bracketed prefix so each orchestrator's existing
 # message shape survives verbatim — do_verify's lines were "[iteration-close]
@@ -150,7 +150,7 @@ while [[ $# -gt 0 ]]; do
         --prefix)         PREFIX="${2:-}"; shift $(( $# >= 2 ? 2 : 1 ));;
         --probe-only)     PROBE_ONLY=1; shift;;
         # : caller asserts achievedCount has NOT been bumped for this
-        # occurrence yet (worker recurring write before cmd_complete_by), so the
+        # occurrence yet (worker recurring write before complete-by), so the
         # effective occurrence number is _ach + 1, not the stored _ach.
         --pre-increment-count) PRE_INCREMENT=1; shift;;
         # : caller asserts a note may ALREADY have been written for
@@ -380,13 +380,14 @@ fi
 # for it — measured 2026-08-25 over all 98 recurring goals / 80 with a note:
 # there is no outcome_note_set_at, `outcome_notes` is a plain string not a
 # timestamped list, and the only time-ish fields (lastAchievedAt, last_modified,
-# last_substantive_at) are all restamped by cmd_complete_by BEFORE this script
+# last_substantive_at) are all restamped by complete-by BEFORE this script
 # runs, so none of them separates the two cases. The signal therefore has to be
 # one we WRITE. Every write below appends this token, so its ABSENCE means "not
 # written by this script" = hand-written (or pre-dating this change).
 #
-# TRAILING, NOT LEADING, AND THAT IS MEASURED. aspirations.py:2810 previews the
-# note as `outcome_note[:300]`; a leading marker is charged against that window.
+# TRAILING, NOT LEADING, AND THAT IS MEASURED. `_emit_e9_skip_observation` (in
+# aspirations.py, and in the daemon's aspirations_write.py) previews the note as
+# `outcome_note[:300]`; a leading marker is charged against that window.
 # The supersede header already costs ~200 of those 300 chars, so prepending a
 # second banner would leave previews almost entirely boilerplate.
 #
@@ -513,10 +514,10 @@ _rec=0
 _ach="${_meta##*achieved=}"
 [[ "$_ach" =~ ^[0-9]+$ ]] || _ach=0
 # : the EFFECTIVE occurrence number. On the WORKER recurring path the
-# evidence write runs BEFORE cmd_complete_by bumps achievedCount (iteration-close
-# ~L2499 fires the write, ~L2509 runs complete-by), so the stored _ach is the
+# evidence write runs BEFORE complete-by bumps achievedCount (iteration-close's
+# do_verify fires the write, then runs complete-by), so the stored _ach is the
 # PREVIOUS occurrence's count. The occurrence being closed is therefore _ach + 1.
-# On the REDUCER path cmd_complete_by runs first inside do_verify, so _ach IS the
+# On the REDUCER path complete-by runs first inside do_verify, so _ach IS the
 # effective count and PRE_INCREMENT stays 0. Every comparison and stamp below uses
 # _eff_ach, NOT _ach, so a reducer-path deferral stamp (written post-increment at
 # N+1) is recognised as PRIOR by the next worker occurrence (pre-increment, also
@@ -577,9 +578,9 @@ if [[ -n "$_existing" && -z "$_CE_KEEP_BELOW" ]]; then
     # clause records that aspirations-update-goal.sh parses a leading '-' as a
     # flag, so a '---' banner would die with 'unknown option'.
     #
-    # THRESHOLD IS achievedCount >= 2, AND IT FAILS CLOSED. cmd_complete_by bumps
-    # achievedCount BEFORE this runs on the reducer path (iteration-close.sh
-    # ~L902 vs the evidence write at ~L1036), so >= 2 means "at least one PRIOR
+    # THRESHOLD IS achievedCount >= 2, AND IT FAILS CLOSED. complete-by bumps
+    # achievedCount BEFORE this runs on the reducer path (both in do_verify of
+    # iteration-close.sh), so >= 2 means "at least one PRIOR
     # occurrence exists". At the FIRST close (1) an existing note can only be
     # hand-written, so it is still refused — that is verification outcome 2.
     # On the WORKER path the order is inverted (worker-loop Phase 4a calls this
@@ -705,7 +706,7 @@ $CE_DEFER_MARK written $(date +%Y-%m-%dT%H:%M:%S) by closure-evidence-write.sh (
         # IDEMPOTENCY IS PRESERVED, AND IT HAD TO BE RESTORED EXPLICITLY. The
         # refusal branch below gets it free ("a re-run finds the note it wrote
         # and declines") and this branch does not. recurring-close.sh documents
-        # retrying a failed verify by name (its own L1107-1119), so a retry
+        # retrying a failed verify by name (its REPAIR FIRST banner), so a retry
         # would re-supersede the note this script just wrote and the header's
         # "superseded N chars" would be counting its own previous header.
         if [[ "$_existing" == *"$SUMMARY"* ]]; then

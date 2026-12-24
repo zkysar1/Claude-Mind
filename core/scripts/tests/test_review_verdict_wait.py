@@ -50,6 +50,7 @@ def _load(name, filename):
 SETTER = _load("goal_precondition_set_rvw", "goal-precondition-set.py")
 VERDICT = _load("close_review_verdict_rvw", "close-review-verdict.py")
 SWEEP = _load("precondition_defer_recheck_rvw", "precondition-defer-recheck.py")
+RELEASE = _load("worker_release_rvw", "worker-release.py")
 
 GID = "g-900-01"
 DEFER = "precondition_unmet: a close review APPROVE by a seat that is not the author"
@@ -220,6 +221,102 @@ def test_a_release_without_a_defer_is_offered_on_the_first_reject(monkeypatch, c
     _review(monkeypatch, store, "--reject", "--finding", "outcome 2 is not met")
     assert _offered(store)
     assert policy.goal_not_due_release_at(store.goal, dt.datetime.now()) is None
+
+
+# ── worker-release.py's own write order: the release first, the stored wait after it ──
+
+def _worker_release(monkeypatch, capsys, tmp_path, store, *, before_release=lambda: None,
+                    entry=None, extra=()):
+    """The real worker-release.py main() on the in-memory goal. Its wait goes through the real
+    writer; the release clears the claim, as the daemon's does."""
+    monkeypatch.setattr(SETTER._gfa, "_run", store.setter_run)
+    real_load = RELEASE._load_script
+    monkeypatch.setattr(RELEASE, "_load_script",
+                        lambda name: SETTER._gfa if name == "goal-field-append" else real_load(name))
+    sent = []
+
+    def run(script, args, stdin=None):
+        if script == "aspirations-release.sh":
+            before_release()
+            store.goal.pop("claimed_by")
+            store.goal.pop("claimed_at")
+            store.goal["release_negatives"] = [{"kind": "not-due", "at": _iso(0)}]
+        elif script == "goal-precondition-set.sh":
+            sent.append(json.loads(stdin))
+            out = io.StringIO()
+            with pytest.MonkeyPatch.context() as mp, contextlib.redirect_stdout(out):
+                mp.setattr(sys, "stdin", io.StringIO(stdin))
+                try:
+                    rc = SETTER.main(list(args))
+                except SystemExit as exc:
+                    rc = exc.code
+            return subprocess.CompletedProcess(script, rc, out.getvalue(), "")
+        else:
+            store.goal[args[-2]] = args[-1]
+            if args[-2] == "defer_reason":
+                store.goal["defer_reason_set_at"] = _iso(0)
+        return subprocess.CompletedProcess(script, 0, "{}", "")
+
+    monkeypatch.setattr(RELEASE, "_run", run)
+    f = tmp_path / "wait.json"
+    f.write_text(json.dumps(entry or {"id": "pc-review-verdict", "type": "review_verdict"}))
+    rc = RELEASE.main(["--goal", GID, "--source", "world", "--kind", "not-due", "--gate", "a close review",
+                       "--reason", "the close waits for its review", "--predicate-file", str(f), *extra])
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 0, out
+    return [s["step"] for s in out["steps"]], sent
+
+
+def _reject_just_now(tmp_path):
+    """A REJECT one second old: written while the claim was held, before the wait is stored."""
+    at = (dt.datetime.now() - dt.timedelta(seconds=1)).isoformat(timespec="seconds")
+    _ledger_file(tmp_path).write_text(json.dumps(
+        [{"verdict": "REJECT", "reviewer": "bravo", "reviewed_at": at}]))
+
+
+@pytest.mark.parametrize("extra", [(), ("--window", "short")])
+def test_a_reject_written_during_the_release_returns_the_goal(monkeypatch, capsys, tmp_path, extra):
+    store = _Store(_goal())
+    claimed = store.goal["claimed_at"]
+    steps, _ = _worker_release(monkeypatch, capsys, tmp_path, store, extra=extra,
+                               before_release=lambda: _reject_just_now(tmp_path))
+    assert steps == ["release", "predicate", "deferred_until"]
+    assert _wait(store)["since"] == claimed, "the claim's own time, though the release cleared it"
+    assert _offered(store), "the rejected goal reaches a seat"
+
+
+def test_a_reject_before_the_release_opens_the_wait_the_sweep_reads(monkeypatch, capsys, tmp_path):
+    """The verdict is there when the writer is asked, so the defer is written beside the wait. It
+    is the sweep's to clear, and the sweep can: the wait counts from the claim."""
+    store = _Store(_goal())
+    _reject_just_now(tmp_path)
+    steps, _ = _worker_release(monkeypatch, capsys, tmp_path, store)
+    assert steps == ["release", "defer_reason", "predicate"]
+    assert predicate.evaluate(_wait(store)).passed
+
+
+def test_with_no_verdict_the_released_goal_stays_out(monkeypatch, capsys, tmp_path):
+    store = _Store(_goal())
+    _worker_release(monkeypatch, capsys, tmp_path, store)
+    assert not _offered(store)
+
+
+def test_the_release_leaves_a_given_since_and_other_waits_alone(monkeypatch, capsys, tmp_path):
+    since = _iso(1)
+    _, sent = _worker_release(monkeypatch, capsys, tmp_path, _Store(_goal()), entry={
+        "id": "pc-review-verdict", "type": "review_verdict", "since": since})
+    assert {e["since"] for e in sent} == {since}
+    entry = {"id": "pc-file", "type": "file_check", "path": "/no/such/file", "condition": "exists"}
+    _, sent = _worker_release(monkeypatch, capsys, tmp_path, _Store(_goal()), entry=entry)
+    assert all(e == entry for e in sent)
+
+
+def test_the_release_passes_the_wait_on_when_the_goal_cannot_be_read(monkeypatch):
+    def unreadable(name):
+        raise SystemExit(3)
+    monkeypatch.setattr(RELEASE, "_load_script", unreadable)
+    text = json.dumps({"id": "pc-review-verdict", "type": "review_verdict"})
+    assert RELEASE._with_claim_since(types.SimpleNamespace(goal=GID, source="world"), text) == text
 
 
 # ── the predicate ────────────────────────────────────────────────────────────

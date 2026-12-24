@@ -19,6 +19,7 @@ For every store the apply acted on it computes, from bytes on disk and not from 
               (expected 1: proves the detector can see a loss)
   snap      = archive snapshot identity: snapshot_lines + dropped - archive_skipped == archive after
 Compaction stores are also decomposed by id. Refused stores are checked by prefix sha256.
+A store the sweep raised on is a failing row.
 """
 import hashlib
 import json
@@ -28,15 +29,18 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _history_store as hs  # noqa: E402
+from _fileops import resolve_base_dir  # noqa: E402
+from _paths import META_DIR, WORLD_DIR, agents_root  # noqa: E402
 
 D = Path(sys.argv[1])
-ROOTS = (("world", str(Path(__file__).resolve().parents[2] / ".mind-data/world")),
-         ("meta", str(Path(__file__).resolve().parents[2] / ".mind-data/meta")))
-BASES = {"world": Path(ROOTS[0][1]), "meta": Path(ROOTS[1][1])}
 
 
 def norm(p):
     return str(p).replace("\\", "/")
+
+
+# The folders the sweep itself resolves, wherever this box keeps them.
+ROOTS = (("world", norm(WORLD_DIR) + "/"), ("meta", norm(META_DIR) + "/"), ("agents", norm(agents_root()) + "/"))
 
 
 def rel_of(p):
@@ -44,7 +48,7 @@ def rel_of(p):
     for tier, root in ROOTS:
         if n.lower().startswith(root.lower()):
             return tier + "/" + n[len(root):]
-    raise SystemExit("path outside world/meta: " + n)
+    raise SystemExit("path outside world/meta/agents: " + n)
 
 
 apply_doc = json.load(open(D / "apply.json", encoding="utf-8"))
@@ -121,13 +125,8 @@ def pick_control(removed_counter, hits):
     return None
 
 
-def base_of(abs_path):
-    tier, rest = rel_of(abs_path).split("/", 1)
-    return BASES[tier], rest
-
-
 def snapshots_in_window(abs_path):
-    base, _ = base_of(abs_path)
+    base = resolve_base_dir(abs_path)
     out = []
     for m in hs._list_manifest_files(base, abs_path):
         mm = hs._read_manifest(m)
@@ -137,7 +136,7 @@ def snapshots_in_window(abs_path):
 
 
 def snap_bytes(abs_path, name, mm):
-    base, _ = base_of(abs_path)
+    base = resolve_base_dir(abs_path)
     try:
         b = hs.restore(abs_path, name, base)
     except Exception as ex:  # noqa: BLE001
@@ -150,6 +149,9 @@ results = []
 print()
 for path, r in rows.items():
     act = r.get("action")
+    if act == "error":  # nothing bounded this store, so the verdict may not read PASS over it
+        results.append(dict(store=rel_of(path), action=act, error=f"the sweep raised: {r.get('error')}"))
+        continue
     if act not in ("rotated", "capped", "compacted"):
         continue
     meta = pre_manifest.get(path)
@@ -332,7 +334,7 @@ for x in refused:
 failures = []
 for o in results:
     if "error" in o:
-        failures.append((o.get("store"), "error"))
+        failures.append((o.get("store"), o["error"]))
         continue
     if o["action"] == "capped":
         cs = o["cap_snapshot"]
@@ -350,6 +352,7 @@ for x in refused:
         failures.append((x["store"], "refused store prefix changed"))
 print()
 print(f"VERIFY_FAILURES={len(failures)}")
+print(f"VERIFY_REFUSED={len(refused)}")
 for s, why in failures:
     print(f"  FAIL {s}: {why}")
 sys.exit(1 if failures else 0)

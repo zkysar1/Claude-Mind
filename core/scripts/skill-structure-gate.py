@@ -76,11 +76,11 @@ FORGED_REGISTRY = Path(WORLD_DIR) / "forged-skills.yaml" if WORLD_DIR else None
 # legitimate for /start before a mode is even bound) and "internal" (framework
 # orchestrator skills not subject to mode gating). Expanding silently is the
 # WRONG fix — these values should be explicitly documented when added.
-# NOTE: This is a SUPERSET of session.py:47 VALID_MODES (the runtime triad
+# NOTE: This is a SUPERSET of session.py's VALID_MODES (the runtime triad
 # {reader, assistant, autonomous}). "any" and "internal" appear ONLY in skill
 # front-matter `minimum_mode:` fields — they are NEVER valid as runtime
 # session/agent-mode values. When adding a new runtime mode, update both
-# sets. Runtime source-of-truth: core/scripts/session.py:47.
+# sets. Runtime source-of-truth: core/scripts/session.py.
 VALID_MODES = {"reader", "assistant", "autonomous", "any", "internal"}
 ALL_CHECKS = ("return_protocol", "minimum_mode_valid", "bash_scripts_exist",
               "skill_invocations_valid", "forged_triggers_present",
@@ -156,8 +156,8 @@ def _is_user_invocable(fm: dict) -> bool:
 
     Only the hyphen spelling is recognized — it matches Claude Code's own
     spec (code.claude.com/docs/en/skills). Underscore is not a valid key.
-    The enforcement loop in `check_invariants.py` asserts no SKILL.md uses
-    the underscore form, so this reader never needs to fall back."""
+    /verify-learning (core/config/verify-learning-checks.jsonl) checks that no
+    SKILL.md uses the underscore form, so this reader never needs to fall back."""
     val = fm.get("user-invocable")
     if isinstance(val, bool):
         return val

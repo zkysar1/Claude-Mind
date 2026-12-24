@@ -1,4 +1,4 @@
-"""GET /v1/spark-questions/read — parity with `spark-questions.py read`.
+"""GET /v1/spark-questions/read — replaces the old `spark-questions.py read`.
 
 Query params (mutually exclusive — exactly one):
     active=1
@@ -19,7 +19,8 @@ the store carries is 400 unknown_category, and a missing or empty store is
 Lives under META_DIR (not WORLD_DIR — spark-questions is meta-store, not
 domain knowledge).
 
-Equivalence target: stdout of `python3 core/scripts/spark-questions.py read --<flag>`.
+Written to match the stdout of the old `spark-questions.py read --<flag>`, which
+is gone: this endpoint is the only reader now.
 """
 from __future__ import annotations
 

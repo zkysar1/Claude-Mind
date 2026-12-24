@@ -118,4 +118,4 @@ Step 3's call logged them. Check its `log_errors`; report any.
 
 See `.claude/rules/return-protocol.md` — last action must be a tool call, not text.
 The terminal action is `capability-propagate.sh` or the last
-`tree-set.sh` propagation write. Never end with a text summary of the update.
+`tree-update.sh` propagation write. Never end with a text summary of the update.

@@ -226,3 +226,29 @@ def test_a_wait_stored_during_the_claim_still_warns_beside_a_crossed_one():
     assert "pc-wait-crossed" not in head, head
     assert "1 of 1 stored wait(s)" in warn, warn
     assert _stored_ids(resp) == ["pc-wait-in-claim"], _stored_ids(resp)
+
+
+def test_the_stored_waits_are_measured_after_the_aspirations_lock_is_released(monkeypatch):
+    """Each stored wait runs live and uncached, up to 120 s for a command wait. Run inside
+    `file_locks.locked(live_path)`, a not-due release with N waits held every world aspiration
+    write for up to N x 120 s. The waits are measured once the write is done and the lock is
+    released; the warning still reaches the caller."""
+    import predicate as predicate_mod
+    real_evaluate = predicate_mod.evaluate
+    seen = []
+    with tempfile.TemporaryDirectory() as tmpd:
+        world = _make_world(Path(tmpd), preconditions=[PASSING_WAIT])
+        lock_file = world / "aspirations.lock"
+
+        def evaluate_and_look(p, *a, **k):
+            seen.append(lock_file.exists())
+            return real_evaluate(p, *a, **k)
+
+        monkeypatch.setattr(predicate_mod, "evaluate", evaluate_and_look)
+        with DaemonFixture(world, agent="alpha") as df:
+            # control: the lock file is the one the write path holds
+            code, resp = _release(df.port, kind="not-due")
+    assert code == 200, resp
+    assert seen, "the stored wait was not measured"
+    assert seen == [False] * len(seen), "a stored wait ran while the aspirations lock was held"
+    assert _wait_warning(resp) is not None and "pc-wait-passed" in _wait_warning(resp)

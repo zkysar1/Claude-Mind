@@ -23,7 +23,7 @@ SKILL.md phases.
 ## § PHASE 4.25 — Goal-Execution Experience Archival
 
 **Wrapper**: `core/scripts/experience-archive-goal.sh`
-(dispatches to `experience.py archive-goal`)
+(posts to the daemon's `/v1/experience/archive-goal`)
 
 **Called from**: `.claude/skills/aspirations-execute/SKILL.md` Phase 4.25
 

@@ -12,7 +12,7 @@ Scope is deliberately ONE thing: which agent names belong to a PEER deployment.
 Two neighbouring facts are owned elsewhere and are NOT re-implemented here —
 re-deriving either is the same defect this module exists to prevent:
 
-  self env id  -> _paths.ENVIRONMENT_ID  (goal-selector.py:3282 records a prior
+  self env id  -> _paths.ENVIRONMENT_ID  (goal-selector.py records a prior
                   local copy of this that referenced an unimported PROJECT_ROOT
                   and raised NameError inside an `except OSError` guard)
   local roster -> _agents.get_active_agents(), or insight-trigger-sweep's

@@ -366,7 +366,8 @@ def test_list_offers_a_request_again_when_its_current_verdict_predates_it(
     requests = [request(f"g-19-{i}", review_requested=asked) for i in range(1, 5)]
     monkeypatch.setattr(crq, "load_closures", lambda role: [])
     monkeypatch.setattr(crq, "load_requests", lambda: (requests, None))
-    argv = ["list", "--reviewer", "bravo", "--roles", "worker", "--cap", "5", "--json"]
+    # --no-delivery: the delivery probe fetches origin's branches into the checkout under test
+    argv = ["list", "--reviewer", "bravo", "--roles", "worker", "--cap", "5", "--json", "--no-delivery"]
     assert crq.main(argv) == 0
     out = json.loads(capsys.readouterr().out)
     assert [r["goal_id"] for r in out["candidates"]] == ["g-19-1", "g-19-4"]

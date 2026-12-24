@@ -86,7 +86,7 @@ in-turn tool history:
   Edit'd a tree node `.md` under `world/knowledge/tree/` OR `_tree.yaml`.
 - `--artifacts-count <n>` — count of artifact-creating script calls in
   this iteration (`reasoning-bank-add.sh`, `guardrails-add.sh`,
-  `experience-add.sh`, `pattern-signatures-add.sh`, `tree-add.sh` for new
+  `experience-add.sh`, `pattern-signatures-add.sh`, `tree-add-child-node.sh` for new
   nodes). Saturates at 5 in `compute_learning_value` — passing a higher
   number is harmless but no extra credit.
 - `--encoding-score <0.0–1.0>` — pre-curator estimate of insight richness

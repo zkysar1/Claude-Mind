@@ -34,6 +34,12 @@ context-budget-status.py classify_zone is the source of truth.
 
 context-budget.json is read WITHOUT a fallback: a missing file is real
 breakage (guard-160, g-243-01, rb-215), so the command fails loud (exit 3).
+One host writes none by design: where a Mind has a body
+(body_manners.body_present) no status line runs. There a MISSING file plans
+with no zone at all: `zone` null, `zone_unread` says why, and the batch is the
+top goal alone, since every larger batch needs a known zone. No zone is made
+up, and the trigger, which needs none, still fires. A file that is there and
+unreadable fails there too.
 Writes nothing. Exit 0 planned; 2 usage; 3 budget file missing or unreadable,
 or no ranking to plan: empty stdin (a failed upstream, never an empty ranking,
 which is "[]"), or with --ranked-ids no saved walk in the last 600 s or an id
@@ -64,6 +70,7 @@ from _ranking_summary import recurring_counts  # noqa: E402
 
 LIMITS = {"fresh": 3, "normal": 2, "tight": 1}
 BANNER = SCRIPT_DIR / "context-budget-banner.sh"
+ZONE_UNREAD = "no budget file: no status line runs where a Mind has a body, so the batch is the top goal alone"
 
 
 def check_interval():
@@ -84,7 +91,15 @@ def budget_path():
 
 
 def read_zone(path):
-    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    """(zone, pct). (None, None) only for a missing file where a Mind has a body: unknown, never a guess."""
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        from body_manners import body_present
+        if body_present():
+            return None, None
+        raise
+    data = json.loads(text)
     zone = data.get("zone")
     if zone not in LIMITS:
         raise ValueError("context-budget.json zone is %r" % zone)
@@ -203,6 +218,8 @@ def main(argv=None, stdin=None):
     result = plan([g for g in ranked if isinstance(g, dict)], zone, args.goals_since_alignment,
                   check_interval(), args.recurring)
     result["pct_to_autocompact"] = pct
+    if zone is None:
+        result["zone_unread"] = ZONE_UNREAD
     print(json.dumps(result, indent=1))
     return 0
 

@@ -102,8 +102,8 @@ try:
 except Exception as e:
     sys.stderr.write("[goal-selector.sh] FATAL: captured output is not JSON (%s)\n" % e)
     sys.exit(1)
-# cmd_select emits TWO legitimate top-level shapes (goal-selector.py:6197 a LIST
-# of ranked rows; :6011 an all_blocked DICT). Handle both -- rejecting the dict
+# cmd_select emits TWO legitimate top-level shapes (goal-selector.py: a LIST
+# of ranked rows, or an all_blocked DICT). Handle both -- rejecting the dict
 # would fail in exactly the state whose signal matters most ().
 if isinstance(d, dict):
     if field not in d:

@@ -421,9 +421,9 @@ def capability_block_detail(missing, runner_caps):
     base = "Requires capability not on this runner: {m} (runner has: {r})".format(
         m=",".join(missing), r=have)
     if unknown:
-        return (base + " -- NO RUNNER CAN EVER PROVIDE {u}: not in KNOWN_CAPABILITIES"
-                " ({k}). This goal is hidden fleet-wide, not routed elsewhere;"
-                " fix the token or register it.").format(
+        return base + (" -- NO RUNNER CAN EVER PROVIDE {u}: not in KNOWN_CAPABILITIES"
+                       " ({k}). This goal is hidden fleet-wide, not routed elsewhere;"
+                       " fix the token or register it.").format(
                     u=",".join(unknown), k=",".join(sorted(KNOWN_CAPABILITIES)))
     if unprovided:
         return (base + " -- {p} is never auto-probed, so only a box that declares"

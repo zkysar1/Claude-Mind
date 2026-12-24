@@ -404,6 +404,39 @@ def test_own_queue_goal_leaves_out_other_agents_same_numbered_commits():
         assert set(out.get("files", [])) == {SHARED, MINE}, f"wrong scope: {out}"
 
 
+def test_own_commit_beside_many_other_agent_dirs_stays_in_scope():
+    """An own '()' commit whose list of agent dirs is bigger than a pipe
+    holds, own name first: a piped `grep -q` ends at that name, the writer dies,
+    pipefail read the hit as a miss and the commit was dropped as another
+    agent's, so its files asked for no review (guard-7819)."""
+    PROJECT_TMP.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=PROJECT_TMP) as td:
+        tmp = Path(td)
+        repo, _ = _setup_repo_two_queues(tmp)
+        own = "core/scripts/cfo-own-midgoal.sh"
+        (repo / own).write_text("# own\n")
+        (repo / "agents" / AGENT / "journal.md").write_text("mid\n")
+        # No worktree files: 500 names of 170 characters go in through the index
+        # (85 KB: more than a pipe holds, less than one argument may be).
+        blob = _git(repo, "rev-parse", "HEAD:agents/otheragent/journal.md")
+        rows = "".join(f"100644 {blob}\tagents/z{i:04d}{'z' * 165}/j\n" for i in range(500))
+        subprocess.run(["git", "add", own, "agents"], cwd=repo, check=True)
+        subprocess.run(["git", "update-index", "--add", "--index-info"], cwd=repo,
+                       input=rows, text=True, check=True)
+        subprocess.run(["git", "commit", "-qm", "fix(g-001-05): mid-goal"], cwd=repo, check=True)
+        (repo / "agents" / AGENT / "journal.md").write_text("close\n")
+        subprocess.run(["git", "add", f"agents/{AGENT}"], cwd=repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "chore(g-001-05): close"], cwd=repo, check=True)
+        world = tmp / "world"; world.mkdir()
+        meta = tmp / "meta"; meta.mkdir()
+
+        out = _run_gate(repo, world, meta, commit_sha=_git(repo, "rev-parse", "HEAD"),
+                        goal_id="g-001-05", goal_queue="own-agent")
+
+        assert out.get("foreign_goal_commits_skipped") == 1, f"dropped an own commit: {out}"
+        assert own in out.get("files", []), f"own file out of scope: {out}"
+
+
 def test_world_goal_keeps_every_commit_stamped_with_its_id():
     """A world goal id names one record, so without GOAL_QUEUE every stamped
     commit stays in scope (earlier holders of the same record included)."""

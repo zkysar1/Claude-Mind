@@ -113,7 +113,7 @@ def authoritative_earliest_wake_at(now, *, backend=None,
     # Each source below is a FULL unconditional S3 get_object straight to
     # memory. Measured 2026-08-26 on a fleet box: world/aspirations.jsonl is
     # 19,882,815 B and agents/<a>/aspirations.jsonl 113,422 B, and BOTH
-    # cycle-caches (dry-idle-cycle-cache.py:381, quiescence-cycle-cache.py:311)
+    # cycle-caches (dry-idle-cycle-cache.py, quiescence-cycle-cache.py)
     # call this every loop iteration on every agent on every box -- ~40 MB of
     # pure egress per iteration to compute one min() timestamp. That is the
     # dominant term in the 919 GB/wk re-pull  attributed to this
@@ -126,8 +126,8 @@ def authoritative_earliest_wake_at(now, *, backend=None,
     # object is unchanged, not a freshness heuristic, so serving a memoized
     # answer behind one is authoritative in the same sense the GET is.
     # backend.stat() is already in the StorageBackend protocol
-    # (storage_backend.py:199) and its `version` IS the S3 ETag
-    # (owncloud_backend.py:1211) -- so this needs no new backend method, no
+    # (storage_backend.py) and its `version` IS the S3 ETag
+    # (owncloud_backend.py) -- so this needs no new backend method, no
     # protocol change, and no update to the FakeBackends in the suite.
     versions = []
     stat_fn = getattr(backend, "stat", None)   # genuinely absent on some fakes
@@ -142,7 +142,7 @@ def authoritative_earliest_wake_at(now, *, backend=None,
         # in both the ETag would describe a different object than the bytes:
         #   * MACHINE-LOCAL -- read_authoritative_bytes short-circuits to a
         #     local read, while OwnCloudBackend.stat has no _machine_local
-        #     branch and HEADs S3 (owncloud_backend.py:1211). The memo would
+        #     branch and HEADs S3 (owncloud_backend.py). The memo would
         #     then key on a remote ETag that local edits never move.
         #   * OUT-OF-ROOT -- read_authoritative_bytes catches the ValueError
         #     _s3_key raises and reads locally; stat does not catch it, so the

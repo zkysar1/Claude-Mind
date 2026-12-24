@@ -11,8 +11,8 @@ daemon reads them for different purposes:
 
 | channel | set by | read by | selects |
 |---|---|---|---|
-| `X-Mind-Agent` header | `MIND_AGENT` env (`_runtime.sh:881,905`) | `_require_explicit_agent`, `_resolve_paths(ctx, source)` → `ctx.paths.agent` | **which QUEUE the goal id resolves against** |
-| `agent=` query param | the POSITIONAL `<agent-name>`, falling back to `MIND_AGENT` (`aspirations-claim.sh:167`) | `agent_name` at `aspirations_write.py:6914`, compared by `_routes_away_from(intended, agent_name)` | **who is CLAIMING** |
+| `X-Mind-Agent` header | `MIND_AGENT` env (`_runtime.sh`) | `_require_explicit_agent`, `_resolve_paths(ctx, source)` → `ctx.paths.agent` | **which QUEUE the goal id resolves against** |
+| `agent=` query param | the POSITIONAL `<agent-name>`, falling back to `MIND_AGENT` (`aspirations-claim.sh`) | `agent_name` in `claim()` of `aspirations_write.py`, compared by `_routes_away_from(intended, agent_name)` | **who is CLAIMING** |
 
 So `MIND_AGENT` does double duty. Supplying it alone sets both, which is right
 when you claim from your own queue and wrong whenever the queue OWNER and the
@@ -93,4 +93,4 @@ here.
 - `guard-5887` — per-queue id allocation, the collision aggravator
 - `g-115-8762` — the goal whose premise this falsifies; `g-001-81` — guard-3584's source
 - `mind_api/src/endpoints/aspirations_write.py` `claim()` — `_resolve_paths` vs `agent_name`
-- `core/scripts/_runtime.sh:881,905` — where the header is set from the env
+- `core/scripts/_runtime.sh` — where the header is set from the env

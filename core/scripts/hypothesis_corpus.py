@@ -39,7 +39,8 @@ loader to drift. This module adds only what that report cannot show:
 CONTROLS. Any FAIL exits 4 with `INVALID RUN` on stderr and NOTHING on stdout; an
 inventory printed past a failed control reads exactly like a valid one.
   stores_present     both store files were read (a lost archive drops the denominator).
-  corpus_nonempty    a zero-record corpus is a failed read, never "0%".
+  corpus_nonempty    a zero-record corpus is a failed read, never "0%"; (--reflection) it is
+                     an answer where `--counts` holds nothing at any stage either.
   dedup_accounting   rows keyed - ids == overlap + within-file duplicates.
   conservation       sum(by_stage) == sum(by_outcome) == ids.
   accuracy_reconcile union verdicted/confirmed/corrected == `pipeline-read.sh --accuracy`
@@ -47,7 +48,8 @@ inventory printed past a failed control reads exactly like a valid one.
   stage_reconcile    union by_stage == `pipeline-read.sh --counts`.
   unreflected_reconcile (--reflection) union reflectable-unreflected ==
                      `_reflectable.count_reflectable(pipeline-read.sh --unreflected)`.
-  selection_nonempty the stage filter matched something.
+  selection_nonempty the stage filter matched something, or (--reflection) `--counts` holds
+                     nothing at those stages either: a world with nothing resolved yet.
   expect_id          every `--expect-id` is in the selection (a known id found, so an
                      empty grep is believable).
   matcher_self_test  (grep) the matcher finds a selected record's own id.
@@ -208,8 +210,13 @@ def whole_union_controls(hc, records, diag, independent, reflection=False):
     missing = diag.get("missing") or []
     out.append(_control("stores_present", not missing,
                         "both store files read" if not missing else "missing: " + ", ".join(missing)))
-    out.append(_control("corpus_nonempty", bool(records),
-                        f"{len(records)} ids" if records else "0 records loaded: a failed read, not a 0% rate"))
+    # No record at all is an answer to "what is left to reflect on", never to a rate, and
+    # only where the stored counts hold none at any stage either.
+    none_formed = reflection and independent is not None and not any(independent["counts"].values())
+    out.append(_control("corpus_nonempty", bool(records) or none_formed,
+                        f"{len(records)} ids" if records else
+                        "0 ids, and --counts holds none at any stage" if none_formed else
+                        "0 records loaded: a failed read, not a 0% rate"))
     keyed = sum(f["rows"] for f in diag.get("files", []))
     dropped = keyed - len(records)
     accounted = diag.get("overlap_ids", 0) + diag.get("duplicate_rows_within_file", 0)
@@ -462,8 +469,13 @@ def run(args):
     controls = whole_union_controls(hc, records, diag, independent, args.reflection)
 
     chosen = select(records, stages)
-    controls.append(_control("selection_nonempty", bool(chosen),
-                             f"{len(chosen)} of {len(records)} ids selected"))
+    # `--reflection` asks what is left to do, so "nothing resolved yet" is an answer, but
+    # only where the daemon's own counts hold nothing at these stages either.
+    none_yet = (args.reflection and independent is not None
+                and not any(independent["counts"][s] for s in stages or VALID_STAGES))
+    controls.append(_control("selection_nonempty", bool(chosen) or none_yet,
+                             f"{len(chosen)} of {len(records)} ids selected"
+                             + (", and --counts holds none at these stages" if none_yet else "")))
     for want in args.expect_id:
         controls.append(_control("expect_id", want in chosen,
                                  f"{want} " + ("is in the selection" if want in chosen else

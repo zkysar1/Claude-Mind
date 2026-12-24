@@ -28,25 +28,14 @@ TYP=""
 MOST=""
 LEAST=""
 RECENT=""
-VALIDATE=0
 
 # Shared by the unknown-flag refusal and the five value-position guards below,
 # so the flag list has ONE definition rather than six copies that drift apart.
 _ACCEPTED_FLAGS="--id <id> | --category <cat> | --goal <g> | --hypothesis <h> | --type <t> | --most-retrieved [N] | --least-retrieved [N] | --recent [N] | --summary | --archive | --meta | --validate"
 
-# When --most-retrieved / --least-retrieved / --recent take an OPTIONAL int
-# (CLI nargs='?', const=10), only consume the next arg if it's numeric.
-_take_optional_int() {
-    if [ $# -gt 0 ] && [[ "$1" =~ ^[0-9]+$ ]]; then
-        echo "$1"
-        return 0
-    fi
-    echo "10"
-    return 1
-}
-
 # Value-arg pattern: "${2-}" + safe shift; see retrieve.sh for rationale.
-# (--most-retrieved / --least-retrieved / --recent below already check $#.)
+# --most-retrieved / --least-retrieved / --recent take an OPTIONAL int
+# (default 10): they consume the next arg only if it's numeric.
 while [[ $# -gt 0 ]]; do
     case "$1" in
         -h|--help)
@@ -98,8 +87,7 @@ while [[ $# -gt 0 ]]; do
         --summary)  FLAG_KEYS+=(summary); shift;;
         --archive)  FLAG_KEYS+=(archive); shift;;
         --meta)     FLAG_KEYS+=(meta); shift;;
-        --validate)
-            VALIDATE=1; FLAG_KEYS+=(validate); shift;;
+        --validate) FLAG_KEYS+=(validate); shift;;
         *)
             # : this arm silently appended to a dead PASSTHROUGH
             # accumulator (fed the pre-2026-05-14 CLI fallback, read by nothing

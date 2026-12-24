@@ -486,6 +486,15 @@ instead) and keep selector-time gating for the near-frontier ones.
 with an abandoned-foundation warning (cached 24h, so a reopened PR recovers
 within a day).
 
+**A wait on a PR closed without merge** can never pass, so
+`precondition-defer-recheck` signals it, for `pr_merged` and `pr_ready` waits
+alike: an `Unblock:` goal (`origin_signal: unblock:<goal>`) and one note on the
+waiting goal, once per set of closed PRs. Nothing is cleared. The sweep trusts a
+state only behind two controls (a nonexistent PR unreadable, an open PR reading
+OPEN); a failed read is `unknown`, never merged or closed (g-353-13728). When no
+waited repo has an open PR, a state counts only in a repo where a PR that GitHub
+lists in that state was just read right.
+
 **Cache:** per-agent, at `agents/<agent>/session/pr-merge-state-cache.json`,
 keyed `owner/name#pr`. Bounds `gh` network calls to ≤1 per PR per TTL per
 agent even though the selector evaluates every iteration. No bound agent → no

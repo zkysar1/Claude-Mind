@@ -113,8 +113,8 @@ def process_file(path, apply_changes):
     if not path.exists():
         return {"scanned": 0, "ok": 0, "backfilled": 0, "entries": []}
     # CRITICAL: read + transform + write MUST be inside a single lock scope
-    # when applying. aspirations.py acquires this same .lock file for
-    # cmd_add / cmd_update. Reading outside the lock and writing inside
+    # when applying. The daemon's writers and aspirations.py acquire this
+    # same .lock file. Reading outside the lock and writing inside
     # would open a TOCTOU window where a concurrent agent write is silently
     # dropped by our overwrite. Dry-run skips the lock entirely (read-only).
     if apply_changes:

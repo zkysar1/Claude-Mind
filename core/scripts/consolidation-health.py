@@ -281,7 +281,7 @@ def _write_slot(payload: dict) -> int:
     to source _paths.sh + _platform.sh and exec python3; wm.py self-boot-
     straps via _paths.py Python module, so direct invocation skips the
     landmine entirely. Same pattern as create-blocker.py (see comment there
-    referencing cargo-cult-detector.py:157-173).
+    referencing cargo-cult-detector.py).
     Env: PYTHONIOENCODING=utf-8 preserves the cp1252→utf-8 shim that
     _platform.sh applied (needed for em-dashes / smart quotes in stdin).
     """

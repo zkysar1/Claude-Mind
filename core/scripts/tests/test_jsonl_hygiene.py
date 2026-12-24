@@ -7,7 +7,7 @@ parses + resolves + proposes only safe non-mutating actions; g-333-08 converted
 the earlier apply=True/all-disabled form)."""
 import json
 import sys
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -236,6 +236,29 @@ def test_cap_to_zero_after_a_peer_dropped_part_of_the_front(
     assert rep["live_dropped"] == 2
 
 
+def test_age_cap_keeps_a_record_inside_retention_when_a_writer_appends(
+        tmp_path, monkeypatch):
+    """An age cap that keeps some records drops only the aged-out ones it
+    judged. Keeping the newest `keep` of the fresh read let a record appended
+    between the snapshot and the lock push out a record still inside
+    retention (research desk review of PR 51, 2026-12-11)."""
+    p = tmp_path / "ts.jsonl"
+    _write(p, [{"t": _OLD, "i": 0}, {"t": _OLD, "i": 1},
+               {"t": _NEW, "i": 2}, {"t": _NEW, "i": 3}])
+    real = jh._snapshot
+
+    def snapshot_then_append(path):
+        items = real(path)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"t": _NEW, "i": 4}) + "\n")
+        return items
+    monkeypatch.setattr(jh, "_snapshot", snapshot_then_append)
+    rep = jh.hygiene_one(p, mode="cap", by="age", retention_days=30,
+                         ts_field="t", apply=True)
+    assert [r["i"] for r in _read(p)] == [2, 3, 4]
+    assert (rep["dropped"], rep["live_dropped"]) == (2, 2)
+
+
 def test_rotate_age_archives_old(tmp_path):
     p = tmp_path / "ts.jsonl"
     _write(p, [{"t": _OLD}, {"t": _OLD}, {"t": _NEW}])
@@ -400,6 +423,28 @@ def test_compact_ts_field_falls_back_to_created(tmp_path):
                          ts_field="retirement_date", apply=True)
     assert rep["dropped"] == 1                               # used created fallback
     assert _read(p) == []
+
+
+def test_compact_grace_counts_from_the_status_amend_stamp(tmp_path):
+    # : a retire written as a status update stamps amended_fields.status and
+    # no retirement_date. A record created 43 days ago and retired today keeps its
+    # 30-day restore window, and leaves the live file only after it.
+    def stamp(days_ago):
+        return (datetime.now() - timedelta(days=days_ago)).strftime("%Y-%m-%dT%H:%M:%S")
+
+    born = (date.today() - timedelta(days=43)).isoformat()
+    p = tmp_path / "g.jsonl"
+    _write(p, [_mk("today", "retired", created=born, amended_fields={"status": stamp(0)}),
+               _mk("d29", "retired", created=born, amended_fields={"status": stamp(29)}),
+               _mk("d31", "retired", created=born, amended_fields={"status": stamp(31)}),
+               # retired again after a restore: the old explicit stamp must not win
+               _mk("again", "retired", created=born, retirement_date="2020-02-01",
+                   amended_fields={"status": stamp(0)})])
+    rep = jh.hygiene_one(p, mode="compact", by="lines", grace_days=30,
+                         ts_field="retirement_date", apply=True)
+    assert rep["dropped"] == 1
+    assert [r["id"] for r in _read(p)] == ["today", "d29", "again"]
+    assert [r["id"] for r in _read(tmp_path / "g-archive.jsonl")] == ["d31"]
 
 
 def test_compact_undateable_retired_kept_under_grace(tmp_path):

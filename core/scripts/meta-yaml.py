@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Generic YAML store for meta/ strategy files.
 
-All shell scripts are thin wrappers around this. Subcommands managed via argparse.
+meta-read.sh, meta-set.sh and meta-log-append.sh call the daemon, not this file:
+the live code is mind_api/src/meta/meta_yaml.py. `append` (add one entry to a
+list field) has no wrapper and is run from here.
 
 Provides field-level read/write for any YAML file in meta/.
 File paths are relative to meta/ and validated to prevent traversal.

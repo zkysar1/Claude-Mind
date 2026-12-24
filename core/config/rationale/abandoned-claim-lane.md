@@ -141,7 +141,7 @@ when the holder agent's reducer is down nothing else removes the row or the clai
 | reader | why it cannot reach the claim |
 |---|---|
 | `body_row_reaper` | decides only about the caller's OWN shard (a non-owner's write loses the shard merge), and keeps a row whose sid still holds a claim |
-| `stranded-claim-sweep` | releases only `claimed_by == its own agent`; and `_scan_diary_text` (stranded-claim-sweep.py:756-790) keeps a claim when the diary holds ANY execution entry for that goal after the claim, with no upper time bound |
+| `stranded-claim-sweep` | releases only `claimed_by == its own agent`; and `_scan_diary_text` keeps a claim when the diary holds ANY execution entry for that goal after the claim, with no upper time bound |
 | goal selector | `SKIP_STATUSES` holds `in-progress`, so no claim-expiry ladder evaluates a worker's `--start` claim; `claim_timeout_hours` gates only the pending path (sig-51) |
 | this lane, `find_abandoned` | `continue`s on any goal a row names: reads row presence, not carrier freshness |
 

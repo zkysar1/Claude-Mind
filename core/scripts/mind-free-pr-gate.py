@@ -14,12 +14,13 @@ WHAT THIS GATE DOES
   On a Bash command that contains `gh pr create`, `gh pr merge`, or `git push`
   (token-anchored, not a raw substring), the gate:
 
-  1. Reads the command's --repo flag (or infers from a cwd hint in the payload).
+  1. Reads the command's --repo flag. Without one it can't tell the repo: approve.
   2. If the repo is in MIND_FREE_REPOS, scans the command text for Mind terms
      using the same MIND_TERMS_ERE as product-pr-flow.sh.
-  3. DENIES (exit 2) when a Mind term is found in the command text that would
-     reach the PR's branch name, title, body, commit subject or commit author
-     identity.
+  3. DENIES when a Mind term is found in the command text that would reach the
+     PR's branch name, title, body, commit subject or commit author identity. The
+     answer is hook_helpers.deny_result (JSON on stdout, exit 0), as in the other
+     gates: on exit 2 the harness reads stderr alone.
   4. APPROVES (exit 0) when the repo is not Mind-free, or no Mind term is found.
 
 SCOPE: the gate reads the raw command string from the hook payload. It cannot
@@ -39,7 +40,7 @@ approve despite a Mind-term hit. The override is logged to
 core/logs/mind-free-pr-overrides.jsonl (local append).
 
 SAFETY: fail open at every step. No gh/git token, unparseable payload, or ANY
-exception -> approve with no mutation. Never exits non-zero (except 2 = deny).
+exception -> approve with no mutation.
 
 Lineage: g-378-17915 (this hook); guard-7462 (the rule); product-pr-flow.sh
 (MIND_TERMS_ERE, mind_free_scan); git-hook-bypass-gate.py (the structural
@@ -52,6 +53,9 @@ import os
 import re
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from hook_helpers import deny_result, finish, stdin_json_or_approve  # noqa: E402
 
 # --- Mind-free repo list (mirrors product-pr-flow.sh:567) ---
 MIND_FREE_REPOS = frozenset({"Zak-Code"})
@@ -111,7 +115,8 @@ def _extract_repo(command: str) -> str | None:
 
 def _scan_for_mind_terms(command: str) -> list[str]:
     """Return distinct Mind terms found in the command text."""
-    hits = re.findall(MIND_TERMS_ERE, command, re.IGNORECASE)
+    # The whole match: findall would return the pattern's one group, empty for most terms.
+    hits = [m.group(0) for m in re.finditer(MIND_TERMS_ERE, command, re.IGNORECASE)]
     # deduplicate, preserve order
     seen: set[str] = set()
     unique: list[str] = []
@@ -124,7 +129,7 @@ def _scan_for_mind_terms(command: str) -> list[str]:
 
 
 def _should_deny(command: str) -> tuple[bool, str]:
-    """Return (deny, reason). deny=True means exit 2."""
+    """Return (deny, reason)."""
     # 1. Check for raw-route command
     if not _RAW_ROUTE_RE.search(command):
         return False, ""
@@ -166,16 +171,8 @@ def _should_deny(command: str) -> tuple[bool, str]:
 
 
 def main() -> None:
-    """Read hook payload from stdin, decide, emit JSON response."""
-    try:
-        raw = sys.stdin.read()
-        if not raw.strip():
-            # Empty payload: approve
-            return
-        payload = json.loads(raw)
-    except Exception:  # noqa: BLE001
-        # Unparseable: approve (fail open)
-        return
+    """Read hook payload from stdin, decide, answer."""
+    payload = stdin_json_or_approve()
 
     # Extract the command from the tool_input
     tool_input = payload.get("tool_input", {})
@@ -190,16 +187,7 @@ def main() -> None:
         return
 
     if deny:
-        # Emit deny response (Claude Code hook contract: exit 2 + JSON on stdout)
-        response = {
-            "decision": "block",
-            "reason": reason,
-        }
-        print(json.dumps(response, ensure_ascii=False))
-        sys.exit(2)
-    else:
-        # Approve: empty stdout + exit 0
-        return
+        finish(deny_result(reason))
 
 
 if __name__ == "__main__":

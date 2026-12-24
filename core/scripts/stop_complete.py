@@ -2,7 +2,7 @@
 """Stop-complete (quiesce) predicate: has this agent finished stopping on THIS box?
 
 `agent-state: IDLE` is NOT stop-complete. `/stop` writes `agent-state` at
-graceful-stop D1 and `agent-mode` at D7 (stop/SKILL.md:312), and the obligation
+aspirations-graceful-stop's D1 and `agent-mode` at its D7, and the obligation
 tail between them — consolidate, handoff, session-summary, board posts — keeps
 writing world stores. MEASURED 2026-09-14 (g-372-08, the first window this
 runbook was executed under): laptop **foxtrot** flipped IDLE at 19:03Z and wrote

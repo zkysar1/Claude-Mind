@@ -3,18 +3,17 @@
 # Layer 1 — CLIENT: HTTP client lib. See core/BOUNDARY.md.
 # Shared shell helper for daemon-aware wrappers.
 #
-# Every migrated wrapper sources this file. The contract:
-#   1. rt_call <method> <path> [--query "k=v&..."] [--body @file|-data "..."] [--agent NAME]
-#      - tries the daemon first
-#      - auto-starts if "connection refused"
-#      - falls back to direct python on persistent failure
+# Every daemon-backed wrapper sources this file. The contract:
+#   rt_call <method> <path> [--query "k=v&..."] [--body-string "..."] [--agent NAME] [--header "K: V"] [--mutates]
+#      - tries the daemon first, and starts it when nothing answers
+#      - returns 0 (answered), 2 (an error reply, or a write that may have
+#        landed) or 3 (still no reply)
 #
-# Wrappers that need byte-exact equivalence with the pre-migration CLI must
-# implement their own fallback inline, because the daemon-side endpoint and
-# the CLI may differ on edge cases (line endings, side-effects). rt_fallback
-# is a sentinel exit code; callers branch on it.
+# There is no direct-python fallback (.claude/rules/no-python-cli-fallback.md).
+# On 3 a wrapper tries rt_try_autospawn once, then calls rt_no_daemon_error,
+# which names the daemon's state on stderr and exits 1.
 #
-# Why bash and not python: this code is sourced by ~200 thin wrappers. Adding
+# Why bash and not python: this code is sourced by ~120 thin wrappers. Adding
 # a python helper would defeat the runtime's purpose by re-paying Python
 # startup on every call. Pure bash + curl keeps the cold path at ~10ms.
 
@@ -1063,7 +1062,7 @@ _rt_double_timeout_pending() {
 # gitignored .env.local. Python twin: core/scripts/_rt.py::_api_token.
 #
 # WHY (): once MIND_API_TOKEN is set on the daemon, FR-4
-# (server.py:298-306) demands a matching bearer on EVERY request -- LOCAL
+# (server.py's bearer check) demands a matching bearer on EVERY request -- LOCAL
 # callers included -- but an ad-hoc Bash tool call's environment carries no such
 # variable, so every store call on the box would 401. The one surface that
 # reaches every tool call (.claude/settings.json env) is GIT-TRACKED and must
@@ -1207,7 +1206,7 @@ _rt_curl_bearer() {
 _rt_health_curl() {
     local __rt_htok
     _rt_token_into __rt_htok
-    _rt_curl_bearer "$__rt_htok" "$@"
+    _rt_curl_bearer "$__rt_htok" -H "X-Mind-Home: ${PROJECT_ROOT:-}" "$@"
 }
 
 # _rt_curl_capture — rt_curl's engine (). Same request, same return
@@ -1247,7 +1246,7 @@ _rt_curl_capture() {
     local url="$base$path"
     [ -n "$query" ] && url="$url?$query"
 
-    local headers=( -H "X-Runtime-Client: shell" )
+    local headers=( -H "X-Runtime-Client: shell" -H "X-Mind-Home: ${PROJECT_ROOT:-}" )
     [ -n "$agent" ] && headers+=( -H "X-Mind-Agent: $agent" )
     headers+=( -H "X-Mind-Tenant: ${MIND_TENANT:-default}" )
     # FR-4 (BRD Shared-State-API): attach the daemon bearer token when one is
@@ -1457,7 +1456,7 @@ _rt_reply() {
 #
 # Convenience wrapper: tries the daemon; auto-starts if down; returns the
 # same exit codes as rt_curl. Wrappers usually call THIS and branch on
-# exit 3 to invoke their own fallback.
+# exit 3: one rt_try_autospawn, then rt_no_daemon_error.
 #
 # A WRITE IS NEVER SENT TWICE (). rt_call sends a request again
 # only when _rt_resend_safe says the first send provably did not apply it.
@@ -1617,7 +1616,7 @@ rt_no_daemon_error() {
 
         # A failure that never approached the bound is NOT a timeout, and every
         # cause listed further down is a SLOWNESS cause that the elapsed time
-        # excludes. Follow Exemplar A (platform-check.sh:94-97): state the
+        # excludes. Follow platform-check.sh's "refusing to answer" exits: state the
         # measured fact and refuse to answer the rest rather than name a cause
         # the evidence rules out.
         if [ -n "$elapsed_ms" ] && [ "$bound_ms" -gt 0 ] \

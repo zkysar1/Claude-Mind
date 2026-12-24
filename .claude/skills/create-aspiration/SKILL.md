@@ -654,7 +654,7 @@ For each validated aspiration:
 ```
 
 **Goal-duplication gate (asp-248 / g-248-01)** fires automatically inside
-`aspirations.py cmd_add` — for each goal in the aspiration, it cross-checks
+the daemon's `add` — for each goal in the aspiration, it cross-checks
 against (1) partner's team-state `recent_completions`, (2) partner's git
 commits in last 48h, (3) active `insight_trigger` findings on the board.
 If ANY goal overlaps with partner work, the whole aspiration is blocked.

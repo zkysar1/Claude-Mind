@@ -980,7 +980,7 @@ class TestSilentClobberOfAHandWrittenNote:
             f"can never re-arm on this goal: {written!r}")
 
     def test_the_marker_is_trailing_so_it_does_not_eat_the_300_char_preview(self, tmp_path):
-        """MEASURED PLACEMENT. aspirations.py:2810 previews the note as
+        """MEASURED PLACEMENT. `_emit_e9_skip_observation` previews the note as
         `outcome_note[:300]`. A leading marker is charged against that window,
         and the supersede header already spends ~200 of those 300 chars."""
         script = _stage(tmp_path)

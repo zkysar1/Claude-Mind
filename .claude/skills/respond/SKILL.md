@@ -123,7 +123,7 @@ UNINITIALIZED-state small-talk (no world to write to).
 
 2. Self-classify the answer source:
    - tier_used = "tier-1" | "tier-2" | "tier-3" | "exhausted"
-     "tier-1": the tree (T+R+G+P+E+B+X+F via retrieve.sh) provided
+     "tier-1": the tree (T+R+G+P+E+X+F via retrieve.sh) provided
                sufficient knowledge — no debt to file.
      "tier-2": had to Grep/Glob/Read the primary workspace because tree was
                thin or silent on the topic.
@@ -281,12 +281,12 @@ IF the user message contains NO directive intent (Q&A only):
 ELSE:
     Compare the directive subject to Step 4's --category query:
       - SAME subject (e.g., user asked about X and now says "remember X is Y"):
-          Reuse Step 4's tree_nodes / reasoning_bank / guardrails / beliefs
+          Reuse Step 4's tree_nodes / reasoning_bank / guardrails
       - DIFFERENT subject (e.g., user asked weather, now says "remember I prefer Python"):
           Bash: retrieve.sh --category "{directive subject + best-fit category}" --depth shallow
 
     From the retrieved set, scan for:
-      1. CONTRADICTIONS — existing rb/guard/tree-node/belief that opposes
+      1. CONTRADICTIONS — existing rb/guard/tree-node that opposes
          the proposed write. Examples:
            - user says "remember X is Y" but rb-NNN says X is Z
            - user says "stop learning about politics" but guard-NNN
@@ -445,7 +445,7 @@ extends knowledge in my tree?
    misconception, providing updated information):
    a. Identify affected tree nodes via _tree.yaml scan
    a'. **Broad re-retrieve (G12 / R15)** — a `_tree.yaml` scan only finds
-       affected TREE NODES; reasoning-bank entries, guardrails, beliefs, and
+       affected TREE NODES; reasoning-bank entries, guardrails and
        pattern signatures that depend on the now-falsified knowledge are
        invisible to that scan. Sister mechanism to G3 surprise→broad-retrieve
        (review-hypotheses Step 3.5):
@@ -453,7 +453,7 @@ extends knowledge in my tree?
        From the returned JSON, identify entries that depend on or restate
        the corrected belief. Append IDs to a reconciliation_candidates set:
          { tree_nodes: [...], reasoning_bank: [rb-NNN, ...],
-           guardrails: [guard-NNN, ...], beliefs: [bel-NNN, ...],
+           guardrails: [guard-NNN, ...],
            pattern_signatures: [sig-NNN, ...] }
        Pass this set into steps b-f below so the update covers ALL stores,
        not just the tree nodes the scan found.
@@ -463,7 +463,7 @@ extends knowledge in my tree?
    c. Update immediately — user corrections are authoritative
    d. Set last_update_trigger: {type: "user-correction", session: N}
    e. Log: "KNOWLEDGE UPDATE (user correction): {node_key} — {summary}"
-   e'. For each rb-NNN / guard-NNN / bel-NNN / sig-NNN in
+   e'. For each rb-NNN / guard-NNN / sig-NNN in
        reconciliation_candidates whose content directly opposes the
        correction, mark for review:
          - rb-NNN: `bash core/scripts/reasoning-bank-update-field.sh <id> status retired`

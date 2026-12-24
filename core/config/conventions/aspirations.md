@@ -54,6 +54,9 @@ about another agent's goal without any error.
 1. **Always use `--source world` or `--source agent`** when reading or writing
    aspirations programmatically. The scripts enforce scope — omitting `--source`
    defaults to world, which is correct only when you intend the world queue.
+   `iteration-close.sh` reads the queue from the goal id instead, and refuses an
+   id that both queues hold. Both close scripts also refuse a `--source` that names
+   the one of two such goals this session never claimed, while its claim is on the other.
 2. **Qualify scope in narrative contexts** (board posts, journal entries, reports,
    goal descriptions): write "world asp-001" or "`<agent>` asp-001," not bare
    "asp-001," and the same for goal ids. A bare ID in prose is ambiguous when more
@@ -330,7 +333,7 @@ be released with `--source agent` or it outlives the session.
    `skipped`, `expired`, `decomposed`, `superseded`), AND each successful cycle
    of a recurring goal via `complete-by`, clears `claimed_by` and `claimed_at`.
    Only `pending`, `in-progress`, `blocked` goals may carry a live claim.
-   Enforced in `cmd_complete_by` and `cmd_update_goal`.
+   Enforced in the daemon's `complete_by` and `update_goal`, and in `aspirations.py cmd_update_goal`.
 4. Session boundary: release all held claims at session end (consolidation/handoff).
    Release query filters `--goal-status pending,in-progress,blocked` as defense
    in depth — terminal goals should already be claim-free per Rule 3.
@@ -463,12 +466,29 @@ write. A new occurrence is claimed first, so its claim stamps turn the arm off; 
 `outcome_class` and stays retryable. The arm is opt-in (`repeat_now`, passed by
 `--completed-elsewhere` only), so `--still-mine` never reads a prior close as the current unit's.
 
+**Every completed close records its path (g-378-19169).** `closed_via` is `worker`, `reducer` or
+`session` (an assistant or reader session), from `core/scripts/close-path.sh`, the one
+detection `iteration-close.sh` also reads. The store clients send it as `X-Mind-Close-Path`, and
+the daemon stamps it on the write that closes: update-goal's move to `completed`, a complete-by that
+closes a goal or a recurring cycle, a goal filed already completed, and a recover-recurring
+retirement. It names the writer of the
+close, not the executor (`executed_by_sid`). On a recurring goal it describes the last cycle; on a
+reopened goal it is void until the next close. Absent or null means no path was sent: never read it
+as `reducer`. Aged eviction drops it with the record (`evicted_by_closer_role` keeps only the role).
+
 ### Cross-Aspiration Dependency Enforcement
 
 The `blocked_by` field on goals resolves **globally** across all active aspirations (both
 world and agent queues). If `g-170-03` has `blocked_by: ["g-168-06"]` where `g-168-06` is
 in a different aspiration, the block is enforced — `g-170-03` will not appear as a candidate
 until `g-168-06` is completed or decomposed.
+
+**An id that both queues hold means the waiting goal's own queue.** Every queue numbers its
+goals itself, so `g-001-01` can name two goals. In `blocked_by` and `depends_on` it names the
+one in the waiting goal's own queue, and the other queue's only when its own has none. The
+selector and everything that clears a wait read it this way (`dependent-unblock.sh`,
+`delivery-recheck.py`, `dependency-timeout-check.py`). A goal can't wait for the other queue's
+goal of an id that its own queue holds too.
 
 This prevents temporal consistency violations (Finding 3 of the distributed systems paper)
 where an agent starts work before its cross-aspiration dependencies are met.

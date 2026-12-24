@@ -53,7 +53,7 @@ Structural depth may extend to D_max=20 for fine-grained storage.
 
 **Context Loading** (PageIndex-style vectorless retrieval): Two retrieval modes exist:
 
-**1. Intelligent Retrieval (Phase 4 goal execution)**: The LLM reads `_tree.yaml` directly, reasons about which nodes are relevant to the current goal, reads those `.md` files via the Read tool, then calls `retrieve.sh --supplementary-only --category {cat}` to load reasoning bank, guardrails, pattern signatures, experiences, and beliefs. This gives the LLM full control over which tree nodes to load and why.
+**1. Intelligent Retrieval (Phase 4 goal execution)**: The LLM reads `_tree.yaml` directly, reasons about which nodes are relevant to the current goal, reads those `.md` files via the Read tool, then calls `retrieve.sh --supplementary-only --category {cat}` to load reasoning bank, guardrails, pattern signatures, and experiences. This gives the LLM full control over which tree nodes to load and why.
 
 **2. Script-based Retrieval (other callers)**: Skills call `retrieve.sh --category {cat} --depth {d}` before their main work. All depth levels return full results with `.md` content. The script uses four matching strategies in order, deduplicating results:
 
@@ -66,7 +66,7 @@ For nodes at depth 3+, matched nodes also pull in their siblings (same-parent no
 
 **Multi-category**: Comma-separated categories are supported (e.g., `--category "api,infrastructure"`). Each category is matched independently; results are merged and deduplicated.
 
-**`--supplementary-only`**: Skips tree node matching entirely, returning only supplementary stores (reasoning bank, guardrails, pattern signatures, experiences, beliefs, experiential index). Tree nodes array is empty. Used when the LLM has already loaded tree nodes via direct reads.
+**`--supplementary-only`**: Skips tree node matching entirely, returning only supplementary stores (reasoning bank, guardrails, pattern signatures, experiences, experiential index). Tree nodes array is empty. Used when the LLM has already loaded tree nodes via direct reads.
 
 Returns all context as JSON. Fails open — if nothing relevant, proceed without context.
 

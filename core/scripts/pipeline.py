@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Hypothesis pipeline engine for JSONL-based pipeline management.
 
-All shell scripts are thin wrappers around this. Subcommands managed via argparse.
+The pipeline-*.sh store wrappers call the daemon, not this file: the live code is
+mind_api/src/world/pipeline.py (reads) and pipeline_write.py (writes). This file
+keeps the paths, validators and helpers that other scripts import, and one
+subcommand, recompute-meta.
 """
 
 import argparse

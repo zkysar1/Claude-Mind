@@ -207,6 +207,37 @@ def test_content_and_closer_head_checks_follow_a_cherry_no(box, monkeypatch, cap
     assert "  landing path: " in out
 
 
+GUARDED = "def a(x):\n    if x is None:\n        return None\n    return x\n"
+
+
+def _on_target(repo, base, name, body, main_body=None):
+    """content_on_target for a side-branch commit that writes `body`, after main optionally
+    takes `main_body` in a commit of its own."""
+    _git(repo, "checkout", "-q", "-b", "undelivered", base)
+    sha = _commit(repo, name, body, f"fix({GOAL}): the change")
+    _git(repo, "checkout", "-q", "main")
+    if main_body is not None:
+        _commit(repo, name, main_body, "chore: carry with an adjusted hunk")
+    return cri.content_on_target(str(repo), sha, "main")
+
+
+@pytest.mark.parametrize("body, main_body, want", [
+    # the deleted guard still stands on main, and main already held the added `return None`
+    ("def a(x):\n    return x\n    return None\n", None, "absent"),
+    ("def a(x):\n    return x\n", None, "absent"),
+    ("def a(x):\n    return x\n", "def a(x):\n    return x\n# later\n", "present"),
+    # an added line that starts with "++ " is a line, not a file header
+    (GUARDED + "++ marker\n", None, "absent"),
+    (GUARDED + "++ marker\n", "# later\n" + GUARDED + "++ marker\n", "present"),
+    # a move within the file leaves no line to look for
+    ("    return x\n" + GUARDED.replace("    return x\n", ""), None, "unknown"),
+])
+def test_a_line_main_already_held_is_no_sign_of_delivery(box, body, main_body, want):
+    repo = box["reviewer"]
+    base = _commit(repo, "guard.py", GUARDED, "chore: the file before the change")
+    assert _on_target(repo, base, "guard.py", body, main_body) == want
+
+
 def test_a_separator_byte_in_a_message_neither_drops_nor_demotes_a_commit(
         box, monkeypatch, capsys):
     """Git refuses NUL in a message and allows every other control byte, so the log is read

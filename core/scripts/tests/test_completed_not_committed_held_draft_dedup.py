@@ -34,6 +34,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 SCRIPT_DIR = Path(__file__).resolve().parent
 CORE_SCRIPTS = SCRIPT_DIR.parent
 sys.path.insert(0, str(CORE_SCRIPTS))
@@ -42,6 +44,14 @@ _spec = importlib.util.spec_from_file_location(
     "cnc_held_draft", CORE_SCRIPTS / "completed-not-committed-sweep.py")
 cnc = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(cnc)
+
+
+@pytest.fixture(autouse=True)
+def _no_history_purge_state(monkeypatch):
+    """main() scans nothing while a history purge is pending on the checkout it runs from, as a
+    long-lived clone can be (g-378-19797). test_purge_twin.py covers that behaviour."""
+    monkeypatch.setattr(cnc, "_purge_twin", None)
+
 
 HEAD = "6b0d7b6e04d239c843e0f4576f2909cd2f1efa3e"
 MOVED_HEAD = "0123456789abcdef0123456789abcdef01234567"
@@ -189,6 +199,30 @@ def test_an_outcome_note_mentioning_draft_does_not_flip_the_draft_check(monkeypa
     # draft check on desc alone says mismatch -> file.
     assert cnc._completed_investigate_for_held_head(
         _entry(draft=False, head=HEAD), [done]) is None
+
+
+def test_a_short_head_named_in_the_outcome_note_holds_the_lease(monkeypatch):
+    """A Body names a head the way git prints it, often abbreviated: the
+    g-378-18980 incident note used the 8-character form. A short form of the
+    current head holds the lease the same as the full one."""
+    done = _as_goal(_filed_body(_entry(), monkeypatch), "completed")
+    done["outcome_note"] = (f"Examined refreshed head {MOVED_HEAD[:8]}; "
+                            f"verdict: draft by design, hold.")
+    assert cnc._completed_investigate_for_held_head(
+        _entry(head=MOVED_HEAD), [done]) == "g-115-9001"
+
+
+def test_a_short_form_of_another_sha_or_under_seven_characters_files_again(monkeypatch):
+    """Only an abbreviation of the CURRENT head counts, and only one git itself
+    would print (7 characters or more): a short form of another commit, or a
+    6-character fragment, is not the head the verdict was reached against."""
+    done = _as_goal(_filed_body(_entry(), monkeypatch), "completed")
+    for note in (f"Examined head {GOAL_SHA[:8]}; verdict: hold.",
+                 f"Examined head {MOVED_HEAD[:6]}; verdict: hold.",
+                 f"Examined head x{MOVED_HEAD[:8]}; verdict: hold."):
+        done["outcome_note"] = note
+        assert cnc._completed_investigate_for_held_head(
+            _entry(head=MOVED_HEAD), [done]) is None, note
 
 
 # ── every condition that releases the lease ─────────────────────────────────

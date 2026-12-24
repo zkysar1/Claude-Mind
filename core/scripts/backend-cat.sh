@@ -255,7 +255,7 @@ elif sub == "head":
             # diagnosing a transport fault we never measured.
             #
             # Is the object EXPECTED to be encoded? Same predicate the backend's
-            # own write path uses (owncloud_backend.py:1694), imported rather
+            # own write path uses (owncloud_backend.py), imported rather
             # than re-derived so the allowlist stays single-source.
             expect_encoded = False
             try:

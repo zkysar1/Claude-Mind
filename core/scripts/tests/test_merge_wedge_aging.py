@@ -165,6 +165,26 @@ class TestAnswered:
         other = dict(note, session_id="sid-bbbb")
         assert len(_find([_post("m1", 5), other])[0]) == 1
 
+    @pytest.mark.parametrize("text", [
+        "RESOLVED: the merge-wedge above is cleared.",          # msg-20261223-093009-alpha-1314
+        "WEDGE CLEARED (g-1-1): this checkout integrates again",  # msg-20261223-065058-echo-945
+        "Resolved. behind=0"])
+    def test_a_resolved_reply_from_the_same_session_closes_it(self, text):
+        note = _post("r1", 4, ptype="status", text=text, reply_to="m1")
+        assert _find([_post("m1", 5), note])[0] == []
+
+    def test_what_a_reply_must_be_to_close_it(self):
+        wedged = _post("m1", 5)
+        said = "RESOLVED: the merge-wedge above is cleared."
+        # Not a reply to an escalation: the bare word alone is not the resolution form.
+        for note in (_post("n1", 4, ptype="status", text=said),
+                     _post("n2", 4, ptype="status", text=said, reply_to="f1")):
+            posts = [wedged, _post("f1", 4.5, ptype="finding", tags=()), note]
+            assert [w["pending_ids"] for w in _find(posts)[0]] == [["m1"]]
+        # Still an escalation, whatever it opens with: it stays pending.
+        again = _post("m2", 4, text="Resolved 2 of 3 paths, still wedged", reply_to="m1")
+        assert [w["pending_ids"] for w in _find([wedged, again])[0]] == [["m1", "m2"]]
+
     def test_window_and_peer_posts(self):
         wedges, tally = _find([_post("m1", 200), _post("m2", 5, author="zeta@other-env")])
         assert wedges == [] and tally["past_window"] == 1

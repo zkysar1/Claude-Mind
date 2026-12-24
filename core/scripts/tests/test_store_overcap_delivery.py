@@ -378,8 +378,8 @@ def test_clear_closes_the_goal_and_a_recurrence_files_a_new_one(monkeypatch, tmp
     # The note goes in BEFORE the status, so a partial failure leaves an open
     # goal carrying a true sentence (guard-3437 constraint 3).
     order = [(u["argv"][2], u["argv"][3]) for u in c.world.updates()]
-    assert order == [(gid, "outcome_note"), (gid, "status")]
-    assert c.world.updates()[1]["argv"][4] == "skipped"
+    assert order == [(gid, "outcome_note"), (gid, "skip_kind"), (gid, "status")]
+    assert [u["argv"][4] for u in c.world.updates()[1:]] == ["cleared", "skipped"]
     assert c.world.updates()[0]["argv"][-2:] == ["--source", "world"]
 
     # The last leg of the lifecycle: the alarm can fire again after it cleared.

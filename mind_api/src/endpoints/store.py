@@ -902,11 +902,15 @@ def _amend_stamp_value_error(value, field_name):
 
 
 def set_field(ctx) -> "Response":  # type: ignore[name-defined]
-    """POST /v1/store/set-field?store=&id=&field=&value=
+    """POST /v1/store/set-field?store=&id=&field= with the value as the request body.
 
     Mirrors reasoning-bank.py rb_update_field / guard_update_field +
     pipeline_write.py update_field: locked find-by-key, self-heal legacy
     defaults, mutate single field, validate, optional recompute, write.
+
+    The body is read first and ?value= second (g-378-18502). A value in the query
+    dies HTTP 414 once the request line passes the HTTP server's 65536 bytes, so
+    the wrappers send it in the body; a caller that still sends ?value= is served.
     """
     from ..server import Response
 
@@ -931,10 +935,10 @@ def set_field(ctx) -> "Response":  # type: ignore[name-defined]
         return Response.error(400, "missing_param",
                               "query parameter 'field' required")
 
-    value_str = ctx.query.get("value")
+    value_str = ctx.body.decode("utf-8") if ctx.body else ctx.query.get("value")
     if value_str is None:
         return Response.error(400, "missing_param",
-                              "query parameter 'value' required")
+                              "send the value as the request body (or query parameter 'value')")
     value = _parse_value(value_str)
 
     # Identity assertion (): see _parse_expect_key; compared in the lock below.
@@ -1159,7 +1163,7 @@ def increment(ctx) -> "Response":  # type: ignore[name-defined]
             if refusal is not None:
                 return refusal
             rec = apply_defaults(rec, spec.default_fields)
-            rec[parent_key][counter] += 1
+            rec[parent_key][counter] = rec[parent_key].get(counter, 0) + 1  # an optional counter starts absent
             if spec.recompute:
                 spec.recompute(rec)
             items[idx] = rec

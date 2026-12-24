@@ -213,10 +213,8 @@ ALWAYS_EXEMPT = {
                                        # demand -- not in a production call path
                                        # (meta-set does not yet invoke it).
     "stranded-claim-sweep.sh",         # operator: manual stranded-claim release
-                                       # (dry-run default). The .py IS the loop-
-                                       # wired path (aspirations/SKILL.md:265
-                                       # calls stranded-claim-sweep.py --apply);
-                                       # this .sh wrapper is the human entry.
+                                       # (dry-run default). The loop calls it too
+                                       # (aspirations/SKILL.md, with --apply).
     "hook-fire-audit.sh",              # operator: manual hook-health diagnostic --
                                        # reports entry-sentinel last-fire times
                                        # (). Run ad-hoc; not in any

@@ -294,7 +294,7 @@ def _check_store(path, record_type, context, outcome, phase, dry_run):
                     continue
                 # Normalize before recompute — recompute_utilization_score
                 # contract requires all counter keys present
-                # (reasoning-bank.py:234). Without this, records missing
+                # (reasoning-bank.py). Without this, records missing
                 # times_helpful/times_inferred_helpful raise KeyError and
                 # Phase 0.5a's 2>/dev/null silences it ().
                 _rb.normalize_record(rec, defaults)

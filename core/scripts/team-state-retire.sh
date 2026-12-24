@@ -13,15 +13,38 @@ _RUNTIME_SELF="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "$_RUNTIME_SELF/../.." && pwd)"
 CORE_ROOT="$PROJECT_ROOT/core"
 
+# --- Parse args -----------------------------------------------------------
+source "$CORE_ROOT/scripts/_argv_strict.sh"
+
+# ONE literal, shared by the help text and the refusal message — never two
+# copies (see argv_strict_refuse_unknown's header in _argv_strict.sh).
+_ACCEPTED_FLAGS="--agent <name> | --source <str> | --dry-run | --author <name> | -h | --help"
+
+# A flag whose value is missing would eat the next flag: `--source --dry-run`
+# retired the agent for real. Refused, like a flag this script doesn't know.
+_value() { argv_strict_refuse_flaglike_value "$(basename "$0")" "$1" "$2" "$_ACCEPTED_FLAGS"; }
+
 # Value-arg pattern: "${2-}" + safe shift; see _runtime.sh / team-state-update.sh.
 AGENT=""; SOURCE=""; DRY_RUN=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --agent)   AGENT="${2-}";  shift $(( $# >= 2 ? 2 : 1 ));;
-        --source)  SOURCE="${2-}"; shift $(( $# >= 2 ? 2 : 1 ));;
+        --agent)   _value "$1" "${2-}"; AGENT="${2-}";  shift $(( $# >= 2 ? 2 : 1 ));;
+        --source)  _value "$1" "${2-}"; SOURCE="${2-}"; shift $(( $# >= 2 ? 2 : 1 ));;
         --dry-run) DRY_RUN="true"; shift;;
-        --author)  shift $(( $# >= 2 ? 2 : 1 ));;  # daemon uses X-Mind-Agent header
-        *) shift;;
+        --author)  _value "$1" "${2-}"; shift $(( $# >= 2 ? 2 : 1 ));;  # daemon uses X-Mind-Agent header
+        -h|--help)
+            # BEFORE the -*) arm, which would refuse it.
+            argv_strict_help "$(basename "$0")" "--agent <name> [--source <str>] [--dry-run]" \
+                "$_ACCEPTED_FLAGS" \
+"  This command MUTATES: without --dry-run it RETIRES the agent. Its team-state
+  row and what other agents believe about it go, once the archive copy is
+  verified. --dry-run reports what would go. --author is accepted and ignored:
+  the daemon records the calling agent."
+            ;;
+        -*)
+            argv_strict_refuse_unknown "$(basename "$0")" "$1" "$_ACCEPTED_FLAGS";;
+        *)
+            argv_strict_refuse_extra_positional "$(basename "$0")" "$1" 0 "$_ACCEPTED_FLAGS";;
     esac
 done
 

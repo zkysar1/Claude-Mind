@@ -499,7 +499,7 @@ git_available() {
 # unboundedness it is meant to protect against.
 #
 # COPYTRUNCATE, NOT `tail > tmp && mv tmp log` — this is the one place the
-# obvious precedent (iteration-close.sh:2266) is WRONG, and silently so.
+# obvious precedent (iteration-close.sh's orphan-log trim) is WRONG, and silently so.
 # spawn.log is held open on fd 1 AND fd 2 by a daemon that outlives every shell
 # here (verified on a fleet box: flags=0102001, O_APPEND set on both). `mv` swaps the
 # inode, so the daemon keeps appending to the orphaned one: its output vanishes

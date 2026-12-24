@@ -183,7 +183,7 @@ GOAL_TERMINAL_STATUSES = ("completed", "archived", "skipped", "expired", "resolv
 #   is_closed   would include `retired`, which means the question was WITHDRAWN —
 #               that kills a blocker's clearing path rather than satisfying it, so
 #               counting it as a discharge silently unblocks a goal nobody answered
-#               (human-blocked-defer-join.py:83-87 keeps the same distinction).
+#               (human-blocked-defer-join.py keeps the same distinction).
 from _pending_question_status import discharges_a_blocker as pq_discharges  # noqa: E402
 import _pending_question_goal as pqg  # noqa: E402  a question filed through pending-questions-add.sh is a GOAL ()
 

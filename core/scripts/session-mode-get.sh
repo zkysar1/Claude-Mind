@@ -7,7 +7,7 @@
 # file contents when agent-mode exists, or "reader" (DEFAULT_MODE) when the
 # file is absent. Always followed by a newline.
 #
-# DEFAULT_MODE mirrored from core/scripts/session.py:48. When changing the
+# DEFAULT_MODE mirrored from core/scripts/session.py. When changing the
 # default mode, update BOTH places.
 #
 # Inlined in PR 6 alongside session-state-get/session-signal-exists — see

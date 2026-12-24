@@ -169,7 +169,7 @@ def _strip_quoted(s: str) -> str:
             "\n" if ch == "\n" else " " for ch in inner) + m.group(0)[-1]
     return _QUOTED_SPAN.sub(_blank, s)
 # Help flags are never "refused": a `--help)` arm that prints usage and exits
-# non-zero is the flag WORKING, not the flag being rejected. `platform-check.sh:70`
+# non-zero is the flag WORKING, not the flag being rejected. `platform-check.sh`
 # (`-h|--help) usage; exit 2 ;;`) is the shape — exit status is a style choice
 # there, not a verdict on the flag.
 _HELP_FLAGS = {"--help", "-h"}
@@ -188,7 +188,7 @@ def _arm_body(lines: list[str], i: int, limit: int = 40) -> str | None:
     That guard is the whole reason this returns Optional. With a 15-line window
     and a silent truncation, a long arm (comment block + heredoc usage text) ran
     past its own `;;` and swept in the NEXT arm's `exit 2`, so the classifier
-    read a neighbour's exit as this arm's. Measured on `aspirations-query.sh:65`,
+    read a neighbour's exit as this arm's. Measured on `aspirations-query.sh`,
     whose help arm carries a comment block explicitly stating "Help exits 0" and
     was still reported refused. Bounded windows fail toward the neighbour, so the
     failure has to be detected rather than absorbed.
@@ -225,7 +225,7 @@ def sh_flag_surface(path: Path) -> tuple[set[str], set[str]] | None:
     THIRD FORM, and it points the OPPOSITE way from the two above (FIX 4,
     g-115-3122): an arm can name a flag in order to REFUSE it, and that is
     syntactically indistinguishable from acceptance. Measured on
-    `aspirations-add-goal.sh:113` — ONE arm listing NINE field-shaped flags
+    `aspirations-add-goal.sh` — ONE arm listing NINE field-shaped flags
     (`--title|--description|--priority|--status|--participants|--category|
     --skill|--asp-id|--asp_id`) whose entire body echoes an error to stderr and
     `exit 2`. Its L117 comment records exactly why it exists: an LLM typed

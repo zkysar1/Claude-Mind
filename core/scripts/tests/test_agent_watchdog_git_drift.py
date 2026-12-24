@@ -906,7 +906,7 @@ def _real_filer(monkeypatch, tmp_path, *, open_goals):
     monkeypatch.setitem(sys.modules, "_runtime_bash", types.SimpleNamespace(BASH="bash"))
     monkeypatch.setattr(WD, "_box_id", lambda: "cc-test")
     monkeypatch.setattr(WD, "_lane_pin_box_local_surface", lambda *a: None)
-    monkeypatch.setattr(pf, "open_goal_exists", lambda *a: bool(open_goals))
+    monkeypatch.setattr(pf, "open_goal_exists", lambda *a, **k: bool(open_goals))
     reads: list[int] = []
     monkeypatch.setattr(pf, "open_goal_records",
                         lambda *a: (reads.append(1), list(open_goals))[1])
@@ -1082,8 +1082,9 @@ def test_the_probe_still_retires_a_pinned_goal_once_its_box_is_clean(monkeypatch
     out = WD.GitDriftProbe(_Ctx(tmp_path))._close_drift_goal()
     assert out["closed"] == ["g-pinned-01"] and out["held"] == [], out
     assert [(c[2], c[3]) for c in calls] == [("g-pinned-01", "outcome_note"),
+                                              ("g-pinned-01", "skip_kind"),
                                               ("g-pinned-01", "status")]
-    assert calls[1][4] == "skipped"
+    assert [c[4] for c in calls[1:]] == ["cleared", "skipped"]
 
 
 # ── 14.  — `ahead` counts WORK, not bookkeeping ───────────────────
@@ -1303,7 +1304,7 @@ def _two_box_store(monkeypatch, tmp_path):
     monkeypatch.setattr(WD, "_lane_pin_box_local_surface", lambda *a: None)
     store: list[str] = []
     bodies: list[dict] = []
-    monkeypatch.setattr(pf, "open_goal_exists", lambda sig, *a: sig in store)
+    monkeypatch.setattr(pf, "open_goal_exists", lambda sig, *a, **k: sig in store)
 
     def runner(argv, **kw):
         body = json.loads(kw["input"])
@@ -1492,7 +1493,7 @@ def _shared_queue(monkeypatch, tmp_path, queue: dict) -> list:
     monkeypatch.setitem(sys.modules, "_runtime_bash", types.SimpleNamespace(BASH="bash"))
     monkeypatch.setattr(WD, "_box_id", lambda: "cc-test")
     monkeypatch.setattr(WD, "_lane_pin_box_local_surface", lambda *a: None)
-    monkeypatch.setattr(pf, "open_goal_exists", lambda sig, *a: sig in queue)
+    monkeypatch.setattr(pf, "open_goal_exists", lambda sig, *a, **k: sig in queue)
     monkeypatch.setattr(pf, "open_goal_records",
                         lambda sig, *a: [dict(queue[sig])] if sig in queue else [])
     real_run = subprocess.run
@@ -1630,7 +1631,14 @@ def test_host_drive_below_floor_breaches_high(monkeypatch, tmp_path):
 def test_host_drive_above_floor_is_silent(monkeypatch, tmp_path):
     _clear_env(monkeypatch)
     monkeypatch.setenv("GIT_DRIFT_TICKS_TO_FILE", "1")
+    monkeypatch.setenv("GIT_DRIFT_DISK_PCT", "100")  # not the root volume of the box that runs this
     monkeypatch.setattr(WD, "_host_drive_free_gib", lambda *a, **k: 40.0)
+    # : the root-disk readers must be pinned too. On a box whose root
+    # volume is under the floor (95% used, 12 GiB free) the disk breach fires on
+    # its OWN axis and turns this silence-expecting test red, so the reading is
+    # healthy on every box — the same pin the neighbouring disk tests use.
+    monkeypatch.setattr(WD, "_disk_used_pct", lambda _p: 40.0)
+    monkeypatch.setattr(WD, "_disk_free_gib", lambda _p: 800.0)
     assert _probe(monkeypatch, _seed_repo(tmp_path)).check() == []
 
 
@@ -1639,6 +1647,11 @@ def test_host_drive_absent_keeps_old_behaviour(monkeypatch, tmp_path):
     on the percentage half still behaves exactly as before, and nothing is added."""
     _clear_env(monkeypatch)
     monkeypatch.setenv("GIT_DRIFT_TICKS_TO_FILE", "1")
+    monkeypatch.setenv("GIT_DRIFT_DISK_PCT", "100")  # not the root volume of the box that runs this
+    # : pin the root-disk readers as above — the real disk_usage would
+    # breach on a near-full box and add an event this test asserts is absent.
+    monkeypatch.setattr(WD, "_disk_used_pct", lambda _p: 40.0)
+    monkeypatch.setattr(WD, "_disk_free_gib", lambda _p: 800.0)
     assert _probe(monkeypatch, _seed_repo(tmp_path)).check() == []
 
 
@@ -1842,7 +1855,7 @@ def test_each_fleet_lease_retires_on_its_own_carrier(monkeypatch, tmp_path):
         ("g-consumed", "skipped"), ("g-gone", "skipped"), ("g-mark", "skipped")]
     assert all(c[1].endswith("aspirations-update-goal.sh") for c in calls), calls
     for gid in ("g-consumed", "g-gone", "g-mark"):  # the note lands first
-        assert [c[3] for c in calls if c[2] == gid] == ["outcome_note", "status"], gid
+        assert [c[3] for c in calls if c[2] == gid] == ["outcome_note", "skip_kind", "status"], gid
     notes = dict(_writes(calls, "outcome_note"))
     assert "holds 0 commit(s)" in notes["g-consumed"], notes["g-consumed"]
     assert "holds 4 commit(s)" in notes["g-mark"] and "clear mark of 4 " in notes["g-mark"]
@@ -2101,3 +2114,22 @@ def test_the_filed_refs_list_both_the_work_and_raw_counts(monkeypatch, tmp_path)
         + " unconsumed)"
         for r in payload["carrier_refs"]) or "none live"
     assert "0 work, 9 raw unconsumed" in refs, refs
+
+
+# ── the latch check on a queue it cannot read ────────────────────────────────
+
+def test_an_unreadable_queue_reads_as_covered_and_keeps_the_latch(monkeypatch, tmp_path):
+    """_covering_goal_open fails open to "open" on a queue read failure, as its own
+    comment says: an unreadable queue must not release the latch, because the re-file's
+    dedup reads the same queue and would file a duplicate goal (research repo
+    mind-code-findings.md, entry 2026-12-14 early morning ET, finding 3). A missing
+    queue is the control: it is a clean read that holds no goal."""
+    world = tmp_path / "world"
+    world.mkdir()
+    monkeypatch.setitem(sys.modules, "_paths", types.SimpleNamespace(WORLD_DIR=str(world)))
+    agent = tmp_path / "agent"
+    agent.mkdir()
+    p = WD.GitDriftProbe(_Ctx(tmp_path, agent_dir=agent))
+    assert p._covering_goal_open(dict(_PAYLOAD)) is False      # no queue file: nothing covers it
+    (world / "aspirations.jsonl").mkdir()                       # a queue that cannot be opened
+    assert p._covering_goal_open(dict(_PAYLOAD)) is True

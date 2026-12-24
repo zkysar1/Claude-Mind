@@ -222,6 +222,13 @@ def test_missing_trailing_newline_does_not_splice(tmp_path):
     assert "LODESTAR_CONTRIBUTE_KEY=VAULT_LODESTAR_VALUE" in body
 
 
+def test_a_file_without_keys_counts_as_zero(tmp_path):
+    proc, _out, _body = _run(tmp_path, ["--append-key", "LODESTAR_CONTRIBUTE_KEY"],
+                             live="# no key here yet\n", name="nokeys")
+    assert proc.returncode == 0, proc.stderr
+    assert "provision-from-vault: 0 key(s) before, 1 after" in proc.stderr
+
+
 def test_companion_non_secret_var_is_appended(tmp_path):
     """gap-054 step 3: the companion var the vault does NOT carry."""
     proc, _out, body = _run(

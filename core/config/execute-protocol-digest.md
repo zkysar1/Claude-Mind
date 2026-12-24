@@ -61,7 +61,7 @@ Output: "▸ Tree nodes: {keys} ({N} loaded, {A} active-only)"
 # Step 4: Supplementary stores, plus Step 3's bump and Step 4b's match, in one call
 Bash: execute-retrieve.sh --goal {goal.id} --source {source} --category {goal.category} --tree-nodes "{primary_nodes, comma-joined}"
 # Runs tree-retrieval-bump.sh, retrieve.sh --supplementary-only --goal, strategy-apply.sh; exit = retrieve.sh's.
-# `retrieve`: reasoning_bank, guardrails, pattern_signatures, experiences, beliefs (it wrote
+# `retrieve`: reasoning_bank, guardrails, pattern_signatures, experiences (it wrote
 # retrieval-session.json, fired Step 4a's hook). bump_rc 3 = some keys not_found, 4 = unknown: do not
 # resend. A null part was not read (see `errors`).
 Output: "▸ Supplementary: {N} reasoning, {N} guardrails, {N} patterns, {N} experiences"
@@ -202,7 +202,7 @@ IF gate_d_status == "on":
 # fail-open). Predicate SSOT is the pre-apply-consult-gate.py docstring — do not
 # re-state it here with a line-number citation; the previous version of this comment
 # kept the pre-widening predicate for 17 days and manufactured g-115-4358. MUST be wired
-# HERE, not only at aspirations-execute/SKILL.md:562 — this digest IS the
+# HERE, not only in aspirations-execute/SKILL.md — this digest IS the
 # documented hot path (post-compaction re-reads load it, NOT the full SKILL.md),
 # so a gate present only in the SKILL.md never fires on the hot path
 # (g-115-2203 finding). Parity asserted mechanically by /verify-learning.

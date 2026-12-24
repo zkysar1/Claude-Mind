@@ -269,6 +269,16 @@ elif [ "$CHANNEL" = "coordination" ] && { [ "$MSG_TYPE" = "ready" ] || [[ "$BODY
         if [ "$_rc_rc" = 3 ] && [ -n "$_rc_msg" ]; then echo "[board-post] WARN (READY not placeable): $_rc_msg" >&2; fi
     fi
     [ -n "$_rc_tmp" ] && rm -f "$_rc_tmp"
+    # The sequencer's wake leaves a claimed goal alone, so a holder that keeps its goal claimed
+    # hears of its TURN only from its own watch (): say so at the post that starts the wait.
+    # The id is bounded by the same characters turn_open._GID_RE excludes ( F2): an
+    # unbounded match printed a message-id fragment (turn-wait.sh g-20261212-185050) and cut a
+    # lettered goal id (-a) to its base.
+    if [ "${_rc_rc:-0}" != 3 ] && [[ "$BODY" =~ (^|[^0-9A-Za-z-])g-([0-9]+-[0-9]+)(-[a-z])?([^0-9A-Za-z-]|$) ]]; then
+        _rc_gid="g-${BASH_REMATCH[2]}"
+        [ -n "${BASH_REMATCH[3]}" ] && _rc_gid="$_rc_gid${BASH_REMATCH[3]}"
+        echo "[board-post] NOTE: if you keep ${_rc_gid} claimed while this PR waits, run as a BACKGROUND task: bash core/scripts/turn-wait.sh ${_rc_gid}  (it ends when the TURN opens; a watch for the merge is not a watch for the TURN; the sequencer wakes a released goal itself)." >&2
+    fi
 fi
 
 # Build query string -------------------------------------------------------

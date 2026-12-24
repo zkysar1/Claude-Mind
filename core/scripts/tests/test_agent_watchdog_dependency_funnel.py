@@ -272,8 +272,9 @@ def test_retire_pending_unclaimed_only_with_source(monkeypatch, tmp_path):
     res = p._retire_funnel_goals(keep_roots={"g-9-A"})
     assert res["closed"] == ["g-1-02"] and res["held"] == []
     # outcome_note BEFORE status, and --source from the goal's own queue.
-    assert [c[2:4] for c in calls] == [["g-1-02", "outcome_note"], ["g-1-02", "status"]]
-    assert calls[1][4] == "skipped"
+    assert [c[2:4] for c in calls] == [
+        ["g-1-02", "outcome_note"], ["g-1-02", "skip_kind"], ["g-1-02", "status"]]
+    assert [c[4] for c in calls[1:]] == ["cleared", "skipped"]
     assert all(c[-2:] == ["--source", "bravo"] for c in calls)
 
 

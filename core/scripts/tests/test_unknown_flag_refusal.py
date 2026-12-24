@@ -743,6 +743,24 @@ def test_tree_read_passthrough_still_feeds_fallback():
     )
 
 
+def test_no_wrapper_fills_an_argument_list_that_nothing_reads():
+    """These lists fed the command-line fallback that is gone since 2026-05-14.
+
+    A list alone is no fault: tree-read.sh and aspirations-add.sh read theirs.
+    """
+    unread, read = [], []
+    for path in sorted(SCRIPTS.glob("*.sh")):
+        code = "\n".join(
+            ln for ln in path.read_text(encoding="utf-8").splitlines()
+            if not ln.strip().startswith("#")
+        )
+        for name in sorted(set(re.findall(r"\b(PASSTHROUGH\w*)\+?=", code))):
+            has_reader = re.search(r"\$\{?" + name + r"\b", code)
+            (read if has_reader else unread).append(f"{path.name}: {name}")
+    assert not unread, f"filled and never read: {unread}"
+    assert read == ["aspirations-add.sh: PASSTHROUGH", "tree-read.sh: PASSTHROUGH"]
+
+
 def test_run_never_hands_the_sh_path_to_the_os(monkeypatch):
     """ — the harness's OWN argv shape, pinned so a revert goes RED HERE.
 
@@ -842,6 +860,9 @@ _TERMINATOR = {
     "aspirations-complete-intent.sh": "--help",
     "aspirations-update-goal.sh": "--help",
 }
+# Wrappers whose only header value comes from the environment or close-path.sh:
+# no flag ships a value, so they have no HEADER_BOUND row and no terminator.
+_ENV_HEADER_WRAPPERS = ("aspirations-recover-recurring.sh",)
 HEADER_BOUND = [
     ("aspirations-add-goal.sh", f) for f in (
         "--override-signal", "--override-duplication", "--override-no-investigate",
@@ -921,7 +942,7 @@ def _enclosing_arm(lines, idx):
     return None, ""
 
 
-@pytest.mark.parametrize("wrapper", sorted(_TERMINATOR))
+@pytest.mark.parametrize("wrapper", sorted([*_TERMINATOR, *_ENV_HEADER_WRAPPERS]))
 def test_every_header_bound_flag_is_refused_and_listed(wrapper):
     """Derived from the SOURCE, so a new header flag without the refusal goes RED.
 
@@ -929,8 +950,9 @@ def test_every_header_bound_flag_is_refused_and_listed(wrapper):
     `--header "X-Mind-...: <value>"` line back to the case arm that captured the
     value and requires (a) the arm calls the refusal and (b) the flag has a row in
     HEADER_BOUND. A header whose value no arm captures comes from the environment
-    (update-goal's BODY_ROLE, injected by the Bash hook), not from a caller, and is
-    the one named exemption.
+    (update-goal's BODY_ROLE, injected by the Bash hook) or from close-path.sh
+    (CLOSE_PATH, one word from a fixed set, g-378-19169), not from a caller; those
+    two are the named exemptions.
     """
     lines = (SCRIPTS / wrapper).read_text(encoding="utf-8").splitlines()
     derived, env_only = set(), set()
@@ -954,7 +976,7 @@ def test_every_header_bound_flag_is_refused_and_listed(wrapper):
             f"not refuse a line break (g-115-10545)."
         )
     assert derived == {f for w, f in HEADER_BOUND if w == wrapper}
-    assert env_only <= {"BODY_ROLE"}, (
+    assert env_only <= {"BODY_ROLE", "CLOSE_PATH"}, (
         f"{wrapper}: header value(s) {sorted(env_only)} are captured by no argv arm"
     )
 
@@ -973,7 +995,7 @@ def test_no_unlisted_wrapper_ships_a_value_as_a_header():
             if not line.lstrip().startswith("#") and _HDR.search(line):
                 found.add(p.name)
                 break
-    assert found == set(_TERMINATOR), (
+    assert found == set(_TERMINATOR) | set(_ENV_HEADER_WRAPPERS), (
         f"header-writing wrappers not in the matrix: {sorted(found - set(_TERMINATOR))}; "
         f"listed but no longer writing headers: {sorted(set(_TERMINATOR) - found)}"
     )

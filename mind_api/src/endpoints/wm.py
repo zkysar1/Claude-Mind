@@ -15,13 +15,12 @@ Response content-type:
     text/x-yaml        for YAML dumps
     text/plain         for scalar slot values without json=1
 
-Equivalence target: stdout of
-    python3 core/scripts/wm.py read [<slot>] [--json]
+Written to match the stdout of the old `wm.py read [<slot>] [--json]`, which
+is gone: this endpoint is the only reader now.
 
-Side-effect skipped on daemon path (Phase B scope-cut, see DECISIONS.md):
-    wm.py's cmd_read updates `slot_meta[<slot>].accessed_at` after a
-    non-top-level slot read. The daemon does NOT — that's a daemon-safe
-    writer (PR 2 territory). Until then the fallback path still records.
+A read writes nothing. The old command also stamped
+`slot_meta[<slot>].accessed_at`; nothing does on a read now
+(core/config/conventions/working-memory.md, "`accessed_at` HAS NO LIVE WRITER").
 """
 from __future__ import annotations
 

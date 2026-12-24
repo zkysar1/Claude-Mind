@@ -53,7 +53,6 @@ _COMPOUND_ENDS = {"done", "fi", "esac", "}", ")"}
 _ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _REDIR = re.compile(r"^(\d*|&)?(>>|>&|<&|<>|>|<)(.*)$")
 _HEREDOC = re.compile(r"(?<!<)<<(?!<)-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
-_NOT_PRINTED = {"/dev/null"}
 _PRINTED_FILES = {"/dev/stdout", "/dev/stderr", "/dev/tty", "/dev/fd/1", "/dev/fd/2"}
 
 

@@ -9,19 +9,21 @@ alternately written by the CLI and the daemon does not churn .history / git.
 Compatibility holds because:
 
   1. Each appended line is `json.dumps(rec, ensure_ascii=True) + "\n"` —
-     the EXACT serialization _fileops.locked_append_jsonl uses (board.py
-     cmd_post / cmd_mark_read both write through that helper). The record
-     dict is built with the SAME key insertion order as board.py's _build
-     (board.py:128-142) and cmd_mark_read row (board.py:234-238), so the
+     the EXACT serialization of _fileops's locked appends (board.py cmd_post
+     writes through locked_append_jsonl_with_allocator, cmd_mark_read through
+     locked_append_jsonl_many). The record dict is built with the SAME key
+     insertion order as cmd_post's _build and the row in _append_receipts, so the
      JSON line is byte-identical except for the wall-clock fields (id ts,
      timestamp, read_at) which differ by construction between any two writes.
 
-  2. Append is single-line (open "a"), NEVER a full rewrite — a rewrite
-     would re-serialize pre-existing lines and reflow the channel file.
+  2. On the local backend an append is one line (open "a"), NEVER a full
+     rewrite — a rewrite would re-serialize pre-existing lines and reflow the
+     channel file. The own-cloud backend has no native append: it reads the
+     file, adds the record and puts the whole object again.
 
   3. The msg-id count component is computed INSIDE file_locks.locked(path)
      from the channel's record snapshot, closing the
-     msg-YYYYMMDD-HHMMSS-author-NNN allocator race (board.py:121-144).
+     msg-YYYYMMDD-HHMMSS-author-NNN allocator race (board.py cmd_post's _build).
 
   4. Agent attribution comes from the X-Mind-Agent header, NOT os.environ.
      The daemon serves all agents from one process; _fileops._agent_name's
@@ -41,6 +43,8 @@ SIDE-EFFECTS replicated from board.py cmd_post:
     (store.py increment), no subprocess hop. NEVER switch the counter to
     times_cited — it carries zero weight in the active utilization_score v1
     formula (board.py cmd_post, guard-343 measurement-gap incident).
+  - a reply, on any channel -> the author's HANDLED receipt for the post it
+    answers (g-115-5921).
 """
 from __future__ import annotations
 
@@ -109,7 +113,7 @@ def _read_jsonl(path: Path):
 
 def _generate_message_id(author: str, items) -> str:
     """msg-YYYYMMDD-HHMMSS-author-NNN. Count from the in-lock snapshot
-    (board.py:58-79, items branch)."""
+    (board.py generate_message_id, items branch)."""
     ts = datetime.now().strftime("%Y%m%d-%H%M%S")
     return f"msg-{ts}-{author}-{len(items) + 1:03d}"
 
@@ -194,7 +198,7 @@ def _write_receipts(ctx, channel: str, reader: str, reader_sid: str,
 
 def _increment_citation(ctx, store: str, cite: str) -> None:
     """Drive the canonical store increment for a findings source-tag.
-    Fail-open per-cite (board.py:180-188)."""
+    Fail-open per-cite (board.py cmd_post, findings block)."""
     from . import store as _store
     _store.increment(_SubCtx(ctx, {
         "store": store,
@@ -326,7 +330,7 @@ def post(ctx) -> "Response":  # type: ignore[name-defined]
                     reply_warnings.append(_carrier)
             except Exception:
                 pass
-            # Key order MUST match board.py:128-142 for byte-compat.
+            # Key order MUST match board.py cmd_post's _build for byte-compat.
             msg = {
                 "id": _generate_message_id(author, items),
                 "author": author,
@@ -353,7 +357,7 @@ def post(ctx) -> "Response":  # type: ignore[name-defined]
     except OSError as e:
         return Response.error(500, "write_failed", str(e))
 
-    # Side-effect 1: wake sleeping peers on coordination posts (board.py:156-161).
+    # Side-effect 1: wake sleeping peers on coordination posts (board.py cmd_post).
     if channel == "coordination":
         try:
             from _wake_signals import touch_peer_signals
@@ -363,7 +367,7 @@ def post(ctx) -> "Response":  # type: ignore[name-defined]
         except Exception:
             pass
 
-    # Side-effect 2: source-tag attribution on findings posts (board.py:174-188).
+    # Side-effect 2: source-tag attribution on findings posts (board.py cmd_post).
     if channel == "findings":
         cited = {t for t in msg["tags"] if _CITE_RE.fullmatch(t)}
         for cite in sorted(cited):
@@ -404,7 +408,7 @@ def mark_read(ctx) -> "Response":  # type: ignore[name-defined]
 
     Appends one row per NOT-already-read msg_id to <channel>-reads.jsonl.
     Idempotent for (msg_id, reader_agent): re-marking the same pair is a
-    no-op. Cross-agent re-marks still write (board.py:194-243).
+    no-op. Cross-agent re-marks still write (board.py _append_receipts).
     """
     from ..server import Response
 

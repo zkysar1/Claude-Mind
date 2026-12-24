@@ -28,10 +28,7 @@ portfolio-direction briefing. The ritual runs autonomously, writes the
 briefing to `agents/<agent>/temp/` (a staging file drained to the knowledge
 tree), and posts a one-line summary to the coordination board. No email push,
 no user-approval gate.
-
-The user reviews changes via git log and tracked signals at their own pace.
-This follows the same pattern as Self evolution (guard-380, 2026-04-22):
-the agent acts, the user reviews retroactively and reverts if they disagree.
+Rationale (WHY for each phase): core/config/rationale/fresh-eyes-review-phase-notes.md.
 
 ## Sub-commands
 
@@ -69,19 +66,11 @@ re-reading.
 
 ```
 # 2.0 PRIOR SERIES — read this FIRST, before any instrument (g-335-420, 2026-07-29)
-# directive-lane-compliance is the accumulated memory of every prior review: each
-# agent's PM-First rule-1a series, the measurement recipe, and the Decision Rules
-# that prior reviewers recorded so their successors would not re-derive them.
-# Rule 1a REQUIRES a series with >=3 points — a single reading cannot distinguish
-# "under the floor and correcting" from "under the floor and stuck", and those
-# call for opposite responses.
+# The series node is directive-lane-compliance.
+# Rule 1a REQUIRES a series with >=3 points.
 # ⚠ `tree-read.sh --node` RETURNS METADATA ONLY — summary, child_count,
 # retrieval_count, poignancy. NO BODY, at any depth. Running it and reading its
-# output IS NOT reading the series: this step is satisfiable exactly as written
-# while leaving you with no prior series at all (`guard-3312`, which has caught
-# FOUR consecutive passes — including two that followed the instruction). A
-# guardrail cannot outvote the instrument it guards (guard-1984), so the paths
-# are named HERE.
+# output IS NOT reading the series (`guard-3312`).
 #
 # Read the FILES, in this order. `world/` is external and bare Bash path args are
 # NOT hook-rewritten (path-resolution.md), so $WORLD_PATH must be resolved INSIDE
@@ -109,6 +98,7 @@ re-reading.
   #     whose N you have confirmed FROM THE ROWS — and NOT against the shard-index table.
   #     It prints the prior point under N. A row or heading that only names a child
   #     node is a pointer: read that node (backend-cat.sh cat) before you re-derive.
+  #     `series: none` = this world keeps no series: skip the rest of 2.0 and the row.
   # (b) The parent's Decision Rules + measurement recipe (load-bearing — see 2.2b
   #     SOURCE below). Rules sit in two child files: grep headers and rule starts,
   #     sed the ranges you need; do NOT Read whole.
@@ -116,26 +106,17 @@ re-reading.
   # (c) OPTIONAL index only: tree-read.sh --node directive-lane-compliance. Useful
   #     for child_count / confidence. Never a substitute for (a).
   → **N COMES FROM (a)'s MAX SECTION HEADING, NEVER FROM THE CADENCE GOAL COUNT.**
-    (Said "TOP HEADING" until 2026-08-12 — correct only for a newest-first shard;
-    see the divergence measurement in (a) above.) The
+    The
     cadence diff (`current - last`, typically ~25-30) is NOT the series index and
-    the two are never close. Both N=57 and N=65 drafted entire briefings numbered
-    with the diff (32 and 27, against true 57 and 65).
+    the two are never close.
   → **RE-DERIVE THE PRIOR POINT'S Phase 5.5 INPUTS from (a) before scoring your
-    own** (Decision Rule 11). This is the half that bites hardest: at N=65 the
-    prior fire had scored drift 0.45 → `act_later`, and this pass — four hours
-    later on the same box, after EVERY measured window had fallen — first scored
-    drift 0.35 → `no_change`. A wrong INDEX is embarrassing; a wrong VERDICT is
-    the actual cost, and only the prior point's numbers expose it.
+    own** (Decision Rule 11).
   → carry these into Phase 3. Append this pass's point to the series table in
     (a) at Phase 5.6 rather than leaving it only in the temp/ briefing. A completion
     health in that point is the one `consolidation-health.sh` prints, never
     `program-portfolio.sh`'s: that one is over other rows.
 
-# WHY 2.0 EXISTS AND WHY IT IS FIRST: a series node read only at encode time
-# catches a re-derivation AFTER its full cost is already paid. Retrieval must
-# precede synthesis (.claude/rules/retrieve-before-deciding.md). Rationale:
-# core/config/rationale/fresh-eyes-series-index-probe.md
+# Rationale (WHY 2.0 is first): core/config/rationale/fresh-eyes-series-index-probe.md
 
 # 2.1 Self — current identity
 Read agents/<agent>/self.md
@@ -146,16 +127,11 @@ Bash: program-portfolio.sh --json; program-portfolio.sh --source agent --json
   # world queue, then this agent's; rc 2 = that queue's portfolio UNMEASURED
 Per active aspiration take id, title, priority, ratio and top_goals as printed.
 Completion comes from `progress`, never a count of `goals[]`, which holds only
-non-terminal goals here: asp-335 read 0/122 from it against 989/1106 from
-`progress`, and the derived `completion_health` read 0.0000 (guard-3410).
+non-terminal goals here (guard-3410).
 
 # 2.2b STANDING USER DIRECTIVE — read BEFORE assessing alignment (g-115-3136)
-# The Phase 3 "are we working on the right problems" verdict is an assessment
-# of the work mix against what SHOULD be worked on. The agent's own gate (e.g.
-# self.md's PM-First Gate) is only half that standard: a standing user
-# directive in team-state OUTRANKS it, and an internal gate can pass cleanly
-# while the mix violates the directive — because the gate does not know the
-# directive exists. That is a vacuous pass, not sanction.
+# A standing user directive in team-state OUTRANKS the agent's own gate (e.g.
+# self.md's PM-First Gate).
 # Enforced by guard-1428. WHY: core/config/rationale/fresh-eyes-review-signal-history.md § 2.2b
 Bash: team-state-read.sh --field strategic_focus --json
   → IF non-null: capture primary, rationale, set_by, set_at, acknowledged_by
@@ -187,16 +163,14 @@ Bash: team-state-read.sh --field strategic_focus --json
     Say so explicitly rather than silently omitting the check.
 
 # 2.3 Self-evolution signals in pending-questions
-# The old sq-012/tags filter matched nothing fleet-wide (retired protocol; guard-1922,
-# guard-1419). WHY: core/config/rationale/fresh-eyes-review-signal-history.md § 2.3
+# WHY: core/config/rationale/fresh-eyes-review-signal-history.md § 2.3
 Bash: pq-signal-classify.sh --agent "$MIND_AGENT"
   → It reads pending-questions-read.sh and board-read.sh --channel decisions --since
     30d (the `self.md` Decision Authority surface: decisions already executed), drops
-    records outside the window and questions whose `status` is closed (a consumed
-    signal is not change-pressure, g-115-2486), and counts `type: scope-decision` or
+    records outside the window and questions whose `status` is closed (g-115-2486),
+    and counts `type: scope-decision` or
     text naming `agents/<agent>/self.md` as a pq_signal even when a product repo
-    occasioned it (23 false P=0 readings came from reading it the other way:
-    guard-5433). Exit 2 = a source was unreadable: record no zero.
+    occasioned it (guard-5433). Exit 2 = a source was unreadable: record no zero.
   → `judge` passed those tests without a signal: give each a verdict on its text. A
     DECISION ABOUT THIS AGENT'S OWN purpose, role, lane or scope is a pq_signal;
     filter on consumption, never on subject matter. `rejected` names every dropped
@@ -206,10 +180,7 @@ Bash: pq-signal-classify.sh --agent "$MIND_AGENT"
     since 2026-04-22), but cite `rejected` and your `judge` verdicts before a zero.
 
 # 2.3b Self-evolution signals on the findings board (g-115-1214)
-# Pending questions are not the only self-evolution surface. A self-drift
-# or self_evolution finding posted to world/board/findings — by a partner
-# agent, or by this agent's own strategic-scan / fresh-eyes-followup — is
-# ALSO a self-evolution signal that Phase 2.3 above never read (rb-1279).
+# Self-drift / self_evolution findings on the board are signals too (rb-1279).
 # --unread-only (g-115-2486): count only UNACTIONED signals; a signal marked read
 # via `board.py mark-read` drops out of the count.
 # WHY: core/config/rationale/fresh-eyes-review-signal-history.md § 2.3b
@@ -240,14 +211,8 @@ Bash: board-read.sh --channel findings --since 30d --unread-only --json \
   → filter to findings WHERE ('self_evolution' in tags OR 'self-drift' in tags)
     AND directed at this agent. **EVALUATE THE TESTS IN THIS ORDER — an
     explicit agent ROUTING TAG outranks a loose prose mention** (the same
-    precedence `aspirations-select` Phase 2.07 states for directives). Taking
-    (a)'s prose disjunct before (b)'s exclusion is what inflates the count:
-    ⚠ **DIRECTION IS ONE-SIGNED FOR EVERY FILTER BELOW, WHICH IS WHY NO MISS HERE
-    IS HARMLESS:** every post that escapes any of them INFLATES
-    `self_evolution_signals_count`, which Phase 5.5 reads as change-pressure, so
-    each failure pushes toward a false `act_later` and never toward a missed one.
-    Five near-misses in this step have shared that sign (guard-2019, the
-    guard-1877 tag-form family, guard-6056).
+    precedence `aspirations-select` Phase 2.07 states for directives). Every post
+    that escapes a filter INFLATES the count (toward a false `act_later`).
       (a-pre) **CADENCE-RECEIPT EXCLUSION — runs FIRST, before any tag or author
            test, and applies REGARDLESS of author:** drop a finding whose text
            opens with this ritual's own post shape (`Fresh-eyes …`, `sq-012
@@ -264,9 +229,7 @@ Bash: board-read.sh --channel findings --since 30d --unread-only --json \
            `<name>@<other env-id>` is a peer deployment's agent, never this one
            (guard-2860). Why: rationale § "Moved from Phase 2.3b (2026-12-22)".
            **SUBJECT TEST — (a0) ESTABLISHES DIRECTEDNESS, NOT AUTHORSHIP, so ask
-           WHOSE SELF THE POST IS ABOUT before counting it (guard-6056).** A tag
-           says who should READ a post, never whose identity it is EVIDENCE about.
-           So when the tag test returns `directed`, read the post in `texts` and
+           WHOSE SELF THE POST IS ABOUT before counting it (guard-6056).** So when the tag test returns `directed`, read the post in `texts` and
            apply ONE more test: if `author != MIND_AGENT` **AND** the SUBJECT is
            the AUTHOR'S OWN self — its `self.md`, its goal/purpose/lane, its
            fresh-eyes verdict, or an answer/resolution notice about a belief held
@@ -274,12 +237,8 @@ Bash: board-read.sh --channel findings --since 30d --unread-only --json \
            the AUTHOR'S signal whoever it is routed to → **EXCLUDE**. A post
            genuinely ABOUT this agent still counts, however it is tagged.
            **The test lives INSIDE (a0): do NOT move (a0) below (b) or make it
-           fall through** — (a0)'s precedence is load-bearing (guard-1877) and (b)
-           is reachable only for untagged posts, so that trade swaps this defect
-           for the one guard-1877 was written against.
-           Two of its fixtures share a tag SHAPE and have OPPOSITE verdicts, so no
-           tag-count rule can work: rationale § "The subject test and its three
-           fixtures".
+           fall through** (guard-1877; rationale § "The subject test and its three
+           fixtures").
       (a1) no agent tag, and the finding's SUBJECT (read it in `texts`) is this
            agent (a claim ABOUT it — not merely a row in a cross-agent comparison
            table, and not an @-broadcast mention) → directed.
@@ -339,42 +298,20 @@ Bash: bash core/scripts/fresh-eyes-briefing-reads.sh   # Bash timeout 600000
     say so). An age is not a liveness verdict: that is liveness-check.sh's.
 
 # 2.6b CONSUMER — partner beliefs ABOUT this agent (g-306-28, Theory-of-Mind; BRD Gap 9; OpenToM 2402.06044)
-# Each agent is the SOLE writer of agent_status.<self>.beliefs, so a partner's
-# sublist holds what THAT partner believes — including beliefs directed at THIS
-# agent. A fresh-eyes self-audit treats those external perspectives as
-# confidence- AND staleness-weighted HYPOTHESES about this agent's identity /
-# drift — NEVER as ground truth, and never substituting a partner's self.md or
-# aspirations for an observed belief. Canonical signal: bravo's "cross-domain
-# stretch" belief about alpha, which the 2026-06-18 briefing otherwise saw only
-# from alpha's OWN prior review — the team's external read was invisible until
-# this step.
+# A partner's beliefs about this agent are confidence- AND staleness-weighted
+# HYPOTHESES — NEVER ground truth; never substitute a partner's self.md or
+# aspirations for an observed belief.
 # block: partner-beliefs.sh
   belief_signals = its signals: every partner belief `about` this agent, printed WHOLE,
   weight = confidence x (1.0 if observed within 14 days else 0.5), highest first.
   # ANSWERED test (guard-5863): answered_by is a post of ours, after the belief's
   # last_observed, tagged with its holder or replying to the holder's post, on ANY
   # channel (g-115-4405) -- a DURABLE ANSWERING RECORD, never the reviewer's own
-  # judgment (N=125 meta-rule (f)). An answered belief is discharged: without this
-  # filter it re-counts every fire until its holder's next review, one-signed toward
-  # a false act_later. answered_check "unread" means the board was not read: then
+  # judgment (N=125 meta-rule (f)). An answered belief is discharged. answered_check "unread" means the board was not read: then
   # no belief counts as answered OR as unanswered.
-  → **READ EACH BELIEF TO FULL LENGTH BEFORE CLASSIFYING IT.** A partner belief
-    states the OBSERVATION first and its QUALIFYING INTERPRETATION last, so a
-    fixed-width display slice reliably shows a drift claim and cuts the clause
-    retracting it. This is `guard-1421`'s rule ("a truncated entry is UNREAD — do
-    not tune the slice") on a third store, with `guard-2043`'s mechanism (what you
-    cut is what matters, because qualifiers accumulate at the END).
-    Measured case (every qualifier past char 245): core/config/rationale/
-    fresh-eyes-review-signal-history.md § 2.6b measured case.
-  → **The stake is arithmetic, not presentation.** This classification becomes
-    `confirming_signal_fraction` below, so a truncated read is laundered into a
-    number the Phase 5.5 helper cannot audit. Measured here on one unchanged
-    signal set: 0.5 → `act_later`; 0.75 and 1.0 → `no_change`. Note the DIRECTION
-    — a belief's head states what CHANGED (that is why the partner wrote it), so
-    truncation is biased toward reading change-pressure the author explicitly
-    disclaimed: always toward a false `act_later`, the same direction as the Phase
-    2.3b receipt leak above. When a belief carries no explicit disclaimer, say the
-    classification is a judgment and report the fraction BOTH ways.
+  → **READ EACH BELIEF TO FULL LENGTH BEFORE CLASSIFYING IT**: qualifiers come
+    last (guard-1421, guard-2043). When a belief carries no explicit disclaimer,
+    say the classification is a judgment and report the fraction BOTH ways.
   → surface belief_signals to Phase 3 "Recent self-evolution signals" as
     "<partner> believes (conf {confidence}, {staleness_days}d old): {claim}"
   → these are WEIGHTED hypotheses, NOT verdicts: a low-confidence or stale
@@ -388,8 +325,7 @@ Bash: bash core/scripts/fresh-eyes-briefing-reads.sh   # Bash timeout 600000
 # from the 2.6 activity read (e.g. a partner working notably outside its nominal
 # lane, an unusually high/low completion count, a stalled live_phase) and record
 # a calibrated single-observation belief (confidence ~0.5). team-belief-write.sh
-# SUPERSEDES the prior belief about that partner (one-per-partner, hard cap 10 —
-# no unbounded growth) and is lock-safe via the daemon. Skip SILENTLY if no
+# SUPERSEDES the prior belief about that partner  Skip SILENTLY if no
 # partner observation rises above noise this window — a belief must be grounded
 # in observed activity, NEVER fabricated to satisfy the step (communication-clarity
 # rule 6).
@@ -402,10 +338,7 @@ IF a salient partner observation exists in the 2.6 activity read:
   # --domain (g-306-29) is the OPTIONAL structured focus-domain this belief
   # asserts the partner is working in — pass the partner's observed
   # current_focus value VERBATIM when the belief is genuinely about WHICH
-  # DOMAIN the partner is working (the common case). It makes the belief
-  # contradiction-checkable: aspirations-precheck Phase 0-pre.0a later compares
-  # the partner's FRESH current_focus against this recorded domain and, on a
-  # sustained mismatch, forces a belief revision. OMIT --domain when the
+  # DOMAIN the partner is working (the common case). OMIT --domain when the
   # observation is not domain-shaped (e.g. an unusually high/low completion
   # count, a stalled live_phase) — those beliefs stay free-form and the
   # contradiction detector conservatively skips them.
@@ -481,9 +414,8 @@ state what the evidence shows, do not hedge. If evidence is ambiguous, say
 Write the briefing, `{{SELF_BODY}}` line kept, under
 `agents/<agent>/temp/scratch/<SID>/`. The call swaps in self.md whole, writes
 the printed path, `temp/fresh-eyes-{YYYY-MM-DDTHH-MM-SS}.md`: a staging artifact.
-Phase 5.6 encodes its findings and Phase 8 archives it to `temp/drained/`, so it
-never enters the `/drain-temp` queue as already-encoded slush (g-115-1838,
-`core/config/conventions/temp-store.md`). HH-MM-SS keeps same-day fires apart.
+Phase 5.6 encodes its findings and Phase 8 archives it to `temp/drained/`
+(g-115-1838, `core/config/conventions/temp-store.md`).
 
 ```
 Bash: bash core/scripts/fresh-eyes-finish.sh stage --config-block fresh_eyes_review --compose <file>
@@ -540,9 +472,9 @@ Branch on decision:
   finalize (a material change exits 6 without one evidence element). The
   finalize itself posts the decisions-board entry and, for a material Self
   edit, emails the owner (`guard-380`): never hand-post (`guard-4140`).
-- **`act_later`** — file an Idea goal under `asp-115` (the recurring
-  infrastructure aspiration that catches cross-system follow-ups):
-  `bash core/scripts/aspirations-add-goal.sh asp-115` with stdin
+- **`act_later`** — file an Idea goal under the aspiration that catches this
+  world's framework follow-ups:
+  `_et="$(bash core/scripts/escalation-target.sh)"; echo '<JSON>' | bash core/scripts/aspirations-add-goal.sh --source "${_et##* }" "${_et%% *}"`, JSON:
   `{"title":"Idea: <one-line summary>","priority":"MEDIUM",
   "category":"self-evolution",
   "origin_signal":"idea:fresh-eyes-followup",
@@ -565,16 +497,9 @@ identical inputs.
 
 ## Phase 5.6: Encode Non-Routed Observations
 
-Phase 5.5 routes at most ONE finding to a durable home (a Self edit via
-`act_now`, or an Idea goal via `act_later`). Every OTHER observation in the
-Phase 3 briefing — category-distribution evidence, completion-health
-patterns, partner-activity signals, self-evolution-signal aggregations,
-candidate-rebalance rationale — otherwise lands ONLY in the transient `temp/`
-staging file, which is invisible to `/prime` and `retrieve.sh` and is drained
-away over time. This step encodes the observations that have no other durable
-home, so the briefing's knowledge survives after the staging file is drained.
-Modeled on
-`/felt-sense-checkin` Phase 1.
+Phase 5.5 routes at most ONE finding to a durable home. Every OTHER observation
+in the Phase 3 briefing lands only in the transient `temp/` staging file, so this
+step encodes those.
 
 **No-double-encode**: skip the single observation Phase 5.5 already routed
 (the `act_now` Self-edit target, or the `act_later` goal's

@@ -110,6 +110,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from _fileops import locked_append_jsonl  # type: ignore
+from _goal_fields import with_text_fields  # type: ignore
 from gates.closure_evidence import (  # type: ignore  # the outcome-table grammar has one home
     CARRIER_ID_RE,
     ROW_RE,
@@ -934,6 +935,7 @@ def find_existing_successor(items: Optional[List[Dict[str, Any]]],
             for g in asp.get("goals", []) or []:
                 if g.get("status") not in ACTIVE_STATUSES + (CANDIDATE_STATUS,):
                     continue
+                g = with_text_fields(g, "successor-search")
                 if g.get("origin_signal") == expected_origin:
                     return {**g, "_aspiration_id": asp.get("id", ""),
                             "_source": label,

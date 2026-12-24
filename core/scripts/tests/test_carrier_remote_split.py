@@ -139,3 +139,48 @@ def test_json_verdict_is_pass_when_clean_and_no_signal_when_a_read_fails(fleet):
 def test_an_unknown_remote_is_a_usage_error(fleet):
     p = _run(fleet, "--remote", "no-such-remote")
     assert p.returncode == 2
+
+
+# --- the same ref on both remotes at another tip (research desk, 2026-12-12) -------
+# A host report is one ref per box, rewritten on every push. A box that pushed to the
+# primary before its origin moved to the mirror leaves a frozen copy there, so a check
+# by ref name alone read every later push to the mirror as already on the primary.
+
+def _switched_box(fleet):
+    """box-a and agent-a/s1 sit at base on the primary; on the mirror both moved on
+    to a commit no primary ref holds."""
+    tip = _commit(fleet["work"], "d.txt")
+    _git(fleet["work"], "push", "-q", "-f", "mirror",
+         f"{tip}:refs/hosts/box-a", f"{tip}:refs/workers/agent-a/s1")
+    return tip
+
+
+def test_a_box_that_switched_to_the_secondary_is_a_split(fleet):
+    tip = _switched_box(fleet)
+    p = _run(fleet, "--fetch-dir", str(fleet["tmp"] / "scratch.git"), "--json")
+    assert p.returncode == 1, p.stdout + p.stderr
+    doc = json.loads(p.stdout)
+    row = doc["secondaries"]["mirror"]
+    assert doc["verdict"] == "ALERT"
+    assert row["hosts_ahead_here"] == ["box-a"]
+    assert [u["ref"] for u in row["carriers_only_here_unmerged"]] == ["agent-a/s1"]
+    assert row["carriers_only_here_unmerged"][0]["tip"] == tip[:12]
+
+
+def test_a_switched_box_is_counted_unclassified_without_fetch_dir(fleet):
+    _switched_box(fleet)
+    p = _run(fleet)
+    assert p.returncode == 0, p.stdout + p.stderr  # no tip objects: counted, not judged
+    assert "host reports on both remotes at another tip: 1 (unclassified" in p.stdout
+    assert "on both at another tip: 1 (unclassified" in p.stdout
+
+
+def test_a_primary_copy_that_is_newer_is_not_a_split(fleet):
+    """Control: the box moved back to the primary, so the mirror holds the older tip."""
+    tip = _commit(fleet["work"], "e.txt")
+    _git(fleet["work"], "push", "-q", "origin",
+         f"{tip}:refs/hosts/box-a", f"{tip}:refs/workers/agent-a/s1")
+    p = _run(fleet, "--fetch-dir", str(fleet["tmp"] / "scratch.git"), "--json")
+    assert p.returncode == 0, p.stdout + p.stderr
+    row = json.loads(p.stdout)["secondaries"]["mirror"]
+    assert row.get("hosts_ahead_here", []) == [] and row.get("carriers_only_here_unmerged", []) == []

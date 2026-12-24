@@ -215,7 +215,7 @@ if [ -z "$AGENT" ]; then
     # NOT INTERCHANGEABLE — this message said "(positional or via MIND_AGENT)"
     # until , which reads as EQUIVALENT and is why the cross-agent
     # claim looked impossible for a month. They set DIFFERENT things:
-    #   MIND_AGENT  -> the X-Mind-Agent HEADER (_runtime.sh:881,905), which is
+    #   MIND_AGENT  -> the X-Mind-Agent HEADER (_runtime.sh), which is
     #                   what the daemon resolves the QUEUE from
     #                   (_require_explicit_agent + _resolve_paths -> ctx.paths.agent),
     #                   AND, only if no positional is given, the claimer below.
@@ -459,22 +459,18 @@ except Exception:
     # a defect this wrapper would have introduced into every downstream
     # checkpoint reader, silently.
     #
-    # THE LANDMINE BELOW IS STILL LIVE — the sequencing changed, the hazard did
-    # not. Do NOT "finish the job" by dropping the loop digest's
-    # `IF source==world` claim guard in the same change as an endpoint edit. The
-    # digest is LLM-read markdown and takes effect on every agent's NEXT
-    # iteration; mind_api/src is only picked up when the daemon recycles (there
-    # is no autoreload — verified 2026-08-06). Flip both together and
-    # agent-source iterations call a daemon that still 400s, which the digest
+    # THE LOOP DIGEST CLAIMS ON BOTH QUEUES SINCE , and
+    # aspirations-release.sh takes --source too. THE LANDMINE IS THE ORDER of any
+    # later change here: never put a digest edit in the same change as the
+    # endpoint edit it needs. The digest is LLM-read markdown and takes effect on
+    # every agent's NEXT iteration; mind_api/src is only picked up when the
+    # daemon recycles (there is no autoreload — verified 2026-08-06). Flip both
+    # together and iterations call a daemon that still 400s, which the digest
     # reads as "journal abort + LOOP_CONTINUE", silently halting the entire
     # recurring cadence (.. all live in the agent queue).
     # Correct order: land the endpoint -> commit (post-commit recycles the
-    # daemon) -> confirm the LIVE endpoint accepts source=agent -> only then the
-    # digest. Phase 2.95 therefore REMAINS load-bearing as the agent queue's
-    # only serialization until that lands. Tracked by , which also
-    # carries the fourth call site the original note missed: Phase 5.3's release
-    # is world-guarded too, and a claim protocol with no matching release
-    # strands a claim on every recurring cadence goal.
+    # daemon) -> confirm the LIVE endpoint accepts the new call -> only then the
+    # digest.
     #
     # ENSURE, not overwrite: writes only when no checkpoint exists or it
     # anchors a DIFFERENT goal. When Phase 2.95 already ran it wrote a RICHER

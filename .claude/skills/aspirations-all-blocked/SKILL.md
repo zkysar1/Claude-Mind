@@ -242,7 +242,7 @@ this step creates at most ONE honest `idle_fallback` goal per session, then
 lets B7's exponential backoff sleep longer.
 
 **Gate behavior** (soft mode, the current default):
-`core/scripts/origin-signal-gate.py` runs inside `cmd_add_goal`. Invalid
+`core/scripts/gates/origin_signal.py` runs inside `add-goal`. Invalid
 `origin_signal` values BLOCK (catches typos); missing values WARN-pass
 (pre-migration callers keep working). Set `origin_signal` on everything
 B2.5 creates so the same path works under strict mode too. Do NOT reintroduce

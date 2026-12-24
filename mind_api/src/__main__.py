@@ -755,13 +755,13 @@ def _start_owncloud_sync_thread(project_root: Path, shutdown: "threading.Event")
                 # Surface diverged_skipped as "conflict-skip" — the persistent
                 # split-brain signal (local AND S3 both changed since baseline, so
                 # the sweep skips forever and the file never reconverges). It is
-                # counted in _sync_one (owncloud_sync.py:611) but was OMITTED from
+                # counted in _sync_one (owncloud_sync.py) but was OMITTED from
                 # this daemon summary, so the periodic line read "conflicts 0" while
                 # thousands of CONFLICT skips printed above it — false-clean telemetry
                 # (guard-465 class) that let a fleet-wide split-brain run undetected.
                 # The near-zero `conflicts` counter only tracks the RARE mid-push
-                # ConflictError (owncloud_sync.py:695), NOT divergence. Mirrors the
-                # already-honest CLI summary at owncloud_sync.py:1437. Gate on
+                # ConflictError (owncloud_sync.py), NOT divergence. Mirrors the
+                # already-honest CLI summary in owncloud_sync.py. Gate on
                 # diverged_skipped too, so a tick with only divergence-skips (no push)
                 # still reports instead of staying silent. ()
                 # stale-pull ( Gap B) added: own-cloud heals
@@ -1292,6 +1292,7 @@ def main(argv=None) -> int:
                 return 2
 
             lifecycle.clear_runtime_files(project_root)
+            lifecycle.hold_home(project_root)
             server = Server(project_root=project_root, port=bind_port)
             # Server.start() writes PID + port files. The spawn lock is held
             # through that write so a racing spawn sees alive() on retry.
@@ -1342,8 +1343,8 @@ def main(argv=None) -> int:
             # Wait for the daemon to be FULLY published — both bind succeeded
             # AND PID/port files written to disk. Using is_daemon_alive (not
             # bare actual_port) closes the narrow race where server.start sets
-            # actual_port at server.py:273 but write_pid_and_port_atomic runs at
-            # line 278 — a concurrent rt_spawn racing in that 5-line window
+            # actual_port (server.py) a few lines before write_pid_and_port_atomic
+            # runs — a concurrent rt_spawn racing in that window
             # would see no PID file and spawn a second daemon. Hold the spawn
             # lock through write_pid_and_port_atomic so future spawns see
             # is_daemon_alive() == True and bail via the "already running"
@@ -1453,6 +1454,10 @@ def main(argv=None) -> int:
         if lifecycle.checkout_deleted():
             print("[runtime] the checkout this daemon was started in was deleted; shutting down",
                   file=sys.stderr)
+            break
+        if lifecycle.home_moved():
+            print("[runtime] the home this daemon was started in is no longer at its path; "
+                  "shutting down", file=sys.stderr)
             break
         # : heartbeat. A launcher on another host sharing this state dir reads
         # daemon.host's mtime to know this daemon is still serving (lifecycle.foreign_host_hold).

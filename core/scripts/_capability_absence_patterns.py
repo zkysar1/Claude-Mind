@@ -16,10 +16,10 @@ WHY A WRITE-TIME ADVISORY AND NOT A THIRD GATE (measured, g-115-3181,
     exhaustive-search-gate           5 firings   (all noop; SKILL.md step only)
     verify-before-assuming-gate      0 firings   (SKILL.md step only)
 
-Both zero-ish gates DO log to the ledger (`_gate_log` at
-exhaustive-search-gate.py:284 and verify-before-assuming-gate.py:261), so those
+Both zero-ish gates DO log to the ledger (`_gate_log` in
+exhaustive-search-gate.py and verify-before-assuming-gate.py), so those
 counts mean "did not fire", not "does not log". They are invoked only from
-`aspirations-verify` Q2 lines 294-304 — an LLM-discretionary step. capability-gate
+`aspirations-verify` Q2 — an LLM-discretionary step. capability-gate
 is invoked from real chokepoints in `aspirations.py`. That 8530-vs-5-vs-0 split is
 the cost of LLM-gated versus script-gated enforcement, measured on one corpus.
 

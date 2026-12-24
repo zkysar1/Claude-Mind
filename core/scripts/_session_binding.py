@@ -198,18 +198,6 @@ def landed_mode(project_root: Path, agent: str, sid: str) -> Optional[str]:
     return landed_mode_in(_agent_dir(project_root, agent) / _SESSIONS_DIRNAME / sid)
 
 
-def _try_phase26_binding(sid: str, project_root: Path) -> Optional[SessionBinding]:
-    """Look for agents/*/sessions/<SID>/binding.yaml. Returns None if absent.
-
-    Thin wrapper around `_try_phase26_binding_with_reason` that drops the
-    diagnostic reason — kept for backward-compat callers of the original
-    signature. New callers wanting the failure mode should call
-    `_try_phase26_binding_with_reason` directly.
-    """
-    binding, _reason = _try_phase26_binding_with_reason(sid, project_root)
-    return binding
-
-
 def _log_binding_shadow(
     sid: str, project_root: Path, chosen: str, all_agents: "list[str]"
 ) -> None:

@@ -46,6 +46,11 @@ SNAPSHOT, so the mapping used is the mapping of the code being verified and the 
 adds reaches nothing through that mapping and is exactly the file most likely to be red. Changed source
 that no test reaches (`unmapped_files`) is not dropped silently: it is `uncovered-changes`, UNMEASURED.
 
+A DELETED source is the exception, because it has no content left to test. What its removal can break
+is a file that still names it, so the runner's `find_referrers` reads the planned tree for its path, its
+file name and, for a module, its import and load forms. No referrer means there is nothing to test; any
+referrer, or a scan that read no file, keeps the verdict UNMEASURED and names the places.
+
 One process, not one per file, because a big single-process run has its own red population from test
 order: 52 reds in a 426-file run against 11 when its nine red files ran alone, 50 of the 52 present
 without the tip (rb-13283). A per-file run would be green where the real run is not, and the control

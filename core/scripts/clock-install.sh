@@ -17,6 +17,10 @@ CARRIER=""
 DRY=0
 REMOVE=0
 while [ $# -gt 0 ]; do
+    # A forgotten name must not take the next option: `--uninstall --box --dry-run` uninstalled for real.
+    case "$1 ${2:-}" in
+        "--agent -"*|"--box -"*) echo "clock-install: $1 needs a name (got '$2'); nothing changed" >&2; exit 2 ;;
+    esac
     case "$1" in
         --agent) AGENT="${2:?--agent needs a name}"; shift 2 ;;
         --box) BOX="${2:?--box needs a name}"; shift 2 ;;

@@ -337,7 +337,7 @@ iteration. It MUST end with LOOP_CONTINUE to re-enter the aspirations loop.
 # counted_goals). Slot-specific, so siblings like pending_phase_6_spark survive —
 # the exact reversion signature. g-283 retired the per-iteration mirror but left
 # THIS overwrite; this completes it. Same pattern as aspirations-all-blocked Step
-# B3 and recurring-close.sh:166-170's documented contract.
+# B3 and recurring-close.sh's documented contract.
 Bash: wm-read.sh loop_state --json
 merged = current_loop_state                  # fresh — carries bash-gate counters + signals
 # g-115-1561: evolutions / last_evolution_at / alignment_check_at / touched are

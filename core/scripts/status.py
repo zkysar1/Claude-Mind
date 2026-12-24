@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 from datetime import datetime
@@ -226,9 +227,9 @@ def collect_context_zone() -> dict:
     except Exception:
         _cb_read = None
     if _cb_read is not None:
-        doc = _cb_read(Path(AGENT_DIR), os.environ.get("MIND_SID", ""))
-        if doc is not None:
-            return doc
+        # It falls back to the agent-wide file itself. None means that there is no reading of this
+        # session's, and the read below would hand back the one it just refused.
+        return _cb_read(Path(AGENT_DIR), os.environ.get("MIND_SID", "")) or {}
     path = Path(AGENT_DIR) / "session" / "context-budget.json"
     if not path.exists():
         return {}

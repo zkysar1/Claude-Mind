@@ -409,8 +409,9 @@ def test_closing_writes_the_note_first_and_leaves_claimed_work_alone(tmp_path, m
     assert res["closed"] == ["g-115-1"] and res["held"] == ["g-115-2:in-progress/claimed"]
     assert [(c[1], c[2], c[3]) for c in calls] == [
         ("core/scripts/aspirations-update-goal.sh", "g-115-1", "outcome_note"),
+        ("core/scripts/aspirations-update-goal.sh", "g-115-1", "skip_kind"),
         ("core/scripts/aspirations-update-goal.sh", "g-115-1", "status")]
-    assert calls[1][4] == "skipped"
+    assert [c[4] for c in calls[1:]] == ["cleared", "skipped"]
     assert "reports embedding search as ok" in calls[0][4]
 
 

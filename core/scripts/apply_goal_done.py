@@ -487,7 +487,8 @@ def default_roster():
             return names
     except Exception:  # noqa: BLE001
         pass
-    root = PROJECT_ROOT / "agents"
+    from _paths import agents_root  # noqa: PLC0415
+    root = agents_root()
     return {p.name for p in root.iterdir() if p.is_dir()} if root.is_dir() else set()
 
 

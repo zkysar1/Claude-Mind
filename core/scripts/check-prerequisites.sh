@@ -16,7 +16,8 @@
 #   2 — one or more required prerequisites missing
 #
 # What's required vs warned:
-#   REQUIRED: Python 3.10+, PyYAML (`yaml` importable), bash 4+
+#   REQUIRED: Python 3.10+, PyYAML (`yaml` importable), bash 4+, the whole
+#     framework (mind_api/ is the store service: without it nothing is saved)
 #   REQUIRED (own-cloud only): boto3 — checked ONLY when STORAGE_BACKEND=own-cloud
 #     (the S3/DynamoDB backend imports it lazily; local installs never need it).
 #     Missing boto3 on an own-cloud machine otherwise surfaces only as a dead
@@ -88,9 +89,20 @@ if (( BASH_MAJOR < 4 )); then
     DETAILS+=("  On Windows, install Git for Windows (includes bash 5.x): https://git-scm.com/download/win")
 fi
 
+# --- the framework itself: a copy of core/ and .claude/ alone starts, then every read and write of a store fails ---
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+LACKING=""
+for item in mind_api/src/__init__.py CLAUDE.md; do
+    [[ -e "$ROOT/$item" ]] || LACKING+=" $item"
+done
+if [[ -n "$LACKING" ]]; then
+    REQUIRED_MISSING+=("Framework files are missing:$LACKING")
+    DETAILS+=("  Only part of the framework was copied. Get all of it, hidden files included: SETUP.md, step 3")
+fi
+
 # --- git (optional, warning only) ---
 if ! command -v git >/dev/null 2>&1; then
-    WARNINGS+=("git not installed — iteration audit trail, pre-commit gates, post-commit daemon recycle disabled")
+    WARNINGS+=("git not installed — framework updates, iteration audit trail, pre-commit gates, post-commit daemon recycle disabled")
     DETAILS+=("  Optional install: https://git-scm.com/downloads")
 fi
 

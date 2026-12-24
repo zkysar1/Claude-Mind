@@ -47,8 +47,8 @@ never this list (g-115-11317):
   recurring_saturation: -(ratio * max_penalty) penalty when recurring goals dominate recent selections (CLASS level)
   per_goal_saturation: flat penalty when the SAME goal_id fires repeatedly in the recent window (GOAL level).
     Config: aspirations.yaml → per_goal_saturation. Tranche B (rb-390).
-  user_signal_boost: reads <agent>/session/user-signal-snapshot.yaml (refreshed
-    by the signal-refresh hook) and boosts goals listed in the
+  user_signal_boost: reads <agent>/session/user-signal-snapshot.yaml (written by
+    user-signal-refresh.py at every iteration close) and boosts goals listed in the
     pending_questions.silent_48h_goal_ids snapshot field — i.e., goals whose
     user-facing question has gone unanswered for 48h+. Path A (per-goal
     user_signal_kind/user_thread_id) retired 2026-04-24 (g-252-03) after
@@ -92,7 +92,7 @@ import yaml  # Required — tree.py already depends on PyYAML
 from _paths import (WORLD_DIR, AGENT_DIR, META_DIR, CONFIG_DIR, CORE_ROOT,
                     ENVIRONMENT_ID, agents_root as _agents_root,
                     agent_state_dir, SESSIONS_DIRNAME)
-from _fileops import locked_modify_yaml  # noqa: E402  ( applications_log)
+from _fileops import locked_append_jsonl, locked_modify_yaml  # noqa: E402  ( lane picks;  applications_log)
 from wm import read_wm  # noqa: E402
 # : the pull_signal liveness arithmetic lives in
 # pull_signal_producer (the only importable side — this file is hyphenated)
@@ -139,6 +139,7 @@ from _deferred_until import has_future_deferred_until as _has_future_deferred_un
 # _synth_blocker_ref_from_structured_defer calls _parse_rne_dt, and tests pin both.
 from _hypothesis_gate import (parse_rne_dt as _parse_rne_dt,  # noqa: E402
                               hypothesis_gate_until as _hypothesis_gate_until)
+from _dt import parse_naive_iso  # noqa: E402
 import reducer_selection_policy  # noqa: E402  ( reducer selection policy)
 import compaction_primer  # noqa: E402  ( unit 2: the reducer's boundary-primer flag, read through live_flag only)
 import recheck_marker  # noqa: E402  ( owned-redetection recheck predicate, SSOT)
@@ -164,7 +165,7 @@ def goal_record_id(asp, g):
         gid = g.get("id")
         if isinstance(gid, str) and gid:
             return gid
-    key = (asp.get("id") if isinstance(asp, dict) else None, id(g))
+    key = repr((asp.get("id") if isinstance(asp, dict) else None, g))  # the same at the next read
     if key not in _MALFORMED_GOALS_WARNED:
         _MALFORMED_GOALS_WARNED.add(key)
         shape = ("string ref" if isinstance(g, str)
@@ -181,9 +182,9 @@ _MALFORMED_GOALS_WARNED = set()
 
 def global_goal_id_sets(aspirations):
     """``(done_ids, live_ids)`` across every ACTIVE aspiration in ``aspirations`` — the
-    cross-aspiration dependency sets (g-115-1344). The one builder for the selection
-    pass, its all-blocked retry, and the ``blocked`` diagnostic, so the three cannot
-    disagree; goal records without an id are skipped with a warning
+    cross-aspiration dependency sets (g-115-1344). :func:`dependency_id_sets` is the one
+    builder for the selection pass, its all-blocked retry, and the ``blocked`` diagnostic, so
+    the three cannot disagree; goal records without an id are skipped with a warning
     (:func:`goal_record_id`)."""
     done_ids = set()
     live_ids = set()  # non-terminal goals — dependency-liveness check ()
@@ -219,7 +220,7 @@ def expand_done_ids_via_supersession(aspirations, done_ids):
     ONLY on a chain that reaches `completed`; `open` / `unknown` / `cycle` all
     decline (see `_dependency_graph.supersession_satisfied_ids`).
 
-    Called at each `global_done_ids` build site rather than at the two
+    Called where the set is built (`dependency_id_sets`) rather than at the two
     `blocked_by` read sites, deliberately: collect_candidates and
     collect_blocked MUST agree on done-ness or a goal appears unblocked in
     selection and blocked in diagnostics, and both already read whatever this
@@ -238,6 +239,35 @@ def expand_done_ids_via_supersession(aspirations, done_ids):
             if gid:
                 index[gid] = g
     return done_ids | supersession_satisfied_ids(index, already_done=done_ids)
+
+
+def _queue_goal_ids(aspirations):
+    """Every goal id that one queue holds, whatever its aspiration's status."""
+    return {goal_record_id(asp, g) for asp in aspirations for g in asp.get("goals", []) or []} - {None}
+
+
+def dependency_id_sets(own, other):
+    """``(done_ids, live_ids)`` for the ``blocked_by`` of the goals in the queue ``own``.
+
+    Every queue numbers its goals itself, so one id can name two goals. In ``blocked_by`` it means the
+    goal in the waiting goal's own queue, and ``other``'s only when ``own`` has none of that id
+    (aspirations.md, Cross-Aspiration Dependency Enforcement). One set over both queues offered a goal
+    as soon as the other queue's goal of the id it waits for was done.
+    """
+    own_ids = _queue_goal_ids(own)
+    seen = own + [{**asp, "goals": [g for g in asp.get("goals", []) or []
+                                    if goal_record_id(asp, g) not in own_ids]}
+                  for asp in other if asp.get("status") == "active"]
+    done_ids, live_ids = global_goal_id_sets(seen)
+    return expand_done_ids_via_supersession(seen, done_ids), live_ids
+
+
+def queue_key(world_aspirations, agent_aspirations):
+    """A function ``(queue, goal_id) -> key`` whose keys name one goal each over both queues: the id itself,
+    or ``<queue>:<id>`` for an id that both queues hold. A `blocked_by` entry takes the waiting goal's queue."""
+    shared = _queue_goal_ids(world_aspirations) & _queue_goal_ids(agent_aspirations)
+    return lambda source, goal_id: f"{source}:{goal_id}" if goal_id in shared else goal_id
+
 
 # Populated by main() before scoring loop fires; consumed by score_goal's
 # cross_aspiration_support criterion (LifingPolls item 2). Empty fallback
@@ -354,7 +384,7 @@ def _independent_read_excluded(goal):
     return verdict if verdict.get("would_block") else None
 
 
-# : the one structured prefix that NEVER auto-clears. collect_eligible
+# : the one structured prefix that NEVER auto-clears. collect_candidates
 # and collect_blocked exempt it from the 120h defer fall-through so a genuinely
 # human-gated goal stays suppressed-from-selector + counted-in-blocked[] (enabling
 # quiescence) instead of re-surfacing as a candidate every iteration. The other
@@ -583,8 +613,8 @@ def _synth_blocker_ref_from_structured_defer(goal):
     order (first match wins):
       (f) BARE-STRING blocker_ref -> coerce to a typed resource ref, preserving
           the original string in original_ref. Checked right after the dict
-          short-circuit so a legacy string ref is never DISCARDED (the L1659
-          call site would otherwise return None for it). (g-115-1794)
+          short-circuit so a legacy string ref is never DISCARDED (the call in
+          collect_blocked would otherwise get None for it). (g-115-1794)
       (b) deferred_until is a FUTURE ISO timestamp -> time gate is the structural
           marker; expires_at=deferred_until. Evaluated BEFORE (a) — g-115-1751:
           an explicit future deferred_until is the authoritative expiry and wins
@@ -636,8 +666,8 @@ def _synth_blocker_ref_from_structured_defer(goal):
         return existing
     # Path (f): legacy BARE-STRING blocker_ref (). A plain-string
     # blocker_ref (e.g. "worldbuilders-apikey-missing" from an older write path)
-    # is NOT a dict, so quiescence C2 counts it missing — AND the L1659 call site
-    # would DISCARD the string by returning None here. Coerce to a typed resource
+    # is NOT a dict, so quiescence C2 counts it missing — AND returning None here
+    # would DISCARD the string for collect_blocked. Coerce to a typed resource
     # ref, preserving the original string so the human-readable signal survives.
     if existing:
         _now_f = datetime.now()
@@ -687,11 +717,7 @@ def _synth_blocker_ref_from_structured_defer(goal):
     # Path (a): structured-prefix defer_reason (120h fail-open expiry). Reached only
     # when there is no future deferred_until (path (b) above returns first for those).
     if defer and defer.lower().startswith(_STRUCTURED_DEFER_PREFIXES_LOWER):
-        set_at = goal.get("defer_reason_set_at")
-        try:
-            created = datetime.fromisoformat(str(set_at)) if set_at else datetime.now()
-        except (ValueError, TypeError):
-            created = datetime.now()
+        created = parse_naive_iso(goal.get("defer_reason_set_at")) or datetime.now()
         expires = created + timedelta(hours=120)
         # C3 roll-forward (): a long-lived structured defer whose
         # defer_reason_set_at is >120h in the past previously synthesized an
@@ -752,7 +778,7 @@ def _synth_blocker_ref_from_structured_defer(goal):
     # quiescence is reached), so no head-executability tracing is needed. Keyed on
     # raw blocked_by (not `unmet`) because this fn lacks done_ids AND because
     # explicit_status goals with blocked_by () never reach the dependency
-    # branch — they rely on this L1659 synth. type=resource + now+120h rolling
+    # branch — they rely on this synth. type=resource + now+120h rolling
     # expiry = self-healing (when the dep completes the goal leaves the blocked
     # set and the synth vanishes). NOTE: a not_my_lane goal (branch 7) with a
     # fully-COMPLETED blocked_by would get a "dependency:" external_id here rather
@@ -1202,7 +1228,7 @@ def load_recurring_config():
     debt_threshold, debt_bonus, streak_mult (g-115-123, rb-335 — streak_mult
     renamed from streak_reset_multiplier 2026-05-18 / g-115-929 to consolidate
     with the literal variable name used at the two readers in
-    aspirations_write.py cmd_complete_by and streak-break-reflector.py).
+    aspirations_write.py complete_by and streak-break-reflector.py).
     Plus urgency_max (g-115-1090) and the FW-1 substantive_demotion_* family
     (2026-05-25, 7-agent feedback distillation).
     """
@@ -1868,8 +1894,12 @@ def load_user_signal_boost_config():
     """Load user-signal boost params from core/config/aspirations.yaml.
 
     Tranche C 2026-04-20 (rb-390): reweights goals based on fresh user-signal
-    evidence collected by the signal-refresh hook
-    (<agent>/session/user-signal-snapshot.yaml).
+    evidence in <agent>/session/user-signal-snapshot.yaml, which
+    user-signal-refresh.py writes at every iteration close.
+
+    Only silence_48h_boost is read (score_goal criterion 7d). The other four
+    weighed per-goal fields and have had no effect since that path was retired
+    on 2026-04-24 (g-252-03).
 
     Natural gate: snapshot existence. No separate `enabled` flag — if the
     snapshot is missing or empty, every boost path evaluates to zero.
@@ -1909,8 +1939,8 @@ def load_user_signal_snapshot():
     """Read <agent>/session/user-signal-snapshot.yaml if present.
 
     Fail-open: missing file, parse error, or wrong shape → empty dict.
-    Called once per goal-selector invocation (one-shot script; the file is
-    refreshed per iteration by the signal-refresh hook in aspirations-precheck).
+    Called once per goal-selector invocation (one-shot script; iteration-close.sh
+    refreshes the file at every close, through user-signal-refresh.py).
     """
     try:
         snap_path = AGENT_DIR / "session" / "user-signal-snapshot.yaml"
@@ -2567,8 +2597,78 @@ def _is_agent_eligible(participants, agent_name):
 # File I/O
 # ---------------------------------------------------------------------------
 
+# What the ranking takes these fields of a goal or its aspiration for: it hashes, compares or
+# searches the value, so a value of another type raised, and one record ended `select` or
+# `blocked` for every agent (measured 2026-12-24, e.g. "24h" in interval_hours, a list in
+# category). A list here is a list of text, a float any number that a float can hold.
+_RANKED_FIELD_TYPES = {
+    "blocked_by": list, "cadence_fallback_days": float, "cadence_signal": str, "category": str,
+    "cooldown_days": float, "defer_reason": str, "handoff_to": str, "hypothesis_id": str,
+    "id": str, "interval_hours": float, "participants": list, "priority": str,
+    "remind_days": float, "skill": str, "status": str, "tags": list, "verification": dict,
+    "work_class": str,
+}
+# Read as "not set", a wrong value in one of these would free a goal that is held.
+_HOLDING_FIELDS = ("defer_reason", "handoff_to", "status")
+
+
+def _as_ranked(field, value):
+    """``value`` as the ranking can use it for ``field``; None where it cannot use it at all."""
+    kind = _RANKED_FIELD_TYPES[field]
+    if value is None:
+        return None
+    if kind is list:  # what is no list at all, _ensure_list reads
+        return [str(v) for v in value] if isinstance(value, list) else value
+    if kind is float:
+        try:
+            number = float(value)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        return number if isinstance(value, str) else value
+    if isinstance(value, kind):
+        return value
+    return str(value) if value and field in _HOLDING_FIELDS else None
+
+
+def _warn_unusable(rec, field, value):
+    key = (str(rec.get("id")), field)
+    if key not in _MALFORMED_GOALS_WARNED:
+        _MALFORMED_GOALS_WARNED.add(key)
+        print(f"[goal-selector] WARN: {key[0]} holds {value!r:.80} in {field}, which the ranking "
+              f"cannot use, so it reads as {repr(rec[field])[:80] if field in rec else 'not set'}. The "
+              f"record needs repair (aspirations-update-goal.sh; for an aspiration aspirations-update.sh).",
+              file=sys.stderr)
+
+
+def readable_queue(aspirations):
+    """``aspirations`` with every value that the ranking cannot use replaced, in place; returned.
+
+    One wrong value costs one warning, not the whole fleet's selection: the rule that
+    :func:`goal_record_id` states for a record without an id, which is left out here. A wrong
+    value reads as not set or, where that would free a held goal, as text, which matches
+    nothing. A number kept as text reads as that number. The store is not touched."""
+    for asp in aspirations:
+        if "goals" not in asp:
+            continue  # a pipeline record: read_jsonl serves both
+        if not isinstance(asp["goals"], list):
+            goals, asp["goals"] = asp["goals"], []
+            _warn_unusable(asp, "goals", goals)
+        asp["goals"] = [g for g in asp["goals"] if goal_record_id(asp, g) is not None]
+        for rec in (asp, *asp["goals"]):
+            for field in _RANKED_FIELD_TYPES:
+                value = rec.get(field)
+                usable = _as_ranked(field, value)
+                if usable is not value and usable != value:
+                    if usable is None:
+                        del rec[field]
+                    else:
+                        rec[field] = usable
+                    _warn_unusable(rec, field, value)
+    return aspirations
+
+
 def read_jsonl(path):
-    """Read a JSONL file and return a list of dicts."""
+    """Read a JSONL file and return a list of dicts, a queue's goals through readable_queue."""
     p = Path(path)
     if not p.exists():
         return []
@@ -2578,7 +2678,7 @@ def read_jsonl(path):
             s = line.strip()
             if s:
                 items.append(json.loads(s))
-    return items
+    return readable_queue(items)
 
 
 def _refresh_declined(backend, path) -> bool:
@@ -2915,8 +3015,8 @@ def _write_allblocked_marker():
 
     COVERAGE IS THE SCRIPT-EMITTED ROUTE ONLY, deliberately. aspirations-select
     also returns selection_reason "all_blocked" when a partner holds the only
-    candidate (its SKILL.md L131) and "all_blocked_by_gate" when the blocker
-    gate exhausts the ranking (L566). Both are LLM-narrated returns -- no script
+    candidate and "all_blocked_by_gate" when the blocker
+    gate exhausts the ranking. Both are LLM-narrated returns -- no script
     runs at that moment, so nothing can write a marker without reintroducing the
     LLM-discretionary step this goal exists to remove. Those cycles keep today's
     behavior: absent marker -> detector no-op -> normal entry. That is the
@@ -3127,10 +3227,10 @@ def load_recent_class_completions(window_size=20):
 
     # ── Primary window: the aspirations store () ────────────────
     # The journal path below is retained as a FALLBACK, not the primary source.
-    # Rationale: journal.jsonl `goals_completed` was a DUPLICATE of completion
-    # data the aspirations store already holds, and nothing has written it since
-    # the writer was lost — so it drifted precisely because it was a duplicate
-    # (communication-clarity rule 5: one piece of data, one home). The store is
+    # Rationale: journal.jsonl `goals_completed` is a DUPLICATE of completion
+    # data the aspirations store already holds, and until  its writer
+    # filed every close in one old record — it drifted precisely because it is a
+    # duplicate (communication-clarity rule 5: one piece of data, one home). The store is
     # also the evidence-grade source guard-138 names (an explicit completion
     # marker, not a journal/experience count).
     #
@@ -3210,31 +3310,24 @@ def load_recent_class_completions(window_size=20):
     # CORRECTED IN PLACE 2026-08-28 (, alpha). This comment used
     # to read "`goals_completed` has NO writer anywhere in core/scripts or
     # mind_api". That is FALSE and has been since 2026-04-25 (commit c9b2248d4):
-    # `core/scripts/journal-append.sh:257` unions the closing goal id into a
+    # `core/scripts/journal-append.sh` unions the closing goal id into a
     # journal record via journal-merge.sh, and both live callers reach it
-    # (iteration-close.sh:2133, worker_retrospective.py:790). The original grep
+    # (iteration-close.sh, worker_retrospective.py). The original grep
     # covered .py only, where every match really does target a different store
     # (session telemetry, handoff.yaml, the loop_state int counter) — which is
     # exactly why the wrong conclusion looked well-evidenced.
     #
-    # The field is written CONSTANTLY, to ONE WRONG RECORD. journal-append.sh
-    # derives its session number from `active_context.session_id`, which fails
-    # two INDEPENDENT ways that both land on the literal fallback "1":
-    #   (A) format — `wm-read.sh active_context` emits YAML and the inline
-    #       parser calls json.load, so it raises JSONDecodeError and takes
-    #       `except: print("1")`. wm-read.sh HAS a `--json` flag; no caller
-    #       passes it.
-    #   (B) schema — `active_context` has no `session_id` key. wm.py:427 defines
-    #       the slot as {summary, experience_refs, retrieval_manifest} and
-    #       nothing in production writes one; only test fixtures construct it.
-    #       So even with --json, sid == "" and the same "1" is returned.
-    # Fixing (A) alone is a NO-OP. Measured 2026-08-28 across all five agents:
-    # 90.1%-99.5% of every goal id ever recorded sits in 3-19 records claiming
-    # session 1, dated 2026-03-27..2026-05-16; alpha's largest holds 2062 ids and
-    # its newest entries are same-day closes.
+    # Until  the field was written CONSTANTLY, to ONE WRONG RECORD:
+    # journal-append.sh took its session number from `active_context.session_id`,
+    # a key nothing in production writes, so every close fell back to session 1.
+    # Measured 2026-08-28 across all five agents: 90.1%-99.5% of every goal id
+    # ever recorded sat in 3-19 records claiming session 1, dated
+    # 2026-03-27..2026-05-16; alpha's largest held 2062 ids and its newest
+    # entries were same-day closes. A close now joins the newest record dated
+    # today, or starts one.
     #
-    # So this window does not fossilise because nothing writes — it fossilises
-    # because the writes land in an ancient record that this newest-first walk
+    # So this window did not fossilise because nothing wrote — it fossilised
+    # because the writes landed in an ancient record that this newest-first walk
     # reaches LAST. The staleness guard below is unchanged and still needed; only
     # its stated cause was wrong. Measured 2026-07-31: alpha walked back 194 of
     # 384 journal entries to fill 20, whose newest contributor was 15.7 days old
@@ -3627,6 +3720,26 @@ def _body_manners_filter():
         return None
 
 
+def _say_body_rest(offered=()):
+    """On stderr, how a character's Mind rests while nothing is offered to it (, body_manners.py rest): the HOLD
+    text sends a waiting Mind to this script, and "[]" does not say what to do then. With rows in `offered`, only when each is
+    a goal whose own aspire waits. stdout stays the schema. True when it was said; False for every other Mind (body_manners.py
+    rests), and on any fault."""
+    try:
+        import body_manners
+        root = CORE_ROOT.parent
+        if not body_manners.rests(root):
+            return False
+        agent_dir = AGENT_ASP_PATH.parent if AGENT_ASP_PATH else None
+        if offered and not body_manners.only_the_wait(agent_dir, WORLD_ASP_PATH.parent, offered, root):
+            return False
+        print("[goal-selector] " + ("nothing is offered but the goal whose aspire waits. " if offered else "nothing is offered now. ")
+              + body_manners.rest(agent_dir, WORLD_ASP_PATH.parent, root)[1], file=sys.stderr)
+        return True
+    except Exception:  # noqa: BLE001 - the answer never depends on this line
+        return False
+
+
 def collect_candidates(aspirations, known_blockers=None, source="world",
                        global_done_ids=None, claim_timeout_hours=None,
                        reallocation_hours=None,
@@ -3713,7 +3826,7 @@ def collect_candidates(aspirations, known_blockers=None, source="world",
         # None, so the obvious same-shape repoint — days_since(last_selected) —
         # would leave this branch permanently dead and look fixed. That is the very
         # defect being removed here, one level up. hours_since parses BOTH forms.
-        cooldown = asp.get("cooldown_days", 0)
+        cooldown = asp.get("cooldown_days", 0) or 0
         if cooldown > 0:
             hs = hours_since(asp.get("last_selected"))
             if hs is not None and hs < cooldown * 24:
@@ -3989,7 +4102,7 @@ def collect_candidates(aspirations, known_blockers=None, source="world",
             # If no defer_reason_set_at timestamp (legacy), deferral expires immediately (fail-open).
             # (: prior `else: continue` unconditionally blocked goals with both fields,
             # leaving 5 goals with deferred_until in the past permanently blocked because they
-            # never reached the time gate at L678-685.)
+            # never reached the time gate below.)
 
             # Fresh-session-only marker (). Sits OUTSIDE the
             # defer_reason arm below on purpose — the filing's constraint 2
@@ -4009,13 +4122,13 @@ def collect_candidates(aspirations, known_blockers=None, source="world",
                 # "precondition_unmet:fleet_quiesced_window" had been re-stamped
                 # 2h earlier and was still true) was released by a deferred_until
                 # 3.6h in the past to scorer rank #1 of 59 — and deferred_readiness
-                # (L3005) then ADDED +0.9, so the stale field did not merely fail
+                # then ADDED +0.9, so the stale field did not merely fail
                 # to block, it BOOSTED the goal to the top of the shared queue.
                 # 's fix (a past date must not block forever) is preserved:
                 # this arm has its own defer_reason_timeout_hours fail-open, so a
                 # genuinely stale defer still ages out — it is just no longer
                 # INSTANTLY cleared by a past date. Also restores parity with
-                # _synthesize_blocker_ref (L239-246), which already falls through
+                # _synth_blocker_ref_from_structured_defer, which already falls through
                 # a past deferred_until to its path (a).
                 # SYMMETRY: collect_blocked has the identical guard. Change both.
                 if not _has_future_deferred_until(goal):
@@ -4069,7 +4182,7 @@ def collect_candidates(aspirations, known_blockers=None, source="world",
             # that didn't structure verification — dict.get returns the stored None
             # in that case, not the default. AttributeError on the chained `.get`
             # was the crash observed during selector runs.
-            struct_pcs = [p for p in (goal.get("verification") or {}).get("preconditions") or []
+            struct_pcs = [p for p in _ensure_list((goal.get("verification") or {}).get("preconditions"))
                           if isinstance(p, dict) and "type" in p]
             # Magic Wand #4 (alpha session-60, 2026-05-07): fire_when sugar.
             # Recurring goals can carry a single structured fire_when gate
@@ -4111,9 +4224,9 @@ def collect_candidates(aspirations, known_blockers=None, source="world",
             # case drops; the first three pass through. Mirror of the
             # partner-claim filter pattern in aspirations-select.
             #
-            # Pairs with the creation-side wire-up in aspirations.py
-            # cmd_add_goal () that stamps intended_agent via
-            # capability-route-gate.py. The gate suggests "either" on
+            # Pairs with the creation-side wire-up in the daemon's
+            # _run_add_goal_pipeline () that stamps intended_agent via
+            # gates/capability_route.py. The gate suggests "either" on
             # uncertainty, so any genuinely cross-lane goal stays visible
             # to both agents — only goals confidently routed to a specific
             # peer get filtered out here.
@@ -4200,8 +4313,8 @@ def collect_candidates(aspirations, known_blockers=None, source="world",
         # (measured 2026-12-15: PR 1438 / , TURN alpha-1170
         # opened 22:10Z, lapsed 22:40Z, goal hidden by precondition
         # pc-g378-18344-pr1438-unrefused). The bypass is the same pattern as
-        # the pull-signal bypass above (L3864) and the early-claim retry on
-        # the claim walk (L3229): the TURN is the signal to act now.
+        # the pull-signal bypass above and the early-claim retry on
+        # the claim walk: the TURN is the signal to act now.
         if not passed and goal_record_id(asp, goal) in open_turn_ids:
             passed = True
         if not passed:
@@ -4237,13 +4350,12 @@ def collect_candidates(aspirations, known_blockers=None, source="world",
 
 def collect_cross_agent_candidates(project_root, agent_dir, agent_name,
                                    known_blockers=None,
-                                   global_done_ids=None,
+                                   world_aspirations=None,
                                    claim_timeout_hours=None,
                                    reallocation_hours=None,
                                    abstention_timeout_hours=None,
                                    defer_reason_timeout_hours=None,
-                                   dependency_timeout_hours=None,
-                                   global_live_ids=None):
+                                   dependency_timeout_hours=None):
     """Pull pending goals from sibling agent queues where intended_agent == agent_name.
 
     Closes the cross-agent stranding gap (g-115-946): the capability-route gate
@@ -4263,6 +4375,11 @@ def collect_cross_agent_candidates(project_root, agent_dir, agent_name,
     are returned. Goals with intended_agent unset, "either", or another agent's
     name are NOT included (they're either visible via the agent's own queue
     or correctly routed elsewhere).
+
+    A sibling's `blocked_by` is read against the sibling's own queue and the world's
+    (`dependency_id_sets`), never against this agent's: agent queues repeat each other's
+    ids. Without `world_aspirations` each aspiration is its own scope, as in
+    collect_candidates.
 
     Fail-open per sibling: an unreadable aspirations.jsonl, missing dir, or
     permission error on a single sibling skips THAT sibling without aborting
@@ -4403,16 +4520,18 @@ def collect_cross_agent_candidates(project_root, agent_dir, agent_name,
         # post-filter to require exact match (drop "either" and None too,
         # those are not stranded — they're visible via world/own queue or
         # explicitly meant to stay in the filer's hands).
+        done_ids, live_ids = ((None, None) if world_aspirations is None
+                              else dependency_id_sets(sib_aspirations, world_aspirations))
         sib_candidates = collect_candidates(
             sib_aspirations, known_blockers=known_blockers,
             source=f"cross-agent:{sib_dir.name}",
-            global_done_ids=global_done_ids,
+            global_done_ids=done_ids,
             claim_timeout_hours=claim_timeout_hours,
             reallocation_hours=reallocation_hours,
             abstention_timeout_hours=abstention_timeout_hours,
             defer_reason_timeout_hours=defer_reason_timeout_hours,
             dependency_timeout_hours=dependency_timeout_hours,
-            global_live_ids=global_live_ids)
+            global_live_ids=live_ids)
         for c in sib_candidates:
             if c.get("goal", {}).get("intended_agent") == agent_name:
                 results.append(c)
@@ -4630,7 +4749,7 @@ def collect_blocked(aspirations, known_blockers=None, global_done_ids=None,
                 # itself. Keep the literal for a genuinely bare goal: that class is real,
                 # it is merely empty today, and folding it away would hide the first one.
                 _blk_reason = str(goal.get("defer_reason") or "").strip()
-                _blk_deps = [d for d in (goal.get("blocked_by") or []) if d]
+                _blk_deps = [d for d in _ensure_list(goal.get("blocked_by")) if d]
                 if _blk_reason:
                     entry["block_detail"] = _blk_reason
                 elif _blk_deps:
@@ -4639,11 +4758,11 @@ def collect_blocked(aspirations, known_blockers=None, global_done_ids=None,
                 else:
                     entry["block_detail"] = "No reason given"
                 # C2 coverage (): an explicitly-blocked goal with no defer
-                # fields keeps blocker_ref=None (the L1817 synth found nothing) ->
+                # fields keeps blocker_ref=None (the structured-defer synth found nothing) ->
                 # quiescence C2 fails -> B7 churn. Synth a type=resource ref keyed on
                 # the goal id (mirrors branch 7). Defensive: 's
                 # all-gap-shapes test only exercised explicit_status WITH a
-                # defer/blocked_by/string-ref (which the L1817 synth already covers).
+                # defer/blocked_by/string-ref (which that synth already covers).
                 if not isinstance(entry.get("blocker_ref"), dict):
                     entry["blocker_ref"] = _synth_block_ref("explicit-status", goal_id)
                 blocked.append(entry)
@@ -4682,7 +4801,7 @@ def collect_blocked(aspirations, known_blockers=None, global_done_ids=None,
                 if b.get("blocker_ref"):
                     entry["blocker_ref"] = b["blocker_ref"]
                 # Residual gap (, bravo msg-2949): the known_blocker may
-                # carry NO blocker_ref of its own, and the L1817 structured-defer
+                # carry NO blocker_ref of its own, and the structured-defer
                 # synth returns None for an infra-blocked goal with no defer fields,
                 # leaving entry.blocker_ref=None -> quiescence C2 never passes ->
                 # perpetual B7 churn. Synth a type=resource ref (mirrors branch 7).
@@ -4768,8 +4887,8 @@ def collect_blocked(aspirations, known_blockers=None, global_done_ids=None,
                     pass
 
             # 4b. Defer reason (textual — blocks unless expired)
-            # Symmetric to collect_eligible's defer_reason check (L664-680).
-            # Goals WITH deferred_until are governed by the time gate at L864-877
+            # Symmetric to collect_candidates' defer_reason check.
+            # Goals WITH deferred_until are governed by the time gate
             # above; this block only handles goals WITHOUT a structural gate.
             # (: prior `else: append blocked + continue` marked goals
             # with both fields as "deferred" even when deferred_until had passed.)
@@ -4842,7 +4961,7 @@ def collect_blocked(aspirations, known_blockers=None, global_done_ids=None,
                             reason=goal.get("defer_reason", ""))
                         blocked.append(entry)
                         continue
-                # else: has deferred_until — handled by time gate at L864-877
+                # else: has deferred_until — handled by the time gate above
 
             # 5. Hypothesis time gate (datetime-form safe — ; the shared
             # predicate in _hypothesis_gate.py, the complement of collect_candidates')
@@ -4905,7 +5024,7 @@ def collect_blocked(aspirations, known_blockers=None, global_done_ids=None,
             # 6. Structured preconditions unmet (SYMMETRY with collect_candidates).
             # NOTE: `goal.get("verification") or {}` defends against goals with
             # explicit `verification: null` — same fix as in collect_candidates.
-            struct_pcs = [p for p in (goal.get("verification") or {}).get("preconditions") or []
+            struct_pcs = [p for p in _ensure_list((goal.get("verification") or {}).get("preconditions"))
                           if isinstance(p, dict) and "type" in p]
             # Magic Wand #4 (alpha session-60): fire_when sugar in collect_blocked
             # too — must mirror collect_candidates for the SYMMETRY invariant.
@@ -4923,7 +5042,7 @@ def collect_blocked(aspirations, known_blockers=None, global_done_ids=None,
                                                   include_skippable=False)
                 failed = [r for r in results if not r.passed]
                 if failed:
-                    failed_ids = [r.predicate_id or r.type for r in failed]
+                    failed_ids = [str(r.predicate_id or r.type) for r in failed]
                     # : split the PERMANENT half out of the failures.
                     # `evaluable=False` (predicate.py) means the evaluator never
                     # MEASURED the condition — a malformed predicate, an
@@ -4942,7 +5061,7 @@ def collect_blocked(aspirations, known_blockers=None, global_done_ids=None,
                     unevaluable = [r for r in failed if not getattr(r, "evaluable", True)]
                     entry["block_reason"] = "precondition_unmet"
                     if unevaluable:
-                        un_ids = [r.predicate_id or r.type for r in unevaluable]
+                        un_ids = [str(r.predicate_id or r.type) for r in unevaluable]
                         also = [i for i in failed_ids if i not in un_ids]
                         entry["precondition_unevaluable"] = un_ids
                         entry["block_detail"] = (
@@ -4955,7 +5074,7 @@ def collect_blocked(aspirations, known_blockers=None, global_done_ids=None,
                     entry["precondition_unmet"] = failed_ids
                     # C2 coverage (, bravo msg-2949): a goal whose
                     # preconditions fail LIVE here but which carries no defer fields
-                    # keeps blocker_ref=None (the L1817 synth found nothing) ->
+                    # keeps blocker_ref=None (the structured-defer synth found nothing) ->
                     # quiescence C2 fails -> B7 churn (//).
                     # Synth a type=resource ref keyed on the failing predicate set
                     # (stable while the same preconditions fail; mirrors branch 7).
@@ -5135,17 +5254,33 @@ def collect_blocked(aspirations, known_blockers=None, global_done_ids=None,
 
             # Recurring cooldown is NOT a block — goal is just "not yet due"
 
-    # Dependency chain compression: mark head vs downstream
-    dep_blocked_ids = {e["goal_id"] for e in blocked if e["block_reason"] == "dependency"}
+    _mark_chain_positions(blocked)
+    return blocked
+
+
+def _mark_chain_positions(blocked, key=lambda source, goal_id: goal_id):
+    """Dependency chain compression: mark head vs downstream."""
+    dep_blocked = {key(e.get("source"), e["goal_id"]) for e in blocked if e["block_reason"] == "dependency"}
     for entry in blocked:
         if entry["block_reason"] == "dependency":
             # Head = none of its unmet deps are themselves dependency-blocked
             unmet = entry.get("unmet_deps", [])
-            if any(u in dep_blocked_ids for u in unmet):
+            if any(key(entry.get("source"), u) in dep_blocked for u in unmet):
                 entry["chain_position"] = "downstream"
             else:
                 entry["chain_position"] = "head"
 
+
+def collect_blocked_by_queue(world_aspirations, agent_aspirations, **kwargs):
+    """collect_blocked over both queues, each with its own dependency sets. `source` on a row names its queue."""
+    blocked = []
+    for source, own, other in (("world", world_aspirations, agent_aspirations),
+                               ("agent", agent_aspirations, world_aspirations)):
+        done_ids, live_ids = dependency_id_sets(own, other)
+        blocked += [{**entry, "source": source} for entry in collect_blocked(
+            own, global_done_ids=done_ids, global_live_ids=live_ids, **kwargs)]
+    # Again over both: a chain can cross the queues.
+    _mark_chain_positions(blocked, queue_key(world_aspirations, agent_aspirations))
     return blocked
 
 
@@ -6423,7 +6558,7 @@ def score_goal(cand, wm, resolved, session_completions, epsilon=0.85, noise_scal
     # their unachievable share). This is a completability FACTOR, NOT a denominator
     # swap (done/achievable_total RAISES the blocked-tail ratio — wrong direction,
     # rb-2384). Live goals are never evicted (eviction removes only NON-RECURRING
-    # TERMINAL goals, _goal_census.py:91) so the completable count is complete.
+    # TERMINAL goals, _goal_census.py) so the completable count is complete.
     # Due hygiene is unaffected: it rides recurring_urgency + cadence-gating.
     _remaining = total_goals - done_goals
     if _remaining > 0:
@@ -7347,7 +7482,7 @@ def apply_pull_boost(scored, config):
     return scored
 
 
-def apply_fan_in_boost(scored, all_aspirations, config):
+def apply_fan_in_boost(scored, world_aspirations, config, agent_aspirations=()):
     """GRAPH-keyed lift for a goal that other LIVE goals are waiting on.
 
     g-115-6590 item (2), 2026-08-28. Third sibling of apply_starvation_boost
@@ -7415,6 +7550,10 @@ def apply_fan_in_boost(scored, all_aspirations, config):
     and is scored byte-identically, which on this queue is the overwhelming
     majority of candidates.
 
+    AN ID THAT BOTH QUEUES HOLD lifts the one goal that is waited for: a blocked_by
+    id the goal in the waiting goal's own queue (see dependency_id_sets), a
+    goal_completed_after id the world's, which predicate.py reads first.
+
     Mutates and returns ``scored`` in place, recording the lift in breakdown and
     the dependent census in raw. Same in-place + no-op-when-disabled contract as
     the sibling passes.
@@ -7427,21 +7566,23 @@ def apply_fan_in_boost(scored, all_aspirations, config):
         return scored
     pri_w = config.get("priority_weights") or {}
 
-    # Weighted census of LIVE dependents, keyed by the id each one waits on.
-    # Active aspirations only, mirroring cmd_select's global_live_ids loop.
+    # Weighted census of LIVE dependents, keyed by the goal each one waits on.
+    # Active aspirations only, mirroring global_goal_id_sets.
+    key = queue_key(world_aspirations or [], agent_aspirations)
     weight_by_blocker = {}
     count_by_blocker = {}
-    for asp in all_aspirations or []:
+    for source, asp in ([("world", a) for a in world_aspirations or []]
+                        + [("agent", a) for a in agent_aspirations]):
         if asp.get("status") != "active":
             continue
         for g in asp.get("goals", []) or []:
             if g.get("status") in TERMINAL_GOAL_STATUSES:
                 continue
-            gid = g.get("id")
+            gid = key(source, g.get("id"))
             w = float(pri_w.get(str(g.get("priority") or "").upper(), 0.0) or 0.0)
             if w <= 0:
                 continue
-            waits_on = [str(bid) for bid in _ensure_list(g.get("blocked_by"))]
+            waits_on = [key(source, str(bid)) for bid in _ensure_list(g.get("blocked_by"))]
             # The same wait, written as a structured completion precondition
             # (): only the string goal_id of a dict row of that type,
             # and a blocker already named above is not counted twice.
@@ -7450,8 +7591,8 @@ def apply_fan_in_boost(scored, all_aspirations, config):
             for row in rows if isinstance(rows, list) else ():
                 if isinstance(row, dict) and row.get("type") == "goal_completed_after":
                     tid = row.get("goal_id")
-                    if isinstance(tid, str) and tid not in waits_on:
-                        waits_on.append(tid)
+                    if isinstance(tid, str) and key("world", tid) not in waits_on:
+                        waits_on.append(key("world", tid))
             for bid in waits_on:
                 if not bid or bid == gid:
                     continue
@@ -7461,7 +7602,7 @@ def apply_fan_in_boost(scored, all_aspirations, config):
     if not weight_by_blocker:
         return scored
     for s in scored:
-        gid = s.get("goal_id")
+        gid = key(s.get("source"), s.get("goal_id"))
         w = weight_by_blocker.get(gid)
         if not w:
             continue
@@ -8202,6 +8343,42 @@ def write_drain_lane_state(agent_dir, state):
               f"({type(e).__name__}: {e})", file=sys.stderr)
 
 
+def _drain_lane_picks_path():
+    """Where a drain-lane pick is counted ().
+
+    One day-stamped file under world/telemetry: coordination_merge line-unions
+    that pattern across boxes, and rotating by day bounds the object without
+    ever removing a line. `GOAL_SELECTOR_LANE_PICKS_PATH` lets a test point it
+    elsewhere.
+    """
+    override = os.environ.get("GOAL_SELECTOR_LANE_PICKS_PATH")
+    if override:
+        return Path(override)
+    return (Path(WORLD_DIR) / "telemetry"
+            / f"drain-lane-picks-{datetime.now():%Y-%m-%d}.jsonl")
+
+
+def _count_drain_lane_pick(row):
+    """Append one drain-lane pick row. Fail-open: telemetry never breaks
+    selection.
+
+    A probe counts nothing (its pick is not persisted either). Under pytest the
+    live file is left alone unless the test names a destination, so a suite
+    never writes fixture picks into the evidence (the _anomalies_write_refused
+    rule).
+    """
+    if not _agent_is_resident():
+        return
+    if os.environ.get("PYTEST_CURRENT_TEST") and not os.environ.get(
+            "GOAL_SELECTOR_LANE_PICKS_PATH"):
+        return
+    try:
+        locked_append_jsonl(_drain_lane_picks_path(), row)
+    except Exception as e:
+        print(f"[goal-selector] drain-lane pick not counted "
+              f"({type(e).__name__}: {e})", file=sys.stderr)
+
+
 def apply_drain_lane(scored, config, agent_dir):
     """Bounded drain lane (; decision (b)).
 
@@ -8423,6 +8600,27 @@ def apply_drain_lane(scored, config, agent_dir):
         "last_pick_goal_id": (picked or {}).get("goal_id") or state.get("last_pick_goal_id"),
         "ts": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
     })
+    if picked is not None:
+        # : what this slot went to, and which eligible rows it went
+        # ahead of. `eligible` holds only overdue-exempt or pulled rows, so a
+        # passed-over row that is not pulled is overdue by construction.
+        passed_over = [s for s in eligible[1:] if not _pull_live(s)]
+        ratio = float(picked.get("recurring_overdue_ratio") or 0.0)
+        _count_drain_lane_pick({
+            "ts": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
+            "agent": AGENT_NAME,
+            "role": _role,
+            "k": k,
+            "picked": picked.get("goal_id"),
+            "picked_pulled": _pull_live(picked),
+            "picked_exempt": overdue_exemption_level(
+                ratio, float(picked.get("recurring_interval_hours") or 0.0),
+                config) >= 1.0,
+            "picked_ratio": ratio,
+            "eligible": len(eligible),
+            "passed_over_unpulled": len(passed_over),
+            "passed_over_ids": [s.get("goal_id") for s in passed_over[:5]],
+        })
     return picked
 
 
@@ -8486,11 +8684,11 @@ def emit_drain_lane_banner(picked, eligible_count, since, k):
         # was WRONG, and it inverted the mechanism it meant to protect.
         #
         # A routed-away row cannot reach `scored` by accident. collect_candidates
-        # drops every goal whose intended_agent routes away (line ~3242) UNLESS
+        # drops every goal whose intended_agent routes away UNLESS
         # the reallocation escape opens — owner idle, or () the goal is
         # a RECURRING one stranded past realloc_overdue_ratio on a live-but-busy
         # owner — and unclaimed, and not owner-scoped. collect_blocked mirrors
-        # the identical conjuncts (line ~3973, kept in sync by guard-4622), so a
+        # the identical conjuncts (kept in sync by guard-4622), so a
         # routed-away goal is in exactly one of the two lists. THEREFORE: if this
         # row is in the pool at all, its escape opened, and it is here precisely
         # so a running Body can rescue it.
@@ -9537,7 +9735,7 @@ def write_scorer_verdict(scored, agent_dir):
     """Atomically record the scorer's top pick, top-5 and every candidate id to the
     per-agent session verdict sidecar (Scorer Sovereignty Layer B, g-115-2812).
 
-    The claim chokepoint (aspirations-claim.sh -> scorer_verdict_gate.py) reads
+    The claim chokepoint (aspirations-claim.sh -> scorer-verdict-gate.py) reads
     this file to refuse unsanctioned divergence from the scorer's top pick. This
     is a DETERMINISTIC-code writer (never the LLM). tempfile + os.replace gives
     an atomic swap so a concurrent reader never sees a half-written verdict
@@ -9763,6 +9961,7 @@ def cmd_select(args):
     agent_aspirations = read_jsonl(AGENT_ASP_PATH) if AGENT_ASP_PATH else []
 
     if not world_aspirations and not agent_aspirations:
+        _say_body_rest()
         print("[]")
         return
 
@@ -9795,13 +9994,11 @@ def cmd_select(args):
     # Without this, blocked_by references to goals in other aspirations are silently ignored.
     # (Mirrors the global goal_map approach already used by collect_blocked/trace_root_bottleneck.)
     all_aspirations = world_aspirations + agent_aspirations
-    # The OUTCOME-ALIGNMENT banner counts each queue apart; the retry below
-    # swaps these alongside all_aspirations.
+    # The OUTCOME-ALIGNMENT banner and the fan-in lift read each queue apart; the
+    # retry below swaps these alongside all_aspirations.
     _banner_world_asps, _banner_agent_asps = world_aspirations, agent_aspirations
-    global_done_ids, global_live_ids = global_goal_id_sets(all_aspirations)
-    # Supersession-aware done-ness (). Additive union; see the
-    # function docstring for why this is the ONE expansion point.
-    global_done_ids = expand_done_ids_via_supersession(all_aspirations, global_done_ids)
+    world_done_ids, world_live_ids = dependency_id_sets(world_aspirations, agent_aspirations)
+    agent_done_ids, agent_live_ids = dependency_id_sets(agent_aspirations, world_aspirations)
 
     # Load multi-agent coordination config from aspirations.yaml
     claim_timeout_hours = None
@@ -9836,19 +10033,19 @@ def cmd_select(args):
     _LANE_IN.clear()
     candidates = collect_candidates(
         world_aspirations, known_blockers=known_blockers, source="world",
-        global_done_ids=global_done_ids, claim_timeout_hours=claim_timeout_hours,
+        global_done_ids=world_done_ids, claim_timeout_hours=claim_timeout_hours,
         reallocation_hours=reallocation_hours,
         abstention_timeout_hours=abstention_timeout_hours,
         defer_reason_timeout_hours=defer_reason_timeout_hours,
         dependency_timeout_hours=dependency_timeout_hours,
-        global_live_ids=global_live_ids)
+        global_live_ids=world_live_ids)
     candidates += collect_candidates(
         agent_aspirations, known_blockers=known_blockers, source="agent",
-        global_done_ids=global_done_ids, reallocation_hours=reallocation_hours,
+        global_done_ids=agent_done_ids, reallocation_hours=reallocation_hours,
         abstention_timeout_hours=abstention_timeout_hours,
         defer_reason_timeout_hours=defer_reason_timeout_hours,
         dependency_timeout_hours=dependency_timeout_hours,
-        global_live_ids=global_live_ids)
+        global_live_ids=agent_live_ids)
     #  — cross-agent stranding fix. Pull goals from sibling agent
     # queues where intended_agent matches AGENT_NAME. Catches goals filed by
     # another agent (capability-route gate stamps intended_agent on add) that
@@ -9863,13 +10060,12 @@ def cmd_select(args):
         candidates += collect_cross_agent_candidates(
             AGENT_DIR.parent, AGENT_DIR, AGENT_NAME,
             known_blockers=known_blockers,
-            global_done_ids=global_done_ids,
+            world_aspirations=world_aspirations,
             claim_timeout_hours=claim_timeout_hours,
             reallocation_hours=reallocation_hours,
             abstention_timeout_hours=abstention_timeout_hours,
             defer_reason_timeout_hours=defer_reason_timeout_hours,
-            dependency_timeout_hours=dependency_timeout_hours,
-            global_live_ids=global_live_ids)
+            dependency_timeout_hours=dependency_timeout_hours)
     if not candidates:
         # VERIFY-BEFORE-ASSUMING (): all_blocked is a NEGATIVE,
         # work-gating conclusion ("no executable goals exist"). The WORLD
@@ -9882,7 +10078,7 @@ def cmd_select(args):
         # conclusion requires 2+ independent signals -- re-read fresh and
         # re-collect ONCE before declaring all-blocked. If the retry finds
         # candidates the first pass was a transient anomaly: proceed with the
-        # retry results (recomputing all_aspirations + global_done_ids from the
+        # retry results (recomputing all_aspirations + the dependency sets from the
         # fresh read) and log the discrepancy for root-cause evidence. The three
         # collect_* calls below intentionally MIRROR the initial collection above
         # -- keep them in sync; test_goal_selector_allblocked_reread guards this.
@@ -9896,50 +10092,42 @@ def cmd_select(args):
         world_retry = read_jsonl(WORLD_ASP_PATH)
         agent_retry = read_jsonl(AGENT_ASP_PATH) if AGENT_ASP_PATH else []
         all_aspirations_retry = world_retry + agent_retry
-        global_done_ids_retry, global_live_ids_retry = global_goal_id_sets(
-            all_aspirations_retry)
-        # Supersession-aware done-ness () — mirrors the primary
-        # build above; the retry path must not resolve dependencies
-        # differently from the pass it is retrying.
-        global_done_ids_retry = expand_done_ids_via_supersession(
-            all_aspirations_retry, global_done_ids_retry)
+        world_done_ids, world_live_ids = dependency_id_sets(world_retry, agent_retry)
+        agent_done_ids, agent_live_ids = dependency_id_sets(agent_retry, world_retry)
         _LANE_PINNED_OUT.clear()  # the re-read re-collects the same goals: count this pass only
         _LANE_IN.clear()
         retry_candidates = collect_candidates(
             world_retry, known_blockers=known_blockers, source="world",
-            global_done_ids=global_done_ids_retry, claim_timeout_hours=claim_timeout_hours,
+            global_done_ids=world_done_ids, claim_timeout_hours=claim_timeout_hours,
             reallocation_hours=reallocation_hours,
             abstention_timeout_hours=abstention_timeout_hours,
             defer_reason_timeout_hours=defer_reason_timeout_hours,
             dependency_timeout_hours=dependency_timeout_hours,
-            global_live_ids=global_live_ids_retry)
+            global_live_ids=world_live_ids)
         retry_candidates += collect_candidates(
             agent_retry, known_blockers=known_blockers, source="agent",
-            global_done_ids=global_done_ids_retry, reallocation_hours=reallocation_hours,
+            global_done_ids=agent_done_ids, reallocation_hours=reallocation_hours,
             abstention_timeout_hours=abstention_timeout_hours,
             defer_reason_timeout_hours=defer_reason_timeout_hours,
             dependency_timeout_hours=dependency_timeout_hours,
-            global_live_ids=global_live_ids_retry)
+            global_live_ids=agent_live_ids)
         # Gated (see first call site + load_cross_agent_surfacing_enabled()).
         if AGENT_DIR is not None and CROSS_AGENT_SURFACING_ENABLED:
             retry_candidates += collect_cross_agent_candidates(
                 AGENT_DIR.parent, AGENT_DIR, AGENT_NAME,
                 known_blockers=known_blockers,
-                global_done_ids=global_done_ids_retry,
+                world_aspirations=world_retry,
                 claim_timeout_hours=claim_timeout_hours,
                 reallocation_hours=reallocation_hours,
                 abstention_timeout_hours=abstention_timeout_hours,
                 defer_reason_timeout_hours=defer_reason_timeout_hours,
-                dependency_timeout_hours=dependency_timeout_hours,
-                global_live_ids=global_live_ids_retry)
+                dependency_timeout_hours=dependency_timeout_hours)
         if retry_candidates:
             _log_transient_allblocked_recovery(
                 world_aspirations, world_retry, len(retry_candidates))
             candidates = retry_candidates
             all_aspirations = all_aspirations_retry
             _banner_world_asps, _banner_agent_asps = world_retry, agent_retry
-            global_done_ids = global_done_ids_retry
-            global_live_ids = global_live_ids_retry
         else:
             # Two independent signals agree: genuinely all-blocked.
             #  STEP 3: emit the SIBLING record. Before this, only the
@@ -9953,12 +10141,11 @@ def cmd_select(args):
                 world_aspirations, world_retry, 0,
                 event="transient_all_blocked_retry_also_empty")
             # (Report blocked goals from the fresh retry read for consistency.)
-            blocked = collect_blocked(all_aspirations_retry, known_blockers=known_blockers,
-                                      global_done_ids=global_done_ids_retry,
-                                      defer_reason_timeout_hours=defer_reason_timeout_hours,
-                                      dependency_timeout_hours=dependency_timeout_hours,
-                                      reallocation_hours=reallocation_hours,
-                                      global_live_ids=global_live_ids_retry)
+            blocked = collect_blocked_by_queue(world_retry, agent_retry,
+                                               known_blockers=known_blockers,
+                                               defer_reason_timeout_hours=defer_reason_timeout_hours,
+                                               dependency_timeout_hours=dependency_timeout_hours,
+                                               reallocation_hours=reallocation_hours)
             if blocked:
                 # : an EMPTIED pool must say how much of the emptiness is
                 # the agent's own lane pin. On stderr, not as a key of the object
@@ -9968,8 +10155,11 @@ def cmd_select(args):
                 # test_dry_spin_guard looks 500 chars back from the emission for it.
                 emit_lane_pin_banner(len(_LANE_PINNED_OUT), AGENT_NAME)
                 # : record the route BEFORE emitting the verdict, so the
-                # marker exists whenever a consumer can have seen all_blocked.
-                _write_allblocked_marker()
+                # marker exists whenever a consumer can have seen all_blocked. A rest
+                # is no such route (): no handler follows it, and a wake that
+                # ends it early would read as a handler that wrote nothing.
+                if not _say_body_rest():
+                    _write_allblocked_marker()
                 print(json.dumps({
                     "candidates": [],
                     "all_blocked": True,
@@ -9983,6 +10173,7 @@ def cmd_select(args):
                     ]
                 }, indent=2))
             else:
+                _say_body_rest()
                 print("[]")
             return
 
@@ -10055,7 +10246,7 @@ def cmd_select(args):
     # is ~all of them) gets zero boost, so selection is byte-identical outside the
     # pulled set. See apply_pull_boost.
     apply_pull_boost(scored, PULL_CONFIG)
-    apply_fan_in_boost(scored, all_aspirations, FAN_IN_CONFIG)
+    apply_fan_in_boost(scored, _banner_world_asps, FAN_IN_CONFIG, _banner_agent_asps)
 
     # FW-1 anchor repair (): the cap frozen above is stale by the time
     # the four boost passes have run — measured gap 3.32 / 3.45 / 4.08 against a
@@ -10389,6 +10580,8 @@ def cmd_select(args):
     # (). Fail-open; never reached by cmd_blocked (guard-2545).
     write_scorer_verdict_banners(banners, AGENT_DIR)
 
+    if scored:
+        _say_body_rest(scored)
     _emit_select(scored, getattr(args, "top", None))
 
 
@@ -10445,12 +10638,6 @@ def cmd_blocked(args):
     if not isinstance(known_blockers, list):
         known_blockers = []
 
-    # Build global done_ids + live_ids for cross-aspiration dependency resolution
-    global_done_ids, global_live_ids = global_goal_id_sets(aspirations)
-    # Supersession-aware done-ness () — same expansion the selection
-    # path uses, so `blocked` diagnostics never disagree with selection.
-    global_done_ids = expand_done_ids_via_supersession(aspirations, global_done_ids)
-
     # --only-reason (): comma- or repeat-separated block_reasons the
     # caller actually consumes. Absent -> None -> the full view, unchanged.
     only_reasons = None
@@ -10461,13 +10648,12 @@ def cmd_blocked(args):
         if not only_reasons:
             only_reasons = None
 
-    blocked = collect_blocked(aspirations, known_blockers=known_blockers,
-                              global_done_ids=global_done_ids,
-                              defer_reason_timeout_hours=defer_reason_timeout_hours,
-                              dependency_timeout_hours=dependency_timeout_hours,
-                              reallocation_hours=reallocation_hours,
-                              global_live_ids=global_live_ids,
-                              only_reasons=only_reasons)
+    blocked = collect_blocked_by_queue(world_aspirations, agent_aspirations,
+                                       known_blockers=known_blockers,
+                                       defer_reason_timeout_hours=defer_reason_timeout_hours,
+                                       dependency_timeout_hours=dependency_timeout_hours,
+                                       reallocation_hours=reallocation_hours,
+                                       only_reasons=only_reasons)
     # Which reasons this run could no longer have observed. Empty unless the
     # cost skip actually fired, so the marker below never overstates.
     suppressed = sorted(BLOCKED_TAIL_REASONS) if blocked_skips_tail(only_reasons) else []
@@ -10502,25 +10688,29 @@ def cmd_blocked(args):
         by_reason[reason] = entry
 
     # --- Root bottleneck tracing ---
-    # Global goal map + done_ids (NOT per-aspiration) — chains cross aspirations
+    # Global goal map + done_ids (NOT per-aspiration) — chains cross aspirations and
+    # queues. Keyed by queue_key, so an id that both queues hold keeps its two goals apart.
+    key = queue_key(world_aspirations, agent_aspirations)
     goal_map = {}
     all_done_ids = set()
-    for asp in aspirations:
-        if asp.get("status") != "active":
-            continue
-        for g in asp.get("goals", []):
-            gid = g.get("id", "")
-            goal_map[gid] = {
-                "status": g.get("status", ""),
-                "blocked_by": g.get("blocked_by", []),
-                "skill": g.get("skill"),
-                "deferred_until": g.get("deferred_until"),
-                "participants": g.get("participants"),
-                "title": g.get("title", ""),
-                "aspiration_id": asp.get("id", ""),
-            }
-            if g.get("status") in ("completed", "decomposed"):
-                all_done_ids.add(gid)
+    for source, queue in (("world", world_aspirations), ("agent", agent_aspirations)):
+        for asp in queue:
+            if asp.get("status") != "active":
+                continue
+            for g in asp.get("goals", []):
+                gid = key(source, g.get("id", ""))
+                goal_map[gid] = {
+                    "goal_id": g.get("id", ""),
+                    "status": g.get("status", ""),
+                    "blocked_by": [key(source, b) for b in _ensure_list(g.get("blocked_by"))],
+                    "skill": g.get("skill"),
+                    "deferred_until": g.get("deferred_until"),
+                    "participants": g.get("participants"),
+                    "title": g.get("title", ""),
+                    "aspiration_id": asp.get("id", ""),
+                }
+                if g.get("status") in ("completed", "decomposed"):
+                    all_done_ids.add(gid)
 
     # Build blocker_by_skill and blocker_by_category for INFRA classification
     blocker_by_skill = {}
@@ -10537,35 +10727,33 @@ def cmd_blocked(args):
     # collect_blocked classified is its own root (an explicit block with an unmet edge
     # roots to that dependency), and a chain ending at it reports the same pair, so
     # the two views cannot disagree (guard-2332, ).
-    own_entries = {e["goal_id"]: e for e in blocked}
-    for entry in blocked:
-        root_id, cause = trace_root_bottleneck(
-            entry["goal_id"], goal_map, all_done_ids, blocker_by_skill,
+    rows = [(key(e["source"], e["goal_id"]), e) for e in blocked]
+    own_entries = dict(rows)
+    root_groups = {}  # by root bottleneck, for the bottlenecks array
+    for own_key, entry in rows:
+        root_key, cause = trace_root_bottleneck(
+            own_key, goal_map, all_done_ids, blocker_by_skill,
             blocker_by_category, own_entries=own_entries)
+        root_info = goal_map.get(root_key, {})
+        root_id = root_info.get("goal_id", root_key)
         entry["root_bottleneck"] = {"goal_id": root_id, "cause": cause}
-
-    # Group by root bottleneck → build bottlenecks array
-    root_groups = {}
-    for entry in blocked:
-        root_id = entry["root_bottleneck"]["goal_id"]
-        if root_id not in root_groups:
-            root_info = goal_map.get(root_id, {})
-            root_groups[root_id] = {
+        if root_key not in root_groups:
+            root_groups[root_key] = {
                 "goal_id": root_id,
                 "title": root_info.get("title", entry.get("title", "")),
                 "aspiration_id": root_info.get("aspiration_id",
                                                entry.get("aspiration_id", "")),
-                "cause": entry["root_bottleneck"]["cause"],
+                "cause": cause,
                 "downstream_ids": [],
                 "affected_aspirations": set(),
             }
-        group = root_groups[root_id]
-        if entry["goal_id"] != root_id:
+        group = root_groups[root_key]
+        if own_key != root_key:
             group["downstream_ids"].append(entry["goal_id"])
         group["affected_aspirations"].add(entry["aspiration_id"])
 
     bottlenecks = []
-    for root_id, group in root_groups.items():
+    for group in root_groups.values():
         bottlenecks.append({
             "goal_id": group["goal_id"],
             "title": group["title"],

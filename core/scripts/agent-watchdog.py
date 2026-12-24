@@ -397,6 +397,19 @@ class Event:
     summary: str = ""  # one-line stderr summary
 
 
+def _retirement_writes(note: str) -> tuple:
+    """The (field, value) writes that retire a probe's goal as `skipped`, in order.
+
+    The note goes first, so a failed write leaves an OPEN goal carrying a true
+    sentence. `skip_kind` goes before the status (goal-schemas.md "Skip Kind
+    Field"): precheck-eval.py cycles counts a skipped goal with no kind as failure
+    evidence, and a probe that retires its goal attempted nothing (g-378-18609).
+    Every caller stops at the first failed write, so a status is never written
+    without the kind.
+    """
+    return (("outcome_note", note), ("skip_kind", "cleared"), ("status", "skipped"))
+
+
 class Probe:
     """Base class for watchdog probes.
 
@@ -2074,7 +2087,7 @@ class MirrorWedgeProbe(Probe):
             # zeta's box while working-memory.yaml stayed frozen ~411 sweeps).
             # The exact origin_signal dedup above remains the real guard; this
             # bypasses only the redundant fuzzy layer. Same idiom as
-            # stale-sentinel-canary.py:336 / cargo-cult-detector.py:239.
+            # stale-sentinel-canary.py _file_investigate / cargo-cult-detector.py file_idea.
             _override_reason = (
                 "MirrorWedgeProbe owns exact box-scoped dedup via "
                 "open_goal_exists(origin_signal); the goal-dup-gate keyword "
@@ -2175,7 +2188,7 @@ class MirrorWedgeProbe(Probe):
                           "status still reads open, that write did not land and the goal "
                           "is safe to close by hand (g-115-4868).")
                 ok = True
-                for field, value in (("outcome_note", note), ("status", "skipped")):
+                for field, value in _retirement_writes(note):
                     proc = subprocess.run(
                         [_bash, "core/scripts/aspirations-update-goal.sh", gid,
                          field, value, "--source", g.get("_source", "world")],
@@ -2437,7 +2450,7 @@ class PointerLossProbe(Probe):
                         f"open, that write did not land and the goal is safe to close "
                         f"by hand.")
                 ok = True
-                for field, value in (("outcome_note", note), ("status", "skipped")):
+                for field, value in _retirement_writes(note):
                     proc = subprocess.run(
                         [_bash, "core/scripts/aspirations-update-goal.sh", gid,
                          field, value, "--source", g.get("_source", "world")],
@@ -2913,7 +2926,7 @@ class LockStaleBreakProbe(Probe):
                         f"open, that write did not land and the goal is safe to close by "
                         f"hand.")
                 ok = True
-                for field, value in (("outcome_note", note), ("status", "skipped")):
+                for field, value in _retirement_writes(note):
                     proc = subprocess.run(
                         [_bash, "core/scripts/aspirations-update-goal.sh", gid,
                          field, value, "--source", g.get("_source", "world")],
@@ -4458,8 +4471,10 @@ class GitDriftProbe(Probe):
             from _paths import WORLD_DIR
             import importlib
             pf = importlib.import_module("pointer_freshness")
+            # strict: open_goal_exists alone reads an unreadable queue as "no goal",
+            # which released the latch, and the re-file's dedup is just as blind.
             return bool(pf.open_goal_exists(origin_signal, WORLD_DIR,
-                                             self.ctx.agent_dir))
+                                             self.ctx.agent_dir, strict=True))
         except Exception:  # noqa: BLE001 — fail-open to "open" so the latch
                               # does not re-file on a queue read failure
             return True
@@ -4814,7 +4829,7 @@ class GitDriftProbe(Probe):
                 # write, so a partial failure leaves an open goal carrying a TRUE
                 # sentence rather than a false claim that it was closed.
                 ok = True
-                for field, value in (("outcome_note", note), ("status", "skipped")):
+                for field, value in _retirement_writes(note):
                     proc = subprocess.run(
                         [_bash, "core/scripts/aspirations-update-goal.sh", gid,
                          field, value, "--source", g.get("_source", "world")],
@@ -5404,7 +5419,7 @@ class ReleaseTrainProbe(Probe):
                         f"`skipped`; if the status still reads open, that write did not land "
                         f"and the goal is safe to close by hand (g-115-11017).")
                 ok = True
-                for field, value in (("outcome_note", note), ("status", "skipped")):
+                for field, value in _retirement_writes(note):
                     proc = subprocess.run(
                         [_bash, "core/scripts/aspirations-update-goal.sh", gid,
                          field, value, "--source", g.get("_source", "world")],
@@ -5756,7 +5771,7 @@ class DependencyFunnelProbe(Probe):
                         "if the status still reads open, that write did not land and the "
                         "goal is safe to close by hand.")
                 ok = True
-                for field, value in (("outcome_note", note), ("status", "skipped")):
+                for field, value in _retirement_writes(note):
                     proc = subprocess.run(
                         [_bash, "core/scripts/aspirations-update-goal.sh", gid,
                          field, value, "--source", g.get("source") or "world"],
@@ -6979,7 +6994,7 @@ class BodyHoldCapProbe(Probe):
                                 f"{'/claimed' if g.get('claimed_by') else ''}")
                     continue
                 ok = True
-                for field, value in (("outcome_note", note), ("status", "skipped")):
+                for field, value in _retirement_writes(note):
                     proc = subprocess.run(
                         [_bash, "core/scripts/aspirations-update-goal.sh", gid,
                          field, value, "--source", g.get("_source", "world")],
@@ -7216,10 +7231,10 @@ class StoreOvercapProbe(Probe):
         store, which no sweep cadence can fix). Unreadable / never-landed /
         unreadable-cadence bases FAIL OPEN to filing, matching the probe's
         existing posture that an unclassifiable store is filed, not assumed
-        local. The ratchet still marks a suppressed store, so when the sweep
-        later genuinely falls behind the store is already a repeat offender and
-        files on the first poll past the basis -- the alarm is delayed, never
-        lost. A suppressed filing emits an `info` event (never `critical`, which
+        local. The ratchet still marks a suppressed store, so `surfaced` will
+        not name it again; the probe keeps it in `held` and re-gates it on every
+        poll while it stays over cap, so it files on the first poll past the
+        basis -- the alarm is delayed, never lost. A suppressed filing emits an `info` event (never `critical`, which
         would page) carrying the basis, so the log answers "was it suppressed
         and why".
       - closed when no shared store is over cap, LEVEL-triggered and not gated
@@ -7263,6 +7278,11 @@ class StoreOvercapProbe(Probe):
         # Shared stores whose goal filing failed on an earlier poll (see the
         # class docstring); persisted so a retry survives the process.
         self.unfiled: list[str] = []
+        # Shared stores whose filing the cadence gate held back. The ratchet
+        # has already marked them, so `surfaced` will not name them again while
+        # they stay over cap; they are re-gated on every poll until they file
+        # or fall back under cap, so the alarm is delayed, never lost.
+        self.held: list[str] = []
 
     def check(self) -> list[Event]:
         now = time.time()
@@ -7297,6 +7317,9 @@ class StoreOvercapProbe(Probe):
         # the store, so `surfaced` will never name it again. Retried only while
         # the store is still over cap.
         retry = [p for p in self.unfiled if p in shared_over and p not in shared_new]
+        # A store the gate held back on an earlier poll, still over cap.
+        held = [p for p in self.held
+                if p in shared_over and p not in shared_new and p not in retry]
         # THE CADENCE GATE (). A store over cap between HEALTHY
         # sweeps is the normal state of a line-bounded store -- the sweep cuts
         # it back every cycle -- so filing there is a cry-wolf. The gate keys
@@ -7305,22 +7328,28 @@ class StoreOvercapProbe(Probe):
         # never-landed sweep goal, or an unreadable cadence basis, files. A
         # `refused-no-recovery-layer` store is exempt too -- no sweep cadence
         # can fix a store the sweep is structurally unable to act on.
-        gate = self._sweep_gate(sorted(set(shared_new + retry)), rep)
+        gate = self._sweep_gate(sorted(set(shared_new + retry + held)), rep)
         gate_ok = bool(gate["ok"])
         goal = None
-        if gate_ok and (shared_new or retry):
+        if gate_ok and (shared_new or retry or held):
+            # A held store that now passes the gate files like a retry.
+            retry = sorted(set(retry + held))
             goal = self._file_overcap_goal(sorted(shared_new + retry), rep)
             # Forget the stores only once the goal LANDED or an open one already
             # covers them; a genuine failure retries next poll.
             self.unfiled = ([] if goal.get("filed") or goal.get("dedup")
                             else sorted(shared_new + retry))
+            self.held = []
         else:
             # Gate suppressed the filing, or nothing to file. The ratchet has
-            # already marked any suppressed store, so it stays a repeat offender
-            # and files on the first poll past the basis -- the alarm is delayed,
-            # never lost. A gate-suppressed store is NOT carried in `unfiled`
-            # (that is for FAILED filings only), so it cannot be double-counted.
+            # already marked any suppressed store, so `surfaced` will not name
+            # it again: it is kept in `held` and re-gated on every poll while it
+            # stays over cap, so it files on the first poll past the basis --
+            # the alarm is delayed, never lost. A gate-suppressed store is NOT
+            # carried in `unfiled` (that is for FAILED filings only), so it
+            # cannot be double-counted.
             self.unfiled = []
+            self.held = sorted(set(shared_new + retry + held))
         # Level-triggered and never gated on `unfiled` or any episode flag
         # (guard-3437): that state is box-local and ephemeral, and the box that
         # sees a store clear need not be the one that filed. It needs a real
@@ -7709,7 +7738,7 @@ class StoreOvercapProbe(Probe):
                                 f"{'/claimed' if g.get('claimed_by') else ''}")
                     continue
                 ok = True
-                for field, value in (("outcome_note", note), ("status", "skipped")):
+                for field, value in _retirement_writes(note):
                     proc = subprocess.run(
                         [_bash, "core/scripts/aspirations-update-goal.sh", gid,
                          field, value, "--source", g.get("_source", "world")],
@@ -7734,13 +7763,16 @@ class StoreOvercapProbe(Probe):
                     "detail": f"error: {type(e).__name__}: {e}"}
 
     def to_dict(self) -> dict:
-        return {"last_polled": self.last_polled, "unfiled": list(self.unfiled)}
+        return {"last_polled": self.last_polled, "unfiled": list(self.unfiled),
+                "held": list(self.held)}
 
     def from_dict(self, state: dict) -> None:
         lp = state.get("last_polled")
         self.last_polled = lp if isinstance(lp, (int, float)) else None
         uf = state.get("unfiled")
         self.unfiled = sorted(str(p) for p in uf) if isinstance(uf, list) else []
+        hd = state.get("held")
+        self.held = sorted(str(p) for p in hd) if isinstance(hd, list) else []
 
 
 class EvolutionCollisionProbe(Probe):
@@ -8340,7 +8372,7 @@ class CapabilityAlertProbe(Probe):
                                 f"{'/claimed' if g.get('claimed_by') else ''}")
                     continue
                 ok = True
-                for field_name, value in (("outcome_note", note), ("status", "skipped")):
+                for field_name, value in _retirement_writes(note):
                     proc = subprocess.run(
                         [_bash, "core/scripts/aspirations-update-goal.sh", gid,
                          field_name, value, "--source", g.get("_source", "world")],
@@ -8857,11 +8889,11 @@ def is_worker_body(env: Optional[dict] = None) -> bool:
     """True when this process is a worker Body rather than the reducer.
 
     Reads BODY_ROLE, which the PreToolUse bash hook injects on every Bash call
-    (bash-agent-inject.py:500) and which six other scripts already consume — an
+    (bash-agent-inject.py) and which six other scripts already consume — an
     established signal, not a new one invented here.
 
     WHY THE ROLE SPLIT EXISTS AT ALL. Until g-306-240, `agent-watchdog.py --tick`
-    had exactly ONE caller in the tree — iteration-close.sh:2554 — and the worker
+    had exactly ONE caller in the tree — iteration-close.sh — and the worker
     loop deliberately skips iteration-close. So NO probe had ever executed on a
     worker box: not StalledProbe, not HeartbeatProbe, none. Same structural fact
     behind g-306-233 (workers never pulled) and g-306-235.

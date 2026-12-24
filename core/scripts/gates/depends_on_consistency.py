@@ -8,7 +8,7 @@ described in goal-schemas.md "Output-Passing Dependencies": a list of
 `{goal_id, expects}` dicts that `dependent-unblock.py` uses to prepend a
 predecessor's factual output into the dependent goal's description.
 
-goal-schemas.md:636 states the invariant that keeps the two coherent:
+goal-schemas.md states the invariant that keeps the two coherent:
 
     Each `depends_on.goal_id` MUST also appear in `blocked_by`
 
@@ -30,7 +30,7 @@ rather than duplicating. That is what this module is.
 
 WHY NOT MAKE THE SELECTOR HONOUR `depends_on` INSTEAD. Measured and refuted: the
 selector's predicate is `[bid for bid in _ensure_list(goal.get("blocked_by"))
-if bid not in done_ids]` and `done_ids` is a SET (goal-selector.py:2127). A
+if bid not in done_ids]` and `done_ids` is a SET. A
 `{goal_id, expects}` dict is unhashable, so a union of the two fields raises
 `TypeError: unhashable type: 'dict'` on the first dict-shaped carrier it scores
 — crashing the fleet's mandatory selection entry point rather than suppressing

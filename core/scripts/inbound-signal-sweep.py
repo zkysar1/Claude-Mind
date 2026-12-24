@@ -100,7 +100,8 @@ def sweep(goal, category, blocked_by, me, run=None):
     try:
         if rc != 0:
             raise ValueError("exit %s: %s" % (rc, (err or "").strip()[:120]))
-        signals += board_signals(json.loads(out) if out.strip() else [], me)
+        # board-read.sh --json prints JSONL, one object per line (guard-726).
+        signals += board_signals([json.loads(line) for line in out.splitlines() if line.strip()], me)
     except ValueError as e:
         errors.append("board-read.sh: %s" % e)
     rc, out, err = run("team-state-read.sh", "--field", "agent_status", "--json")

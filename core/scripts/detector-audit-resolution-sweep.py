@@ -112,7 +112,6 @@ TERMINAL_STATES = {"completed", "archived", "skipped", "superseded",
 OPEN_STATUSES = ("pending", "in-progress", "candidate")
 
 _CHECK_TIMEOUT_S = 60
-_REASON_LESS_CHECK_TIMEOUT_S = 120
 
 
 def _py(args, input_text=None):

@@ -366,7 +366,7 @@ def test_recap_call_site_runs_after_every_boost_and_before_the_sort():
     boost_calls = [
         "apply_starvation_boost(scored, STARVATION_CONFIG, RECURRING_CONFIG)",
         "apply_pull_boost(scored, PULL_CONFIG)",
-        "apply_fan_in_boost(scored, all_aspirations, FAN_IN_CONFIG)",
+        "apply_fan_in_boost(scored, _banner_world_asps, FAN_IN_CONFIG, _banner_agent_asps)",
     ]
     sort_call = "scored.sort(key=candidate_sort_key)"
 

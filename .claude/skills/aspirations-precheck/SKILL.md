@@ -47,18 +47,14 @@ cadence loop below — never re-run that battery (FIRE counters).
 
 ⚠ Tiers run by being STAGES in iteration-open.sh, never by a sentence here (g-115-7847).
 
-Rationale, composition contract, worker-vs-reducer meter split: the
-`core/scripts/iteration-open.py` docstring; dark-window trace and
-execution-record design: `core/scripts/precheck-medium-battery.py`.
+Rationale: core/config/rationale/aspirations-precheck-phase-notes.md § Entry battery.
 
 **Step 0a: Budget Meter Start (Magic Wand 2 — g-115-509)** — *fallback only when
 Step 0-open did not run; it calls this itself.* Initialize the
 precheck cost meter. The meter returns "drop" for deferrable sweeps ONLY when
 the zone is `tight` (`zone_drop_rules.tight`) and the call lacks `--zone-exempt`
 (the deferrable battery passes it: g-115-14230). Always-run sweeps (Phase 0-pre,
-0-pre2, 0-pre3) NEVER drop. The former wall-clock drop path was REMOVED
-(g-115-1489: `elapsed` measured LLM latency between calls, not script cost).
-elapsed-ms is still logged for telemetry. Decisions log to `agents/<agent>/session/precheck-drops.jsonl`.
+0-pre2, 0-pre3) NEVER drop. elapsed-ms is still logged for telemetry. Decisions log to `agents/<agent>/session/precheck-drops.jsonl`.
 
 ```
 Bash: bash core/scripts/aspirations-precheck-budget-meter.sh start
@@ -69,19 +65,14 @@ Before any sweep that the table below marks as `medium` or `deferrable`, call
 Always-run sweeps skip the check (they never drop). At the bottom of this
 SKILL.md (after Phase 1) call `meter end` to write the summary record.
 
-The **Invocation** column is the exact command (g-115-6207 — 4 of the names
-below did NOT resolve to a runnable command by name alone, and every one of
-those failures prints to stderr and exits non-zero, which a batched
-`2>/dev/null` loop renders as an empty-stdout all-clear). Sweep NAME ≠ script
+The **Invocation** column is the exact command (g-115-6207). Sweep NAME ≠ script
 name for the two reclaim rows; subcommands are REQUIRED where shown; the
 sentinel/cadence/always-run battery rows are dispatched by their battery, not
-standalone scripts. The always-run rows also name a standalone fallback — those
-scripts DO exist independently and are what a blind battery falls back to; the
-column half is not a duplicate. Phase bodies below remain the authority on flags (--apply forms);
+standalone scripts. The always-run rows also name a standalone fallback. Phase bodies below remain the authority on flags (--apply forms);
 this column mirrors them. rc convention: rc=1 is AMBIGUOUS. precheck-eval
 run-all exits 1 on ACTIONABLE FINDINGS; l1-skew-check --cadence exits 1 with
 ZERO output as a documented silent noop. Judge by OUTPUT, not rc alone.
-Every invocation below was run 2026-08-14 with rc recorded (report forms).
+Rationale (WHY exact commands): core/config/rationale/aspirations-precheck-phase-notes.md § Invocation column.
 
 **Phase BODIES live in a three-part digest** (g-115-6583): the deferrable sweeps,
 the always-run and medium lanes the entry battery runs, and the seven sentinel
@@ -393,8 +384,7 @@ the .py: its header says why):
 ## Phase 0.5.0-pre: Signal-Refresh Hook (Tranche C — rb-390)
 
 Pattern B hook slot `signal-refresh` (`core/config/conventions/domain-hooks.md`),
-read by goal-selector criterion 7d (`user_signal_boost`); with no snapshot the
-scorer adds zero, so an absent convention is correct fail-open. The lane prints
+so an absent convention is correct fail-open. The lane prints
 any convention path to Read, and a `▸ signal-refresh` line when the world
 convention exists: then follow each Step in it, logging and swallowing any step
 that fails. Own commands: `load-conventions.sh signal-refresh` (Read any path),
@@ -494,23 +484,15 @@ IF decision == "drop": SKIP this phase; continue to Phase 0.5b.8.5
 
 ## Phase 0.5b.8.5: Sweep-Mutation Visibility Surface (g-115-2676)
 
-The three sweeps above (0.5b.6/7/8) mutate a goal's status to a TERMINAL value
-but nothing surfaces it — a swept goal leaves BOTH the selector candidate list
-AND its blocked list (rb-4149), so the filer never notices. Canonical incident
-(2026-07-19): 7 goals silently skipped for days, one a heartbeat-writer fix whose
-absence had already produced a live near-miss. This consumer reads the EXISTING
-per-sweep metrics logs (no sweep edits — decoupled, single-source-of-truth) and
-surfaces apply-mutations newer than a per-agent watermark. ALWAYS-RUN (no budget
-meter): a visibility surface must never be dropped, else the invisibility bug
-returns. Cheap (3 tail reads + a watermark r/w); quiet on the common empty case.
-Fail-open — never blocks the loop.
+The three sweeps above (0.5b.6/7/8) mutate a goal's status to a TERMINAL value,
+and the goal leaves both the selector's list and its blocked list (rb-4149);
+this lane surfaces the apply-mutations newer than a per-agent watermark.
+ALWAYS-RUN (no budget meter). Fail-open — never blocks the loop.
+Rationale (WHY a visibility lane): core/config/rationale/aspirations-precheck-phase-notes.md § 0.5b.8.5 sweep surface
 
 ```
-# --announce posts ONE findings-board message per NEW own-applied mutation
-# (own-only: with per-agent watermarks, un-filtered every agent would re-announce
-# the same mutation → N board posts). The stdout header line surfaces ALL new
-# mutations to THIS agent (that IS the cross-agent visibility); the board post is
-# the single cross-agent notification, made once by the applier.
+# --announce posts ONE findings-board message per NEW own-applied mutation; the
+# stdout header line surfaces ALL new mutations to THIS agent.
 Bash: py -3 core/scripts/sweep-mutation-surface.py --announce
 IF stdout contains "SWEEP AUTO-CLOSE":
     Surface the line in the iteration header. If a surfaced goal is one YOU filed
@@ -615,10 +597,8 @@ battery — they keep their own phases below.
 **Do NOT re-derive health-regression's exclusion from its mode.**
 Rationale (WHY each sits outside the battery, and the expired dormancy premise): core/config/rationale/aspirations-precheck-phase-notes.md § 0.5e battery scope
 
-The battery is READ-ONLY (the cadence checks only read goal-count vs last-fire)
-and does NOT read the budget meter — the checks are cheap, so the meter's
-tight-zone `deferrable` drop is applied at DISPATCH time here (gating the
-EXPENSIVE skill invocation, not the cheap check).
+The battery is READ-ONLY and does NOT read the budget meter: the tight-zone
+`deferrable` drop is applied at DISPATCH time here.
 
 ```
 Bash: bash core/scripts/precheck-cadence-battery.sh
@@ -706,9 +686,7 @@ FOR EACH slate row — DISPOSE IT by the per-row protocol: read the record with
 then exactly one of CLOSE / RELEASE / HOLD (a HOLD is recorded with
 `completed-not-closed-slate.sh --hold <goal-id> --reason`), then re-read the record.
 The protocol is in core/config/precheck-modes/cnc-drain-disposition.md. Read it
-before the first row whenever the slate, or the peer leg below, has a row. Moved
-there word for word by LLM-reduction item 70, so an iteration whose slate is empty
-does not load it.
+before the first row whenever the slate, or the peer leg below, has a row.
 
 PEER LEG (WHY: core/config/rationale/completed-not-closed-drain.md § Why the peer leg exists).
 `--peers` runs it from the same rows: for each other holder whose oldest noted row

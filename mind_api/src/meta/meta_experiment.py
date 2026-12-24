@@ -470,7 +470,7 @@ def create(ctx) -> "Response":  # type: ignore[name-defined]
         # permanently.
         #
         # Fail-closed, and the guard-1562 enumeration is small: the only
-        # programmatic caller is aspirations-evolve/SKILL.md:251, the active slot
+        # programmatic caller is aspirations-evolve/SKILL.md, the active slot
         # is empty, and the only historical field value across every stored
         # experiment is `weights.x` — the defect itself.
         #

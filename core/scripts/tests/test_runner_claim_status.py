@@ -230,6 +230,8 @@ def test_stale_heartbeat_refuses():
 @pytest.mark.parametrize("age,want", [(STALE - 1, 0), (STALE, 0), (STALE + 1, 4)])
 def test_staleness_boundary_is_strictly_greater_than(age, want):
     """`age > stale_after` -- at exactly the threshold the claim is still live."""
+    if age == STALE:  # start on a fresh second: one that turned before the read made it a second older
+        time.sleep(1 - time.time() % 1)
     rc, out = _run("status", _claims_body(age=age))
     assert rc == want, f"age={age} vs threshold {STALE} -> rc={rc}, want {want}: {out!r}"
 

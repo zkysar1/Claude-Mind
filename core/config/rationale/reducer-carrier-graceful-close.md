@@ -67,10 +67,10 @@ manifest fixture and transitions nothing the stall classifier reads.
 > wrong tool** — re-measured 2026-09-15T17:45 (alpha) by running it
 > against this very repo. It requires each literal to be DOUBLE-QUOTED, which
 > assumes every copy is a Python-style quoted list. Two are not: the
-> `stop-hook.sh:488` shell alternation
+> `stop-hook.sh` shell alternation
 > (`"^body_state: '?(closed-pending-merge|merged|closed-stale|closed-graceful)'?…"`,
 > pipe-separated inside ONE quoted pattern, no member individually quoted) and
-> the `deadman-directive.sh:201` prose enumeration ("one of closed-pending-merge
+> the `deadman-directive.sh` prose enumeration ("one of closed-pending-merge
 > / merged / closed-stale") inside an LLM-directed heredoc. Note the table below
 > already lists the stop-hook grep as a site, so the doc was contradicting its
 > own prescription. Correcting the DIRECTORY scope while keeping a

@@ -456,6 +456,91 @@ def test_remove_original_tree(tmp_path):
     assert not errs and not src.exists()
 
 
+def test_a_file_written_after_the_copy_is_never_deleted(tmp_path, monkeypatch):
+    """remove_original deleted the whole tree, not the files it had copied and verified, so a
+    file written between the verify and the removal was deleted with no archive copy. Only what
+    the copy recorded is removed now; the new file stays in temp/ and the item is reported left."""
+    env = Env(tmp_path, monkeypatch)
+    item = env.make_dir("proj", days_old=10, files=("a.txt",))
+    _force_orphan(monkeypatch)
+    real_verify = TOA.verify_item
+
+    def verify_then_write(dst, rec):
+        out = real_verify(dst, rec)
+        (item / "late.txt").write_text("written after the copy", encoding="utf-8")
+        return out
+
+    monkeypatch.setattr(TOA, "verify_item", verify_then_write)
+    rec = TOA.run_agent("alpha", env.adir, apply=True, min_age_days=7.0, cap_gib=2.0,
+                        now=NOW, deadline=None, clock=time.monotonic, archive_root=env.archive)
+    assert (item / "late.txt").read_text(encoding="utf-8") == "written after the copy"
+    assert not (item / "a.txt").exists()                        # the copied file did go
+    assert (Path(rec["archive_dir"]) / "proj" / "a.txt").exists()
+    assert not rec["moved"] and rec["left"][0]["outcome"].startswith("left:")
+
+
+def test_the_sums_are_on_disk_before_the_original_goes(tmp_path, monkeypatch):
+    """The sums were written only after a clean removal. A removal that stopped part-way (a file it
+    may not delete, a kill) left files that exist only in the archive with no line in SHA256SUMS,
+    and the item's row did not say where its copy is."""
+    env = Env(tmp_path, monkeypatch)
+    item = env.make_dir("proj", days_old=10, files=("a.txt", "b.txt"))
+    _force_orphan(monkeypatch)
+    real_unlink, real_remove = os.unlink, TOA.remove_original
+    sums_at_removal = []
+
+    def guarded_unlink(path, *a, **k):
+        if str(path) == str(item / "b.txt"):
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_unlink(path, *a, **k)
+
+    def look_then_remove(path, copied=None):
+        sums_at_removal.append(next(env.archive.rglob("SHA256SUMS")).read_text(encoding="utf-8"))
+        return real_remove(path, copied)
+
+    monkeypatch.setattr(TOA, "remove_original", look_then_remove)
+    monkeypatch.setattr(TOA.os, "unlink", guarded_unlink)
+    rec = TOA.run_agent("alpha", env.adir, apply=True, min_age_days=7.0, cap_gib=2.0,
+                        now=NOW, deadline=None, clock=time.monotonic, archive_root=env.archive)
+    monkeypatch.setattr(TOA.os, "unlink", real_unlink)
+    adir = Path(rec["archive_dir"])
+    assert [p.name for p in item.iterdir()] == ["b.txt"]        # a.txt is only in the archive now
+    want = ["%s  %s" % (TOA.sha_file(str(adir / n)), n) for n in ("proj/a.txt", "proj/b.txt")]
+    assert sums_at_removal[0].splitlines() == want
+    assert (adir / "SHA256SUMS").read_text(encoding="utf-8").splitlines() == want
+    row = json.loads((adir / "results.jsonl").read_text(encoding="utf-8"))
+    assert row["outcome"].startswith("left: original removal failed")
+    assert row["archived_to"] == str(adir / "proj")
+
+
+def test_a_copy_that_fails_leaves_no_partial_copy_and_is_recorded(tmp_path, monkeypatch):
+    """A file the lane cannot read made copy_item fail part-way: the half-made copy stayed in the
+    archive (one more on every run, since the item stays pending), the receipt said COMPLETE and
+    "left: 1 (see results.jsonl)", and results.jsonl held no row for it. The partial copy is now
+    removed (the original never left temp/) and every item, moved or left, gets a row."""
+    import builtins
+    env = Env(tmp_path, monkeypatch)
+    item = env.make_dir("proj", days_old=10, files=("a.txt", "b.txt"))
+    _force_orphan(monkeypatch)
+    real_open = builtins.open
+
+    def guarded_open(path, mode="r", *a, **k):
+        if str(path) == str(item / "b.txt") and "r" in mode:
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_open(path, mode, *a, **k)
+
+    monkeypatch.setattr(builtins, "open", guarded_open)
+    rec = TOA.run_agent("alpha", env.adir, apply=True, min_age_days=7.0, cap_gib=2.0,
+                        now=NOW, deadline=None, clock=time.monotonic, archive_root=env.archive)
+    monkeypatch.setattr(builtins, "open", real_open)
+    adir = Path(rec["archive_dir"])
+    assert (item / "a.txt").exists() and (item / "b.txt").exists()     # nothing left temp/
+    assert rec["left"][0]["outcome"].startswith("left: copy failed")
+    assert not (adir / "proj").exists(), "a partial copy stayed in the archive"
+    rows = [json.loads(l) for l in (adir / "results.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert [(r["name"], r["outcome"][:16]) for r in rows] == [("proj", "left: copy faile")]
+
+
 def test_take_lock_mutual_exclusion(tmp_path):
     lock = tmp_path / "temp-archive.lock"
     assert TOA.take_lock(lock, 60) is None          # first run takes it
@@ -463,6 +548,63 @@ def test_take_lock_mutual_exclusion(tmp_path):
     assert held is not None and held["held_for_s"] is not None   # second is refused
     lock.unlink()                                    # release
     assert TOA.take_lock(lock, 60) is None          # taken again after release
+
+def _lock(env):
+    return env.archive.parent / "temp-archive.lock"
+
+
+def test_a_long_apply_keeps_its_lock_fresh(tmp_path, monkeypatch, capsys):
+    """The run lock reads stale after the time budget, 60 s by default, and was never refreshed,
+    so a second run could take it while the first was still copying. Each item now refreshes it."""
+    env = Env(tmp_path, monkeypatch)
+    env.make_file("one.txt", days_old=10)
+    env.make_file("two.txt", days_old=10)
+    _force_orphan(monkeypatch)
+    real_copy = TOA.copy_item
+    ages = []
+
+    def copy_then_age_the_lock(src, dst):
+        lock = _lock(env)
+        ages.append(time.time() - lock.stat().st_mtime)
+        old = time.time() - 120
+        os.utime(lock, (old, old))          # this item took two minutes
+        return real_copy(src, dst)
+
+    monkeypatch.setattr(TOA, "copy_item", copy_then_age_the_lock)
+    rc = TOA.main(["--agent", "alpha", "--apply", "--format", "json"], now=NOW)
+    capsys.readouterr()
+    assert rc == 0 and len(ages) == 2
+    assert ages[1] < 60, "the lock read %.0f s old when the second item started" % ages[1]
+
+
+def test_a_run_never_removes_a_lock_another_run_holds(tmp_path, monkeypatch, capsys):
+    """When a second run took the lock as stale, the first run's finally unlinked it, leaving the
+    second run unguarded. A run removes the lock only while it still holds it."""
+    env = Env(tmp_path, monkeypatch)
+    env.make_file("one.txt", days_old=10)
+    _force_orphan(monkeypatch)
+    real_run_agent = TOA.run_agent
+
+    def run_then_lose_the_lock(*a, **k):
+        out = real_run_agent(*a, **k)
+        _lock(env).write_text("99999 another-run\n", encoding="utf-8")
+        return out
+
+    monkeypatch.setattr(TOA, "run_agent", run_then_lose_the_lock)
+    rc = TOA.main(["--agent", "alpha", "--apply", "--format", "json"], now=NOW)
+    capsys.readouterr()
+    assert rc == 0
+    assert _lock(env).read_text(encoding="utf-8") == "99999 another-run\n"
+
+
+def test_a_finished_apply_removes_its_own_lock(tmp_path, monkeypatch, capsys):
+    env = Env(tmp_path, monkeypatch)
+    env.make_file("one.txt", days_old=10)
+    _force_orphan(monkeypatch)
+    assert TOA.main(["--agent", "alpha", "--apply", "--format", "json"], now=NOW) == 0
+    capsys.readouterr()
+    assert not _lock(env).exists()
+
 
 # -- regressions: a dry run writes nothing; unknown records and git work stay ----
 

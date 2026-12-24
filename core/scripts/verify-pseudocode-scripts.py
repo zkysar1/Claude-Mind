@@ -3,6 +3,10 @@
 # SKILL.md against actual script existence and --help output. Catches
 # phantom scripts and phantom flags before they ship.
 #
+# A default run also checks, for existence only, the same references in every
+# other framework text an agent reads: rules, skill side files, core/config,
+# CLAUDE.md, and the usage lines and messages of core/scripts and the daemon.
+#
 # Subcommand-aware: handles `py -3 core/scripts/aspirations.py read --active`
 # by probing `aspirations.py --help` (top-level flags + subcommand list)
 # and then ONLY the subcommands an invocation actually references.
@@ -58,6 +62,18 @@ BASH = _resolve_bash()
 
 INVOKE_RE = re.compile(
     r'\b(?:bash|py\s+-3|python3?)\s+core/scripts/([A-Za-z0-9_-]+)\.(sh|py)\b'
+)
+
+# Names that stand for "some script" in an example.
+PLACEHOLDER_NAMES = {"foo", "x", "acme-tool"}
+
+# Framework texts besides SKILL.md. Tests are left out: they name scripts that
+# must not exist on purpose.
+TEXT_GLOBS = (
+    "CLAUDE.md", ".claude/rules/**/*.md", ".claude/skills/**/*.md",
+    "core/config/**/*.md", "core/config/**/*.yaml",
+    "core/scripts/*.sh", "core/scripts/*.py", "core/scripts/gates/*.py",
+    "mind_api/src/**/*.py",
 )
 
 FLAG_RE = re.compile(r'(--[a-zA-Z][a-zA-Z0-9_-]*)')
@@ -207,6 +223,8 @@ def scan_files(skill_files):
                 ext = m.group(2)
                 if not any(c.islower() for c in script_name):
                     continue  # placeholder like X.py
+                if script_name in PLACEHOLDER_NAMES:
+                    continue
                 filename = f"{script_name}.{ext}"
                 segment = _segment_after_match(line, m.end())
                 invocations.append({
@@ -218,6 +236,13 @@ def scan_files(skill_files):
     return invocations, unique_scripts
 
 
+def framework_texts():
+    """Every file of TEXT_GLOBS that is not a SKILL.md, once each."""
+    found = {p for g in TEXT_GLOBS for p in PROJECT_ROOT.glob(g)
+             if p.is_file() and p.name != "SKILL.md"}
+    return sorted(found)
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(
         description="Validate `bash|py -3|python3 core/scripts/<name>.<ext>` "
@@ -225,9 +250,9 @@ def main(argv=None):
                     "--help output (subcommand-aware, parallel probe).",
     )
     p.add_argument("--json", action="store_true", help="Emit JSON results")
-    p.add_argument("--dir", default=str(SKILLS_DIR),
-                   help="Directory to recurse for SKILL.md "
-                        "(default: .claude/skills/)")
+    p.add_argument("--dir", default=None,
+                   help="Directory to recurse for SKILL.md, and nothing else "
+                        "(default: .claude/skills/ plus the other framework texts)")
     p.add_argument("--workers", type=int, default=PROBE_WORKERS,
                    help=f"Parallel --help probes (default: {PROBE_WORKERS})")
     p.add_argument("--scripts-only", action="store_true",
@@ -237,13 +262,15 @@ def main(argv=None):
                         "would inflate evaluation time.")
     args = p.parse_args(argv)
 
-    target = Path(args.dir).resolve()
+    target = Path(args.dir or SKILLS_DIR).resolve()
     if not target.exists():
         print(f"ERROR: dir not found: {target}", file=sys.stderr)
         return 2
 
     skill_files = sorted(target.rglob("SKILL.md"))
     invocations, unique_scripts = scan_files(skill_files)
+    other_texts = framework_texts() if args.dir is None else []
+    other_invocations, other_scripts = scan_files(other_texts)
 
     # Pass 2: probe top-level --help for every unique script in parallel.
     # In --scripts-only mode we skip the subprocess probe and only record
@@ -283,7 +310,10 @@ def main(argv=None):
                 sub_flags[key] = fut.result()
 
     # Pass 5: validate every invocation against cached help.
-    results = {"phantom_scripts": [], "phantom_flags": []}
+    results = {"phantom_scripts": [
+        {k: inv[k] for k in ("file", "line", "script", "snippet")}
+        for inv in other_invocations if not (SCRIPTS_DIR / inv["script"]).exists()
+    ], "phantom_flags": []}
     for inv in invocations:
         fn = inv["script"]
         status, info = top_info.get(fn, ("missing", None))
@@ -315,7 +345,8 @@ def main(argv=None):
 
     if args.json:
         results["scanned_files"] = len(skill_files)
-        results["unique_scripts"] = len(unique_scripts)
+        results["scanned_texts"] = len(other_texts)
+        results["unique_scripts"] = len(unique_scripts | other_scripts)
         print(json.dumps(results, indent=2))
     else:
         if results["phantom_scripts"]:
@@ -329,8 +360,9 @@ def main(argv=None):
                 print(f"  {r['file']}:{r['line']}  {r['script']}  {r['flag']}")
                 print(f"    {r['snippet']}")
         if not found:
-            print(f"clean — scanned {len(skill_files)} SKILL.md files, "
-                  f"{len(unique_scripts)} unique scripts referenced")
+            print(f"clean — scanned {len(skill_files)} SKILL.md files and "
+                  f"{len(other_texts)} other framework texts, "
+                  f"{len(unique_scripts | other_scripts)} unique scripts referenced")
 
     return 1 if found else 0
 

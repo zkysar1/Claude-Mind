@@ -43,7 +43,14 @@ STUB_RUNTIME = r'''#!/usr/bin/env bash
 # Stub of core/scripts/_runtime.sh: logs what the wrapper sent, answers a canned body.
 rt_url_encode() { printf '%s' "$1"; }
 rt_python_launcher() { printf '%s' "$STUB_PYTHON"; }
-rt_call() { printf '%s %s %s\n' "$1" "$2" "$4" > "$STUB_LOG"; printf '%s' "$STUB_RESPONSE"; return "${STUB_RC:-0}"; }
+rt_call() {
+  local method="$1" path="$2" query="" body="<none>"; shift 2
+  while [ $# -gt 0 ]; do
+    case "$1" in --query) query="$2"; shift 2;; --body-string) body="$2"; shift 2;; *) shift;; esac
+  done
+  printf '%s %s %s body=%s\n' "$method" "$path" "$query" "$body" > "$STUB_LOG"
+  printf '%s' "$STUB_RESPONSE"; return "${STUB_RC:-0}"
+}
 rt_try_autospawn() { return 1; }
 rt_no_daemon_error() { echo "stub: no daemon" >&2; exit 1; }
 '''
@@ -84,7 +91,7 @@ def test_the_key_rides_the_query_and_the_echo_is_reported(tree, wrapper, store):
 
     assert r.returncode == 0, r.stderr
     assert sent == (f"POST /v1/store/set-field store={store}&id=rb-1&field=status"
-                    f"&value=retired&expect_key={KEY}"), sent
+                    f"&expect_key={KEY} body=retired"), sent
     assert f"[{wrapper}] precondition_checked record-key={KEY}" in r.stderr, r.stderr
     assert json.loads(r.stdout)["id"] == "rb-1"
 
@@ -109,12 +116,12 @@ def test_an_echo_that_names_another_key_is_exit_5(tree, wrapper):
 
 
 @pytest.mark.parametrize("wrapper,store", WRAPPERS.items())
-def test_without_the_flag_the_query_is_exactly_what_it_was(tree, wrapper, store):
+def test_without_the_flag_the_query_names_the_record_and_the_body_is_the_value(tree, wrapper, store):
     """Control for every case above: no key, no echo required, nothing appended."""
     r, sent = _run(tree, wrapper, ["rb-1", "status", "retired"], _answer(None))
 
     assert r.returncode == 0, r.stderr
-    assert sent == f"POST /v1/store/set-field store={store}&id=rb-1&field=status&value=retired", sent
+    assert sent == f"POST /v1/store/set-field store={store}&id=rb-1&field=status body=retired", sent
     assert "precondition_checked" not in r.stderr
 
 

@@ -17,8 +17,8 @@ agent's Session-56 audit named explicitly.
 
 ### `--override-all "<justification>"` — bulk bypass
 
-The agent-friendly path. Supplied ONCE on the orchestrator script (aspirations.py
-add / add-goal / cmd_add, create-blocker.py main). The orchestrator fans the
+The agent-friendly path. Supplied ONCE on the orchestrator script (aspirations-add.sh,
+aspirations-add-goal.sh, create-blocker.py main). The orchestrator fans the
 SAME justification into every per-gate slot that wasn't individually set.
 
 Use when one rationale applies cleanly to ALL gates the operation invokes:

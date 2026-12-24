@@ -32,7 +32,8 @@ is then excluded. Measured 2026-08-04 (echo): 829 vs 827 — the two ids are
 Pinned by test_archived_stage_asymmetry_is_pinned — do not "fix" it by mimicking the
 archive-only read, which would report a stage the live record contradicts.
 
-Equivalence target: stdout of `python3 core/scripts/pipeline.py read --<flag>`.
+Written to match the stdout of the old `pipeline.py read --<flag>`, which
+is gone: this endpoint is the only reader now.
 
 What this endpoint does NOT do:
   - Honor source=agent. Pipeline is world-only by design (only one

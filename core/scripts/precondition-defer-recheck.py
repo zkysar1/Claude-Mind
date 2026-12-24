@@ -42,7 +42,10 @@ predicates; any that is not makes the goal a SKIP with
 row carrying BOTH `all_passed: true` and a non-empty `uncovered_gate_refs`
 is precisely a defer the pre-fix sweep would have wrongly cleared, so the
 sweep now measures its own former error rate on every run. Fails CLOSED: an
-unrecognised reference means do not clear.
+unrecognised reference means do not clear. Each such row also lists
+`opened_nets`, the waits that may have passed on a safety net past its time;
+a goal with none is in `uncovered_gate_would_clear` (g-378-18582). The sweep
+still clears none of them.
 
 TIME GATE (g-115-14202). A goal is skipped for its `deferred_until` only while
 that date is in the FUTURE (`_deferred_until.has_future_deferred_until`, the
@@ -109,6 +112,9 @@ Exit: always 0 (reporting tool). JSON output:
                                   # medium battery can print them as a finding
                                   # instead of leaving the freeze silent
                                   # ()
+    "uncovered_gate_would_clear": [goal_ids],  # those with no opened safety net:
+                                  # only the extra reference holds them
+                                  # ()
     "cleared": N,             # actually cleared (apply only)
     "would_clear": [goal_ids],# dry-run list
     "details": [...],         # per-goal reasoning
@@ -123,7 +129,14 @@ WORLD RELEASE PROVIDER (g-370-12256). After the structured path, the eligible de
 records end, in prose no stored predicate tests. The provider only judges; this script applies a verdict (clear, or note) under its
 own guards: the verdict was judged on the defer text the goal still carries, the note lands once per marker through the field's
 compare-and-swap, and a clear is written only after the note that keeps the defer text on the goal. Contract and the section that
-implements it: "World release provider" below.
+implements it: "World release provider" below. Its context also carries the controlled pull-request reader below (pr_state) and
+what this pass's evaluation found on each candidate (checks).
+
+CLOSED PULL-REQUEST WAITS (g-353-13728). A stored `pr_merged` or `pr_ready` wait on a PR closed without merge can never pass, so
+every live goal holding one, deferred or not, gets one Unblock and one note; nothing is cleared. A state is used only behind two
+controls (a nonexistent PR unreadable, an open one reading OPEN); when no waited repository has an open PR, a state counts only in a
+repository where a PR listed in that state was just read right. What cannot be read is unknown, never merged or closed. The JSON
+also carries `closed_pr_waits` (the lane's findings) and `pr_controls` (`{"passed", "detail"}`, or null when nothing was read).
 
 Reference: g-302-02 (this script). Sibling pattern: defer-recheck.py.
 """
@@ -148,6 +161,7 @@ PROJECT_ROOT = CORE_ROOT.parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 from _dt import parse_naive_iso  # noqa: E402  (shared tzinfo-stripping naive-ISO parse, )
+from gates.net_backoff import SAFETY_AFTER_FLAG  # noqa: E402  (: the framework's net flag, SSOT)
 from _deferred_until import has_future_deferred_until  # noqa: E402  ( SSOT shared with goal-selector.py and defer-recheck.py)
 from gates import stored_waits as _wait_hygiene  # noqa: E402  (: UNMET_AT_STORE mark, SSOT)
 import _rt  # canonical Python -> daemon client (post-cutover; see _rt.py)
@@ -155,7 +169,9 @@ import _rt  # canonical Python -> daemon client (post-cutover; see _rt.py)
 # Canonical path + fileop primitives (same SSOT as defer-recheck.py).
 from _paths import WORLD_DIR  # noqa: E402
 from _fileops import locked_append_jsonl  # noqa: E402
-from predicate import evaluate_all  # noqa: E402
+from predicate import evaluate_all, listed_pr_numbers, probe_pr_state  # noqa: E402
+from gates.goal_title import compose_title  # noqa: E402  (goal-title standard)
+from _owner_qualified_signal import qualified_signal  # noqa: E402
 
 
 # --- Uncovered-gate guard () ------------------------------------
@@ -266,6 +282,48 @@ def _uncovered_gate_refs(reason, struct_pcs, self_id):
         if low not in covered:
             out.append(gid)
     return out
+
+
+# --- Opened safety nets () ----------------------------------------
+#
+# A stored wait can also open on the clock: a --safety-after inside its probe, or a
+# clock test OR-joined to it (`probe || [ date -ge X ]`). Past X it passes whatever
+# happened, so that pass says nothing about the awaited event. An after_time wait and
+# a clock command with no OR arm are the awaited condition itself and never count.
+_CLOCK_READ_RE = re.compile(r"\$\(\s*date\b")
+_OR_ARM_RE = re.compile(r"\|\||&&\s*exit\s+0\b")
+# The spellings stored waits use: ISO (with or without Z), compact stamps, epoch seconds.
+_CLOCK_TIME_RE = re.compile(
+    r"(?<![\w-])(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?Z?|20\d{6}T\d{6}"
+    r"|20\d{10}(?:\d{2})?|1[6-9]\d{8})(?![\w-])")
+
+
+def _clock_time(text):
+    """The naive time a clock literal names, or None when it does not parse."""
+    if "-" in text:
+        return parse_naive_iso(text)
+    if "T" not in text and len(text) == 10:
+        return dt.datetime.fromtimestamp(int(text))
+    fmt = {15: "%Y%m%dT%H%M%S", 14: "%Y%m%d%H%M%S", 12: "%Y%m%d%H%M"}.get(len(text))
+    try:
+        return dt.datetime.strptime(text, fmt) if fmt else None
+    except ValueError:
+        return None
+
+
+def _opened_net_ids(struct_pcs, now):
+    """Ids of the waits whose pass may have come from an opened safety net rather than
+    from the event they wait for. An OR arm with no readable time counts as opened."""
+    opened = []
+    for pc in struct_pcs:
+        command = str(pc.get("command") or pc.get("cmd") or "")
+        nets = [parse_naive_iso(m.group(1)) for m in SAFETY_AFTER_FLAG.finditer(command)]
+        if _CLOCK_READ_RE.search(command) and _OR_ARM_RE.search(command):
+            times = [t for t in map(_clock_time, _CLOCK_TIME_RE.findall(command)) if t]
+            nets.append(max(times) if times else now)
+        if any(t is not None and t <= now for t in nets):
+            opened.append(str(pc.get("id") or "<no id>"))
+    return opened
 
 
 # --- Metrics logging (mirrors defer-recheck.py — rb-468 family) -------------
@@ -616,7 +674,7 @@ def _append_goal_note(source, goal, text, marker, dry_run=False):
     return "appended", None
 
 
-def _run_release_provider(candidates, all_goals, apply, metrics_path):
+def _run_release_provider(candidates, all_goals, apply, metrics_path, extra_context=None):
     """Run the world provider over the eligible goals the structured path left and apply its verdicts. -> the release summary dict."""
     out = {"status": "absent", "error": None, "would_clear": [], "cleared": [], "would_note": [], "noted": [],
            "kept": [], "failed": [], "refused": [], "details": []}
@@ -629,7 +687,8 @@ def _run_release_provider(candidates, all_goals, apply, metrics_path):
     statuses = {g.get("id"): g.get("status") for g in all_goals}
     try:
         verdicts = mod.release_verdicts([dict(g) for g in candidates],
-                                        {"now": dt.datetime.now(), "statuses": statuses, "board_rows": None})
+                                        {"now": dt.datetime.now(), "statuses": statuses, "board_rows": None,
+                                         **(extra_context or {})})
     except Exception as e:  # the provider is world code: its failure must not stop the sweep's own work
         out.update(status="error", error="%s: %s" % (type(e).__name__, str(e)[:300]))
         return out
@@ -704,6 +763,204 @@ def _run_release_provider(candidates, all_goals, apply, metrics_path):
     return out
 
 
+# --- Pull-request states and the stored waits on a closed PR () -----
+#
+# A stored pr_merged or pr_ready wait on a PR that reads CLOSED without merge can never pass. The selector withholds a
+# goal behind a failing stored wait, deferred or not, and predicate.py's "CLOSED without merge" verdict had no reader,
+# so such a goal stayed hidden for good. This lane gives each one an Unblock goal and a note, once; it clears nothing.
+# The world release provider reads PR states through the same reader, for a wait written in words.
+
+NONEXISTENT_PR = 999999999  # no repository reaches this number: a state read for it shows a reader inventing states
+_PR_WAIT_TYPES = ("pr_merged", "pr_ready")
+_LIVE_STATUSES = ("pending", "in-progress", "blocked")
+
+
+class PrStates:
+    """The pull-request states one sweep pass acts on: "MERGED", "OPEN", "CLOSED", or None for unknown.
+
+    Two controls run once, before the first reading is used: a nonexistent PR of that repository must be unreadable,
+    and an open PR of a waited repository must read OPEN. With either failed every reading is unknown, so nothing is
+    filed, noted or cleared on a reader that cannot tell a finished PR from an open or an absent one. When no waited
+    repository has an open PR to read, each repository answers for itself: one PR that GitHub lists in each state must
+    read in that state, and only the states so read count there (one misread or failed call, and none do). The state comes
+    from predicate.py's pr_merged read and its cache, so the sweep and the selector judge one thing; a stale cached
+    answer after a failed read counts as unknown here."""
+
+    def __init__(self, repos=()):
+        self.repos = list(dict.fromkeys(repos))  # where the open-PR control may look, besides the repo asked about
+        self.controls = None  # (passed, detail), set at the first ask
+        self._proven = None  # with no open PR to read: {repo: (the states it read right, what was read)}
+        self._seen = {}
+
+    def _run_controls(self, repo):
+        try:
+            state = probe_pr_state(repo, NONEXISTENT_PR)
+        except Exception:  # noqa: BLE001 - unreadable is the expected answer
+            pass
+        else:
+            return False, "the nonexistent-PR control read %s on %s" % (state, repo)
+        proven = {}
+        for candidate in [repo] + [r for r in self.repos if r != repo]:
+            try:
+                numbers = listed_pr_numbers(candidate, "OPEN")
+            except Exception as e:  # noqa: BLE001 - try the next repo
+                proven[candidate] = (), "the open PRs of %s could not be listed: %s: %s" % (
+                    candidate, type(e).__name__, str(e)[:160])
+                continue
+            if not numbers:
+                continue
+            try:
+                state = probe_pr_state(candidate, numbers[0])
+            except Exception as e:  # noqa: BLE001
+                return False, "the open-PR control is unreadable: %s: %s" % (type(e).__name__, str(e)[:160])
+            if state != "OPEN":
+                return False, "the open-PR control read %s on %s#%d" % (state, candidate, numbers[0])
+            return True, "%s#%d read OPEN and %s#%d was unreadable" % (candidate, numbers[0], repo, NONEXISTENT_PR)
+        self._proven = proven
+        read = [self._prove(r) for r in dict.fromkeys([repo] + self.repos)]
+        return any(states for states, _ in read), "; ".join(
+            ["no open PR found for the open-PR control"] + [detail for _, detail in read])
+
+    def _prove(self, repo):
+        """The states this pass may believe in `repo` when no open PR could be read, and what showed it."""
+        if repo not in self._proven:
+            self._proven[repo] = self._read_listed(repo)
+        return self._proven[repo]
+
+    @staticmethod
+    def _read_listed(repo):
+        right = {}
+        try:
+            for listed in ("OPEN", "MERGED", "CLOSED"):
+                for number in listed_pr_numbers(repo, listed):
+                    state = probe_pr_state(repo, number)
+                    if state != listed:
+                        return (), "%s#%d is listed %s but read %s" % (repo, number, listed, state)
+                    right[listed] = "%s#%d read %s" % (repo, number, listed)
+        except Exception as e:  # noqa: BLE001 - one failed call leaves the whole repository unknown
+            return (), "%s could not be checked: %s: %s" % (repo, type(e).__name__, str(e)[:160])
+        return tuple(right), ", ".join(right.values()) or "%s: it lists no PR" % repo
+
+    def state(self, repo, pr):
+        if self.controls is None:
+            self.controls = self._run_controls(repo)
+            if not self.controls[0]:
+                print("precondition-defer-recheck: every PR state is unknown this pass: %s" % self.controls[1],
+                      file=sys.stderr)
+        if not self.controls[0]:
+            return None
+        if (repo, pr) not in self._seen:
+            result = evaluate_all([{"type": "pr_merged", "repo": repo, "pr": pr}], mode="all", include_skippable=True)[0]
+            seen = result.observed_value if isinstance(result.observed_value, dict) else {}
+            state = None if seen.get("source") == "stale-cache" else seen.get("state")
+            if self._proven is not None and state not in self._prove(repo)[0]:
+                state = None
+            self._seen[(repo, pr)] = state
+        return self._seen[(repo, pr)]
+
+
+def _stored_pr_waits(goal):
+    """The (repo, pr) of the goal's stored PR waits. A wait handoff-watch woke (an anchor and delay_seconds 0) has
+    ended without a probe and is left out."""
+    out = []
+    for p in (goal.get("verification") or {}).get("preconditions") or []:
+        if not (isinstance(p, dict) and p.get("type") in _PR_WAIT_TYPES):
+            continue
+        repo, pr = p.get("repo"), p.get("pr")
+        if not (isinstance(repo, str) and "/" in repo and isinstance(pr, int) and not isinstance(pr, bool) and pr > 0):
+            continue
+        if not (p.get("anchor") and p.get("delay_seconds") == 0):
+            out.append((repo, pr))
+    return list(dict.fromkeys(out))
+
+
+def _checks_state(pcs_raw, struct_pcs, pc_results):
+    """What the stored preconditions of a goal the structured path left say, for the release provider: "none" (it has
+    none), "pass", "fail", or "unverifiable" (a string, box-local or not_machine_checkable precondition)."""
+    if any(not r.passed for r in pc_results):
+        return "fail"
+    if len(struct_pcs) != len(pcs_raw) or any(r.type == "not_machine_checkable" for r in pc_results):
+        return "unverifiable"
+    return "pass" if pc_results else "none"
+
+
+def _signal_closed_wait(goal, closed, every_goal, apply, out):
+    """File the Unblock goal for a wait on closed PRs (unless one is open) and note the waiting goal, once."""
+    gid, source = goal["id"], goal["_source"]
+    prs = ", ".join(sorted(closed))
+    marker = "closedpr-" + hashlib.sha256(prs.encode("utf-8")).hexdigest()[:10]
+    if _append_goal_note(source, goal, "", marker, dry_run=True)[0] == "already":
+        out["already"].append(gid)
+        return
+    signal = qualified_signal("unblock:", gid, source)
+    unblock = next((u.get("id") for u in every_goal
+                    if u.get("origin_signal") == signal and u.get("status") in _LIVE_STATUSES), None)
+    if unblock is None and not apply:
+        out["would_file"].append(gid)
+    elif unblock is None:
+        record = {
+            "title": compose_title("Unblock:", goal.get("title") or "", sep=" ", tail=" — awaited PR closed",
+                                   fallback="Unblock: a goal whose awaited PR closed unmerged"),
+            "priority": goal.get("priority") if goal.get("priority") in ("HIGH", "MEDIUM", "LOW") else "MEDIUM",
+            "participants": ["agent"],
+            "category": goal.get("category") or "framework-architecture",
+            "origin_signal": signal,
+            "description": (
+                "%s waits on %s, which reads CLOSED without merge, so the wait can never pass and the selector withholds "
+                "the goal. Read where the work went (the pull request's comments and the goal's notes), then re-point the "
+                "stored wait to the pull request that carries it, or close or re-plan %s. Found by "
+                "precondition-defer-recheck." % (gid, prs, gid)),
+            "verification": {"outcomes": [
+                "The stored wait of %s names a pull request that can still merge, or %s is closed or re-planned; its "
+                "record says which, and what was read." % (gid, gid)]},
+        }
+        try:
+            reply = _rt.aspirations_add_goal(goal["_aspiration_id"], record, source=source)
+            unblock = (reply or {}).get("goal_id") or (reply or {}).get("id")
+            if not unblock:
+                raise ValueError("the reply names no goal: %s" % str(reply)[:200])
+        except Exception as e:  # no note without the goal, so the next pass tries again
+            why = "%s: %s" % (type(e).__name__, str(getattr(e, "body", None) or e)[:300])
+            out["failed"].append({"goal_id": gid, "why": why})
+            print("precondition-defer-recheck: no Unblock filed for %s: %s" % (gid, why), file=sys.stderr)
+            return
+        out["filed"].append(unblock)
+    note = ("A stored wait of this goal can never pass: %s reads CLOSED without merge (%s, precondition-defer-recheck). "
+            "Nothing was cleared. Re-point the wait to the pull request that carries the work, or close or re-plan the "
+            "goal%s." % (prs, dt.datetime.now().isoformat(timespec="seconds"),
+                         "; %s is this goal's open Unblock" % unblock if unblock else ""))
+    status, detail = _append_goal_note(source, goal, note, marker, dry_run=not apply)
+    if status == "appended":
+        out["noted"].append(gid)
+    elif status == "would_append":
+        out["would_note"].append(gid)
+    elif status == "failed":
+        out["failed"].append({"goal_id": gid, "why": detail})
+
+
+def _run_closed_pr_waits(goals, every_goal, states, apply):
+    """Signal each live goal whose stored wait names a PR that reads CLOSED without merge. An OPEN or MERGED PR is left
+    to the selector; an unreadable one is reported as unknown. -> the summary dict."""
+    out = {"waiting_goals": 0, "closed": [], "unknown": [], "filed": [], "would_file": [], "noted": [], "would_note": [],
+           "already": [], "failed": []}
+    for g in goals:
+        waits = _stored_pr_waits(g) if g.get("status") in _LIVE_STATUSES else []
+        if not waits:
+            continue
+        out["waiting_goals"] += 1
+        closed = []
+        for repo, pr in waits:
+            state = states.state(repo, pr)
+            if state is None:
+                out["unknown"].append({"goal_id": g["id"], "pr": "%s#%d" % (repo, pr)})
+            elif state == "CLOSED":
+                closed.append("%s#%d" % (repo, pr))
+        if closed:
+            out["closed"].append({"goal_id": g["id"], "source": g["_source"], "prs": closed})
+            _signal_closed_wait(g, closed, every_goal, apply, out)
+    return out
+
+
 # --- Main --------------------------------------------------------------------
 
 def main():
@@ -738,10 +995,12 @@ def main():
     _t0 = time.monotonic()
     metrics_path = _resolve_metrics_log(args.metrics_log)
 
-    all_goals = _read_goals("world") + _read_goals("agent")
+    every_goal = _read_goals("world") + _read_goals("agent")
+    all_goals = every_goal
     if args.goal:
-        all_goals = [g for g in all_goals if g.get("id") == args.goal
+        all_goals = [g for g in every_goal if g.get("id") == args.goal
                      and args.source in (None, g.get("_source"))]
+    pr_states = PrStates(repo for g in all_goals for repo, _pr in _stored_pr_waits(g))
 
     # Gather the eligible goals, evaluate their predicates (overlapped), then
     # decide and apply below in queue order ().
@@ -762,6 +1021,7 @@ def main():
     skipped_free_form = 0
     skipped_uncovered_gate = 0
     uncovered_gate_goals = []
+    uncovered_gate_would_clear = []
     cleared = 0
     would_clear = []
     details = []
@@ -873,6 +1133,15 @@ def main():
         if uncovered:
             skipped_uncovered_gate += 1
             uncovered_gate_goals.append(g["id"])
+            # : say which holds rest on the extra reference alone.
+            opened = _opened_net_ids(struct_pcs, dt.datetime.now())
+            if opened:
+                note = ("%s passed on an opened safety net, which measures nothing: read what "
+                        "it waits for before clearing" % ", ".join(opened))
+            else:
+                uncovered_gate_would_clear.append(g["id"])
+                note = ("no safety net has opened, so it would clear if %s is not a gate"
+                        % ", ".join(uncovered))
             details.append({
                 "goal_id": g["id"],
                 "source": g["_source"],
@@ -882,12 +1151,13 @@ def main():
                            "text names %s which no structured precondition "
                            "mentions — the tested gate is not the named gate, "
                            "so clearing would destroy an untested protection "
-                           "(g-115-10231)"
-                           % (len(struct_pcs), ", ".join(uncovered))),
+                           "(g-115-10231); %s"
+                           % (len(struct_pcs), ", ".join(uncovered), note)),
                 "struct_pc_count": len(struct_pcs),
                 "all_passed": True,
                 "uncovered_gate_refs": uncovered,
                 "would_have_cleared_pre_fix": True,
+                "opened_nets": opened,
                 **aside,
             })
             continue
@@ -932,12 +1202,15 @@ def main():
 
     # The world's release provider judges the eligible defers the structured path left (); what it clears counts with the
     # sweep's own clears, and its rows join the per-goal details.
+    checks = {c[0]["id"]: _checks_state(c[2], c[3], r) for c, r in zip(candidates, pc_results_by_goal)}
     release = _run_release_provider(
         [c[0] for c in candidates if c[0]["id"] not in set(would_clear)],
-        all_goals, args.apply, metrics_path)
+        all_goals, args.apply, metrics_path, {"pr_state": pr_states.state, "checks": checks})
     details.extend(release.pop("details"))
     would_clear.extend(release["would_clear"])
     cleared += len(release["cleared"])
+    closed_waits = _run_closed_pr_waits(all_goals, every_goal, pr_states, args.apply)
+    pr_controls = pr_states.controls and {"passed": pr_states.controls[0], "detail": pr_states.controls[1]}
 
     # Per-run summary — emitted regardless of clears, so consumers can compute
     # rate with a real denominator. Dry-runs log too (apply=false).
@@ -954,6 +1227,10 @@ def main():
         "release_provider": release["status"],
         "release_cleared": len(release["cleared"]),
         "release_noted": len(release["noted"]),
+        "closed_pr_waits": len(closed_waits["closed"]),
+        "closed_pr_filed": len(closed_waits["filed"]),
+        "pr_unknown": len(closed_waits["unknown"]),
+        "pr_controls": pr_controls,
         "apply": args.apply,
         "max_age_hours": args.max_age_hours,
         "agent": os.environ.get("MIND_AGENT", "") or None,
@@ -970,10 +1247,13 @@ def main():
         "skipped_free_form": skipped_free_form,
         "skipped_uncovered_gate": skipped_uncovered_gate,
         "uncovered_gate_goals": uncovered_gate_goals,
+        "uncovered_gate_would_clear": uncovered_gate_would_clear,
         "cleared": cleared,
         "would_clear": would_clear,
         "details": details,
         "release_provider": release,
+        "closed_pr_waits": closed_waits,
+        "pr_controls": pr_controls,
         "apply": args.apply,
         "metrics_log": str(metrics_path) if metrics_path else None,
     }
@@ -983,7 +1263,8 @@ def main():
               f"skipped_free_form={skipped_free_form} "
               f"skipped_uncovered_gate={skipped_uncovered_gate} "
               f"would_clear={len(would_clear)} cleared={cleared} "
-              f"release_provider={release['status']} release_noted={len(release['noted'])}")
+              f"release_provider={release['status']} release_noted={len(release['noted'])} "
+              f"closed_pr_waits={len(closed_waits['closed'])}")
         for d in details:
             print(f"  {d['goal_id']}: {d['action']} ({d.get('reason','')})")
     else:

@@ -235,6 +235,34 @@ def test_the_repo_hygiene_sweep_is_held_because_the_jobs_tick_runs_it(capsys):
     assert "repo-hygiene-sweep" not in {x["name"] for x in rep["dropped"] + rep["blind"]}
 
 
+SOURCE_LANES = ["check-tests-no-live-agent-wm", "domain-leak-hostname-ratchet"]
+
+
+@pytest.mark.parametrize("as_json", [True, False], ids=["report", "printed"])
+def test_a_mind_with_a_body_does_not_check_the_frameworks_own_source(monkeypatch, capsys, as_json):
+    """The two lanes took 42 to 44 s and 14 to 18 s of a body Mind's entry (measured 2026-12-23) and
+    read files such a Mind does not develop. They are held there, one printed line each."""
+    monkeypatch.setattr(db.body_manners, "body_present", lambda root=None: True)
+    if as_json:
+        rep = _run(capsys, apply=True)
+        held = {h["name"]: h for h in rep["held"]}
+        assert set(held) == {l["name"] for l in STANDING} | set(SOURCE_LANES)
+        assert all(held[n]["standing"] is True for n in SOURCE_LANES)
+        assert not set(SOURCE_LANES) & set(rep["executed"]) and rep["completeness"] == "complete"
+    else:
+        db.run(as_json=False, apply=True, runner=Rec(),
+               env={"MIND_AGENT_DIR": str(_fresh_agent_dir())})
+        lines = [l for l in capsys.readouterr().out.splitlines() if "held in a Mind with a body" in l]
+        assert [n in l for n, l in zip(SOURCE_LANES, lines)] == [True, True] and len(lines) == 2
+
+
+def test_a_mind_without_a_body_runs_both_source_lanes(monkeypatch, capsys):
+    monkeypatch.setattr(db.body_manners, "body_present", lambda root=None: False)
+    rep = _run(capsys, apply=True)
+    assert set(SOURCE_LANES) <= set(rep["executed"])
+    assert not set(SOURCE_LANES) & {h["name"] for h in rep["held"]}
+
+
 def test_every_json_spec_key_exists_with_its_type_in_the_measured_shapes():
     """The positive control for the specs (guard-2421). A spec naming a key the lane does
     not emit, or typing it wrongly, can never fire -- and reads as a clean lane."""
@@ -568,6 +596,20 @@ def test_a_kill_window_is_capped_at_twice_the_p90_finish_and_a_lane_with_no_p90_
     # a lane that was only ever killed has no p90, so its window is the need unchanged
     assert db._lane_needs([_end_row(killed=["lane-k"], lane_ms={"lane-k": 99_000})],
                           "apply", host) == {"lane-k": (99.0, "kill window")}
+
+
+def test_one_fast_finish_does_not_erase_twenty_kills():
+    """The 2x-p90 cap () answers a stray kill among finishes. Applied to one old 1 s
+    finish beside 20 kills at 120 s, it capped the kill window at 2 s, the need fell to the
+    lane's est_s floor, and the lane was started (and killed) on every run until that finish
+    left the window. When kills outnumber finishes the raw window stands; a kill among as many
+    or more finishes is still capped (the tests above)."""
+    host = "box-a"
+    rows = [_end_row(executed=["lane-a"], lane_ms={"lane-a": 1_000})]
+    rows += [_end_row(killed=["lane-a"], lane_ms={"lane-a": 120_000}) for _ in range(20)]
+    assert db._lane_needs(rows, "apply", host)["lane-a"] == (120.0, "kill window")
+    # control: kills only, the same window
+    assert db._lane_needs(rows[1:], "apply", host)["lane-a"] == (120.0, "kill window")
 
 
 def test_a_kill_window_from_a_row_with_three_blind_lanes_does_not_raise_a_need():
@@ -1778,12 +1820,13 @@ def _spec_finding_payload(spec):
     return payload
 
 
-def _displaced_id_audit_stdout(tmp_path, monkeypatch, capsys, unexplained):
+def _displaced_id_audit_stdout(tmp_path, monkeypatch, capsys, unexplained, floor=0):
     """What the displaced-id lane ACTUALLY prints for a hermetic world (guard-1220: the producers' own
     main() at test time, never a hand-typed sample). The audit reads a world with one displaced
     record whose old id is an EVICTED winner (an aspiration's archived_census lists it) and, when
     asked, one whose old id nothing explains; its --json reading is the ratchet's cache (g-378-15187),
-    and the baseline is seeded at 0, so only a displacement the baseline did not know can regress."""
+    and the baseline is seeded at `floor` (0 by default, so only a displacement the baseline did not
+    know can regress)."""
     audit = _load("dia_for_battery", "displaced-id-audit.py")
     world, meta, repo, agents = (tmp_path / n for n in ("world", "meta", "repo", "agents"))
     for d in (world, meta, repo, agents):
@@ -1809,7 +1852,7 @@ def _displaced_id_audit_stdout(tmp_path, monkeypatch, capsys, unexplained):
     ratchet.CACHE.parent.mkdir(parents=True, exist_ok=True)
     ratchet.CACHE.write_text(reading, encoding="utf-8")
     base = tmp_path / "audit-baselines.yaml"
-    base.write_text("%s:\n  baseline: 0\n" % ratchet.KEY, encoding="utf-8")
+    base.write_text("%s:\n  baseline: %d\n" % (ratchet.KEY, floor), encoding="utf-8")
     monkeypatch.setattr(ratchet, "BASELINES_PATH", base)
     monkeypatch.setattr(ratchet, "start_refresh", lambda *a, **k: False)
     monkeypatch.setattr(sys, "argv", ["displaced-id-ratchet.py"])
@@ -1835,6 +1878,14 @@ def test_displaced_id_lane_fires_on_an_unexplained_dangling_id_and_not_on_an_evi
     v = db._judge(lane, {"rc": 0, "out": loud, "err": None, "stderr": ""})
     assert v["kind"] == "ok" and v["detail"], (v, loud)
     assert any("REGRESSED" in d for d in v["detail"]), v
+
+
+def test_displaced_id_lane_fires_on_a_reading_the_ratchet_holds(tmp_path, monkeypatch, capsys):
+    """: a reading too far under the floor neither lowers it nor reads clean."""
+    out = _displaced_id_audit_stdout(tmp_path, monkeypatch, capsys, unexplained=False, floor=1000)
+    assert "[displaced-id-ratchet] HELD:" in out, out
+    v = db._judge(BY_NAME["displaced-id-audit"], {"rc": 0, "out": out, "err": None, "stderr": ""})
+    assert v["kind"] == "ok" and any("HELD" in d for d in v["detail"]), (v, out)
 
 
 # The lanes whose finding is a matching LINE and no rc, in the shape the lane prints it.

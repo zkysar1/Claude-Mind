@@ -44,8 +44,8 @@ WHERE: core/logs/temp-archive/<agent>/temp-archive-<stamp>/ - box-local,
 outside every synced tree (core/logs/ is not a sync root), so it is never
 synced, reviewed or purged. One folder per agent per run. RECEIPT.md is
 written FIRST (the temp purge never deletes a folder that carries a
-RECEIPT), then each item: copy -> verify every file by sha256 -> remove the
-original. Never overwrites: an existing archive path refuses the item and the
+RECEIPT), then each item: copy -> verify every file by sha256 -> write its
+SHA256SUMS lines -> remove the original. Never overwrites: an existing archive path refuses the item and the
 original stays. Each move is recorded in the agent's
 temp/.temp-decisions.jsonl (lane "orphan-archive", event "deleted" so the
 item's pending decision does not apply to a file that is no longer there;
@@ -429,9 +429,14 @@ def verify_item(dst: str, rec: dict) -> dict:
             "dirs": n_dirs, "bad": bad[:5], "bad_count": len(bad)}
 
 
-def remove_original(path: str) -> list[str]:
+def remove_original(path: str, copied: dict | None = None) -> list[str]:
     """Remove the copied item from temp/ (the move's second half). A symlink
-    unlinks; a tree deletes files then dirs, deepest first. Returns errors."""
+    unlinks; a tree deletes files then dirs, deepest first. Returns errors.
+
+    `copied` is copy_item's record. When given, a tree loses only the files
+    and links that record names: one written after the copy has no archive
+    copy, so it stays, and the folders holding it are not removed (an error
+    names it)."""
     errors: list[str] = []
     if os.path.islink(path) or not os.path.isdir(path):
         try:
@@ -439,13 +444,21 @@ def remove_original(path: str) -> list[str]:
         except OSError as exc:
             errors.append(str(exc))
         return errors
+    names = None if copied is None else set(copied["files"]) | set(copied["links"])
     for root, dirs, files in os.walk(path, topdown=False):
-        for f in files:
+        links = [d for d in dirs if os.path.islink(os.path.join(root, d))]
+        for f in files + links:
+            relp = os.path.normpath(os.path.relpath(os.path.join(root, f), path))
+            if names is not None and relp not in names:
+                errors.append("not in the archive copy, left in temp/: %s" % relp)
+                continue
             try:
                 os.unlink(os.path.join(root, f))
             except OSError as exc:
                 errors.append(str(exc))
         for d in dirs:
+            if d in links:
+                continue
             try:
                 os.rmdir(os.path.join(root, d))
             except OSError as exc:
@@ -455,6 +468,18 @@ def remove_original(path: str) -> list[str]:
     except OSError as exc:
         errors.append(str(exc))
     return errors
+
+
+def _remove_partial_copy(dst: str) -> None:
+    """Delete this run's own half-made archive copy of an item whose copy failed. Best effort."""
+    try:
+        if os.path.islink(dst) or not os.path.isdir(dst):
+            os.unlink(dst)
+        else:
+            import shutil
+            shutil.rmtree(dst)
+    except OSError:
+        pass
 
 
 # -- the run -------------------------------------------------------------------
@@ -522,9 +547,10 @@ def _plan(rec: dict, candidates: list[dict], adir: Path, *, cap_gib: float,
 
 def run_agent(agent: str, agent_dir: Path, *, apply: bool, min_age_days: float,
               cap_gib: float, now: float, deadline: float | None,
-              clock, archive_root: Path, held=()) -> dict:
+              clock, archive_root: Path, held=(), beat=None) -> dict:
     """One agent's lane run. Never raises. Returns the per-agent record. A dry
-    run (apply=False) lists and writes nothing. `held`: TSA.primary_refs()."""
+    run (apply=False) lists and writes nothing. `held`: TSA.primary_refs().
+    `beat`: called before each item is copied, to keep the run lock fresh."""
     rec: dict = {"agent": agent, "acted": False, "moved": [], "left": [], "error": None}
     # The claim guard FIRST: a wrong verdict here would move the main box's files.
     try:
@@ -578,22 +604,35 @@ def run_agent(agent: str, agent_dir: Path, *, apply: bool, min_age_days: float,
     deferred = 0
     with open(adir / "results.jsonl", "w", encoding="utf-8") as rf, \
             open(sums_path, "w", encoding="utf-8", newline="\n") as sums:
+        def record(row: dict) -> None:
+            # Every item gets its row, moved or left: the receipt points here for both.
+            results.append(row)
+            rf.write(json.dumps(row, ensure_ascii=True) + "\n")
+            rf.flush()
+
         for i, c in enumerate(candidates):
             if deadline is not None and clock() > deadline:
                 deferred = len(candidates) - i
                 break
+            if beat is not None:
+                beat()
             row = dict(c)
             size, left = _fit(c, adir, spent, cap, cap_gib)
             if left:
                 row["outcome"] = left
-                results.append(row)
+                record(row)
                 continue
             dst = adir / c["name"]
+            existed = os.path.lexists(dst)
             try:
                 rec_copy = copy_item(c["path"], str(dst))
             except Exception as exc:  # noqa: BLE001
                 row["outcome"] = "left: copy failed (%s)" % str(exc)[:120]
-                results.append(row)
+                # The original never left temp/, so a half-made copy is only clutter that
+                # would come back on every run while the item stays pending.
+                if not existed:
+                    _remove_partial_copy(str(dst))
+                record(row)
                 continue
             ver = verify_item(str(dst), rec_copy)
             if not ver["ok"]:
@@ -603,26 +642,26 @@ def run_agent(agent: str, agent_dir: Path, *, apply: bool, min_age_days: float,
                     pass
                 row["outcome"] = "left: archive verify failed (%d bad)" % ver["bad_count"]
                 row["verify"] = ver
-                results.append(row)
+                record(row)
                 continue
-            errs = remove_original(c["path"])
-            if errs:
-                row["outcome"] = ("left: original removal failed (%s); archive copy kept, "
-                                  "item NOT removed from temp/" % errs[0][:120])
-                results.append(row)
-                continue
+            # The copy is whole, so its sums go down before anything leaves temp/: a removal
+            # that stops part-way leaves files that exist only in the archive.
             spent += size
             for relp, (sha, _) in sorted(rec_copy["files"].items()):
                 rel = "/".join([c["name"]] + ([relp] if relp else []))
                 sums.write("%s  %s\n" % (sha, rel))
             sums.flush()
             os.fsync(sums.fileno())
-            row["outcome"] = "moved"
             row["archived_to"] = str(dst)
             row["verified"] = {"files": ver["files"], "bytes": ver["bytes"]}
-            results.append(row)
-            rf.write(json.dumps(row, ensure_ascii=True) + "\n")
-            rf.flush()
+            errs = remove_original(c["path"], rec_copy)
+            if errs:
+                row["outcome"] = ("left: original removal failed (%s); archive copy kept, "
+                                  "what was not removed stays in temp/" % errs[0][:120])
+                record(row)
+                continue
+            row["outcome"] = "moved"
+            record(row)
     sums.close()
     moved = [r for r in results if r["outcome"] == "moved"]
     rec["moved"] = moved
@@ -703,6 +742,34 @@ def take_lock(lock: Path, ttl_s: float) -> dict | None:
     return {"held_for_s": None}
 
 
+def lock_token(lock: Path) -> str | None:
+    """What this run wrote into the lock it took, or None when it cannot be read."""
+    try:
+        return lock.read_text(encoding="utf-8")
+    except OSError:
+        return None
+
+
+def refresh_lock(lock: Path, token: str | None) -> None:
+    """Touch the lock while it is still this run's, so a long run never reads as a killed one.
+    Best effort: a lock that cannot be read or touched is left as it is."""
+    if token is not None and lock_token(lock) == token:
+        try:
+            os.utime(lock)
+        except OSError:
+            pass
+
+
+def release_lock(lock: Path, token: str | None) -> None:
+    """Remove the lock only while it is still this run's: another run that took it as stale
+    holds it now, and unlinking it would leave that run unguarded."""
+    if token is not None and lock_token(lock) == token:
+        try:
+            lock.unlink()
+        except OSError:
+            pass
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         description="Move week-old pending temp items into a box-local archive on "
@@ -745,6 +812,7 @@ def main(argv: list[str] | None = None, *, now: float | None = None,
     # it needs no lock). A lock older than the time budget belongs to a killed run.
     lock = archive_root.parent / "temp-archive.lock"
     held = TSA.primary_refs(PROJECT_ROOT)   # lane R's git hold: a commit the project holds is not lost
+    token = None
     if args.apply:
         try:
             holder = take_lock(lock, args.time_budget_s or MIN_APPLY_S)
@@ -761,6 +829,7 @@ def main(argv: list[str] | None = None, *, now: float | None = None,
             print("temp-orphan-archive: REFUSED --apply: another run holds the lock (%s)"
                   % holder, file=sys.stderr)
             return 3
+        token = lock_token(lock)
     try:
         for name in names:
             adir = agent_dir(name)
@@ -769,17 +838,15 @@ def main(argv: list[str] | None = None, *, now: float | None = None,
                 continue
             rec = run_agent(name, adir, apply=args.apply, min_age_days=args.min_age_days,
                             cap_gib=args.archive_cap_gib, now=now, deadline=deadline,
-                            clock=clock, archive_root=archive_root, held=held)
+                            clock=clock, archive_root=archive_root, held=held,
+                            beat=(lambda: refresh_lock(lock, token)) if args.apply else None)
             doc["agents"][name] = rec
             total_moved += len(rec.get("moved", []))
             total_left += len(rec.get("left", []))
             deferred_total += rec.get("deferred", 0)
     finally:
         if args.apply:
-            try:
-                lock.unlink()
-            except OSError:
-                pass
+            release_lock(lock, token)
     doc["summary"] = {"moved": total_moved, "left": total_left, "deferred": deferred_total}
     if deadline is not None and args.apply:
         deadline = max(deadline, clock() + MIN_APPLY_S)

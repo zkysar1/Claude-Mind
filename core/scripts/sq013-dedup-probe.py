@@ -28,11 +28,11 @@ an executor who trusted it would have shipped a permanent zero that reads as a
 100% rate. A dedup miss handed a live trap to the next Body.
 
 WHY THIS IS NOT THE goal-duplication GATE. That gate has a `recent_completions`
-check (gates/goal_duplication.py:534, `_check_recent_completions`; re-verified
+check (gates/goal_duplication.py, `_check_recent_completions`; re-verified
 2026-09-06), and it is NOT the backstop here for two independent reasons:
   1. guard-4938 measured its completed-side coverage as PARTIAL and says
      explicitly it "must not be treated as the backstop".
-  2. gates/goal_duplication.py:733 skips every entry whose `completed_by`
+  2. `_check_recent_completions` skips every entry whose `completed_by`
      equals the filing agent. On a one-mind-many-bodies fleet the filer and the
      completer are routinely the SAME agent-name (7 worker SIDs vs 1 reducer,
      all "alpha"), and team-state `recent_completions` carries no SID to tell
@@ -263,7 +263,7 @@ _STOPWORDS = {
 }
 
 
-# House convention (gates/goal_duplication.py:717): a match needs both a weight
+# House convention (gates/goal_duplication.py): a match needs both a weight
 # floor and 2+ distinct tokens.
 WEIGHT_THRESHOLD = 1.5
 MIN_UNIQUE_HITS = 2

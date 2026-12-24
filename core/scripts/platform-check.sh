@@ -22,8 +22,8 @@
 # The tree already contains TWO Windows-detection spellings and they are NOT
 # equivalent:
 #
-#   (a) _paths.sh:309   case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*)
-#   (b) _platform.sh:24 [ "${MSYSTEM:-}" != "" ]
+#   (a) _paths.sh      case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*)
+#   (b) _platform.sh   [ "${MSYSTEM:-}" != "" ]
 #
 # This script uses (a). Three reasons, in order of weight:
 #

@@ -16,8 +16,10 @@ the classifier the g-378-18076 audit used to count reuse in transcripts, with tw
 never needed: a `bash -c '<cmd>'` string is judged by <cmd>, and a copy's operands are told apart
 past the entry name.
 
+Either separator spells a path: a Windows tool call sends backslashed paths (g-378-18819).
+
 CANNOT SEE a path built in a shell variable ($MIND_SID and $MIND_AGENT are resolved, no other),
-after a cd, inside a script, or written with backslashes; and a read through the REPL's own file
+after a cd or inside a script; and a read through the REPL's own file
 helper is no tool call at all. Reuse it misses is swept as before, so this is a floor (g-378-18312).
 
 Both harnesses the dispatcher serves feed a hook the same payload (hook-dispatcher.md), so the one
@@ -42,8 +44,9 @@ FIELDS = {"Read": "file_path", "Grep": "path", "Bash": "command"}
 
 SEG = r'[^/\s"\x27`$\\<>|;&(){}\[\],*?=:]+'
 #: <agent>/temp/scratch/<c1>[/<c2>]: the directory name before temp/scratch is the agent, whatever the agents parent is
-#: called; agent_dir() decides where that agent really lives, and an entry that is not there is skipped.
-REF = re.compile(r'(?:(' + SEG + r')/)?temp/scratch/(' + SEG + r')(?:/(' + SEG + r'))?')
+#: called; agent_dir() decides where that agent really lives, and an entry that is not there is skipped. It matches
+#: a "/"-spelled copy of the text (used_entries), and a run of separators counts as one.
+REF = re.compile(r'(?:(' + SEG + r')/+)?temp/+scratch/+(' + SEG + r')(?:/+(' + SEG + r'))?')
 VAR = re.compile(r'\$(?:\{(MIND_SID|MIND_AGENT)\}|(MIND_SID|MIND_AGENT)(?![A-Za-z0-9_]))')
 NAME_OK = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]*')
 SEP = re.compile(r'\|\||&&|;|\n|\|')
@@ -168,11 +171,14 @@ def used_entries(payload):
     field = FIELDS.get(payload.get("tool_name"))
     tin = payload.get("tool_input")
     text = tin.get(field) if field and isinstance(tin, dict) else None
-    if not isinstance(text, str) or "temp/scratch/" not in text:
+    if not isinstance(text, str) or "scratch" not in text:
         return []
     text = expand(text, str(payload.get("session_id") or ""))
+    # A Windows path is backslashed (guard-1884). Match on a "/"-spelled copy of the same length, so the positions
+    # REF reports still point into the command that bash_op classifies.
+    slashed = text.replace("\\", "/")
     found = []
-    for m in REF.finditer(text):
+    for m in REF.finditer(slashed):
         agent, c1, c2 = m.groups()
         if agent is None:
             continue

@@ -254,9 +254,10 @@ def prior_decision_block(asp: dict, dedup_title: str,
             continue
         # ORDERING consumer of completed_at (, 2026-08-30). This is a
         # MAX-SELECTION, not a window: a completed_at rewritten by the backfill
-        # (mind_api/src/endpoints/aspirations_write.py:2759-2761 and
-        # core/scripts/aspirations.py:84-98 stamp datetime.now() on any terminal
-        # goal missing it) makes a STALE goal win this comparison, and the caller
+        # (_normalize_terminal_goals_in in mind_api/src/endpoints/aspirations_write.py and
+        # _normalize_terminal_goal in core/scripts/aspirations.py stamp a completed goal
+        # missing it, with datetime.now() unless the latter finds a completed_date)
+        # makes a STALE goal win this comparison, and the caller
         # then quotes it as "PRIOR DECISION -- this exact question already has a
         # recorded answer". guard-2613 prescribes filtering on completed_by; that
         # remedy is for WINDOW consumers and does NOT help here -- constraining WHO
@@ -432,7 +433,7 @@ def _load_streak_mult() -> float:
     """Load recurring.streak_mult from core/config/aspirations.yaml.
 
     Same shared knob as streak-break-reflector.py::_load_streak_mult and
-    aspirations_write.py cmd_complete_by (g-115-929 consolidation): the
+    aspirations_write.py complete_by (g-115-929 consolidation): the
     multiplier that DEFINES a streak-break also defines "actual cadence far
     exceeds interval" for the contract-suppression predicate below. Fail-open:
     any read/parse error falls back to 2.0 (the historical literal).
@@ -454,7 +455,7 @@ def _recent_actual_cadence(goal_id: str, window: int, min_samples: int,
                            ) -> tuple[float | None, str, int]:
     """Median of the last `window` actual_elapsed_hours for goal_id from
     <agent>/session/streak-breaks.jsonl (written by aspirations_write
-    cmd_complete_by on every late fire).
+    complete_by on every late fire).
 
     Returns (median, status, samples):
       status "ok"           — median computed over `samples` entries

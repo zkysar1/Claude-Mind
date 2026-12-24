@@ -218,11 +218,6 @@ PARK_AFTER_DOWN_MINUTES = 2
 # stays parked. Another run's file reads as none, so a new run that starts before its new body attaches is not parked
 # for the old body.
 PARK_STATE = "character-park.json"
-# The body log's kinds the park reads: `health` carries `event: down` and `event: back`, and a filtered read always
-# carries `end`. At most this many pages of the route's 200 entries are read per call.
-PARK_KINDS = ("health",)
-PARK_MAX_PAGES = 5
-PARK_PAGE_MAX = 200
 # In the agent's session directory: {"run": when this run began, "offered_at": when learn was last handed out,
 # "journal_session": the journal record its kept lines go under, "recall_push": the value last written to the diary
 # (RECALL_PUSH_KEY)}. Another run's file keeps only its offered_at ( M10).
@@ -256,7 +251,6 @@ LEARN_ONCE_MORE = ("The reasoning bank has not confirmed the line, so you may ru
                    "without it")
 # How much of the record a refused line collided with is quoted back to the Mind.
 REFUSED_QUOTE_CHARS = 120
-KEPT_MAX_LINES = 5
 # The recall step (, audit rank 5): at each goal pick and each wake the row carries the kept
 # lines that fit the moment -- for a goal, scored by token overlap with its title and id (relevance, not
 # date); for a wake (), scored the same way against the frame the vessel staged for the Mind
@@ -383,7 +377,6 @@ _PLAYER_WORDS = frozenset({"i", "he", "she", "it", "we", "they", "you", "someone
 _WHISPER_RE = re.compile(r"\bwhisper(?:ed|s|ing)?\b", re.IGNORECASE)
 CONSOLIDATE_DO = ("Keep for good only what you would still want weeks from now: bash core/scripts/character-record.sh "
                   "--promote <id> [<id> ...]. Promote nothing if nothing is. Then run character-next.sh again.")
-WORLD_NAME_MAX_CHARS = 40
 # How much of the newest end of a growing file is read: the diary (next), the reasoning bank and the journal index.
 DIARY_TAIL_BYTES = 64 * 1024
 STORE_TAIL_BYTES = 1024 * 1024
@@ -396,9 +389,6 @@ POINT_DIARY_PREFIX = "character-loop recall: "
 LEARN_DIARY_PREFIX = "character-record: learn "
 PROMOTE_DIARY_PREFIX = "character-record: promote "
 IGNORED_PERCEPTION_RE = re.compile(r"perception-reaction:.*\bdecision=ignore\b", re.DOTALL)
-# Where the vessel records the environment it bound each body of this Mind to: <unit>/binding.json, beside the
-# workspace as BODY_VERB is.
-BODIES_DIR = "../bodies"
 # What the two writers of a kept line say (a test pins each to its source): the reasoning bank refusing a line it
 # already holds, the journal having written its entry, and the entry's index record missing.
 NEAR_DUPLICATE_RE = re.compile(r'"error"\s*:\s*"near_duplicate"')
@@ -513,6 +503,33 @@ def load_goals():
     return pairs
 
 
+def _runs_this_loop():
+    """True for a Mind whose profile.yaml names the loop of this file. Its picker reads the goals of load_goals alone, so the send
+    of any other goal would wait there with nothing to hold the next one: its record takes those goals only."""
+    return _profile()[0].get("loop_profile") == "game-character"
+
+
+def recorded_goals():
+    """load_goals plus, on the one loop, the goals that were filed into a framework seed (body_manners.py filed_goals): the
+    record takes a goal the Mind filed itself wherever that loop's text has it filed. The picker above does not offer those."""
+    import body_manners
+    if _runs_this_loop():
+        return load_goals()
+    seeds = _framework_seeds()
+    return load_goals() + [(source, goal) for source, base in (("world", WORLD_DIR), ("agent", AGENT_DIR))
+                           for goal in body_manners.filed_goals(_read_queue(Path(base) / "aspirations.jsonl"), seeds)]
+
+
+def upkeep_goals():
+    """(source, goal) for the framework's own upkeep goals, which recorded_goals leaves out. The one loop is offered them, so an
+    aspire can serve one, and it closes them itself: a record says what became of the aspire, and never closes the goal."""
+    import body_manners
+    if _runs_this_loop():
+        return []
+    return [(source, goal) for source, base in (("world", WORLD_DIR), ("agent", AGENT_DIR))
+            for goal in body_manners.upkeep_goals(_read_queue(Path(base) / "aspirations.jsonl"))]
+
+
 # --- the picker --------------------------------------------------------------------------
 
 def _interval_hours(goal):
@@ -580,10 +597,11 @@ def _unproven_send(goal):
     writes), while nothing has closed the goal since; else None. Closed since: a one-shot goal no longer pending or
     in progress, a recurring goal whose lastAchievedAt is at or after the send. A send that carries lapsed_at
     (which record writes on a recurring goal's send when a plain done lapses it) is answered: its cycle was
-    skipped, and the next send replaces the whole body_aspire. A body_aspire of the wrong shape, or with a sent_at
-    that does not read as a time, is no send (the fleet's fail-open: it holds nothing)."""
+    skipped, and the next send replaces the whole body_aspire. So is one that carries outcome, what record wrote of an aspire
+    whose goal it does not close. A body_aspire of the wrong shape, or with a sent_at that does not read as a time, is no send
+    (the fleet's fail-open: it holds nothing)."""
     send = goal.get("body_aspire")
-    if not isinstance(send, dict) or send.get("lapsed_at") is not None:
+    if not isinstance(send, dict) or send.get("lapsed_at") is not None or send.get("outcome") is not None:
         return None
     phrase, sent_at = send.get("phrase"), _when(send.get("sent_at"))
     if not isinstance(phrase, str) or not phrase.strip() or sent_at is None:
@@ -602,14 +620,29 @@ def _lapsed_send(goal):
     was the Mind's omission, not the body's act, so a done that cites the body log's real entry still reads that
     send: the entry is the body's proof, and record() clears the deferral the lapse wrote when it closes. Unlike
     _unproven_send, a send carrying lapsed_at IS answered here — that is the whole point — and a one-shot goal is
-    not considered: a lapse set it expired, not lapsed_at, so its body_aspire carries no lapsed_at."""
+    not considered: a lapse set it expired, not lapsed_at, so its body_aspire carries no lapsed_at. A lapsed send
+    that a proven done already closed (lastAchievedAt at or after the send, as in _unproven_send) is answered, so
+    the same entry cannot close it twice."""
     send = goal.get("body_aspire")
-    if not isinstance(send, dict) or send.get("lapsed_at") is None:
+    if not isinstance(send, dict) or send.get("lapsed_at") is None or send.get("outcome") is not None:
         return None
     phrase, sent_at = send.get("phrase"), _when(send.get("sent_at"))
     if not isinstance(phrase, str) or not phrase.strip() or sent_at is None:
         return None
+    last = _when(goal.get("lastAchievedAt"))
+    if last is not None and last >= sent_at:
+        return None
     return " ".join(phrase.split()), sent_at
+
+
+def _overtaken_send(goal):
+    """(phrase, sent_at) of a send whose goal was closed before any entry proved it, else None. The fleet's close asks for no
+    entry, so the body can still be at the act: its entry then proves the send of a goal that is closed already. A note this
+    loop wrote for that send is its proof, so the send is answered."""
+    send = _unproven_send(dict(goal, status=OPEN_STATUSES[0], lastAchievedAt=None))
+    if send and _note_is_ours(goal) and f"sent {_iso(send[1])}Z" in str(goal.get("outcome_note") or ""):
+        return None
+    return send
 
 
 def _kept_phrase(goal):
@@ -864,7 +897,9 @@ def wait(seconds):
     The wall clock bounds the wait too, because the script counts one-second steps (see
     MAX_WAIT_S). A member's line waiting in the workspace say inbox breaks the wait as well
     (g-391-312): the sleep script polls <project root>/.say each second, so the wait ends at
-    once instead of running out MAX_WAIT_S and delivering the line late. It returns (0, None) at
+    once instead of running out MAX_WAIT_S and delivering the line late. So does an urgent event queued in
+    .observation-urgent (g-374-17786): the harness deletes the queue when it hands it over, so one still there has
+    not reached the Mind, even when its signal is older than this call. It returns (0, None) at
     the end of the wait or on a stop signal, (2, source) on a wake signal where source is the
     signal name the sleep script printed (g-374-17498) or None when it printed none. No
     output pipe is held beyond the captured stdout, so a timed-out sleep is reaped at once."""
@@ -1039,56 +1074,11 @@ def _session_file(name):
 
 # --- the park: a Mind whose body is dead ---------------------------------------------------
 
-_BODY_GONE = "gone"
-
-
-def _body_down_read():
-    """When the body went down, read from the body log: a datetime while it is down (its newest `health` entry with
-    `event: down`, or its `end`, has no `event: back` after it), None while it is up, _BODY_GONE when the route says
-    no body exists, and False when the log could not be read. Pages through at most PARK_MAX_PAGES."""
-    if not (Path(PROJECT_ROOT) / BODY_VERB).is_file():
-        return None  # not on a vessel: no body to park for
-    down, since, log_id = None, None, None
-    for _ in range(PARK_MAX_PAGES):
-        args = ["log", "--max", PARK_PAGE_MAX]
-        for kind in PARK_KINDS:
-            args += ["--kind", kind]
-        if since is not None:
-            args += ["--since", since, "--log-id", log_id]
-        try:
-            code, out = _run(bash_cmd(BODY_VERB, *args), BODY_LOG_TIMEOUT_S, cwd=str(PROJECT_ROOT))
-        except (OSError, ValueError):
-            return False
-        if code == 2 and re.search(r"^refused: no_body\b", out, re.M):
-            return _BODY_GONE
-        if code != 0:
-            return False
-        lines = [ln.rstrip("\r") for ln in out.split("\n")]
-        start = next((i for i, ln in enumerate(lines) if BODY_LOG_HEADER_RE.match(ln)), None)
-        if start is None:
-            return False
-        count = int(BODY_LOG_HEADER_RE.match(lines[start]).group(1))
-        trailer = next((BODY_LOG_LAST_RE.match(ln) for ln in lines[start + 1 + count:] if BODY_LOG_LAST_RE.match(ln)),
-                       None)
-        if trailer is None or (log_id is not None and trailer.group(2) != log_id):
-            return False
-        for line in lines[start + 1:start + 1 + count]:
-            try:
-                entry = json.loads(line)
-            except ValueError:
-                return False
-            if not isinstance(entry, dict):
-                continue
-            if entry.get("kind") == "end" or (entry.get("kind") == "health" and entry.get("event") == "down"):
-                down = _when(entry.get("t")) or _now()
-            elif entry.get("kind") == "health" and entry.get("event") == "back":
-                down = None
-        if trailer.group(3) != "true":
-            return down
-        since, log_id = trailer.group(1), trailer.group(2)
-        if not since.isdigit() or not LOG_ID_RE.match(log_id):
-            return False
-    return False  # more pages than the park reads: unknown, so the Mind runs as it would
+def _own_look():
+    """body_manners.own_look at this Mind's body: what the loop itself reads of the body log."""
+    import body_manners
+    return body_manners.own_look(AGENT_DIR, PROJECT_ROOT, lambda root, args: _run(
+        bash_cmd(BODY_VERB, *args), BODY_LOG_TIMEOUT_S, cwd=str(root)))
 
 
 def _park_run():
@@ -1115,10 +1105,11 @@ def _body_down_since(peek):
     """When the body went down, if it is down now, else None. A log that cannot be read leaves the Mind running, as it
     did before the park (fail-open). A route that says no body exists keeps what the last read saw: a body whose log
     ended stays down, and a Mind whose body never went down is not parked for it."""
-    seen = _body_down_read()
+    import body_manners
+    seen = body_manners.body_down_read(PROJECT_ROOT, _own_look())
     if seen is False:
         return None
-    if seen == _BODY_GONE:
+    if seen == body_manners.BODY_GONE:
         return _when(_park_state().get("down_since"))
     if not peek and _park_state().get("down_since") != _iso(seen):
         try:
@@ -1543,61 +1534,30 @@ def _goal_lines(pairs, now):
 
 
 def _environment():
-    """The key of the environment this Mind's newest body was bound to, or None when the workspace cannot say: the
-    vessel writes one record per body (BODIES_DIR), with the environment's key and the time it was bound (UTC)."""
-    newest = None
-    try:
-        for path in sorted((Path(PROJECT_ROOT) / BODIES_DIR).glob("*/binding.json")):
-            try:
-                binding = json.loads(path.read_text(encoding="utf-8"))
-                found = (str(binding["boundAt"])[:19], binding["environmentKey"])
-            except (OSError, ValueError, KeyError, TypeError):
-                continue
-            if isinstance(found[1], str) and found[1].strip() and (newest is None or found > newest):
-                newest = found
-    except OSError:
-        return None
-    return newest[1].strip() if newest else None
+    """The key of the environment this Mind's newest body was bound to, or None (body_manners.environment)."""
+    import body_manners
+    return body_manners.environment(PROJECT_ROOT)
 
 
 INACTIVE_STATUSES = frozenset(("retired", "superseded", "archived"))  # the store's own inactive set (store_dupe_warn.py)
 
 
 def _kept_records(measured=False):
-    """[(created, line, world, id)] of the lines this Mind kept with --learn and is still active, newest first: the
-    SAME filter `first` shows them by (LEARN_TAG, not inactive, encoded_by none or this agent), read the same
-    way. With `measured`, only those whose record carries a body-log entry (KEPT_ENTRY_FIELD, which `learn` writes
-    after it reads the entry): the text of a line is never asked, so one that merely ends like a citation is not
-    among them (g-391-98). Reads the whole bank (g-391-218 M9): a kept line older than the newest STORE_TAIL_BYTES
-    still exists for recall, so a Mind that shares a large world does not lose its own lessons to the tail bound.
-    Empty when there is no bank; any other read error reaches the caller, which says so on stderr."""
-    here, kept = _environment(), []
-    for record in _tail(Path(WORLD_DIR) / "reasoning-bank.jsonl", None):  # read the whole bank (M9)
-        tags, line, entry = record.get("tags"), record.get("title"), record.get(KEPT_ENTRY_FIELD)
-        if (isinstance(tags, list) and LEARN_TAG in tags and isinstance(line, str)
-                and record.get("status") not in INACTIVE_STATUSES and record.get("encoded_by") in (None, AGENT_NAME)
-                and (not measured or (isinstance(entry, str) and entry.strip()))):
-            kept.append((str(record.get("created") or ""), line, record.get("environment"), record.get("id")))
-    kept.reverse()  # the file's newest first, so two lines of one time stay newest first through the sort
-    kept.sort(key=lambda k: k[0], reverse=True)
-    return kept
+    """[(created, line, world, id)] of the lines this Mind kept with --learn and is still active, newest first. The reading
+    is body_manners.kept_records, which the one loop hands them out by too (g-391-372)."""
+    import body_manners
+    return body_manners.kept_records(WORLD_DIR, AGENT_NAME, measured)
 
 
 def _kept_lines():
-    """The first context's block of the newest lines this Mind kept, newest first, each with its date and the world it
-    came from; empty when none is kept. A reasoning bank that cannot be read shows none: it never stops iteration 1."""
+    """The first context's block of the newest lines this Mind kept (body_manners.kept_block); empty when none is kept. A
+    reasoning bank that cannot be read shows none: it never stops iteration 1."""
     try:
-        here, kept = _environment(), _kept_records()
-        rows = []
-        for created, line, world, _ in kept[:KEPT_MAX_LINES]:
-            where = ""
-            if isinstance(world, str) and world:
-                where = ", in this world" if world == here else f", in world {world[:WORLD_NAME_MAX_CHARS]}"
-            rows.append(f"- {created[:10]}{where}: {' '.join(line.split())[:LEARN_MAX_CHARS]}")
+        import body_manners
+        return body_manners.kept_block(_kept_records(), _environment())
     except Exception as exc:
         print(f"character-loop: the kept lines could not be read ({type(exc).__name__}: {exc})", file=sys.stderr)
         return []
-    return ["WHAT YOU KEPT FROM BEFORE (newest first):", *rows, ""] if rows else []
 
 
 # --- the recall step: kept lines that fit the moment -----------------------------------------
@@ -1613,15 +1573,17 @@ def _recall_tokens(text):
     """The meaningful tokens of a text: lowercase word characters, stop words and one-character tokens out, and
     digit-only tokens out (a goal id's digits, a count or a time are not what a line is about; g-391-218 M7).
     Plural tokens of four or more letters are folded to their singular form (strip a final 's' or 'es'), so a lesson
-    worded as 'furs' or 'millers' matches a goal that says 'fur' or 'miller' (g-391-218 M8)."""
+    worded as 'furs' or 'millers' matches a goal that says 'fur' or 'miller' (g-391-218 M8). 'es' goes only where
+    English adds it, after ss, zz, x, ch or sh (bosses, boxes, churches), and a final 'ss' is no plural (boss,
+    glass), so 'horses' and 'trees' fold to 'horse' and 'tree', and 'glasses' and 'glass' to one token."""
     tokens = set()
     for t in _RECALL_TOKEN_RE.findall(str(text).lower()):
         if t in _RECALL_STOP or len(t) <= 1 or t.isdigit():
             continue
-        if len(t) >= 4 and t.endswith("es"):
-            tokens.add(t[:-2])  # folds "furs" -> "fur", "millers" -> "miller"
-        elif len(t) >= 4 and t.endswith("s"):
-            tokens.add(t[:-1])
+        if len(t) >= 4 and t.endswith("es") and t[:-2].endswith(("ss", "zz", "x", "ch", "sh")):
+            tokens.add(t[:-2])  # folds "bosses" -> "boss", "boxes" -> "box"
+        elif len(t) >= 4 and t.endswith("s") and not t.endswith("ss"):
+            tokens.add(t[:-1])  # folds "furs" -> "fur", "horses" -> "horse", "trees" -> "tree"
         else:
             tokens.add(t)
     return tokens
@@ -1648,25 +1610,24 @@ def _recall_fit(tokens, kept, lessons=(), wider=()):
     does not carry it."""
     if not tokens:
         return []
-    found = {}  # the line's text -> (created, entry, id)
+    found = {}  # the line's text -> (created, entry, id, the Mind's own)
     for created, line, world, rb_id in kept:
-        found.setdefault(" ".join(line.split()), (created, _recall_row(created, line, world), rb_id))
+        found.setdefault(" ".join(line.split()), (created, _recall_row(created, line, world), rb_id, True))
     for key, node in lessons:
         text = " ".join(str(node.get("summary") or "").split())
         if text:
             at = str(node.get("last_updated") or "")
-            created, row, rb_id = found.get(text) or (at, _recall_row(at, text, None), _lesson_id(key))
-            found[text] = (created, {**row, "node": key}, rb_id)
+            created, row, rb_id, _ = found.get(text) or (at, _recall_row(at, text, None), _lesson_id(key), True)
+            found[text] = (created, {**row, "node": key}, rb_id, True)
     for kind, ident, text, at in wider:  # text is already collapsed and cut at LEARN_MAX_CHARS, as a row shows it
-        found.setdefault(text, (at, {**_recall_row(at, text, None), kind: ident}, ident))
+        found.setdefault(text, (at, {**_recall_row(at, text, None), kind: ident}, ident, False))
     scored = []
-    for text, (created, row, rb_id) in found.items():
+    for text, (created, row, rb_id, own) in found.items():
         score = len(_recall_tokens(text) & tokens)
         if score:
-            # A kept line or lesson (no wider source key) is the Mind's own; at equal score it wins over a wider
-            # entry (convention, guardrail, node) so the lesson the Mind learned is not displaced by a wider entry
-            # that merely shares one word ( M6).
-            own = "guardrail" not in row and "convention" not in row and "node" not in row
+            # A kept line or a lesson kept for good is the Mind's own, a promoted lesson's `node` key or not; at
+            # equal score it wins over a wider entry (convention, guardrail, node) so the lesson the Mind learned
+            # is not displaced by a wider entry that merely shares one word ( M6).
             scored.append((score, own, created, {**row, "score": score}, rb_id))
     scored.sort(key=lambda s: s[:3], reverse=True)  # the best fit, then the Mind's own lesson, then the newest
     return [(row, rb_id) for _, _, _, row, rb_id in scored[:RECALL_MAX_LINES]]
@@ -2678,6 +2639,27 @@ def _check_entry(entry, send, log_id, seq):
     return str(entry.get("t"))
 
 
+def entry_of_send(entries, send):
+    """The entry that says how the aspire `send` (phrase, sent_at) went, among the Mind's own goal entries, newest first: titled
+    and timed as _check_entry asks of a proof. A done one before any other, because the body may try a failed act again; else
+    the newest. None when none does."""
+    phrase, sent_at = send
+    about = [e for e in entries if _title_matches(e, phrase) and _when(e.get("t")) is not None
+             and _when(e.get("t")) >= sent_at - timedelta(seconds=PROOF_SKEW_S)]
+    return next((e for e in about if e.get("outcome") == "done"), about[0] if about else None)
+
+
+def _entry_to_learn_from(send):
+    """<logId>:<seq> of the entry that says how a failed act went. None when no aspire was sent, or no entry of it can be read."""
+    try:
+        import body_manners
+        log_id, entries = (body_manners.own_goal_entries(PROJECT_ROOT, _own_look()) if send else None) or (None, [])
+        entry = entry_of_send(entries, send) if entries else None
+    except Exception:  # noqa: BLE001 - the record has landed, and its answer then names no entry
+        return None
+    return f"{log_id}:{entry.get('seq')}" if entry else None
+
+
 def _proof_note(goal, send, log_id, seq, written):
     """The outcome_note a proven done writes: ONE evidence row when the goal declares exactly one verification
     outcome (the vessel's seeded goals declare their title), which the closure-evidence check grades as MET; else
@@ -2707,6 +2689,33 @@ def _note_is_ours(goal):
 
 # --- the record ----------------------------------------------------------------------------
 
+def _why_not_taken(goal_id, source):
+    """Why no goal of this id is recorded, and the goals that would be (): recorded_goals leaves the framework's
+    upkeep goals out, so "not a goal of an active aspiration" was untrue of one that stands in the queue."""
+    where = f"the {source} queue" if source else "the world or agent queue"
+    said = f"{goal_id} is not a goal of an active aspiration in {where}"
+    try:
+        import body_manners
+        seeds, upkeep = _framework_seeds(), {(s, g.get("id")) for s, g in upkeep_goals()}
+        for queue, base in (("world", WORLD_DIR), ("agent", AGENT_DIR)):
+            for asp in _read_queue(Path(base) / "aspirations.jsonl"):
+                if (isinstance(asp, dict) and _seed_key(asp) in seeds
+                        and any(isinstance(g, dict) and g.get("id") == goal_id for g in asp.get("goals") or [])):
+                    if source not in (None, queue):
+                        said += f"; the {queue} queue has one with that id"
+                        continue
+                    said = f"{goal_id} is one of the framework's upkeep goals, which " + (
+                        "the loop closes itself: this record takes only an aspire sent for one" if (queue, goal_id) in upkeep
+                        else "this recorder leaves out")
+        known = {(s, g.get("id")) for s, g in recorded_goals()}
+        takes = [(s, g) for s, g in body_manners.recordable_goals(AGENT_DIR, WORLD_DIR, PROJECT_ROOT) if (s, g.get("id")) in known]
+        if takes:
+            said += f". It takes: {body_manners.named_goals(takes)}"
+    except Exception:  # noqa: BLE001 - the refusal itself never fails on naming the others
+        pass
+    return said
+
+
 def _not_sent(goal_id, detail):
     """The record sent nothing, so the goal is not written (RC_NOT_SENT)."""
     return emit({"recorded": False, "state": "not-sent", "goal_id": goal_id, "detail": detail}, rc=RC_NOT_SENT)
@@ -2727,8 +2736,21 @@ def _reflect_ask(outcome, proof):
                 "\"<one line>\"")
     if outcome == "failed":
         return ("It did not work. If your body log shows why, keep what you learned: bash "
-                "core/scripts/character-record.sh --learn --body-entry <logId>:<seq> \"<one line>\"")
+                f"core/scripts/character-record.sh --learn --body-entry {proof or '<logId>:<seq>'} \"<one line>\"")
     return None
+
+
+def _sent_ask(goal_id, source):
+    """What the record of a send asks the Mind to read in the world's answer to it, which this script does not see ():
+    the world takes an aspire at a target the body cannot find, says so there, and no proof of it ever comes. None on the small
+    loop, whose Mind is told to do what a record's `reflect` asks and is offered its other goals meanwhile, and for a Mind that
+    speaks for a whole environment: its aspire goes through another door, which gives no such answer."""
+    import body_manners
+    if _runs_this_loop() or not body_manners.rests(PROJECT_ROOT):
+        return None
+    return ("If the answer to this aspire said \"placeable\": false, no proof will come: your body cannot find its target. Then run "
+            f"bash core/scripts/character-record.sh --source {source} {goal_id} failed \"<why>\" and aspire at another key, one you "
+            "have perceived.")
 
 
 def record(goal_id, outcome, note, source=None, body_entry=None):
@@ -2743,7 +2765,13 @@ def record(goal_id, outcome, note, source=None, body_entry=None):
     out, so this cycle is skipped and lastAchievedAt and its counts stay as they were. The row says "lapsed".
     A done on a goal with no send waiting closes with no proof; a proof note this loop left from an earlier
     cycle is first replaced by a no-proof line, so the counter never grades a stale proof.
-    failed: deferred_until FAILED_RETRY_MINUTES out. Then one execution-diary line. One JSON line says what
+    failed: deferred_until FAILED_RETRY_MINUTES out.
+    A goal the loop closes itself (upkeep_goals) stays as it is whatever is recorded: what became of its aspire is written on
+    the send, as `outcome` ("done <logId>:<seq>" or "failed <time>") or lapsed_at. So does a goal that was closed since its
+    send (_overtaken_send) when a done cites the entry. A sent for an upkeep goal is taken only for an aspire that the body's
+    own mark shows the world took and that no other goal records (body_manners.py), and is written with the words and the time
+    of that mark. The same aspire or the same entry recorded again writes nothing.
+    Then one execution-diary line. One JSON line says what
     happened, and the exit code is the same fact:
 
       0 recorded           {"recorded": "sent"|"done"|"failed"|"lapsed", "goal_id", "source", "wrote",
@@ -2765,21 +2793,32 @@ def record(goal_id, outcome, note, source=None, body_entry=None):
     recorded again once its cause is gone: the entry is in the log, or the wait has ended (then it lapses).
     `source` (world or agent, the queue character-next.sh named) picks the queue. Without it the id
     must name a goal in one queue only: the record never guesses between two goals."""
+    if outcome == "sent":
+        # Before any refusal: the body took the aspire whether or not this record stands (), and its mark is still
+        # the one the Mind's own send wrote ().
+        try:
+            import body_manners
+            body_manners.remember_taken(AGENT_DIR, PROJECT_ROOT, _now())
+        except Exception as exc:  # noqa: BLE001 - the record does not wait on it
+            print(f"character-loop: the body's mark was not read: {type(exc).__name__}: {exc}", file=sys.stderr)
     try:
-        matches = [(s, g) for s, g in load_goals() if g.get("id") == goal_id and source in (None, s)]
+        matches = [(s, g) for s, g in recorded_goals() if g.get("id") == goal_id and source in (None, s)]
+        upkeep = [] if matches else [(s, g) for s, g in upkeep_goals() if g.get("id") == goal_id and source in (None, s)]
+        matches = matches or upkeep
     except Exception as exc:
         return _not_sent(goal_id, f"the queues could not be read: {type(exc).__name__}: {exc}")
     if not matches:
-        where = f"the {source} queue" if source else "the world or agent queue"
-        return _not_sent(goal_id, f"{goal_id} is not a goal of an active aspiration in {where}")
+        return _not_sent(goal_id, _why_not_taken(goal_id, source))
     if len({s for s, _ in matches}) > 1:
         return _not_sent(goal_id, f"{goal_id} is a goal in both the world and the agent queue: run it again with "
                                   f"--source world or --source agent (character-next.sh named the source)")
     source, goal = matches[0]
+    if upkeep:  # its state and its note are the loop's doing and say nothing of the aspire
+        goal = dict(goal, status=OPEN_STATUSES[0], lastAchievedAt=None, outcome_note=None)
     status = str(goal.get("status") or "").lower()
     if outcome == "done" and body_entry is None and not goal.get("recurring") and status not in OPEN_STATUSES:
-        # complete-by would mark it completed whatever closed it, so a lapse's expired would not hold (a cited
-        # entry is refused below: a closed goal has no send waiting for proof)
+        # complete-by would mark it completed whatever closed it, so a lapse's expired would not hold (a done that cites
+        # its entry is taken below, and leaves the goal as it is)
         return _not_sent(goal_id, f"{goal_id} is {status or 'without a status'}, a one-shot goal no longer open: "
                                   f"a done would mark it completed, so nothing was sent")
     if outcome == "sent" and not note:
@@ -2789,9 +2828,37 @@ def record(goal_id, outcome, note, source=None, body_entry=None):
     send = _unproven_send(goal)
     proof, evidence = None, None
     lapsed_send = False  # a send this record reads back after a lapse ( M2); False unless set below
+    stays = None  # why this record leaves the goal as it is and writes what became of the aspire on its send alone
+    if body_entry is not None and isinstance(goal.get("body_aspire"), dict) and goal["body_aspire"].get("outcome") == f"done {body_entry}":
+        return emit({"recorded": "done", "goal_id": goal_id, "source": source, "proof": body_entry,
+                     "wrote": "nothing: this entry is on record already"})
+    aspire, words = (note, now), ""  # what a sent writes: the Mind's words and this moment
+    if upkeep:
+        stays = "the loop closes this goal itself"
+        if outcome == "sent":  # the words and the time are the body's own, so the record is of the aspire the world took
+            taken = body_manners.taken_send(AGENT_DIR, PROJECT_ROOT, now)
+            if taken and _phrase_key(note) != _phrase_key(taken[0]):
+                words = f" as \"{taken[0]}\", the words of your body's mark"
+            if taken and isinstance(goal.get("body_aspire"), dict) and _when(goal["body_aspire"].get("sent_at")) == taken[1]:
+                if words:  # a later aspire that was refused leaves the mark of the one before it
+                    return _not_sent(goal_id, f"{goal_id} records the one aspire that your body's own mark shows already, \"{taken[0]}\". "
+                                              f"It shows no other one, so none was taken as \"{note}\"")
+                return emit({"recorded": "sent", "goal_id": goal_id, "source": source,
+                             "wrote": "nothing: this aspire is on record already"})
+            other = [g.get("id") for s, g, _ in body_manners.aspire_records(taken, AGENT_DIR, WORLD_DIR)
+                     if (s, g.get("id")) != (source, goal_id)] if taken else []
+            if taken is None or other:
+                return _not_sent(goal_id, f"{goal_id} is one of the framework's upkeep goals, and a sent for one is taken only for an "
+                                          "aspire that your body's own mark shows and no other goal records. It shows "
+                                          + (f"\"{taken[0]}\", which {other[0]} records" if taken else "none that waits"))
+            aspire = taken
+        elif send is None and (_lapsed_send(goal) is None or outcome == "done" and body_entry is None):
+            return _not_sent(goal_id, _why_not_taken(goal_id, source))
     if outcome == "done" and body_entry is not None:
         lapsed_send = send is None and _lapsed_send(goal) is not None
         send = send or _lapsed_send(goal)
+        if send is None:
+            send, stays = _overtaken_send(goal), "the goal was closed before this record and stays as it is"
         if send is None:
             return _no_proof(goal_id, source, f"no aspire sent for {goal_id} waits for proof, so no body-log entry "
                                               f"can be linked to it. Do not record sent now for an act your body has "
@@ -2800,7 +2867,7 @@ def record(goal_id, outcome, note, source=None, body_entry=None):
         try:
             log_id, seq = _entry_ref(body_entry)
             written = _check_entry(_read_entry(log_id, seq), send, log_id, seq)
-            evidence = _proof_note(goal, send, log_id, seq, written)
+            evidence = None if stays else _proof_note(goal, send, log_id, seq, written)
         except _NoProof as exc:
             return _no_proof(goal_id, source, str(exc))
         proof = f"{log_id}:{seq}"
@@ -2822,9 +2889,14 @@ def record(goal_id, outcome, note, source=None, body_entry=None):
     window = dict(os.environ, RT_CURL_TIMEOUT=str(RECORD_CURL_TIMEOUT_S))
     try:
         if outcome == "sent":
-            value = json.dumps({"phrase": note, "sent_at": _iso(now)}, ensure_ascii=False)
+            value = json.dumps({"phrase": aspire[0], "sent_at": _iso(aspire[1])}, ensure_ascii=False)
             writes.append((bash_cmd(SCRIPTS / "aspirations-update-goal.sh", "--source", source, goal_id,
-                                    "body_aspire", value), window, f"body_aspire sent_at {_iso(now)}"))
+                                    "body_aspire", value), window, f"body_aspire sent_at {_iso(aspire[1])}{words}"))
+        elif stays:
+            key, value = ("lapsed_at", _iso(now)) if lapsed else ("outcome", f"done {proof}" if proof else f"failed {_iso(now)}")
+            marked = json.dumps(dict(goal["body_aspire"], **{key: value}), ensure_ascii=False)
+            writes.append((bash_cmd(SCRIPTS / "aspirations-update-goal.sh", "--source", source, goal_id,
+                                    "body_aspire", marked), window, f"body_aspire {key} {value}; {stays}"))
         elif lapsed and goal.get("recurring"):
             # The send is marked first, so a cut-short record leaves no send that a later plain done would lapse
             # again. An interval too large for a date defers the goal past every date: no date holds its next cycle.
@@ -2887,7 +2959,8 @@ def record(goal_id, outcome, note, source=None, body_entry=None):
     row = {"recorded": "lapsed" if lapsed else outcome, "goal_id": goal_id, "source": source, "wrote": wrote}
     if proof:
         row["proof"] = proof
-    reflect = _reflect_ask(outcome, proof)
+    reflect = (_sent_ask(goal_id, source) if outcome == "sent" else
+               _reflect_ask(outcome, _entry_to_learn_from(send) if outcome == "failed" else proof))
     if reflect:
         row["reflect"] = reflect
     if not landed_diary:
@@ -2922,8 +2995,8 @@ def _bank_wrote(code, out, kept):
     second copy, or a write that landed and was sent twice (guard-6981). A reaction the first copy does not carry is
     then said not to be on it. Every other refusal raises _Refused: this write put nothing in the bank, and the
     message names and quotes the record it collided with and says what the loop could read of it (the Mind's own line
-    in other words, its own copy that cites no entry, a record that is not one of its kept lines, or one outside the
-    newest STORE_TAIL_BYTES, which no caller of _kept_records ever sees), so the Mind can tell a lesson it already
+    in other words, its own copy that cites no entry, a record that is not one of its kept lines, or one the loop
+    cannot find in its copy of the bank), so the Mind can tell a lesson it already
     holds from one that only reads like another (g-391-218, finding M4). The loop does not send a refused line past
     the check itself (the daemon's allow_near_dup): which of two near lines is the lesson is the Mind's call, and it
     can keep the lesson in other words. When the bank cannot be read to tell which case this is, the answer is None,
@@ -2941,8 +3014,9 @@ def _bank_wrote(code, out, kept):
     scored = f"it scores {float(score.group(1)):.2f} against" if score else "it is too much like"
     try:
         own = {i: " ".join(line.split()) for _, line, _, i in _kept_records()}
-        named = [r for r in _tail(Path(WORLD_DIR) / "reasoning-bank.jsonl", STORE_TAIL_BYTES)
-                 if r.get("id") == near]
+        # The whole bank, as _kept_records reads it ( M9): a record read from the tail alone would hide
+        # the entry of the Mind's own line older than the tail, and its copy would be refused as citing none.
+        named = [r for r in _tail(Path(WORLD_DIR) / "reasoning-bank.jsonl", None) if r.get("id") == near]
     except Exception:
         return None
     record = named[-1] if named else {}
@@ -2963,7 +3037,7 @@ def _bank_wrote(code, out, kept):
             said = ""
         quote = f' ("{said}")' if said else ""
         whose = ("which is not one of your kept lines" if named else
-                 "which is outside the part of the bank the loop reads, so it is never handed back to you")
+                 "which the loop cannot find in its copy of the bank, so it is never handed back to you")
         what = f"{near}{quote}, {whose}"
     raise _Refused(f"the reasoning bank did not take the line: {scored} {what}. The line is NOT kept. If it says "
                    "something that record does not, keep it in other words of your own; if that record already says "
@@ -2974,6 +3048,27 @@ def _journal_wrote(code, out):
     """What the journal write did, in words, or None when it did not report success. It exits 0 over an entry it
     skipped, and over an index record that did not land, so its words are read too."""
     return "journal" if code == 0 and JOURNAL_OK in out and JOURNAL_INDEX_MISSED not in out else None
+
+
+def _entries_that_count():
+    """What a refused citation adds (): the newest body-log entries a line may cite, that there is none, or, when the
+    log does not answer, the command that lists them."""
+    listing = f"bash {BODY_VERB} log --kind goal"
+    try:
+        import body_manners
+        read = body_manners.own_goal_entries(PROJECT_ROOT, _own_look())
+    except Exception:  # noqa: BLE001 - the refusal stands whether or not it can name them
+        read = None
+    if read is None:
+        return f"The entries that count are the ones with origin mind in: {listing}"
+    log_id, entries = read
+    if not entries:
+        return ("Your body log holds no goal entry of your own, so no entry would count now. A line that is "
+                "not about an act goes with --not-an-act in place of --body-entry; one about an act waits for its goal entry")
+    named = ", ".join(f"{log_id}:{e.get('seq')} ({e.get('outcome')}, "
+                      f"\"{' '.join(str(e.get('title') or '').split())[:REFUSED_QUOTE_CHARS]}\")" for e in entries[:3])
+    return (f"Your newest entries that count: {named} (all of them: {listing}). If one measured the act, run this again with "
+            "--body-entry and that entry; if the line is not about an act, with --not-an-act")
 
 
 def learn(line, body_entry=None, not_an_act=False, reaction=None):
@@ -2991,8 +3086,9 @@ def learn(line, body_entry=None, not_an_act=False, reaction=None):
 
       6 no proof           {"recorded": false, "state": "no-proof", "detail"}: the line says neither which body-log entry
                            measured the act it is about (body_entry) nor that it is not about an act (not_an_act), a
-                           reaction is cited without the act it is a reaction to, or the entry cited is not a goal entry
-                           of the Mind's own; nothing is written
+                           reaction is cited without the act it is a reaction to, the entry cited is not a goal entry
+                           of the Mind's own, or the line with its citation is over LEARN_MAX_CHARS (the detail gives its
+                           length and the limit; the line is never cut); nothing is written
       7 refused            {"recorded": false, "state": "refused", "wrote", "detail"}: the bank answered and did not
                            take the line, which is 0.75 or more like a record that is not this line. `detail` names
                            and quotes that record; `wrote` names the journal when that half landed. The line is
@@ -3064,7 +3160,8 @@ def learn(line, body_entry=None, not_an_act=False, reaction=None):
                 raise _NoProof(f"entry {log_id}:{seq} is a {entry.get('kind')!r} entry with origin "
                                f"{entry.get('origin')!r}: only a goal entry of the Mind's own measures its act")
         except _NoProof as exc:
-            return emit({"recorded": False, "state": "no-proof", "detail": str(exc)}, rc=RC_NO_PROOF)
+            return emit({"recorded": False, "state": "no-proof",
+                         "detail": f"{exc}. {_entries_that_count()}. Nothing was kept"}, rc=RC_NO_PROOF)
         cite = f" [{log_id}:{seq}]"
     if reaction is not None:
         try:
@@ -3089,7 +3186,12 @@ def learn(line, body_entry=None, not_an_act=False, reaction=None):
                                    "member's words instead of saying the lesson. Say it in your own words and cite "
                                    "the reaction by its envelope id. Nothing was kept"}, rc=RC_NO_PROOF)
     if len(line) + len(cite) > LEARN_MAX_CHARS:
-        line = line[:LEARN_MAX_CHARS - len(cite) - 1].rstrip() + "\u2026"
+        # Refused whole, as a spoken line over its limit is: a cut line is kept mid-sentence with no notice of its own
+        # (), and the Mind can only say the lesson whole if it is told the length and the limit.
+        return emit({"recorded": False, "state": "no-proof",
+                     "detail": f"a kept line is at most {LEARN_MAX_CHARS} characters, its citation included: this one is "
+                               f"{len(line) + len(cite)} ({len(line)} for the line, {len(cite)} for the citation). "
+                               f"Say the lesson whole in fewer words. Nothing was kept"}, rc=RC_NO_PROOF)
     # Whether the bundle may show the line (LEARN_SOURCE), read on the words as they are kept, before the citation.
     withheld = ("quoted" if _quoted(line) else "player-speech" if _player_speech(line)
                 else "whispered" if _whispered(line) else None)
@@ -3165,7 +3267,40 @@ def learn(line, body_entry=None, not_an_act=False, reaction=None):
     return emit({"recorded": "learn", "wrote": said, "diary": True})
 
 
+# The flags of `record` and `learn`: does the flag take a value.
+RECORD_FLAGS = {"--source": True, "--body-entry": True, "--reaction": True, "--not-an-act": False}
+
+
+def _in_order(argv):
+    """argv as the parser takes it, in whatever order a record or a learn was typed (): its flags first, also one
+    written after the text or as `--flag=value`, then the rest, an unquoted note as one argument. argparse refuses a flag
+    between a goal's outcome and its note, and character-record.sh stops reading a learn's flags at the first other word, so
+    a citation after the line was lost or kept as the line's text. Flags may come before `--learn` too, never a goal: a record
+    and a learn in one command stay an error. A learn has no queue, so its --source is dropped. A flag that is none of these
+    is the parser's to refuse in a record and, as before, a word of the line in a learn."""
+    if argv[:1] not in (["record"], ["learn"]):
+        return argv
+    verb, words, flags, rest, unknown = argv[0], argv[1:], [], [], []
+    while words:
+        word = words.pop(0)
+        name, equals, value = word.partition("=")
+        flag = re.fullmatch(r"--?[a-z][a-z-]*", name) and not re.search(r"\s", value.strip())  # no value holds a space
+        meant = [known for known in RECORD_FLAGS if flag and len(name) > 2 and known.startswith(name)]  # as argparse does
+        if word == "--learn" and not rest + unknown:
+            verb = "learn"
+        elif len(meant) == 1 and (equals or words or not RECORD_FLAGS[meant[0]]):
+            flags.append([meant[0], *([value if equals else words.pop(0)] if RECORD_FLAGS[meant[0]] else [])])
+        elif flag and verb == "record":
+            unknown.append(word)
+        elif word != "--":  # the wrapper's mark before a line's text
+            rest.append(word)
+    typed = [part for flag in flags if verb == "record" or flag[0] != "--source" for part in flag]
+    note = [" ".join(rest[2:])] if rest[2:] else []
+    return [verb, *typed, "--", *rest] if verb == "learn" else [verb, *typed, *rest[:2], *note, *unknown]
+
+
 def main(argv=None):
+    argv = _in_order(sys.argv[1:] if argv is None else list(argv))
     parser = argparse.ArgumentParser(prog="character-loop.py")
     sub = parser.add_subparsers(dest="cmd", required=True)
     nxt = sub.add_parser("next")

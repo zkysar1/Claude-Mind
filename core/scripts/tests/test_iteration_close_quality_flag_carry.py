@@ -18,7 +18,7 @@ THE FIXTURE WORLD IS SYNTHETIC AND THE TEST OWNS IT (g-115-9181; replaces three 
 ids that the archive evicted, which reddened all 9 parametrised cases from 2026-09-06 and
 made each one read a 21 MB aspiration). `iteration-close.sh` is run from a temp tree whose
 `core/scripts` is a COPY of the real scripts (never symlinks, guard-2534) EXCEPT two stubs: an
-`aspirations-read.sh` that answers with a queue holding three completed goals, and a
+`aspirations-read.sh` that answers for a world queue holding three completed goals, and a
 `goal-store-resolve.py` that answers rc 2 (probe unavailable, so the caller keeps its own
 empty --source, the case the cheap route needs). The script's own SCRIPT_DIR and
 PROJECT_ROOT therefore resolve to the temp tree, its agent is a throwaway `zz-test` whose
@@ -49,7 +49,8 @@ FLAGS = ["--tree-updated", "--artifacts-count", "3", "--encoding-score", "0.9",
 SUFFIX = " --tree-updated --artifacts-count 3 --encoding-score 0.9 --findings-count 2"
 
 _READ_STUB = """#!/bin/bash
-# Stub for aspirations-read.sh: one aspiration holding the synthetic completed goals.
+# Stub for aspirations-read.sh: the world queue, one aspiration holding the synthetic completed goals.
+[[ " $* " == *" --source world "* ]] || exit 1   # the agent's queue holds none: an id in both is two goals
 echo '{"id":"asp-9901","goals":[%s]}'
 """ % ",".join('{"id":"%s","status":"completed","recurring":false}' % g for g in FIXTURES)
 _RESOLVE_STUB = "import sys\nsys.exit(2)\n"

@@ -1,6 +1,6 @@
 """Tests for core/scripts/body-claims-release.py (worker /stop release step).
 
-The four I/O legs are injected, so every verdict branch runs without a daemon.
+The I/O legs are injected, so every verdict branch runs without a daemon.
 The invariant that matters most is the error branch: a claim query that could
 not run must never read as "nothing held", because that is the answer that
 ends the stop's release check with claims still locked.
@@ -43,6 +43,7 @@ class Fakes:
         self.query_calls = 0
         self.released = []
         self.announced = []
+        self.noted = []
         self.standing_dry = []
         self.calls = []
         self.cleared = 0
@@ -66,6 +67,11 @@ class Fakes:
             return {"goal_id": goal_id, "posted": True, "id": "msg-1"}
         return {"goal_id": goal_id, "posted": False, "error": "daemon HTTP 500"}
 
+    def note(self, agent, sid, goal_id, source, run):
+        self.calls.append("note")
+        self.noted.append((goal_id, source, run["post"]))
+        return {"goal_id": goal_id, "post": run["post"], "rc": 0}
+
     def standing(self, agent, sid, dry_run=False):
         self.calls.append("standing")
         self.standing_dry.append(dry_run)
@@ -82,7 +88,8 @@ class Fakes:
     def run(self, **kw):
         return bcr.release_all(AGENT, SID, query=self.query, release=self.release,
                                clear=self.clear, read_row=self.read_row,
-                               announce=self.announce, standing=self.standing, **kw)
+                               announce=self.announce, standing=self.standing,
+                               note=self.note, **kw)
 
 
 def _goal(gid, source="world", status="pending"):
@@ -262,6 +269,61 @@ def test_standing_only_runs_the_board_leg_alone(board, verdict):
                                         "residue": 1, "error": 2}[verdict]
 
 
+# ── A run the session leaves open () ──────────────────────────────
+
+
+def _runs(*pairs):
+    return {"verdict": "residue",
+            "open_runs": [{"goal": g, "post": p, "why": "started, no end"} for g, p in pairs]}
+
+
+def test_an_open_run_is_noted_on_its_goal_before_the_claim_goes():
+    """The next holder reads the record, and only this session knows what it started."""
+    f = Fakes([[_goal("g-1-01"), _goal("g-2-02", source="agent"),
+                _goal("g-3-03", status="completed")], []],
+              board=_runs(("g-1-01", "msg-a"), ("g-9-09", "msg-b"), ("g-3-03", "msg-c"),
+                          ("g-2-02", "msg-d"), ("g-1-01", "msg-e")))
+    out = f.run()
+    assert f.noted == [("g-1-01", "world", "msg-a"), ("g-2-02", "agent", "msg-d"),
+                       ("g-1-01", "world", "msg-e")], "held, unfinished goals only"
+    assert out["run_notes"] == [{"goal_id": g, "post": p, "rc": 0} for g, _, p in f.noted]
+    assert "note" not in f.calls[f.calls.index("release"):], f.calls
+
+
+def test_the_notes_are_named_when_the_read_back_fails():
+    f = Fakes([[_goal("g-1-01")]], query_error_on=2, board=_runs(("g-1-01", "msg-a")))
+    out = f.run()
+    assert out["stage"] == "read-back" and [n["post"] for n in out["run_notes"]] == ["msg-a"]
+
+
+@pytest.mark.parametrize("kw", [{"dry_run": True}, {"standing_only": True}])
+def test_a_question_or_a_park_writes_no_note(kw):
+    f = Fakes([[_goal("g-1-01")], []], board=_runs(("g-1-01", "msg-a")))
+    out = f.run(**kw)
+    assert f.noted == [] and "run_notes" not in out
+    assert out["standing"]["open_runs"], "the caller still reads which run is open"
+
+
+def test_the_line_names_the_run_and_a_failed_write_is_reported(monkeypatch):
+    seen = {}
+
+    def run(argv, **kw):
+        seen.update(argv=argv, env=kw["env"])
+        return _Proc("", rc=seen.get("rc", 0), stderr="could not lock the store\n")
+    monkeypatch.setattr(subprocess, "run", run)
+    row = {"goal": "g-1-01", "post": "msg-a", "why": "started, no end"}
+    assert bcr.note_open_run(AGENT, SID, "g-1-01", "agent", row) == {
+        "goal_id": "g-1-01", "post": "msg-a", "rc": 0}
+    assert seen["argv"][-6:-1] == ["--source", "agent", "g-1-01", "progress_note", "open-run-msg-a"]
+    assert seen["argv"][-7].endswith("goal-field-append.sh")
+    assert "msg-a (started, no end)" in seen["argv"][-1]
+    assert seen["argv"][-1].endswith("Next holder: end that run first.")
+    assert SID not in seen["argv"][-1] and seen["env"]["MIND_SID"] == SID
+    seen["rc"] = 1
+    out = bcr.note_open_run(AGENT, SID, "g-1-01", "world", {"post": None})
+    assert out["rc"] == 1 and "could not lock" in out["stderr"] and out["post"] == "unnamed"
+
+
 class _Rt:
     def __init__(self, reply='{"ok": true, "id": "msg-20261214-150000-agent-a-1"}', exc=None):
         self.reply, self.exc, self.calls = reply, exc, []
@@ -422,3 +484,73 @@ def test_assistant_contract_names_the_release():
     rules = text[text.index("## Interaction Rules"):]
     assert "body-claims-release.py" in rules and "BEFORE the reply" in rules
 
+
+
+# --- --run-end: a home gives back its goal claims when its run ends () ------------------------------
+
+RUN_END = ["--agent", AGENT, "--sid", SID, "--standing-only", "--run-end"]
+
+
+@pytest.mark.parametrize("home,standing_only", [(True, False), (False, True)])
+def test_run_end_is_the_full_release_only_in_a_home(monkeypatch, home, standing_only):
+    seen = _stub_release_all(monkeypatch)
+    monkeypatch.setattr("body_manners.body_present", lambda root=None: home)
+    assert bcr.main(RUN_END) == 0
+    assert seen == {"agent": AGENT, "sid": SID, "dry_run": False, "standing_only": standing_only}
+
+
+def test_a_park_in_a_home_keeps_its_claims(monkeypatch):
+    """--standing-only alone (a park, a failed turn) never releases a goal, home or not."""
+    seen = _stub_release_all(monkeypatch)
+    monkeypatch.setattr("body_manners.body_present", lambda root=None: True)
+    assert bcr.main(RUN_END[:-1]) == 0
+    assert seen["standing_only"] is True
+
+
+def test_the_graceful_stop_says_that_the_run_ends():
+    text = (REPO / ".claude/skills/aspirations-graceful-stop/SKILL.md").read_text(encoding="utf-8")
+    line = next(ln for ln in text.splitlines() if "body-claims-release.py" in ln and "--sid" in ln)
+    assert "--standing-only --run-end" in line
+
+
+OTHER_SID = "fedcba9876543210fedcba9876543210"
+
+
+@pytest.mark.parametrize("home", [True, False])
+def test_run_end_end_to_end_frees_own_claim_and_no_other_sessions(monkeypatch, tmp_path, home):
+    """Home G's record, through the real wrappers and a fixture daemon. The other claim belongs to another
+    session of the SAME agent and must stay untouched; on a fleet agent both stay."""
+    from _daemon_fixture import DaemonFixture, aged_claim_stamp
+    stamp = aged_claim_stamp()
+
+    def goal(gid, sid):
+        return {"id": gid, "title": "Keep learning", "description": "t", "status": "in-progress",
+                "priority": "HIGH", "recurring": True, "interval_hours": 0.2, "blocked_by": [],
+                "participants": ["agent"], "claimed_by": "alpha", "claimed_by_sid": sid, "claimed_at": stamp,
+                "verification": {"outcomes": ["x"], "checks": [], "preconditions": []},
+                "origin_signal": "user_directive"}
+
+    world, agent_dir = tmp_path / "world", tmp_path / "alpha"
+    world.mkdir()
+    (agent_dir / "session").mkdir(parents=True)
+    asp = {"id": "asp-9917", "title": "t", "motivation": "t", "scope": "project", "priority": "HIGH",
+           "status": "active", "created": "2026-12-23T11:00:00",
+           "goals": [goal("g-9917-01", SID), goal("g-9917-02", OTHER_SID)]}
+    (world / "aspirations.jsonl").write_text(json.dumps(asp) + "\n", encoding="utf-8")
+    (world / "aspirations-archive.jsonl").write_text("", encoding="utf-8")
+    for name in ("aspirations.jsonl", "aspirations-archive.jsonl"):
+        (agent_dir / name).write_text("", encoding="utf-8")
+    monkeypatch.setattr("body_manners.body_present", lambda root=None: home)
+    monkeypatch.setattr(bcr, "WORLD_DIR", world)
+    monkeypatch.setenv("MIND_AGENT_DIR", str(agent_dir))
+    with DaemonFixture(world):
+        rc = bcr.main(["--agent", "alpha", "--sid", SID, "--standing-only", "--run-end"])
+        rec = json.loads((world / "aspirations.jsonl").read_text(encoding="utf-8").splitlines()[0])
+    own, other = rec["goals"]
+    assert rc == 0
+    if home:
+        assert own["status"] == "pending" and not own.get("claimed_by") and not own.get("claimed_by_sid")
+    else:
+        assert (own["status"], own["claimed_by_sid"]) == ("in-progress", SID)
+    assert (other["status"], other["claimed_by"], other["claimed_by_sid"], other["claimed_at"]) == (
+        "in-progress", "alpha", OTHER_SID, stamp)

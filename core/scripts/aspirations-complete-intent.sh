@@ -31,14 +31,12 @@ source "$CORE_ROOT/scripts/_argv_strict.sh"
 # --- Parse args -----------------------------------------------------------
 SOURCE_VAL="world"
 declare -a POSITIONAL=()
-declare -a PASSTHROUGH_SOURCE=()
 declare -a HEADERS=()
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --source)
             SOURCE_VAL="${2-}"
-            PASSTHROUGH_SOURCE=(--source "${2-}")
             shift $(( $# >= 2 ? 2 : 1 ));;
         --override-outcome-proof)
             argv_strict_refuse_multiline_value "$(basename "$0")" "$1" "${2-}"

@@ -42,7 +42,6 @@ if hasattr(sys.stderr, "reconfigure"):
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 _RECENCY_HALF_LIFE_S = 7 * 24 * 3600   # 7-day half-life for recency_decay
-_HEALTH_REVERT_TRAILER = "Health-Revert"
 
 
 def _eprint(msg):

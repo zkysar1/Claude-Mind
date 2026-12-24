@@ -778,8 +778,8 @@ def main(argv=None) -> int:
                 _die(RC_USAGE, f"{a.goal_id}: the wait cannot open for part of its life. NOTHING WAS WRITTEN.",
                      blind_from=span["closes"], safety_after=span["safety_after"], min_since=span["min_since"])
     # A stored entry with selector_skip true is dropped by predicate.evaluate_all before
-    # evaluation when include_skippable=False (predicate.py line 1677), which is what
-    # goal-selector.py passes (lines 3361, 3402, 4632). The selector never sees it, so it
+    # evaluation when include_skippable=False, which is what goal-selector.py
+    # passes. The selector never sees it, so it
     # cannot withhold the goal: report holds_now false and warn the caller ().
     has_selector_skip = isinstance(entry, dict) and bool(entry.get("selector_skip"))
     holds = not ev["passed"] and not has_selector_skip

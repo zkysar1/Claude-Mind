@@ -516,6 +516,28 @@ def test_downstream_corpus_still_excludes_history(tmp_path):
     assert gr.doc_referenced("guard-888", repo_root=repo, world_dir=world) == (False, [])
 
 
+def test_a_citation_in_a_world_convention_or_tree_node_is_a_hard_keep(tmp_path):
+    """guard-7787: this world's conventions and knowledge tree cite its own records, so they
+    count on every world, a downstream one included (g-378-19027). Backups and history
+    snapshots are not live citations."""
+    repo, world = _collision_repo(tmp_path), _world(tmp_path, role="downstream")
+    node = world / "knowledge" / "tree" / "area"
+    node.mkdir(parents=True)
+    (world / "conventions" / ".history").mkdir(parents=True)
+    (world / "conventions" / "c.md").write_text("Follow guard-600 here.\n", encoding="utf-8")
+    (node / "n.md").write_text("per guard-601\n", encoding="utf-8")
+    (world / "conventions" / "c.md.bak").write_text("guard-602\n", encoding="utf-8")
+    (world / "conventions" / ".history" / "old.md").write_text("guard-603\n", encoding="utf-8")
+    out = _retire("guard-600", repo, world)
+    assert out["ok"] is False and out["error"] == "doc_referenced_hard_keep", out
+    assert out["doc_reference_files"] == ["world/conventions/c.md"]
+    assert out["doc_ref_corpus"]["world_files"] == 2
+    assert gr.doc_referenced("guard-601", repo_root=repo, world_dir=world) == \
+        (True, ["world/knowledge/tree/area/n.md"])
+    for gid in ("guard-602", "guard-603"):
+        assert _retire(gid, repo, world)["ok"] is True, gid
+
+
 def test_scan_scopes_its_doc_reference_flags_and_reports_the_corpus(tmp_path):
     """scan() builds its own corpus; it must apply the same scope as apply(), and say which
     corpus it read so a narrowed run is never mistaken for a full one (guard-3252)."""
@@ -530,7 +552,7 @@ def test_scan_scopes_its_doc_reference_flags_and_reports_the_corpus(tmp_path):
     assert front["doc_ref_corpus"]["scope"] == "full"
     assert front["candidates"][0]["doc_referenced"] is True
     down = run(_world(tmp_path, role="downstream", name="w-down"))
-    assert down["doc_ref_corpus"] == {"scope": "forged-skills", "files": 1}
+    assert down["doc_ref_corpus"] == {"scope": "forged-skills", "files": 1, "world_files": 0}
     assert down["candidates"][0]["doc_referenced"] is False
 
 

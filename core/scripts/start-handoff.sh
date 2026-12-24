@@ -9,7 +9,7 @@
 # The choice, in order:
 #   1. a stop is pending                -> Skill(aspirations-graceful-stop)
 #   2. loop_profile is game-character   -> Skill(character-loop), once init-mind.sh and the persona write landed.
-#                                          init-mind.sh rewrites profile.yaml on a first boot, so the profile is read
+#                                          init-mind.sh can seed profile.yaml on a first boot, so the profile is read
 #                                          again after it.
 #   3. anything else, and any step above that could not be read or failed -> Skill(boot), which runs both steps itself
 #
@@ -59,6 +59,8 @@ elif _is_character && _cw init-mind.sh "$AGENT" && _is_character && _cw session-
     echo "═══ /start COMPLETE — $AGENT RUNNING (game-character) ═══"
     echo "NEXT ACTION REQUIRED: invoke Skill(character-loop) NOW, not Skill(boot). Do NOT summarize."
 else
+    # What a Mind with a body kept from before, ahead of its first act (). The small loop prints its own.
+    _cw body-manners.sh kept || true
     echo "═══ /start COMPLETE — $AGENT RUNNING (autonomous) ═══"
     echo "NEXT ACTION REQUIRED: invoke Skill(boot) NOW — the non-optional terminal step of autonomous /start. Do NOT summarize what /start did and do NOT ask the user to confirm booting; invoking /start WAS the authorization."
 fi

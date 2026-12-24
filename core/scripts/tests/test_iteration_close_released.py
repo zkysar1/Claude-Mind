@@ -76,7 +76,7 @@ def _scripts(tmp_path: Path, rcs: dict) -> Path:
 
 
 def _run(tmp_path: Path, *, summary: str = SUMMARY, pre: str = OPEN_CLAIMED, post: str = RETURNED,
-         rcs: "dict | None" = None, role: str = "", outcome: str = "deep"):
+         rcs: "dict | None" = None, role: str = "", outcome: str = "deep", cwd=None, env=None):
     """Source the real function with the record probe stubbed; return (rc, out, err, calls)."""
     scripts = _scripts(tmp_path, rcs or {})
     (tmp_path / "summary.txt").write_bytes(summary.encode("utf-8"))
@@ -97,7 +97,7 @@ _checkpoint_refresh() {{ echo "checkpoint $*" >> "{t}/calls.log"; }}
 {_extract(FUNC)}
 {FUNC}; echo "RC=$?"
 """
-    p = subprocess.run([BASH, "-c", harness], capture_output=True, text=True, timeout=120)
+    p = subprocess.run([BASH, "-c", harness], capture_output=True, text=True, timeout=120, cwd=cwd, env=env)
     m = re.search(r"RC=(\d+)\s*$", p.stdout)
     assert m, f"harness did not reach its RC line:\n{p.stdout}\n{p.stderr}"
     log = tmp_path / "calls.log"
@@ -244,6 +244,44 @@ def test_a_worker_body_is_not_sent_to_the_reducers_next_steps(tmp_path):
     assert rc == 0
     assert "NEXT (worker Body)" in out and "worker-loop Phase 5" in out
     assert "NEXT (released)" not in out
+
+
+def _git(cwd, *args):
+    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=True).stdout.strip()
+
+
+def _carrier_clone(tmp_path):
+    """A clone whose HEAD was published to origin's carrier ref only, as iteration-push.sh does: the push writes
+    the remote ref, and the clone holds no local copy of it."""
+    origin, work = tmp_path / "origin.git", tmp_path / "work"
+    _git(tmp_path, "init", "-q", "--bare", str(origin))
+    _git(tmp_path, "clone", "-q", str(origin), str(work))
+    for name in ("one", "two"):
+        (work / name).write_text(name, encoding="utf-8")
+        _git(work, "add", name)
+        _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", name)
+        _git(work, "push", "-q", "origin", "HEAD:refs/workers/alpha/sid-1")
+        if name == "one":  # a consumer's fetch left a local copy, now one commit stale
+            _git(work, "fetch", "-q", "origin", "+refs/workers/*:refs/workers/*")
+    return work
+
+
+def test_a_published_carrier_is_read_from_origin_and_reports_no_failure(tmp_path):
+    """The publish writes origin's ref only (iteration-push.sh: verify with git ls-remote, ). The check
+    read the local ref instead: "no carrier ref exists" after every publish, or "HEAD is ahead" from a stale local
+    copy (finding of 2026-12-16, the released-close carrier check reports a failed publish on every success)."""
+    import os
+    (tmp_path / "repo").mkdir()
+    work = _carrier_clone(tmp_path / "repo")
+    env = dict(os.environ, AGENT="alpha", MIND_AGENT="alpha", MIND_SID="sid-1")  # AGENT as the script sets it
+    rc, out, _, _ = _run(tmp_path, role="worker", cwd=work, env=env)
+    assert rc == 0 and "publish may have failed" not in out, out
+    (work / "three").write_text("3", encoding="utf-8")
+    _git(work, "add", "three")
+    _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "three")
+    (tmp_path / "probe-n").unlink()
+    rc, out, _, _ = _run(tmp_path, role="worker", cwd=work, env=env)
+    assert rc == 0 and "is ahead of carrier ref" in out, "control: a commit the publish did not carry"
 
 
 # ── wiring the extraction cannot see ──────────────────────────────────────────────────────

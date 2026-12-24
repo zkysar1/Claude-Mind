@@ -114,3 +114,32 @@ def test_gate_fail_open_on_malformed_stdin():
                           text=True, timeout=15)
     assert proc.returncode == 0
     assert proc.stdout.strip() == ""
+
+
+# --------------------------------------------------------------------------- the four gaps the
+# 2026-12-13 code read found: a quoted path, ${F#./}, a single & and a harmless cd
+
+
+def test_a_quoted_worker_execute_path_is_still_seen():
+    r = decide('cat program.md; py -3 "$PWD/core/scripts/worker_execute.py" claim-top --top 10')
+    assert r is not None and "WARNING" in r
+    assert decide('py -3 "$PWD/core/scripts/worker_execute.py" claim-top --top 10') is None
+
+
+def test_a_hash_inside_a_parameter_expansion_is_not_a_comment():
+    r = decide("cat program.md; py -3 ${F#./}core/scripts/worker_execute.py claim-top --top 10")
+    assert r is not None and "WARNING" in r
+
+
+def test_a_single_ampersand_chains():
+    r = decide("cat program.md & py -3 core/scripts/worker_execute.py claim-top --top 10")
+    assert r is not None and "WARNING" in r
+    # a redirection is not a chain
+    assert decide("py -3 core/scripts/worker_execute.py claim-top --top 10 2>&1") is None
+    assert decide("py -3 core/scripts/worker_execute.py claim-top --top 10 &>/tmp/out") is None
+
+
+def test_a_cd_before_claim_top_prints_nothing_and_is_silent():
+    assert decide("cd /x && py -3 core/scripts/worker_execute.py claim-top --top 10") is None
+    r = decide("cd /x && cat program.md && py -3 core/scripts/worker_execute.py claim-top --top 10")
+    assert r is not None and "WARNING" in r

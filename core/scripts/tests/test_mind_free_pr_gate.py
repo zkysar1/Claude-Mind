@@ -21,6 +21,9 @@ from pathlib import Path
 # Resolve the gate script relative to this test file's location
 _GATE_PY = Path(__file__).resolve().parent.parent / "mind-free-pr-gate.py"
 
+sys.path.insert(0, str(_GATE_PY.parent))
+import hook_dispatch  # noqa: E402  (reads a hook's answer the way the harness does)
+
 
 def _run_gate(payload: dict, project_root: Path | None = None) -> tuple[int, str]:
     """Run the gate Python body with a JSON payload on stdin.
@@ -46,9 +49,17 @@ def _run_gate(payload: dict, project_root: Path | None = None) -> tuple[int, str
     return proc.returncode, proc.stdout
 
 
+def _denied(rc: int, stdout: str) -> str:
+    """Assert the harness's structured deny, and return the reason it hands the agent."""
+    assert rc == 0, f"Expected a structured deny (rc=0) but got rc={rc}, stdout={stdout!r}"
+    answer = json.loads(stdout)["hookSpecificOutput"]
+    assert answer["permissionDecision"] == "deny", answer
+    return answer["permissionDecisionReason"]
+
+
 # --- Test 1: DENY — raw gh pr create with a Mind term on a Mind-free repo ---
 # This is the mutation-proof core: without the gate, this command would be
-# approved (the test asserts rc=2, which only happens WITH the gate).
+# approved (the test asserts a deny, which only happens WITH the gate).
 
 def test_deny_gh_pr_create_with_goal_id_on_zak_code():
     """A raw gh pr create carrying a goal id on --repo Zak-Code is DENIED."""
@@ -61,10 +72,7 @@ def test_deny_gh_pr_create_with_goal_id_on_zak_code():
         }
     }
     rc, stdout = _run_gate(payload)
-    assert rc == 2, f"Expected deny (rc=2) but got rc={rc}, stdout={stdout!r}"
-    response = json.loads(stdout)
-    assert response.get("decision") == "block"
-    assert "guard-7462" in response.get("reason", "")
+    assert "guard-7462" in _denied(rc, stdout)
 
 
 def test_deny_gh_pr_create_with_guard_id_on_zak_code():
@@ -78,7 +86,7 @@ def test_deny_gh_pr_create_with_guard_id_on_zak_code():
         }
     }
     rc, stdout = _run_gate(payload)
-    assert rc == 2, f"Expected deny (rc=2) but got rc={rc}, stdout={stdout!r}"
+    _denied(rc, stdout)
 
 
 def test_deny_gh_pr_merge_with_mind_term_on_zak_code():
@@ -91,7 +99,7 @@ def test_deny_gh_pr_merge_with_mind_term_on_zak_code():
         }
     }
     rc, stdout = _run_gate(payload)
-    assert rc == 2, f"Expected deny (rc=2) but got rc={rc}, stdout={stdout!r}"
+    _denied(rc, stdout)
 
 
 def test_deny_git_push_with_mind_term_on_zak_code():
@@ -104,7 +112,7 @@ def test_deny_git_push_with_mind_term_on_zak_code():
         }
     }
     rc, stdout = _run_gate(payload)
-    assert rc == 2, f"Expected deny (rc=2) but got rc={rc}, stdout={stdout!r}"
+    _denied(rc, stdout)
 
 
 # --- Test 2: APPROVE — clean PR on a Mind-free repo (positive control) ---
@@ -198,13 +206,14 @@ def test_unset_project_root_logs_under_the_gates_own_repo(tmp_path):
     """With PROJECT_ROOT unset, the row goes under the gate's own repo, not the cwd.
 
     The gate used to fall back to the working directory, so a run from core/
-    created core/core/logs. The gate is copied into a scratch repo here so the
-    real override log stays untouched.
+    created core/core/logs. The gate and the helper it answers through are copied
+    into a scratch repo here so the real override log stays untouched.
     """
     repo = tmp_path / "repo"
     gate = repo / "core" / "scripts" / _GATE_PY.name
     gate.parent.mkdir(parents=True)
-    shutil.copy2(_GATE_PY, gate)
+    for name in (_GATE_PY.name, "hook_helpers.py", "_stdio.py"):
+        shutil.copy2(_GATE_PY.with_name(name), gate.with_name(name))
     cwd = tmp_path / "elsewhere"
     cwd.mkdir()
     env = {k: v for k, v in os.environ.items() if k != "PROJECT_ROOT"}
@@ -238,3 +247,22 @@ def test_approve_no_command_in_payload():
     payload = {"tool_input": {}}
     rc, stdout = _run_gate(payload)
     assert rc == 0, f"Expected approve (rc=0) but got rc={rc}, stdout={stdout!r}"
+
+
+# --- Test 6: the reason reaches the agent, through the wrapper as registered ---
+
+def test_the_agent_is_told_why():
+    """The gate used to exit 2 with its reason on stdout. On exit 2 the harness reads
+    stderr alone, which the wrapper drops: the agent got "No stderr output"."""
+    root = _GATE_PY.parents[2]
+    registry = json.loads((root / "core" / "config" / "hook-registry.json").read_text(encoding="utf-8"))
+    hooks = [h for block in registry["hooks"]["PreToolUse"] for h in block["hooks"]
+             if h["command"].endswith("/mind-free-pr-gate.sh")]
+    assert len(hooks) == 1, hooks
+    payload = {"hook_event_name": "PreToolUse", "tool_name": "Bash",
+               "tool_input": {"command": 'gh pr create --repo Zak-Code --title "Fix g-374-16998 loop stall"'}}
+    answer = hook_dispatch.run_parallel("PreToolUse", json.dumps(payload).encode("utf-8"), hooks, str(root),
+                                        {**os.environ, "CLAUDE_PROJECT_DIR": str(root)}, 60, tool_name="Bash")[0]
+    assert answer["decision"] == "deny", answer
+    for said in ("guard-7462", "g-374-16998", "MIND_FREE_PR_OVERRIDE"):
+        assert said in "\n".join(answer["reasons"]), answer

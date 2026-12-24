@@ -87,13 +87,11 @@ SOURCE_VAL="world"
 KEY_FINDING=""
 OVERRIDE_UNCOMMITTED=""
 declare -a POSITIONAL=()
-declare -a PASSTHROUGH_SOURCE=()
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --source)
             SOURCE_VAL="${2-}"
-            PASSTHROUGH_SOURCE=(--source "${2-}")
             shift $(( $# >= 2 ? 2 : 1 ));;
         --key-finding)
             KEY_FINDING="${2-}"
@@ -148,6 +146,10 @@ fi
 declare -a HEADER_ARGS=()
 [ "${BODY_ROLE:-}" = "character" ] && HEADER_ARGS+=(--header "X-Mind-Body-Role: character")
 [ -n "$OVERRIDE_UNCOMMITTED" ] && HEADER_ARGS+=(--header "X-Mind-Override-Uncommitted: $OVERRIDE_UNCOMMITTED")
+# : the path of this close, on its own header (the observer above does not read it). The daemon
+# stamps closed_via only when the call closes.
+CLOSE_PATH="$(bash "$CORE_ROOT/scripts/close-path.sh" 2>/dev/null || true)"
+[ -n "$CLOSE_PATH" ] && HEADER_ARGS+=(--header "X-Mind-Close-Path: $CLOSE_PATH")
 
 rc=0
 RESPONSE="$(rt_call POST /v1/aspirations/complete-by \

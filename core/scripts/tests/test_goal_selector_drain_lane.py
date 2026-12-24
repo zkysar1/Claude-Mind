@@ -803,3 +803,70 @@ def test_reducer_only_clause_still_wins_over_the_routing_clause(capsys):
     err = capsys.readouterr().err
     assert _WAIVER not in err, err
     assert "executable_by_role='reducer'" in err, err
+
+
+# --------------------------------------------------------------------------
+# : every lane pick is counted, so the share of picks a pulled row
+# takes ahead of an overdue one can be read over a window.
+# --------------------------------------------------------------------------
+
+def _count_to(monkeypatch, tmp_path):
+    """Point the counter at tmp_path and make this a resident, non-probe run
+    whatever box runs the suite."""
+    sink = tmp_path / "picks.jsonl"
+    monkeypatch.setenv("GOAL_SELECTOR_LANE_PICKS_PATH", str(sink))
+    monkeypatch.delenv("MIND_GOAL_SELECTOR_PROBE", raising=False)
+    monkeypatch.setattr(gs, "AGENT_DIR", None)
+    return sink
+
+
+def test_a_pick_is_counted_with_the_overdue_rows_it_went_ahead_of(tmp_path, monkeypatch):
+    sink = _count_to(monkeypatch, tmp_path)
+    scored = [row("g-top", 16.0, recurring=False),
+              row("g-overdue", 9.0, ratio=10.63),
+              _pulled("g-pulled", 8.0)]
+    gs.apply_drain_lane(scored, cfg(), primed(tmp_path))
+    [counted] = [json.loads(line) for line in sink.read_text(encoding="utf-8").splitlines()]
+    assert counted["picked"] == "g-pulled"
+    assert counted["picked_pulled"] is True and counted["picked_exempt"] is False
+    assert counted["eligible"] == 2
+    assert counted["passed_over_unpulled"] == 1
+    assert counted["passed_over_ids"] == ["g-overdue"]
+
+
+def test_an_invocation_that_does_not_pick_counts_nothing(tmp_path, monkeypatch):
+    sink = _count_to(monkeypatch, tmp_path)
+    scored = [row("g-overdue", 9.0, ratio=10.63)]
+    assert gs.apply_drain_lane(scored, cfg(), tmp_path / "agent") is None  # call 1 of 5
+    assert not sink.exists()
+
+
+def test_a_probe_counts_nothing(tmp_path, monkeypatch):
+    sink = _count_to(monkeypatch, tmp_path)
+    d = primed(tmp_path)
+    monkeypatch.setenv("MIND_GOAL_SELECTOR_PROBE", "1")
+    picked = gs.apply_drain_lane([row("g-overdue", 9.0, ratio=10.63)], cfg(), d)
+    assert picked is not None, "a probe still sees the lane's ordering"
+    assert not sink.exists()
+
+
+def test_a_suite_run_leaves_the_live_counter_alone(tmp_path, monkeypatch):
+    _count_to(monkeypatch, tmp_path)
+    monkeypatch.delenv("GOAL_SELECTOR_LANE_PICKS_PATH")
+    appended = []
+    monkeypatch.setattr(gs, "locked_append_jsonl", lambda p, r: appended.append(p))
+    scored = [row("g-overdue", 9.0, ratio=10.63)]
+    assert gs.apply_drain_lane(scored, cfg(), primed(tmp_path)) is not None
+    assert appended == []
+
+
+def test_a_counter_that_cannot_write_does_not_cost_the_pick(tmp_path, monkeypatch):
+    _count_to(monkeypatch, tmp_path)
+
+    def refuse(path, record):
+        raise OSError("store unreachable")
+
+    monkeypatch.setattr(gs, "locked_append_jsonl", refuse)
+    scored = [row("g-overdue", 9.0, ratio=10.63)]
+    picked = gs.apply_drain_lane(scored, cfg(), primed(tmp_path))
+    assert picked is not None and picked["goal_id"] == "g-overdue"

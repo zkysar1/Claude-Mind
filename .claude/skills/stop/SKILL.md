@@ -166,6 +166,8 @@ Body. No step below writes an agent-wide session file.
    benefit. It first gives back this session's board commitments (the world's
    `body-standing-release` slot, `domain-hooks.md`; g-378-18648), then releases goal
    claims and team-state rows, each world goal with its release post (guard-1610).
+   A run this session opened and cannot end is not given back: `run_notes` lists the line
+   it left on each such goal for the next holder (g-378-17250). Name the run in step 10.
    Unit leases are left to expire; the script's docstring says why.
 
 3. Hand this session's learning to the reducer.

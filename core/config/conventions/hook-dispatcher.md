@@ -413,16 +413,20 @@ for this call. Where `answers_on` names the kind of box the call is on, that ans
   on a box of that kind read `match` and none reads `mismatch`. A mismatch is explained and fixed first, never averaged away.
 - Going back is one edit: take the kind off the list. The next call starts the child again.
 - What is lost. Everything else a start of the child does. A hook that touches its `core/logs/hook-fires/<name>` file no longer
-  does, as with a child left out (`bash-agent-inject.sh` has none). The launch ledger counts the processes a call started, so an
-  answered child lowers the number in that file's name.
+  does, as with a child left out, unless the answerer's `commit` leaves it (the Read gate's does; `bash-agent-inject.sh` has
+  none). The launch ledger counts the processes a call started, so an answered child lowers the number in that file's name.
 - What it saves. The PreToolUse slot on an ordinary shell command, on a Windows box at full load (2026-12-15, 20 rounds, the arms
   interleaved): median 2.45 s as it was, 2.20 s while comparing, 1.73 s while answering; lower quartile 1.79, 1.73 and 0.86 s;
   an empty `bash` beside them 0.18 s. Comparing costs nothing that shows.
 - Changing the launcher, `bash-agent-inject.py` or `decide()`. They change together. `test_hook_inprocess.py` runs the answerer
   beside the real launcher over the whole corpus of `test_bash_agent_inject_fast_path.py`, on Windows too, and compares the
   answers and the files both leave. It caught each of 78 bugs planted on Windows and 69 on Linux.
-- The two Read hooks (`context-reads-gate`, `context-reads-record`; `_context_reads_fast.py`), compare-only on every kind of box
-  until their tallies allow more. Each speaks only for a payload the launchers read in bash (`served()` restates
+- The two Read hooks (`context-reads-gate`, `context-reads-record`; `_context_reads_fast.py`), compared until their tallies
+  allow more. The gate has been answered on `windows` since 2026-12-23 (g-378-18700: one Windows desktop read 6,501 `match` and
+  no `mismatch` at version 2) and is compared on every other kind; the recorder is compared on every kind of box. Its
+  tally restarted at version 3 on 2026-12-24: after version 2 began, the engine call both sides make came to record the
+  identity files (`self.md`, `program.md`) and to stamp each full read of a file the gate can refuse, which changes
+  what both leave on disk. Each speaks only for a payload the launchers read in bash (`served()` restates
   `hook_payload_try partial_sid_fp`; `test_context_reads_fast.py` sends a named set of payloads and a generated set through
   both). Until 2026-12-17 that reader served no real payload of a Windows box: the transcript path and the working folder in the
   prefix of a payload carry doubled backslashes and the prefix took none, so both answerers declined every call there (all 836
@@ -461,8 +465,9 @@ for this call. Where `answers_on` names the kind of box the call is on, that ans
   - The answerer reads each watched place again and declines unless the memo is confirmed, all places read the same, the
     session's folder and the world folder the scope names are still there and the memo is under 15 minutes old. Those 15
     minutes bound what the list does not show: a link in one of the scope's paths that is pointed elsewhere, a write root
-    that is removed. Answering, it makes the engine call the child makes (`run_record`). Compared, it reads the tracker once
-    the child has ended and names what is unlike: `tracker(<missing, header, lacks-full, lacks-partial or
+    that is removed. Answering, it makes the engine call the child makes (`run_record`), and `test_context_reads_fast.py`
+    records each of a set of calls both ways, by that answer and by the real launcher, and compares the whole scratch tree.
+    Compared, it reads the tracker once the child has ended and names what is unlike: `tracker(<missing, header, lacks-full, lacks-partial or
     has-unexpected>,<first 8 characters of the session id>)`. A ranged entry beside a whole one is not unlike: a ranged and a
     whole read of one file in one message can leave both. A tracker that reads unlike is read once more after a short pause,
     because the calls of one message write it side by side.
@@ -498,24 +503,31 @@ for this call. Where `answers_on` names the kind of box the call is on, that ans
     what the answer would have left. A `mismatch` is a counter nobody has written since the answer was worked out, one
     that cannot be read, one that holds a count no recorded retrieval explains, or a child that said anything but this
     pulse's own advisory at this threshold. Everything else is what the calls beside it leave: `unpaired`. What is unlike
-    is named in numbers only: `pulse state (expected <count>:<streak>, found <count>:<streak>)`, or `not written`.
+    is named in numbers only: `pulse state (expected <count>:<streak>, found <count>:<streak>)`, or `not written`. One thing a
+    child says belongs to no tick: the held-goal news, which can fall due between the answer and the launcher's reading of the
+    clock (more than the three seconds later on a loaded box), or follow a claim made in between. Told so, where no news was due
+    at the answer, it is `unpaired` (answered, the news goes out on the next call); told by a child on time it is a `mismatch`.
+    Version 3, after a Windows desktop read one such news as a mismatch on 2026-12-23 and so did not go on the list.
   - `test_retrieval_pulse_fast.py` runs the answerer beside the real launcher over a table of sessions, on Windows too, and
     compares what both say and every file both leave. On Linux it and `test_hook_inprocess.py` caught each of 86 bugs
     planted in the answerer, the engine, the comparison and the registry entry.
   - What it costs where it runs. In a fresh `python -S` with `json` loaded, as the dispatcher has it, loading the answerer
     and working out one tick took a median of 58 ms on a Windows desktop (5 starts, 2026-12-17). The child it stands for
     is a `bash` start and a `python` start.
-- The Bash edit recorder (`bash-edit-record`; `_bash_edit_record_fast.py`), compared on every kind of box until its tally
-  allows more (g-378-19178). `bash-edit-record.sh` runs after every shell call and prints nothing: what it does is on disk, so
-  what is compared is what the child left. The engine has two halves, which both sides call: `find_rows` works out the rows
+- The Bash edit recorder (`bash-edit-record`; `_bash_edit_record_fast.py`; g-378-19178), answered on `windows` since
+  2026-12-23 (g-378-18700: a Windows desktop read 19,748 `match` and no `mismatch`, at least 16,000 of them after the recorder's
+  last change on 2026-12-22, and its 6 `failed`, each an overrun of the deadline, started the child) and compared on every other
+  kind. `bash-edit-record.sh` runs after every shell call and prints nothing: what it does is on disk, so what is compared is what
+  the child left. The engine has two halves, which both sides call: `find_rows` works out the rows
   and writes nothing, and `write_rows` appends them and only then closes the window of the command (a scan beside it reads the
   windows before the log, so it finds the window still open or the rows). The window is closed only while it is the one that
   was there before the scan: a command of the same text started during a slow scan keeps its own.
   - Whom it answers for. A payload whose first key is a plain session id, from a dispatcher with none of `PATH_ENV_NAMES` in
     its environment, for a session with exactly one flat `binding.yaml`, a cursor that holds plain digits and no scan a daemon
-    still owes (`.bash-edit-pending`). `commit` leaves what the launcher leaves, in its order: the cursor, the rows, the window
-    closed. A row a call beside this one logged since the walk is not appended again, nor one the Write/Edit recorder of another
-    agent logged.
+    still owes (`.bash-edit-pending`). `commit` leaves what the launcher leaves, with the cursor written last: the rows, the window
+    closed, the cursor. The dispatcher abandons a commit at its deadline and starts no child after it, so one stopped on the way
+    leaves the cursor, and the next call scans the window again. A row a call beside this one logged since the walk is not
+    appended again, nor one the Write/Edit recorder of another agent logged.
   - Compared, nothing is allowed for by number. All calls of an agent share one cursor and one log, so a difference is a
     `mismatch` only where no call beside this one can have made it: a file found here with no row, where it has not moved since
     and no other window is or was open; a row credited otherwise, where no window that could count for that change has opened
@@ -537,6 +549,15 @@ for this call. Where `answers_on` names the kind of box the call is on, that ans
     Linux, and the 33 bugs planted in the answerer, the engine and the close were each caught on both.
   - What it costs where it runs. On a Windows desktop an answer took 73 to 111 ms on the real checkout (3 calls, 2026-12-21),
     and while it is compared the child starts after it, so every shell call waits that much longer until a kind is answered.
+- The before-call presence tick (`presence-tick`; `_presence_tick_fast.py`), compared on every kind of box (g-378-18700).
+  Before a call, `presence-tick.sh` only calls `_shared_tick.maybe_tick` and prints nothing: a worker Body's carrier is ticked
+  where a tick is due, an assistant seat's claims are renewed, other sessions get nothing. The answerer speaks only for a call on
+  which that does nothing, and it writes nothing and starts nothing: a call with a tick due, and every assistant seat, is the
+  child's. After a call the child also writes the presence record, whose `goal_id` it reads from the team-state YAML, which a
+  `-S` interpreter cannot load, so that call stays the child's. A `match` is a silent child that started no tick. On a
+  Windows desktop the dispatcher's log held 663 `presence-tick.sh` starts cut off at their 5 s limit from 12-22 to 12-23
+  08:58 UTC, 255 of them before a call. An answered kind starts no before-call child for a call the answerer speaks for; it
+  still declines every assistant seat, and the loop session while its renewal stamp is due.
 
 ## Reading the hook list
 
@@ -639,11 +660,11 @@ which hooks are registered, for which tool, or which scripts they run reads
    day holds one file per distinct (event, width, tool) and a byte per call, and `rm -r` of
    an old day reclaims it. A child expiry rate for one hook is that hook's expiries over the
    calls of the tools its matcher selects, taken from the ledger's per-tool counts. That
-   denominator is exact only for a hook that declares neither needles nor path needles: a
-   hook that declares either is left out of a call whose payload matches none of its
-   needles, or whose `file_path` matches none of its path needles (Needles and Path
-   needles, above), so the calls of its tools over-count its launches and a rate read this
-   way is a lower bound. The day's rate above is unaffected, its denominator being
+   denominator is exact only for a hook that declares neither needles nor path needles and
+   is not answered in-process on the box: a hook that declares either is left out of a call
+   whose payload matches none of its needles, or whose `file_path` matches none of its path
+   needles (Needles and Path needles, above), and an answered call starts no child, so the
+   calls of its tools over-count its launches and a rate read this way is a lower bound. The day's rate above is unaffected, its denominator being
    children started. The ledger's `widths` no longer say whether the registry held still:
    on a parallel host a call starts only the selected children that no needle rules out, so
    a tool's width varies with the payload by design; the history of
@@ -1032,9 +1053,12 @@ release. Each step is idempotent and reports one row: `current`, `changed`, `pen
 `refused`.
 
 - **Tool events** (`PreToolUse`, `PostToolUse`). A hook whose command the release registry runs
-  leaves the file, whatever matcher the deployment had given it; the deployment's own hooks stay
-  beside the dispatcher slot in their order, and an anchor hook from `PROTECTED_HOOKS` stays a slot
-  of its own. A missing slot is added, and a slot whose timeout is below `dispatcher_slot`'s is
+  leaves the file. Where the deployment's matcher reaches tools the registry does not run that hook
+  on, a slot for those tools alone stays, so it runs there as before and nowhere twice. A hook the
+  registry runs by a pattern (presence-tick) takes the registry's tools instead: the pattern leaves
+  tools out on purpose, and the `*` an older file carries is the previous release's. The
+  deployment's own hooks stay beside the dispatcher slot in their order, and an anchor hook from
+  `PROTECTED_HOOKS` stays a slot of its own. A missing slot is added, and a slot whose timeout is below `dispatcher_slot`'s is
   raised, never lowered. `agent-spawn-check.sh` is one of the registry's hooks, so every deployment
   gets it through the slot; it fails open on any error.
 - **The other events.** `core/config/settings-hooks-required.json` lists the hooks the release needs
@@ -1048,9 +1072,10 @@ release. Each step is idempotent and reports one row: `current`, `changed`, `pen
   same name and the same bytes (or a path that is no file on this box). A same-named file with other
   bytes is the deployment's own corpus and keeps the variable. Until this step writes the dropped
   variable, the core/config copy it names stays: a skipped or refused settings step leaves both.
-- **Nothing is lost.** The commands the settings run, read through the registry, are compared before
-  and after, and the result must pass the structural validator; otherwise the file is left as it was
-  and the row reads `refused`.
+- **Nothing is lost.** The commands the settings run, and the tools each runs on (hooks the registry
+  runs by a pattern aside), read through the registry, are compared before and after, and the result
+  must pass the structural validator; otherwise the file is left as it was and the row reads
+  `refused`.
 
 By hand: `bash core/scripts/deployment-migrate.sh` reports and exits 3 when something would change,
 `--apply` writes, and a refused step exits 1. The install flows run it themselves

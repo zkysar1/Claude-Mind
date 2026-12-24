@@ -61,6 +61,9 @@ def _make_legacy_snap(base, rel, ts_str, agent, content, *, gz=False, meta=None)
     return p
 
 
+_DAMAGE = b"\0\0\0\0\n\0\0\0\n\0\0\n"  # lines, and no readable record
+
+
 def _read_changelog(base):
     p = Path(base) / "changelog.jsonl"
     if not p.exists():
@@ -296,6 +299,25 @@ def test_restore_world_roundtrip(running_daemon):
     assert cl[-1]["agent"] == "alpha"
 
 
+def test_restore_puts_back_a_store_without_a_readable_record(running_daemon):
+    """The history refuses to take such a store, and it is the one somebody restores: the
+    restore answered 500 and changed nothing."""
+    project_root, port = running_daemon
+    world = project_root / "world"
+    f = world / "ideas.jsonl"
+    version = _history_store.save(f, b'{"id": "a"}\n{"id": "b"}\n', world, "alpha").name
+    f.write_bytes(_DAMAGE)
+    status, body = _http("POST", port, "/v1/history/restore",
+                         {"file": str(f), "version": version})
+    assert (status, f.read_bytes()) == (200, b'{"id": "a"}\n{"id": "b"}\n'), body
+    assert (world / "ideas.jsonl.corrupt").read_bytes() == _DAMAGE
+    assert body == f"Restored {f} from {version}\nThe damaged file is kept as {f}.corrupt\n"
+    # The damaged state is no version of the store, so a recovery never picks it.
+    assert [p.name for p in history_ep._find_history_snapshots(
+        _FakeCtx(world, project_root / "meta", project_root / "agents" / "alpha",
+                 project_root, {}), f)] == [version]
+
+
 def test_restore_agent_file_requires_header(running_daemon):
     project_root, port = running_daemon
     agent_dir = project_root / "agents" / "alpha"
@@ -449,6 +471,22 @@ class TestByteCompat:
         dae_e = {k: v for k, v in _read_changelog(dw)[-1].items() if k != "timestamp"}
         assert cli_e == dae_e
         assert cli_e["action"] == "restore"
+
+    def test_restore_of_a_damaged_store_byte_compat(self, tmp_path):
+        cw, cm, ca = self._dirs(tmp_path, "cli")
+        dw, dm, da = self._dirs(tmp_path, "dae")
+        good, version = '{"id": "a"}\n', "2026-05-20T10-00-00_alpha.jsonl"
+        for w in (cw, dw):
+            _make_legacy_snap(w, "ideas.jsonl", "2026-05-20T10-00-00", "alpha", good)
+            (w / "ideas.jsonl").write_bytes(_DAMAGE)
+        cli_out = _run_cli(cw, cm, ca, ["restore", str(cw / "ideas.jsonl"), version])
+        dae_out = history_ep.restore(_FakeCtx(dw, dm, da, REPO_ROOT, {
+            "file": str(dw / "ideas.jsonl"), "version": version})).body.decode("utf-8")
+        for w, out in ((cw, cli_out), (dw, dae_out)):
+            assert (w / "ideas.jsonl").read_text(encoding="utf-8") == good
+            assert (w / "ideas.jsonl.corrupt").read_bytes() == _DAMAGE
+            assert out == (f"Restored {w / 'ideas.jsonl'} from {version}\n"
+                           f"The damaged file is kept as {w / 'ideas.jsonl'}.corrupt\n")
 
     # --- prune --------------------------------------------------------------
 

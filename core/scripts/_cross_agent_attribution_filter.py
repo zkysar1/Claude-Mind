@@ -7,7 +7,7 @@ Restored under g-115-741 after the original g-115-714 deliverables
 disappeared before reaching git (deep-close 2026-05-14T02:16:13; .pyc
 cache compiled 02:11 was the recovery source). Reconstructed verbatim
 from the cpython-312 bytecode — same public API, constants, and 3-source
-filter logic the post-state-update-gate.sh:122 call site expects.
+filter logic the post-state-update-gate.sh call site expects.
 
 Public API (stable; mirrored by iteration-commit.sh's filter stack —
 g-248-87 + g-115-692 + g-115-697):

@@ -20,12 +20,14 @@ chained the same way, OR a claim-top whose stdout is piped into a reader (the tr
 verdict). A claim-top run ALONE (its own Bash call, or after only an assignment / comment) is
 clean.
 
-WHAT IT DOES NOT WARN ON. A claim-top alone, a claim-top preceded only by NAME=VAL assignments or
-a comment, a claim-top whose name appears only inside a quoted string / heredoc / comment (never a
+WHAT IT DOES NOT WARN ON. A claim-top alone, a claim-top preceded only by NAME=VAL assignments,
+a comment or a builtin that prints nothing (cd, export, unset, true, :, umask), a claim-top whose name appears only inside a quoted string / heredoc / comment (never a
 real invocation), and an override token.
 
 FAIL-OPEN: decide() is pure and never raises; any error is an allow (reads like a clean corpus).
 """
+
+from __future__ import annotations
 
 import re
 
@@ -64,7 +66,8 @@ def _segments(text: str):
     # Split on separators that are NOT inside quotes is hard without a tokenizer; the regex
     # fallback treats every ; && || | \n as a boundary. Good enough for the warn heuristic: a
     # false boundary can only over-segment, which still finds claim-top and its neighbor.
-    parts = re.split(r"(?:&&|\|\||[;|\n])", text)
+    # A single & (background) chains too; the & of a redirection (2>&1, &>file, >&2) does not.
+    parts = re.split(r"(?:&&|\|\||[;|\n]|(?<![<>&])&(?![>&]))", text)
     return [(p, any(True for _ in _claim_top_positions(p))) for p in parts]
 
 
@@ -125,17 +128,22 @@ def _strip_noise(text: str) -> str:
     out, i, n = [], 0, len(text)
     while i < n:
         c = text[i]
-        if c == "#":
+        # A # starts a comment only at the start of a word: inside ${F#./} it is an operator.
+        if c == "#" and (i == 0 or text[i - 1] in _COMMENT_AFTER):
             k = text.find("\n", i)
             i = n if k < 0 else k
             out.append("\n")
             continue
         if c == "'":
             k = text.find("'", i + 1)
-            i = n if k < 0 else k + 1
+            end = n if k < 0 else k + 1
+            _keep_script_path(text[i + 1:k if k >= 0 else n], out)
+            i = end
             continue
         if c == '"':
-            i = _skip_double(text, i + 1)
+            end = _skip_double(text, i + 1)
+            _keep_script_path(text[i + 1:max(i + 1, end - 1)], out)
+            i = end
             continue
         if c == "`":
             k = text.find("`", i + 1)
@@ -147,6 +155,16 @@ def _strip_noise(text: str) -> str:
         out.append(c)
         i += 1
     return "".join(out)
+
+
+_COMMENT_AFTER = " \t\n;&|()"
+
+
+def _keep_script_path(quoted: str, out: list) -> None:
+    """A quoted span is data and is dropped, except a quoted path to the claim-top script itself
+    ("$PWD/core/scripts/worker_execute.py"), which is the command word: keep it, unquoted."""
+    if quoted.strip().endswith("worker_execute.py") and not any(ch.isspace() for ch in quoted.strip()):
+        out.append(quoted.strip())
 
 
 def _skip_double(text: str, i: int) -> int:
@@ -163,10 +181,18 @@ def _skip_double(text: str, i: int) -> int:
     return i
 
 
+# Builtins that print nothing: one chained before claim-top cannot push its verdict out of view.
+_SILENT_BUILTINS = frozenset({"cd", "export", "unset", "true", ":", "umask"})
+
+
 def _has_real_command(segment: str) -> bool:
     """True when the segment holds at least one real invocation word (not an assignment, flag,
-    comment, or the claim-top script)."""
-    for word in segment.split():
+    comment, or the claim-top script). A segment led by a silent builtin (cd, export, ...) holds
+    none: it prints nothing that could bury the verdict."""
+    words = segment.split()
+    if words and words[0] in _SILENT_BUILTINS:
+        return False
+    for word in words:
         if _is_invocation(word):
             return True
     return False

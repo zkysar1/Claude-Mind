@@ -33,7 +33,7 @@ DECISION TABLE (first match wins):
   goal not in world or own-agent queue     -> allow  (abstain — unknown id)
   no claim on the goal                     -> allow  (nobody holds it)
   stored sid == my sid                     -> allow  (I hold it)
-  stored sid absent                        -> allow  (abstain; matches aspirations.py:1697)
+  stored sid absent                        -> allow  (abstain, as update-goal's takeover guard does)
   claim older than STALE_GRACE_MINUTES     -> allow  (stranded-claim-sweep's territory)
   otherwise                                -> REFUSE (another live session holds it)
 

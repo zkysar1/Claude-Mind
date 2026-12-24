@@ -163,7 +163,8 @@ class _Trace:
     def __call__(self, method, path, query=None, body=None, headers=None):
         assert (method, path) == ("POST", "/v1/pipeline/update-field")
         params = {k: v[0] for k, v in urllib.parse.parse_qs(query, keep_blank_values=True).items()}
-        ctx = SimpleNamespace(query=params, paths=SimpleNamespace(world=self.world), headers={})
+        ctx = SimpleNamespace(query=params, paths=SimpleNamespace(world=self.world), headers={},
+                              body=body.encode("utf-8") if body else b"")
         resp = pipeline_write.update_field(ctx)
         if resp.status >= 400:
             raise _rt.RtError(f"daemon HTTP {resp.status}: {resp.body.decode('utf-8')}")

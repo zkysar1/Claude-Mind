@@ -1076,7 +1076,7 @@ def cmd_roll_handoff(args):
         Path(hp).parent.mkdir(parents=True, exist_ok=True)
         if yaml is not None:
             # Canonical locked writer — the SAME primitive the primary handoff
-            # writer uses (handoff-yaml-build.py:186): gives a .history snapshot,
+            # writer uses (handoff-yaml-build.py): gives a .history snapshot,
             # changelog audit, atomic rename, and surrogate validation that raw
             # write_text skips. handoff.yaml is agent-private and written
             # sequentially in the graceful-stop D4->stop-hook flow, so

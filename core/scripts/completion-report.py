@@ -68,6 +68,8 @@ MEANING = {
     8: "refused by the recipient gate",
     9: "refused by the approval-request gate",
 }
+NOTICE_TITLE = "User Notice: Fleet digest available"  # the rc-5 fallback goal, as the skill's Phase 5.5 titles it
+OPEN_STATUSES = ("candidate", "pending", "in-progress", "blocked")
 
 
 def _now() -> datetime:
@@ -123,6 +125,15 @@ def window(agent: str, since_arg: str = "", now: datetime | None = None, session
     return out
 
 
+def _open_notice(run) -> str:
+    """The fallback goal of an earlier report while it is open: the duplicate gate refuses a second one."""
+    try:
+        rows = json.loads(run("aspirations-query.sh", "--title-contains", NOTICE_TITLE).stdout)
+        return next((r["goal_id"] for r in rows if r.get("status") in OPEN_STATUSES), "")
+    except Exception:  # an unread queue is not an open notice: the report asks for the goal, as before
+        return ""
+
+
 def close(agent: str, since: str, read_start: str, notes_file: str = "", allow_duplicate: str = "",
           dry_run: bool = False, run=_run, session: Path | None = None, today: str | None = None) -> dict:
     session = session or _session(agent)
@@ -168,8 +179,11 @@ def close(agent: str, since: str, read_start: str, notes_file: str = "", allow_d
     if dry_run:
         nargs.append("--dry-run")
     sent = run("notify-user.sh", *nargs)
-    out.update(notify_rc=sent.returncode, meaning=MEANING.get(sent.returncode, "unknown exit code"),
-               fallback_needed=sent.returncode == 5)
+    notice = _open_notice(run) if sent.returncode == 5 else ""
+    out.update(notify_rc=sent.returncode,
+               meaning=f"no transport configured: the fallback goal {notice} is still open, so file none"
+               if notice else MEANING.get(sent.returncode, "unknown exit code"),
+               fallback_needed=sent.returncode == 5 and not notice)
     if sent.returncode not in (0, 4):
         out["notify_tail"] = (sent.stderr or sent.stdout or "").strip()[-300:]
     return out

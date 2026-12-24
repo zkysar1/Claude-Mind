@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Shell wrapper for trigger-firings.py ().
+# Shell wrapper for trigger_firings.py ().
 # Usage: bash core/scripts/trigger-firings.sh record <trigger_id> [--context <json>]
 #        bash core/scripts/trigger-firings.sh report [--since 24h] [--trigger T1] [--json]
 set -euo pipefail

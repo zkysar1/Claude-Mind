@@ -877,7 +877,7 @@ def _retain_log(log_path: str, goal_id: str) -> str | None:
     Clean runs still delete: the point is to keep what a reader needs, not to
     accumulate a log per close. `core/logs/` is the established home for this
     class of file — this gate's own stderr already lands there, redirected by
-    `iteration-close.sh:1224` into `core/logs/iteration-close-stderr.log` — and
+    `iteration-close.sh` into `core/logs/iteration-close-stderr.log` — and
     the whole dir is gitignored (`.gitignore:199`, measured g-115-9560).
 
     NOTHING PRUNES THESE, DELIBERATELY (g-115-9560). Measured while adding this:
@@ -1125,10 +1125,10 @@ def run_suite(scripts_dir: Path, timeout: int, goal_id: str,
     # mid-rewrite when the wrapper read it.
     #
     # The existing  chokepoint does NOT cover this path. It refuses a
-    # shared-runtime claim only when PYTEST_CURRENT_TEST is set (_runtime.sh:411,
-    # mind-api-start.sh:481), and the domain runner is a BASH aggregator —
+    # shared-runtime claim only from a process that pytest started (under_pytest, asked by
+    # _runtime.sh and mind-api-start.sh), and the domain runner is a BASH aggregator —
     # runner_command() returns bash_cmd(hook) for the world's run-domain-tests.sh
-    # — so that variable is unset in the child and the refusal never fires.
+    # — so nothing that runner starts itself is refused.
     # Isolation also contains guard-1144: the STORAGE_BACKEND=local pin above is
     # INHERITED by any daemon the suite respawns, so a shared-port respawn hands
     # the live fleet a LocalBackend split-brain on top of the port churn.

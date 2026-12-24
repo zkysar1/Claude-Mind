@@ -75,8 +75,10 @@ PRIORITIES = ("HIGH", "MEDIUM", "LOW")
 # Precondition types that never say WHEN a goal is due: a box pin is a place, and
 # not_machine_checkable always passes.
 NOT_A_WAIT = ("host_is", "not_machine_checkable")
-WAIT_RX = re.compile(r"reducer|carrier|consum|\brole\b|gate|owner|user|not-due|not due|"
-                     r"precondition|waits? (?:on|for)|until|cadence|seat|turn|review", re.I)
+# Each word starts at a word boundary, so "turn" never matches inside "returned"; a word may
+# still go on (consumer, gated, reviewer).
+WAIT_RX = re.compile(r"\b(?:reducer|carrier|consum|role\b|gate|owner|user|not-due|not due|"
+                     r"precondition|waits? (?:on|for)|until|cadence|seat|turn|review)", re.I)
 SUMMARY_RX = re.compile(r"^(asp-\d+): .*\[([A-Z][A-Z_-]*)\] \(")
 
 
@@ -142,8 +144,9 @@ def classify(goal: dict, now: datetime, asp_status: dict | None = None):
     word = (asp_status or {}).get(goal.get("asp_id"))
     if word and word != "ACTIVE":
         return "PAUSED", last
-    pins = {str(p.get("host")) for p in _preconditions(goal) if p.get("type") == "host_is"}
-    from_pin = [e for e in rel if str(e.get("box")) in pins]
+    # Box names are compared without case, as the host_is predicate compares them.
+    pins = {str(p.get("host")).strip().lower() for p in _preconditions(goal) if p.get("type") == "host_is"}
+    from_pin = [e for e in rel if str(e.get("box")).strip().lower() in pins]
     if from_pin and from_pin[-1].get("kind") in ("role", "locus"):
         return "ORPHANED", last
     stuck = [e for e in rel if e.get("kind") != "progress"]

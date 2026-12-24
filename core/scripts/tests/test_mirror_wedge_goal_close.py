@@ -162,9 +162,9 @@ def test_closes_a_pending_unclaimed_goal(wd, tmp_path, monkeypatch):
 
     assert out["closed"] == ["g-115-4868"]
     fields = [(c[2], c[3]) for c in calls]
-    assert [f for f, _ in fields] == ["g-115-4868", "g-115-4868"]
-    assert [v for _, v in fields] == ["outcome_note", "status"], \
-        "outcome_note MUST be written before status: if the second write fails "\
+    assert [f for f, _ in fields] == ["g-115-4868"] * 3
+    assert [v for _, v in fields] == ["outcome_note", "skip_kind", "status"], \
+        "outcome_note MUST be written before status: if a later write fails "\
         "the goal stays open WITH an explanation, never closed without one"
     assert calls[-1][4] == "skipped", \
         "never `completed` — no investigation happened, and claiming completion "\

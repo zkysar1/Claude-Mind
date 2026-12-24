@@ -61,7 +61,7 @@ review; item 301 moved the comparison into the script.
 
 Closes the loop the utilization-feedback path deliberately skips
 (pattern_signatures have NO utilization increment path --
-utilization-feedback.py:187 "pattern_signatures don't have utilization
+utilization-feedback.py: "pattern_signatures don't have utilization
 increment paths") and that reflect-on-outcome covers ONLY for
 hypothesis-linked patterns (its CONFIRMED/CORRECTED calls fire from ABC
 chains). Without this step a pattern RETRIEVED and APPLIED during ordinary

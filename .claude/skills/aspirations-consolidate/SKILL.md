@@ -302,7 +302,7 @@ Bash: config-get.sh memory-pipeline consolidation.replay_priority_order
                Log: "CONSOLIDATION GOTCHA: {title} — encoded from session journal"
    Output: "▸ CONSOLIDATION: gotcha sweep — {N} new entries encoded"
 
-1. Bash: bash core/scripts/encoding-select.sh select --new-domains <categories first touched this session> --write-overflow
+1. Bash: bash core/scripts/encoding-select.sh select --new-domains <count of categories new this session> --write-overflow
    # Returns {budget, budget_inputs, selected, deferred, dropped, overflow_after, overflow_written, failures}.
    # Step 2 encodes `selected` in the order given; nothing else from the queue encodes this session.
    IF failures non-empty: Log "▸ CONSOLIDATION: encoding-select failures {failures}" and encode `selected` anyway
@@ -683,7 +683,7 @@ Bash: config-get.sh memory-pipeline consolidation.replay_priority_order
 8.9. Release Held Claims (BOTH queues):
    # Prevent stale claims when session ends normally. See coordination convention.
    # Status filter excludes terminal-status goals — claim-clearing on completion
-   # is enforced in cmd_complete_by/cmd_update_goal; this filter is defense in
+   # is enforced in complete_by and update_goal; this filter is defense in
    # depth so any future writer regression can't flood the release loop.
    #
    # Releases claims in BOTH queues and threads --source through every release
@@ -715,18 +715,8 @@ Bash: config-get.sh memory-pipeline consolidation.replay_priority_order
        # the same legacy rule _read_goal_claim_fields applies.
        Bash: aspirations-release.sh <goal-id> --source {goal.source}
        Log: "Released claim on {goal.id} ({goal.source} queue)"
-       # ── PAIRABLE RELEASE POST (g-306-194, guard-1610) ─────────────────────
-       # WORLD ONLY, mirroring _announce_release's own scope decision: an
-       # agent-source queue is private, so a post about one is pure noise on the
-       # shared channel. The RELEASE above still covers BOTH queues (g-306-258) —
-       # announce scope and release scope deliberately differ, do not unify them.
-       IF goal.source == "world":
-           echo "RELEASING {goal.goal_id} -- returned to the world queue as pending because the session holding it ({MIND_SID[:8]}) is ending. Any agent may claim it now." \
-             | Bash: board-post.sh --channel coordination --type release --tags "{goal.goal_id},{agent_name}"
-   # The type, the tags and the "RELEASING <id>" prefix are each independently
-   # load-bearing and are bound to the REAL consumer by
-   # core/scripts/tests/test_release_announce_pairing.py.
-   # Change any one of them and that test goes red.
+   # The wrapper posts the matching release on the coordination board (g-306-794,
+   # guard-1610). Do NOT post one here: that would be a second post per release.
    # WHY: core/config/rationale/consolidate-release-held-claims.md § Per-goal release post
 
 9. Write Continuation Handoff:
@@ -788,7 +778,7 @@ Bash: config-get.sh memory-pipeline consolidation.replay_priority_order
    Without these two, handoff.yaml's `consolidation_meta` defaults to
    `{}`, which reads as "nothing happened" even when Phase 8 inline-
    encoded a full session's worth of work — boot's status line at
-   `boot/SKILL.md:226` then silently omits the "Last consolidation"
+   `boot/SKILL.md` then silently omits the "Last consolidation"
    row, losing the signal.
 
    Decision-classification convention (LLM responsibility when composing
@@ -851,7 +841,7 @@ Bash: config-get.sh memory-pipeline consolidation.replay_priority_order
        # deletes those). Pinned by test_session_end_subject_identity.py.
      - message: a concise wrap-up — goals completed, aspirations
        completed/archived, tree nodes encoded, knowledge debt delta, any
-       blockers surfacing in the handoff, and the fact that the loop has
+       blockers surfacing in the handoff, and that the loop has
        stopped (user can resume via /start).
 
      The message MUST be a real multi-line body built via
@@ -863,9 +853,9 @@ Bash: config-get.sh memory-pipeline consolidation.replay_priority_order
      If no matching skill is registered, fall back to a
      `participants: [agent, user]` goal via `aspirations-add-goal.sh`
      titled `"User Notice: Session ended"` with
-     `origin_signal: "idea:session-end-notification"`. Never block
-     consolidation on notification failure — the handoff and archive
-     are already persisted.)
+     `origin_signal: "idea:session-end-notification"`, unless one is open
+     (`aspirations-query.sh --title-contains "<title>"`). Never block on
+     notification failure.)
 
 ### Execution Checklist (MANDATORY)
 

@@ -308,9 +308,9 @@ def _file_unblock_goal(agent_name, aspiration_id, drift_info, dry_run):
         f"firing.\n\n"
         f"Filed by self-drift-gate.py (Tranche C.5, rb-390)."
     )
-    # Schema must match aspirations-add-goal.sh expectations (read by
-    # aspirations.py cmd_add_goal from stdin). See core/config/conventions/
-    # goal-schemas.md — id is assigned by the script, not by the caller.
+    # Schema must match aspirations-add-goal.sh expectations (it reads stdin
+    # and sends it to the daemon's add_goal). See core/config/conventions/
+    # goal-schemas.md — id is assigned by the daemon, not by the caller.
     payload = {
         "title": title,
         "description": description,

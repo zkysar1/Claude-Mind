@@ -322,6 +322,6 @@ ELSE:
 ## Return Protocol
 
 See `.claude/rules/return-protocol.md` — last action must be a tool call, not text.
-The terminal action is the last tree-script call (`tree-find-node.sh`, `tree-add.sh`,
-`tree-set.sh`, etc.) or the Edit/Write of a node `.md` file. Never end with a text
+The terminal action is the last tree-script call (`tree-find-node.sh`, `tree-add-child-node.sh`,
+`tree-update.sh`, etc.) or the Edit/Write of a node `.md` file. Never end with a text
 summary — the tree mutation IS the output.

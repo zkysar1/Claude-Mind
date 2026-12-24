@@ -31,12 +31,13 @@ THE FIX (this helper)
                  grace_days -- into <stem>-archive.jsonl, then drop them from the
                  live file. Unlike cap/rotate (which act on the OLDEST front
                  slice), compact selects SCATTERED non-active records by status,
-                 so retrieval-eligible (active) records always stay. Age-grace
-                 (ts_field, default `created`; guardrails use retirement_date)
-                 preserves the recent-retire / guardrail_retire.restore undo
-                 window. Archive-FIRST + drop-with-status-reverify: a record
-                 un-retired between snapshot and lock is kept (recoverable
-                 archive dup, never a live loss). Same locked_modify_jsonl path.
+                 so retrieval-eligible (active) records always stay. Age-grace,
+                 counted from retirement (ts_field or amended_fields.status,
+                 whichever is later; `created` when neither), preserves the
+                 recent-retire / guardrail_retire.restore undo window.
+                 Archive-FIRST + drop-with-status-reverify: a record un-retired
+                 between snapshot and lock is kept (recoverable archive dup,
+                 never a live loss). Same locked_modify_jsonl path.
 
     by=lines     bound = max_lines newest records kept.
     by=age       bound = records with <ts_field> within retention_days kept;
@@ -261,9 +262,11 @@ def _select_compact(items: list[dict], *, status_field="status",
     """Select non-active records eligible for status-based physical compaction.
 
     Eligible = status in `retired_values` AND (no grace OR age >= grace_days).
-    Age is read from `ts_field`, falling back to `created` when absent on a
-    record (guardrails carry retirement_date; reasoning-bank / pattern-signatures
-    have only created/valid_from). A record whose age is unparseable is
+    Age counts from when the record was retired: the later of `ts_field`
+    (guardrails: retirement_date) and amended_fields.<status_field>, the stamp
+    the daemon writes on a status update (g-378-19027). The later one, because a
+    record restored and retired again keeps its old explicit stamp. `created`
+    only when a record carries neither. A record whose age is unparseable is
     CONSERVATIVELY KEPT (never archived on an undateable record), mirroring the
     by=age cap policy. Active (retrieval-eligible) records are never selected.
     Returns (eligible_records, reason).
@@ -281,9 +284,12 @@ def _select_compact(items: list[dict], *, status_field="status",
         if cutoff is None:
             eligible.append(rec)
             continue
-        dt = _ts(rec, ts_field) if ts_field else None
-        if dt is None:
-            dt = _ts(rec, "created")
+        amended = rec.get("amended_fields")
+        stamps = [t for t in (
+            _ts(rec, ts_field) if ts_field else None,
+            _ts(amended, status_field) if isinstance(amended, dict) else None,
+        ) if t is not None]
+        dt = max(stamps) if stamps else _ts(rec, "created")
         if dt is None:
             continue  # conservative: never archive an undateable retired record
         if dt < cutoff:
@@ -512,7 +518,9 @@ def hygiene_one(path: Path, *, mode: str, by: str, max_lines=None,
             )
             return rep
         # Atomic: keep the newest (total - n_drop). Using a fresh in-lock read,
-        # keep the LAST `keep` records. Concurrent appends (newest) are kept.
+        # a lines cap keeps the LAST `keep` records; an age cap drops only the
+        # front records its snapshot judged aged out. Concurrent appends (newest)
+        # are kept either way.
         # Retry-with-backoff mirrors rotate Phase-2 (): world/changelog
         # and meta/changelog are both hot stores whose lock-acquire can time out
         # under rapid concurrent appends. Without retry the cap silently fails
@@ -525,12 +533,15 @@ def hygiene_one(path: Path, *, mode: str, by: str, max_lines=None,
         live_cut = [0]
 
         def _keep_newest(fresh):
-            if keep > 0:
+            if keep > 0 and by == "lines":
                 live_cut[0] = max(len(fresh) - keep, 0)
                 return fresh[-keep:]
-            # keep 0 (all aged out, or max_lines 0): drop the snapshot's records
-            # and nothing else. fresh[-0:] is the whole list, so the old slice
-            # kept everything; [] would also drop a record appended between the
+            # keep 0 (all aged out, or max_lines 0), or an age cap: drop the
+            # snapshot's records and nothing else. An age cap's policy is "drop
+            # what aged out", so keeping the newest `keep` of the fresh read let
+            # a record appended between the snapshot and the lock push out one
+            # still inside retention (research desk review of PR 51, 2026-12-11).
+            # fresh[-0:] is the whole list, so the old keep-0 slice kept everything; [] would also drop a record appended between the
             # snapshot and the lock, which no policy has judged yet (research
             # desk, 2026-12-11). Match them as records, never by count: when a
             # peer cap already removed some of the front after this snapshot, a

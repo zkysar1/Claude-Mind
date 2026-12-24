@@ -105,7 +105,7 @@ PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 AGENT="${MIND_AGENT:-}"
 if [ -z "$AGENT" ]; then
     CONF_PATHS=$(find "$PROJECT_ROOT/agents" -name "local-paths.conf" 2>/dev/null)
-    CONF_COUNT=$(echo "$CONF_PATHS" | grep -c . 2>/dev/null || echo 0)
+    CONF_COUNT=$(echo "$CONF_PATHS" | grep -c . 2>/dev/null || true)
     if [ "$CONF_COUNT" -eq 1 ]; then
         AGENT=$(basename "$(dirname "$CONF_PATHS")")
     else

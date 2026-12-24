@@ -286,7 +286,7 @@ avoids. The runner's refusal stays as the independent check.
 **The question:** does a red DOMAIN half flip `run-full-suite.sh`'s rc and
 therefore block every framework adoption on that box?
 
-**Measured answer: YES, it did.** `core/scripts/run-full-suite.sh:461-465` is
+**Measured answer: YES, it did.** The end of `core/scripts/run-full-suite.sh` is
 the whole exit contract:
 
 ```sh
@@ -875,9 +875,8 @@ framework `v*` tags reachable in the repo itself — is the **GIT-FED** shape
 (measured 2026-09-05 on a downstream deployment: `origin` → the staging repo, tags through
 v2.12.62, HEAD detached on a domain commit above v2.12.56). For git-fed the
 executor is the wrong tool, and its "no source repo" guidance now says so. The
-update is `git fetch origin --tags` then `git merge --no-edit <newest-tag>` in
-place — a fast-forward when there are no local commits, a real merge when there
-are, which is C2's reconcile done by git — followed by C4 verify, the
+update is a fetch of the tags, then `framework-merge.sh <newest-tag>` in place
+(next section), which is C2's reconcile done by git, followed by C4 verify, the
 addendum-d daemon recycle, and `framework-pull.sh --record-installed <tag>
 [--verified]` for the C3 record. That flag is the ONE writer of
 `world/installed-release.yaml` on this shape: the L1 path hook refuses a
@@ -890,9 +889,50 @@ choosing. Both shapes share the dev-origin refusal (§e gate), the disjointness
 check (C5) and the seed-delta lane (§b). Neither shape ever pulls HEAD (C3),
 force-pushes, or hard-resets a tree that holds uncommitted store writes.
 
+### The merge: forward, back, and after a cut (normative, 2026-12-23)
+
+```bash
+git show HEAD:core/scripts/framework-merge.sh | bash -s -- <tag>   # newer or older; the same line again after a cut
+```
+
+It is a three-way merge whose base is the release the checkout HOLDS, the one its committed
+`mind_api/src/__init__.py` names. Exactly the difference between the two releases is applied, and what this
+install committed itself stays. A plain `git merge <tag>` has that base only while no release was ever left.
+Measured on synthetic installs with 8,203 files of their own, v2.12.141 and v2.12.143, none of them ever lost:
+
+| Case | `git merge <tag>` | `framework-merge.sh <tag>` |
+|---|---|---|
+| forward | merged | merged |
+| cut off at any file | the old commit with hundreds of the new files and a dead `.git/index.lock`; committing them or merging again both fail | the same line again: put back, then merged |
+| back to the release before | "Already up to date" | merged |
+| forward again after that | "Already up to date" on the OLD files, which the record then called the new release | merged |
+| a clone from before 19 December 2026, when the public history started anew | refused: no commit in common | refused: clone again (`SETUP.md` step 7), the two histories are never joined |
+| a copy in a repository of its own, after one fetch of the tags | refused: no commit in common | merged |
+
+- **It never stashes, rebases or forces, and resets nothing but git's index.** Whatever stops it, the tree goes
+  back to the release it held, and it names the files where the release and this install's own commits change the
+  same lines. Uncommitted work where the release writes is refused, elsewhere left alone.
+- **A cut-off update is not this install's work.** The command leaves `.git/framework-merge` while it runs;
+  the preflight answers `interrupted` from that note, or from uncommitted files that already are the incoming
+  release's. A file there that neither release holds is kept in a commit under `refs/framework-merge/` first.
+- **A work list that finds no room (a full `/tmp`) ends the run**: exit 2 before anything changed, exit 1 while a cut-off
+  update is being put back, and then the note stays. An empty list read as "nothing to do" once called a half tree whole.
+- **Nor does git's own lack of room leave anything that stops a later run.** `git merge --abort` puts the files back first
+  and writes the index last; without room for the index, git refuses every later abort of that merge. The command then makes
+  the index anew (`git reset`, which touches no file) and looks at the files itself.
+- **A release that was left on purpose is not taken again** by the recurring check: its files are in this
+  checkout's history while the files in hand say an older release. The next release is adopted as usual.
+  A release older than this command knows none of that: its skill merges the tag, git answers "Already up to date"
+  or stops at the version line, and the way on is the command out of the newer tag. The command says so when it
+  takes an install to such a release.
+- **A copied Mind** (a download, or a repository of the customer's own) becomes git-fed with
+  `git remote add framework <staging-url>` and `git fetch framework --tags`; the preflight reads the releases
+  from that remote. The TRANSPLANT executor stays for a deployment that develops framework files of its own.
+
 ## Cross-references
 
 - `.claude/skills/update-framework/SKILL.md` — the entry point for both shapes (§h)
+- `core/scripts/framework-merge.sh` — the merge of the git-fed shape (§h)
 - `.claude/rules/promotion-cycle.md` — the chain and the push/pull split
 - `core/scripts/_framework_origin.py`, `core/scripts/check-framework-origin-writes.py` — § g's policy module and Gate 15
 - `core/config/conventions/promotion-runbook.md` — the PUSH side

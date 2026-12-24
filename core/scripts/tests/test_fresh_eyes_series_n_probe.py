@@ -71,6 +71,8 @@ def _run(tmp_path: Path, shard: str | None, *, agent: str | None = "alpha", args
     world = tmp_path / "world"
     shard_dir = world / SHARD_DIR
     shard_dir.mkdir(parents=True, exist_ok=True)
+    # Another agent's shard: this world keeps the series, whoever's shard is missing.
+    (shard_dir / "directive-lane-series-bravo.md").write_text("### Reading (N=7)\n", encoding="utf-8")
     if shard is not None:
         (shard_dir / "directive-lane-series-alpha.md").write_bytes(shard.encode("utf-8"))
     env = {k: v for k, v in os.environ.items() if k not in ("MIND_AGENT", "STORAGE_S3_ENDPOINT_URL")}
@@ -228,6 +230,17 @@ def test_a_missing_authoritative_read_is_fatal_not_empty(tmp_path):
     assert r.returncode == 1
     assert "FATAL: authoritative read of" in r.stderr and "UNALLOCATABLE" in r.stderr
     assert r.stdout.strip() == ""
+
+
+@pytest.mark.parametrize("args", [(), ("--prior",)])
+def test_a_world_without_a_series_folder_answers_none(tmp_path, args):
+    """A Mind's own small world keeps no directive-lane series: a normal answer, not a failed read."""
+    (tmp_path / "world").mkdir()
+    env = {k: v for k, v in os.environ.items() if k != "STORAGE_S3_ENDPOINT_URL"}
+    env.update({"STORAGE_BACKEND": "local", "MIND_WORLD": str(tmp_path / "world"), "MIND_AGENT": "alpha"})
+    r = subprocess.run([BASH, SCRIPT.as_posix(), *args], cwd=str(REPO), capture_output=True, text=True, env=env)
+    assert (r.returncode, r.stderr) == (0, ""), r.stderr
+    assert r.stdout == "series: none (this world keeps no directive-lane series)\n"
 
 
 def test_an_empty_authoritative_read_is_fatal(tmp_path):

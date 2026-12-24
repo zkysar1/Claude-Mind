@@ -183,10 +183,10 @@ _health_probe() {
 _healthy_and_writable() {
     local port="$1"
     local body code
-    body="$(curl -s -w '\n%{http_code}' --max-time 2 \
-        "http://127.0.0.1:${port}/v1/admin/health" 2>/dev/null)"
+    body="$(_dhh_health "$port" 2 "$PROJECT_ROOT")"  # _daemon_host_hold.sh: it names this home
     code="${body##*$'\n'}"
     [ -n "$code" ] && [ "$code" != "000" ] || return 1
+    [ "$code" != "421" ] || return 1  # not this home's daemon: it was renamed, or this is a copy (server.py)
     if printf '%s' "$body" \
         | grep -qE '"write_path_wedged"[[:space:]]*:[[:space:]]*true'; then
         _log "daemon on port $port is RESPONSIVE BUT ITS WRITE PATH IS WEDGED — declining the already-running verdict so the recycle path can recover it (g-115-10019)"

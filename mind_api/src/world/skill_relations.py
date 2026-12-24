@@ -25,9 +25,8 @@ BYTE-COMPATIBILITY:
     bypassing the backend, g-115-1948), plus file_locks.locked() for
     daemon-process concurrency (byte-neutral — the lock file is transient;
     the wm_write precedent). Success stdout is
-    PLAIN TEXT, not JSON: add -> "Added relation: {s} --{t}--> {tgt}\n"
-    (line 186); co-invoke -> "Logged co-invocation: {n} skills for goal {g}\n"
-    (line 218).
+    PLAIN TEXT, not JSON: add -> "Added relation: {s} --{t}--> {tgt}\n";
+    co-invoke -> "Logged co-invocation: {n} skills for goal {g}\n".
 
 MULTI-TENANT CONFIG: the CLI's _load_config caches the `config` section in a
 function-level attribute (skill-relations.py:44). In the long-running daemon
@@ -68,7 +67,7 @@ def _config_path(ctx) -> Path:
 
 
 def _read_yaml(path: Path) -> Dict[str, Any]:
-    """Mirror skill-relations.py:read_yaml (line 57). {} when missing."""
+    """Mirror skill-relations.py:read_yaml. {} when missing."""
     from storage_backend import get_backend
     get_backend().ensure_local(path)  # own-cloud read-path fix: materialize S3-only file before local read; no-op on LocalBackend and out-of-root paths
     if not path.exists():

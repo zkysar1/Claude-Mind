@@ -1,4 +1,4 @@
-"""GET /v1/board/read — parity with `board.py read`.
+"""GET /v1/board/read — replaces the old `board.py read`.
 
 Required:
     channel=<name>
@@ -29,9 +29,10 @@ Optional filters (all combinable):
 
 Each channel is its own JSONL file under <world>/board/<channel>.jsonl.
 Empty/missing channel produces a plain-text "Channel '<name>' is empty
-or does not exist." line, matching the CLI.
+or does not exist." line.
 
-Equivalence target: stdout of `python3 core/scripts/board.py read --channel ... [...]`.
+Written to match the stdout of the old `board.py read --channel ... [...]`, which
+is gone: this endpoint is the only reader now.
 """
 from __future__ import annotations
 
@@ -244,7 +245,7 @@ def _read_archive_tail(path, budget: int, cutoff=None):
 def _reads_sidecar_path(ctx, channel: str):
     """Per-channel read-tracking sidecar: world/board/<channel>-reads.jsonl.
 
-    Mirrors board.py:reads_sidecar_path (line 318-320).
+    Mirrors board.py:reads_sidecar_path.
     """
     return ctx.paths.world / "board" / f"{channel}-reads.jsonl"
 
@@ -257,7 +258,7 @@ def _load_seen_set(ctx, channel: str, agent: str, kind: str | None = None) -> se
     (HANDLED: the agent disposed of the post); legacy rows carry no kind and so
     never count as handled.
 
-    Mirrors board.py:_load_read_msg_ids (lines 375-400). Fail-open: returns
+    Mirrors board.py:_load_read_msg_ids. Fail-open: returns
     empty set on any error so unread_only never blocks the read path.
     """
     sidecar = _reads_sidecar_path(ctx, channel)
@@ -288,7 +289,7 @@ def _load_seen_set(ctx, channel: str, agent: str, kind: str | None = None) -> se
 def _mark_read_append(ctx, channel: str, agent: str, messages: list, seen: set):
     """Append unseen message IDs to the reads sidecar.
 
-    Mirrors board.py cmd_read mark_read block (lines 276-296). Fail-open:
+    Mirrors the mark-read block of the old board.py cmd_read. Fail-open:
     errors writing the sidecar are logged to stderr but do NOT block the read.
     """
     sidecar = _reads_sidecar_path(ctx, channel)
@@ -606,7 +607,7 @@ def read(ctx) -> "Response":  # type: ignore[name-defined]
             return Response.error(400, "invalid_param", "last must be integer")
         messages = messages[-last_n:]
 
-    # T1.7: --unread-only / --mark-read parity (board.py lines 245-296).
+    # T1.7: --unread-only / --mark-read parity with the old board.py cmd_read.
     from ._jsonl_common import flag as _flag
     unread_only = _flag(q, "unread_only")
     unhandled_only = _flag(q, "unhandled_only")

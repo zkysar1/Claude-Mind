@@ -172,7 +172,7 @@ Reference bundles for agent-cognition grounding (distinct from retrieval escalat
 
 | Hub | Source | Consult when |
 |-----|--------|--------------|
-| **Research-Analyst hub** | a private research repository (access on request) — OKF v0.1: perception, cognitive-architecture, memory, planning, learning/adaptation, ABC modeling | Improving self, framework, or agent design |
+| **Research-Analyst hub** | private; address and use: `world-cat.sh conventions/external-knowledge-hubs.md`. Agent design, perception, memory, planning, learning/adaptation | Improving self, framework, or agent design |
 
 Registered at dev source (Mind-Mind); flows downstream via promotion (why: `core/config/architecture-reference.md`).
 

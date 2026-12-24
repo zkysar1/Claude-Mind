@@ -55,7 +55,7 @@ Return shape (matches the legacy CLI's `result` dict verbatim):
 Evidence-error short-circuit (matches legacy CLI verbatim):
     When evidence_raw is provided AND malformed, evaluate() returns the
     3-key shape {would_block: True, evidence_error: str, reason: str}
-    AND emits a fail_open _gate_log record. Callers must check for
+    AND emits a block _gate_log record. Callers must check for
     `evidence_error` in the result before treating it as a normal verdict.
 
 Side effects (both happen inside evaluate()):
@@ -63,7 +63,7 @@ Side effects (both happen inside evaluate()):
        intended_participants == "user": append evidence-approval to
        <world_dir>/blocker-gate-overrides.jsonl via locked_append_jsonl.
        Fail-silent — log failure surfaces on stderr but never propagates.
-    2. Always: emit one _gate_log() telemetry record (fail_open on
+    2. Always: emit one _gate_log() telemetry record (block on an
        evidence error; noop/block/override/pass otherwise).
 
 Daemon safety:
@@ -1784,7 +1784,7 @@ def evaluate(failure_reason: str, *,
     side effects.
 
     Evidence-error short-circuit: when evidence_raw is provided AND
-    malformed, returns 3-key shape and emits fail_open telemetry.
+    malformed, returns 3-key shape and emits block telemetry.
     Callers must check for `evidence_error` key before processing.
 
     Args:
@@ -1875,7 +1875,7 @@ def evaluate(failure_reason: str, *,
             }
             # decision="block", NOT "fail_open" (g-115-3093). This branch raises
             # nothing and the caller does NOT proceed: it returns would_block=True,
-            # which capability-gate.py:190 turns into exit 1 — a REFUSAL. The old
+            # which capability-gate.py turns into exit 1 — a REFUSAL. The old
             # "fail_open" label contradicted _gate_log's own definition ("Gate
             # raised an exception. Caller proceeds; investigate offline") and was
             # the sole trigger for gate-retirement-eval's investigate-on-fail_open

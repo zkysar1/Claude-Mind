@@ -262,7 +262,7 @@ def _collect_blocked_entries():
     ))
 
     return gs.collect_blocked(
-        asps,
+        gs.readable_queue(asps),
         known_blockers=_known_blockers(),
         defer_reason_timeout_hours=120,
         dependency_timeout_hours=48,
@@ -582,11 +582,11 @@ def _check_newly_arrived_work(snap, cfg, drifted):
         candidates = []
         if world_asps:
             candidates.extend(gs.collect_candidates(
-                world_asps, known_blockers=kb, source="world"
+                gs.readable_queue(world_asps), known_blockers=kb, source="world"
             ))
         if agent_asps:
             candidates.extend(gs.collect_candidates(
-                agent_asps, known_blockers=kb, source="agent"
+                gs.readable_queue(agent_asps), known_blockers=kb, source="agent"
             ))
 
         min_executable = int(nawc.get("min_executable", 2))
@@ -1021,14 +1021,14 @@ def cmd_check(args, cfg):
             # value below — absence was the one case that slipped through, not
             # a deliberate exemption.
             #
-            # Auto-population lives in gates/blocker_ref.validate(), which is
-            # reached ONLY via the --blocker-ref flag paired with a
-            # defer_reason / status=blocked write. A DIRECT `update-goal <id>
-            # blocker_ref '<json>'` field write lands verbatim at
-            # aspirations.py:1905 with no validation and no TTL. Measured
-            # 2026-07-27: 7 of 11 live blocked goals carried a ref with no
-            # expires_at. Disqualifying here is the READ-side backstop; the
-            # write-side normalization is tracked separately.
+            # Auto-population lives in gates/blocker_ref.validate(). Until
+            #  it was reached ONLY via the --blocker-ref flag paired
+            # with a defer_reason / status=blocked write, and a DIRECT
+            # `update-goal <id> blocker_ref '<json>'` field write landed
+            # verbatim, with no validation and no TTL. Measured 2026-07-27: 7
+            # of 11 live blocked goals carried a ref with no expires_at. Both
+            # update-goal writers now normalize that write too; disqualifying
+            # here stays the READ-side backstop.
             expired_ref.append({
                 "goal_id": e.get("goal_id"),
                 "external_id": ref.get("external_id"),

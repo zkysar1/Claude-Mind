@@ -112,10 +112,10 @@ def iter_bash_commands(paths):
 
 def build_root_context(agent):
     """Resolve the same roots the live hook resolves for this agent."""
-    # Mirrors bash-path-resolution-hook.py _judge() exactly — same
-    # conf path, same read_paths_conf/compute_allowed_roots call shape. Do not
+    # Mirrors bash-path-resolution-hook.py _judge() exactly — the hook's own
+    # agent dir, same read_paths_conf/compute_allowed_roots call shape. Do not
     # "simplify" this: a divergence here changes which commands get shortlisted.
-    conf = PROJECT_ROOT / "agents" / agent / "local-paths.conf"
+    conf = Path(_hook._resolve_agent_dir(str(PROJECT_ROOT), agent)) / "local-paths.conf"
     conf_present = conf.is_file()
     paths_conf = read_paths_conf(str(conf)) if conf_present else {}
     allowed_roots = compute_allowed_roots(str(PROJECT_ROOT), paths_conf)

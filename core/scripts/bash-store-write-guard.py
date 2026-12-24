@@ -153,7 +153,7 @@ WRITER_FOR = {
     "pattern-signatures.jsonl": "pattern-signatures-add.sh",
     "spark-questions.jsonl": "spark-questions-add.sh",
     "meta-log.jsonl": "meta-set.sh (the audit line is written for you)",
-    "evolution-log.jsonl": "evolution-log-add.sh",
+    "evolution-log.jsonl": "evolution-log-append.sh",
     "gate-firings.jsonl": "_gate_log.py (gates log themselves)",
     "changelog.jsonl": "_fileops.py (every governed write appends for you)",
     "override-bypass-ledger.jsonl": "_override_helpers.py (the gate you bypass writes it)",

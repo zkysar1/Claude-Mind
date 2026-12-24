@@ -189,9 +189,9 @@ rather than a reported one, and it is one line away from the fix in item 3.
 
 * WHY reasoning-bank sits at 22.2% against guardrails' 89.3%. The call shapes
   differ, and each shape is quoted from its literal call site:
-  `.claude/skills/aspirations-precheck/SKILL.md:1119` runs `guardrail-check.sh
+  `precheck-guardrail-pass.sh` (Phase 0.5a) runs `guardrail-check.sh
   --context any --phase pre-selection --type both` every iteration, while
-  `core/config/execute-protocol-digest.md:315` (Phase 4.1) runs
+  `core/config/execute-protocol-digest.md` (Phase 4.1) runs
   `guardrail-check.sh --context infrastructure --outcome <succeeded|failed|any> --phase
   post-execution` (succeeded = the goal's primary action worked; failed = it did
   not; any = match both) — passing NO `--type`, so taking the parser default

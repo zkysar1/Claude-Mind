@@ -66,6 +66,7 @@ PROMOTE_SH = CORE_SCRIPTS / "promote-to-upstream.sh"
 # looks for it by hardcoded path, independent of the manifest, so a fixture that
 # omits it can never reach Status: PASS and the positive control below would be
 # unable to distinguish "my fix broke the plant" from "the fixture was unbootable".
+# The two files after it are what that script itself asks of a framework that can run.
 # .gitignore is planted as every real manifest plants it: it ignores the plant's own
 # .seed-backup-*/ folders, whose receipt holds local paths (on Windows these carry the
 # account name, which the confidentiality scan reads).
@@ -76,6 +77,10 @@ include:
   - path: .claude/rules/first-principles.md
     type: file
   - path: core/scripts/check-prerequisites.sh
+    type: file
+  - path: mind_api/src/__init__.py
+    type: file
+  - path: CLAUDE.md
     type: file
 transformations: []
 """

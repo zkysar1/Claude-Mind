@@ -75,8 +75,9 @@ Eligibility (a "drifted" goal — ALL must hold):
   - status in (pending, in-progress)            # non-terminal
   - deferred_until is set AND parses to a PAST datetime
   - defer_reason starts with a structured-defer prefix
-    (precondition_unmet: / blocked_on_dependency: / Circuit breaker:)
-    — the three STRUCTURED_DEFER_PREFIXES (defer_classifier.py)
+    (precondition_unmet: / blocked_on_dependency / Circuit breaker: /
+    human_blocked: / member_paused:)
+    — the STRUCTURED_DEFER_PREFIXES (defer_classifier.py)
 
 Each drifted goal is annotated with its structured-precondition status (when
 structured preconditions exist, evaluate_all distinguishes "ready" — gate is
@@ -224,7 +225,7 @@ _TITLE_ID_RE = re.compile(r"\bg-\d+-\d+(?:-[a-z]\d*)?\b")
 _MEMBER_LINE_RE = re.compile(
     r"^\s*-\s+(g-\d+-\d+(?:-[a-z]\d*)?)\s+\[", re.MULTILINE)
 
-# The three STRUCTURED_DEFER_PREFIXES (single source of truth:
+# The STRUCTURED_DEFER_PREFIXES (single source of truth:
 # core/scripts/gates/defer_classifier.py). Imported when available so a future
 # prefix addition there flows here automatically; literal fallback keeps this
 # guard self-contained if the import path shifts.

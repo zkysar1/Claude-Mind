@@ -8,7 +8,7 @@
 # predicate. Returning 0 therefore means "the gate would approve with no output", the same answer the python body gives, reached
 # without starting bash's path library or an interpreter (the hooks paid 29-57 ms each, 5-7 launches, plan section 40 part 7).
 #
-# WHY THE RAW TEXT AND NOT THE DECODED COMMAND. bash cannot decode JSON cheaply (hook_payload.sh, ). It does not need to.
+# WHY THE RAW TEXT AND NOT THE DECODED COMMAND. bash cannot decode JSON cheaply (_hook_payload.sh, ). It does not need to.
 # JSON.stringify and pydantic escape only `"`, `\`, control characters and lone surrogates, so every printable ASCII character of the
 # command sits in the payload unchanged and letters that touch in the command touch in the payload. A needle made of such
 # characters is found in the payload whenever it is in the command. The one door that would break that is a `\uXXXX` escape of a

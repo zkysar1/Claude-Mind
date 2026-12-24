@@ -38,7 +38,6 @@ OVERRIDE_REASON=""
 # it does not call argv_strict_parse.
 ARGV_VALUE_FILE=""
 ARGV_VALUE_STDIN=0
-declare -a PASSTHROUGH=()
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -74,7 +73,7 @@ while [[ $# -gt 0 ]]; do
             # REFUSE (). This wrapper is named identically to the four
             # *-update-field siblings that DID adopt the strict parser, so it read
             # as converted at a glance while still swallowing unknown flags into a
-            # PASSTHROUGH array nothing reads — sliding the next token into VALUE.
+            # PASSTHROUGH array nothing read — sliding the next token into VALUE.
             argv_strict_refuse_unknown "$(basename "$0")" "$1" "$_ACCEPTED_FLAGS";;
         *)
             if [ -z "$REC_ID" ]; then
@@ -84,7 +83,7 @@ while [[ $# -gt 0 ]]; do
             elif [ -z "$VALUE" ]; then
                 VALUE="$1"
             fi
-            PASSTHROUGH+=("$1"); shift;;
+            shift;;
     esac
 done
 
@@ -110,7 +109,9 @@ fi
 # shellcheck disable=SC1091
 source "$CORE_ROOT/scripts/_runtime.sh"
 
-QUERY="id=$(rt_url_encode "$REC_ID")&field=$(rt_url_encode "$FIELD")&value=$(rt_url_encode "$VALUE")"
+# The value rides the request body (): in the query it dies HTTP 414 once the
+# request line passes the HTTP server's 65536 bytes.
+QUERY="id=$(rt_url_encode "$REC_ID")&field=$(rt_url_encode "$FIELD")"
 # Forward the audited override only when present (): for a
 # resolved_at/resolved_by write the daemon requires it and records it in
 # outcome_detail; for every other field the daemon ignores it, so an absent
@@ -122,7 +123,7 @@ fi
 rc=0
 RESPONSE="$(rt_call POST /v1/pipeline/update-field \
     --query "$QUERY" \
-    )" || rc=$?
+    --body-string "$VALUE")" || rc=$?
 
 case $rc in
     0)
@@ -141,7 +142,8 @@ print(json.dumps(rec, indent=2, ensure_ascii=False))
         if rt_try_autospawn; then
             rc=0
             RESPONSE="$(rt_call POST /v1/pipeline/update-field \
-                --query "$QUERY")" || rc=$?
+                --query "$QUERY" \
+                --body-string "$VALUE")" || rc=$?
             if [ "$rc" = "0" ]; then
                 # shellcheck disable=SC2086
                 printf '%s' "$RESPONSE" | $(rt_python_launcher) -c "

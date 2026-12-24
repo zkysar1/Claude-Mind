@@ -46,4 +46,5 @@ The LLM NEVER reads or edits `world/pattern-signatures.jsonl` directly. All oper
 
 The read script refuses unknown flags (g-115-4733) and a `--category` that is empty or paired with `--id`, `--summary` or `--count` (exit 2).
 
-All backed by `core/scripts/pattern-signatures.py` (Python 3, stdlib only).
+The daemon serves them: `mind_api/src/world/pattern_signatures.py` (reads), `pattern_signatures_write.py`
+(record-outcome) and `/v1/store/*` with `mind_api/src/store_registry.py` (every other write).

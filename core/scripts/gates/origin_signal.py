@@ -36,7 +36,7 @@ Daemon safety:
     - Reads no env directly. agent_name and world_dir are explicit args.
     - _gate_log() uses META_DIR cached at import-time in _paths.py — the
       daemon imports _paths once at startup so META_DIR is stable.
-      _gate_log is best-effort and never raises (see _gate_log.py:18).
+      _gate_log is best-effort and never raises (see the contract in _gate_log.py).
     - _gate_log decision strings: the auto-derive branch emits decision
       "pass" with extra.decision_path="auto_derive" -- a non-blocking PASS
       that required Layer-D title-prefix derivation, and a valid

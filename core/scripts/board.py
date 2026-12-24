@@ -4,10 +4,13 @@
 Manages JSONL channel files in world/board/. Each channel is a separate file.
 Messages are append-only — never edited or deleted.
 
-Subcommands:
-  post     — Post a message to a channel
-  read     — Read messages from a channel
-  channels — List available channels with message counts
+The board-*.sh wrappers call the daemon, not this file: the live code is
+mind_api/src/endpoints/board.py (reads) and board_write.py (writes).
+
+Subcommands left here, which some scripts still run directly:
+  post      — Post a message to a channel
+  mark-read — Mark message IDs as read
+  channels  — List available channels with message counts
 """
 
 import argparse

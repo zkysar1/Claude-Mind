@@ -251,8 +251,8 @@ IF rc != 0: Output: "[runner-claim] WARN: stop-time lease renewal failed (rc=<rc
 # (core/config/conventions/booked-run.md). No booking = no-op. FAIL-OPEN.
 Bash: MIND_AGENT=<agent> bash core/scripts/booked-run.sh tick --apply --final --json
 # D3.8: Give back this session's board commitments (the world's body-standing-release
-# slot, core/config/conventions/domain-hooks.md; g-378-18648). No slot = no-op. FAIL-OPEN.
-Bash: MIND_AGENT=<agent> py -3 core/scripts/body-claims-release.py --agent <agent> --sid "$MIND_SID" --standing-only || true
+# slot, conventions/domain-hooks.md) and, in a home, its goal claims. FAIL-OPEN.
+Bash: MIND_AGENT=<agent> py -3 core/scripts/body-claims-release.py --agent <agent> --sid "$MIND_SID" --standing-only --run-end || true
 # D4: Consolidation
 # A host-served run that compacted during this stop defers it (g-374-17021): this
 # call then writes the handoff itself. Load no consolidate, tree or curriculum

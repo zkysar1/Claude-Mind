@@ -226,7 +226,8 @@ def main():
                         "Records to world/override-bypass-ledger.jsonl.")
     p.add_argument("--capability-evidence", type=str, default=None,
                    help="JSON array for capability-gate --evidence")
-    p.add_argument("--source", default="aspirations-execute")
+    p.add_argument("--source", default=None,
+                   help="The queue that holds the goal: world or agent. Left out, it is read from the goal id.")
     p.add_argument("--reverify-minutes", type=int, default=30)
     p.add_argument("--dry-run", action="store_true",
                    help="Skip persistence; return what would happen")
@@ -253,6 +254,30 @@ def main():
             "flags": ["input_error"],
         }))
         sys.exit(3)
+
+    # The goal's queue, before the first write: a call that ends here leaves nothing behind.
+    if args.source not in ("world", "agent") and not args.dry_run:
+        rc, out, err = _run_py("goal-store-resolve.py",
+                               ["--goal", args.goal_id, "--source", args.source or ""])
+        if rc != 0:
+            print(json.dumps({
+                "error": (f"{err.strip() or f'no queue answered for {args.goal_id}'}. "
+                          f"Name the goal's queue: --source world or --source agent."),
+                "flags": ["input_error"],
+            }))
+            sys.exit(3)
+        args.source = out.splitlines()[0]
+        # The resolver names one queue, world first. One id can be a different goal in each
+        # (aspirations.md, Dual-Scope Bootstrap IDs), and then only the caller knows which one failed.
+        if args.source == "world":
+            rc, out, _ = _run_py("goal-store-resolve.py", ["--goal", args.goal_id, "--source", "agent"])
+            if rc == 0 and out.splitlines()[0] == "agent":
+                print(json.dumps({
+                    "error": (f"{args.goal_id} is a goal in both queues. Name the queue of the one "
+                              f"that failed: --source world or --source agent."),
+                    "flags": ["input_error"],
+                }))
+                sys.exit(3)
 
     # -------- Step 1: dedup against existing blocker ----------------------
     blockers = _read_known_blockers()
@@ -466,10 +491,10 @@ def main():
         # SCHEMA CONFORMANCE (). The documented known_blockers schema
         # (core/config/conventions/handoff-working-memory.md) names these keys
         # `blocker_id` and `detected_at`. EVERY other participant already uses
-        # them — the other writer (infra-health.py:682 streak alerts) and all
-        # six readers: blocker-recheck.py:277/288/294/325, goal-selector.py:
-        # 2158/2178, aspirations-precheck SKILL.md Phase 0.5b.1, and
-        # aspirations-all-blocked SKILL.md:804. This site was the SOLE deviant,
+        # them — the other writer (infra-health.py streak alerts) and the
+        # readers, among them blocker-recheck.py, goal-selector.py collect_blocked,
+        # aspirations-precheck SKILL.md Phase 0.5b.1, and
+        # aspirations-all-blocked SKILL.md. This site was the SOLE deviant,
         # writing `id`/`created_at`, so blockers born here were invisible to all
         # of them at once: the aged-blocker capability recheck could never fire
         # (age was always None -> `continue`), proactive user escalation could
@@ -478,7 +503,7 @@ def main():
         #
         # `id`/`created_at` are RETAINED as legacy aliases, not removed: live
         # blockers in this shape exist across the fleet's working memories, and
-        # create-blocker.py:277 reads its own `id` on the dedup path. Emitting
+        # create-blocker.py reads its own `id` on the dedup path. Emitting
         # both is purely additive, so it cannot break an unenumerated consumer;
         # the duplication is a bounded migration state, tracked for removal once
         # fleet blockers have cycled. Values are identical by construction --

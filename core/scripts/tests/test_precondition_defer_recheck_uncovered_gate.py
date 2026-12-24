@@ -698,3 +698,60 @@ def test_only_a_completed_start_decision_goal_releases_the_hold(monkeypatch, cap
         assert data["would_clear"] == expected, (
             f"start-decision goal {label}: would_clear={data['would_clear']}, "
             f"expected {expected}")
+
+
+# --------------------------------------------------------------------------
+# 7. Which uncovered holds rest on the extra reference alone ()
+# --------------------------------------------------------------------------
+
+def test_a_hold_on_real_passes_is_named_would_clear_and_not_cleared(monkeypatch, capsys):
+    """Every stored wait passed on its own terms and only the defer's extra goal id
+    holds the goal: it is listed for a reader, and still not cleared."""
+    clears = []
+    rc, data = _run_main(monkeypatch, capsys, [_goal()], apply=True, clears=clears)
+    assert rc == 0
+    assert clears == [] and data["cleared"] == 0 and data["would_clear"] == []
+    assert data["uncovered_gate_would_clear"] == ["g-373-27-fixture"]
+    row = _row(data, "g-373-27-fixture")
+    assert row["all_passed"] is True and row["opened_nets"] == []
+    assert "would clear if g-370-09 is not a gate" in row["reason"]
+
+
+def test_a_pass_on_an_opened_safety_net_is_not_named_would_clear(monkeypatch, capsys):
+    """The wait passed through its clock arm, not through the event: the pass
+    measured nothing, so the goal is held for reading and not listed."""
+    net = {"type": "command_succeeds", "id": "pc-event-or-net",
+           "command": ("source core/scripts/_paths.sh && bash -c "
+                       "'false || [ \"$(date -u +%s)\" -ge 1600000000 ]'")}
+    rc, data = _run_main(monkeypatch, capsys, [_goal(pcs=[_passing_pc(), net])])
+    assert rc == 0
+    row = _row(data, "g-373-27-fixture")
+    assert row["all_passed"] is True, row
+    assert row["opened_nets"] == ["pc-event-or-net"]
+    assert data["uncovered_gate_goals"] == ["g-373-27-fixture"]
+    assert data["uncovered_gate_would_clear"] == []
+    assert "pc-event-or-net passed on an opened safety net" in row["reason"]
+
+
+def test_opened_net_ids_counts_only_nets_past_their_time():
+    """A safety-after flag or an OR-joined clock test counts once its time has
+    passed. A clock that is the awaited condition itself never does."""
+    now = dt.datetime(2026, 1, 10, 12, 0, 0)
+    probe = "bash core/scripts/probe.sh --after 2026-01-01T00:00:00 "
+    clock = '"$(date -u +%Y-%m-%dT%H:%M)"'
+    cases = {
+        "flag-past": probe + "--safety-after 2026-01-09T00:00:00",
+        "flag-future": probe + "--safety-after 2026-01-11T00:00:00",
+        "or-past": probe + "|| [[ " + clock + ' > "2026-01-09T00:00" ]]',
+        "or-future": probe + "|| [[ " + clock + ' > "2026-01-11T00:00" ]]',
+        "or-compact-past": probe + '|| test "$(date -u +%Y%m%d%H%M%S)" -ge 20260109000000',
+        "or-epoch-past": probe + '|| [ "$(date -u +%s)" -ge 1600000000 ]',
+        "exit-zero-arm": '[ "$(date -u +%s)" -ge 1600000000 ] && exit 0; ' + probe,
+        "pure-clock": '[ "$(date -u +%s)" -ge 1600000000 ]',
+        "event-only": probe,
+    }
+    pcs = [{"type": "command_succeeds", "id": k, "command": v} for k, v in cases.items()]
+    pcs.append({"type": "after_time", "id": "after-time",
+                "anchor": "2026-01-01T00:00:00", "delay_seconds": 0})
+    assert M._opened_net_ids(pcs, now) == [
+        "flag-past", "or-past", "or-compact-past", "or-epoch-past", "exit-zero-arm"]

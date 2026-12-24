@@ -93,10 +93,15 @@ def check(repo, environment_id=None, registry_dir=None):
         # --push: git pushes to remote.origin.pushurl when one is set, not to the URL it
         # fetches from. --all: every push URL (git pushes to each in turn).
         p = subprocess.run(["git", "-C", str(repo), "remote", "get-url", "--push", "--all", "origin"],
-                           capture_output=True, text=True, timeout=30)
-    except (OSError, subprocess.SubprocessError) as exc:
+                           capture_output=True, timeout=30)
+        out = p.stdout.decode("utf-8")
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        # ValueError: a URL that is not valid UTF-8 (a Windows code page) cannot be
+        # decoded; that origin is unreadable (3), not a crash that exits 1. Decoded here,
+        # not by text=True: on Windows that error is raised in subprocess's reader thread
+        # and stdout comes back None.
         return 3, f"origin unreadable ({type(exc).__name__})"
-    pushes = [ln.strip() for ln in p.stdout.splitlines() if ln.strip()]
+    pushes = [ln.strip() for ln in out.splitlines() if ln.strip()]
     if p.returncode != 0 or not pushes:
         return 3, "origin unreadable (git remote get-url --push origin failed)"
     hit = next((u for u in pushes if normalize(u) in urls), None)

@@ -312,30 +312,28 @@ _WM_SET_POSITIONAL_RE = re.compile(
 # wm-append.sh is also a writer — appending creates a slot if absent. For the
 # phantom-reads check, a slot touched only by append is still "written".
 _WM_APPEND_RE = re.compile(r"wm-append\.sh\s+([a-z_][a-z0-9_]*)")
-# wm-set-if-unset.sh is rare but behaves like a write.
-_WM_SET_IF_UNSET_RE = re.compile(r"wm-set-if-unset\.sh\s+([a-z_][a-z0-9_]*)")
 # Python scripts that use sys.executable / subprocess call wm.py directly.
 # The two real patterns (both single-line — see LINE-SCOPED note below):
 #   A. Nested list:  `_run_py("wm.py", ["read", "slot"])`            (create-blocker.py, backfill-closes-knowledge-debt.py)
 #   B. Flat outer-list with path-concat:
 #                    `[str(CORE_ROOT / "scripts" / "wm.py"), "read", "slot"]`  (blocker-recheck.py, conclusion-record.py)
-# The VERB ("read"/"set"/"append"/"set-if-unset") MUST be a quoted Python
+# The VERB ("read"/"set"/"append") MUST be a quoted Python
 # string literal — i.e., immediately wrapped in `'` or `"`. A bare word like
-# `f"wm.py read returned non-JSON: ..."` (create-blocker.py:107 class) is
+# `f"wm.py read returned non-JSON: ..."` (an error message) is
 # prose inside an f-string, NOT a subprocess call, and must not match.
 # The slot name must also be quote-prefixed for the same reason.
 #
 # LINE-SCOPED: the scanner iterates text.splitlines(), so a subprocess call
 # broken across physical lines will NOT match and the slot becomes a phantom
 # read/write. The codebase discipline enforcing "keep on ONE physical line"
-# is documented at conclusion-record.py:133 ("INVARIANT" comment). Do not
+# is documented in conclusion-record.py (its "INVARIANT" comment). Do not
 # re-flow real writers to multi-line without also teaching this scanner
 # multiline mode.
 #
 # PROSE IN .py COMMENTS: Layer 1 (_prose_filter.is_prose_line) deliberately
 # does NOT skip `.py` comment lines (per rb-349 — admitting .py would hide
 # real writers). A `.py` comment that quotes verb+slot WILL match here
-# (e.g., conclusion-record.py:133 registers `conclusions` as an extra
+# (e.g., conclusion-record.py's INVARIANT comment registers `conclusions` as an extra
 # writer). Harmless when the slot also has a real writer and is not a
 # cadence slot (cadence_single_writer would otherwise flag >1 writers).
 # Do NOT "fix" this by extending Layer 1 to .py — re-read rb-349 first.
@@ -343,7 +341,7 @@ _WM_SET_IF_UNSET_RE = re.compile(r"wm-set-if-unset\.sh\s+([a-z_][a-z0-9_]*)")
 # Do NOT add `/` to the separator class — `/` never appears after `wm.py`
 # in real code and admitting it widens the match for no detection benefit.
 _WM_PY_WRITE_RE = re.compile(
-    r"""wm\.py["'()\[\],\s]*?['"](?:set|append|set-if-unset)['"][\s,\]]+['"]([a-z_][a-z0-9_]*)"""
+    r"""wm\.py["'()\[\],\s]*?['"](?:set|append)['"][\s,\]]+['"]([a-z_][a-z0-9_]*)"""
 )
 _WM_PY_READ_RE = re.compile(
     r"""wm\.py["'()\[\],\s]*?['"]read['"][\s,\]]+['"]([a-z_][a-z0-9_]*)"""
@@ -360,7 +358,7 @@ from _prose_filter import pyfile_docstring_lines as _pyfile_docstring_lines
 def _gather_wm_ops(corpus: list) -> tuple:
     """Return (writers_by_slot, readers_by_slot) dict[str -> list[(path,lineno)]].
 
-    Writers include wm-set.sh, wm-append.sh, wm-set-if-unset.sh. For the
+    Writers include wm-set.sh and wm-append.sh. For the
     cadence-single-writer check, callers filter to wm-set.sh only via
     the `_gather_strict_set_writers` helper below."""
     writers = {}
@@ -370,8 +368,7 @@ def _gather_wm_ops(corpus: list) -> tuple:
             if _is_prose_line(line, path):
                 continue
             effective = _strip_prose_refs(line, path)
-            for rx in (_WM_SET_RE, _WM_APPEND_RE, _WM_SET_IF_UNSET_RE,
-                      _WM_PY_WRITE_RE):
+            for rx in (_WM_SET_RE, _WM_APPEND_RE, _WM_PY_WRITE_RE):
                 for m in rx.finditer(effective):
                     writers.setdefault(m.group(1), []).append((str(path), lineno))
             for rx in (_WM_READ_RE, _WM_PY_READ_RE):
@@ -636,7 +633,7 @@ def main():
         # Cadence slots must use wm-set.sh (overwrite) — not wm-append.
         violations.extend(check_cadence_single_writer(strict_writers, readers))
     if "phantom_reads" in checks:
-        # Phantom-reads: any WM write (set/append/set-if-unset) counts.
+        # Phantom-reads: any WM write (set/append) counts.
         violations.extend(check_phantom_reads(writers, readers))
     if "wm_set_positional_value" in checks:
         violations.extend(check_wm_set_positional_value(corpus))

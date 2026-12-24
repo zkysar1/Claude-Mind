@@ -248,7 +248,7 @@ def read_goal_statuses(goal_ids):
     want, out = set(goal_ids), {}
     for source in ("world", "agent"):
         try:
-            asps = _asps(_rt.aspirations_read(source=source))
+            asps = _asps(_rt.aspirations_read(source=source, active=True))
         except Exception as exc:
             raise StoreError(f"aspirations read ({source}) failed: {exc}") from exc
         for a in asps:

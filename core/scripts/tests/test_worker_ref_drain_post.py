@@ -835,3 +835,37 @@ def test_a_planned_tree_no_commit_carries_falls_back_to_the_working_tree(make, t
     rig.run()
     assert rig.argv("audit.argv") == "%s --json" % rig.pre
 
+
+# ---------------------------------------------------------------- deletions: a referrer check, not a test ---
+
+NAMED = {"core/scripts/x.sh": ["core/scripts/y.sh:3"]}
+
+
+def test_a_deleted_file_still_named_is_its_own_reason_not_a_missing_test(rig):
+    rig.suite("PASS_WITH_GAPS", 2, extra={"unmapped_files": [], "deleted_referrers": NAMED})
+    res = rig.run()
+    assert codes(res) == ["suite-deleted-referenced"]
+    assert "core/scripts/y.sh:3" in reason(res, "suite-deleted-referenced")["text"]
+
+
+def test_a_named_deletion_beside_an_untested_change_reports_both(rig):
+    rig.suite("PASS_WITH_GAPS", 2, extra={"unmapped_files": ["core/scripts/orphan.py"], "deleted_referrers": NAMED})
+    assert sorted(codes(rig.run())) == ["suite-deleted-referenced", "suite-gaps"]
+
+
+def test_a_deletion_only_range_post_checks_clean_through_the_real_runner(tmp_path, monkeypatch):
+    rig = Rig(tmp_path, monkeypatch, pre_files={
+        "pytest.ini": "[pytest]\ntestpaths =\n    core/scripts/tests\n",
+        "core/scripts/run-scoped-suite.py": (SCRIPTS / "run-scoped-suite.py").read_text(encoding="utf-8"),
+        "core/scripts/tests/test_keep.py": PASSING,
+        "core/scripts/zz_gone.sh": "echo old\n"})
+    _git(rig.repo, "rm", "-q", "core/scripts/zz_gone.sh")
+    _git(rig.repo, "commit", "-q", "-m", "delete")
+    rig.head = _git(rig.repo, "rev-parse", "HEAD")
+    rig.health([rig.head, rig.head])
+    rig._script("suite.sh", '#!/usr/bin/env bash\nexec "%s" core/scripts/run-scoped-suite.py "$@"\n' % sys.executable,
+                "WORKER_REF_POST_SUITE_SH")
+    res = rig.run()
+    assert status(res, "scoped suite") == "CLEAN", res["reasons"]
+    detail = next(c["detail"] for c in res["checks"] if c["name"] == "scoped suite")
+    assert detail.startswith("PASS:")

@@ -377,6 +377,25 @@ def test_commit_leaves_open_the_window_a_later_command_of_the_same_text_opened(t
     assert p.windows() == {(SID, inflight.command_key("ls"))}
 
 
+@pytest.mark.parametrize("stops_in", ["_other_agents", "write_rows"])
+def test_a_commit_stopped_before_its_rows_are_in_the_log_leaves_the_cursor_for_the_next_call(tmp_path, monkeypatch, stops_in):
+    """The dispatcher gives commit a deadline, abandons one that overruns it and starts no child after it. With the cursor moved first,
+    a commit stopped in its reads or in its write left the cursor past changes it never logged, and no later call would scan them again."""
+    p = Proj(tmp_path / "p")
+    _own_change(p)
+    commit = p.ask()[1]
+    before = (p.cursor(), p.rows())
+
+    def stopped(*args, **kwargs):
+        raise TimeoutError("abandoned")
+
+    monkeypatch.setattr(engine, stops_in, stopped)
+    with pytest.raises(TimeoutError):
+        commit()
+
+    assert (p.cursor(), p.rows()) == before
+
+
 # --------------------------------------------------------------------------- which calls are left to the launcher
 
 
@@ -681,7 +700,8 @@ def test_the_calls_of_many_sessions_at_once_are_never_a_mismatch(tmp_path, monke
     for thread in threads:
         thread.join(240)
 
-    assert len(verdicts) == sessions and set(verdicts) <= {"match", "unpaired"}, (sorted(verdicts), notes[:5])
+    # "declined": the sessions share one cursor file, and a call that reads it while another rewrites it finds it empty. The child answers.
+    assert len(verdicts) == sessions and set(verdicts) <= {"match", "unpaired", "declined"}, (sorted(verdicts), notes[:5])
     assert set(p.tally()) == set(verdicts) and notes == []
     assert {row["file"] for row in p.rows()} == {"core/scripts/tool_%d.py" % i for i in range(sessions)}
     assert p.windows() == set()
@@ -743,7 +763,8 @@ def test_an_edit_another_agent_logged_since_the_walk_is_not_appended(tmp_path):
 # --------------------------------------------------------------------------- the registry
 
 
-def test_the_recorder_is_compared_on_every_kind_of_box_and_answered_on_none():
+def test_the_recorder_is_answered_on_windows_and_compared_on_every_other_kind_of_box():
+    """windows did on 2026-12-23 (): a Windows desktop read 19,748 match and no mismatch at version 1."""
     registry = json.loads((ROOT / "core" / "config" / "hook-registry.json").read_text(encoding="utf-8"))
     hooks = [h for blocks in registry["hooks"].values() for block in blocks for h in block["hooks"] if h["command"] == COMMAND]
-    assert [(h.get("in_process"), h.get("answers_on")) for h in hooks] == [(NAME, [])]
+    assert [(h.get("in_process"), h.get("answers_on")) for h in hooks] == [(NAME, ["windows"])]

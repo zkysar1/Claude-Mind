@@ -23,15 +23,14 @@ family, which pass NO summary:
   - cmd_add        -> locked_modify_jsonl  (read-modify-write the whole file)
   - cmd_increment  -> read_all (unlocked) + write_all = locked_write_jsonl
   - cmd_review     -> read_all (unlocked) + write_all = locked_write_jsonl
-Both locked_write_jsonl (_fileops.py:1340/1349) and locked_modify_jsonl
-(_fileops.py:1495/1504) call:
+Both locked_write_jsonl and locked_modify_jsonl (_fileops.py) call:
     save_history(path, base_dir, agent)                          # summary=""
     _atomic_write_with_fallback(... json.dumps(item, ensure_ascii=True)+"\n")
     append_changelog(base_dir, agent, path, "edit", lines_changed=len(items))  # summary=""
 So this module passes NO summary to history.snapshot / changelog.append — unlike
 bespoke endpoints (aspirations_write etc.) whose specific CLI commands DO pass a
 summary. The changelog entry serialises "summary": summary into its bytes
-(_fileops.append_changelog:569), so a non-empty summary here would churn
+(_fileops.append_changelog), so a non-empty summary here would churn
 changelog.jsonl. Verified empirically by test_runtime_meta_dead_ends, which
 diffs dead-ends.jsonl + changelog.jsonl + .history against the real CLI.
 

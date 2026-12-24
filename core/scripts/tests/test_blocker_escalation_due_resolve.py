@@ -190,8 +190,9 @@ class FakeRt:
     def __init__(self, live, archive=None, fail=()):
         self.live, self.archive, self.fail = live, archive or {}, set(fail)
 
-    def aspirations_read(self, source="world", archive=False, **kw):
-        if (source, archive) in self.fail:
+    def aspirations_read(self, source="world", active=False, archive=False):
+        # the store answers 400 missing_flag to a read that names no list
+        if active == archive or (source, archive) in self.fail:
             raise RuntimeError("down")
         return json.dumps((self.archive if archive else self.live).get(source, []))
 

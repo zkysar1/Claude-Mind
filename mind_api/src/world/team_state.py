@@ -1,4 +1,4 @@
-"""GET /v1/team-state/read — parity with `team-state.py read`.
+"""GET /v1/team-state/read — replaces the old `team-state.py read`.
 
 Query params (all optional):
     field=<dot.path>     e.g. strategic_focus.primary

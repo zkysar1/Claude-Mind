@@ -172,6 +172,48 @@ def test_a_clean_backlog_still_reports_a_zero_after_passing_controls(tmp_path, c
     assert "reflected` present 1/1" in out.out
 
 
+def test_a_world_with_nothing_resolved_yet_answers_zero(tmp_path, capsys):
+    """A young world: hypotheses are open, none has come due. That is no failed read."""
+    young = [_rec("h1", "active"), _rec("h2", "discovered")]
+    world, recon = _world(tmp_path, [], young), _recon(tmp_path, young)
+    out_file = tmp_path / "queue.json"
+    rc, out = _run(tmp_path, capsys, "--stage", "resolved,archived", "--out", str(out_file),
+                   world=world, recon=recon)
+    assert rc == 0 and "reflectable-unreflected total: 0" in out.out
+    assert json.loads(out_file.read_text(encoding="utf-8")) == []
+    # the census of the same empty selection is refused as before
+    argv = ["--world-dir", str(world), "--reconcile-json", str(recon), "--stage", "resolved,archived"]
+    assert hcorp.main(argv) == 4 and "selection_nonempty" in capsys.readouterr().err
+
+
+def test_a_world_with_no_hypothesis_yet_answers_zero_to_reflection_alone(tmp_path, capsys):
+    """A fresh world: both files are there and blank, and the stored counts say none as well."""
+    fresh, none = _world(tmp_path, [], []), _recon(tmp_path, [])
+    out_file = tmp_path / "queue.json"
+    rc, out = _run(tmp_path, capsys, "--stage", "resolved,archived", "--out", str(out_file),
+                   world=fresh, recon=none)
+    assert rc == 0 and "reflectable-unreflected total: 0" in out.out
+    assert json.loads(out_file.read_text(encoding="utf-8")) == []
+    # a rate over no record is refused as before, and so is a blank file the counts deny
+    assert hcorp.main(["--world-dir", str(fresh), "--reconcile-json", str(none)]) == 4
+    assert "corpus_nonempty" in capsys.readouterr().err
+    for more in (_recon(tmp_path, [_rec("h1", "active")]), None):
+        argv = ["--reconcile-json", str(more)] if more else ["--no-reconcile"]
+        assert hcorp.main(["--world-dir", str(fresh), "--reflection", *argv]) == 4
+        assert "corpus_nonempty: 0 records loaded" in capsys.readouterr().err
+
+
+def test_an_empty_selection_that_the_counts_deny_is_invalid(tmp_path, capsys):
+    """Without the reconcile, or against counts that hold one, an empty selection stays a FAIL."""
+    young = [_rec("h1", "active")]
+    world = _world(tmp_path, [], young)
+    rc = hcorp.main(["--world-dir", str(world), "--reflection", "--no-reconcile", "--stage", "resolved"])
+    assert rc == 4 and "selection_nonempty" in capsys.readouterr().err
+    more = _recon(tmp_path, young + [_rec("r1", "resolved", "CONFIRMED")])
+    rc, out = _run(tmp_path, capsys, "--stage", "resolved", world=world, recon=more)
+    assert rc == 4 and "selection_nonempty" in out.err and "stage_reconcile" in out.err
+
+
 # --------------------------------------------------------------------------
 # 2. The independent count
 # --------------------------------------------------------------------------

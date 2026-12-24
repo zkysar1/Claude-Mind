@@ -62,6 +62,13 @@ def test_junk_returns_none_not_raises():
     assert parse_naive_iso("2026-13-99") is None
 
 
+def test_the_edge_of_the_calendar_does_not_raise():
+    """"Never" written as the last day of the calendar: the shift to another clock leaves the
+    range (OverflowError), which is no reason to raise from a parser that never raises."""
+    assert parse_naive_iso("9999-12-31T23:59:59-14:00") == datetime(9999, 12, 31, 23, 59, 59)
+    assert parse_naive_iso("0001-01-01T00:00:00+14:00") == datetime(1, 1, 1)
+
+
 def test_every_result_is_naive_across_a_mixed_batch():
     now = datetime.now()  # naive
     for val in [

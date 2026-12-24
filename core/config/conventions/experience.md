@@ -9,18 +9,18 @@ Experience records store full-fidelity interaction traces in JSONL with script-b
 - `agents/<agent>/experience/{id}.md` — Full content files (one per experience)
 
 ## Record Schema
-**Caller MUST supply** (`REQUIRED_FIELDS`, `experience.py:72`): `id`, `type`,
+**Caller MUST supply** (`REQUIRED_FIELDS`, `experience.py`): `id`, `type`,
 `category`, `summary`, `content_path`. Omitting any returns
 `{"error":"validation_failed","detail":"Missing required fields: {...}"}`.
 
 **Script-owned — caller MUST NOT supply**: `created`. It is stamped at add time
-from the system clock (`_stamp_now`, `experience.py:441`); any stdin value is
+from the system clock (`_stamp_now`, `experience_write.py`); any stdin value is
 overwritten, and `update-field` rejects `field == "created"`. (This line
 previously listed `created` under "Required", which told callers to supply a
 field they must not supply — corrected 2026-07-21, g-115-2847.)
 
 `content_path` must point to a file that EXISTS ON DISK at add time
-(`experience.py:212-214`) — write the `.md` before calling the script.
+(`validate_record`, `experience.py`) — write the `.md` before calling the script.
 
 Optional `spark_answers`: `{"asked": [question ids], "fired": [question ids]}`, set by the spark step after its increment call, so each productive goal's spark answers are one labelled row. A record without it means not recorded, never that nothing fired: in-place field edits on this store have been lost to peer sync (g-115-7072).
 
@@ -67,7 +67,7 @@ The LLM NEVER reads or edits experience JSONL files directly. All operations go 
 Scripts validate JSON schema before writing. On validation failure: exit non-zero with error.
 
 **Live/archive intersection check (g-378-17551).** The list readers read the live file only and `--archive` takes no other flag, so the check "no id is in both stores" is two plain reads and a set operation on their ids, never a raw store read: `experience-read.sh --recent 100000` (the live ids; `--recent` cuts nothing below its N) and `experience-read.sh --archive` (the archive ids), then intersect. Control it each time: row count equals distinct-id count in each list, the live list equals the union of the `--type` reads, and one archive id planted into the live set must show as 1. Measured 2026-12-13 on one agent: 1125 live rows, 966 archive rows, intersection 0; `--meta` read `total_live` 1139 on the same day, 14 above the 1125 rows both live readers returned, so take the live count from the reader, not from `--meta`. `--goal <id> --archive` runs goal mode on the live store (guard-5903@ayoai-mind).
-All backed by `core/scripts/experience.py` (Python 3, stdlib only).
+The daemon serves them: `mind_api/src/endpoints/experience.py` (reads) and `experience_write.py` (writes).
 
 ## Retiring a Record (g-115-11646)
 

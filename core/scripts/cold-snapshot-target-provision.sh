@@ -42,8 +42,8 @@ while [ $# -gt 0 ]; do
         --dry-run) DRY_RUN=1 ;;
         --replace) REPLACE=1 ;;
         --no-verify) VERIFY=0 ;;
-        --bucket) [ $# -ge 2 ] || { echo "cold-snapshot-target-provision: --bucket requires a value" >&2; exit 2; }; BUCKET="$2"; shift ;;
-        --env-file) [ $# -ge 2 ] || { echo "cold-snapshot-target-provision: --env-file requires a value" >&2; exit 2; }; ENV_FILE="$2"; shift ;;
+        --bucket) case "${2:-}" in ''|-*) echo "cold-snapshot-target-provision: --bucket requires a value (got '${2:-}')" >&2; exit 2 ;; esac; BUCKET="$2"; shift ;;
+        --env-file) case "${2:-}" in ''|-*) echo "cold-snapshot-target-provision: --env-file requires a value (got '${2:-}')" >&2; exit 2 ;; esac; ENV_FILE="$2"; shift ;;
         -h|--help) echo "usage: cold-snapshot-target-provision.sh [--dry-run] [--replace] [--no-verify] [--bucket B] [--env-file P]   (full doc: the header comments of core/scripts/cold-snapshot-target-provision.sh — under 'bash -s' \$0 is the shell, so they cannot be printed from here)"; exit 0 ;;
         *) echo "cold-snapshot-target-provision: unknown arg '$1'" >&2; exit 2 ;;
     esac

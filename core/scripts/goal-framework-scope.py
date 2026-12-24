@@ -10,8 +10,8 @@ aspirations-spark/SKILL.md that every deep goal re-read; the same logic lives he
 
 Text output: the framework files, one per line, then annotation lines. EMPTY stdout
 means the goal touched no framework file, and sq-018 skips. Exit 0 on any answer
-(empty included), 2 on usage or when the directory is not a git work tree -- a scope
-that cannot be computed is never reported as an empty scope.
+(empty included), 2 on usage or when nothing here can answer (no git work tree and no
+--started-at) -- a scope that cannot be computed is never reported as an empty scope.
 
 Branch (a), the goal's OWN commits. iteration-commit.sh stamps every subject as
 `type(goal-id): title`, so git history IS the per-goal commit ledger (the same
@@ -43,6 +43,9 @@ NOT FILTER: dropping those files would turn a loud over-fire into a silent skip 
 guard-2001 failure direction), so every file is still reported and the prior ones are
 labelled.
 
+Branch (c), no work tree (a box without git, or an installed copy). With --started-at,
+the framework files WRITTEN since then, by the same mtime rule: one agent works there.
+
 Never scope on a reflog-relative range (guard-2001): after a merge it reports a
 partner's files, before this goal's commit the previous goal's.
 
@@ -64,6 +67,7 @@ import time
 
 FRAMEWORK_RE = re.compile(
     r"^(core/(scripts|config)|mind_api/src|\.claude/(skills|rules)|\.claude/settings\.json)")
+FRAMEWORK_ROOTS = ("core/scripts", "core/config", "mind_api/src", ".claude")
 WINDOW_SECONDS = 172800  # 48h
 LOG_LIMIT = 50
 CAP = 20
@@ -74,7 +78,10 @@ class ScopeError(Exception):
 
 
 def _git(repo, *args):
-    p = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True)
+    try:
+        p = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True)
+    except FileNotFoundError:  # no git on this box
+        return 127, ""
     return p.returncode, p.stdout
 
 
@@ -125,6 +132,18 @@ def worktree_files(repo):
     return [f for f in (changed + "\n" + untracked).splitlines() if f]
 
 
+def written_since(repo, started_at):
+    cutoff = parse_started_at(started_at)
+    out = []
+    for top in FRAMEWORK_ROOTS:
+        for d, dirs, names in os.walk(os.path.join(repo, top)):
+            dirs[:] = [x for x in dirs if x != "__pycache__"]
+            paths = [os.path.join(d, n) for n in names]
+            out += [os.path.relpath(p, repo).replace(os.sep, "/")
+                    for p in paths if os.lstat(p).st_mtime > cutoff]
+    return out
+
+
 def framework_only(paths):
     fw = sorted({p for p in paths if FRAMEWORK_RE.match(p)})
     return fw[:CAP], len(fw) > CAP
@@ -133,7 +152,13 @@ def framework_only(paths):
 def compute(repo, goal_id, started_at=None, now=None):
     rc, top = _git(repo, "rev-parse", "--show-toplevel")
     if rc != 0:
-        raise ScopeError(f"not a git work tree: {repo}")
+        if (os.path.exists(os.path.join(repo, ".git")) or started_at is None
+                or not os.path.isdir(os.path.join(repo, FRAMEWORK_ROOTS[0]))):
+            raise ScopeError(f"not a git work tree: {repo}")
+        fw, truncated = framework_only(written_since(repo, started_at))
+        return {"goal_id": goal_id, "branch": "mtime", "framework_files": fw,
+                "truncated": truncated, "commits": [], "started_at": started_at,
+                "prior_goal": []}
     root = top.strip() or repo
     now = time.time() if now is None else now
     commits = goal_commits(root, goal_id, now)

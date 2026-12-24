@@ -288,7 +288,7 @@ FOR each row in its "mutable" list:
     IF outcomes satisfied AND no partner changelog activity on this goal-id in the last 5m:
         # Never `aspirations-update-goal.sh <id> status completed` here: it can silently
         # no-op the status (guard-5066). Dependents first (guard-4609), then read the goal back.
-        Bash: dependent-unblock.sh --goal <goal-id> --summary "<what completed>"
+        Bash: dependent-unblock.sh --source <source> --goal <goal-id> --summary "<what completed>"
         Bash: aspirations-complete-by.sh <goal-id> $MIND_AGENT --source <source> --key-finding "<evidence>"
         mutated += 1
 

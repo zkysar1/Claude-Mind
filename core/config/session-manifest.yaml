@@ -278,6 +278,14 @@ files:
     required_when_idle: false
     required_when_running: false
 
+  - file: first-action
+    purpose: hand-off's first goal, saved by boot and taken once by aspirations-select (g-378-17950)
+    writer: first-action-pointer.sh
+    recovery_action: clear
+    sync_tier: machine_local
+    required_when_idle: false
+    required_when_running: false
+
   # machine_local is load-bearing here, not housekeeping (). This file
   # is a BOX-LOCAL bracket: written at graceful-stop entry, cleared at the final
   # housekeeping step, and it carries stop_started_at / target_mode /
@@ -374,6 +382,14 @@ files:
   - file: character-park.json
     purpose: the park record — the run it belongs to, since when this Mind's body log has read down (down_since) and when that was last checked (checked_at); the goal selector's filter reads it
     writer: body_manners.py (character-loop.py until the small loop is deleted)
+    recovery_action: preserve
+    sync_tier: machine_local
+    required_when_idle: false
+    required_when_running: false
+
+  - file: body-look.json
+    purpose: how far the loop's own checks have read this Mind's body log and what they found there (per kind — log id, cursor, the newest entries kept); rebuilt from the log when it is gone
+    writer: body_manners.py (both loops, own_look)
     recovery_action: preserve
     sync_tier: machine_local
     required_when_idle: false
@@ -852,9 +868,9 @@ files:
   # The `.json` suffix is deliberate belt-and-braces, not decoration. This
   # registration is what sets the tier — but an UNREGISTERED basename falls
   # to _session_file_machine_local's extension heuristic
-  # (owncloud_sync.py:314-316), and an extensionless name is not in
-  # _SESSION_DATA_EXTS. That is exactly the measured `.hash` incident at
-  # L537-543 above: a successful-looking WriteResult on a file that never
+  # (owncloud_sync.py), and an extensionless name is not in
+  # _SESSION_DATA_EXTS. That is exactly the measured `.hash` incident above
+  # `*-wm.hash`: a successful-looking WriteResult on a file that never
   # left the box. Registered AND synced-extension, so neither has to hold
   # alone.
   #
@@ -937,8 +953,8 @@ files:
     required_when_running: false
 
   - file: user-signal-snapshot.yaml
-    purpose: cached snapshot of the user's most-recent signal (from UserPromptSubmit hook); read by goal-selector.py load_user_signal_snapshot() for directive boost
-    writer: world/scripts/user-signal-scan.sh (signal-refresh hook, Pattern B — see world/conventions/signal-refresh.md)
+    purpose: goals whose question to the user has gone unanswered for 48h or more; read by goal-selector.py load_user_signal_snapshot() for the user_signal_boost criterion
+    writer: user-signal-refresh.py (run by iteration-close.sh --phase productivity-check); a world's signal-refresh hook may refresh it too (domain-hooks.md)
     recovery_action: preserve
     sync_tier: continuity
     required_when_idle: false
@@ -1177,7 +1193,7 @@ files:
 
   # ── Orphans registered 2026-08-16 () ─────────────────────
   # WHY registration is the cure. Session files are SYNC-BY-DEFAULT with this
-  # manifest as a DENYLIST (owncloud_sync.py:235 says so verbatim). An
+  # manifest as a DENYLIST (owncloud_sync.py, "Session-file policy"). An
   # UNREGISTERED basename carrying a data extension (_SESSION_DATA_EXTS) falls
   # through _session_file_machine_local and therefore SYNCS — while the
   # both-diverged LOCAL-WINS auto-resolve (_is_single_writer_session_file,
@@ -1278,6 +1294,14 @@ files:
   - file: recurring-parked-at.json
     purpose: per-agent log of when recurring-starvation-check last saw a recurring goal parked ON THIS BOX by a failing box_local gate or an absent cadence_signal, the two parks that leave the shared lastAchievedAt clock untouched. The check measures a now-eligible goal's age from the newest logged park instead of from lastAchievedAt, so a goal whose work just appeared is not reported starved for the hours it had none (rb-102227). ephemeral because losing it costs at most one false starved report, after which the next park re-seeds it.
     writer: recurring-starvation-check.py (scan, via _write_parked)
+    recovery_action: preserve
+    sync_tier: ephemeral
+    required_when_idle: false
+    required_when_running: false
+
+  - file: standing-goal-recall.json
+    purpose: what standing-goal-recall remembers between two closes in a member's home (the newest knowledge note, when the last subject goal closed, whether it left a note, the early returns of the last hour). ephemeral because losing it costs one early return, the next close sets the mark again.
+    writer: standing-goal-recall.py
     recovery_action: preserve
     sync_tier: ephemeral
     required_when_idle: false

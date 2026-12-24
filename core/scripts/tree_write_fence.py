@@ -373,7 +373,7 @@ def append_ledger(ledger_path, record_obj):
     """Durable half of 'loud' (guard-772: stderr alone vanishes under backgrounding).
 
     Single-line JSON under PIPE_BUF is single-write atomic in O_APPEND mode --
-    the same tradeoff retrieve.py:2048 documents for its trace, and appropriate
+    the same tradeoff retrieve.py's _log_retrieval_trace documents, and appropriate
     for the same reason: this is observability-grade, not durable-state-grade.
     """
     try:

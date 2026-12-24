@@ -63,9 +63,6 @@ IF exit code != 0: ABORT with error message
 Run: bash core/scripts/commons-primer.sh birth  # never aborts; first entry per env
 ```
 
-Note: init-mind.sh includes migration detection. If world/aspirations.yaml exists
-without world/aspirations.jsonl, it auto-runs aspirations-migrate.sh.
-
 ## Phase -1.5: Session Temp Cleanup (advisory)
 
 Surface orphan files in `agents/<agent>/session/` so the agent can register them in the

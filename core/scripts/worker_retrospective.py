@@ -156,7 +156,7 @@ EXP_TYPE = "goal_execution"
 #
 # WHY THE SINK IS `encoding_queue` AND NOT A DIRECT TREE WRITE: tree PLACEMENT is
 # LLM judgment, which is why the worker's `suggested_node` is explicitly
-# NON-binding ("the reducer decides placement", worker-loop SKILL.md ~L760).
+# NON-binding ("the reducer decides placement", worker-loop SKILL.md).
 # Every other lane in this module is mechanizable; this one is not. So the lane
 # hands the fact to the queue that consolidation already drains toward the tree
 # (learning-routing.md: `wm.encoding_queue[].target_article`) and lets the

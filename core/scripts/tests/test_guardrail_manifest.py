@@ -171,7 +171,7 @@ def _fake_reader_env(tmp_path, stderr_line, stdout_lines, rc=0):
     FAKE guardrails-read.sh. The wrapper resolves everything off its own location,
     so copying it is what makes this hermetic — no daemon, no live store."""
     tmp_path.mkdir(parents=True, exist_ok=True)
-    for real in (_WRAPPER, _WRAPPER.parent / "guardrail_manifest.py"):
+    for real in (_WRAPPER, _WRAPPER.parent / "guardrail_manifest.py", _WRAPPER.parent / "storage_backend.py"):
         shutil.copy(real, tmp_path / real.name)
     (tmp_path / "_paths.sh").write_text("# stub: the wrapper sources this; nothing here is used\n")
     reader = tmp_path / "guardrails-read.sh"
@@ -229,6 +229,84 @@ def test_wrapper_refuses_when_the_reader_fails_and_when_it_returns_empty(tmp_pat
     empty = _fake_reader_env(tmp_path / "b", "", [], rc=0)
     r = _run(empty, tmp_path / "b")
     assert r.returncode != 0 and "refusing to emit an empty manifest" in r.stderr
+
+
+def _run_in_world(tmp_path, store_text, *args, backend="local"):
+    """The wrapper over a reader that answers nothing with rc 0, in a world whose store
+    holds `store_text` (None: the world has no such file)."""
+    script = _fake_reader_env(tmp_path, "", [], rc=0)
+    world = tmp_path / "world"
+    world.mkdir()
+    if store_text is not None:
+        (world / "guardrails.jsonl").write_text(store_text)
+    env = dict(os.environ, STORAGE_BACKEND=backend, WORLD_DIR=world.as_posix())
+    return subprocess.run(
+        [BASH, pathlib.Path(script).as_posix(), *args], cwd=str(tmp_path), env=env,
+        capture_output=True, text=True, timeout=60,
+    )
+
+
+@pytest.mark.skipif(not _WRAPPER.exists(), reason="wrapper not present")
+@pytest.mark.parametrize("args", [(), ("--critical-only",), ("--session-delta",)])
+def test_a_world_with_no_rule_yet_says_so_and_ends_in_0(tmp_path, args):
+    """A new world starts with an empty store, and /prime reads this index at its first
+    boot: with exit 1 that boot met an error in a home where nothing was wrong."""
+    r = _run_in_world(tmp_path, "", *args)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.startswith("GUARDRAILS: none yet.")
+    assert listed_ids(r.stdout) == [] and r.stderr == ""
+
+
+@pytest.mark.skipif(not _WRAPPER.exists(), reason="wrapper not present")
+@pytest.mark.parametrize("store_text, args, backend", [
+    pytest.param('{"id": "guard-001", "status": "active"}\n', (), "local", id="the store holds a rule"),
+    pytest.param(None, (), "local", id="the world has no store file"),
+    pytest.param("", (), "own-cloud", id="the file is only a mirror"),
+    pytest.param("", ("--assert-total", "3"), "local", id="the caller asserts a total"),
+    pytest.param("", ("--assert-total=3",), "local", id="the caller asserts a total in one word"),
+])
+def test_an_empty_answer_still_refuses_unless_the_store_itself_is_empty(
+        tmp_path, store_text, args, backend):
+    r = _run_in_world(tmp_path, store_text, *args, backend=backend)
+    assert r.returncode == 1 and r.stdout == ""
+    assert "refusing to emit an empty manifest" in r.stderr
+
+
+@pytest.mark.skipif(not _WRAPPER.exists(), reason="wrapper not present")
+@pytest.mark.parametrize("trace, text", [
+    pytest.param(".history/snapshots/guardrails.jsonl/t.yaml", "x", id="a snapshot of the store"),
+    pytest.param("changelog.jsonl", '{"agent": "a", "file": "guardrails.jsonl", "action": "edit"}\n', id="a changelog row"),
+])
+def test_an_empty_store_that_was_ever_written_has_lost_its_rules(tmp_path, trace, text):
+    """A new world's store and a store cut to 0 bytes look alike. What a write leaves behind
+    tells them apart: lost rules must never read as "none yet"."""
+    script = _fake_reader_env(tmp_path, "", [], rc=0)
+    world = tmp_path / "world"
+    (world / trace).parent.mkdir(parents=True)
+    (world / "guardrails.jsonl").write_text("")
+    env = dict(os.environ, STORAGE_BACKEND="local", WORLD_DIR=world.as_posix())
+    call = dict(cwd=str(tmp_path), env=env, capture_output=True, text=True, timeout=60)
+    if trace == "changelog.jsonl":
+        assert subprocess.run([BASH, pathlib.Path(script).as_posix()], **call).returncode == 0, "control: a new world"
+    (world / trace).write_text(text)
+    r = subprocess.run([BASH, pathlib.Path(script).as_posix()], **call)
+    assert r.returncode == 1 and r.stdout == ""
+
+
+@pytest.mark.skipif(not _WRAPPER.exists(), reason="wrapper not present")
+@pytest.mark.parametrize("backend, rc", [("own-cloud", 1), ("local", 0)])
+def test_the_backend_is_read_where_the_daemon_reads_it(tmp_path, backend, rc):
+    """An own-cloud box names its backend in .env.local, and an agent's shell does not carry it."""
+    scripts = tmp_path / "core" / "scripts"
+    script = _fake_reader_env(scripts, "", [], rc=0)
+    (tmp_path / ".env.local").write_text("STORAGE_BACKEND=%s\n" % backend)
+    (tmp_path / "world").mkdir()
+    (tmp_path / "world" / "guardrails.jsonl").write_text("")
+    env = {k: v for k, v in os.environ.items() if k != "STORAGE_BACKEND"}
+    env.update(WORLD_DIR=(tmp_path / "world").as_posix(), ENV_BOOTSTRAP_ALLOW_PYTEST="1")
+    r = subprocess.run([BASH, pathlib.Path(script).as_posix()], cwd=str(tmp_path), env=env,
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == rc, r.stderr
 
 
 # ── : emit-time budget enforcement ─────────────────────────────────

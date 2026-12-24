@@ -42,7 +42,7 @@ meant to cover, reporting clean forever.
 ABSOLUTE PATHS ARE LOAD-BEARING, NOT COSMETIC. `read_authoritative_bytes`
 derives its S3 key via `_s3_key`, which raises ValueError for a path not under a
 configured root — and the method CATCHES that ValueError and silently returns
-`self._local(path).read_bytes()` (owncloud_backend.py:890-892). That fallback is
+`self._local(path).read_bytes()` (owncloud_backend.py). That fallback is
 intentional for genuinely out-of-root git-shipped paths, but a RELATIVE path is
 indistinguishable from one: the caller gets local cache bytes from the single
 method whose docstring promises it "NEVER touches the local mirror", with no

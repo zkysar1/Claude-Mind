@@ -357,17 +357,17 @@ if all_passed:
 
 When unblocking goals that depend on this completed goal, inject the output
 into dependent goals that declared `depends_on` (see goal-schemas.md). This
-is bash-enforced via `dependent-unblock.sh` (rb-428 lineage; siblings:
-experience-archive-goal.sh, findings-gate.sh, decision-rules-append.sh,
-loop-state-save.sh, skill-quality-score.sh, journal-append.sh). The wrapper
+is bash-enforced via `dependent-unblock.sh` (rb-428 lineage). The wrapper
 walks both world and agent aspirations.jsonl, removes `<completed-goal-id>`
 from any goal's `blocked_by`, and prepends `## Predecessor Output (<id>)\n
 <summary>\n\n` to the description of any goal whose `depends_on` lists this
-id. Idempotent via the marker check; per-goal failures are reported in the
-returned `skipped[]` array without aborting the loop.
+id. `--source` is this goal's queue: if the other queue holds a goal of the
+same id, its goals mean that one and stay as they are. Idempotent via the
+marker check; per-goal failures are reported in the returned `skipped[]`
+array without aborting the loop.
 
 ```
-Bash: bash core/scripts/dependent-unblock.sh --goal <completed-goal-id> --summary "${output_summary}"
+Bash: bash core/scripts/dependent-unblock.sh --source {source} --goal <completed-goal-id> --summary "${output_summary}"
 ```
 
 The wrapper stamps `unblocked_by = <completed-goal-id>` and

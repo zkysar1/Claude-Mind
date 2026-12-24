@@ -160,7 +160,7 @@ class RequestContext:
         no .mind-data/) AgentPathResolver.resolve() raises RuntimeError. Eager
         per-request resolution 500'd EVERY route including /v1/admin/health,
         whose contract is "always succeeds when the daemon is up" — breaking
-        the spawn-confirmation probe in mind-api-start.sh:66. Deferring to
+        the spawn-confirmation probe in mind-api-start.sh. Deferring to
         first ACCESS lets path-free admin endpoints serve pre-init while
         endpoints that touch paths keep the identical loud RuntimeError
         (mapped to 500 by _serve's generic handler). Loud-at-use preserved.
@@ -307,6 +307,24 @@ class _Handler(BaseHTTPRequestHandler):
                         "missing or invalid bearer token")
                     self._write_response(resp)
                     return
+
+            # Not this daemon's home: it was renamed or replaced, or the caller runs in a copy of
+            # it. Refuse everything, health too, before a store is read as empty, a write makes a
+            # folder at the old path, or a copy's lesson lands in the original. "no route for" is
+            # what the shell client reads as a daemon to replace: it starts one in the home it
+            # runs in, and sends the request to that one. After the token check, because this
+            # looks at a path that the caller names.
+            caller_home = self.headers.get("X-Mind-Home", "")
+            wrong_home = None
+            if lifecycle.home_moved():
+                wrong_home = ("home_moved", "this daemon's home is no longer at the path it was started with")
+            elif caller_home and lifecycle.home_copied(caller_home, self.resolver.project_root):
+                wrong_home = ("home_copied", "this daemon serves the home that the caller's was copied from")
+            if wrong_home:
+                resp = Response.error(421, wrong_home[0], f"no route for {method} {path}: {wrong_home[1]}. "
+                                                          "Nothing was read or written")
+                self._write_response(resp)
+                return
 
             # T-c (): multi-tenant customer activation + app-authz,
             # GATED behind MIND_MULTI_TENANT (default OFF = today's single-tenant
@@ -562,7 +580,7 @@ class _Handler(BaseHTTPRequestHandler):
                 # tests can monkeypatch the cap through the writer path.
                 _rotate_access_log_if_oversize(
                     self.access_log_path, ACCESS_LOG_MAX_BYTES)
-                with self.access_log_path.open("a", encoding="utf-8") as f:
+                with self.access_log_path.open("a", encoding="utf-8") as f:  # raw-append-guard-exempt: the daemon's runtime dir
                     f.write(line + "\n")
         except Exception:
             pass
@@ -601,6 +619,26 @@ def drain_seconds() -> int:
     return min(int(raw), MAX_DRAIN_SECONDS)
 
 
+# : the longest a stop waits for the accept loop to leave serve_forever().
+SHUTDOWN_LIMIT_SECONDS = 10.0
+
+
+def shutdown_bounded(httpd: Any, limit: Optional[float] = None) -> bool:
+    """Call httpd.shutdown() for at most `limit` seconds.
+
+    BaseServer.shutdown() waits for serve_forever() to return and takes no limit, so a
+    loop that never returns stops the caller for good (a full-suite run stood 15 minutes
+    in it, g-378-19904). Returns True when the loop stopped inside the limit. On False the
+    caller goes on to server_close(), which frees the socket; the loop thread is a daemon.
+    """
+    if limit is None:
+        limit = SHUTDOWN_LIMIT_SECONDS
+    stopper = threading.Thread(target=httpd.shutdown, daemon=True)
+    stopper.start()
+    stopper.join(max(0.0, limit))
+    return not stopper.is_alive()
+
+
 class _BackloggedHTTPServer(ThreadingHTTPServer):
     """ThreadingHTTPServer with a listen backlog sized for a shared daemon.
 
@@ -619,6 +657,17 @@ class _BackloggedHTTPServer(ThreadingHTTPServer):
     """
 
     request_queue_size = 128
+
+    def get_request(self) -> Any:
+        # : a listening socket is blocking, so when the connection that made it
+        # readable is reset before accept() runs, accept() waits for the next one, and the
+        # loop never reaches its stop check again. A non-blocking accept raises
+        # BlockingIOError (an OSError), which _handle_request_noblock drops, and the loop
+        # polls again.
+        self.socket.setblocking(False)
+        conn, addr = self.socket.accept()
+        conn.setblocking(True)
+        return conn, addr
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         # Before super().__init__: the constructor binds and listens, and the
@@ -809,7 +858,8 @@ class Server:
 
     def stop(self) -> None:
         if self._http is not None:
-            self._http.shutdown()
+            if not shutdown_bounded(self._http):
+                self._log_lifecycle("shutdown_timeout", bound_s=SHUTDOWN_LIMIT_SECONDS)
             self._http.server_close()
             self._http = None
 

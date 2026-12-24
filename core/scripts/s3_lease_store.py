@@ -14,7 +14,7 @@ Expiry is evaluated CLIENT-SIDE: `steal` reads the lease, compares
 `expires_at` against a caller-supplied `now`, and only then writes under an
 If-Match fence. That is the SAME trust model the existing key-value
 coordination path already has — its conditional expression compares against a
-client-supplied `:now` too — VERIFIED at owncloud_backend.py:2018-2020,
+client-supplied `:now` too — VERIFIED in owncloud_backend.py acquire_lock,
 `ConditionExpression="attribute_not_exists(lock_key) OR #t < :now"` with
 `":now": {"N": str(now)}`, i.e. computed by the caller. So
 client-side expiry is not a new weakness introduced here; it is the existing

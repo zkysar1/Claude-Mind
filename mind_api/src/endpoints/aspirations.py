@@ -17,15 +17,13 @@ Response Content-Type:
   text/plain  for --summary (multi-line, one aspiration per line)
   application/json  for every other flag (matches cmd_read's stdout shape)
 
-Output equivalence with the existing CLI is the acceptance test — every byte
-that `python3 core/scripts/aspirations.py read --<flag>` would print to
-stdout must come back in the response body.
+Written to return, byte for byte, what the old `aspirations.py read --<flag>`
+printed to stdout. That command is gone: this endpoint is the only reader now.
 
 What this endpoint does NOT do (Phase A scope-cut, see mind_api/docs/development-history/DECISIONS.md):
   - Call `_log_goal_read` on --id reads (low-value observability side effect;
     the stale-read gate that would have consumed it was retired g-115-2107,
     so this logging is not coming back).
-  - Honour `WORLD_ONLY_COMMANDS` — `read` is never in that set, so safe.
 """
 from __future__ import annotations
 

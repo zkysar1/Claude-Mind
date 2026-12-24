@@ -58,7 +58,7 @@ sys.path.insert(0, os.environ.get('SCRIPTS_DIR', ''))
 # the user-invocation path this hook exists to capture was simply absent.
 #
 # Resolve from the payload's session_id instead — the same canonical resolver
-# the sibling PreToolUse hook uses (context-reads-skill-gate.sh L59-66).
+# the sibling PreToolUse hook uses (context-reads-skill-gate.sh).
 # Guarded + fail-open: an unresolvable SID leaves agent_dir empty and the hook
 # stays the silent no-op it was, never an error on the user's prompt path.
 if not agent_dir and sid:

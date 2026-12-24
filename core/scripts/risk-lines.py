@@ -2,7 +2,8 @@
 """risk-lines.py -- the program risk list: its readings, its answers and its upkeep.
 
   status [--json]      every line's state, the verdict (refocus | look | hold) and what needs doing
-  tick [--dry-run]     take the readings that are due, record what changed, file the answers (the tick job)
+  tick [--dry-run]     take the readings that are due, record what changed, file the answers, carry the
+                       derived stamp into a new month (the tick job)
   read <line> [--holds yes|no] [--note TEXT]
                        take one reading now; a hand look is answered with --holds
   answer [--dry-run]   file the answer of every line in trouble that has none open
@@ -338,6 +339,24 @@ def cmd_status(w: World, args) -> int:
     return 0
 
 
+def carry_stamp(w: World, dry: bool) -> Optional[str]:
+    """Copy the newest derived stamp into this month's readings when no stamp is there yet.
+    The stamp is written once, by `derived`, and the readings are read two months at a time,
+    so without the copy a list derived two months ago would read as never derived. The copy
+    keeps the stamp's own time, box, agent, parts and lines, and says which month it was
+    carried into. Returns that month, or None when nothing was carried."""
+    stamps = [r for r in w.rows if r.get("kind") == "derived" and isinstance(r.get("parts"), dict)]
+    month = w.now.strftime("%Y-%m")
+    if not stamps or any(r.get("carried_into") == month or r["_at"].strftime("%Y-%m") == month for r in stamps):
+        return None
+    copy = {k: v for k, v in stamps[-1].items() if k not in ("_at", "carried_into")}
+    copy.setdefault("at", stamps[-1]["_at"].isoformat())
+    copy["carried_into"] = month
+    if not dry:
+        w.record([copy])
+    return month
+
+
 def cmd_tick(w: World, args) -> int:
     if not w.led["present"] or w.led["error"]:
         print("risk-lines tick: no usable list (%s)" % (w.led["error"] or "absent; risk-lines.sh ensure"))
@@ -353,8 +372,10 @@ def cmd_tick(w: World, args) -> int:
         w.rows.extend(dict(r, _at=w.now) for r in moved)
     else:
         w.record(moved)
+    carried = carry_stamp(w, args.dry_run)
     print(json.dumps({"read": taken, "moved": moved, "answers": answers(w, args.dry_run),
-                      "derive": ask_to_derive(w, args.dry_run)}, indent=1, default=str))
+                      "derive": ask_to_derive(w, args.dry_run), "stamp_carried_into": carried},
+                     indent=1, default=str))
     return 0
 
 
@@ -413,7 +434,9 @@ def cmd_derived(w: World, args) -> int:
     if not w.led["present"] or w.led["error"]:
         bad.append("the list is %s" % (w.led["error"] or "absent"))
     parts = _rl.program_parts(w.program)
-    if not parts:
+    if w.program == _rl.UNREADABLE_PROGRAM:
+        bad.append("this world's Program cannot be read (program.md is present but unreadable)")
+    elif not parts:
         bad.append("this world's Program is empty")
     cov = _rl.coverage(w.led, w.program, w.rows)
     bad.extend("%s: %s" % (p["where"], p["what"]) for p in w.led["problems"])

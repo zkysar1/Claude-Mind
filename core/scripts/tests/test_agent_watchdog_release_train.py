@@ -339,8 +339,9 @@ def test_retire_pending_unclaimed_only_note_before_status(monkeypatch, tmp_path)
     res = p._retire_release_goals(goals, "v2.12.85 is 1.0h old")
     assert res["closed"] == ["g-a"]
     assert res["held"] == ["g-b:pending/claimed", "g-c:in-progress"]
-    assert [c[2:4] for c in calls] == [["g-a", "outcome_note"], ["g-a", "status"]]
-    assert calls[1][4] == "skipped"
+    assert [c[2:4] for c in calls] == [
+        ["g-a", "outcome_note"], ["g-a", "skip_kind"], ["g-a", "status"]]
+    assert [c[4] for c in calls[1:]] == ["cleared", "skipped"]
     assert calls[0][-2:] == ["--source", "agent"]
     assert "v2.12.85 is 1.0h old" in calls[0][4]
     # last_disposal() keys on this prefix to tell a retirement from a disposal.

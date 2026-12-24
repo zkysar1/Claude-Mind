@@ -58,8 +58,8 @@ CLAUDE_DIR = PROJECT_ROOT / ".claude"
 LAYER2_PY_IN_SCRIPTS = frozenset({
     "_fileops.py", "_override_helpers.py",
 })
-# Layer-2 Python directories inside core/scripts/.
-LAYER2_PY_DIRS = ("gates",)
+# core/scripts/gates/ is Layer 2 too. It needs no entry here: the scan below
+# globs core/scripts/*.py and never descends into a directory.
 
 # Source-code patterns that indicate a Layer-2 dependency in a shell file.
 # `python -m mind_api.src` is the DAEMON LAUNCHER and is ALLOWED — it's how

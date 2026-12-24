@@ -242,7 +242,7 @@ VALID_ENTRY_TYPES = {
     "observation", "state_update",
     "phase_start", "phase_end",
     # Scorer Sovereignty Layer B (): a sanctioned deviation from the
-    # scorer's top pick, logged by scorer_verdict_gate.py. Distinct type so the
+    # scorer's top pick, logged by scorer-verdict-gate.py. Distinct type so the
     # Layer C audit can filter overrides via `read --entry-type scorer_override`
     # rather than grepping content (esp. the audited force-override safety valve).
     "scorer_override",

@@ -16,10 +16,9 @@ coverage reads the bound agent's experience.jsonl and REQUIRES X-Mind-Agent
 (400 missing_agent_header otherwise). The others need no header.
 
 BYTE-COMPATIBILITY: every subcommand prints
-json.dumps(data, indent=2, ensure_ascii=False) + "\n" (skill-analytics.py:151/
-162/187/242/337/405). ensure_ascii=False (NOT the _fileops default True) and
-indent=2 are both load-bearing — Response.text with the exact string, never
-Response.json. Empty/missing inputs: co-invocation/trend emit "[]\n";
+json.dumps(data, indent=2, ensure_ascii=False) + "\n" (skill-analytics.py).
+ensure_ascii=False (NOT the _fileops default True) and indent=2 are both
+load-bearing — Response.text with the exact string, never Response.json. Empty/missing inputs: co-invocation/trend emit "[]\n";
 reuse-report/coverage/recommendations emit their zero-state objects.
 
 The only CLI sys.exit is the module-level PyYAML import guard (line 31),

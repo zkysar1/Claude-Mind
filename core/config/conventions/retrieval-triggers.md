@@ -21,13 +21,12 @@ Abbreviations used in the matrix below:
 | G | Guardrails | `world/guardrails.jsonl` |
 | P | Pattern signatures | `world/pattern-signatures.jsonl` |
 | E | Experience archive | `agents/<agent>/experience.jsonl` + `agents/<agent>/experience/` |
-| B | Beliefs | `world/knowledge/beliefs.yaml` |
 | X | Experiential index | `agents/<agent>/experiential-index.yaml` |
 | F | Framework rules + conventions | `.claude/rules/*.md`, `core/config/conventions/*.md` |
 | C | Codebase | primary workspace (Grep/Glob/Read) |
 | W | Web | WebSearch / WebFetch |
 
-The unified retrieval script (`core/scripts/retrieve.sh`) reads T+R+G+P+E+B+X
+The unified retrieval script (`core/scripts/retrieve.sh`) reads T+R+G+P+E+X
 in one call. F is loaded two ways: by exact convention key via
 `core/scripts/load-conventions.sh` keyed to skill front matter, AND
 content-searchable by topic via `retrieve.sh --include-framework`
@@ -47,15 +46,15 @@ are escalated tiers (per retrieval-escalation.md).
 
 | Trigger | Status | Stores | Sync? | Implementation site |
 |---------|--------|--------|-------|---------------------|
-| Session start (prime) | ✓ | T+R+G+P+E+B+X + universal-RB | Sync | `.claude/skills/prime/SKILL.md` |
-| Goal execution — Phase 4 Intelligent Retrieval | ✓ | T + R+G+P+E+B via `--supplementary-only` | Sync | `.claude/skills/aspirations-execute/SKILL.md`, `core/config/execute-protocol-digest.md` |
+| Session start (prime) | ✓ | T+R+G+P+E+X + universal-RB | Sync | `.claude/skills/prime/SKILL.md` |
+| Goal execution — Phase 4 Intelligent Retrieval | ✓ | T + R+G+P+E via `--supplementary-only` | Sync | `.claude/skills/aspirations-execute/SKILL.md`, `core/config/execute-protocol-digest.md` |
 | User message — `/respond` Step 4 | ✓ | Tier 1: T+R+G+P+E; Tier 2: C; Tier 3: W (mode-gated) | Sync, escalated | `.claude/skills/respond/SKILL.md` |
 | Decomposition — `/decompose` Step 3.5 | ✓ | T+R+G+P+E via `retrieve.sh --category {cat} --depth shallow` | Sync | `.claude/skills/decompose/SKILL.md` |
-| Hypothesis resolve — `/review-hypotheses` Step 1.5 | ✓ | T+R+G+P+E+B per category, cached | Sync | `core/config/review-hypotheses-modes/resolve.md` |
+| Hypothesis resolve — `/review-hypotheses` Step 1.5 | ✓ | T+R+G+P+E per category, cached | Sync | `core/config/review-hypotheses-modes/resolve.md` |
 | Hypothesis reflection — `/reflect-on-outcome` Step 1 | ✓ | Experience via `experience_ref`; R/G category dedup | Sync | `.claude/skills/reflect-on-outcome/SKILL.md` |
-| Replay — `/replay` Step 1.5, Step 5 | ✓ | T+R+G+P+E+B per category | Sync, cached | `.claude/skills/replay/SKILL.md` |
+| Replay — `/replay` Step 1.5, Step 5 | ✓ | T+R+G+P+E per category | Sync, cached | `.claude/skills/replay/SKILL.md` |
 | State update — `/aspirations-state-update` Step 8r (every 5 routines) | ◐ | T via `tree-find-node` | Sync | `.claude/skills/aspirations-state-update/SKILL.md` |
-| Learning gate — `/aspirations-learning-gate` Phase 9.5b | ◐ Audit; forces retroactive retrieve only when skipped entirely | T+R+G+P+E+B | Sync | `.claude/skills/aspirations-learning-gate/SKILL.md` |
+| Learning gate — `/aspirations-learning-gate` Phase 9.5b | ◐ Audit; forces retroactive retrieve only when skipped entirely | T+R+G+P+E | Sync | `.claude/skills/aspirations-learning-gate/SKILL.md` |
 | Encoding (chat) — `/encode-session` Lane 1 | ◐ Dedup-only retrieval (`tree-find-node` + RB/G category reads) | T+R+G | Sync | `.claude/skills/encode-session/SKILL.md` |
 | Spark — `/aspirations-spark` sq-009 hypothesis gen | ✓ | T+R+G+P+E via `retrieve.sh --depth shallow` + pipeline-read | Sync | `core/config/spark-handlers/sq-009.md` |
 | Spark — sq-c05 data acquisition | ◐ | T (entity_index scan) | Sync | same |
@@ -79,7 +78,7 @@ implementation state: ✓=implemented this session, ✗=open, ◐=partial.
 |-----|--------|---------|------------------|------------|
 | G1 | ✓ R8 | `aspirations-select` scoring | Cross-cutting R/G that should inform "is this the right goal now"; the selector read goal metadata only | `aspirations-select/SKILL.md` Phase 2.27 — Cross-Cutting Guardrail Probe added before Phase 2.5 metacognitive assessment |
 | G2 | ✓ R6 | `aspirations-verify` Q1/Q2/Q3 escalation | Guardrails/R about verification anti-patterns; sets the LLM up to escalate blindly | `aspirations-verify/SKILL.md` — Pre-Escalation Retrieval added before Empty-Checks Escalation Protocol |
-| G3 | ✓ R5 | Surprise → broad re-retrieve | `surprise_level >= 7` should pull category-broad B/R that may have been falsified by this resolution | `review-hypotheses-modes/resolve.md` Step 3.5 — Broad Re-Retrieve on High Surprise added before atomic move |
+| G3 | ✓ R5 | Surprise → broad re-retrieve | `surprise_level >= 7` should pull category-broad R that may have been falsified by this resolution | `review-hypotheses-modes/resolve.md` Step 3.5 — Broad Re-Retrieve on High Surprise added before atomic move |
 | G4 | ✓ R11 | Mid-execution drift | Long-running goals (>30 min wall-clock OR >4000 chars result) should re-retrieve fresh context | `aspirations-execute/SKILL.md` Phase 4.05 — Mid-Execution Drift Check added between Phase 4 and Phase 4-post |
 | G5 | ✓ R7 | Blocker re-probe (`aspirations-precheck` Phase 0.5b) | R about prior probe attempts and canonical-probe pattern should inform probe shape | `aspirations-precheck/SKILL.md` Phase 0.5b — Pre-probe retrieval added inside FOR-EACH-blocker loop, before infra-health probe |
 | G6 | ✓ R10 | Inbound board post / email | New external signal should trigger a delta-retrieve for relevant context before the agent acts | `access-email/SKILL.md` — Inbound Signal Retrieval section added; `aspirations-execute/SKILL.md` Phase 3.97 — Inbound Signal Sweep added |

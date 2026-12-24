@@ -311,6 +311,12 @@ _EXCERPT_CHARS = 400
 _IDS_SHOWN = 8
 
 
+# Why a lane is held in a Mind with a body: both read only files the framework ships, the same on
+# every such Mind, and the Minds that develop the framework run them.
+_BODY_HOLD = ("held in a Mind with a body: it checks the framework's own source, which the Minds "
+              "that develop the framework check")
+
+
 # --- the registry -----------------------------------------------------------
 # INLINE ON PURPOSE, same reasoning as the sibling batteries: one consumer, so a
 # registry module would be the single-use abstraction implementation-discipline.md
@@ -334,6 +340,8 @@ _IDS_SHOWN = 8
 #              recent runs measured (). The need orders group B (cheapest first,
 #              after the rotation)
 #   hold       the lane is registered and named but NOT run; the reason is printed
+#   body_hold  held only in a Mind with a body (body_manners.body_present): the lane reads the
+#              framework's own source, which such a Mind does not develop
 #   reserve    group B only: once the lane has been dropped over budget since it last got a slot
 #              (`_RESERVE_AFTER`) it leads the pool queue and is tested against `est_s` alone,
 #              not against the need this box measured. That measured need can exceed the whole
@@ -384,12 +392,12 @@ _IDS_SHOWN = 8
 # stalled-goal-ratchet is not (see RESERVED START in the module docstring).
 def _lane(name, phase, script, *args, group="B", timeout=120, est_s=3,
           apply_args=(), dry_args=(), apply_only=False, hold=None, covers=None,
-          meter=True, reserve=False):
+          meter=True, reserve=False, body_hold=None):
     return {
         "name": name, "phase": phase, "script": script, "args": tuple(args),
         "group": group, "timeout": timeout, "est_s": est_s,
         "apply_args": tuple(apply_args), "dry_args": tuple(dry_args),
-        "apply_only": apply_only, "hold": hold,
+        "apply_only": apply_only, "hold": hold, "body_hold": body_hold,
         "covers": tuple(covers) if covers else (name,),
         "meter_name": name if meter else None,
         "reserve": reserve,
@@ -494,7 +502,7 @@ LANES = (
     _lane("goal-field-census-ratchet", "0.5k.14", "goal-field-census-ratchet.sh",
           est_s=20, dry_args=("--dry-run",)),
     _lane("check-tests-no-live-agent-wm", "0.5k.15", "check-tests-no-live-agent-wm.py",
-          timeout=90, est_s=15),
+          timeout=90, est_s=15, body_hold=_BODY_HOLD),
     _lane("embedded-python-audit", "0.5k.16", "embedded-python-audit.py"),
     _lane("tree-adjudication-scan", "0.5k.17", "tree-adjudication-scan.py"),
     # The lane keeps its name, and so its tier-table row, but runs the baseline RATCHET over a
@@ -528,7 +536,7 @@ LANES = (
     _lane("domain-leak-marker-ratchet", "0.5k.22", "domain-leak-marker-ratchet.sh",
           timeout=60, est_s=2, apply_only=True),
     _lane("domain-leak-hostname-ratchet", "0.5k.23", "domain-leak-hostname-ratchet.sh",
-          timeout=240, est_s=12, apply_only=True),
+          timeout=240, est_s=12, apply_only=True, body_hold=_BODY_HOLD),
     _lane("override-text-goal-id-check", "0.5k.24", "override-text-goal-id-check.py", "--json",
           est_s=4),
 )
@@ -632,8 +640,9 @@ _FINDS: dict = {
     "closed-against-own-note-check": {"text": (r"flagged\(>=high\)=[1-9]",)},
     "completed-not-closed-cadence": {"text": (r"^\s*\[cnc-triage\](?!.*noop)",)},
     # The ratchet exits 0 whatever it finds (1 only under VERIFY_LEARNING_DRIFT_HARD_GATE, 2 on
-    # error), so the verdict is in the TEXT. SKIPPED (no cached reading yet) is not clean.
-    "displaced-id-audit": {"text": (r"\] (?:REGRESSED|SKIPPED|ERROR):",), "rcs": (1, 2)},
+    # error), so the verdict is in the TEXT. SKIPPED (no cached reading yet) is not clean, and
+    # neither is HELD (a reading the ratchet would not let set the floor, ).
+    "displaced-id-audit": {"text": (r"\] (?:REGRESSED|SKIPPED|ERROR|HELD):",), "rcs": (1, 2)},
     # Same exit-0 contract as the marker ratchet below. SKIPPED means the gate could not vouch
     # for its reading (no MEASURED or SCOPE evidence) and nothing was recorded: not clean.
     "domain-leak-hostname-ratchet": {"text": (r"\] (?:REGRESSED|SKIPPED|ERROR):",), "rcs": (1,)},
@@ -1374,7 +1383,11 @@ def _lane_needs(rows, mode, host, budget=None):
             # p90, so one kill under contention cannot keep the lane dark forever. The
             # cap can never lower the need below the p90, and a lane with no p90 keeps
             # its raw window -- a window is all the evidence there is.
-            if p90 is not None:
+            # The cap answers a stray kill. When kills outnumber finishes they are the lane's
+            # normal run: 1 old finish of 1 s beside 20 kills at 120 s capped the window at
+            # 2 s, and the lane was started and killed on every run until that finish left
+            # the window. Then the raw window stands.
+            if p90 is not None and len(finished[name]) >= len(killed[name]):
                 window = min(window, p90 * _KILL_CAP_P90_FACTOR)
             terms.append((window, "kill window"))
         needs[name] = max(terms)
@@ -1562,8 +1575,10 @@ def run(as_json=False, apply=False, runner=None, only=None, skip=None, budget_s=
     chosen = [l for l in LANES
               if (not only or l["name"] in only) and not (skip and l["name"] in skip)]
     to_run = []
+    has_body = body_manners.body_present()
     for lane in chosen:
-        hold = lane["hold"] or ("apply-only lane: it has no non-recording form, so a dry "
+        named = lane["hold"] or (lane["body_hold"] if has_body else None)
+        hold = named or ("apply-only lane: it has no non-recording form, so a dry "
                                 "run does not run it" if lane["apply_only"] and not apply
                                 else None)
         if hold:
@@ -1571,7 +1586,7 @@ def run(as_json=False, apply=False, runner=None, only=None, skip=None, budget_s=
             # does not turn an otherwise-complete run into a partial one -- but it stays
             # listed in every report (guard-1760: say what did not run).
             report["held"].append({"name": lane["name"], "phase": lane["phase"],
-                                   "reason": hold, "standing": bool(lane["hold"])})
+                                   "reason": hold, "standing": bool(named)})
             report["lanes"].append({"name": lane["name"], "state": "held"})
             continue
         # HONORED, not telemetry: drop only when the meter says so. The battery bounds its own

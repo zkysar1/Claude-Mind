@@ -1,7 +1,7 @@
 """Utilization-stats read endpoints — parity with core/scripts/utilization-stats.py.
 
 Daemonises all 5 read-only utilization reports (Batch 6). The module is pure
-reporting — zero writes, no history/changelog/lock (CLI docstring line 49).
+reporting — zero writes, no history/changelog/lock (the CLI's docstring says so).
 
   GET /v1/utilization/guardrails/report               world
   GET /v1/utilization/guardrails/candidates?limit=N    world
@@ -18,9 +18,9 @@ so it REQUIRES X-Mind-Agent (400 missing_agent_header otherwise).
 
 BYTE-COMPATIBILITY:
   - 4 store reports + rules-audit MAIN path: json.dumps(out, indent=2,
-    ensure_ascii=False) + "\n" (CLI lines 259/278/491). ensure_ascii=False is
+    ensure_ascii=False) + "\n". ensure_ascii=False is
     load-bearing — Response.text with the exact string, never Response.json.
-  - rules-audit EARLY RETURN (no .claude/rules dir, CLI line 389): json.dumps(
+  - rules-audit EARLY RETURN (no .claude/rules dir): json.dumps(
     {"status":"no_rules_dir","path":...}) + "\n" with NO indent and DEFAULT
     ensure_ascii=True. The two serialisations differ on purpose — replicated.
 
@@ -38,7 +38,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List
 
-# --- constants (verbatim from CLI lines 71-88) ---
+# --- constants (verbatim from the CLI) ---
 DEFAULT_CANDIDATE_LIMIT = 15
 MIN_EXPOSURE = 50
 MIN_AGE_DAYS = 30
@@ -91,7 +91,7 @@ def _parse_date(s):
 
 
 def _read_jsonl(path: Path) -> List[Dict[str, Any]]:
-    """Fault-tolerant: missing file -> []; corrupt lines skipped (CLI line 115).
+    """Fault-tolerant: missing file -> []; corrupt lines skipped, as in the CLI.
 
     The CLI prints a stderr WARN per corrupt line; the daemon drops it silently
     because byte-compat is measured on the JSON body (stdout), not stderr.

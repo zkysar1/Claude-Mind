@@ -414,6 +414,7 @@ def test_writer_stamps_amended_at_on_every_field_write(tmp_path, monkeypatch):
                  "value": "when about to conclude, extended"}
         headers = {"x-mind-agent": "alpha"}
         paths = _Paths()
+        body = b""
 
     captured = {}
     monkeypatch.setattr(store_ep, "_require_agent_header", lambda ctx: None)
@@ -462,6 +463,7 @@ def test_writer_does_not_clobber_an_explicit_stamp_backfill(tmp_path, monkeypatc
                  "value": '{"trigger_condition": "2026-01-05T00:00:00"}'}
         headers = {"x-mind-agent": "alpha"}
         paths = _Paths()
+        body = b""
 
     captured = {}
     monkeypatch.setattr(store_ep, "_require_agent_header", lambda ctx: None)

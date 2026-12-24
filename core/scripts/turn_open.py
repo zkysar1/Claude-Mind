@@ -35,12 +35,20 @@ Public API:
     parse_open_turns(posts, now=None) -> list[tuple[str, dict]]
     open_turn_goal_ids(posts, now=None) -> set[str]
     goal_has_open_turn(goal_id, world_dir, now=None) -> bool
+    wait_for_turn(goal_id, read_posts, ...) -> (verdict, turn, reads, failed)
+
+Run as a script (turn-wait.sh <goal_id>) it is a holder's watch: it ends when an
+open TURN names the goal (g-370-12608).
 """
 from __future__ import annotations
 
+import argparse
+import json
 import re
+import subprocess
 import sys
-from datetime import datetime
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 # Goal-id shape the turn tags use: g-<asp>-<n> with an optional single letter
@@ -103,41 +111,66 @@ def _target_gid(tags):
     return set()
 
 
-def _started_ids(posts):
-    """Every goal id a `TURN STARTED` post closes, resolved by (a) its own gid
-    tag, (b) a goal-id in its text, (c) the goal of the post it replies to
-    (g-370-12306: a reply carries the gid in its TEXT, not always its tags)."""
-    posts_by_id = {}
-    for p in posts:
+def _is_turn(p):
+    return (isinstance(p, dict) and "turn-open" in _tags_of(p)
+            and str(p.get("text") or "").lstrip().startswith("TURN:"))
+
+
+def _when(p):
+    """The post's `timestamp` as a naive datetime, or None when it does not parse."""
+    try:
+        ts = datetime.fromisoformat(str(p.get("timestamp") or ""))
+    except (ValueError, TypeError):
+        return None
+    return ts.replace(tzinfo=None) if ts.tzinfo else ts
+
+
+def _starts(posts):
+    """[(index, when, reply_to, goal ids it names), ...] for every `TURN STARTED`
+    post. The goal ids come from (a) its own gid tags, `target:` tags included,
+    and (b) goal ids in its text (g-370-12306: a reply carries the gid in its
+    TEXT, not always its tags); a plane-qualified id also names its base
+    (g-370-12463)."""
+    out = []
+    for i, p in enumerate(posts):
         if not isinstance(p, dict):
             continue
-        text = str(p.get("text") or "").lstrip()
-        if not text.startswith("TURN:") or "turn-open" not in _tags_of(p):
+        text = str(p.get("text") or "")
+        if not text.lstrip().startswith("TURN STARTED"):
             continue
-        pid = p.get("id")
-        if pid is not None:
-            posts_by_id[str(pid)] = _target_gid(_tags_of(p))
-    started = set()
-    for p in posts:
-        if not isinstance(p, dict):
-            continue
-        if not str(p.get("text") or "").lstrip().startswith("TURN STARTED"):
-            continue
-        rt = str(p.get("reply_to") or "")
-        if rt:
-            started.add(rt)
-            target_gids = posts_by_id.get(rt)
-            if target_gids:
-                started |= set(target_gids)
+        named = set()
         for t in _tags_of(p):
             cand = t[len("target:"):] if t.startswith("target:") else t
-            started |= _resolve_gids(cand)
-        text = str(p.get("text") or "")
+            named |= _resolve_gids(cand)
         for m in _GID_RE.finditer(text):
-            started.add(m.group(0))
+            named.add(m.group(0))
         for m in _GID_QUALIFIED_RE.finditer(text):
-            started |= _resolve_gids(m.group(0))
-    return started
+            named |= _resolve_gids(m.group(0))
+        out.append((i, _when(p), str(p.get("reply_to") or ""), named))
+    return out
+
+
+def _turn_started(turn, index, gid, starts, turn_ids):
+    """Whether a start closes THIS TURN for `gid`. A start that replies to it does.
+    A start that replies to ANOTHER TURN closes that one only, so a recurring goal's
+    earlier, started TURN does not close its next one. Any other start closes it
+    when it names the goal and comes after it: by timestamp when both parse, else
+    by board order."""
+    tid = str(turn.get("id") or "")
+    t_when = _when(turn)
+    for s_index, s_when, reply_to, named in starts:
+        if reply_to and reply_to == tid:
+            return True
+        if reply_to in turn_ids:
+            continue
+        if gid not in named:
+            continue
+        if s_when is not None and t_when is not None:
+            if s_when >= t_when:
+                return True
+        elif s_index > index:
+            return True
+    return False
 
 
 def parse_open_turns(posts, now=None):
@@ -152,10 +185,11 @@ def parse_open_turns(posts, now=None):
     whose turn is over).
     """
     now = now or datetime.now()
-    started = _started_ids(posts)
+    starts = _starts(posts)
+    turn_ids = {str(p.get("id")) for p in posts if _is_turn(p) and p.get("id") is not None}
     out = []
     seen = set()
-    for p in posts:
+    for index, p in enumerate(posts):
         if not isinstance(p, dict):
             continue
         text = str(p.get("text") or "").lstrip()
@@ -177,7 +211,8 @@ def parse_open_turns(posts, now=None):
         gids = _target_gid(tags)
         if not gids:
             continue
-        live = gids - started
+        live = {g for g in gids
+                if not _turn_started(p, index, g, starts, turn_ids)}
         if not live:
             continue  # every id this target names has a TURN STARTED: the turn is taken
         if all(g in seen for g in live):
@@ -214,3 +249,113 @@ def goal_has_open_turn(goal_id, world_dir, now=None):
         return goal_id in open_turn_goal_ids(posts, now)
     except Exception:  # noqa: BLE001 — fail open toward the pre-fix state
         return False
+
+
+# A HOLDER'S WATCH (). The sequencer's wake of a TURN's goal leaves a CLAIMED goal
+# alone, and claim-top's hint reaches only a Body that claims, so a session that keeps its goal
+# claimed while its PR waits hears of the TURN only by watching the board itself. Run as a
+# background task, this process ends when the TURN opens, and the harness re-invokes the session.
+# The window must cover the start-bys, not just the watch's own age: long-lead TURNs
+# carry start-bys about 24 h out ( F1 — 50 of 321 TURNs in 14 days; measured 2026-12-23:
+# a TURN posted 7 h earlier with a 24 h start-by gave wait_for_turn = timeout while the goal stayed
+# open). 26 h = the 24 h start-by plus margin; the daemon parses a <int><s|m|h|d> duration.
+_WAIT_SINCE = "26h"
+
+
+def _open_turn_of(goal_id, turns, read_posts, now):
+    """The open, unstarted TURN post for `goal_id` among `turns`, or None. A `TURN STARTED` reply
+    need not carry the tag the first read filters on (g-370-12268), so the replies are read from
+    the TURN's own time. If that read fails the TURN stays open: its start-by is still ahead."""
+    first = next((p for g, p in parse_open_turns(turns, now) if g == goal_id), None)
+    if first is None:
+        return None
+    later = read_posts(str(first.get("timestamp") or "")[:19] or _WAIT_SINCE, None)
+    if later is None:
+        return first
+    ids = {p.get("id") for p in turns}
+    rows = turns + [p for p in later if p.get("id") not in ids]
+    # A TURN RESULT ends a TURN too (); parse_open_turns reads only TURN STARTED.
+    ended = {p.get("reply_to") for p in rows
+             if str(p.get("text") or "").lstrip().startswith("TURN RESULT")}
+    return next((p for g, p in parse_open_turns([p for p in rows if p.get("id") not in ended], now)
+                 if g == goal_id), None)
+
+
+def wait_for_turn(goal_id, read_posts, now_fn=None, sleep=None, every_s=60, timeout_s=21600,
+                  max_failures=10):
+    """Poll until an open, unstarted TURN names `goal_id`.
+
+    read_posts(since, tag) returns the coordination posts (a list), or None when the read failed.
+    Returns (verdict, turn_post_or_None, reads, failed_reads). verdict is 'open', 'timeout', or
+    'unreadable' (`max_failures` polls failed in a row, so the watch sees nothing)."""
+    now_fn = now_fn or (lambda: datetime.now(timezone.utc).replace(tzinfo=None))
+    sleep = sleep or time.sleep
+    start = now_fn()
+    reads = failed = in_a_row = 0
+    while True:
+        turns = read_posts(_WAIT_SINCE, "turn-open")
+        reads += 1
+        if turns is None:
+            failed += 1
+            in_a_row += 1
+            if in_a_row >= max_failures:
+                return "unreadable", None, reads, failed
+        else:
+            in_a_row = 0
+            turn = _open_turn_of(goal_id, turns, read_posts, now_fn())
+            if turn is not None:
+                return "open", turn, reads, failed
+        if (now_fn() - start).total_seconds() >= timeout_s:
+            return "timeout", None, reads, failed
+        sleep(every_s)
+
+
+def _read_coordination(since, tag):
+    """The coordination posts since `since` (a span like 6h, or a timestamp), optionally with one
+    tag, through the board reader; None when the read failed."""
+    from _runtime_bash import bash_cmd  # guard-580: never a bare "bash" argv
+
+    args = ["--channel", "coordination", "--since", since] + (["--tag", tag] if tag else []) + ["--json"]
+    try:
+        proc = subprocess.run(bash_cmd(str(Path(__file__).resolve().parent / "board-read.sh"), *args),
+                              capture_output=True, encoding="utf-8", errors="replace", timeout=90)
+        if proc.returncode != 0:
+            return None
+        return [json.loads(line) for line in proc.stdout.splitlines() if line.startswith("{")]
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return None
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="turn-wait.sh",
+                                 description="End when an open merge TURN names the goal.")
+    ap.add_argument("goal_id")
+    ap.add_argument("--every", type=int, default=60, help="seconds between board reads (default 60)")
+    ap.add_argument("--timeout-min", type=int, default=360,
+                    help="give up after this many minutes (default 360)")
+    a = ap.parse_args(argv)
+    if not _resolve_gids(a.goal_id):
+        ap.error("not a goal id: %r" % a.goal_id)
+    print("turn-wait: watching the coordination board for an open TURN of %s (every %ss, up to %s min)"
+          % (a.goal_id, a.every, a.timeout_min), flush=True)
+    verdict, turn, reads, failed = wait_for_turn(a.goal_id, _read_coordination,
+                                                 every_s=max(a.every, 5), timeout_s=a.timeout_min * 60)
+    if verdict == "open":
+        expires = next((t[len("expires:"):] for t in _tags_of(turn) if t.startswith("expires:")), "")
+        print("TURN OPEN for %s: %s opened %s, start by %s. Post the TURN STARTED reply to that post "
+              "FIRST, then merge in your turn. If this TURN has a dedicated lane hold, post the "
+              "hold status BEFORE merging (g-370-12614 F3)." % (
+                  a.goal_id, turn.get("id"), str(turn.get("timestamp") or "")[:19], expires or "not stated"))
+        return 0
+    if verdict == "unreadable":
+        print("turn-wait: the board read failed %d times in a row, so this watch sees nothing. "
+              "Check the board by hand, or release the goal." % failed)
+        return 4
+    print("turn-wait: no open TURN for %s in %s min (%d reads, %d failed). Run this again to keep "
+          "watching, or release the goal so the sequencer's wake can reach a worker."
+          % (a.goal_id, a.timeout_min, reads, failed))
+    return 3
+
+
+if __name__ == "__main__":
+    sys.exit(main())

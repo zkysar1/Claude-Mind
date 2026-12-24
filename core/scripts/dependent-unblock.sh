@@ -7,7 +7,8 @@
 # skill-quality-score.sh, journal-append.sh).
 #
 # Usage:
-#   bash dependent-unblock.sh --goal <completed-goal-id> --summary "<text>" [--dry-run]
+#   bash dependent-unblock.sh --goal <completed-goal-id> --summary "<text>" \
+#       [--source world|agent] [--dry-run]
 #
 # See dependent-unblock.py docstring for full semantics, exit codes, and
 # stdout JSON shape.

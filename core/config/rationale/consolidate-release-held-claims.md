@@ -86,14 +86,18 @@ every claim the agent holds.
 ## Per-goal release post
 
 ```text
-WHY PER-GOAL AND WHY THIS EXACT SHAPE. The old single post — "Session
-ending: released all held claims", --type status, no tags — matched NONE of
-goal-pickup-coordination-check._released_ids' three legs: not
-type=="release"+goal-id tags, not the ^RELEASING <id> text prefix, not a
-release-marker tag paired with id tags. Every claim it released therefore
-stayed an unpaired lien, and because a post EXISTED, a reader checking "did
-we announce?" saw yes — worse than silence. The type, the tags and the
-"RELEASING <id>" prefix are each independently load-bearing and are bound to
-the REAL consumer by core/scripts/tests/test_release_announce_pairing.py.
-Change any one of them and that test goes red.
+WHY STEP 8.9 POSTS NOTHING. aspirations-release.sh posts the release itself
+when it removes a claim (g-306-794): typed release, tagged with the goal id,
+"Releasing <id>" first, under this session's header, so
+goal-pickup-coordination-check.py pairs it with this session's claim. A post
+here would be a second one. It covers both queues, because a claim is
+announced for both (the g-306-254 open decision: drop private-queue release
+posts only together with the private-queue claim posts).
+
+WHY A PER-GOAL, TYPED POST AT ALL. The old single post — "Session ending:
+released all held claims", --type status, no tags — matched none of
+_released_ids' three legs. Every claim it released stayed unpaired, and
+because a post existed, a reader checking "did we announce?" saw yes.
+core/scripts/tests/test_release_board_post.py binds the wrapper's post to
+the real consumer.
 ```

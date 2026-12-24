@@ -797,6 +797,67 @@ def _holder_transcript_verdict(sid: str, fresh_minutes: float, now: dt.datetime,
     return out
 
 
+#: The host's own end-of-run records, in the workspace root of a sidecar home
+#: (). `.run-stop-reason` is three lines: the session id of the run
+#: that ended, a closed reason word (mind_stopped, duration_cap, ...) and an
+#: environment id. The next Start moves it to `.run-stop-reason.prev-<stamp>`
+#: and writes its own, so the pair of names covers the run before the live one.
+#: `.current-session` is one line: the id of the newest Start.
+RUN_STOP_FILE = ".run-stop-reason"
+RUN_CURRENT_FILE = ".current-session"
+
+
+def _first_line(path: Path) -> str:
+    with open(path, "r", encoding="utf-8", errors="replace") as fh:
+        return fh.readline().strip()
+
+
+def _holder_run_end_verdict(sid: str, claimed_at: dt.datetime,
+                            root: Optional[Path] = None) -> Dict[str, Any]:
+    """Did the host RECORD that the run of session `sid` ended, after it claimed?
+
+    A killed Start keeps its goal claims, and the next Start's own diary rows
+    (the diary is per agent and carries no session id) read as activity on them,
+    so the sweep answered possible-displacement and released nothing. This reads
+    the one record the host writes for the run itself, not for the goal:
+
+      ended     a stop record names `sid` on its first line and was written
+                at or after `claimed_at` (an older record of the same id says
+                nothing about this claim)
+      alive     `.current-session` names `sid` and no stop record names it
+      no-record neither file names `sid` (another box, an older home, a
+                displaced holder that is still running): NOT a verdict
+      unreadable a file exists but could not be read: NOT a verdict
+
+    Only `ended` releases; every other answer leaves the claim to the ladder
+    that ran before this existed, so a missing or odd record can only fall back.
+    """
+    out: Dict[str, Any] = {"verdict": "no-record", "sid": (sid or "")[:8]}
+    if not sid:
+        return out
+    base = Path(root) if root else PROJECT_ROOT
+    try:
+        stops = [base / RUN_STOP_FILE] + sorted(base.glob(RUN_STOP_FILE + ".prev-*"))
+        for p in stops:
+            if not p.is_file() or _first_line(p) != sid:
+                continue
+            wrote = dt.datetime.fromtimestamp(p.stat().st_mtime)
+            if wrote < claimed_at:
+                continue
+            lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+            reason = lines[1].strip() if len(lines) > 1 else ""
+            out.update(verdict="ended", record=p.name, written_at=wrote.isoformat(timespec="seconds"),
+                       reason=reason if re.fullmatch(r"[a-z_]{1,40}", reason) else "")
+            return out
+        cur = base / RUN_CURRENT_FILE
+        if cur.is_file() and _first_line(cur) == sid:
+            out["verdict"] = "alive"
+    except Exception as exc:  # a proof probe must never traceback the sweep
+        out["verdict"] = "unreadable"
+        out["error"] = f"{type(exc).__name__}: {exc}"
+    return out
+
+
 def _is_claim_breadcrumb(entry: Dict[str, Any]) -> bool:
     """True iff `entry` is the claim-time breadcrumb aspirations-claim.sh writes.
 
@@ -1660,8 +1721,9 @@ def _announce_release(goal_id: str, source: str, agent: str,
     """Post the matching release to the coordination board (guard-1610).
 
     WHY THIS EXISTS. `_release_goal` / `_flip_pending_no_claim` above update
-    the QUEUE only — neither touches the board, and neither does the
-    `aspirations-release.sh` they mirror. So an automated release was SILENT
+    the QUEUE only — neither touches the board. (`aspirations-release.sh`, which
+    they mirror, posts its own release since g-306-794; this sweep calls the
+    daemon directly, so it posts here.) So an automated release was SILENT
     BY CONSTRUCTION: the only board trace of the goal stayed the agent's
     original `--type claim` post, unpaired forever. guard-1610 states the
     obligation ("you MUST post the matching release") but is addressed to the
@@ -2745,6 +2807,10 @@ def main() -> int:
         #   in_flight still names the goal (mid-execution after a compaction).
         "holder_checks": 0,
         "kept_live_holder": 0,
+        # holder_run_end_checks / holder_run_ended : the host's run-end record
+        #   for a foreign holder, and how many claims it proved ended ().
+        "holder_run_end_checks": 0,
+        "holder_run_ended": 0,
         "kept_own_in_flight": 0,
         # own_body_hold_checks : claims stamped with a holder sid that reached the
         #   own-session branch (this run's MIND_SID unset, or equal to the
@@ -3002,6 +3068,21 @@ def main() -> int:
         has_recent_diary = _diary_has_entry_after(agent, goal_id, claimed_at_iso)
         age = now - claimed_at
 
+        # --- a holder whose run the host recorded as ENDED () ------
+        # The per-agent diary carries no session id, so the NEXT Start's own rows
+        # read as activity on a killed Start's claims (possible-displacement,
+        # nothing released). Only a record the host wrote for that run decides:
+        # `ended` drops the diary reading for this claim and skips the liveness
+        # ladder below; every other answer changes nothing.
+        holder_ended = None
+        if claimed_by_sid and local_sid and claimed_by_sid != local_sid:
+            holder_end = _holder_run_end_verdict(claimed_by_sid, claimed_at)
+            summary["holder_run_end_checks"] += 1
+            if holder_end["verdict"] == "ended":
+                holder_ended = holder_end
+                has_recent_diary = False
+                summary["holder_run_ended"] += 1
+
         # --- displaced-holder detection (-c) -------------------------
         # THE LOSER'S HALF of the same-agent claim conflict that
         # coordination_merge.py now registers. When two live instances of ONE
@@ -3146,7 +3227,9 @@ def main() -> int:
         # permanent freeze. Past the grace window the claim falls through to the
         # normal logic, so the worst case here is DELAY, never deadlock.
         if claimed_by_sid and local_sid and claimed_by_sid != local_sid:
-            if age < foreign_grace:
+            if holder_ended:
+                record["holder_run_ended"] = holder_ended
+            if age < foreign_grace and not holder_ended:
                 record["verdict"] = "kept"
                 record["reason"] = (
                     f"foreign-session: claimed_by_sid={claimed_by_sid[:8]} != this "
@@ -3188,7 +3271,10 @@ def main() -> int:
             record["body_carrier"] = {"verdict": carrier_verdict, **carrier_ev}
             age_m = f"{age.total_seconds() / 60.0:.0f}m"
             live_by = None  # "carrier" | "transcript": the session is alive
-            if carrier_verdict == "fresh-correct":
+            if holder_ended:
+                # The host recorded this run's end: no liveness probe can overrule it.
+                pass
+            elif carrier_verdict == "fresh-correct":
                 live_by = "carrier"
                 if carrier_ev.get("held_by_block"):
                     # : stale by its own tick, and the holder said why.
@@ -3384,9 +3470,12 @@ def main() -> int:
         # this agent's diary IS the store of record for this population. The
         # no-claim world branch below is the one that needs a fleet scope, for
         # the opposite reason ( F-002).
-        auth_hit, auth_prov, auth_detail = _authoritative_diary_probe(
-            agent, goal_id, claimed_at_iso, fleet=False)
-        _record_auth_check(summary, record, auth_hit, auth_prov, auth_detail)
+        if holder_ended:
+            auth_hit = False  # per-agent rows are not this ended run's work ()
+        else:
+            auth_hit, auth_prov, auth_detail = _authoritative_diary_probe(
+                agent, goal_id, claimed_at_iso, fleet=False)
+            _record_auth_check(summary, record, auth_hit, auth_prov, auth_detail)
         if auth_hit:
             record["verdict"] = "kept"
             record["reason"] = (

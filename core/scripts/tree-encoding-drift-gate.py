@@ -68,9 +68,8 @@ def main():
     # on iterations whose deep encoding work landed in non-tree stores
     # (rules/board/docs/RB/guards) — those are legitimate encoding work but
     # the gate could not see them before the flag was wired through. The
-    # caller is iteration-close.sh:529 which receives --tree-updated from
-    # the LLM at iteration-close.sh:105 and was already passing it to
-    # state-update-audit.sh at line 509.
+    # caller is iteration-close.sh, which receives --tree-updated from
+    # the LLM and was already passing it to state-update-audit.sh.
     tree_updated = "--tree-updated" in sys.argv[1:]
 
     from wm import wm_path as _resolve_wm_path  # Phase 1A per-Body WM routing ()

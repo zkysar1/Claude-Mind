@@ -141,17 +141,16 @@ tmp dir, or the line lands in the real log of the checkout it runs in
 ## Applies To
 
 Any `core/scripts/*.sh` wrapper or `core/scripts/*.py` handler that reads
-JSON from stdin via `sys.stdin.read()`. Current list:
-`aspirations.py`, `reasoning-bank.py`, `journal.py`, `tree.py`,
-`pipeline.py`, `conclusion-record.py`, `wm.py`,
-`blocker-create-gate.py`, `execution-diary.py`, `spark-questions.py`,
-`skill-relations.py`, `board.py`, `experience.py`,
-`meta-dead-ends.py`, `meta-yaml.py`, `pattern-signatures.py`,
-`mind-yaml.py`, `reasoning-snapshot.py`, `iteration-close.sh`.
+JSON from stdin. The store wrappers that add or replace a record do
+(`*-add.sh`, `*-update.sh`, `wm-set.sh`, `wm-append.sh`, `pipeline-move.sh`,
+`tree-update.sh`), and so do `meta-log-append.sh`, `evolution-log-append.sh`,
+`execution-diary.py append`, `conclusion-record.py`, `reasoning-snapshot.py write`,
+`skill-relations.py`, `meta-dead-ends.py`, `blocker-create-gate.py`,
+`experience.py archive-goal`, `mind-yaml.py` and `meta-yaml.py append`.
 
 ## Enforcement
 
 `core/scripts/skill-stdin-json-lint.sh` greps `.claude/skills/` for
 unsafe `echo "{...}"` and `echo "[...]"` patterns and exits 1 on match.
-Wired into `PostToolUse[Edit|Write]` hooks in `.claude/settings.json`
+Wired into `PostToolUse[Edit|Write]` hooks in `core/config/hook-registry.json`
 — drift surfaces immediately to the author who introduced it.

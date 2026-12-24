@@ -35,6 +35,13 @@ SHAPE (decided: msg-20261124-051517-alpha-1570, baseline ratchet).
     floor. The floor has its OWN key: the earlier one (`displaced_id_stale_citations`) holds 1129,
     below the corrected count, and a MIN merge cannot raise a floor, so reusing it would read
     REGRESSED on every box (guard-6633@ayoai-mind).
+  * A box that reads less than the corpus may not set or lower the floor (g-378-19778). On
+    2026-12-23 one partial box recorded 349 against a floor of 1131 (15 new dangling ids), the
+    merge kept the minimum, and every full box read REGRESSED from then on. A reading below the
+    floor, or a first reading, is HELD (printed and recorded, floor unchanged) when it carries a
+    new dangling id or is more than 10 percent below the floor. A rise still reads REGRESSED. A
+    repair that large needs a fresh key, not a lower floor. The floor moved to a new key again:
+    `displaced_id_portable_citations` holds the 349.
 
 Exit 0 always (advisory) unless VERIFY_LEARNING_DRIFT_HARD_GATE=1 and regressed; 2 on error.
 """
@@ -61,7 +68,11 @@ from _ratchet_delta import box_name, describe, reading_is_news, since_last_readi
 from _board_paths import segment_parent  # type: ignore
 
 BASELINES_PATH = META_DIR / "audit-baselines.yaml"
-KEY = "displaced_id_portable_citations"
+KEY = "displaced_id_full_reading_citations"
+# A reading this far under the floor comes from a box that reads less of the corpus, not from
+# repairs: boxes that hold the whole corpus agree (1133 on each of four, ), and the
+# partial box of 2026-12-23 read 349 against 1131.
+FLOOR_MIN_SHARE = 0.9
 KNOWN_LOST = frozenset({"guard-1674", "guard-1861"})
 MAX_AGE_H = 12.0
 LOCK_STALE_S = 1800
@@ -156,14 +167,21 @@ def measure(reading):
             "control_hits": reading.get("control_hits")}
 
 
-def verdict_for(prior, cur):
-    if prior is None:
-        return "seeded", cur
-    if cur > prior:
-        return "regressed", prior  # the baseline never rises
-    if cur < prior:
-        return "ratcheted", cur
-    return "stable", prior
+def held_reason(prior, cur, new_dangling):
+    """Why this reading may not set or lower the floor, or None when it may ()."""
+    if new_dangling:
+        return "%d new dangling ids, which a box that reads less of the corpus also shows" % new_dangling
+    if prior is not None and cur < prior * FLOOR_MIN_SHARE:
+        return "%.0f percent below the floor" % (100.0 * (prior - cur) / prior)
+    return None
+
+
+def verdict_for(prior, cur, new_dangling=0):
+    if prior is not None and cur >= prior:
+        return ("regressed" if cur > prior else "stable"), prior  # the baseline never rises
+    if held_reason(prior, cur, new_dangling):
+        return "held", prior  # printed and recorded; the floor does not move
+    return ("seeded" if prior is None else "ratcheted"), cur
 
 
 def main():
@@ -202,7 +220,7 @@ def main():
             b = {}
         entry = b.get(KEY) or {}
         prior_baseline = entry.get("baseline")
-        v, nb = verdict_for(prior_baseline, cur["total"])
+        v, nb = verdict_for(prior_baseline, cur["total"], cur["breakdown"]["new_dangling"])
         hist = entry.get("history") or []
         # The row names the box (hostname) and the age of the cached audit reading it rests on
         # (reading_age_h). Both sit INSIDE the row, which the merge content-unions, so rollout
@@ -252,6 +270,9 @@ def main():
         cap["baseline"], age_h, ", refresh started" if started else "")
     if cur["breakdown"]["box_local_citations"]:
         msg += "; %d box-local citations not counted" % cur["breakdown"]["box_local_citations"]
+    if cap["verdict"] == "held":
+        msg += "; floor left unchanged: " + held_reason(cap["baseline"], cur["total"],
+                                                        cur["breakdown"]["new_dangling"])
     if a.json:
         print(json.dumps({"verdict": cap["verdict"], "baseline": cap["baseline"], "current": cur,
                           "reading_age_h": round(age_h, 2), "refresh_started": started,

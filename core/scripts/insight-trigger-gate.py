@@ -95,7 +95,7 @@ except Exception:
 
 #  / rb-1150: terminal statuses that mean "no Investigate needed
 # - target already resolved". Mirrors insight-trigger-sweep.py ()
-# and unblock-parent-status-sweep.py:112 (rb-908 lineage). Audit-time vs
+# and unblock-parent-status-sweep.py (rb-908 lineage). Audit-time vs
 # apply-time staleness gap: a finding posted to the board at T0 with
 # `affects:<g-id>` can sit in the queue until /fresh-eyes-code fires this
 # gate at T+N hours; by then the target may have closed. Probing at filing

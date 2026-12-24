@@ -145,6 +145,26 @@ both. `ensure --record` writes them after the report, which is unchanged:
   whatever the other did, and the printed text is the by-hand fallback. Exits 2 and 3 record
   nothing, so a blind pass never writes a row, and a `--no-publish` preview records nothing.
 
+## A Mind with a body
+
+Such a Mind (`body_manners.body_present`) has a world of its own with one reader, so `ensure`
+answers with one HELD line and exit 0, and reads and writes nothing. The five phases measure what
+a fleet shares: which notes went stale under several writers, how the work of a large queue is
+spread, and a ledger that the next agent reads. Measured offline on 2026-12-23, in homes built from
+the seed:
+
+- **A new home ended in exit 2 every time.** Its tree has no EXPLORE node and its shared queue is
+  empty, so three "nonzero" controls failed, and the skill sent the Mind to the 52 KB fallback file
+  to do the phases by hand. A new home's first entry checks ask for this scan.
+- **A home with goals and notes ended in exit 4**: there is no ledger to append to, and none is
+  created.
+- **Computing them there anyway was tried and dropped.** In a home with one aspiration, axis 2
+  always reads 100% in a single aspiration. That is a MEDIUM signal, and the skill answers a MEDIUM
+  signal with a new aspiration.
+
+S1, S3b, S4.5, S4.6 and S5 with its stamp run there as everywhere. A Mind without a body is read as
+before.
+
 ## Rollout and what is NOT fixed
 
 - A merge handler committed to the registry is dormant on a box until that box's daemon

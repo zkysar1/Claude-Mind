@@ -1,4 +1,4 @@
-"""GET /v1/experience/read — parity with `experience.py read`.
+"""GET /v1/experience/read — replaces the old `experience.py read`.
 
 Query params. FILTERS COMPOSE with SELECTORS (g-115-5730); they are not
 mutually exclusive, whatever this docstring said before — it said "exactly
@@ -94,7 +94,7 @@ def _resolve_content_path(ctx, cp):
 def _validate(ctx):
     """Cross-file integrity check: JSONL records vs .md files.
 
-    Mirrors experience.py cmd_validate (lines 796-837). Returns a JSON result
+    Mirrors experience.py cmd_validate. Returns a JSON result
     with valid/invalid status, orphaned files, and missing files.
     """
     from ..server import Response
@@ -147,7 +147,7 @@ def read(ctx) -> "Response":  # type: ignore[name-defined]
     q = ctx.query
     jc = cache()
 
-    # T1.8: validate flag — cross-file integrity check (experience.py lines 796-837).
+    # T1.8: validate flag — cross-file integrity check (experience.py cmd_validate).
     if flag(q, "validate"):
         return _validate(ctx)
 

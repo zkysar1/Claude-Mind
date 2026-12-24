@@ -1,42 +1,33 @@
 #!/usr/bin/env python3
 # IRREDUCIBLY LOCAL -- per-tool-call hook hot path: the dispatcher imports this under python -S. Standard library only;
 # never import _paths here (it needs yaml and writes a warning when no agent is bound), never add a remote hop.
-"""The PostToolUse presence tick, answered in the dispatcher's own process (hook_inprocess.py; ).
+"""The PreToolUse presence tick, answered in the dispatcher's own process (hook_inprocess.py; , ).
 
-presence-tick.sh runs after every tool call of every tool and, on a PostToolUse call, starts bash and then python to write one
-record of that call to world/presence/<agent>.jsonl. This module says what that record would be and what the child would leave on
-disk, for the calls where that can be shown, and declines every other call.
+Before a tool call presence-tick.sh only calls _shared_tick.maybe_tick and prints nothing (g-375-80): a worker Body's liveness
+carrier is ticked where a tick is due, an assistant seat's goal claims are renewed, and any other session gets nothing. This
+module answers only calls on which that does nothing: it reads, writes nothing and starts nothing. A call with a tick due is the
+child's, which starts it, as the injector's answerer leaves a due heartbeat (a detached start does not belong on the
+dispatcher's two seconds, and a stamp whose start never happened would hold the next one back).
 
 WHICH CALLS. A payload whose first key is a plain session id (the sid shape of _hook_payload.sh), from a dispatcher whose
 environment names no agent, session or path (HOOK_PATHS_FROM_FILES, as for _context_reads_fast.py), a session with exactly one
-binding, and a PostToolUse call. A PreToolUse call is the child's: it ticks a liveness carrier (a detached spawn), which this
-answerer does not reproduce. The child's own early-outs are reproduced as declines -- an empty tool_name, a tool_name that is not a
-plain string, or no agent to record under.
+flat binding that is no assistant seat, a PreToolUse call with a tool_name, and no tick due (_bash_inject_fast._tick_due, the
+injector's reading of maybe_tick's decision). Anything else is a decline, and the child runs and decides.
 
-WHAT IS LEFT ON DISK. The record the child appends, and only the record. The child's locked_append_jsonl also takes a lock, writes
-a history snapshot and a changelog row; those are left alone here, because the presence record is a visibility-only feed the child
-rebuilds from the same rows and a snapshot of a file that is truncated at session-end is not evidence. A lock is not taken either:
-the whole point of the answerer is to remove the per-call process cost, and the file is one agent's own, sync-excluded and truncated
-at session-end, so a lock would buy the latency back. The commit writes the one line, the way LocalBackend.append_jsonl_record
-writes it (ensure_ascii, LF).
+NOT AFTER THE CALL. Then the child also writes a presence record, whose goal_id it reads from the agent's team-state row
+(_executing_goal, which parses YAML). The dispatcher runs with -S and has no yaml, so it cannot give the record its goal, and a
+second reader of that file would be a second reader of its format. The PostToolUse call stays the child's.
 
-THE COMPARED CALL. Calls of one session run side by side and each appends a record, so the child of a call that was worked out here
-reads the presence file after any number of other records, and one of them, its own too, may be the one that is missing. No figure
-bounds how many: one message can start twenty calls. So ``unlike`` allows for nothing by number and says only what can be shown.
-The record reads exactly what this tick would have left: a match. Nobody has written it since, or the file holds a record that no
-record of this call explains, or the child said what no record says: a mismatch. Anything else is what the calls beside it leave,
-and proves nothing either way.
+THE COMPARED CALL. The child prints nothing, exits 0 and starts no tick. A tick stamp that moved is a mismatch, and so is one
+that appeared where there was none, unless the stamp was not yet due when this was asked and fell due before the child
+ticked. A seat stamp written since is one too: an assistant seat is never answered.
 """
-import datetime
 import os
 import re
 import time
 
 # hook_dispatch.py (PATH_ENV_NAMES) sets this for its children when nothing in ITS environment names an agent, a session or a path.
 PATHS_FROM_FILES = "HOOK_PATHS_FROM_FILES"
-RELOOK_S = 0.05        # the presence file is replaced under its name by the child of a call beside this one: a look at that instant
-                       # can fail, and is taken once more (the same pause _retrieval_pulse_fast.py takes on its counter)
-
 _WS = rb"[ \t\r\n]*"
 _RE_SID = re.compile(_WS + rb"\{" + _WS + rb'"session_id"' + _WS + b":" + _WS + rb'"([0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12})"')
 
@@ -74,8 +65,9 @@ def _tool(payload):
 
 
 def _agent(fast, project_dir, sid):
-    """(agent name, its folder) of the one flat binding of this session that session-binding-read.sh reads in bash, else None.
-    The same resolver _retrieval_pulse_fast.py uses: one binding, the flat one, the agent name and session id agreeing."""
+    """(agent folder, mode, binding text) of the one flat binding of this session that session-binding-read.sh reads in bash,
+    else None. The same resolver _retrieval_pulse_fast.py uses: one binding, the flat one, the agent name and session id
+    agreeing."""
     agents = os.path.join(project_dir, fast._AGENTS_PARENT_DIR)
     found = None
     for entry in os.scandir(agents):
@@ -95,95 +87,20 @@ def _agent(fast, project_dir, sid):
     if len(raw) > 4096:
         return None
     try:       # the line that names the agent must be this name, and one YAML reads as a boolean or null is refused there
-        fast._flat_binding(raw.decode("utf-8"), sid, found)
+        text = raw.decode("utf-8")
+        mode = fast._flat_binding(text, sid, found)
     except (fast._Fall, UnicodeDecodeError):
         return None
-    return found, folder
-
-
-def _world_dir(project_dir, folder):
-    """The world folder the child's presence record lands under, or None where it cannot be shown. The child's _paths reads
-    MIND_WORLD, then .mind-data/.env.local, then .mind-data/world, then the agent's local-paths.conf WORLD_PATH. The dispatcher
-    environment names no MIND_WORLD (that is what PATHS_FROM_FILES means), so the first three are the ones that answer; a
-    WORLD_PATH in the agent's conf is read and compared with the folder it was found under, and refused where it points elsewhere."""
-    val = os.environ.get("MIND_WORLD")
-    if val:
-        return val
-    mind = os.path.join(project_dir, ".mind-data")
-    if os.path.isdir(mind):
-        env_path = os.path.join(mind, ".env.local")
-        if os.path.isfile(env_path):
-            try:
-                with open(env_path, "rb") as fh:
-                    for line in fh.read(4096).splitlines():
-                        key, eq, val2 = line.partition(b"=")
-                        if key.strip() == b"WORLD_PATH" and val2.strip():
-                            return val2.strip().decode("utf-8", errors="replace")
-            except OSError:
-                pass
-        sub = os.path.join(mind, "world")
-        if os.path.isdir(sub):
-            return sub
-    try:
-        with open(os.path.join(folder, "local-paths.conf"), "rb") as fh:
-            for line in fh.read(4096).splitlines():
-                key, eq, val2 = line.partition(b"=")
-                if key.strip() == b"WORLD_PATH" and val2.strip():
-                    return val2.strip().decode("utf-8", errors="replace")
-    except OSError:
-        pass
-    return None
-
-
-def _seq(presence_dir, agent):
-    """The monotonic seq the child's .seq-<agent> file would hold after this record, or None where it cannot be read or written.
-    The child reads the file, adds one, writes it back, and never lets a failure stop the record (its seq defaults to 0)."""
-    path = os.path.join(presence_dir, ".seq-" + agent)
-    seq = 0
-    try:
-        with open(path, "rb") as fh:
-            text = fh.read(64).decode("ascii").strip()
-        if text:
-            seq = int(text)
-    except (OSError, ValueError):
-        seq = 0
-    return seq + 1
-
-
-def _stamp(path):
-    """When the presence file was last written, or None where there is none."""
-    try:
-        return os.stat(path).st_mtime_ns
-    except OSError:
-        return None
-
-
-def _tail(path):
-    """The last line of the presence file, or None where it cannot be read. The child appends, so its record is the last line."""
-    try:
-        with open(path, "rb") as fh:
-            fh.seek(0, 2)
-            size = fh.tell()
-            back = min(size, 4096)
-            fh.seek(size - back)
-            chunk = fh.read()
-    except OSError:
-        return None
-    line = chunk.rsplit(b"\n", 2)[-2] if chunk.count(b"\n") >= 2 else chunk.strip(b"\n")
-    return line or None
+    return folder, mode, text
 
 
 def tick(payload, project_dir, env):
     if env.get(PATHS_FROM_FILES) != "1" or env.get("MIND_AGENT"):
         return None
     sid = _session(payload)
-    if sid is None:
-        return None
-    event = _event(payload)
-    if event != "PostToolUse":
-        return None                   # a PreToolUse call (or an unnamed event) ticks a carrier, which this does not reproduce
-    tool = _tool(payload)
-    if tool is None or tool == "":
+    if sid is None or _event(payload) != "PreToolUse":
+        return None                   # after a call the child also writes the record (see above)
+    if not _tool(payload):
         return None                   # the child leaves the call on an empty tool_name
     try:
         import _bash_inject_fast as fast
@@ -193,68 +110,31 @@ def tick(payload, project_dir, env):
         found = _agent(fast, project_dir, sid)
         if found is None:
             return None
-        name, folder = found
-        world = _world_dir(project_dir, folder)
-        if world is None:
-            return None
-        presence_dir = os.path.join(world, "presence")
-        target = os.path.join(presence_dir, name + ".jsonl")
-        seq = _seq(presence_dir, name)
-        record = {
-            "ts": datetime.datetime.now().isoformat(timespec="seconds"),
-            "agent": name,
-            "tool": tool,
-            "goal_id": "",
-            "phase": "",
-            "seq": seq,
-            "session_id": sid,
-        }
-        line = (json_dumps(record) + "\n").encode("utf-8")
+        folder, mode, text = found
+        if mode == "assistant":
+            return None               # an assistant seat renews its goal claims here, which only the child does
+        wm = folder + "/" + fast._SESSIONS_DIRNAME + "/" + sid + "/working-memory.yaml"
+        landed = fast._isreg(wm) and fast._landed_mode(text) is not None
+        began = time.time()
+        due, since = fast._tick_due(folder, sid, landed, project_dir, env)
+        if due:
+            return None               # the child starts it
     except Exception:  # noqa: BLE001 -- whatever cannot be read plainly is the child's
         return None
-    seen = _stamp(target)
-    expected = (name, seq, tool, sid)
-
-    def commit():
-        # The child's locked_append_jsonl: lock, history, JSONL append, changelog, unlock. The presence record is a
-        # visibility-only feed (presence/ is sync-excluded and truncated at session-end), so the history and changelog legs
-        # are left alone; the record itself is written under the same lock the child takes, the way LocalBackend writes it.
-        try:
-            os.makedirs(presence_dir, exist_ok=True)
-            with open(os.path.join(presence_dir, ".seq-" + name), "wb") as fh:
-                fh.write(str(seq).encode("ascii"))
-            with open(target, "ab") as fh:
-                fh.write(line)
-        except OSError:
-            pass
 
     def unlike(child):
-        """What the presence file holds that this record would not have left, "", or None where the calls beside it have moved
-        it (see above). The child appends, so a file that does not read as expected is looked at once more after RELOOK_S."""
-        said = child.stdout.strip() or child.stderr.strip()
-        if child.code != 0 or said:
-            return ""                     # no tick of this presence writes that: what the two said parts, and that is the mismatch
-        held = _tail(target)
-        if held is None:
-            time.sleep(RELOOK_S)
-            held = _tail(target)
-        if held is None:
-            return "presence (expected %s:%d, found none)" % (name, seq)
-        if _stamp(target) == seen:
-            return "presence (expected %s:%d, not written)" % (name, seq)
         try:
-            got = json.loads(held.decode("utf-8"))
-        except (ValueError, UnicodeDecodeError):
-            return "presence (expected %s:%d, unreadable)" % (name, seq)
-        if got.get("agent") != name or got.get("seq") != seq or got.get("tool") != tool or got.get("session_id") != sid:
-            return "presence (expected %s:%d, found %s:%s)" % (name, seq, got.get("agent"), got.get("seq"))
-        return ""
+            if os.stat(project_dir + "/core/logs/heartbeat-hook/seat-" + sid).st_mtime > began - 0.05:
+                return "tick"
+        except OSError:
+            pass
+        try:
+            ticked = os.stat(fast._tick_stamp(folder, sid, project_dir)).st_mtime
+        except OSError:
+            return ""
+        if since is None:
+            return "tick" if ticked > began - 0.05 else ""
+        fell_due = began - since < fast.SHARED_HEARTBEAT_INTERVAL_S <= ticked - since
+        return "tick" if ticked > since and not fell_due else ""
 
-    return b"", commit, unlike
-
-
-def json_dumps(obj):
-    """The exact serialiser the child's LocalBackend.append_jsonl_record uses: ensure_ascii=True, no spaces. json is imported
-    at call time (not module top) so a build without the C modules never reaches here -- tick() declines on fast._esc first."""
-    import json
-    return json.dumps(obj, ensure_ascii=True)
+    return b"", None, unlike

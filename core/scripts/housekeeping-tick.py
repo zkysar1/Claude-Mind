@@ -256,7 +256,10 @@ LANE_S_TIMEOUT = int(os.environ.get("HK_LANE_S_TIMEOUT") or 1800)
 # Lane O (temp orphan archive). The scan reads the claim table once and walks every
 # agent temp/; the apply phase gets at least MIN_APPLY_S (60 s) after the scan.
 LANE_O_TIMEOUT = int(os.environ.get("HK_LANE_O_TIMEOUT") or 900)
-LANE_O_LOCK_NAME = "temp-archive.lock"
+# The tick's own lane lock. It must NOT be temp-archive.lock: temp-orphan-archive.py
+# --apply takes that file itself (core/logs/temp-archive.lock, beside the machine
+# stamps), so holding it here made every run refuse "lock-held" (rc 3).
+LANE_O_LOCK_NAME = "temp-orphan-archive-lane.lock"
 # Lane R reads the citation corpus once and walks every agent's temp/; the script starts no new
 # item after LANE_R_TIMEOUT - 300 s (its --time-budget-s), or up to 120 s later when its census ran long.
 LANE_R_TIMEOUT = int(os.environ.get("HK_LANE_R_TIMEOUT") or 1800)
@@ -2049,8 +2052,9 @@ def run_lane_o(cfg: dict, state_path: Path | None = None,
     it has its own switch, the MACHINE stamp at temp_orphan_archive_interval_hours
     (default 24; 0 turns it off), because shadow ships true on every box and a gated
     deleter never applied. One run of the machine at a time, by a lock file
-    (core/logs/temp-archive.lock); a lock older than LANE_O_TIMEOUT belongs to a killed
-    run and is replaced. NEVER raises."""
+    (core/logs/temp-orphan-archive-lane.lock; the script takes its own
+    core/logs/temp-archive.lock, so the two must differ); a lock older than
+    LANE_O_TIMEOUT belongs to a killed run and is replaced. NEVER raises."""
     interval = float(cfg.get("temp_orphan_archive_interval_hours") or 0)
     if interval <= 0:
         return {"verdict": "disabled"}

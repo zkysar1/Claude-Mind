@@ -99,18 +99,29 @@ extract_initial_state() {
 # the next sweep. _init_seed_probe.py consults the store of record — verdict
 # "seed" (absent there too) seeds; "materialized" (present, pulled into the
 # cache) and "skip-error" (probe failed — safe direction) do not.
+#
+# A seed whose write was cut off is not a seed (2026-12-23): a disk that filled up
+# left an empty or half-written file, and every later run took it for seeded. SEEDING
+# names the file last handed out, and a run that fails removes it. A killed run
+# removes nothing, so on a first run an empty file counts as missing too.
+SEEDING=""
+trap '[ "$?" = 0 ] || [ -z "$SEEDING" ] || rm -f "$SEEDING"' EXIT
 seed_needed() {
     local target="$1"
-    [ -e "$target" ] && return 1
+    SEEDING=""
+    if [ -s "$target" ] || { [ "$BACKFILL" = "1" ] && [ -e "$target" ]; }; then return 1; fi
+    # An empty queue beside a filled archive is a finished one: it gets no starter plans back when .initialized is lost.
+    if [ -e "$target" ] && [ -s "${target%.jsonl}-archive.jsonl" ]; then return 1; fi
     if [ "$BACKFILL" = "1" ] && [ "${STORAGE_BACKEND:-local}" = "own-cloud" ]; then
         local verdict
         verdict="$(python3 "$CORE_ROOT/scripts/_init_seed_probe.py" "$target" 2>/dev/null || echo skip-error)"
         case "$verdict" in
-            seed) return 0;;
+            seed) ;;
             materialized) echo "  backfill: materialized $(basename "$target") from store (was cache-absent)"; return 1;;
             *) echo "  backfill: WARN store probe inconclusive for $(basename "$target") — not seeding (safe direction)" >&2; return 1;;
         esac
     fi
+    SEEDING="$target"
     return 0
 }
 
@@ -267,6 +278,7 @@ echo "  Created meta-knowledge/_index.yaml"
 fi
 
 # --- Done ---
+SEEDING=""  # every seed is whole: a failure from here on removes nothing
 FILE_COUNT=$(find "$META" -type f | wc -l)
 DIR_COUNT=$(find "$META" -type d | wc -l)
 touch "$META/.initialized"

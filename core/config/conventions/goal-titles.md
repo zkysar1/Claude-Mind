@@ -197,13 +197,14 @@ goal's (`title_exact`). Titles no longer carry an id that made each one unique,
 so two filings can now collide. The audits retry once with an audited
 duplication override, and the board sweep files with `--override-all`. The
 closure sweep retries once with an audited override when the refusal matched only
-by title, on open goals keyed to another flagged goal's `origin_signal`: it has
-already deduped on its own key, so the match is not a duplicate. The override
-names the goals it clears, so the gate still refuses any other match, such as a
-twin filed between the refusal and the retry. Any other refusal goes in its
-filing report. The deploy gate keeps one Unblock per repository: a
-later failed commit stays in its ledger, which keeps closures not-clean, and
-files when the open Unblock closes.
+by title and every matched open goal has an `origin_signal` other than this
+flagged goal's own key, whichever script filed it: it has already deduped on its
+own key, so the match is not a duplicate. The override names the goals it clears,
+so the gate still refuses any other match, such as a twin filed between the
+refusal and the retry. Any other refusal, including a match on a goal with no
+`origin_signal`, goes in its filing report. The deploy gate keeps one Unblock per
+repository: a later failed commit stays in its ledger, which keeps closures
+not-clean, and files when the open Unblock closes.
 
 ## Known gaps and follow-ups
 

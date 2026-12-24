@@ -328,6 +328,14 @@ SHARED=false
 DRY_RUN=false
 
 while [[ $# -gt 0 ]]; do
+    # One word that starts with "--" is the next option, not a value: `--reason
+    # --dry-run` injected the goal for real.
+    case "$1" in
+        --target|--title|--description|--priority|--category|--reason|--target-aspiration)
+            if [[ "${2:-}" == --* && "$2" != *[[:space:]]* ]]; then
+                die "$1 needs a value, got the option '$2'. Nothing was written."
+            fi ;;
+    esac
     case "$1" in
         --target)       TARGET="$2";      shift $(( $# >= 2 ? 2 : 1 )) ;;
         --title)        TITLE="$2";       shift $(( $# >= 2 ? 2 : 1 )) ;;
@@ -477,7 +485,7 @@ aspiration = {
     'goals': [goal],
     # g-115-1641: populate the denormalized progress cache + initial_goal_count
     # at injection. cross-world-inject-goal.sh appends the record RAW (bypassing
-    # cmd_add_goal, the path that normally calls recompute_progress), so without
+    # the daemon's add-goal, which normally recomputes progress), so without
     # this the record carries NO progress field and the two STORED-progress
     # readers (aspirations --summary endpoint + consolidation-health.py) display
     # it as (0/0 goals) until a goal status-change first triggers recompute.

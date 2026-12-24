@@ -2,7 +2,7 @@
 
 Authoritative catalog of every point where the agent WRITES knowledge into a
 durable store: knowledge tree, reasoning bank, guardrails, pattern signatures,
-experience archive, working memory, beliefs, journal, resource locators,
+experience archive, working memory, journal, resource locators,
 pipeline, message board, and spark questions. The single source of truth for
 "where does encoding happen, where should it happen, in which mode, and to
 which store."
@@ -25,7 +25,6 @@ Abbreviations used in the matrix below:
 | G | Guardrails | `world/guardrails.jsonl` |
 | P | Pattern signatures | `world/pattern-signatures.jsonl` |
 | E | Experience archive | `agents/<agent>/experience.jsonl` + `agents/<agent>/experience/` |
-| B | Beliefs | `world/knowledge/beliefs.yaml` |
 | Q | Pipeline (hypotheses) | `world/pipeline.jsonl` |
 | J | Journal | `agents/<agent>/journal.jsonl` + `agents/<agent>/journal/` |
 | L | Resource locators | `world/conventions/*.md` (locator lane) |

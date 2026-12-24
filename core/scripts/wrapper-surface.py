@@ -136,8 +136,8 @@ to look for).
      literals a few lines above. Measured 2026-08-02 (bravo,
      uname -r 6.8.0-136-generic): `execution-diary.sh` reports 4 subcommands
      (append read summary trim); argparse actually offers 6 -- `phase-start` and
-     `phase-end` are registered by a `for name, helptxt in (...)` loop at
-     execution-diary.py:431-435 and never appear as a literal argument to
+     `phase-end` are registered by a `for name, helptxt in (...)` loop in
+     execution-diary.py and never appear as a literal argument to
      `add_parser`. I hit this live in the same session as limit 3, by calling
      `execution-diary.sh append --goal ... --phase ...` when the shape is the
      `phase-end` SUBCOMMAND. Following simple loop-over-literals would recover
@@ -242,7 +242,7 @@ def sh_subcommands(path: Path) -> set[str]:
 
         case "$SUB" in cat|list|head) ;; *) usage ;; esac
 
-    and yielded ZERO. Measured on `backend-cat.sh:34`, which declares three
+    and yielded ZERO. Measured on `backend-cat.sh`, which declares three
     subcommands and reported `SUBCOMMANDS: (none)`. The defect is the LINE
     ANCHOR, not the alternation handling.
 

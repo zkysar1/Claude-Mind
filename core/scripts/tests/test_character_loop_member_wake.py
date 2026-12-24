@@ -106,9 +106,9 @@ def test_no_member_line_completes_the_wait(tmp_path):
 
 
 def test_a_member_line_ends_the_idle_wait_the_one_loop_gives(tmp_path):
-    """: the one loop waits through the sleep directive (_sleep_directive.py), which runs this script under
-    QUIESCENCE_SLEEP=1 for an idle wait and for the send hold (body_manners.py). Porting g-391-312 to the one loop
-    means that wait ends on a member's line as the small loop's does: rc=2, at once, the inbox left for the harness."""
+    """: the one loop's idle wait runs this script under QUIESCENCE_SLEEP=1 (_sleep_directive.py), and it ends on a
+    member's line as the small loop's wait does: rc=2, at once, the inbox left for the harness. A Mind with a body waits with
+    body-manners.sh rest instead (test_body_manners.py: test_a_members_line_ends_the_rest_and_is_left_for_the_harness)."""
     say = tmp_path / ".say"
     say.write_text("Read me today's note, please.\n", encoding="utf-8")
     future = int(time.time()) + 30

@@ -10,11 +10,12 @@ Enforces two coupled invariants on goals whose status is in
   (2) `completed_at` is set — the transition timestamp must be stamped
       (g-115-661 cluster, fixed 2026-05-12 by zeta).
 
-Both invariants are enforced at every disk write boundary inside
-aspirations.py via _normalize_terminal_goal (called from
-_write_live_under_lock and the three archive write sites in
-cmd_complete / cmd_retire / cmd_archive_sweep). Layer 1 stamps also live
-inline at the three direct goal["status"] = "completed" sites.
+Both invariants are enforced at the disk write boundary: in aspirations.py
+via _normalize_terminal_goal (called from _write_live_under_lock), and in the
+daemon via _normalize_terminal_goals_in (mind_api/src/endpoints/
+aspirations_write.py: complete, complete_intent, retire and archive_sweep,
+before each archive write). The daemon's update_goal, complete_by and
+recover_recurring stamp the transition itself.
 
 This script does two things:
   - Default mode: lock + scan + auto-heal + write. Cleared 120 anomalies

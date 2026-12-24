@@ -189,7 +189,7 @@ Use this after running a fresh `/start` → `/stop` test cycle. Read the state f
 
 ## J. Pipeline Script Access Layer
 
-1. `core/scripts/pipeline.py` exists with `read`, `add`, `update`, `update-field`, `move`, `archive-sweep`, `recompute-meta`, `meta-update` subcommands
+1. `core/scripts/pipeline.py` exists with one subcommand, `recompute-meta`; the wrappers of item 2 reach the daemon (`/v1/pipeline/*`)
 2. 8 shell wrappers exist: `pipeline-read.sh`, `pipeline-add.sh`, `pipeline-update.sh`, `pipeline-update-field.sh`, `pipeline-move.sh`, `pipeline-archive.sh`, `pipeline-recompute-meta.sh`, `pipeline-meta-update.sh`
 3. `pipeline-read.sh --counts` returns JSON with 5 stage keys
 4. `pipeline-read.sh --accuracy` returns JSON with `total_resolved`, `confirmed`, `corrected`, `accuracy_pct`
@@ -359,7 +359,7 @@ No intermediate snapshot file is used — `/prime` and `retrieve.sh` read source
 ## O. Memex Experience Archive
 
 ### O1. Experience Archive Infrastructure
-1. `core/scripts/experience.py` exists with `read`, `add`, `update-field`, `archive-sweep`, `meta-update` subcommands
+1. `core/scripts/experience.py` exists with `add`, `archive-goal`, `update-field`, `archive-sweep`, `validate`, `meta-update`, `recompute-index` subcommands; the wrappers of item 2 reach the daemon (`/v1/experience/*`)
 2. 5 shell wrappers exist: `experience-read.sh`, `experience-add.sh`, `experience-update-field.sh`, `experience-archive.sh`, `experience-meta-update.sh`
 3. `core/scripts/init-agent.sh` creates `agents/<agent>/experience/` directory and empty JSONL/JSON files
 4. `core/config/knowledge-conventions.md` documents experience archive format (JSONL schema, content files, verbatim anchors, retrieval_stats)
@@ -500,9 +500,9 @@ No intermediate snapshot file is used — `/prime` and `retrieve.sh` read source
 
 ### R1. Recurring Goal Infrastructure (Scripts)
 1. `core/scripts/goal-selector.py` has `hours_since()` helper handling both `YYYY-MM-DD` and `YYYY-MM-DDTHH:MM:SS`
-2. `core/scripts/goal-selector.py` has `get_interval_hours()` helper with `remind_days * 24` fallback
+2. `core/scripts/_recurring_due.py` has `get_interval_hours()` with `remind_days * 24` fallback; `goal-selector.py` and the daemon's claim import it
 3. `core/scripts/goal-selector.py` `collect_candidates()` uses `interval_hours`/`hours_since` for recurring time gate
-4. `core/scripts/goal-selector.py` `score_goal()` `recurring_urgency` uses 1.5 baseline + capped overdue ratio: `min(1.5 + (hours_overdue - interval_hours) / interval_hours, 5.0)`
+4. `core/scripts/goal-selector.py` `score_goal()` `recurring_urgency` is log-scaled and capped: `min(urgency_base + log2(1 + overdue_ratio) * urgency_log_scale, urgency_max)`, the three values from `recurring` in `core/config/aspirations.yaml` (1.5, 1.5, 4.0)
 4b. `core/scripts/goal-selector.py` `score_goal()` `recurring_saturation` penalizes recurring goals when recent completions are recurring-heavy: `-(recurring_ratio * 4.0)` with weight 0.8
 5. `core/scripts/aspirations.py` `validate_goal()` accepts `interval_hours` (positive int) and `recurring` (bool)
 
@@ -539,14 +539,14 @@ No intermediate snapshot file is used — `/prime` and `retrieve.sh` read source
 26. **Runtime**: Setting `recurring: false` via `aspirations-update-goal.sh` permanently stops the goal
 27. **Runtime**: Aspirations with ANY recurring goals skip Phase 7 completion review (not just all-recurring)
 28. **Runtime**: After completing a recurring goal that was overdue by > `streak_mult` x interval (`recurring.streak_mult` in `core/config/aspirations.yaml`), `currentStreak` is 1 (not incremented)
-29. **Runtime**: `recurring_urgency` raw score never exceeds 5.0 in goal-selector.sh output
+29. **Runtime**: `recurring_urgency` raw score never exceeds `recurring.urgency_max` (4.0) in goal-selector.sh output
 30. **Runtime**: g-001-01 is skipped on first boot iteration when no non-recurring goals have been executed
 
 ### R9. Recurring Goal Data-Layer Guards
 31. `aspirations.py` `cmd_update_goal()` blocks `status=completed` on goals with `recurring: true` (exit 1)
-32. `aspirations.py` `cmd_complete()` blocks archival of aspirations containing any `recurring: true` goals (exit 1, unless `--force`)
-33. `aspirations.py` `cmd_retire()` blocks retirement of aspirations containing any `recurring: true` goals (exit 1, unless `--force`)
-34. `aspirations.py` `cmd_archive_sweep()` auto-recovers aspirations with recurring goals: resets status to `active`, resets corrupted recurring goals to `pending`
+32. The daemon's `complete()` (`mind_api/src/endpoints/aspirations_write.py`) blocks archival of aspirations containing any `recurring: true` goals (400 `recurring_goals_present`, unless `--force`)
+33. The daemon's `retire()` blocks retirement of aspirations containing any `recurring: true` goals (400 `recurring_goals_present`, unless `--force`)
+34. The daemon's `archive_sweep()` auto-recovers aspirations with recurring goals: resets status to `active`, resets corrupted recurring goals to `pending`
 35. `aspirations.py` `recompute_progress()` excludes recurring goals from `completed_goals` and `total_goals` counts; tracks `recurring_goals` separately
 36. `aspirations.py` `--summary` output shows `+ N recurring` suffix for aspirations with recurring goals
 37. **Runtime**: `aspirations-update-goal.sh g-XXX status completed` on a recurring goal exits 1 with BLOCKED message
@@ -556,10 +556,10 @@ No intermediate snapshot file is used — `/prime` and `retrieve.sh` read source
 
 ### R10. Premature-Archival Guards
 41. `aspirations.py` `find_unfinished_goals()` returns non-recurring goals whose status is not in `{completed, skipped, expired, decomposed}`
-42. `aspirations.py` `cmd_complete()` blocks archival when `find_unfinished_goals()` returns non-empty (exit 1, unless `--force`)
-43. `aspirations.py` `cmd_retire()` emits RETIREMENT NOTE to stderr when unfinished goals exist (warning, does not block)
-44. `aspirations.py` `cmd_archive_sweep()` recovers completed aspirations with unfinished non-recurring goals: resets status to `active`, recomputes progress
-45. `aspirations.py` `cmd_archive_sweep()` does NOT recover retired aspirations with unfinished goals (retirement = intentional abandonment)
+42. The daemon's `complete()` (`mind_api/src/endpoints/aspirations_write.py`) blocks archival when `_find_unfinished_goals()` returns non-empty (400 `unfinished_goals_present`, unless `--force`)
+43. The daemon's `retire()` returns a RETIREMENT NOTE warning when unfinished goals exist, and turns them `skipped` (does not block)
+44. The daemon's `archive_sweep()` recovers completed aspirations with unfinished non-recurring goals: resets status to `active`, recomputes progress
+45. The daemon's `archive_sweep()` does NOT recover retired aspirations with unfinished goals (retirement = intentional abandonment): it turns those goals `skipped` and archives
 46. **Runtime**: `aspirations-complete.sh asp-XXX` on aspiration with pending/in-progress/blocked goals exits 1 with BLOCKED message listing unfinished goals
 47. **Runtime**: `aspirations-complete.sh asp-XXX --force` succeeds despite unfinished goals (escape hatch works)
 48. **Runtime**: `aspirations-retire.sh asp-XXX` on aspiration with unfinished goals succeeds with RETIREMENT NOTE on stderr
@@ -638,7 +638,7 @@ _(Domain-specific items live in `world/verification-checklist.md`, seeded from `
 ## V. Script-Accessed JSONL Stores (Reasoning Bank, Guardrails, Pattern Signatures, Spark Questions, Journal)
 
 ### V1. Reasoning Bank + Guardrails Script Infrastructure
-1. `core/scripts/reasoning-bank.py` exists with `rb` and `guard` top-level subcommands
+1. `core/scripts/reasoning-bank.py` exists as a library, with no subcommands; the wrappers of item 2 reach the daemon (`/v1/rb/read`, `/v1/guard/read`, `/v1/store/*`)
 2. 8 shell wrappers exist: `reasoning-bank-read.sh`, `reasoning-bank-add.sh`, `reasoning-bank-update-field.sh`, `reasoning-bank-increment.sh`, `guardrails-read.sh`, `guardrails-add.sh`, `guardrails-update-field.sh`, `guardrails-increment.sh`
 3. `reasoning-bank-read.sh --summary` returns one-liner per record
 4. `reasoning-bank-read.sh --active` returns only status=active records
@@ -652,7 +652,7 @@ _(Domain-specific items live in `world/verification-checklist.md`, seeded from `
 11. No `world/knowledge/reasoning-bank/` directory exists (old YAML format deleted)
 
 ### V2. Pattern Signatures Script Infrastructure
-12. `core/scripts/pattern-signatures.py` exists with `read`, `add`, `update`, `update-field`, `record-outcome`, `set-status`, `migrate-yaml` subcommands
+12. `core/scripts/pattern-signatures.py` exists with `record-outcome` and `migrate-yaml` subcommands; the wrappers of item 13 reach the daemon (`/v1/pattern-signatures/*`, `/v1/store/*`)
 13. 6 shell wrappers exist: `pattern-signatures-read.sh`, `pattern-signatures-add.sh`, `pattern-signatures-update.sh`, `pattern-signatures-update-field.sh`, `pattern-signatures-record-outcome.sh`, `pattern-signatures-set-status.sh`
 14. `pattern-signatures-read.sh --summary` returns one-liner per record with accuracy stats
 15. `pattern-signatures-record-outcome.sh <id> CONFIRMED` atomically increments total+confirmed, recomputes `accuracy = confirmed / total`
@@ -662,7 +662,7 @@ _(Domain-specific items live in `world/verification-checklist.md`, seeded from `
 19. No `world/knowledge/patterns/pattern-signatures.yaml` exists (old YAML format deleted)
 
 ### V3. Spark Questions Script Infrastructure
-20. `core/scripts/spark-questions.py` exists with `read`, `add`, `update-field`, `increment`, `retire`, `promote`, `migrate-yaml` subcommands
+20. `core/scripts/spark-questions.py` exists with `increment`, `promote`, `migrate-yaml` subcommands; the wrappers of item 21 reach the daemon (`/v1/spark-questions/*`, `/v1/store/*`)
 21. 6 shell wrappers exist: `spark-questions-read.sh`, `spark-questions-add.sh`, `spark-questions-update-field.sh`, `spark-questions-increment.sh`, `spark-questions-retire.sh`, `spark-questions-promote.sh`
 22. `spark-questions-read.sh --active` returns only type=question, status=active records
 23. `spark-questions-read.sh --candidates` returns only type=candidate records
@@ -673,7 +673,7 @@ _(Domain-specific items live in `world/verification-checklist.md`, seeded from `
 28. No `meta/spark-questions.yaml` exists (old YAML format deleted)
 
 ### V4. Journal Script Infrastructure
-29. `core/scripts/journal.py` exists with `read`, `add`, `update`, `merge` subcommands
+29. No `core/scripts/journal.py` exists: the wrappers of item 30 reach the daemon (`/v1/journal/read`, `/v1/store/*`)
 30. 4 shell wrappers exist: `journal-read.sh`, `journal-add.sh`, `journal-update.sh`, `journal-merge.sh`
 31. `journal-read.sh --meta` returns computed metadata: total_sessions, last_updated, date_range (always derived from data)
 32. `journal-read.sh --latest` returns highest session number record
@@ -703,7 +703,7 @@ _(Domain-specific items live in `world/verification-checklist.md`, seeded from `
 50. **Runtime**: `meta/spark-questions.jsonl` shows incrementing `times_asked` counters after goal completions
 51. **Runtime**: `agents/<agent>/journal.jsonl` has one record per session with accumulated goals/events/tags
 52. **Runtime**: No direct JSONL file reads/edits by the LLM — all access through scripts
-53. All 8 JSONL scripts use `ensure_ascii=True` in `write_jsonl`, `append_jsonl`, and `write_json` functions (prevents Windows shell mojibake from creating unreadable surrogates): `grep -c "ensure_ascii=True" core/scripts/aspirations.py core/scripts/pipeline.py core/scripts/experience.py core/scripts/reasoning-bank.py core/scripts/journal.py core/scripts/pattern-signatures.py core/scripts/spark-questions.py core/scripts/retrieve.py` — each file returns >= 2
+53. All 7 JSONL scripts use `ensure_ascii=True` in `write_jsonl`, `append_jsonl`, and `write_json` functions (prevents Windows shell mojibake from creating unreadable surrogates): `grep -c "ensure_ascii=True" core/scripts/aspirations.py core/scripts/pipeline.py core/scripts/experience.py core/scripts/reasoning-bank.py core/scripts/pattern-signatures.py core/scripts/spark-questions.py core/scripts/retrieve.py` — each file returns >= 2
 
 ---
 
@@ -748,8 +748,8 @@ _(Domain-specific items live in `world/verification-checklist.md`, seeded from `
 
 ### X3. Progress Self-Healing
 11. `core/scripts/aspirations.py` has `recompute_progress()` helper — always derives progress from goals array
-12. `recompute_progress()` called in `cmd_add`, `cmd_update`, and `cmd_update_goal` (all three write paths)
-13. `cmd_complete` and `cmd_retire` do NOT call it (they don't modify goals arrays — progress already correct)
+12. `recompute_progress()` is called in `cmd_update_goal`, and its daemon twin `_recompute_progress()` (`mind_api/src/endpoints/aspirations_write.py`) in `add`, `add_goal`, `update_goal`, `update_goal_fields` and `complete_by`
+13. The daemon's `complete` and `complete_intent` call it when an intent block turns goals `superseded`; `retire` does not (turning open goals `skipped` changes neither count)
 14. `aspirations-read.sh --summary` progress counts always match actual goal counts
 
 ### X4. Runtime
@@ -855,9 +855,9 @@ _(Domain-specific items live in `world/verification-checklist.md`, seeded from `
 
 ### AA1. Script Infrastructure
 1. `core/scripts/aspirations.py` has `_clear_stale_blockers(items, archived_goal_ids)` helper
-2. `cmd_complete()` calls `_clear_stale_blockers` after `items.pop(idx)` and before `write_jsonl`
-3. `cmd_retire()` calls `_clear_stale_blockers` after `items.pop(idx)` and before `write_jsonl`
-4. `cmd_archive_sweep()` collects goal IDs from ALL aspirations being archived, calls `_clear_stale_blockers` on remaining
+2. The daemon's `complete()` and `complete_intent()` (`mind_api/src/endpoints/aspirations_write.py`) call its twin `_clear_stale_blockers_inline` after `items.pop(idx)` and before the live file is written
+3. The daemon's `retire()` calls `_clear_stale_blockers_inline` after `items.pop(idx)` and before the live file is written
+4. The daemon's `archive_sweep()` collects goal IDs from ALL aspirations being archived, calls `_clear_stale_blockers_inline` on remaining
 
 ### AA2. Runtime
 5. **Runtime**: After `aspirations-complete.sh <asp-id>`, no remaining active goals have `blocked_by` referencing goals from the archived aspiration
@@ -1037,7 +1037,7 @@ Verifies the agent confronts infrastructure errors instead of retreating to self
 ### AJ2. Scripts Exist and Work
 
 7. `core/scripts/aspirations-add-goal.sh` exists and adds a goal to an existing aspiration
-8. `core/scripts/aspirations.py` has `add-goal` subcommand that validates goal JSON and auto-assigns ID
+8. The daemon's `/v1/aspirations/add-goal` (`mind_api/src/endpoints/aspirations_write.py`) validates goal JSON and auto-assigns ID
 11b. `core/scripts/guardrail-check.sh` exists and `core/scripts/guardrail-check.py` implements matching
 11c. `guardrail-check.sh --context infrastructure --outcome succeeded --phase post-execution` returns guard-016, guard-017
 11d. `guardrail-check.sh --context any --phase pre-selection` returns guard-011, guard-014, guard-017
@@ -1391,18 +1391,15 @@ Verifies that cognitive core conventions are demand-loaded via `core/config/conv
 
 ### AP1. Convention Files Exist
 
-1. `core/config/conventions/` directory contains exactly 15 `.md` files
+1. Every `.md` file in `core/config/conventions/` has one row in `core/config/convention-index.md`, and every row names a file that exists
 2. Required files: `aspirations.md`, `pipeline.md`, `experience.md`, `reasoning-guardrails.md`, `pattern-signatures.md`, `spark-questions.md`, `journal.md`, `tree-retrieval.md`, `goal-schemas.md`, `goal-selection.md`, `session-state.md`, `infrastructure.md`, `secrets.md`, `handoff-working-memory.md`, `working-memory.md`
 3. `core/config/convention-index.md` holds the Convention Index table (moved out of CLAUDE.md 2026-12-18; CLAUDE.md keeps a pointer paragraph)
 
 ### AP2. Always-Loaded Files Are Slim
 
 4. `.claude/rules/conventions.md` does NOT exist (deleted — content moved to `core/config/conventions/`)
-5. `CLAUDE.md` is under 16,000 characters (target: ~15K, was ~24K)
-6. `.claude/rules/error-response.md` is under 600 characters (slim imperative + pointer)
-7. `.claude/rules/knowledge-freshness.md` is under 600 characters (slim imperative + pointer)
-8. `.claude/rules/verify-before-assuming.md` is under 500 characters (slim imperative + pointer)
-9. Total always-loaded (CLAUDE.md + all rules/*.md) is under 25,000 characters
+5. `bash core/scripts/hot-path-size-gate.sh --check --no-ratchet` passes: `CLAUDE.md` plus the rules without `paths:` front matter stay under the ceiling in `core/config/hot-path-budget.yaml` (how it works: `core/config/conventions/hot-path-size-budget.md`)
+6-9. Retired: the fixed character limits that stood here gave way to the budget in item 5
 
 ### AP3. Skill Front Matter Declarations
 
@@ -1854,7 +1851,7 @@ Verifies that the hook-based context deduplication system prevents redundant fil
 ## ACR. Aspiration Completion Review (Phase 7.5)
 
 ### ACR1. Gate Structure
-1. Phase 7.5 exists in `aspirations/SKILL.md` between `run_aspiration_spark()` and archival
+1. Phase 7.5 exists in `aspirations-complete-review/SKILL.md` between `run_aspiration_spark()` and archival
 2. `goals_added_to_completing_asp` initialized to 0 at Phase 7.5 entry, incremented during routing
 3. Single archival point at bottom of Phase 7, guarded by `goals_added_to_completing_asp == 0`
 4. Skipped/expired goals produce `abandoned_goal` findings (HIGH priority)
@@ -1940,10 +1937,10 @@ Verifies scoring/structural metadata lives exclusively in `_tree.yaml`, with `.m
 
 ### AX2. Retrieval Independence
 
-9. `retrieve.py` `build_concept_index()` reads ONLY `entities` from `.md` front matter (no scoring field reads)
+9. `tree_match.py` `build_concept_index()` (used by `retrieve.py`) reads ONLY `entities` from `.md` front matter (no scoring field reads)
 10. `retrieve.py` has no backfill code reading `.md` front matter into node dicts
 11. `retrieve.py` has protective comment above entity reading: "confidence/capability_level are NOT read from .md"
-12. `retrieve.py` `_compute_match_score()` reads `confidence` and `capability_level` from node dict (= `_tree.yaml`) only
+12. `tree_match.py` `_compute_match_score()` (used by `retrieve.py`) reads `confidence` and `capability_level` from node dict (= `_tree.yaml`) only
 
 ### AX3. Phase 2 Follow-Up (Skills Stop Dual-Writing)
 
@@ -2047,7 +2044,7 @@ Verifies the cross-platform bash wrapper pattern that prevents Git Bash on Windo
 
 ### PF2. _paths.sh Safety Under set -u
 
-5. `_paths.sh` line 26 uses `${MIND_AGENT:-}` — safe under `set -u` when MIND_AGENT is unset
+5. `_paths.sh` uses `${MIND_AGENT:-}` — safe under `set -u` when MIND_AGENT is unset
 6. All hook scripts source `_paths.sh` with `set -euo pipefail` — if `_paths.sh` crashes, ALL hooks die silently (stop hook, read dedup, compaction checkpoint)
 7. `_paths.sh` sets `AGENT_DIR=""` (not unset) when no agent bound — all downstream `[ -n "$AGENT_DIR" ]` checks work
 
@@ -2225,13 +2222,13 @@ Verifies the aspirations compact cache reduces repeated context loading from `as
 19. **Runtime**: After `aspirations-update-goal.sh`, next `load-aspirations-compact.sh` regenerates cache (staleness detected)
 20. **Runtime**: After autocompact, compact cache file is re-read (tracker cleared by PreCompact hook)
 21. **Runtime**: Phase 2.9 `entry-brief` call provides goal with `description` and `verification` fields for execution
-21a. **Runtime**: `aspirations-compact.json` stays under Read-tool 256KB cap. bravo g-115-194 found pretty-print `indent=2` inflated the file from 234KB → 335KB via whitespace alone — 30% of the file was structural spaces. Fix g-115-196 (2026-04-24): `core/scripts/aspirations.py` uses `indent=None, separators=(",", ":")`. Guard against regression to indent=2 or looser separators.
+21a. **Runtime**: `aspirations-compact.json` stays under Read-tool 256KB cap. bravo g-115-194 found pretty-print `indent=2` inflated the file from 234KB → 335KB via whitespace alone — 30% of the file was structural spaces. Fix g-115-196 (2026-04-24), now in `mind_api/src/endpoints/aspirations.py`: `indent=None, separators=(",", ":")`. Guard against regression to indent=2 or looser separators.
    Bash: for agent in alpha bravo; do f="$HOME/../.../$agent/session/aspirations-compact.json"; [ -f "$f" ] && python3 -c "import os,sys; s=os.path.getsize(sys.argv[1]); assert s < 262144, f'{sys.argv[1]}: {s} bytes > 256KB cap'; print(f'OK: {sys.argv[1]} {s} bytes')" "$f" || echo "$f: missing (cache may not yet be populated — re-run load-aspirations-compact.sh)"; done
-   Bash: grep -n 'json.dumps(compact' core/scripts/aspirations.py — verify indent=None separators=(",", ":") present; indent=2 is a regression
+   Bash: grep -n 'json.dumps(compact' mind_api/src/endpoints/aspirations.py — verify indent=None separators=(",", ":") present; indent=2 is a regression
 
 ### BE5. Targeted Goal Query (aspirations-query.sh)
 
-22. `core/scripts/aspirations.py` has `cmd_query` function and `query` subparser with `--goal-status`, `--goal-field`, `--title-contains` flags
+22. `mind_api/src/endpoints/aspirations_query.py` has the `query` handler behind the wrapper's `--goal-status`, `--goal-field`, `--title-contains` flags
 23. `core/scripts/aspirations-query.sh` exists as thin shell wrapper (same pattern as `aspirations-read.sh`)
 24. `aspirations-query.sh --goal-status in-progress` returns flat JSON array with `goal_id`, `asp_id`, `source`, `title`, `status` fields
 25. `aspirations-query.sh` searches BOTH world and agent queues and REFUSES `--source` with exit 2 (g-115-5214 — it used to accept-and-discard it, so `--source world` and `--source agent` returned byte-identical unions and a caller summing both double-counted; scope client-side on the per-row `source` key instead)
@@ -2250,7 +2247,7 @@ Verifies the dedicated working memory script layer (`wm-*.sh`) with slot_meta ti
 
 ### WM1. Script Infrastructure
 
-1. `core/scripts/wm.py` exists with 9 subcommands: read, set, append, clear, ages, prune, init, reset, clear-identity
+1. `core/scripts/wm.py` exists with 8 subcommands: set, append, clear, ages, prune, init, reset, clear-identity; the wrappers of item 2 reach the daemon (`/v1/wm/*`)
 2. 9 shell wrappers exist: `wm-read.sh`, `wm-set.sh`, `wm-append.sh`, `wm-clear.sh`, `wm-ages.sh`, `wm-prune.sh`, `wm-init.sh`, `wm-reset.sh`, `wm-clear-identity.sh`
 3. `wm-init.sh` creates `agents/<agent>/session/working-memory.yaml` with 15 slots + `slot_meta` section
 4. `wm-reset.sh` produces template matching `wm-init.sh` but preserves SESSION_IDENTITY_FIELDS (currently `{session_start}`) from the existing WM — distinct message, plus a `preserved:` suffix when any identity field survived the reset. Cleared explicitly only by `wm-clear-identity.sh` at /stop D4.5.
@@ -2261,7 +2258,7 @@ Verifies the dedicated working memory script layer (`wm-*.sh`) with slot_meta ti
 
 7. `echo '{"summary":"test"}' | wm-set.sh active_context` → `wm-read.sh --json` shows `slot_meta.active_context.updated_at` is non-null ISO timestamp
 8. `echo '{"claim":"test"}' | wm-append.sh micro_hypotheses` → appended item has `_item_ts` field with ISO timestamp
-9. `wm-read.sh active_context --json` → `slot_meta.active_context.accessed_at` updates (value returned BEFORE tracking write)
+9. `wm-read.sh active_context --json` leaves `slot_meta.active_context` as it was: a read writes nothing (`core/config/conventions/working-memory.md`)
 10. `wm-ages.sh --json` returns JSON with `minutes_since_update`, `minutes_since_access`, `update_count`, `item_count` per slot
 
 ### WM3. Pruning
@@ -2310,7 +2307,7 @@ Verifies the dedicated working memory script layer (`wm-*.sh`) with slot_meta ti
 4. `core/scripts/aspirations.py` `VALID_SCOPES = {"sprint", "project", "initiative"}`
 5. `core/scripts/aspirations.py` `validate_aspiration()` accepts optional `scope` — rejects invalid values
 6. `core/scripts/aspirations.py` `validate_aspiration()` accepts optional `sessions_active` — must be number
-7. `core/scripts/aspirations.py` `cmd_complete()` prints MATURITY WARNING when `sessions_active < archival_min_sessions`
+7. The daemon's `complete()` and `complete_intent()` (`mind_api/src/endpoints/aspirations_write.py`) return a MATURITY WARNING when `sessions_active` is below the scope's minimum (project 2, initiative 4: a copy in the code of `archival_min_sessions`; a sprint never warns)
 
 ### BF2. Create-Aspiration Integration
 8. `create-aspiration/SKILL.md` Step 3.7 (Scope Classification) is after Step 3 (Determine Aspirations), before Step 2.5 (Research)
@@ -2406,10 +2403,10 @@ Verifies the dedicated working memory script layer (`wm-*.sh`) with slot_meta ti
 ## BJ. MR-Search Integration (Episode Chaining, Exploration Mode, Temporal Credit)
 
 ### Episode Chaining (Priority 1)
-1. `core/config/aspirations.yaml` has `episode_chaining` section with `max_episodes_per_goal`, `chain_on_outcomes`, `context_zone_override`
+1. `core/config/aspirations.yaml` has `episode_chaining` section with `chain_on_outcomes`, `carry_forward_context`, `context_zone_override`
 2. `core/config/aspirations.yaml` `chain_on_outcomes` contains only `"failed"` (NOT `"blocked"` or `"surprise_gt_7"` — those were removed as incorrect targets)
 3. `core/config/aspirations.yaml` `context_zone_override.tight` is `0` (disabled, not 1)
-4. `core/config/aspirations.yaml` `modifiable` has `max_episodes_per_goal` with bounds
+4. `core/config/aspirations.yaml` has no `max_episodes_per_goal`, neither in the section nor in `modifiable` (removed by g-243-02)
 5. `core/config/memory-pipeline.yaml` `slot_types` includes `episode_chain`
 6. `core/config/memory-pipeline.yaml` `working_memory_slots` has `episode_chain` template with `goal_id`, `max_episodes`, `current_episode`, `episodes` array
 7. `core/config/conventions/goal-schemas.md` has "Episode Chaining Fields" section with `episode_history` schema
@@ -2427,8 +2424,8 @@ Verifies the dedicated working memory script layer (`wm-*.sh`) with slot_meta ti
 13. `core/config/aspirations.yaml` has `exploration_mode` section with `auto_designate_below_capability`, `max_exploration_fraction`, `shield_from`, `retain_in`
 14. `core/config/aspirations.yaml` `modifiable` has `auto_designate_below_capability` and `max_exploration_fraction` with bounds
 15. `core/config/conventions/goal-schemas.md` has "Execution Mode Field" section documenting `execution_mode`: `"standard"` | `"exploration"`
-16. `aspirations/SKILL.md` Phase 2.5 has exploration mode auto-designation block that reads `exploration_mode` config
-17. `aspirations/SKILL.md` Phase 2.5 auto-designation checks session exploration fraction cap before designating
+16. `aspirations-select/SKILL.md` Phase 2.5 has exploration mode auto-designation block that reads `exploration_mode` config
+17. `aspirations-select/SKILL.md` Phase 2.5 auto-designation checks session exploration fraction cap before designating
 18. `aspirations-state-update/SKILL.md` Step 5 has exploration mode gate: skips `accuracy_drop` and `consecutive_losses` triggers
 19. `aspirations-state-update/SKILL.md` Step 8.8 adds `exploration_mode: true` to imp@k snapshot when applicable
 20. **Runtime**: IF any goal was executed in a category with capability_level < 0.30:
@@ -2480,7 +2477,7 @@ Verifies the dedicated working memory script layer (`wm-*.sh`) with slot_meta ti
 ### Known Design Limitations (verify these are NOT bugs)
 48. `reflection_effectiveness_by_type` only tracks spark reflections (Phase 6.5 tags artifacts). Hypothesis and execution reflection sub-skills do not yet tag their artifacts with `source_reflection_id` — this is a known limitation, not a bug. Step 0.3 (via `reflect-triggers.py`) guards against this with `total >= 3`.
 49. Episode chaining only fires on `"failed"` outcomes. Infrastructure failures (`INFRASTRUCTURE_UNAVAILABLE`, `RESOURCE_BLOCKED`) are explicitly excluded — Phase 4.0's blocker protocol handles those.
-50. Episode chaining's runtime max is `context_zone_override[zone]` read live from `context-budget.json` each iteration. `max_episodes_per_goal: 3` in the same config section is currently unread at runtime (retained only as an evolution-modifiable bound at `modifiable.max_episodes_per_goal`).
+50. Episode chaining's runtime max is `context_zone_override[zone]` read live from `context-budget.json` each iteration. `max_episodes_per_goal`, which nothing read, was removed by g-243-02.
 
 ---
 
@@ -2691,15 +2688,15 @@ Verifies the dedicated working memory script layer (`wm-*.sh`) with slot_meta ti
 
 ### BO2. Schema
 4. `core/config/conventions/goal-schemas.md` documents `blocked_since`, and that a missing stamp keeps the goal blocked (fail-closed since g-115-1344)
-5. `core/config/conventions/goal-schemas.md` `blocked_since` entry mentions `cmd_add`, `cmd_add_goal`, and `cmd_update_goal` as auto-setters
+5. `core/config/conventions/goal-schemas.md` `blocked_since` entry names the daemon's `add`, `add_goal` and `update_goal`, and `cmd_update_goal`, as auto-setters
 
 ### BO3. Auto-Management (aspirations.py)
 6. `mind_api/src/endpoints/aspirations.py` `_COMPACT_GOAL_KEEP` set (daemon SSOT since g-115-2499) includes `"blocked_since"`
 7. `core/scripts/aspirations.py` `cmd_update_goal()` — after `goal[field] = value`, if `field == "blocked_by"` and value is truthy, sets `blocked_since` if not already set
 8. `core/scripts/aspirations.py` `cmd_update_goal()` — if `field == "blocked_by"` and value is falsy, clears `blocked_since` to `None`
-9. `core/scripts/aspirations.py` `cmd_add_goal()` — before lock, if goal has `blocked_by` and no `blocked_since`, auto-sets it
-10. `core/scripts/aspirations.py` `cmd_add()` — before validation, iterates goals and auto-sets `blocked_since` for any with non-empty `blocked_by`
-10a. `core/scripts/aspirations.py` `cmd_update()` — before validation, iterates goals and auto-sets `blocked_since` for any with non-empty `blocked_by` (same pattern as `cmd_add`)
+9. The daemon's `add_goal()` (`mind_api/src/endpoints/aspirations_write.py`) — before lock, if goal has `blocked_by` and no `blocked_since`, auto-sets it
+10. The daemon's `add()` (same file) — before validation, iterates goals and auto-sets `blocked_since` for any with non-empty `blocked_by`
+10a. The daemon's `update_goal()` (same file) keeps the same two cascades as items 7 and 8; `update_aspiration()`, which replaced `cmd_update`, sets no `blocked_since`
 11. `core/scripts/aspirations.py` `_clear_stale_blockers()` — when `blocked_by` becomes empty (all deps resolved), clears `blocked_since` to `None`
 
 ### BO4. Timeout Enforcement (goal-selector.py)
@@ -2718,7 +2715,7 @@ Verifies the dedicated working memory script layer (`wm-*.sh`) with slot_meta ti
 ### BO6. Runtime
 21. **Runtime**: A goal with `blocked_by: ["g-XXX-YY"]` and `blocked_since` set 49 hours ago appears in `goal-selector.sh select` output only when `g-XXX-YY` has ended without completing or does not exist (expired, fail-open). While `g-XXX-YY` is still open (pending, in-progress or blocked) the goal stays out of `select` and `collect_blocked()` reports it as dependency-blocked (fail-closed, g-115-1344). Corrected 2026-12-06 (bravo): this item used to say any 49-hour block appears in `select`.
 22. **Runtime**: A goal with `blocked_by: ["g-XXX-YY"]` and `blocked_since` set 10 hours ago should NOT appear in `goal-selector.sh select` output (still blocked)
-23. **Runtime**: A goal with `blocked_by: ["g-XXX-YY"]` and NO `blocked_since` field should appear in `goal-selector.sh select` output (missing timestamp = immediate fail-open)
+23. **Runtime**: A goal with `blocked_by: ["g-XXX-YY"]` and NO `blocked_since` field should NOT appear in `goal-selector.sh select` output (missing timestamp = stays blocked, fail-closed since g-115-1344)
 24. **Runtime**: After `aspirations-update-goal.sh <goal-id> blocked_by '["g-001-01"]'`, the goal should have a non-null `blocked_since` timestamp
 25. **Runtime**: After `aspirations-update-goal.sh <goal-id> blocked_by '[]'`, the goal's `blocked_since` should be `null`
 
@@ -2918,7 +2915,7 @@ negations, and the first semantic override on the routine/deep classifier.
 ### BQ12. Gate Invocation Correctness (added session-48, 2026-04-18 review)
 44. **Runtime**: `py core/scripts/exhaustive-search-gate.py --claim-text "test" --tiers-used tree --queries-count 1` produces valid JSON on stdout and exits 0 (no-trigger no-op path). The analogous `bash core/scripts/exhaustive-search-gate.py ...` form fails with exit 2, empty stdout, ≥500 bytes stderr — regression canary for the `bash <file>.py` silent-failure bug (guard-156)
 45. **Runtime**: `py core/scripts/jsonl-field-probe.py` and `py core/scripts/audit-schema-gate.py` AGREE on explicit-null terminals. For a record `{"utilization":{"times_active":null}}`: probe reports `field_present: false`; gate reports `would_block: true`. The opposite result from either script indicates a semantic regression between the two tools
-46. **Static**: `grep -rn "times_triggered" .claude/skills/{reflect,respond,aspirations-spark}/SKILL.md core/config/conventions/reasoning-guardrails.md` returns zero matches — guardrail-context drift is fully cleared. (Pattern-signature-context matches in `aspirations-evolve/SKILL.md:590-591`, `reflect/SKILL.md:220`, `reflect-maintain/SKILL.md:68,71` are KNOWN DRIFT pending g-115-50 resolution; do NOT include those files in this grep.)
+46. **Static**: `grep -rn "times_triggered" .claude/skills/{reflect,respond,aspirations-spark,aspirations-evolve,reflect-maintain}/SKILL.md` returns zero matches — guardrail-context drift is fully cleared. (`core/config/conventions/reasoning-guardrails.md` names the field only to say that guardrails do not carry it; do NOT include it in this grep.)
 47. **Static**: `reasoning-bank.py` `UTILIZATION_COUNTERS` has a comment-block above it citing rb-245 and warning against reintroducing a top-level `times_triggered`. `audit-schema-gate.py._get_dotted` has a `DO NOT CHANGE` comment on the `cur is None → False` semantic. Both are load-bearing; removing either comment recreates conditions for the rb-245 class of bug
 48. **Static**: `core/config/meta.yaml` `backpressure.audit_only_fields` block exists and lists at minimum `reflection-strategy.yaml: [roi_history, reflection_quality_log]` and `step-attribution.yaml: [step_attribution]`. Without this skiplist, meta-backpressure rolls back append-only audit logs as if they were tunable parameters (rb-504, the wk-001 systematic_bias). Verified by g-115-204.
 49. **Runtime**: `py core/scripts/meta-backpressure.py` with a monitor on `reflection-strategy.yaml::roi_history` and 5+ below-baseline checks emits `audit_only_skipped` for that monitor and zero `rollback_actions` against that field. The legacy rollback path remains live for tunable fields (e.g., a non-listed field like `class_balance.targets` still rolls back at the same threshold). Verified by g-115-204 end-to-end test.
@@ -3034,7 +3031,7 @@ The aspirations-precheck has three precheck sentinel gates that follow the same 
 
 ## BR9. Tree-Encoding-Drift Gate Tree-Encoded Signal Wiring (g-115-282)
 
-The tree-encoding-drift-gate increments `goals_since_last_tree_update` every state-update. Without a "tree was actually encoded this iteration" signal, the counter over-fires on iterations whose deep encoding work landed in non-tree stores (rules / board / RB / guardrails / docs). The `--tree-updated` flag (already at `iteration-close.sh:105` and passed to `state-update-audit.sh:509`) is the concrete signal; g-115-282 wires it through to the drift gate so the counter short-circuits to 0 (without setting the sentinel) when the iteration genuinely did tree work. Source: g-115-282 (filed in felt-sense iter-141 Lane 4, executed iter-141 same iteration).
+The tree-encoding-drift-gate increments `goals_since_last_tree_update` every state-update. Without a "tree was actually encoded this iteration" signal, the counter over-fires on iterations whose deep encoding work landed in non-tree stores (rules / board / RB / guardrails / docs). The `--tree-updated` flag (already in `iteration-close.sh` and passed to `state-update-audit.sh`) is the concrete signal; g-115-282 wires it through to the drift gate so the counter short-circuits to 0 (without setting the sentinel) when the iteration genuinely did tree work. Source: g-115-282 (filed in felt-sense iter-141 Lane 4, executed iter-141 same iteration).
 
 36. **Static**: `grep -q "GATE_ARGS" core/scripts/iteration-close.sh` AND `grep -q '\[\[ "$TREE_UPDATED" == "true" \]\] && GATE_ARGS+=(--tree-updated)' core/scripts/iteration-close.sh` — the conditional pass-through array exists at the gate call site. Without this wiring the flag never reaches the gate and over-fire returns.
 37. **Static**: `grep -q '"--tree-updated" in sys.argv' core/scripts/tree-encoding-drift-gate.py` — the gate parses the flag in main(). Without parsing, the flag is silently dropped even if iteration-close passes it.

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """PreToolUse[Bash] hook -- Layer A of the store-write-cat defense ().
 
-Refuse $(cat FILE) passed to a store-mutating wrapper unless the same command asserts FILE with test -s and a sentinel grep (guard-2455)
+Refuse $(cat FILE) passed to a store-mutating wrapper unless the same command asserts FILE with test -s and a grep for one plain word (guard-2455)
 
 The predicate lives in _store_write_cat_predicate.py -- shared with the Layer C audit.
 The rule file (.claude/rules/store-write-payload-assertion.md) is Layer B.

@@ -90,7 +90,7 @@ OVERRIDE_DOMAIN_SUITE=""
 # What was and was NOT broken (measured 2026-07-28, don't re-derive):
 #   - `--tree-updated` was ALREADY reachable here, via the  auto-detect
 #     inside iteration-close do_state_update (probes iteration-checkpoint.json
-#     :selected_at against tree .md mtimes). Since state-update-audit.py:94 sets
+#     :selected_at against tree .md mtimes). Since state-update-audit.py sets
 #     `measured = bool(tree_updated) or any(...)`, a recurring deep close that
 #     edited the tree before this wrapper ran was already measured.
 #   - The three VALUE flags had no auto-detect and no parser entry, so they were
@@ -236,6 +236,19 @@ then
     exit 1
 fi
 
+# Both queues can hold this id, as two goals (aspirations.md, Dual-Scope Bootstrap IDs). When this
+# session's claim is on the other one (rc 3), the phases below refuse, but the streaks, the spark
+# and the counters around them would still move. Any other answer goes on.
+if [[ -n "${MIND_SID:-}" ]]; then
+    _queue_rc=0
+    _queue_why="$(python3 "$SCRIPT_DIR/goal-store-resolve.py" --goal "$GOAL_ID" --source "$SOURCE" \
+        --sid "$MIND_SID" 2>&1)" || _queue_rc=$?
+    if [[ $_queue_rc -eq 3 ]]; then
+        echo "recurring-close: $_queue_why" >&2
+        exit 2
+    fi
+fi
+
 # ─────────────────── deliverable-file verification () ───────────────────
 # rb-428 class: a recurring skill's deliverable-writing step (e.g. /agent-completion-
 # report writing agents/<agent>/COMPLETION-REPORT.md in its Phase 4) is LLM-gated and
@@ -339,9 +352,32 @@ fi
 # Fail-open: script always exits 0; on error it echoes the caller's claimed
 # outcome on stdout. Caller continues with the unflipped outcome — never
 # blocks recurring close.
+#
+# Asked BEFORE the mutation: a repeat of a close this session already landed is no new occurrence.
+# It must not advance the streaks here, re-arm the Phase-6 spark, or advance the run counters in
+# finalize_counters. The later phases still run: a gate may have refused one of them the first
+# time, and repeating this command is how a caller comes back to it. Cost, accepted: a first run
+# killed by SIGKILL after verify, before its EXIT trap, keeps its counters one short.
+
+# The store's answer to "did this session close this occurrence?". verify's rc 3 alone is not
+# that answer: a sub-call's own rc 3 can pass through it.
+_own_close_landed() {
+    [[ -n "${GOAL_ID:-}" && -n "${MIND_SID:-}" ]] || return 1
+    local verdict
+    verdict="$(python3 "$SCRIPT_DIR/goal-store-resolve.py" --goal "$GOAL_ID" --source "${SOURCE:-}" \
+        --sid "$MIND_SID" --completed-elsewhere 2>/dev/null)" || true
+    [[ "$verdict" == *'"verdict": "completed-by-self"'* ]]
+}
+
+ALREADY_CLOSED=0
+if _own_close_landed; then
+    ALREADY_CLOSED=1
+    FINAL_OUTCOME="$ORIGINAL_OUTCOME"
+else
 FINAL_OUTCOME="$(bash "$SCRIPT_DIR/recurring-loop-state-mutate.sh" \
     --goal-id "$GOAL_ID" --outcome "$OUTCOME" \
     || echo "$ORIGINAL_OUTCOME")"
+fi
 # Strip whitespace defensively; one-token outcome on stdout per the contract.
 FINAL_OUTCOME="$(echo -n "$FINAL_OUTCOME" | tr -d '[:space:]')"
 if [[ "$FINAL_OUTCOME" != "routine" && "$FINAL_OUTCOME" != "deep" ]]; then
@@ -374,6 +410,7 @@ OUTCOME="$FINAL_OUTCOME"
 #
 # Fail-open at every step — must never change MAX_RC or block the close.
 write_phase6_sentinel() {
+    [[ "${ALREADY_CLOSED:-0}" != "1" ]] || return 0  # a repeat of a landed close owes no new spark
     local _exp _set _payload _existing _verdict
     _exp="$($PYLAUNCH -c "from datetime import datetime, timedelta; print((datetime.now() + timedelta(minutes=60)).isoformat(timespec='seconds'))" 2>/dev/null || true)"
     if [[ -z "$_exp" ]]; then
@@ -608,7 +645,12 @@ run_phase() {
     # nobody else is going to" -- instead of relying on which role happens to
     # be running.
     RECURRING_TALLY_OWNER="recurring-close" bash "$SCRIPT_DIR/iteration-close.sh" "$@" || rc=$?
-    if [[ $rc -ne 0 ]]; then
+    if [[ "$phase_name" == "verify" && $rc -eq 3 && "${ALREADY_CLOSED:-0}" == "1" ]]; then
+        # verify refuses to repeat a close this session already landed. That is no failure:
+        # the repair text below would send the caller to a verify that is refused each time.
+        echo "[recurring-close] ${GOAL_ID:-?}: already closed, nothing was written. achievedCount, the streak and the run counters did not move. The steps after verify run again, in case a gate stopped one the first time."
+        PHASE_RESULTS+="verify=already-closed "
+    elif [[ $rc -ne 0 ]]; then
         echo "[recurring-close] PHASE FAILED: $phase_name (rc=$rc) — continuing to next phase" >&2
         PHASE_RESULTS+="${phase_name}=fail(${rc}) "
         FAILED_PHASES+="${phase_name} "
@@ -699,6 +741,7 @@ trap 'exit 130' INT
 # FINALIZE line, counters unmoved, pull_signal left set). The tests pin the order.
 finalize_counters() {
     [[ "$COUNTERS_FINALIZED" == "1" ]] && return 0
+    [[ "${ALREADY_CLOSED:-0}" != "1" ]] || return 0  # a repeat of a landed close is no new run
     [[ "$COUNTERS_OWED" == "1" ]] || return 0
     COUNTERS_FINALIZED=1
 
@@ -1188,6 +1231,10 @@ COUNTERS_OWED=1
 # a no-op after this (COUNTERS_FINALIZED), so a completed run advances each
 # counter exactly once.
 finalize_counters
+
+# In a member's home the standing subject goal may come back before its clock (). AFTER
+# finalize_counters: that step clears the goal's pull_signal, and this may set a fresh one.
+python3 "$SCRIPT_DIR/standing-goal-recall.py" || true
 
 # ─────────────────────────── Phase 4.25 enforcement () ───────────────────────────
 # Per-goal experience-staleness check for deep-outcome recurring goals.

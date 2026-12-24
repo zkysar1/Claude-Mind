@@ -274,7 +274,7 @@ def build(formation, args, today, windows, agent_dir, pipeline=None):
                 errors.append("experience: no agent is bound (MIND_AGENT), so the .md has no home")
             elif hid:
                 md = Path(agent_dir) / "experience" / f"exp-{hid}.md"
-                if not md.is_file():
+                if not md.is_file() and not args.dry_run:  # a dry run is how a caller learns the path
                     errors.append(f"experience: write {md} first (the formation context the "
                                   "record points at)")
                 try:
@@ -531,6 +531,9 @@ def main(argv=None, stdin=None, runner=run_wrapper, today=None, windows=None,
         return RC_REFUSED
     if args.dry_run:
         plan["result"] = "dry-run"
+        note = (plan["experience"] or {}).get("content_path")
+        if note and not (PROJECT_ROOT / note).is_file():
+            plan["write_first"] = note
         print(json.dumps(plan, indent=2, ensure_ascii=False))
         return RC_OK
     rc, report = execute(plan, args, runner, meta_dir)

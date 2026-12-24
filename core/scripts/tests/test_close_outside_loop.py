@@ -8,9 +8,9 @@ Neither ever cleared, the session's second close was refused both writes, and a
 later loop entry on the box would read them as its own unfinished iteration.
 
 Pinned here, each against the REAL source (extracted, never re-typed):
-  1. PROBE       the mode case in iteration-close.sh: only reader and assistant count
-                 as outside the loop; autonomous, empty, NO_AGENT and a failed probe
-                 keep the loop's behaviour, which loses nothing. A live worker Body
+  1. PROBE       the close-path.sh test in iteration-close.sh: only reader and assistant
+                 count as outside the loop; autonomous, empty, NO_AGENT and a failed
+                 probe keep the loop's behaviour, which loses nothing. A live worker Body
                  (BODY_ROLE=worker) is in the loop whatever its box's mode file reads.
   2. GATES       the slot write and the knowledge_debt record are mutually exclusive
                  and together arm on exactly the closes the slot gate armed on before.
@@ -106,11 +106,9 @@ def td():
 
 def _probe_block() -> tuple:
     lines = _lines()
-    start = _index(lines, lambda ln: ln.startswith('case "$(bash "$SCRIPT_DIR/session-mode-get.sh"'),
-                   what="the session-mode probe")
-    esac = _index(lines, lambda ln: ln.strip() == "esac", start + 1, "the probe's esac")
-    end = _index(lines, lambda ln: ln.startswith('if [[ "${BODY_ROLE:-}"'), esac + 1, "the live-worker exclusion")
-    assert end - esac <= 5, "the live-worker exclusion moved away from the probe; update this harness"
+    start = _index(lines, lambda ln: ln.startswith('if [[ "$(bash "$SCRIPT_DIR/close-path.sh"'),
+                   what="the close-path probe")
+    end = _index(lines, lambda ln: ln == "fi", start + 1, "the probe's fi")
     return start, "\n".join(lines[start:end + 1])
 
 
@@ -125,6 +123,7 @@ def _probe_block() -> tuple:
 ])
 def test_probe_counts_only_reader_and_assistant_as_outside_the_loop(td, printed, rc, expected):
     _, block = _probe_block()
+    shutil.copy(CORE_SCRIPTS / "close-path.sh", td / "close-path.sh")
     if printed is not None:
         _exe(td / "session-mode-get.sh", f"#!/usr/bin/env bash\nprintf '%s\\n' {json.dumps(printed)}\nexit {rc}\n")
     r = _run(f'set -euo pipefail\n{block}\necho "$CLOSE_OUTSIDE_LOOP"\n', {"SCRIPT_DIR": str(td)}, td)
@@ -140,6 +139,7 @@ def test_probe_counts_only_reader_and_assistant_as_outside_the_loop(td, printed,
 ])
 def test_probe_keeps_a_live_worker_body_in_the_loop(td, printed, role, expected):
     _, block = _probe_block()
+    shutil.copy(CORE_SCRIPTS / "close-path.sh", td / "close-path.sh")
     _exe(td / "session-mode-get.sh", f"#!/usr/bin/env bash\nprintf '%s\\n' {json.dumps(printed)}\n")
     r = _run(f'set -euo pipefail\n{block}\necho "$CLOSE_OUTSIDE_LOOP"\n',
              {"SCRIPT_DIR": str(td), "BODY_ROLE": role}, td)

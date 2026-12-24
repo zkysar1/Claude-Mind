@@ -175,9 +175,6 @@ SAMPLE_RATE_KEY = "review_sample_rate"
 DEFAULT_SAMPLE_RATE = 0.2
 SAMPLE_SEED = "close-review-sample-v1"
 
-TERMINAL_NOT_CLOSED = ("pending", "in-progress", "blocked", "skipped", "expired",
-                       "decomposed", "superseded")
-
 #: The statuses in which a review request still wants its verdict: open (the close waits on
 #: it) or completed (closed on the promise of a later review). On any other status the
 #: request is moot.
