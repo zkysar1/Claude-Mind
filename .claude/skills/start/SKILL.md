@@ -645,7 +645,7 @@ DONE.
    changes the exit code (`--tidy` runs only when every write landed). It exits: 0 all landed; 1 bad
    usage/unknown mode; 2 agent-mode FAILED; 3 persona-active FAILED; 4 runner-claim
    FAILED; 5 halt-or-unrecognized verdict (never writes RUNNING); 6 RUNNING flip
-   FAILED; 10 join-as-worker; 11 refuse.
+   FAILED; 7 not the mode asked for; 10 join-as-worker; 11 refuse.
 
    **HALT ON NON-ZERO EXIT** — act on the code, not the integer alone:
    - 2 → the mode write failed. STOP. Do NOT proceed to step 2.5 / mode-specific
@@ -675,6 +675,8 @@ DONE.
      > exit 6). The agent stays IDLE; investigate stderr above and retry
      > `/start <agent-name>`. Without this halt, `/boot` would read state=IDLE and
      > abort with "Agent is stopped" — confusing failure mode.
+   - 7 → `--mode` is not the mode this `/start` asked for. Do what stderr says: the
+     binding again (Step 0), then this script, both with the mode it names.
    - 10 → `join-as-worker` (a live reducer runs on another machine) → run CW-pre..CW3
      below (see the autonomous branch). This is NOT a refusal; do not stop to offer
      options.

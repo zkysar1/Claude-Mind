@@ -222,9 +222,16 @@ if [ -z "$HOOK_AGENT" ]; then
             if [ "$_SU_N" -lt 2 ]; then
                 _SU_N=$((_SU_N + 1))
                 echo "$(date +%Y-%m-%dT%H:%M:%S) BLOCK gate=start-unbound sid=$HOOK_SID agent=$_SU_AGENT hold=$_SU_N" >> "$LOG" 2>/dev/null || true
+                # Name the mode asked for (): a home's Mind held here read "reader", the
+                # answer for NO mode file, finished the start in that mode and stood idle, billed.
+                _SU_MODE="$(printf '%s' "$STDIN_JSON" | $PY "$CORE_ROOT/scripts/start_unbound_hold.py" --asked-mode 2>>"$LOG" || true)"
+                case "$_SU_MODE" in
+                    reader|assistant|autonomous) _SU_MODE=" The mode it asked for is $_SU_MODE, whatever session-mode-get.sh answers: with no mode on disk that script says reader." ;;
+                    *) _SU_MODE="" ;;
+                esac
                 printf '{"decision": "block", "reason": "%s"}\n' \
-                    "START NOT FINISHED (g-375-223): this session ran /start $_SU_AGENT and is not bound: it has no binding.yaml under agents/$_SU_AGENT/sessions/. No stop hook holds an unbound session, so a worker Body stops here for good. If /start displayed a refusal or a HALT, that stop is deliberate: end the turn again. Otherwise continue /start from the step it stopped at, with tool calls, not a text reply. On a worker Body the whole worker branch is ONE Bash call with a 600000 ms timeout: bash core/scripts/start-join-worker.sh --agent $_SU_AGENT; echo JOIN_RC=\$? and then, after JOIN_RC=0, load the worker-loop skill. Hold $_SU_N of 2."
-                unset _LIVE_SIDS _RSF _RSID _RAGENT _SU_AGENT _SU_N
+                    "START NOT FINISHED (g-375-223): this session ran /start $_SU_AGENT and is not bound: it has no binding.yaml under agents/$_SU_AGENT/sessions/. No stop hook holds an unbound session, so a worker Body stops here for good. If /start displayed a refusal or a HALT, that stop is deliberate: end the turn again. Otherwise continue /start from the step it stopped at, with tool calls, not a text reply. On a worker Body the whole worker branch is ONE Bash call with a 600000 ms timeout: bash core/scripts/start-join-worker.sh --agent $_SU_AGENT; echo JOIN_RC=\$? and then, after JOIN_RC=0, load the worker-loop skill.$_SU_MODE Hold $_SU_N of 2."
+                unset _LIVE_SIDS _RSF _RSID _RAGENT _SU_AGENT _SU_N _SU_MODE
                 exit 0
             fi
         fi

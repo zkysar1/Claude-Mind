@@ -78,6 +78,7 @@ sys.path.insert(0, str(SCRIPT_DIR))
 
 try:
     import yaml
+    import body_manners
     from _paths import AGENT_DIR, CORE_ROOT, WORLD_DIR
     from _fileops import acquire_lock, release_lock
     from _runtime_bash import bash_cmd  # : Windows-safe bash resolution
@@ -489,6 +490,13 @@ def run(threshold: int, dry_run: bool) -> dict:
     # WM access during validation. Counters are already persisted with the
     # post-fire reset; if filing fails the next iteration starts fresh.
     for sentinel, stuck in fired_records:
+        # In a member's home the late flag is a line, never work: the goal is about the framework's
+        # own bookkeeping, and one of them took 18 % of a measured Start ().
+        if not dry_run and body_manners.body_present():
+            print(f"[stale-sentinel-canary] LATE {sentinel}: set for {stuck} rounds. No goal filed: "
+                  f"this is a member's home.", file=sys.stderr)
+            report["sentinels"][sentinel]["filing_result"] = {"in_home": True}
+            continue
         # Dedup (): on the LIVE filing path, suppress a re-file when an
         # OPEN or recently-filed identical-origin_signal Investigate already
         # exists. The counter was already reset post-fire, so a still-stuck

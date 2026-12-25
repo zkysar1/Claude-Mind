@@ -83,6 +83,8 @@
 #   11  acquire verdict refuse (only with --reducer-only) — a peer holds the
 #       live claim; the skill refuses the autonomous start.
 #   6   write 4 FAILED — agent-state RUNNING (flip or read-back mismatch).
+#   7   --mode is not the mode this session's newest /start asked for
+#       (). Nothing was written; the message names the mode.
 #
 # Every failure prints `FAILED: <step> — <why>` to stderr before exiting.
 
@@ -131,6 +133,23 @@ _fail() {  # _fail <code> <step> <why>
     echo "FAILED: $2 — $3" >&2
     exit "$1"
 }
+
+# ── the mode asked for decides () ─────────────────────────────────
+# A served home's bare /start was finished with --mode reader: the Mind had read
+# session-mode-get.sh, which says reader when NO mode file exists. Only a session
+# whose transcript lies in this workspace is judged; one that is absent, unreadable
+# or without a /start gives no verdict, and the start goes on (fail-open).
+_TRANSCRIPT="$PROJECT_ROOT/.zakcode/transcripts/$SID.jsonl"
+if [ -n "$SID" ] && [ -r "$_TRANSCRIPT" ]; then
+    _PY=python3
+    if source "$CORE_ROOT/scripts/_python_launcher.sh" 2>/dev/null; then
+        _PY="$(rt_python_launcher)" || _PY=python3
+    fi
+    ASKED="$($_PY "$SCRIPT_DIR/start_unbound_hold.py" --asked-mode "$_TRANSCRIPT" "$AGENT" 2>/dev/null)" || ASKED=""
+    if [ -n "$ASKED" ] && [ "$ASKED" != "$MODE" ]; then
+        _fail 7 "mode" "this session's /start asked for '$ASKED', not '$MODE'. Nothing was written. Write the session binding again with --mode $ASKED, then run this script with --mode $ASKED. (session-mode-get.sh says reader when no mode is on disk; that is nobody's choice.)"
+    fi
+fi
 
 _step() {  # _step <open|tidy> <step> <rc> — one fail-open status line
     if [ "$3" = 0 ]; then echo "[start-state-writes] $1: $2 ok"

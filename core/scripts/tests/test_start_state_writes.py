@@ -15,6 +15,7 @@ fixture handling on the local path (guard-881).
 """
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -196,6 +197,65 @@ def test_assistant_writes_only_mode_and_persona(tmp_path):
 
 def test_reader_writes_only_mode_and_persona(tmp_path):
     stub, fake_root, order_file = _make_stubs(tmp_path)
+    r = _run(stub, fake_root, order_file, ["--agent", "fakeagent", "--mode", "reader"])
+    assert r.returncode == 0, r.stderr
+    assert _order(order_file) == ASSISTANT_EXPECTED_ORDER
+
+
+# ── the mode asked for decides () ─────────────────────────────────
+
+def _served_transcript(fake_root: Path, *typed: str, sid: str = "test-sid-0001") -> Path:
+    """The served session's transcript, where the harness keeps it: a typed command per row."""
+    shutil.copy(ROOT / "core" / "scripts" / "start_unbound_hold.py",
+                fake_root / "core" / "scripts" / "start_unbound_hold.py")
+    path = fake_root / ".zakcode" / "transcripts" / f"{sid}.jsonl"
+    path.parent.mkdir(parents=True)
+    path.write_text("".join(json.dumps(
+        {"type": "user", "timestamp": "2026-12-24T23:43:23Z", "message": {"role": "user", "content": [
+            {"type": "text", "text": "<command-message>start is running</command-message>\n"
+             f"<command-name>/start</command-name>\n<command-args>{args}</command-args>\n\n# /start"}]}}) + "\n"
+        for args in typed))
+    return path
+
+
+@pytest.mark.parametrize("mode", ["reader", "assistant"])
+def test_a_bare_start_does_not_finish_in_another_mode(tmp_path, mode):
+    """The Start recorded on 2026-12-24: no mode file, a bare /start, finished with --mode reader."""
+    stub, fake_root, order_file = _make_stubs(tmp_path)
+    _served_transcript(fake_root, "fakeagent")
+    r = _run(stub, fake_root, order_file, ["--agent", "fakeagent", "--mode", mode, "--open", "--tidy"])
+    assert r.returncode == 7, r.stderr
+    assert "asked for 'autonomous'" in r.stderr
+    assert _order(order_file) == []
+    r = _run(stub, fake_root, order_file, ["--agent", "fakeagent", "--mode", "autonomous"])
+    assert r.returncode == 0, r.stderr
+
+
+@pytest.mark.parametrize("mode", ["reader", "assistant"])
+def test_a_mode_a_person_typed_is_kept(tmp_path, mode):
+    stub, fake_root, order_file = _make_stubs(tmp_path)
+    _served_transcript(fake_root, "fakeagent", f"fakeagent --mode {mode}")
+    r = _run(stub, fake_root, order_file, ["--agent", "fakeagent", "--mode", mode])
+    assert r.returncode == 0, r.stderr
+    assert _order(order_file) == ASSISTANT_EXPECTED_ORDER
+
+
+@pytest.mark.parametrize("transcript", ["other session", "garbage", "not text", "no start", "unreadable", "no helper"])
+def test_a_transcript_that_tells_nothing_refuses_nothing(tmp_path, transcript):
+    stub, fake_root, order_file = _make_stubs(tmp_path)
+    sid = "another-sid" if transcript == "other session" else "test-sid-0001"
+    path = _served_transcript(fake_root, "fakeagent", sid=sid)
+    if transcript == "garbage":
+        path.write_text("{not json\n[1, 2]\n")
+    elif transcript == "not text":
+        path.write_bytes(b"\xff\xfe\x00\n")
+    elif transcript == "no start":
+        path.write_text("")
+    elif transcript == "unreadable":
+        path.unlink()
+        path.mkdir()  # reads as readable, and cannot be read as a file
+    elif transcript == "no helper":
+        (fake_root / "core" / "scripts" / "start_unbound_hold.py").unlink()
     r = _run(stub, fake_root, order_file, ["--agent", "fakeagent", "--mode", "reader"])
     assert r.returncode == 0, r.stderr
     assert _order(order_file) == ASSISTANT_EXPECTED_ORDER

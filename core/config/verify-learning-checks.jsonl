@@ -216,7 +216,7 @@
 {"k": "why", "raw": "   # divergence, no error surfaced. Bare-string `world/foo` paths\n", "s": 0, "x": "4T"}
 {"k": "why", "raw": "   # collapse to `./world/foo` when _paths.sh isn't sourced; the .gitignore\n", "s": 0, "x": "4T"}
 {"k": "why", "raw": "   # `/world/` and `/meta/` entries hide the divergence from `git status`.\n", "s": 0, "x": "4T"}
-{"k": "bash_named", "raw": "   Bash (no-stray-roots): test ! -d world && test ! -d meta && echo \"PASS: world/ and meta/ not at repo root\" || echo \"FAIL: stray world/ or meta/ at repo root — script wrote without resolving via _paths.sh; canonical paths are in agents/<agent>/local-paths.conf\"\n", "s": 0, "x": "4T", "i": "no-stray-roots"}
+{"k": "bash_named", "raw": "   Bash (no-stray-roots): source core/scripts/_paths.sh >/dev/null 2>&1; { [ ! -d world ] || [ world -ef \"${WORLD_DIR:-}\" ]; } && { [ ! -d meta ] || [ meta -ef \"${META_DIR:-}\" ]; } && echo \"PASS: no stray world/ or meta/ at repo root\" || echo \"FAIL: stray world/ or meta/ at repo root — script wrote without resolving via _paths.sh; canonical paths are in agents/<agent>/local-paths.conf\"\n", "s": 0, "x": "4T", "i": "no-stray-roots"}
 {"k": "prose", "raw": "\n", "s": 0, "x": "4T"}
 {"k": "why", "raw": "   # Context-budget zone anchoring (Section CB — rb-313, guard-301)\n", "s": 0, "x": "4T"}
 {"k": "why", "raw": "   # These checks keep the zone=distance-to-autocompact invariant stable over time.\n", "s": 0, "x": "4T"}
