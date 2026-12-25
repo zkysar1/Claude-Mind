@@ -63,12 +63,12 @@ def _enclosing_func(tree, node):
     return best.name if best else "<module>"
 
 
-def _set_parents(tree):
+def _set_parents(nodes):
     """Attach a `.parent` link to every node so a node's function ancestry is
     exact (no line-range guessing). `_enclosing_func` above keeps its line-range
     form: it names the function for reporting, and a mis-named function is a
     cosmetic delta this audit's verdicts never rest on."""
-    for node in ast.walk(tree):
+    for node in nodes:
         for child in ast.iter_child_nodes(node):
             child.parent = node
 
@@ -88,24 +88,11 @@ def _scope_chain(node):
     return chain
 
 
-def audit_source(text, path_label):
-    """Return (findings, rebuild_count, projection_dropped, parsed_ok).
+def _consumer_maps(nodes):
+    """Part (3)'s evidence for one file: (container_key, rebound_in, reads_in).
 
-    `parsed_ok` is False when the file could not be parsed. It is separate from
-    the finding count on purpose: this audit's whole product is a ZERO, and a
-    zero is only readable against an honest denominator. A file that silently
-    fails to parse would otherwise be indistinguishable from one that parsed
-    clean and had nothing -- an absent input is unmeasurable, never empty.
-    Print the coverage beside the count and announce the skip.
-    (tree: empty-reference-corpus-inversion)
-    """
-    try:
-        tree = ast.parse(text)
-    except SyntaxError:
-        return [], 0, 0, False
-
-    _set_parents(tree)
-    all_dicts = [n for n in ast.walk(tree) if isinstance(n, ast.Dict)]
+    `nodes` is the file's `ast.walk` list; its order is the order the lists in
+    these maps keep."""
     # Every `X.get("k")` read anywhere in the file -> consumer evidence (part 3).
     # PART (3) IS THE WHOLE DISCRIMINATOR, so it is scoped, not file-wide.
     # A file-wide "does anything read K" test counts reads off the SOURCE as if
@@ -139,7 +126,7 @@ def audit_source(text, path_label):
     # container_key: id(dict-literal) -> the key it is stored under, e.g.
     #   entry["pull_request"] = {...}   ->  "pull_request"
     container_key = {}
-    for n in ast.walk(tree):
+    for n in nodes:
         if isinstance(n, ast.Assign) and isinstance(n.value, ast.Dict):
             for t in n.targets:
                 if isinstance(t, ast.Subscript) and isinstance(t.slice, ast.Constant) \
@@ -152,7 +139,7 @@ def audit_source(text, path_label):
     # in two functions is two receivers (), and only a read
     # dataflow-reachable from THIS binding is evidence about it.
     rebound_in = {}
-    for n in ast.walk(tree):
+    for n in nodes:
         if not isinstance(n, ast.Assign) or len(n.targets) != 1:
             continue
         t = n.targets[0]
@@ -188,7 +175,7 @@ def audit_source(text, path_label):
     # only the read dataflow-reachable from THIS receiver's binding is
     # evidence about the rebuilt dict.
     reads_in = {}
-    for n in ast.walk(tree):
+    for n in nodes:
         if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) \
                 and n.func.attr == "get" and n.args \
                 and isinstance(n.func.value, ast.Name) \
@@ -201,6 +188,31 @@ def audit_source(text, path_label):
                 and isinstance(n.slice.value, str):
             reads_in.setdefault(n.slice.value, {}).setdefault(
                 n.value.id, []).append(n)
+    return container_key, rebound_in, reads_in
+
+
+def audit_source(text, path_label):
+    """Return (findings, rebuild_count, projection_dropped, parsed_ok).
+
+    `parsed_ok` is False when the file could not be parsed. It is separate from
+    the finding count on purpose: this audit's whole product is a ZERO, and a
+    zero is only readable against an honest denominator. A file that silently
+    fails to parse would otherwise be indistinguishable from one that parsed
+    clean and had nothing -- an absent input is unmeasurable, never empty.
+    Print the coverage beside the count and announce the skip.
+    (tree: empty-reference-corpus-inversion)
+    """
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return [], 0, 0, False
+
+    # One walk per file, shared by every pass below. The parent links and the
+    # three consumer maps are built only once a rebuild has survived part (2):
+    # most files hold none.
+    nodes = list(ast.walk(tree))
+    all_dicts = [n for n in nodes if isinstance(n, ast.Dict)]
+    maps = None
 
     def _reachable(bind, read):
         """Is `read` dataflow-reachable from the receiver `bind`? A binding in
@@ -235,6 +247,8 @@ def audit_source(text, path_label):
         keys = [_str_key(k) for k in d.keys]
         if any(k is None for k in keys) or not keys:
             continue
+        if len(keys) < MIN_GET_VALUES:
+            continue          # too few values to pass the source test below
         srcs = [_src_of_value(v) for v in d.values]
         named = [s for s in srcs if s]
         if len(named) < MIN_GET_VALUES:
@@ -287,6 +301,10 @@ def audit_source(text, path_label):
         # dropped key to be read off one of THOSE variables -- and that read
         # must be dataflow-reachable from that binding (scoped, ),
         # not merely same-named somewhere in the file.
+        if maps is None:
+            _set_parents(nodes)
+            maps = _consumer_maps(nodes)
+        container_key, rebound_in, reads_in = maps
         ckey = container_key.get(id(d))
         if not ckey:
             continue          # not stored under a named key -> cannot establish travel

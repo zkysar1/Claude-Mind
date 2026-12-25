@@ -180,3 +180,130 @@ def test_decide_never_raises_on_odd_input():
     from _store_write_cat_predicate import decide
     for t in ("", "$(cat", "`cat", None, "$(<)", "wm-set.sh $(cat \"", "\x00" * 50):
         decide(t)
+
+
+# : three notes from the approval of the change before this one.
+
+def _beside_plain(check):
+    """A plain one-word check of x.txt, a second check beside it, then the write."""
+    return f"{check}; " + _with_check("owl")
+
+
+def test_a_phrase_check_in_any_grep_spelling_beside_a_plain_one_is_refused():
+    for spelling in ("egrep", "fgrep", "zgrep", "/bin/egrep"):
+        assert _denied(_beside_plain(f"{spelling} -q 'the owl asked' x.txt")), spelling
+
+
+def test_a_phrase_with_a_separator_beside_a_plain_check_is_refused():
+    """A stray quote mark ends the quotes and the shell runs what follows the separator."""
+    for phrase in ("'it's; done'", "'don't | stop'", "'it's & co'", "'it's; don't'", "it's; done'",
+                   "'James' book; x'", '"a\\"; b"', '"the "best"; one"', "a\\;b"):
+        for spelling in ("grep", "egrep"):
+            assert _denied(_beside_plain(f"{spelling} -q {phrase} x.txt")), (spelling, phrase)
+
+
+def test_a_broken_phrase_is_refused_on_any_line_and_after_other_greps():
+    for check in ("grep -q owl other.txt; grep -q 'James' book; x' x.txt",
+                  "echo start\ngrep -q 'it's; done' x.txt\necho done"):
+        assert _denied(_beside_plain(check)), check
+
+
+def test_a_separator_phrase_as_the_only_check_is_refused_as_a_phrase():
+    r = _run(_payload(_with_check("'a;b'")))
+    assert "more than one plain word" in r.stdout
+
+
+def test_a_grep_of_another_file_does_not_count_against_the_write():
+    for other in ('grep -q "it\'s" other.txt', "grep -qE 'a|b' other.txt", 'grep -q foo"$bar" other.txt',
+                  "grep -q owl other.txt # it's fine; really",
+                  'grep -q owl other.txt || echo "grep didn\'t match; see x.txt"',
+                  "grep -q 'the owl asked' old-x.txt", "grep -q 'the owl asked' .x.txt",
+                  "git log --grep='a;b' -- x.txt", "pgrep -f x.txt"):
+        assert not _denied(_beside_plain(other)), other
+
+
+def test_the_same_file_spelled_with_a_path_or_attached_to_an_option_is_still_judged():
+    for check in ("grep -q 'the owl asked' ./x.txt", "grep -fx.txt other.txt", "grep -qfx.txt other.txt"):
+        assert _denied(_beside_plain(check)), check
+
+
+def test_another_grep_spelling_alone_is_not_the_check():
+    for spelling in ("egrep", "fgrep", "zgrep"):
+        t = f"test -s x.txt; {spelling} -q owl x.txt; bash core/scripts/wm-set.sh k \"$(cat x.txt)\""
+        assert _denied(t), spelling
+
+
+def test_a_word_of_any_script_keeps_its_marks():
+    """Hindi, Thai and Persian words carry combining marks or a joiner between their letters."""
+    for word in ("\u0928\u092e\u0938\u094d\u0924\u0947", "\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35",
+                 "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645", "Ka\u0308uzchen"):
+        assert not _denied(_with_check(word)), word
+    assert _denied(_with_check("'\u0928\u092e \u0938\u094d'"))
+    assert _denied(_with_check("\u0301owl"))
+
+
+def test_honest_forms_of_the_check_are_allowed():
+    for check in ("grep -q owl -- x.txt", "grep -q owl < x.txt", "grep -q owl <x.txt",
+                  "grep -m 1 -q owl x.txt", "grep -qm 1 owl x.txt",
+                  "grep --color=never -q owl x.txt", "grep -q owl < x.txt 2>/dev/null",
+                  "grep --max-count=1 -q owl x.txt", "grep -q owl x.txt 2>/dev/null"):
+        t = f"test -s x.txt || exit 1; {check} || exit 1; bash core/scripts/wm-set.sh k \"$(cat x.txt)\""
+        assert not _denied(t), check
+
+
+def test_a_form_that_reads_something_else_is_still_refused():
+    for check in ("grep -q owl <<< x.txt", "grep -q -- x.txt", "grep -q -A 2 < x.txt", "grep -q -A 2 owl x.txt",
+                  "grep -q owl < x.txt other.txt",
+                  # a second file: the grep passes when either one holds the word
+                  "grep -q owl -- x.txt other.txt", "grep -q -m 1 owl x.txt other.txt",
+                  "grep -qA 2 owl x.txt other.txt", "grep -q --color=never owl x.txt other.txt",
+                  "grep -q --max-count=1 owl -- x.txt other.txt"):
+        t = f"test -s x.txt || exit 1; {check}; bash core/scripts/wm-set.sh k \"$(cat x.txt)\""
+        assert _denied(t), check
+
+
+def test_a_refused_check_names_the_wanted_form():
+    r = _run(_payload(_with_check("owl extra.txt")))
+    assert "grep -q WORD x.txt" in r.stdout
+
+
+# , second review round: a text the command writes itself says "grep"
+# and holds an apostrophe later on its line (foxtrot, review comment 8046116044).
+
+def test_a_written_text_that_says_grep_and_holds_an_apostrophe_is_allowed():
+    """The walk stops at the end of the line: the text below the grep is no command."""
+    t = ("cat > x.txt <<'EOF'\n"
+         "The owl gate is done: the grep doesn't stop at a pipe.\n"
+         "EOF\n"
+         "test -s x.txt || exit 1; grep -q owl x.txt || exit 1\n"
+         "bash core/scripts/board-post.sh --channel coordination \"$(cat x.txt)\"")
+    assert not _denied(t)
+
+
+def test_a_comment_line_that_says_grep_with_an_apostrophe_is_allowed():
+    t = ("cat > x.txt <<'EOF'\n"
+         "The owl gate is done: the gate is closed.\n"
+         "EOF\n"
+         "# grep it first, don't guess\n"
+         "test -s x.txt || exit 1; grep -q owl x.txt || exit 1\n"
+         "bash core/scripts/board-post.sh --channel coordination \"$(cat x.txt)\"")
+    assert not _denied(t)
+
+
+def test_a_written_text_quoting_a_grep_of_the_file_is_not_the_check():
+    """A text may name the file or quote a check; the words in it are not commands."""
+    t = ("cat > x.txt <<'EOF'\n"
+         "Run: test -s x.txt && grep -q owl x.txt, then post it.\n"
+         "EOF\n"
+         "bash core/scripts/board-post.sh --channel coordination \"$(cat x.txt)\"")
+    assert _denied(t)
+
+
+def test_a_script_written_by_a_heredoc_with_its_own_check_keeps_passing():
+    """The heredoc wrote the script, not the check: the check itself stands in the command."""
+    t = ("cat > run-check.sh <<'EOF'\n"
+         "#!/bin/sh\ngrep -q owl x.txt || exit 1\n"
+         "EOF\n"
+         "test -s x.txt || exit 1; grep -q owl x.txt || exit 1\n"
+         "bash core/scripts/board-post.sh --channel coordination \"$(cat x.txt)\"")
+    assert not _denied(t)

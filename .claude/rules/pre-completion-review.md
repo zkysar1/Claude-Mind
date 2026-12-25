@@ -27,13 +27,8 @@ produced file changes, code changes, or knowledge tree modifications.
    goal's scope? Did you break an existing convention? Did you introduce a
    dependency that did not exist before?
 4. **Reduce before completing**: Can any part of your change be removed while
-   still satisfying the verification criteria? Remove it. Smaller diffs are
-   easier to verify, easier to revert, and less likely to have side effects.
+   still satisfying the verification criteria? Remove it, and add no "bonus"
+   improvements in this step. Smaller diffs are easier to verify, easier to
+   revert, and less likely to have side effects.
 
-## Anti-patterns
-
-- Declaring completion based on "I wrote the code, so it should work"
-- Skipping re-read because the change was "simple" or "obvious"
-- Proceeding to Phase 5 with known gaps, hoping the verification will pass anyway
-- Adding "bonus" improvements during the review step (that is scope creep —
-  Rule 6 of implementation-discipline.md)
+More examples: `core/config/rule-anti-patterns.md`.

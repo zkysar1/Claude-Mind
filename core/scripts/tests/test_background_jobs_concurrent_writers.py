@@ -19,6 +19,7 @@ points JOBS_PATH at tmp.
 """
 import argparse
 import importlib.util
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -47,7 +48,8 @@ else:
 
 def _start(jobs, verb, ident):
     return subprocess.Popen([sys.executable, "-c", _CHILD, str(SCRIPTS), str(jobs), verb, ident],
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            env={**os.environ, "MIND_AGENT": "alpha"})
 
 
 def _ids(jobs):

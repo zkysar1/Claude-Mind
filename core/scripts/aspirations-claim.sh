@@ -984,6 +984,10 @@ if [ -n "${BODY_WM_PATH:-}" ]; then
     fi
 fi
 
+# : an alarm about the store code this box serves stands until the service starts from a clean checkout.
+_store_alarm="${RUNTIME_DIR:-$PROJECT_ROOT/mind_api/state}/store-code-alarm.txt"
+[ ! -f "$_store_alarm" ] || cat "$_store_alarm" >&2
+
 rc=0
 RESPONSE="$(rt_call POST /v1/aspirations/claim --query "$QUERY" 2>&1)" || rc=$?
 # : rt_call buffers the reply and prints it LAST (since ce44c5c2e5,

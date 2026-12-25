@@ -53,7 +53,7 @@ HOST = "\n".join([
     "",
     "   Bash (silent-rc0): true",
     "",
-    '   Bash (multi-line): py -3 -c "',
+    f'   Bash (multi-line): {Path(sys.executable).as_posix()} -c "',
     "import sys",
     "print('PASS: multi-line body executed')",
     '"',

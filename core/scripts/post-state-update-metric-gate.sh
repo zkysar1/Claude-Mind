@@ -377,6 +377,9 @@ if [ -n "${WORLD_DIR:-}" ] && [ -n "$CANDIDATE_NODE_KEY" ]; then
       CANDIDATE_NODE_FILE=""
     fi
   fi
+else
+  # No world resolved, so nothing can be checked: an unchecked key is the same phantom.
+  CANDIDATE_NODE_KEY=""
 fi
 
 # Fire -- sentinel will be written by caller (iteration-close.sh).

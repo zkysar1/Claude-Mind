@@ -29,6 +29,9 @@ import _goal_fields  # noqa: E402
 def _run(*args: str) -> tuple[int, dict]:
     env = os.environ.copy()
     env["STORAGE_BACKEND"] = "local"
+    stores = Path(args[args.index("--from-file") + 1]).parent
+    env["MIND_WORLD"] = str(stores / "world")
+    env["MIND_META"] = str(stores / "meta")
     proc = subprocess.run(
         [sys.executable, str(SCRIPT), *args], capture_output=True, text=True, env=env,
     )

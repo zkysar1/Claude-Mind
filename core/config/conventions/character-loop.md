@@ -15,6 +15,10 @@ birth-skills nodes). Why each piece looks the way it does: `core/config/rational
 > switch has held a release. Retiring `loop_profile` takes two releases, because
 > `write_birth_profile` re-adds the line on a later boot (plan section 9). Until g-391-338
 > lands, this page still describes what game-character Minds run. Pointer added for g-398-13.
+>
+> **No yardstick for anything (the owner, 2026-12-24).** The Mind to mirror,
+> to test against and to price a cheaper design by is the one on the one loop (`body-manners.md`).
+> This loop costs less because it thinks less, so its cost and its answers are no goal to reach.
 
 ## 1. The selector
 
@@ -25,6 +29,13 @@ birth-skills nodes). Why each piece looks the way it does: `core/config/rational
 | Writer | the vessel, for per-character Minds only: at the Mind's birth, after `init-agent.sh` (which seeds only a missing or empty profile.yaml: a line written before it would keep the rest of the template out), and on a later boot while the profile names no loop, then this line alone. The framework never writes it. |
 
 The line is a plain scalar: quotes and a trailing comment are allowed, indentation is not.
+
+**This loop runs only in such a home** (g-391-406: a Mind that took itself for "a game
+character" walked in from the one loop and never finished boot). Where the reader prints
+`fleet`, `character-next.sh` answers `{"next": "refused", ...}` and exits 2 before it reads,
+waits or writes anything, and the PreToolUse[Skill] hook (`subagent-loop-skill-gate.py`)
+refuses the skill `character-loop`; both name `Skill(aspirations)` with args `loop`.
+`character-record.sh` and `character-recall.sh` are not refused: the one loop uses them.
 
 ## 2. The entry
 
@@ -224,7 +235,8 @@ min(next due, 500 s), then decides again. Three settings say what may break it:
 Two files at the workspace root break the wait whatever the settings, for as long as they exist: a member's line
 (`.say`) and the vessel's queue of urgent events (`.observation-urgent`, `wake_source` `observation-urgent`). The
 harness deletes each when it hands it over, so one that is still there is undelivered, and the script never consumes
-either. `.observation` alone does not end the wait.
+either. The queue ends the wait at the script's second look, a second after the first, and only while it can be read
+(rationale: "Why the urgent queue is looked at twice"). `.observation` alone does not end the wait.
 
 `character-next.sh` stamps that second first (`CHARACTER_CALL_START`). A file stamped before the
 call is taken to have been delivered with the previous tool result. Both clocks count whole
@@ -589,7 +601,8 @@ kept line, the same one after that. With an index that cannot be read it is left
 
 The JSON line and the exit codes are the ones above, with no `goal_id` and no `source`: 0 is
 `{"recorded": "learn", "wrote": "reasoning bank rb-N, journal", "diary": true}`; 3 (`not-sent`) is no
-line, no agent bound, or neither write started; 4 (`diary-missing`) is a line kept with no diary line;
+line, the command's own blank (`"<line>"`) in place of one, no agent bound, or neither write started;
+4 (`diary-missing`) is a line kept with no diary line;
 5 (`unknown`) is a write that did not report success, with `wrote` naming the half that landed; and
 7 (`refused`), on `--learn` only, is a line the reasoning bank answered and did not take.
 `journal-append.sh` exits 0 over an entry it skipped and over an index record that did not land, so

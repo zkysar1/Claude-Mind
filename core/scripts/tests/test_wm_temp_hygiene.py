@@ -208,7 +208,8 @@ def _hung_writer(writer, tmp_path):
         proc = subprocess.Popen(
             [sys.executable, "-c", code, str(REPO_ROOT), str(SCRIPTS), str(log_path), str(ready),
              str(wm_dir / "working-memory.yaml")],
-            stdout=subprocess.DEVNULL, stderr=err)
+            stdout=subprocess.DEVNULL, stderr=err,
+            env={**os.environ, "MIND_AGENT": os.environ.get("MIND_AGENT") or "alpha"})
     deadline = time.time() + 90
     while not ready.exists():
         if proc.poll() is not None or time.time() > deadline:

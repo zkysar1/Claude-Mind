@@ -130,6 +130,9 @@ def _run_cli(*, title: str, category: str = "", description: str = "",
 ])
 def test_title_prefix_routing(title, expected_agent, min_conf):
     _require_agent(expected_agent)
+    if expected_agent == "either" and not _overlay_agents():
+        pytest.skip("no routing overlay to judge against: these prefixes live in "
+                    "world/config/capability-routing.yaml, not in framework code")
     out = evaluate(title)
     assert out["intended_agent"] == expected_agent, out["rationale"]
     assert out["confidence"] >= min_conf
@@ -325,6 +328,9 @@ def test_active_agents_tripwire():
     # floor this goal exists to remove. Both properties are preserved by
     # asserting the INVARIANT the baseline was standing in for, rather than
     # the roster it happened to have here.
+    import _paths
+    if _paths._resolve_external("MIND_WORLD", "WORLD_PATH") is None:
+        pytest.skip("no world is configured in this checkout, so there is no live roster to check")
     roster = ACTIVE_AGENTS
 
     # (a) structural: a roster is a non-empty tuple of non-empty names.

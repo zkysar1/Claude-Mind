@@ -8,6 +8,9 @@ evidence for each decision, and the contract of the ones the one loop keeps. Cod
 deleted at g-391-339 (section 7). Until then it gets no behaviour the one loop lacks (guard-8093@ayoai-mind), so a
 manner both loops need lives in this module and the small loop calls it: today that is the first aspire and the kept lines (section 3).
 
+**A Mind on the one loop is the yardstick** (the owner, 2026-12-24): a cheaper design, another model or a
+scripted loop is held against what this Mind does and costs, never against the small loop, which costs less because it thinks less.
+
 ## 1. Inert without a body (the control)
 
 `body_present()` is the one predicate: `<root>/../bin/body.sh` is a file, the file `character-loop.py` (`BODY_VERB`)
@@ -261,7 +264,8 @@ which the selector offers none), and the line names the goal ahead of the call. 
 The call is `body-manners.sh rest <seconds>`, and it waits inside the call, as the small loop's does and with the same wake
 settings. No turn ends on it. The Stop hook lets a turn end on one kind of sleep only, a registered external wait (its Gate
 2.6), and it counts every turn end: ten in a row with no line in the diary stop the loop (`loop-exhaustion-fence.sh`). A wake from the
-world or a member's line ends the rest at once, however soon it follows the last one, and so does a wake of the 30 s before
+world or a member's line ends the rest at once, however soon it follows the last one. So does an urgent event that the harness
+still holds in its queue, however long ago it came (`.observation-urgent`, g-374-17786), and so does a wake of the 30 s before
 it (`REST_GAP_S`): what comes while the Mind types its call is handed over only with the call's result. A partner's board post
 does not. The rest lasts until the next goal comes due (`next_due`) or the wait for an aspire's entry is over, whichever is first,
 and at most 500 s (`WAIT_MAX_S`), since the harness cuts a call off at 600; then one pass looks for what others filed and what the

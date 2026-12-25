@@ -74,14 +74,20 @@ def _run(payload, out_path):
         capture_output=True,
         text=True,
         cwd=str(PROJECT_ROOT),
-        env={**_base_env(), "STORAGE_BACKEND": "local"},
+        env={**_base_env(Path(out_path).parent), "STORAGE_BACKEND": "local"},
     )
 
 
-def _base_env():
+def _base_env(root):
     import os
 
-    return dict(os.environ)
+    return dict(os.environ, MIND_AGENT="test-agent-isolated", MIND_AGENT_DIR=str(root),
+                MIND_WORLD=str(root), MIND_META=str(root))
+
+
+def _own_stderr(proc):
+    """The builder's own lines: _paths adds one when the agent named in the env has no conf in this checkout."""
+    return "\n".join(l for l in proc.stderr.splitlines() if not l.startswith("[_paths] "))
 
 
 @pytest.fixture()
@@ -129,7 +135,7 @@ def test_top_level_key_outcomes_is_reported_not_silent(out_path):
         "g-115-3385 is that an unrecognized top-level key is reported"
     )
     assert "dropped_keys" in out.get("flags", [])
-    assert "WARN" in proc.stderr and "key_outcomes" in proc.stderr, (
+    assert "WARN" in _own_stderr(proc) and "key_outcomes" in _own_stderr(proc), (
         "expected a stderr WARN naming the dropped key"
     )
 
@@ -146,7 +152,7 @@ def test_clean_payload_reports_no_dropped_keys(out_path):
     out = json.loads(proc.stdout)
     assert out.get("dropped_keys") == []
     assert out.get("flags") == []
-    assert "WARN" not in proc.stderr
+    assert "WARN" not in _own_stderr(proc)
 
 
 if __name__ == "__main__":

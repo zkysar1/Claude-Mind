@@ -433,6 +433,8 @@ These are NOT the same thing. The Program is the world's purpose. Self is the ag
 
 **C0. Initialize infrastructure** (all modes):
 `bash core/scripts/init-mind.sh`
+(Stops with `NOT IN USE` when the agents that are already there would no longer find their
+memory. Show the user these lines, correct the two folders as they say, and run it again.)
 
 **C0.1. Ensure daemon is running** (all modes, fail-open):
 `bash core/scripts/mind-api-start.sh || echo "[start] daemon-start failed (non-fatal)" >&2`

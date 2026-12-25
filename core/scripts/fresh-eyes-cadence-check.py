@@ -52,11 +52,11 @@ DEFAULT_CONFIG_BLOCK = "fresh_eyes_review"
 
 def _load_yaml(path: Path):
     try:
-        import yaml  # type: ignore
+        from _yaml_load import safe_load as _safe_load  # type: ignore
     except ImportError:
         return None
     try:
-        return yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        return _safe_load(path.read_text(encoding="utf-8")) or {}
     except Exception as e:
         print(
             f"fresh-eyes-cadence-check: WARN: yaml parse failed for {path}: {e}",

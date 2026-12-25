@@ -46,6 +46,11 @@ PFX = ENVIRONMENT_ID.split("-")[0].upper() + "_"
 VAULT_KEY = PFX + "FLEET_GH_DEPLOYKEY_ADMIN_TOKEN"
 
 
+_NEEDS_KEYGEN = pytest.mark.skipif(
+    shutil.which("ssh-keygen") is None,
+    reason="the provisioner makes a real key pair with ssh-keygen, which this box does not have")
+
+
 def _run(tmp_path, *, vault_body, agent="alpha", extra_args=(), mock_state=None,
          script=SCRIPT, gh_repo="example-owner/example-repo"):
     ssh_dir = tmp_path / "ssh"
@@ -109,6 +114,7 @@ def test_dormant_when_vault_lacks_token(tmp_path):
     assert not (ssh_dir / "alpha_deploy").exists()
 
 
+@_NEEDS_KEYGEN
 def test_keypair_generated_mode_600(tmp_path):
     mock = tmp_path / "gh_keys.json"
     proc, ssh_dir = _run(
@@ -130,6 +136,7 @@ def test_keypair_generated_mode_600(tmp_path):
         assert mode == 0o600, f"private key mode {oct(mode)} != 0600"
 
 
+@_NEEDS_KEYGEN
 def test_registration_idempotent_second_run_skips(tmp_path):
     mock = tmp_path / "gh_keys.json"
     vault = f"{VAULT_KEY}={DUMMY_TOKEN}\n"
@@ -150,6 +157,7 @@ def test_registration_idempotent_second_run_skips(tmp_path):
     assert len(keys_after_2) == 1, "second run must not create a duplicate deploy key"
 
 
+@_NEEDS_KEYGEN
 def test_ssh_config_updated_exactly_once(tmp_path):
     mock = tmp_path / "gh_keys.json"
     vault = f"{VAULT_KEY}={DUMMY_TOKEN}\n"
@@ -172,6 +180,7 @@ def test_ssh_config_updated_exactly_once(tmp_path):
     assert body2.count("Host github.com") == 1, "ssh-config block appended more than once"
 
 
+@_NEEDS_KEYGEN
 def test_values_blind_token_never_leaks(tmp_path):
     mock = tmp_path / "gh_keys.json"
     proc, ssh_dir = _run(
@@ -190,6 +199,7 @@ def test_values_blind_token_never_leaks(tmp_path):
     assert DUMMY_TOKEN not in mock.read_text(encoding="utf-8")
 
 
+@_NEEDS_KEYGEN
 def test_dry_run_does_not_post_or_write_config(tmp_path):
     mock = tmp_path / "gh_keys.json"
     proc, ssh_dir = _run(
@@ -207,6 +217,7 @@ def test_dry_run_does_not_post_or_write_config(tmp_path):
     assert not (ssh_dir / "config").exists()
 
 
+@_NEEDS_KEYGEN
 def test_github_error_response_reported_not_crashed(tmp_path):
     """A GitHub API error (a JSON OBJECT, not a list) must surface a clean
     diagnostic + exit 1 — never an AttributeError traceback. Regression for the
@@ -226,6 +237,7 @@ def test_github_error_response_reported_not_crashed(tmp_path):
     assert "AttributeError" not in proc.stderr
 
 
+@_NEEDS_KEYGEN
 def test_readonly_conflict_reports_and_fails(tmp_path):
     """If our key material is already registered READ-ONLY, warn + non-zero (no auto-delete)."""
     mock = tmp_path / "gh_keys.json"
@@ -256,6 +268,7 @@ def _checkout_with_script(tmp_path, origin_url):
     return script
 
 
+@_NEEDS_KEYGEN
 @pytest.mark.parametrize("origin_url", [
     "https://github.com/example-owner/example-repo.git",
     "https://user:tok@github.com/example-owner/example-repo",

@@ -4843,11 +4843,12 @@ _ER_MD = ("---\ntype: goal_execution\ncategory: framework-hygiene\ngoal_id: g-90
           "# A trace a worker Body wrote and could not index\n\nBody.\n")
 
 
-def _er_env(**extra) -> dict:
+def _er_env(a: Path, **extra) -> dict:
     """A non-worker Body's environment. The script is silent inside a worker Body (its fork
     working-memory.yaml exists), so a suite run from one would see nothing happen."""
     env = {k: v for k, v in os.environ.items() if k not in ("MIND_SID", "MIND_AGENT", "BODY_WM_PATH")}
     env["STORAGE_BACKEND"] = "local"
+    env["MIND_WORLD"], env["MIND_META"] = str(a.parent / "world"), str(a.parent / "meta")  # the script will not import without them
     env.update(extra)
     return env
 
@@ -4855,7 +4856,7 @@ def _er_env(**extra) -> dict:
 def _er_loop(a: Path, **env_extra) -> subprocess.CompletedProcess:
     """The loop's own call: fetch + integrate, never push."""
     return subprocess.run([BASH, str(PUSH_SH), "--repo", str(a), *_default_flags("--no-push", "--strict")],
-                          capture_output=True, text=True, timeout=120, env=_er_env(**env_extra))
+                          capture_output=True, text=True, timeout=120, env=_er_env(a, **env_extra))
 
 
 def _er_shim(tmp_path: Path, arm: str) -> dict:
@@ -4911,7 +4912,7 @@ def test_experience_reconcile_hook_dry_run_neither_seeds_nor_moves_the_base(tmp_
     a, b = _er_behind_by_one(tmp_path)
     wm = a / ".git" / _ER_WM
     r = subprocess.run([BASH, str(PUSH_SH), "--repo", str(a), *_default_flags("--dry-run")],
-                       capture_output=True, text=True, timeout=120, env=_er_env())
+                       capture_output=True, text=True, timeout=120, env=_er_env(a))
     assert r.returncode == 0, r.stderr
     assert "experience-reconcile:" not in r.stderr and not wm.exists(), "a dry-run mutates nothing"
     assert _er_loop(a).returncode == 0                                  # CONTROL: the real call does seed
@@ -4920,7 +4921,7 @@ def test_experience_reconcile_hook_dry_run_neither_seeds_nor_moves_the_base(tmp_
     _commit_file(b, "up2.txt", "up2\n", "B: up2")
     _must(b, "push", "-q", "origin", "main")
     r2 = subprocess.run([BASH, str(PUSH_SH), "--repo", str(a), *_default_flags("--dry-run")],
-                        capture_output=True, text=True, timeout=120, env=_er_env())
+                        capture_output=True, text=True, timeout=120, env=_er_env(a))
     assert r2.returncode == 0, r2.stderr
     assert wm.read_text(encoding="utf-8").strip() == start, "a dry-run proves nothing, so it consumes nothing"
 

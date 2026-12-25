@@ -418,7 +418,7 @@ def _cli(*args, env_over: dict | None = None, drop=("BODY_WM_PATH",)):
 def test_cli_exit_codes_follow_the_verdict(tmp_path):
     b = Body(tmp_path)
     b.append("spark_capture", _spark(1, load_bearing=True))
-    world = {"MIND_WORLD": str(b.world)}
+    world = {"MIND_WORLD": str(b.world), "MIND_META": str(tmp_path / "meta"), "MIND_AGENT": "alpha"}
 
     r = _cli("check-capture-carrier", "--wm-path", str(b.wm), env_over=world)
     assert r.returncode == 0, r.stdout + r.stderr

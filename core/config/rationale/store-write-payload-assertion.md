@@ -14,6 +14,13 @@ letters (of any language), digits and hyphens, which mean nothing to a shell, an
 other pattern in that grep. One rare word tells a stale file from the right one as well as a phrase does.
 Where a wrapper takes `--value-file` or stdin, no word of the content is needed at all: prefer that.
 
+2026-12-24 (g-374-17699): every grep spelling is read, so a phrase cannot pass in `egrep`, and only
+`grep` itself counts as the check. A phrase with a separator, or an apostrophe closing into a letter,
+is refused when the file follows, because the search for greps stops at the separator. A word keeps the
+combining marks and joiners of its script. `-- FILE`, `< FILE`, `-m N` (or `--max-count=N`)
+and `--color=WHEN` count when FILE is the only operand; `-A`, `-B` and `-C` with a number are still not
+read. A longer name that ends in FILE's (`old-x.txt`) is another file.
+
 ---
 
 

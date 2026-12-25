@@ -551,13 +551,13 @@ def _load_cadence_config() -> Dict[str, Any]:
                            "wm_slot": _DEFAULT_WM_SLOT,
                            "limit": _DEFAULT_LIMIT}
     try:
-        import yaml
+        from _yaml_load import safe_load as _safe_load
         from _paths import PROJECT_ROOT
         cfg_path = os.path.join(str(PROJECT_ROOT), "core", "config", "aspirations.yaml")
         if not os.path.exists(cfg_path):
             return cfg
         with open(cfg_path, "r", encoding="utf-8") as f:
-            loaded = yaml.safe_load(f) or {}
+            loaded = _safe_load(f) or {}
         block = loaded.get("completed_not_closed_triage") or {}
         cfg["goal_cadence"] = int(block.get("goal_cadence", cfg["goal_cadence"]))
         cfg["wm_slot"] = str(block.get("wm_slot", cfg["wm_slot"]))

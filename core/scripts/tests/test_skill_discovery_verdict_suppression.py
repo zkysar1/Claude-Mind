@@ -58,6 +58,8 @@ def _load_module():
 
 
 SD = _load_module()
+# The shipped strategy, not the box's own copy: a checkout with no meta/ has none.
+SD.STRATEGY_PATH = CORE_SCRIPTS.parent / "config" / "skill-discovery-strategy.yaml"
 
 
 def _strategy(enabled=True, window_days=60, present=True):

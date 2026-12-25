@@ -445,9 +445,9 @@ def load_stepdown_seconds(config_path):
     number (the rb-313 rule the surrounding config block already follows).
     """
     try:
-        import yaml
+        from _yaml_load import safe_load as _safe_load
         with open(config_path, "r", encoding="utf-8") as fh:
-            data = yaml.safe_load(fh) or {}
+            data = _safe_load(fh) or {}
     except Exception:
         return None
     val = (data.get("runner_heartbeat") or {}).get("stepdown_seconds")

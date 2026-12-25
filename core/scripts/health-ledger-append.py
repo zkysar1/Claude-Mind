@@ -56,9 +56,9 @@ def _load_config(config_dir):
     """Read health_regression from aspirations.yaml; fail-open to _DEFAULTS."""
     cfg = dict(_DEFAULTS)
     try:
-        import yaml
+        from _yaml_load import safe_load as _safe_load
         with open(Path(config_dir) / "aspirations.yaml", encoding="utf-8") as f:
-            full = yaml.safe_load(f) or {}
+            full = _safe_load(f) or {}
         hr = full.get("health_regression") or {}
         if hr.get("weights"):
             cfg["weights"] = {k: float(v) for k, v in hr["weights"].items()}
@@ -120,11 +120,11 @@ def _read_baseline(meta_dir):
     — correct, since the calibration period has not elapsed. Accepts a scalar
     value or a mapping carrying a numeric 'baseline'/'value'/'current' field."""
     try:
-        import yaml
+        from _yaml_load import safe_load as _safe_load
         path = Path(meta_dir) / "audit-baselines.yaml"
         if not path.exists():
             return None
-        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        data = _safe_load(path.read_text(encoding="utf-8")) or {}
         node = data.get("health_composite")
         if node is None and isinstance(data.get("baselines"), dict):
             node = data["baselines"].get("health_composite")

@@ -2008,6 +2008,19 @@ _SFI_LANE_ROWS = ('lane_rows = [s for s in scored\n'
 _SFI_BANNER_BODY = 'Returns the emitted warnings for tests. Never raises."""'
 
 
+@pytest.fixture(autouse=True)
+def _sfi_child_tiers(request, monkeypatch, tmp_path_factory):
+    """The sfi probe imports goal-selector.py in a child, which needs an agent, a world and a seeded meta."""
+    if not request.node.name.startswith("test_sfi_"):
+        return
+    root = tmp_path_factory.mktemp("sfi")
+    (root / "goal-selection-strategy.yaml").write_text("weights: {}\n", encoding="utf-8")
+    monkeypatch.setenv("MIND_WORLD", str(root))
+    monkeypatch.setenv("MIND_META", str(root))
+    if not os.environ.get("MIND_AGENT"):
+        monkeypatch.setenv("MIND_AGENT", "alpha")
+
+
 def _sfi(check_fixture=True, team_state=_SFI_DIRECTIVE):
     return canary._strategic_focus_inert_assertion(
         check_fixture=check_fixture, team_state=team_state)()

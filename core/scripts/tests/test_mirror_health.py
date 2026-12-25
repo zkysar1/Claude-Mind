@@ -475,7 +475,7 @@ def _integrity_run(tmp_path, *args, sid):
     (tmp_path / "owncloud-pull-errors.json").write_text(
         json.dumps({"errors": 0, "error_paths": []}), encoding="utf-8")
     env = dict(os.environ, RUNTIME_DIR=str(tmp_path), STORAGE_BACKEND="own-cloud",
-               MIND_SID=sid)
+               MIND_SID=sid, MIND_WORLD=str(tmp_path), MIND_META=str(tmp_path))
     return subprocess.run(
         bash_cmd(SCRIPTS / "mirror-integrity-check.sh", *args),
         capture_output=True, text=True, env=env, cwd=str(SCRIPTS.parents[1]),

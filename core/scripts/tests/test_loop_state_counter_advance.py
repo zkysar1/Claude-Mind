@@ -86,7 +86,7 @@ def _run_helper(tmpdir: Path, outcome: str = None, extra_args=None) -> int:
     # MIND_AGENT still resolved from environment for consistency but the
     # path override above is what actually points the helper at our tmpdir.
     env["MIND_AGENT"] = "test-agent-isolated"
-    cmd = ["py", "-3", str(HELPER)]
+    cmd = [sys.executable, str(HELPER)]
     if outcome is not None:
         cmd += ["--outcome", outcome]
     if extra_args:

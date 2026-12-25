@@ -130,6 +130,7 @@ def _not_stamped(reason):
 
 try:
     import yaml
+    from _yaml_load import safe_load as _safe_load
     from _paths import AGENT_DIR, CORE_ROOT
     from _fileops import acquire_lock, release_lock, loop_state_cas_retry, durable_write_text
 except Exception as _import_error:
@@ -187,7 +188,7 @@ def _to_int(v, default=0):
 def _read_global_ceiling(default=5):
     try:
         cfg_path = Path(CORE_ROOT) / "config" / "aspirations.yaml"
-        cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
+        cfg = _safe_load(cfg_path.read_text(encoding="utf-8")) or {}
         recurring = cfg.get("recurring") or {}
         return int(recurring.get("routine_streak_global_ceiling", default))
     except Exception as e:
@@ -235,7 +236,7 @@ def _read_wm_with_retry(wm_path):
     """
     for _attempt in range(_VERIFY_READ_RETRIES):
         try:
-            parsed = yaml.safe_load(wm_path.read_text(encoding="utf-8")) or {}
+            parsed = _safe_load(wm_path.read_text(encoding="utf-8")) or {}
         except Exception:
             parsed = None
         if isinstance(parsed, dict):
@@ -437,7 +438,7 @@ def _run_field_op(wm_path, op, payload=None, report=None):
         return 0
     try:
         def _read():
-            return yaml.safe_load(wm_path.read_text(encoding="utf-8")) or {}
+            return _safe_load(wm_path.read_text(encoding="utf-8")) or {}
 
         def _write(wm):
             tmp = wm_path.with_suffix(wm_path.suffix + ".tmp")
@@ -724,7 +725,7 @@ def main():
         summary = {}
 
         def _read():
-            return yaml.safe_load(wm_path.read_text(encoding="utf-8")) or {}
+            return _safe_load(wm_path.read_text(encoding="utf-8")) or {}
 
         def _mutate(wm):
             # Returns True to commit; False for an idempotent no-op (no write).

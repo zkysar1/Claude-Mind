@@ -1661,6 +1661,8 @@ def _bare_env(tmp_path):
     for d in (world, agent / "session", meta, bin_dir):
         d.mkdir(parents=True, exist_ok=True)
     (agent / "session" / "agent-state").write_text("RUNNING\n", encoding="utf-8")
+    # The small loop's own home: character-next.sh refuses any other ().
+    (agent / "profile.yaml").write_text("loop_profile: game-character\n", encoding="utf-8")
     (bin_dir / "python3").write_text(_DAEMON_UP_PYTHON, encoding="utf-8", newline="\n")
     (bin_dir / "python3").chmod(0o755)
     env.update(MIND_AGENT="rowan", MIND_AGENT_DIR=str(agent), MIND_WORLD=str(world), MIND_META=str(meta),
@@ -2037,11 +2039,12 @@ def _bash_that_keeps_path():
     return BASH, []
 
 
-def _next_sh(tmp_path, python3_body, *args):
+def _next_sh(tmp_path, python3_body, *args, profile="loop_profile: game-character\n"):
     """Run the real character-next.sh with a fake python3, sleep and bash first on PATH (_bash_that_keeps_path): the
     fake python3 stands for character-loop.py, the fake sleep records the pause (and does not take it), and the fake
     bash records the diary line the wrapper writes (its script and its stdin), so no daemon runs and no live diary
-    is touched. Returns (exit code, stdout, the recorded calls in order)."""
+    is touched. The agent is bound to a tmp home whose profile.yaml holds `profile` (None: no file). Returns
+    (exit code, stdout, the recorded calls in order)."""
     fakebin = tmp_path / "fakebin"
     fakebin.mkdir(exist_ok=True)
     log = tmp_path / "calls.log"
@@ -2053,8 +2056,15 @@ def _next_sh(tmp_path, python3_body, *args):
         path.write_text("#!/bin/sh\n" + body, encoding="utf-8", newline="\n")
         path.chmod(0o755)
     bash, after_fakes = _bash_that_keeps_path()
+    agent, world, meta = tmp_path / "agent", tmp_path / "world", tmp_path / "meta"
+    for d in (agent, world, meta):
+        d.mkdir(exist_ok=True)
+    (agent / "profile.yaml").unlink(missing_ok=True)
+    if profile is not None:
+        (agent / "profile.yaml").write_text(profile, encoding="utf-8")
     env = dict(os.environ, PATH=os.pathsep.join([str(fakebin), *after_fakes, os.environ["PATH"]]),
-               CALLS_LOG=str(log), MIND_SKIP_PY_SHIM="1", STORAGE_BACKEND="local")
+               CALLS_LOG=str(log), MIND_SKIP_PY_SHIM="1", STORAGE_BACKEND="local",
+               MIND_AGENT="rowan", MIND_AGENT_DIR=str(agent), MIND_WORLD=str(world), MIND_META=str(meta))
     done = subprocess.run([bash, NEXT_SH.as_posix(), *args], env=env, capture_output=True, text=True, timeout=120,
                           stdin=subprocess.DEVNULL)
     calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
@@ -2105,6 +2115,18 @@ def test_first_prints_the_context_and_a_failure_of_it_is_the_error_row(tmp_path)
     assert _next_sh(tmp_path, f"echo '{ERROR_ROW}'\nexit 1\n", "--first")[:2] == (1, ERROR_ROW + "\n")
     rc, out, calls = _next_sh(tmp_path, "exit 1\n", "--first")
     assert rc == 1 and json.loads(out)["next"] == "error" and calls[1] == f"sleep {cl.ERROR_WAIT_S}"
+
+
+@pytest.mark.parametrize("profile", [None, "focus: null\n"], ids=["no-profile", "no-loop-line"])
+def test_a_home_on_the_one_loop_is_refused_before_anything_runs(tmp_path, profile):
+    """: a Mind that took itself for "a game character" walked into this loop from the one loop and never
+    finished boot. Where profile.yaml does not say loop_profile: game-character, the wrapper refuses and names
+    Skill(aspirations): no python, no wait, no diary line."""
+    for flags in ([], ["--peek"], ["--first"]):
+        rc, out, calls = _next_sh(tmp_path, "exit 0\n", *flags, profile=profile)
+        doc = json.loads(out)
+        assert (rc, doc["next"], calls) == (2, "refused", []), (flags, out)
+        assert "Skill(aspirations) with args loop" in doc["do"]
 
 
 def test_an_unknown_argument_is_a_usage_error_and_runs_nothing(tmp_path):
@@ -3455,6 +3477,36 @@ def test_a_line_over_two_hundred_characters_is_refused_not_cut(mind, keep, capsy
     assert cl.main(["learn", "--not-an-act", "--", *words]) == cl.RC_NO_PROOF
     assert keep.seen == []
     assert "Nothing was kept" in _row(capsys)["detail"]
+
+
+def _printed_blanks():
+    """What the --learn commands that the two loops print and teach leave between the quotes for the Mind's words."""
+    since, acts = {"since": "2026-11-14T12:00:00"}, ("rowan-1.a", [{"seq": 7, "outcome": "done", "title": "walked"}])
+    texts = [body_manners.keep_text(since), body_manners.keep_text(since, acts=acts),
+             cl._reflect_ask("done", "rowan-1.a:7"), cl._reflect_ask("failed", None)]
+    texts += [(REPO / part).read_text(encoding="utf-8") for part in (
+        ".claude/skills/character-loop/SKILL.md", "core/scripts/character-record.sh",
+        "core/config/conventions/character-loop.md", "core/config/conventions/body-manners.md")]
+    return {blank for text in texts for blank in re.findall(r'--learn [^"\n]*"(<[^"\n]*>)"', text)}
+
+
+@pytest.mark.parametrize("how", [["--body-entry", "rowan-1.a:7"], ["--not-an-act"]], ids=["cited", "not an act"])
+def test_a_learn_run_as_printed_with_its_blank_unfilled_keeps_nothing(mind, keep, monkeypatch, capsys, how):
+    _entry_read(monkeypatch, ENTRY)  # the ask fills in a true citation: nothing else stops this command
+    blanks = _printed_blanks()
+    assert {"<line>", "<one line>"} <= blanks
+    for blank in sorted(blanks):
+        assert cl.main(["learn", *how, "--", blank]) == cl.RC_NOT_SENT, blank
+        row = _row(capsys)
+        assert (row["recorded"], row["state"]) == (False, "not-sent")
+        assert row["detail"].startswith(f"nothing was kept: {blank} is the blank") and "run it again" in row["detail"]
+    assert keep.seen == []
+
+
+@pytest.mark.parametrize("line", ["<the gate opens at noon>", "a <line> of stones marks the path", "one line of stones"])
+def test_a_line_of_the_minds_own_that_only_looks_like_the_blank_is_kept(mind, keep, line):
+    assert cl.learn(line, not_an_act=True) == 0
+    assert json.loads(keep.seen[0].text)["content"] == line
 
 
 def test_the_two_flags_exclude_each_other(mind, keep):
@@ -7587,5 +7639,6 @@ def test_the_keep_asks_printed_command_is_taken_by_the_checker(mind, keep, monke
     assert text.index("--body-entry rowan-1.a:7") < text.index("--not-an-act")
     argv = _printed(text, "--body-entry rowan-1.a:7")
     assert argv[0] == "bash" and argv[1:3] == ["core/scripts/character-record.sh", "--learn"]
-    assert cl.main(["learn", *argv[3:-1], "--", argv[-1]]) == 0
+    assert argv[-1] == "<line>"  # the blank for the Mind's own words
+    assert cl.main(["learn", *argv[3:-1], "--", LINE]) == 0
     assert json.loads(keep.seen[0].text)["body_entry"] == "rowan-1.a:7"

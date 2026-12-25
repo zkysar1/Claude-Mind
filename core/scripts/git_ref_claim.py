@@ -393,7 +393,7 @@ class GitRefClaimStore:
         exception TYPE is shared with the own-cloud arm and a caller's
         ``except RunnerHeld`` works against either) when a live peer holds it.
         """
-        RunnerHeld = _runner_held()
+        RunnerHeld = runner_held()
         self._fetch_claims()
         ref = claim_ref(agent_name, self.env_id, self.ref_prefix)
         oid, payload = self._read_ref(ref)
@@ -574,16 +574,19 @@ def _fingerprint(token: Optional[str]) -> Optional[str]:
         return hashlib.sha256(token.encode("utf-8")).hexdigest()[:16]
 
 
-def _runner_held():
+class _LocalRunnerHeld(Exception):
+    """The stand-in runner_held() answers on a box without the cloud SDK. One class at
+    module scope: a class made per call would never match the caller's `except`."""
+
+
+def runner_held():
     """Shared exception type with the own-cloud arm; a local stand-in when that
     module is unavailable so this one is importable on its own."""
     try:
         from owncloud_backend import RunnerHeld
         return RunnerHeld
     except Exception:  # noqa: BLE001
-        class RunnerHeld(Exception):
-            pass
-        return RunnerHeld
+        return _LocalRunnerHeld
 
 
 def _runner_claim():

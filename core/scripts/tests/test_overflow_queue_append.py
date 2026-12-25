@@ -96,6 +96,7 @@ def _precheck_overflow_count(agent_dir) -> int:
     consolidation reads. This is the reader half of outcome 1."""
     env = dict(os.environ)
     env["MIND_AGENT_DIR"] = str(agent_dir)
+    env["MIND_WORLD"] = env["MIND_META"] = str(agent_dir)
     env.pop("BODY_ROLE", None)
     r = subprocess.run(
         [PY, str(PRECHECK), "--"],

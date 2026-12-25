@@ -34,6 +34,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from _frontier_world import requires_configured_world
+
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO = SCRIPT_DIR.parents[2]
 AUDIT = REPO / "core" / "scripts" / "learning-routing-audit.py"
@@ -114,6 +116,7 @@ def test_foreign_world_skip_is_announced_not_silent(tmp_path):
     assert "exp-fixture-does-not-exist" not in out, out
 
 
+@requires_configured_world("it asks about this project's own world and reads its live corpus")
 def test_ownership_predicate_discriminates():
     """Positive control: the predicate must say YES for this project's own world.
 

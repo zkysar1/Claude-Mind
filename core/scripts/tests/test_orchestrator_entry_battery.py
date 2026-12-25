@@ -219,7 +219,7 @@ def test_actionable_checks_reach_the_composed_caller(fake_state_dir, tmp_path, c
     wm = tmp_path / "wm.yaml"
     wm.write_text('slots:\n  blocked_sleep_until: "2026-08-18T09:00:00"\n',
                   encoding="utf-8")
-    report = _run(capsys, wm_path=str(wm))
+    report = _run(capsys, agent="testagent", wm_path=str(wm))
     assert report["actionable"], "precondition: the slot is actionable"
 
     itopen = _load_iteration_open()

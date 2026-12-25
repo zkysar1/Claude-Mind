@@ -88,6 +88,7 @@ from _owncloud_codec import (
 # always on for the allowlisted store (a head is joined with its segments, a plain object is
 # untouched), like the codec's decode; the writer is behind its own default-OFF flag (U2d: _store_put).
 import _owncloud_composite as _composite
+import _composite_layout_guard as _layout_guard  # g-378-20012: can the others read the head this process makes?
 # g-115-11695: keeps a held lock alive while its holder is still inside the critical section.
 import lock_lease
 
@@ -1610,8 +1611,11 @@ class OwnCloudBackend:
             seen[0] = (_codec_decode_response(obj, key=key), obj["ETag"])
             return seen[0]
 
-        raw, joined_etag = _composite.read_whole(body, etag, fetch_segment, reread_head, local_raw=local_raw,
-                                                  local_md5=local_md5)
+        try:
+            raw, joined_etag = _composite.read_whole(body, etag, fetch_segment, reread_head, local_raw=local_raw,
+                                                      local_md5=local_md5)
+        except _composite.IntegrityError as exc:
+            raise _composite.IntegrityError("%s (%s)" % (exc, self._head_writer(key))) from exc
         head, head_etag = seen[0]
         if joined_etag == head_etag and _composite.is_head(head):
             # the old head _store_put plans a write against
@@ -1619,6 +1623,16 @@ class OwnCloudBackend:
             if verified is not None:
                 verified["md5"] = _composite.joined_md5(head)  # the join proved md5(raw) is this
         return raw, joined_etag
+
+    def _head_writer(self, key: str) -> str:
+        """Which box wrote the object at `key`, for an error message (g-378-20012): never raises."""
+        try:
+            head = self.s3.head_object(Bucket=self.bucket, Key=key)
+            meta = head.get("Metadata") or {}
+            return "head written by %s, pid %s, at %s" % (meta.get("writer-machine", "an unnamed box"),
+                                                          meta.get("writer-pid", "?"), head.get("LastModified"))
+        except Exception as exc:  # noqa: BLE001 - the read error is the finding, not this
+            return "its writer could not be read: %s" % type(exc).__name__
 
     def join_composite(self, key: str, body: bytes, etag) -> bytes:
         """g-358-202 (U3): the whole legacy bytes for a raw-S3 reader that already holds the DECODED
@@ -3540,7 +3554,8 @@ class OwnCloudBackend:
         into the key's metadata file with every retained version: outcome 6 condition C2, rb-12204),
         and its plain-md5 metadata is the md5 of the JOINED bytes, which content_matches compares with
         the local file. A segment is gzipped exactly when the store itself would be. A store under
-        MIN_RAW_BYTES, or one `split` refuses, goes whole; that PUT also reverts the layout, which every
+        MIN_RAW_BYTES, or one `split` refuses, or whose head a separate process with the committed code cannot
+        read back (_composite_layout_guard, asked before any segment is stored), goes whole; that PUT also reverts the layout, which every
         reader tolerates (read_whole returns a whole object unchanged).
 
         g-358-202 U12. The body is encoded HERE, by `_body_kwargs`, and only for a whole-object PUT (the flag off, a
@@ -3560,6 +3575,16 @@ class OwnCloudBackend:
                 if (key, str(exc)) not in self._composite_warned:
                     self._composite_warned.add((key, str(exc)))
                     _LOG.warning("owncloud composite: %s goes whole, the layout refused it: %s", key, exc)
+        if plan is not None:
+            why = _layout_guard.refusal(_composite.pad_head(plan.head), lambda: _composite.split(body).segments, body)
+            if why is None:
+                if _layout_guard.lift(rel):  # the next refusal is a new one, and says so again
+                    self._composite_warned = {w for w in self._composite_warned if w[0] != key}
+            else:
+                plan = None
+                if (key, why) not in self._composite_warned:
+                    self._composite_warned.add((key, why))
+                    _layout_guard.alarm(rel, "%s is written as one whole file, which every reader takes: %s" % (rel, why))
         if plan is None:
             return self.s3.put_object(**self._stamped({**kw, **self._body_kwargs(path, body)}))
         encode = _codec_should_encode(rel, self.env_id)

@@ -85,6 +85,8 @@ def _run_wrapper(project_root: Path, port: int, script_name: str,
     # Redirect daemon discovery at the tmp daemon spawned by running_daemon.
     env["RT_DIR"] = str(project_root / "mind_api" / "state")
     env["MIND_AGENT"] = "alpha"
+    env["MIND_WORLD"] = str(project_root / "world")
+    env["MIND_META"] = str(project_root / "meta")
     # Disable auto-start -- the daemon is already running.
     env["MIND_RUNTIME_DISABLE_SPAWN"] = "1"
 

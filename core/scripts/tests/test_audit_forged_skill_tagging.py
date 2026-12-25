@@ -31,7 +31,9 @@ def _run(tmp_path: Path, registry_keys, skills: Path):
     reg = tmp_path / "forged-skills.yaml"
     reg.write_text("skills:\n" + "".join(f"  {k}:\n    forged_by: test\n" for k in registry_keys), encoding="utf-8")
     env = {**os.environ, "FORGED_SKILL_AUDIT_REGISTRY": reg.as_posix(),
-           "FORGED_SKILL_AUDIT_SKILLS_DIR": skills.as_posix(), "MIND_AGENT": "alpha"}
+           "FORGED_SKILL_AUDIT_SKILLS_DIR": skills.as_posix(),
+           "MIND_WORLD": tmp_path.as_posix(), "MIND_META": (tmp_path / "meta").as_posix()}
+    env.pop("MIND_AGENT", None)  # an agent with no local-paths.conf makes _paths warn on stderr
     p = subprocess.run([BASH, SCRIPT.as_posix()], env=env, cwd=str(REPO), capture_output=True, text=True)
     return p.returncode, p.stdout + p.stderr
 

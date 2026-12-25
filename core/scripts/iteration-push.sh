@@ -1749,7 +1749,7 @@ $staged
 EOF
   shown="$(printf '%s' "$staged" | head -12 | tr '\n' ' ')"
   sig="$REPO/agents/${MIND_AGENT:-}/session/commit-refused.json"
-  if [ -n "${MIND_AGENT:-}" ] && [ -f "$sig" ]; then
+  if [ -n "${MIND_AGENT:-}" ] && [ -f "$sig" ] && _ip_refusal_stands "$sig" "$staged"; then
     refusal=" || REFUSED-COMMIT SIGNAL PRESENT at agents/${MIND_AGENT}/session/commit-refused.json -- READ IT FIRST; this defer is almost certainly your own gate-refused commit (g-115-9807)"
   fi
   if [ "$partner_n" -eq 0 ]; then
@@ -1759,6 +1759,22 @@ EOF
     printf 'self=%s partner=%s (%s) -- a partner has unpushed staged work and guard-741 is protecting it; do NOT clear those paths. paths: %s%s' \
       "$self_n" "$partner_n" "${partner_names# }" "$shown" "$refusal"
   fi
+}
+
+# Whether the refusal on record ($1) can still be what is staged ($2). Nothing removes the record once the refused work is
+# committed, so it counts only while a path that it lists is still staged. One that lists none, or cannot be read, counts.
+_ip_refusal_stands() {
+  local _py _listed _p
+  # shellcheck source=_python_launcher.sh
+  source "$SCRIPT_DIR/_python_launcher.sh"
+  rt_python_launcher_into _py || _py=python3
+  _listed="$($_py -c 'import json, sys
+sys.stdout.buffer.write("\n".join(json.load(sys.stdin.buffer)["staged_paths"]).encode())' <"$1" 2>/dev/null)"
+  [ -n "$_listed" ] || return 0
+  while IFS= read -r _p; do
+    case $'\n'"$2"$'\n' in *$'\n'"$_p"$'\n'*) return 0;; esac
+  done <<<"$_listed"
+  return 1
 }
 
 IP_DEFER_STREAK_ALARM="${ITERATION_PUSH_DEFER_STREAK_ALARM:-3}"

@@ -24,6 +24,7 @@ from pathlib import Path
 
 import pytest
 
+from _frontier_world import requires_configured_world
 from _paths import WORLD_DIR
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
@@ -31,7 +32,10 @@ ENV_SH = Path(WORLD_DIR) / "scripts" / "_env.sh"
 ENV_PY = PROJECT_ROOT / "core" / "scripts" / "env.py"
 STORAGE_BACKEND = PROJECT_ROOT / "core" / "scripts" / "storage_backend.py"
 
+_WORLD_ENV_SH = requires_configured_world("_env.sh is a file of the world, not of this repo")
 
+
+@_WORLD_ENV_SH
 def test_env_sh_imports_map_from_storage_backend():
     """_env.sh must import REGISTRY_KEY_TO_ENV from storage_backend, not re-declare it.
 
@@ -133,6 +137,7 @@ def test_env_py_helper_exists():
     )
 
 
+@_WORLD_ENV_SH
 def test_env_sh_has_code_root_resolution():
     """_env.sh must resolve _CODE_ROOT independently of _PROJECT_ROOT.
 

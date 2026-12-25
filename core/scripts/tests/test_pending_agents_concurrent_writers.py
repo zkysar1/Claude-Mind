@@ -17,6 +17,7 @@ so the test starts real subprocesses; threads would only exercise the
 in-process write queue. Each child loads the module the way the sibling
 test_pending_agents_defer_clear.py does and points ``PENDING_PATH`` at tmp.
 """
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -44,8 +45,11 @@ else:
 
 
 def _start(pending, verb, ident):
+    # The module resolves an agent dir at import; the child then points PENDING_PATH at this test's file.
+    root = str(Path(pending).parent)
+    env = dict(os.environ, MIND_AGENT="test-agent-isolated", MIND_AGENT_DIR=root, MIND_WORLD=root, MIND_META=root)
     return subprocess.Popen([sys.executable, "-c", _CHILD, str(SCRIPTS), str(pending), verb, ident],
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                            env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
 
 def _ids(pending):

@@ -90,6 +90,7 @@ def _run(world: Path, agent_dir: Path, asp_id: str | None = None,
          dry_run: bool = False):
     env = os.environ.copy()
     env["MIND_WORLD"] = str(world)
+    env["MIND_META"] = str(world.parent / "meta")
     env["MIND_AGENT"] = "alpha"
     env["MIND_AGENT_DIR"] = str(agent_dir)
     args = [sys.executable, str(AGGREGATOR)]

@@ -273,6 +273,7 @@ def _update(world, goal_id, field, value, *, agent="alpha", sid=MY_SID,
     env = dict(os.environ)
     env["STORAGE_BACKEND"] = "local"
     env["MIND_WORLD"] = str(world)
+    env["MIND_META"] = str(world.parent / "meta")
     env["MIND_AGENT"] = agent
     if sid:
         env["MIND_SID"] = sid

@@ -461,7 +461,15 @@ def runner_acquire(ctx) -> "Response":  # type: ignore[name-defined]
     if early is not None:
         return early
     try:
-        from owncloud_backend import RunnerHeld
+        if backend == "own-cloud":
+            from owncloud_backend import RunnerHeld
+        else:
+            # The type the git-ref store raises. owncloud_backend imports the cloud SDK
+            # at module scope, and a pure-local box is not required to have it
+            # (check-prerequisites.sh), so importing it here answered 500 "import
+            # failed" to every acquire there and no claim was ever taken.
+            from git_ref_claim import runner_held
+            RunnerHeld = runner_held()
     except Exception as e:  # noqa: BLE001
         return Response.json(
             {"backend": backend, "ok": False, "error": f"import failed: {e}"},

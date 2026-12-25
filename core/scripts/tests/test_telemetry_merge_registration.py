@@ -22,6 +22,7 @@ TestSnapshotsMustStayUnregistered goes red — that redness is the design, not a
 stale expectation to edit.
 """
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -189,4 +190,5 @@ def test_docstring_branch_count_matches_reality():
         "If a branch was added or removed, update BOTH the count and the numbered "
         "list below it — they are the classifier's only index.")
     for n in range(1, 13):
-        assert f"\n      {n}. " in doc, f"branch {n} missing from the enumeration"
+        # Python 3.13 strips a docstring's common indentation, so the depth is not pinned.
+        assert re.search(rf"\n +{n}\. ", doc), f"branch {n} missing from the enumeration"

@@ -501,7 +501,9 @@ produces. Measured on coach (zakcode 17b3de8, Qwen3.8-27B):
 Two things follow. (1) The stop itself must stand the net down: D7.05 of
 `aspirations-graceful-stop` calls `ScheduleWakeup(stop: true)` after D7 sets the
 target mode. The gate passes it there — D1 set IDLE, and rule (ii) refuses a
-cancel only while RUNNING without `stop-requested` — and under Claude Code the
+cancel only while RUNNING without `stop-requested` — but not earlier: between D1
+and D7 the same session's cancel is refused, because a Mind that cancelled first
+could end its turn with the save undone (g-374-17706). And under Claude Code the
 same call ends the dynamic loop, which closes the IDLE re-arm cycle at its root
 as well. (2) The stop hook's not-running ALLOW path is deliberately NOT given a
 `{"wakeup": {"cancel": true}}` line: that path fires at every assistant-mode

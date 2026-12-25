@@ -515,8 +515,11 @@ def _launched_writers(tree: ast.AST, writers: dict[str, str]) -> set[str]:
                     bindings.append((_parametrize_names(deco), deco.args[1]))
     carries: dict[str, set[str]] = {}
 
-    def held_by(expr: ast.AST) -> set[str]:
+    def mentions(expr: ast.AST) -> tuple[set[str], set[str]]:
+        """(the writers seeded in expr, the variables it reads): walked once per expression,
+        since only what the variables carry changes on the way to the fixpoint."""
         found: set[str] = set()
+        names: set[str] = set()
         stack = [expr]
         while stack:
             n = stack.pop()
@@ -525,23 +528,27 @@ def _launched_writers(tree: ast.AST, writers: dict[str, str]) -> set[str]:
                 continue
             if id(n) in seeds:
                 found.add(seeds[id(n)])
-            elif isinstance(n, ast.Name) and n.id in carries and n.id not in installed:
-                found |= carries[n.id]
+            elif isinstance(n, ast.Name) and n.id not in installed:
+                names.add(n.id)
             stack.extend(ast.iter_child_nodes(n))
-        return found
+        return found, names
 
+    def held(found: set[str], names: set[str]) -> set[str]:
+        return found.union(*(carries[n] for n in names if n in carries))
+
+    bound = [(targets, *mentions(value)) for targets, value in bindings]
     changed = True
     while changed:
         changed = False
-        for targets, value in bindings:
-            held = held_by(value)
+        for targets, found, names in bound:
+            now = held(found, names)
             for t in targets:
-                if held - carries.setdefault(t, set()):
-                    carries[t] |= held
+                if now - carries.setdefault(t, set()):
+                    carries[t] |= now
                     changed = True
     launched: set[str] = set()
     for expr in argv:
-        launched |= held_by(expr)
+        launched |= held(*mentions(expr))
     return launched
 
 
@@ -667,6 +674,9 @@ def _wm_py_write_call(tree: ast.AST, write_subcommands: set[str]) -> bool:
     separates them: 3 files build such a list, and only the offender also binds
     a live-roster name.
     """
+    if not any(isinstance(n, ast.Constant) and isinstance(n.value, str)
+               and n.value.endswith("wm.py") for n in _nodes(tree)):
+        return False  # nothing below can name a wm.py path
     wm_py_vars: set[str] = set()
     for node in _nodes(tree):
         if isinstance(node, ast.Assign) and any(

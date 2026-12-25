@@ -517,10 +517,12 @@ def test_synthetic_candidate_through_the_REAL_clear_body_row_removes_the_KEY():
         # safety net doing its job, not isolation working.
         #
         # The try/finally spans the WHOLE fixture: on any failure path _paths
-        # must still be re-resolved, or every later test in this process
-        # inherits a WORLD_DIR pointing at a tmp dir that is about to be
-        # deleted. finally runs after __exit__ has restored the env, so the
-        # restoring reload below re-resolves against the real world.
+        # must still be put back, or every later test in this process inherits a
+        # WORLD_DIR pointing at a tmp dir that is about to be deleted. It puts back
+        # the values it found, never a second reload: on a checkout with no agent
+        # config those are the conftest's throwaway tier, and a reload resolves them
+        # to None, which failed every later file that joins them ().
+        before_reload = dict(vars(_paths))
         try:
             with DaemonFixture(world, agent=agent):
                 importlib.reload(_paths)
@@ -531,7 +533,7 @@ def test_synthetic_candidate_through_the_REAL_clear_body_row_removes_the_KEY():
                     apply_changes=True,
                 )
         finally:
-            importlib.reload(_paths)
+            vars(_paths).update(before_reload)
 
         assert out["rows_examined"] == 1, "the synthetic row must be seen: %r" % out
         cand = out["decisions"][0]

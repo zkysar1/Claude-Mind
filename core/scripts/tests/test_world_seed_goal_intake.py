@@ -174,12 +174,12 @@ def test_a_fresh_world_starts_with_an_empty_bite():
 
 def _init_world_seed_step(tmp_path):
     """init-world.sh's aspirations seeding minus the daemon: copy, then
-    recompute-all-progress. STORAGE_BACKEND and MIND_WORLD keep every write in
-    the tmp dir (guard-708, guard-955)."""
+    recompute-all-progress. STORAGE_BACKEND, MIND_WORLD and MIND_META keep
+    every write in the tmp dir (guard-708, guard-955)."""
     target = tmp_path / "aspirations.jsonl"
     shutil.copyfile(SEED, target)
     env = dict(os.environ, STORAGE_BACKEND="local", MIND_WORLD=str(tmp_path),
-               PYTHONDONTWRITEBYTECODE="1")
+               MIND_META=str(tmp_path / "meta"), PYTHONDONTWRITEBYTECODE="1")
     r = subprocess.run([sys.executable, str(SCRIPTS / "aspirations.py"),
                         "recompute-all-progress", str(target)],
                        capture_output=True, text=True, env=env, timeout=120)

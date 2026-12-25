@@ -379,6 +379,7 @@ def test_cli_refuses_unproven_credentials_blocker_end_to_end(tmp_path):
          "--help"],
         capture_output=True, text=True, timeout=120,
         env={"PATH": "/usr/bin:/bin", "STORAGE_BACKEND": "local",
+             "MIND_WORLD": str(tmp_path / "world"), "MIND_META": str(tmp_path / "meta"),
              "HOME": str(tmp_path)},
     )
     assert p.returncode == 0, p.stderr

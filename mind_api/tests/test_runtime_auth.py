@@ -290,6 +290,7 @@ def test_runner_claims_returns_the_token_fingerprint(monkeypatch):
     """The consumer-facing half: a worker Body needs to notice a SAME-BOX
     reducer restart (a re-minted runner_token under an unchanged machine_id),
     which machine_id structurally cannot see. The digest is what carries it."""
+    pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
     import sys as _sys
     from pathlib import Path as _Path
     scripts_dir = str(_Path(__file__).resolve().parents[2] / "core" / "scripts")

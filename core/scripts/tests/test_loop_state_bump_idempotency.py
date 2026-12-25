@@ -81,7 +81,7 @@ def _run_helper(tmpdir: Path, outcome: str, goal_id: str = None):
     env = os.environ.copy()
     env["MIND_AGENT_DIR"] = str(tmpdir)
     env["MIND_AGENT"] = "test-agent-isolated"
-    cmd = ["py", "-3", str(HELPER), "--outcome", outcome]
+    cmd = [sys.executable, str(HELPER), "--outcome", outcome]
     if goal_id is not None:
         cmd += ["--goal-id", goal_id]
     result = subprocess.run(cmd, env=env, capture_output=True, text=True)
@@ -243,7 +243,7 @@ def _run_verify(tmpdir: Path, goal_id: str):
     env = os.environ.copy()
     env["MIND_AGENT_DIR"] = str(tmpdir)
     env["MIND_AGENT"] = "test-agent-isolated"
-    cmd = ["py", "-3", str(HELPER), "--verify-counted", goal_id]
+    cmd = [sys.executable, str(HELPER), "--verify-counted", goal_id]
     result = subprocess.run(cmd, env=env, capture_output=True, text=True)
     return result.returncode, result.stderr
 

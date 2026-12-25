@@ -33,6 +33,24 @@ def test_any_other_role_skips_and_names_itself(role):
     assert role in fw.skip_reason(role)
 
 
+def test_a_checkout_with_no_world_skips_and_says_so(tmp_path):
+    assert fw.no_world_configured(None, None)
+    assert fw.no_world_configured(tmp_path / "world", tmp_path)
+    assert "no world is configured" in fw.skip_reason(fw.NO_WORLD)
+
+
+def test_a_configured_world_is_never_read_as_no_world(tmp_path):
+    """Even with an unreadable role, and even when only another tier is a throwaway."""
+    assert not fw.no_world_configured(tmp_path / "real-world", None)
+    assert not fw.no_world_configured(tmp_path / "real-world", tmp_path / "throwaway")
+
+
+@pytest.mark.parametrize("role, skipped", [(fw.NO_WORLD, True), (None, False), ("downstream", False), ("frontier", False)])
+def test_requires_configured_world_skips_only_where_there_is_none(monkeypatch, role, skipped):
+    monkeypatch.setattr(fw, "world_self_role", lambda: role)
+    assert fw.requires_configured_world("x").mark.args == (skipped,)
+
+
 def test_the_mark_follows_the_world_role(monkeypatch):
     monkeypatch.setattr(fw, "world_self_role", lambda: "downstream")
     skip = fw.requires_frontier_world("reads the frontier catalog").mark

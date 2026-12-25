@@ -38,6 +38,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -61,6 +62,8 @@ HANG_GUARD_S = 20.0
 
 def _spawn():
     env = dict(os.environ)
+    # experience.py resolves its stores at import. Nothing here writes to them.
+    env["MIND_WORLD"] = env["MIND_META"] = tempfile.gettempdir()
     env["EXPERIENCE_STDIN_TIMEOUT_S"] = CHILD_DEADLINE_S
     env.setdefault("MIND_AGENT", "zeta")
     return subprocess.Popen(

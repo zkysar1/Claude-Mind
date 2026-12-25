@@ -42,7 +42,7 @@ BUCKET = "zds-data"
 LOCKS = "example-lock-table"
 SESSIONS = "example-sessions-table"
 REGION = "us-east-2"
-ENV_ID = "ayoai-mind"
+ENV_ID = "test-env"
 # : sync_file now READS the per-box sync manifest (its baseline).
 # Two simulated machines must NOT share one RUNTIME_DIR, or B inherits A's
 # baseline for a key B never reconciled and the classifier sees "remote

@@ -119,6 +119,7 @@ def _close(scripts, sid):
     import subprocess
     from _runtime_bash import bash_cmd
     env = dict(os.environ, MIND_SID=sid, STORAGE_BACKEND="local")
+    env.setdefault("MIND_AGENT", "alpha")  # the close refuses an unbound session before anything else
     return subprocess.run(
         bash_cmd(scripts / "iteration-close.sh", "--phase", "verify", "--goal", G369, "--status", "completed",
                  "--source", "world", "--outcome", "deep", "--summary", "x"),

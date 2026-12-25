@@ -168,6 +168,9 @@ def test_failed_persist_never_reports_the_computed_verdict(stem, argv):
         env["MIND_WORLD"] = str(_world(tmp))
         env["MIND_META"] = str(meta)
         env["RATCHET_AGENTS_ROOT"] = str(_agents(tmp))
+        # session-manifest-orphan-ratchet counts one agent's session/ files through a child
+        (tmp / "agents" / "a1" / "session").mkdir()
+        env["MIND_AGENT_DIR"] = str(tmp / "agents" / "a1")
         env["STORAGE_BACKEND"] = "local"     # guard-955: never touch the real store
         env["RATCHET_SCRIPTS_DIR"] = str(SCRIPTS)
         env["PYTHONPATH"] = str(shim) + os.pathsep + env.get("PYTHONPATH", "")

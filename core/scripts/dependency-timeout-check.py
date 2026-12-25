@@ -148,9 +148,9 @@ def _load_threshold_hours(args) -> float:
         return float(args.threshold_hours)
     timeout = DEFAULT_DEPENDENCY_TIMEOUT_HOURS
     try:
-        import yaml
+        from _yaml_load import safe_load as _safe_load
         with open(CORE_ROOT / "config" / "aspirations.yaml", encoding="utf-8") as f:
-            cfg = yaml.safe_load(f) or {}
+            cfg = _safe_load(f) or {}
         val = (cfg.get("multi_agent") or {}).get("dependency_timeout_hours")
         if val is not None:
             timeout = float(val)

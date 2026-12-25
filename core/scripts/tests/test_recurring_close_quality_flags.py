@@ -41,6 +41,7 @@ Cross-refs:
 """
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -78,6 +79,7 @@ def _run(args: list[str]) -> subprocess.CompletedProcess:
         [BASH_PATH, RECURRING_CLOSE_SH.as_posix(), *args],
         capture_output=True,
         text=True,
+        env={"MIND_AGENT": "alpha", **os.environ},  # an unbound session is refused before the parser
         cwd=CORE_SCRIPTS.parent.parent.as_posix(),
     )
 

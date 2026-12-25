@@ -22,9 +22,9 @@ An aspiration 90% complete is worth more than three aspirations 10% complete.
 3. **New aspirations require health check**: Before creating a new aspiration,
    assess existing aspiration completion rates. If average completion is below
    25%, explain why new work is warranted.
-4. **Plateaus mean dig deeper, not pivot**: When learning velocity drops,
-   first investigate root causes, then try a different approach within the
-   same domain — only pivot to new directions as a last resort.
+4. **Plateaus mean dig deeper, not pivot**: When learning velocity drops or an
+   aspiration feels stuck, first investigate root causes, then try a different
+   approach within the same domain — only pivot to new directions as a last resort.
 5. **Improvement is not redundancy**: "Improve X" is not "too similar to X."
    Deepening, hardening, and quality-improving existing work must not be
    penalized by interestingness or novelty filters.
@@ -41,13 +41,7 @@ An aspiration 90% complete is worth more than three aspirations 10% complete.
    `completion_pressure` and `tail_bonus` scoring and hide learning signal —
    they must close (via intent satisfaction) or be unblocked, not tolerated.
 
-## Anti-patterns
-
-- Creating new aspirations because existing ones feel "stuck" (investigate first)
-- Switching aspirations every iteration for "variety" (variety is not progress)
-- Treating 1/15 goals complete the same as 14/15 (completion matters)
-- Responding to plateaus with new directions instead of deeper investigation
-- Letting interestingness filters reject improvement work as "too similar"
+More examples: `core/config/rule-anti-patterns.md`.
 
 **Enforcement:** Scoring criteria `completion_pressure`, `tail_bonus`, and
 `depth_bonus` in goal-selector.py. Consolidation gate in aspirations-precheck.

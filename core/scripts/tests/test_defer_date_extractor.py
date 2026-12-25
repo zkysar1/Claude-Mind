@@ -188,6 +188,7 @@ def _run_update(world: Path, goal_id: str, field: str, value: str,
     import os
     env = os.environ.copy()
     env["MIND_WORLD"] = str(world)
+    env["MIND_META"] = str(world.parent / "meta")
     env["MIND_AGENT"] = env.get("MIND_AGENT", "alpha")
     args = [sys.executable, str(CORE_SCRIPTS / "aspirations.py"),
             "update-goal", goal_id, field, value]

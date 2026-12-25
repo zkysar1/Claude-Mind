@@ -35,6 +35,11 @@ core/config/aspirations.yaml 17 times, fifteen through the overlay and two direc
 12.5 s of a 14.3 s import with every parse timed (one box, 2026-12-16), 0.42 s a
 parse pure-Python against 0.02 s through libyaml, and the two scanners built
 identical objects for all 34 files under core/config.
+
+On 2026-12-24 the 36 scripts in BETWEEN_GOALS moved: what a Mind runs between closing
+one goal and starting the next. Most parse core/config/aspirations.yaml (244 KB) in a
+process of their own, 0.17 s a parse pure-Python against 0.02 s through libyaml. One such
+stretch, timed offline, spent 16.9 of its 100.5 s of CPU in the pure scanner.
 """
 
 from __future__ import annotations
@@ -542,7 +547,8 @@ def test_the_working_memory_twins_bind_their_loader_at_import(drop_libyaml):
         "print(wm._SAFE_LOADER.__name__, wm_write._SAFE_LOADER.__name__)",
     ])
     out = subprocess.run([sys.executable, "-c", code], cwd=str(REPO_ROOT),
-                         capture_output=True, text=True, timeout=120)
+                         capture_output=True, text=True, timeout=120,
+                         env={**os.environ, "MIND_AGENT": os.environ.get("MIND_AGENT") or "echo"})
     assert out.returncode == 0, out.stderr[-2000:]
     expected = "SafeLoader" if drop_libyaml or not LIBYAML else "CSafeLoader"
     assert out.stdout.split()[-2:] == [expected, expected]
@@ -583,3 +589,26 @@ def test_the_goal_picker_parses_its_config_through_libyaml_at_import(monkeypatch
         "goal_selector_fresh_import", CORE_SCRIPTS / "goal-selector.py")
     spec.loader.exec_module(importlib.util.module_from_spec(spec))
     assert loaders and set(loaders) == {"CSafeLoader"}, loaders
+
+
+BETWEEN_GOALS = """
+    _escalation_target.py _skill_md.py agent-watchdog.py board_ask_aging.py
+    cadence-stale-canary.py completed-not-closed-slate.py completed-not-closed-triage.py
+    completed-not-committed-sweep.py compounding-events.py consolidation-health.py
+    curriculum-cadence-check.py defer-recheck.py dependency-timeout-check.py
+    evolution-cadence-check.py felt-sense-cadence-check.py fresh-eyes-cadence-check.py
+    handoff-aging-check.py health-ledger-append.py health-regression-check.py
+    history_vacuum_archive.py housekeeping-tick.py inbox-alert-age-check.py l1-skew-check.py
+    loop-state-bump-counters.py merge_wedge_aging.py precheck-eval.py
+    precheck-medium-battery.py reducer_self_fence.py scar-tissue-check.py
+    signal-liveness-canary.py stale-sentinel-canary.py strategic-scan-cadence-check.py
+    tree-encoding-drift-gate.py tree-maintain-cadence.py unit_claim.py
+    user-blocker-escalation-check.py
+""".split()
+
+
+@pytest.mark.parametrize("name", BETWEEN_GOALS)
+def test_the_scripts_between_two_goals_read_through_the_loader(name):
+    text = (CORE_SCRIPTS / name).read_text(encoding="utf-8")
+    assert "from _yaml_load import safe_load" in text
+    assert "yaml.safe_load(" not in text

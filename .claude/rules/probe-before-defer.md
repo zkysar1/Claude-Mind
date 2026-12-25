@@ -68,7 +68,8 @@ Phase 0.5b closes it.
    Phase 0.5b re-probes deferred goals whose defer_reason names an
    agent-provisionable capability. If the probe succeeds, the defer is
    cleared and the goal returns to pending. Never treat a deferred goal as
-   permanently blocked.
+   permanently blocked, and never write the old reason again without a new
+   probe.
 
 5. **Expect two independent refusals at write time, and never launder the
    evidence to pass them.** `capability-gate.py` keyword-matches `defer_reason`
@@ -87,17 +88,10 @@ Four moments: defer-time write (`capability-gate.py` Layer D), re-entry sweep
 
 ## Anti-patterns
 
-- Writing `defer_reason: "blocked on user-initiated <service> session"`
-  without checking whether the canonical sub-command can start it headlessly.
-- Writing `defer_reason: "awaiting user approval to commit and push"` —
-  `world/conventions/post-execution.md` Step 2 makes commit-and-push the
-  agent's responsibility.
-- Writing `defer_reason: "<remote store> unreachable"` after one failed raw
-  shell command, without invoking the canonical wrapper script.
-- Re-using a defer narrative across iterations without re-probing.
 - Emailing the user to request something the agent can do, to avoid writing
   the defer at all (caught by the notify-user Step 1.5 gate).
-- Deleting the probe citation from a defer_reason to get past the gate.
+
+More examples: `core/config/rule-anti-patterns.md`.
 
 ## Cross-references
 

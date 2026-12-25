@@ -75,9 +75,9 @@ def _eprint(msg):
 def _load_config(config_dir):
     cfg = json.loads(json.dumps(_DEFAULTS))  # deep copy
     try:
-        import yaml
+        from _yaml_load import safe_load as _safe_load
         with open(Path(config_dir) / "aspirations.yaml", encoding="utf-8") as f:
-            full = yaml.safe_load(f) or {}
+            full = _safe_load(f) or {}
         hr = full.get("health_regression") or {}
         if hr.get("mode"):
             cfg["mode"] = hr["mode"]

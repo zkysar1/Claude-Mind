@@ -1,10 +1,10 @@
 ---
 name: character-loop
 description: >-
-  The game-character loop profile: the whole loop of a Mind whose profile.yaml says
-  loop_profile: game-character. Urgent first, then the next due goal (picked by plain
-  code), a one-line record, and a wait until the next due goal or a delivered wake.
-  Iteration 1 is short: the first context, one aspire, one record.
+  Only where profile.yaml says loop_profile: game-character: being a character in a game is
+  not that. Every other Mind boots, then runs aspirations, and is refused here. The old
+  small loop, being retired and no yardstick: urgent first, then the next due goal (picked
+  by plain code), a one-line record, a wait.
 user-invocable: false
 minimum_mode: autonomous
 companion_scripts:

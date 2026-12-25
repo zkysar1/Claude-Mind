@@ -96,6 +96,9 @@ HOOK_WORLD = _hook_world()
 GATE_ENV = {g: {"MIND_WORLD": HOOK_WORLD} for g in ("merge-hold-advisory-gate", "bash-store-write-guard")}
 # The tail-devnull gate denies only on Windows; pinning the platform keeps its rows meaning the same on every box.
 GATE_ENV["tail-devnull-wait-gate"] = {"TAIL_DEVNULL_GATE_PLATFORM": "windows"}
+if not WORLD:  # a bare checkout: the store-grep gate protects the configured world, so give it one
+    WORLD = HOOK_WORLD
+    GATE_ENV["leading-wildcard-grep-gate"] = {"MIND_WORLD": HOOK_WORLD}
 # Store rows are command text: the guard never opens the file, and exempts any path holding a temp marker (/tmp/, /temp/,
 # /scratch/), which a checkout's own world can sit under. A fixed path keeps the rows independent of where the suite runs.
 STORE = "/srv/acme-mind/world"

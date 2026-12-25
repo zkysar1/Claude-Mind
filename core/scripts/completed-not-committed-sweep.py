@@ -191,9 +191,9 @@ except Exception:  # pragma: no cover - a half-installed tree must keep the swee
     _purge_twin = None
 
 try:
-    import yaml  # : carrier-consumer id read from core/config/aspirations.yaml
+    from _yaml_load import safe_load as _safe_load  # : carrier-consumer id read from core/config/aspirations.yaml
 except Exception:  # pragma: no cover - yaml is a hard dep; fail-safe to None
-    yaml = None
+    _safe_load = None
 
 # : never hardcode the escalation aspiration —  is the UPSTREAM
 # deployment's queue and does not exist elsewhere, so a literal files nothing.
@@ -1619,7 +1619,7 @@ def _read_carrier_consumer_goal():
     try:
         cfg_path = CORE_ROOT / "config" / "aspirations.yaml"
         with open(cfg_path, "r", encoding="utf-8") as f:
-            cfg = yaml.safe_load(f) or {}
+            cfg = _safe_load(f) or {}
         goal_id = (cfg.get("pull_boost") or {}).get("carrier_consumer_goal")
         return str(goal_id) if goal_id else None
     except Exception:

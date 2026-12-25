@@ -17,6 +17,7 @@ whichever box you happen to read.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -37,9 +38,12 @@ def _run(*args):
     LxssManager (guard-580). `shutil.which` searches PATH only and would appear
     to exonerate it; that disagreement is the trap.
     """
+    import _paths
     from _runtime_bash import bash_cmd
+    # The child writes the ledger the assertions below read, so it gets this process's own tiers.
+    env = {**os.environ, "MIND_WORLD": str(_paths.WORLD_DIR), "MIND_META": str(_paths.META_DIR)}
     return subprocess.run(bash_cmd(str(WRAPPER), *args),
-                          cwd=PROJECT_ROOT, capture_output=True, text=True)
+                          cwd=PROJECT_ROOT, capture_output=True, text=True, env=env)
 
 
 # ── the ledger's two structural preconditions ─────────────────────────────

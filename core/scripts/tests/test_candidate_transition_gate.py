@@ -186,6 +186,7 @@ def _cli_update(world: Path, goal_id: str, value: str,
     env = dict(os.environ)
     env["STORAGE_BACKEND"] = "local"
     env["MIND_WORLD"] = str(world)
+    env["MIND_META"] = str(world.parent / "meta")
     if agent is None:   # the owner's own context: no agent behind the write
         env.pop("MIND_AGENT", None)
     else:
@@ -458,6 +459,7 @@ def test_wrapper_path_candidate_promote_is_ledgered():
             env = dict(os.environ)
             env["STORAGE_BACKEND"] = "local"
             env["MIND_WORLD"] = str(world)
+            env["MIND_META"] = str(world.parent / "meta")
             env["MIND_AGENT"] = AGENT
             env["MIND_SID"] = MY_SID
             env["RT_DIR"] = str(df.runtime_dir)   # the seam that holds
@@ -827,6 +829,7 @@ def _wrapper(df, world, *argv):
     env = dict(os.environ)
     env["STORAGE_BACKEND"] = "local"
     env["MIND_WORLD"] = str(world)
+    env["MIND_META"] = str(world.parent / "meta")
     env["MIND_AGENT"] = AGENT
     env["MIND_SID"] = MY_SID
     env["RT_DIR"] = str(df.runtime_dir)

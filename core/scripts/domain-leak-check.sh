@@ -279,7 +279,8 @@ while IFS= read -r term; do
       # (capability-gate.py explaining rb-389 means-vs-ends). Adding the
       # marker is a review gesture — future editors see the rationale inline.
       if [[ -n "$hits" ]]; then
-        hits=$(echo "$hits" | while IFS= read -r line; do
+        # grep prints a file's hits together, so each file is judged once, on its first hit.
+        hits=$(echo "$hits" | { judged=""; exempt=false; shipped=true; while IFS= read -r line; do
           f="${line%%:*}"
           [[ -f "$f" ]] || { echo "$line"; continue; }
           # Skip files carrying the domain-leak-exempt: marker OR a forged: true
@@ -293,17 +294,23 @@ while IFS= read -r term; do
           # $MARKER_RX applies that same discipline to the exemption marker: the
           # token must OPEN A COMMENT, so a prose mention no longer suppresses
           # this file for every blocklist term (, guard-6989).
-          if grep -qE "$MARKER_RX" "$f" || grep -qE '^forged:[[:space:]]*true[[:space:]]*$' "$f"; then
-            continue
+          if [[ "$f" != "$judged" ]]; then
+            judged="$f"; exempt=false; shipped=true
+            if grep -qE "$MARKER_RX" "$f" || grep -qE '^forged:[[:space:]]*true[[:space:]]*$' "$f"; then
+              exempt=true
+            elif [[ "$SCOPED" == true ]] && ! grep -Fxq -- "${f#"$PROJECT_ROOT/"}" "$SHIP_FILE"; then
+              shipped=false
+            fi
           fi
+          [[ "$exempt" == true ]] && continue
           # Last filter, so only hits that WOULD have counted are scoped out
           # and reported (): the file is not in the seed.
-          if [[ "$SCOPED" == true ]] && ! grep -Fxq -- "${f#"$PROJECT_ROOT/"}" "$SHIP_FILE"; then
+          if [[ "$shipped" == false ]]; then
             echo "$line" >> "$SCOPED_OUT_FILE"
             continue
           fi
           echo "$line"
-        done)
+        done; })
       fi
     fi
 

@@ -221,7 +221,9 @@ for name in sorted(os.listdir(proj_root)):
             # sequence even when terminals render it invisibly.
             name_hex="$(printf '%s' "$bad_name" | od -An -tx1 | tr -d ' \n')"
             emit "  MODE-D ORPHAN: $bad_name ($kind, mtime: $mtime, name-bytes: $name_hex)"
-            mode_d_paths+=("$entry")
+            # --auto-clean takes only a drive's name with its colon. One letter alone can be a folder of
+            # the user's own: R/ in an R package, C/ beside python/.
+            case "$bad_name" in [A-Za-z]:|[A-Za-z]$'\xef\x80\xba') mode_d_paths+=("$entry") ;; esac
         done <<< "$cruft_stream"
     fi
 else

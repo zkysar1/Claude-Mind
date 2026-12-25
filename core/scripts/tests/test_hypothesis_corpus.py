@@ -35,10 +35,13 @@ import pytest
 from _bash_helpers import BASH
 
 _SCRIPTS = Path(__file__).resolve().parents[1]
-_spec = importlib.util.spec_from_file_location("hypothesis_corpus", _SCRIPTS / "hypothesis_corpus.py")
-hcorp = importlib.util.module_from_spec(_spec)
-sys.modules["hypothesis_corpus"] = hcorp
-_spec.loader.exec_module(hcorp)
+# Reuse a copy another test file has loaded: a second one splits its Unavailable class in two.
+hcorp = sys.modules.get("hypothesis_corpus")
+if hcorp is None:
+    _spec = importlib.util.spec_from_file_location("hypothesis_corpus", _SCRIPTS / "hypothesis_corpus.py")
+    hcorp = importlib.util.module_from_spec(_spec)
+    sys.modules["hypothesis_corpus"] = hcorp
+    _spec.loader.exec_module(hcorp)
 hcap = hcorp.capitalization()
 
 

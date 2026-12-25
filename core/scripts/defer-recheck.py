@@ -903,9 +903,9 @@ def _eviction_floor_hours():
     be read, and that is said on stderr.
     """
     try:
-        import yaml
+        from _yaml_load import safe_load as _safe_load
         cfg = CORE_ROOT / "config" / "aspirations.yaml"
-        data = yaml.safe_load(cfg.read_text(encoding="utf-8"))
+        data = _safe_load(cfg.read_text(encoding="utf-8"))
         return float(data["aspirations_eviction"]["age_days"]) * 24
     except Exception as e:  # noqa: BLE001 - any unreadable config infers nothing
         print(f"[defer-recheck] eviction age unreadable, inferring none: {e}",

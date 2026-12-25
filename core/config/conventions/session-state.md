@@ -310,6 +310,7 @@ Each entry in `core/config/session-manifest.yaml` declares:
 | `purpose` | One-line human description |
 | `writer` | Script(s) or skill(s) authorized to write — cross-check with `.claude/rules/user-interaction.md` |
 | `recovery_action` | `preserve` (leave untouched) or `clear` (rm on `/start --recover`) |
+| `sync_tier` | What the shared-store sync does with the file: `machine_local`, `continuity` or `ephemeral` (the YAML's header says what each means) |
 | `required_when_idle` | `true` if presence while IDLE is normal; `false` if a desync warning |
 | `required_when_running` | `true` if presence while RUNNING is normal; `false` if a desync warning |
 
@@ -437,6 +438,7 @@ Behavior differences from default `type: file`:
 | Snapshot `size` field | `st.st_size` | `null` (recursive sum would slow every snapshot) |
 | Recovery `clear` action | `Path.unlink()` | wipe contents (`rmtree` children, then `mkdir`-stable) |
 | Orphan-scan visibility | scanned at session/ top level | dir itself never flagged (orphan scan only looks at top-level files) |
+| `sync_tier` | holds for the file | holds for every file below it that has no entry of its own (`owncloud_sync.py`) |
 
 If you add another dir-typed manifest entry, the snapshot + clear
 scripts already handle it generically — no per-entry code change needed.

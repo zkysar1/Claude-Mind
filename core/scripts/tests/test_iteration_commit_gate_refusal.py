@@ -560,3 +560,58 @@ def test_streak_evidence_surfaces_the_refusal_signal_when_present():
         )
         r = _run_push_streak(a, "alpha")
         assert "REFUSED-COMMIT SIGNAL PRESENT" in r.stderr, r.stderr
+
+
+def _refused_and_then(tmp: Path, staged_rel: str):
+    """A repo that is behind on `staged_rel`, in which the REAL iteration-commit.sh has just had a commit refused.
+    Returns (repo, commit): commit() runs the script again."""
+    a = _force_staged_defer(tmp, staged_rel)
+    _git(a, "reset", "-q")                       # the contested file is taken up again by the caller
+    shim = _shim_iteration_commit(tmp)
+    (a / "agents" / "alpha" / "session").mkdir(parents=True, exist_ok=True)
+    _install_hook(a, _refusing_hook(tmp / "attempts.txt"))
+    (a / "core" / "scripts" / "work.sh").write_text("echo work\n")
+    r = _run_commit(shim, a)
+    assert r.returncode == 2 and _signal_path(a).is_file(), r.stderr
+    return a, lambda: _run_commit(shim, a)
+
+
+def test_a_refusal_that_is_over_is_not_named_beside_a_partners_work():
+    """Nothing removes the signal once the refused work is committed. So every later streak named it, and a partner's
+    staged file was called 'do NOT clear' and 'almost certainly your own gate-refused commit' in one line."""
+    PROJECT_TMP.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=PROJECT_TMP) as td:
+        a, commit = _refused_and_then(Path(td), "agents/zeta/state.jsonl")
+        (a / ".git" / "hooks" / "commit-msg").unlink()          # the cause is repaired
+        assert commit().returncode == 0
+        assert "work.sh" in subprocess.run(["git", "show", "--stat", "--format=", "HEAD"], cwd=a, capture_output=True,
+                                           text=True, timeout=15).stdout
+        _git(a, "add", "agents/zeta/state.jsonl")               # and later a partner's file blocks the merge
+        out = _run_push_streak(a, "alpha").stderr
+        assert "partner=1 (zeta)" in out and "do NOT clear" in out, out
+        assert "REFUSED-COMMIT SIGNAL PRESENT" not in out, out
+        assert _signal_path(a).is_file(), "the record itself stays, for whoever looks into it"
+
+
+def test_a_refusal_that_stands_is_named():
+    """The same record while its work is still staged: alone, and beside a partner's file."""
+    PROJECT_TMP.mkdir(exist_ok=True)
+    for staged_rel, owner in (("agents/alpha/notes.txt", "SELF-OWNED"), ("agents/zeta/state.jsonl", "partner=1 (zeta)")):
+        with tempfile.TemporaryDirectory(dir=PROJECT_TMP) as td:
+            a, _commit = _refused_and_then(Path(td), staged_rel)
+            assert "core/scripts/work.sh" in json.loads(_signal_path(a).read_text())["staged_paths"]
+            _git(a, "add", staged_rel)
+            _install_hook(a, "#!/bin/sh\nexit 1\n", name="pre-commit")   # the self-heal's own commit is refused as well
+            out = _run_push_streak(a, "alpha").stderr
+            assert owner in out and "REFUSED-COMMIT SIGNAL PRESENT" in out, out
+
+
+def test_a_signal_that_cannot_be_read_still_counts():
+    PROJECT_TMP.mkdir(exist_ok=True)
+    for text in ("", "{", "[]", '{"staged_paths": null}', '{"staged_paths": []}'):
+        with tempfile.TemporaryDirectory(dir=PROJECT_TMP) as td:
+            a = _force_staged_defer(Path(td), "agents/alpha/notes.txt", refuse_own_commit=True)
+            _signal_path(a).parent.mkdir(parents=True, exist_ok=True)
+            _signal_path(a).write_text(text)
+            out = _run_push_streak(a, "alpha").stderr
+            assert "REFUSED-COMMIT SIGNAL PRESENT" in out, (text, out)

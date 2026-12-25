@@ -13,6 +13,8 @@
 # error, no python3, a path the shell mangled) there is no `next` to read, and the Mind would run this
 # command again at once and spin, so this wrapper pauses, writes the diary line itself and prints the error
 # line. Everything here runs under no `set -e` for that reason, and python3 is not exec'd.
+# A home whose profile.yaml does not say loop_profile: game-character is refused (exit 2) with a `refused` row that
+# names the aspirations loop, before anything is read, waited on or written ().
 # Contract: core/config/conventions/character-loop.md. Code: character-loop.py.
 set -uo pipefail
 # The call began now. The wait hands this second to interruptible-sleep.sh as its stale threshold
@@ -32,6 +34,13 @@ esac
 # because a loop run by another harness than Claude Code does not inherit it: character-loop.py
 # _now() compares naive stamps made on that clock.
 export TZ=UTC CHARACTER_CALL_START
+# Only the small loop's own homes run it (): a Mind that took itself for "a game character" walked in from
+# the one loop and never finished boot. An unbound call falls through to python's own error row. "$BASH" is this
+# shell, not a PATH lookup.
+if [ -n "${MIND_AGENT:-}" ] && [ "$("$BASH" "$HERE/loop-profile-get.sh")" = fleet ]; then
+  printf '%s\n' '{"next": "refused", "do": "Invoke Skill(aspirations) with args loop. Do not run character-next.sh again.", "why": "profile.yaml does not say loop_profile: game-character, so this home runs the one loop"}'
+  exit 2
+fi
 rc=0
 out=""
 # guard-161: _platform.sh gives UTF-8 stdio and no MSYS rewriting of an argument that starts with "/".

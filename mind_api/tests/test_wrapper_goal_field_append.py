@@ -32,6 +32,8 @@ def _append(goal_id: str, text: str, *, project_root: Path):
     env["MIND_AGENT"] = "alpha"
     env["MSYS_NO_PATHCONV"] = "1"
     env["RT_DIR"] = str(project_root / "mind_api" / "state")
+    env["MIND_WORLD"] = str(project_root / "world")
+    env["MIND_META"] = str(project_root / "meta")
     # Not a worker Body: a worker's note is signed with a line this test would have to expect.
     env.pop("MIND_SID", None)
     proc = subprocess.run(

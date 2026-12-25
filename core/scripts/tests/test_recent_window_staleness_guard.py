@@ -28,12 +28,34 @@ from __future__ import annotations
 import datetime as dt
 import importlib.util
 import json
+import os
 import sys
 from pathlib import Path
 
 import pytest
 
 SELECTOR = Path(__file__).resolve().parents[1] / "goal-selector.py"
+
+
+@pytest.fixture(autouse=True)
+def _own_tiers(monkeypatch, tmp_path_factory):
+    """Give the module _load() imports a world and a meta of its own, and put the shared `_paths` back after.
+
+    goal-selector builds paths from WORLD_DIR at import, and a bare checkout resolves none.
+    """
+    root = tmp_path_factory.mktemp("window")
+    (root / "meta").mkdir()
+    (root / "meta" / "goal-selection-strategy.yaml").write_text("weights: {}\n", encoding="utf-8")
+    monkeypatch.setenv("MIND_WORLD", str(root / "world"))
+    monkeypatch.setenv("MIND_META", str(root / "meta"))
+    if not os.environ.get("MIND_AGENT"):  # wm refuses to import with no agent directory
+        monkeypatch.setenv("MIND_AGENT", "alpha")
+    held = sys.modules.get("_paths")
+    yield
+    if held is None:
+        sys.modules.pop("_paths", None)
+    else:
+        sys.modules["_paths"] = held
 
 
 def _load():
@@ -51,9 +73,9 @@ def _load():
     a removed /tmp/cbcs_world_* path. A fresh exec_module here inherits it, so
     all 21 of these tests pass solo and fail in-suite purely on file order.
 
-    Re-importing under restored env repairs the entry for whatever imports `_paths`
-    after us. A file that bound it at collection still holds the old object, and
-    conftest.py's _pin_paths_identity covers those (108 tests were red without it).
+    The copy imported here goes away with the test (_own_tiers). It used to stay in
+    sys.modules, which turned 108 tests red in files that had bound `_paths` at
+    collection, until conftest.py's _pin_paths_identity covered those.
     """
     for name in ("_paths", "goal_selector_under_test"):
         sys.modules.pop(name, None)

@@ -85,6 +85,7 @@ def _make_world(tmp: Path, *, interval_hours: float = 4.0,
 def _run_contract(world: Path, goal_id: str, dry_run: bool = False):
     env = os.environ.copy()
     env["MIND_WORLD"] = str(world)
+    env["MIND_META"] = str(world.parent / "meta")
     env["MIND_AGENT"] = "alpha"
     args = [sys.executable, str(DETECTOR), goal_id, "--contract-mode",
             "--source", "world"]
@@ -280,6 +281,7 @@ def _run_extend(world: Path, goal_id: str, dry_run: bool = False):
     """The auto-EXTEND path: main() with no --contract-mode."""
     env = os.environ.copy()
     env["MIND_WORLD"] = str(world)
+    env["MIND_META"] = str(world.parent / "meta")
     env["MIND_AGENT"] = "alpha"
     args = [sys.executable, str(DETECTOR), goal_id, "--source", "world"]
     if dry_run:

@@ -279,12 +279,15 @@ def _wrapper(*args, stdin=None):
     """Invoke the wrapper as a real process. STORAGE_BACKEND=local per guard-955."""
     import os
     import subprocess
-    env = {**os.environ, "STORAGE_BACKEND": "local"}
-    return subprocess.run(
-        [BASH, str(WRAPPER), *args],
-        capture_output=True, text=True, timeout=120, env=env,
-        cwd=str(SCRIPTS.parent.parent), input=stdin,
-    )
+    import tempfile
+    # The child resolves its own world and meta, and a bare checkout has neither.
+    with tempfile.TemporaryDirectory() as td:
+        env = {**os.environ, "STORAGE_BACKEND": "local", "MIND_WORLD": td, "MIND_META": td}
+        return subprocess.run(
+            [BASH, str(WRAPPER), *args],
+            capture_output=True, text=True, timeout=120, env=env,
+            cwd=str(SCRIPTS.parent.parent), input=stdin,
+        )
 
 
 def test_wrapper_passes_through_exit_0_and_emits_json(tmp_path):

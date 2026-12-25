@@ -28,6 +28,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -61,10 +62,15 @@ def _short(n):
             for i in range(n)]
 
 
+_TIERS = tempfile.TemporaryDirectory(prefix="ranking-summary-")  # the selector will not import without a world and a seeded meta
+(Path(_TIERS.name) / "goal-selection-strategy.yaml").write_text("weights: {}\n", encoding="utf-8")
+
+
 def _env():
     """Without MIND_SID the walk writes no census, and with MIND_AGENT set it prints no banner."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("MIND_")}
-    env.update(MIND_AGENT="alpha", STORAGE_BACKEND="local", PYTHONDONTWRITEBYTECODE="1")
+    env.update(MIND_AGENT="alpha", STORAGE_BACKEND="local", PYTHONDONTWRITEBYTECODE="1",
+               MIND_WORLD=_TIERS.name, MIND_META=_TIERS.name)
     return env
 
 

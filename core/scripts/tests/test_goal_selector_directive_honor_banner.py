@@ -279,6 +279,8 @@ def test_bare_qualified_tag_does_not_reopen_prose_fallback(tmp_path, monkeypatch
     suppressed. Otherwise has_routing_tag goes False and the g-115-2870
     false-flag reopens: the tag routes to alpha, the prose names zeta."""
     monkeypatch.setattr(gs, "ENVIRONMENT_ID", "acme-mind")
+    import _agents
+    monkeypatch.setattr(_agents, "get_active_agents", lambda: ("alpha", "zeta"))
     directive = {
         "id": "msg-qual-2", "author": "alpha", "type": "directive",
         "channel": "coordination",

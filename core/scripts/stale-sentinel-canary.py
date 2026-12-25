@@ -79,6 +79,7 @@ sys.path.insert(0, str(SCRIPT_DIR))
 try:
     import yaml
     import body_manners
+    from _yaml_load import safe_load as _safe_load
     from _paths import AGENT_DIR, CORE_ROOT, WORLD_DIR
     from _fileops import acquire_lock, release_lock
     from _runtime_bash import bash_cmd  # : Windows-safe bash resolution
@@ -194,7 +195,7 @@ def _read_threshold(override: int | None) -> int:
         cfg_path = Path(CORE_ROOT) / "config" / "aspirations.yaml"
         if not cfg_path.exists():
             return DEFAULT_THRESHOLD
-        cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
+        cfg = _safe_load(cfg_path.read_text(encoding="utf-8")) or {}
     except Exception:
         return DEFAULT_THRESHOLD
     section = cfg.get("stale_sentinel") or {}
@@ -413,7 +414,7 @@ def run(threshold: int, dry_run: bool) -> dict:
     fired_records: list[tuple[str, int]] = []
     try:
         try:
-            data = yaml.safe_load(wm_path.read_text(encoding="utf-8")) or {}
+            data = _safe_load(wm_path.read_text(encoding="utf-8")) or {}
         except Exception as exc:
             report["skipped"] = f"yaml_load_failed: {exc}"
             return report

@@ -93,13 +93,10 @@ notification, or answering the user beyond echoing a fresh read.
 
 ## Anti-patterns
 
-- Verifying a goal's outcome by re-reading the artifact only
-- Responding to an inbound board post by acting on its text alone
-- Re-probing a blocker by running the canonical script alone
-- Prescribing a fix in a goal, note or post, having retrieved against
-  the problem but never the remedy
 - Retrieving on what a census is ABOUT and never on the act of counting —
   the tell is a clean-looking number nobody positive-controlled
+
+More examples: `core/config/rule-anti-patterns.md`.
 
 ## Enforcement
 

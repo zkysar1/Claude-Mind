@@ -22,6 +22,7 @@ content. The caller handles file I/O and staging.
 """
 import fnmatch
 import re
+from functools import lru_cache
 from pathlib import Path, PurePosixPath
 
 
@@ -32,8 +33,11 @@ def _norm_rel(rel_path: str) -> str:
     return str(PurePosixPath(rel_path.replace("\\", "/")))
 
 
+@lru_cache(maxsize=None)
 def _glob_to_regex(pattern: str) -> str:
     """Convert a gitignore-flavor glob to a regex (no anchors).
+
+    Cached: a tree scan asks for the same few patterns once per file.
 
     Semantics:
       - `**`     → any sequence of characters including `/`

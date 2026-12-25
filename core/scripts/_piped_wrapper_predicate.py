@@ -420,9 +420,13 @@ def early_exit(name, args):
     return False
 
 
+# A refused call runs none of its commands, and the refusal says so: in judged run 6 (2026-12-24) a Mind whose refused call
+# held three repeated only the piped one, and its closing step never ran. The mkdir is part of the advice because a session has
+# no scratch folder until something makes it, and a redirect into a missing folder doesn't run the wrapper either.
 _FIX = (
-    "Redirect the wrapper to a file and read the file: "
-    "F=agents/$MIND_AGENT/temp/scratch/$MIND_SID/<name>.log; <the same command> > \"$F\" 2>&1; rc=$?; "
+    "Run the whole call again, with the wrapper redirected to a file that you then read: "
+    "F=agents/$MIND_AGENT/temp/scratch/$MIND_SID/<name>.log; mkdir -p \"${F%/*}\"; "
+    "<the wrapper's command> > \"$F\" 2>&1; rc=$?; "
     "tail -n 40 \"$F\". Judge a close or a write by re-reading the record, never by the pipe's status. "
     "Override (a command that only QUOTES this shape, or a genuine exception, with the reason): include "
     + OVERRIDE_TOKEN + "."
@@ -441,17 +445,19 @@ def decide(payload_text: str) -> str | None:
             cls = classify(script, args)
             if cls == "close/gate":
                 return (
-                    f"REFUSED: {script} (a close/gate wrapper) is piped into {trimmer}. Its refusal prints the usage "
-                    "error and a RECOVERY command at the head of stdout and exits non-zero, and the pipe destroys "
-                    "both: the window drops the head and the pipe's status replaces the wrapper's, so a refused or "
+                    f"REFUSED: {script} (a close/gate wrapper) is piped into {trimmer}, so none of the commands in this "
+                    "call ran. Its refusal prints the usage error and a RECOVERY command at the head of stdout and exits "
+                    "non-zero, and the pipe destroys both: "
+                    "the window drops the head and the pipe's status replaces the wrapper's, so a refused or "
                     "half-applied close reads as success (guard-3257, guard-6457, guard-1185). head also hands the "
                     "wrapper a SIGPIPE mid-close (rc 141), and a wrapper that cold-starts the daemon can hang the "
                     "call on the pipe (guard-4361). " + _FIX
                 )
             if cls == "store-write" and early_exit(trimmer, targs):
                 return (
-                    f"REFUSED: {script} (a store-write wrapper) is piped into {trimmer}, which can exit before the "
-                    "wrapper has finished. The wrapper then takes SIGPIPE (rc 141, Python's 120) AFTER its write "
+                    f"REFUSED: {script} (a store-write wrapper) is piped into {trimmer}, so none of the commands in this "
+                    f"call ran. {trimmer} can exit before the wrapper has finished. "
+                    "The wrapper then takes SIGPIPE (rc 141, Python's 120) AFTER its write "
                     "landed, the pipeline reports a failure, and the reflex is to re-run it: the second run "
                     "double-applies (guard-3293). " + _FIX
                 )

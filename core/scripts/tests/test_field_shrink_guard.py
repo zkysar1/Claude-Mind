@@ -263,11 +263,12 @@ def test_daemon_reads_the_override_header():
         or 'X-Mind-Override-Shrink' in text
 
 
-def test_cli_exposes_the_override_flag():
+def test_cli_exposes_the_override_flag(tmp_path):
     p = subprocess.run(
         [sys.executable, str(CLI_WRITE), "update-goal", "--help"],
         capture_output=True, text=True, timeout=120,
-        env={"PATH": "/usr/bin:/bin", "STORAGE_BACKEND": "local"},
+        env={"PATH": "/usr/bin:/bin", "STORAGE_BACKEND": "local",
+             "MIND_WORLD": str(tmp_path / "world"), "MIND_META": str(tmp_path / "meta")},
     )
     assert p.returncode == 0, p.stderr
     assert "--override-shrink" in p.stdout
@@ -348,6 +349,7 @@ def _update(world, goal_id, field, value, *, override=None):
     env = dict(os.environ)
     env["STORAGE_BACKEND"] = "local"
     env["MIND_WORLD"] = str(world)
+    env["MIND_META"] = str(world.parent / "meta")
     env["MIND_AGENT"] = "alpha"
     cmd = [sys.executable, str(CLI_WRITE), "update-goal", goal_id, field, value]
     if override:

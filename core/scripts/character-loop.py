@@ -242,6 +242,9 @@ LEARN_PROVENANCE_NOT_ACT = "not-act"
 LEARN_SOURCE = "autonomous-research"
 LEARN_WITHHELD_FIELD = "export_withheld"
 LEARN_MAX_CHARS = 200
+# The blank a printed `--learn` command leaves for the Mind's words. The ask of a Mind with a body prints that command with the
+# citation already in it, so run as printed it kept "<line>" as a lesson, and every later start showed it as one.
+LEARN_BLANK_RE = re.compile(r"<(?:one )?line\b[^<>]*>")
 # What a learn says when the reasoning bank has not confirmed the line (, finding M11). The rule that stops a
 # goal's record being sent twice does not fit a kept line: the bank refuses a second copy of a line it holds, and learn
 # reads that refusal as kept already (_bank_wrote), so one more run can only add what is missing there. The journal has
@@ -3187,7 +3190,8 @@ def learn(line, body_entry=None, not_an_act=False, reaction=None):
 
       0 kept               {"recorded": "learn", "wrote": "reasoning bank rb-N, journal", "diary": true}; the Mind's
                            own line sent a second time reads "reasoning bank (already kept as rb-N)"
-      3 nothing sent       {"recorded": false, "state": "not-sent", "detail"}: no line, or neither write could start
+      3 nothing sent       {"recorded": false, "state": "not-sent", "detail"}: no line, the command's own blank in place
+                           of one (LEARN_BLANK_RE), or neither write could start
       4 diary line missing {"recorded": "learn", "state": "diary-missing", "wrote", "diary": false, "detail"}
       5 outcome unknown    {"recorded": false, "state": "unknown", "wrote", "detail"}: a write did not report success,
                            so that half may or may not be kept; `wrote` names the half that landed ("" for neither)
@@ -3245,6 +3249,11 @@ def learn(line, body_entry=None, not_an_act=False, reaction=None):
         return emit({"recorded": False, "state": "not-sent",
                      "detail": "there was no line to keep. Nothing worth keeping is fine: run character-next.sh again"},
                     rc=RC_NOT_SENT)
+    if LEARN_BLANK_RE.fullmatch(line):
+        return emit({"recorded": False, "state": "not-sent",
+                     "detail": f"nothing was kept: {line} is the blank that the command leaves for your own words. Put what "
+                               "you learned in its place, without the < and the >, and run it again. If nothing was worth "
+                               "keeping, keep nothing and go on"}, rc=RC_NOT_SENT)
     if reaction is not None and body_entry is None:
         return emit({"recorded": False, "state": "no-proof",
                      "detail": "--reaction names a member's answer to an act and cites nothing on its own: a kept "

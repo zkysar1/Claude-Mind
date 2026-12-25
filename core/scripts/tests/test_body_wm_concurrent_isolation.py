@@ -102,6 +102,7 @@ def _spawn(body_wm: Path | None, body: int, n: int) -> subprocess.Popen:
     """One `wm.py append` subprocess. body_wm=None -> no BODY_WM_PATH set."""
     env = os.environ.copy()
     env.pop("BODY_WM_PATH", None)
+    env["MIND_AGENT"] = "alpha"  # wm.py needs a name; BODY_WM_PATH below decides the file
     if body_wm is not None:
         env["BODY_WM_PATH"] = str(body_wm)
     return subprocess.Popen(

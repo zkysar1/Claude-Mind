@@ -64,6 +64,7 @@ SAY_FILE="${MIND_SAY_FILE:-$PROJECT_ROOT/.say}"
 # .say and never consumed here. `.observation` is NOT polled: the harness may leave a reading staged for 30 s after a
 # delivery, and a wait that ended on it would spin.
 URGENT_FILE="$PROJECT_ROOT/.observation-urgent"
+URGENT_SEEN=0
 
 # ─── SIGNAL SYNC SITES — MEASURED, NOT THREE () ───────────────────
 # guard-374 says a new wake signal is a THREE-site change (session.py
@@ -440,11 +441,20 @@ for (( i=0; i<SECONDS_TO_SLEEP; i++ )); do
     echo "WAKE_SOURCE say"
     exit 2
   fi
-  # urgent-event wake (): same shape as .say, no stale rule, not consumed (URGENT_FILE above).
-  if [ -f "$URGENT_FILE" ]; then
-    date +%s > "$WAKE_DEBOUNCE_FILE"
-    echo "WAKE_SOURCE observation-urgent"
-    exit 2
+  # urgent-event wake (): like .say, no stale rule and not consumed (URGENT_FILE above), with two
+  # differences. It ends the wait at the second look, a second after the first: an event that comes DURING the
+  # wait raises perception-received a moment after it is queued, and the poll above ends the wait by that. Ended
+  # here in between, the wait left the signal behind, and it ended the one loop's next rest with nothing new.
+  # And only a queue that can be read: one the harness cannot read is never handed over, and would end every wait.
+  if [ -f "$URGENT_FILE" ] && [ -r "$URGENT_FILE" ]; then
+    if [ "$URGENT_SEEN" = "1" ]; then
+      date +%s > "$WAKE_DEBOUNCE_FILE"
+      echo "WAKE_SOURCE observation-urgent"
+      exit 2
+    fi
+    URGENT_SEEN=1
+  else
+    URGENT_SEEN=0
   fi
   # Class "informational" — partner activity, demoted during quiescence.
   [ -f "$BOARD_ACTIVITY_FILE" ]  && handle_wake_signal "$BOARD_ACTIVITY_FILE"  informational

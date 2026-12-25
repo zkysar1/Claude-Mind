@@ -99,6 +99,19 @@ AGENTS_PARENT_DIR = "agents"
 SESSIONS_DIRNAME = "sessions"
 
 
+def _named_by_an_agent(project_root, folder):
+    """Does some agent's local-paths.conf name this folder as its world or meta?"""
+    for conf in Path(project_root, AGENTS_PARENT_DIR).glob("*/local-paths.conf"):
+        paths = read_paths_conf(str(conf))
+        for named in filter(None, (paths.get("WORLD_PATH"), paths.get("META_PATH"))):
+            try:
+                if norm_path(named) == norm_path(folder) or os.path.samefile(os.path.join(project_root, named), folder):
+                    return True
+            except OSError:
+                pass
+    return False
+
+
 def _resolve_agent_dir(project_root, agent):
     if AGENTS_PARENT_DIR:
         return os.path.join(project_root, AGENTS_PARENT_DIR, agent)
@@ -889,6 +902,10 @@ def _judge(data, env):
                             continue
                     except OSError:
                         pass
+                    # Never one that another agent's conf names: it is that agent's memory, in
+                    # use or not. validate-paths.sh says at each session start what to do.
+                    if _named_by_an_agent(project_root, _stray):
+                        continue
                     advisories.append(
                         f"[stray-root-advisory] A literal '{_sub}/' directory "
                         f"exists at the repo root:\n  {_stray}\n"

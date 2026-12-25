@@ -111,6 +111,20 @@ def test_gate_refuses_the_observed_shapes(label, cmd):
     assert "agents/$MIND_AGENT/temp/scratch/$MIND_SID" in reason and "PIPED_WRAPPER_OVERRIDE" in reason
 
 
+@pytest.mark.parametrize("piped,script", [
+    ('bash core/scripts/recurring-close.sh g-1 routine --source agent --summary "t" 2>&1 | tail -5', "recurring-close.sh"),
+    ("bash core/scripts/iteration-open.sh --dispose g-1 2>&1 | head -5", "iteration-open.sh")], ids=["close", "store write"])
+def test_the_refusal_of_one_piped_part_says_that_the_whole_call_did_not_run(piped, script):
+    """Judged run 6, 2026-12-24: a call of three parts was refused for its last one. The Mind's context was compacted right
+    after it, the Mind repeated that part alone, and its closing step never ran. Nothing had said what became of the others."""
+    r = _run(_payload(f"bash core/scripts/completion-report.sh gather --since 1h > report.md && echo written && {piped}"))
+    assert _denied(r)
+    reason = json.loads(r.stdout)["hookSpecificOutput"]["permissionDecisionReason"]
+    assert reason.startswith(f"REFUSED: {script} "), "the audit counts refusals by the script named here"
+    assert "none of the commands in this call ran" in reason and "Run the whole call again" in reason
+    assert "the same command" not in reason
+
+
 @pytest.mark.parametrize("label,cmd", ALLOWED, ids=[x[0] for x in ALLOWED])
 def test_gate_leaves_the_negative_controls_alone(label, cmd):
     assert not _denied(_run(_payload(cmd))), label
@@ -140,6 +154,19 @@ def test_the_refused_shape_really_loses_the_last_step_and_the_redirect_keeps_it(
     assert not _denied(_run(_payload(redirected)))
     r = subprocess.run([BASH, "-c", redirected], capture_output=True, text=True)
     assert "writer_rc=0" in r.stdout and marker.exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the advised line is bash")
+def test_the_advised_command_runs_the_wrapper_in_a_session_without_a_scratch_folder(tmp_path):
+    """The advice followed word for word. A session has no scratch folder until something makes it, and a redirect into a missing
+    folder ends before the wrapper starts, so the step would be lost a second time."""
+    (tmp_path / "recurring-close.sh").write_text("echo closed | tee landed\n")
+    call = "bash recurring-close.sh g-1 routine"
+    reason = json.loads(_run(_payload(f"{call} 2>&1 | tail -5")).stdout)["hookSpecificOutput"]["permissionDecisionReason"]
+    advised = re.search(r'F=.*?tail -n 40 "\$F"', reason)[0].replace("<name>", "close").replace("<the wrapper's command>", call)
+    assert "<" not in advised and not _denied(_run(_payload(advised)))
+    r = subprocess.run([BASH, "-c", f"MIND_AGENT=a; MIND_SID=s; {advised}"], cwd=tmp_path, capture_output=True, text=True)
+    assert (r.stdout, r.stderr) == ("closed\n", "") and (tmp_path / "landed").exists()
 
 
 def _registry_needles():
