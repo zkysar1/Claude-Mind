@@ -905,7 +905,7 @@ def test_without_a_body_every_entry_point_answers_nothing_and_writes_nothing(ves
     run, out = FakeRunner(vessel), []
     assert bm.status(vessel.agent, vessel.root, vessel.world, NOW) == {
         "body": False, "seeds": [], "seeds_with_history": [], "world_seeds": [], "park": None, "park_over": False,
-        "first_due": False, "hold": None, "keep": None, "due": []}
+        "first_due": False, "hold": None, "late": [], "keep": None, "due": []}
     assert bm.entry_payload(vessel.agent, vessel.root, vessel.world, NOW) is None
     assert bm.act(vessel.agent, vessel.root, vessel.world, NOW, run, out.append) == 0
     assert len(out) == 1 and out[0].startswith("body-manners: no body here")
@@ -2065,6 +2065,56 @@ def test_a_copy_only_the_body_sent_is_still_no_aspire_of_the_minds(rowan):
         assert bm.first_aspire(rowan.agent, rowan.root, NOW)["due"] is True
 
 
+# --- the end of a start asks for the first aspire too, ahead of /boot (start-handoff.sh) -----------------------------------
+
+def _first_ask(place):
+    return bm.first_ask(place.agent, place.root, place.world, NOW)
+
+
+def test_the_end_of_a_start_asks_in_the_loops_words_and_costs_none_of_the_loops_asks(rowan):
+    write_queue(rowan.agent / "aspirations.jsonl", [asp("asp-101", [goal("g-101-01", title="fill the well")])])
+    asked = _first_ask(rowan)
+    assert asked.startswith("FIRST (this run): send ONE aspire") and _first_ask(rowan) == asked
+    assert not (rowan.session / bm.MANNERS_STATE).exists()  # read only: nothing was counted
+    assert _acted(rowan) == [asked]  # so a Mind that sent nothing is asked as if it had not been printed
+    keep_aspire(rowan)
+    assert _first_ask(rowan) == ""
+
+
+@pytest.mark.parametrize("why", ["no body", "a body that is down", "no key to aim at", "no goal of its own", "a wait from before",
+                                 "a body that keeps no record"])
+def test_the_end_of_a_start_asks_for_nothing_the_mind_could_not_send_as_printed(rowan, why):
+    own = asp("asp-101", [goal("g-101-01", title="fill the well")])
+    write_queue(rowan.agent / "aspirations.jsonl", [own])
+    assert _first_ask(rowan)  # THE CONTROL
+    if why == "no body":
+        (rowan.base / "bin" / "body.sh").unlink()
+    elif why == "a body that is down":
+        _log_of(rowan, DOWN)
+    elif why == "no key to aim at":
+        (rowan.base / "units.txt").write_text("u-1 | Character | Rowan | rowan-1\nu-3 | Room | Hall | (none)\n", encoding="utf-8")
+    elif why == "no goal of its own":
+        write_queue(rowan.agent / "aspirations.jsonl", [asp("asp-101", [goal("g-101-01", status="completed")])])
+    elif why == "a wait from before":  # sent 10 minutes ago, 7 before this run began: act knows what to send there
+        write_queue(rowan.agent / "aspirations.jsonl", [asp("asp-101", [goal("g-101-01", body_aspire=send(10))])])
+    else:
+        _set_verb(rowan, script=RECORDING_VERB.replace("aspire.sent", "aspire.done"))  # one ask is all it gets, and the loop makes it
+    assert _first_ask(rowan) == ""
+    assert (why in ("a wait from before", "a body that keeps no record", "no key to aim at", "no goal of its own")) == any(
+        said.startswith("FIRST") for said in _acted(rowan))
+
+
+def test_the_first_command_prints_the_ask_and_nothing_when_there_is_none(rowan, monkeypatch, capsys):
+    import _paths
+    monkeypatch.setattr(_paths, "AGENT_DIR", rowan.agent)
+    monkeypatch.setattr(_paths, "WORLD_DIR", rowan.world)
+    monkeypatch.setattr(bm, "project_root", lambda: rowan.root)
+    write_queue(rowan.agent / "aspirations.jsonl", [asp("asp-101", [goal("g-101-01", title="fill the well")])])
+    assert bm.main(["first"]) == 0 and capsys.readouterr().out == _first_ask(rowan) + "\n"
+    keep_aspire(rowan)
+    assert bm.main(["first"]) == 0 and capsys.readouterr().out == ""
+
+
 # --- the kept lines are in front of the Mind at each start and after each compaction (, bar R12) ----------------
 
 def _plant(vessel, *lines):
@@ -2333,6 +2383,7 @@ def test_a_refused_first_aspire_is_asked_for_again_and_the_printed_command_ends_
     said = _acted(rowan, now)
     assert len(said) == 1 and "counts no aspire from you yet: the last one was refused" in said[0]
     command = said[0].split("Send it like this: ", 1)[1].splitlines()[0].replace("<the goal phrase>", "fill Bob's well")
+    command = command.replace("<its source> <goal-id>", "agent g-001-01")
     assert _typed(rowan, command.replace("<key>", "the-village")) != 0 and _recorded(rowan) is None  # refused: nothing recorded
     assert _typed(rowan, command.replace("<key>", "well-7")) == 0
     assert _recorded(rowan) == ["--source", "agent", "g-001-01", "sent", "fill Bob's well"]
@@ -2350,13 +2401,82 @@ def test_a_recorded_aspire_the_body_never_took_is_sent_again_and_not_recorded_ag
     assert "so send the one for g-001-01 once more" in first and hold.startswith("HOLD: an aspire for g-001-01 waits")
     assert "aspire \"<key>\" 'go and water the garden'" in first and "Keys it lists now: well-7" in first
     assert "Record nothing: g-001-01 already waits for its proof." in first and "character-record.sh" not in first
-    # the body kept that aspire and sent it again itself after a restart: the whole command is known, so no key is asked for
-    keep_aspire(rowan, minutes_ago=1, marked_after=30, goal="go and water the garden")
+    # the body keeps that aspire from the run before and sent it again itself: the whole command is known, so no key is asked for
+    keep_aspire(rowan, minutes_ago=90, marked_after=30, goal="go and water the garden")
     first, _ = _acted(rowan)
     assert "Send it like this: bash ../bin/body.sh aspire well-7 'go and water the garden'" in first and "key" not in first
     keep_aspire(rowan, minutes_ago=0, goal="go and water the garden")
     assert [line.split(":")[0] for line in _acted(rowan)] == ["HOLD"]  # taken: only the wait is left to say
     assert bm._json_file(rowan.session / bm.MANNERS_STATE)["first_taken"] == "boot-1:41"
+
+
+def test_an_aspire_sent_once_more_is_read_as_the_minds_before_the_bodys_beat(rowan):
+    """A run that began inside an earlier wait was asked for the same aspire every five minutes: the Mind had sent it
+    again, nothing had read that mark, and the beat had written its own over it (offline: five sends in 21 minutes)."""
+    now = datetime.now().replace(microsecond=0)
+    start_run(rowan, 1, now)
+    write_queue(rowan.agent / "aspirations.jsonl", [asp("asp-001", [
+        goal("g-001-01", body_aspire=send(6, now, phrase="fill the well"))])])
+    keep_aspire(rowan, minutes_ago=6, marked_after=100, now=now)  # as the earlier run left it, after a beat
+    first, _ = _acted(rowan, now)
+    manners = rowan.root / "core" / "scripts" / "body-manners.sh"
+    manners.parent.mkdir(parents=True)
+    manners.write_text('#!/bin/bash\nprintf "%s\\n" "$@" > "$(dirname "$0")/asked.txt"\n', encoding="utf-8")
+    command = first.split("Send it like this: ", 1)[1].splitlines()[0]
+    assert _typed(rowan, command.replace("well-7", "the-village")) != 0 and not (manners.parent / "asked.txt").exists()  # refused
+    assert _typed(rowan, command) == 0
+    assert (manners.parent / "asked.txt").read_text(encoding="utf-8").split() == ["act"]
+    said = _acted(rowan, now)  # what that second half does: it finds the Mind's own mark, so there is nothing to send again
+    assert [text.split()[0] for text in said] == ["HOLD:"] and "ERROR" not in said[0]
+    _beat(rowan)
+    for minutes in (2, 7, 12):
+        said = _acted(rowan, now + timedelta(minutes=minutes))
+        assert [text.split()[0] for text in said] == ["HOLD:"] and "Do not send a second" in said[0] and "ERROR" not in said[0]
+
+
+def _beat(place):
+    """The body's next beat: it sends the kept aspire again and writes its own mark over the Mind's."""
+    os.utime(place.base / "aspire.sent", ((place.base / "aspire.last").stat().st_mtime + 100,) * 2)
+
+
+@pytest.mark.parametrize("sent_ago", [6, 0], ids=["an earlier run's wait", "recorded after the beat"])
+def test_a_send_whose_mark_the_beat_wrote_over_is_not_asked_for_again(rowan, sent_ago):
+    """The send and what reads its mark (its record, or act where nothing is to be recorded) were two calls, and the beat came
+    between them. The files then read as after a refused call and the beat's later copy, so the text makes another send a
+    condition. Asked for again, it went out every five minutes while it waited (offline)."""
+    now = datetime.now().replace(microsecond=0)
+    start_run(rowan, 1, now)
+    write_queue(rowan.agent / "aspirations.jsonl", [asp("asp-001", [
+        goal("g-001-01", body_aspire=send(sent_ago, now, phrase="fill the well"))])])
+    assert [text.split()[0] for text in _acted(rowan, now)] == ["FIRST", "HOLD:"]
+    once_more = "bash ../bin/body.sh aspire well-7 'fill the well'"
+    assert _typed(rowan, once_more.replace("well-7", "the-village")) != 0
+    assert _acted(rowan, now)[0].startswith("FIRST (this run)")  # the body never had that one: asked for again at once
+    assert _typed(rowan, once_more) == 0
+    _beat(rowan)
+    for minutes in (2, 7, 12):
+        at = now + timedelta(minutes=minutes)
+        said = _acted(rowan, at)
+        assert [text.split()[0] for text in said] == ["HOLD:"] and "Do not send a second" in said[0]
+        lines = said[0].splitlines()
+        assert lines[lines.index("  Only if your own call for it ended in ERROR, send that same aspire once more: it is not a second "
+                                 "one:") + 1] == f"    {once_more} && bash core/scripts/body-manners.sh act"
+        assert bm.status(rowan.agent, rowan.root, rowan.world, at)["due"] == ["hold"]
+        assert "first aspire" not in bm.owes(rowan.agent, rowan.root, rowan.world, at)
+
+
+@pytest.mark.parametrize("why", ["marked later than one beat", "another process took the last one"])
+def test_a_body_that_restarted_in_a_wait_is_owed_an_aspire_all_the_same(rowan, why):
+    start_run(rowan, 6)
+    write_queue(rowan.agent / "aspirations.jsonl", [asp("asp-001", [goal("g-001-01", body_aspire=send(5, phrase="fill the well"))])])
+    keep_aspire(rowan, minutes_ago=5, marked_after=bm.ASPIRE_BEAT_S, by=BEAT_MARK)
+    assert bm.status(rowan.agent, rowan.root, rowan.world, NOW)["due"] == ["hold"]  # THE CONTROL: that beat's own mark
+    if why == "marked later than one beat":
+        keep_aspire(rowan, minutes_ago=5, marked_after=bm.ASPIRE_BEAT_S + 1, by=BEAT_MARK)
+    else:
+        assert bm.stamp_taken(rowan.agent, "boot-0:7")
+    assert bm.status(rowan.agent, rowan.root, rowan.world, NOW)["due"] == ["first", "hold"]
+    assert "so send the one for g-001-01 once more" in _acted(rowan)[0]
 
 
 def test_a_second_ask_waits_until_there_is_something_to_aim_at(rowan):
@@ -2387,7 +2507,7 @@ def test_the_first_ask_sends_and_records_in_one_command(rowan):
     write_queue(rowan.agent / "aspirations.jsonl", [asp("asp-101", [goal("g-101-01", title="fill the well")])])
     said = _acted(rowan)[0]
     assert ('  Send it like this: bash ../bin/body.sh aspire "<key>" "<the goal phrase>" && bash core/scripts/character-record.sh '
-            '--source agent g-101-01 sent "<the goal phrase>"') in said.splitlines()
+            '--source <its source> <goal-id> sent "<the goal phrase>"') in said.splitlines()
     assert said.count("character-record.sh") == 1 and "That is ONE command" in said
     unread = bm.first_text(rowan.agent)  # no keys were read: the body skill says how to send, the record stands alone
     assert "&&" not in unread and "    bash core/scripts/character-record.sh --source <its source> <goal-id> sent" in unread
@@ -2407,8 +2527,9 @@ def test_an_aspire_that_no_goal_records_is_held_like_one_that_is(rowan):
     said = _acted(rowan)
     assert len(said) == 1 and said[0].startswith("HOLD: your body is at your aspire 'fill the well', sent at 2026-12-19T11:58:00,")
     assert "Do not send a second aspire before its goal entry is in your body log or 2026-12-19T12:28:00 has passed" in said[0]
-    assert "    bash core/scripts/character-record.sh --source agent g-101-01 sent 'fill the well'" in said[0].splitlines()
-    assert "The goals the record takes: g-101-01 (agent) look after the well." in said[0]
+    assert "    bash core/scripts/character-record.sh --source <its source> <goal-id> sent 'fill the well'" in said[0].splitlines()
+    assert ("The goals the record takes: g-101-01 (agent) look after the well. "
+            "Put in the id and the source of the one the aspire serves.") in said[0]
     assert "ask the selector NOW (bash core/scripts/goal-selector.sh)" in said[0] and "None" not in said[0]
     assert "body.sh aspire" not in said[0]  # the marks show the Mind's own call was taken: nothing is to be sent
 
@@ -2432,7 +2553,7 @@ def test_the_bodys_copy_of_an_unrecorded_aspire_is_not_answered_with_a_new_one(r
 
 
 @pytest.mark.parametrize("why, due", [
-    ("it ended", ["first"]), ("it failed", ["first"]), ("recorded", ["first", "hold"]), ("recorded and answered", ["first"]),
+    ("it ended", ["first"]), ("it failed", ["first"]), ("recorded", ["hold"]), ("recorded and answered", ["first"]),
     ("the window is over", ["first"]), ("cleared", ["first"]), ("refused", ["first"]), ("a body that restarted", ["first"]),
     ("the log cannot be read", ["hold"]), ("only the act before it is recorded", ["hold"])])
 def test_what_ends_the_wait_of_an_unrecorded_aspire(rowan, why, due):
@@ -2598,13 +2719,17 @@ def test_a_wait_with_no_entry_of_its_own_still_waits(rowan, log):
     assert bm.owes(rowan.agent, rowan.root, rowan.world, NOW) == bm.owes(rowan.agent, rowan.root, rowan.world, NOW, resting=True) == ""
 
 
-def test_an_ended_wait_from_before_this_run_leaves_the_runs_first_aspire_due(rowan):
-    write_queue(rowan.agent / "aspirations.jsonl", [asp("asp-101", [goal("g-101-01", body_aspire=FILL)])])
+@pytest.mark.parametrize("outcome", ["done", "failed"])
+def test_an_ended_wait_from_before_this_run_is_recorded_first_and_its_aspire_not_sent_again(rowan, outcome):
+    """The body did it while the Mind was away. FIRST asked for that same aspire once more, above the record that ends it."""
+    write_queue(rowan.agent / "aspirations.jsonl", [asp("asp-101", [goal("g-101-01", body_aspire=FILL), goal("g-101-02")])])
     start_run(rowan, 1)
-    _log_of(rowan, _goal_entry(9))
-    said = _acted(rowan)
-    assert [text.split()[0] for text in said] == ["FIRST", "HOLD:"]
-    assert "from before this run and does not hold this run's first one." in said[1] and "Send no other" not in said[1]
+    _log_of(rowan, _goal_entry(9, outcome))
+    record, first = _acted(rowan)
+    assert f"entry rowan-1.a:9 reads {outcome}." in record and f"g-101-01 {outcome} " in record
+    assert "from before this run and does not hold this run's first one." in record and "Send no other" not in record
+    assert first.startswith("FIRST (this run)") and "once more" not in first and "Keys it lists now: well-7" in first
+    assert "The goals the record takes: g-101-02 (agent)" in first and "g-101-01" not in first  # the record above closes that one
 
 
 def test_a_recorders_rule_that_cannot_be_read_names_no_entry(rowan, monkeypatch, capsys):
@@ -2932,16 +3057,34 @@ def test_owed_words_name_what_is_due_and_say_nothing_without_a_body(vessel):
         "body owes: a first aspire, keep (run bash core/scripts/body-manners.sh act)")
 
 
-def test_the_first_ask_prints_a_whole_record_command_for_a_goal_the_record_takes(vessel):
+def test_the_first_ask_names_the_goals_the_record_takes_and_leaves_the_choice_to_the_mind(vessel):
     seed_agent_queue(vessel)
     seeds = bm._read_queue(vessel.agent / "aspirations.jsonl")
     write_queue(vessel.agent / "aspirations.jsonl", seeds + [asp("asp-101", [goal("g-101-01", title="walk to the well")])])
     pairs = bm.recordable_goals(vessel.agent, vessel.world, vessel.root)
     assert [(s, g["id"]) for s, g in pairs] == [("agent", "g-101-01")]  # the framework's upkeep is left out
     text = bm.first_text(vessel.agent, goals=pairs)
-    assert 'bash core/scripts/character-record.sh --source agent g-101-01 sent "<the goal phrase>"' in text
-    assert "The goals the record takes: g-101-01 (agent) walk to the well." in text
-    assert "<goal-id>" not in text
+    assert 'bash core/scripts/character-record.sh --source <its source> <goal-id> sent "<the goal phrase>"' in text
+    assert "The goals the record takes: g-101-01 (agent) walk to the well. Put in the id and the source of the one your aspire serves." in text
+    assert "add its goal first" not in text
+
+
+def test_no_ask_puts_the_first_open_goal_into_its_command(rowan):
+    """: the first open goal was a writing goal. The command had its id, the Mind filled in the lamp it aimed at, and the
+    lamp's proof completed the writing goal. Typed with the goal left open, nothing goes out and nothing is recorded."""
+    write_queue(rowan.agent / "aspirations.jsonl", [asp("asp-101", [goal("g-101-01", title="Write down what I heard"),
+                                                                    goal("g-101-02", title="Light the lamp by the gate")])])
+    [first] = _acted(rowan)
+    command = first.split("Send it like this: ", 1)[1].splitlines()[0]
+    command = command.replace("<key>", "well-7").replace("<the goal phrase>", "light the lamp")
+    assert _typed(rowan, command) != 0 and _recorded(rowan) is None and not (rowan.base / "aspire.last").exists()
+    keep_aspire(rowan, goal="light the lamp")
+    [hold] = _acted(rowan)
+    command = next(line.strip() for line in hold.splitlines() if "character-record.sh" in line)
+    assert _typed(rowan, command) != 0 and _recorded(rowan) is None
+    for said in (first, hold):
+        assert "g-101-01 (agent) Write down what I heard; g-101-02 (agent) Light the lamp by the gate" in said
+        assert not re.search(r"character-record\.sh [^\n]*g-101-0", said)
 
 
 def _file_into_the_upkeep(place, **fields):
@@ -2959,7 +3102,7 @@ def test_a_goal_filed_into_the_upkeep_is_named_after_the_characters_own(rowan):
     pairs = bm.recordable_goals(rowan.agent, rowan.world, rowan.root)
     assert [(s, g["id"]) for s, g in pairs] == [("world", "g-101-01"), ("agent", "g-001-11")]  # none of the framework's own
     said = "\n".join(_acted(rowan))
-    assert "character-record.sh --source world g-101-01 sent" in said and "g-001-11 (agent) see who sits at the well" in said
+    assert "The goals the record takes: g-101-01 (world)" in said and "; g-001-11 (agent) see who sits at the well" in said
 
 
 def test_the_asks_print_no_ready_record_for_a_goal_that_may_be_a_scripts(rowan):
@@ -2979,7 +3122,7 @@ def test_the_asks_print_no_ready_record_for_a_goal_that_may_be_a_scripts(rowan):
     for said, whose in ((first, "your"), (hold, "the")):
         assert "character-record.sh --source <its source> <goal-id> sent" in said and "--source agent" not in said
         assert ("The goals the record takes: g-001-11 (agent) see who sits at the well. "
-                f"If {whose} aspire serves none of them, add its goal first.") in said
+                f"Put in the id and the source of the one {whose} aspire serves. If it serves none of them, add its goal first.") in said
 
 
 def test_an_aspire_for_a_filed_goal_that_the_body_never_took_is_asked_for_once_more(rowan):
@@ -3036,7 +3179,7 @@ def test_an_aspire_for_an_upkeep_goal_waits_and_holds_printed_record_ends_the_wa
 def test_act_hands_the_first_ask_the_goals_of_the_queue(rowan):
     write_queue(rowan.agent / "aspirations.jsonl", [asp("asp-101", [goal("g-101-01", title="fill the well")])])
     said = "\n".join(_acted(rowan))
-    assert "character-record.sh --source agent g-101-01 sent" in said
+    assert "The goals the record takes: g-101-01 (agent) fill the well." in said
 
 
 def _record_on(monkeypatch, place):
@@ -3055,6 +3198,111 @@ def test_a_refused_send_record_still_remembers_the_aspire_the_body_took(rowan, m
     assert bm.first_aspire(rowan.agent, rowan.root, NOW)["due"] is False
     keep_aspire(rowan, marked_after=60, by="boot-1:97")  # a body that restarted is still owed one
     assert bm.first_aspire(rowan.agent, rowan.root, NOW)["due"] is True
+
+
+def _recording(monkeypatch, place, entry=None):
+    """cl.record on this home; returns the list its goal writes go to, as (script, arguments). `entry` is all the body log holds."""
+    _record_on(monkeypatch, place)
+    ran = []
+    monkeypatch.setattr(cl, "_run", lambda argv, timeout, text=None, env=None, cwd=None: (
+        (0, raw_page([json.dumps(entry)])) if Path(argv[1]).name == "body.sh" else (ran.append((Path(argv[1]).name, argv[2:])), (0, ""))[1]))
+    return ran
+
+
+def _asked_after_sent(capsys, *argv):
+    assert cl.main(["record", *argv]) == 0
+    return json.loads(capsys.readouterr().out.splitlines()[-1])["reflect"]
+
+
+@pytest.mark.parametrize("words", ["see what the well needs", "<the goal phrase>"], ids=["its own", "the blank, as printed"])
+def test_a_send_recorded_in_other_words_is_told_whose_words_its_proof_carries(rowan, monkeypatch, capsys, words):
+    """The body's entry has the words of the call. Recorded in other ones, the act is done, never proven, and done again after the
+    wait. The Mind reads that at the record, and the command it reads there is the record that finds the proof."""
+    entry = {"seq": 7, "t": iso(NOW - timedelta(minutes=1)), "kind": "goal", "origin": "mind", "outcome": "done",
+             "title": "fill Bob's well"}
+    own = goal("g-001-01")
+    write_queue(rowan.world / "aspirations.jsonl", [asp("asp-001", [own])])
+    keep_aspire(rowan, goal="fill Bob's well")
+    ran = _recording(monkeypatch, rowan, entry)
+
+    def done():
+        write_queue(rowan.world / "aspirations.jsonl", [asp("asp-001", [dict(own, body_aspire=json.loads(ran[0][1][-1]))])])
+        return cl.record("g-001-01", "done", "the bucket is heavy", "world", "rowan-1.a:7")
+
+    said = _asked_after_sent(capsys, "--source", "world", "g-001-01", "sent", words)
+    assert f"does not keep this aspire: the last one it keeps is \"fill Bob's well\", sent at {iso(NOW - timedelta(minutes=2))}." in said
+    assert json.loads(ran[0][1][-1]) == {"phrase": words, "sent_at": iso(NOW)} and done() == cl.RC_NO_PROOF
+    argv = shlex.split(said.split("not be found: ", 1)[1])  # nothing stands behind the command
+    assert " ".join(argv[:2]) == "bash core/scripts/character-record.sh"
+    ran.clear()
+    assert "does not keep this aspire" not in _asked_after_sent(capsys, *argv[2:])
+    assert json.loads(ran[0][1][-1]) == {"phrase": "fill Bob's well", "sent_at": iso(NOW - timedelta(minutes=2))} and done() == 0
+
+
+def test_a_send_recorded_in_other_words_is_not_offered_for_a_goal_the_kept_words_are_not_of(rowan, monkeypatch, capsys):
+    write_queue(rowan.world / "aspirations.jsonl", [asp("asp-001", [goal("g-001-01", title="Write a letter home"),
+                                                                    goal("g-001-02", title="Light the lamps by the gate")])])
+    keep_aspire(rowan, goal="light the lamp")
+    _recording(monkeypatch, rowan)
+    said = _asked_after_sent(capsys, "--source", "world", "g-001-01", "sent", "write the letter")
+    assert 'About "light the lamp": Those are words of another goal, g-001-02 (world) Light the lamps by the gate.' in said
+    assert said.endswith("record it there, or its proof will not be found: "
+                         "bash core/scripts/character-record.sh --source world g-001-02 sent 'light the lamp'")
+
+
+@pytest.mark.parametrize("before", [None, "fill the well"], ids=["the first", "after one that another goal records"])
+def test_a_send_recorded_after_a_refused_call_is_told_that_nothing_went_out(rowan, monkeypatch, capsys, before):
+    """The body's tool refuses a key that no unit has and keeps nothing. Recorded all the same, HOLD asks for no second aspire,
+    and the body stands idle for the whole wait."""
+    now = datetime.now().replace(microsecond=0)
+    start_run(rowan, 5, now)
+    goals = [goal("g-001-01")]
+    if before:
+        keep_aspire(rowan, now=now)
+        goals.append(goal("g-001-02", body_aspire={"phrase": before, "sent_at": iso(now - timedelta(minutes=2))}))
+    write_queue(rowan.world / "aspirations.jsonl", [asp("asp-001", goals)])
+    ran = _recording(monkeypatch, rowan)
+    monkeypatch.setattr(cl, "_now", lambda: now)
+    assert _typed(rowan, 'bash ../bin/body.sh aspire "the-village" "greet the baker"') != 0
+    said = _asked_after_sent(capsys, "--source", "world", "g-001-01", "sent", "greet the baker")
+    assert ("the last one it keeps is \"fill the well\"" if before else "it keeps none.") in said and "character-record.sh" not in said
+    assert "ended in ERROR, nothing went out and no proof will come: correct it" in said and said.endswith("send it once more. That is not a second aspire.")
+    assert [name for name, _ in ran] == ["aspirations-update-goal.sh", "execution-diary.sh"]  # taken all the same: no refusal
+    assert _typed(rowan, 'bash ../bin/body.sh aspire "well-7" "greet the baker"') == 0  # corrected, as the answer says
+    assert "does not keep this aspire" not in _asked_after_sent(capsys, "--source", "world", "g-001-01", "sent", "greet the baker")
+
+
+@pytest.mark.parametrize("change, doubt", [
+    ({}, False), ({"marked_after": None}, False), ({"digest": "0" * 16}, False), ({"goal": "Fill the Well!"}, False),
+    ({"goal": "Fill the Well!", "marked_after": None}, False), ({"minutes_ago": 40, "run": 60}, True),
+    ({"minutes_ago": 29, "run": 60}, False), ({"tool": "older"}, False), ({"loop": "small"}, None)],
+    ids=["the world took it", "not answered yet", "the world refused it", "a capital and a mark", "a capital, and not answered yet",
+         "the same words, 40 minutes ago", "the same words, 29 minutes ago", "a tool that keeps none", "the small loop"])
+def test_a_send_record_doubts_only_an_aspire_that_the_body_does_not_keep(rowan, monkeypatch, capsys, change, doubt):
+    """An aspire that the world did not take yet is sent again by the body itself, so its proof can still come."""
+    start_run(rowan, change.pop("run", 3))
+    tool, loop = change.pop("tool", None), change.pop("loop", None)
+    keep_aspire(rowan, **change)
+    if tool:
+        give_body(rowan)
+    write_queue(rowan.world / "aspirations.jsonl", [asp("asp-001", [goal("g-001-01")])])
+    _recording(monkeypatch, rowan)
+    monkeypatch.setattr(cl, "_runs_this_loop", lambda: bool(loop))
+    assert cl.record("g-001-01", "sent", "fill the well", "world") == 0
+    said = json.loads(capsys.readouterr().out).get("reflect")
+    assert (said is None) if doubt is None else ("does not keep this aspire" in said) is doubt
+
+
+def test_a_kept_aspire_that_cannot_be_read_leaves_the_record_as_it_was(rowan, monkeypatch, capsys):
+    keep_aspire(rowan)
+    write_queue(rowan.world / "aspirations.jsonl", [asp("asp-001", [goal("g-001-01")])])
+    ran = _recording(monkeypatch, rowan)
+    (rowan.base / "aspire.last").write_text("{", encoding="utf-8")
+    assert "does not keep this aspire" not in _asked_after_sent(capsys, "--source", "world", "g-001-01", "sent", "fill the well")
+    assert json.loads(ran[0][1][-1]) == {"phrase": "fill the well", "sent_at": iso(NOW)}
+    keep_aspire(rowan)
+    monkeypatch.setattr(bm, "aspire_records", lambda *a, **k: 1 / 0)
+    assert cl.record("g-001-01", "sent", "fill the well", "world") == 0 and "was not read: ZeroDivisionError" in capsys.readouterr().err
 
 
 def test_an_idle_sleeps_end_says_what_the_body_is_owed(tmp_path):
@@ -3213,9 +3461,131 @@ def test_only_goals_whose_own_aspire_waits_count_as_nothing_offered(vessel, worl
     assert bm.only_the_wait(vessel.agent, vessel.world, rows, vessel.root, NOW) is only
 
 
-def test_a_mind_without_a_world_store_has_the_waits_of_its_own_queue(vessel):
-    write_queue(vessel.agent / "aspirations.jsonl", [asp("asp-101", [goal("g-101-01", **_waiting())])])
+def _claimed(sent_minutes_ago, claimed_minutes_ago=50, failed_minutes_ago=None, **fields):
+    """A goal the Mind claimed as the loop does (in-progress), with the aspire it sent for it."""
+    if failed_minutes_ago is not None:
+        fields["deferred_until"] = iso(NOW + timedelta(minutes=cl.FAILED_RETRY_MINUTES - failed_minutes_ago))   # as the record does
+    return dict({"status": "in-progress", "claimed_by": "zed", "claimed_at": iso(NOW - timedelta(minutes=claimed_minutes_ago)),
+                 "body_aspire": send(sent_minutes_ago)}, **fields)
+
+
+OVER, FAILED, LAPSED = "its aspire is over without a proof", "it was recorded failed", "its aspire lapsed without a proof"
+
+
+@pytest.mark.parametrize("fields, left", [
+    (_claimed(30), OVER), (_claimed(29), None), (_claimed(45, claimed_minutes_ago=40), OVER), (_claimed(45, claimed_minutes_ago=14), None),
+    (_claimed(5, failed_minutes_ago=2), FAILED), (_claimed(45, failed_minutes_ago=31), FAILED),
+    (_claimed(8, claimed_minutes_ago=1, failed_minutes_ago=4), None), (_claimed(40, claimed_minutes_ago=41, failed_minutes_ago=75), OVER),
+    (_claimed(0, failed_minutes_ago=2, body_aspire=None), FAILED), (_claimed(0, 1, failed_minutes_ago=2, body_aspire=None), None),
+    (_claimed(0, failed_minutes_ago=2, body_aspire=None, defer_reason="x"), None), (_claimed(0, failed_minutes_ago=-1, body_aspire=None), None),
+    (_claimed(45, recurring=True, body_aspire=send(45, lapsed_at=iso(NOW)), deferred_until=iso(NOW + timedelta(hours=1))), LAPSED),
+    (_claimed(45, 1, recurring=True, body_aspire=send(45, lapsed_at=iso(NOW - timedelta(minutes=2)))), None),
+    (_claimed(45, claimed_by="bravo"), None), (_claimed(45, claimed_by=None), None), (_claimed(45, claimed_at=None), None),
+    (_claimed(45, status="pending"), None), (_claimed(45, status="completed"), None), (_claimed(45, body_aspire=None), None),
+    (_claimed(45, failed_minutes_ago=2, body_aspire=send(45, outcome="failed x")), None),
+    (_claimed(45, recurring=True, lastAchievedAt=iso(NOW - timedelta(minutes=44))), None), (_claimed(-20), None)],
+    ids=["the wait is over", "the wait runs", "claimed after the send", "claimed again after the wait", "recorded failed",
+         "failed, its delay over", "claimed again after the failure", "failed, tried again, that wait over too",
+         "failed, no aspire on record", "that one claimed again", "put off by the fleet, with its reason", "put off for longer than a retry",
+         "lapsed", "claimed again after the lapse", "another's claim", "no claimer",
+         "no claim time", "never claimed", "closed", "no aspire", "answered", "closed since the send", "a send ahead of the clock"])
+def test_the_claims_an_aspire_without_a_proof_leaves_behind(vessel, fields, left):
+    """The selector offers no claimed goal. Such a goal stayed claimed to the end of the run, with nothing that named it."""
+    until = fields.get("deferred_until") if (fields.get("deferred_until") or "") > iso(NOW) else None
+    for base, source in ((vessel.world, "world"), (vessel.agent, "agent")):
+        write_queue(vessel.world / "aspirations.jsonl", [])
+        write_queue(base / "aspirations.jsonl", [asp("asp-101", [goal("g-101-01", **fields), goal("g-101-02")])])
+        assert bm.left_claims(vessel.agent, vessel.world, vessel.root, NOW) == ([(source, "g-101-01", left, until)] if left else [])
+        write_queue(base / "aspirations.jsonl", [])
+
+
+@pytest.mark.parametrize("said, tries", [
+    (["sent"], ""), (["sent", "failed", "sent"], " (try 2 since 2026-12-19T11:00:00Z)"), (["sent", "sent", "lapsed", "sent"], " (try 3 since 2026-12-19T11:00:00Z)"),
+    (["failed", "failed"], " (try 2 since 2026-12-19T11:00:00Z)"), (["sent", "done", "sent"], ""),
+    (["sent", "failed", "done", "sent", "sent"], " (try 2 since 2026-12-19T11:03:00Z)"), ([], "")],
+    ids=["the first try", "a second one", "three sends", "refused twice, so no send on record", "done in between", "two since the last done", "a trimmed diary"])
+def test_a_goal_given_back_names_how_often_the_mind_tried_it(vessel, said, tries):
+    """A goal the body can never do comes back each time, and nothing told the Mind that it had tried it before."""
+    rows = [{"timestamp": iso(NOW - timedelta(minutes=60 - n)), "goal_id": "g-101-01", "content": f"character-record: {what} (x): y"}
+            for n, what in enumerate(said)]
+    rows += [{"timestamp": iso(NOW), "goal_id": "g-101-02", "content": "character-record: sent (x): y"},
+             {"timestamp": iso(NOW), "goal_id": "g-101-01", "content": "claim-time liveness breadcrumb"}, {"timestamp": iso(NOW), "content": None}]
+    (vessel.session / "execution-diary.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    write_queue(vessel.agent / "aspirations.jsonl", [asp("asp-101", [goal("g-101-01", **_claimed(45))])])
+    assert bm.left_claims(vessel.agent, vessel.world, vessel.root, NOW) == [("agent", "g-101-01", OVER + tries, None)]
+
+
+def _done_late(place, sent_minutes_ago, entry_minutes_ago, outcome="done", title="go and water the garden", failed_minutes_ago=None, **fields):
+    """The world queue's goal  as the Mind claimed it, with the aspire it sent, and the body log's entry of the act."""
+    fields = _claimed(sent_minutes_ago, failed_minutes_ago=failed_minutes_ago, **dict({"claimed_by": place.agent.name}, **fields))
+    write_queue(place.world / "aspirations.jsonl", [asp("asp-101", [goal("g-101-01", **fields)])])
+    entry = dict(_goal_entry(7, outcome, title=title), t=iso(NOW - timedelta(minutes=entry_minutes_ago)) + ".000Z")
+    _log_of(place, entry)
+    return entry
+
+
+@pytest.mark.parametrize("sent, entry, fields", [
+    (45, 44, {}), (45, 5, {"status": "pending", "claimed_by": None, "claimed_at": None}), (45, 5, {"failed_minutes_ago": 10}),
+    (20, 5, {"failed_minutes_ago": 10}), (45, 44, {"recurring": True, "lastAchievedAt": iso(NOW - timedelta(hours=9))})],
+    ids=["nobody recorded it", "done after the goal was given back", "done after a failed record", "that one inside the wait", "a recurring goal"])
+def test_an_act_the_log_shows_done_owes_its_record_when_no_wait_holds_it(rowan, monkeypatch, capsys, sent, entry, fields):
+    """Without this the goal went back to the selector "without a proof", and a Mind that took it had its body do the act twice."""
+    entry = _done_late(rowan, sent, entry, **fields)
+    assert bm.left_claims(rowan.agent, rowan.world, rowan.root, NOW) == []
+    assert bm.status(rowan.agent, rowan.root, rowan.world, NOW)["due"] == ["first", "record"]
+    assert bm.owes(rowan.agent, rowan.root, rowan.world, NOW) == "body owes: a first aspire, the record of your aspire (run bash core/scripts/body-manners.sh act)"
+    said, ask = _acted(rowan)  # the record comes ahead of the first aspire, and that one is asked for no goal whose act is done
+    assert said.startswith(f"RECORD: your body log shows g-101-01 done at {entry['t']} (entry rowan-1.a:7), and nothing recorded it.")
+    assert "FIRST" in ask and "g-101-01" not in ask
+    done, failed = [shlex.split(line) for line in said.splitlines() if "character-record.sh" in line]
+    assert done[2:] == ["--source", "world", "--body-entry", "rowan-1.a:7", "g-101-01", "done", "<note>"]
+    assert failed[2:] == ["--source", "world", "g-101-01", "failed", "<why>"]
+    _record_on(monkeypatch, rowan)
+    monkeypatch.setattr(cl, "_run", lambda argv, timeout, text=None, env=None, cwd=None: (
+        0, raw_page([json.dumps(entry)]) if Path(argv[1]).name == "body.sh" else ""))
+    for argv, recorded in ((done, "done"), (failed, "failed")):
+        assert cl.main(["record", *argv[2:]]) == 0 and json.loads(capsys.readouterr().out.splitlines()[-1])["recorded"] == recorded
+
+
+@pytest.mark.parametrize("sent, entry, fields, left", [
+    (45, 20, {"failed_minutes_ago": 10}, FAILED), (45, 10, {"failed_minutes_ago": 10}, FAILED), (45, 44, {"outcome": "failed"}, OVER),
+    (45, 44, {"outcome": "unmet"}, OVER), (45, 44, {"title": "light the lamp"}, OVER), (45, 47, {}, OVER),
+    (45, 44, {"status": "completed"}, None), (45, 44, {"status": "expired", "recurring": True}, None),
+    (45, 44, {"body_aspire": send(45, outcome="done rowan-1.a:7")}, None)],
+    ids=["the Mind judged it failed later", "at that moment, by a clock ahead", "it failed", "unmet", "another act", "an earlier aspire's",
+         "closed", "a recurring goal that is over", "on record"])
+def test_no_record_is_owed_for_an_act_that_is_not_done_or_was_judged(rowan, sent, entry, fields, left):
+    _done_late(rowan, sent, entry, **fields)
+    assert "record" not in bm.status(rowan.agent, rowan.root, rowan.world, NOW)["due"] and "RECORD" not in "".join(_acted(rowan))
+    assert [row[:3] for row in bm.left_claims(rowan.agent, rowan.world, rowan.root, NOW)] == ([("world", "g-101-01", left)] if left else [])
+
+
+def test_no_late_record_is_named_while_the_wait_runs_the_body_is_down_or_the_log_cannot_be_read(rowan):
+    _done_late(rowan, 20, 19)
+    assert [d for d in bm.status(rowan.agent, rowan.root, rowan.world, NOW)["due"] if d in ("hold", "record")] == ["hold"]
+    entry = _done_late(rowan, 45, 44)
+    _log_of(rowan, entry, DOWN)
+    assert bm.status(rowan.agent, rowan.root, rowan.world, NOW)["due"] == ["park"]
+    (rowan.base / "log.txt").write_text("not a log page\n", encoding="utf-8")
+    assert "record" not in bm.status(rowan.agent, rowan.root, rowan.world, NOW)["due"]
+    assert bm.left_claims(rowan.agent, rowan.world, rowan.root, NOW) == [("world", "g-101-01", OVER, None)]   # as before
+
+
+def test_a_claim_on_an_upkeep_goal_is_left_behind_as_well_and_named_once(rowan):
+    """An aspire can serve a goal of the framework's own and one that was filed beside it."""
+    mine = dict(_claimed(45), claimed_by=rowan.agent.name)
+    _file_into_the_upkeep(rowan, **mine)
+    queue = rowan.agent / "aspirations.jsonl"
+    seeds = bm._read_queue(queue)
+    seeds[0]["goals"][0].update(mine)
+    write_queue(queue, seeds)
+    assert sorted(row[:2] for row in bm.left_claims(rowan.agent, rowan.world, rowan.root, NOW)) == [("agent", "g-001-01"), ("agent", "g-001-11")]
+
+
+def test_a_mind_without_a_world_store_has_the_waits_and_the_claims_of_its_own_queue(vessel):
+    write_queue(vessel.agent / "aspirations.jsonl", [asp("asp-101", [goal("g-101-01", **_waiting()), goal("g-101-02", **_claimed(45))])])
     assert [(source, gid) for source, gid, _ in bm.open_waits(vessel.agent, None, vessel.root, NOW)] == [("agent", "g-101-01")]
+    assert bm.left_claims(vessel.agent, None, vessel.root, NOW) == [("agent", "g-101-02", OVER, None)]
 
 
 def test_a_rest_is_for_the_mind_of_one_character(vessel, commons, monkeypatch):

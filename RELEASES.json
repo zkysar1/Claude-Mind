@@ -1,5 +1,16 @@
 [
   {
+    "version": "2.12.149",
+    "previous_version": "2.12.148",
+    "date": "2026-12-25",
+    "breaking": false,
+    "cross_world": false,
+    "summary": "Release v2.12.148 plus ten changes, all for a Mind that has a body beside its workspace; a Mind without one does what it did. Two can cost its owner more model time, and the owner of this framework agreed to both: a round about the home's standing subject is asked once for its finding before it closes (recurring-close.sh, new exit code 3, nothing booked, the second close passes), and the start asks for the run's first act before the reading list of /boot. No act is done twice: a goal whose act ended without a proof goes back to the selector, a late act is named with the record to type, and an act that waits is not asked for again. Printed record commands leave the goal open. The loop's entry does not repeat two sets of checks while no goal has closed, for at most 10 minutes. Twelve checks of the framework's own files do not run in such a home. Before an update: stop the agents and commit. Tests: the whole suite on this source, set up like a new home: CONTROL 4/4 seeded probes red in each of 12 parts, 69,928 tests, 249 red in 60 files. 247 of them are the ones that are red on v2.12.148 too. The other two are red only beside other tests of the same part: run alone on this source, three times each, both are green.",
+    "upgrade_recipe": null,
+    "rollback_recipe": null,
+    "min_source": null
+  },
+  {
     "version": "2.12.148",
     "previous_version": "2.12.147",
     "date": "2026-12-25",

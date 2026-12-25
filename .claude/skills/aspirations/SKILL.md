@@ -238,11 +238,9 @@ collapse steps 1, 2, 4, 5 into a single call:
 The five § STATE-UPDATE quality flags (g-115-3192) are forwarded to the wrapped
 `--phase state-update` ONLY. Pass them on THIS call for a deep close — guard-1235
 rules out any post-hoc amend, because re-running state-update to add them re-fires
-journal-append and iteration-commit. Omitting them leaves iteration-close.sh at its
-argparse defaults. The shortcut also advances `lastAchievedAt`, maintains the goal's `consecutive_routine`
+journal-append and iteration-commit. The shortcut also advances `lastAchievedAt`, maintains the goal's `consecutive_routine`
 counter, fires `cargo-cult-detector.py` at threshold and applies signal-mutation
-Block A/B/C/D via `recurring-loop-state-mutate.sh` (recurring-close.sh's header
-and the loop digest's single-writer table give each step). The bash gate is the single
+Block A/B/C/D via `recurring-loop-state-mutate.sh`. The bash gate is the single
 writer for `routine_streaks[goal.id]`, `signals.routine_streak_global`,
 `signals.routine_count_total`, `signals.productive_streak`,
 `signals.consecutive_blocked_sleeps` (deep reset only),
@@ -258,8 +256,10 @@ Phase 6 on deep recurring closes, and DO NOT fire it on routine closes.
 
 The sub-skills `aspirations-verify`, `aspirations-state-update`, and
 `aspirations-learning-gate` remain on disk for `/boot`, consolidation, and
-edge cases that need the full protocol — they are NOT a hot-path fallback.
+edge cases that need the full protocol, NOT as a hot-path fallback.
 The hot path is always `iteration-close.sh`; if it fails, fix the script.
+Exit 3 of `recurring-close.sh` is a question, not a failure: do what it prints, then
+run the SAME call again, never the single phases instead.
 
 Skip rules:
 - Spark: SKIP if outcome_class == "routine"

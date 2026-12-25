@@ -370,7 +370,9 @@ Recurring goals collapse Phases 5, 8 and 12 into one `recurring-close.sh` call
 `aspirations-state-update` and `aspirations-learning-gate` are NOT a hot-path
 fallback: invoking them here as well writes the goal's status, journal entry
 and goals-completed count a second time. If
-`iteration-close.sh` fails, fix the script.
+`iteration-close.sh` fails, fix the script. Exit 3 of `recurring-close.sh` is a
+question, not a failure: do what it prints, then run the SAME call again, never
+the single phases instead.
 
 After Phase 4.5, the NEXT action must be the Phase 5 `iteration-close.sh --phase verify` call — not a journal write, not a WM update, not a stop check.
 If ANY mandatory phase is skipped, output: `"OBLIGATION SKIPPED: {phase}"` before continuing.

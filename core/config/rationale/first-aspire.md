@@ -24,6 +24,19 @@ outside each looked like a Mind asleep in a long wait. None was: its calls were 
 Mind why. An ask that is made once and never checked is lost at the first refusal, so this one stands until there is
 evidence that it was met.
 
+## Why the start asks before /boot
+
+The loop asks in its first round, and /boot and /prime come before that round. How long they take is up to the Mind. In the
+judged runs of g-391-337 it ran three to five of their commands and aspired in time. A Mind that runs them as they are
+written cannot: typed whole in a new home (offline, 24 December 2026, with no time counted for the model) they are 73 commands
+in 82 seconds. 66 of them, 74 seconds, come after the persona write that starts the vessel's two minutes, and the first round
+then takes 40 seconds more to reach the ask. A model answers between those commands, so the vessel would refuse that Mind's
+calls for ten minutes because it did what its pages say.
+
+So the last step of the start makes the same ask, where one command answers it, and /boot runs while the body is at the act.
+The vessel counts an aspire from the moment it takes one, also when that comes before the ready latch. It is one more ask, not
+the loop's ask made early: it is not counted, and whatever that one command cannot answer is left to the loop.
+
 ## Why the body's record decides, and not the queue
 
 `character-record.sh <goal-id> sent` writes what the Mind believes, and in one of the five it was wrong. The body's
@@ -64,7 +77,10 @@ the aspire. It reads the mark before anything else, so a record that is refused 
 all the same.
 
 A mark the beat wrote is never remembered instead, however late the record comes: the vessel's first-aspire clock does not
-count the tool's own copy, and in one run that copy was all there was ("Why the body's record decides", above).
+count the tool's own copy, and in one run that copy was all there was ("Why the body's record decides", above). But it does
+not bring the ask back either. With a send and a record that a beat came between, FIRST had the same aspire sent again every
+five minutes while it waited (offline: four sends in 16 minutes). HOLD now puts another send as a condition, as below. A mark
+written later than one beat is a restarted body's, and that one is owed an aspire as before.
 
 ## Why an aspire that no goal records is a wait
 
@@ -82,6 +98,19 @@ once more. Either way no second aspire replaces the first, which FIRST would hav
 A body that restarted has the tool's copy too, but its new process has never had a call of the Mind's own, and `first_taken`
 says so: there FIRST asks as before.
 
+## Why the asks leave the goal open
+
+FIRST and HOLD printed the record with the id of the first open goal in it. That goal can be one no body is needed for, such as a
+piece of writing. A Mind that aimed at a lamp and changed only the key and the phrase recorded the lamp for the writing goal, and
+the lamp's entry then completed it (g-374-17968). The script cannot know which goal an aspire will serve before the Mind has
+chosen it, so the goal is a gap like the key and the phrase, with the goals to choose from named below it. A line typed with a gap
+left in it is refused by the shell as a whole: no aspire goes out and nothing is recorded.
+
+The refusals of `character-record.sh` had the same fault later in the act: they printed the kept aspire's record for the goal
+the Mind had named, right or not. There the words are known, so they are compared with the titles of the open goals. The goal that
+shares the most of them is named. When two share as many, or none shares any, the Mind chooses. It is a hint and never a write: the
+text says "if you sent it for that one".
+
 ## Why the ask lists the keys
 
 In both runs whose aspire was refused, the Mind had aimed at the world's root, a key the body does not list, and then
@@ -97,7 +126,10 @@ A new home's first goal is "Check on my body", so a Mind may well pick its own k
 A restart can come inside the 30 minutes in which an aspire waits for its proof. A new aspire would replace that one,
 and its goal could never close with proof (`character-loop.md`, "Why a restart keeps the hold"). Sending the same one
 again replaces it with itself: the vessel counts it, and the goal keeps its proof check. Nothing is recorded, because a
-second `sent` would move the start of the goal's wait.
+second `sent` would move the start of the goal's wait. So no record reads the mark of that send, and the printed command
+ends in `body-manners.sh act`, which does: without it the body's beat wrote over the mark, and the same aspire was asked
+for five times in 21 minutes (offline). It is asked for only while the body log has no entry of that aspire. With one,
+the act is over, and the record comes first and then a new aspire.
 
 ## Why ten asks, five minutes apart
 

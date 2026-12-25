@@ -2481,6 +2481,10 @@ class _NoProof(Exception):
     """The body log does not back a done: the message says why, and nothing is written."""
 
 
+class _OtherWords(_NoProof):
+    """It backs one, but of an aspire sent in other words than the goal's."""
+
+
 def _reaction_ref(ref):
     """The envelope id a --reaction value cites, as a token of the shape the vessel prints on a frame's second
     line. Raises _NoProof for anything else, so a reaction is cited by an id and never by its words: what the
@@ -2629,7 +2633,7 @@ def _check_entry(entry, send, log_id, seq):
     if entry.get("origin") != "mind":
         raise _NoProof(f"{where} has origin {entry.get('origin')!r}, not mind: it is not a goal the Mind aspired to")
     if not _title_matches(entry, phrase):
-        raise _NoProof(f"{where} is titled {entry.get('title')!r}, not the aspire sent for this goal ({phrase!r})")
+        raise _OtherWords(f"{where} is titled {entry.get('title')!r}, not the aspire sent for this goal ({phrase!r})")
     written = _when(entry.get("t"))
     if written is None:
         raise _NoProof(f"{where} has no time that reads as one ({entry.get('t')!r})")
@@ -2721,33 +2725,129 @@ def _not_sent(goal_id, detail):
     return emit({"recorded": False, "state": "not-sent", "goal_id": goal_id, "detail": detail}, rc=RC_NOT_SENT)
 
 
-def _no_proof(goal_id, source, detail):
-    """A done the body log does not back: nothing was sent (RC_NO_PROOF)."""
+def _no_proof(goal_id, source, detail, way=""):
+    """A done the body log does not back: nothing was sent (RC_NO_PROOF). `way`: what _proves_kept says, last, because it ends in
+    a command."""
     return emit({"recorded": False, "state": "no-proof", "goal_id": goal_id, "source": source,
-                 "detail": f"{detail}. Nothing was written."}, rc=RC_NO_PROOF)
+                 "detail": f"{detail}. Nothing was written.{way}"}, rc=RC_NO_PROOF)
 
 
 def _reflect_ask(outcome, proof):
     """What a record asks the Mind to do with a measured outcome of its own act (): compare it with what it
     expected and keep what that taught. None for a sent, or a done no body entry backs: nothing was measured."""
-    if outcome == "done" and proof:
+    if outcome not in ("done", "failed") or (outcome == "done" and not proof):
+        return None
+    import body_manners
+    command = (f"in {body_manners.line_room(proof)}: bash core/scripts/character-record.sh --learn "
+               f"--body-entry {proof or '<logId>:<seq>'} \"<one line>\"")
+    if outcome == "done":
         return ("Your body measured this. If it differs from what you expected, or taught you something you would "
-                f"want next time, keep it: bash core/scripts/character-record.sh --learn --body-entry {proof} "
-                "\"<one line>\"")
-    if outcome == "failed":
-        return ("It did not work. If your body log shows why, keep what you learned: bash "
-                f"core/scripts/character-record.sh --learn --body-entry {proof or '<logId>:<seq>'} \"<one line>\"")
-    return None
+                f"want next time, keep it, {command}")
+    return f"It did not work. If your body log shows why, keep what you learned, {command}"
 
 
-def _sent_ask(goal_id, source):
+def _kept_send(source, goal_id, send, now):
+    """(phrase, sent_at) of the aspire the body keeps, as its own files have it, when a `sent` of this goal can be of that one: the
+    world took it in this run, its wait is open, no other goal records it, and this goal has not answered it. Else None."""
+    try:
+        import body_manners
+        kept = body_manners.taken_send(AGENT_DIR, PROJECT_ROOT, now)
+        by = {(s, g.get("id")) for s, g, _ in body_manners.aspire_records(kept, AGENT_DIR, WORLD_DIR)} if kept else set()
+    except Exception as exc:  # noqa: BLE001 - the record does not wait on it
+        print(f"character-loop: the aspire the body keeps was not read: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return None
+    return None if by - {(source, goal_id)} or by and send is None else kept
+
+
+def _sent_in_its_words(source, goal_id, kept):
+    """The record of the aspire the body keeps, in the words its entry carries."""
+    import body_manners
+    return f"bash core/scripts/character-record.sh --source {source} {goal_id} sent {body_manners._shell_word(kept[0])}"
+
+
+# Words of an aspire that say nothing of what it is about: "Go to the lamp" is not about a goal "Go to the well".
+_GOING = frozenset("go walk run head move come get take look see find visit check".split())
+
+
+def _of_another_goal(source, goal_id, kept, then):
+    """The sentence that asks for the record of the kept aspire when its words are not of this goal alone: they share more telling
+    words with another open goal's title, or no more with one than with the next. It names that goal, or those the Mind has to
+    choose from. "" when they are of this goal, or no other is open. `then` says why, or what comes after the record."""
+    import body_manners
+    words, titles = _recall_tokens(kept[0]) - _GOING, {(source, goal_id): ""}
+    titles.update({(s, g.get("id")): str(g.get("title") or "")
+                   for s, g in body_manners.recordable_goals(AGENT_DIR, WORLD_DIR, PROJECT_ROOT)})
+    shared = {key: len(words & _recall_tokens(title)) for key, title in titles.items()}
+    best = [key for key, n in shared.items() if n == max(shared.values())]
+    if best == [(source, goal_id)]:
+        return ""
+    named = body_manners.named_goals([(s, {"id": gid, "title": titles[s, gid] or "the goal you named"}) for s, gid in best])
+    if len(best) == 1:
+        return f"Those are words of another goal, {named}. If you sent it for that one, record it there, {then}: " + _sent_in_its_words(*best[0], kept)
+    return (f"It can be of any of these goals: {named}. Put in the id and the source of the one you sent it for, {then}: "
+            f"bash core/scripts/character-record.sh {body_manners.RECORD_GAPS} sent {body_manners._shell_word(kept[0])}")
+
+
+def _proves_kept(source, goal_id, send, now, body_entry):
+    """The end of a refused proof when the cited entry does prove an aspire, the one the body keeps, and no other goal records it: the
+    Mind recorded that one in other words, or not at all, and here it holds the entry. "" else."""
+    kept = _kept_send(source, goal_id, send, now)
+    try:
+        if kept is None or not _check_entry(_read_entry(*_entry_ref(body_entry)), kept, *_entry_ref(body_entry)):
+            return ""
+    except _NoProof:
+        return ""
+    said = f" The entry proves \"{kept[0]}\", an aspire that your body took at {_iso(kept[1])} and no goal records."
+    # The small loop's text stays as it is.
+    other = "" if _runs_this_loop() else _of_another_goal(source, goal_id, kept, "then cite the entry for that goal")
+    if other:
+        return f"{said} {other}"
+    return (f"{said} If that is what you sent for this goal, record it in those words, then cite the entry again: "
+            f"{_sent_in_its_words(source, goal_id, kept)}")
+
+
+def _not_kept(goal_id, source, note, now, kept):
+    """What the record of a send says when the body does not keep that aspire, so that no entry will prove it: the Mind recorded
+    it in other words than it sent (`kept` is then the aspire it can be of, from _kept_send), or the body's tool refused the
+    call, at a mistyped key say, and kept nothing. This script cannot tell which, so it names both. None when the body keeps one
+    in these words whose wait is open (one the world did not take, the body sends again by itself), and for a body whose tool
+    keeps none."""
+    import body_manners
+    if not body_manners._keeps_aspires(PROJECT_ROOT):
+        return None
+    path = Path(PROJECT_ROOT) / body_manners.ASPIRE_KEPT
+    try:
+        phrase = " ".join(json.loads(path.read_text(encoding="utf-8"))["goal"].split())
+        at = datetime.fromtimestamp(int(path.stat().st_mtime))
+    except FileNotFoundError:
+        said = "it keeps none."
+    else:
+        if _phrase_key(phrase) == _phrase_key(note) and now < _proof_window_end((phrase, at)):
+            return None
+        said = f"the last one it keeps is \"{phrase}\", sent at {_iso(at)}."
+    text = (f"Your body does not keep this aspire: {said} If your call for it ended in ERROR, nothing went out and no proof will come: "
+            "correct it as that ERROR says and send it once more. That is not a second aspire.")
+    other = _of_another_goal(source, goal_id, kept, "or its proof will not be found") if kept else ""
+    return f"{text} About \"{kept[0]}\": {other}" if other else text if kept is None else (
+        f"{text} If \"{kept[0]}\" is what you sent for this goal, record it in those words, or its proof will not be found: "
+        + _sent_in_its_words(source, goal_id, kept))
+
+
+def _sent_ask(goal_id, source, note, now, kept):
     """What the record of a send asks the Mind to read in the world's answer to it, which this script does not see ():
-    the world takes an aspire at a target the body cannot find, says so there, and no proof of it ever comes. None on the small
-    loop, whose Mind is told to do what a record's `reflect` asks and is offered its other goals meanwhile, and for a Mind that
-    speaks for a whole environment: its aspire goes through another door, which gives no such answer."""
+    the world takes an aspire at a target the body cannot find, says so there, and no proof of it ever comes. What _not_kept says
+    goes before that. None on the small loop, whose Mind is told to do what a record's `reflect` asks and is offered its other
+    goals meanwhile, and for a Mind that speaks for a whole environment: its aspire goes through another door, which gives no such
+    answer."""
     import body_manners
     if _runs_this_loop() or not body_manners.rests(PROJECT_ROOT):
         return None
+    try:
+        doubt = _not_kept(goal_id, source, note, now, kept)
+    except Exception:  # noqa: BLE001 - what the body keeps cannot be read, so nothing is said of it
+        doubt = None
+    if doubt:
+        return doubt
     return ("If the answer to this aspire said \"placeable\": false, no proof will come: your body cannot find its target. Then run "
             f"bash core/scripts/character-record.sh --source {source} {goal_id} failed \"<why>\" and aspire at another key, one you "
             "have perceived.")
@@ -2755,7 +2855,8 @@ def _sent_ask(goal_id, source):
 
 def record(goal_id, outcome, note, source=None, body_entry=None):
     """sent: the aspire the Mind just sent for the goal, `note` being its phrase, as the goal's body_aspire
-    {phrase, sent_at}; the picker then holds the goal PENDING_PROOF_MINUTES while the body's proof is awaited.
+    {phrase, sent_at}; the picker then holds the goal PENDING_PROOF_MINUTES while the body's proof is awaited. sent_at is
+    the moment the body had that aspire, where its own files show it (_kept_send), else this one.
     done: aspirations-complete-by.sh (a recurring goal advances lastAchievedAt and its counts, a one-shot goal
     closes), sent with X-Mind-Body-Role character so the close counter can count it. With `body_entry`
     (<logId>:<seq>), the body log's entry for the unproven send is read and checked (_read_entry, _check_entry)
@@ -2832,7 +2933,7 @@ def record(goal_id, outcome, note, source=None, body_entry=None):
     if body_entry is not None and isinstance(goal.get("body_aspire"), dict) and goal["body_aspire"].get("outcome") == f"done {body_entry}":
         return emit({"recorded": "done", "goal_id": goal_id, "source": source, "proof": body_entry,
                      "wrote": "nothing: this entry is on record already"})
-    aspire, words = (note, now), ""  # what a sent writes: the Mind's words and this moment
+    aspire, words, kept = (note, now), "", None  # what a sent writes: the Mind's words and this moment
     if upkeep:
         stays = "the loop closes this goal itself"
         if outcome == "sent":  # the words and the time are the body's own, so the record is of the aspire the world took
@@ -2854,22 +2955,29 @@ def record(goal_id, outcome, note, source=None, body_entry=None):
             aspire = taken
         elif send is None and (_lapsed_send(goal) is None or outcome == "done" and body_entry is None):
             return _not_sent(goal_id, _why_not_taken(goal_id, source))
+    elif outcome == "sent":
+        kept = _kept_send(source, goal_id, send, now)
+        if kept and _phrase_key(note) == _phrase_key(kept[0]):
+            aspire = kept  # from the moment the body had it: its entry can be older than this record, and proves it all the same
     if outcome == "done" and body_entry is not None:
         lapsed_send = send is None and _lapsed_send(goal) is not None
         send = send or _lapsed_send(goal)
         if send is None:
             send, stays = _overtaken_send(goal), "the goal was closed before this record and stays as it is"
         if send is None:
+            way = _proves_kept(source, goal_id, None, now, body_entry)
             return _no_proof(goal_id, source, f"no aspire sent for {goal_id} waits for proof, so no body-log entry "
-                                              f"can be linked to it. Do not record sent now for an act your body has "
+                                              f"can be linked to it" + ("" if way else
+                                              f". Do not record sent now for an act your body has "
                                               f"already finished (an entry older than the send is refused): record "
-                                              f"done with no --body-entry, which closes on your word")
+                                              f"done with no --body-entry, which closes on your word"), way)
         try:
             log_id, seq = _entry_ref(body_entry)
             written = _check_entry(_read_entry(log_id, seq), send, log_id, seq)
             evidence = None if stays else _proof_note(goal, send, log_id, seq, written)
         except _NoProof as exc:
-            return _no_proof(goal_id, source, str(exc))
+            return _no_proof(goal_id, source, str(exc),
+                             _proves_kept(source, goal_id, send, now, body_entry) if isinstance(exc, _OtherWords) else "")
         proof = f"{log_id}:{seq}"
     elif outcome == "done":
         if send is not None and now < _proof_window_end(send):
@@ -2959,7 +3067,7 @@ def record(goal_id, outcome, note, source=None, body_entry=None):
     row = {"recorded": "lapsed" if lapsed else outcome, "goal_id": goal_id, "source": source, "wrote": wrote}
     if proof:
         row["proof"] = proof
-    reflect = (_sent_ask(goal_id, source) if outcome == "sent" else
+    reflect = (_sent_ask(goal_id, source, aspire[0], now, kept) if outcome == "sent" else
                _reflect_ask(outcome, _entry_to_learn_from(send) if outcome == "failed" else proof))
     if reflect:
         row["reflect"] = reflect

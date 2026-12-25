@@ -2487,6 +2487,142 @@ def test_a_mind_without_a_body_gets_the_selection_line_it_always_got(table, caps
     assert _selection_lines(capsys) == ["SELECTION: 0 candidate(s); top: (none)"]
 
 
+# --- : two entries without a close between them run the checks once ------------------------------------
+
+CHECKS = ["precheck-always-run-battery.sh", "precheck-medium-battery.sh"]
+FRESH = ["orchestrator-entry-battery.sh", "precheck-sentinel-battery.sh", "goal-selector.sh"]
+
+
+class _HomeEntries:
+    """Loop entries of a Mind with a body, through run(); the queue is a file, the clock is moved by ageing what was saved."""
+
+    def __init__(self, root, table, capsys):
+        self.root, self.table, self.capsys = root, table, capsys
+        self.goals = [{"id": "g-101-02", "recurring": True, "status": "pending", "lastAchievedAt": "2026-12-24T20:16:40"},
+                      {"id": "g-101-03", "status": "pending"}]
+
+    @property
+    def saved(self):
+        return self.root / "agent" / "session" / io_mod._SAVED_CHECKS
+
+    def write_queue(self):
+        (self.root / "world" / "aspirations.jsonl").write_text(
+            json.dumps({"id": "asp-101", "status": "active", "goals": self.goals}) + "\n", encoding="utf-8")
+
+    def enter(self, apply=True, checks=(0, json.dumps({"findings": [{"name": "lane-x", "detail": ["found once"]}], "blind": []}), None)):
+        """(the scripts this entry ran, its report)."""
+        self.write_queue()
+        ran = []
+        io_mod.run(apply=apply, runner=make_runner({CHECKS[0]: checks}, record=ran), md_path=self.table)
+        return [argv[0] for argv in ran], self.capsys.readouterr().out
+
+    def age(self, minutes):
+        doc = json.loads(self.saved.read_text(encoding="utf-8"))
+        doc["at"] = (datetime.fromisoformat(doc["at"]) - timedelta(minutes=minutes)).isoformat()
+        self.saved.write_text(json.dumps(doc), encoding="utf-8")
+
+
+@pytest.fixture()
+def entries(tmp_path, monkeypatch, table, capsys):
+    import _paths
+    import body_manners
+    for name in ("agent", "world"):
+        (tmp_path / name / "session").mkdir(parents=True)
+        monkeypatch.setattr(_paths, "%s_DIR" % name.upper(), tmp_path / name)
+    monkeypatch.setenv("MIND_AGENT_DIR", str(tmp_path / "agent"))
+    monkeypatch.delenv("BODY_ROLE", raising=False)
+    monkeypatch.setattr(body_manners, "body_present", lambda root=None: True)
+    monkeypatch.setattr(body_manners, "owes", lambda *a, **k: "")
+    return _HomeEntries(tmp_path, table, capsys)
+
+
+def test_two_entries_without_a_close_run_the_checks_once(entries):
+    first, _ = entries.enter()
+    assert set(CHECKS) <= set(first)
+    again, report = entries.enter()
+    assert not set(CHECKS) & set(again)
+    assert set(FRESH) <= set(again)                     # what can stop the Mind or choose its next step is read every time
+    assert report.count("NOT RUN AGAIN") == 2 and "found once" in report
+
+
+@pytest.mark.parametrize("change", [
+    {"goals": lambda g: g[0].update(lastAchievedAt="2026-12-24T20:30:00")},
+    {"goals": lambda g: g[1].update(status="completed")},
+    {"goals": lambda g: g[1].update(status="skipped")},
+    {"age": 10}, {"age": -5},
+], ids=["a repeating goal closed", "a goal completed", "a goal skipped", "10 minutes old", "from the future"])
+def test_a_close_or_ten_minutes_run_the_checks_again(entries, change):
+    entries.enter()
+    if "goals" in change:
+        change["goals"](entries.goals)
+    else:
+        entries.age(change["age"])
+    assert set(CHECKS) <= set(entries.enter()[0])
+
+
+def test_a_waiting_word_of_the_member_runs_the_checks_again(entries, monkeypatch, tmp_path):
+    """A goal the member gives or takes back waits in the spool until the first of the two stages applies it."""
+    inbound = tmp_path / "spool" / "owner+home" / "inbound"
+    inbound.mkdir(parents=True)
+    monkeypatch.setenv("INBOUND_SPOOL_ROOT", str(tmp_path / "spool"))
+    monkeypatch.setenv("INBOUND_ENVIRONMENT_KEY", "owner+home")
+    entries.enter()
+    (inbound / ".tmp-1.json").write_text("{}", encoding="utf-8")      # still being written: the drain skips it too
+    assert not set(CHECKS) & set(entries.enter()[0])
+    word = inbound / "1788847706970-a.json"
+    word.write_text("{}", encoding="utf-8")
+    assert set(CHECKS) <= set(entries.enter()[0])
+    word.unlink()                                                     # applied: the checks rest again
+    assert not set(CHECKS) & set(entries.enter()[0])
+
+
+def test_a_goal_that_closed_while_the_checks_ran_runs_them_again(entries, monkeypatch):
+    save = io_mod._save_checks
+
+    def close_then_save(*args):
+        entries.goals[1].update(status="skipped")
+        entries.write_queue()
+        save(*args)
+
+    monkeypatch.setattr(io_mod, "_save_checks", close_then_save)
+    entries.enter()
+    assert set(CHECKS) <= set(entries.enter()[0])
+
+
+def test_a_claim_and_a_new_goal_are_no_close(entries):
+    entries.enter()
+    entries.goals[1].update(status="in-progress", claimed_by="resident")
+    entries.goals.append({"id": "g-101-04", "status": "pending"})
+    assert not set(CHECKS) & set(entries.enter()[0])
+
+
+@pytest.mark.parametrize("checks", [(124, "", "timed out"), (0, "not json", None),
+                                    (0, json.dumps({"findings": [], "blind": [{"name": "x", "reason": "unread"}]}), None)],
+                         ids=["killed", "unreadable", "blind"])
+def test_a_check_that_was_not_read_is_never_kept(entries, checks):
+    entries.enter(checks=checks)
+    assert not entries.saved.exists()
+    assert set(CHECKS) <= set(entries.enter()[0])
+
+
+@pytest.mark.parametrize("text", ["", "[]", '{"at": "x"}', '{"at": null, "stages": 3}'])
+def test_a_broken_file_runs_the_checks(entries, text):
+    entries.saved.write_text(text, encoding="utf-8")
+    assert set(CHECKS) <= set(entries.enter()[0])
+
+
+@pytest.mark.parametrize("who", ["no body", "worker", "dry"])
+def test_every_other_entry_runs_them_and_keeps_nothing(entries, monkeypatch, who):
+    import body_manners
+    if who == "no body":
+        monkeypatch.setattr(body_manners, "body_present", lambda root=None: False)
+    elif who == "worker":
+        monkeypatch.setenv("BODY_ROLE", "worker")
+    for _ in range(2):
+        assert set(CHECKS) <= set(entries.enter(apply=who != "dry")[0])
+    assert not entries.saved.exists()
+
+
 # --- : while nothing is offered, a character's Mind is told to rest ----------------------------------------
 
 REST_CALL = 'Bash("bash core/scripts/body-manners.sh rest 500", timeout=600000)'
@@ -2622,3 +2758,78 @@ def test_only_a_characters_mind_is_told_to_rest(table, capsys, monkeypatch, rest
     assert "REST" not in line and "Phase 2: Skill(aspirations-select)" in last
     due = "; next due: g-101-02 (agent) sweep at 2099-01-01T00:00:00Z" if who[0] == "_own_key" else ""  # it has a body
     assert ("ALL BLOCKED" in line) if payload else line == "SELECTION: 0 candidate(s); top: (none)" + due
+
+
+# --- a claimed goal whose aspire is over without a proof goes back to the selector ---------------------------------
+
+def _lost_aspire(minutes=31, **fields):
+    """The world queue's goal  as the Mind left it: claimed, with an aspire that no body log entry ever proved."""
+    import _paths
+    from datetime import datetime, timedelta, timezone
+    sent = (datetime.now(timezone.utc) - timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%S")
+    lost = {"id": "g-200-03", "title": "see the lamp", "status": "in-progress", "participants": ["agent"], "claimed_by": "agent",
+            "claimed_at": sent, "body_aspire": {"phrase": "walk to the lamp", "sent_at": sent}, **fields}
+    (_paths.WORLD_DIR / "aspirations.jsonl").write_text(
+        json.dumps({"id": "asp-200", "title": "a", "status": "active", "goals": [lost]}) + "\n", encoding="utf-8")
+
+
+def _round(capsys, table, apply=True, released=(0, "{}", None)):
+    """(the scripts the round ran from the release on, its report)."""
+    ran = []
+    io_mod.run(runner=make_runner({"goal-selector.sh": (0, "[]", None), "aspirations-release.sh": released}, ran), md_path=table, apply=apply)
+    names = [argv[0] for argv in ran]
+    return ran[names.index("aspirations-release.sh" if "aspirations-release.sh" in names else "goal-selector.sh"):], capsys.readouterr().out
+
+
+RELEASED = ["aspirations-release.sh", "--source", "world", "g-200-03", "--no-announce"]
+
+
+def test_a_goal_whose_aspire_is_over_without_a_proof_is_given_back_before_the_selector_is_asked(table, capsys, resting):
+    """The selector offers no claimed goal, so without this the goal was gone for the rest of the run."""
+    _lost_aspire()
+    ran, out = _round(capsys, table)
+    assert ran[:2] == [RELEASED, ["goal-selector.sh"]] and [argv[0] for argv in ran].count("aspirations-release.sh") == 1
+    assert "g-200-03 (world): its aspire is over without a proof, so its claim was given back and the selector offers it again." in out
+
+
+def test_the_line_says_what_ended_the_try_how_many_there_were_and_when_the_goal_is_offered_again(table, capsys, monkeypatch, resting):
+    """"Its aspire is over without a proof" was said of a goal the Mind had recorded failed too, and "offers it again" of one held back."""
+    from datetime import datetime, timedelta, timezone
+    held = (datetime.now(timezone.utc) + timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M:%S")
+    _lost_aspire(15, deferred_until=held)
+    monkeypatch.setattr(resting, "_tries", lambda agent_dir, goal_id: (3, "2026-12-19T11:00:00"))
+    assert (f"g-200-03 (world): it was recorded failed (try 3 since 2026-12-19T11:00:00Z), so its claim was given back and the selector "
+            f"offers it again from {held}Z.") in _round(capsys, table)[1]
+
+
+def test_a_goal_whose_act_the_body_log_shows_done_keeps_its_claim(table, capsys, monkeypatch, resting):
+    """Given back, it was offered again, and the body did the act twice. The body's own row and the SELECTION line ask for the record."""
+    _lost_aspire()
+    monkeypatch.setattr(resting, "late_proofs", lambda queues, root, now, look: [{"source": "world", "goal": "g-200-03"}])
+    ran, out = _round(capsys, table)
+    assert ran[0] == ["goal-selector.sh"] and "given back" not in out
+
+
+@pytest.mark.parametrize("released, why", [((3, "", None), "rc=3"), ((None, "", "timeout after 360s"), "timeout after 360s")],
+                         ids=["refused", "not run"])
+def test_a_claim_that_cannot_be_given_back_is_said_and_the_round_goes_on(table, capsys, resting, released, why):
+    _lost_aspire()
+    ran, out = _round(capsys, table, released=released)
+    assert [argv[0] for argv in ran][:2] == ["aspirations-release.sh", "goal-selector.sh"] and "SELECTION: 0 candidate(s)" in out
+    assert "g-200-03 (world): its aspire is over without a proof, and its claim could not be given back (%s)." % why in out
+
+
+@pytest.mark.parametrize("case", ["the wait runs", "read only", "a worker Body", "no body", "a whole environment's resident",
+                                  "a queue that cannot be read"])
+def test_no_other_round_gives_a_claim_back(table, capsys, monkeypatch, resting, case):
+    _lost_aspire(29 if case == "the wait runs" else 31)
+    if case == "a worker Body":
+        monkeypatch.setenv("BODY_ROLE", "worker")
+    if case == "no body":
+        monkeypatch.setattr(resting, "body_present", lambda root=None: False)
+    if case == "a whole environment's resident":
+        monkeypatch.setattr(resting, "_own_key", lambda root: "")
+    if case == "a queue that cannot be read":
+        monkeypatch.setattr(resting, "left_claims", lambda *a, **k: 1 / 0)
+    ran, out = _round(capsys, table, apply=case != "read only")
+    assert ran[0] == ["goal-selector.sh"] and "given back" not in out and "SELECTION:" in out

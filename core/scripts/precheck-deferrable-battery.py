@@ -311,8 +311,10 @@ _EXCERPT_CHARS = 400
 _IDS_SHOWN = 8
 
 
-# Why a lane is held in a Mind with a body: both read only files the framework ships, the same on
-# every such Mind, and the Minds that develop the framework run them.
+# Why a lane is held in a Mind with a body: it asks how the framework's own files are written (three of
+# them read the world's script or convention folder beside those). They are the same on every such Mind,
+# which can repair none of them, and the Minds that develop the framework run the lane. A lane that reads
+# the Mind's own goals, notes or logs is never held for this ().
 _BODY_HOLD = ("held in a Mind with a body: it checks the framework's own source, which the Minds "
               "that develop the framework check")
 
@@ -457,7 +459,8 @@ LANES = (
           apply_args=("--post-routing",)),
     _lane("self-blocked-defer-sweep", "0.5b.19", "self-blocked-defer-sweep.py", "--json"),
     _lane("phantom-goal-audit", "0.5b.20", "phantom-goal-audit.py", "audit"),
-    _lane("hardcoded-scope-audit", "0.5b.21", "hardcoded-scope-audit.py", "--json"),
+    _lane("hardcoded-scope-audit", "0.5b.21", "hardcoded-scope-audit.py", "--json",
+          body_hold=_BODY_HOLD),
     _lane("closed-against-own-note-check", "0.5b.22", "closed-against-own-note-check.sh",
           "--min-confidence", "high"),
     # --apply releases only rows the lane marks RELEASABLE, each re-read first
@@ -479,31 +482,37 @@ LANES = (
     _lane("recurring-precondition-sweep", "0.5c", "recurring-precondition-sweep.py",
           timeout=120, est_s=13, dry_args=("--dry-run",)),
     _lane("health-regression-cadence", "0.5h", "health-regression-check.sh", "--json"),
-    _lane("check-stderr-json-merge", "0.5k.1", "check-stderr-json-merge.py"),
+    _lane("check-stderr-json-merge", "0.5k.1", "check-stderr-json-merge.py",
+          body_hold=_BODY_HOLD),
     _lane("check-uncommitted-edits-log-freshness", "0.5k.2",
           "check-uncommitted-edits-log-freshness.py"),
     _lane("role-multiplier-coverage-audit", "0.5k.3", "role-multiplier-coverage-audit.py",
           est_s=10),
-    _lane("verify-rb-type-parity", "0.5k.4", "verify-rb-type-parity.py"),
+    _lane("verify-rb-type-parity", "0.5k.4", "verify-rb-type-parity.py",
+          body_hold=_BODY_HOLD),
     _lane("hand-command-audit", "0.5k.5", "hand-command-audit.py", est_s=30),
-    _lane("check-agents-parent-dir-sync", "0.5k.6", "check-agents-parent-dir-sync.py"),
-    _lane("fromisoformat-idiom-guard", "0.5k.7", "fromisoformat-idiom-guard.py"),
-    _lane("hook-slot-contract-check", "0.5k.8", "hook-slot-contract-check.py"),
+    _lane("check-agents-parent-dir-sync", "0.5k.6", "check-agents-parent-dir-sync.py",
+          body_hold=_BODY_HOLD),
+    _lane("fromisoformat-idiom-guard", "0.5k.7", "fromisoformat-idiom-guard.py",
+          body_hold=_BODY_HOLD),
+    _lane("hook-slot-contract-check", "0.5k.8", "hook-slot-contract-check.py",
+          body_hold=_BODY_HOLD),
     _lane("narrative-clobber-audit", "0.5k.9", "narrative-clobber-audit.py",
           timeout=90, est_s=10),
     _lane("guardrail-pair-audit", "0.5k.10", "guardrail-pair-audit.sh",
           timeout=90, est_s=12),
     _lane("dropped-field-audit", "0.5k.11", "dropped-field-audit.py",
-          timeout=170, est_s=70, reserve=True),
+          timeout=170, est_s=70, reserve=True, body_hold=_BODY_HOLD),
     _lane("unchecked-write-ratchet", "0.5k.12", "unchecked-write-ratchet.sh",
-          apply_only=True),
+          apply_only=True, body_hold=_BODY_HOLD),
     _lane("tree-last-updated-drift-check", "0.5k.13", "tree-last-updated-drift-check.py",
           est_s=10),
     _lane("goal-field-census-ratchet", "0.5k.14", "goal-field-census-ratchet.sh",
           est_s=20, dry_args=("--dry-run",)),
     _lane("check-tests-no-live-agent-wm", "0.5k.15", "check-tests-no-live-agent-wm.py",
           timeout=90, est_s=15, body_hold=_BODY_HOLD),
-    _lane("embedded-python-audit", "0.5k.16", "embedded-python-audit.py"),
+    _lane("embedded-python-audit", "0.5k.16", "embedded-python-audit.py",
+          body_hold=_BODY_HOLD),
     _lane("tree-adjudication-scan", "0.5k.17", "tree-adjudication-scan.py"),
     # The lane keeps its name, and so its tier-table row, but runs the baseline RATCHET over a
     # cached audit reading (): the audit itself took 2 to 8 minutes under load and was
@@ -532,13 +541,13 @@ LANES = (
           hold="held: its reading is the tick's, stalled-goal-ratchet-tick.sh, which "
                "iteration-close.sh calls (g-115-12860); the table Invocation is the manual path"),
     _lane("domain-term-ratchet", "0.5k.21", "domain-term-ratchet.sh",
-          timeout=150, est_s=60, apply_only=True),
+          timeout=150, est_s=60, apply_only=True, body_hold=_BODY_HOLD),
     _lane("domain-leak-marker-ratchet", "0.5k.22", "domain-leak-marker-ratchet.sh",
-          timeout=60, est_s=2, apply_only=True),
+          timeout=60, est_s=2, apply_only=True, body_hold=_BODY_HOLD),
     _lane("domain-leak-hostname-ratchet", "0.5k.23", "domain-leak-hostname-ratchet.sh",
           timeout=240, est_s=12, apply_only=True, body_hold=_BODY_HOLD),
     _lane("override-text-goal-id-check", "0.5k.24", "override-text-goal-id-check.py", "--json",
-          est_s=4),
+          est_s=4, body_hold=_BODY_HOLD),
 )
 
 # Per-lane finding specs, kept apart from the invocation registry so adding a spec is a

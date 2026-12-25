@@ -235,13 +235,18 @@ def test_the_repo_hygiene_sweep_is_held_because_the_jobs_tick_runs_it(capsys):
     assert "repo-hygiene-sweep" not in {x["name"] for x in rep["dropped"] + rep["blind"]}
 
 
-SOURCE_LANES = ["check-tests-no-live-agent-wm", "domain-leak-hostname-ratchet"]
+# In registry order. A lane that reads the Mind's own goals, notes or logs does not belong here.
+SOURCE_LANES = ["hardcoded-scope-audit", "check-stderr-json-merge", "verify-rb-type-parity", "check-agents-parent-dir-sync",
+                "fromisoformat-idiom-guard", "hook-slot-contract-check", "dropped-field-audit", "unchecked-write-ratchet",
+                "check-tests-no-live-agent-wm", "embedded-python-audit", "domain-term-ratchet", "domain-leak-marker-ratchet",
+                "domain-leak-hostname-ratchet", "override-text-goal-id-check"]
 
 
 @pytest.mark.parametrize("as_json", [True, False], ids=["report", "printed"])
 def test_a_mind_with_a_body_does_not_check_the_frameworks_own_source(monkeypatch, capsys, as_json):
-    """The two lanes took 42 to 44 s and 14 to 18 s of a body Mind's entry (measured 2026-12-23) and
-    read files such a Mind does not develop. They are held there, one printed line each."""
+    """Two of them took 42 to 44 s and 14 to 18 s of a body Mind's entry (measured 2026-12-23), and two more
+    18 to 21 s and 10 to 15 s (2026-12-24). They ask how files are written that such a Mind does not
+    develop. They are held there, one printed line each."""
     monkeypatch.setattr(db.body_manners, "body_present", lambda root=None: True)
     if as_json:
         rep = _run(capsys, apply=True)
@@ -253,10 +258,10 @@ def test_a_mind_with_a_body_does_not_check_the_frameworks_own_source(monkeypatch
         db.run(as_json=False, apply=True, runner=Rec(),
                env={"MIND_AGENT_DIR": str(_fresh_agent_dir())})
         lines = [l for l in capsys.readouterr().out.splitlines() if "held in a Mind with a body" in l]
-        assert [n in l for n, l in zip(SOURCE_LANES, lines)] == [True, True] and len(lines) == 2
+        assert [n in l for n, l in zip(SOURCE_LANES, lines)] == [True] * len(SOURCE_LANES) == [True] * len(lines)
 
 
-def test_a_mind_without_a_body_runs_both_source_lanes(monkeypatch, capsys):
+def test_a_mind_without_a_body_runs_every_source_lane(monkeypatch, capsys):
     monkeypatch.setattr(db.body_manners, "body_present", lambda root=None: False)
     rep = _run(capsys, apply=True)
     assert set(SOURCE_LANES) <= set(rep["executed"])

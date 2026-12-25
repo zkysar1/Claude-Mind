@@ -14,6 +14,8 @@ WHAT LIMITS IT, so it cannot circle on nothing:
                    stamp takes the offer back here, whichever goal it closed (g-374-17761).
   a note each time the LAST subject goal to close must have left a new or changed knowledge note. Every close moves the
                    mark, so a note that upkeep writes never pays for a return.
+  a round that was asked for its finding (body_manners.finding_ask) earns no return: the question must not buy a round
+                   (g-374-17938).
   MAX_PER_HOUR     returns in any rolling hour; the next one is refused and the goal waits for its clock.
 Any doubt (no state yet, an unreadable queue, a failed write) means no early return: the clock still brings the goal.
 """
@@ -86,11 +88,12 @@ def is_spent(standing, now):
     return standing.get("status", "pending") == "pending" and age is not None and age * 60 >= RETRY_MINUTES
 
 
-def decide(aspirations, state, note, now, me, seeds=frozenset(), finished=()):
+def decide(aspirations, state, note, now, me, seeds=frozenset(), finished=(), asked=None):
     """(goal id or None, reason, new state). Pure: the caller reads the queue and the tree, and writes.
 
     `finished` is the archive: the loop completes an aspiration before the close's last step, so the goal that just
     closed is often there already. It counts for WHEN the last subject goal closed and for nothing else.
+    `asked` is when a close of the standing goal was last asked for its finding; the close after it earns nothing, once.
     """
     active, standing = standing_goal(aspirations, seeds)
     goals = [g for a in active for g in a.get("goals") or [] if isinstance(g, dict)]
@@ -103,10 +106,14 @@ def decide(aspirations, state, note, now, me, seeds=frozenset(), finished=()):
     hour_ago = (now - timedelta(hours=1)).isoformat()
     new = {"note": note, "closed": closed, "earned": bool(state.get("earned")),
            "returns": [t for t in state.get("returns") or [] if t > hour_ago]}
+    if state.get("asked"):
+        new["asked"] = state["asked"]
     if "note" not in state:
         return None, "first look: the mark is set", new
     if closed != state.get("closed"):
         new["earned"] = note > state["note"]
+        if asked and asked != state.get("asked") and asked <= str(standing.get("lastAchievedAt") or "")[:19]:
+            new["earned"], new["asked"] = False, asked
     status_of = {g.get("id"): g.get("status", "pending") for g in goals}
     if not is_open(standing, status_of, me, now):
         return None, f"{standing.get('id')} is held, so the loop could not take it", new
@@ -153,7 +160,8 @@ def main():
         else:
             print(f"[standing-goal-recall] {standing['id']} is still offered early: {verdict}")
     goal_id, reason, new = decide(queue, state if isinstance(state, dict) else {}, newest_note(WORLD_DIR), now, me, seeds,
-                                  body_manners._read_queue(Path(WORLD_DIR) / "aspirations-archive.jsonl"))
+                                  body_manners._read_queue(Path(WORLD_DIR) / "aspirations-archive.jsonl"),
+                                  body_manners._json_file(path.with_name(body_manners.FINDING_ASK_STATE)).get("asked_at"))
     if goal_id:
         # The return is counted BEFORE the write: a crash in between costs one return, never an uncounted one.
         new["returns"].append(now.isoformat())

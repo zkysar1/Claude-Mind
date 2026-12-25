@@ -60,6 +60,10 @@
 #                                            core/scripts/generation_phase_gate.py
 #                                            core/scripts/board.py
 #                                            core/scripts/body_manners.py
+#                                            core/scripts/standing_subject.py
+#
+#      standing_subject.py added 2026-12-24 (): body_manners imports it for the one question before a home's
+#      standing goal closes. The daemon never reaches that function; the test counts every import.
 #
 #      body_manners.py added 2026-12-23 (). core/scripts/gates/intake_route.py, which the pathspec covers as a gate,
 #      imports it to ask whether this Mind has a body, so the daemon holds it in-process while its own path was not in the
@@ -426,6 +430,7 @@ DAEMON_PATHSPEC=(
     core/scripts/board.py
     # the intake gate asks it whether this Mind has a body ()
     core/scripts/body_manners.py
+    core/scripts/standing_subject.py
 )
 
 # --print-pathspec: emit the boundary, one entry per line, exit 0. For consumers

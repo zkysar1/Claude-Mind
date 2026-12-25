@@ -44,9 +44,11 @@ CLI (through core/scripts/body-manners.sh):
   present        exit 0 when a body is here, 1 when not (what init-agent.sh and init-world.sh ask)
   status [--json]  what is due, read only
   kept           print the newest lines the Mind kept (start-handoff.sh, at each start); nothing when there is none
+  first          print the ask for the run's first aspire, read only (start-handoff.sh, ahead of /boot); nothing when none is due
   act            do and print what is due: hygiene, the park, the first aspire, the hold, the keep ask. The entry battery's
                  body_manners row dispatches it. It prints only what is due and exits 0, or 1 when a retire failed.
   rest [SECONDS] wait in this call (a park, or a selector that offers nothing); a wake or a stop ends it early
+  finding-ask GOAL  what a close of the standing subject goal is asked, once, when no finding landed since the last one
 """
 from __future__ import annotations
 
@@ -164,6 +166,12 @@ UNITS_TIMEOUT_S = 10
 UNITS_MAX = 10
 UNIT_NAME_CHARS = 40
 UNIT_KEY_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:+/ -]{0,127}")   # safe between double quotes on a command line
+# The one question before a home's standing subject goal closes without its finding ().
+FINDING_ASK_STATE = "finding-ask.json"
+# How the names begin that the vessel writes into .env.local. In two parts, because a home runs the release export, which
+# renames the prefix in every file that ships, while the vessel keeps its own ().
+VESSEL_KEY = "AYO" + "AI_"
+STOP_SIGNALS = ("stop-requested", "stop-loop", "stop-checkpoint.json")   # a stop that is asked for, set, or under way
 SEED_RETIRE_NOTE = ("Retired unrun: a framework maintenance seed, kept out of a Mind that has a body "
                     "(body_manners hygiene, rb-103174).")
 
@@ -760,6 +768,14 @@ def _same_process(known, by, after):
             and after is not None and after <= ASPIRE_BEAT_S)
 
 
+def _marked_over(agent_dir, root, run):
+    """True when the Mind sent the kept aspire itself in this run and the body's next beat wrote its own mark over that call's
+    before anything read it. The files then do not tell whether the Mind's call was taken, or refused and the beat's copy taken.
+    A later mark is a restarted body's, which is owed a new aspire (_same_process), and so is one after `first_taken`."""
+    after = _aspire_mark(root, run)[2] if run else None
+    return after is not None and ASPIRE_OWN_SEND_S < after <= ASPIRE_BEAT_S and not _first_state(agent_dir, run).get("first_taken")
+
+
 def _first_state(agent_dir, run):
     """What is stored of this run's first aspire. A file from before the asks were counted () holds one ask."""
     state = _json_file(_session_file(agent_dir, MANNERS_STATE))
@@ -888,13 +904,15 @@ def recordable_goals(agent_dir, world_dir, root=None):
             if str(g.get("status") or "pending") in RECORD_OPEN]
 
 
-def _ready_goal(goals):
-    """(source, goal id, True) for the asks' ready record command: the first goal, when it is one of the character's own. Else its
-    gaps and False: a goal filed into a seed can be a script's (a cadence ritual), and a record typed as printed would close it
-    without its having run."""
-    if goals and not goals[0][1].get(INTO_SEED):
-        return goals[0][0], goals[0][1].get("id"), True
-    return "<its source>", "<goal-id>", False
+# The goal in the asks' record command is a gap the Mind fills, as the key and the phrase are. The first open goal stood here, whether
+# or not it needs a body, and a Mind that filled in the rest completed a writing goal with a lamp's proof (). Typed as
+# printed the shell refuses the whole line, so no aspire goes out either.
+RECORD_GAPS = "--source <its source> <goal-id>"
+
+
+def _has_own_goal(goals):
+    """True when one of the character's own goals is among those the asks name (they come first, recordable_goals)."""
+    return bool(goals) and not goals[0][1].get(INTO_SEED)
 
 
 def named_goals(pairs):
@@ -925,10 +943,10 @@ def first_text(agent_dir, ask=None, again=None, repeat=False, goals=None):
         lines.append("  The aspire's target is a key from your body's own units list, never a queue name (world or agent).")
     if keys:
         lines.append(f"  Keys it lists now: {keys}.")
-    source, goal_id, own = _ready_goal(goals)
-    record = f'bash core/scripts/character-record.sh --source {source} {goal_id} sent "<the goal phrase>"'
+    record = f'bash core/scripts/character-record.sh {RECORD_GAPS} sent "<the goal phrase>"'
     if again:
-        lines += [f"  Send it like this: {command}"] if keys is not None else []
+        # In the same command as the record below, and why it is one: act reads the mark of this send before a beat writes over it.
+        lines += [f"  Send it like this: {command} && bash core/scripts/body-manners.sh act"] if keys is not None else []
         lines.append(f"  Record nothing: {again} already waits for its proof.")
     else:
         # The record in the same command: a beat of the body between the two writes its own mark over the Mind's, and then
@@ -937,8 +955,8 @@ def first_text(agent_dir, ask=None, again=None, repeat=False, goals=None):
                   "  That is ONE command: its second half records the goal your aspire serves, with the same goal phrase."] \
             if keys is not None else ["  Then record the goal it served, with the goal phrase your aspire sent:", f"    {record}"]
         if goals:
-            lines.append(f"  The goals the record takes: {named_goals(goals)}."
-                         + ("" if own else " If your aspire serves none of them, add its goal first."))
+            lines.append(f"  The goals the record takes: {named_goals(goals)}. Put in the id and the source of the one your aspire serves."
+                         + ("" if _has_own_goal(goals) else " If it serves none of them, add its goal first."))
     kinds = profile.get("urgent_kinds")
     if isinstance(kinds, list) and kinds:
         lines.append("  URGENT (answer before any goal): " + ", ".join(str(k) for k in kinds) + " (from your profile).")
@@ -1008,7 +1026,6 @@ def unrecorded_aspire(agent_dir, root, world_dir, now, taken, look):
 def unrecorded_text(hold, goals=(), again=None):
     """The HOLD lines for that wait. `goals` are the (source, goal) pairs the record takes and `again` the command that sends
     the same aspire once more, both as first_text has them."""
-    source, goal_id, own = _ready_goal(goals)
     at = f"at your aspire {_shell_word(hold['phrase'])}, sent at {hold['sent']}"
     wait = f"  Do not send a second aspire before its goal entry is in your body log or {hold['until']} has passed: the engine"
     if hold.get("closed"):
@@ -1018,14 +1035,16 @@ def unrecorded_text(hold, goals=(), again=None):
         lines = [f"HOLD: your body is {at}, and no goal records it.",
                  wait, "  keeps ONE and a newer one replaces it. Record the goal it serves NOW, which sends nothing"
                  + (":" if goals else " (add the goal first: your queue has none):"),
-                 f"    bash core/scripts/character-record.sh --source {source} {goal_id} sent {_shell_word(hold['phrase'])}"]
+                 f"    bash core/scripts/character-record.sh {RECORD_GAPS} sent {_shell_word(hold['phrase'])}"]
         if goals:
-            lines.append(f"  The goals the record takes: {named_goals(goals)}."
-                         + ("" if own else " If the aspire serves none of them, add its goal first."))
-    if hold["copy"] and again:
-        lines += ["  Only if your own call for it ended in ERROR, send that same aspire once more: it is not a second one:",
-                  f"    {again}"]
-    return "\n".join(lines + WAIT_STEP)
+            lines.append(f"  The goals the record takes: {named_goals(goals)}. Put in the id and the source of the one the aspire serves."
+                         + ("" if _has_own_goal(goals) else " If it serves none of them, add its goal first."))
+    return "\n".join(lines + _if_refused(again) + WAIT_STEP)
+
+
+def _if_refused(command):
+    return ["  Only if your own call for it ended in ERROR, send that same aspire once more: it is not a second one:",
+            f"    {command}"] if command else []
 
 
 # What a Mind does while an aspire waits (hold_text, unrecorded_text).
@@ -1043,7 +1062,7 @@ WAIT_STEP = [
 ]
 
 
-def hold_text(hold, agent, now, run=None, ended=None, character=True):
+def hold_text(hold, agent, now, run=None, ended=None, character=True, again=None):
     # : the hold is a one-slot rule at send time, not a Mind lock. The selector still offers the Mind's
     # other goals (that is the fix), so the HOLD text tells the Mind to run them and to send no SECOND aspire.
     # : a wait sent before this run began (`run`) does not hold the run's first aspire, and says so. "Send no
@@ -1081,7 +1100,7 @@ def hold_text(hold, agent, now, run=None, ended=None, character=True):
             f"{waits} Do not send a second",
             "  aspire: the engine keeps ONE and a newer one replaces it, which would leave that goal with no proof to check.",
         ]
-    return "\n".join(head + WAIT_STEP + [
+    return "\n".join(head + _if_refused(again and f"{again} && bash core/scripts/body-manners.sh act") + WAIT_STEP + [
         "  If the body log already proves this aspire, read it (bash core/scripts/body-log-read.sh) and record:",
         "    bash core/scripts/character-record.sh --source <its source> --body-entry <logId>:<seq> " + str(hold["goal"]) + " done \"<note>\"",
         "  If the window ends with no proof the send lapses on its own; there is no need to sleep for it.",
@@ -1203,23 +1222,123 @@ def open_waits(agent_dir, world_dir, root, now):
             for goal, send in sends_in_flight(_own_goals(_read_queue(Path(base) / "aspirations.jsonl"), keys), now)]
 
 
-def wait_ended(sends, goal_id, root, look):
-    """(source, <logId>:<seq>, entry): the body log's entry that ends the wait of `goal_id`, and the queue the goal stands in.
-    `sends` is open_waits'. The recorder's own rule finds the entry (character-loop.py entry_of_send), so a record takes what
-    this names. None while there is no such entry, and when the log or that rule cannot be read."""
-    mine = [(source, send) for source, waits, send in sends if waits == goal_id]
-    read = own_goal_entries(root, look) if mine else None
-    if not read or not read[1]:
+def _serving(queues, root):
+    """[(source, goal)] of the goals an aspire of the Mind can serve; `queues` is [(source, its aspirations)]."""
+    keys = framework_seed_keys(root)
+    return [(source, goal) for source, aspirations in queues for goal in _own_goals(aspirations, keys)]
+
+
+def _failed_at(goal):
+    """When the Mind recorded the goal failed, by the record's own deferral, which lasts as long as a wait; None without one."""
+    until = _when(goal.get("deferred_until"))
+    return until - timedelta(minutes=PENDING_PROOF_MINUTES) if until is not None else None
+
+
+def _try_over(goal):
+    """(when, what ended it) of the goal's last try, which brought no proof: its wait ran out, or the Mind recorded it failed, also
+    with no aspire on record (a refused one leaves none), or lapsed. None for a goal with an answered aspire, or with no try."""
+    send, failed, aspire = _unproven_send(goal), _failed_at(goal), goal.get("body_aspire")
+    if send is not None:
+        if failed is None or failed < send[1]:
+            return _proof_window_end(send), "its aspire is over without a proof"
+    elif isinstance(aspire, dict) and (aspire.get("outcome") is not None or _when(aspire.get("lapsed_at"))):
+        return (_when(aspire["lapsed_at"]), "its aspire lapsed without a proof") if aspire.get("outcome") is None else None
+    elif goal.get("defer_reason"):  # put off by the fleet's own rule, for a reason it gives
         return None
+    return (failed, "it was recorded failed") if failed is not None else None
+
+
+def _tries(agent_dir, goal_id):
+    """(how many, since when) times the Mind tried this goal since its last done, by the records in the execution diary, which
+    keeps the last hours: a `sent` each, or a `failed` or `lapsed` with no `sent` before it."""
+    tries, since, sent = 0, None, False
+    for row in _tail(_session_file(agent_dir, "execution-diary.jsonl"), sys.maxsize):
+        what = re.match(r"character-record: (sent|failed|lapsed|done)\b", str(row.get("content") or ""))
+        if row.get("goal_id") != goal_id or not what:
+            continue
+        if what[1] == "done":
+            tries, since = 0, None
+        elif what[1] == "sent" or not sent:
+            tries, since = tries + 1, since or row.get("timestamp")
+        sent = what[1] == "sent"
+    return tries, since
+
+
+def left_claims(agent_dir, world_dir, root=None, now=None, look=None):
+    """[(source, goal id, why, until)] of the goals this Mind still claims although their last try is over without a proof (_try_over);
+    `until` is when a deferral still to come ends. The selector offers no claimed goal, so on the one loop such a goal was gone for the
+    rest of the run, while the small loop, which claims nothing, runs it again. A claim taken after that end is a new try and is
+    left alone, and so is one whose act the body log shows done: its record is owed (late_proofs). iteration-open.py gives the
+    others back as a round begins."""
+    now, me, root = now or _now(), Path(agent_dir).name, Path(root) if root is not None else project_root()
+    queues = [(source, _read_queue(Path(base) / "aspirations.jsonl")) for source, base in (("agent", agent_dir), ("world", world_dir)) if base]
+    found = []
+    for source, goal in _serving(queues, root):
+        claimed, over = _when(goal.get("claimed_at")), _try_over(goal)
+        if claimed is None or over is None or goal.get("claimed_by") != me or goal.get("status") != "in-progress":
+            continue
+        if claimed <= over[0] <= now:
+            until = _when(goal.get("deferred_until"))
+            found.append((source, goal.get("id"), over[1], _iso(until) if until is not None and until > now else None))
+    done = {(p["source"], p["goal"]) for p in late_proofs(queues, root, now, look or own_look(agent_dir, root))} if found else ()
+    left = []
+    for source, goal_id, why, until in found:
+        if (source, goal_id) not in done:
+            tries, since = _tries(agent_dir, goal_id)
+            left.append((source, goal_id, why + (f" (try {tries} since {since}Z)" if tries > 1 else ""), until))
+    return left
+
+
+def late_proofs(queues, root, now, look):
+    """[{"goal", "source", "entry", "at"}] of the open goals whose act the body log shows done, though their wait is over and nothing
+    recorded it: the body finished after the wait or after a failed record, or the Mind ran no round in that half hour. The record
+    is taken all the same, and without it the body would do the act twice. `queues` is _serving's."""
+    sends = []
+    for source, goal in _serving(queues, root):
+        send, failed = _unproven_send(goal), _failed_at(goal)
+        if send is None or str(goal.get("status") or "").lower() not in OPEN_STATUSES or sends_in_flight([goal], now):
+            continue
+        if failed is not None and failed >= send[1]:  # the Mind has judged what the log showed by then: only a later entry counts
+            send = (send[0], failed + timedelta(seconds=2 * PROOF_SKEW_S))
+        sends.append((source, goal.get("id"), send))
+    return [{"goal": goal_id, "source": source, "entry": ref, "at": entry.get("t")}
+            for source, goal_id, ref, entry in _entries_of(sends, root, look) if entry.get("outcome") == "done"]
+
+
+def late_text(proof):
+    record = f"bash core/scripts/character-record.sh --source {proof['source']}"
+    return "\n".join([
+        f"RECORD: your body log shows {proof['goal']} done at {proof['at']} (entry {proof['entry']}), and nothing recorded it. Record it NOW,",
+        "  and do not send its aspire again:",
+        f"    {record} --body-entry {proof['entry']} {proof['goal']} done \"<note>\"",
+        "  The answer prints the command that keeps what the act taught you. If the act missed what the goal asks for, record that:",
+        f"    {record} {proof['goal']} failed \"<why>\"",
+    ])
+
+
+def _entries_of(sends, root, look):
+    """[(source, goal id, <logId>:<seq>, entry)]: for each of `sends`, rows as open_waits', the body log's entry that says how it
+    went, by the recorder's own rule (character-loop.py entry_of_send), so a record takes what this names. [] while there is no such
+    entry, and when the log or that rule cannot be read."""
+    read = own_goal_entries(root, look) if sends else None
+    if not read or not read[1]:
+        return []
     try:
         spec = importlib.util.spec_from_file_location("character_loop", SCRIPTS / "character-loop.py")
         recorder = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(recorder)
-        found = [(source, recorder.entry_of_send(read[1], send)) for source, send in mine]
+        found = [(source, goal_id, recorder.entry_of_send(read[1], send)) for source, goal_id, send in sends]
     except Exception as exc:  # noqa: BLE001 - the wait then reads as it does with no entry
         print(f"body-manners: the entry that ends the wait was not looked up ({type(exc).__name__}: {exc})", file=sys.stderr)
-        return None
-    return next(((source, f"{read[0]}:{entry.get('seq')}", entry) for source, entry in found if entry), None)
+        return []
+    return [(source, goal_id, f"{read[0]}:{entry.get('seq')}", entry) for source, goal_id, entry in found if entry]
+
+
+def wait_ended(sends, goal_id, root, look):
+    """(source, <logId>:<seq>, entry): the body log's entry that ends the wait of `goal_id`, and the queue the goal stands in.
+    `sends` is open_waits'. None while there is no such entry."""
+    return next(((source, ref, entry) for source, _, ref, entry in
+                 _entries_of([wait for wait in sends if wait[1] == goal_id], root, look)), None)
 
 
 def _ask_made_since(agent_dir, since):
@@ -1342,6 +1461,14 @@ def take_rest(agent_dir, root, world_dir, seconds):
     return f"REST over: {ended}{f' | {owed}' if owed else ''}. Next round: Skill('aspirations') with args='loop'."
 
 
+def line_room(entry=None):
+    """How long a line kept with a citation may be, in words: character-record.sh counts the citation of `entry`
+    ("<logId>:<seq>", None while it is not known) with the line."""
+    if entry is None:
+        return f"at most {LEARN_MAX_CHARS} characters, its citation included"
+    return f"at most {LEARN_MAX_CHARS - len(f' [{entry}]')} characters"
+
+
 def keep_text(keep, character=True, acts=None):
     #  outcome 3: the ask accepts the framework writers (the vessel's bootstrap gives every Mind
     # bin/note-lesson.sh and bin/note-guardrail.sh, which file through core/scripts/reasoning-bank-add.sh and
@@ -1375,6 +1502,7 @@ def keep_text(keep, character=True, acts=None):
             "  If nothing was worth keeping, keep nothing and go on.",
         ])
     if acts is None:
+        room = line_room()
         cite = [f"  that measured it, never a heard or leave entry. List them: bash {BODY_VERB} log --kind goal. Use any of:",
                 "    bash core/scripts/character-record.sh --learn --body-entry <logId>:<seq> \"<line>\"   (checked citation)",
                 "    bash core/scripts/character-record.sh --learn --not-an-act \"<line>\"                  (nothing to cite)"]
@@ -1382,6 +1510,7 @@ def keep_text(keep, character=True, acts=None):
         # : the Mind's own entries are read already, so the ask prints the whole cited command (run 4: offered
         # --not-an-act beside an unfilled <logId>:<seq>, the Mind took the way out for its own walk)
         log_id, entries = acts
+        room = line_room(f"{log_id}:{entries[0].get('seq')}")
         cite = ["  that measured it, never a heard or leave entry. Your own since your last line that cites one, newest first:"]
         cite += [f"    {log_id}:{e.get('seq')}  {e.get('outcome')}  "
                  + re.sub(r"[^A-Za-z0-9_.:+/ ,'()-]", "?", str(e.get("title") or ""))[:UNIT_NAME_CHARS]
@@ -1391,7 +1520,7 @@ def keep_text(keep, character=True, acts=None):
                  "  A line about something else: bash core/scripts/character-record.sh --learn --not-an-act \"<line>\""]
     return "\n".join([
         f"KEEP: since {keep['since']} you did something. If it taught you one thing worth keeping, keep ONE line in your",
-        f"  own words (at most {LEARN_MAX_CHARS} characters). A line about an act cites the body-log goal entry of your own",
+        f"  own words ({room}). A line about an act cites the body-log goal entry of your own",
         *cite,
         "    bin/note-lesson.sh / bin/note-guardrail.sh  (the vessel's own writers: they file through",
         "      core/scripts/reasoning-bank-add.sh and guardrails-add.sh; name the body-log entry in the line)",
@@ -1409,6 +1538,62 @@ def park_text(park):
 
 
 # --- hygiene ---------------------------------------------------------------------------------------------------
+
+def _newest_finding(root):
+    """When the newest file of the home's findings folder was written, or a write of the Mind's was queued for it, as a
+    naive datetime on _now()'s clock. datetime.min for a folder without one, None when the folder was not read.
+    The vessel's tool finds the folder the same way (body.sh ENV_DIR), and its `read` opens these files from here too. The
+    unit list cannot say it: a better text under an old file name keeps its key."""
+    import env
+    instance = Path(root).resolve().parent                      # <store>/MindSidecars/<instance>/mind-workspace
+    if instance.parent.name != "MindSidecars":
+        return None
+    try:
+        local = env.parse_local()
+        account = local.get(VESSEL_KEY + "ACCT") or ""
+        world = local.get(VESSEL_KEY + "REAL_ENV_ID") or ("" if "+" in instance.name else instance.name)
+        if not account or not world:
+            return None
+        found = [f.stat(follow_symlinks=False).st_mtime
+                 for f in os.scandir(instance.parent.parent / "Accounts" / account / world / "world" / "findings")
+                 if f.is_file(follow_symlinks=False) and not f.name.lower().startswith((".", "readme"))]
+        for queue in (instance / "pending-writes", instance / "pending-writes" / "applied"):
+            if queue.is_dir():
+                found += [f.stat(follow_symlinks=False).st_mtime for f in os.scandir(queue) if f.name.endswith(".json")]
+        return datetime.fromtimestamp(max(found)) if found else datetime.min
+    except (OSError, ValueError, OverflowError):
+        return None
+
+
+def finding_ask(goal_id, agent_dir, world_dir, root=None, now=None):
+    """What a close of the home's standing subject goal is asked when no finding landed since its last close, else None.
+    ONE question a round: the mark is written before it is asked, so the second close always passes. No question while a
+    stop is on its way, for any other goal, for a Mind without a body, and on any doubt (g-374-17938: a round of 27 web
+    calls was closed with neither its finding nor its note)."""
+    import standing_subject
+    root = Path(root) if root is not None else project_root()
+    if not world_dir or not body_present(root) or any(_session_file(agent_dir, s).exists() for s in STOP_SIGNALS):
+        return None
+    goal = next((g for a in _read_queue(Path(world_dir) / "aspirations.jsonl") if _is_active(a)
+                 for g in a.get("goals") or [] if isinstance(g, dict) and g.get("id") == goal_id
+                 and standing_subject.in_home(a, g, root)), None)
+    since = _when((goal or {}).get("lastAchievedAt") or (goal or {}).get("created_at"))
+    if goal and goal.get("status", "pending") == "pending" and not goal.get("claimed_by"):
+        return None                                             # its close has landed: this one is a repeat, not a round
+    if since is None:
+        return None
+    newest = _newest_finding(root)
+    if newest is None or newest > since:
+        return None
+    path, mark = _session_file(agent_dir, FINDING_ASK_STATE), {"goal": goal_id, "since": _iso(since)}
+    last = _json_file(path)
+    if {k: last.get(k) for k in mark} == mark or not _write_json(path, {**mark, "asked_at": _iso(now or _now())}):
+        return None
+    return (f"NOT CLOSED YET, and you are asked only once: {goal_id} ends with a finding for your member, and none has landed "
+            f"since {_iso(since)}. Write down what this round found out, as the goal's text says: one finding "
+            "(bash ../bin/body.sh finding <yyyy-mm-dd>-<slug>.txt) and one note. Then run this same close again. If there is "
+            "nothing to write, or it is sent already, run the same close again and say so in its summary: it passes.")
+
 
 def _run_cmd(root, step):
     """(rc, output) of one canonical wrapper call: step is (script name, args...), run from the workspace root."""
@@ -1466,7 +1651,7 @@ def status(agent_dir, root=None, world_dir=None, now=None, peek=True, run=None, 
     root = Path(root) if root is not None else project_root()
     now = now or _now()
     st = {"body": False, "seeds": [], "seeds_with_history": [], "world_seeds": [], "park": None, "park_over": False,
-          "first_due": False, "hold": None, "keep": None, "due": []}
+          "first_due": False, "hold": None, "late": [], "keep": None, "due": []}
     if not body_present(root):
         return st
     st["body"] = True
@@ -1491,14 +1676,19 @@ def status(agent_dir, root=None, world_dir=None, now=None, peek=True, run=None, 
     if flights:
         goal, send = max(flights, key=lambda f: _proof_window_end(f[1]))
         st["hold"] = {"goal": goal.get("id"), "until": _iso(_proof_window_end(send)), "sent": _iso(send[1])}
+        if _marked_over(agent_dir, root, _run_started(agent_dir)):
+            st["hold"].update(phrase=send[0], copy=True)
     first = first_aspire(agent_dir, root, now)
     if not st["hold"] and not st["park"]:
         st["hold"] = unrecorded_aspire(agent_dir, root, world_dir, now, first["taken"], look)
-    st["first_due"] = first["due"] and not st["park"] and (not st["hold"] or bool(st["hold"]["goal"]) and first["taken"] is False)
+    st["first_due"] = first["due"] and not st["park"] and (
+        not st["hold"] or bool(st["hold"]["goal"]) and first["taken"] is False and not st["hold"].get("copy"))
+    if state == "up":  # the log can be read
+        st["late"] = late_proofs([("agent", agent_asps), ("world", world_asps)], root, now, look)
     st["keep"] = None if st["park"] else keep_due(agent_dir, now)
     st["due"] = [name for name, on in (("seeds", st["seeds"]), ("park", st["park"]), ("park_over", st["park_over"]),
                                        ("first", st["first_due"]), ("hold", st["hold"] and not st["park"]),
-                                       ("keep", st["keep"])) if on]
+                                       ("record", st["late"]), ("keep", st["keep"])) if on]
     return st
 
 
@@ -1565,16 +1755,25 @@ def act(agent_dir, root=None, world_dir=None, now=None, run=None, out=print, bod
     first = first_aspire(agent_dir, root, now)
     if first["by"]:
         stamp_taken(agent_dir, first["by"])
-    if first["due"] and (not st["hold"] or st["hold"]["goal"]):
+    hold = st["hold"]
+    ended = wait_ended(sends, hold["goal"], root, look) if hold and hold["goal"] else None
+    if ended:  # the body is through with that aspire: its record comes before anything else, a first aspire included
+        out(hold_text(hold, Path(agent_dir).name, now, _run_started(agent_dir), ended, rests(root)))
+        said = True
+    for proof in st["late"]:
+        out(late_text(proof))
+        said = True
+    if first["due"] and (not hold or hold["goal"] and not hold.get("copy")):
         #  item 1: a hold left by an EARLIER run's send is not this run's first aspire. Only the run's own
         # send counts as its first: stamp FIRST on a hold only while that send was sent inside this run; a hold that
         # predates the run PRINTS the first line instead, so the run sends one even mid-hold. Cost (weighed): the
         # newer aspire replaces the kept one and the older goal loses its proof check — the engine keeps ONE slot.
         # : that is the rule for a body whose record cannot say (taken None). Where the record says no aspire
-        # was taken, a recorded send proves nothing: the Mind sends that same goal's aspire, which costs no proof check.
-        hold, started = st["hold"], _run_started(agent_dir)
+        # was taken, a recorded send proves nothing: the Mind sends that same goal's aspire, which costs no proof check. Not
+        # when the body log has that aspire's entry: the act is over, so a new one is this run's first.
+        started = _run_started(agent_dir)
         send = _flight_at(agent_dir, hold["goal"], now) if hold else None
-        again = hold["goal"] if send and first["taken"] is False else None
+        again = hold["goal"] if send and first["taken"] is False and not ended else None
         if first["taken"] is None and send and started is not None and send[1] >= started:
             stamp_first(agent_dir, now)  # this run's own send is its first: sent
         else:
@@ -1584,13 +1783,15 @@ def act(agent_dir, root=None, world_dir=None, now=None, run=None, out=print, bod
                     "aspire at now (bash ../bin/body.sh units). You are asked again when it does.")
                 said = True
             elif stamp_first(agent_dir, now):
+                over = {proof["goal"] for proof in st["late"]} | ({hold["goal"]} if ended else set())
                 out(first_text(agent_dir, ask, again, bool(first["asks"]),
-                               recordable_goals(agent_dir, world_dir, root)))
+                               [pair for pair in recordable_goals(agent_dir, world_dir, root) if pair[1].get("id") not in over]))
                 said = True
-    if st["hold"]:
-        out(hold_text(st["hold"], Path(agent_dir).name, now, _run_started(agent_dir),
-                      wait_ended(sends, st["hold"]["goal"], root, look), rests(root)) if st["hold"]["goal"] else
-            unrecorded_text(st["hold"], recordable_goals(agent_dir, world_dir, root), _kept_again(root, st["hold"]["phrase"])))
+    if hold and not ended:
+        resend = _kept_again(root, hold["phrase"]) if hold.get("copy") else None
+        began = None if first["taken"] or hold.get("copy") else _run_started(agent_dir)  # one sent once more is this run's first
+        out(hold_text(hold, Path(agent_dir).name, now, began, None, rests(root), resend) if hold["goal"] else
+            unrecorded_text(hold, recordable_goals(agent_dir, world_dir, root), resend))
         said = True
     if st["keep"] and stamp_keep(agent_dir, now, offered_at=st["keep"]["since"]):
         character = bool(_own_key(root))
@@ -1609,6 +1810,18 @@ def act(agent_dir, root=None, world_dir=None, now=None, run=None, out=print, bod
     return rc
 
 
+def first_ask(agent_dir, root=None, world_dir=None, now=None, run=None):
+    """The FIRST lines for the end of a start, or "" when none is due or there is nothing to fill its command with: no key to
+    aim at yet, or no goal of the Mind's own to record it for. Read only and not counted, so the loop's asks stay as they are. Left
+    to the loop: a wait from an earlier run, and a body whose record cannot say what it took (a second ask would replace the first)."""
+    root, now = Path(root) if root is not None else project_root(), now or _now()
+    st = status(agent_dir, root, world_dir, now, run=run)
+    if not st["first_due"] or st["hold"] or first_aspire(agent_dir, root, now)["taken"] is None:
+        return ""
+    ask, goals = aspire_ask(root, run=run), recordable_goals(agent_dir, world_dir, root)
+    return first_text(agent_dir, ask, goals=goals) if ask[1] and _has_own_goal(goals) else ""
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="body_manners.py", description="The one loop's manners for a Mind with a body.")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -1620,6 +1833,9 @@ def main(argv=None):
     sub.add_parser("rest", help="wait in this call until the time is up or a wake ends it").add_argument(
         "seconds", type=int, nargs="?", default=WAIT_MAX_S)
     sub.add_parser("kept", help="print the newest lines this Mind kept (each start: start-handoff.sh)")
+    sub.add_parser("finding-ask", help="what a close of this goal is asked first, nothing when nothing (recurring-close.sh)"
+                   ).add_argument("goal")
+    sub.add_parser("first", help="print the ask for the run's first aspire when one is due (each start: start-handoff.sh)")
     args = parser.parse_args(argv)
     if args.cmd == "present":
         return 0 if body_present() else 1
@@ -1632,8 +1848,18 @@ def main(argv=None):
         if lines:
             print("\n".join(lines))
         return 0
+    if args.cmd == "finding-ask":
+        words = finding_ask(args.goal, AGENT_DIR, WORLD_DIR)
+        if words:
+            print(words)
+        return 0
     if args.cmd == "act":
         return act(AGENT_DIR, project_root(), WORLD_DIR)
+    if args.cmd == "first":
+        ask = first_ask(AGENT_DIR, project_root(), WORLD_DIR)
+        if ask:
+            print(ask)
+        return 0
     if args.cmd == "rest":
         print(take_rest(AGENT_DIR, project_root(), WORLD_DIR, args.seconds))
         return 0
