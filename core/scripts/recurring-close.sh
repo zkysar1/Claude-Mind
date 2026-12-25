@@ -28,6 +28,8 @@
 # Behavior:
 #   1. Validate args (MIND_AGENT set, goal-id present, outcome ∈ {routine,deep}).
 #   2. Verify the goal IS recurring (refuse otherwise).
+#      In a member's home, exit 3 with nothing booked when the standing subject goal closes and no finding landed
+#      since its last close: asked once, the same call again passes ().
 #   3. Run the 4 iteration-close phases in order. iteration-close.sh do_verify
 #      now routes recurring goals through aspirations-complete-by.sh, which
 #      bumps lastAchievedAt + achievedCount + currentStreak/longestStreak.
@@ -246,6 +248,17 @@ if [[ -n "${MIND_SID:-}" ]]; then
     if [[ $_queue_rc -eq 3 ]]; then
         echo "recurring-close: $_queue_why" >&2
         exit 2
+    fi
+fi
+
+# In a member's home the standing subject goal is asked ONCE for the finding its round owes ().
+# BEFORE anything below moves a counter. The same close run again always passes, a stop is never held,
+# and any fault of the check asks nothing (body_manners.py finding_ask).
+if [[ "$SOURCE" == "world" ]]; then
+    FINDING_ASK="$(python3 "$SCRIPT_DIR/body_manners.py" finding-ask "$GOAL_ID" 2>/dev/null)" || FINDING_ASK=""
+    if [[ -n "$FINDING_ASK" ]]; then
+        echo "recurring-close: $FINDING_ASK" >&2
+        exit 3
     fi
 fi
 

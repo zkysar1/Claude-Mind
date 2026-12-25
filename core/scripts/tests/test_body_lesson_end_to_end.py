@@ -233,7 +233,9 @@ def vessel(tmp_path, request):
         yield place
 
 
-ASPIRE = {"key": "well", "the goal phrase": "Look down the well"}
+SERVES = {"its source": "agent", "goal-id": "g-101-01"}
+ASPIRE = {"key": "well", "the goal phrase": "Look down the well"}  # what the small loop's ask leaves open
+FIRST = {**ASPIRE, **SERVES}
 
 
 def test_the_one_loop_keeps_a_lesson_of_its_act_and_every_later_context_hands_it_back(vessel):
@@ -241,7 +243,7 @@ def test_the_one_loop_keeps_a_lesson_of_its_act_and_every_later_context_hands_it
     assert "DUE NOW: first" in vessel.ok("bash core/scripts/orchestrator-entry-battery.sh")
 
     # The first aspire: sent and recorded by the one command the ask prints.
-    sent = vessel.typed(after("Send it like this:", vessel.act()), ASPIRE)
+    sent = vessel.typed(after("Send it like this:", vessel.act()), FIRST)
     assert sent.returncode == 0 and "HTTP 202" in sent.stdout and '"recorded": "sent"' in sent.stdout, sent
     assert vessel.goal()["body_aspire"]["phrase"] == "Look down the well"
     for _ in range(2):  # at once, and once the heartbeat has sent its copy
@@ -273,6 +275,26 @@ def test_the_one_loop_keeps_a_lesson_of_its_act_and_every_later_context_hands_it
         assert LINE in told, told
 
 
+def test_the_start_asks_for_the_first_aspire_and_the_loop_goes_on_from_what_the_body_took(vessel):
+    """A start that sends the Mind to /boot first leaves the ask to the loop's first round, which can be minutes away."""
+    ask, marker = after("Send it like this:", vessel.start()), "1. Send the ONE aspire that FIRST asks for above"
+    (vessel.base / "refusing").touch()
+    assert vessel.typed(ask, FIRST).returncode == 2 and vessel.due() == ["first"]  # refused: the loop asks for it
+    (vessel.base / "refusing").unlink()
+
+    told = vessel.start().splitlines()
+    assert marker in told[-1] and "2. Then invoke Skill(boot) NOW" in told[-1]
+    sent = vessel.typed(after("Send it like this:", "\n".join(told)), FIRST)
+    assert sent.returncode == 0 and '"recorded": "sent"' in sent.stdout, sent
+    for _ in range(2):  # at once, and once the heartbeat has sent its copy
+        assert vessel.due() == ["hold"] and "body.sh aspire" not in vessel.act()
+        vessel.beat()
+    vessel.ends("Look down the well", verdict="evidence", reason="state changed")
+    done = vessel.typed(after("Record it NOW, which ends the wait:", vessel.act()), {"note": "The well is dry"})
+    assert done.returncode == 0 and vessel.goal()["status"] == "completed" and vessel.due() == [], done
+    assert (vessel.base / "sends.txt").read_text() == "mind Look down the well\nbeat Look down the well\n"
+
+
 @pytest.mark.parametrize("vessel", ["small"], indirect=True)
 def test_the_small_loop_keeps_one_and_hands_it_back_too(vessel):
     assert "Skill(character-loop)" in vessel.start()
@@ -280,7 +302,7 @@ def test_the_small_loop_keeps_one_and_hands_it_back_too(vessel):
     assert LINE not in first
     assert vessel.typed(after("Send it like this:", first), ASPIRE).returncode == 0
     record = after("with the goal phrase your aspire sent:", first).split("  (")[0]
-    sent = vessel.typed(record, {"its source": "agent", "goal-id": "g-101-01", "the goal phrase": "Look down the well"})
+    sent = vessel.typed(record, {**SERVES, "the goal phrase": "Look down the well"})
     assert sent.returncode == 0, sent
     vessel.beat()
     assert vessel.peek()["next"] == "wait"
@@ -300,7 +322,7 @@ def test_a_send_that_was_refused_cut_off_or_recorded_for_the_wrong_goal_loses_no
     vessel.start()
     ask = after("Send it like this:", vessel.act())
     (vessel.base / "refusing").touch()
-    refused = vessel.typed(ask, ASPIRE)
+    refused = vessel.typed(ask, FIRST)
     assert refused.returncode == 2 and "recorded" not in refused.stdout and "body_aspire" not in vessel.goal()
     vessel.beat(rc=2)
     assert vessel.due() == ["first"]  # nothing was taken, so it is asked for again
@@ -314,10 +336,10 @@ def test_a_send_that_was_refused_cut_off_or_recorded_for_the_wrong_goal_loses_no
 
     # The Mind names a goal that is in no queue. The answer names the goals the record takes, and the act is still held.
     record = after("which sends nothing:", held)
-    wrong = vessel.sh(record.replace("g-101-01", "g-101-02"))
+    wrong = vessel.typed(record, {**SERVES, "goal-id": "g-101-02"})
     assert wrong.returncode == 3 and "g-101-01 (agent)" in wrong.stdout, wrong
     assert vessel.act().startswith("HOLD: your body is at your aspire")
-    assert vessel.sh(record).returncode == 0 and vessel.due() == ["hold"]
+    assert vessel.typed(record, SERVES).returncode == 0 and vessel.due() == ["hold"]
 
 
 def test_an_aspire_recorded_for_the_upkeep_goal_in_hand_waits_there_and_its_outcome_is_recorded_there(vessel):
@@ -325,7 +347,7 @@ def test_an_aspire_recorded_for_the_upkeep_goal_in_hand_waits_there_and_its_outc
     vessel.start()
     ask, upkeep = after("Send it like this:", vessel.act()), "g-001-04"
     before = vessel.goal(upkeep)
-    assert vessel.typed(ask.replace("g-101-01", upkeep), ASPIRE).returncode == 0
+    assert vessel.typed(ask, {**FIRST, "goal-id": upkeep}).returncode == 0
     vessel.beat()
     assert vessel.act().startswith(f"HOLD: an aspire for {upkeep} waits")
     own = vessel.ends("Look down the well", verdict="evidence", reason="state changed")
@@ -339,7 +361,7 @@ def test_an_aspire_recorded_for_the_upkeep_goal_in_hand_waits_there_and_its_outc
 
 def test_an_act_is_still_offered_after_a_line_that_cites_none_and_after_hundreds_of_entries(vessel):
     vessel.start()
-    assert vessel.typed(after("Send it like this:", vessel.act()), ASPIRE).returncode == 0
+    assert vessel.typed(after("Send it like this:", vessel.act()), FIRST).returncode == 0
     own = vessel.ends("Look down the well", outcome="unmet", reason="end state not met: open")
     vessel.passers_by(230)
     vessel.passes(1)
@@ -362,7 +384,7 @@ def test_an_act_is_still_offered_after_a_line_that_cites_none_and_after_hundreds
     ("unmet", "unmet (end state not met: open)", "Unless your body is still at it, record it NOW, which ends the wait:", "why", "pending")])
 def test_the_wait_hands_over_the_record_that_ends_it_and_that_answers_with_the_line_to_keep(vessel, outcome, reads, asks, words, status):
     vessel.start()
-    assert vessel.typed(after("Send it like this:", vessel.act()), ASPIRE).returncode == 0
+    assert vessel.typed(after("Send it like this:", vessel.act()), FIRST).returncode == 0
     waiting = vessel.sh('bash core/scripts/character-record.sh g-101-01 done "The well is dry"')
     assert waiting.returncode == 6 and vessel.goal()["status"] == "pending", waiting
     said = {"done": {"verdict": "evidence", "reason": "state changed"}, "unmet": {"reason": "end state not met: open"}}
@@ -384,7 +406,7 @@ def test_the_wait_hands_over_the_record_that_ends_it_and_that_answers_with_the_l
 def test_another_goal_is_claimed_past_the_one_that_waits(vessel):
     """The wait says to work the other goals, and the selector still puts the one that waits first."""
     vessel.start()
-    assert vessel.typed(after("Send it like this:", vessel.act()), ASPIRE).returncode == 0
+    assert vessel.typed(after("Send it like this:", vessel.act()), FIRST).returncode == 0
     first, other = json.loads(vessel.ok("bash core/scripts/goal-selector.sh"))[:2]
     assert first["goal_id"] == "g-101-01"
     claim = f"bash core/scripts/aspirations-claim.sh --source {other['source']} --start {other['goal_id']}"

@@ -3463,6 +3463,12 @@ def test_the_two_flags_exclude_each_other(mind, keep):
     assert keep.seen == []
 
 
+def test_a_line_of_the_minds_own_that_begins_with_the_printed_blank_is_kept(mind, keep):
+    line = "<line> is only the blank, fill it in"
+    assert cl.learn(line, not_an_act=True) == 0
+    assert json.loads(keep.seen[0].text)["content"] == line
+
+
 # --- a member's reaction to the act a kept line is about (, from the owner-seat ruling on ) ---
 # The reaction arrives as the envelope's id and is kept beside the entry that measured the act: never in its place
 # and never as words. What is refused here is what an id cannot prove (a reaction with no act, words in place of
@@ -7171,7 +7177,8 @@ def test_the_first_asks_printed_record_command_records_the_send(mind, writes, ca
     import body_manners
     _queue(mind["agent"] / "aspirations.jsonl", [_goal()])
     pairs = body_manners.recordable_goals(mind["agent"], mind["world"], mind["root"])
-    argv = _printed(body_manners.first_text(mind["agent"], goals=pairs), "character-record.sh")
+    said = body_manners.first_text(mind["agent"], goals=pairs)
+    argv = _printed(said.replace("<its source> <goal-id>", "agent g-001-01"), "character-record.sh")
     assert argv[0] == "bash" and argv[1] == "core/scripts/character-record.sh"
     assert cl.main(["record", *argv[2:]]) == 0
     assert _row(capsys)["recorded"] == "sent"
@@ -7335,6 +7342,123 @@ def test_the_send_record_of_an_upkeep_goal_made_twice_keeps_what_became_of_the_a
     assert json.loads(value) == {"phrase": SENT["phrase"], "sent_at": "2026-11-14T12:00:00"}
 
 
+def _sent_as(mind, body, note=SENT["phrase"], **goal):
+    """What a `sent` typed at NOW for the Mind's own goal writes as its body_aspire."""
+    queue = mind["world"] / "aspirations.jsonl"
+    queue.unlink(missing_ok=True)
+    _queue(queue, [_goal(**goal)])
+    body.seen.clear()
+    assert cl.main(["record", "--source", "world", "g-001-01", "sent", note]) == 0
+    [(source, written, field, value)] = _written(body.seen)
+    assert (source, written, field) == ("world", "g-001-01", "body_aspire")
+    return json.loads(value)
+
+
+@pytest.mark.parametrize("kept, proven", [(True, True), (False, False)], ids=["the body keeps it", "a body that keeps none"])
+def test_a_send_recorded_after_the_act_is_proven_by_the_entry_that_came_before_the_record(mind, body, capsys, kept, proven):
+    """ENTRY came 90 seconds before this record. Timed at the record, the send takes it for an earlier aspire's proof, the goal
+    comes back after its wait, and the body does the same act again."""
+    if kept:
+        _kept(mind, "Walk to the  river.", minutes=5)
+    aspire = _sent_as(mind, body)
+    assert aspire["sent_at"] == ("2026-11-14T11:55:00" if kept else "2026-11-14T12:00:00")
+    _sent_as(mind, body, body_aspire=aspire)  # typed twice, it is the same record: the wait doesn't grow
+    assert json.loads(_written(body.seen)[0][3]) == aspire
+    capsys.readouterr()
+    rc = cl.record("g-001-01", "done", "the river is low", "world", "rowan-1.a:7")
+    assert (rc == 0) is proven and (_row(capsys)["recorded"] == "done") is proven
+
+
+@pytest.mark.parametrize("sent, said", [(SENT, "is titled 'Look down the well', not the aspire sent for this goal"), (None, "no aspire sent for g-001-01 waits for proof")],
+                         ids=["recorded in other words", "not recorded"])
+def test_a_refused_entry_that_proves_an_aspire_no_goal_records_names_the_record_that_finds_it(mind, body, capsys, sent, said):
+    """The act is done and the Mind holds its entry. Refused with no way on, the goal waits its half hour out and the act is done again."""
+    body.answer = (_log_answer([dict(ENTRY, title="Look down the well")]), 0)
+    _kept(mind, "Look down the well", minutes=5)
+    own = {"body_aspire": sent} if sent else {}
+    queue = mind["world"] / "aspirations.jsonl"
+    _queue(queue, [_goal(**own)])
+    assert cl.record("g-001-01", "done", "it is dry", "world", "rowan-1.a:7") == cl.RC_NO_PROOF
+    detail = _row(capsys)["detail"]
+    assert said in detail and "Nothing was written. The entry proves \"Look down the well\"" in detail and "Do not record sent now" not in detail
+    assert _names(body.seen) == ["body.sh"] * len(body.seen)  # nothing was written
+    argv = _printed(detail.replace("bash core/", "\nbash core/"), "character-record.sh")  # nothing stands behind the command
+    assert " ".join(argv[:2]) == "bash core/scripts/character-record.sh"
+    body.seen.clear()
+    assert cl.main(["record", *argv[2:]]) == 0
+    aspire = json.loads(_written(body.seen)[0][3])
+    assert aspire == {"phrase": "Look down the well", "sent_at": "2026-11-14T11:55:00"}
+    queue.unlink()
+    _queue(queue, [_goal(body_aspire=aspire)])
+    assert cl.record("g-001-01", "done", "it is dry", "world", "rowan-1.a:7") == 0
+
+
+LETTER, LAMP = _goal(title="Write a letter home"), _goal("g-001-02", title="Light the lamps by the gate")
+SWEEP = _goal("g-001-03", title="Sweep the lamp room")
+
+
+@pytest.mark.parametrize("small", [False, True], ids=["one loop", "small loop"])
+@pytest.mark.parametrize("goals, phrase, record", [
+    ([LETTER, LAMP], "Go and light the lamp", "world g-001-02"),
+    ([LETTER, LAMP, SWEEP], "Go and light the lamp", "world g-001-02"),
+    ([LETTER, LAMP, SWEEP], "Look at the lamp", None),
+    ([LETTER, LAMP], "Fill the bucket", None),
+    ([LETTER, LAMP], "Write the letter", "world g-001-01"),
+    ([LETTER], "Fill the bucket", "world g-001-01")],
+    ids=["another goal's", "the one that fits best", "two fit as well", "none fits", "this goal's", "no other is open"])
+def test_the_record_of_a_kept_aspire_is_offered_for_the_goal_its_words_are_of(mind, body, capsys, goals, phrase, record, small):
+    """: the lamp's entry was cited for the letter, the refusal printed the letter's own record with the lamp's words,
+    and typed as printed it made the entry the letter's proof."""
+    if small:
+        (mind["agent"] / "profile.yaml").write_text("loop_profile: game-character\n", encoding="utf-8")
+        record = "world g-001-01"  # its text is frozen
+    body.answer = (_log_answer([dict(ENTRY, title=phrase)]), 0)
+    _kept(mind, phrase, minutes=5)
+    _queue(mind["world"] / "aspirations.jsonl", goals)
+    assert cl.record("g-001-01", "done", "it burns", "world", "rowan-1.a:7") == cl.RC_NO_PROOF
+    detail = _row(capsys)["detail"]
+    command = f"bash core/scripts/character-record.sh --source {record or '<its source> <goal-id>'} sent '{phrase}'"
+    assert detail.endswith(command) and detail.count("character-record.sh") == 1
+    assert ("words of another goal, g-001-02 (world) Light the lamps by the gate." in detail) is (record == "world g-001-02")
+    assert ("It can be of any of these goals: " in detail) is (record is None)
+    assert "g-001-01 (world) Write a letter home" not in detail or phrase == "Fill the bucket"
+
+
+@pytest.mark.parametrize("over", [
+    {"title": "walk to the sea"}, {"outcome": "failed"}, {"t": "2026-11-14T11:40:00Z"}, {"kept": {"taken": False}},
+    {"other": {"phrase": "Look down the well", "sent_at": "2026-11-14T11:55:01"}}, {"answer": ("", None)}],
+    ids=["another act's", "it failed", "an earlier aspire's", "the world refused it", "another goal's", "a verb that hangs"])
+def test_a_refused_entry_that_proves_nothing_the_body_keeps_is_refused_as_before(mind, body, capsys, over):
+    _kept(mind, "Look down the well", **dict({"minutes": 5}, **over.pop("kept", {})))
+    if "other" in over:
+        _queue(mind["agent"] / "aspirations.jsonl", [_goal("g-200-01", body_aspire=over.pop("other"))])
+    body.answer = over.pop("answer", None) or (_log_answer([dict(ENTRY, **dict({"title": "Look down the well"}, **over))]), 0)
+    for own in ({"body_aspire": SENT}, {}):
+        queue = mind["world"] / "aspirations.jsonl"
+        queue.unlink(missing_ok=True)
+        _queue(queue, [_goal(**own)])
+        body.seen.clear()
+        assert cl.record("g-001-01", "done", "it is dry", "world", "rowan-1.a:7") == cl.RC_NO_PROOF
+        detail = _refused(capsys)  # which ends in "Nothing was written."
+        assert own or "Do not record sent now" in detail
+        assert body.answer[0] or len(body.seen) == 1  # a verb that gives no answer is waited for once
+
+
+@pytest.mark.parametrize("over", [
+    {"taken": False}, {"minutes": 30}, {"minutes": 61}, {"phrase": "walk to the well"},
+    {"goal": {"body_aspire": dict(SENT, outcome="failed 2026-11-14T11:57:00")}},
+    {"goal": {"recurring": True, "lastAchievedAt": "2026-11-14T11:58:00", "body_aspire": SENT}},
+    {"other": True}, {"other": True, "goal": {"body_aspire": dict(SENT, sent_at="2026-11-14T11:20:00")}}],
+    ids=["the world refused it", "its wait is over", "kept before this run", "in other words", "it failed since",
+         "its entry was cited since", "another goal's", "another goal's, and this one's own is older"])
+def test_a_send_record_keeps_the_minds_words_and_its_own_moment_when_the_kept_aspire_is_not_its_own(mind, body, over):
+    """Whatever the body keeps, a record is never given words the Mind didn't type."""
+    _kept(mind, over.get("phrase", SENT["phrase"]), minutes=over.get("minutes", 5), taken=over.get("taken", True))
+    if over.get("other"):
+        _queue(mind["agent"] / "aspirations.jsonl", [_goal("g-200-01", body_aspire=SENT)])
+    assert _sent_as(mind, body, **over.get("goal", {})) == {"phrase": SENT["phrase"], "sent_at": "2026-11-14T12:00:00"}
+
+
 @pytest.mark.parametrize("changed, lapsed", [
     ({}, {}), ({"lastAchievedAt": "2026-11-14T11:56:00"}, {}), ({"recurring": False, "status": "completed"}, {}),
     ({}, {"lapsed_at": "2026-11-14T11:57:00"}),
@@ -7435,6 +7559,24 @@ def test_a_cycle_this_record_closed_with_its_entry_takes_no_second_one(mind, bod
                                                        lastAchievedAt="2026-11-14T11:59:00")])
     assert cl.record("g-001-01", "done", "x", body_entry="rowan-1.a:7") == cl.RC_NO_PROOF
     assert "waits for proof" in _refused(capsys) and body.seen == []
+
+
+@pytest.mark.parametrize("ask", ["the keep ask", "the record's answer"])
+def test_a_line_of_the_length_an_ask_names_is_kept_and_a_longer_one_is_not(mind, keep, monkeypatch, ask):
+    """The checker counts the citation too, so an ask that names the whole limit asks for a line that is refused."""
+    import body_manners
+    _entry_read(monkeypatch, ENTRY)
+    text = cl._reflect_ask("done", "rowan-1.a:7") if ask == "the record's answer" else body_manners.keep_text(
+        {"since": "2026-11-14T11:50:00"}, acts=("rowan-1.a", [ENTRY]))
+    room = int(re.search(r"at most (\d+) characters", text)[1])
+    assert cl.main(["learn", "--body-entry", "rowan-1.a:7", "--", "x" * (room + 1)]) == cl.RC_NO_PROOF and keep.seen == []
+    assert cl.main(["learn", "--body-entry", "rowan-1.a:7", "--", "x" * room]) == 0
+
+
+def test_an_ask_that_does_not_know_the_entry_yet_says_that_the_citation_counts():
+    import body_manners
+    for text in (cl._reflect_ask("failed", None), body_manners.keep_text({"since": "2026-11-14T11:50:00"})):
+        assert f"at most {cl.LEARN_MAX_CHARS} characters, its citation included" in text
 
 
 def test_the_keep_asks_printed_command_is_taken_by_the_checker(mind, keep, monkeypatch):

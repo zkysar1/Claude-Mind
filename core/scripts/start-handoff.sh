@@ -23,7 +23,8 @@
 #   bash core/scripts/start-handoff.sh --agent <name>
 #
 # Output: the marker is printed LAST, after whatever the steps print: a "/start COMPLETE" line, then one
-# "NEXT ACTION REQUIRED" line that names the skill.
+# "NEXT ACTION REQUIRED" line that names the skill. For Skill(boot) that line starts with this run's first aspire while a
+# body is owed one.
 #
 # TEST INJECTION: the child wrappers are resolved through $START_SCRIPTS_DIR when it is non-empty, as in
 # start-state-writes.sh (core/scripts/tests/test_start_handoff.py). Production callers MUST NOT set it.
@@ -61,7 +62,15 @@ elif _is_character && _cw init-mind.sh "$AGENT" && _is_character && _cw session-
 else
     # What a Mind with a body kept from before, ahead of its first act (). The small loop prints its own.
     _cw body-manners.sh kept || true
+    # The run's first aspire, when it is due: /boot and /prime can outlast the time a vessel gives for it.
+    # Rationale (WHY it is asked for before /boot): core/config/rationale/first-aspire.md
+    FIRST="$(_cw body-manners.sh first)"
+    AHEAD=""
+    if [ -n "$FIRST" ]; then
+        printf '%s\n' "$FIRST"
+        AHEAD="1. Send the ONE aspire that FIRST asks for above: your body waits for it, and /boot takes minutes. 2. Then "
+    fi
     echo "═══ /start COMPLETE — $AGENT RUNNING (autonomous) ═══"
-    echo "NEXT ACTION REQUIRED: invoke Skill(boot) NOW — the non-optional terminal step of autonomous /start. Do NOT summarize what /start did and do NOT ask the user to confirm booting; invoking /start WAS the authorization."
+    echo "NEXT ACTION REQUIRED: ${AHEAD}invoke Skill(boot) NOW — the non-optional terminal step of autonomous /start. Do NOT summarize what /start did and do NOT ask the user to confirm booting; invoking /start WAS the authorization."
 fi
 exit 0

@@ -1019,6 +1019,14 @@ files:
     required_when_idle: false
     required_when_running: false
 
+  - file: iteration-open-checks.json
+    purpose: the output of the always-run and medium stages of the last loop entry that ran them, in a Mind with a body, with the mark of the closes they were read against; read again only within 10 minutes and while no goal closed. Losing it costs one run of the two stages.
+    writer: iteration-open.py
+    recovery_action: preserve
+    sync_tier: machine_local
+    required_when_idle: false
+    required_when_running: false
+
   - file: iteration-open-ledger.json
     purpose: iteration-open unchanged-since ledger (the fingerprint of each finding the last entry printed, and the no-op dispositions recorded against them; reducer-only)
     writer: iteration-open.py
@@ -1302,6 +1310,14 @@ files:
   - file: standing-goal-recall.json
     purpose: what standing-goal-recall remembers between two closes in a member's home (the newest knowledge note, when the last subject goal closed, whether it left a note, the early returns of the last hour). ephemeral because losing it costs one early return, the next close sets the mark again.
     writer: standing-goal-recall.py
+    recovery_action: preserve
+    sync_tier: ephemeral
+    required_when_idle: false
+    required_when_running: false
+
+  - file: finding-ask.json
+    purpose: the last time a close of a home's standing subject goal was asked for its finding (the goal, its last close then, when it was asked), so one round is asked once and earns no early return. ephemeral because losing it costs one repeated question.
+    writer: body_manners.py (finding-ask, from recurring-close.sh)
     recovery_action: preserve
     sync_tier: ephemeral
     required_when_idle: false

@@ -668,6 +668,84 @@ def _meter_state_path():
 RING_MAX_ROWS = 200
 
 
+# --- the checks of the entry just before, in a member's home () ----------------
+# A Mind with a body opens its loop again each time its context is cut, often two or three times
+# for one goal, and each time these two stages took about 12 s to find the same (measured
+# 2026-12-24: 9 of 16 entries of one run). So such a Mind reads them once between two closes and
+# at most every _SAVED_CHECKS_MIN minutes. What can stop, change or choose its next step is read
+# fresh in EVERY entry: the entry checks, the sentinels, and the selector. Any doubt runs them, and
+# so does a word of the member that waits: only the first of the two stages applies it.
+_SAVED_CHECKS = "iteration-open-checks.json"
+_SAVED_CHECKS_MIN = 10
+_SAVED_STAGES = ("always-run-battery", _MEDIUM_STAGE_KEY)
+
+
+def _closes_mark(agent_dir, world_dir):
+    """What changes with every close, in either queue of this Mind; None when no goal was read."""
+    import body_manners
+    from aspirations import TERMINAL_GOAL_STATUSES
+
+    goals = [(source, g) for source, root in (("world", world_dir), ("agent", agent_dir))
+             for a in body_manners._read_queue(Path(root) / "aspirations.jsonl")
+             for g in a.get("goals") or [] if isinstance(g, dict)]
+    if not goals:
+        return None
+    return sorted([source, str(g.get("id")), str(g.get("lastAchievedAt") or ""),
+                   str(g.get("status")) if g.get("status") in TERMINAL_GOAL_STATUSES else ""]
+                  for source, g in goals if g.get("lastAchievedAt") or g.get("status") in TERMINAL_GOAL_STATUSES)
+
+
+def _inbox_waits():
+    """True while a word of the member (a goal, one taken back) lies in the spool the inbound drain reads:
+    the same two variables and the same names. An inbox that cannot be listed raises: the stages run."""
+    import os
+
+    root, key = os.environ.get("INBOUND_SPOOL_ROOT"), os.environ.get("INBOUND_ENVIRONMENT_KEY")
+    inbound = Path(root) / key / "inbound" if root and key else None
+    return bool(inbound and inbound.is_dir()
+                and any(n.endswith(".json") and not n.startswith(".") for n in os.listdir(inbound)))
+
+
+def _saved_checks(apply, now=None):
+    """(path, the closes as they are now, minutes since the stages ran, {stage: its output}) in a Mind with
+    a body: the last two are None and {} when the stages have to run. (None, None, None, {}) everywhere
+    else, and nothing is saved there."""
+    try:
+        import body_manners
+
+        if not apply or _is_worker_body() or not body_manners.body_present():
+            return None, None, None, {}
+        from _paths import AGENT_DIR, WORLD_DIR
+
+        if not AGENT_DIR or not WORLD_DIR:
+            return None, None, None, {}
+        closes = _closes_mark(AGENT_DIR, WORLD_DIR)
+        path = body_manners._session_file(AGENT_DIR, _SAVED_CHECKS)
+        saved = body_manners._json_file(path)
+        at, stages = body_manners._when(saved.get("at")), saved.get("stages")
+        age = ((now or body_manners._now()) - at).total_seconds() / 60 if at else -1
+        if (0 <= age < _SAVED_CHECKS_MIN and isinstance(stages, dict) and set(stages) == set(_SAVED_STAGES)
+                and closes is not None and saved.get("closes") == closes and not _inbox_waits()):
+            return path, closes, age, stages
+        return path, closes, None, {}
+    except Exception:  # noqa: BLE001 - a check that cannot be looked up is a check that runs
+        return None, None, None, {}
+
+
+def _save_checks(path, closes, outputs):
+    """Keep the two stages for the next entry, only when BOTH ran and were read in this one. `closes` was
+    read BEFORE they ran: a goal that closed while they ran makes the next entry run them again."""
+    if path is None or set(outputs) != set(_SAVED_STAGES):
+        return
+    try:
+        import body_manners
+
+        body_manners._write_json(path, {"at": body_manners._iso(body_manners._now()),
+                                        "closes": closes, "stages": outputs})
+    except Exception as exc:  # noqa: BLE001 - the next entry runs them again
+        print(f"[iteration-open] the checks were not kept for the next entry: {exc}", file=sys.stderr)
+
+
 def _ring_path():
     """$AGENT_DIR/session/precheck-stage-wall-ring.jsonl, honouring the MIND_AGENT_DIR
     test seam exactly as _meter_state_path does. None when no agent dir is bound, so a
@@ -1278,6 +1356,10 @@ def _emit(report, as_json):
             print("  ▸ %s/%s: %s" % (h["stage"], h["name"], h["reason"]))
 
     # (3) Selection candidates.
+    for g in report.get("given_back") or []:
+        print("\n[iteration-open] %s (%s): %s, %s" % (
+            g["goal_id"], g["source"], g["why"], "and its claim could not be given back (%s)." % g["error"] if g["error"] else
+            "so its claim was given back and the selector offers it again%s." % (" from %sZ" % g["until"] if g["until"] else "")))
     cands = report.get("candidates")
     body_rest = None
     if cands is not None:
@@ -1551,6 +1633,23 @@ def _emit(report, as_json):
           "tier-table Invocation (g-115-8001). " + medium_leg + precheck_leg + select_leg)
 
 
+def _give_back(runner):
+    """Give back this Mind's claim on each goal whose last try is over without a proof (body_manners.py left_claims), so that the
+    selector, asked next, offers it again. [{"goal_id", "source", "why", "until", "error"}]; [] for every Mind that is not one
+    character's, for a worker Body, and on a failed read: the round goes on as before."""
+    try:
+        import body_manners
+        from _paths import AGENT_DIR, WORLD_DIR
+        left = body_manners.left_claims(AGENT_DIR, WORLD_DIR) if body_manners.rests() and not _is_worker_body() else []
+    except Exception:  # noqa: BLE001 - the round is never broken by this read
+        return []
+    given = []
+    for source, goal_id, why, until in left:
+        rc, _out, _ms, err = runner(["aspirations-release.sh", "--source", source, goal_id, "--no-announce"], _STAGE_TIMEOUT_S)[:4]
+        given.append({"goal_id": goal_id, "source": source, "why": why, "until": until, "error": err or (f"rc={rc}" if rc else None)})
+    return given
+
+
 def _selection(runner):
     """goal-selector.sh candidates. Its wrapper already fails LOUD on the
     g-115-6146 silent-empty signature, so an empty stdout here is its error, not
@@ -1720,13 +1819,18 @@ def run(as_json=False, apply=False, runner=None, md_path=None, marker=None) -> i
     run_start_ms = int(time.time() * 1000)
     report["meter"] = {"start": _meter("start", runner)}
 
+    saved_path, closes, saved_age, saved = _saved_checks(apply)
+    outputs = {}
     for stage in STAGES:
         argv = [stage["script"], *stage["args"]]
         if apply and stage["apply_flag"]:
             argv.append("--apply")
         _crumb(f"-> {stage['key']}")
         _mark_in_flight(stage["key"])
-        rc, out, ms, err = runner(argv, _STAGE_TIMEOUT_S)[:4]  # 5th slot unused here
+        if stage["key"] in saved:
+            rc, out, ms, err = 0, saved[stage["key"]], 0, None
+        else:
+            rc, out, ms, err = runner(argv, _STAGE_TIMEOUT_S)[:4]  # 5th slot unused here
         _crumb(f"   {stage['key']} done rc={rc} {ms}ms")
         _mark_in_flight("")
         row = {"key": stage["key"], "rc": rc, "elapsed_ms": ms, "note": stage["note"]}
@@ -1758,12 +1862,22 @@ def run(as_json=False, apply=False, runner=None, md_path=None, marker=None) -> i
             continue
 
         report["findings"].extend(_findings_from(stage["key"], payload))
-        report["blind"].extend(_blind_from(stage["key"], payload))
+        blind = _blind_from(stage["key"], payload)
+        report["blind"].extend(blind)
+        if stage["key"] in saved:
+            row["note"] = (f"NOT RUN AGAIN: no goal closed since it ran {saved_age:.0f} min ago; "
+                           "what it found then is repeated below")
+        elif stage["key"] in _SAVED_STAGES and rc == 0 and not blind \
+                and isinstance(payload, dict) and not payload.get("skipped"):
+            outputs[stage["key"]] = out
         report["held"].extend(_held_from(stage["key"], payload))
         if isinstance(payload, dict) and payload.get("skipped"):
             # A battery that REFUSED to run (a worker Body) says so in its stage row.
             row["note"] = "SKIPPED — " + str(payload["skipped"])[:120]
         report["stages"].append(row)
+
+    if not saved:
+        _save_checks(saved_path, closes, outputs)
 
     # SELECTION IS A STAGE AND WAS NEVER IN THE STAGE TABLE (). It runs
     # here, outside the STAGES loop, and _selection() takes the runner's elapsed_ms
@@ -1778,6 +1892,8 @@ def run(as_json=False, apply=False, runner=None, md_path=None, marker=None) -> i
     _sel_t0 = time.perf_counter()
     _crumb("-> selection (goal-selector.sh)")
     _mark_in_flight("selection")
+    if apply:
+        report["given_back"] = _give_back(runner)
     report["candidates"] = _selection(runner)
     _sel_ms = int((time.perf_counter() - _sel_t0) * 1000)
     report["candidates"]["elapsed_ms"] = _sel_ms

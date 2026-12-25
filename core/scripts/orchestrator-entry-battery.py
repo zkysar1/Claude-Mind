@@ -212,7 +212,8 @@ ENTRY_CHECKS = [
         "skill_section": (
             "body manners (no SKILL.md phase body; this text is the protocol): this Mind has a body, and the payload "
             "names what is due: seeds (framework maintenance aspirations to retire from the agent queue), first (this "
-            "run's first aspire), hold (an aspire waits for the body log's proof), keep (a line to keep is asked for), "
+            "run's first aspire), hold (an aspire waits for the body log's proof), record (the body log shows an act done "
+            "that nothing recorded), keep (a line to keep is asked for), "
             "park (the body has been down: no goal is offered until it is back) or park_over (it is back). "
             "Run `bash core/scripts/body-manners.sh act` NOW, before the selector, and do what it prints; it prints "
             "only what is due. A Mind without a body never reaches this row"
