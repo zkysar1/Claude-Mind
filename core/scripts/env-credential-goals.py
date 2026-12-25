@@ -18,6 +18,10 @@ The dedup reads the LIVE store, open goals only (pending, in-progress, blocked,
 candidate: a completed goal means the key went missing again), by title and by
 description, never the bounded compact summary (g-115-6720).
 
+In a member's home it reads and files nothing: the placeholders of the exported
+.env.example are for a developer, and each one became a goal for the member
+(g-374-17956).
+
 Exit 0: boot never aborts on credentials (2 = a wrong --asp, nothing read or filed). A failed query or filing is
 reported on its key's line, and that key is not filed.
 """
@@ -33,6 +37,7 @@ from pathlib import Path
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
+import body_manners  # noqa: E402
 from goal_id_patterns import ASP, XW  # noqa: E402
 from _runtime_bash import bash_cmd  # noqa: E402  # guard-580: never a bare "bash"
 
@@ -103,6 +108,8 @@ def check(project_root, run=None, apply=False, asp=None):
     root = Path(project_root)
     if not (root / ".env.example").exists():
         return "ENV: skipped (no .env.example)", []
+    if body_manners.body_present(root):
+        return "ENV: skipped (a member's home)", []
     try:
         status = run("env-read.sh", "status") or []
         missing = run("env-read.sh", "missing") or []

@@ -70,6 +70,23 @@ def test_no_example_skips(tmp_path):
     assert line == "ENV: skipped (no .env.example)" and rows == []
 
 
+@pytest.mark.parametrize("home", [True, False])
+def test_a_members_home_gets_no_credential_goal(tmp_path, home):
+    """The nine placeholders of the exported .env.example became goals for the member of each new
+    home (g-374-17956). The body verb beside the workspace is what makes it a home."""
+    work = tmp_path / "work"
+    work.mkdir()
+    if home:
+        (tmp_path / "bin").mkdir()
+        (tmp_path / "bin" / "body.sh").write_text("", encoding="utf-8")
+    store = Store([{"key": "A"}], ["A"])
+    line, rows = m.check(root(work), store, apply=True, asp="asp-7")
+    if home:
+        assert (line, rows, store.filed) == ("ENV: skipped (a member's home)", [], [])
+    else:
+        assert [r["state"] for r in rows] == ["filed"] and len(store.filed) == 1
+
+
 def test_all_present_reports_the_count(tmp_path):
     line, rows = m.check(root(tmp_path), Store([{"key": "A"}, {"key": "B"}], []))
     assert line == "ENV: 2 credentials configured" and rows == []

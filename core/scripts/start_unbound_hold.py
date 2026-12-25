@@ -25,6 +25,12 @@ nothing otherwise:
 The caller checks that the agent directory exists and bounds the holds per
 session from its own log. Fail-open: any error prints nothing, and the caller
 then ALLOWs exactly as before.
+
+With `--asked-mode [TRANSCRIPT]` (g-374-17946) it prints instead the mode the
+session's newest `/start` asked for: its `--mode`, or `autonomous` when it named
+none. The transcript is the argument, or the Stop input's. The hold's text names
+that mode, and start-state-writes.sh refuses to finish the start in another one.
+Nothing printed means it cannot be told.
 """
 from __future__ import annotations
 
@@ -48,6 +54,8 @@ _FRAME = re.compile(r"\A\s*<command-message>[^\n]*</command-message>\s*<command-
 _FRAME_NAME = re.compile(r"<command-name>/(?P<name>[^<\s]+)</command-name>")
 _FRAME_ARGS = re.compile(r"<command-args>(?P<args>[^<]*)</command-args>")
 _AGENT = re.compile(r"\A[a-z0-9][a-z0-9-]*\Z")
+_MODE = re.compile(r"--mode[\s=]+(\S+)")
+MODES = ("reader", "assistant", "autonomous")
 
 
 def _user_text(event: dict) -> str | None:
@@ -98,6 +106,33 @@ def _tail_lines(path: str) -> list[bytes]:
     return lines[1:] if size > TAIL_BYTES else lines
 
 
+def _commands(path: str):
+    """(name, args, timestamp) of each slash command in the transcript, newest first."""
+    for raw in reversed(_tail_lines(path)):
+        try:
+            event = json.loads(raw)
+        except ValueError:
+            continue
+        text = _user_text(event) if isinstance(event, dict) else None
+        command = _slash_command(text) if text else None
+        if command is not None:
+            yield (*command, event.get("timestamp"))
+
+
+def asked_mode(path: str, agent: str = "") -> str:
+    """The mode the newest `/start` asked for, or "" when it cannot be told or was for another agent."""
+    for name, args, _ in _commands(path):
+        if name != "start":
+            continue
+        first = args.split()[0] if args else ""
+        if agent and _AGENT.match(first) and first != agent:
+            return ""
+        match = _MODE.search(args)
+        mode = match.group(1) if match else "autonomous"
+        return mode if mode in MODES else ""
+    return ""
+
+
 def held_agent(payload: dict) -> str:
     """The agent to hold this session for, or "" (see the module docstring)."""
     iterations = payload.get("iterations")
@@ -106,25 +141,29 @@ def held_agent(payload: dict) -> str:
     path = payload.get("transcript_path")
     if not isinstance(path, str) or not path or not os.path.isfile(path):
         return ""
-    for raw in reversed(_tail_lines(path)):
-        try:
-            event = json.loads(raw)
-        except ValueError:
-            continue
-        text = _user_text(event) if isinstance(event, dict) else None
-        command = _slash_command(text) if text else None
-        if command is None:
-            continue
-        name, args = command
+    for name, args, stamp in _commands(path):
         agent = args.split()[0] if args else ""
-        age = _age_s(event.get("timestamp"))
+        age = _age_s(stamp)
         if name != "start" or not _AGENT.match(agent) or age is None or not 0 <= age <= MAX_AGE_S:
             return ""
         return agent
     return ""
 
 
+def _print_asked_mode(args: list[str]) -> None:
+    try:
+        path = args[0] if args else json.loads(sys.stdin.read() or "{}").get("transcript_path")
+        mode = asked_mode(path, args[1] if len(args) > 1 else "")
+    except Exception:  # fail-open: nothing printed
+        mode = ""
+    if mode:
+        print(mode)
+
+
 def main() -> None:
+    if sys.argv[1:2] == ["--asked-mode"]:
+        _print_asked_mode(sys.argv[2:])
+        return
     try:
         payload = json.loads(sys.stdin.read() or "{}")
         agent = held_agent(payload) if isinstance(payload, dict) else ""

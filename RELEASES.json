@@ -1,5 +1,16 @@
 [
   {
+    "version": "2.12.148",
+    "previous_version": "2.12.147",
+    "date": "2026-12-25",
+    "breaking": false,
+    "cross_world": false,
+    "summary": "Release v2.12.147 plus four small changes. A start comes up in the mode that was asked for: the message that holds a start names that mode, and start-state-writes.sh refuses any other with exit code 7 before its first write. A Mind with a body beside its workspace gets no setup goals such as \"Add MY_SERVICE_API_KEY to .env.local\". There, a late bookkeeping flag gives one line in the log and no goal. The check no-stray-roots no longer calls a link to the configured store a stray folder. Before an update: stop the agents and commit. Tests: the whole suite on this source, set up like a new home: CONTROL 4/4 seeded probes red in each of 12 parts, 69,752 tests, 247 red in 59 files. The files with red ones were run again on this release and on v2.12.147 side by side: the same tests are red in both, none in this release only.",
+    "upgrade_recipe": null,
+    "rollback_recipe": null,
+    "min_source": null
+  },
+  {
     "version": "2.12.147",
     "previous_version": "2.12.146",
     "date": "2026-12-24",

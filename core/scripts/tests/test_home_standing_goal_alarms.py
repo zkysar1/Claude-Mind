@@ -1,5 +1,6 @@
 """test_home_standing_goal_alarms.py: a home's alarms write a line about its standing subject goal and
-file no goal; a fleet agent's alarms file exactly as before (g-374-17725).
+file no goal; a fleet agent's alarms file exactly as before (g-374-17725). The late-flag alarm is about the
+framework's own bookkeeping, so in a home it files no goal for any flag (g-374-17939).
 
 Measured on two homes, 2026-12-23: the starvation check filed an HIGH Unblock and the streak-break
 reflector an Investigate about the one goal the home exists for, and the second Start spent 10.9 and 17.3
@@ -33,6 +34,7 @@ def _load(name, filename):
 
 rsc = _load("rsc_home_alarms", "recurring-starvation-check.py")
 sbr = _load("sbr_home_alarms", "streak-break-reflector.py")
+ssc = _load("ssc_home_alarms", "stale-sentinel-canary.py")
 
 
 def _ago(hours):
@@ -191,6 +193,44 @@ def test_an_agent_queue_signal_with_the_same_id_is_still_filed(monkeypatch, tmp_
     _body(monkeypatch, True)
     assert _reflect(monkeypatch, tmp_path, capsys, {"id": "asp-101", "tags": BIRTH, "goals": [_goal()]},
                     source="agent")[1] == ["g-101-02"]
+
+
+# --- stale-sentinel-canary ------------------------------------------------------------------------------------
+
+
+def _late_flag(monkeypatch, tmp_path, capsys, dry_run=False):
+    """One flag at its limit, in the call shape of the close (--quiet); (stdout, stderr, filed flags, saved counters)."""
+    wm = tmp_path / "working-memory.yaml"
+    wm.write_text(ssc.yaml.dump({"slots": {"force_metric_encoding_pending": {"set_at": _ago(1)},
+                                           ssc.CANARY_SLOT: {"force_metric_encoding_pending": 3}}}), encoding="utf-8")
+    monkeypatch.setenv("BODY_WM_PATH", str(wm))
+    filed = []
+    monkeypatch.setattr(ssc, "_recent_investigate_exists", lambda sentinel: False)
+    monkeypatch.setattr(ssc, "_file_investigate", lambda sentinel, stuck, dry: filed.append(sentinel) or {"ok": True})
+    ssc.main(["--quiet", "--threshold", "4"] + (["--dry-run"] if dry_run else []))
+    cap = capsys.readouterr()
+    return cap.out, cap.err, filed, ssc.yaml.safe_load(wm.read_text(encoding="utf-8"))["slots"][ssc.CANARY_SLOT]
+
+
+def test_a_late_flag_in_a_home_files_nothing_and_writes_one_line(monkeypatch, tmp_path, capsys):
+    _body(monkeypatch, True)
+    out, err, filed, counters = _late_flag(monkeypatch, tmp_path, capsys)
+    assert filed == [] and out == ""
+    lines = [x for x in err.splitlines() if "LATE" in x]
+    assert len(lines) == 1 and "force_metric_encoding_pending" in lines[0] and "4 rounds" in lines[0]
+    assert counters["force_metric_encoding_pending"] == 0, "the count starts again, so the line comes once per limit"
+
+
+def test_a_late_flag_on_a_fleet_agent_files_as_before(monkeypatch, tmp_path, capsys):
+    _body(monkeypatch, False)
+    out, err, filed, _counters = _late_flag(monkeypatch, tmp_path, capsys)
+    assert filed == ["force_metric_encoding_pending"] and "LATE" not in err
+    assert json.loads(out)["investigate_goals_filed"][0]["sentinel"] == "force_metric_encoding_pending"
+
+
+def test_a_dry_run_in_a_home_still_shows_the_goal_it_would_file(monkeypatch, tmp_path, capsys):
+    _body(monkeypatch, True)
+    assert _late_flag(monkeypatch, tmp_path, capsys, dry_run=True)[2] == ["force_metric_encoding_pending"]
 
 
 # --- the predicate itself, against a real directory -----------------------------------------------------------

@@ -203,6 +203,15 @@ def test_mutation_proof_the_hold_needs_the_handoff_line(tmp_path):
     _assert_allowed(_run(root, _payload(tr), edit=(HANDOFF, '_SU_AGENT=""')), root)
 
 
+@pytest.mark.parametrize("typed,mode", [
+    ("/start alpha", "autonomous"), ("/start alpha --mode assistant", "assistant")])
+def test_the_hold_names_the_mode_that_was_asked_for(tmp_path, typed, mode):
+    root = _root(tmp_path)
+    tr = _transcript(tmp_path, [_user(typed), _assistant("x")])
+    reason = json.loads(_run(root, _payload(tr)).stdout)["reason"]
+    assert f"The mode it asked for is {mode}," in reason
+
+
 # ── the helper ───────────────────────────────────────────────────────────────
 
 def _held(tmp_path, events, **over) -> str:
@@ -235,6 +244,25 @@ def test_helper_a_pasted_path_or_prose_is_not_a_command(text):
 @pytest.mark.parametrize("iterations", [None, "4", -1, True])
 def test_helper_needs_an_integer_iteration_count(tmp_path, iterations):
     assert _held(tmp_path, [_user("/start alpha")], iterations=iterations) == ""
+
+
+@pytest.mark.parametrize("typed,agent,mode", [
+    ("/start alpha", "alpha", "autonomous"),
+    ("/start", "alpha", "autonomous"),
+    ("/start alpha --mode reader", "alpha", "reader"),
+    ("/start --mode=assistant", "alpha", "assistant"),
+    ("/start bravo", "alpha", ""),
+    ("/start alpha --mode nonsense", "alpha", ""),
+    ("/stop alpha", "alpha", ""),
+])
+def test_helper_asked_mode(tmp_path, typed, agent, mode):
+    assert suh.asked_mode(str(_transcript(tmp_path, [_user(typed)])), agent) == mode
+
+
+def test_helper_asked_mode_is_the_newest_starts(tmp_path):
+    events = [_user("/start alpha", 9), _user("/start alpha --mode reader", 5), _user("/prime", 1),
+              _tool_result(), _user("start it as assistant")]
+    assert suh.asked_mode(str(_transcript(tmp_path, events))) == "reader"
 
 
 def test_helper_main_prints_nothing_on_garbage(capsys, monkeypatch):
