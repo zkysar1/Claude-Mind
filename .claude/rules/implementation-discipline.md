@@ -22,8 +22,9 @@ spark questions, or evolution — those systems are designed to pursue broad imp
    in deploy.sh," do not also refactor the logging format, rename variables for
    clarity, or add error handling to adjacent functions.
 2. **No speculative features**: Do not add capabilities "in case we need them
-   later." If the goal does not require it, do not build it. The loop will
-   create a goal for it when the need is real.
+   later," or error handling for cases that have never occurred. If the goal
+   does not require it, do not build it. The loop will create a goal for it
+   when the need is real.
 3. **No single-use abstractions**: Do not extract a helper, utility, or wrapper
    unless it will be called from at least two call sites that exist today.
    "Might be useful later" is not a second call site.
@@ -37,10 +38,4 @@ spark questions, or evolution — those systems are designed to pursue broad imp
    execution, do not inline them. Create an Idea goal via aspirations-add-goal.sh
    and continue with the current goal.
 
-## Anti-patterns
-
-- Refactoring a file "while you're in there" for a goal that only needed a one-line change
-- Adding error handling for scenarios that have never occurred and are not part of the goal
-- Extracting a function used exactly once "for readability"
-- Changing variable names or formatting in lines you did not need to touch
-- Building a general solution when a specific one satisfies the goal's verification criteria
+More examples: `core/config/rule-anti-patterns.md`.

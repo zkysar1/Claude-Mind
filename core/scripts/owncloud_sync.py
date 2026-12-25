@@ -548,6 +548,18 @@ def _load_session_tiers():
     return _SESSION_TIERS
 
 
+def _session_tier(tiers, basename: str, rel_parts):
+    """The manifest's sync_tier for a file under <agent>/session/, or None when it is not registered. The file's own entry
+    wins, then a pattern; else the entry of a folder it lies in (`type: dir`), as session-manifest-write-gate.py reads it."""
+    exact, globs = tiers
+    tier = exact.get(basename)
+    if tier is None:
+        tier = next((t for pat, t in globs if fnmatch.fnmatch(basename, pat)), None)
+    if tier is None:
+        tier = next((exact[folder] for folder in rel_parts[2:-1] if folder in exact), None)
+    return tier
+
+
 def _session_file_machine_local(basename: str, rel_parts) -> bool:
     """machine-local decision for a file under <agent>/session/.
     `rel_parts`: path parts below the agents root, e.g.
@@ -558,13 +570,7 @@ def _session_file_machine_local(basename: str, rel_parts) -> bool:
     tiers = _load_session_tiers()
     if tiers is None:
         return True                       # fail closed -> safe pre-redesign behavior
-    exact, globs = tiers
-    tier = exact.get(basename)
-    if tier is None:
-        for pat, t in globs:
-            if fnmatch.fnmatch(basename, pat):
-                tier = t
-                break
+    tier = _session_tier(tiers, basename, rel_parts)
     if tier == "machine_local":
         return True
     if tier in ("continuity", "ephemeral"):
@@ -628,14 +634,7 @@ def _is_single_writer_session_file(full, be) -> bool:
         tiers = _load_session_tiers()
         if tiers is None:                   # unreadable manifest -> fail closed
             return False
-        exact, globs = tiers
-        tier = exact.get(fp.name)
-        if tier is None:
-            for pat, t in globs:
-                if fnmatch.fnmatch(fp.name, pat):
-                    tier = t
-                    break
-        return tier in ("continuity", "ephemeral")
+        return _session_tier(tiers, fp.name, rel_parts) in ("continuity", "ephemeral")
     return False
 
 

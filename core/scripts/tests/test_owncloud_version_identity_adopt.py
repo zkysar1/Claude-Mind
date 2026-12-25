@@ -59,7 +59,7 @@ BUCKET = "test-bucket"
 LOCKS = "test-locks"
 SESSIONS = "test-sessions"
 REGION = "us-east-2"
-ENV_ID = "ayoai-mind"
+ENV_ID = "test-env"
 
 STAMP = "audit-reports/fleet-sweep-stamp.json"     # class (b): no merge handler
 NODE = "knowledge/tree/system/x/node.md"            # class (a): merge_tree_node_md

@@ -333,6 +333,56 @@ def test_mid_stop_text_is_scoped_to_the_stopping_session(agent):
     assert reason == _load_gate_module().ARM_DENY_REASON
 
 
+# The cancel mid-stop (): approved from IDLE, it came before the save.
+
+def test_a_cancel_before_the_save_is_done_is_refused(agent):
+    """POSITIVE CONTROL: between D1 and D7 the cancel is refused and names what is owed."""
+    _stop_midway(agent)
+    rc, decision, out = run_gate({"stop": True}, agent_dir=agent, session_id="sid-stop")
+    assert (rc, decision) == (0, "deny")
+    reason = json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"]
+    assert "graceful stop is NOT finished" in reason
+    assert "D7.05" in reason and "consolidation" in reason
+
+
+@pytest.mark.parametrize("target", ["assistant", "reader"])
+def test_the_stops_own_cancel_after_d7_is_allowed(target, agent):
+    """D7 sets the mode, then deletes the target; the cancel of D7.05 comes next."""
+    _stop_midway(agent)
+    (agent / "session" / "agent-mode").write_text(target, encoding="utf-8")
+    assert run_gate({"stop": True}, agent_dir=agent, session_id="sid-stop")[1] is None
+    (agent / "session" / "stop-target-mode").unlink()
+    assert run_gate({"stop": True}, agent_dir=agent, session_id="sid-stop")[1] is None
+
+
+def test_after_d6_the_cancel_is_still_refused(agent):
+    """D6 deletes running-session-id; the stop is attributed by latest-session-id."""
+    _stop_midway(agent)
+    (agent / "session" / "running-session-id").unlink()
+    assert run_gate({"stop": True}, agent_dir=agent, session_id="sid-stop")[1] == "deny"
+
+
+def test_another_sessions_unfinished_stop_does_not_hold_a_cancel(agent):
+    _stop_midway(agent)
+    assert run_gate({"stop": True}, agent_dir=agent, session_id="sid-observer")[1] is None
+
+
+def test_an_old_checkpoint_alone_does_not_hold_a_cancel(agent):
+    """A checkpoint a dead run left behind is no stop in progress."""
+    set_state(agent, "IDLE")
+    s = agent / "session"
+    (s / "agent-mode").write_text("autonomous", encoding="utf-8")
+    (s / "latest-session-id").write_text("sid-new", encoding="utf-8")
+    (s / "stop-checkpoint.json").write_text('{"target_mode": "assistant"}', encoding="utf-8")
+    assert run_gate({"stop": True}, agent_dir=agent, session_id="sid-new")[1] is None
+
+
+def test_an_unreadable_stop_fails_open(agent):
+    _stop_midway(agent)
+    (agent / "session" / "agent-state").unlink()
+    assert run_gate({"stop": True}, agent_dir=agent, session_id="sid-stop")[1] is None
+
+
 # A worker Body's agent-state is the reducer's file and reads IDLE for months, so
 # "you are IDLE, the loop is stopped" is false there (sixth failure, 2026-11-26).
 

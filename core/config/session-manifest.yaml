@@ -13,6 +13,9 @@
 #
 # Fields per entry:
 #   file              — basename inside <agent>/session/ (no path prefix)
+#   glob              — true: `file` is a pattern (body-heartbeat-*.json)
+#   type              — dir: `file` is a folder, and its sync_tier holds for every file
+#                       in it that has no entry of its own
 #   purpose           — one-line human-readable description
 #   writer            — script or skill authorized to write (see user-interaction.md)
 #   recovery_action   — what /start --recover does:
@@ -1410,8 +1413,8 @@ files:
     required_when_running: false
 
   - file: context-reads-pulse.txt
-    purpose: two-int counter pulse ("0 2" at this box's last write); a per-box read pulse with no tracked writer (external or retired). Per-box telemetry.
-    writer: (no tracked writer; per-box pulse)
+    purpose: the zero-retrieval pulse's two numbers ("0 2") — the deliberate lookups counted at the last tick, and the ticks since that count last moved or the pulse last spoke. Beside context-reads.txt; written here only by a session without a folder of its own.
+    writer: context_reads.py (retrieval-pulse-hook.sh)
     recovery_action: preserve
     sync_tier: machine_local
     required_when_idle: false
@@ -1508,6 +1511,240 @@ files:
   - file: vinheim-lowbalance-markers-probe-state.json
     purpose: per-box state for the vinheim lowbalance-markers probe (fields open_since_ms, reported, rose); a regenerable per-box cache written by the world probe script.
     writer: probe-vinheim-lowbalance-markers.py (world domain)
+    recovery_action: preserve
+    sync_tier: machine_local
+    required_when_idle: false
+    required_when_running: false
+
+  # ── Files their writers put here without listing them ──────────────
+  # Found by reading the source: core/scripts/tests/test_session_files_are_on_the_list.py keeps that reading, so the
+  # next one is named before it lands. An unlisted data file is copied to the shared store all the same, and once two
+  # copies differ no later pass settles it. Each tier below follows what the writer's own text says about the file.
+  - file: anticipated-failures.jsonl
+    purpose: what a deep goal expected to go wrong, one record a goal, and its outcome once the goal has run (written only while anticipatory_reflection is enabled in aspirations.yaml)
+    writer: anticipated-failures.py (add, update)
+    recovery_action: preserve
+    sync_tier: machine_local
+    required_when_idle: false
+    required_when_running: false
+
+  - file: blocker-recheck-memo.json
+    purpose: digests of the blockers the recheck has already scored, so an unchanged one is not scored again; without it every blocker is scored
+    writer: blocker-recheck.py
+    recovery_action: preserve
+    sync_tier: machine_local
+    required_when_idle: false
+    required_when_running: false
+
+  - file: board-triage-budget.json
+    purpose: how many posts this iteration has already answered on the spot; the next iteration's first scan starts it over
+    writer: board_triage.py (board-triage.sh scan --begin-iteration, dispose)
+    recovery_action: preserve
+    sync_tier: machine_local
+    required_when_idle: false
+    required_when_running: false
+
+  # continuity: a post whose receipt is still queued here has been dealt with. Left behind on a move, it is shown again.
+  - file: board-triage-handled-spool.jsonl
+    purpose: receipts for posts already dealt with, queued until the end of the pass writes them to the board
+    writer: board_triage.py (dispose queues, flush and the next scan empty it)
+    recovery_action: preserve
+    sync_tier: continuity
+    required_when_idle: false
+    required_when_running: false
+
+  - file: cadence-fire-counters.json
+    purpose: how many prechecks in a row each cadence was due and not run; a new machine starts at zero
+    writer: precheck-cadence-battery.py
+    recovery_action: preserve
+    sync_tier: machine_local
+    required_when_idle: false
+    required_when_running: false
+
+  - file: capture-fast-lane.jsonl
+    purpose: append-only telemetry, one row for each fast-lane pass that moved something
+    writer: capture_fast_lane.py
+    recovery_action: preserve
+    sync_tier: ephemeral
+    required_when_idle: false
+    required_when_running: false
+
+  - file: character-consolidate.json
+    purpose: the consolidate step's record — the run that last offered lessons to be kept for good, and the lessons offered so far, so that none is offered twice
+    writer: character-loop.py
+    recovery_action: preserve
+    sync_tier: machine_local
+    required_when_idle: false
+    required_when_running: false
+
+  - file: character-recall.json
+    purpose: the Mind's calls to its own recall verb that no decision-point row has listed yet, and the run they belong to
+    writer: character-loop.py (recall)
+    recovery_action: preserve
+    sync_tier: machine_local
+    required_when_idle: false
+    required_when_running: false
+
+  - file: character-turn.json
+    purpose: the run's decision-turn counter — run, turn, compactions seen and the turns of the last compaction and consolidate
+    writer: character-loop.py
+    recovery_action: preserve
+    sync_tier: machine_local
+    required_when_idle: false
+    required_when_running: false
+
+  # Nothing removes it. iteration-push.sh names it only while a path it lists is still staged.
+  - file: commit-refused.json
+    purpose: the last commit a hook refused in this checkout — the hook's words and the paths it left staged
+    writer: iteration-commit.sh
+    recovery_action: preserve
+    sync_tier: machine_local
+    required_when_idle: false
+    required_when_running: false
+
+  - file: context-reads-stamps.json
+    purpose: which copy of each file the session was last handed (hash and inode), so that a file that has changed since is not refused as already read. Beside context-reads.txt; written here only by a session without a folder of its own.
+    writer: context_reads.py (record_stamps)
+    recovery_action: clear
+    sync_tier: machine_local
+    required_when_idle: false
+    required_when_running: false
+
+  - file: deadman-disabled
+    purpose: opt-out switch for the deadman wakeup pair on this machine (present = the loop arms no resurrection wakeup)
+    writer: set by hand; read by deadman-directive.sh and durability-property-check.py
+    recovery_action: preserve
+    sync_tier: machine_local
+    required_when_idle: false
+    required_when_running: false
+
+  - file: driver-mode
+    purpose: opt-in switch that lets aspirations-driver.py order the loop's steps from the stop hook
+    writer: set by hand; read by stop-hook.sh
+    recovery_action: preserve
+    sync_tier: machine_local
+    required_when_idle: false
+    required_when_running: false
+
+  - file: driver-state.json
+    purpose: the driver's whole state — its goals, the one in hand, the step it waits for and the retries
+    writer: aspirations-driver.py
+    recovery_action: preserve
+    sync_tier: machine_local
+    required_when_idle: false
+    required_when_running: false
+
+  - file: driver-journal.jsonl
+    purpose: append-only log of the driver, one row for each goal it kept or skipped
+    writer: aspirations-driver.py
+    recovery_action: preserve
+    sync_tier: ephemeral
+    required_when_idle: false
+    required_when_running: false
+
+  - file: hand-command-audit-offsets.json
+    purpose: how far the hand-command audit has read each session transcript on this machine
+    writer: hand-command-audit.py
+    recovery_action: preserve
+    sync_tier: machine_local
+    required_when_idle: false
+    required_when_running: false
+
+  - file: precheck-stage-wall-ring.jsonl
+    purpose: the walls of the last 200 iteration entries on this machine, one row an entry, so that a margin can be read as a trend
+    writer: iteration-open.py
+    recovery_action: preserve
+    sync_tier: machine_local
+    required_when_idle: false
+    required_when_running: false
+
+  # Not continuity: the pull at /start would bring back what the recovery has just cleared.
+  - file: prolonged-quiescence-pinged.json
+    purpose: when the user was last told about each set of blockers that only the user can lift; it holds the next word back for twelve hours
+    writer: quiescence-gate.py
+    recovery_action: clear
+    sync_tier: ephemeral
+    required_when_idle: false
+    required_when_running: false
+
+  - file: release-wip-trial
+    purpose: trial switch for keeping a released unit's uncommitted edits with its goal (release_wip.py) — it acts only while this file is here
+    writer: set by hand; read by release_wip.py
+    recovery_action: preserve
+    sync_tier: machine_local
+    required_when_idle: false
+    required_when_running: false
+
+  - file: runner-proc
+    purpose: the process that holds the runner role on this machine ("<pid>:<start time>"), so that two processes with one session id can be told apart
+    writer: runner-identity-check.sh
+    recovery_action: preserve
+    sync_tier: machine_local
+    required_when_idle: false
+    required_when_running: false
+
+  - file: sid-loss-forensics.jsonl
+    purpose: append-only record of each time the running session's id was found missing, with what was known at that moment
+    writer: recovery-gate.sh
+    recovery_action: preserve
+    sync_tier: continuity
+    required_when_idle: false
+    required_when_running: false
+
+  - file: working-memory-snapshot.yaml
+    purpose: a copy of working-memory.yaml as the last session left it; working-memory.yaml itself carries the memory to a new machine
+    writer: zakcode-session-end-hook.sh
+    recovery_action: preserve
+    sync_tier: ephemeral
+    required_when_idle: false
+    required_when_running: false
+
+  - file: "working-memory-quarantined-*.yaml"
+    glob: true
+    purpose: a working memory that held mostly another agent's goals, set aside at session start and kept so that it can still be read; its name carries the time, so two machines' copies don't meet
+    writer: wm-contamination-check.py (--apply)
+    recovery_action: preserve
+    sync_tier: ephemeral
+    required_when_idle: false
+    required_when_running: false
+
+  - file: ".diary-carrier-*.pushed"
+    glob: true
+    purpose: when a worker session last sent its diary to the shared store, one marker a session (its age holds the next one back)
+    writer: body_diary_carrier.py
+    recovery_action: clear
+    sync_tier: machine_local
+    required_when_idle: false
+    required_when_running: false
+
+  - file: driver-done
+    purpose: the driver's last word — every goal of its run is through
+    writer: aspirations-driver.py
+    recovery_action: preserve
+    sync_tier: machine_local
+    required_when_idle: false
+    required_when_running: false
+
+  - file: tree-write-baselines
+    type: dir
+    purpose: what this machine last saw of each knowledge node, one file a node; tree_write_fence.py compares a write with it
+    writer: tree_write_fence.py (record, after a Read or an Edit of a node)
+    recovery_action: preserve
+    sync_tier: machine_local
+    required_when_idle: false
+    required_when_running: false
+
+  - file: .carrier-push-failed.json
+    purpose: the carriers this machine has repaired and could not send yet, tried again at each close for a week
+    writer: carrier_push_retry.py
+    recovery_action: preserve
+    sync_tier: machine_local
+    required_when_idle: false
+    required_when_running: false
+
+  - file: .orphan-carrier-repair-last-run
+    purpose: when this machine last looked for orphaned carriers; it holds the next look back (iteration-close.sh asks for one every six hours)
+    writer: orphan_carrier_repair.py
     recovery_action: preserve
     sync_tier: machine_local
     required_when_idle: false

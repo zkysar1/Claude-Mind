@@ -28,7 +28,7 @@ import storage_backend  # noqa: E402
 from gates import check_schema  # noqa: E402
 from owncloud_backend import OwnCloudBackend  # noqa: E402
 
-ENV_ID = "ayoai-mind"
+ENV_ID = "test-env"
 ANCHOR = "2026-03-10T12:00:00"
 # `iso:` anchors are naive local time, exactly as resolve_after_ref reads them.
 AT = datetime.fromisoformat(ANCHOR).timestamp()

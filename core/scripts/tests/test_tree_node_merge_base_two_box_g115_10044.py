@@ -44,7 +44,7 @@ BUCKET = "zds-data"
 LOCKS = "example-lock-table"
 SESSIONS = "example-sessions-table"
 REGION = "us-east-2"
-ENV_ID = "ayoai-mind"
+ENV_ID = "test-env"
 
 NODE_REL = "knowledge/tree/system/g10044-two-box-node.md"
 KEY = "world/" + NODE_REL

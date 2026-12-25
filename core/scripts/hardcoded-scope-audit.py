@@ -302,6 +302,10 @@ def scan(roots):
         except Exception:
             continue
         files += 1
+        # No literal crosses a line, so a text without one has no line with one, and most
+        # files have none.
+        if not LITERAL_RX.search(text):
+            continue
         lines = text.splitlines()
         fences = _fence_map(lines)
         is_script = path.suffix in (".sh", ".py")

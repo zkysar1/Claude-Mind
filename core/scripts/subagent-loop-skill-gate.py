@@ -23,6 +23,12 @@ THE SKILL NAME. Claude Code's Skill tool takes ``skill``, the vessel's takes ``n
 read. A leading slash, case and surrounding space are ignored. ``aspirations-verify`` and every
 other skill are different names and pass.
 
+THE SMALL LOOP ONLY IN ITS OWN HOMES (g-391-406). /character-loop is the old game-character loop. A
+home whose profile.yaml does not say loop_profile: game-character runs the one loop, and a Mind there
+that took itself for "a game character" loaded it instead of finishing boot, so the server never saw it
+ready (msg-20261225-082813-alpha-1497). A main session's call is refused there; one whose binding does
+not resolve passes, and character-next.sh refuses on its own.
+
 NO OVERRIDE: a sub-agent has no business in its parent's loop, so there is nothing to waive.
 FAIL OPEN: any error allows the call (guard-141).
 
@@ -42,14 +48,17 @@ assistant mode. The recorded runner (running-session-id names the session) passe
 promoted to reducer keeps its loop. The reducer and every unbound session pass.
 """
 import os
+import subprocess
 import sys
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _runtime_bash import BASH  # noqa: E402  (guard-580: never a bare "bash" argv[0])
 from hook_helpers import emit_deny, stdin_json_or_approve  # noqa: E402
 
 LOOP_SKILLS = frozenset({"worker-loop", "aspirations", "boot", "character-loop"})
 REDUCER_LOOP_SKILLS = frozenset({"aspirations", "boot"})
+SMALL_LOOP_SKILLS = frozenset({"character-loop"})
 SKILL_TOOLS = ("Skill", "use_skill")
 
 
@@ -106,6 +115,32 @@ def reducer_loop_skill_in_worker(payload, project_root):
     return None if runner == sid else skill
 
 
+def small_loop_in_one_loop_home(payload, project_root):
+    """The small loop a main session's Skill call names in a home whose profile does not select it, or None."""
+    if _is_subagent(payload):
+        return None
+    skill = _named_skill(payload, SMALL_LOOP_SKILLS)
+    sid = payload.get("session_id") if isinstance(payload, dict) else None
+    if skill is None or not isinstance(sid, str) or not sid.strip():
+        return None
+    from _session_binding import _agent_dir, resolve_binding
+    binding = resolve_binding(sid.strip(), project_root)
+    if binding is None:
+        return None
+    reader = Path(__file__).resolve().parent / "loop-profile-get.sh"  # the one reader of the profile line
+    out = subprocess.run([BASH, reader.as_posix(), _agent_dir(project_root, binding.agent).as_posix()],
+                         capture_output=True, text=True, timeout=20)
+    return skill if out.stdout.strip() == "fleet" else None
+
+
+def small_loop_refusal(skill):
+    return (
+        f"Refused: /{skill} is the old game-character loop. This home's profile.yaml does not say "
+        "loop_profile: game-character, so it runs the one loop, also for a character in a game. Nothing "
+        "was changed. Call Skill(aspirations) with args loop instead, and do not retry this call."
+    )
+
+
 def refusal(skill):
     return (
         f"Refused: /{skill} is the main session's perpetual loop, and a sub-agent never runs it. "
@@ -134,6 +169,9 @@ def main():
         skill = reducer_loop_skill_in_worker(payload, root)
         if skill:
             emit_deny(worker_refusal(skill))
+        skill = small_loop_in_one_loop_home(payload, root)
+        if skill:
+            emit_deny(small_loop_refusal(skill))
     except SystemExit:
         raise
     except Exception:  # noqa: BLE001 -- fail open

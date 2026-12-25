@@ -30,7 +30,14 @@ fi
 # agent's world ().
 export MIND_AGENT="$AGENT_NAME_ARG"
 
+_told_by_env="${MIND_WORLD:-}${MIND_META:-}"  # by the caller; _paths.sh sets both for the children
 source "$(cd "$(dirname "$0")" && pwd)/_paths.sh"
+
+# A new agent with other folders than the agents before it can take their memory out of their sight. A mind that
+# runs (/boot, a worker) is not stopped for that: validate-paths.sh says it at each session start.
+if [ -z "$_told_by_env" ] && [ "$(bash "$CORE_ROOT/scripts/session-state-get.sh" || true)" = "UNINITIALIZED" ]; then
+    bash "$CORE_ROOT/scripts/validate-paths.sh" --setup "$AGENT_NAME_ARG" || exit 1
+fi
 
 echo "=== Full initialization (world + agent + meta) ==="
 echo ""

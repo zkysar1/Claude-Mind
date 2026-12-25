@@ -602,6 +602,12 @@ _wip() {
         >/dev/null || true
     return 0
 }
+# : after the restore, so an edit the restore put back says nothing. A changed store file is loaded
+# for the whole fleet by the next service start on this box: one stderr warning with the command that parks it.
+_store_code_warn() {
+    # shellcheck disable=SC2086  # rt_python_launcher is intentionally word-split
+    $(rt_python_launcher) "$CORE_ROOT/scripts/_composite_layout_guard.py" release "$GOAL_ID" >/dev/null || true
+}
 _wip save
 
 # --- Context sensor BEFORE the release fires () -----------------
@@ -660,6 +666,7 @@ if goal is not None:
     print(json.dumps(goal, indent=2, ensure_ascii=False))
 "
         _release_kept_claim || _wip restore
+        _store_code_warn
         _announce_release
         _stamp_progress
         _clear_in_flight
@@ -689,6 +696,7 @@ if goal is not None:
     print(json.dumps(goal, indent=2, ensure_ascii=False))
 "
                 _release_kept_claim || _wip restore
+                _store_code_warn
                 _announce_release
                 _stamp_progress
                 _clear_in_flight

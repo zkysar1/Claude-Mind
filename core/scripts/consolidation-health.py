@@ -109,12 +109,12 @@ def _load_thresholds() -> tuple[float, float]:
     are rare, so a per-call read costs nothing meaningful."""
     near, stalled = NEAR_COMPLETE_THRESHOLD, STALLED_THRESHOLD
     try:
-        import yaml  # optional dep — fail-open if missing
+        from _yaml_load import safe_load as _safe_load  # optional dep — fail-open if missing
     except ImportError:
         return near, stalled
     cfg_path = SCRIPT_DIR.parent / "config" / "aspirations.yaml"
     try:
-        data = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+        data = _safe_load(cfg_path.read_text(encoding="utf-8"))
     except Exception:
         return near, stalled
     if not isinstance(data, dict):
@@ -152,8 +152,8 @@ def _load_gates() -> dict:
     field to GATES (same fail-open contract as _load_thresholds)."""
     gates = {name: dict(cfg) for name, cfg in GATES.items()}
     try:
-        import yaml
-        data = yaml.safe_load((SCRIPT_DIR.parent / "config" / "aspirations.yaml").read_text(encoding="utf-8"))
+        from _yaml_load import safe_load as _safe_load
+        data = _safe_load((SCRIPT_DIR.parent / "config" / "aspirations.yaml").read_text(encoding="utf-8"))
         block = ((data or {}).get("consolidation_health") or {}).get("gates") or {}
     except Exception:
         return gates

@@ -82,14 +82,6 @@ Incident traces and sweep-tooling map: `core/config/conventions/defer-routing.md
 
 ## Anti-patterns
 
-- Re-probing the premise, finding it still true, and re-deferring — without
-  ever asking whether the reason is still a valid reason (the canonical
-  incident)
-- Treating `participants: [agent, user]` as agent work that needs no review,
-  because it does not show up in any blocked tally
-- Closing a stale item on age alone, with no evidence probe
-- Letting a structured prefix or schema-valid field stand in for a validity
-  check (rule 2)
 - Building the reclaim tooling and never invoking it — a sweep with no call
   site is indistinguishable from a sweep that always returns clean, and a
   presence-only verification check ("the script exists") will pass forever
@@ -102,6 +94,8 @@ Incident traces and sweep-tooling map: `core/config/conventions/defer-routing.md
   decision with a reader
 - Re-routing an item to the user a second time with the same reason, without
   recording that the first routing has now aged
+
+More examples: `core/config/rule-anti-patterns.md`.
 
 ## Cross-references
 

@@ -77,7 +77,10 @@ def _load_cli_module():
 
 @pytest.fixture(scope="module")
 def cli():
-    return _load_cli_module()
+    mod = _load_cli_module()
+    # The shipped strategy, not the box's own copy: a checkout with no meta/ has none.
+    mod.STRATEGY_PATH = REPO_ROOT / "core" / "config" / "skill-discovery-strategy.yaml"
+    return mod
 
 
 def _strategy(cli_mod, enabled=True, window_days=60, present=True):

@@ -313,8 +313,8 @@ def load_lease_hours(project_root=PROJECT_ROOT):
     contains it. Fail-open to the historical 4.0 on any read error.
     """
     try:
-        import yaml
-        cfg = yaml.safe_load(
+        from _yaml_load import safe_load as _safe_load
+        cfg = _safe_load(
             (project_root / "core" / "config" / "aspirations.yaml").read_text(encoding="utf-8")
         ) or {}
         ma = cfg.get("multi_agent") or {}

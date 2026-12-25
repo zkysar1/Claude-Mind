@@ -268,10 +268,10 @@ def is_enabled():
     if env is not None:
         return env.strip().lower() in ("1", "true", "yes", "on")
     try:
-        import yaml  # local import: the flag-read must not hard-require yaml at module load
+        from _yaml_load import safe_load as _safe_load  # local import: the flag-read must not hard-require yaml at module load
         cfg_path = Path(__file__).resolve().parents[2] / "core" / "config" / "aspirations.yaml"
         with cfg_path.open(encoding="utf-8") as f:
-            cfg = yaml.safe_load(f) or {}
+            cfg = _safe_load(f) or {}
         return bool((cfg.get("compounding_metric") or {}).get("enabled", False))
     except Exception:
         return False

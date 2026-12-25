@@ -59,7 +59,7 @@ BUCKET = "test-bucket"
 LOCKS = "test-locks"
 SESSIONS = "test-sessions"
 REGION = "us-east-2"
-ENV_ID = "ayoai-mind"
+ENV_ID = "test-env"
 
 # An mtime older than any write this test makes (2023-11-14). Setting a file's
 # mtime to it makes the sweep re-check that file, and makes the sweep's entry

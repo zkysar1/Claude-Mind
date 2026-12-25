@@ -98,6 +98,14 @@ denied, each followed by 8-21 minutes of stop-marker checks on a live loop. The
 deny stands (the sentinel is the reducer's net); a worker Body gets
 WORKER_SENTINEL_DENY_REASON, which says nothing is stopped and names its net.
 
+SEVENTH FAILURE (2026-12-23, alpha; g-374-17706) -- a cancel in the middle of a
+graceful stop. D1 sets IDLE, so the second check approves `stop: true` from then
+on, while D4 (the learning step) to D7 are still owed. Measured over 14 days of
+served homes: 16 cancels came before the stop's last save step, and one of those
+Minds ended its turn there. A runtime may read the cancel as "the stop is done"
+and end the turn, so the cancel must not come first. `stop_in_progress` decides,
+as for the arm text: only THIS session's own unfinished stop refuses.
+
 Fail-open contract (CRITICAL — do not change without revisiting the trade):
 this gate exists to catch a known LLM mistake, not to be a critical-path
 dependency. Any parse/IO/logic error -> approve. A broken gate is recoverable
@@ -435,6 +443,29 @@ def _arm_deny_reason(session_id):
     return ARM_DENY_REASON
 
 
+def _cancel_before_the_save(tool_input, session_id):
+    """The deny text when `stop: true` comes before this session's stop has saved,
+    else None (approve).
+
+    Every outcome is enumerated (guard-3328):
+      1. `stop` falsy/absent -> None (an arm; the checks above own it)
+      2. agent unresolvable, or any fault -> None (fail-open)
+      3. no unfinished stop of THIS session -> None: a leftover net cancelled from
+         IDLE, D7.05 itself (D7 has set the mode), another session's stop
+      4. this session's stop is between D1 and D7 -> the text (DENY)
+    """
+    if not isinstance(tool_input, dict) or not tool_input.get("stop"):
+        return None                                     # outcome 1
+    try:
+        session = _session_dir(session_id)
+        if session is None:
+            return None                                 # outcome 2
+        from stop_in_progress import cancel_refusal_for
+        return cancel_refusal_for(session, session_id)  # outcomes 3, 4
+    except Exception:
+        return None                                     # outcome 2 (fail-open)
+
+
 def _arm_lacks_noop(tool_input):
     """True when an ARM omits `noop`, which the harness requires on every arm.
 
@@ -505,6 +536,10 @@ def main():
 
     if _cancel_would_strand_loop(tool_input, payload.get("session_id", "")):
         emit_deny(STOP_DENY_REASON)
+
+    early_cancel = _cancel_before_the_save(tool_input, payload.get("session_id", ""))
+    if early_cancel:
+        emit_deny(early_cancel)
 
     if _arm_would_resurrect_nothing(tool_input, payload.get("session_id", "")):
         if _is_worker_body_session(payload.get("session_id", "")):

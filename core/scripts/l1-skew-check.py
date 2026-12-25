@@ -326,12 +326,12 @@ def _load_cadence_config():
     share_creep_pp=3.0.
     """
     try:
-        import yaml
+        from _yaml_load import safe_load as _safe_load
         cfg_path = Path(PROJECT_ROOT) / "core" / "config" / "aspirations.yaml"
         if not cfg_path.exists():
             return None
         with open(str(cfg_path), "r", encoding="utf-8") as f:
-            cfg = yaml.safe_load(f) or {}
+            cfg = _safe_load(f) or {}
         block = cfg.get("l1_skew_check") or {}
         return {
             "goal_cadence": int(block.get("goal_cadence", 50)),

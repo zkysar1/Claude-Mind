@@ -540,10 +540,10 @@ def load_config():
     Fail-SAFE: any error returns enabled=false (GC never runs on a bad config —
     a silently-skipped GC is safe; an accidental delete is not)."""
     try:
-        import yaml
+        from _yaml_load import safe_load as _safe_load
         from _paths import CONFIG_DIR
         with open(CONFIG_DIR / "aspirations.yaml", encoding="utf-8") as f:
-            cfg = yaml.safe_load(f) or {}
+            cfg = _safe_load(f) or {}
         hv = cfg.get("history_vacuum") or {}
         return {
             "enabled": bool(hv.get("enabled", False)),

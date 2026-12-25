@@ -118,7 +118,7 @@ def _run_helper(helper: Path, tmpdir: Path, *extra_args) -> tuple:
     # with_sandbox () saves/sets/restores the same var.
     env.pop("BODY_WM_PATH", None)
     result = subprocess.run(
-        ["py", "-3", str(helper), *extra_args],
+        [sys.executable, str(helper), *extra_args],
         env=env,
         capture_output=True,
         text=True,

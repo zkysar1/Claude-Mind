@@ -120,9 +120,9 @@ def _load_escalate_hours(args) -> float:
     if args.escalate_hours is not None:
         return float(args.escalate_hours)
     try:
-        import yaml  # type: ignore
+        from _yaml_load import safe_load as _safe_load  # type: ignore
         with open(CORE_ROOT / "config" / "aspirations.yaml", "r", encoding="utf-8") as fh:
-            cfg = yaml.safe_load(fh) or {}
+            cfg = _safe_load(fh) or {}
         block = (cfg.get("handoff_aging") or {})
         return float(block.get("escalate_hours", 72))
     except Exception as exc:
@@ -142,9 +142,9 @@ def _load_inbound_max_report(args) -> int:
     if cli is not None:
         return int(cli)
     try:
-        import yaml  # type: ignore
+        from _yaml_load import safe_load as _safe_load  # type: ignore
         with open(CORE_ROOT / "config" / "aspirations.yaml", "r", encoding="utf-8") as fh:
-            cfg = yaml.safe_load(fh) or {}
+            cfg = _safe_load(fh) or {}
         block = (cfg.get("handoff_aging") or {})
         return int(block.get("inbound_max_report", 5))
     except Exception as exc:

@@ -126,9 +126,9 @@ def _load_config(args) -> dict:
     if high is not None and medium is not None:
         return {"high": float(high), "medium": float(medium)}
     try:
-        import yaml  # type: ignore
+        from _yaml_load import safe_load as _safe_load  # type: ignore
         with open(CORE_ROOT / "config" / "aspirations.yaml", "r", encoding="utf-8") as fh:
-            cfg = yaml.safe_load(fh) or {}
+            cfg = _safe_load(fh) or {}
         pe = (cfg.get("proactive_escalation") or {})
         block = (pe.get("inbox_alert_age_hours") or {})
         if high is None:

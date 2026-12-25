@@ -26,7 +26,7 @@ A wrapper that closes a goal, gates a close or writes a store does not share a p
 
 ## What to do instead
 
-Redirect to a file, then read it: `F=agents/$MIND_AGENT/temp/scratch/$MIND_SID/<name>.log; <cmd> > "$F" 2>&1; rc=$?; tail -n 40 "$F"`. Judge a close or a write by re-reading the record, not by the status. `PIPED_WRAPPER_OVERRIDE` anywhere in the command bypasses the gate (a command that only quotes the shape, or a genuine exception, with the reason); a second override for the same reason means the predicate is wrong, so correct it.
+Redirect to a file, then read it: `F=agents/$MIND_AGENT/temp/scratch/$MIND_SID/<name>.log; mkdir -p "${F%/*}"; <cmd> > "$F" 2>&1; rc=$?; tail -n 40 "$F"`. Judge a close or a write by re-reading the record, not by the status. `PIPED_WRAPPER_OVERRIDE` anywhere in the command bypasses the gate (a command that only quotes the shape, or a genuine exception, with the reason); a second override for the same reason means the predicate is wrong, so correct it.
 
 ## Enforcement
 

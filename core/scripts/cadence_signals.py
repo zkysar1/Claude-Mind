@@ -9,9 +9,12 @@ present"); when present the goal is scored normally. An optional
 ``cadence_fallback_days`` field makes the goal HYBRID -- fire on signal OR after
 the fallback floor -- per the 4-way decision rule in the design.
 
-Fail-open by construction (the safe direction): an unknown signal name OR any
-probe exception returns ``True`` ("fire"), so a misconfigured signal degrades to
-legacy time-gated behavior and NEVER silently silences a goal. Backwards-compat:
+Fail-open by construction (the safe direction): a signal that cannot be read --
+an unknown name (a typo, or a goal written by a newer release) OR a probe that
+raises -- leaves the goal on its own interval, so a misconfigured signal degrades
+to legacy time-gated behavior and NEVER silently silences a goal. A flat ``True``
+would not do that: the selector skips its hour gate for a goal whose signal is
+present, so the goal would be due at every selection (g-393-65). Backwards-compat:
 goals WITHOUT ``cadence_signal`` never reach this module (goal-selector only
 calls ``evaluate_cadence_signal`` when the field is set).
 
@@ -241,12 +244,23 @@ SIGNAL_REGISTRY = {
 }
 
 
+def _interval_passed(goal) -> bool:
+    """What the time gate asks of a goal without a signal: has its interval passed
+    since ``lastAchievedAt``? The gate reads that stamp alone, so a shelve counts
+    here as a pass does. True too when that cannot be told."""
+    try:
+        return _pass_memory({**goal, "last_shelved_at": None})[1]
+    except (TypeError, ValueError):  # an interval that is no number
+        return True
+
+
 def evaluate_cadence_signal(signal_name: str, goal: dict | None = None) -> bool:
     """Return True if the named cadence signal is PRESENT (the goal should fire).
 
-    Fail-open (the safe direction): an empty/unknown signal name OR any probe
-    error returns True ("fire"), so a misconfigured signal can never silently
-    silence a recurring goal -- it degrades to legacy time-gated behavior.
+    Fail-open (the safe direction): an empty signal name returns True ("fire"),
+    and an unknown name OR any probe error answers with the goal's own interval,
+    so a misconfigured signal can never silently silence a recurring goal and
+    never fires it at every selection -- it degrades to legacy time-gated behavior.
     Memoized per process, per goal (the key carries every goal field a probe
     reads, so two goals sharing a signal never share a verdict).
     """
@@ -260,12 +274,12 @@ def evaluate_cadence_signal(signal_name: str, goal: dict | None = None) -> bool:
         return _CACHE[key]
     probe = SIGNAL_REGISTRY.get(signal_name)
     if probe is None:
-        # Unknown signal -> fail-open (fire). Do NOT cache: a probe may be
-        # registered late (e.g. in a test) and we must not pin the miss.
-        return True
+        # Unknown signal -> the goal's interval decides. Do NOT cache: a probe may
+        # be registered late (e.g. in a test) and we must not pin the miss.
+        return _interval_passed(g)
     try:
         result = bool(probe(goal or {}))
     except Exception:
-        result = True  # probe error -> fail-open (fire)
+        result = _interval_passed(g)  # probe error -> the goal's interval decides
     _CACHE[key] = result
     return result

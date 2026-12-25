@@ -81,11 +81,11 @@ def _config_override(core_root) -> str:
     # reach a peer ( site 5). Pinned by
     # test_a_core_root_override_never_reaches_a_peer_world.
     try:
-        import yaml
+        from _yaml_load import safe_load as _safe_load
         p = Path(core_root) / "config" / "aspirations.yaml"
         if not p.is_file():
             return ""
-        cfg = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+        cfg = _safe_load(p.read_text(encoding="utf-8")) or {}
         section = cfg.get("stale_cadence") or {}
         return str(section.get("escalation_aspiration") or "").strip()
     except Exception:

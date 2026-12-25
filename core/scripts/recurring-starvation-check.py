@@ -476,12 +476,12 @@ def _cadence_parked(goal: dict) -> tuple[bool, str | None]:
     selector disagree about which goals are parked (guard-2094: sweep the
     condition, not the token).
 
-    Fail-open in the SAME direction as `_is_shelved`: `evaluate_cadence_signal`
-    returns True ("fire") on an unknown signal name or any probe error, which
-    yields not-parked here — a misconfigured signal surfaces the goal for a
-    human read rather than silently hiding it. Note the two fail-open
-    directions agree only because a "fire" verdict means "not parked"; do not
-    invert this without re-reading that module's contract.
+    Fail-open in the SAME direction as `_is_shelved`: on an unknown signal name
+    or any probe error `evaluate_cadence_signal` returns True ("fire") once the
+    goal's own interval has passed, which yields not-parked here — a misconfigured
+    signal surfaces the goal for a human read rather than silently hiding it. Note
+    the two fail-open directions agree only because a "fire" verdict means "not
+    parked"; do not invert this without re-reading that module's contract.
     """
     signal = goal.get("cadence_signal")
     if not signal:

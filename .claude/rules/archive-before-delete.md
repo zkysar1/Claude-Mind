@@ -83,21 +83,15 @@ retention clock. Steps 1 and 6 still apply to the change that applies it.
 
 ## Anti-patterns
 
-- Deleting first and verifying the recovery layer afterward (the exact
-  ordering failure the canonical incident demonstrates)
-- "The store is versioned, so it's safe" without reading its retention rules
 - Reading whichever sub-part your principal CAN see as the verdict, when any
   other one is permission-denied — the readable half never proves noncurrent
   versions survive, whichever half that is; the layer is unverifiable, so the
   current-version-copy archive is mandatory (g-115-2692, g-115-4624)
-- Treating user authorization ("go ahead and purge") as waiving the archive
-  step — authorization sets the GOAL; this protocol sets the METHOD
-- Archiving by moving (a move is a delete of the original)
-- Verifying by sample instead of full count+bytes+checksum
-- No receipt: an archive nobody can find or restore from is not an archive
 - Treating an ADJACENT backup routine as coverage without intersecting its
   SET with the deletion's set: an empty intersection is zero coverage
   (rb-6344@ayoai-mind).
+
+More examples: `core/config/rule-anti-patterns.md`.
 
 ## Cross-references
 

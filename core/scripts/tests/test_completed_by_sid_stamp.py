@@ -519,6 +519,7 @@ def _cli_update(world: Path, sid: str | None,
     env = os.environ.copy()
     env["STORAGE_BACKEND"] = "local"
     env["MIND_WORLD"] = str(world)
+    env["MIND_META"] = str(world.parent / "meta")
     env["MIND_AGENT"] = "delta"
     env["MIND_OVERRIDE_ALL"] = "test-fixture"
     if sid is None:

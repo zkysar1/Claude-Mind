@@ -27,13 +27,14 @@ SCRIPTS = ROOT / "core" / "scripts"
         ("retrieve.py", ["--category", "x"], "retrieve.sh"),
     ],
 )
-def test_the_module_run_as_a_script_refuses_and_names_the_wrapper(module, args, wrapper):
+def test_the_module_run_as_a_script_refuses_and_names_the_wrapper(module, args, wrapper, tmp_path):
     proc = subprocess.run(
         [sys.executable, str(SCRIPTS / module), *args],
         capture_output=True,
         text=True,
         timeout=60,
-        env={"STORAGE_BACKEND": "local", "PATH": "/usr/bin:/bin"},
+        env={"STORAGE_BACKEND": "local", "PATH": "/usr/bin:/bin",
+             "MIND_WORLD": str(tmp_path / "world"), "MIND_META": str(tmp_path / "meta")},
     )
     assert proc.returncode == 2, (proc.returncode, proc.stdout, proc.stderr)
     assert proc.stdout == ""

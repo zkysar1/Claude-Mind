@@ -404,7 +404,7 @@ def test_convention_step_2_no_longer_hardcodes_absolute_roots():
         "Step 2 must run the freshness advisory for the goal's own repos")
 
 
-def test_phase_3_9_can_actually_reach_the_convention_that_carries_the_check():
+def test_phase_3_9_can_actually_reach_the_convention_that_carries_the_check(tmp_path):
     """The INTEGRATION PATH pin (sq-019), and the one link the tests above miss.
 
     Every other test here checks an endpoint: the script behaves, and the
@@ -421,9 +421,15 @@ def test_phase_3_9_can_actually_reach_the_convention_that_carries_the_check():
     import os
     import subprocess as sp
     from _bash_helpers import BASH  # never a bare "bash" argv[0] ()
+    from _frontier_world import NO_WORLD, world_self_role
+    env = dict(os.environ)
+    if world_self_role() == NO_WORLD:  # the loader is still under test: give it a world holding the file
+        (tmp_path / "conventions").mkdir()
+        (tmp_path / "conventions" / "pre-execution.md").write_text("# Pre-Execution\n", encoding="utf-8")
+        env["MIND_WORLD"] = str(tmp_path)
     p = sp.run([BASH, "core/scripts/load-conventions.sh", "pre-execution"],
                capture_output=True, text=True, cwd=str(PROJECT_ROOT),
-               env=dict(os.environ), timeout=60)
+               env=env, timeout=60)
     out = (p.stdout or "").strip()
     if not out and "not reachable" in (p.stderr or ""):
         import pytest

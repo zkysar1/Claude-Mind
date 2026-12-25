@@ -56,6 +56,8 @@ import os
 import sys
 from pathlib import Path
 
+import pytest
+
 SCRIPT_DIR = Path(__file__).resolve().parent
 CORE_SCRIPTS = SCRIPT_DIR.parent
 sys.path.insert(0, str(CORE_SCRIPTS))
@@ -105,6 +107,14 @@ def two_queue_fixture():
         row("g-115-2687", 13.66, "world"),
         row("g-115-5442", 10.47, "world"),
     ]
+
+
+@pytest.fixture(autouse=True)
+def _resident_agent(monkeypatch):
+    """The lane persists its counter only for an agent resident on this box
+    (_agent_is_resident). A checkout ships agents/<name>/ with no local-paths.conf,
+    so the ambient agent reads as a cross-agent probe and `primed` writes nothing."""
+    monkeypatch.setattr(gs, "AGENT_DIR", None)
 
 
 def primed(tmp_path, k=5):

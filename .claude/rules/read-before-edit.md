@@ -36,7 +36,8 @@ Applies to:
 1. **Read the file first**: Before invoking Edit, MultiEdit, or overwriting Write
    on a file, verify that you have Read that specific file in the current session.
    If you have not, Read it now. Partial reads (offset/limit) count only if they
-   cover the region being edited.
+   cover the region being edited. A line number from an earlier read, a goal or a
+   review may have drifted: find the text again.
 2. **Retrieval counts for knowledge files**: For knowledge tree nodes, convention
    files, and reasoning bank entries, a `retrieve.sh` call that returned the
    relevant category in the current turn satisfies the context requirement. You
@@ -57,11 +58,9 @@ Applies to:
 
 ## Anti-patterns
 
-- Editing a SKILL.md from memory of "what I wrote last session" without re-reading
-- Applying a fix to a script based on a stale-context line number that has drifted
-- Writing to a config file based on a summary's claim about its current contents
 - Ignoring the `[pre-edit-context-gate] ADVISORY` warning and proceeding anyway
-- Using Write to overwrite a file whose current contents you have not verified
+
+More examples: `core/config/rule-anti-patterns.md`.
 
 ## Cross-references
 

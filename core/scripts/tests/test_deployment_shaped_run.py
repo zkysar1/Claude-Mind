@@ -477,7 +477,8 @@ def test_stop_daemons_says_so_when_psutil_is_missing(tmp_path, monkeypatch, caps
     40 of 40 legs: the harness must say that it identified nothing."""
     rt = tmp_path / "rt"
     rt.mkdir()
-    mine = _spawn(SLEEPER, rt=rt)
+    # Not _spawn: that waits for the stand-in through psutil, which this box may be missing for real.
+    mine = subprocess.Popen(SLEEPER, env={**os.environ, "RUNTIME_DIR": str(rt)})
     try:
         (rt / "daemon.pid").write_text(str(mine.pid), encoding="utf-8")
         monkeypatch.setattr(dsr, "psutil", None)

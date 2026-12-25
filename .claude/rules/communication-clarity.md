@@ -43,11 +43,6 @@ reasoning, do not silently accept the complex path.
 
 ## Anti-patterns
 
-- "This could potentially be related to..." when the log file is readable
-- Silently implementing the complex approach because that is what was described
-- Creating fallback chains that mask the real source of a failure
-- Duplicating configuration across files instead of referencing a single source
-- Hedging on infrastructure status without running the diagnostic commands
-- "Possibly X might Y" in a verify summary after an execution that produced Y
-- "I think the goal succeeded" when the verification artifact is in hand
 - "It seems like" / "appears to" / "might be" in a finalized report paragraph
+
+More examples: `core/config/rule-anti-patterns.md`.

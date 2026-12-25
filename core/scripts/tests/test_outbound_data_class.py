@@ -225,7 +225,8 @@ def _blob(tmp_path):
 
 def test_cli_exit_codes_and_a_masked_refusal(tmp_path):
     clean = _cli(tmp_path, "an ordinary status line")
-    assert (clean.returncode, clean.stderr) == (0, "")
+    said = [l for l in clean.stderr.splitlines() if _CONFS or not l.startswith("[_paths] WARN")]  # no conf, no agent to name
+    assert (clean.returncode, said) == (0, [])
     own = _cli(tmp_path, f"line one\nping {OWNER}")
     assert own.returncode == odc.REFUSAL_RC == 5
     assert "REFUSED" in own.stderr and "line 2" in own.stderr and SHAPED in own.stderr

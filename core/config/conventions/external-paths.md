@@ -44,6 +44,9 @@ Properties:
   knowledge tree + meta strategies and must never be committed.
 - **Override**: `.mind-data/.env.local` may set WORLD_PATH/META_PATH to point a
   tier elsewhere while keeping the rest under `.mind-data/`.
+- **One pair for all agents**: once the dir exists, it decides for every agent, whatever
+  their `local-paths.conf` names. `validate-paths.sh` reports a folder that a conf names and
+  nobody uses, and `init-mind.sh` stops before it sets up an agent that would cause this.
 - **Created by `/start`**: the UNINITIALIZED flow's suggested default is
   `.mind-data/world` + `.mind-data/meta` (B1/B4); B3/B6 `mkdir -p` them on accept.
 - **Migration**: an existing external-conf setup is moved into `.mind-data/` by

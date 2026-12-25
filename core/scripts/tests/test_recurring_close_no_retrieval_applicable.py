@@ -90,6 +90,7 @@ def _run_wrapper(args: list[str]) -> subprocess.CompletedProcess:
         [BASH, RECURRING_CLOSE_SH.as_posix(), *args],
         capture_output=True,
         text=True,
+        env={"MIND_AGENT": "alpha", **os.environ},  # an unbound session is refused before the parser
         cwd=REPO_ROOT.as_posix(),
     )
 

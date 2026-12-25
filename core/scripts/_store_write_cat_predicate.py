@@ -15,6 +15,16 @@ Filed under g-115-4790.
 from __future__ import annotations
 
 import re
+import unicodedata
+
+try:
+    # A heredoc body is DATA, not a command: notes written via `cat > f <<EOF` that
+    # describe the shape must not fire. One implementation, shared by the sibling
+    # predicates; an interpreter-fed body is kept.
+    from _embedded_block_predicate import _strip_heredoc_bodies
+except Exception:  # pragma: no cover - fail open, never break the hook
+    def _strip_heredoc_bodies(text):
+        return text
 
 OVERRIDE_TOKEN = "STORE_WRITE_CAT_OVERRIDE"
 
@@ -82,24 +92,102 @@ _FIX = (
 )
 
 
-# One word of letters (of any language), digits and hyphens: nothing in it means anything to a shell.
-_CHECK_WORD = re.compile(r"[^\W_](?:[^\W_]|-)*")
+# Every spelling of grep (egrep, fgrep, zgrep, ...), not pgrep. Only `grep` itself counts as the check.
+_ANY_GREP = r"\b(?!pgrep\b)[a-z]{0,4}grep\b"
+_SEPARATORS = ";&|\n"
+
+
+def _is_word(w: str) -> bool:
+    """One word of letters (of any script, with their combining marks and joiners), digits and hyphens:
+    nothing in it means anything to a shell."""
+    return w[:1].isalnum() and all(
+        c.isalnum() or c in "-\u200c\u200d" or unicodedata.category(c).startswith("M") for c in w)
+
+
+def _walk(s: str, one_command: bool) -> tuple[int, int, bool, int]:
+    """Follow the quoting of shell text from its start. Returns (end, open_at, sep, stray_at): where the
+    walk stopped (the first unquoted separator when one_command, else the end), where the quote still open
+    there began, whether a separator stood inside quotes or after a backslash, and where an apostrophe
+    first closed straight into a letter (it's). -1 stands for none."""
+    quote, open_at, sep, stray_at, i = "", -1, False, -1, 0
+    while i < len(s):
+        c = s[i]
+        if c == "\\" and quote != "'":
+            i += 1
+            sep = sep or (i < len(s) and s[i] in _SEPARATORS)
+        elif quote:
+            if c == quote:
+                if c == "'" and stray_at < 0 and s[i + 1:i + 2].isalpha():
+                    stray_at = i
+                quote, open_at = "", -1
+            else:
+                sep = sep or c in _SEPARATORS
+        elif c in "\"'":
+            quote, open_at = c, i
+        elif c == "#" and (i == 0 or s[i - 1] in " \t"):
+            end = s.find("\n", i)
+            i = len(s) if end < 0 else end
+            continue
+        elif one_command and c in _SEPARATORS:
+            break
+        i += 1
+    return i, open_at, sep, stray_at
+
+
+def _phrase_grep(head: str, start: int, end: int, file_pattern: str, line_open: dict) -> bool:
+    """True when a phrase was typed into the grep at head[start:end] and it reaches the file: a separator
+    inside quotes in a command that reads the file, or a stray quote mark with the file later on the
+    line. The search for greps stops at a separator, so it sees neither."""
+    if head[start - 1:start] == "-":
+        return False  # an option such as --grep, not a command
+    line_start = head.rfind("\n", 0, start) + 1
+    line_end = head.find("\n", end)
+    line_end = len(head) if line_end < 0 else line_end
+    if line_start not in line_open:  # a line is walked once, however many greps it holds
+        line_open[line_start] = _walk(head[line_start:line_end], False)[1]
+    rest = head[end:line_end]  # the line, not the lines below it: a text written by this
+    # command may say "grep" and hold an apostrophe later on it (, foxtrot)
+    stop, _, sep, stray_at = _walk(rest, True)  # the grep's own command
+    open_at = line_open[line_start] - (end - line_start)  # below 0: none, or opened before this grep
+    hit = (sep and re.search(file_pattern, rest[:stop])) or any(
+        at >= 0 and re.search(file_pattern, head[end + at:line_end]) for at in (stray_at, open_at))
+    # asked last: the word grep inside a quoted text is not a command
+    return bool(hit) and _walk(head[line_start:start], False)[1] < 0
 
 
 def _asserted(text: str, before: int, f: str) -> bool | None:
     """True when text[:before] holds BOTH a size test and a grep for a check word on exactly file f.
-    None when both are there but a grep of f looks for more than a plain check word: a phrase of the
-    text was typed into the command, where a quote mark in it would end the quotes."""
+    None when a grep of f, in any spelling, looks for more than a plain check word or is in a form not
+    read here: a phrase of the text was typed into the command, where a quote mark in it would end the
+    quotes."""
     head = text[:before]
+    shell = _strip_heredoc_bodies(head + "\n\0")  # what a heredoc writes is a text, no command
+    if shell.endswith("\0"):                      # else the write itself stands in it, with its check
+        head = shell[:-1]
     q = r"[\"']?"
     fe = re.escape(f)
+    # Not a longer name that ends in this one (old-x.txt is not x.txt); ./x.txt and -fx.txt still count.
+    named = r"(?:(?<![\w.-])|(?<=\s-[a-zA-Z])|(?<=\s-[a-zA-Z]{2}))" + q + fe + q + r"(?![\w./-])"
     size = re.search(r"(?:\btest\s+(?:-s|-n)\s+|\[\[?\s+-s\s+)" + q + fe + q + r"(?![\w./-])", head)
-    greps = re.findall(r"\bgrep\b[^\n;&|]*?" + q + fe + q + r"(?![\w./-])", head)
-    if not (size and greps):
+    checks = re.search(r"\bgrep\b[^\n;&|]*?" + named, head)
+    greps = re.findall(_ANY_GREP + r"[^\n;&|]*?" + named, head)
+    line_open: dict = {}
+    phrase = any(_phrase_grep(head, m.start(), m.end(), named, line_open) for m in re.finditer(_ANY_GREP, head))
+    if not (size and (checks or phrase)):
         return False
+    operand = q + fe + q + r"(?![\w./-])"
     words = [m.group("w") for m in re.finditer(
-        r"\bgrep\s+(?:-[-\w]*\s+)*(?P<w>'[^'\n]*'|\"[^\"\n]*\"|[^\s'\"]+)\s+" + q + fe + q + r"(?![\w./-])", head)]
-    plain = len(words) == len(greps) and all(_CHECK_WORD.fullmatch(re.sub(r"^(['\"])(.*)\1$", r"\2", w)) for w in words)
+        # options; -m takes its number (-qm 1); -A, -B and -C are left alone, so their number is never the word
+        _ANY_GREP + r"\s+(?P<options>(?:(?:-[a-zA-Z]*m\s+\d+|--(?:colou?r|max-count)=\w+|-(?![a-zA-Z]*[mABC]\s)[-\w]*)\s+)*)"
+        r"(?P<w>'[^'\n]*'|\"[^\"\n]*\"|[^\s'\"<]+)\s+"
+        # the file operand, or stdin from it; "alone" is set when no other operand follows
+        r"(?P<via><\s*|--\s+)?" + operand + r"(?P<alone>(?=[ \t]*(?:$|[;&|\n)#]|\d*>)))?", head)
+        # a form with a number, =value, -- or < takes no other operand: a grep of two files
+        # passes when either one holds the word
+        if m.group("alone") is not None
+        or not (m.group("via") or re.search(r"\s\d|=", m.group("options")))]
+    plain = (not phrase and len(words) == len(greps)
+             and all(_is_word(re.sub(r"^(['\"])(.*)\1$", r"\2", w)) for w in words))
     return True if plain else None
 
 
@@ -135,8 +223,9 @@ def decide(payload_text: str) -> str | None:
                 if asserted is None:
                     return (
                         f"REFUSED: the grep that checks {f} before {sorted(wrappers)[0]} looks for more than "
-                        "one plain word. A phrase of a text typed into a command can end its quotes, and the "
-                        "shell runs what follows. " + _FIX
+                        f"one plain word, or is in a form this gate cannot read: write `grep -q WORD {f}`. A "
+                        "phrase of a text typed into a command can end its quotes, and the shell runs what "
+                        "follows. " + _FIX
                     )
                 if not asserted:
                     return (

@@ -92,7 +92,8 @@ def _update(box, value):
     the REAL working tree, so it is the one a completed close needs (see test_completed_by_sid_stamp)."""
     world, repo, _sha = box
     env = os.environ.copy()
-    env.update({"STORAGE_BACKEND": "local", "MIND_WORLD": str(world), "MIND_AGENT": "delta",
+    env.update({"STORAGE_BACKEND": "local", "MIND_WORLD": str(world),
+                "MIND_META": str(world.parent / "meta"), "MIND_AGENT": "delta",
                 "MIND_OVERRIDE_ALL": "test-fixture"})
     env.pop("MIND_SID", None)
     return subprocess.run(

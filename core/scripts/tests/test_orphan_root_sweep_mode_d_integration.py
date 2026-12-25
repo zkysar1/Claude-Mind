@@ -41,11 +41,14 @@ PUA empty-quotes verify via byte probe).
 
 from __future__ import annotations
 
+import http.server
+import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 from pathlib import Path
 
 import pytest
@@ -172,7 +175,7 @@ def synthetic_root(tmp_path: Path) -> Path:
     return tmp_path
 
 
-def _invoke_sweep(synth_root: Path) -> subprocess.CompletedProcess:
+def _invoke_sweep(synth_root: Path, *args: str, **extra_env: str) -> subprocess.CompletedProcess:
     """Run synthetic core/scripts/orphan-root-sweep.sh and return result.
 
     Sets MIND_AGENT=delta so _paths.sh picks the synthetic delta/
@@ -220,10 +223,10 @@ def _invoke_sweep(synth_root: Path) -> subprocess.CompletedProcess:
     path_prefix = ":".join(["/mnt/c/Windows", "/c/Windows"])
     env["PATH"] = path_prefix + ":" + env.get("PATH", "")
     return subprocess.run(
-        [BASH_PATH, "core/scripts/orphan-root-sweep.sh"],
+        [BASH_PATH, "core/scripts/orphan-root-sweep.sh", *args],
         capture_output=True,
         text=True,
-        env=env,
+        env={**env, **extra_env},
         cwd=str(synth_root),
         # : 180s, not 60s. This subprocess (orphan-root-sweep.sh ->
         # `py -3` predicate + `find` filesystem scans) runs ~6s in isolation but
@@ -298,6 +301,45 @@ def test_drive_letter_colon_dir_detected(synthetic_root: Path) -> None:
     assert "MODE-D ORPHAN" in result.stdout, (
         f"expected MODE-D ORPHAN for `C:` or `C\\uf03a`; stdout: {result.stdout[-800:]}"
     )
+
+
+@pytest.mark.skipif(shutil.which("curl") is None, reason="the sweep asks the daemon by way of curl")
+def test_auto_clean_leaves_a_folder_of_the_users_own(synthetic_root: Path) -> None:
+    """The loop runs it with --auto-clean after each iteration. Where the daemon answered at the address the sweep
+    knows, it removed R/ (the source of an R package) and every other name of one letter, without a copy."""
+    for own in ("R", "C", "数"):
+        (synthetic_root / own).mkdir()
+        (synthetic_root / own / "model").write_text("the user's own work\n", encoding="utf-8")
+    (synthetic_root / "x").write_text("notes\n", encoding="utf-8")
+    drives = [f"C{U_F03A}"] + ([] if os.name == "nt" else ["D:"])
+    for drive in drives:
+        (synthetic_root / drive).mkdir()
+    git = ["git", "-C", str(synthetic_root), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+    subprocess.run([*git, "init", "-q"], check=True)
+    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "x"], check=True)
+    head = subprocess.run([*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+
+    class Health(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = json.dumps({"git_head_sha": head}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    with http.server.HTTPServer(("127.0.0.1", 0), Health) as daemon:
+        threading.Thread(target=daemon.serve_forever, daemon=True).start()
+        try:
+            result = _invoke_sweep(synthetic_root, "--auto-clean", MIND_DAEMON_URL=f"http://127.0.0.1:{daemon.server_port}",
+                                   NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
+        finally:
+            daemon.shutdown()
+    assert result.returncode == 0 and result.stdout.count("REMOVED: ") == len(drives), result.stdout + result.stderr
+    assert not any((synthetic_root / drive).exists() for drive in drives)
+    assert all((synthetic_root / own / "model").exists() for own in ("R", "C", "数")) and (synthetic_root / "x").exists()
 
 
 def test_multiple_cruft_entries_all_emitted(synthetic_root: Path) -> None:

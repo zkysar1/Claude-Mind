@@ -214,6 +214,7 @@ def cache_server():
 
 
 def _fetch(url, key=KEY_A, etag='"e1"', **env):
+    pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
     from owncloud_backend import OwnCloudBackend
     names = ("OWNCLOUD_OBJECT_CACHE", "OWNCLOUD_OBJECT_CACHE_TIMEOUT",
              "OWNCLOUD_OBJECT_CACHE_TOKEN", "MIND_API_TOKEN")
@@ -344,6 +345,7 @@ def test_cache_fetch_touches_no_instance_state_beyond_its_counters():
     starts using more of `self`. Rather than hope, assert the invariant the
     fixture depends on — if `_cache_fetch` ever reads real instance state,
     this fails and the fixture above must become a real instance."""
+    pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
     from owncloud_backend import OwnCloudBackend
     tree = ast.parse(textwrap.dedent(inspect.getsource(OwnCloudBackend._cache_fetch)))
     attrs = {n.attr for n in ast.walk(tree)

@@ -1913,6 +1913,29 @@ code on this box: moto is not installed here, so 10 of the 15 test files the fas
 planner has read no real receipt: the shape it reads is the one `composite_gc_apply` builds (`owncloud_backend.py`, the `receipt = {"kind": "composite-gc-archive", "format": 1` block
 and the closing `receipt.update(status=...)`), read from the code and not from a run, because the collector has never run against production. The 14 d window and the cap of 12 are choices.
 
+## The layout guard, and how a new layout goes out (g-378-20012)
+
+On 2026-12-25 the shared list was unreadable three times (00:44Z, about 00:55Z, 02:55Z): two store services had loaded an uncommitted edit of
+`_owncloud_composite.py`, then the edit was committed as "wip" and pushed. It put a marker made at process start in the head, so only the writing
+process could join it, and `split`'s own round trip runs in that process. `_composite_layout_guard.py` therefore asks before any segment is stored:
+does the head have only known parts, and can a separate process with the code of origin/main join it to the same bytes? If not, the write goes out as
+one whole file, which every reader takes, and one alarm stands on that box. Cost on the live list (28.7 MB, head 665 KB): 0.8 s for a proof, once
+per code and head shape on a box; 4 ms for every other write.
+
+**A layout with a new part goes out in two steps.** (1) The readers land on main and reach every box; the writer stays on the plain or the old layout by
+itself, because the part is not switched on. (2) When every box runs them, name the part in `OWNCLOUD_COMPOSITE_LAYOUTS` in the `env` object of
+`.claude/settings.json` (the alarm prints the name, e.g. `segment:census`). Taking the name out again is the way back: the next write is readable by all.
+
+**The time limit.** The writer holds the list's lock while the guard answers, and others give up on that lock after 10 s. So git and the proof share
+8 s (`BUDGET_S`). When they run out, the write goes out as one whole file, and the proof is tried again after ten minutes.
+
+**What it does not see.**
+- A change that keeps every part and the type of every field, in a head whose shapes this box proved before with the same code.
+- A value that is the same everywhere on one box and another one elsewhere, such as its name: the proof runs on the same box.
+- A new MEANING inside a record, with the same parts and types. It passes as soon as it is on main, while services that were not restarted read it the
+  old way. Give such a change a part of its own, so that the two steps above apply to it.
+- An unfinished edit of `owncloud_backend.py`, the file that calls the guard. The service warns about it when it starts, and that is all.
+
 ## The writer flag (U30)
 
 Committed on an alpha worker ref 2026-10-05: `OWNCLOUD_COMPOSITE_STORES=ayoai-mind` added to the `env` object of

@@ -118,6 +118,11 @@ def _make_supported_asp(asp_id: str, completed: int, total: int) -> dict:
 def _run_selector(world: Path, agent_dir: Path) -> list[dict]:
     env = os.environ.copy()
     env["MIND_WORLD"] = str(world)
+    meta = world.parent / "meta"
+    meta.mkdir()
+    # Weights have one source and no built-in default. Every assertion here reads raw.
+    (meta / "goal-selection-strategy.yaml").write_text("weights: {}\n", encoding="utf-8")
+    env["MIND_META"] = str(meta)
     env["MIND_AGENT"] = "alpha"
     env["MIND_AGENT_DIR"] = str(agent_dir)
     proc = subprocess.run(

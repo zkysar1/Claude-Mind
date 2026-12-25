@@ -1,5 +1,16 @@
 [
   {
+    "version": "2.12.150",
+    "previous_version": "2.12.149",
+    "date": "2026-12-25",
+    "breaking": false,
+    "cross_world": false,
+    "summary": "Release v2.12.149 plus seventeen changes. Rules: fifty repeated examples left the rules that load on every model call and stand in core/config/rule-anti-patterns.md; a Mind reads 3,933 bytes less per call, and nobody has measured whether a rule is followed less well without them. The scripts between two goals take about a quarter less time; every check still runs as often. The wake-up cannot be cancelled while a stop is still saving. No agent is told to remove a folder in which another agent keeps its memory. The old small loop runs only where the profile selects it. A recurring goal whose signal the installed release does not know runs on its own interval. A Mind without the cloud library gets its runner claim; where its git remote takes a push, the claim is kept there with one fetch and one push for each turn of the loop. Known fault: if that remote is replaced by a new one, the machine takes its own old claim for a live one; the repair comes with the next release. Before an update: stop the agents and commit. Tests: the whole suite on this source, set up like a new home: CONTROL 4/4 seeded probes red in each of 12 parts, 70,134 tests, 242 red in 59 files. 240 of them are red on v2.12.149 too. The other two are faults of the tests and are red on both versions under the same conditions: one when another service has written into the shared log, one when the disk is slow.",
+    "upgrade_recipe": null,
+    "rollback_recipe": null,
+    "min_source": null
+  },
+  {
     "version": "2.12.149",
     "previous_version": "2.12.148",
     "date": "2026-12-25",

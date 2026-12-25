@@ -57,11 +57,11 @@ DEFAULT_WM_SLOT = "last_curriculum_eval"
 
 def _load_yaml(path: Path):
     try:
-        import yaml  # type: ignore
+        from _yaml_load import safe_load as _safe_load  # type: ignore
     except ImportError:
         return None
     try:
-        return yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        return _safe_load(path.read_text(encoding="utf-8")) or {}
     except Exception as e:  # noqa: BLE001
         print(
             f"curriculum-cadence-check: WARN: yaml parse failed for {path}: {e}",

@@ -229,7 +229,7 @@ def _require_live_registry():
     import _paths
 
     world = _paths._resolve_external("MIND_WORLD", "WORLD_PATH")
-    if not (world / "forged-skills.yaml").is_file():
+    if world is None or not (world / "forged-skills.yaml").is_file():
         pytest.skip(f"no live registry at {world} — this assertion needs a real world")
     return world
 

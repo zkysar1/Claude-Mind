@@ -18,6 +18,7 @@ import sys
 from pathlib import Path
 
 import yaml  # PyYAML — same hard dependency as capability-gate.py
+from _yaml_load import safe_load as _safe_load
 
 # Per-process dedup so the same file doesn't spam stderr across every consumer
 # call (capability-gate, blocker-create-gate, audits often hit the same path).
@@ -70,7 +71,7 @@ def parse_front_matter(skill_path) -> dict:
             )
         return {}
     try:
-        data = yaml.safe_load(m.group(1)) or {}
+        data = _safe_load(m.group(1)) or {}
     except yaml.YAMLError:
         return {}
     if not isinstance(data, dict):

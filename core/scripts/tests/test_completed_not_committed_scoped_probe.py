@@ -35,8 +35,12 @@ import subprocess
 import sys
 from pathlib import Path
 
+from _frontier_world import requires_configured_world
+
 SCRIPT = Path(__file__).resolve().parent.parent / "completed-not-committed-sweep.py"
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
+
+_REAL_SWEEP = requires_configured_world("it runs the real sweep, which reads this box's queues through the daemon")
 
 
 def _import():
@@ -62,6 +66,7 @@ def _run(*args):
 # --no-fetch must not crash, and must not be vacuous
 # ---------------------------------------------------------------------------
 
+@_REAL_SWEEP
 def test_no_fetch_emits_valid_json_and_exits_clean():
     """Regression: the first --no-fetch build put PosixPath objects in the
     fetch_status dict, which json.dumps refuses ('keys must be str, int, float,
@@ -74,6 +79,7 @@ def test_no_fetch_emits_valid_json_and_exits_clean():
     json.loads(proc.stdout)          # must parse, not merely contain a brace
 
 
+@_REAL_SWEEP
 def test_no_fetch_marks_every_repo_skipped_rather_than_dropping_it():
     """The skip must be VISIBLE per repo, not silent. A reader of the report has
     to be able to tell a skipped refresh from a repo that was never discovered."""
@@ -88,6 +94,7 @@ def test_no_fetch_marks_every_repo_skipped_rather_than_dropping_it():
     assert set(fetch_status.values()) == {"skipped_no_fetch"}
 
 
+@_REAL_SWEEP
 def test_no_fetch_still_resolves_default_refs_so_the_probe_is_not_vacuous():
     """THE load-bearing assertion. Tier 2 decides stranded-ness by comparing a
     SHA against the repo's default ref. If --no-fetch left default_refs empty,
@@ -188,6 +195,7 @@ def test_goal_scoping_narrows_the_population_to_one():
         "unknown-id sibling test cannot distinguish from correct behaviour")
 
 
+@_REAL_SWEEP
 def test_unknown_goal_id_scans_zero_rather_than_falling_back_to_the_fleet():
     """A typo'd goal id must scan NOTHING. Falling back to the full population
     would make a scoped probe silently fleet-wide — slow, and attributing other

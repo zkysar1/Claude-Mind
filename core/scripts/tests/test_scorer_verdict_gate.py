@@ -47,6 +47,14 @@ _REAL_HELD_CHECK = svg._held_by_this_session  # kept before the autouse stub bel
 
 
 @pytest.fixture(autouse=True)
+def _resident_agent(monkeypatch):
+    """The writer records a verdict only for an agent resident on this box (_agent_is_resident).
+    A checkout ships agents/<name>/ with no local-paths.conf, so the ambient agent reads as a
+    cross-agent probe and nothing is written."""
+    monkeypatch.setattr(gs, "AGENT_DIR", None)
+
+
+@pytest.fixture(autouse=True)
 def _no_live_claim_read(monkeypatch):
     """main() asks whether the caller holds the goal before it refuses; no test here may read a
     live queue to answer that."""

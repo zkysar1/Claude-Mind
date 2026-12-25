@@ -72,6 +72,8 @@ FAST_S = 10.0
 def _spawn(subcommand):
     env = dict(os.environ)
     env["LOOP_STATE_SAVE_STDIN_TIMEOUT_S"] = CHILD_DEADLINE_S
+    # The writer refuses an unbound session (rc 2) before it reads stdin. Every case here ends before a write.
+    env.setdefault("MIND_AGENT", "test-agent-isolated")
     return subprocess.Popen(
         [sys.executable, str(LOOP_STATE_SAVE_PY), subcommand],
         stdin=subprocess.PIPE,

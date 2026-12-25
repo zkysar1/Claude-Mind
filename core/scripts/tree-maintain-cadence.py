@@ -64,9 +64,9 @@ def _tree_read(flag):
 
 
 def _config():
-    import yaml  # noqa: E402
+    from _yaml_load import safe_load as _safe_load  # noqa: E402
     import _paths  # noqa: E402
-    cfg = yaml.safe_load((_paths.CONFIG_DIR / "aspirations.yaml").read_text(encoding="utf-8"))
+    cfg = _safe_load((_paths.CONFIG_DIR / "aspirations.yaml").read_text(encoding="utf-8"))
     try:
         block = cfg["maintenance_cadence"]["tree_maintain"]
         return {"hours_cadence": float(block["hours_cadence"]),

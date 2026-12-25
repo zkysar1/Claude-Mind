@@ -132,8 +132,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-import yaml
-
 try:
     import psutil  # cross-platform process introspection — Windows/macOS/Linux
     _PSUTIL_AVAILABLE = True
@@ -158,6 +156,7 @@ def project_root() -> Path:
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _paths import agent_dir as _paths_agent_dir  # noqa: E402
 from _rt import _api_token as _rt_api_token  # noqa: E402
+from _yaml_load import safe_load as _safe_load  # noqa: E402
 
 # : never hardcode the escalation aspiration —  is the UPSTREAM
 # deployment's queue and does not exist elsewhere, so a literal files nothing.
@@ -591,7 +590,7 @@ def _heartbeat_stale_threshold_seconds() -> float:
     try:
         cfg_path = Path(__file__).resolve().parent.parent / "config" / "aspirations.yaml"
         with open(cfg_path, "r", encoding="utf-8") as f:
-            cfg = yaml.safe_load(f) or {}
+            cfg = _safe_load(f) or {}
         m = ((cfg.get("runner_heartbeat") or {}).get("stale_minutes"))
         if isinstance(m, (int, float)) and m > 0:
             return float(m) * 60.0
@@ -962,7 +961,7 @@ def _diary_stale_threshold_seconds() -> float:
     try:
         cfg_path = Path(__file__).resolve().parent.parent / "config" / "aspirations.yaml"
         with open(cfg_path, "r", encoding="utf-8") as f:
-            cfg = yaml.safe_load(f) or {}
+            cfg = _safe_load(f) or {}
         m = ((cfg.get("runner_heartbeat") or {}).get("stalled_diary_stale_minutes"))
         if isinstance(m, (int, float)) and m > 0:
             return float(m) * 60.0
@@ -1195,7 +1194,7 @@ class BackgroundJobProbe(Probe):
                 self.reported.clear()
             return []
         try:
-            data = yaml.safe_load(self.bg_path.read_text(encoding="utf-8")) or {}
+            data = _safe_load(self.bg_path.read_text(encoding="utf-8")) or {}
         except Exception:
             return []
         jobs = data.get("jobs") or []
@@ -3771,7 +3770,7 @@ def _git_drift_config() -> dict:
     try:
         cfg_path = Path(__file__).resolve().parent.parent / "config" / "aspirations.yaml"
         with cfg_path.open(encoding="utf-8") as f:
-            cfg = ((yaml.safe_load(f) or {}).get("git_drift") or {})
+            cfg = ((_safe_load(f) or {}).get("git_drift") or {})
     except Exception:  # noqa: BLE001 — a config read must never kill the tick
         cfg = {}
     out = {
@@ -5474,7 +5473,7 @@ def _dependency_funnel_config() -> dict:
     try:
         cfg_path = Path(__file__).resolve().parent.parent / "config" / "aspirations.yaml"
         with cfg_path.open(encoding="utf-8") as f:
-            cfg = ((yaml.safe_load(f) or {}).get("dependency_funnel") or {})
+            cfg = ((_safe_load(f) or {}).get("dependency_funnel") or {})
     except Exception:  # noqa: BLE001 — a config read must never kill the tick
         cfg = {}
     out = {

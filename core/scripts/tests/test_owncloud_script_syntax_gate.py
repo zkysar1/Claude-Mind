@@ -39,7 +39,7 @@ pytestmark = pytest.mark.skipif(
     shutil.which(BASH) is None, reason="no bash on this box: the gate has nothing to run")
 
 BUCKET = "zds-data"
-ENV_ID = "ayoai-mind"
+ENV_ID = "test-env"
 
 # A teardown-shaped script that parses, and the same script with one fi too many, which
 # bash -n refuses at line 6 (rc 2): the shape of the 2026-12-10 file.

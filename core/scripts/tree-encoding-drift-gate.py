@@ -35,6 +35,7 @@ sys.path.insert(0, str(SCRIPT_DIR))
 
 try:
     import yaml
+    from _yaml_load import safe_load as _safe_load
     from _paths import AGENT_DIR, CORE_ROOT
     from _fileops import acquire_lock, release_lock
 except Exception:
@@ -47,7 +48,7 @@ def _read_threshold():
         cfg_path = Path(CORE_ROOT) / "config" / "aspirations.yaml"
         if not cfg_path.exists():
             return 3
-        cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
+        cfg = _safe_load(cfg_path.read_text(encoding="utf-8")) or {}
         v = cfg.get("tree_encoding_drift_threshold", 3)
         return int(v)
     except Exception:
@@ -98,7 +99,7 @@ def main():
         sys.exit(0)
     try:
         try:
-            wm = yaml.safe_load(wm_path.read_text(encoding="utf-8")) or {}
+            wm = _safe_load(wm_path.read_text(encoding="utf-8")) or {}
         except Exception:
             sys.exit(0)
 

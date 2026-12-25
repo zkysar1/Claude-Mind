@@ -8,11 +8,19 @@ The signal is the world's own declaration: config/compatibility.yaml `self_role`
 promote-to-upstream.sh reads. `frontier` runs the test. A downstream or seed role skips it with the
 reason in the report. An unreadable role RUNS it: a wrong skip deletes coverage everywhere, a wrong
 run costs a red on one box, the same direction run-full-suite takes for fleet_layout.
+
+NO world at all is a third case, not an unreadable one. A fresh clone, a promotion worktree and a CI
+runner configure no world tier, so _paths resolves WORLD_DIR to None and _bare_checkout_tier points it
+at an empty throwaway directory. The records these tests assert on cannot be there, so the test is
+skipped and says so. A configured world whose role cannot be read still runs it.
 """
 import functools
 from pathlib import Path
 
 import pytest
+
+
+NO_WORLD = "no world is configured"
 
 
 def read_role(world_dir):
@@ -28,15 +36,30 @@ def read_role(world_dir):
 
 @functools.lru_cache(maxsize=1)
 def world_self_role():
+    import _bare_checkout_tier
     import _paths
+    if no_world_configured(_paths.WORLD_DIR, _bare_checkout_tier._ROOT):
+        return NO_WORLD
     return read_role(_paths.WORLD_DIR)
+
+
+def no_world_configured(world_dir, throwaway_root):
+    """True when the resolver found no world: WORLD_DIR is None, or the throwaway tier stands in for it."""
+    return world_dir is None or (throwaway_root is not None and Path(world_dir) == Path(throwaway_root) / "world")
 
 
 def skip_reason(role):
     """None when the test should run, else the reason it is skipped."""
     if role in (None, "frontier"):
         return None
+    if role == NO_WORLD:
+        return "needs the frontier origin's own world data; no world is configured in this checkout"
     return "needs the frontier origin's own world data; this world's self_role is %r (g-358-244)" % role
+
+
+def requires_configured_world(why):
+    """A pytest mark for a test that reads THIS box's own world, whatever its role: skip only where none is configured."""
+    return pytest.mark.skipif(world_self_role() == NO_WORLD, reason="%s: %s in this checkout" % (why, NO_WORLD))
 
 
 def requires_frontier_world(why):

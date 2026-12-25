@@ -128,12 +128,12 @@ def _warn(msg: str) -> None:
 
 def _load_yaml(path: Path):
     try:
-        import yaml  # type: ignore
+        from _yaml_load import safe_load as _safe_load  # type: ignore
     except ImportError:
         _warn(f"PyYAML unavailable — cannot read {path.name}; using defaults")
         return None
     try:
-        return yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        return _safe_load(path.read_text(encoding="utf-8")) or {}
     except Exception as e:
         _warn(f"yaml parse failed for {path}: {e}")
         return None

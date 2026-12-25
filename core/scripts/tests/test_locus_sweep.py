@@ -30,6 +30,8 @@ from pathlib import Path
 
 import pytest
 
+from _frontier_world import requires_configured_world
+
 SCRIPTS = Path(__file__).resolve().parent.parent
 SCRIPT = SCRIPTS / "locus-sweep.py"
 
@@ -101,6 +103,7 @@ def _digest(paths):
     return {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
 
 
+@requires_configured_world("it runs the sweep over this box's live queues")
 def test_a_real_run_leaves_every_deferred_goal_byte_unchanged():
     """The goal's check 2, run against the live corpus rather than a fixture.
 

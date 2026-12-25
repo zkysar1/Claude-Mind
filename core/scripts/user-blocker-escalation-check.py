@@ -315,10 +315,10 @@ def _read_cadence_hours(cli_value) -> float:
     if cli_value is not None:
         return float(cli_value)
     try:
-        import yaml  # noqa: PLC0415
+        from _yaml_load import safe_load as _safe_load  # noqa: PLC0415
         cfg_path = CORE_ROOT / "config" / "aspirations.yaml"
         with open(cfg_path, "r", encoding="utf-8") as fh:
-            cfg = yaml.safe_load(fh) or {}
+            cfg = _safe_load(fh) or {}
         block = cfg.get("user_blocker_escalation") or {}
         val = block.get("cadence_hours")
         if val is not None:

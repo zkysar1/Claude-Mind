@@ -27,6 +27,7 @@ hand-typed copies — a test that exercised only the CLI copy would pass while t
 defect stayed fully open (guard-742/547, the same class this codebase re-learns).
 """
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -268,7 +269,7 @@ def test_override_header_admits_a_new_field(_stub_world):
     assert record["justification"] == "shipping its writer in this change", record
 
 
-def test_cli_twin_refuses_without_touching_the_store():
+def test_cli_twin_refuses_without_touching_the_store(tmp_path):
     """The CLI path carries the same refusal, and refuses BEFORE the lock.
 
     `g-000-00` does not exist; if the gate ran after the read, the error would be
@@ -280,6 +281,7 @@ def test_cli_twin_refuses_without_touching_the_store():
         [sys.executable, "core/scripts/aspirations.py",
          "update-goal", "g-000-00", "__probe__", "x"],
         cwd=str(_PROJECT_ROOT), capture_output=True, text=True, timeout=60,
+        env={**os.environ, "MIND_WORLD": str(tmp_path / "world"), "MIND_META": str(tmp_path / "meta")},
     )
     assert proc.returncode != 0, "CLI admitted an unknown field"
     err = proc.stderr

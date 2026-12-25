@@ -33,7 +33,7 @@ botocore_exc = pytest.importorskip("botocore.exceptions")
 ClientError = botocore_exc.ClientError
 
 BUCKET = "zds-data"
-ENV_ID = "ayoai-mind"
+ENV_ID = "test-env"
 
 # A plain (not gzip, not composite) store with no merge handler, and a plain store that HAS one.
 # A registered store must not be safer here: its merge runs only on a stale fence or a diverged

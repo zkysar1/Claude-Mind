@@ -150,6 +150,8 @@ def _env(world: Path, df=None) -> dict:
     env["MIND_SID"] = MY_SID
     if df is not None:
         env["RT_DIR"] = str(df.runtime_dir)   # the seam that holds
+    else:   # the CLI child resolves its own meta; the daemon fixture brings one
+        env["MIND_META"] = str(world.parent / "meta")
     return env
 
 

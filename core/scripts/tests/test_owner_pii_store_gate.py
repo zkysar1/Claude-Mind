@@ -265,6 +265,7 @@ def test_the_own_cloud_backend_gives_the_callback_text_and_puts_only_after_it_re
     """The production backend (own-cloud) runs the write callback against an io.StringIO and PUTs afterwards. Those
     are the two facts the guard rests on: a text handle it can tally, and a raise inside the callback that no PUT
     follows. The real atomic_write runs with _put replaced by a recorder, so no object store is needed."""
+    pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
     import owncloud_backend
     puts = []
     monkeypatch.setattr(owncloud_backend.OwnCloudBackend, "_put",

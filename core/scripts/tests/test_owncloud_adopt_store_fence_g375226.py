@@ -57,7 +57,7 @@ BUCKET = "zds-data"
 LOCKS = "example-lock-table"
 SESSIONS = "example-sessions-table"
 REGION = "us-east-2"
-ENV_ID = "ayoai-mind"
+ENV_ID = "test-env"
 
 WM = "working-memory.yaml"
 # The two mirrors differ in ONE stamp line and have the SAME length: a same-size,

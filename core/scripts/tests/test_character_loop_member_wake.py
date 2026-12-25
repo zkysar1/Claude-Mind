@@ -20,10 +20,13 @@ full duration and returns 0 — the assertion on rc=2 fails.
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 import time
 from pathlib import Path
+
+import pytest
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))  # _bash_helpers lives beside the tests
@@ -117,3 +120,71 @@ def test_a_member_line_ends_the_idle_wait_the_one_loop_gives(tmp_path):
     assert rc == 2, f"a pending member line must end an idle wait with exit 2; got rc={rc}"
     assert elapsed < 4, f"the idle wait must end at once, not run its 5 s; took {elapsed:.1f}s"
     assert say.exists(), "the sleep script consumed the .say; only the harness may"
+
+
+# --- : an urgent event that the harness has queued and not handed over yet ---------------------------------
+
+
+@pytest.fixture()
+def looks(tmp_path):
+    """(rc, what it printed) of a wait whose one-second steps take no time: `sleep` is a stand-in that prints `slept N` and runs the
+    N-th of `after`, shell code with $QUEUE and $SIGNAL in it, so an event lands exactly between two looks. The script runs in a
+    tree of its own, because it looks for the queue in the project root that _paths.sh names."""
+    scripts, session = tmp_path / "core" / "scripts", tmp_path / "agents" / "rowan" / "session"
+    for folder in (scripts, session):
+        folder.mkdir(parents=True)
+    shutil.copy(INT_SLEEP, scripts / "interruptible-sleep.sh")
+    (scripts / "_paths.sh").write_text(f'AGENT_DIR="{session.parent.as_posix()}"\nPROJECT_ROOT="{tmp_path.as_posix()}"\n',
+                                       encoding="utf-8", newline="\n")
+    env = dict(os.environ, WAKE_DEBOUNCE_SECONDS="0", WAKE_BLOCKER_ONLY="1", BASH_ENV=(tmp_path / "steps.sh").as_posix(),
+               QUEUE=(tmp_path / ".observation-urgent").as_posix(), SIGNAL=(session / "perception-received").as_posix())
+    env.pop("MIND_SAY_FILE", None)
+
+    def run(seconds, *after):
+        steps = "\n".join(f"{n}) {code} ;;" for n, code in enumerate(after, 1) if code)
+        (tmp_path / "steps.sh").write_text(
+            f'N=0\nsleep() {{\nN=$((N + 1)); echo "slept $N"\ncase $N in\n{steps}\n*) : ;;\nesac\n}}\n', encoding="utf-8", newline="\n")
+        done = subprocess.run([BASH, (scripts / "interruptible-sleep.sh").as_posix(), str(seconds)], env=env, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, text=True, timeout=60)
+        return done.returncode, done.stdout
+    return run
+
+
+def _slept(steps, *woken):
+    return "".join(f"slept {n}\n" for n in range(1, steps + 1)) + "".join(f"WAKE_SOURCE {name}\n" for name in woken)
+
+
+def _event(tmp_path, seconds_ago):
+    """An urgent event as the vessel leaves it: the queue in the workspace root, and the signal that its hook raises."""
+    queue, signal = tmp_path / ".observation-urgent", tmp_path / "agents" / "rowan" / "session" / "perception-received"
+    for path in (queue, signal):
+        path.write_text('{"envelopeVersion": 1, "kind": "urgent"}', encoding="utf-8")
+        os.utime(path, (time.time() - seconds_ago,) * 2)
+    return queue, signal
+
+
+def test_an_event_that_came_while_the_model_wrote_ends_the_wait_at_the_second_look(looks, tmp_path):
+    queue, signal = _event(tmp_path, 40)
+    assert looks(9) == (2, _slept(1, "observation-urgent"))
+    assert queue.exists() and not signal.exists()  # the harness hands the event over and deletes the queue, never this script
+
+
+def test_an_event_during_the_wait_ends_it_by_its_signal_and_leaves_none_behind(looks, tmp_path):
+    """The hook raises the signal a moment after the event is queued. A wait that ended on the queue in between left the signal to
+    end the one loop's next rest, which counts a wake from 30 s before it, with nothing new."""
+    assert looks(9, "", 'touch "$QUEUE"', 'touch "$SIGNAL"') == (2, _slept(3, "perception-received"))
+    assert not (tmp_path / "agents" / "rowan" / "session" / "perception-received").exists()
+
+
+def test_a_queue_that_was_handed_over_between_two_looks_is_not_seen_twice(looks):
+    """A sleep in the background runs on while the harness hands an event over, and the next event gets a second look of its own."""
+    assert looks(9, 'touch "$QUEUE"', 'rm "$QUEUE"', 'touch "$QUEUE"', 'touch "$SIGNAL"') == (2, _slept(4, "perception-received"))
+
+
+def test_a_queue_that_nobody_can_read_ends_no_wait(looks, tmp_path):
+    """The harness deletes a queue it can't parse, but one it can't read stays, and would end every wait the moment it began."""
+    queue, _ = _event(tmp_path, 40)
+    queue.chmod(0)
+    if os.access(queue, os.R_OK):
+        pytest.skip("this user can read every file")
+    assert looks(9) == (0, _slept(9))

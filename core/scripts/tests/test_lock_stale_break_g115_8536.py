@@ -153,7 +153,7 @@ BUCKET = "zds-data"
 LOCKS = "example-lock-table"
 SESSIONS = "example-sessions-table"
 REGION = "us-east-2"
-ENV_ID = "ayoai-mind"
+ENV_ID = "test-env"
 
 
 @pytest.fixture(autouse=True)

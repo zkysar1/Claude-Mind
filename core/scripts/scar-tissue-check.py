@@ -397,12 +397,12 @@ def _load_cadence_config() -> dict:
            "min_age_days": DEFAULT_MIN_AGE_DAYS,
            "slate_cap": DEFAULT_SLATE_CAP}
     try:
-        import yaml
+        from _yaml_load import safe_load as _safe_load
         cfg_path = Path(PROJECT_ROOT) / "core" / "config" / "aspirations.yaml"
         if not cfg_path.exists():
             return cfg
         with open(str(cfg_path), "r", encoding="utf-8") as f:
-            loaded = yaml.safe_load(f) or {}
+            loaded = _safe_load(f) or {}
         block = loaded.get("scar_tissue_check") or {}
         cfg["goal_cadence"] = int(block.get("goal_cadence", cfg["goal_cadence"]))
         cfg["wm_slot"] = str(block.get("wm_slot", cfg["wm_slot"]))

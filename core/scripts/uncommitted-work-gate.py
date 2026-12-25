@@ -226,7 +226,10 @@ def _worker_own(args) -> int:
                   "Remedy: commit them (git add <the files>; git commit), push the carrier "
                   "(bash core/scripts/iteration-push.sh --push-worker-ref), then re-run this close.",
                   "If a file above is another session's work in this tree, or is not meant to land, "
-                  "name that file in --override-uncommitted and say whose it is (guard-7750)."]
+                  "name that file in --override-uncommitted and say whose it is (guard-7750).",
+                  "Never commit such a file as \"wip\" to get past this check: the carrier takes it to main. "
+                  "If nobody works on it here, park it: bash core/scripts/park-change.sh " + goal
+                  + " <file>... saves the change as a patch and puts the file back."]
     except Exception as e:  # noqa: BLE001 — the message failed, never the refusal
         lines = ["uncommitted-work-gate: REFUSED: " + goal + " (" + str(len(own))
                  + " uncommitted framework file(s); message failed: " + repr(e) + ")"]

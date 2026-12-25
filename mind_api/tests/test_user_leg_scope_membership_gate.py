@@ -30,6 +30,7 @@ copy — a refusal added only to the CLI copy would have been inert on the exact
 that admits the defect (guard-742).
 """
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -148,7 +149,7 @@ def test_other_fields_are_untouched():
     assert "user_leg_scope_not_canonical" not in body, body[:400]
 
 
-def test_cli_twin_refuses_without_touching_the_store():
+def test_cli_twin_refuses_without_touching_the_store(tmp_path):
     """The CLI path carries the same refusal, and refuses BEFORE the lock.
 
     `g-000-00` does not exist; if the gate ran after the read, the error would be
@@ -159,6 +160,7 @@ def test_cli_twin_refuses_without_touching_the_store():
         [sys.executable, "core/scripts/aspirations.py",
          "update-goal", "g-000-00", "user_leg_scope", "decision: prose head"],
         cwd=str(_PROJECT_ROOT), capture_output=True, text=True, timeout=60,
+        env={**os.environ, "MIND_WORLD": str(tmp_path / "world"), "MIND_META": str(tmp_path / "meta")},
     )
     assert proc.returncode != 0, "CLI admitted a non-canonical user_leg_scope"
     assert "exact-membership key" in proc.stderr, proc.stderr[-500:]

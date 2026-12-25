@@ -370,8 +370,8 @@ def load_config(config_path: Path | None = None) -> dict | None:
     """
     p = config_path or (SCRIPT_DIR.parent / "config" / "aspirations.yaml")
     try:
-        import yaml
-        cfg = (yaml.safe_load(p.read_text(encoding="utf-8")) or {}).get(
+        from _yaml_load import safe_load as _safe_load
+        cfg = (_safe_load(p.read_text(encoding="utf-8")) or {}).get(
             "housekeeping_tick")
     except Exception as exc:
         print(f"[housekeeping-tick] config unreadable ({exc}) — inert", file=sys.stderr)

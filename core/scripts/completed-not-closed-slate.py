@@ -191,12 +191,12 @@ def _load_config() -> Dict[str, Any]:
                            "min_claim_age_hours": _DEFAULT_MIN_CLAIM_AGE_HOURS,
                            "hold_ttl_hours": _DEFAULT_HOLD_TTL_HOURS}
     try:
-        import yaml
+        from _yaml_load import safe_load as _safe_load
         from _paths import PROJECT_ROOT
         path = os.path.join(str(PROJECT_ROOT), "core", "config", "aspirations.yaml")
         if os.path.exists(path):
             with open(path, "r", encoding="utf-8") as f:
-                block = (yaml.safe_load(f) or {}).get(_CONFIG_BLOCK) or {}
+                block = (_safe_load(f) or {}).get(_CONFIG_BLOCK) or {}
             cfg["per_iteration"] = int(block.get("per_iteration", cfg["per_iteration"]))
             cfg["min_claim_age_hours"] = float(
                 block.get("min_claim_age_hours", cfg["min_claim_age_hours"]))

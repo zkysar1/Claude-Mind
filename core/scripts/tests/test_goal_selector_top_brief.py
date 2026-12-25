@@ -227,8 +227,10 @@ def test_the_cli_carries_top_to_cmd_select(monkeypatch):
     assert seen == {"top": 3}
 
 
-def test_top_zero_is_refused_before_any_store_is_read():
-    env = dict(os.environ, MIND_AGENT=os.environ.get("MIND_AGENT", "alpha"))
+def test_top_zero_is_refused_before_any_store_is_read(tmp_path):
+    (tmp_path / "goal-selection-strategy.yaml").write_text("weights: {}\n", encoding="utf-8")  # the selector will not import without it
+    env = dict(os.environ, MIND_AGENT=os.environ.get("MIND_AGENT", "alpha"),
+               MIND_WORLD=str(tmp_path), MIND_META=str(tmp_path))
     proc = subprocess.run(
         [sys.executable, str(CORE_SCRIPTS / "goal-selector.py"), "select", "--top", "0"],
         capture_output=True, text=True, env=env, timeout=120)

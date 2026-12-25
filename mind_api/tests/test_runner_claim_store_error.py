@@ -18,6 +18,7 @@ import sys
 import tempfile
 import types
 import unittest
+from unittest import mock
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _MIND_API = os.path.dirname(_HERE)
@@ -133,6 +134,24 @@ class StoreErrorTestCase(unittest.TestCase):
         listing = _payload(_call(admin.runner_claims, _ctx(repo)))
         self.assertIsNone(listing.get("store_error"), listing)
         self.assertEqual(len(listing.get("claims") or []), 1, listing)
+
+    def test_a_live_holder_is_reported_held_without_the_cloud_sdk(self):
+        # A pure-local box need not have the cloud SDK. The endpoint and the store must
+        # still agree on one RunnerHeld type, or the peer's claim reads as a failure.
+        bare = os.path.join(self.tmp, "arbiter.git")
+        subprocess.run(["git", "init", "--bare", "-q", bare], check=True)
+        first = _mk_repo(self.tmp, "first", bare)
+        second = _mk_repo(self.tmp, "second", bare)
+        with mock.patch.dict(sys.modules, {"owncloud_backend": None}):
+            body = _payload(_call(admin.runner_acquire,
+                                  _ctx(first, agent="client-agent", token="tok-1")))
+            self.assertTrue(body.get("acquired"), body)
+            resp = _call(admin.runner_acquire,
+                         _ctx(second, agent="client-agent", token="tok-2"))
+        body = _payload(resp)
+        self.assertTrue(body.get("held"), body)
+        self.assertFalse(body.get("acquired"), body)
+        self.assertEqual(_status(resp), 200)
 
 
 if __name__ == "__main__":

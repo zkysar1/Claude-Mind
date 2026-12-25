@@ -59,7 +59,8 @@ CONSUMERS -- one predicate, two surfaces (rb-11636):
     `cap n=<k>/<cap>`, and line 2 is the decision payload on `block` only.
   - schedule-wakeup-gate.py calls arm_refusal_for() when it refuses the deadman
     sentinel from IDLE, so the refusal names the continuation instead of
-    "this turn ends normally".
+    "this turn ends normally". It calls cancel_refusal_for() on a cancel, which
+    it refuses until D7 has run (g-374-17706).
 Neither reads an agent-name env var: both pass the session dir and the SID from
 the hook payload, so the fleet's MIND_* shape and a vessel's renamed shape
 behave identically.
@@ -240,12 +241,34 @@ def arm_refusal(ev: Dict[str, Any], handoff: str) -> str:
     )
 
 
+def cancel_refusal(ev: Dict[str, Any], handoff: str) -> str:
+    return (
+        "ScheduleWakeup stop rejected: your graceful stop is NOT finished, and "
+        "this cancel is its last act but one (D7.05), made when the save is done. "
+        + _facts(ev, handoff) + "\n\n"
+        "What to do instead:\n"
+        f"  - Continue the stop now, in this turn: {_remaining(ev, handoff)}.\n"
+        "  - Make this same call at D7.05: it is approved once D7 has set the mode.\n"
+        f"  - {_RESUME}\n"
+        f"  - {_DONE}\n\n"
+        "See .claude/skills/aspirations-graceful-stop/SKILL.md (Phase GS-2)."
+    )
+
+
 def arm_refusal_for(session_dir: Path, sid: str) -> Optional[str]:
     """The continuation refusal when THIS session's stop is unfinished, else None."""
     ev = read_evidence(session_dir)
     if not classify(ev, sid)[0]:
         return None
     return arm_refusal(ev, handoff_status(session_dir))
+
+
+def cancel_refusal_for(session_dir: Path, sid: str) -> Optional[str]:
+    """The refusal of a net cancel when THIS session's stop is unfinished, else None."""
+    ev = read_evidence(session_dir)
+    if not classify(ev, sid)[0]:
+        return None
+    return cancel_refusal(ev, handoff_status(session_dir))
 
 
 def hook_verdict(session_dir: Path, sid: str, log_path: Optional[Path],

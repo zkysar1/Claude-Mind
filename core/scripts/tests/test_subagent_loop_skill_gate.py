@@ -203,6 +203,42 @@ def test_an_unbound_session_passes(tmp_path):
     assert _gate(_payload({"skill": "aspirations", "args": "loop"}), project=_project(tmp_path)) == (0, "")
 
 
+# --------------------------------------------------------------------------- the small loop only in its own homes
+
+
+def _home(tmp_path, profile):
+    """The reducer's tree (no forked working memory), its agent's profile.yaml holding `profile` (None: no file)."""
+    project = _project(tmp_path, forked=False)
+    if profile is not None:
+        (project / "agents" / "alpha" / "profile.yaml").write_text(profile, encoding="utf-8")
+    return project
+
+
+@pytest.mark.parametrize("body", [False, True], ids=["wrapper", "body"])
+@pytest.mark.parametrize("tool_input,profile", [
+    ({"skill": "character-loop", "step_done": "boot loaded"}, None),
+    ({"name": " /Character-Loop "}, "focus: null\n"),
+], ids=["no-profile", "no-loop-line"])
+def test_the_small_loop_is_refused_in_a_home_on_the_one_loop(tmp_path, body, tool_input, profile):
+    """: a Mind on the one loop took itself for "a game character" and called this skill instead of
+    finishing boot."""
+    rc, out = _gate(_bound(tool_input), body, project=_home(tmp_path, profile))
+    assert rc == 0
+    decision, reason = _decision(out)
+    assert decision == "deny"
+    assert "/character-loop " in reason and "Skill(aspirations) with args loop" in reason
+
+
+@pytest.mark.parametrize("body", [False, True], ids=["wrapper", "body"])
+def test_a_home_on_the_small_loop_keeps_it(tmp_path, body):
+    project = _home(tmp_path, "loop_profile: game-character\n")
+    assert _gate(_bound({"skill": "character-loop"}), body, project=project) == (0, "")
+
+
+def test_an_unbound_sessions_small_loop_call_passes(tmp_path):
+    assert _gate(_payload({"skill": "character-loop"}), project=_home(tmp_path, None)) == (0, "")
+
+
 # --------------------------------------------------------------------------- through the dispatcher
 
 

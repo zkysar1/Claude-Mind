@@ -145,6 +145,33 @@ def test_unknown_signal_fails_open():
     assert cadence_signals.evaluate_cadence_signal("no_such_signal_xyz", {}) is True
 
 
+def test_a_signal_that_cannot_be_read_leaves_the_goal_on_its_interval(monkeypatch):
+    """An unknown name (a goal written by a newer release, a typo) or a probe that
+    raises: the real selector offers the goal once its interval has passed, as it
+    does a goal without a signal, and not at every selection."""
+    def _boom(_g):
+        raise RuntimeError("probe blew up")
+
+    monkeypatch.setitem(cadence_signals.SIGNAL_REGISTRY, "t_boom", _boom)
+    for signal in (None, "no_such_signal_xyz", "t_boom"):
+        for hours_ago, offered in ((0.02, False), (23, False), (25, True), (None, True)):
+            cadence_signals.clear_cache()
+            g = _rec_goal(cadence_signal=signal)
+            if hours_ago is not None:
+                g["lastAchievedAt"] = _iso(datetime.now() - timedelta(hours=hours_ago))
+            assert ("g-test-sig" in _candidate_ids(g)) is offered, (signal, hours_ago)
+            # The same stamp from a shelve and not from a pass: the clock stands all the same.
+            cadence_signals.clear_cache()
+            g["last_shelved_at"] = g.get("lastAchievedAt")
+            assert ("g-test-sig" in _candidate_ids(g)) is offered, (signal, hours_ago, "shelved")
+
+
+def test_a_signal_that_cannot_be_read_fires_when_the_interval_is_no_number():
+    cadence_signals.clear_cache()
+    g = _rec_goal(interval_hours="soon", lastAchievedAt=_iso(datetime.now()))
+    assert cadence_signals.evaluate_cadence_signal("no_such_signal_xyz", g) is True
+
+
 def test_registered_probe_present_and_absent(monkeypatch):
     cadence_signals.clear_cache()
     monkeypatch.setitem(cadence_signals.SIGNAL_REGISTRY, "t_present", lambda g: True)

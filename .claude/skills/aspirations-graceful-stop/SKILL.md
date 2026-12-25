@@ -332,7 +332,7 @@ Bash, with a 600000 ms timeout: MIND_AGENT=<agent> bash core/scripts/stop-closeo
 # D7.05: stand the deadman net down. The loop's sentinel wake-up outlives the
 # stop and fires "re-enter the loop" into the IDLE agent otherwise (coach,
 # 2026-09-24 06:38Z: armed 17:45Z, /stop typed 21:23Z, prompt 06:38Z). The gate
-# allows the cancel here because D1 set IDLE. Why: rationale/deadman-switch.md.
+# allows it only once D7 has set the mode. Why: rationale/deadman-switch.md.
 ScheduleWakeup(stop: true)
 # D7.1: Final housekeeping — delete the SID binding, and re-clear the
 # stop-checkpoint (idempotent: D7 already cleared it). Runs AFTER D7 so the

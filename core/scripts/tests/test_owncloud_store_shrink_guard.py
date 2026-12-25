@@ -33,7 +33,7 @@ botocore_exc = pytest.importorskip("botocore.exceptions")
 ClientError = botocore_exc.ClientError
 
 BUCKET = "zds-data"
-ENV_ID = "ayoai-mind"
+ENV_ID = "test-env"
 
 # The seed the pre-fix core/scripts/tests/test_team_state_race.py wrote over the live file:
 # a five-key skeleton with none of last_updated, last_updated_by, inbox_alert_backlog.

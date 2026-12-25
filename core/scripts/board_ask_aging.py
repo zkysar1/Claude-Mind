@@ -87,8 +87,8 @@ def load_config(project_root=None):
     cfg = dict(DEFAULT_CONFIG)
     root = Path(project_root) if project_root else PROJECT_ROOT
     try:
-        import yaml  # type: ignore
-        data = yaml.safe_load(
+        from _yaml_load import safe_load as _safe_load  # type: ignore
+        data = _safe_load(
             (root / "core" / "config" / "aspirations.yaml").read_text(
                 encoding="utf-8")) or {}
         block = data.get("board_ask_aging") or {}

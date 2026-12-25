@@ -114,6 +114,7 @@ GC_MTIME_SLOP_S = 2.0  # a listing reports an object's last_modified to the mill
 _HEAD_PREFIX = ('{"composite": "%s"' % FORMAT).encode("ascii")
 _SAFE_ASP = re.compile(r"^[A-Za-z0-9_.-]+$")
 _NUM_TAIL = re.compile(r"-(\d+)$")
+_GOAL_RANGE = re.compile(r"(?:[0-9]+|x)\Z")  # the part of a segment key after the aspiration, as `goal_token` makes it
 _OBJECT_NAME = re.compile(r"^[A-Za-z0-9_.-]+/(?:[0-9]+|x)\.[0-9a-f]{32}\.jsonl$")  # what `segment_object_name` writes for a key `split` makes
 
 
@@ -599,6 +600,11 @@ def _parse_head(head: bytes) -> dict:
     for field in ("aspirations", "segments", "joined_md5"):
         if field not in doc:
             raise IntegrityError("head has no %s" % field)
+    # A part this code cannot place would end in a bare KeyError far from its cause (): name it here.
+    unknown = sorted(key for key in doc["segments"] if not _GOAL_RANGE.match(key.rpartition("/")[2]))
+    if unknown:
+        raise IntegrityError("the head has %d segments of a kind this reader does not know, first %s: a newer or "
+                             "uncommitted layout wrote it" % (len(unknown), unknown[0]))
     return doc
 
 

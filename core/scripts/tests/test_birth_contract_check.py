@@ -302,7 +302,7 @@ def _sandbox(tmp_path, state_script):
     # newline="\n": a CRLF stub fails in bash on the \r, and write_text emits CRLF on Windows.
     (scripts / "_paths.sh").write_text(
         'CORE_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"\n', newline="\n")
-    for name in ("init-world.sh", "init-agent.sh", "init-meta.sh"):
+    for name in ("validate-paths.sh", "init-world.sh", "init-agent.sh", "init-meta.sh"):
         (scripts / name).write_text(f'echo "{name} $*" >> "{log.as_posix()}"\n', newline="\n")
     (scripts / "session-state-get.sh").write_text(state_script, newline="\n")
     (scripts / "birth-contract-check.py").write_text(

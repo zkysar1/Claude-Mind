@@ -296,7 +296,9 @@ def test_a_holder_that_vanishes_between_create_and_stat_is_retried(tmp_path, mon
     real_open = os.open
     calls = []
 
-    def flaky(path, flags, mode=0o777):
+    def flaky(path, flags, mode=0o777, **kw):
+        if kw:  # not the claim: pytest's own tmp_path cleanup opens with dir_fd
+            return real_open(path, flags, mode, **kw)
         calls.append(path)
         if len(calls) == 1:
             raise FileExistsError(path)  # a holder, gone again by the time we stat it

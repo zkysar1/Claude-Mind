@@ -44,7 +44,7 @@ BUCKET = "test-bucket"
 LOCKS = "test-locks"
 SESSIONS = "test-sessions"
 REGION = "us-east-2"
-ENV_ID = "ayoai-mind"
+ENV_ID = "test-env"
 OLD_NS = 1_700_000_000_000_000_000  # 2023-11-14: older than any write here
 
 

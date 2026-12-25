@@ -123,6 +123,17 @@ class StrayRootAdvisory(unittest.TestCase):
         )
         self.assertIsNone(run_hook(root))
 
+    def test_another_agents_world_is_no_stray(self):
+        # Told to every further agent whose own folders are elsewhere: "remove" the memory of the first.
+        root = make_root(world_conf=None, with_stray_world=True)
+        other = Path(root) / "agents" / "ann"
+        other.mkdir()
+        for named in (f"{root}/world", "world"):
+            (other / "local-paths.conf").write_text(f"WORLD_PATH={named}\nMETA_PATH={root}/meta\n", encoding="utf-8")
+            self.assertIsNone(run_hook(root), named)
+        (other / "local-paths.conf").write_text(f"WORLD_PATH={root}/gone\nMETA_PATH={root}/meta\n", encoding="utf-8")
+        self.assertIsNotNone(run_hook(root), "a stray that no agent names is still one")
+
     def test_advisory_never_denies(self):
         root = make_root(world_conf=None, with_stray_world=True)
         res = run_hook(root)

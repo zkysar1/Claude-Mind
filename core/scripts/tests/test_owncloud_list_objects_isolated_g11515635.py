@@ -26,7 +26,7 @@ ClientError = botocore_exc.ClientError
 ReadTimeoutError = botocore_exc.ReadTimeoutError
 
 BUCKET = "zds-data"
-ENV_ID = "ayoai-mind"
+ENV_ID = "test-env"
 
 # Two root-level objects and four children. audit-reports holds three keys (two pages at
 # page_size=2); .composite is the backend-private child the sweep prunes.

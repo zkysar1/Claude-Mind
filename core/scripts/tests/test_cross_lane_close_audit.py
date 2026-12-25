@@ -35,7 +35,6 @@ CORE_SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CORE_SCRIPTS))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _bash_script import run_bash_text  # noqa: E402
-from _frontier_world import requires_frontier_world  # noqa: E402
 from test_iteration_close_forward_precondition import _extract  # noqa: E402
 
 _spec = importlib.util.spec_from_file_location("goal_store_resolve", CORE_SCRIPTS / "goal-store-resolve.py")
@@ -222,6 +221,8 @@ def _run(tmp_path: Path, reply, *, sid: "str | None" = ME_ENV, agent: str = AGEN
     scripts = _tree(tmp_path, reply, rc, helper)
     world = tmp_path / "world"
     world.mkdir()
+    # The active roster routes_away_from reads: without one, "alpha" is off-roster and routes nowhere.
+    (world / "team-state.yaml").write_text("agent_status:\n  alpha: {}\n  foxtrot: {}\n", encoding="utf-8")
     if ledger_is_dir:
         (world / "override-bypass-ledger.jsonl").mkdir()
     harness = f"""
@@ -229,7 +230,7 @@ set -uo pipefail
 SCRIPT_DIR="{scripts.as_posix()}"
 GOAL_ID="{G}"; GOAL_STATUS="{status}"; SOURCE="world"; OUTCOME="deep"
 DRAIN="{drain}"; AGENT="{agent}"
-export MIND_AGENT="{agent}" MIND_WORLD="{world.as_posix()}" STORAGE_BACKEND=local
+export MIND_AGENT="{agent}" MIND_WORLD="{world.as_posix()}" MIND_META="{(tmp_path / "meta").as_posix()}" STORAGE_BACKEND=local
 {'export MIND_SID="' + sid + '"' if sid else 'unset MIND_SID'}
 {_extract("_winpath")}
 {_extract(CHECK)}
@@ -252,7 +253,6 @@ def _argv(tmp_path: Path):
     return f.read_text(encoding="utf-8").strip().splitlines() if f.exists() else None
 
 
-@requires_frontier_world("its positive control routes a goal away from an agent, and routes_away_from reads the active agent roster that only the frontier origin's fleet holds")
 def test_a_cross_lane_close_the_session_never_claimed_leaves_exactly_one_row(tmp_path):
     """The POSITIVE CONTROL (): every silence below is only evidence because this case writes a row."""
     p = _run(tmp_path, [_rec()])
@@ -303,7 +303,6 @@ def test_anything_short_of_a_clean_positive_fails_open_and_writes_nothing(tmp_pa
     assert _rows(tmp_path) == []
 
 
-@requires_frontier_world("its positive control routes a goal away from an agent, and routes_away_from reads the active agent roster that only the frontier origin's fleet holds")
 def test_a_ledger_that_cannot_be_written_is_said_and_never_holds_the_close(tmp_path):
     """The writer swallows its own failure, so the helper measures the ledger: a silent audit is the trap."""
     p = _run(tmp_path, [_rec()], ledger_is_dir=True)

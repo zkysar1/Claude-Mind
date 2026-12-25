@@ -1410,6 +1410,13 @@ def main(argv=None) -> int:
     # uses the creds/roots already in os.environ — each machine's daemon mirrors
     # its own writes to S3.
     _start_owncloud_sync_thread(project_root, shutdown)
+    if os.environ.get("STORAGE_BACKEND", "local").strip().lower() == "own-cloud":
+        try:  # : a service that loaded uncommitted store code says so, loudly, and serves on
+            sys.path.insert(0, str(project_root / "core" / "scripts"))
+            import _composite_layout_guard
+            _composite_layout_guard.check_start()
+        except Exception as e:  # noqa: BLE001 — a warning that cannot be made never stops the daemon
+            print(f"[runtime] store code check failed (non-fatal): {e}", file=sys.stderr)
 
     #  u39: the passive RSS soak of POST /v1/hooks/eval. Opt-in, so only this process writes the file; the
     # loop below takes the sample. A sampler that cannot start never stops the daemon.

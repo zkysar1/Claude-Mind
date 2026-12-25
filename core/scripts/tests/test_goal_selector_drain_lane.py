@@ -71,6 +71,14 @@ def row(gid, score, ratio=0.0, interval=24.0, recurring=True, asp="asp-115"):
     }
 
 
+@pytest.fixture(autouse=True)
+def _resident_agent(monkeypatch):
+    """The lane persists its counter only for an agent resident on this box
+    (_agent_is_resident). A checkout ships agents/<name>/ with no local-paths.conf,
+    so the ambient agent reads as a cross-agent probe and `primed` writes nothing."""
+    monkeypatch.setattr(gs, "AGENT_DIR", None)
+
+
 def primed(tmp_path, k=5):
     """An agent_dir whose counter is already at K-1, so the NEXT invocation is
     the one eligible to pick. Keeps the cadence out of tests that are not

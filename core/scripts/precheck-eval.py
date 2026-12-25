@@ -62,7 +62,7 @@ import temp_decisions  # type: ignore  (the temp/ review census, 2026-10-05)
 import intake_pressure  # type: ignore  (spec §3a pressure, per-worker park path, )
 
 try:
-    import yaml  # type: ignore
+    from _yaml_load import safe_load as _safe_load  # type: ignore
 except ImportError:
     print("ERROR: PyYAML not installed", file=sys.stderr)
     sys.exit(2)
@@ -98,7 +98,7 @@ def _load_config():
     if not path.exists():
         raise FileNotFoundError(f"aspirations.yaml not found at {path}")
     with open(path, "r", encoding="utf-8") as f:
-        return yaml.safe_load(f)
+        return _safe_load(f)
 
 
 def _load_cognitive_horizons():
@@ -114,7 +114,7 @@ def _load_cognitive_horizons():
     if not path.exists():
         raise FileNotFoundError(f"cognitive-horizons.yaml not found at {path}")
     with open(path, "r", encoding="utf-8") as f:
-        return yaml.safe_load(f)
+        return _safe_load(f)
 
 
 def _load_compact():

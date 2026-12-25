@@ -439,9 +439,9 @@ def _blocker_age_hours() -> str:
     entry and must never raise.
     """
     try:
-        import yaml
+        from _yaml_load import safe_load as _safe_load
 
-        cfg = yaml.safe_load(
+        cfg = _safe_load(
             (PROJECT_ROOT / "core" / "config" / "aspirations.yaml").read_text(
                 encoding="utf-8"
             )

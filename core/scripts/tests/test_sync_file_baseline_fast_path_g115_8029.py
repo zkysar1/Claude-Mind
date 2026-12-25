@@ -37,7 +37,7 @@ BUCKET = "zds-data"
 LOCKS = "example-lock-table"
 SESSIONS = "example-sessions-table"
 REGION = "us-east-2"
-ENV_ID = "ayoai-mind"
+ENV_ID = "test-env"
 
 NODE_REL = "knowledge/tree/system/g8029-baseline-fast-path-node.md"
 KEY = "world/" + NODE_REL

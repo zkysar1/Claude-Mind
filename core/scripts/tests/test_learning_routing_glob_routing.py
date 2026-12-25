@@ -33,6 +33,7 @@ import pytest
 SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
 
+from _frontier_world import NO_WORLD, world_self_role  # noqa: E402
 from _paths import AGENTS_PARENT_DIR, PROJECT_ROOT, agents_root  # noqa: E402
 
 AUDIT_PY = SCRIPTS / "learning-routing-audit.py"
@@ -60,7 +61,7 @@ def _seed(root, agent, filename, records):
 
 # ------------------------------------------------------ the live-tree pin
 
-def test_loader_returns_a_nonzero_corpus_on_the_live_tree():
+def test_loader_returns_a_nonzero_corpus_on_the_live_tree(monkeypatch):
     """The goal's explicit ask, and the pin that would have caught the ship.
 
     The precondition is measured INDEPENDENTLY of the loader — directly off
@@ -75,6 +76,8 @@ def test_loader_returns_a_nonzero_corpus_on_the_live_tree():
             f"no experience files under {agents_root()} — genuinely empty tree, "
             "not the depth-1 defect"
         )
+    if world_self_role() == NO_WORLD:  # no conf names a world to own the shipped records; the depth is still under test
+        monkeypatch.setattr(audit, "world_owns_agent_corpus", lambda: True)
     records = audit.load_all_experiences()
     assert len(records) > 0, (
         f"load_all_experiences() returned 0 records while {len(on_disk)} experience "
@@ -111,6 +114,7 @@ def test_audit_reads_at_depth_one_under_agents_root(tmp_path, monkeypatch):
         json.dumps({"id": "exp-decoy"}) + "\n", encoding="utf-8"
     )
     monkeypatch.setattr(audit, "agents_root", lambda: root)
+    monkeypatch.setattr(audit, "world_owns_agent_corpus", lambda: True)  # the routing is under test, not the ownership
 
     ids = {r["id"] for r in audit.load_all_experiences()}
     assert ids == {"exp-a"}, f"expected only the depth-1 record, got {ids}"
@@ -126,6 +130,7 @@ def test_audit_unions_the_archive(tmp_path, monkeypatch):
     _seed(root, "fake-a", "experience.jsonl", [{"id": "exp-live"}])
     _seed(root, "fake-a", "experience-archive.jsonl", [{"id": "exp-rotated"}])
     monkeypatch.setattr(audit, "agents_root", lambda: root)
+    monkeypatch.setattr(audit, "world_owns_agent_corpus", lambda: True)  # the routing is under test, not the ownership
 
     ids = {r["id"] for r in audit.load_all_experiences()}
     assert ids == {"exp-live", "exp-rotated"}
@@ -137,6 +142,7 @@ def test_audit_spans_multiple_agents(tmp_path, monkeypatch):
     _seed(root, "fake-a", "experience.jsonl", [{"id": "exp-a"}])
     _seed(root, "fake-b", "experience.jsonl", [{"id": "exp-b"}])
     monkeypatch.setattr(audit, "agents_root", lambda: root)
+    monkeypatch.setattr(audit, "world_owns_agent_corpus", lambda: True)  # the routing is under test, not the ownership
 
     assert {r["id"] for r in audit.load_all_experiences()} == {"exp-a", "exp-b"}
 

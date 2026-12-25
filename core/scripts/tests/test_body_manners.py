@@ -3644,6 +3644,22 @@ def test_a_wake_ends_the_rest_however_soon_it_follows_the_last(vessel, rest_for)
         assert "woken by perception-received" in rest_for(30)
 
 
+def test_an_urgent_event_still_queued_ends_the_rest_however_long_the_mind_typed(vessel, rest_for, monkeypatch):
+    """It came 90 s before the rest, longer ago than a wake counts for, and the harness has not handed it over (). The
+    script looks for the queue in the project root, so it runs in a tree of its own here."""
+    scripts = vessel.base / "core" / "scripts"
+    scripts.mkdir(parents=True)
+    shutil.copy(bm.SCRIPTS / "interruptible-sleep.sh", scripts / "interruptible-sleep.sh")
+    (scripts / "_paths.sh").write_text(f'AGENT_DIR="{vessel.agent.as_posix()}"\nPROJECT_ROOT="{vessel.base.as_posix()}"\n',
+                                       encoding="utf-8", newline="\n")
+    monkeypatch.setattr(bm, "SCRIPTS", scripts)
+    _wake(vessel, "perception-received", 90)
+    queue = vessel.base / ".observation-urgent"
+    queue.write_text("{}", encoding="utf-8")
+    os.utime(queue, (time.time() - 90,) * 2)
+    assert "woken by observation-urgent" in rest_for(30) and queue.exists()
+
+
 def test_a_members_line_ends_the_rest_and_is_left_for_the_harness(vessel, rest_for):
     (vessel.base / ".say").write_text("Is anybody home?\n", encoding="utf-8")
     assert "woken by say" in rest_for(30) and (vessel.base / ".say").exists()

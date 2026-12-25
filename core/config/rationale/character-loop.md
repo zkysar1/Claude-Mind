@@ -7,7 +7,8 @@ profile's pieces look the way they do, for the developer who sees only the surfa
 > loop and then deleted (g-391-336 to g-391-339; tree node `one-body-body-loop-tree-plan`,
 > sections 9 and 12). The reasons below stay the record of why each manner exists; g-391-336
 > decides from its keep-or-retire list which manners the one loop takes. See the pointer at
-> the top of `core/config/conventions/character-loop.md`. Pointer added for g-398-13.
+> the top of `core/config/conventions/character-loop.md`. Pointer added for g-398-13. This loop is
+> no yardstick for a design, a cost or a quality: measure against the one loop (the owner, 2026-12-24).
 
 ## Why it branches at /start's hand-off, not in a new entry skill
 
@@ -172,6 +173,20 @@ harness may leave it staged for up to 30 s after a delivery, so a wait that ende
 would end again at once, turn after turn. Both clocks count whole
 seconds, so a file stamped in the call's first second counts as live: that edge costs at worst one
 `woke` with nothing new, and a lost wake costs more.
+
+## Why the urgent queue is looked at twice
+
+An urgent event that comes during a wait leaves two marks: the vessel queues it, and a moment later
+its hook raises `perception-received` (0.15 s apart where it was measured, more on a loaded box). A
+wait that ended on the queue in between left the signal behind. The small loop takes no harm: the
+signal is older than its next call. The one loop's rest counts a wake from the 30 s before it
+(`REST_GAP_S`), so the signal ended the next rest at once, and the Mind went round its loop for
+nothing: 6 of 14 events in an offline home, 2026-12-24. So the script ends the wait on the queue only
+when it has seen it twice, a second apart. In between it polls the signal, which ends the wait and is
+used up. An event that came before the wait is heard a second later than it could be.
+
+The queue also has to be readable. The harness deletes one it cannot parse, but one it cannot read
+stays where it is, and would end every wait the moment it began, each at the price of a model call.
 
 ## Why done is complete-by and failed is deferred_until
 

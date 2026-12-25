@@ -781,7 +781,7 @@ DONE.
      `bash core/scripts/start-handoff.sh --agent <agent-name>`
    - **Invoke the Skill the marker names — this turn's terminal action, not an offer.** Autonomous `/start` from IDLE ALWAYS chains into it, unconfirmed (only UNINITIALIZED first-boot gates — `start-phase-c.md` C1.9). Ending on a summary or a question strands the agent RUNNING-but-not-looping, or its stop unhonored.
 # Rationale (WHY it branches): core/config/rationale/start-handoff-stop-route.md
-# Rationale (WHY game-character skips /boot): core/config/rationale/character-loop.md
+# Rationale (WHY the small-loop profile skips /boot): core/config/rationale/character-loop.md
 
 ### UNINITIALIZED (agent-state doesn't exist or <agent>/ doesn't exist)
 

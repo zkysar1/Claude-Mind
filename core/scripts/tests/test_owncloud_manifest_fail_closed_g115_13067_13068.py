@@ -52,7 +52,7 @@ BUCKET = "test-bucket"
 LOCKS = "test-locks"
 SESSIONS = "test-sessions"
 REGION = "us-east-2"
-ENV_ID = "ayoai-mind"
+ENV_ID = "test-env"
 
 
 def _md5(b: bytes) -> str:

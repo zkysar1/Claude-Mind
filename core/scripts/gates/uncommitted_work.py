@@ -2302,7 +2302,11 @@ def refusal_body(goal_id: str, result: dict, describe=describe_commit,
         remedy.append("Commit the uncommitted framework files if they are this "
                       "goal's work, then retry. If another goal or a partner owns "
                       "them, retry with --override-uncommitted \"<whose they are>\" "
-                      "(audited).")
+                      "(audited). Never commit a change that is not meant to land "
+                      "as \"wip\" to get past this check, it reaches main. "
+                      "If nobody works on it here, park it: "
+                      f"bash core/scripts/park-change.sh {goal_id} <file>..., "
+                      "which saves it as a patch and puts the file back.")
     if delivery_blocks and undelivered:
         blocking["undelivered_framework_files"] = undelivered
         kinds.append(f"{len(undelivered)} committed but unpushed framework file(s)")

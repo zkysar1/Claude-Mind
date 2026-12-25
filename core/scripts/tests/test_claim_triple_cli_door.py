@@ -76,6 +76,7 @@ def _update(world: Path, field: str, value: str) -> subprocess.CompletedProcess:
     env = os.environ.copy()
     env["STORAGE_BACKEND"] = "local"     # guard-955: never let a tmp write reach S3
     env["MIND_WORLD"] = str(world)
+    env["MIND_META"] = str(world.parent / "meta")
     env["MIND_AGENT"] = "zeta"
     # --source is a TOP-LEVEL argument and must precede the subcommand:
     #   aspirations.py [--source {world,agent}] update-goal <id> <field> <value>

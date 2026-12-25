@@ -69,26 +69,11 @@ slower (e.g., a daily-cadence reviewer agent).
    of death — never conclude silence from stale alone.
 6. **Stale obliges the 2-branch tree:** Branch 1 (every peer stale = suspect
    your pull path); Branch 2 (some stale = corroborate from the store of
-   record, never the local cache — guard-980@ayoai-mind). Full protocol:
-   `core/config/conventions/partner-liveness.md`.
+   record, never the local cache — guard-980@ayoai-mind; under own-cloud the
+   partner's files in your own checkout, its execution-diary too, ARE that
+   cache). Full protocol: `core/config/conventions/partner-liveness.md`.
 
-## Anti-patterns
-
-- "<partner> hasn't posted in a while, must be silent" — without reading
-  `agent_status.<partner>.last_active`
-- "<partner> is unresponsive, taking back the goal" — when the team-state
-  probe would have shown the partner mid-execution at phase 4
-- Backoff escalation that ramps "because the partner is silent" without
-  checking the team-state field that would falsify the premise
-- Treating session-start as the last evidence of partner activity — the
-  team-state file outlives sessions
-- Concluding a partner is dead from a stale `last_active` alone — a broken
-  heartbeat writer and an idle agent are indistinguishable at that field
-  (rule 6)
-- Probing the partner's execution-diary on the LOCAL filesystem — under
-  own-cloud the local tree is a read-through cache (`Path.exists()` on the
-  own-cloud mirror proves nothing; guard-980@ayoai-mind, and the
-  `owncloud-local-cache-staleness` tree node)
+More examples: `core/config/rule-anti-patterns.md`.
 
 ## Cross-references
 

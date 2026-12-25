@@ -110,6 +110,7 @@ def _run_wrapper(meta_dir: Path):
     env = os.environ.copy()
     env.update({
         "MIND_META": str(meta_dir),
+        "MIND_WORLD": str(meta_dir.parent / "world"),
         "MIND_AGENT": "testagent",
         "STORAGE_BACKEND": "local",  # guard-955: a test subprocess never inherits own-cloud
     })

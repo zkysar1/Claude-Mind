@@ -30,6 +30,7 @@ import datetime as dt
 import hashlib
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -334,9 +335,10 @@ def test_the_defer_sweep_reads_an_after_time_entry_this_writer_stored(monkeypatc
 
 # ── 5. the shell wrapper ─────────────────────────────────────────────────────
 
-def test_the_wrapper_refuses_a_call_with_no_goal_id():
+def test_the_wrapper_refuses_a_call_with_no_goal_id(tmp_path):
+    env = {**os.environ, "MIND_WORLD": str(tmp_path / "world"), "MIND_META": str(tmp_path / "meta")}
     proc = subprocess.run(bash_cmd(WRAPPER, "--entry-stdin"), input="{}", capture_output=True,
-                          text=True, timeout=120)
+                          text=True, timeout=120, env=env)
     assert proc.returncode == 2, proc.stderr
 
 

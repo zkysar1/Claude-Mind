@@ -103,6 +103,7 @@ def test_apply_completion_flips_status_in_tmp_world():
     mod = _load_module()
     goal_id = "g-999-01"
     prev_world = os.environ.get("MIND_WORLD")
+    prev_meta = os.environ.get("MIND_META")
     prev_agent = os.environ.get("MIND_AGENT")
     with tempfile.TemporaryDirectory(prefix="monitor-stale-apply-") as td:
         world = Path(td)
@@ -110,6 +111,7 @@ def test_apply_completion_flips_status_in_tmp_world():
         # Scoped to this test and restored in `finally` — an import-time mutation
         # leaks into every later-collected module (see test_applies_to_required.py).
         os.environ["MIND_WORLD"] = str(world)
+        os.environ["MIND_META"] = str(world / "meta")
         os.environ.pop("MIND_AGENT", None)
         try:
             #  added a store-of-record write guard ahead of the writes
@@ -176,11 +178,15 @@ def test_apply_completion_flips_status_in_tmp_world():
                 os.environ.pop("MIND_WORLD", None)
             else:
                 os.environ["MIND_WORLD"] = prev_world
+            if prev_meta is None:
+                os.environ.pop("MIND_META", None)
+            else:
+                os.environ["MIND_META"] = prev_meta
             if prev_agent is not None:
                 os.environ["MIND_AGENT"] = prev_agent
 
 
-def test_source_after_subcommand_is_an_argparse_error():
+def test_source_after_subcommand_is_an_argparse_error(tmp_path):
     """Contract pin: the ordering requirement that makes the test above meaningful.
 
     If aspirations.py ever registers --source on the update-goal subparser, this test
@@ -189,10 +195,11 @@ def test_source_after_subcommand_is_an_argparse_error():
     """
     argv_base = [sys.executable, str(CORE_SCRIPTS / "aspirations.py")]
     tail = ["__nonexistent_goal__", "status", "completed"]
+    env = dict(os.environ, MIND_WORLD=str(tmp_path), MIND_META=str(tmp_path / "meta"))
 
     bad = subprocess.run(
         argv_base + ["update-goal", "--source", "world"] + tail,
-        capture_output=True, text=True,
+        capture_output=True, text=True, env=env,
     )
     assert bad.returncode == 2, (
         f"--source AFTER the subcommand no longer errors (rc={bad.returncode}). "
@@ -201,7 +208,7 @@ def test_source_after_subcommand_is_an_argparse_error():
 
     good = subprocess.run(
         argv_base + ["--source", "world", "update-goal"] + tail,
-        capture_output=True, text=True,
+        capture_output=True, text=True, env=env,
     )
     assert good.returncode != 2, (
         "--source BEFORE the subcommand is now an argparse error — the correct form "
