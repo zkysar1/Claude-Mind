@@ -398,9 +398,9 @@ def test_each_health_probe_authenticates_and_keeps_the_token_out_of_argv(tmp_pat
     dummy = None
     try:
         if probe == "rt_daemon_kill":
-            # A throwaway child stands in for the daemon; the guard below refuses to run unless RT_PID_FILE
-            # resolves inside tmp_path, so this can never signal the live daemon.
-            dummy = subprocess.Popen(["sleep", "60"])
+            # A throwaway child stands in for the daemon, is named as one and works in this home; the guard below refuses to
+            # run unless RT_PID_FILE resolves inside tmp_path, so this can never signal the live daemon.
+            dummy = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "mind_api.src"], cwd=tmp_path)
             pid_file = tmp_path / "mind_api" / "state" / "daemon.pid"
             pid_file.parent.mkdir(parents=True, exist_ok=True)
             pid_file.write_text(str(dummy.pid), encoding="utf-8")

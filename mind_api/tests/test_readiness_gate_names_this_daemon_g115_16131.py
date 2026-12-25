@@ -185,14 +185,16 @@ def test_a_refused_publish_with_a_live_foreign_pair_does_not_start_the_sweep(pro
         "the sweep thread started for a daemon that never published its own pair")
 
 
-@pytest.mark.parametrize("files", ["none", "of-a-machine-that-is-gone"])
+@pytest.mark.parametrize("files", ["none", "of-a-machine-that-is-gone", pytest.param(
+    "of-this-machine-before-its-reboot", marks=pytest.mark.skipif(os.name == "nt", reason="reads a command line"))])
 def test_a_healthy_start_still_starts_its_sweep(project_root, tmp_path, files):
     """The positive twin: a normal start publishes its own pair, the gate passes, the
     sweep starter runs. The fix must not regress the healthy path.
 
     Also over the pair of a machine that is gone, on a shared drive that takes its time, when the number in it
     is some living program's here (the parent test process): the start is allowed (g-115-12404), so the gate
-    must wait for this start's own pair. It took the old one for a live daemon's, and the start was refused."""
+    must wait for this start's own pair. It took the old one for a live daemon's, and the start was refused.
+    A machine that has its old name again refused already before that, on every start."""
     driver = """
 import os, pathlib, signal, sys, threading, time
 sys.path.insert(0, __REPO__)
@@ -200,11 +202,12 @@ from mind_api.src import __main__ as m
 from mind_api.src import lifecycle
 
 root = pathlib.Path(sys.argv[1])
-if sys.argv[3] == "of-a-machine-that-is-gone":
+if sys.argv[3] != "none":
     lifecycle.runtime_dir(root).mkdir(parents=True, exist_ok=True)
     lifecycle.pid_file(root).write_text(str(os.getppid()) + "\\n")
     lifecycle.port_file(root).write_text("4321\\n")
-    lifecycle.host_file(root).write_text("a-machine-that-is-gone\\n")
+    here = sys.argv[3] == "of-this-machine-before-its-reboot"
+    lifecycle.host_file(root).write_text((lifecycle.local_host_id(root) if here else "a-machine-that-is-gone") + "\\n")
     os.utime(lifecycle.host_file(root), (1, 1))
     _publish = lifecycle.write_pid_and_port_atomic
     def _publish_slowly(*a, **k):

@@ -84,6 +84,27 @@ def test_foreign_repo_worktree_is_removed(foreign, tmp_path):
     assert wt.as_posix() not in git("worktree", "list", cwd=foreign)
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the folder of a program is read from /proc")
+@pytest.mark.parametrize("sub", ["mind_api/state", ".mind-data/mind_api/state"])
+@pytest.mark.parametrize("whose", ["its own daemon", "another repo's daemon", "any program"])
+def test_only_the_worktrees_own_daemon_is_ended(foreign, tmp_path, whose, sub):
+    """A daemon that was cut off leaves its number in daemon.pid, and by now it can be anyone's."""
+    wt = add_worktree(foreign, tmp_path)
+    program = subprocess.Popen([sys.executable, "-c", "import time; print(flush=True); time.sleep(60)",
+                                *([] if whose == "any program" else ["mind_api.src"])],
+                               cwd=foreign if whose == "another repo's daemon" else wt, stdout=subprocess.PIPE)
+    try:
+        program.stdout.readline()  # before it runs, its command line can read empty
+        (wt / sub).mkdir(parents=True)
+        (wt / sub / "daemon.pid").write_text(f"{program.pid}\n", encoding="utf-8")
+        proc = run_teardown(wt)
+        assert proc.returncode == 0, f"{proc.stdout}\n{proc.stderr}"
+        assert (program.poll() is None) == (whose != "its own daemon"), proc.stdout
+    finally:
+        program.kill()
+        program.communicate()
+
+
 def test_owner_flag_works_when_the_directory_is_already_gone(foreign, tmp_path):
     """Derivation needs the directory; --owner does not.
 

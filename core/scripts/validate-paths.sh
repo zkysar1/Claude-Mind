@@ -63,11 +63,12 @@ fi
 # PROJECT_ROOT/world or /meta that is NOT the configured root holds files no
 # other box, store, or git history can see. Script-lane writes bypass every
 # write-time hook by design, so session-start detection is a load-bearing
-# layer, not decoration.
+# layer, not decoration. A link to the configured root is that root under a
+# second name, not a stray: a character's home has `world -> knowledge`.
 for _vp_pair in "world:${WORLD_DIR:-}" "meta:${META_DIR:-}"; do
     _vp_sub="${_vp_pair%%:*}"; _vp_conf="${_vp_pair#*:}"
     _vp_stray="$PROJECT_ROOT/$_vp_sub"
-    if [ -d "$_vp_stray" ] && [ "$_vp_stray" != "$_vp_conf" ]; then
+    if [ -d "$_vp_stray" ] && [ ! "$_vp_stray" -ef "$_vp_conf" ]; then
         _vp_warn "STRAY $_vp_sub/ AT REPO ROOT: $_vp_stray is NOT the configured root ($_vp_conf) — its contents are invisible to the authoritative store and the fleet. Migrate + remove it."
         _vp_fail=$((_vp_fail+1))
     fi

@@ -384,7 +384,7 @@ def clear_runtime_files(project_root: Path) -> None:
     if foreign_host_hold(project_root) is not None:
         return
     owner = read_pid(project_root)
-    if owner is not None and owner != os.getpid() and is_pid_alive(owner):
+    if owner is not None and owner != os.getpid() and published_pid_lives(project_root, owner):
         return
     for f in (pid_file(project_root), port_file(project_root),
               parent_pid_file(project_root), host_file(project_root)):
@@ -518,14 +518,20 @@ def stale_pair_reason(project_root: Path) -> Optional[str]:
                            another host's pid space, never ours to probe (guard-7625).
       own-pid              the recorded pid is this process, which has not
                            published yet.
+      other-program        the recorded pid is a program of this host that is no
+                           daemon of this home, and nobody answers on the published
+                           port. A machine that keeps its name leaves this at a
+                           power cut or a reboot, and refusing on it refused every
+                           start. With several homes on one machine it is easily
+                           the daemon of another one: they start together.
 
     A HELD foreign marker returns None BEFORE the pid is compared: a second host
     whose start happens to run at the same pid must not take a live peer's files
     (g-374-1152 owns that case: the held pair's files are not republished either,
     see write_pid_and_port_atomic). Everything else returns None too, and the caller
-    keeps its pid-only answer. Process identity from /proc is deliberately not a
-    third reading: each sealed unit runs in its own PID namespace, so a pid read in
-    one unit names nothing about a daemon in another.
+    keeps its pid-only answer. What program has the pid is never proof by itself:
+    each sealed unit runs in its own PID namespace, so a pid read in one unit names
+    nothing about a daemon in another. But such a daemon answers on its port.
     """
     pid = read_pid(project_root)
     if pid is None:
@@ -535,6 +541,9 @@ def stale_pair_reason(project_root: Path) -> Optional[str]:
         return "foreign-host-lapsed" if foreign_host_hold(project_root) is None else None
     if pid == os.getpid():
         return "own-pid"
+    port = read_port(project_root)
+    if pid_is_another_program(pid, project_root) and not (port and port_answers_http(port)):
+        return "other-program"
     return None
 
 
@@ -668,6 +677,33 @@ def pid_cwd(pid: int) -> Optional[str]:
         return None
 
 
+def pid_is_another_program(pid: int, project_root: Path) -> bool:
+    """True when `pid` is a process of this host and no daemon of this home: its command
+    line names none, it has no command line (a kernel thread, or a process that has ended),
+    or it works in another folder (a daemon works in its home, see scope_pids_to_root).
+    What cannot be read counts as this home's daemon, and so does each one on Windows. The
+    shell twin is _dhh_other_program in core/scripts/_daemon_host_hold.sh."""
+    if os.name == "nt":
+        return False
+    try:
+        line = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace")
+    except OSError:  # no /proc on macOS, where ps cuts the line unless told not to
+        import subprocess  # local: keeps the import off the module-load hot path
+        try:
+            line = subprocess.run(["ps", "-ww", "-o", "args=", "-p", str(pid)],
+                                  capture_output=True, text=True, timeout=10).stdout
+        except Exception:  # noqa: BLE001 -- no ps, timeout: not known
+            line = ""
+        if not line.strip():
+            return False
+    if "mind_api.src" not in line:
+        return True
+    try:
+        return not os.path.samefile(f"/proc/{pid}/cwd", project_root)
+    except OSError:
+        return False
+
+
 # --- Orphan adoption () ------------------------------------------
 # find_unreferenced_daemon_pids names a same-root daemon that still serves but that no
 # daemon.pid points at. Refusing to start beside it stops the leak, but nothing repairs
@@ -755,6 +791,34 @@ def port_answers_http(port: int, timeout: float = 3.0) -> bool:
     except urllib.error.HTTPError:
         return True
     except (OSError, ValueError, http.client.HTTPException):
+        return False
+
+
+def published_pid_lives(project_root: Path, pid: int, timeout: float = 2.0) -> bool:
+    """True when `pid`, the published one, is alive here, or a daemon of this home answers on
+    the published port and names it as its own. A pid that is not alive here can be in another
+    PID namespace of this host: under the seal (arm-pidns-exec) the store daemon has one of its
+    own, and a successor that an agent's command started has a pid of the agent's. They share
+    the loopback. Asked in the name of this home, a daemon of another one refuses (421); one
+    that wants a token gets this daemon's."""
+    import http.client
+    import json as _json
+    import urllib.request
+    if is_pid_alive(pid):
+        return True
+    port = read_port(project_root)
+    if not port:
+        return False
+    headers = {"X-Mind-Home": os.fsencode(project_root).decode("latin-1")}  # its bytes, as _rt.py sends them
+    token = os.environ.get("MIND_API_TOKEN", "").strip()
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(urllib.request.Request(
+                f"http://127.0.0.1:{port}/v1/admin/health", headers=headers), timeout=timeout) as answer:
+            return _json.loads(answer.read()).get("pid") == pid
+    except (OSError, ValueError, AttributeError, http.client.HTTPException):
         return False
 
 

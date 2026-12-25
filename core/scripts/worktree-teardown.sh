@@ -35,7 +35,9 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=/dev/null
 source "$SCRIPT_DIR/_paths.sh"
 # shellcheck source=/dev/null
-source "$SCRIPT_DIR/_runtime.sh"   # rt_force_kill_tree — CommandLine-guarded reap
+source "$SCRIPT_DIR/_runtime.sh"   # rt_force_kill_tree — CommandLine-guarded reap (on Windows)
+# shellcheck source=/dev/null
+source "$SCRIPT_DIR/_daemon_host_hold.sh"   # whose the number in daemon.pid is, for the rest
 
 WORKTREE=""
 FORCE=0
@@ -76,8 +78,9 @@ if [ "$WORKTREE" = "$PROJECT_ROOT" ]; then
 fi
 
 # 1. Reap the worktree's OWN daemon by its published PIDs (both state layouts).
-#    rt_force_kill_tree is CommandLine-guarded against 'mind_api' and kills only
-#    the exact PIDs passed — it can never touch a sibling repo's daemon.
+#    rt_force_kill_tree kills only the exact PIDs passed, and only Windows' branch looks
+#    at their CommandLine. A daemon that was cut off leaves its number behind, and it can
+#    be a sibling repo's daemon by now: daemon_host_hold asks whose it is.
 _reap_worktree_daemon() {
     local base="$1" sub pidf child parent
     for sub in "mind_api/state" ".mind-data/mind_api/state"; do
@@ -86,7 +89,10 @@ _reap_worktree_daemon() {
         child="$(tr -d '[:space:]' < "$pidf" 2>/dev/null)"
         parent=""
         [ -f "$base/$sub/daemon.parent.pid" ] && parent="$(tr -d '[:space:]' < "$base/$sub/daemon.parent.pid" 2>/dev/null)"
-        if [ -n "$child" ]; then
+        daemon_host_hold "$pidf"
+        if [ -n "$child" ] && [ "$_dhh_state" != local ]; then
+            _say "[worktree-teardown] PID $child is no daemon of this worktree, not signalled ($sub)"
+        elif [ -n "$child" ]; then
             _say "[worktree-teardown] reaping worktree daemon: child=$child parent=${parent:-<none>} ($sub)"
             rt_force_kill_tree "$child" "$parent"
         fi

@@ -1,5 +1,16 @@
 [
   {
+    "version": "2.12.147",
+    "previous_version": "2.12.146",
+    "date": "2026-12-24",
+    "breaking": false,
+    "cross_world": false,
+    "summary": "Release v2.12.146 plus two repairs. A number left in daemon.pid counts as this home's store service only when that program is the service and works in this home. Before, the next command could end whatever program had the number: another program on the machine, the service of a neighbouring home, or, where service and agent each run in a process space of their own, the agent's own program. The service's start no longer refuses beside such a number, and an old service steps aside for its successor and leaves its files alone. No stored data was touched by the fault. The second repair: a link to the configured store is no longer called a stray folder that should be removed. Before an update: stop the agents and commit. Tests of this change: 530 related test files, 14,300 tests, 11 red, the same 11 red on v2.12.146; the changed test files on the exported tree: 1 red, on its own text after the export. The full run was not repeated. It stood on v2.12.144: CONTROL 4/4 seeded probes red in each of 10 legs, 69,658 tests, 240 red in 59 files, no open product fault.",
+    "upgrade_recipe": null,
+    "rollback_recipe": null,
+    "min_source": null
+  },
+  {
     "version": "2.12.146",
     "previous_version": "2.12.145",
     "date": "2026-12-24",

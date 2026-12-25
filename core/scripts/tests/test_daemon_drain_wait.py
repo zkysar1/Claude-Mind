@@ -321,7 +321,7 @@ def _fake_daemon(tmp: Path, rt: Path, hold: float):
     if not script.exists():
         script.write_text(FAKE_DAEMON, encoding="utf-8")
     proc = subprocess.Popen(
-        [sys.executable, str(script), str(rt), str(hold)],
+        [sys.executable, str(script), str(rt), str(hold), "mind_api.src"],  # a daemon's command line names it
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         deadline = time.monotonic() + 10

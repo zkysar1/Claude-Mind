@@ -347,7 +347,8 @@ def test_a_live_daemon_republishes_pointer_files_deleted_under_it(tmp_path, monk
     try:
         deadline = time.monotonic() + 90
         while time.monotonic() < deadline and proc.poll() is None:
-            if any(e.get("event") == "started" for e in _events(rt)):
+            # Until its lock is gone the start itself looks for these files, and it ends when they are missing.
+            if any(e.get("event") == "started" for e in _events(rt)) and not (rt / "daemon.spawn.lock").exists():
                 break
             time.sleep(0.2)
         started = [e for e in _events(rt) if e.get("event") == "started"]
