@@ -28,7 +28,7 @@ USER-ONLY COMMAND. Claude must NEVER invoke this skill.
 
 On resume (agent already exists):
 ```
-/start                                 # Resume in current mode
+/start                                 # Resume, autonomous
 /start --mode <mode>                   # Switch mode and resume
 ```
 

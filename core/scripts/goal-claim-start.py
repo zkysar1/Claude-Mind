@@ -39,6 +39,12 @@ either side of it.
         (the claim reply lacked verification or description) it returns both from
         the per-goal query, in place of reading the whole active queue (~127 KB,
         g-115-4323). Exit 0, or 3 when a write or the record read failed.
+        With --execute-protocol it then runs the next fixed call, Phase 4's loader
+        load-execute-protocol.sh, and adds execute_protocol: the path it printed
+        (the digest is not in this session's context), "" when it exited 0 printing
+        nothing (already in context), or "failed: rc N: <stderr tail>". A failed
+        loader is never read as "in context", is not an error and never changes the
+        exit code: the digest then runs the loader by hand.
 
 Judgement stays with the model: reading overlapping commits, the supersede call,
 parsing the claim reply, and the abort journal line with LOOP_CONTINUE.
@@ -152,7 +158,18 @@ def _record(goal_id: str, run) -> tuple[dict | None, str | None]:
     return live[0], None
 
 
-def post(goal_id: str, title: str, agent: str, need_record: bool, run=None) -> dict:
+def execute_protocol_step(run) -> str:
+    """Phase 4's loader: the execute digest path, "" or "failed: rc N: ..."."""
+    try:
+        proc = run("load-execute-protocol.sh")
+        rc, said, err = proc.returncode, (proc.stdout or "").strip(), (proc.stderr or "").strip()
+    except Exception as exc:  # noqa: BLE001 - named "failed", never raised
+        rc, said, err = None, "", f"{type(exc).__name__}: {str(exc)[:300]}"
+    return said if rc == 0 else f"failed: rc {rc}: {err[-300:]}"
+
+
+def post(goal_id: str, title: str, agent: str, need_record: bool, run=None,
+         execute_protocol: bool = False) -> dict:
     run = run or _run
     out: dict = {"goal_id": goal_id, "errors": []}
     steps = (("phase_start", "execution-diary.sh",
@@ -176,6 +193,8 @@ def post(goal_id: str, title: str, agent: str, need_record: bool, run=None) -> d
         else:
             out["verification"] = rec.get("verification")
             out["description"] = rec.get("description")
+    if execute_protocol:
+        out["execute_protocol"] = execute_protocol_step(run)
     return out
 
 
@@ -191,6 +210,7 @@ def main(argv=None) -> int:
     q.add_argument("--title", required=True)
     q.add_argument("--agent", required=True)
     q.add_argument("--need-record", action="store_true")
+    q.add_argument("--execute-protocol", action="store_true")
     try:
         args = ap.parse_args(argv)
     except SystemExit as exc:
@@ -206,7 +226,8 @@ def main(argv=None) -> int:
                   file=sys.stderr)
         print(json.dumps(res, indent=2))
         return 0 if res["verdict"] == "claim" else 3
-    res = post(args.goal_id, args.title, args.agent, args.need_record)
+    res = post(args.goal_id, args.title, args.agent, args.need_record,
+               execute_protocol=args.execute_protocol)
     print(json.dumps(res, indent=2))
     return 3 if res["errors"] else 0
 

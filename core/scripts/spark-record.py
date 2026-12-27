@@ -11,8 +11,15 @@ seconds on the normal path (converting with `date -u -d`), and write
 its handler stay the model's.
 
 Usage:
-  spark-record.sh --goal <id> --asked sq-1,sq-2 [--fired sq-9] [--floor auto|<iso|epoch>]
+  spark-record.sh --goal <id> --asked sq-1,sq-2|active [--fired sq-9] [--floor auto|<iso|epoch>]
                   [--no-answers] [--log '<what changed>'] [--json]
+
+  --asked active (item 521), the full spark's call, where every active question
+     is asked: the script reads `spark-questions-read.sh --active --brief` and
+     uses every id it returns, in order. If that read fails, is not a JSON list
+     or names no id, nothing is incremented, logged or written: the line says
+     `asked=unresolved (<why>) ... increment=skipped answers=skipped`, never
+     asked=0, and the caller runs again with the ids typed.
 
   1. One spark-questions-increment.sh call: times_asked for each asked id and
      sparks_generated for each fired id (a fired id is also counted as asked).
@@ -37,7 +44,7 @@ none, the answers are not kept (`no floor`, naming any source whose read failed)
 a floor is never guessed. Before this, aspirations-execute had the model hold
 `date +%s` in context from Phase 4 to Phase 6 and type it in, and a compaction
 in between lost it. An explicit time still wins.
-Prints `spark: asked=N fired=M increment=ok|failed answers=kept <exp> |
+Prints `spark: asked=N[ (active)] fired=M increment=ok|failed answers=kept <exp> |
 not-kept (<why>) | skipped`, plus ` floor=<source> <time>` when auto set the
 floor, and ` log=ok|none|failed (<why>)` with --log (a failed log changes
 neither the counters nor the answers), then the JSON. Always exits 0
@@ -56,6 +63,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
 TIMEOUT = 120
+ACTIVE = "active"   # --asked's keyword for the whole active set (never a question id)
 
 
 def _run(script, *args, stdin=None):
@@ -74,6 +82,31 @@ def _ids(csv):
         x = x.strip()
         if x and x not in out:
             out.append(x)
+    return out
+
+
+def active_ids(run):
+    """(ids, None) from one `spark-questions-read.sh --active --brief`, in its order;
+    (None, why) when the read fails, is not a JSON list, or names no id. Never []."""
+    rc, so, err = run("spark-questions-read.sh", "--active", "--brief")
+    if rc != 0:
+        last = (err or "").strip().splitlines()
+        return None, f"active read failed (rc={rc})" + (f": {last[-1][:200]}" if last else "")
+    rows = _json(so)
+    if not isinstance(rows, list):
+        return None, "active read is not a JSON list"
+    ids = _ids(",".join(r["id"] for r in rows if isinstance(r, dict) and isinstance(r.get("id"), str)))
+    if not ids:
+        return None, "active read named no question"
+    return ids, None
+
+
+def unresolved(goal, fired, why, log):
+    """The result when --asked active could not be resolved: nothing was run."""
+    out = {"goal": goal, "asked": "unresolved", "asked_error": why, "fired": fired,
+           "increment": "skipped", "answers": "skipped"}
+    if log is not None:
+        out["log"] = "skipped"
     return out
 
 
@@ -222,12 +255,16 @@ def record(goal, asked, fired, floor=None, answers=True, run=None, log=None):
 
 
 def line(res):
+    if res["asked"] == "unresolved":
+        return (f"spark: asked=unresolved ({res['asked_error']}) fired={len(res['fired'])} "
+                f"increment=skipped answers=skipped" + (" log=skipped" if "log" in res else ""))
     a = res["answers"]
     tail = {"kept": f"kept {res.get('experience')}", "skipped": "skipped"}.get(a, f"not-kept ({res.get('why')})")
     src = f" floor={res['floor_source']} {res['floor']}" if res.get("floor_source") else ""
     if "log" in res:
         src += f" log={res['log']}" + (f" ({res['log_error']})" if res.get("log_error") else "")
-    return (f"spark: asked={len(res['asked'])} fired={len(res['fired'])} increment={res['increment']} "
+    act = " (active)" if res.get("asked_from") == ACTIVE else ""
+    return (f"spark: asked={len(res['asked'])}{act} fired={len(res['fired'])} increment={res['increment']} "
             f"answers={tail}{src}")
 
 
@@ -238,7 +275,9 @@ def main(argv=None):
                     "questions, then spark_answers on this iteration's experience record (unless "
                     "--no-answers). Fail-open; prints one line, then JSON.")
     ap.add_argument("--goal", required=True)
-    ap.add_argument("--asked", default="", help="comma-separated question ids asked")
+    ap.add_argument("--asked", default="",
+                    help="comma-separated question ids asked, or `active` for every active question "
+                         "(read by the script)")
     ap.add_argument("--fired", default="", help="comma-separated question ids that sparked")
     ap.add_argument("--floor", default="auto",
                     help="auto (default: this iteration's start for the goal, found by the script), "
@@ -249,15 +288,25 @@ def main(argv=None):
                          "(or routine_spark) evolution-log row")
     ap.add_argument("--json", action="store_true", help="accepted for symmetry; the JSON always follows the line")
     a = ap.parse_args(argv)
-    asked, fired = _ids(a.asked), _ids(a.fired)
-    if not asked and not fired:
+    from_active = a.asked.strip() == ACTIVE
+    asked, fired = ([] if from_active else _ids(a.asked)), _ids(a.fired)
+    if not from_active and not asked and not fired:
         print("spark-record: --asked or --fired must name at least one question", file=sys.stderr)
         return 2
     if a.log is not None and not a.log.strip():
         print("spark-record: --log needs the text of what changed", file=sys.stderr)
         return 2
-    res = record(a.goal, asked, fired, a.floor, not a.no_answers,
-                 log=None if a.log is None else a.log.strip())
+    log = None if a.log is None else a.log.strip()
+    if from_active:
+        asked, why = active_ids(_run)
+        if asked is None:
+            res = unresolved(a.goal, fired, why, log)
+            print(line(res))
+            print(json.dumps(res, ensure_ascii=False))
+            return 0
+    res = record(a.goal, asked, fired, a.floor, not a.no_answers, log=log)
+    if from_active:
+        res["asked_from"] = ACTIVE
     print(line(res))
     print(json.dumps(res, ensure_ascii=False))
     return 0

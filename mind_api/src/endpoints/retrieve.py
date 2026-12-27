@@ -555,6 +555,7 @@ def handle(ctx) -> "Response":  # type: ignore[name-defined]
             # halving the utilization-feedback token signal. Gate is
             # symmetric with : effective_goal AND not read_only AND
             # an agent dir to write under.
+            line_ids = []
             if effective_goal and not read_only and agent_dir:
                 tree_node_keys = []
                 if tree_nodes_param:
@@ -696,6 +697,8 @@ def handle(ctx) -> "Response":  # type: ignore[name-defined]
                         "distinctive_tokens": _r._distinctive_tokens(text),
                     })
 
+                line_ids = [i["id"] for i in supp_items if i["type"] in
+                            ("reasoning_bank", "meta_lesson", "guardrail")]
                 session_record = {
                     # v3 (): distinctive_tokens now keep identifier
                     # shape and rank structural tokens ahead of prose. v2 tokens
@@ -764,6 +767,7 @@ def handle(ctx) -> "Response":  # type: ignore[name-defined]
                 effective_goal=effective_goal,
                 supplementary_only=supplementary_only,
                 include_framework=include_framework,
+                line_ids=line_ids,
             )
         finally:
             # CRITICAL: restore on EVERY exit path, including exceptions.

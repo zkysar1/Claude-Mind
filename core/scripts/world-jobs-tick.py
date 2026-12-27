@@ -31,6 +31,7 @@ THE REGISTRY (world/config/tick-jobs.yaml, read through _world_config; absent or
       timeout_s: 600             # the run is killed after this long (10..3600; default 600)
       agents: [agent-a]          # optional: run only when the bound agent is listed
       boxes: [box-a]            # optional: run only on a listed box (cold_snapshot.box_name; case and punctuation ignored)
+      platforms: [linux]        # optional: run only on a listed platform (sys.platform: linux, win32, darwin)
       enabled: true              # optional (default true)
 A bad entry is skipped and named on stderr once; its neighbours still run. A wrong type is an error, never a
 default, and an unknown key is an error (a misspelt key must not become a silent default). The file is held to
@@ -92,7 +93,11 @@ LEDGER_NAME = "world-jobs-tick.jsonl"
 CORE_REGISTRY_NAME = "core-tick-jobs.yaml"   # core/config/: the framework's own jobs (scripts under core/scripts/)
 CORE_WHERE = "core/scripts"                   # where a framework job's script must live, as the problems say it
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
-JOB_KEYS = frozenset({"name", "script", "args", "interval_minutes", "timeout_s", "agents", "boxes", "enabled"})
+JOB_KEYS = frozenset({"name", "script", "args", "interval_minutes", "timeout_s", "agents", "boxes", "platforms", "enabled"})
+# The `platforms` filter's vocabulary: the sys.platform values a box reports (linux, win32, darwin). A job a world
+# registers that needs a platform's own module (fcntl.flock, a POSIX-only shell tool) names the platform it runs on,
+# and every other box stands it down visibly instead of failing at import on every pass ().
+PLATFORM_KEYS = frozenset({"darwin", "linux", "win32"})
 INTERVAL_MIN, INTERVAL_MAX = 1, 10080
 TIMEOUT_DEFAULT, TIMEOUT_MIN, TIMEOUT_MAX = 600, 10, 3600
 # A run that began longer ago than its own timeout plus this margin is dead, whatever the state says.
@@ -112,6 +117,7 @@ class Job(NamedTuple):
     agents: tuple | None
     enabled: bool
     boxes: tuple | None = None
+    platforms: tuple | None = None
 
 
 class Result(NamedTuple):
@@ -211,10 +217,16 @@ def _parse_job(ent, sdir: Path | None, where: str = "world/scripts"):
         if not isinstance(boxes, list) or not boxes or not all(isinstance(b, str) and _box_key(b) for b in boxes):
             return None, "boxes must be a non-empty list of box names"
         boxes = tuple(_box_key(b) for b in boxes)
+    platforms = ent.get("platforms")
+    if platforms is not None:
+        if not isinstance(platforms, list) or not platforms or not all(
+                isinstance(p, str) and p.strip().lower() in PLATFORM_KEYS for p in platforms):
+            return None, "platforms must be a non-empty list of " + ", ".join(sorted(PLATFORM_KEYS))
+        platforms = tuple(p.strip().lower() for p in platforms)
     enabled = ent.get("enabled", True)
     if not isinstance(enabled, bool):
         return None, "enabled must be true or false"
-    return Job(name, script, tuple(args), float(every), timeout, agents, enabled, boxes), None
+    return Job(name, script, tuple(args), float(every), timeout, agents, enabled, boxes, platforms), None
 
 
 def parse_jobs(cfg, sdir: Path | None, where: str = "world/scripts", inherit: dict | None = None):
@@ -361,7 +373,8 @@ def append_record(path: Path, record: dict) -> None:
 
 
 # ------------------------------------------------------------------------------------ the decision ------
-def decide(job: Job, state: dict, agent: str, now: _dt.datetime, force: bool = False, box: str = ""):
+def decide(job: Job, state: dict, agent: str, now: _dt.datetime, force: bool = False, box: str = "",
+           platform: str | None = None):
     """(due, reason). Cheapest gate first; --force skips the interval and nothing else."""
     if not job.enabled:
         return False, "disabled"
@@ -370,6 +383,10 @@ def decide(job: Job, state: dict, agent: str, now: _dt.datetime, force: bool = F
             return False, "not-applicable-unbound"
         if agent.lower() not in job.agents:
             return False, "other-agent"
+    if job.platforms is not None:            # a job that needs a platform's own module stands down on every other one
+        p = _platform_key() if platform is None else (platform or "").strip().lower()
+        if p not in job.platforms:
+            return False, "other-platform"
     if job.boxes is not None:                # a job pinned to boxes stands down where this box cannot be named
         if not _box_key(box):
             return False, "not-applicable-unknown-box"
@@ -393,6 +410,11 @@ def failing(jobs, states: dict) -> list:
             out.append({"job": j.name, "consecutive_failures": n, "last_verdict": s.get("last_verdict"),
                         "last_rc": s.get("last_rc"), "last_end": s.get("last_end")})
     return out
+
+
+def _platform_key() -> str:
+    """This box's platform as the `platforms` filter compares it: sys.platform, lower cased (linux, win32, darwin)."""
+    return (sys.platform or "").strip().lower()
 
 
 def _this_box() -> str:
@@ -439,7 +461,7 @@ def do_tick(args) -> int:
             print(f"[world-jobs-tick] WARN: --job {args.job}: no usable registry entry has that name", file=sys.stderr)
     states = {j.name: load_state(_state_file(j.name)) for j in jobs}
     box = _this_box() if any(j.boxes for j in jobs) else ""
-    decisions = [(j, *decide(j, states[j.name], agent, now, args.force, box)) for j in jobs]
+    decisions = [(j, *decide(j, states[j.name], agent, now, args.force, box, _platform_key())) for j in jobs]
     if args.dry_run:                         # writes NOTHING: not a stamp, not the once-only warning below
         for p in problems:
             print(f"[world-jobs-tick] WARN: {p}; that entry does not run", file=sys.stderr)
@@ -639,6 +661,7 @@ def do_status(as_json: bool) -> int:
         s = load_state(_state_file(j.name))
         rows.append({"job": j.name, "enabled": j.enabled, "interval_minutes": j.interval_minutes,
                      "agents": list(j.agents) if j.agents else None, "boxes": list(j.boxes) if j.boxes else None,
+                     "platforms": list(j.platforms) if j.platforms else None,
                      "last_start": s.get("last_start"),
                      "last_end": s.get("last_end"), "last_verdict": s.get("last_verdict"),
                      "last_rc": s.get("last_rc"), "consecutive_failures": s.get("consecutive_failures", 0),
@@ -651,7 +674,8 @@ def do_status(as_json: bool) -> int:
     for r in rows:
         print(f"{r['job']}: {'on' if r['enabled'] else 'OFF'} every {r['interval_minutes']:g} min"
               f"{' for ' + ','.join(r['agents']) if r['agents'] else ''}"
-              f"{' on ' + ','.join(r['boxes']) if r['boxes'] else ''}; last start {r['last_start']}, "
+              f"{' on ' + ','.join(r['boxes']) if r['boxes'] else ''}"
+              f"{' on ' + ','.join(r['platforms']) if r['platforms'] else ''}; last start {r['last_start']}, "
               f"last end {r['last_end']}, verdict {r['last_verdict']} (rc {r['last_rc']}), "
               f"{r['consecutive_failures']} consecutive failure(s), {r['runs']} run(s)"
               f"{', RUNNING since ' + r['running_since'] if r['running_since'] else ''}")

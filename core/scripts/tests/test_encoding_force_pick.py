@@ -150,3 +150,95 @@ def test_close_digest_item_2_makes_the_learning_gate_call():
         assert "`%s`" % field in item2
     assert "observation" in efp.TOP_FIELDS
     assert "sensory_buffer" not in item2 and ">= 0.40" not in item2
+
+
+# --- gap --goal ID: reflect-on-outcome execution signal 4 (read-only, one line) ---
+
+def gap_row(obs, goal="g-1-01", **extra):
+    d = {"type": "verification_gap", "source_goal": goal, "observation": obs}
+    d.update(extra)
+    return d
+
+
+def test_gap_found_by_source_goal_ignores_other_goals_and_plain_rows():
+    rt = FakeRuntime(buffer=[item("plain observation", 0.9), gap_row("other goal Q2 vague", goal="g-2-01"),
+                             gap_row("verify pre-flight Q4 FAIL: missing citation")])
+    out = efp.gap("g-1-01", run=rt)
+    assert out == "gap: found (1 verification_gap row(s) for g-1-01; first: verify pre-flight Q4 FAIL: missing citation)"
+    assert [c for c, _ in rt.calls] == [" ".join(efp._bash("core/scripts/wm-read.sh", "sensory_buffer", "--json"))]
+
+
+def test_gap_found_by_verification_gap_key_and_goal_id():
+    rt = FakeRuntime(buffer=[{"verification_gap": "Q2 negative check was vague", "goal_id": "g-1-01"},
+                             {"verification_gap": True, "goal": "g-1-01", "observation": "x" * 300}])
+    out = efp.gap("g-1-01", run=rt)
+    assert out.startswith("gap: found (2 verification_gap row(s) for g-1-01; first: Q2 negative check was vague)")
+
+
+def test_gap_rows_naming_no_goal_go_to_the_model_to_judge():
+    rows = [{"type": "verification_gap", "observation": "Q2 vague on the deploy check"},
+            "verification_gap: no negative check",                       # a row that is not an object
+            {"observation": "verification_gap for g-1-01 by hand", "category": "infra"},   # text mention only
+            gap_row("someone else's", goal="g-2-01")]
+    out = efp.gap("g-1-01", run=FakeRuntime(buffer=rows))
+    assert out.startswith("gap: judge (no tagged row names g-1-01; 3 row(s) name no goal")
+    for text in ("Q2 vague on the deploy check", "verification_gap: no negative check",
+                 "verification_gap for g-1-01 by hand"):
+        assert text in out
+    assert "someone else's" not in out and "gap: none" not in out
+
+
+def test_gap_judge_quotes_at_most_five_rows():
+    rows = [{"type": "verification_gap", "observation": "loose %d" % i} for i in range(7)]
+    out = efp.gap("g-1-01", run=FakeRuntime(buffer=rows))
+    assert "loose 4" in out and "loose 5" not in out and out.endswith("; 2 more)")
+
+
+def test_gap_none_only_after_a_read():
+    rt = FakeRuntime(buffer=[item("plain", 0.9), gap_row("theirs", goal="g-2-01")])
+    assert efp.gap("g-1-01", run=rt) == "gap: none (no verification_gap row for g-1-01 in 2 buffer row(s))"
+    assert efp.gap("g-1-01", run=FakeRuntime()) == "gap: none (no verification_gap row for g-1-01 in 0 buffer row(s))"
+
+
+def test_gap_unreadable_buffer_is_unknown_never_none_and_writes_nothing():
+    cases = []
+    rt = FakeRuntime(read_rc=1)
+    cases.append((rt, "daemon down"))
+    for raw, why in (("{not json", "not JSON"), ('{"a": 1}', "holds a dict, not a list"),
+                     ("", "printed nothing")):
+        r = FakeRuntime()
+        r.slots["sensory_buffer"] = raw
+        cases.append((r, why))
+    for r, why in cases:
+        out = efp.gap("g-1-01", run=r)
+        assert out.startswith("gap: unknown (sensory_buffer") and why in out, out
+        assert "none" not in out and r.appended() == []
+
+
+def test_read_list_default_still_drops_non_objects_and_reads_empty_as_empty():
+    rt = FakeRuntime(buffer=[item("a", 0.9), "a string row"])
+    assert efp.read_list(rt, "sensory_buffer") == [item("a", 0.9)]
+    rt.slots["sensory_buffer"] = ""
+    assert efp.read_list(rt, "sensory_buffer") == []
+    assert efp.gate("g-1-01", "infra", run=rt) == {"verdict": "none", "count": 0}
+
+
+def test_main_gap_prints_one_line_and_exits_0(capsys):
+    assert efp.main(["gap", "--goal", "g-1-01"], run=FakeRuntime(buffer=[gap_row("x")])) == 0
+    assert capsys.readouterr().out == "gap: found (1 verification_gap row(s) for g-1-01; first: x)\n"
+    assert efp.main(["gap", "--goal", "g-1-01"], run=FakeRuntime(read_rc=1)) == 0
+    assert capsys.readouterr().out.startswith("gap: unknown (")
+
+
+def test_execution_mode_signal_4_makes_the_call_and_keeps_the_fallback():
+    mode = (SCRIPT.parents[2] / "core/config/reflect-modes/outcome-execution.md").read_text(encoding="utf-8")
+    gate05 = mode[mode.index("## Step 0.5:"):mode.index("## Step 0.75:")]
+    sig4 = gate05[gate05.index("# 4. VERIFICATION_GAP"):gate05.index("IF len(signals) == 0:")]
+    call = next(x for x in sig4.splitlines() if "encoding-force-pick.sh gap --goal {goal.id}" in x)
+    assert call.strip().startswith("Bash: ") and "unknown" in call and "wm-read.sh sensory_buffer --json" in call
+    assert "ELIF goal execution involved code edits" in sig4 and sig4.count('signals.append("verification_gap")') == 2
+    # The no-signal RETURN still ends on a tool call (return-protocol); only Step 0.75's print became Output.
+    tail = gate05[gate05.index("IF len(signals) == 0:"):]
+    assert 'Bash: echo "▸ Exec reflection: No notable execution signals — skipped"' in tail and "RETURN" in tail
+    step075 = mode[mode.index("## Step 0.75:"):mode.index("## Step 1:")]
+    assert 'Output: "▸ Depth calibration: {cal.verdict}' in step075 and "Bash: echo" not in step075

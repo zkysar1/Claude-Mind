@@ -3725,7 +3725,7 @@ def _item_text_for_tokens(item, item_type):
 
 def _log_retrieval_trace(category, depth, read_only, items_returned,
                          effective_goal, supplementary_only,
-                         include_framework):
+                         include_framework, line_ids=()):
     """Append retrieval telemetry to world/retrieval-trace.jsonl.
 
     Schema:
@@ -3743,6 +3743,11 @@ def _log_retrieval_trace(category, depth, read_only, items_returned,
       read_only         — bool (read-only retrieval skips rc bumps)
       supplementary_only — bool
       include_framework — bool
+
+    Lines handed back (g-391-239) — PRESENT ONLY for a counted lookup of a Mind
+    that has a body (body_manners.py joins them to how its next act ended).
+    Every other Mind's row stays as it was, so a shared trace does not grow.
+      line_ids          — ids of the reasoning-bank and guardrail lines returned
 
     Universal pull-slot fields (g-115-4039) — PRESENT ONLY when the universal
     relevance split ran on this request (absent on supplementary-only and as_of
@@ -3861,6 +3866,10 @@ def _log_retrieval_trace(category, depth, read_only, items_returned,
         if _BLEND_STATS:
             record.update(_BLEND_STATS)
             _BLEND_STATS.clear()
+        if line_ids:
+            from body_manners import body_present
+            if body_present():
+                record["line_ids"] = list(line_ids)
         # Same best-effort append pattern as _record_fallback_hit. Single-line
         # JSON under PIPE_BUF (4 KB) is single-write atomic on most filesystems
         # — torn-line risk is observability-grade, not durable-state-grade.

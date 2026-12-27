@@ -76,7 +76,7 @@ PROJECT_ROOT = SCRIPT_DIR.parent.parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
 try:
-    import yaml
+    import body_manners
     from _yaml_load import safe_load as _safe_load
     from _paths import AGENT_DIR, CORE_ROOT, WORLD_DIR
     from _fileops import acquire_lock, release_lock
@@ -412,7 +412,7 @@ def run(threshold: int, dry_run: bool, check_runner=None, birth_grace_goals: int
         firing, err = runner(c["check_cmd"])
         fire_states.append((c["name"], firing, err, c))
 
-    from wm import wm_path as _resolve_wm_path  # Phase 1A per-Body WM routing ()
+    from wm import wm_path as _resolve_wm_path, write_yaml  # Phase 1A per-Body WM routing ()
     wm_path = _resolve_wm_path()
     if not wm_path.exists():
         report["skipped"] = "no_working_memory_file"
@@ -484,13 +484,7 @@ def run(threshold: int, dry_run: bool, check_runner=None, birth_grace_goals: int
 
         if not dry_run:
             slots[CANARY_SLOT] = counters
-            # Atomic write via tempfile rename (matches wm.py write_wm).
-            tmp = wm_path.with_suffix(".yaml.tmp")
-            tmp.write_text(
-                yaml.dump(data, default_flow_style=False, allow_unicode=True, sort_keys=False),
-                encoding="utf-8",
-            )
-            tmp.replace(wm_path)
+            write_yaml(wm_path, data)
     finally:
         try:
             release_lock(lock_path)
@@ -502,6 +496,20 @@ def run(threshold: int, dry_run: bool, check_runner=None, birth_grace_goals: int
     # during validation. Counters are already persisted with the post-fire reset;
     # if filing fails the next iteration starts fresh.
     for name, stuck, cadence_dict in fired_records:
+        # In a member's home the starved-cadence flag is a line, never work: the goal is a
+        # DISPATCH ask about the framework's own bookkeeping, and in a home the escalation
+        # target does not resolve to an aspiration a home holds, so the file is dead on
+        # arrival () or a wasted Start (, sibling of ).
+        if not dry_run and body_manners.body_present():
+            print(f"[cadence-stale-canary] LATE {name}: firing for {stuck} consecutive runs. "
+                  f"No goal filed: this is a member's home.", file=sys.stderr)
+            report["cadences"][name]["filing_result"] = {"in_home": True}
+            report["investigate_goals_suppressed"].append({
+                "cadence": name,
+                "stuck_count": stuck,
+                "reason": "in_home",
+            })
+            continue
         # Dedup on the LIVE filing path only (dry-run files nothing and is the
         # detection-preview/test path — it must report the fire unsuppressed).
         if not dry_run and _recent_investigate_exists(name):

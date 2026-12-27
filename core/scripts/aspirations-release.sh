@@ -589,26 +589,26 @@ if resp.get('had_claim') is True and resp.get('released') is not False:
     return 0
 }
 
-# --- The unit's uncommitted edits travel with the goal () --------
-# `save` (before the POST) puts the releasing session's own edits for THIS unit into the
-# goal's progress_note and a local copy; `restore` (after a release the daemon really made)
-# checks those files out from HEAD, so a later close of this session cannot ship them under
-# another goal and the next holder starts from the note. Trial-gated, fail-open and silent on
-# stdout inside release_wip.py, whose header has the file rule and the measurements.
+# --- The unit's uncommitted edits leave the tree with the goal (, ) --------
+# `mark` (before the POST) names the files whose edits are THIS unit's; `park` (after a release the daemon really
+# made) parks them through park_change.py and says in the goal's progress_note where the patch is, so a later close
+# of this session does not meet them and the next holder starts from them. Workers only: release_wip.py says why, and
+# has the file rule; it is fail-open. Only `mark` may print, and only into WIP: this script's callers parse its stdout.
+# `park` runs after the bookkeeping, so a caller's time limit that ends a slow one cuts off nothing else.
 _wip() {
-    [ -n "${MIND_AGENT:-}" ] && [ -n "${MIND_SID:-}" ] || return 0
+    [ "${BODY_ROLE:-}" = worker ] && [ -n "${MIND_AGENT:-}" ] && [ -n "${MIND_SID:-}" ] || return 0
+    [ "$1" = mark ] || [ -n "$WIP" ] || return 0
     # shellcheck disable=SC2086  # rt_python_launcher is intentionally word-split
-    $(rt_python_launcher) "$CORE_ROOT/scripts/release_wip.py" "$1" "$GOAL_ID" --source "$SOURCE_VAL" \
-        >/dev/null || true
-    return 0
+    printf '%s' "$WIP" | $(rt_python_launcher) "$CORE_ROOT/scripts/release_wip.py" "$1" "$GOAL_ID" --source "$SOURCE_VAL" || true
 }
-# : after the restore, so an edit the restore put back says nothing. A changed store file is loaded
+# : after the parking, so an edit that was parked says nothing. A changed store file is loaded
 # for the whole fleet by the next service start on this box: one stderr warning with the command that parks it.
 _store_code_warn() {
     # shellcheck disable=SC2086  # rt_python_launcher is intentionally word-split
     $(rt_python_launcher) "$CORE_ROOT/scripts/_composite_layout_guard.py" release "$GOAL_ID" >/dev/null || true
 }
-_wip save
+WIP=""
+WIP="$(_wip mark)"
 
 # --- Context sensor BEFORE the release fires () -----------------
 # A release is the most expensive scope-narrowing action an agent takes: the
@@ -665,12 +665,12 @@ goal = resp.get('goal')
 if goal is not None:
     print(json.dumps(goal, indent=2, ensure_ascii=False))
 "
-        _release_kept_claim || _wip restore
-        _store_code_warn
         _announce_release
         _stamp_progress
         _clear_in_flight
         _clear_iteration_checkpoint
+        _release_kept_claim || _wip park >/dev/null
+        _store_code_warn
         exit 0;;
     2)
         exit 1;;
@@ -695,12 +695,12 @@ goal = resp.get('goal')
 if goal is not None:
     print(json.dumps(goal, indent=2, ensure_ascii=False))
 "
-                _release_kept_claim || _wip restore
-                _store_code_warn
                 _announce_release
                 _stamp_progress
                 _clear_in_flight
                 _clear_iteration_checkpoint
+                _release_kept_claim || _wip park >/dev/null
+                _store_code_warn
                 exit 0
             fi
         fi

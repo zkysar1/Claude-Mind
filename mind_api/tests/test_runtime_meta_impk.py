@@ -15,12 +15,14 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import re
 import subprocess
 import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -204,6 +206,23 @@ class TestByteCompat:
         _seed_velocity(meta, 3)
         self._compute_check(meta, 3, "accuracy")  # len==window -> older empty branch
 
+    def test_compute_short_older(self, tmp_path):
+        meta = tmp_path / "m"
+        _seed_velocity(meta, 6)
+        self._compute_check(meta, 4, "accuracy")  # 4 < 6 < 2*4 -> two earlier readings
+
+    @pytest.mark.parametrize("values", [
+        [0.2] * 13,                 # nothing changes; the two averages differ in the last digit
+        [0.2] * 3 + [0.7] * 10,     # one clean step
+    ])
+    def test_compute_readings_without_spread(self, tmp_path, values):
+        meta = tmp_path / "m"
+        meta.mkdir()
+        (meta / "improvement-velocity.yaml").write_text(
+            yaml.safe_dump({"entries": [{"goal_id": "g", "learning_value": v} for v in values]}),
+            encoding="utf-8")
+        self._compute_check(meta, 10, "accuracy")
+
     def test_compute_empty_file(self, tmp_path):
         meta = tmp_path / "m"
         meta.mkdir(parents=True)
@@ -252,6 +271,58 @@ class TestByteCompat:
         assert _norm_yaml_text(dmn_meta) == _norm_yaml_text(cli_meta)
         dmn_data = yaml.safe_load((dmn_meta / "improvement-velocity.yaml").read_text(encoding="utf-8"))
         assert dmn_data["entries"][-1]["active_meta_changes"] == ["mc-001", "mc-002"]
+
+
+# ---------------------------------------------------------------------------
+# The trend label (). "declining" makes aspirations-evolve Step 0.7
+# raise an alert and look for a strategy to change, so a series without a trend
+# has to read "stable" at every length, the short ones of a new home included.
+# ---------------------------------------------------------------------------
+
+class TestTrendLabel:
+    @staticmethod
+    def _compute(monkeypatch, values, window=10):
+        from mind_api.src.meta import meta_impk
+        entries = [{"goal_id": "g", "learning_value": v} for v in values]
+        monkeypatch.setattr(meta_impk, "_read_yaml",
+                            lambda path, force_fresh=False: {"entries": entries})
+        resp = meta_impk.compute(_FakeCtx(Path("unused"), {"window": str(window)}))
+        return json.loads(resp.body)
+
+    @pytest.mark.parametrize("readings", [11, 12, 13, 15, 17, 19, 20, 30])
+    def test_noise_is_seldom_called_a_trend(self, monkeypatch, readings):
+        rng = random.Random(readings)
+        runs = 1500
+        labels = Counter(
+            self._compute(monkeypatch, [rng.random() for _ in range(readings)])["direction"]
+            for _ in range(runs))
+        assert labels["declining"] < 0.08 * runs, labels
+        assert labels["improving"] < 0.08 * runs, labels
+
+    def test_readings_that_never_change_are_stable(self, monkeypatch):
+        # Ten and three readings of 0.2 have means that differ in the last digit.
+        wrong = [(v / 100, n) for v in range(101) for n in range(10, 25)
+                 if self._compute(monkeypatch, [v / 100] * n)["direction"] != "stable"]
+        assert not wrong
+
+    @pytest.mark.parametrize("earlier", [1, 3, 5, 10])
+    def test_a_real_change_is_still_seen(self, monkeypatch, earlier):
+        low = [0.18, 0.22, 0.20, 0.25, 0.15, 0.21, 0.19, 0.24, 0.16, 0.20]
+        high = [v + 0.5 for v in low]
+        assert self._compute(monkeypatch, high[:earlier] + low)["direction"] == "declining"
+        assert self._compute(monkeypatch, low[:earlier] + high)["direction"] == "improving"
+        # one clean step: no spread on either side of it
+        assert self._compute(monkeypatch, [0.7] * earlier + [0.2] * 10)["direction"] == "declining"
+        assert self._compute(monkeypatch, [0.2] * earlier + [0.7] * 10)["direction"] == "improving"
+
+    def test_two_full_windows_answer_as_before(self, monkeypatch):
+        older = [0.1, 0.9, 0.4, 0.6]
+        recent = [0.8, 0.2, 0.9, 0.7]
+        out = self._compute(monkeypatch, older + recent, window=4)
+        # var/4 + var/4 with the variances 0.085 and 0.0725
+        assert out["standard_error"] == round((0.085 / 4 + 0.0725 / 4) ** 0.5, 6)
+        assert out["delta"] == 0.15
+        assert out["direction"] == "stable"
 
 
 # ---------------------------------------------------------------------------

@@ -17,7 +17,8 @@ Evidence model: the claim is signal 1. An in-turn tool output (Read result,
 `ls`, `cat`, `stat`) that references the same file path is signal 2. The
 `--evidence` argument is a concatenation of recent tool outputs — typically
 pasted from the current turn. If the claimed file/path is not a substring of
-the evidence, the claim is unverified.
+the evidence, the claim is unverified. A file's own text (a Read, `$(cat F)`)
+does not name the file; `ls -l F` and `grep -H <words> F` print its path.
 
 Trigger set is deliberately narrow. The rule covers positive assertions about
 specific named files. Generic narrative ("the framework is stable", "alpha
@@ -125,8 +126,8 @@ def main(argv=None):
                     help="The positive assertion under audit (e.g., "
                          "'handoff.yaml reflects session 50').")
     ap.add_argument("--evidence", default="",
-                    help="Concatenation of in-turn tool outputs (Read "
-                         "result, ls/cat/stat output, etc.). Empty or "
+                    help="Concatenation of in-turn tool outputs that name "
+                         "the file (ls -l, stat, grep -H). Empty or "
                          "'(no read)' means no probe occurred.")
     ap.add_argument("--override",
                     help="Justification for bypassing the gate; echoed to stderr.")
@@ -198,8 +199,9 @@ def main(argv=None):
             f"{', '.join(unverified)}. Per verify-before-assuming.md "
             f"Positive File-State Claims: a claim about a file's state "
             f"requires the file to have been Read/ls/stat'd in the same "
-            f"turn. Re-probe the file before stating the claim. If the "
-            f"match is a false positive, re-call with "
+            f"turn, and the evidence to name it: \"$(ls -l <file>)\" does, "
+            f"the file's own text does not. Re-probe the file before stating "
+            f"the claim. If the match is a false positive, re-call with "
             f'--override "<justification>".'
         )
         return _emit(result, args.output, 1, decision="block")

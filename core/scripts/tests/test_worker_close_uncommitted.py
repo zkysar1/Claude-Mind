@@ -354,6 +354,9 @@ def test_worker_own_fails_open_when_no_claim_time_can_be_read(tmp_path):
     _write(repo, "core/scripts/base.py", "x = 2\n")
     p = _uwg(repo, goal="not-a-goal-id")
     assert p.returncode == 0 and "fail-open" in _err(p), p.stderr
+    assert "no goal record was returned for it" in _err(p), p.stderr
+    bad = _uwg(repo, "--since", "not-a-time")
+    assert bad.returncode == 0 and "--since is not a readable time" in _err(bad), bad.stderr
 
 
 def test_worker_own_checks_a_record_whose_claim_time_was_popped_by_a_terminal_write(monkeypatch,
@@ -387,7 +390,8 @@ def test_worker_own_still_fails_open_when_neither_claim_time_nor_started_survive
         "id": "g-999-01", "source": "world", "status": "pending",
     }, "--goal-id", "g-999-01", "--repo-path", str(repo), "--worker-own")
     assert rc == 0 and [(r["gate_id"], r["decision"]) for r in recs] == [(GATE_ID, "fail_open")], recs
-    assert "fail-open" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "fail-open" in err and "no readable claimed_at or started" in err, err
 
 
 def test_an_override_sets_aside_the_files_it_names_and_no_others(tmp_path):

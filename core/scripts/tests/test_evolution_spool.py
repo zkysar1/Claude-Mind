@@ -181,6 +181,27 @@ def test_a_skill_edit_is_written_directly_where_the_completion_flow_looks(tmp_pa
     assert _spooled(root) == []
 
 
+def test_an_edit_to_the_daemons_source_is_recorded_like_one_to_a_script(tmp_path):
+    """Both real hooks around each edit. mind_api/src was core/runtime until May 2026."""
+    root, _world, env = _stage(tmp_path)
+    tracked = ["core/scripts/x.py", "core/config/x.yaml", "mind_api/src/endpoints/x.py"]
+    for rel in tracked + ["mind_api/state/x.py", "mind_api/src/README.md", "core/logs/x.json",
+                          "core/scripts/.python-shim/x.py"]:
+        target = root / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("a = 1\n", encoding="utf-8")
+        payload = json.dumps({"tool_name": "Edit", "session_id": SID,
+                              "tool_input": {"file_path": str(target)}}).encode("utf-8")
+        for hook in ("evolution-prepare.py", "evolution-record.py"):
+            proc = subprocess.run([sys.executable, str(SCRIPTS / hook)], input=payload,
+                                  env=env, capture_output=True, timeout=60)
+            assert proc.returncode == 0, proc.stderr
+            target.write_text("a = 2\n", encoding="utf-8")
+    rows = _spooled(root)
+    assert sorted(r["script_path"] for r in rows) == sorted(tracked)
+    assert all(r["before_hash"] and r["before_hash"] != r["after_hash"] for r in rows)
+
+
 # --------------------------------------------------------------- drain rules
 
 def test_n_rows_cost_one_backend_write(box, monkeypatch):

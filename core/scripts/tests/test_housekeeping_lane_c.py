@@ -92,11 +92,11 @@ def test_lane_l_does_not_count_a_write_behind_a_folder_link(tmp_path, temp):
     product.mkdir()
     (product / "live.bin").write_bytes(b"z")
     cutoff = time.time() - 3600
-    assert HK._new_files(product, cutoff)[0] == 1  # control: the write is new
+    assert HK._new_files(product, cutoff, time.time())[0] == 1  # control: the write is new
     _folder_link(temp / "scratch" / "linked", product)
     # The link is ONE entry, judged by its own mtime (): the 4 files and the new link. The write behind it
     # (live.bin) is still not walked.
-    assert HK._new_files(temp, cutoff)[0] == 5
+    assert HK._new_files(temp, cutoff, time.time())[0] == 5
 
 
 def test_a_file_that_goes_away_while_it_is_listed_is_left_out(tmp_path, temp, monkeypatch):

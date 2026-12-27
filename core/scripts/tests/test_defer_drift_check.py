@@ -378,6 +378,22 @@ def test_no_prose_date_is_drift_not_on_schedule():
     assert entry["classification"] == "drift"
 
 
+def test_a_date_on_or_before_the_defer_day_is_evidence_not_a_maturity_date():
+    """: deferred_until 2026-11-08T09:00 was written at 09:11 that day, and its only
+    nearby prose dates were the probe's evidence (a data range ending 2026-11-08). Read as a
+    maturity date, they classed a 500 h lapse on_schedule_expiry and kept it out of drifted[].
+    A date after the defer day still counts (the second goal)."""
+    mod = _import()
+    now = dt.datetime(2026, 11, 29, 6, 22, 9)
+    g = _goal(defer_reason="precondition_unmet: money rows; probed: 0 rows across 43 daily "
+                           "partitions (2026-09-27 to 2026-11-08)",
+              deferred_until="2026-11-08T09:00:00", defer_reason_set_at="2026-11-08T09:11:17")
+    assert mod._classify_drift(g, now)["classification"] == "drift"
+    later = _goal(defer_reason="precondition_unmet: re-probe on 2026-11-09",
+                  deferred_until="2026-11-09T09:00:00", defer_reason_set_at="2026-11-08T09:11:17")
+    assert mod._classify_drift(later, now)["classification"] == "on_schedule_expiry"
+
+
 # ── _extract_prose_dates ───────────────────────────────────────────────────
 
 def test_extract_prose_dates_pulls_iso_tokens():

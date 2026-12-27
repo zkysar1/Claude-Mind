@@ -38,11 +38,25 @@ def _run(script, *args, stdin=None):
     return proc.returncode, proc.stdout, proc.stderr
 
 
+def _completion_label(r):
+    """Name a recent-completions row: title when it has one, its key_finding when
+    it does not (g-374-18098). The daemon writer (iteration-close.sh
+    _append_recent_completion) carries goal_id/completed_by/completed_at/
+    key_finding and NO title — measured 50/50 rows title-less on 2026-12-25 —
+    so a title-only label printed "None" for every row. Whitespace collapsed
+    like partner-snapshot.py's reader, not truncated: the line is the boot's
+    own situational awareness, and a clipped finding hides what the row says.
+    """
+    label = r.get("title") or r.get("key_finding") or ""
+    label = " ".join(str(label).split())
+    return label or (r.get("goal_id") or "(unknown)")
+
+
 def team_state_lines(ts):
     focus = ts.get("strategic_focus") or {}
     recent = [r for r in (ts.get("recent_completions") or []) if isinstance(r, dict)][-3:]
     blockers = ts.get("active_blockers") or []
-    rec = "; ".join("%s: %s (%s)" % (r.get("goal_id"), r.get("title"), r.get("completed_by"))
+    rec = "; ".join("%s: %s (%s)" % (r.get("goal_id"), _completion_label(r), r.get("completed_by"))
                     for r in recent) or "none"
     return ["### Team State",
             "**Strategic Focus**: %s (%s)" % (focus.get("primary"), focus.get("set_by")),

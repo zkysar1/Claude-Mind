@@ -4,7 +4,7 @@ Sibling of test_runner_claim_local_arm.py. Pins the 2026-08-27 client-mind fix a
 the endpoint layer: when the git-ref store's remote refuses the push for a reason
 that is not a lease rejection (no credential, not a repository, unreachable), the
 ``runner/acquire`` endpoint answers ``ok:false`` + ``store_error:true`` with the
-remote's own words, so ``runner-claim.sh`` prints FAILED (rc=2) instead of
+remote's own words, so ``runner-claim.sh`` prints them (rc=1) instead of
 "another machine owns a live claim" (rc=4) over an empty claim namespace. The
 ``runner/claims`` listing carries the fetch failure alongside its (empty) rows.
 """

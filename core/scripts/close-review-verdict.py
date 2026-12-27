@@ -95,6 +95,13 @@ names each such row whose carrier is live. It prints on the read-only probe, whe
 the reviewer decides, and on `--reject` before anything is written: the documented
 REJECT passes `--reject` and `--write` in one call, so advice printed only there
 would arrive with the verdict. It never refuses: a deferral can still be wrong.
+
+THE RECORD CARRIES NO IDENTIFIERS (g-306-746). close-review-inputs.py masks them in the
+inputs; before a write this script scans the verdict text too, the reviewer's own --check and
+--finding included, and refuses one holding the goal's session ids, a uuid, an email or a 10+
+digit run, naming the fields and classes and never the values. --allow-identifiers "<why>"
+stores it anyway and records why. The closer fields above are kept by design. A written
+verdict is read back from the ledger before it is reported written.
 """
 from __future__ import annotations
 
@@ -713,6 +720,46 @@ def closer_of(goal_id: str) -> tuple[dict, str | None]:
             str(goal.get("status") or "unknown"))
 
 
+def _inputs():
+    """close-review-inputs.py, loaded by path: it owns what counts as an identifier."""
+    mod = sys.modules.get("close_review_inputs")
+    if mod is None:
+        spec = importlib.util.spec_from_file_location("close_review_inputs",
+                                                      SCRIPT_DIR / "close-review-inputs.py")
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules["close_review_inputs"] = mod
+        spec.loader.exec_module(mod)
+    return mod
+
+
+def identifier_paths(payload: dict, goal: dict) -> dict:
+    """{field path: per-class counts} of the identifiers in a verdict payload, scanned just
+    before it is stored (g-306-746); values are never returned. Only the closer fields are
+    skipped: they hold the closer's session id by design."""
+    inputs = _inputs()
+    sids = inputs.goal_sids(goal)
+    hits: dict = {}
+
+    def walk(value, path: str) -> None:
+        if isinstance(value, dict):
+            for key, item in value.items():
+                sub = f"{path}.{key}" if path else str(key)
+                if sub in CLOSER_FIELDS:
+                    continue
+                walk(str(key), f"{sub} (key)")
+                walk(item, sub)
+        elif isinstance(value, (list, tuple)):
+            for i, item in enumerate(value):
+                walk(item, f"{path}[{i}]")
+        elif isinstance(value, str):
+            found = inputs.stored_identifiers(value, sids)
+            if found:
+                hits[path] = found
+
+    walk(payload, "")
+    return hits
+
+
 def write_verdict(goal_id: str, payload: dict) -> Path:
     """APPEND this verdict to the goal's ledger. NEVER replace a prior one.
 
@@ -843,6 +890,10 @@ def main(argv=None) -> int:
                          "--route-to-goal; takes no verdict flag, --finding or --write")
     ap.add_argument("--write", action="store_true",
                     help="write the artifact; without this the verdict is only reported")
+    ap.add_argument("--allow-identifiers", default=None, metavar="WHY",
+                    help="store the verdict although its text holds a session id, uuid, "
+                         "email or 10+ digit run, recording WHY in it; without this a "
+                         "--write of such a verdict is refused")
     args = ap.parse_args(argv)
     if args.text_json:
         _add_text_json(args.text_json, args, ap)
@@ -969,6 +1020,25 @@ def main(argv=None) -> int:
                   file=sys.stderr)
             return 1
 
+    # The verdict is filed in the world store and quotes what it read (), so it is
+    # scanned before the append. Only counts and field paths are printed, never a value.
+    hits = identifier_paths(payload, _rec)
+    if hits:
+        where = "; ".join(f"{path} ({', '.join(f'{c}={n}' for c, n in sorted(found.items()))})"
+                          for path, found in list(hits.items())[:8])
+        where += f"; and {len(hits) - 8} more field(s)" if len(hits) > 8 else ""
+        if args.allow_identifiers:
+            payload["identifiers_allowed"] = args.allow_identifiers
+            print(f"close-review-verdict: identifiers kept on --allow-identifiers: {where}",
+                  file=sys.stderr)
+        else:
+            print(f"close-review-verdict: the verdict holds identifiers: {where}. Build the "
+                  f"inputs with close-review-inputs.py (it masks by default), take them out "
+                  f"of --check/--finding, or pass --allow-identifiers \"<why>\".",
+                  file=sys.stderr)
+            if args.write:
+                return 1
+
     if args.write:
         closer, status = closer_of(args.goal)
         if status is None:
@@ -986,7 +1056,18 @@ def main(argv=None) -> int:
                   f"closer, so neither does the verdict", file=sys.stderr)
         payload.update(closer)
         p = write_verdict(args.goal, payload)
-        print(f"close-review-verdict: {payload['verdict']} written -> {p}")
+        # Read back what was stored (gap-573): the write's own echo is not evidence of it.
+        try:
+            stored = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            stored = []
+        if json.loads(json.dumps(payload)) not in stored:
+            print(f"close-review-verdict: the write to {p} did not read back. It may have "
+                  f"landed: check the ledger before re-running or relying on this verdict",
+                  file=sys.stderr)
+            return 1
+        print(f"close-review-verdict: {payload['verdict']} written -> {p} (read back, "
+              f"{len(stored)} entr{'y' if len(stored) == 1 else 'ies'})")
         released = release_review_defer(args.goal, args.route_to_goal or "world")
         # REJECT only, and only once the artifact exists. An APPROVE has nothing
         # to rework, and a dry run must leave no trace anywhere.

@@ -7,7 +7,7 @@ Reasoning bank entries use JSONL (one JSON object per line) with script-based ac
 
 ## Record Schema
 Required: `id`, `title`, `type`, `category`, `content`, `applies_to`, `created`
-Defaults: `status` ("active"), `when_to_use` ({"conditions": [], "category": ""}), `utilization` (zeros)
+Defaults: `status` ("active"), `when_to_use` ({"conditions": [], "category": ""}), `utilization` (zeros; `times_followed` and `times_followed_worked` are optional and written only for a Mind with a body: `body-manners.md`, "Use counts")
 Optional: `source_goal`, `source_hypothesis`, `tags`, `related_entries`, `experience_ref`, `preventive_guardrail`, `entry_type`, `poignancy`, `regression_check`
 
 `when_to_use` has ONE shape to write: `{"conditions": ["<the situation that should

@@ -197,13 +197,38 @@ Bash: bash core/scripts/fresh-eyes-series-read.sh --ritual tree
 # WHY 2.0 IS FIRST, why the join needs both stores, and the retraction that was
 # itself retracted: core/config/rationale/fresh-eyes-prior-series-read.md.
 
-# 2.1 L1 distribution stats (S1) — the structural mass + retrieval + utility breakdown
-Bash: bash core/scripts/l1-skew-check.sh --markdown
-  → capture markdown table (already nicely formatted)
-Bash: py -3 core/scripts/tree.py read --stats --by-l1
-  → capture JSON for programmatic use (mean_confidence, capability_mass, etc.)
+# 2.1-2.4 INSTRUMENT READINGS — one read-only call prints all six, each under its
+# own heading: 2.1 skew (S1, `l1-skew-check.sh --markdown`) and stats (`tree.py
+# read --stats --by-l1`); 2.2 pick rate (S9: the last 500 l1-pick-log rows); 2.2b
+# restructure commits; 2.3 the last 30 tree_growth_log rows; 2.4 emergence (S4, S6,
+# S7: markdown, then JSON). Same commands, arguments and windows as the fallback
+# calls below. A reading that fails, times out or cannot be parsed prints
+# "<reading>: not read (<reason>)", never an empty table or a zero.
+Bash: bash core/scripts/fresh-eyes-tree-prepass.sh --briefing
+  → paste the skew and emergence markdown into the Phase 3 briefing verbatim;
+    use the JSON readings programmatically.
+  → "not read": run that reading's fallback call once. If it fails too, report
+    the instrument as unread, never as quiet (guard-1974).
+  → 2.2b (Decision Rule 12, 2026-07-31): S9 is add-child-shaped and cannot see
+    restructure ops, so its stillness never means the restructure lane is idle.
+    Read 2.2b BEFORE writing ANY sentence about restructure/decompose/distill
+    activity. Rows there mean the lane is ACTIVE whatever S9 shows: report BOTH,
+    and attribute the activity to git. When 14 days holds none the call adds 60
+    days; zero in both is "no restructure commit in 60 days", never "idle" from
+    S9 alone. Why the probe has no `--since` and no count bound: the docstring of
+    restructure() in core/scripts/fresh-eyes-tree-prepass.py.
+  → 2.3: rows are L1_ADD / L1_RENAME and, since g-115-3210, the DECOMPOSE, PRUNE,
+    REPARENT and DISTILL rows the tree writers record. The 8 founding 2026-04-04
+    rows are hand-written and the window after them is deliberately not
+    backfilled: a quiet stretch there is a recorded gap, not a dead writer
+    (core/scripts/_growth_log.py). Decompose activity is also in S9 (source:
+    tree-maintain-decompose).
 
-# 2.2 L1 pick-rate history (S9) — what got picked recently
+# FALLBACK — one reading at a time, only for a reading that printed "not read".
+# 2.1
+Bash: bash core/scripts/l1-skew-check.sh --markdown
+Bash: py -3 core/scripts/tree.py read --stats --by-l1
+# 2.2
 Bash: py -3 -c "
 import json, sys, os
 from pathlib import Path
@@ -226,64 +251,12 @@ print(json.dumps({
     'sources': dict(sources),
 }))
 "
-  → parse the JSON for the briefing
-
-# 2.2b MANDATORY git cross-check — S9 CANNOT SEE RESTRUCTURE OPS (Decision Rule 12,
-# 2026-07-31). The pick-log above is add-child-shaped: measured at 183 rows it held
-# add-child 99 / batch-add-child 83 / test 1 and ZERO decompose/reparent/prune-typed
-# rows in its entire history. So its `tree-maintain-decompose` source count can only
-# ever sit still, and reading that stillness as "the restructure lane is idle" is a
-# confident wrong answer the instrument will support forever.
-#
-# This is not hypothetical. That count has been frozen at 32 since 2026-05-28 and
-# the series filed it as an "observability note" on 07-01, 07-11 and 07-26 without
-# checking git. The 2026-07-31 pass went further and wrote a full "the tree has not
-# restructured in 64 days, it accretes but cannot rebalance" finding — and filed a
-# goal on it — while git showed a vinheim-web-stack decompose (07-28), a /tree
-# maintain decompose+distill sweep (07-30), a directive-lane-series distill at 219%
-# of cap (07-30), a nine-over-cap-node census (07-30), and the discovery+repair that
-# /tree maintain DISTILL was FULLY INERT (07-30). It was caught by a git probe run
-# for an unrelated reason, so treat the catch as luck and this step as the method.
-#
-# RUN THIS BEFORE writing ANY sentence about restructure/decompose/distill activity.
-# NO `--since` (g-115-6959 / guard-4539), and this site is the one where it
-# mattered most. `git log --since` is a TRAVERSAL CUTOFF, not a filter: git
-# walks from the tip and STOPS at the first commit older than the cutoff, so
-# ONE old-dated commit at the tip hides every recent commit behind it (measured
-# on a fixture 2026-08-20: 7 commits 67 SECONDS old returned EMPTY). This probe
-# exists PRECISELY to refute a false "the lane is idle" finding — so an empty
-# result here re-authorizes the exact wrong conclusion the step was written to
-# prevent, and the 2026-07-31 incident above would repeat with git itself as
-# the false witness. Filter on the committer timestamp instead.
-# NO count bound either, and that is measured, not lazy: this probe does not
-# pass --no-merges, and the 14-day window holds 5613 commits (2026-08-20) — a
-# --max-count=5000 draft DROPPED a real row here on its first run. The full
-# --all walk without --name-only costs 0.156s against 18010 commits, so a bound
-# buys nothing and can only reintroduce a silent miss. Widening to 60 days makes
-# that worse, not better.
+# 2.2b (NO --since, NO count bound; when empty, set CUT 5184000 back = 60 days)
 Bash: CUT=$(( $(date +%s) - 1209600 ))   # 14 days; 60 days = 5184000
       git log --all --date=short --format="%ct %h %ad %s" \
         | awk -v c="$CUT" '$1 >= c' | cut -d' ' -f2- \
         | grep -iE "decompose|distill|reparent|prune|split.*node|tree maintain" | head -15
-  → If this returns rows, the lane is ACTIVE regardless of what S9 shows. Report
-    BOTH, and attribute activity to git, never to the pick-log's silence.
-  → If it returns nothing, you still may not conclude "idle" from S9 alone — widen
-    the window before making the claim (set CUT to 5184000 seconds back = 60 days).
-
-# 2.3 Tree growth log — L1-OPS-ONLY history (L1_ADD / L1_RENAME).
-# READ THIS BEFORE CONCLUDING THE LOG IS BROKEN. Its only non-test writers are
-# l1-domain-rename.py, l1-domain-add.py, and coordination_merge.py. Nothing
-# emits REPARENT or PRUNE, and DECOMPOSE is NOT in scope — so a log frozen at
-# its 8 founding 2026-04-04 entries is the CORRECT reading, not a dead writer:
-# zero L1 ops have ever occurred, therefore zero entries should exist.
-# Decompose activity is visible in the l1-pick-log (source:
-# tree-maintain-decompose), which is a different instrument, not a replacement.
-# This description previously read "RENAME/ADD/REPARENT/PRUNE history", which
-# is what made the log look broken to fresh readers — it has now been
-# investigated and retracted twice (2026-07-26, 2026-07-27).
-# DO NOT interpolate ${WORLD_DIR} into the python -c body — guard-165 forbids
-# bash-var injection into py source. Resolve WORLD_DIR via _paths import, the
-# same way Phase 2.2 resolves META_DIR.
+# 2.3 (guard-165: WORLD_DIR comes from the _paths import, never interpolated)
 Bash: py -3 -c "
 import sys, yaml
 sys.path.insert(0, 'core/scripts')
@@ -293,16 +266,9 @@ with open(str(WORLD_DIR / 'knowledge' / 'tree' / '_tree.yaml'), 'r', encoding='u
 log = (tree.get('tree_growth_log') or [])[-30:]
 print(yaml.dump(log, sort_keys=False, allow_unicode=True))
 "
-  → capture last 30 structural ops for the "what's been happening" section
-
-# 2.4 Emergence candidates — S4 new-L1, S6 cross-domain leak, S7 reparent
-# signals. The detector reads meta/l1-pick-log.jsonl (S9) and the live
-# tree, runs three orthogonal analysis passes, and emits structured
-# candidates with strength scores.
+# 2.4
 Bash: bash core/scripts/l1-emergence-detector.sh --markdown
-  → capture the rendered table (paste into Phase 3 briefing verbatim)
 Bash: bash core/scripts/l1-emergence-detector.sh
-  → also capture the JSON form for programmatic use
 
 JSON shape (consume programmatically when synthesizing the briefing):
   - s4_new_l1_candidates: LIST of {parent_key, l1, cluster_size,

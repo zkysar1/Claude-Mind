@@ -441,6 +441,10 @@ for f in "${INVISIBLE[@]}"; do
   if [ $rc -eq 0 ]; then
     PASSES=$((PASSES + 1))
     echo "PASS $base"
+  elif [ $rc -eq 77 ]; then
+    # The file's own skip, as in the shell half below ().
+    RUNTIME_SKIPS=$((RUNTIME_SKIPS + 1))
+    echo "SKIP $base — $(printf '%s\n' "$out" | grep -m1 '^SKIP' | cut -c1-200)"
   else
     FAILS=$((FAILS + 1))
     FAILED_FILES+=("$base")
@@ -487,7 +491,7 @@ echo "════════════════════════�
 echo "invisible-suites: $PASSES/$((PASSES + FAILS)) files passed, $SKIPPED quarantined (open goals above)"
 echo "  population: ${#INVISIBLE[@]} main()-style .py + ${#INVISIBLE_SH[@]} shell"
 if [ $RUNTIME_SKIPS -gt 0 ]; then
-  echo "  $RUNTIME_SKIPS shell file(s) SKIPPED by their own precondition (exit 77, reason above): not passed, not failed"
+  echo "  $RUNTIME_SKIPS file(s) SKIPPED by their own precondition (exit 77, reason above): not passed, not failed"
 fi
 if [ $FAILS -gt 0 ]; then
   echo "Failed files (NOT quarantined — new reds):"

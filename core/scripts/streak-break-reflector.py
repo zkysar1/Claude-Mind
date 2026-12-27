@@ -78,6 +78,7 @@ from _paths import WORLD_DIR, AGENT_DIR  # noqa: E402
 from _owner_qualified_signal import qualified_signal  # noqa: E402  (guard-2107, )
 from _goal_census import TERMINAL_STATUSES  # noqa: E402  (a twin is open unless terminal, P3)
 import _rt  # canonical Python -> daemon client (post-cutover; see _rt.py)
+import body_manners  # noqa: E402
 import standing_subject  # noqa: E402  (: a home's own goal gets a line, never a filing)
 
 DEFAULT_PRIORITY = "MEDIUM"
@@ -412,7 +413,10 @@ def _aspiration_for_goal(goal_id: str) -> tuple[str, str] | None:
 
 
 def _standing_in_home(goal_id: str) -> bool:
-    """True when goal_id is this home's standing subject goal (standing_subject.py)."""
+    """True when goal_id is this home's standing subject goal (standing_subject.py). Only a Mind with a body is a
+    home, and that is asked first: the world queue is not read for any other."""
+    if not body_manners.body_present():
+        return False
     path = WORLD_DIR / "aspirations.jsonl" if WORLD_DIR is not None else None
     if path is None or not path.exists():
         return False

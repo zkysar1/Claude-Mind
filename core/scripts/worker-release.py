@@ -17,6 +17,12 @@ and hand-compose up to three writes in the same step:
     release alone stores no gate and re-offers the goal to every Body.
 A not-due gate that names a future date bare is refused: it would auto-pair into
 deferred_until and supersede the stored wake (g-115-16129).
+A not-due wait whose end a clock can name (a net date, an after_time entry) is refused when it ends
+at or after the expiry of the goal's own live deploy hold (g-378-19847).
+A not-due gate that words a safety net ('net <date>' or 'by <date>') and carries no predicate
+stores the net as an after_time precondition instead of the free-form defer_reason: the wait
+ends at the net and the goal is offered on the first walk after it, not at the 120 h
+fail-open (g-306-865).
 A not-due gate that names a pull request and a word a world check watches is refused when no
 predicate comes with it, and the refusal prints the entry to store: the words and the check
 command are in world/config/release-wait-checks.yaml (g-378-19591). A command may also ask for
@@ -44,7 +50,9 @@ Usage:
     | --kind not-due --gate "<the condition>" [--window long|short]
           [--predicate-file F]        (short requires it)
     | --kind locus --capability TOKEN [--intended-agent A]
-      [--predicate-file F] [--dry-run]
+      [--predicate-file F] [--successor G2] [--dry-run]
+--successor G2 (any kind): the goal's remainder moved to goal G2, so this goal waits until G2
+completes (a goal_completed_after precondition stored before the release, g-378-19898).
 Everything is checked before the first write. rc 0 all written, 1 a write
 failed (the steps say which, and a defer that failed after the release names
 the command to finish it), 2 bad arguments. Prints {"steps": [...], ...}.
@@ -56,15 +64,20 @@ import json
 import re
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
+from _dt import parse_naive_iso  # noqa: E402
 
 TIMEOUT = 120
+RELEASE_TIMEOUT = 300  # the release can park the unit's unfinished edits after its own work (release_wip.py)
 KINDS = ("progress", "not-due", "locus", "role", "other")
 NOT_CHECKABLE = " (not machine-checkable)"
+# The writer's refusal when the net backoff refuses the entry (). Read straight from
+# the dry run's returncode; the message says what it is, so no duplicate here.
+RC_NET_BACKOFF = 10
 # Stands for the clock at the moment a step runs: plan() is called before the release is
 # written, so a time read there can be older than the release's own stamp.
 NOW_AT_RUN = object()
@@ -75,6 +88,40 @@ def _now():
 
 
 def plan(a, predicate_text=None, now=None, holds=None):
+    """plan_release()'s writes, with the successor gate stored first when --successor is given.
+
+    A goal whose remainder moved to a successor goal must not stay claimable beside it: two seats
+    then work the same files (g-378-19898). The gate is a goal_completed_after precondition on the
+    successor, stored BEFORE the release so the goal already carries a hold when the release's kind
+    check runs (g-306-857). A successor that is already complete is refused: the original has
+    nothing left to wait for, so close it or carry on."""
+    steps = _plan_release(a, predicate_text, now, holds)
+    succ = (getattr(a, "successor", None) or "").strip()
+    if not succ:
+        return steps
+    if not re.fullmatch(r"g-\d+-\d+", succ):
+        raise ValueError(f"--successor {succ!r} is not a goal id")
+    if succ == a.goal:
+        raise ValueError("--successor must be a different goal than --goal")
+    if _goal_status(succ, a.source) in ("completed", "skipped", "expired", "superseded"):
+        raise ValueError(f"--successor {succ} is already finished: nothing is left to wait for. "
+                         "Close or continue this goal instead of gating it on a finished one.")
+    entry = {"id": f"pc-{a.goal.replace('-', '')}-successor", "type": "goal_completed_after",
+             "goal_id": succ, "after_ref": "iso:" + (now or _now()),
+             "description": f"the successor carrying this goal's remainder ({succ}) completes first"}
+    return [("successor", "goal-precondition-set.sh", ["--source", a.source, a.goal, "--entry-stdin"],
+             json.dumps(entry)), *steps]
+
+
+def _goal_status(goal, source):
+    """The goal's status, or None when its record could not be read (the check then passes)."""
+    try:
+        return _load_script("goal-field-append").read_goal(goal, source).get("status")
+    except (Exception, SystemExit):  # noqa: BLE001 — an unread record takes no gate
+        return None
+
+
+def _plan_release(a, predicate_text=None, now=None, holds=None):
     """The ordered writes as (label, script, args, stdin); ValueError on bad args.
 
     holds is the writer's holds_now for predicate_text, None when unknown. A not-due release
@@ -95,14 +142,36 @@ def plan(a, predicate_text=None, now=None, holds=None):
         raise ValueError(f"--kind role needs --role-act, one of {sorted(_role_acts())}; when none "
                          "fits it is no role release: use --kind other, not-due or locus")
     src = ["--source", a.source]
-    steps = [("release", "aspirations-release.sh",
-              [a.goal, *src, "--reason", a.reason.strip(), "--reason-kind", a.kind,
-               *(["--role-act", act] if act else [])], None)]
+    force = (getattr(a, "force_defer", None) or "").strip()
+    if force and predicate_text is None:
+        raise ValueError("--force-defer overrides a refusal the predicate writer makes; it needs "
+                         "--predicate-file (the entry the refusal is about)")
+    # : a not-due release whose goal carries no hold when the release runs is retyped
+    # not-due -> other by the daemon (_no_hold_release_kind, ): nothing says WHEN the
+    # goal is due, so a not-due hold would only re-offer it after 12 h. The hold the plan is about
+    # to write is the gate. Storing it BEFORE the release runs is what keeps the kind: at the
+    # release's kind check the goal already carries a precondition, so the retype never fires. The
+    # release step is still built first and inserted at index 0, so it runs first on disk and a
+    # failed hold step still reports the release as done (the rest-of-steps path is unchanged).
+    release = ("release", "aspirations-release.sh",
+               [a.goal, *src, "--reason", a.reason.strip(), "--reason-kind", a.kind,
+                *(["--role-act", act] if act else [])], None)
+    hold_steps = []
     pred = ("predicate", "goal-precondition-set.sh", [*src, a.goal, "--entry-stdin"], predicate_text)
     if a.kind == "not-due":
         gate = (a.gate or "").strip()
         if not gate:
             raise ValueError("--kind not-due needs --gate (the condition to wait for, in words)")
+
+        ends = _wait_ends(gate, predicate_text, now)
+        exp = _hold_expiry(a.goal, a.source, _parse_now(now or _now())) if ends else None
+        if exp is not None and max(ends) >= exp:
+            raise ValueError(
+                f"--kind not-due: the wait ends at {max(ends).isoformat()}, at or after the goal's blocker_ref "
+                f"expires_at ({exp.isoformat()}): the release would park {a.goal} until after its hold has "
+                "lapsed (g-378-19847). Renew the hold past that time or clear it first, or wait for "
+                "something that ends before the expiry.")
+
         if gate.lower() in ("short", "long") or (gate.startswith("<") and gate.endswith(">")):
             # Two releases stored "precondition_unmet: short", which hid both goals from every
             # select until the 120 h fail-open (, ).
@@ -112,11 +181,12 @@ def plan(a, predicate_text=None, now=None, holds=None):
         if refusal:
             raise ValueError(refusal)
         window = a.window or ("short" if holds and predicate_text is not None else "long")
+        hold_steps = []
         if window == "short":
             if predicate_text is None:
                 raise ValueError("--window short needs --predicate-file: the predicate is the only net")
-            steps += [pred, ("deferred_until", "aspirations-update-goal.sh",
-                             [*src, a.goal, "deferred_until", now or NOW_AT_RUN], None)]
+            hold_steps += [pred, ("deferred_until", "aspirations-update-goal.sh",
+                                  [*src, a.goal, "deferred_until", now or NOW_AT_RUN], None)]
         else:
             bare = _bare_future_date(gate, now)
             if bare:
@@ -134,25 +204,51 @@ def plan(a, predicate_text=None, now=None, holds=None):
                                  "re-hides the goal from every worker and the TURN lapses (g-370-12482). "
                                  "Use --window short (the bounded net: deferred_until at the release time, "
                                  "no defer_reason), or wait for the TURN to start or lapse.")
+            net = _named_net_date(gate, now)
+            if net and predicate_text is None:
+                # A gate that words its own safety net ('net <date>' or 'by <date>') and carries
+                # no predicate: store the net as an after_time precondition instead of the
+                # free-form defer_reason. The free-form defer matches no sweep pattern and no
+                # structured precondition exists, so the goal stays hidden past its net until the
+                # 120 h fail-open (). The predicate-only shape () ends the
+                # wait at the net: the selector withholds while the predicate fails and offers the
+                # goal on the first walk after it passes.
+                entry = {"id": f"pc-{a.goal.replace('-', '')}-net", "type": "after_time",
+                         "anchor": net, "delay_seconds": 0,
+                         "description": f"the named safety net in the wait: {gate}"}
+                hold_steps.append(("predicate", "goal-precondition-set.sh", [*src, a.goal, "--entry-stdin"],
+                                   json.dumps(entry)))
+                return [*hold_steps, release]
             text = f"precondition_unmet: {gate}" + ("" if predicate_text is not None else NOT_CHECKABLE)
-            steps.append(("defer_reason", "aspirations-update-goal.sh",
-                          [*src, a.goal, "defer_reason", text], None))
+            hold_steps.append(("defer_reason", "aspirations-update-goal.sh",
+                               [*src, a.goal, "defer_reason", text], None))
             if predicate_text is not None:
-                steps.append(pred)
+                # : the predicate goes before the release so the goal carries a hold when
+                # the release's kind check runs; a deferred_until is a clock stamp, not a gate, and
+                # stays after the release.
+                hold_steps = [pred, *hold_steps]
     elif a.kind == "locus":
         tok = (a.capability or "").strip()
         if tok not in known:
             raise ValueError(f"--capability must be one of {sorted(known)}")
-        steps.append(("requires_capability", "aspirations-update-goal.sh",
-                      [*src, a.goal, "requires_capability", json.dumps([tok])], None))
+        hold_steps.append(("requires_capability", "aspirations-update-goal.sh",
+                           [*src, a.goal, "requires_capability", json.dumps([tok])], None))
         if (a.intended_agent or "").strip():
-            steps.append(("intended_agent", "aspirations-update-goal.sh",
-                          [*src, a.goal, "intended_agent", a.intended_agent.strip()], None))
+            hold_steps.append(("intended_agent", "aspirations-update-goal.sh",
+                               [*src, a.goal, "intended_agent", a.intended_agent.strip()], None))
     if a.kind != "not-due" and predicate_text is not None:
         # Work bound to one machine's data or state: a release alone stores no gate,
         # so the goal is re-offered to every Body ().
-        steps.append(pred)
-    return steps
+        hold_steps.append(pred)
+    # : for a not-due release the predicate (the structured gate) is stored BEFORE the
+    # release, so the goal already carries a hold when the daemon's kind check runs and not-due
+    # keeps its kind (_no_hold_release_kind, ) — and a predicate write that the writer
+    # refuses stops the run before the claim is released (outcome 3). The defer fields
+    # (defer_reason, deferred_until) are clocks, not gates, and stay AFTER the release:
+    # deferred_until's value is read when its step runs, after the release stamped its own time.
+    if a.kind == "not-due" and hold_steps and hold_steps[0][0] == "predicate":
+        return [*hold_steps[:1], release, *hold_steps[1:]]
+    return [release, *hold_steps]
 
 
 # A pull request named by number: "PR 12", "PRs #12", "pull request 12" or "owner/name#12".
@@ -265,6 +361,18 @@ def _bare_future_date(text, now=None):
     return None
 
 
+def _named_net_date(text, now=None):
+    """The first future YYYY-MM-DD in text worded 'net <date>' or 'by <date>', else None.
+
+    The worded date is a safety net: an upper bound after which the wait ends. Unlike a bare
+    future date (refused by _bare_future_date), a net date is allowed because it names the
+    deadline, not the not-before condition. (g-306-865)"""
+    for m in re.finditer(r"\b(20\d\d-\d\d-\d\d)", text):
+        if m.group(1) > (now or _now())[:10] and re.search(r"\b(net|by)\s+$", text[:m.start()], re.I):
+            return m.group(1)
+    return None
+
+
 def _known_capabilities():
     from _runner_capabilities import KNOWN_CAPABILITIES
     return KNOWN_CAPABILITIES
@@ -283,6 +391,31 @@ def _parse_now(now):
     if isinstance(now, datetime):
         return now.replace(tzinfo=None)
     return datetime.fromisoformat(str(now)).replace(tzinfo=None)
+
+
+def _wait_ends(gate, predicate_text, now=None):
+    """The moments a clock can name for the end of this wait: the net date in the gate's words, and
+    anchor plus delay of an after_time entry. [] when there is none."""
+    ends = [parse_naive_iso(_named_net_date(gate, now))]
+    entry = json.loads(predicate_text) if predicate_text is not None else {}
+    if entry.get("type") == "after_time":
+        try:
+            ends.append(parse_naive_iso(entry["anchor"]) + timedelta(seconds=entry["delay_seconds"]))
+        except (KeyError, TypeError, ValueError, OverflowError):
+            pass  # no moment to compare; the writer refuses an entry its evaluator cannot read
+    return [e for e in ends if e is not None]
+
+
+def _hold_expiry(goal_id, source, now):
+    """When the goal's own deploy hold ends, or None when it carries no live one: is_live_lease, since
+    every other blocker_ref gets an expiry too and a lapsed one has nothing left to lose. Fails open
+    (None) when the record cannot be read."""
+    from gates.blocker_ref import is_live_lease
+    try:
+        ref = _load_script("goal-field-append").read_goal(goal_id, source).get("blocker_ref")
+    except (Exception, SystemExit):  # noqa: BLE001 — an unread record takes no gate
+        return None
+    return parse_naive_iso(ref["expires_at"]) if is_live_lease(ref, now=now) else None
 
 
 def _goal_has_open_turn(goal, now=None):
@@ -305,23 +438,38 @@ def _goal_has_open_turn(goal, now=None):
 def _run(script, args, stdin=None):
     from _runtime_bash import bash_cmd
     return subprocess.run(bash_cmd(SCRIPT_DIR / script, *args), input=stdin,
-                          capture_output=True, text=True, timeout=TIMEOUT)
+                          capture_output=True, text=True,
+                          timeout=RELEASE_TIMEOUT if script == "aspirations-release.sh" else TIMEOUT)
 
 
 def holds_now(a, predicate_text, run=None):
-    """True when the writer's dry run says the predicate withholds the goal now, False when it
-    says it does not (it passes, or the selector drops it), None when the dry run could not say.
+    """(holds, refusal): holds True/False/None as the dry run's verdict (None when it could not
+    say); refusal is the writer's net-backoff message when rc == RC_NET_BACKOFF, else None.
+    A net-backoff refusal is distinct from an unparseable dry run: the writer said no, not
+    that it could not say, and the caller must not write a defer for a refused predicate.
     Nothing is written: goal-precondition-set.sh --dry-run stops before its write."""
     run = run or _run
     try:
         p = run("goal-precondition-set.sh",
                 ["--source", a.source, a.goal, "--entry-stdin", "--dry-run"], predicate_text)
+        if p.returncode == RC_NET_BACKOFF:
+            return None, (p.stderr or p.stdout or "").strip() or "the net backoff refused this entry"
         if p.returncode != 0:
-            return None
+            return None, None
         verdict = json.loads(p.stdout).get("holds_now")
     except (OSError, subprocess.TimeoutExpired, ValueError, AttributeError):
-        return None
-    return verdict if isinstance(verdict, bool) else None
+        return None, None
+    return (verdict if isinstance(verdict, bool) else None), None
+
+
+def pred_with_force(step, force):
+    """The predicate step carrying --force-defer, so a wait on the goal's OWN pull request
+    (the writer's own-PR refusal, g-370-12187) can be stored when the merge is landed by a
+    named seat, not by a Body of this goal."""
+    if not force:
+        return step
+    label, script, args, stdin = step
+    return (label, script, [*args, "--force-defer", force], stdin)
 
 
 def _at_run(args):
@@ -361,6 +509,11 @@ def main(argv=None) -> int:
     ap.add_argument("--predicate-file")
     ap.add_argument("--capability")
     ap.add_argument("--intended-agent")
+    ap.add_argument("--successor", help="goal id of the successor carrying this goal's remainder; "
+                    "this goal then waits until it completes (g-378-19898)")
+    ap.add_argument("--force-defer", metavar="WHO_AND_WHY",
+                    help="pass through to the predicate writer: one line saying who lands the "
+                         "pull request and why no Body of this goal has to run the merge")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args(argv)
     try:
@@ -375,8 +528,29 @@ def main(argv=None) -> int:
             steps = plan(a, pred, holds=True)
         holds = None
         if a.kind == "not-due" and pred is not None and a.window is None:
-            holds = holds_now(a, pred)
+            holds, refusal = holds_now(a, pred)
+            if refusal:
+                # The net backoff refuses the predicate entry now (). Writing the
+                # long-window defer_reason first would hide the goal behind free text the
+                # predicate step then fails to replace (rc 10), leaving a stale defer with no
+                # predicate. Refuse before the release so the caller can retry with a predicate
+                # that carries --override-net-backoff, or wait out the backoff.
+                print(json.dumps({
+                    "error": (
+                        f"the net backoff refuses this predicate entry and the release was not "
+                        f"written: {refusal}. "
+                        f"Pass the predicate file with --override-net-backoff appended, or "
+                        f"re-run after the backoff window closes. No defer_reason was written."
+                    ),
+                    "rc_net_backoff": RC_NET_BACKOFF,
+                }))
+                return 2
             steps = plan(a, pred, holds=holds)
+        # : --force-defer rides the predicate step, so it is applied after the shape is
+        # chosen (plan() refuses it without a predicate) and before anything runs.
+        force = (a.force_defer or "").strip()
+        if force:
+            steps = [pred_with_force(s, force) if s[0] == "predicate" else s for s in steps]
     except (OSError, ValueError) as e:
         print(json.dumps({"error": str(e)}))
         return 2
@@ -390,7 +564,10 @@ def main(argv=None) -> int:
         out["holds_now"] = holds
     if rest:
         out["not_done"] = rest
-        if done[0]["ok"]:
+        if not any(d["step"] == "release" and d["ok"] for d in done):
+            out["warning"] = ("NOT released: treat the goal as still claimed by this session. "
+                              "Run the not_done commands.")
+        else:
             out["warning"] = ("released, but the defer is incomplete: a not-due release with no defer "
                               "re-arms at rank 1 (g-115-5177). Run the not_done commands.")
     print(json.dumps(out))

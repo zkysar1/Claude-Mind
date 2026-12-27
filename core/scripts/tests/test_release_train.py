@@ -435,7 +435,8 @@ def test_a_refused_refresh_names_the_ref_git_refused(repo, tmp_path):
     lock.parent.mkdir(parents=True, exist_ok=True)
     lock.write_text("", encoding="utf-8")                # a concurrent writer holds the ref
     why = rt.refresh_basis(repo.work)
-    assert why and f"v1.1.0 -> {rt.TAG_NAMESPACE}/v1.1.0" in why, why
+    ref = f"{rt.TAG_NAMESPACE}/v1.1.0"
+    assert why and (f"v1.1.0 -> {ref}" in why or f"fetching ref {ref} failed" in why), why  # git 2.43, and git 2.53
     m = rt.measure_with_basis(repo.work, PATHS, 24)
     assert m["tag_basis"].startswith("local (refresh failed") and f"{rt.TAG_NAMESPACE}/v1.1.0" in m["error"]
     assert rt.decide(m, 24)["reason"].startswith("unmeasured:")

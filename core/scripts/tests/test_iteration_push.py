@@ -655,6 +655,7 @@ def test_selfheal_dirty_tracked_crossagent_clears_and_merges(tmp_path):
     # churn discarded → the file is origin's committed version, tree clean
     assert (a / "agents/bravo/state.jsonl").read_text() == "v2-from-b\n"
     assert _must(a, "status", "--porcelain") == ""
+    assert not list((a / ".git").glob("iteration-push-restore.*"))   # : the retry landed
 
 
 def test_selfheal_untracked_crossagent_clears_and_merges(tmp_path):
@@ -685,13 +686,13 @@ def test_selfheal_untracked_crossagent_clears_and_merges(tmp_path):
     assert kept.read_bytes() == b"untracked-local\n"
 
 
-def _run_push_shadowed(shim_dir: Path, repo: Path, *flags: str) -> subprocess.CompletedProcess:
+def _run_push_shadowed(shim_dir: Path, repo: Path, *flags: str, extra_env: dict = None) -> subprocess.CompletedProcess:
     """iteration-push as alpha with shim_dir first on PATH, set inside the shell: Git for Windows'
     bash.exe puts its own bin dirs ahead of an inherited PATH, so a shim there never runs (guard-4445)."""
     return subprocess.run(
         [BASH, "-c", 'PATH="$(cd "$1" && pwd):$PATH"; shift; exec bash "$@"', "_", shim_dir.as_posix(),
          str(PUSH_SH), "--repo", str(repo), *flags],
-        capture_output=True, text=True, timeout=120, env={**os.environ, "MIND_AGENT": "alpha"})
+        capture_output=True, text=True, timeout=120, env={**os.environ, "MIND_AGENT": "alpha", **(extra_env or {})})
 
 
 def test_selfheal_clears_nothing_unless_every_unproven_copy_is_kept(tmp_path):
@@ -707,7 +708,7 @@ def test_selfheal_clears_nothing_unless_every_unproven_copy_is_kept(tmp_path):
     (a / "agents/bravo/new.jsonl").write_text("untracked-local\n", encoding="utf-8", newline="\n")
     # A cp that refuses the second file only: the tracked copy exists when it fails.
     shim = tmp_path / "bin" / "cp"
-    shim.parent.mkdir()
+    shim.parent.mkdir(parents=True, exist_ok=True)
     shim.write_text('#!/bin/sh\ncase "$*" in *new.jsonl*) exit 1 ;; esac\n'
                     'PATH=/usr/bin:/bin exec cp "$@"\n', encoding="utf-8", newline="\n")
     shim.chmod(0o755)
@@ -723,8 +724,9 @@ def test_selfheal_clears_nothing_unless_every_unproven_copy_is_kept(tmp_path):
 
 def test_selfheal_restores_a_locally_deleted_crossagent_file(tmp_path):
     """A merge refusal that names no path makes every dirty path blocking (here a
-    --ff-only refused once, as a commit landing meanwhile does it). A deleted
-    partner file has no bytes to keep: it is restored, never a defer."""
+    --ff-only refused once with HEAD unmoved; a moved HEAD is the head-moved
+    shape). A deleted partner file has no bytes to keep: it is restored, never
+    a defer."""
     origin, a, b = _clone_pair(tmp_path)
     _seed_and_sync(a, b, {"agents/bravo/state.jsonl": "v1\n"})
     _commit_file(b, "base.txt", "base v2\n", "B: base v2")
@@ -733,7 +735,7 @@ def test_selfheal_restores_a_locally_deleted_crossagent_file(tmp_path):
     (a / "agents/bravo/state.jsonl").unlink()
     flag = tmp_path / "refused-once"
     shim = tmp_path / "bin" / "git"
-    shim.parent.mkdir()
+    shim.parent.mkdir(parents=True, exist_ok=True)
     shim.write_text('#!/bin/sh\ncase "$*" in *"merge --ff-only"*)\n'
                     f'  [ -e "{flag.as_posix()}" ] || {{ : > "{flag.as_posix()}"; '
                     'echo "fatal: Not possible to fast-forward, aborting."; exit 128; } ;;\n'
@@ -747,6 +749,243 @@ def test_selfheal_restores_a_locally_deleted_crossagent_file(tmp_path):
     assert "nothing lost" in _clear_line(r, "agents/bravo/state.jsonl")
     assert (a / "agents/bravo/state.jsonl").read_text() == "v1\n"
     assert (a / "base.txt").read_text() == "base v2\n"
+
+
+def test_selfheal_retry_conflict_puts_every_cleared_path_back(tmp_path):
+    """: when the one merge retry does not land, each cleared path holds its
+    pre-run bytes again. Without the put-back a file proven identical to the upstream
+    is left at the older HEAD version. Here the heal commits this agent's own dirty
+    file, so the retry meets a true content conflict (rc 2)."""
+    origin, a, b = _clone_pair(tmp_path)
+    _seed_and_sync(a, b, {"agents/alpha/state.jsonl": "v1\n", "agents/bravo/aspirations.jsonl": "v1\n",
+                          "agents/bravo/state.jsonl": "v1\n"})
+    for rel, body in (("agents/alpha/state.jsonl", "alpha-from-b\n"), ("agents/bravo/aspirations.jsonl", "asp-from-b\n"),
+                      ("agents/bravo/state.jsonl", "v2-from-b\n"), ("agents/bravo/new.jsonl", "new-from-b\n")):
+        _commit_file(b, rel, body, f"B: {rel}")
+    _must(b, "push", "-q", "origin", "main")
+    before = {"agents/bravo/aspirations.jsonl": "asp-from-b\n",   # identical to the upstream, tracked
+              "agents/bravo/new.jsonl": "new-from-b\n",           # identical to the upstream, untracked
+              "agents/bravo/state.jsonl": "dirty-churn\n"}        # differs from both
+    for rel, body in {**before, "agents/alpha/state.jsonl": "dirty-self\n"}.items():
+        (a / rel).write_text(body, encoding="utf-8", newline="\n")
+
+    r = _run_push_env(a, "alpha", *_default_flags("--strict"))
+    assert r.returncode == 1, r.stderr
+    assert "self-heal: clearing 2 tracked + 1 untracked" in r.stderr, r.stderr
+    assert "the merge retry hit a TRUE content conflict" in r.stderr, r.stderr
+    for rel, body in before.items():
+        assert (a / rel).read_text(encoding="utf-8") == body, f"{rel}\n{r.stderr}"
+        assert f"put {rel} back as it was before the clear" in r.stderr, r.stderr
+    assert _must(a, "show", "HEAD:agents/alpha/state.jsonl") == "dirty-self"   # own work is committed, not undone
+    assert not list((a / ".git").glob("iteration-push-restore.*"))
+
+
+def _refuse_ff_shim(tmp_path: Path, before_second: str) -> Path:
+    """A git shim that refuses the first two `merge --ff-only` calls (the integrate and the
+    self-heal's one retry) naming no path, so every dirty path counts as blocking.
+    `before_second` is shell run just before the second refusal."""
+    real = Path(shutil.which("git")).as_posix()
+    count = (tmp_path / "ff-calls").as_posix()
+    shim = tmp_path / "bin" / "git"
+    shim.parent.mkdir()
+    shim.write_text(
+        '#!/bin/sh\ncase "$*" in *"merge --ff-only"*)\n'
+        f'  n=$(($(cat "{count}" 2>/dev/null || echo 0)+1)); echo "$n" > "{count}"\n'
+        f'  [ "$n" = 2 ] && {{ {before_second}; }}\n'
+        '  [ "$n" -le 2 ] && { echo "fatal: Not possible to fast-forward, aborting."; exit 128; } ;;\n'
+        f'esac\nexec "{real}" "$@"\n',
+        encoding="utf-8", newline="\n")
+    shim.chmod(0o755)
+    return shim.parent
+
+
+@pytest.mark.parametrize("arm", ["untouched", "rewritten", "unputtable"])
+def test_selfheal_retry_refused_puts_every_cleared_path_back(tmp_path, arm):
+    """, the refused (rc 1) retry. A file deleted locally goes back to deleted;
+    a file written again between the clear and the retry keeps the newer bytes; a
+    put-back that fails keeps the copy and says where it is."""
+    origin, a, b = _clone_pair(tmp_path)
+    _seed_and_sync(a, b, {"agents/bravo/aspirations.jsonl": "v1\n", "agents/bravo/state.jsonl": "v1\n"})
+    _commit_file(b, "agents/bravo/aspirations.jsonl", "asp-from-b\n", "B: bravo asp v2")
+    _commit_file(b, "agents/bravo/new.jsonl", "new-from-b\n", "B: new bravo file")
+    _must(b, "push", "-q", "origin", "main")
+    _commit_file(a, "core/scripts/retry.sh", "echo retry\n", "A: framework work")
+    asp, new, gone = (a / "agents/bravo/aspirations.jsonl", a / "agents/bravo/new.jsonl",
+                      a / "agents/bravo/state.jsonl")
+    asp.write_text("asp-from-b\n", encoding="utf-8", newline="\n")
+    new.write_text("new-from-b\n", encoding="utf-8", newline="\n")
+    gone.unlink()
+    rewrite = f'printf "synced-again\\n" > "{asp.as_posix()}"' if arm == "rewritten" else ":"
+    shim_dir = _refuse_ff_shim(tmp_path, rewrite)
+    if arm == "unputtable":
+        mv = shim_dir / "mv"
+        mv.write_text('#!/bin/sh\ncase "$*" in *iteration-push-restore*aspirations*) exit 1 ;; esac\n'
+                      'PATH=/usr/bin:/bin exec mv "$@"\n', encoding="utf-8", newline="\n")
+        mv.chmod(0o755)
+
+    r = _run_push_shadowed(shim_dir, a, *_default_flags("--strict"))
+    assert r.returncode == 1, r.stderr
+    assert "self-heal: clearing 2 tracked + 1 untracked" in r.stderr, r.stderr
+    assert "merge retry still failed after clearing churn" in r.stderr, r.stderr
+    assert new.read_text(encoding="utf-8") == "new-from-b\n", r.stderr
+    assert not gone.exists(), r.stderr
+    kept = list((a / ".git").glob("iteration-push-restore.*/agents/bravo/aspirations.jsonl"))
+    if arm == "untouched":
+        assert asp.read_text(encoding="utf-8") == "asp-from-b\n", r.stderr
+        assert not list((a / ".git").glob("iteration-push-restore.*"))
+    elif arm == "rewritten":
+        assert asp.read_text(encoding="utf-8") == "synced-again\n", r.stderr
+        assert "aspirations.jsonl changed again after it was cleared" in r.stderr, r.stderr
+        assert not list((a / ".git").glob("iteration-push-restore.*"))
+    else:
+        assert asp.read_text(encoding="utf-8") == "v1\n", r.stderr   # HEAD's bytes: the put-back failed
+        assert "aspirations.jsonl could not be put back" in r.stderr, r.stderr
+        assert [p.read_text(encoding="utf-8") for p in kept] == ["asp-from-b\n"]
+
+
+def _head_moves_shim(tmp_path: Path, repo: Path, calls: str = "1") -> Path:
+    """A git shim that commits in `repo` just before each `merge --ff-only` whose number
+    is in `calls`: another session's commit landing between commit-tree and the fast-forward."""
+    real = Path(shutil.which("git")).as_posix()
+    count = (tmp_path / "ff-calls").as_posix()
+    shim = tmp_path / "bin" / "git"
+    shim.parent.mkdir(parents=True, exist_ok=True)
+    shim.write_text(
+        '#!/bin/sh\ncase "$*" in *"merge --ff-only"*)\n'
+        f'  n=$(($(cat "{count}" 2>/dev/null || echo 0)+1)); echo "$n" > "{count}"\n'
+        f'  case " {calls} " in *" $n "*) "{real}" -C "{repo.as_posix()}" commit -q --allow-empty -m "other session" ;; esac ;;\n'
+        f'esac\nexec "{real}" "$@"\n',
+        encoding="utf-8", newline="\n")
+    shim.chmod(0o755)
+    return shim.parent
+
+
+def _streak_shape(repo: Path) -> list:
+    return (repo / ".git" / "iteration-push-defer-streak").read_text(encoding="utf-8").split()[::2]
+
+
+def test_head_moved_under_the_merge_is_its_own_shape(tmp_path):
+    """ + : a commit lands between commit-tree and the
+    fast-forward. The bounded retry recomputes from the new HEAD and LANDS in
+    this run (outcome 1); the race is named, it is not a dirty-defer, and dirty
+    files that block nothing are not named or touched."""
+    origin, a, b = _clone_pair(tmp_path)
+    _seed_and_sync(a, b, {"core/scripts/live.sh": "echo v1\n"})
+    _commit_file(b, "base.txt", "base v2\n", "B: base v2")
+    _must(b, "push", "-q", "origin", "main")
+    _commit_file(a, "core/scripts/mine.sh", "echo mine\n", "A: framework work")  # a true merge
+    a_before = _tip(a)
+    (a / "core/scripts/live.sh").write_text("echo a live edit\n", encoding="utf-8", newline="\n")
+
+    r = _run_push_shadowed(_head_moves_shim(tmp_path, a), a, *_default_flags("--strict"))
+
+    moved = _tip(a)
+    assert moved != a_before  # control: the racer commit landed
+    assert "other session" in _must(a, "log", "--format=%s"), r.stderr  # it is in history
+    # Outcome 1: the retry recomputed and landed in THIS run, not deferred.
+    assert r.returncode == 0, r.stderr
+    assert "push OK" in r.stderr, r.stderr
+    # The race was named (control: the head-moved shape fired and was logged).
+    assert "head-moved" in r.stderr, r.stderr
+    assert "merge DEFERRED" not in r.stderr and "self-heal" not in r.stderr, r.stderr
+    assert "live.sh" not in r.stderr, r.stderr
+    assert not (a / ".git" / "iteration-push-defer-streak").exists(), r.stderr
+    assert (a / "core/scripts/live.sh").read_text() == "echo a live edit\n"
+
+
+def test_head_moved_never_heals_a_partner_file_and_the_landing_is_this_run(tmp_path):
+    """The retry recomputes from the new HEAD itself, so the landing happens in
+    THIS run — no second run, no self-heal, and the partner's uncommitted file
+    that blocks nothing is never named or touched."""
+    origin, a, b = _clone_pair(tmp_path)
+    _seed_and_sync(a, b, {"agents/bravo/state.jsonl": "v1\n"})
+    _commit_file(b, "base.txt", "base v2\n", "B: base v2")
+    _must(b, "push", "-q", "origin", "main")
+    _commit_file(a, "core/scripts/mine.sh", "echo mine\n", "A: framework work")
+    (a / "agents/bravo/state.jsonl").write_text("partner row\n", encoding="utf-8", newline="\n")
+
+    r = _run_push_shadowed(_head_moves_shim(tmp_path, a), a, *_default_flags("--strict"))
+
+    assert r.returncode == 0, r.stderr
+    assert "push OK" in r.stderr, r.stderr
+    assert "head-moved" in r.stderr, r.stderr  # control: the race was named
+    assert "self-heal" not in r.stderr and "DISCARDING" not in r.stderr, r.stderr
+    assert "agents/bravo/state.jsonl" not in r.stderr, r.stderr
+    assert (a / "agents/bravo/state.jsonl").read_text() == "partner row\n"
+    assert not (a / ".git" / "iteration-push-defer-streak").exists(), r.stderr
+
+
+def test_head_moved_on_the_selfheal_retry_is_absorbed_by_the_retry(tmp_path):
+    """The first refusal is a real dirty tree and the self-heal clears it; the commit
+    lands during the self-heal's merge retry. The bounded retry recomputes from the
+    new HEAD and lands in THIS run (g-378-19991) — no streak, no defer."""
+    origin, a, b = _clone_pair(tmp_path)
+    _seed_and_sync(a, b, {"agents/bravo/state.jsonl": "v1\n"})
+    _commit_file(b, "agents/bravo/state.jsonl", "v2-from-b\n", "B: bravo v2")
+    _must(b, "push", "-q", "origin", "main")
+    _commit_file(a, "core/scripts/mine.sh", "echo mine\n", "A: framework work")
+    (a / "agents/bravo/state.jsonl").write_text("dirty-churn\n", encoding="utf-8", newline="\n")
+
+    r = _run_push_shadowed(_head_moves_shim(tmp_path, a, "2"), a, *_default_flags("--strict"))
+
+    assert "self-heal: clearing" in r.stderr, r.stderr  # control: the first refusal was the dirty tree
+    assert "head-moved" in r.stderr, r.stderr  # control: the race was named
+    assert r.returncode == 0, r.stderr
+    assert "push OK" in r.stderr, r.stderr
+    assert "merge DEFERRED" not in r.stderr, r.stderr
+    assert not (a / ".git" / "iteration-push-defer-streak").exists(), r.stderr
+
+
+def test_head_moved_in_pushrace_recovery_is_named_and_heals_nothing(tmp_path):
+    """Under a throttled fetch the first merge IS the recovery one. The racer lands
+    mid-merge; the bounded retry recomputes from the new HEAD and lands in this run
+    (g-378-19991). The race is named, nothing is cleared or touched."""
+    origin, a, b = _clone_pair(tmp_path)
+    _seed_and_sync(a, b, {"agents/bravo/state.jsonl": "v1\n"})
+    _must(a, "fetch", "origin", "main")  # throttle precondition: the first merge is the recovery one
+    _commit_file(b, "from_b.txt", "b\n", "B: change")
+    _must(b, "push", "-q", "origin", "main")
+    _commit_file(a, "from_a.txt", "a\n", "A: change")
+    (a / "agents/bravo/state.jsonl").write_text("partner row\n", encoding="utf-8", newline="\n")
+
+    r = _run_push_shadowed(_head_moves_shim(tmp_path, a), a, "--min-commits", "1",
+                           "--fetch-interval-min", "60", "--strict")
+
+    assert r.returncode == 0, r.stderr
+    assert "push-race recovery OK" in r.stderr, r.stderr
+    assert "head-moved" in r.stderr, r.stderr  # control: the race was named
+    assert "recovery merge REFUSED" not in r.stderr, r.stderr  # no deferral under the new contract
+    assert "self-heal" not in r.stderr, r.stderr
+    assert (a / "agents/bravo/state.jsonl").read_text() == "partner row\n"
+
+
+def test_a_repeating_head_moved_streak_raises_no_escalation(tmp_path):
+    """A moved HEAD never prints the escalation headline a worker Body acts on
+    (a dirty-defer prints it at 2). Under the bounded retry (g-378-19991) a racer
+    is absorbed and never defers at all, so no streak and no escalation can arise
+    from this shape."""
+    origin, a, b = _clone_pair(tmp_path)
+    _commit_file(b, "base.txt", "base v2\n", "B: base v2")
+    _must(b, "push", "-q", "origin", "main")
+    _commit_file(a, "core/scripts/mine.sh", "echo mine\n", "A: framework work")
+    # One racer per run, on that run's first ff-attempt (counter reset each run).
+    # A shim racing EVERY ff-attempt exhausts the budget instead — covered by
+    # test_iteration_push_head_moved_retry.py's persistent-racer test.
+    count = tmp_path / "ff-calls"
+    runs = []
+    for _ in range(3):
+        shim = _head_moves_shim(tmp_path, a, "1")
+        count.write_text("0", encoding="utf-8", newline="\n")
+        runs.append(_run_push_shadowed(shim, a, *_default_flags("--strict")))
+
+    for r in runs:
+        assert r.returncode == 0, r.stderr
+        # A run lands (push OK) or finds the checkout already converged (nothing to push);
+        # neither is a defer.
+        assert ("push OK" in r.stderr or "nothing to push" in r.stderr), r.stderr
+    assert not (a / ".git" / "iteration-push-defer-streak").exists(), r.stderr
+    out = "".join(r.stderr for r in runs)
+    assert "ESCALATION REQUIRED" not in out, out
 
 
 def test_selfheal_staged_crossagent_defers_guard741(tmp_path):
@@ -5636,7 +5875,7 @@ def test_ff_only_tick_ignores_a_warning_git_status_prints_on_stderr(tmp_path):
     assert real_git, "no git on PATH to wrap"
     marker = tmp_path / "shim-saw-status"
     shim = tmp_path / "shim" / "git"
-    shim.parent.mkdir()
+    shim.parent.mkdir(parents=True, exist_ok=True)
     shim.write_text(
         "#!/bin/sh\n"
         'for a in "$@"; do\n'

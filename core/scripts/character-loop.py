@@ -2741,7 +2741,7 @@ def _reflect_ask(outcome, proof):
     if outcome not in ("done", "failed") or (outcome == "done" and not proof):
         return None
     import body_manners
-    command = (f"in {body_manners.line_room(proof)}: bash core/scripts/character-record.sh --learn "
+    command = (f"in {body_manners.line_room(proof)}, {body_manners.SAVE_ALONE}: bash core/scripts/character-record.sh --learn "
                f"--body-entry {proof or '<logId>:<seq>'} \"<one line>\"")
     if outcome == "done":
         return ("Your body measured this. If it differs from what you expected, or taught you something you would "
@@ -2774,8 +2774,9 @@ _GOING = frozenset("go walk run head move come get take look see find visit chec
 
 def _of_another_goal(source, goal_id, kept, then):
     """The sentence that asks for the record of the kept aspire when its words are not of this goal alone: they share more telling
-    words with another open goal's title, or no more with one than with the next. It names that goal, or those the Mind has to
-    choose from. "" when they are of this goal, or no other is open. `then` says why, or what comes after the record."""
+    words with another open goal's title, or no more with one than with the next. It names the goals to choose from and never
+    prints the command of one the Mind did not name: words alone can mislead. "" when they are of this goal, or no other is open.
+    `then` says why, or what comes after the record."""
     import body_manners
     words, titles = _recall_tokens(kept[0]) - _GOING, {(source, goal_id): ""}
     titles.update({(s, g.get("id")): str(g.get("title") or "")
@@ -2784,10 +2785,12 @@ def _of_another_goal(source, goal_id, kept, then):
     best = [key for key, n in shared.items() if n == max(shared.values())]
     if best == [(source, goal_id)]:
         return ""
-    named = body_manners.named_goals([(s, {"id": gid, "title": titles[s, gid] or "the goal you named"}) for s, gid in best])
-    if len(best) == 1:
-        return f"Those are words of another goal, {named}. If you sent it for that one, record it there, {then}: " + _sent_in_its_words(*best[0], kept)
-    return (f"It can be of any of these goals: {named}. Put in the id and the source of the one you sent it for, {then}: "
+
+    def named(keys):
+        return body_manners.named_goals([(s, {"id": gid, "title": titles[s, gid] or "the goal you named"}) for s, gid in keys])
+    said = (f"Its words fit another goal better, {named(best)}, than the one you named, {named([(source, goal_id)])}." if len(best) == 1
+            else f"It can be of any of these goals: {named(best)}.")
+    return (f"{said} Put in the id and the source of the one you sent it for, {then}: "
             f"bash core/scripts/character-record.sh {body_manners.RECORD_GAPS} sent {body_manners._shell_word(kept[0])}")
 
 

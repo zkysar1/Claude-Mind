@@ -100,6 +100,49 @@ def test_a_drained_close_keeps_the_drain_remedy():
     assert GATE_LINE not in err, err
 
 
+# The printed call is typed again as it stands ("the Retry line below is the whole call"). Between double quotes the
+# shell runs what the note has in backticks, drops its $5 and ends at its first quote.
+WORDS = """OUTCOME 1: MET \u2014 read with `echo ran`, $(echo ran) and "body.sh log"; it's $5 a draw at the Mind's own C:\\temp\\x.
+OUTCOME 2: MET \u2014 ${HOME} & more"""
+TEXTS = {"SUMMARY": "--summary", "OVERRIDE_UNCOMMITTED": "--override-uncommitted",
+         "OVERRIDE_MISSING_ARTIFACT": "--override-missing-artifact", "OVERRIDE_DOMAIN_SUITE": "--override-domain-suite",
+         "OVERRIDE_CLOSURE_EVIDENCE": "--override-closure-evidence",
+         "OVERRIDE_ROUTINE_NONRECURRING": "--override-routine-nonrecurring",
+         "OVERRIDE_RESIDUAL": "--override-residual", "OVERRIDE_STALE_SOURCE": "--override-stale-source",
+         "OVERRIDE_CLOSE_REVIEW": "--override-close-review", "OVERRIDE_NOTE_MARKER": "--override-note-marker",
+         "OUTCOME_NOTE_FILE": "--outcome-note-file", "NARRATIVE_FILE": "--narrative-file",
+         "KEY_FINDING": "--key-finding"}
+
+
+def _retyped(**given) -> list:
+    """The words the printed retry hands over when a shell runs it as it stands."""
+    names = [*TEXTS, "SUMMARY_FILE", "DRAIN"]
+    harness = f"""
+set -uo pipefail
+GOAL_ID="g-999-1"; GOAL_STATUS="completed"; SOURCE="world"; OUTCOME="deep"; _CURRENT_PHASE="verify"
+{"; ".join(f'{n}="$T_{n}"' for n in names)}
+_probe_goal_status() {{ printf '%s' "in-progress"; }}
+{_extract(RECOVERY)}
+{RECOVERY} 2
+"""
+    err = _bash(harness, **{f"T_{n}": given.get(n, "") for n in names}).stderr
+    call = err.split("Retry: bash core/scripts/iteration-close.sh ", 1)[1]
+    words = run_bash_text("printf '%s\\0' " + call, capture_output=True, text=True, timeout=120).stdout
+    return words.rstrip("\n").split("\0")[:-1]
+
+
+@pytest.mark.parametrize("name,flag", TEXTS.items())
+def test_the_retry_gives_back_each_text_word_for_word(name, flag):
+    words = _retyped(**{name: WORDS})
+    assert words[words.index(flag) + 1] == WORDS, words
+
+
+def test_the_retry_of_a_summary_file_names_the_file():
+    words = _retyped(SUMMARY=WORDS, SUMMARY_FILE="agents/rowan/temp/my note.md")
+    assert words[words.index("--summary-file") + 1] == "agents/rowan/temp/my note.md", words
+    assert "--summary" not in words, words
+
+
 # ─── 2. which gate do_verify records ──────────────────────────────────────
 
 def _block(if_line: str, marker: str) -> str:

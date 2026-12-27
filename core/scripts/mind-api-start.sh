@@ -893,6 +893,7 @@ if [ -n "$existing_pid" ] && [ -n "$existing_port" ]; then
                 # Negative age = clock skew or a future stamp: fail open.
                 if [ "$_rr_age" -ge 0 ] && [ "$_rr_age" -lt "$_rr_min" ]; then
                     _log "REFUSED --restart: last recycle was ${_rr_age}s ago, under the ${_rr_min}s minimum interval (g-115-3426). The daemon is HEALTHY — a recycle this soon is the restart-storm shape, not a deploy. If you are retrying because a previous restart appeared to fail, check the daemon's health FIRST (it is up) instead of recycling again. Override: MIND_RESTART_FORCE_RATE=1 bash core/scripts/mind-api-start.sh --restart ; tune with MIND_RESTART_MIN_INTERVAL_S."
+                    echo "[daemon-start] NOT restarted: the last restart was ${_rr_age}s ago, and two have to be ${_rr_min}s apart. The daemon is up. Run this again in $((_rr_min - _rr_age))s." >&2
                     exit 3
                 fi
             fi

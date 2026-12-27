@@ -3823,9 +3823,9 @@ def main():
         # ), one full scanned=3012 run held 11 stranded_no_pr
         # goals, and 9 of them sit on a refs/workers/<agent>/<sid> carrier ref —
         # the sanctioned mid-flight state of the worker->reducer handoff, which
-        # already has TWO owners: worker-ref-consume prints the ref, its file
-        # list, its age and an exact merge command at every iteration close, and
-        #  is the recurring goal that disposes those refs. Filing from
+        # already has an owner:  is the recurring goal that disposes those
+        # refs, and worker-ref-consume.sh prints it each ref, its file list, its
+        # age and an exact merge command. Filing from
         # here would duplicate that owner and open an Investigate against normal
         # operation — the over-filing  exists to bound.
         #

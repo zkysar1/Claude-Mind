@@ -3,9 +3,9 @@
 #
 #   bash core/scripts/verify-preflight.sh --goal <goal-id> --source <world|agent> \
 #        [--artifact <file>]... [--source-file <path>] [--authored-against <baseline-copy>] \
-#        [--claim "<file-state claim>" --evidence "<in-turn Read/ls output>"] \
-#        [--override-positive-state "<why>"] [--summary-file <path>] [--status <completed|skipped>] \
-#        [--no-write] [--json]
+#        [--claim "<file-state claim>" --evidence "<in-turn output that names the file: $(ls -l F)>"] \
+#        [--override-positive-state "<why>"] [--summary-file <path> | --summary "<the note>"] \
+#        [--status <completed|skipped>] [--no-write] [--json]
 #   bash core/scripts/verify-preflight.sh --goal <goal-id> --source <s> \
 #        [--record-q2 "<failure mode checked>"] [--record-q3 unit|integration] [--json]
 #

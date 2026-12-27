@@ -588,7 +588,7 @@ def test_control_an_unpushed_node_edit_under_a_current_fence_stays_an_ordinary_p
         "premise: this pair is one the node merge handler refuses"
     daemon = _backend(cloud)
     daemon.write_text(p, NODE)
-    daemon._local(p).write_text(NODE_EDITED, encoding="utf-8")   # a tool, not the backend
+    daemon._local(p).write_text(NODE_EDITED, encoding="utf-8", newline="\n")   # a tool, not the backend; LF on every OS
     daemon.refresh(p)                                            # any read in the daemon
     assert daemon._local(p).read_text(encoding="utf-8") == NODE_EDITED
     assert key not in daemon._diverged_keys

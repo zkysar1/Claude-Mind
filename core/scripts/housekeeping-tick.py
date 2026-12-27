@@ -2135,13 +2135,16 @@ def run_lane_o(cfg: dict, state_path: Path | None = None,
 
 # ── Lane L: scratch leak census (report-only) ───────────────────────────────
 
-def _new_files(root: Path, cutoff: float) -> tuple[int, float, str | None]:
-    """(files modified after `cutoff`, the newest such mtime, its path) under root.
+def _new_files(root: Path, cutoff: float, now: float) -> tuple[int, float, str | None]:
+    """(files written after `cutoff`, the newest such write time, its path) under root.
     Uses scandir's cached stat, so a big tree costs one listing per directory.
-    A symlink or a junction is ONE entry, judged by its own mtime and never walked:
+    A symlink or a junction is ONE entry, judged by its own times and never walked:
     is_dir(follow_symlinks=False) is True for a junction (guard-7887), so walking it
     counted its target's writes as leaks and missed a new link whose target held only
-    old files."""
+    old files. An mtime later than `now` is forged or skewed and would read as new
+    until that date (fixture trees stamped 2027 and 2030, g-115-15230 and
+    g-115-15407), so its ctime, which utime() cannot set, stands in as the write
+    time."""
     count, newest, sample = 0, 0.0, None
     stack = [root]
     while stack:
@@ -2153,7 +2156,10 @@ def _new_files(root: Path, cutoff: float) -> tuple[int, float, str | None]:
                         if e.is_dir(follow_symlinks=False) and not link:
                             stack.append(Path(e.path))
                         elif link or e.is_file(follow_symlinks=False):
-                            m = e.stat(follow_symlinks=False).st_mtime
+                            st = e.stat(follow_symlinks=False)
+                            m = st.st_mtime
+                            if m > now:
+                                m = min(m, st.st_ctime)
                             if m > cutoff:
                                 count += 1
                                 if m > newest:
@@ -2207,7 +2213,7 @@ def run_lane_l(cfg: dict, scratchpad_root: str | None, agents_root_fn=None,
         for r in roots:
             if not r.is_dir() or r.is_symlink():
                 continue
-            n, newest, sample = _new_files(r, cutoff.timestamp())
+            n, newest, sample = _new_files(r, cutoff.timestamp(), now_dt.timestamp())
             if n:
                 out["new_files"] += n
                 out["where"].append({"dir": str(r), "files": n, "sample": sample,

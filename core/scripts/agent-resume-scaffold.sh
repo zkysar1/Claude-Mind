@@ -67,8 +67,8 @@ WROTE_CONF=false
 
 if [ -f "$CONF" ] && grep -q '^WORLD_PATH=' "$CONF" 2>/dev/null; then
     # Idempotent: an existing conf is authoritative — never clobber it.
-    WORLD_PATH="$(grep '^WORLD_PATH=' "$CONF" | head -1 | cut -d= -f2- | tr -d '\r')"
-    META_PATH="$(grep '^META_PATH=' "$CONF" 2>/dev/null | head -1 | cut -d= -f2- | tr -d '\r' || true)"
+    WORLD_PATH="$(grep '^WORLD_PATH=' "$CONF" | head -1 | cut -d= -f2- | tr -d '\r"')"
+    META_PATH="$(grep '^META_PATH=' "$CONF" 2>/dev/null | head -1 | cut -d= -f2- | tr -d '\r"' || true)"
 else
     # Derive a default local cache root. On Windows/Git-Bash, normalise $HOME to
     # the C:/ drive form Python's path resolver expects (local-paths.conf is
@@ -94,8 +94,8 @@ else
         echo "# Auto-written by agent-resume-scaffold.sh (transplant resume)."
         echo "# Local cache of the own-cloud world/meta; rehydrates from S3 on first read."
         echo "# Edit these paths, or set RUNTIME_CACHE_ROOT before /start, to relocate the cache."
-        echo "WORLD_PATH=$WORLD_PATH"
-        echo "META_PATH=$META_PATH"
+        echo "WORLD_PATH=\"$WORLD_PATH\""
+        echo "META_PATH=\"$META_PATH\""
     } > "$CONF"
     WROTE_CONF=true
 fi

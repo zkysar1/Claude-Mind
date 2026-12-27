@@ -2,11 +2,11 @@
 """seat-claim-renew.py -- renew the goal claims an assistant session still holds.
 
 A goal claim lapses 4 h after claimed_at (multi_agent.claim_timeout_hours). With no live
-carrier behind it two sweeps free it sooner: stranded-claim-sweep.py after 120 min and the
-abandoned-claim lane after 180. A worker Body is kept by its carrier (gates/body_hold.py). An
-assistant session has none, by design, so its goals went to a worker while it was still on
-them: on 2026-12-22 g-306-819 changed hands 4 h 1 min after its claim, and the taker merged
-pull requests the session was reading.
+Body seen at work on it two sweeps free it sooner: stranded-claim-sweep.py after 120 min and
+the abandoned-claim lane after 180. A worker Body is kept by its carrier (gates/body_hold.py).
+No carrier keeps an assistant session's goals (_shared_tick._maybe_renew_seat_claims says
+why), so they went to a worker while it was still on them: on 2026-12-22 g-306-819 changed
+hands 4 h 1 min after its claim, and the taker merged pull requests the session was reading.
 
 _shared_tick.maybe_tick starts this, detached, from the hook that runs after every tool call
 of an assistant session, at most once per SEAT_CLAIM_CHECK_S. Only claims older than

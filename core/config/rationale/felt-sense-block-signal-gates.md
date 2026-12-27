@@ -1,4 +1,4 @@
-# Rationale: Felt-sense Phase 3 Gates 2, 3 and 3.5 (the three block signals)
+# Rationale: Felt-sense Phase 3 Gates 2, 3 and 3.5 (the three block signals), and Step 3.0's and Gate 1's history
 
 Referenced from `.claude/skills/felt-sense-checkin/SKILL.md` Phase 3 (Gates 2, 3 and 3.5) and
 `core/scripts/felt-sense-ownership.py` (`signal_verdict`). Since LLM-reduction item 387 the
@@ -186,3 +186,34 @@ live goal is falsifiable in one query (probe the dependency's status), whereas t
 expired-`external_id` shape required running the domain's canonical session probe
 to learn anything at all. Re-stating a block does not merely make it honest — it
 moves the premise onto a signal the next sweep can check in one call.
+
+## Step 3.0 and Gate 1: the g-250-03-c case and Gate 1's origin
+
+Moved verbatim from the skill's Phase 3 by LLM-reduction item 523 (main at be739d395d): the
+measured case behind Step 3.0 (the RULE axis) and the Origin note under Gate 1. The skill keeps
+Step 3.0's instructions, every Gate 1 clause, and Gate 1's reason for writing them out (a guard
+carried by reference keeps going missing; both phases now call the same script). The "table
+above" in the second paragraph is the sibling-scan audit table, now in
+`core/config/rationale/felt-sense-phase2-readings.md` § Multi-Agent Safety Rule.
+
+Measured 2026-07-29, and the reason this step exists: `g-250-03-c` was re-blocked
+by **this very lane** on 2026-07-28T15:55, citing "DEV env-server is DOWN (0
+running)" measured correctly with the canonical script — three days after
+grant-009 (2026-07-25) retired that exact sentence as a valid reason. The probe
+was right and the conclusion was wrong. Its other two conditions were left
+explicitly "inconclusive, not negative", so after the retired one is dropped the
+block rests on zero measured conditions. This is the canonical failure named in
+`.claude/rules/reclaim-routed-work.md`, occurring inside the lane whose job is to
+catch it — because the lane had a premise step and no rule step. guard-1783's
+`times_active` was 0 until this firing.
+
+Origin (g-335-315 window, 2026-07-27): the g-115-687 sibling-scan audit swept
+sibling SKILLS (`/reflect-maintain` et al., table above) and missed the sibling
+PHASE inside the very skill that carries the rule — this Phase 3 had no
+claimed_by guard at all while Phase 2, forty lines up, had a full one with an
+incident behind it. A guard on one scan and absent from its twin reads as
+covered, which is why it survived two audits. **That is also why the clauses
+above are written out instead of inheriting Phase 2 "verbatim": a guard carried
+by REFERENCE is precisely the shape that keeps going missing in this file**
+(g-115-5147, 2026-08-07). Since 2026-12-18 both phases call the same script, so
+the predicate itself can no longer be present in one phase and absent in its twin.

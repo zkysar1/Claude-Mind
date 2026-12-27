@@ -26,8 +26,10 @@ def _home(tmp_path: Path) -> Path:
     (root / "core/scripts").mkdir(parents=True)
     for name in ("validate-paths.sh", "_paths.sh"):
         shutil.copy(SCRIPTS / name, root / "core/scripts" / name)
-    for d in ("knowledge", "meta", "agents/rowan"):
+    for d in ("knowledge/knowledge/tree", "meta", "agents/rowan"):
         (root / d).mkdir(parents=True)
+    for made_by_the_setup in ("knowledge/knowledge/tree/_tree.yaml", "meta/strategy-archive.yaml"):
+        (root / made_by_the_setup).write_text("", encoding="utf-8")
     (root / "agents/rowan/local-paths.conf").write_text(
         f"WORLD_PATH={(root / 'knowledge').as_posix()}\nMETA_PATH={(root / 'meta').as_posix()}\n", encoding="utf-8", newline="\n")
     return root
@@ -75,7 +77,8 @@ def test_a_link_that_leads_elsewhere_is_a_stray(tmp_path):
 def test_a_folder_meta_that_is_not_the_configured_one_is_a_stray(tmp_path):
     root = _home(tmp_path)
     conf = root / "agents/rowan/local-paths.conf"
-    (root / "strategies").mkdir()
+    (root / "meta").rename(root / "strategies")
+    (root / "meta").mkdir()
     conf.write_text(conf.read_text(encoding="utf-8").replace((root / "meta").as_posix(), (root / "strategies").as_posix()),
                     encoding="utf-8", newline="\n")
     assert "STRAY meta/ AT REPO ROOT" in _validate(root)

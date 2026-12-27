@@ -108,26 +108,25 @@ obligations:
       - goal_completion_attribution
       - wm.goals_completed
       - team_state
-      - wm.loop_state
     skill_preferred: aspirations-state-update
     abbreviated_allowed_when:
       - context_budget.zone == tight
     minimum_inline: >
       journal entry via journal-merge.sh or journal-add.sh;
       aspirations-complete-by.sh for world-queue goals;
-      wm-append goals_completed; team-state-update; wm-set loop_state.
+      wm-append goals_completed; team-state-update. Leave loop_state alone:
+      loop-state-bump-counters.py keeps its counters.
 
   learn:
     mandatory_writes:
       - sensory_buffer_or_reasoning_bank
-      - wm.loop_state_persisted
     skill_preferred: aspirations-learning-gate
     abbreviated_allowed_when:
       - context_budget.zone == tight
     minimum_inline: >
       append a sensory-buffer observation (wm-append.sh sensory_buffer)
-      OR reasoning-bank-add.sh entry; then wm-set loop_state so the
-      next iteration re-enters with current counters.
+      OR reasoning-bank-add.sh entry. Leave loop_state alone: the bash
+      writers keep its counters, and a write here would overwrite them stale.
 
   spark:
     mandatory_writes: []

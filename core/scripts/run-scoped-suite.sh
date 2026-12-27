@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # run-scoped-suite — thin wrapper over run-scoped-suite.py.
 #
-# The FAST verification tier: runs only the tests that reference what changed.
+# The FAST verification tier: runs only the tests that changed or that reference what changed.
 # Self-serve — your own box, no quiet window, no tree lock, no queue, no peer
 # coordination. Safe beside a live daemon and safe from a worker Body.
 #

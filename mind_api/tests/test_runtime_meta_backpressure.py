@@ -201,6 +201,88 @@ class TestByteCompat:
         assert _norm((dm / "backpressure.yaml").read_text("utf-8")) == \
             _norm((cm / "backpressure.yaml").read_text("utf-8"))
 
+    def test_check_with_changes_made_on_top_of_others(self, tmp_path):
+        """Some changes regress. A later one to or in the place of one that is undone goes back
+        too. Any other later one stays, and its old value no longer holds a rejected value."""
+        from mind_api.src.meta import meta_backpressure
+        cm, cw, ca = _setup(tmp_path, "cli")
+        dm, dw, da = _setup(tmp_path, "dmn")
+        SEL, SEL2 = "goal-selection-strategy.yaml", "meta/goal-selection-strategy.yaml"
+
+        def watch(n, field, old, new, below, file=SEL):
+            return {"meta_change_id": f"mc-{n}", "strategy_file": file, "field": field,
+                    "old_value": old, "new_value": new, "baseline_imp_k": 0.5,
+                    "goals_since_change": below, "imp_k_samples": [0.0] * below,
+                    "consecutive_below_baseline": below, "consecutive_above_baseline": 0,
+                    "status": "monitoring", "created": "2026-12-24T10:00:00"}
+
+        def undone(n, field, value, **extra):
+            return {"meta_change_id": f"mc-{n}", "strategy_file": SEL, "field": field,
+                    "rollback_to": 0, "failed_value": value,
+                    "rolled_back_at": "2026-12-20T10:00:00", **extra}
+
+        seed = {
+            "version": 1,
+            "rollback_history": [
+                undone(10, "weights.a", 9, undone_with="mc-9"), undone(11, "rules[3]", "q"),
+                undone(12, "other.5", 7), undone(13, "other.5", 8)],
+            "active_monitors": [
+                watch(995, "weights.directive_boost", 1, 3, 4),  # exempt: nothing forgets it
+                watch(996, "rules[3]", None, "p", 4),            # taken out by hand later
+                watch(997, "rules[3].text", "p", "q", 1),        # so its new wording stays as well
+                watch(998, "weights.a", 1, 2, 4),
+                watch(999, "rules[3]", None, {"id": "r"}, 2),    # new at the free place
+                watch(1000, "weights", {"a": 2, "directive_boost": 3}, {"a": 3}, 1, SEL2),
+                watch(1001, "rules.3.text", "x", "y", 1, SEL2),
+                watch(1002, "weights.b", 3, 4, 0),
+                watch(1003, "weights.a", 3, 4, 0),
+                watch(1004, "weights_a", 1, 2, 0),
+                watch(1005, None, None, None, 0, None),
+                watch(1006, "note", None, "one", 4),             # a new text stays, its new wording too
+                watch(1007, "note", "one", "two", 1),
+                watch(1008, "list[5]", None, "e", 4),            # as does one with another behind it
+                watch(1009, "list[5]", "e", "f", 1),
+                watch(1010, "list[6]", None, "g", 0),
+                watch(1011, "other[5]", None, "e", 4),           # unless that one goes out as well
+                watch(1012, "other.5", "e", "f", 1),
+                watch(1013, "other[6]", None, "g", 4),
+                watch(1014, "knobs.a", 0, 1, 4),                 # a block around it forgets both
+                watch(1015, "knobs.a", 1, 2, 0),
+                watch(1016, "knobs", {"a": 2, "b": 1}, {"a": 5}, 0),
+                watch(1017, "box.in", {"x": 1, "y": 1}, {"x": 2, "y": 2, "z": 2}, 4),
+                watch(1018, "box", {"in": {"x": 9, "y": 2, "z": 2}}, {"in": 5}, 0),    # x was changed since
+                watch(1019, "word", "None", "one", 4),           # nothing before, kept as a word
+                watch(1020, "word", "one", "two", 1),
+                watch(1021, "pair.a", "None", 1, 4),
+                watch(1022, "pair", {"a": 1, "b": 1}, {"a": 5}, 0)]}
+        for m in (cm, dm):
+            (m / "backpressure.yaml").write_text(yaml.safe_dump(seed, sort_keys=False),
+                                                 encoding="utf-8")
+        cli = _run_cli(cm, cw, ca, ["check", "--learning-value", "0.0"]).stdout
+        resp = meta_backpressure.check(_FakeCtx(dm, dw, da, body=json.dumps(
+            {"learning_value": 0.0}).encode("utf-8")))
+        assert _norm(resp.body.decode("utf-8")) == _norm(cli)
+        cy = yaml.safe_load((cm / "backpressure.yaml").read_text("utf-8"))
+        assert _norm((dm / "backpressure.yaml").read_text("utf-8")) == \
+            _norm((cm / "backpressure.yaml").read_text("utf-8"))
+        out = json.loads(cli)
+        assert [(r["meta_change_id"], r.get("undone_with"), r["rollback_to"])
+                for r in out["rollback_actions"]] == [
+            ("mc-996", None, None), ("mc-998", None, 1),
+            ("mc-1003", "mc-998", 3), ("mc-1006", None, None), ("mc-1008", None, None),
+            ("mc-1011", None, None), ("mc-1012", "mc-1011", "e"), ("mc-1013", None, None),
+            ("mc-1014", None, 0), ("mc-1015", "mc-1014", 1), ("mc-1017", None, {"x": 1, "y": 1}),
+            ("mc-1019", None, "None"), ("mc-1021", None, "None")]
+        assert {m["meta_change_id"]: m["old_value"] for m in cy["active_monitors"]} == {
+            "mc-997": "p", "mc-999": None, "mc-1000": {"a": 1, "directive_boost": 3}, "mc-1001": "x",
+            "mc-1002": 3, "mc-1004": 1, "mc-1005": None, "mc-1007": None, "mc-1009": None,
+            "mc-1010": None,
+            "mc-1016": {"a": 0, "b": 1}, "mc-1018": {"in": {"x": 9, "y": 1}},
+            "mc-1020": "None", "mc-1022": {"b": 1}}
+        # rules[3] has now failed twice on its own; what only went along counts for nothing.
+        assert [(c["field"], c["evidence"]) for c in out["dead_end_candidates"]] == [
+            ("rules[3]", ["mc-11", "mc-996"])]
+
     def test_graduate_success(self, tmp_path):
         from mind_api.src.meta import meta_backpressure
         cm, cw, ca = _setup(tmp_path, "cli")

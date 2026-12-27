@@ -41,6 +41,20 @@ warning, so an unreadable store never reads as no entry. It is read before the g
 so the rc 1 output carries it too, and it never adds to errors or changes the exit
 code. Without the flag the output is unchanged.
 
+With --post-execution it also reports Phase 4.2's gate under "post_execution", the same
+test and loader as Phase 4.2's line (test -f $WORLD_DIR/conventions/post-execution.md,
+then load-conventions.sh post-execution only when it exists):
+  {"exists": true, "path": "<path to Read>"}   the loader printed it (not yet in context)
+  {"exists": true, "path": null}               the loader printed nothing (in context)
+  {"exists": false}                            the world resolves and has no such file
+  {"exists": null, "error": "<why>"}           the world dir does not resolve, the file
+                                               could not be checked, or the loader failed,
+                                               timed out, or printed nothing only after
+                                               context-reads.py's 10 s self-exit could
+                                               have cut it short: run Phase 4.2's line
+"exists": false never stands for an unread world. Like the anticipation read, it is read
+before the goal, rides the rc 1 output, and never adds to errors or changes the exit code.
+
 Exit 0; 1 when the goal record cannot be read; 2 on bad arguments; 3 when a
 guardrail check or the error check could not run (listed under errors).
 """
@@ -61,13 +75,17 @@ sys.path.insert(0, str(SCRIPT_DIR))
 
 LIMIT = 25
 WAIT_S = 45
+# context-reads.py (behind load-conventions.sh) ends itself at 10 s with exit 0 and no
+# output, so a silent check that took this long may have been cut short.
+SILENT_SLOW_S = 9
+LOADER_TIMEOUT_S = 30
 TEST_WORD = re.compile(r"\btest(?:ing)?\b", re.IGNORECASE)
 
 
-def _run(script: str, *args: str) -> subprocess.CompletedProcess:
+def _run(script: str, *args: str, timeout: int = 300) -> subprocess.CompletedProcess:
     from _runtime_bash import bash_cmd  # guard-580/581: never a bare "bash"
     return subprocess.run(bash_cmd(SCRIPT_DIR / script, *args), capture_output=True,
-                          text=True, encoding="utf-8", errors="replace", timeout=300)
+                          text=True, encoding="utf-8", errors="replace", timeout=timeout)
 
 
 def load_goal(goal_id: str, run=None) -> tuple[dict | None, str | None]:
@@ -192,6 +210,43 @@ def read_anticipation(goal_id: str, store=None, reader=None) -> dict:
             "modes": len(modes) if isinstance(modes, list) else None, "entry": rec}
 
 
+def read_post_execution(world_dir, run=None, clock=time.monotonic) -> dict:
+    """Phase 4.2's gate; world_dir None = the world did not resolve."""
+    run = run or _run
+    if not world_dir:
+        return {"exists": None, "error": "WORLD_DIR does not resolve"}
+    try:
+        world = Path(world_dir)
+        if not world.is_dir():
+            return {"exists": None, "error": f"WORLD_DIR {world_dir} is not a directory"}
+        if not (world / "conventions" / "post-execution.md").is_file():
+            return {"exists": False}
+    except OSError as exc:
+        return {"exists": None, "error": f"{type(exc).__name__}: {exc}"}
+    start = clock()
+    try:
+        proc = run("load-conventions.sh", "post-execution", timeout=LOADER_TIMEOUT_S)
+    except Exception as exc:  # noqa: BLE001 - reported as unknown, never as "no convention"
+        return {"exists": None, "error": f"load-conventions.sh post-execution: {exc}"}
+    took = clock() - start
+    paths = [ln.strip() for ln in (proc.stdout or "").splitlines() if ln.strip()]
+    if proc.returncode != 0:
+        return {"exists": None, "error": (f"load-conventions.sh post-execution exited "
+                                          f"{proc.returncode}: {(proc.stderr or '').strip()[-300:]}")}
+    if len(paths) > 1:
+        return {"exists": None, "error": "load-conventions.sh post-execution printed "
+                                         f"{len(paths)} paths"}
+    if not paths and took >= SILENT_SLOW_S:
+        return {"exists": None, "error": (f"load-conventions.sh post-execution printed nothing "
+                                          f"after {took:.0f}s (it may have been cut short)")}
+    return {"exists": True, "path": paths[0] if paths else None}
+
+
+def _world_dir():
+    from _paths import WORLD_DIR
+    return WORLD_DIR
+
+
 def build(goal: dict, mappings, mappings_error, outcome, remote_call, no_wait,
           run=None, sleep=time.sleep) -> dict:
     cls = classify(goal, mappings)
@@ -235,12 +290,20 @@ def main(argv=None) -> int:
                     help="also report the goal's Phase 3.96 anticipation entry")
     ap.add_argument("--anticipation-store",
                     help="anticipated-failures.jsonl path (test seam; implies --anticipation)")
+    ap.add_argument("--post-execution", action="store_true",
+                    help="also report Phase 4.2's post-execution convention gate")
     try:
         args = ap.parse_args(argv)
     except SystemExit as exc:
         return 2 if exc.code else 0
     antic = (read_anticipation(args.goal, args.anticipation_store)
              if args.anticipation or args.anticipation_store else None)
+    post = None
+    if args.post_execution:
+        try:
+            post = read_post_execution(_world_dir())
+        except Exception as exc:  # noqa: BLE001 - never stops the consult, never reads as false
+            post = {"exists": None, "error": f"{type(exc).__name__}: {exc}"}
     if args.goal_json:
         try:
             goal, err = json.loads(Path(args.goal_json).read_text(encoding="utf-8")), None
@@ -252,6 +315,8 @@ def main(argv=None) -> int:
         out = {"goal_id": args.goal, "error": err}
         if antic is not None:
             out["anticipation"] = antic
+        if post is not None:
+            out["post_execution"] = post
         print(json.dumps(out, indent=2))
         return 1
     if args.infra_health:
@@ -263,6 +328,8 @@ def main(argv=None) -> int:
     result = build(goal, mappings, merr, args.outcome, args.remote_call, args.no_wait)
     if antic is not None:
         result["anticipation"] = antic
+    if post is not None:
+        result["post_execution"] = post
     print(json.dumps(result, indent=2, ensure_ascii=True))
     return 3 if result["errors"] else 0
 

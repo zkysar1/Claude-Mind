@@ -111,15 +111,15 @@ def _result(signals, label):
 
 def run(wm_path, action, goal_id=None, verify_outcome=None, outcome=None):
     """Lock + CAS read-modify-write of loop_state.signals. Returns the result dict."""
-    import yaml
-    from _fileops import acquire_lock, release_lock, loop_state_cas_retry, durable_write_text
+    from _yaml_load import safe_load
+    from _fileops import acquire_lock, release_lock, loop_state_cas_retry
 
     wm_path = Path(wm_path)
     if not wm_path.exists():
         return {"error": f"no working memory at {wm_path}", "trip": False}
 
     def _read():
-        return yaml.safe_load(wm_path.read_text(encoding="utf-8")) or {}
+        return safe_load(wm_path.read_text(encoding="utf-8")) or {}
 
     if action == "read":
         return _result(_signals(_read()), "read")
@@ -148,9 +148,8 @@ def run(wm_path, action, goal_id=None, verify_outcome=None, outcome=None):
         return True
 
     def _write(wm):
-        tmp = wm_path.with_suffix(wm_path.suffix + ".tmp")
-        durable_write_text(tmp, yaml.safe_dump(wm, sort_keys=False))
-        tmp.replace(wm_path)
+        from wm import write_yaml
+        write_yaml(wm_path, wm)
 
     lock_path = wm_path.with_suffix(".lock")
     acquire_lock(lock_path, stale_seconds=10)

@@ -156,8 +156,10 @@ class _MemS3:
     def head_object(self, *, Bucket, Key, VersionId=None):
         return self._shape(Key, "HeadObject", "404", VersionId)[1]
 
-    def get_object(self, *, Bucket, Key, VersionId=None):
+    def get_object(self, *, Bucket, Key, VersionId=None, IfMatch=None):
         rec, out = self._shape(Key, "GetObject", "NoSuchKey", VersionId)
+        if IfMatch is not None and rec["ETag"] != IfMatch:
+            raise _client_error("PreconditionFailed", "GetObject")
         out["Body"] = _Stream(rec["Body"])
         return out
 
