@@ -165,7 +165,8 @@ class DaemonFixture:
     (typically RT_DIR=str(fixture.runtime_dir) for _rt.py to find it).
 
     Restores prior env on __exit__ so cross-test isolation holds (mirrors
-    test_applies_to_required.py's g-115-888 capture-restore pattern).
+    test_applies_to_required.py's g-115-888 capture-restore pattern), and drops
+    what was loaded from the project root's own files.
     """
 
     def __init__(self, world: Path, agent: str = "alpha",
@@ -272,3 +273,12 @@ class DaemonFixture:
                 os.environ.pop(k, None)
             else:
                 os.environ[k] = v
+        # The daemon ran in this process. Its endpoints put their project's core/scripts first on the search path, and what
+        # they import from there stays loaded. In a project that holds a copy of core/ that is the copy, and pytest deletes
+        # its folder: a later test got a module whose neighbours are gone (measured 2026-12-24: _delivery_gate, which then
+        # answers "unknown" and releases a goal that has to stay blocked).
+        roots = tuple(f"{root}{os.sep}" for root in {self._pr, self._pr.resolve()})
+        sys.path[:] = [entry for entry in sys.path if not str(entry).startswith(roots)]
+        for name, module in list(sys.modules.items()):
+            if str(getattr(module, "__file__", None) or "").startswith(roots):
+                del sys.modules[name]

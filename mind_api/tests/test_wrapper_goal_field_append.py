@@ -44,15 +44,16 @@ def _append(goal_id: str, text: str, *, project_root: Path):
     return proc.returncode, proc.stdout, proc.stderr
 
 
-def test_the_update_wrapper_does_store_a_json_valid_value_as_an_object(running_daemon):
+def test_the_update_wrapper_decodes_a_json_valid_value_and_a_note_refuses_it(running_daemon):
     # Positive control: the hazard the old refusal named is real for a value that IS valid
-    # JSON. Without it, the test below passing would not say the sentinel line is what kept
+    # JSON, since the wrapper decodes it to an object, which a note refuses ().
+    # Without it, the test below passing would not say the sentinel line is what kept
     # the composed value out of it.
     project_root, port = running_daemon
     goal_id = _seed_goal(project_root, port)
-    rc, _, err = _run([goal_id, "outcome_note", '{"a": 1}'], project_root=project_root)
-    assert rc == 0, f"update wrapper exit {rc}: stderr={err}"
-    assert _read_goal(project_root, goal_id)["outcome_note"] == {"a": 1}
+    rc, out, err = _run([goal_id, "outcome_note", '{"a": 1}'], project_root=project_root)
+    assert rc != 0 and "non_text_value" in out + err and "dict" in out + err, (rc, out, err)
+    assert not _read_goal(project_root, goal_id).get("outcome_note")
 
 
 @pytest.mark.parametrize("pre, text", [

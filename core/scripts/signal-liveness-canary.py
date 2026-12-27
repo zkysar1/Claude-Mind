@@ -3052,7 +3052,7 @@ def run(threshold: int, dry_run: bool, assertion_runner=None, signals=None) -> d
         dead, detail = runner(sig)
         states.append((sig, dead, detail))
 
-    from wm import wm_path as _resolve_wm_path  # Phase 1A per-Body WM routing ()
+    from wm import wm_path as _resolve_wm_path, write_yaml  # Phase 1A per-Body WM routing ()
     wm_path = _resolve_wm_path()
     if not wm_path.exists():
         report["skipped"] = "no_working_memory_file"
@@ -3110,12 +3110,7 @@ def run(threshold: int, dry_run: bool, assertion_runner=None, signals=None) -> d
 
         if not dry_run:
             slots[CANARY_SLOT] = counters
-            tmp = wm_path.with_suffix(".yaml.tmp")  # atomic rename, matches wm.py
-            tmp.write_text(
-                yaml.dump(data, default_flow_style=False, allow_unicode=True, sort_keys=False),
-                encoding="utf-8",
-            )
-            tmp.replace(wm_path)
+            write_yaml(wm_path, data)
     finally:
         try:
             release_lock(lock_path)

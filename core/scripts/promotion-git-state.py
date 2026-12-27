@@ -60,6 +60,7 @@ inverts a naive check:
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -327,6 +328,17 @@ def _main_run_by_sha(repo, sha):
     return None, None
 
 
+VERSION_FILE = "mind_api/src/__init__.py"
+
+
+def _released_tag(repo, upstream):
+    """The tag the merged release must carry, read from the merged tree, so that a call without
+    --tag cannot pass over a release nobody tagged. "" when the tree names no version."""
+    rc, out, _ = _git(repo, "show", f"{upstream}:{VERSION_FILE}")
+    found = re.search(r'^__version__ = "([^"]+)"', out, re.M) if rc == 0 else None
+    return f"v{found.group(1)}" if found else ""
+
+
 def cmd_postflight(a):
     r = {
         "subcommand": "postflight",
@@ -459,19 +471,27 @@ def cmd_postflight(a):
     )
 
     # (a) tag reachability ( scheme landed)
-    if a.tag:
-        rc, _, _ = _git(a.target, "rev-parse", "--verify", f"refs/tags/{a.tag}")
+    tag = a.tag or _released_tag(a.target, a.upstream)
+    if tag:
+        rc, _, _ = _git(a.target, "rev-parse", "--verify", f"refs/tags/{tag}")
         local_tag = rc == 0
-        rc, out, err = _git(a.target, "ls-remote", "--tags", "origin", a.tag)
-        remote_tag = rc == 0 and bool(out.strip())
+        rc, out, err = _git(a.target, "ls-remote", "--tags", "origin", f"refs/tags/{tag}")
         m["tag"] = {
-            "tag": a.tag,
+            "tag": tag,
+            "from": "--tag" if a.tag else f"{a.upstream}:{VERSION_FILE}",
             "local": local_tag,
-            "remote": remote_tag,
-            "verdict": "OK" if (local_tag and remote_tag) else "MISSING",
+            "remote": None if rc else bool(out.strip()),
         }
+        if rc:
+            m["tag"]["verdict"] = "UNREADABLE"
+            r["errors"].append(f"ls-remote for tag {tag} failed rc={rc}: {err}")
+        else:
+            m["tag"]["verdict"] = "OK" if (local_tag and out.strip()) else "MISSING"
     else:
-        m["tag"] = {"verdict": "NOT_CHECKED", "reason": "no --tag given"}
+        m["tag"] = {
+            "verdict": "NOT_CHECKED",
+            "reason": f"no --tag given and no version in {a.upstream}:{VERSION_FILE}",
+        }
 
     # (a) ahead/behind confirm across every named repo
     confirm = {}
@@ -531,6 +551,7 @@ def cmd_postflight(a):
     elif (
         m["merge_landed"].get("verdict") not in ("MERGED", "NOT_CHECKED")
         or m.get("worktrees", {}).get("verdict") == "STALE"
+        or m["tag"]["verdict"] == "MISSING"
         or any(v.get("verdict") == "DIVERGED" for v in confirm.values())
         or r["llm_obligations"]
     ):
@@ -599,7 +620,7 @@ def main(argv=None):
     p.add_argument("--target", required=True)
     p.add_argument("--branch", default="", help="the promote/* branch to clean up")
     p.add_argument("--pr", default="", help="PR url or number — the merge verdict")
-    p.add_argument("--tag", default="", help="release tag to verify (g-360-04 scheme)")
+    p.add_argument("--tag", default="", help="release tag to verify (default: the version in the merged tree)")
     p.add_argument("--upstream", default="origin/main")
     p.add_argument("--plant-clone", default="", help="plant clone path to report (never deleted here)")
     p.add_argument("--also-confirm", action="append", default=[], metavar="REPO")

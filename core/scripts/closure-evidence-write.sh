@@ -47,7 +47,9 @@
 #       -> write-if-absent on a ONE-SHOT goal (never clobber) — EXCEPT a note
 #          carrying this script's own marker stamped at an EARLIER non-terminal
 #          close status: a later TERMINAL close supersedes it, header first and
-#          the interim text kept below (); on a RECURRING
+#          the interim text kept below (). With --stage-file, a terminal
+#          --closing-status is the status a ONE-SHOT note is judged and stamped
+#          at, because the note lands with that status write (); on a RECURRING
 #          goal at achievedCount >= 2 the prior occurrence's note is SUPERSEDED
 #          with a header naming its length and the run stamp (, and
 #          see the block at the write site for why replace beats append).
@@ -144,8 +146,8 @@ while [[ $# -gt 0 ]]; do
         --override-stale-source) OVERRIDE_STALE_SOURCE="${2:-}"; shift $(( $# >= 2 ? 2 : 1 ));;
         --stage-file)     STAGE_FILE="${2:-}"; shift $(( $# >= 2 ? 2 : 1 ));;
         # : the status the caller is about to write. A staged narrative is
-        # composed BEFORE that write, while the record still reads open. Only the
-        # release-only arm below reads it.
+        # composed BEFORE that write, while the record still reads open. The release-only
+        # arm below reads it, and so does a staged note's one-shot stamp ().
         --closing-status) CLOSING_STATUS="${2:-}"; shift $(( $# >= 2 ? 2 : 1 ));;
         --prefix)         PREFIX="${2:-}"; shift $(( $# >= 2 ? 2 : 1 ));;
         --probe-only)     PROBE_ONLY=1; shift;;
@@ -471,17 +473,19 @@ _ce_marker_ach() {
 # when the line carries none — a note written before this goal's one-shot arm,
 # which is exactly the population that must NOT be superseded. Anchored and
 # literal like the matcher above: a marker line that merely MENTIONS the token
-# in prose is not a provenance claim ( outcome 3).
+# in prose is not a provenance claim ( outcome 3). The LAST mark is read:
+# a superseding note keeps the older text, mark included, above its own new mark
+# ().
 _ce_marker_close() {
     printf '%s\n' "$1" | awk -v tok="$2" '
         index($0, tok) == 1 &&
         index($0, " by closure-evidence-write.sh (achievedCount=") > 0 &&
         index($0, "closeStatus=") > 0 {
             if (match($0, /closeStatus=[a-z-]+/)) {
-                print substr($0, RSTART + 12, RLENGTH - 12)
-                exit
+                last = substr($0, RSTART + 12, RLENGTH - 12)
             }
-        }'
+        }
+        END { if (last != "") print last }'
 }
 
 _record="$(_probe_record)"
@@ -530,6 +534,17 @@ if [[ "$PRE_INCREMENT" -eq 1 ]]; then _eff_ach=$(( _ach + 1 )); fi
 # into never-clobber, so only a known terminal value arms the new one-shot arm.
 _status=""
 [[ "$_meta" == *" status="* ]] && { _status="${_meta#* status=}"; _status="${_status%% *}"; }
+# : a caller that names a TERMINAL --closing-status has not written it yet.
+# A STAGED note lands together with that status write, so judge and stamp a ONE-SHOT
+# one by the status it closes WITH. Stamped in-progress, the close's own one-line
+# write read the narrative as an interim note and put a SUPERSEDES header and its one
+# line above it. A direct write keeps the probed status: its status write can still be
+# refused, and the retry must be able to supersede it.
+if [[ "$_rec" -eq 0 && -n "$STAGE_FILE" ]]; then
+    case "$CLOSING_STATUS" in
+        completed|blocked|skipped|expired|decomposed|superseded) _status="$CLOSING_STATUS" ;;
+    esac
+fi
 # The stored note's hash, for the shrink-floor override's compare-and-swap. Empty
 # when the probe did not report one (the fail-open meta line has none).
 _sha=""

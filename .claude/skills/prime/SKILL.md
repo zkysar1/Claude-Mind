@@ -45,39 +45,14 @@ give the agent full domain awareness.
 ## Phase 0.5: Agent Mode Detection
 
 ```
-# Capture the state check's output FIRST so the IF clause below
-# unambiguously refers to it (G3, 2026-05-20). The validate-paths.sh
-# call between this and the IF emits multi-line "L3 PATH VALIDATOR"
-# text — without naming the variable, a future editor could misread
-# the IF as checking validate-paths' output.
-Bash: state=$(bash core/scripts/session-state-get.sh); echo "state=$state"
-# The trailing echo (H1, 2026-05-20) makes the captured value visible to the
-# LLM in the Bash tool's stdout. Without it, the assignment writes to a bash
-# subshell variable that dies when bash exits — zero stdout — and the IF
-# clause below has no value to compare. Sibling skills use bare `var=$(cmd)`
-# as pseudocode convention; /prime's NO_AGENT branch is critical enough to
-# warrant explicit echo.
-
-# L3 PATH DEFENSE (g-115-35) — verify local-paths.conf points at paths that
-# exist and are writable BEFORE any tree/meta read or write. Fail-open:
-# prints WARN on mismatch but never blocks loop entry. Enforcement belongs
-# to L1 (write-time hook) and L2 (permission gate).
-Bash: validate-paths.sh
-
-# LANE-PIN REVIEW SURFACE (g-115-5901) — sibling of the L3 defense above: a
-# fail-open startup advisory that prints and never blocks. A lane pin is a
-# durable USER-DIRECTED restriction on this agent's entire work surface; its
-# `review_by` column says when a human should LOOK at it again, not when it
-# stops binding. Past that date this prints "still enforced — confirm or
-# retire" and keeps printing every startup until a human edits the registry row.
-#
-# The pin is NOT weakened by a lapsed date and the claim gate never consults
-# this — a hard expiry would silently hand the agent back a surface the user
-# deliberately took away. Before this existed the `expires` column was parsed
-# into a field NO caller anywhere in the tree ever read, so a pin could sit
-# unexamined forever and the dead field terminated the audit that would have
-# found it. Silent when no pin covers this agent, or when none is past due.
-Bash: lane-pin-review.sh
+# One call: the state read (keep its state= line: Phase 1 reuses it), the L3
+# path validator (g-115-35) and the lane-pin review surface (g-115-5901), all
+# fail-open. Why each: core/config/rationale/prime-entry.md
+Bash: bash core/scripts/prime-entry.sh
+# First line not `state=<value>` (it reads "session-state-get: unknown|not run"):
+# run `state=$(bash core/scripts/session-state-get.sh); echo "state=$state"`.
+# If the call fails, make the three calls by hand: that state read,
+# validate-paths.sh, lane-pin-review.sh.
 
 IF state == "NO_AGENT":
   → World-only priming mode. Skip all agent-specific steps.

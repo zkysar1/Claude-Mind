@@ -2171,6 +2171,17 @@ def test_lane_l_window_bounds_an_old_stamp(tmp_path):
     assert out["where"][0]["sample"].endswith("new.log")
 
 
+def test_lane_l_a_forged_future_mtime_counts_by_its_write_time_not_its_stamp(tmp_path):
+    #  / : fixture trees stamped 2027-01-15 and 2030-03-17 read as new on
+    # every tick until those dates. The window bounds when a file was WRITTEN: counted the day it
+    # lands, clean three days on.
+    now = time.time()
+    _write(tmp_path / "agents/a1/sessions/sid1/scratch/fx/future.jsonl", now + 400 * 86400)
+    assert _lane_l(tmp_path, now, since=now - 7200)["new_files"] == 1
+    out = _lane_l(tmp_path, now + 3 * 86400, since=now - 7200)
+    assert out["verdict"] == "clean" and out["new_files"] == 0
+
+
 def _junction_stand_in(monkeypatch):
     """A real directory named link that _is_junction reports as a junction: what os.scandir
     shows for a Windows junction (is_dir with follow_symlinks=False true, is_symlink false),
@@ -2184,7 +2195,7 @@ def test_new_files_never_walks_into_a_junction(tmp_path, monkeypatch):
     root = tmp_path / "scratch"
     _write(root / "link" / "inner" / "target-new.log", now - 60)
     os.utime(root / "link", (now - 9000, now - 9000))            # the link itself is old
-    assert HK._new_files(root, now - 3600) == (0, 0.0, None)
+    assert HK._new_files(root, now - 3600, now) == (0, 0.0, None)
 
 
 def test_new_files_counts_a_new_junction_as_one_entry(tmp_path, monkeypatch):
@@ -2194,7 +2205,7 @@ def test_new_files_counts_a_new_junction_as_one_entry(tmp_path, monkeypatch):
     _write(root / "link" / "a.log", now - 9000)
     _write(root / "link" / "b.log", now - 9000)
     os.utime(root / "link", (now - 60, now - 60))                # the link itself is new
-    n, newest, sample = HK._new_files(root, now - 3600)
+    n, newest, sample = HK._new_files(root, now - 3600, now)
     assert n == 1 and sample == str(root / "link")
 
 
@@ -2210,9 +2221,9 @@ def test_new_files_counts_a_symlink_as_one_entry_and_never_follows_it(tmp_path):
         os.utime(link, (now - 9000, now - 9000), follow_symlinks=False)
     except (OSError, NotImplementedError):
         pytest.skip("this platform cannot create or age a symlink here")
-    assert HK._new_files(root, now - 3600) == (0, 0.0, None)     # an old link: its target is not read
+    assert HK._new_files(root, now - 3600, now) == (0, 0.0, None)     # an old link: its target is not read
     os.utime(link, (now - 60, now - 60), follow_symlinks=False)
-    n, newest, sample = HK._new_files(root, now - 3600)
+    n, newest, sample = HK._new_files(root, now - 3600, now)
     assert n == 1 and sample == str(link)                        # a new link: one entry
 
 
@@ -2258,8 +2269,8 @@ def test_new_files_on_a_real_junction(tmp_path):
     root = tmp_path / "scratch"
     root.mkdir()
     _winapi.CreateJunction(str(target), str(root / "link"))
-    assert HK._new_files(root, now + 3600) == (0, 0.0, None)     # never walked
-    n, newest, sample = HK._new_files(root, now - 3600)
+    assert HK._new_files(root, now + 3600, now) == (0, 0.0, None)     # never walked
+    n, newest, sample = HK._new_files(root, now - 3600, now)
     assert n == 1 and sample == str(root / "link")               # one entry, by its own time
 
 

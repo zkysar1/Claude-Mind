@@ -195,7 +195,7 @@ def _world_dir(agent_dir: Path) -> "Path | None":
         for line in conf.read_text(encoding="utf-8").splitlines():
             line = line.strip()
             if line.startswith("WORLD_PATH="):
-                return Path(line.split("=", 1)[1].strip())
+                return Path(line.split("=", 1)[1].strip().strip('"').strip("'"))
     except (OSError, ValueError):
         return None
     return None

@@ -62,6 +62,24 @@ def requires_configured_world(why):
     return pytest.mark.skipif(world_self_role() == NO_WORLD, reason="%s: %s in this checkout" % (why, NO_WORLD))
 
 
+def missing_path_reason(role, world_dir, rel):
+    """None when a test reading `rel` of this world should run, else the reason it is skipped."""
+    if role == NO_WORLD:
+        return "%s in this checkout" % NO_WORLD
+    if role in (None, "frontier") or (Path(world_dir) / rel).exists():
+        return None
+    return "this world has no %s and its self_role is %r, not the frontier's" % (rel, role)
+
+
+def requires_world_path(rel, why):
+    """A pytest mark for a test that reads one file or directory of this box's world (). Skip
+    where no world is configured, and where a world other than the frontier's lacks the path. The
+    frontier's own world runs it, and reds when the path is gone."""
+    import _paths
+    reason = missing_path_reason(world_self_role(), _paths.WORLD_DIR, rel)
+    return pytest.mark.skipif(reason is not None, reason="%s: %s" % (why, reason) if reason else why)
+
+
 def requires_frontier_world(why):
     """A pytest mark (module `pytestmark` or test decorator): skip unless this world is the frontier's."""
     reason = skip_reason(world_self_role())

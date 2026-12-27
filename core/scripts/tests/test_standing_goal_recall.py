@@ -30,6 +30,11 @@ def _at(minutes):
     return (NOW + timedelta(minutes=minutes)).isoformat()
 
 
+def _ago(minutes):
+    """A time before the real clock, for main(), which reads it."""
+    return (datetime.now().replace(microsecond=0) - timedelta(minutes=minutes)).isoformat()
+
+
 def _standing(last=-1, **over):
     g = {"id": "g-101-02", "title": "Keep learning", "recurring": True, "status": "pending", "priority": "HIGH",
          "interval_hours": 0.2, "participants": ["agent"], "lastAchievedAt": _at(last)}
@@ -165,12 +170,93 @@ def test_a_standing_goal_the_loop_cannot_take_is_not_called_back(home, held):
     ({"set_at": _at(-1)}, False),                           # the close that stamped, tried again
     ({"status": "in-progress"}, False),                     # its round is in hand
     ({"reason": "carrier ref abc, 2 framework file(s)"}, False),   # another producer's signal
+    ({"set_at": None}, False),                              # no readable time is not an old one
+    ({"set_at": "an hour ago"}, False),
 ])
 def test_only_our_own_offer_that_outlived_its_round_is_spent(over, spent):
     over = dict(over)
     status = over.pop("status", "pending")
     ours = {"set_at": _at(-6), "by": "x", "reason": sgr.REASON + "no other subject goal is open", **over}
     assert sgr.is_spent(_standing(status=status, pull_signal=ours), NOW) is spent
+
+
+@pytest.mark.parametrize("hold", ["unknown blocker", "bare string", "another agent", "stored wait", "fire_when"])
+def test_a_standing_goal_the_selector_refuses_is_not_called_back(home, monkeypatch, tmp_path, hold):
+    """Three holds the status does not show (): a blocker id this queue does not know, a goal meant for
+    another agent, and a stored wait that is not met."""
+    monkeypatch.setattr("aspirations._get_active_agents", lambda: ["alpha", "bravo"])
+    (tmp_path / "there").write_text("x", encoding="utf-8")
+
+    def wait(name):
+        return {"type": "file_check", "path": str(tmp_path / name), "condition": "exists"}
+
+    held, free = {
+        "unknown blocker": ({"blocked_by": ["g-900-01"]}, {"blocked_by": ["g-101-01"]}),
+        "bare string": ({"blocked_by": "g-900-01"}, {"blocked_by": "g-101-01"}),
+        "another agent": ({"intended_agent": "bravo"}, {"intended_agent": "alpha"}),
+        "stored wait": ({"verification": {"preconditions": [wait("gone")]}},
+                        {"verification": {"preconditions": [wait("there")]}}),
+        "fire_when": ({"fire_when": wait("gone")}, {"fire_when": wait("there")}),
+    }[hold]
+    done = {"id": "g-101-01", "title": "first", "status": "decomposed"}
+    goal_id, reason, new = _decide(_asp(done, _standing(**held)))
+    assert goal_id is None and "is held" in reason and new["returns"] == [], "no return is spent"
+    assert _decide(_asp(done, _standing(**free)))[0] == "g-101-02", "the same queue without the hold"
+
+
+# --- main(), with the signal script stubbed ----------------------------------------------------------------------
+
+
+def _spent():
+    return {"set_at": _ago(6), "by": "x", "reason": sgr.REASON + "no other subject goal is open"}
+
+
+def _main(monkeypatch, tmp_path, capsys, clear="CLEARED", stamp="SET", runs=1, **standing):
+    """main() `runs` times over a home's queue: (signal calls, printed lines). A finished subject goal stands before
+    the standing one, so the first goal of the queue is not it."""
+    world, agent = tmp_path / "world", tmp_path / "alpha"
+    world.mkdir()
+    (agent / "session").mkdir(parents=True)
+    first = {"id": "g-101-01", "title": "first", "status": "completed", "completed_at": _ago(40)}
+    asp = _asp(first, _standing(lastAchievedAt=_ago(1), **standing))
+    (world / "aspirations.jsonl").write_text(json.dumps(asp) + "\n", encoding="utf-8")
+    (agent / "session" / sgr.STATE_NAME).write_text(json.dumps({**BEFORE, "closed": _ago(30)}), encoding="utf-8")
+    import _paths
+    monkeypatch.setattr(_paths, "WORLD_DIR", world)
+    monkeypatch.setattr(_paths, "agent_dir", lambda name: agent)
+    monkeypatch.setenv("MIND_AGENT", "alpha")
+    monkeypatch.setattr(sgr, "newest_note", lambda w: BEFORE["note"] + 100)
+    calls = []
+
+    def stub(goal_id, verb, *_):
+        calls.append((goal_id, verb))
+        return clear if verb == "--clear" else stamp
+
+    monkeypatch.setattr(sgr, "signal", stub)
+    for _ in range(runs):
+        assert sgr.main() == 0
+    return calls, capsys.readouterr().out
+
+
+@pytest.mark.parametrize("clear, calls, said", [
+    ("CLEARED g-101-02", [("g-101-02", "--clear"), ("g-101-02", "--reason")], "is no longer offered early"),
+    ("ERROR no daemon", [("g-101-02", "--clear")], "is still offered early"),
+])
+def test_a_spent_offer_is_gone_only_when_the_clear_lands(home, monkeypatch, tmp_path, capsys, clear, calls, said):
+    """And it is gone from the queue in hand too, so the close that takes it back can already make the next one."""
+    got, out = _main(monkeypatch, tmp_path, capsys, clear=clear, pull_signal=_spent())
+    assert got == calls and said in out
+
+
+def test_a_stamp_that_does_not_land_is_not_reported_as_an_offer(home, monkeypatch, tmp_path, capsys):
+    got, out = _main(monkeypatch, tmp_path, capsys, stamp="ERROR no daemon")
+    assert got == [("g-101-02", "--reason")] and "NOT offered early" in out and "offered again now" not in out
+
+
+def test_a_return_uses_up_the_note_that_paid_for_it(home, monkeypatch, tmp_path, capsys):
+    """A round's close can write nothing. Without a new note there is no second return."""
+    got, out = _main(monkeypatch, tmp_path, capsys, runs=2)
+    assert got == [("g-101-02", "--reason")] and "no new knowledge note" in out
 
 
 # --- the fleet, and other Minds with a body ---------------------------------------------------------------------
@@ -191,8 +277,13 @@ def test_the_daily_brief_under_the_same_tags_never_comes_back_early(home):
     assert _decide(_asp(brief, _standing()))[0] == "g-101-02"
 
 
-def test_main_reads_and_writes_nothing_for_a_fleet_agent(monkeypatch, capsys):
+def test_main_reads_and_writes_nothing_for_a_fleet_agent(monkeypatch, tmp_path, capsys):
+    """With an agent named: without one main() stops anyway, and the test would pass with the body check removed."""
     monkeypatch.setattr(body_manners, "body_present", lambda root=None: False)
+    import _paths
+    monkeypatch.setattr(_paths, "WORLD_DIR", tmp_path)
+    monkeypatch.setattr(_paths, "agent_dir", lambda name: tmp_path / name)
+    monkeypatch.setenv("MIND_AGENT", "alpha")
     monkeypatch.setattr(sgr, "newest_note", lambda world: pytest.fail("the tree was read"))
     monkeypatch.setattr(sgr, "signal", lambda *a: pytest.fail("a signal was written"))
     assert sgr.main() == 0

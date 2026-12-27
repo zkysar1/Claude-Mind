@@ -47,6 +47,7 @@ Schema, script API, or protocol details for any subsystem — read from `core/co
 | `python-invocation.md` | Windows Python shim, `py -3` fallback |
 | `gate-overrides.md` | `--override-all`, flag precedence, audit ledger |
 | `audit-baselines.md` | `meta/audit-baselines.yaml` schema, verdicts, /verify-learning integration |
+| `maker-change.md` | What a Mind does when its maker changes its story, rules or work list |
 | `temp-store.md` | Agent temp store, temp-vs-scratch lifecycle |
 | `artifact-reference-integrity.md` | D3 decision: dangling-ref remedy is FOLDING |
 | `domain-recipe-seed-purity.md` | Domain-specific upgrade recipes in the seed |
@@ -61,7 +62,7 @@ Schema, script API, or protocol details for any subsystem — read from `core/co
 | `history-purge.md` | Taking a path out of git history: the twin tool, the purge list, the proof a clone needs, run order, the pending exit |
 | `audit-before-concluding.md` | Check that a field exists in a store before counting it: `audit-schema-gate.sh` |
 | `booked-run.md` | A run booked for a stated goal and length: `booking.json`, the tick, the idle brake, every way it can end early |
-| `character-loop.md` | The game-character loop profile: selector, entry, `character-next.sh`, `character-record.sh`, first context |
+| `character-loop.md` | The old game-character loop, being retired and no yardstick (that is the one loop, `body-manners.md`): selector, entry, `character-next.sh`, `character-record.sh`, first context |
 | `claim-kinds.md` | The kind tag a claim carries, its syntax, the evidence each kind needs |
 | `commons-contribution.md` | What a world may share with a commons: queue and send stages, arming, ledger rows, refusal reasons |
 | `confidence-calibration-ledger.md` | Pairs an entry's declared confidence with what later happened to its claim |

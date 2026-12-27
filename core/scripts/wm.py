@@ -40,6 +40,7 @@ from _paths import AGENT_DIR, CONFIG_DIR, WORLD_DIR, SESSIONS_DIRNAME, assert_ag
 from _fileops import acquire_lock, release_lock
 from storage_backend import replace_with_retry
 import wm_temp_hygiene as _tmp_hygiene
+from _yaml_dump import dump_text
 from _yaml_load import safe_load as _yaml_safe_load
 
 # : fail loud at import time if MIND_AGENT unset; replaces the
@@ -1054,8 +1055,7 @@ def write_yaml(path, data):
     _tmp_hygiene.record_create(tmp, "wm.write_yaml")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            yaml.dump(data, f, default_flow_style=False, allow_unicode=True,
-                      sort_keys=False)
+            f.write(dump_text(data))
             f.flush()
             os.fsync(f.fileno())
         os.chmod(tmp, mode)

@@ -382,18 +382,6 @@ def _appended_element(action):
     return None
 
 
-def _append_undo_rank(action):
-    """Sort key: undo the LATER list appends first ().
-
-    Removing a tail makes the element before it the tail, so when two appends to one
-    list regress in the same sweep, taking the later one out first lets the earlier
-    one go too. Every other action keeps its relative order (sorted is stable) and
-    runs after them.
-    """
-    element = _appended_element(action) if isinstance(action, dict) else None
-    return (0, -int(element.group("index"))) if element else (1, 0)
-
-
 def cmd_backpressure(args):
     bp_out, bp_err, bp_rc = _run([
         "meta-backpressure.sh", "check",
@@ -419,7 +407,9 @@ def cmd_backpressure(args):
     rollbacks_skipped = []
     rollbacks_failed = []
     evolution_log_failed = []
-    for action in sorted(bp.get("rollback_actions", []), key=_append_undo_rank):
+    # The latest change is undone first, so a field that was changed twice ends on the value
+    # before both, and of two appends to one list each is the tail when its turn comes.
+    for action in reversed(bp.get("rollback_actions", [])):
         reason = action.get("reason", "regression detected")
         strategy_file = action.get("strategy_file", "")
         field = action.get("field", "")

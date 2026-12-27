@@ -15,6 +15,8 @@ from pathlib import Path
 
 import pytest
 
+from _framework_files import framework_files  # noqa: E402
+
 pytestmark = pytest.mark.tree_scanner
 
 CORE = Path(__file__).resolve().parents[2]
@@ -88,8 +90,8 @@ def test_the_check_passes_a_loop_that_handles_the_token(catch_all):
 
 def test_no_script_with_a_preview_drops_an_argument_it_does_not_know():
     seen, dropping = set(), []
-    for path in sorted(CORE.rglob("*.sh")):
-        if "tests" in path.parts:
+    for path in framework_files(CORE.parent, ("core",), ".sh"):
+        if "tests" in path.relative_to(CORE).parts:
             continue
         loops = _preview_loops(path.read_text(encoding="utf-8", errors="replace"))
         if loops:

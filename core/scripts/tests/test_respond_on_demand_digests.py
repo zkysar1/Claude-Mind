@@ -7,7 +7,11 @@ the SKIP line, the guard-33 anti-pattern comment and invariant, and 7.5f's detec
 signals. Step 3c's welcome, the stale user-gate clear, the persona reference and the
 queue format moved word for word into a third digest, and the Ownership Boundaries and
 Tuning notes into core/config/rationale/respond.md; the skill keeps each trigger line.
-These tests read the checked-in text only.
+Step 5's Fresh-eyes reply and Skill creation request Action cells moved word for word into
+the reference digest; each row keeps its trigger and a pointer cell with its key calls.
+Step 4.5's steps 3-5 (the debt filing) and Sub-step 7.5e's steps 2-3 (the surprise scoring)
+moved word for word into the reference digest too; each step keeps the gate that skips the
+rest and a pointer that names the call. These tests read the checked-in text only.
 """
 from pathlib import Path
 
@@ -104,3 +108,42 @@ def test_rare_branches_keep_their_trigger_and_move_their_body():
     for lit in ("### Ownership Boundaries", "No overlap: if Step 6 already handled", "### Tuning",
                 "premature config", "assistant_cadence"):
         assert lit in why and lit not in skill, lit
+
+
+def test_rare_step_5_rows_keep_a_pointer_and_move_their_body():
+    skill, ref = _read(SKILL), _read(REF)
+    table = _section(skill, "| Directive Type | Example | Action |", "### Processing Rules")
+    rows = {r.split(" | ")[0]: r for r in table.splitlines() if r.startswith("| ")}
+    fe, sc = rows["| Fresh-eyes reply"], rows["| Skill creation request"]
+    assert "Read `core/config/respond-reference-digest.md` § Fresh-eyes reply (Step 5)" in fe
+    assert "`pending-questions-close.sh`, never hand-edited" in fe
+    assert "Read `core/config/respond-reference-digest.md` § Skill creation request (Step 5)" in sc
+    for lit in ('{"find":"<description>"}', "skill-gap-record.sh", "g-115-3131", 'skill: "/forge-skill"'):
+        assert lit in sc, lit
+    assert table.index("| Skill creation request |") < table.index("| Idea/suggestion |")
+    for head in ("## Fresh-eyes reply (Step 5)", "## Skill creation request (Step 5)"):
+        assert head in ref, head
+    for lit in ("correction-applied", "fresh_eyes_reply", 'args: "list"', "I'll queue a skill forge"):
+        assert lit in ref and lit not in skill, lit
+
+
+def test_step_4_5_and_7_5e_keep_their_gate_and_move_their_tail():
+    skill, ref = _read(SKILL), _read(REF)
+    s45 = _section(skill, "## Step 4.5: Tier-Escalation Encoding Debt (E1)", "## Step 4b")
+    assert 'IF Step 1\'s Mode == "reader": SKIP entire Step 4.5' in s45
+    assert 'IF tier_used == "tier-1": SKIP rest of Step 4.5 (common path' in s45
+    assert "Otherwise Read `core/config/respond-reference-digest.md` § Step 4.5 steps 3-5" in s45
+    assert "`tier-escalation-debt.sh` call" in s45
+    s75e = _section(skill, "### Sub-step 7.5e", "### Sub-step 7.5f")
+    assert "IF no contradiction noticed: SKIP rest of Sub-step 7.5e." in s75e
+    assert "Otherwise Read `core/config/respond-reference-digest.md` § Sub-step 7.5e steps 2-3" in s75e
+    assert "(fail-open)" in s75e
+    r45 = _section(ref, "## Step 4.5 steps 3-5", "## Stale user-gate clear")
+    assert 'Bash: tier-escalation-debt.sh --tier {tier_used} --topic "<topic>"' in r45
+    r75e = ref[ref.index("## Sub-step 7.5e steps 2-3"):]
+    assert "| Bash: bash core/scripts/tool-result-surprise.sh" in r75e
+    assert "Fail-open: append errors log to execution-diary" in r75e
+    for lit in ("Identify the topic", "--e12: Tier-1", "empty_with_populated_siblings",
+                "tree-find-node.sh", "Priority otherwise: tier-2 MEDIUM", "INSIGHT rb entry",
+                "port/URL 8", "replay_priority high_surprise", "Fail-open: append errors"):
+        assert lit in ref and lit not in skill, lit

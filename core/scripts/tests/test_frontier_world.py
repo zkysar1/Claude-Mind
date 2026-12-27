@@ -60,3 +60,13 @@ def test_the_mark_follows_the_world_role(monkeypatch):
     assert fw.requires_frontier_world("x").mark.args == (False,)
     monkeypatch.setattr(fw, "world_self_role", lambda: None)
     assert fw.requires_frontier_world("x").mark.args == (False,)
+
+
+@pytest.mark.parametrize("role, present, skipped", [
+    ("frontier", False, False), (None, False, False), ("downstream", True, False),
+    ("downstream", False, True), ("seed", False, True), (fw.NO_WORLD, True, True)])
+def test_a_missing_world_path_skips_only_away_from_the_frontier(tmp_path, role, present, skipped):
+    if present:
+        (tmp_path / "scripts").mkdir()
+    reason = fw.missing_path_reason(role, tmp_path, "scripts")
+    assert (reason is not None) is skipped, reason

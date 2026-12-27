@@ -377,6 +377,13 @@ _SNAPSHOT_BLACKLIST = {
                                 # which would be the same audit-tail class anyway.
     ),
     "agent": (
+        # Item 515: board_triage.py's disposition features, added WITH its writer
+        # (the guard-2415 pair decision). One locked_append_jsonl_many call per
+        # disposition that landed, so a snapshot per append would copy the whole
+        # file up to DEFAULT_SNAPSHOT_CAP times. Restore value is nil: strictly
+        # append-only (merge class a), the file IS the history, and the changelog
+        # records every write. New store, so no .history subtree exists to delete.
+        "board-triage-features.jsonl",
         # All three are append-only ledgers on HOT paths, added when their
         # writers moved onto locked_append_jsonl (the first two -e, the
         # third ). Same class as meta/gate-firings.jsonl above: the
@@ -390,12 +397,41 @@ _SNAPSHOT_BLACKLIST = {
         "skill-invocations.jsonl",  # one append per skill fire (2 hook writers)
         "skill-reloads.jsonl",      # one append per loop-skill re-load (the same hook)
         "health/",                  # per-date self-health ledger, one append per iteration
+        # Item 513: groom_kit.py's grooming verdict features, added WITH its writer
+        # (the guard-2415 pair decision). One locked append per confirmed verdict,
+        # so a snapshot per append would copy the whole file up to
+        # DEFAULT_SNAPSHOT_CAP times. Restore value is nil: strictly append-only
+        # (merge class a), the file IS the history, and the changelog records
+        # every write. New store, so no .history subtree exists to delete.
+        "candidate-grooming-features.jsonl",
+        # Item 516: curator-gate.py's insight-score features, added WITH its writer
+        # (the guard-2415 pair decision). One locked_append_jsonl_many call per
+        # scored insight, so a snapshot per append would copy the whole file up to
+        # DEFAULT_SNAPSHOT_CAP times. Restore value is nil: strictly append-only
+        # (merge class a), the file IS the history, and the changelog records
+        # every write. New store, so no .history subtree exists to delete.
+        "curator-gate-features.jsonl",
         # . The strongest form of the no-restore-value argument, and
         # worth stating because this sink is itself a RECOVERY layer: it is
         # append-only and never mutated, so the live file is a strict SUPERSET
         # of every snapshot of it. Restoring one could only ever LOSE archived
         # rows — the exact opposite of what a snapshot is for.
         "capture-evictions-archive.jsonl",
+        # Item 514: utilization-feedback.py's retrieval verdict features, added WITH
+        # its writer (the guard-2415 pair decision). One locked_append_jsonl_many
+        # call per explicit verdict, rows of 15-42 KB, so a snapshot per append
+        # would copy a file growing to tens of MB up to DEFAULT_SNAPSHOT_CAP times.
+        # Restore value is nil: strictly append-only (merge class a), the file IS
+        # the history, and the changelog records every write. New store, so no
+        # .history subtree exists to delete.
+        "retrieval-utility-features.jsonl",
+        # Item 517: program-alignment-record.py's verdict features, added WITH its
+        # writer (the guard-2415 pair decision). One locked_append_jsonl_many call
+        # per alignment verdict, so a snapshot per append would copy the whole file
+        # up to DEFAULT_SNAPSHOT_CAP times. Restore value is nil: strictly
+        # append-only (merge class a), the file IS the history, and the changelog
+        # records every write. New store, so no .history subtree exists to delete.
+        "program-alignment-features.jsonl",
     ),
 }
 
@@ -2253,8 +2289,8 @@ def _rmw_with_conflict_retry(path, cycle_fn):
 # Pure CONTROL helper: it performs NO filesystem write (no os.replace / tmp
 # rename), so it is NOT a locked_write_* function and guard-472's
 # _atomic_write_with_fallback requirement does not apply — each caller delegates
-# its existing byte-compat read/write via callbacks (CLI yaml.safe_dump vs the
-# daemon's default-Dumper _write_wm are preserved unchanged). The caller MUST
+# its existing read/write via callbacks. read_fn runs TWICE inside the lock, so it
+# must read with _yaml_load.safe_load, not the pure loader (). The caller MUST
 # already hold the slot file's .lock; this helper only re-reads to detect a
 # steal that broke that lock mid-cycle. rb-1536 (DDB CAS-via-conditional-guard)
 # is the cross-store analogue of this optimistic-concurrency pattern.

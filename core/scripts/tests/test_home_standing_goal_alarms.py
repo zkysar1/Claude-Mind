@@ -16,6 +16,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
+import yaml
 
 SCRIPT_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SCRIPT_DIR))
@@ -35,6 +36,7 @@ def _load(name, filename):
 rsc = _load("rsc_home_alarms", "recurring-starvation-check.py")
 sbr = _load("sbr_home_alarms", "streak-break-reflector.py")
 ssc = _load("ssc_home_alarms", "stale-sentinel-canary.py")
+csc = _load("csc_home_alarms", "cadence-stale-canary.py")
 
 
 def _ago(hours):
@@ -55,7 +57,7 @@ def _body(monkeypatch, present):
 # --- recurring-starvation-check -------------------------------------------------------------------------------
 
 
-def _sweep(monkeypatch, tmp_path, capsys, asp, output="json"):
+def _sweep(monkeypatch, tmp_path, capsys, asp, output="json", apply=True):
     """main() in the battery's own argument shape; returns (stdout, stderr, filed goal ids, late log lines)."""
     filed = []
     log = tmp_path / "logs" / "late.jsonl"
@@ -68,7 +70,7 @@ def _sweep(monkeypatch, tmp_path, capsys, asp, output="json"):
     monkeypatch.setattr(rsc, "_file_unblock",
                         lambda row, errors=None: filed.append(row["goal_id"]) or "g-101-99")
     monkeypatch.setattr(rsc, "STANDING_LATE_LOG", log, raising=False)
-    monkeypatch.setattr(sys, "argv", ["x", "--output", output, "--max-file", "1", "--apply"])
+    monkeypatch.setattr(sys, "argv", ["x", "--output", output, "--max-file", "1"] + (["--apply"] if apply else []))
     assert rsc.main() == 0
     cap = capsys.readouterr()
     lines = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
@@ -107,8 +109,15 @@ def test_a_torn_or_foreign_line_does_not_stop_the_keeping(monkeypatch, tmp_path,
         rsc._report_standing_late({"goal_id": "g-101-02", "age_hours": 1, "ratio": 5, "interval_hours": 0.2,
                                    "anchor_field": "lastAchievedAt", "anchor": "2026-12-23T12:00:00"}, True)
     assert "WARN" not in capsys.readouterr().err
-    added = log.read_text(encoding="utf-8")[len(torn):].strip().splitlines()
+    added = log.read_text(encoding="utf-8").splitlines()[len(torn.splitlines()):]     # the torn line stays its own
     assert [json.loads(x)["key"] for x in added] == ["g-101-02@2026-12-23T12:00:00"]
+
+
+def test_a_sweep_without_apply_says_late_and_keeps_no_line(monkeypatch, tmp_path, capsys):
+    _body(monkeypatch, True)
+    asp = {"id": "asp-101", "tags": BIRTH, "goals": [_goal()]}
+    _out, err, filed, kept = _sweep(monkeypatch, tmp_path, capsys, asp, apply=False)
+    assert "LATE" in err and filed == [] and kept == []
 
 
 def test_starvation_on_a_fleet_agent_files_as_before(monkeypatch, tmp_path, capsys):
@@ -182,6 +191,17 @@ def test_streak_break_on_a_fleet_agent_files_as_before(monkeypatch, tmp_path, ca
         "0 contention-suppressed, 0 basis-suppressed, 0 auto-resolved")
 
 
+def test_a_fleet_agent_is_not_asked_about_its_world_queue(monkeypatch):
+    """Whether this is a home is asked first; a fleet agent's world queue is not read for this check."""
+    class Unread:
+        def __truediv__(self, _name):
+            pytest.fail("the world queue was looked for")
+
+    _body(monkeypatch, False)
+    monkeypatch.setattr(sbr, "WORLD_DIR", Unread())
+    assert sbr._standing_in_home("g-101-02") is False
+
+
 def test_other_streak_breaks_in_a_home_are_still_filed(monkeypatch, tmp_path, capsys):
     _body(monkeypatch, True)
     assert _reflect(monkeypatch, tmp_path, capsys,
@@ -201,7 +221,7 @@ def test_an_agent_queue_signal_with_the_same_id_is_still_filed(monkeypatch, tmp_
 def _late_flag(monkeypatch, tmp_path, capsys, dry_run=False):
     """One flag at its limit, in the call shape of the close (--quiet); (stdout, stderr, filed flags, saved counters)."""
     wm = tmp_path / "working-memory.yaml"
-    wm.write_text(ssc.yaml.dump({"slots": {"force_metric_encoding_pending": {"set_at": _ago(1)},
+    wm.write_text(yaml.dump({"slots": {"force_metric_encoding_pending": {"set_at": _ago(1)},
                                            ssc.CANARY_SLOT: {"force_metric_encoding_pending": 3}}}), encoding="utf-8")
     monkeypatch.setenv("BODY_WM_PATH", str(wm))
     filed = []
@@ -209,7 +229,7 @@ def _late_flag(monkeypatch, tmp_path, capsys, dry_run=False):
     monkeypatch.setattr(ssc, "_file_investigate", lambda sentinel, stuck, dry: filed.append(sentinel) or {"ok": True})
     ssc.main(["--quiet", "--threshold", "4"] + (["--dry-run"] if dry_run else []))
     cap = capsys.readouterr()
-    return cap.out, cap.err, filed, ssc.yaml.safe_load(wm.read_text(encoding="utf-8"))["slots"][ssc.CANARY_SLOT]
+    return cap.out, cap.err, filed, yaml.safe_load(wm.read_text(encoding="utf-8"))["slots"][ssc.CANARY_SLOT]
 
 
 def test_a_late_flag_in_a_home_files_nothing_and_writes_one_line(monkeypatch, tmp_path, capsys):
@@ -233,7 +253,62 @@ def test_a_dry_run_in_a_home_still_shows_the_goal_it_would_file(monkeypatch, tmp
     assert _late_flag(monkeypatch, tmp_path, capsys, dry_run=True)[2] == ["force_metric_encoding_pending"]
 
 
+# --- cadence-stale-canary ------------------------------------------------------------------------------------
+
+
+def _cadence_fire(monkeypatch, tmp_path, capsys, dry_run=False):
+    """One cadence at its limit, via run() with an injected firing runner; (stdout, stderr, filed cadences, saved counters)."""
+    wm = tmp_path / "working-memory.yaml"
+    wm.write_text(yaml.dump({"slots": {"loop_state": {"goals_completed": 100},
+                                           csc.CANARY_SLOT: {"test-cadence": 2}}}), encoding="utf-8")
+    monkeypatch.setenv("BODY_WM_PATH", str(wm))
+    monkeypatch.setattr(csc, "cadences", lambda: [
+        {"name": "test-cadence", "check_cmd": ["check-test-cadence.sh"],
+         "fire_dispatch": "the test ritual", "dispatch_skill": "test-ritual"}])
+    monkeypatch.setattr(csc, "_recent_investigate_exists", lambda name: False)
+    filed = []
+    monkeypatch.setattr(csc, "_file_investigate",
+                        lambda name, stuck, cadence_dict, dry: filed.append(name) or {"ok": True})
+    runner = lambda cmd: (True, None)  # FIRE
+    report = csc.run(threshold=3, dry_run=dry_run, check_runner=runner, birth_grace_goals=0)
+    saved = yaml.safe_load(wm.read_text(encoding="utf-8"))["slots"][csc.CANARY_SLOT]
+    return report, filed, saved
+
+
+def test_a_starved_cadence_in_a_home_files_nothing_and_writes_one_line(monkeypatch, tmp_path, capsys):
+    _body(monkeypatch, True)
+    report, filed, counters = _cadence_fire(monkeypatch, tmp_path, capsys)
+    assert filed == []
+    suppressed = [r for r in report["investigate_goals_suppressed"] if r["reason"] == "in_home"]
+    assert len(suppressed) == 1 and suppressed[0]["cadence"] == "test-cadence"
+    assert report["cadences"]["test-cadence"]["filing_result"] == {"in_home": True}
+    assert counters["test-cadence"] == 0, "the count starts again, so the line comes once per limit"
+
+
+def test_a_starved_cadence_on_a_fleet_agent_files_as_before(monkeypatch, tmp_path, capsys):
+    _body(monkeypatch, False)
+    report, filed, _counters = _cadence_fire(monkeypatch, tmp_path, capsys)
+    assert filed == ["test-cadence"]
+    assert report["investigate_goals_filed"][0]["cadence"] == "test-cadence"
+
+
+def test_a_dry_run_in_a_home_still_shows_the_cadence_it_would_file(monkeypatch, tmp_path, capsys):
+    _body(monkeypatch, True)
+    report, filed, _counters = _cadence_fire(monkeypatch, tmp_path, capsys, dry_run=True)
+    assert report["dry_run"] is True
+    assert report["cadences"]["test-cadence"]["fired"] is True
+
+
 # --- the predicate itself, against a real directory -----------------------------------------------------------
+
+
+def test_the_rule_counts_a_goal_at_exactly_the_hour_and_needs_both_birth_tags():
+    import standing_subject
+    both, at_the_hour = {"tags": BIRTH}, _goal(interval_hours=1.0)
+    assert standing_subject.is_standing(both, at_the_hour) is True
+    assert standing_subject.is_standing(both, _goal(interval_hours=1.01)) is False
+    for one in (["birth"], ["resident"]):
+        assert standing_subject.is_standing({"tags": one}, at_the_hour) is False, one
 
 
 def test_in_home_reads_the_body_beside_the_workspace(tmp_path):

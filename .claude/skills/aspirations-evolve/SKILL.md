@@ -75,8 +75,12 @@ Trigger evolution check — the system evaluates its own strategy and generates 
 
 0.5. **Config Parameter Tuning**:
    ```
-   Read core/config/ files with modifiable: sections (tree, memory-pipeline, aspirations, skill-gaps, evolution-triggers)
-   Bash: meta-read.sh config-overrides.yaml  # current overrides
+   Bash: config-get.sh --modifiable tree memory-pipeline aspirations skill-gaps evolution-triggers
+   # One row per parameter: bounds, path, value in effect, override key. A `none` or
+   # `ambiguous` row names no in-file key, so an override keyed on its name changes
+   # nothing: say so in the log rather than writing it. For an unknown, ambiguous or
+   # none row or a "not read" file, read that file's modifiable: block and value by
+   # hand, and Bash: meta-read.sh config-overrides.yaml.
 
    For each modifiable parameter:
      Assess: Does performance data suggest this parameter should change?
@@ -85,20 +89,12 @@ Trigger evolution check — the system evaluates its own strategy and generates 
        - Is encoding_gate rejecting too many observations? → lower threshold
        - Are evolution triggers firing too often/rarely? → adjust thresholds
        - Is the consolidation budget consistently maxing out? → increase max
-       - Are skills hitting max_skills ceiling? → the cap is RATCHET-DOWN ONLY:
-         tighten it, or retire skills. Do NOT try to raise it. `modifiable.max_skills`
-         in core/config/skill-gaps.yaml is {min: 10, max: 100, default: 100}, so the
-         modifiable MAXIMUM equals the default and step 104's bounds validation
-         refuses every increase. This line used to read "increase if quality is high",
-         which sent readers after a change the bounds cannot express (g-115-5533).
-         The one-way bound is deliberate, not an oversight: every skill's name and
-         description is loaded into the system prompt at startup, so the corpus is a
-         pure additive ratchet — forging adds and nothing subtracts — and a ceiling
-         that can only tighten is the counter-pressure (learning-philosophy.md rule 5).
-         Measured 2026-08-23: 127 dirs vs cap 100 (116 on 08-11).
+       - Are skills hitting max_skills ceiling? → `max_skills` is ratchet-down only:
+         its modifiable max equals its default, so a raise is out of bounds; tighten
+         it or retire skills (g-115-5533; why: config-get.py docstring).
 
      If change warranted:
-       Validate new_value is within [min, max] bounds from config modifiable section
+       Validate new_value is within the row's [min, max] bounds
        Write override via meta-set.sh to config-overrides.yaml:
          {param}: {value: new_value, previous: old_value, changed_date: today}
        Append via meta-yaml.py append to config-changes.yaml:
@@ -635,32 +631,18 @@ See `core/config/conventions/skill-quality.md` for dimension definitions.
 # from the record, g-115-6720) plans HOLD (too few evaluations), SKIP (an active
 # goal already names it), RETIRE (forged, overall under the floor, no pending goal
 # uses it), IMPROVE (forged otherwise) or BASE. --file files RETIRE/IMPROVE goals.
-Bash: skill-curation-plan.sh --aspiration {evolve_asp} --file
+Bash: skill-curation-plan.sh --aspiration {evolve_asp} --file --quality-bar
 Log its SKILL CURATION lines. For each SKILL ALERT (a base skill, which cannot be
 retired), decide whether to file an Idea goal for a better forged alternative.
 
-# Quality bar tightening: if average skill quality is high, raise expectations
-Bash: skill-evaluate.sh report
-avg_quality = parse summary.avg_overall
-IF avg_quality > 0.80 AND summary.total_skills_evaluated >= 5:
-    Bash: meta-read.sh skill-quality-strategy.yaml
-    IF review_threshold < 0.60:
-        # DEAD-END GUARD (g-115-4938, 2026-08-04). This write is a meta-strategy
-        # threshold change like any other, so it needs the SAME guard Step 0.7
-        # already applies to its own writes — it did not have one, and the value
-        # it hardcodes is a REGISTERED dead end. Measured this pass: de-004
-        # (skill-quality-strategy.yaml / review_threshold / 0.6) carries
-        # failure_pattern "Rolled back 2 times" and times_matched 5, while the
-        # live file sits at review_threshold 0.5 and avg_quality reads 0.9706 —
-        # so the unguarded branch fires EVERY evolve pass and had already made
-        # five attempts at a twice-reverted value. The guard is the fix; do NOT
-        # "fix" this by raising the literal, which only renames the dead end.
-        # It runs Step 0.7's guards itself (cooldown, then active AND reviewed dead
-        # ends), since Step 0.7 is SKIPPED whole when curriculum-contract-check.sh
-        # denies allow_meta_edits. Log its line as "SKILL CURATION: <line>"; a
-        # blocked-dead-end leaves the bar at {review_threshold}.
+# Quality bar tightening: --quality-bar above makes it (avg_overall > 0.80 over >= 5 skills
+# and review_threshold < 0.60 -> meta-guarded-set.sh, Step 0.7's guards; DEAD-END GUARD in
+# the script's docstring). Log its "quality-bar:" line (values, verdict, guard's line).
+IF that line is missing OR says "not evaluated":   # by hand
+    Bash: skill-evaluate.sh report → IF summary.avg_overall > 0.80 AND summary.total_skills_evaluated >= 5:
+    Bash: meta-read.sh skill-quality-strategy.yaml --field review_threshold --json → IF < 0.60:
         Bash: meta-guarded-set.sh skill-quality-strategy.yaml review_threshold 0.60 \
-            --reason "Average quality {avg_quality} supports higher bar"
+            --reason "Average quality {summary.avg_overall} supports higher bar"
 ```
 
 ### Skill Discovery Audit (Step 9.5.5 — after Skill Curation)

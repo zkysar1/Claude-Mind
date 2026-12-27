@@ -194,6 +194,7 @@ FIRE = {
 # (label, command, name of the FIRE twin that differs in exactly one property)
 SILENT = [
     ("pr view", "gh pr view 12", "plain"),
+    ("a release script that merges inside itself (g-374-18005)", "bash world/scripts/release-tool.sh --execute --repo widget-service --pr 12", "plain"),
     ("pr list merged", "gh pr list --state merged", "plain"),
     ("pr create", "gh pr create --fill", "plain"),
     ("merge help", "gh pr merge --help", "plain"),

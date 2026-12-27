@@ -27,7 +27,9 @@ this module was written (g-306-331):
 
   1. create-race  — two boxes pushing with an expect-absent lease
                     (``<ref>:<zero-oid>``): exactly ONE wins, the loser gets
-                    ``! [rejected] ... (stale info)`` and rc=1.
+                    ``! [rejected] ... (stale info)`` and rc=1. When both
+                    pushes reach the remote together, it gets a ``[remote
+                    rejected]`` instead, like any refusal (see _write_ref).
   2. update-CAS   — a push whose lease names a stale value is REJECTED.
   3. correct-CAS  — a push whose lease names the current value is ACCEPTED.
   4. fetch-trap   — see below. This one is why the module exists in this shape.
@@ -321,6 +323,14 @@ class GitRefClaimStore:
         except (ValueError, TypeError):
             return (oid, None)
 
+    def _held_on_remote(self, ref: str) -> Optional[str]:
+        """The oid the remote itself has for ``ref`` now: None for none, ``"?"`` when it gives no answer."""
+        try:
+            look = self._git("ls-remote", self.remote, ref)
+        except GitRefClaimError:  # no answer in time
+            return "?"
+        return "?" if look.returncode else (look.stdout.split() or [None])[0]
+
     def _write_ref(self, ref: str, payload: dict, expect_oid: Optional[str]) -> bool:
         """CAS-write ``payload`` to ``ref``. Returns True iff the push landed.
 
@@ -357,8 +367,26 @@ class GitRefClaimStore:
             # does not need another network round trip.
             self._git("update-ref", ref, new_oid, check=False)
             return True
-        if _is_lease_rejection(push.stderr or ""):
+        said = push.stderr or ""
+        if _is_lease_rejection(said):
+            # git compared with the claim as this checkout has it. A remote that holds none, say a new one, is free.
+            if expect_oid and self._held_on_remote(ref) is None:
+                return self._write_ref(ref, payload, None)
             return False
+        # A race that is lost on the remote itself reads like a refusal, and each git and each service has its own words for
+        # it ("reference already exists", "Unable to create '....lock'"). Taken for an unwritable store, it let the loser
+        # start beside the winner. So ask the remote what it holds now, and where it has refused, ask again: the faster push
+        # may still be at it.
+        for pause in (0, 1, 2) if "[remote rejected]" in said else (0,):
+            time.sleep(pause)
+            held = self._held_on_remote(ref)
+            if held == new_oid:  # ours: only the answer got lost
+                self._git("update-ref", ref, new_oid, check=False)
+                return True
+            if held == "?":
+                break
+            if held not in (expect_oid, None):
+                return False
         # Anything else — no credentials for the remote, an unreachable host, a
         # remote that is not a repository, a server-side hook refusal — is NOT a
         # lost race, and reporting it as one turns an auth failure into
@@ -544,8 +572,9 @@ _LEASE_REJECTION_MARKERS = ("stale info", "fetch first", "[rejected]")
 
 def _is_lease_rejection(stderr: str) -> bool:
     """True iff a failed push was git refusing the ``--force-with-lease`` CAS
-    (the ordinary lost-race outcome). A ``[remote rejected]`` is a server-side
-    refusal (hook, protection, permissions) and is deliberately NOT a race.
+    (the ordinary lost-race outcome). A ``[remote rejected]`` is deliberately NOT
+    read as one: it is a server-side refusal (hook, protection, permissions) or a
+    race lost there, and only the ref itself tells which (see _write_ref).
     """
     text = stderr or ""
     if "[remote rejected]" in text:

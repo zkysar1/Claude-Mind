@@ -12,7 +12,8 @@ WHAT IT RUNS. The canonical scripts, never a re-implementation, so each gate
 keeps its own semantics and its own ledger rows:
 
   checks            verify-check-eval.sh --goal <id> --all
-  closure-evidence  closure-evidence-gate.py --goal <id> --source <s> [--summary-file] [--status skipped]
+  closure-evidence  closure-evidence-gate.py --goal <id> --source <s> [--summary-file | --summary-stdin]
+                    [--status skipped]
   deferred-outcomes aspirations-query.sh --goal-field id <id> --full, then gates.deferred_outcomes.evaluate
                     on the record: the check the daemon runs when the status is written, read here before
                     the write and never making it (g-115-15631)
@@ -111,6 +112,7 @@ import functools
 import importlib.util
 import json
 import os
+import shlex
 import socket
 import subprocess
 import sys
@@ -178,7 +180,7 @@ def _gate():
 
 PASS, FAIL, SKIPPED, OPEN, ERROR = "PASS", "FAIL", "SKIPPED", "OPEN", "ERROR"
 RC_FAIL, RC_ERROR, RC_USAGE = 3, 4, 2
-TIMEOUT_S = 300  # per check; the Q4 sampler is the slowest, at seconds
+TIMEOUT_S = 540  # per check; outlasts closure_reread.DEADLINE_S, the closure-evidence gate's model calls ()
 
 Runner = Callable[[List[str], Optional[str]], Tuple[Optional[int], str, str]]
 
@@ -290,6 +292,9 @@ def worker_without_file(summary_file: Optional[str], write: bool) -> bool:
     return write and not summary_file and os.environ.get("BODY_ROLE", "").strip().lower() == "worker"
 
 
+YOUR_TEXT = "your --summary text"  # the note given as text, where a fix names what to correct
+
+
 def table_fix(note: str, summary_file: Optional[str]) -> str:
     """The first line of a refused table's fix, for the note the gate actually checked."""
     if note.startswith("nothing"):
@@ -297,17 +302,17 @@ def table_fix(note: str, summary_file: Optional[str]) -> str:
                 "Write the closure narrative to a file (worker-loop Phase 3.9) that opens with " + TABLE_ROWS
                 + ", then re-run this with --summary-file <that file>. The close takes the same file as "
                 "--narrative-file.")
-    if summary_file and note.startswith("the close's --summary"):
-        return (f"correct the rows in {summary_file}: " + TABLE_ROWS
-                + ". Then re-run this with the same --summary-file.")
+    if note.startswith("the close's --summary"):
+        return (f"correct the rows in {summary_file or YOUR_TEXT}: " + TABLE_ROWS
+                + f". Then re-run this with the same {'--summary-file' if summary_file else 'flag'}.")
     return "write or correct the evidence table in the outcome note: " + TABLE_ROWS
 
 
-def skipped_fix(goal_id: str, source: str, summary_file: Optional[str]) -> str:
+def skipped_fix(goal_id: str, source: str, given: Optional[str]) -> str:
     """The fix for a skipped close the gate refused. A skip owes no evidence table, so the one refusal it can draw is
     the open-goal check (g-115-14972): the note says the goal itself is still open, and a pass that ended that way is
     a release, which is the gate's own fix for it, filled in for this goal."""
-    where = summary_file or "the outcome note"
+    where = given or "the outcome note"
     return ("a skipped close owes no evidence table, so this refusal is the open-goal check alone: the note says the "
             "goal itself is still open, which is a release and not a skip. If the goal is not finished, release it: "
             f"bash core/scripts/iteration-close.sh --phase verify --goal {goal_id} --status released --source {source} "
@@ -317,7 +322,7 @@ def skipped_fix(goal_id: str, source: str, summary_file: Optional[str]) -> str:
 
 
 def check_closure_evidence(goal_id: str, source: str, summary_file: Optional[str], run: Runner,
-                           status: str = "completed") -> dict:
+                           status: str = "completed", summary: Optional[str] = None) -> dict:
     if status == "blocked":
         # iteration-close.sh asks the gate for completed and skipped closes only, and the gate takes no blocked
         # status: a blocked close owes no table ().
@@ -330,11 +335,13 @@ def check_closure_evidence(goal_id: str, source: str, summary_file: Optional[str
             "--source", source, "--reread-call"]
     if summary_file:
         argv += ["--summary-file", summary_file]
+    elif summary is not None:
+        argv += ["--summary-stdin"]  # the text itself, as iteration-close.sh hands it over
     if status != "completed":
         # The gate's own default is completed, so a completed run keeps the call shape it has always made. A skipped
         # close runs one check only, and the close writer asks the gate for it the same way ().
         argv += ["--status", status]
-    rc, out, err = run(argv, None)
+    rc, out, err = run(argv, summary)
     d = parse_json(out)
     if not isinstance(d, dict) or "decision" not in d:
         return unreadable("closure-evidence", rc, out, err)
@@ -377,14 +384,16 @@ def check_closure_evidence(goal_id: str, source: str, summary_file: Optional[str
                           f"{r.get('verdict')}.{clause} {r.get('why') or ''}".rstrip())
         for a in d.get("reread_answered") or []:
             reread.append(f"warning: OUTCOME {a.get('row')} is answered by a quote from the note, which "
-                          f"settles its hold: \"{a.get('quote')}\"")
+                          f"settles its hold: \"{a.get('quote')}\""
+                          + (f" (the reader did not judge it: {a.get('unjudged')})" if a.get("unjudged") else ""))
     except (AttributeError, TypeError) as e:
         reread = ["warning: the re-read's rows could not be read "
                   f"({type(e).__name__}: {e}), so they are not shown"]
     else:
         if reread and d.get("reread_hold_on"):
             reread.append("warning: the re-read HOLDS this close while a row it flags is not shown in the "
-                          "row, written NOT MET or answered by a REREAD line quoting the note (g-378-19326)")
+                          "row, written NOT MET or answered by a REREAD line whose quote the reader accepts "
+                          "(g-378-19326, g-378-19768)")
         elif reread:
             reread.append("warning: the re-read advises and never refuses. Where it is right, show the "
                           "clause in the row or write the row NOT MET with its carrier; it also flags "
@@ -398,7 +407,8 @@ def check_closure_evidence(goal_id: str, source: str, summary_file: Optional[str
             # A skip owes no table, so the one refusal it can draw is the open-goal check. The table's fix and the NOT
             # MET release are about rows this close never reads.
             return verdict("closure-evidence", FAIL, f"refused. Note checked: {note}",
-                           list(d.get("problems") or []) + warns, skipped_fix(goal_id, source, summary_file))
+                           list(d.get("problems") or []) + warns,
+                           skipped_fix(goal_id, source, summary_file or (YOUR_TEXT if summary else None)))
         # The gate's fix commands, filled in for this goal (): the carrier
         # filing and the stored-note append. Printed as given, since a command's
         # here-document needs its closing word at column 0.
@@ -498,18 +508,21 @@ def product_roots() -> List[str]:
     return [p.strip() for p in (raw or "").split(";") if p.strip()]
 
 
-def closure_note(goal_id: str, summary_file: Optional[str], run: Runner) -> Tuple[str, Optional[tuple]]:
+def closure_note(goal_id: str, summary_file: Optional[str], run: Runner,
+                 summary: Optional[str] = None) -> Tuple[str, Optional[tuple]]:
     """(the closure note, None), or ("", (rc, out, err)) when the record could not be read.
 
-    The note the closure-evidence gate judges (its pick_note): the record's outcome_note, else the --summary-file;
-    "" when neither holds one yet."""
+    The note the closure-evidence gate judges (its pick_note): the record's outcome_note, else the --summary text or
+    the --summary-file; "" when none holds one yet."""
     rc, out, err = run(bash_cmd(SCRIPT_DIR / "aspirations-query.sh", "--goal-field", "id", goal_id, "--full"), None)
     rows = parse_json(out)
     if rc != 0 or not isinstance(rows, list):
         return "", (rc, out, err)
     live = [r for r in rows if isinstance(r, dict) and r.get("status") != "superseded"]
     note = str(live[0].get("outcome_note") or "") if len(live) == 1 else ""
-    if not note.strip() and summary_file:
+    if not note.strip() and summary is not None:
+        note = summary
+    elif not note.strip() and summary_file:
         try:
             note = Path(summary_file).read_text(encoding="utf-8", errors="replace")
         except OSError:
@@ -518,11 +531,12 @@ def closure_note(goal_id: str, summary_file: Optional[str], run: Runner) -> Tupl
 
 
 def check_cited_commits(goal_id: str, summary_file: Optional[str], run: Runner, status: str = "completed",
-                        evaluate: Optional[Callable] = None, roots: Optional[List[str]] = None) -> dict:
+                        evaluate: Optional[Callable] = None, roots: Optional[List[str]] = None,
+                        summary: Optional[str] = None) -> dict:
     """A product-repo commit a MET row cites, read where it should have landed ().
 
     The note is the one the closure-evidence gate judges (its pick_note: the record's outcome_note, else the
-    --summary-file). gates.cited_commit_landing places each cited sha in a product clone on this box, fetches
+    --summary text or file). gates.cited_commit_landing places each cited sha in a product clone on this box, fetches
     that repo's published namespaces and asks its forge. FAIL only when both say no remote ref and no pull
     request holds it; a read that could not settle it is a warning and never a FAIL (a failed fetch stays
     advisory). It writes nothing.
@@ -530,7 +544,7 @@ def check_cited_commits(goal_id: str, summary_file: Optional[str], run: Runner, 
     name = "cited-commits"
     if status != "completed":
         return verdict(name, SKIPPED, f"a {status} close claims no landed work (not evidence)")
-    note, failed = closure_note(goal_id, summary_file, run)
+    note, failed = closure_note(goal_id, summary_file, run, summary)
     if failed:
         return unreadable(name, *failed, why=", so the cited commits were not read")
     if not note.strip():
@@ -607,7 +621,8 @@ def promise_reads(said: List[str]) -> dict:
 
 
 def check_promise_ids(goal_id: str, summary_file: Optional[str], run: Runner, claimed_at: Optional[datetime],
-                      unchecked_why: str, evaluate: Optional[Callable] = None) -> dict:
+                      unchecked_why: str, evaluate: Optional[Callable] = None,
+                      summary: Optional[str] = None) -> dict:
     """A promised follow-up goal or board ask, with the id that carries it ().
 
     gates.promise_ids reads the closure note (closure_note) and each .md file the note cites that this box holds.
@@ -617,7 +632,7 @@ def check_promise_ids(goal_id: str, summary_file: Optional[str], run: Runner, cl
     a peer deployment's post). It runs on a skipped close too: a moot goal can hand its work on. It writes nothing.
     """
     name = "promise-ids"
-    note, failed = closure_note(goal_id, summary_file, run)
+    note, failed = closure_note(goal_id, summary_file, run, summary)
     if failed:
         return unreadable(name, *failed, why=", so the closure note was not read for promises")
     if not note.strip():
@@ -745,7 +760,19 @@ def check_artifacts(artifacts: List[str], claimed_at: Optional[datetime], unchec
                    warnings, paths=found, stale=stale)
 
 
-def check_positive_state(claim: Optional[str], evidence: str, override: Optional[str], run: Runner) -> dict:
+def _claimed_file(token: str, claim: str, artifacts: List[str]) -> str:
+    """The file a claim names, as a word the shell takes: where the claim's own path leads, else the one --artifact of
+    that name, else a blank. (The gate's token has lost the slash an absolute path begins with.)"""
+    try:
+        p = resolve("/" + token if "/" + token in claim else token)
+        found = [str(p)] if p.is_file() else [a for a in artifacts if Path(a).name == token]
+    except Exception:  # an unconfigured world/ or meta/, as in check_artifacts
+        found = []
+    return shlex.quote(found[0]) if len(found) == 1 else f"<path of {token}>"
+
+
+def check_positive_state(claim: Optional[str], evidence: str, override: Optional[str], run: Runner,
+                         artifacts: List[str] = ()) -> dict:
     if not claim:
         return verdict("positive-state", SKIPPED, "no --claim given (not evidence)")
     argv = [sys.executable, str(SCRIPT_DIR / "positive-state-gate.py"), "--claim", claim,
@@ -757,10 +784,16 @@ def check_positive_state(claim: Optional[str], evidence: str, override: Optional
     if not isinstance(d, dict) or "would_block" not in d:
         return unreadable("positive-state", rc, out, err)
     if rc == 1 and d["would_block"]:
-        return verdict("positive-state", FAIL, "the claim names a file your evidence never read",
-                       [f"not in the evidence: {p}" for p in d.get("paths_unverified") or []],
-                       "Read each named file in this turn and pass that output as --evidence, or drop "
-                       "the claim. A false positive: --override-positive-state \"<why>\"",
+        # The fix is a call that passes: a Mind that passed the file's own text, as this line once told it to, was
+        # refused each time, since that text does not name the file ().
+        unread = d.get("paths_unverified") or []
+        files = " ".join(_claimed_file(p, claim, artifacts) for p in unread)
+        return verdict("positive-state", FAIL, "the claim names a file that your evidence does not name",
+                       [f"not in the evidence: {p}" for p in unread],
+                       "the evidence has to name each file, and a file's own text does not. For a file that is there: "
+                       f"--evidence \"$(ls -l {files})\". For what it says: --evidence \"$(grep -HF -e "
+                       f"'<words you read in it>' {files})\". Or leave --claim out: --artifact <file> alone checks "
+                       "that the file is there. A false positive: --override-positive-state \"<why>\"",
                        reason=d.get("reason"))
     if rc == 0 and d.get("gate_error"):
         return verdict("positive-state", ERROR, f"not checked: {d['gate_error']}")
@@ -819,7 +852,7 @@ def check_q4(goal_id: str, paths: List[str], source_file: Optional[str], run: Ru
 
 
 def check_fidelity(goal_id: str, source: str, summary_file: Optional[str], run: Runner,
-                   status: str = "completed") -> dict:
+                   status: str = "completed", summary: Optional[str] = None) -> dict:
     """The close-review entity diff, run at close time (). The review of a
     closure diffs the goal's source entities against the artifact that answers it and
     FAILs when a source entity is missing from the artifact — the founding incident's
@@ -848,9 +881,11 @@ def check_fidelity(goal_id: str, source: str, summary_file: Optional[str], run: 
         # and checks, the part that stays the same from cycle to cycle ().
         recurring = bool(goal.get("recurring"))
         source_text = _cri().source_text({**goal, "description": ""} if recurring else goal)
-        # The artifact is the note this close is about to write: the --summary-file when
-        # given (a worker keeps its table there), else the goal record's outcome_note.
-        if summary_file:
+        # The artifact is the note this close is about to write: the --summary text or the
+        # --summary-file when given (a worker keeps its table there), else the goal record's outcome_note.
+        if summary is not None:
+            artifact_text = summary
+        elif summary_file:
             try:
                 artifact_text = Path(summary_file).read_text(encoding="utf-8", errors="replace")
             except OSError as e:
@@ -1032,23 +1067,25 @@ def preflight(goal_id: str, source: str, artifacts: List[str], *, source_file=No
               evidence="", override_ps=None, summary_file=None, write=True,
               authored_against=None, status="completed", run: Runner = run_script,
               cited_evaluate: Optional[Callable] = None, cited_roots: Optional[List[str]] = None,
-              promise_evaluate: Optional[Callable] = None) -> dict:
+              promise_evaluate: Optional[Callable] = None, summary: Optional[str] = None) -> dict:
     results: Dict[str, dict] = {}
     results["checks"] = check_structured(goal_id, run)
-    results["closure-evidence"] = check_closure_evidence(goal_id, source, summary_file, run, status)
+    results["closure-evidence"] = check_closure_evidence(goal_id, source, summary_file, run, status, summary)
     results["deferred-outcomes"] = check_deferred_outcomes(goal_id, source, run, status)
-    results["cited-commits"] = check_cited_commits(goal_id, summary_file, run, status, cited_evaluate, cited_roots)
+    results["cited-commits"] = check_cited_commits(goal_id, summary_file, run, status, cited_evaluate, cited_roots,
+                                                   summary)
     # One read of the checkpoint serves the claim time (promise-ids, artifact) and the Writer's anchor.
     rc, out, _err = run(bash_cmd(SCRIPT_DIR / "loop-state-save.sh", "read"), None)
     cp = parse_json(out) if rc == 0 else None
     checkpoint, absent = cp if isinstance(cp, dict) else {}, _no_checkpoint(rc, out)
     claimed = claim_time(checkpoint, goal_id)
-    results["promise-ids"] = check_promise_ids(goal_id, summary_file, run, *claimed, promise_evaluate)
+    results["promise-ids"] = check_promise_ids(goal_id, summary_file, run, *claimed, promise_evaluate, summary)
     results["artifact"] = check_artifacts(artifacts, *claimed)
-    results["positive-state"] = check_positive_state(claim, evidence, override_ps, run)
+    results["positive-state"] = check_positive_state(claim, evidence, override_ps, run,
+                                                     results["artifact"]["data"].get("paths") or [])
     results["q4"] = check_q4(goal_id, results["artifact"]["data"].get("paths") or [], source_file, run,
                              authored_against)
-    results["fidelity"] = check_fidelity(goal_id, source, summary_file, run, status)
+    results["fidelity"] = check_fidelity(goal_id, source, summary_file, run, status, summary)
     results["q1"] = derive_q1(results["closure-evidence"], results["artifact"], results["positive-state"],
                               results["fidelity"])
     wrote, failures, held = [], [], ["every write (--no-write)"]
@@ -1060,6 +1097,7 @@ def preflight(goal_id: str, source: str, artifacts: List[str], *, source_file=No
     overall = FAIL if FAIL in states else ERROR if ERROR in states else PASS
     return {"goal_id": goal_id, "source": source, "verdict": overall, "results": results,
             "wrote": wrote, "write_failures": failures, "not_written": held, "summary_file": summary_file,
+            "summary": summary,
             "rc": RC_FAIL if overall == FAIL else RC_ERROR if overall == ERROR else 0}
 
 
@@ -1096,8 +1134,10 @@ def render(r: dict) -> str:
         else:
             lines.append(f"  next, after that judgement: bash core/scripts/iteration-close.sh --phase verify "
                          f"--goal {r['goal_id']} --status <completed|blocked|skipped> --source {r['source']} "
-                         f"--outcome <deep|routine> --summary \"<one line: what this unit did>\" "
-                         f"--narrative-file {r.get('summary_file') or '<your Phase 3.9 narrative file>'}"
+                         "--outcome <deep|routine> "
+                         + ("--summary \"<the text you passed here>\"" if r.get("summary") else
+                            "--summary \"<one line: what this unit did>\" "
+                            f"--narrative-file {r.get('summary_file') or '<your Phase 3.9 narrative file>'}")
                          + (" (recurring goal: this close routes --status completed through complete-by, and the "
                             "record stays pending)" if recurring else ""))
     return "\n".join(lines)
@@ -1116,10 +1156,14 @@ def main(argv=None) -> int:
                          "--artifact as it stood before this goal wrote to it. Text BASELINE already "
                          "holds is carried, not authored, and is not graded")
     ap.add_argument("--claim", default=None, help="Q1: a file-state claim for the positive-state gate")
-    ap.add_argument("--evidence", default="", help="the in-turn Read/ls output that backs --claim")
+    ap.add_argument("--evidence", default="",
+                    help="in-turn output that names the claimed file: ls -l or grep -H, not the file's own text alone")
     ap.add_argument("--override-positive-state", default=None, help="justification for a false positive")
-    ap.add_argument("--summary-file", default=None,
-                    help="the closure note, when the goal record does not hold one yet")
+    note = ap.add_mutually_exclusive_group()
+    note.add_argument("--summary-file", default=None,
+                      help="the closure note, when the goal record does not hold one yet")
+    note.add_argument("--summary", default=None,
+                      help="that note as text, as iteration-close.sh and recurring-close.sh take it")
     ap.add_argument("--status", default="completed", choices=("completed", "skipped", "blocked"),
                     help="the status the close will write. skipped, for a moot goal, passes it to the closure-evidence "
                          "gate, whose skipped close runs only the open-goal check and owes no evidence table. blocked "
@@ -1140,7 +1184,8 @@ def main(argv=None) -> int:
                                       ("--authored-against", args.authored_against), ("--claim", args.claim),
                                       ("--evidence", args.evidence),
                                       ("--override-positive-state", args.override_positive_state),
-                                      ("--summary-file", args.summary_file), ("--no-write", args.no_write),
+                                      ("--summary-file", args.summary_file),
+                                      ("--summary", args.summary is not None), ("--no-write", args.no_write),
                                       ("--status", args.status != "completed")) if v]
         if checks_only or (args.record_q2 is not None and not args.record_q2.strip()):
             print("verify-preflight: --record-q2/--record-q3 run no check and take only --goal, --source and --json"
@@ -1159,7 +1204,8 @@ def main(argv=None) -> int:
     r = preflight(args.goal, args.source, args.artifact, source_file=args.source_file,
                   claim=args.claim, evidence=args.evidence,
                   override_ps=args.override_positive_state, summary_file=args.summary_file,
-                  write=not args.no_write, authored_against=args.authored_against, status=args.status)
+                  write=not args.no_write, authored_against=args.authored_against, status=args.status,
+                  summary=args.summary)
     print(json.dumps(r, ensure_ascii=False, indent=2) if args.json else render(r))
     return r["rc"]
 

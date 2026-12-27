@@ -248,16 +248,20 @@ case $_dc_rc in
     *) echo "[board-post] WARN: outbound data-class gate could not run (rc=$_dc_rc) -- posting UNCHECKED." >&2;;
 esac
 
-# --- Warn when the DEV sequencer would not place a READY (, ) ---
-# The sequencer's order is computed from the coordination channel alone, from the first 300
-# characters (REPO_PR_RE in dev-sequencer-order.py). A READY it cannot read, or a type=ready post
-# on another channel, is accepted here and listed nowhere: PR 1451 and PR 1456 sat unplaced that
-# way. Same classify() as the report's UNPLACED READY line, so the two cannot disagree. A WARN,
+# --- Warn when the DEV sequencer would not read a step (, , ) ---
+# The sequencer's order is computed from the coordination channel alone, from a post's first words
+# (the PR from its first 300 characters: REPO_PR_RE in dev-sequencer-order.py). A READY or TURN post
+# it cannot read, or a type=ready post on another channel, is accepted here and listed nowhere:
+# PR 1451 and PR 1456 sat unplaced that way. Same classify() as the report, so the two cannot disagree. A WARN,
 # never a refusal: a repo with no DEV plane (Ayoai-Operator) is a legitimate READY with no place,
 # and a failed check must not stop a post. Fail-open and quiet on any error.
 if [ "$MSG_TYPE" = "ready" ] && [ "$CHANNEL" != "coordination" ]; then
     echo "[board-post] WARN: type=ready on channel '$CHANNEL': the DEV sequencer reads the coordination channel only, so this post is in no order. Post it on coordination." >&2
-elif [ "$CHANNEL" = "coordination" ] && { [ "$MSG_TYPE" = "ready" ] || [[ "$BODY" =~ ^[[:space:]]*READY([^[:alnum:]_]|$) ]]; }; then
+elif [ "$CHANNEL" = "coordination" ] && { [ "$MSG_TYPE" = "ready" ] || [[ "$BODY" =~ ^[[:space:]]*(READY|TURN[[:space:]]+(STARTED|RESULT))([^[:alnum:]_]|$) ]] \
+        || [[ "$BODY" =~ (^|[^[:alnum:]_-])(READY|TURN[[:space:]]+(STARTED|RESULT))[[:space:]]*: ]]; }; then
+    # : a TURN post, or a step word as a label mid-text, is asked about too: the sequencer reads a step only from a post's first words.
+    _rc_ready=0
+    if [ "$MSG_TYPE" = "ready" ] || [[ "$BODY" =~ ^[[:space:]]*READY([^[:alnum:]_]|$) ]]; then _rc_ready=1; fi
     _rc_world="$( . "$CORE_ROOT/scripts/_paths.sh" >/dev/null 2>&1 && printf '%s' "${WORLD_PATH:-}" )" || _rc_world=""
     _rc_py="$_rc_world/scripts/dev-sequencer-order.py"
     _rc_tmp="$(mktemp 2>/dev/null)" || _rc_tmp=""
@@ -265,19 +269,28 @@ elif [ "$CHANNEL" = "coordination" ] && { [ "$MSG_TYPE" = "ready" ] || [[ "$BODY
         printf '%s' "$BODY" > "$_rc_tmp"
         _rc_pyp="$_rc_py"; _rc_tmpp="$_rc_tmp"
         if command -v cygpath >/dev/null 2>&1; then _rc_pyp="$(cygpath -m "$_rc_py" || printf '%s' "$_rc_py")"; _rc_tmpp="$(cygpath -m "$_rc_tmp" || printf '%s' "$_rc_tmp")"; fi
-        _rc_msg="$($(rt_python_launcher) "$_rc_pyp" ready-check --draft-text "$_rc_tmpp" 2>/dev/null)" && _rc_rc=0 || _rc_rc=$?
-        if [ "$_rc_rc" = 3 ] && [ -n "$_rc_msg" ]; then echo "[board-post] WARN (READY not placeable): $_rc_msg" >&2; fi
+        _rc_msg="$(PROJECT_ROOT="$PROJECT_ROOT" $(rt_python_launcher) "$_rc_pyp" ready-check --draft-text "$_rc_tmpp" --post-type "$MSG_TYPE" \
+            --reply-to "$REPLY_TO" ${TAGS:+--tags "$TAGS"} 2>/dev/null)" && _rc_rc=0 || _rc_rc=$?
+        if [ "$_rc_rc" = 3 ] && [ -n "$_rc_msg" ]; then
+            if [ "$_rc_ready" = 1 ]; then echo "[board-post] WARN (READY not placeable): $_rc_msg" >&2
+            else echo "[board-post] WARN (not read as a step): $_rc_msg" >&2; fi
+        fi
+        if [ "$_rc_rc" = 4 ] && [ -n "$_rc_msg" ]; then echo "[board-post] WARN (READY not read in full): $_rc_msg" >&2; fi
     fi
     [ -n "$_rc_tmp" ] && rm -f "$_rc_tmp"
     # The sequencer's wake leaves a claimed goal alone, so a holder that keeps its goal claimed
     # hears of its TURN only from its own watch (): say so at the post that starts the wait.
     # The id is bounded by the same characters turn_open._GID_RE excludes ( F2): an
     # unbounded match printed a message-id fragment (turn-wait.sh g-20261212-185050) and cut a
-    # lettered goal id (-a) to its base.
-    if [ "${_rc_rc:-0}" != 3 ] && [[ "$BODY" =~ (^|[^0-9A-Za-z-])g-([0-9]+-[0-9]+)(-[a-z])?([^0-9A-Za-z-]|$) ]]; then
+    # lettered goal id (-a) to its base. One goal may carry several PRs and another Body may
+    # hold it, so the watch also names this PR (--pr), read from the READY's own words ().
+    if [ "$_rc_ready" = 1 ] && [ "${_rc_rc:-0}" != 3 ] && [[ "$BODY" =~ (^|[^0-9A-Za-z-])g-([0-9]+-[0-9]+)(-[a-z])?([^0-9A-Za-z-]|$) ]]; then
         _rc_gid="g-${BASH_REMATCH[2]}"
         [ -n "${BASH_REMATCH[3]}" ] && _rc_gid="$_rc_gid${BASH_REMATCH[3]}"
-        echo "[board-post] NOTE: if you keep ${_rc_gid} claimed while this PR waits, run as a BACKGROUND task: bash core/scripts/turn-wait.sh ${_rc_gid}  (it ends when the TURN opens; a watch for the merge is not a watch for the TURN; the sequencer wakes a released goal itself)." >&2
+        _rc_pr=""
+        _rc_pr_re='READY[[:space:]]*:?[[:space:]]*([A-Za-z0-9][A-Za-z0-9._-]*)[[:space:]]+(PR[[:space:]]*#?|#)([0-9]+)'
+        if [[ "$BODY" =~ $_rc_pr_re ]] && [ "${BASH_REMATCH[1]}" != PR ]; then _rc_pr=" --pr ${BASH_REMATCH[1]}#${BASH_REMATCH[3]}"; fi
+        echo "[board-post] NOTE: to hear of this PR's TURN while ${_rc_gid} stays claimed, by you or another Body, run as a BACKGROUND task: bash core/scripts/turn-wait.sh ${_rc_gid}${_rc_pr}  (it ends when the TURN opens; a watch for the merge is not a watch for the TURN; the sequencer wakes a released goal itself). If your READY names another session to take the turn, the watch stays yours: bash core/scripts/turn-wait.sh ${_rc_gid} --takeover 5${_rc_pr}  (it ends only if nobody has started the TURN 5 min before its start-by)." >&2
     fi
 fi
 

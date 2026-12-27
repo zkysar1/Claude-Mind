@@ -9,28 +9,32 @@ live claim for this agent" while the claim namespace was empty. The operator's a
 spent 103 minutes and destroyed the repo's object store chasing that phantom holder.
 
 These tests pin: an unwritable remote raises ``GitRefClaimError`` (with the remote's
-own words), a genuine lease rejection still returns False, the classifier's three
-answers, ``default_remote``'s precedence, and a ``claims`` remote arbitrating when
-origin is read-only.
+own words), a genuine lease rejection still returns False, a race that is lost on
+the remote itself is HELD in whatever words git refuses it, a claim that only this
+checkout still has is nobody's, the classifier's three answers, ``default_remote``'s
+precedence, and a ``claims`` remote arbitrating when origin is read-only.
 """
 
 import os
 import subprocess
 import sys
 import tempfile
+import time
+import types
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-import pytest  # noqa: E402
-pytest.importorskip("boto3")  # optional: only the own-cloud storage backend (STORAGE_BACKEND=own-cloud) uses it
 from git_ref_claim import (  # noqa: E402
     GitRefClaimError,
     GitRefClaimStore,
     _is_lease_rejection,
     claim_ref,
+    runner_held,
 )
-from owncloud_backend import RunnerHeld  # noqa: E402
+
+RunnerHeld = runner_held()  # the class the store raises, with or without the cloud library
 
 ENV = "test-env"
 
@@ -115,6 +119,98 @@ class PushFailureTestCase(unittest.TestCase):
             "No such device or address"))
         self.assertFalse(_is_lease_rejection("fatal: Could not resolve host: github.com"))
         self.assertFalse(_is_lease_rejection(""))
+
+    def _remote_hook(self, name, body):
+        hook = os.path.join(self.origin, "hooks", name)
+        with open(hook, "w", encoding="utf-8", newline="\n") as f:
+            f.write("#!/bin/sh\n" + body + "\n")
+        os.chmod(hook, 0o755)
+
+    def test_a_race_lost_on_the_remote_is_held_in_whatever_words(self):
+        # Both boxes have looked and seen nobody, and both pushes reach the remote. The hook plays the faster box: it
+        # takes the ref once A's push has passed its own check. Measured 2026-12-24 with two real pushes at the same
+        # moment: 44 of 45 losers read "store unwritable", and /start proceeds on that.
+        self.assertTrue(self.sb._write_ref(
+            "refs/spare/claim", self.sb._payload("any", "tok-b", "RUNNING"), None))
+        take = 'git update-ref "$1" refs/spare/claim'
+        for name, hook in (("gits-own-words", take), ("a-refusal", take + "; exit 1"),
+                           ("still-at-it", f"(sleep 1; {take}) >/dev/null 2>&1 & exit 1")):
+            with self.subTest(name):
+                self._remote_hook("update", hook)
+                with self.assertRaises(RunnerHeld):
+                    self.sa.acquire_runner(name, "tok-a")
+                self.assertEqual(self.sa.get_runner_state(name)["machine_id"], "boxB")
+
+    def test_a_push_whose_answer_got_lost_is_ours(self):
+        self._remote_hook("post-receive", "kill -9 $PPID")
+        self.assertTrue(self.sa.acquire_runner("client-agent", "tok-a"))
+        self.assertEqual(self.sb.get_runner_state("client-agent")["machine_id"], "boxA")
+
+    def test_a_refusal_while_nobody_holds_the_claim_is_a_store_error(self):
+        self._remote_hook("update", "exit 1")
+        self.assertEqual(self._unwritable(self.sa), [0, 1, 2])
+        self.assertIsNone(self.sa.get_runner_state("client-agent"))
+
+    def test_a_remote_that_gives_no_answer_changes_no_verdict(self):
+        # Silence doesn't mean that nobody holds it, and there is no point in asking on.
+        ref, run = claim_ref("client-agent", ENV), subprocess.run
+        self.sa.acquire_runner("client-agent", "tok-old")
+        self.sa.release_runner("client-agent", "tok-old")
+        old, _payload = self.sa._read_ref(ref)
+        self.assertTrue(self.sb.acquire_runner("client-agent", "tok-b"))
+
+        def silent(cmd, *args, **kwargs):
+            if "ls-remote" in cmd:
+                raise subprocess.TimeoutExpired(cmd, 30)
+            return run(cmd, *args, **kwargs)
+
+        with mock.patch("git_ref_claim.subprocess.run", silent):
+            self.assertFalse(self.sa._write_ref(ref, self.sa._payload("client-agent", "tok-a", "RUNNING"), old))
+            self.sb.release_runner("client-agent", "tok-b")
+            self._remote_hook("update", "echo not here >&2; exit 1")
+            self.assertEqual(self._unwritable(self.sa), [0])
+
+    def _unwritable(self, store):
+        """The acquire is a store error; returns how long it waited between its looks at the remote."""
+        pauses = []
+        clock = types.SimpleNamespace(time=time.time, sleep=pauses.append)
+        with mock.patch("git_ref_claim.time", clock), self.assertRaises(GitRefClaimError) as cm:
+            store.acquire_runner("client-agent", "tok-a")
+        self.assertIn("unwritable", str(cm.exception))
+        return pauses
+
+    def _claims_remote(self):
+        """The remote `claims`, new and empty, for both boxes; box A still has its old claim from origin."""
+        self.sa.acquire_runner("client-agent", "tok-old")
+        self.sa.release_runner("client-agent", "tok-old")
+        claims = os.path.join(self.tmp, "claims.git")
+        subprocess.run(["git", "init", "--bare", "-q", claims], check=True)
+        for repo in (self.a, self.b):
+            _git(repo, "remote", "add", "claims", claims)
+        return claims, *(_store(repo, box, "claims") for repo, box in ((self.a, "boxA"), (self.b, "boxB")))
+
+    def test_a_claim_that_only_this_checkout_still_has_is_nobodys(self):
+        # Every start was told HELD for good, with this very box named as the holder.
+        _claims, sa, sb = self._claims_remote()
+        self.assertTrue(sa.acquire_runner("client-agent", "tok-a"))
+        self.assertTrue(sa.heartbeat("client-agent", "tok-a"))
+        with self.assertRaises(RunnerHeld):
+            sb.acquire_runner("client-agent", "tok-b")
+
+    def test_an_old_copy_and_an_unwritable_remote_are_a_store_error(self):
+        _claims, sa, _sb = self._claims_remote()
+        _git(self.a, "config", "remote.claims.pushurl", os.path.join(self.tmp, "nowhere.git"))
+        self.assertEqual(self._unwritable(sa), [0])
+
+    def test_a_claim_is_held_where_the_remote_is_read_from_another_address(self):
+        # A home whose origin is read-only pushed its claims to a repository of its own: a look at origin shows no claim.
+        claims, sa, sb = self._claims_remote()
+        for repo in (self.a, self.b):
+            _git(repo, "config", "remote.origin.pushurl", claims)
+        _git(self.origin, "update-ref", "-d", claim_ref("client-agent", ENV))
+        self.assertTrue(sb.acquire_runner("client-agent", "tok-b"))
+        with self.assertRaises(RunnerHeld):
+            self.sa.acquire_runner("client-agent", "tok-a")
 
     def test_default_remote_precedence(self):
         self.assertEqual(GitRefClaimStore.default_remote(self.a), "origin")

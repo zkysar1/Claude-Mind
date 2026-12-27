@@ -14,10 +14,8 @@ import argparse
 import json
 import math
 import os
-import random
 import re
 import sys
-import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -388,77 +386,63 @@ def safe_read_tree():
         return None
 
 
-def write_tree(data):
-    """Atomic write with locking, history, and sort_keys=False to preserve key order."""
-    from _fileops import acquire_lock, release_lock, save_history, append_changelog, resolve_base_dir, _agent_name
-    data["last_updated"] = date.today().isoformat()
+def write_tree(change):
+    """Change the index under its lock: `change(tree)` edits the tree as it is on disk now, in place.
+
+    Returns what `change` returned. The read, the change and the write share one lock
+    (locked_modify_yaml), as in the commands below. This function used to take a finished
+    tree that its caller had read before the lock, and whatever another session had written
+    in between was lost.
+
+    `change` may run twice: own-cloud runs it again on a fresh read after a conflict. If it
+    raises, nothing is written.
+    """
+    from _fileops import locked_modify_yaml
     path = Path(_tree_path())
-    path.parent.mkdir(parents=True, exist_ok=True)
-    base_dir = resolve_base_dir(path)
-    lock_path = path.with_suffix(".lock")
-    acquire_lock(lock_path)
-    try:
-        agent = _agent_name()
+    answer, deltas = None, {}
+
+    def _modify(tree):
+        nonlocal answer, deltas
+        if not isinstance(tree, dict) or "nodes" not in tree:
+            print("Invalid tree file: missing 'nodes' key", file=sys.stderr)
+            sys.exit(1)
+        answer = change(tree)
+        tree["last_updated"] = date.today().isoformat()
         # : fold any spooled retrieval-counter deltas into THIS write.
-        # This is the structural funnel every tree op routes through, and it is
-        # already paying a whole-object PUT on an own-cloud box — so draining
+        # It is already paying a whole-object PUT on an own-cloud box, so draining
         # here costs nothing extra, which is the entire reason the retrieval
         # bump can stop taking a 1.84 MB PUT of its own per retrieval.
-        # Inside the lock, before the dump, so the fold lands in the same PUT.
+        # Inside the lock, before the dump, so the fold lands in the same PUT; a
+        # second run reads the same batch again, which stays until commit_flush.
         # Fail-open by construction: an unavailable helper or an empty spool
-        # leaves `data` untouched and the write proceeds exactly as before.
-        _spool_deltas = {}
+        # leaves the tree untouched and the write proceeds without it.
+        deltas = {}
         try:
             import _tree_retrieval_spool as _trs
-            _spool_deltas = _trs.take_for_flush(path)
-            if _spool_deltas:
-                _trs.apply_pending(data, _spool_deltas)
+            deltas = _trs.take_for_flush(path)
+            _trs.apply_pending(tree, deltas)
         except Exception as _exc:  # noqa: BLE001 - never block a structural write
             print("[write_tree] retrieval-spool flush skipped: {}".format(_exc),
                   file=sys.stderr)
-            _spool_deltas = {}
-        if base_dir:
-            save_history(path, base_dir, agent)
-        max_retries = 5
-        for attempt in range(max_retries):
-            try:
-                tmp = str(path) + ".tmp"
-                with open(tmp, "w", encoding="utf-8", newline="") as f:
-                    # : the SAME parameters as _fileops.locked_modify_yaml and
-                    # the daemon's _write_tree_locked, which every other writer of this
-                    # index goes through. This call used to emit flow style at width 200;
-                    # the next routine write then restyled ~20k lines of the live index.
-                    # tests/test_tree_index_style_parity.py pins the parity.
-                    yaml.dump(data, f, Dumper=yaml.CSafeDumper,
-                              default_flow_style=False, allow_unicode=True,
-                              sort_keys=False)
-                os.replace(tmp, _tree_path())
-                break
-            except (PermissionError, OSError) as e:
-                if attempt == max_retries - 1:
-                    raise
-                wait = 0.05 * (2 ** attempt) + random.uniform(0, 0.1)
-                print("write_tree retry {}/{}: {} (waiting {:.2f}s)".format(
-                    attempt + 1, max_retries, e, wait), file=sys.stderr)
-                time.sleep(wait)
-        if base_dir:
-            append_changelog(base_dir, agent, path, "edit")
-        # : retire the drained residue ONLY now — the dump above has
-        # landed, so those deltas are durable in the index. Doing this before
-        # the write and then crashing would lose them outright; doing it after
-        # can at worst double-count on a crash in this window, and a
-        # double-counted advisory retrieval counter is strictly less harmful
-        # than a lost one (guard-731 reads that counter to decide retirement).
-        if _spool_deltas:
-            try:
-                import _tree_retrieval_spool as _trs
-                _trs.commit_flush(path, data.get("last_updated"))
-            except Exception as _exc:  # noqa: BLE001
-                print("[write_tree] retrieval-spool commit skipped: {} — "
-                      "residue stays readable via pending_deltas".format(_exc),
-                      file=sys.stderr)
-    finally:
-        release_lock(lock_path)
+            deltas = {}
+        return tree
+
+    tree = locked_modify_yaml(path, _modify)
+    # : retire the drained residue ONLY now — the write above has
+    # landed, so those deltas are durable in the index. Doing this before
+    # the write and then crashing would lose them outright; doing it after
+    # can at worst double-count on a crash in this window, and a
+    # double-counted advisory retrieval counter is strictly less harmful
+    # than a lost one (guard-731 reads that counter to decide retirement).
+    if deltas:
+        try:
+            import _tree_retrieval_spool as _trs
+            _trs.commit_flush(path, tree["last_updated"])
+        except Exception as _exc:  # noqa: BLE001
+            print("[write_tree] retrieval-spool commit skipped: {} — "
+                  "residue stays readable via pending_deltas".format(_exc),
+                  file=sys.stderr)
+    return answer
 
 
 # --- PROGRESSION calibration stamp () ------------------------------

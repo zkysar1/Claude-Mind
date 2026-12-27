@@ -3,7 +3,8 @@
 # reads (achievedCount >= 2, newest genuine achievement first, cap 10), chosen
 # from the full aspirations compact instead of by the model. --fleet adds each
 # sensor's mine/fleet record census across every agent store and its newest
-# entries fleet-wide ().
+# entries fleet-wide (). --coverage (with --json) adds S3b's
+# work-alignment.sh coverage read as s3b_coverage, or its error.
 set -euo pipefail
 source "$(cd "$(dirname "$0")" && pwd)/_paths.sh"
 cd "$PROJECT_ROOT"

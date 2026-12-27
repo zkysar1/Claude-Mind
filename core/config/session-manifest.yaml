@@ -367,7 +367,7 @@ files:
     required_when_running: false
 
   - file: body-manners.json
-    purpose: when this run's first aspire was last asked for, how many times, and which body process took one (first_run, first_at, first_asks, first_taken) — one record whichever loop runs, written only for a Mind that has a body
+    purpose: when this run's first aspire was last asked for, how many times, and which body process took one (first_run, first_at, first_asks, first_taken), and this run's event asks (event_asks, cause and times only) with how far the body log was read for them (log_read, failed) and the send up to which the use counts are made (used_to) — one record whichever loop runs, written only for a Mind that has a body
     writer: body_manners.py (body-manners.sh act; character-loop.py through it until the small loop is deleted)
     recovery_action: preserve
     sync_tier: machine_local
@@ -414,8 +414,8 @@ files:
     # rename journaled, data never flushed) is detected by wm.py read_yaml,
     # which WARNs on stderr and reads as empty. Recovery then rides the loop's
     # existing Phase -1 path: all-slots-null -> wm-init.sh re-seeds the
-    # template. Writers fsync before rename (_fileops.durable_write_text /
-    # wm.py write_yaml) so the class should no longer occur; the detective is
+    # template. Writers fsync before rename (wm.py write_yaml; in the daemon
+    # wm_write._write_wm) so the class should no longer occur; the detective is
     # the belt to that suspender. No special /start --recover handling needed.
     sync_tier: continuity
     required_when_idle: false
@@ -1664,14 +1664,6 @@ files:
     writer: quiescence-gate.py
     recovery_action: clear
     sync_tier: ephemeral
-    required_when_idle: false
-    required_when_running: false
-
-  - file: release-wip-trial
-    purpose: trial switch for keeping a released unit's uncommitted edits with its goal (release_wip.py) — it acts only while this file is here
-    writer: set by hand; read by release_wip.py
-    recovery_action: preserve
-    sync_tier: machine_local
     required_when_idle: false
     required_when_running: false
 

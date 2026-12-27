@@ -47,6 +47,7 @@ BYTE-COMPATIBILITY:
 """
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
@@ -258,6 +259,89 @@ def _audit_allowlist_for(strategy_file, audit_only_fields) -> list:
         if isinstance(val, list) and _audit_allowlist_basename(key) == base:
             return val
     return []
+
+
+def _place(mon):
+    """`file:dotted.field.` of a monitor, whichever way an index was spelled ([2] or .2)."""
+    return "{}:{}.".format(_audit_allowlist_basename(mon.get("strategy_file")),
+                           re.sub(r"\[(\d+)\]", r".\1", str(mon.get("field"))))
+
+
+def _made_on_top_of(mon, undone):
+    """The change this check has just rolled back that `mon`'s was made on top of, else None.
+
+    DO NOT INLINE. Must match core/scripts/meta-backpressure.py
+    ::_made_on_top_of exactly (guard-130).
+
+    `undone` holds the monitors whose changes this check takes back. That undo overwrites a
+    later change to the same field or to a part of it (`rules[6]` and `rules[6].text`), whose
+    old value is the value just rejected, or a part of it. So the later one goes back along
+    with it. Watched on, it would write that value back, or write it into whatever stands at
+    that place by then.
+    """
+    here = _place(mon)
+    return next((m["meta_change_id"] for m in undone if here.startswith(_place(m))), None)
+
+
+def _forget(rejected, later):
+    """Take a rejected value out of the old value of a `later` change that stays.
+
+    DO NOT INLINE. Must match core/scripts/meta-backpressure.py
+    ::_forget exactly (guard-130).
+
+    A later change to a block around the field stays, and so does one to the field itself when
+    the applier leaves the rejected value standing. Its own rollback would bring that value
+    back, so what stood before the rejected change takes its place.
+    """
+    here, inside = _place(later), _place(rejected)
+    if not inside.startswith(here):
+        return
+    holder, key = later, "old_value"
+    try:
+        for step in inside[len(here):].split(".")[:-1]:
+            holder = holder[key]
+            key = int(step) if isinstance(holder, list) else step
+        if holder[key] != rejected["new_value"]:
+            was, had = rejected["new_value"], rejected["old_value"]
+            if isinstance(was, dict) and isinstance(had, dict):
+                # A block that was changed in part since it was set: take it back key by key.
+                for part in was:
+                    _forget({**rejected, "field": f"{rejected['field']}.{part}",
+                             "new_value": was[part], "old_value": had.get(part)}, later)
+            return
+    except (IndexError, KeyError, TypeError, ValueError):
+        return  # the block held nothing there
+    if rejected["old_value"] in (None, "None", "null") and holder is not later:
+        del holder[key]
+    else:
+        holder[key] = copy.deepcopy(rejected["old_value"])
+
+
+def _can_be_undone(mon, watched, regression_window):
+    """Whether the applier (state-update-audit.py cmd_backpressure) can undo `mon`'s change.
+
+    DO NOT INLINE. Must match core/scripts/meta-backpressure.py
+    ::_can_be_undone exactly (guard-130).
+
+    It leaves standing what it has no type-safe value for: a new text, switch or block, and
+    a block that replaced a single value. An added list element goes out only from the end of
+    its list, and only while it stands there. So one that was added since, behind it or at its
+    place, has to go out in this check too. No later change goes back along with one that
+    stays: it may be the correction.
+    """
+    old, new = mon.get("old_value"), mon.get("new_value")
+    if old not in (None, "None", "null"):
+        return isinstance(old, (dict, list)) or not isinstance(new, (dict, list))
+    if new is None or not re.search(r"\[\d+\]$", str(mon.get("field"))):
+        return isinstance(new, (int, float)) and not isinstance(new, bool)
+    in_list, _, index = _place(mon)[:-1].rpartition(".")
+    for other in watched[watched.index(mon) + 1:]:
+        other_list, _, behind = _place(other)[:-1].rpartition(".")
+        if (other_list == in_list and behind.isdigit() and int(behind) >= int(index)
+                and other.get("old_value") is None
+                and other["consecutive_below_baseline"] < regression_window):
+            return False
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -526,7 +610,8 @@ def monitor(ctx) -> "Response":  # type: ignore[name-defined]
 # ---------------------------------------------------------------------------
 
 def _check_dead_end_candidates(data, newly_rolled_fields):
-    history_rb = data.get("rollback_history", [])
+    # A change that only went back along with an earlier one is no evidence against its value.
+    history_rb = [rb for rb in data.get("rollback_history", []) if not rb.get("undone_with")]
     field_rollbacks = Counter()
     for rb in history_rb:
         field_rollbacks["{}:{}".format(rb["strategy_file"], rb["field"])] += 1
@@ -588,25 +673,34 @@ def check(ctx) -> "Response":  # type: ignore[name-defined]
         audit_only_skipped: List[Any] = []
         owner_mandated_skipped: List[Any] = []
         monitors = data.get("active_monitors", [])
+        watched: List[Any] = []
+        undone: List[Any] = []
+        rejected: List[Any] = []  # `undone` and those the applier leaves standing
 
         for mon in monitors:
             if mon["status"] != "monitoring":
                 continue
             if mon.get("monitor_kind") in EVOLUTION_KINDS:
                 continue
+            watched.append(mon)
 
             mon["goals_since_change"] += 1
             mon["imp_k_samples"].append(learning_value)
-            baseline = mon["baseline_imp_k"]
-            threshold = baseline + baseline_tolerance
-            if learning_value < threshold:
+            if learning_value < mon["baseline_imp_k"] + baseline_tolerance:
                 mon["consecutive_below_baseline"] += 1
                 mon["consecutive_above_baseline"] = 0
             else:
                 mon["consecutive_below_baseline"] = 0
                 mon["consecutive_above_baseline"] += 1
 
-            if mon["consecutive_below_baseline"] >= regression_window:
+        for mon in watched:  # all are counted: one change's undo can hang on a later one
+            baseline = mon["baseline_imp_k"]
+            regressed = mon["consecutive_below_baseline"] >= regression_window
+            on_top_of = _made_on_top_of(mon, undone)
+            if not on_top_of:
+                for earlier in reversed(rejected):
+                    _forget(earlier, mon)
+            if regressed or on_top_of:
                 # BASENAME-matched, not an exact dict lookup (): the
                 # stored strategy_file is whatever string the registrar was handed.
                 file_audit = _audit_allowlist_for(mon["strategy_file"], audit_only_fields)
@@ -666,6 +760,12 @@ def check(ctx) -> "Response":  # type: ignore[name-defined]
                         "goals_measured": mon["goals_since_change"],
                         "total_goals_at_rollback": total_goals_now,
                     }
+                    if not regressed:
+                        rollback["undone_with"] = on_top_of
+                        rollback["reason"] = "made on top of {}, which is rolled back".format(on_top_of)
+                    if _can_be_undone(mon, watched, regression_window):
+                        undone.append(mon)
+                    rejected.append(mon)
                     rollback_actions.append(rollback)
                     data.setdefault("rollback_history", []).append(rollback)
             elif mon["consecutive_above_baseline"] >= graduation_window:
@@ -688,7 +788,7 @@ def check(ctx) -> "Response":  # type: ignore[name-defined]
     owner_mandated_skipped = out["owner_mandated_skipped"]
 
     newly_rolled_fields = {"{}:{}".format(a["strategy_file"], a["field"])
-                           for a in rollback_actions}
+                           for a in rollback_actions if not a.get("undone_with")}
     dead_end_candidates = (_check_dead_end_candidates(data, newly_rolled_fields)
                            if newly_rolled_fields else [])
 

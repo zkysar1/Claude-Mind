@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
 """One writer for the hand-built experience records.
 
-Three skill steps archived an experience record by hand: /respond Step 6.1f (a user
-correction), /respond Sub-step 7.5c (an interaction that created an artifact) and
-/research-topic "Archive Research Results as Experience". Each had the model build an
-id, write the .md trace, compose the record JSON field by field and pipe it to
-experience-add.sh. Four things went wrong there, and this script owns them:
+Four skill steps archived an experience record by hand: /respond Step 6.1f (a user
+correction), /respond Sub-step 7.5c (an interaction that created an artifact),
+/research-topic "Archive Research Results as Experience" and /encode-session Lane 1.5
+(a chat session's work, `chat_session`). Each had the model build an id, write the .md
+trace, compose the record JSON field by field and pipe it to experience-add.sh. Four
+things went wrong there, and this script owns them:
 
-  * THE ID. All three ended in `{date}`, and experience-add.sh refuses a duplicate id,
-    so a second record of one kind on one day was refused. The id here is
+  * THE ID. All four ended in a date (`{date}`, or `<YYYY-MM-DD>-<slug>` for
+    encode-session), and experience-add.sh refuses a duplicate id, so a second record
+    of one kind (and slug) on one day was refused. The id here is
     `exp-<prefix>-<slug>-<UTC yyyy-mm-dd-HHMMSS>` (the time-stamped form /stop 1.5b
     already uses), and a .md already on disk at that path bumps a `-2`, `-3` suffix.
-  * `created`. All three passed it; the writer stamps it itself and ignores stdin's
+  * `created`. The first three passed it; the writer stamps it itself and ignores stdin's
     (experience.py "created is SCRIPT-OWNED"). It is not sent.
   * THE ORDER. The writer refuses a content_path that is not on disk, so the .md is
     written first. Its front matter carries id, type, category, goal_id and date: the
@@ -26,13 +28,18 @@ experience-add.sh. Four things went wrong there, and this script owns them:
 It writes nothing itself to a store: the row goes through experience-add.sh.
 
 Usage:
-  experience-record.sh --type user_correction|user_interaction|research
+  experience-record.sh --type user_correction|user_interaction|research|chat_session
       --slug <words> --category <c> --summary "<one line>" --body-file <path|->
-      [--goal <id>] [--nodes k1,k2] [--anchor key | key=text]... [--agent <name>]
+      [--goal <id>] [--nodes k1,k2] [--anchor key | key=text]... [--tag <t>]...
+      [--agent <name>]
 
 `--body-file -` reads the body from stdin (a quoted heredoc). The script writes the
 front matter and a `# <summary>` heading above the body. A bare `--anchor key` takes
 its verbatim text from the body section headed `## key`; `key=text` gives it inline.
+Each `--tag` adds one entry to the row's `tags` list (encode-session sends
+`chat-derived`); with no `--tag` the row carries no `tags` key, as before. Tags go
+into the row only, not the front matter, so a record registered from its .md alone
+(exit 4) has none, as the hand-built encode-session record had none there either.
 
 Prints one JSON object (status, id, content_path, md_kept, detail) and exits:
   0  landed: the row read back with this .md as its content_path
@@ -42,6 +49,16 @@ Prints one JSON object (status, id, content_path, md_kept, detail) and exits:
      the row landed is unknown and the .md stays (status "unverified")
   4  no_claim: this box does not hold the agent's runner claim. The .md stays and
      travels; the holder registers it. Do no more, and never retry the add.
+     The refusal is structural: no retry or refresh can succeed from this box. The
+     holder's iteration-push runs experience-reconcile.py --post-merge after every
+     integrate and adds a row for each experience .md git added since its watermark
+     (conventions/experience.md, "Registering a Relayed Record", g-115-11292), so a
+     later add for the same id on the holder's box is refused 409 duplicate_id, and a
+     relay goal sits pending after its row exists (rb-101613: g-115-15158, filed
+     2026-11-17; g-378-19052, filed 2026-12-17 and still pending on 2026-12-21 while
+     its row read reconciled_by experience-reconcile.py). A holder that starts later
+     seeds its watermark at its own HEAD and never examines the file: a manual
+     experience-reconcile.py --apply sweep registers it then.
 """
 from __future__ import annotations
 
@@ -58,13 +75,15 @@ from pathlib import Path
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
-# The three record kinds that were built by hand, and the id prefix each already
-# used (kept, so existing ids and the new ones share a prefix). Every key is a
-# member of experience.VALID_TYPES (the test checks).
+# The record kinds that were built by hand, and the id prefix each already used
+# (kept, so existing ids and the new ones share a prefix; `exp-encode-session-*` stays
+# goal-less to experience.derive_goal_id_from_id). Every key is a member of
+# experience.VALID_TYPES (the test checks).
 PREFIX = {
     "user_correction": "user-correction",
     "user_interaction": "interaction",
     "research": "research",
+    "chat_session": "encode-session",
 }
 
 ID_RE = re.compile(r"^exp-[a-z0-9._-]+$")  # experience.ID_RE
@@ -174,6 +193,8 @@ def record(opts, body: str, agent_dir: Path, project_root: Path, run, now: datet
            "tree_nodes_related": opts.nodes, "verbatim_anchors": opts.anchors}
     if opts.goal:
         rec["goal_id"] = opts.goal
+    if opts.tags:
+        rec["tags"] = opts.tags
 
     out = {"id": rec_id, "content_path": content_path}
     try:
@@ -213,6 +234,7 @@ def parse_args(argv):
     ap.add_argument("--goal")
     ap.add_argument("--nodes", default="")
     ap.add_argument("--anchor", action="append", default=[])
+    ap.add_argument("--tag", action="append", default=[])
     ap.add_argument("--agent", default=os.environ.get("MIND_AGENT", ""))
     return ap.parse_args(argv)
 
@@ -242,6 +264,13 @@ def validate(opts, stdin) -> str:
         raise Usage("--category and --summary must be non-empty")
     opts.goal = (opts.goal or "").strip() or None
     opts.nodes = [k.strip() for k in opts.nodes.split(",") if k.strip()]
+    opts.tags = []
+    for tag in opts.tag:
+        tag = tag.strip()
+        if not tag:
+            raise Usage("--tag must be non-empty")
+        if tag not in opts.tags:
+            opts.tags.append(tag)
     if opts.body_file == "-":
         if stdin_idle(stdin):
             raise Usage("--body-file - but nothing arrived on stdin in 2 s (pass the body "

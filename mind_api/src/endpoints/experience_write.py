@@ -26,7 +26,7 @@ JSONL store. Two impurities make store.py's generic writer insufficient:
      StoreSpec has no post-commit side-effect hook.
   2. The duplicate check spans BOTH experience.jsonl AND
      experience-archive.jsonl (check_no_duplicate_id), and update-field
-     probes live-then-archive to pick its target. StoreSpec._find scans a
+     probes live-then-archive to pick its target. store.py's _find scans a
      single configured path only.
 
 BYTE-COMPATIBILITY: experience.jsonl lines are `json.dumps(rec,

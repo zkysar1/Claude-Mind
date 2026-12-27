@@ -172,3 +172,9 @@ def test_detector_non_generic_top_not_suppressed():
     # 'efs' is a domain identifier, not in _GENERIC_PROSE_TOPWORDS.
     top = {"matched_keyword": "efs", "all_matched_keywords": ["efs"]}
     assert M._is_generic_prose_top_match([top]) is False
+
+
+def test_detector_sole_common_word_is_suppressed():
+    # The positive half, on a match made up here: it needs no registry, so a detector that never fires is seen everywhere.
+    top = {"matched_keyword": "surface", "all_matched_keywords": ["surface"]}
+    assert M._is_generic_prose_top_match([top]) is True

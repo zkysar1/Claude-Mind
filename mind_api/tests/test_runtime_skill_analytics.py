@@ -41,8 +41,10 @@ _QUALITY = {
     }
 }
 _GAPS = {"gaps": [
-    {"name": "gap-x", "times_encountered": 5, "description": "needs forging"},
-    {"name": "gap-y", "times_encountered": 1, "description": "rare"}]}
+    {"id": "gap-001", "status": "registered", "procedure_name": "gap-x",
+     "times_encountered": 5, "description": "needs forging"},
+    {"id": "gap-002", "status": "registered", "procedure_name": "gap-y",
+     "times_encountered": 1, "description": "rare"}]}
 _WORLD = {
     "co_invocation_log": [
         {"goal_id": "g-1", "skills": ["skill-a", "skill-b"], "date": "2026-05-20T10:00:00"},
@@ -183,6 +185,22 @@ class TestByteCompat:
 
     def test_recommendations(self, tmp_path):
         self._check(tmp_path, ["recommendations"], "recommendations")
+
+    def test_forging_is_recommended_by_name_and_never_for_a_settled_gap(self, tmp_path):
+        """One gap of every declared status, each met five times: only the open ones."""
+        from mind_api.src.endpoints import skill_analytics
+        statuses = yaml.safe_load(
+            (REPO_ROOT / "core/config/skill-gaps.yaml").read_text(encoding="utf-8"))["gap_statuses"]
+        meta, world, agent = _setup(tmp_path)
+        (meta / "skill-gaps.yaml").write_text(yaml.safe_dump({"gaps": [
+            {"id": f"gap-{i:03d}", "status": status, "procedure_name": f"a {status} one",
+             "times_encountered": 5} for i, status in enumerate(statuses)]}), encoding="utf-8")
+        resp = skill_analytics.recommendations(_FakeCtx(meta, world, agent))
+        want = [f"a {s} one" for s, rule in statuses.items() if not rule["suppresses_forge"]]
+        assert 0 < len(want) < len(statuses)
+        for out in (resp.body.decode("utf-8"),
+                    _run_cli(meta, world, agent, ["recommendations"]).stdout):
+            assert [r["skill"] for r in json.loads(out)["forge"]] == want
 
     def test_trend_default(self, tmp_path):
         self._check(tmp_path, ["trend"], "trend")

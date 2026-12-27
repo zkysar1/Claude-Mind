@@ -53,7 +53,7 @@ log at 500 KB down to the last 1000 lines, and a rotation landing between two
 blocks can drop the earlier ones from the count -- extra blocks, never an
 unbounded run, since every rotation needs another 500 KB of box-wide turn-ends.
 
-CONSUMERS -- one predicate, two surfaces (rb-11636):
+CONSUMERS -- one predicate, three surfaces (rb-11636):
   - stop-hook.sh Gate 0-stop runs this file as a script (`--session-dir --sid
     --log`); stdout line 1 is `pass <why>`, `block n=<k>/<cap>` or
     `cap n=<k>/<cap>`, and line 2 is the decision payload on `block` only.
@@ -61,7 +61,9 @@ CONSUMERS -- one predicate, two surfaces (rb-11636):
     sentinel from IDLE, so the refusal names the continuation instead of
     "this turn ends normally". It calls cancel_refusal_for() on a cancel, which
     it refuses until D7 has run (g-374-17706).
-Neither reads an agent-name env var: both pass the session dir and the SID from
+  - postcompact-restore.py calls restore_text_for() after a compaction, so its text
+    names the stop and not the loop (g-378-20010).
+None reads an agent-name env var: all pass the session dir and the SID from
 the hook payload, so the fleet's MIND_* shape and a vessel's renamed shape
 behave identically.
 """
@@ -87,6 +89,7 @@ _HANDOFF_OWED = {
     "stale": "the handoff.yaml on disk predates this stop",
     "invalid": "handoff.yaml is empty or not a YAML mapping",
     "unverifiable": "nothing dates when this stop began",
+    "wordless": "handoff.yaml holds only what a script knows by itself",
 }
 _RESUME = ("If the /aspirations-graceful-stop steps are no longer in your context, "
            "invoke Skill(aspirations-graceful-stop) with args='--resume': it restarts "
@@ -197,21 +200,22 @@ def _facts(ev: Dict[str, Any], handoff: str) -> str:
         text += (" handoff.yaml was written during this stop, so D7's "
                  "stop-handoff-check will pass.")
     elif handoff in _HANDOFF_OWED:
-        text += (f" No handoff has been written during this stop "
-                 f"({_HANDOFF_OWED[handoff]}): consolidation Step 9 writes it, and "
-                 "D7's stop-handoff-check refuses until it exists.")
+        from stop_handoff_check import next_command  # type: ignore
+        text += (f" No handoff with your words has been written during this stop "
+                 f"({_HANDOFF_OWED[handoff]}). One command writes it, with your own "
+                 f"words in place of the <...>: {next_command('D4.1')}")
     return text
 
 
 def _remaining(ev: Dict[str, Any], handoff: str) -> str:
     if ev.get("runner_sid"):
         return ("the rest of D4 (consolidation, through its Step 9 continuation "
-                "handoff), then D4.5, D5, D6 through D6.8, D7, D7.05 and D7.1")
+                "handoff), then D4.1, D4.5, D5, D6 through D6.8, D7, D7.05 and D7.1")
     tail = "whatever of D6.5 through D6.8 has not run, then D7, D7.05 and D7.1"
     if handoff == "fresh":
         return tail
-    return ("the continuation handoff (consolidation Step 9 -- D7's refusal prints "
-            "it verbatim), then " + tail)
+    return ("the continuation handoff (D4.1 writes it from one sentence of yours), "
+            "then " + tail)
 
 
 def block_reason(ev: Dict[str, Any], handoff: str, n: int, cap: int) -> str:
@@ -269,6 +273,27 @@ def cancel_refusal_for(session_dir: Path, sid: str) -> Optional[str]:
     if not classify(ev, sid)[0]:
         return None
     return cancel_refusal(ev, handoff_status(session_dir))
+
+
+def restore_text_for(session_dir: Path, sid: str) -> Optional[str]:
+    """What a restore text says after a compaction in place of the loop's way back in, else None.
+
+    Unlike the two refusals it also speaks while the request is still there: before D3 nothing
+    else says after a compaction which step comes next, and the loop's own entry opens a round
+    without a look at the request.
+    """
+    ev = read_evidence(session_dir)
+    asked = ev["stop_requested"] and ev["mode"] == "autonomous"
+    if asked and sid and sid == (ev["runner_sid"] or ev["latest_sid"]):
+        said = "A stop of this run is asked for and not finished. Open no round and start no new work."
+    elif classify(ev, sid)[0]:
+        said = "Your graceful stop is NOT finished. " + _facts(ev, handoff_status(session_dir))
+    else:
+        return None
+    return (f"{said}\n"
+            "Its steps are not in your context now. Your next call is "
+            "Skill(aspirations-graceful-stop) with args='--resume': it starts at GS-0, completes or "
+            f"hands back what was in flight, and every step is safe to repeat. {_DONE}")
 
 
 def hook_verdict(session_dir: Path, sid: str, log_path: Optional[Path],

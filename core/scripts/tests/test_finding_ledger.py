@@ -280,6 +280,22 @@ def test_dispose_collapses_whitespace_and_bounds_the_reason():
     assert len(row["reason"]) <= fl._REASON_MAX
 
 
+@pytest.mark.parametrize("typed, want", [
+    ("s/lane", "s/lane"),
+    ("lane", "s/lane"),                             # without the stage
+    ("x/lane", "s/lane"),                           # under another stage
+    ("▸ s/lane: detail", "s/lane"),                 # a row pasted whole
+    ("s/lane-2", "s/lane-2"),
+    ("▸ s/lane-2: detail", "s/lane-2"),             # not s/lane, which it also holds
+    ("twin", None),                                 # two stages have it
+    ("s/lane and s/lane-2", None),
+    ("x/twin", None),
+    ("s/lanes", None), ("s/lan", None), ("lanes", None), ("", None), ("s/", None),
+])
+def test_a_typed_name_stands_for_a_printed_one_only_for_certain(typed, want):
+    assert fl.meant(typed, ["s/lane", "s/lane-2", "s/twin", "t/twin"]) == want
+
+
 def test_a_fresh_disposition_restarts_the_collapsed_count():
     doc = _recorded([_finding("f1")])
     assert fl.dispose(doc, "s/n", "owned", now=NOW)["collapsed"] == 0
@@ -335,8 +351,9 @@ def test_record_run_keeps_only_fingerprinted_findings_and_prunes_old_disposition
     doc["dispositions"]["s/keep"] = {"fp": "k", "disposed_at": _stamp(2.0), "reason": "r",
                                      "detail": ""}
     fl.record_run(doc, [_finding("f9", key=("s", "n9")), _finding(None, key=("s", "bare"))],
-                  _stamp(0.0))
+                  _stamp(0.0), others=["s/blind", "s/n9"])
     assert set(doc["last_run"]["findings"]) == {"s/n9"}
+    assert doc["last_run"]["no_record"] == ["s/bare", "s/blind"], "each printed name once, n9 as a finding"
     assert set(doc["dispositions"]) == {"s/keep"}, "the 8-day-old row goes, the 2-hour row stays"
 
 

@@ -199,7 +199,8 @@ def test_numstat_malformed_record_raises():
 
 def _m(**kw):
     m = {"status": "clean", "error": "", "tree": OID, "conflicts": [], "paths": ["docs/x.md"],
-         "added": 1, "deleted": 0, "binary": 0, "framework": 0, "fw_deleting": 0, "surface": [], "ledger": []}
+         "added": 1, "deleted": 0, "binary": 0, "framework": 0, "fw_deleting": 0, "surface": [], "ledger": [],
+         "wip": []}
     m.update(kw)
     return m
 
@@ -251,6 +252,13 @@ def test_decide_ledger_that_is_not_clears_is_stop(verdict):
 def test_decide_ledger_clears_is_not_a_reason():
     led = [{"path": "a.jsonl", "verdict": "CLEARS", "reasons": []}]
     assert wrd.decide(_m(ledger=led), 0, []) == ("MERGE", [])
+
+
+def test_decide_unfinished_change_is_stop_and_so_is_one_that_could_not_be_asked_for():
+    v, rs = wrd.decide(_m(wip=["0123456789 (core/x.py)"]), 0, [])
+    assert v == "STOP" and [r["code"] for r in rs] == ["wip"] and "core/x.py" in rs[0]["text"]
+    v, rs = wrd.decide(_m(wip=None), 0, [])
+    assert v == "STOP" and [r["code"] for r in rs] == ["wip-unmeasured"]
 
 
 def test_decide_conflict_and_failed_preview_are_stop():
@@ -1164,6 +1172,16 @@ def test_a_usage_error_and_an_unmeasured_landing_no_longer_share_an_exit_code(tm
     assert ok.returncode == wrd.LAND_RC["UNMEASURED"] == 2 and "REFUSED" in ok.stderr
     typo = _run([sys.executable, str(DRAIN_PY), "landed", "--repo", str(tmp_path), "--plan", str(bad_plan), "--pln"])
     assert typo.returncode == 4 and typo.stdout == "" and "drain FAULT: UsageError" in typo.stderr
+
+
+def test_a_missing_wip_check_is_unmeasured_and_the_plan_goes_on(fx, monkeypatch):
+    fx.tip("sid-clean", {"docs/x.md": "x\n"})
+    doc = fx.report()
+    verdict = lambda: _by_sid(wrd.build_plan(str(fx.work), doc, str(AUDIT_PY)))["sid-clean"]
+    assert verdict()["verdict"] == "MERGE"                          # the control
+    monkeypatch.setitem(sys.modules, "wip_commit_gate", None)       # None there makes the import fail
+    t = verdict()
+    assert t["verdict"] == "STOP" and _codes(t) == ["wip-unmeasured"]
 
 
 def test_a_missing_helper_is_a_fault_in_both_modes_not_pythons_exit_2(fx, tmp_path):

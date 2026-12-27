@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The five fixed reads of /fresh-eyes-review Phase 2.4-2.6b in one call, each
-# printed verbatim with its own exit code. See fresh-eyes-briefing-reads.py.
-# Usage: fresh-eyes-briefing-reads.sh
+# printed verbatim with its own exit code (with --from 2.2, the eleven of
+# Phase 2.2-2.6b). See fresh-eyes-briefing-reads.py.
+# Usage: fresh-eyes-briefing-reads.sh [--from 2.2]
 set -euo pipefail
 source "$(cd "$(dirname "$0")" && pwd)/_paths.sh"
 cd "$PROJECT_ROOT"

@@ -23,8 +23,8 @@ Check local/cheap preconditions (timestamps, git log, file existence) BEFORE exp
 ## Phase 3.9: Pre-Execution Domain Steps
 
 ```
-Bash: ${ENV_PREFIX} bash core/scripts/execute-open.sh --goal {goal.id} --source {source}
-# what it runs and what to do with each line: SKILL Phase 4-pre
+Bash: ${ENV_PREFIX} bash core/scripts/execute-open.sh --goal {goal.id} --source {source} [--tree-summary if no ENV_PREFIX]
+# each line: SKILL Phase 4-pre
 IF it printed PRE-EXECUTION: follow those steps; a SKIP → skip goal, goto Phase 7.
 ```
 
@@ -39,9 +39,8 @@ IF it printed PRE-EXECUTION: follow those steps; a SKIP → skip goal, goto Phas
 ```
 Output: "▸ Intelligent retrieval: scanning knowledge tree..."
 
-# Step 1: Tree index (cached)
-Bash: load-tree-summary.sh
-IF output non-empty: Read the returned path
+# Step 1: Tree index, unless 3.9 said skip
+Bash: load-tree-summary.sh → Read any path it prints
 
 # Step 2: Reason about goal needs
 Given goal description, skill, category, verification:
@@ -50,8 +49,8 @@ Given goal description, skill, category, verification:
 
 # Step 3: Read tree node .md files (effort-gated)
 IF effort_level in ("minimal", "standard"):
-    # Decision Rules + Verified Values only, one call: one key prints an object,
-    # two or more a list with one row per key in order (an error row names why)
+    # Decision Rules + Verified Values only: add --active-content to Step 4's call; its
+    # `active` lists one row per key in order (an error row names why). No `active` list:
     Bash: tree-read.sh --active-content {primary_nodes, comma-joined}
 FOR EACH node_key in primary_nodes:
     Use its active_content when not null (saves context on routine goals);
@@ -59,7 +58,7 @@ FOR EACH node_key in primary_nodes:
 Output: "▸ Tree nodes: {keys} ({N} loaded, {A} active-only)"
 
 # Step 4: Supplementary stores, plus Step 3's bump and Step 4b's match, in one call
-Bash: execute-retrieve.sh --goal {goal.id} --source {source} --category {goal.category} --tree-nodes "{primary_nodes, comma-joined}"
+Bash: execute-retrieve.sh --goal {goal.id} --source {source} --category {goal.category} --tree-nodes "{primary_nodes, comma-joined}" [--active-content per Step 3]
 # Runs tree-retrieval-bump.sh, retrieve.sh --supplementary-only --goal, strategy-apply.sh; exit = retrieve.sh's.
 # `retrieve`: reasoning_bank, guardrails, pattern_signatures, experiences (it wrote
 # retrieval-session.json, fired Step 4a's hook). bump_rc 3 = some keys not_found, 4 = unknown: do not
@@ -238,7 +237,7 @@ If skill returns INFRASTRUCTURE_UNAVAILABLE or RESOURCE_BLOCKED:
 
 ```
 guardrail_found_issues = false
-Bash: post-exec-consult.sh --goal <id> --outcome <succeeded|failed|any> --anticipation [--remote-call] [--no-wait]
+Bash: post-exec-consult.sh --goal <id> --outcome <succeeded|failed|any> --anticipation --post-execution [--remote-call] [--no-wait]
 #   Runs guardrail-check.sh --context <infrastructure|testing> --limit 25 --outcome <o>
 #   --phase post-execution --type both for each context that applies (the script says why).
 #   succeeded = the primary action worked; failed = it did not; any = match both.
@@ -265,6 +264,8 @@ IF guardrail_found_issues: outcome_class = "deep"  # override routine
 ## Phase 4.2: Domain Post-Execution Steps
 
 ```
+# Phase 4.1's post_execution answers this (path: Read it; null: in context).
+# Only if that key is missing or reads exists null, this one call:
 Bash: source core/scripts/_paths.sh && test -f "$WORLD_DIR/conventions/post-execution.md" && echo exists && bash core/scripts/load-conventions.sh post-execution
 IF exists: Read the path it printed, if any; follow steps, collect external_changes + behavioral_observations
 ```

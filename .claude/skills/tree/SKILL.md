@@ -160,8 +160,8 @@ Read {node.file}
 #      to match. Layer A will not touch topic.
 
 #    Q2 — SUMMARY DRIFT
-#      Read the current _tree.yaml summary:
-#        bash core/scripts/tree-read.sh --node <key>
+#      Use step 1's `summary` (no hook edits it); if none printed,
+#      re-run step 1 once.
 #      The `summary` field is what `retrieve.sh` shows in previews and
 #      what the agent matches against during retrieval. If body added,
 #      removed, or replaced a major topic, the summary likely no longer

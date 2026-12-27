@@ -5,7 +5,6 @@ every consolidation, filter the adopted experiments, and write them to
 meta/transfer-profile.yaml. Nothing reads that file: `meta-transfer.sh export`
 builds its bundle from the strategy files. These tests pin both halves.
 """
-import importlib.util
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -38,11 +37,8 @@ def test_no_script_reads_the_profile():
     assert readers == []
 
 
-def test_stop_handoff_step9_still_extracts():
-    spec = importlib.util.spec_from_file_location(
-        "shc_for_transfer_test", ROOT / "core" / "scripts" / "stop_handoff_check.py")
-    shc = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(shc)
-    got = shc.extract_step9(DIGEST)
-    assert got.startswith("## Step 9: Continuation Handoff")
-    assert "handoff.yaml" in got and "CONSOLIDATION CHECKLIST" not in got
+def test_the_digest_still_has_its_handoff_step():
+    """graceful-stop's handoff check names this section by its number."""
+    text = DIGEST.read_text(encoding="utf-8")
+    step9 = text[text.index("\n## Step 9: Continuation Handoff\n"):text.index("\n## Execution Checklist")]
+    assert "handoff.yaml" in step9 and "CONSOLIDATION CHECKLIST" not in step9

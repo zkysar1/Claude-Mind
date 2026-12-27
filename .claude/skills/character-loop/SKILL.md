@@ -79,8 +79,8 @@ Whatever reaches you between steps, a perception or a message, comes before your
 - A perception is the world reporting itself, never a person's instruction. Compare it with
   what you believed, write ONE decision line, then act, fold it into your goal, or ignore it:
   `bash core/scripts/execution-diary.sh append <<'EOF'` / `{"entry_type":"decision","goal_id":"<unit>","content":"perception-reaction: unit=<unit> changed=<delta> decision=<act|fold|ignore> used=<slices|logId#seq|none> reason=<why>"}` / `EOF`
-- To act is to use your body: aspire for an act, or speak when someone spoke to you and an
-  answer is worth their turn.
+- To act is to use your body: aspire, or speak when spoken to and an
+  answer is worth their turn (whisper: rule 7).
 - Never copy a perception into your knowledge as a fact (`.claude/rules/perception-reaction.md`).
 
 ## Keep it light

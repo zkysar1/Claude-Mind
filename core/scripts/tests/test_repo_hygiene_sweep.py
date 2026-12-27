@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -466,7 +467,7 @@ def _run_main(monkeypatch, capsys, tmp_path, root_remotes, argv, out=True):
         PROJECT_ROOT=str(root), WORLD_DIR=str(tmp_path / "world")))
     monkeypatch.setattr(rhs, "enumerate_repos", lambda root: (list(repos), None))
     monkeypatch.setattr(rhs, "load_open_goal_ids", lambda root: (set(), "", None))
-    monkeypatch.setattr(rhs, "_gh_merged_heads", lambda repo: (set(), None))
+    monkeypatch.setattr(rhs, "_gh_merged_heads", lambda repo: (set(), False, None))
     monkeypatch.setattr(rhs, "lane_worktree", lambda repo: {"prunable": []})
     monkeypatch.setattr(rhs, "lane_branches", lambda *a, **k: {
         "merged_candidates": [], "unmerged_report": [], "kept": []})
@@ -475,7 +476,7 @@ def _run_main(monkeypatch, capsys, tmp_path, root_remotes, argv, out=True):
     monkeypatch.setattr(rhs, "lane_junk", lambda repo: [])
     monkeypatch.setattr(
         rhs, "lane_open_prs",
-        lambda repo, stale_days=14: (list(ESTATE_PRS[repo.name]), None))
+        lambda repo, stale_days=14: (list(ESTATE_PRS[repo.name]), False, None))
     out_args = ["--out", str(tmp_path / "report.jsonl")] if out else []
     rc = rhs.main(["--no-fetch", *out_args, *argv])
     return rc, capsys.readouterr().out
@@ -538,3 +539,138 @@ def test_the_default_report_file_carries_the_box_name(monkeypatch, capsys, tmp_p
     reports = sorted(p.name for p in (tmp_path / "world" / "audit-reports").iterdir())
     assert rc == 0
     assert reports == ["repo-hygiene-2026-12-14-rack-box.07.jsonl"]
+
+
+# ---------------------------------- : the list cap names truncated repos
+
+def _write_fake_gh(tmp_path, open_rows, merged_rows=None):
+    """A fake `gh` whose `pr list` emits exactly the given rows.
+
+    It records every argv it saw and refuses anything that is not a `pr list`
+    shape, so a test can prove the cap warning comes from the row count and not
+    from some other call.
+    """
+    if merged_rows is None:
+        merged_rows = []
+    # The rows live in data FILES, not inline: a 100-row JSON blob exceeds the
+    # shell's max single-argument length ("File name too long" on cat '<huge>'),
+    # so an inline payload silently returned zero rows and the cap test proved
+    # nothing.
+    (tmp_path / "fake-gh-open.json").write_text(json.dumps(open_rows),
+                                                encoding="utf-8")
+    (tmp_path / "fake-gh-merged.json").write_text(json.dumps(merged_rows),
+                                                  encoding="utf-8")
+    gh = tmp_path / "gh"
+    gh.write_text(
+        "#!/bin/sh\n"
+        "echo \"$@\" >> \"$FAKE_GH_LOG\"\n"
+        "if [ \"$1\" = pr ] && [ \"$2\" = list ]; then\n"
+        "  if [ \"$3\" = --state ] && [ \"$4\" = open ]; then\n"
+        "    cat \"$FAKE_GH_DIR/fake-gh-open.json\"\n"
+        "  elif [ \"$3\" = --state ] && [ \"$4\" = merged ]; then\n"
+        "    cat \"$FAKE_GH_DIR/fake-gh-merged.json\"\n"
+        "  fi\n"
+        "  exit 0\n"
+        "fi\n"
+        "echo 'fake-gh: unexpected call' >&2\n"
+        "exit 1\n",
+        encoding="utf-8")
+    gh.chmod(0o755)
+    return gh
+
+
+def _run_main_with_fake_gh(monkeypatch, capsys, tmp_path, open_rows, merged_rows=None):
+    """main() over one fleet clone, with a fake gh at the FRONT of PATH.
+
+    Returns (rc, stdout, fake-gh argv log) so a test can pin both the warning
+    and the command shape that produced it.
+    """
+    import types
+    root = _clone(tmp_path, "root", origin=FLEET % "Mind")
+    repo = _clone(tmp_path, "svc", origin=FLEET % "Svc")
+    monkeypatch.setitem(sys.modules, "_paths", types.SimpleNamespace(
+        PROJECT_ROOT=str(root), WORLD_DIR=str(tmp_path / "world")))
+    monkeypatch.setattr(rhs, "enumerate_repos", lambda root: (list([repo]), None))
+    monkeypatch.setattr(rhs, "load_open_goal_ids", lambda root: (set(), "", None))
+    monkeypatch.setattr(rhs, "lane_worktree", lambda repo: {"prunable": []})
+    monkeypatch.setattr(rhs, "lane_branches", lambda *a, **k: {
+        "merged_candidates": [], "unmerged_report": [], "kept": []})
+    monkeypatch.setattr(rhs, "lane_stash", lambda repo: [])
+    monkeypatch.setattr(rhs, "lane_freshness", lambda repo: {})
+    monkeypatch.setattr(rhs, "lane_junk", lambda repo: [])
+
+    gh = _write_fake_gh(tmp_path, open_rows, merged_rows)
+    gh_log = tmp_path / "fake-gh-argv.log"
+    gh_log.touch()
+    # The lane checks shutil.which("gh") AND runs GH; the module-level GH was
+    # computed at import from the real PATH, so point it at the fake AND put the
+    # fake's dir at the front of PATH so which() resolves to it too.
+    monkeypatch.setattr(rhs, "GH", str(gh))
+    monkeypatch.setenv("PATH", "%s:%s" % (tmp_path, os.environ["PATH"]))
+    monkeypatch.setenv("FAKE_GH_LOG", str(gh_log))
+    monkeypatch.setenv("FAKE_GH_DIR", str(tmp_path))
+    rc = rhs.main(["--no-fetch", "--json", "--date", "2026-12-14",
+                   "--out", str(tmp_path / "report.jsonl")])
+    return rc, capsys.readouterr().out, gh_log.read_text(encoding="utf-8")
+
+
+def test_a_repo_at_the_list_cap_is_named_in_the_warnings(monkeypatch, capsys, tmp_path):
+    """The  defect: a `gh pr list --limit 100` repo returns exactly the
+    cap and the rows past it -- the OLDEST open PRs -- are silently dropped. The
+    summary must name that repo, not let the under-count pass as complete.
+    """
+    rows = [{"number": n, "title": "t%d" % n, "updatedAt": "2026-12-13T10:00:00Z",
+             "isDraft": False, "headRefName": "b%d" % n}
+            for n in range(rhs.PR_LIST_LIMIT)]
+    assert len(rows) == rhs.PR_LIST_LIMIT
+    rc, out, _ = _run_main_with_fake_gh(monkeypatch, capsys, tmp_path, rows)
+    summary = json.loads(out)
+    assert rc == 0
+    hits = [w for w in summary["warnings"] if "svc" in w]
+    assert hits, summary["warnings"]
+    assert "open-PR list hit the %d-row cap" % rhs.PR_LIST_LIMIT in hits[0], hits
+
+
+def test_a_repo_below_the_cap_is_not_warned_about(monkeypatch, capsys, tmp_path):
+    """Control: the same path with fewer rows than the cap emits NO cap warning,
+    so the test above is proving the threshold, not the mere presence of text.
+    """
+    rows = [{"number": n, "title": "t%d" % n, "updatedAt": "2026-12-13T10:00:00Z",
+             "isDraft": False, "headRefName": "b%d" % n}
+            for n in range(rhs.PR_LIST_LIMIT - 1)]
+    rc, out, _ = _run_main_with_fake_gh(monkeypatch, capsys, tmp_path, rows)
+    summary = json.loads(out)
+    assert rc == 0
+    assert not [w for w in summary["warnings"] if "cap" in w], summary["warnings"]
+
+
+def test_a_merged_list_at_the_cap_is_named_too(monkeypatch, capsys, tmp_path):
+    """The merged-PR lane carries the same --limit 100 and the same silent-drop
+    shape, so it must warn too (g-306-792).
+    """
+    open_rows = [{"number": 1, "title": "new", "updatedAt": "2026-12-13T10:00:00Z",
+                  "isDraft": False, "headRefName": "a"}]
+    merged_rows = [{"number": n, "headRefName": "m%d" % n,
+                    "mergeCommit": {"oid": "x" * 40}, "mergedAt": "2026-12-01T00:00:00Z"}
+                   for n in range(rhs.PR_LIST_LIMIT)]
+    rc, out, _ = _run_main_with_fake_gh(monkeypatch, capsys, tmp_path,
+                                        open_rows, merged_rows)
+    summary = json.loads(out)
+    assert rc == 0
+    hits = [w for w in summary["warnings"] if "merged-PR list hit the" in w]
+    assert hits, summary["warnings"]
+    assert "svc" in hits[0], hits
+
+
+def test_the_cap_warning_names_the_row_count_in_the_command(monkeypatch, capsys, tmp_path):
+    """The fake gh's own argv log pins the shape that produced the warning: the
+    lanes must ask gh for --limit PR_LIST_LIMIT, so the cap detection and the
+    command are one thing, not two.
+    """
+    rows = [{"number": n, "title": "t%d" % n, "updatedAt": "2026-12-13T10:00:00Z",
+             "isDraft": False, "headRefName": "b%d" % n}
+            for n in range(rhs.PR_LIST_LIMIT)]
+    rc, out, argv_log = _run_main_with_fake_gh(monkeypatch, capsys, tmp_path, rows)
+    assert rc == 0
+    assert any("--state open --limit %d" % rhs.PR_LIST_LIMIT in line
+               for line in argv_log.splitlines()), argv_log

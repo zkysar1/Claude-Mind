@@ -46,6 +46,16 @@ What the one-call sweep does:
 # diary line.
 ```
 
+Phase 4-pre's `execute-open.sh --inbound` runs that same call, with the same
+arguments, after its other steps; it is passed only when `ENV_PREFIX` is empty,
+since the sweep reads and writes as `MIND_AGENT` and its call never carried the
+prefix. Phase 3.97 still makes the decision, at the same point as before, from
+the `▸ INBOUND` part. It runs the call itself when that part is missing (a
+cross-agent goal, or execute-open printed nothing) or ends "by hand" (the sweep
+could not run, exited non-zero or printed no readable JSON). A part that says
+"not run/unknown" because the JSON lists errors is read as before: the count
+covers only what the sweep could read.
+
 ## What the retrieval protocol writes on the side (Phase 4)
 
 ```text

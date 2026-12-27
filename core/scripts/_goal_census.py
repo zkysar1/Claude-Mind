@@ -172,7 +172,7 @@ def evicted_status_in(items, goal_id):
     id here. Every hand-rolled "scan live, then archive" lookup therefore
     returns None for a goal that provably COMPLETED, and an empty goal-id
     lookup is not an absence (guard-5278, guard-4748). This is the third
-    consumer of that one blind spot; `retrieve.py::_is_goal_terminal` and
+    consumer of that one blind spot; `retrieve.py::_goal_id_is_terminal` and
     `goal-resolve.py` are the first two.
 
     NOT ADOPTED BY (guard-4622 — a shared helper does not make its non-adopters

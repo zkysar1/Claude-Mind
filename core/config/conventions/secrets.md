@@ -6,6 +6,7 @@
 
 ## Access Pattern
 - Check: `env-read.sh has KEY_NAME` (exit 0 = present)
+- Check several: `env-read.sh has KEY_A KEY_B` prints `KEY: true|false|unknown (<reason>)` per key; exit 0 = all present, 1 = one is false, 2 = none false but one unknown
 - Read: `env-read.sh value KEY_NAME` (consume in same Bash call)
 - Register new: `env-read.sh register KEY_NAME "description"`
 - Status: `env-read.sh status` (JSON array of all keys)

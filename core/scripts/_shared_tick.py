@@ -29,8 +29,8 @@ Callers — keep this list current, it is the caller inventory (g-115-8200):
     (g-375-80). Before it, a worker's carrier aged through any stretch without
     a Bash call, and a slow Body's Read/Edit/Grep stretch lasted hours: the
     stranded-claim sweep released a fleet box's live claim at 04:42 on 2026-09-29.
-    In an ASSISTANT session, which is no Body and has no carrier, the same call
-    renews the goal claims that session holds (`_maybe_renew_seat_claims`).
+    In an ASSISTANT session the same call renews the goal claims that session
+    holds, whatever carrier it has (`_maybe_renew_seat_claims`).
 """
 
 from __future__ import annotations
@@ -111,26 +111,30 @@ def maybe_tick(agent: str, sid: str, state_dir: Path, project_root: Path,
     per-SID stamp under core/logs that every tool-call hook shares. A caller
     passes `full_allowed=False` when its environment is not the one the full
     tick's agent-wide legs were built for; the reducer then keeps its other
-    cadences. A session with NO carrier is not a Body (an observer, an
-    assistant) and never ticks, and this never creates the carrier: /start
-    and the tick own that. Nor does a session its worker /stop LANDED
+    cadences. A session with NO carrier is not a Body and never ticks, and
+    this never creates the carrier: /start and the tick own that. Nor does a
+    session its worker /stop LANDED
     (_session_binding.landed_mode_in): its Body is closed, and a carrier it
     kept fresh would read as a live worker to the reducer's sweeps and to the
     worker-ref retire gate for as long as the session stayed open. Fail-open
     on every path.
 
-    Such a session may still hold goals. When it is an ASSISTANT one, the hook that
-    runs after every tool call (`full_allowed=False`) renews them instead. The Bash
-    hook leaves that alone: its fast path mirrors this decision by hand.
+    An ASSISTANT session may hold goals too, and no carrier keeps them for it. The hook
+    that runs after every tool call (`full_allowed=False`) renews them first, whether the
+    session has a carrier or not. The Bash hook leaves that alone: its fast path mirrors
+    the decision to tick by hand.
     """
     try:
         if not sid or any(c in sid for c in ("/", "\\", "\n", "\r", " ")) or ".." in sid:
             return
         from _session_binding import _SESSIONS_DIRNAME, landed_mode_in
         session_dir = state_dir.parent / _SESSIONS_DIRNAME / sid
-        if not (state_dir / f"body-heartbeat-{sid}.json").is_file() or landed_mode_in(session_dir):
-            if not full_allowed:
+        if not full_allowed:
+            try:   # a renewal that fails must not cost a Body its tick
                 _maybe_renew_seat_claims(agent, sid, session_dir, project_root, script_dir, via=via)
+            except Exception:
+                pass
+        if not (state_dir / f"body-heartbeat-{sid}.json").is_file() or landed_mode_in(session_dir):
             return
         if pytest_suppressed():
             return
@@ -165,11 +169,14 @@ def _maybe_renew_seat_claims(agent: str, sid: str, session_dir: Path, project_ro
                              script_dir: Path, *, via: str = "") -> None:
     """Start seat-claim-renew.py for an ASSISTANT session, at most once per SEAT_CLAIM_CHECK_S.
 
-    An assistant session writes no carrier, so nothing told the doors that judge a claim that
-    its holder was alive, and a worker took over goals such a session was still working on
-    (g-306-819 on 2026-12-22, 4 h 1 min after its claim; earlier: rb-100277, rb-101472,
-    rb-102124). The tool call that brings us here IS the evidence that the session lives. One
-    that stops calling tools renews nothing, and its claims lapse as they always did.
+    No carrier keeps a claim for an assistant session: it has none, or an observer's (/start
+    writes that one while the agent runs), or the closed one of its worker life. So the doors
+    that judge a claim took its goals for abandoned, and a worker took over goals such a
+    session was still working on (g-306-819 on 2026-12-22, 4 h 1 min after its claim; earlier:
+    rb-100277, rb-101472, rb-102124; sessions with a carrier, left out until then: seven goals
+    on 2026-12-25, g-353-13836). The tool call that brings us here IS the evidence that the
+    session lives. One that stops calling tools renews nothing, and its claims lapse as they
+    always did.
     """
     from _session_binding import binding_mode_in
     if binding_mode_in(session_dir) != "assistant" or pytest_suppressed():

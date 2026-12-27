@@ -145,6 +145,23 @@ def test_the_bulk_limit_counts_only_what_was_not_published(tmp_path):
     assert _publish(a, probe_env, env_extra=limit).stdout == "ASSISTANT-PUBLISH-HELD n=4 limit=3\n"
 
 
+def test_commits_already_on_another_seats_carrier_are_not_counted(tmp_path):
+    """Commits a worker Body already published on its own carrier ref are on origin: a box whose
+    main holds them must not count them as unpublished and hold (guard-3423's false count)."""
+    origin, a, _b, probe_env, _calls = _fx(tmp_path)
+    limit = {"ITERATION_PUSH_BULK_ALARM": "3"}
+    for n in range(1, 5):
+        _commit_file(a, f"w{n}.txt", "x\n", f"worker commit {n}")
+    _must(a, "push", "-q", "origin", "HEAD:refs/workers/zeta/0f0e0d0c-2222-4333-8444-555566667777")
+
+    r = _publish(a, probe_env, env_extra=limit)
+
+    assert r.returncode == 0 and r.stdout == "", _out(r)
+    assert _carrier(origin) == "", "commits already on origin were published again"
+    _commit_file(a, "mine.txt", "m\n", "mine")
+    _assert_publishes(origin, a, probe_env, env_extra=limit)  # the one new commit is under the limit
+
+
 @pytest.mark.parametrize("answer", [
     "pusher - alpha is RUNNING here and no worker Body is, so its own close pushes the shared branch",
     "worker - a worker Body runs here (ab12cd34): its loop publishes a worker ref, never the shared branch",

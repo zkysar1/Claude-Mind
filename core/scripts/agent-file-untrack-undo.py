@@ -15,13 +15,16 @@ COPIES, with no git step that writes over a live file:
 
   1. back up   -- record md5 of every live agent file the untrack removed, so a
                    later verification can prove the live bytes never moved.
-  2. store first -- on the box holding the runner claim, adopt the store's current
-                   bytes for the paths being re-tracked. The no-clobber pull
-                   (owncloud_sync.pull_agent_stores) is the real store-first step;
-                   it SKIPS paths git's index carries, so it must run BEFORE the
-                   index re-add. A box with no store (a scratch test, a local
-                   deployment) reads this as "the store is the git blobs at the
-                   untrack commit" and adopts those instead.
+  2. store first -- pull each agent's stores from the store before the index
+                   re-add (owncloud-pull.sh --agent <name> --with-stores; the
+                   no-clobber pull SKIPS paths git's index carries, so it must
+                   run BEFORE the index re-add). If the pull cannot run, the
+                   undo REFUSES rather than re-tracking on untrack-commit blobs
+                   (`git show <untrack_commit>:<path>` gives rc 128 for a path
+                   the untrack commit removed, so the old stand-in adopted 0
+                   files while claiming it adopted all -- g-399-13). A box with
+                   no store (a scratch test) passes --source-store as the
+                   store's stand-in.
   3. index-only -- `git add -f` the exact paths the untrack commit removed. `git
                    add` stages the WORKTREE bytes into the index and never writes
                    the worktree, so no live file is touched. Because step 2 made
@@ -37,10 +40,16 @@ where a box re-tracked its own store-current copies, and the existing
 _ip_setaside_ignored_overwrites helper (iteration-push.sh) keeps a box's local
 bytes aside before a merge replaces them where they could differ.
 
-STORE-FIRST-ON-HOLDER: the store-first step is a HOLDER operation -- a non-holder
-cannot pull (NoClaimError). This script takes --source-store <dir> so a scratch test
-can drive the two-machine shape without a live store; with no --source-store and no
-backend reachable it adopts the git blobs at the untrack commit and SAYS SO.
+STORE-FIRST-ON-HOLDER: the store-first step pulls each agent's stores from the
+store (owncloud-pull.sh --agent <name> --with-stores; a no-clobber pull that
+SKIPS paths git's index carries, so it runs BEFORE the index re-add). The pull
+is NOT claim-gated: claim refusal is on store WRITES, not on the pull (the old
+docstring said a non-holder cannot pull; that was wrong, g-399-13). This script
+takes --source-store <dir> so a scratch test can drive the two-machine shape
+without a live store; with no --source-store it pulls the stores, and if the
+pull cannot run it REFUSES rather than re-tracking on untrack-commit blobs,
+which `git show <untrack_commit>:<path>` cannot give for a path the commit
+removed (rc 128).
 
 Usage:
   python3 agent-file-untrack-undo.py --repo <dir> --untrack-commit <sha>
@@ -125,15 +134,57 @@ def _backup(repo: Path, paths: list[str], backup_dir: Path) -> dict[str, str]:
     return recorded
 
 
+def _agents_from_paths(paths: list[str]) -> list[str]:
+    """The agent names a path list covers: agents/<name>/... -> <name>."""
+    seen: dict[str, None] = {}
+    for rel in paths:
+        parts = Path(rel).parts
+        if len(parts) >= 2 and parts[0] == "agents":
+            seen.setdefault(parts[1])
+    return sorted(seen)
+
+
+def _pull_stores(agents: list[str], dry_run: bool) -> tuple[bool, str]:
+    """Pull each agent's stores from the store via owncloud-pull.sh.
+
+    The canonical store-first step: owncloud-pull.sh --agent <name> --with-stores
+    materialises the loop-written stores (a no-clobber pull that SKIPS paths git's
+    index carries, so it must run BEFORE `git add -f` re-adds them). A dry run uses
+    --stores-dry-run, which lists and classifies without writing. Returns
+    (ok, note). The pull is NOT claim-gated: claim refusal is on store WRITES, not
+    on the pull (the old docstring said otherwise and was wrong, g-399-13)."""
+    flag = "--stores-dry-run" if dry_run else "--with-stores"
+    notes: list[str] = []
+    ok = True
+    from _runtime_bash import bash_cmd
+    for agent in agents:
+        cp = subprocess.run(
+            bash_cmd("core/scripts/owncloud-pull.sh", "--agent", agent, flag),
+            capture_output=True, text=True, check=False,
+        )
+        out = (cp.stdout or "").strip()
+        err = (cp.stderr or "").strip()
+        if cp.returncode != 0:
+            ok = False
+            notes.append(f"agent={agent} rc={cp.returncode}: "
+                         f"{(err or out)[:200]}")
+        else:
+            notes.append(f"agent={agent}: {(out or err)[:200] or 'ok'}")
+    return ok, "; ".join(notes)
+
+
 def _adopt_store(repo: Path, paths: list[str], source_store: Path | None,
-                 untrack_commit: str, dry_run: bool) -> tuple[int, str]:
+                 agents: list[str], dry_run: bool) -> tuple[int, str]:
     """Make the worktree bytes of `paths` equal the store's current copies.
 
     Returns (adopted_count, note). With `source_store`, copy each path's bytes from
-    there (the scratch-test stand-in for the store). Without it, adopt the git blobs
-    at the untrack commit -- the best available stand-in for the store on a box that
-    cannot reach one, and it SAYS SO (guard-2443: a silent skip reads as a clean
-    result)."""
+    there (the scratch-test stand-in for the store). Without it, pull the agents'
+    stores from the store (owncloud-pull.sh --with-stores, or --stores-dry-run on a
+    dry run) and count the paths the pull materialised. If the pull cannot run,
+    this REFUSES: the re-tracking must not proceed on untrack-commit blobs, which
+    `git show <untrack_commit>:<path>` cannot give for a path the commit removed
+    (rc 128) — the old stand-in adopted 0 files while claiming it adopted all
+    (g-399-13)."""
     adopted = 0
     note = ""
     if source_store is not None:
@@ -151,20 +202,27 @@ def _adopt_store(repo: Path, paths: list[str], source_store: Path | None,
         note = (f"adopted {adopted} path(s) from --source-store "
                 f"{source_store}")
         return adopted, note
-    # No --source-store: adopt the git blobs at the untrack commit.
+    # No --source-store: pull the stores from the store ().
+    if not agents:
+        return -1, ("refused: no agent name derivable from the paths, so the "
+                    "store pull cannot run; pass --agent or --source-store")
+    ok, pull_note = _pull_stores(agents, dry_run)
+    if not ok:
+        return -1, (f"refused: the store pull failed, so the re-tracking is not "
+                    f"run ({pull_note}); run "
+                    f"`bash core/scripts/owncloud-pull.sh --agent <name> "
+                    f"--with-stores` or pass --source-store")
     if dry_run:
-        return len(paths), "dry-run: would adopt the untrack-commit blobs (no --source-store)"
+        return adopted, (f"dry-run: store pull would run for "
+                         f"{', '.join(agents)} ({pull_note}); adoption is not "
+                         f"counted before the pull runs")
+    # Real run: the pull materialised the stores; count the untracked paths that
+    # now exist on disk (the pull's own per-agent summary is in pull_note).
     for rel in paths:
-        blob = _git(repo, "show", f"{untrack_commit}:{rel}", check=False)
-        if blob.returncode != 0:
-            continue
-        dest = repo / rel
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(blob.stdout.encode("utf-8", "surrogateescape"))
-        adopted += 1
-    note = (f"adopted {adopted} path(s) from the untrack-commit blobs "
-            f"(NO --source-store and no reachable store: this is a STAND-IN for the "
-            f"store, not the store; on a live box run store-first-on-holder)")
+        if (repo / rel).exists() or (repo / rel).is_symlink():
+            adopted += 1
+    note = (f"pulled the stores from the store for {', '.join(agents)} "
+            f"({pull_note}); {adopted} path(s) present on disk after the pull")
     return adopted, note
 
 
@@ -209,8 +267,12 @@ def undo(repo: Path, untrack_commit: str, *, agents: list[str] | None = None,
     stats["live_before_md5"] = live_before
 
     # 2. store first (holder operation; --source-store is the scratch-test stand-in)
-    adopted, note = _adopt_store(repo, paths, source_store, untrack_commit, dry_run)
+    agents = _agents_from_paths(paths)
+    adopted, note = _adopt_store(repo, paths, source_store, agents, dry_run)
     stats["store_first"] = note
+    if adopted < 0:
+        stats["error"] = note
+        return stats
 
     # 3. index-only re-add (git add stages worktree bytes; never writes the worktree)
     if dry_run:

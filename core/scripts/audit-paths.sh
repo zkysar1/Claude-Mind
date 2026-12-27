@@ -46,6 +46,7 @@ shopt -s nullglob
 for conf in "$(agents_root)"/*/local-paths.conf; do
   while IFS='=' read -r key value; do
     value="${value%%$'\r'}"   # strip trailing CR on Windows
+    value="${value#[\"\']}" value="${value%[\"\']}"   # and the quotes: in a rule they match nothing
     case "$key" in
       WORLD_PATH|META_PATH)
         [[ -n "$value" ]] && canonical_roots["$value"]=1

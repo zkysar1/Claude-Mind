@@ -685,6 +685,27 @@ def test_the_first_correction_of_a_counter_is_counted(running_daemon, monkeypatc
         assert json.loads(body)["record"]["utilization"]["times_helpful__corrected"] == n
 
 
+@pytest.mark.parametrize("counter", ["times_followed", "times_followed_worked"])
+def test_a_use_counter_is_counted_from_nothing(running_daemon, monkeypatch, counter):
+    """No record is given a use counter, so its first count finds none, and nothing else on the record moves ()."""
+    monkeypatch.delenv("UTILIZATION_COUNTERS_SPOOLED", raising=False)
+    project_root, port = running_daemon
+    _post(port, "/v1/store/append", {"store": "guardrails"},
+          json.dumps(_guard_rec(id="guard-200")).encode("utf-8"))
+    for store, rec_id, path in (("reasoning-bank", "rb-002", _rb_path(project_root)),
+                                ("guardrails", "guard-200", _guard_path(project_root))):
+        before = next(r for r in _read_jsonl(path) if r["id"] == rec_id)["utilization"]
+        assert counter not in before
+        for times in (1, 2):
+            status, body = _post_err(port, "/v1/store/increment",
+                                     {"store": store, "id": rec_id, "field": f"utilization.{counter}"})
+            assert status == 200, body
+            after = next(r for r in _read_jsonl(path) if r["id"] == rec_id)["utilization"]
+            assert after[counter] == times
+        assert {k: after[k] for k in before if k != "utilization_score"} == {
+            k: before[k] for k in before if k != "utilization_score"}
+
+
 def test_guard_increment_invalid_prefix(running_daemon):
     _, port = running_daemon
     status, body = _post_err(port, "/v1/store/increment",

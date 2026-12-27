@@ -51,7 +51,16 @@ and the result gains `agent`, `stores`, `dropped`, `mine_lt_2`, `read_errors`
 and `degraded` (some store unreadable; its counts are missing, never zero).
 When no store can be read for any sensor it prints nothing and exits 2.
 
-Usage: strategic-scan-sensors.sh [--compact PATH] [--cap N] [--json]
+S3b coverage (--coverage, needs --json; LLM-reduction item 490): S3b's
+`work-alignment.sh coverage` read has constant arguments and runs on every
+scan, so it rides this call. On the success path the object gains
+`s3b_coverage`, that read's JSON whole, and `s3b_coverage_rc`. A read that
+cannot start, times out, exits non-zero or prints anything but its object
+gives {"error": "coverage: not read (<reason>)"}, never an empty coverage, so
+S3b falls back to its own call. It never changes this script's exit code or
+any other key; on the exit-2 paths nothing is printed, as before.
+
+Usage: strategic-scan-sensors.sh [--compact PATH] [--cap N] [--json [--coverage]]
                                  [--fleet [--entries N] [--agent NAME]]
   default: one line per selected sensor plus a summary line; --json: one object.
 """
@@ -274,6 +283,33 @@ def add_fleet(result, agent, roster, run, entries=DEFAULT_ENTRIES):
     return reads > 0 or not result["selected"]
 
 
+def read_coverage(run, agent=None):
+    """{"s3b_coverage": object, "s3b_coverage_rc": rc}; an unread coverage is an error, never empty."""
+    from _runtime_bash import bash_cmd
+    env = dict(os.environ)
+    if agent:
+        env["MIND_AGENT"] = agent
+    rc = None
+    try:
+        rc, out, err = run(bash_cmd("core/scripts/work-alignment.sh", "coverage"), env)
+        try:
+            data = json.loads(out or "")
+        except ValueError:
+            data = None
+        if rc != 0:
+            msg = data.get("error") if isinstance(data, dict) else None
+            tail = (err or out or "").strip().splitlines()
+            why = f"rc={rc}: {msg or (tail[-1] if tail else 'no output')}"
+        elif not (isinstance(data, dict) and isinstance(data.get("self_priorities"), list)
+                  and isinstance(data.get("uncovered_priorities"), list)):
+            why = "output is not the coverage object"
+        else:
+            return {"s3b_coverage": data, "s3b_coverage_rc": rc}
+    except Exception as exc:  # noqa: BLE001 - reported, never swallowed
+        why = f"could not run: {type(exc).__name__}: {exc}"
+    return {"s3b_coverage": {"error": f"coverage: not read ({why[:300]})"}, "s3b_coverage_rc": rc}
+
+
 def default_compact_path():
     from _paths import AGENT_DIR
     if AGENT_DIR is None:
@@ -341,9 +377,13 @@ def main(argv=None, run=default_run, roster=None):
                         help=f"with --fleet: newest records returned per sensor (default {DEFAULT_ENTRIES})")
     parser.add_argument("--agent", default=os.environ.get("MIND_AGENT"),
                         help="with --fleet: the agent whose store counts as mine (default $MIND_AGENT)")
+    parser.add_argument("--coverage", action="store_true",
+                        help="with --json: add S3b's work-alignment.sh coverage read as s3b_coverage")
     args = parser.parse_args(argv)
     if args.entries is not None and not args.fleet:
         parser.error("--entries needs --fleet")
+    if args.coverage and not args.json:
+        parser.error("--coverage needs --json")
     if args.fleet and not args.agent:
         print("strategic-scan-sensors: --fleet needs --agent or $MIND_AGENT", file=sys.stderr)
         return 2
@@ -369,6 +409,8 @@ def main(argv=None, run=default_run, roster=None):
             print("strategic-scan-sensors: --fleet read no experience store: "
                   + "; ".join(sorted({e["error"] for e in result["read_errors"]})), file=sys.stderr)
             return 2
+    if args.coverage:
+        result.update(read_coverage(run, args.agent))
     if args.json:
         print(json.dumps(result, indent=2, sort_keys=True))
     else:

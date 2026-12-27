@@ -630,8 +630,8 @@ def test_history_vacuum_tick_reads_its_config_and_runs_its_entry_with_the_variab
     assert (base / ".history" / ".vacuum-last-run").exists(), out
 
 
-# worker-ref-consume.sh (). iteration-close.sh runs its --check with the variable
-# inherited, and the script built every helper path from `cd ... && pwd` (the /c/... form).
+# worker-ref-consume.sh (). A caller that sourced _platform.sh hands it the variable
+# exported, and the script built every helper path from `cd ... && pwd` (the /c/... form).
 # Measured by running test_worker_ref_consume.py whole with the variable exported: five tests
 # failed, all on a helper python could not open (the carry ledger read UNREADABLE, the merge
 # audit UNMEASURED, the retire gate refused). These two reuse its fixtures and its assertions.

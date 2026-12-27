@@ -106,13 +106,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from _bash_helpers import BASH  # noqa: E402  (guard-580: never a bare "bash" argv[0])
 from _daemon_fixture import DaemonFixture  # noqa: E402
+from _paths import agent_dir, enumerate_agent_confs  # noqa: E402
 
 CORE_SCRIPTS = Path(__file__).resolve().parents[1]
 RELEASE = CORE_SCRIPTS / "aspirations-release.sh"
 IN_FLIGHT = CORE_SCRIPTS / "team-state-in-flight.sh"
 TEAM_STATE_READ = CORE_SCRIPTS / "team-state-read.sh"
 
-AGENT = "alpha"
+# A Body row is written and cleared only for an agent whose dir exists in this checkout, so name the
+# resident one where "alpha" is not (). Every write still lands in the fixture's tmp world.
+AGENT = "alpha" if agent_dir("alpha").is_dir() else next(
+    (conf.parent.name for conf in enumerate_agent_confs()), "alpha")
 # Synthetic, and verified absent from every live queue before this file was
 # written. Do NOT swap it for a real cadence id like : the sibling claim
 # test can use one safely because it never leaves 127.0.0.1:<fixture port>, and
@@ -353,6 +357,8 @@ def test_release_clears_the_body_in_flight_row():
     runner. The body branch is the one a fixture can honestly reach, and it is
     also the branch with no CAS behind it, so it carries the larger risk.
     """
+    if not agent_dir(AGENT).is_dir():
+        pytest.skip("no agent is resident in this checkout, so no Body row is written or cleared")
     with tempfile.TemporaryDirectory() as tmpd:
         world = _make_world(Path(tmpd))
         # A Body-row write for an agent with no stored row is refused () and the

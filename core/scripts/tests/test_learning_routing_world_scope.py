@@ -34,7 +34,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-from _frontier_world import requires_configured_world
+import pytest
+
+from _frontier_world import requires_configured_world, world_self_role
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO = SCRIPT_DIR.parents[2]
@@ -130,4 +132,7 @@ def test_ownership_predicate_discriminates():
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     assert mod.world_owns_agent_corpus() is True
-    assert mod.load_all_experiences(), "real world must load a non-empty corpus"
+    corpus = mod.load_all_experiences()
+    if not corpus and world_self_role() not in (None, "frontier"):
+        pytest.skip("no agent of this deployment has an experience record yet, so there is no corpus to load")
+    assert corpus, "real world must load a non-empty corpus"

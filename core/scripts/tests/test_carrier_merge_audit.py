@@ -600,6 +600,74 @@ def test_several_rewritten_checks_are_all_named_and_the_list_is_capped():
     assert "C6" not in line and line.endswith("(+2 more)"), line
 
 
+# ------------------------------------- rows rotated to the archive sibling ()
+LEDGER_ARCHIVE = "agents/alpha/ledger-archive.jsonl"
+
+
+def _arch(record, **kw):
+    """The archive's copy of a row: rotation stamps these two keys onto it."""
+    return {**record, "archived": True, "archived_date": "2026-12-22", **kw}
+
+
+def _rotated(archive, rows=FIVE):
+    """The tip deletes the first two live rows and the merge honoured it."""
+    base = pre = jl(*rows)
+    tip = merged = jl(*rows[2:])
+    return cma.audit(pre, tip, merged, base, PATH, archive)
+
+
+def test_rows_the_tip_moved_into_the_archive_sibling_clear_and_are_counted():
+    # A live row is written with both rotation stamps already on it (experience.py).
+    rows = [rec(1, archived=False, archived_date=None), rec(2, archived=False, archived_date=None), *FIVE[2:]]
+    rep = _rotated(jl(_arch(rows[0]), _arch(rows[1]), _arch(rec(9))), rows)
+    assert rep["verdict"] == "CLEARS", rep
+    assert rep["moved"] == 2 and rep["died"]["tip_deleted"] == 0, rep
+    lines = cma.render(rep)
+    assert any("moved to the archive sibling" in ln and "r1, r2" in ln for ln in lines), lines
+
+
+def test_a_deleted_row_the_archive_lacks_still_blocks():
+    rep = _rotated(jl(_arch(rec(1))))
+    assert rep["verdict"] == "NOT CLEARED" and rep["died"]["tip_deleted"] == 1, rep
+    assert rep["moved"] == 1 and rep["samples"]["tip_deleted"] == ["r2"], rep
+
+
+def test_an_archive_copy_that_misses_a_value_main_holds_is_not_a_move():
+    """The two files overlap, so the archive can hold an older copy (guard-3092)."""
+    rows = [rec(1, note="only the live row has this"), *FIVE[1:]]
+    rep = _rotated(jl(_arch(rec(1)), _arch(rec(2))), rows)
+    assert rep["verdict"] == "NOT CLEARED" and rep["moved"] == 1, rep
+    assert rep["samples"]["tip_deleted"] == ["r1[note]"] and rep["archive_lacks"] == 1, rep
+    assert any("the archive copy lacks" in ln for ln in cma.render(rep)), cma.render(rep)
+
+
+def test_every_version_main_holds_of_a_row_must_be_in_the_archive():
+    rows = [rec(1), rec(1, v=1), *FIVE[1:]]
+    rep = _rotated(jl(_arch(rec(1))), rows)
+    assert rep["verdict"] == "NOT CLEARED" and rep["samples"]["tip_deleted"] == ["r1[v]"], rep
+
+
+def test_a_richer_archive_copy_with_older_counters_is_a_move():
+    """The overlap measured on real ledgers: the live row holds null where the archive holds a
+    value, and the usage counters differ."""
+    rows = [rec(1, goal_id=None, retrieval_stats={"n": 7}), *FIVE[1:]]
+    rep = _rotated(jl(_arch(rec(1, goal_id="g-1", retrieval_stats={"n": 2})), _arch(rec(2))), rows)
+    assert rep["verdict"] == "CLEARS" and rep["moved"] == 2, rep
+
+
+def test_without_an_archive_sibling_the_delete_reads_as_before():
+    rep = _rotated(None)
+    assert rep["verdict"] == "NOT CLEARED" and rep["died"]["tip_deleted"] == 2, rep
+    assert "moved" not in rep and "moved" not in rep["samples"], rep
+
+
+def test_the_archive_never_excuses_a_row_the_merge_itself_lost():
+    b = jl(*FIVE)
+    rep = cma.audit(b, b, jl(*FIVE[1:]), b, PATH, jl(_arch(rec(1))))
+    assert rep["verdict"] == "NOT CLEARED" and rep["died"]["main_lost"] == 1, rep
+    assert "moved" not in rep, rep
+
+
 # ------------------------------------------------------------ tip adds ()
 def _ctr(i, n):
     """A record carrying a usage counter, the one key a DRIFT difference may touch."""
@@ -955,6 +1023,30 @@ def test_cli_clears_an_in_place_check_rewrite_through_real_git_objects(tmp_path)
     # CONTROL: main's own commit as the merge result never delivers the rewrite.
     ctl = run(pre).stdout
     assert "NOT CLEARED" in ctl.splitlines()[0] and "rewritten" not in ctl, ctl
+
+
+def test_cli_reads_the_archive_sibling_from_the_merged_tree(tmp_path):
+    """Rotation through real git objects: main appends a row while the tip moves r1 and r2 into
+    the sibling. The audit of the live file clears from the sibling in the merge result."""
+    work = _init(tmp_path)
+    filler = [_arch(rec(i)) for i in range(100, 130)]
+    _write(work, PATH, _lines(*FIVE))
+    _write(work, LEDGER_ARCHIVE, _lines(*filler))
+    _commit(work, "base")
+    _git(work, "checkout", "-q", "-b", "tip")
+    _write(work, PATH, _lines(*FIVE[2:]))
+    _write(work, LEDGER_ARCHIVE, _lines(*filler, _arch(rec(1)), _arch(rec(2))))
+    tip = _commit(work, "tip rotates r1 and r2")
+    _git(work, "checkout", "-q", "main")
+    _write(work, PATH, _lines(*FIVE, rec(6)))
+    pre = _commit(work, "main appends r6")
+    merged = _git(work, "merge-tree", pre, tip).splitlines()[0]
+    r = _cli(work, pre, tip, merged, "--json")
+    rep = json.loads(r.stdout)
+    assert rep["verdict"] == "CLEARS" and rep["moved"] == 2, (rep, r.stderr)
+    # A sibling over the read budget excuses nothing and says so.
+    over = json.loads(_cli(work, pre, tip, merged, "--json", "--max-bytes", "1000").stdout)
+    assert over["verdict"] == "NOT CLEARED" and "over the 1000-byte" in over["archive_unread"], over
 
 
 def test_cli_without_a_common_base_still_reports_with_an_unknown_base(tmp_path):

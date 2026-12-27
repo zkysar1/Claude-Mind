@@ -466,3 +466,66 @@ def test_skill_gates_2_to_3_5_call_the_signals_lane():
     rationale = (root / rel).read_text(encoding="utf-8")
     for case in ("g-250-03-c", "g-335-262", "g-335-228", "g-335-902", "g-250-124", "guard-2620"):
         assert case in rationale and case not in gates, case
+
+
+def test_skill_phase_2_and_5b_keep_the_rules_and_point_at_the_derivations():
+    """Item 504 moved Phase 2's query-reading derivations and Phase 5b's --all-skills
+    history to a rationale file. Every instruction stays in the skill."""
+    root = SCRIPTS.parents[1]
+    skill = (root / ".claude/skills/felt-sense-checkin/SKILL.md").read_text(encoding="utf-8")
+    p2 = skill.split("**BOTH queries carry signal", 1)[1].split("### Multi-Agent Safety Rule", 1)[0]
+    p5b = skill.split("### Phase 5b", 1)[1].split("## Phase 6", 1)[0]
+    rel = "core/config/rationale/felt-sense-phase2-readings.md"
+    assert rel in p2 and rel in p5b
+    for rule in ("(guard-2467)", "never as \"no out-of-cycle work found\"",
+                 "Append new readings THERE", "Record your instant beside your count",
+                 "liveness-check.sh --agent <claimant>", "(guard-4128)",
+                 "uname -r` VERBATIM", "discriminator is `outcome_note`",
+                 "Probe field presence across STATUSES", "**(c) `claimed_by is null`",
+                 "Read `executed_by` and the `outcome_note`"):
+        assert rule in p2, rule
+    assert "read the sub-population counts" in p5b and "--all-skills" in p5b
+    rationale = (root / rel).read_text(encoding="utf-8")
+    for history in ("91,652 B of snapshots", "rb-245 turned on its author",
+                    "timing artifact", "Parse eval_json", "+46% assertion coverage"):
+        assert history in rationale and history not in skill, history
+    assert "aspirations-claim.sh --start" in rationale  # the dated note on 108-110
+
+
+def test_skill_safety_rule_and_phase_3_keep_the_rules_and_point_at_the_history():
+    """Item 523 moved the Multi-Agent Safety Rule's incident history (rule 1's measured
+    reason, the g-115-683 Origin note, the 2026-05-13 sibling audit table) and Phase 3's
+    dated cases (Step 3.0's g-250-03-c case, Gate 1's Origin note) to the two rationale
+    files. Every rule, both headings the sid-ownership check slices on, and Gate 1's
+    reason for writing its clauses out stay in the skill."""
+    root = SCRIPTS.parents[1]
+    skill = (root / ".claude/skills/felt-sense-checkin/SKILL.md").read_text(encoding="utf-8")
+    p2_rel = "core/config/rationale/felt-sense-phase2-readings.md"
+    gt_rel = "core/config/rationale/felt-sense-block-signal-gates.md"
+    safety = skill.split("### Multi-Agent Safety Rule", 1)[1].split("## Phase 3", 1)[0]
+    assert safety.count(p2_rel + "` § Multi-Agent Safety Rule") == 3
+    for rule in ("Ownership is the\n   CONJUNCTION, not the name.**",
+                 "`claimed_by == $MIND_AGENT` **AND** `claimed_by_sid == $MIND_SID`",
+                 "the goal is\n   partner work — SKIP it.", "the g-115-683 partner race",
+                 "### Sibling Scans Note", "Any new \"scan candidates → mutate\" pattern added to the framework MUST\n"
+                 "apply the `claimed_by` check above before mutating goal state."):
+        assert rule in safety, rule
+    step30 = skill.split("### Step 3.0", 1)[1].split("### Gate 1", 1)[0]
+    gate1 = skill.split("### Gate 1", 1)[1].split("### Gate 2", 1)[0]
+    assert gt_rel + "` § Step 3.0 and Gate 1" in step30
+    assert gt_rel + "` § Step 3.0 and\nGate 1" in gate1
+    flat = " ".join(gate1.split())
+    for kept in ("**written out here rather than inherited by reference**",
+                 "a guard carried by REFERENCE is precisely the shape that keeps going missing in this file",
+                 "Since 2026-12-18 both phases call the same script", "Same g-115-683 race class."):
+        assert kept in flat, kept
+    assert "the Origin note below" not in skill
+    p2, gt = (root / p2_rel).read_text(encoding="utf-8"), (root / gt_rel).read_text(encoding="utf-8")
+    assert "## Multi-Agent Safety Rule:" in p2 and "## Step 3.0 and Gate 1:" in gt
+    for history in ("**Identical records, opposite verdict", "foreign=13/13", "zeta iter 6 session 28",
+                    "03:33:07", "Audited 2026-05-13 (g-115-687)", "| Pattern present? |", "g-115-689 close"):
+        assert history in p2 and history not in skill, history
+    for history in ("Measured 2026-07-29, and the reason this step exists",
+                    "because the lane had a premise step and no rule step", "Origin (g-335-315 window, 2026-07-27)",
+                    "Phase 2, forty lines up", "which is why it survived two audits"):
+        assert history in gt and history not in skill, history

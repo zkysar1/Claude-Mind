@@ -28,6 +28,12 @@ node; say so), 2 bad arguments.
 Flags --coverage, --specificity and --actionability (0-1 floats) are registered in
 a loop over DIMENSIONS, so no add_argument line names them literally; they are
 spelled out here so a grep, and the staleness scanner's literal-flag lane, find them.
+
+After a scored run that is not --dry-run, one row goes to
+agents/<agent>/curator-gate-features.jsonl: the three scores with the insight,
+goal and node they were given to, and what the gate made of them (item 516,
+training data for a later model; nothing reads it yet). A failed log is one
+stderr line and changes no output, demotion or exit code.
 """
 from __future__ import annotations
 
@@ -46,6 +52,9 @@ DEFAULTS = {"pass_threshold": 0.45,
             "standard_weights": {"coverage": 0.40, "specificity": 0.35, "actionability": 0.25},
             "investigation_weights": {"coverage": 0.50, "specificity": 0.30, "actionability": 0.20}}
 DIMENSIONS = ("coverage", "specificity", "actionability")
+# agents/<agent>/: one row per scored run, with the insight the scores were given to (item 516).
+FEATURES_NAME = "curator-gate-features.jsonl"
+INSIGHT_CHARS, TITLE_CHARS = 2000, 300
 
 
 def load_config(path=PIPELINE):
@@ -118,6 +127,50 @@ def gate(scores, title, node, insight, *, category=None, goal=None, dry_run=Fals
     return res
 
 
+def feature_row(a, insight, res):
+    """The row for one scored run: the model's three scores with what they were given to, and the gate's
+    arithmetic. The insight and the goal title are checked whole and then capped; a field holding a
+    key-shaped token or a 41-character hex run is withheld by name."""
+    import hashlib
+    from datetime import datetime
+    import _judgment_log as jl
+    from _paths import AGENT_DIR
+    text = str(insight or "")
+    demoted = res.get("demoted")
+    row = jl.withhold({
+        "ts": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
+        "agent": AGENT_DIR.name if AGENT_DIR else None,
+        "goal_id": a.goal, "goal_title": a.goal_title, "category": a.category, "node": a.node,
+        "insight_chars": len(text),
+        "insight_sha": hashlib.sha256(text.encode("utf-8")).hexdigest()[:16],  # under the 41-hex rule
+        "insight": text, **{d: getattr(a, d) for d in DIMENSIONS},
+        "weight_set": res.get("weight_set"), "score": res.get("score"), "threshold": res.get("threshold"),
+        "verdict": res.get("verdict"), "demoted_ok": None if demoted is None else bool(demoted.get("ok")),
+    }, ("goal_title", "insight"))
+    row["insight"] = jl.clip(row["insight"], INSIGHT_CHARS)
+    row["goal_title"] = jl.clip(row["goal_title"], TITLE_CHARS)
+    return row
+
+
+def log_features(a, insight, res):
+    """Append the run's row. Never raises: why nothing was logged, or None."""
+    try:
+        if str(SCRIPT_DIR) not in sys.path:
+            sys.path.insert(0, str(SCRIPT_DIR))
+        import _judgment_log as jl
+        import body_manners
+        if body_manners.body_present():
+            return None  # a member's home: the rows never leave it, and the 30-day erase misses them
+        from _paths import AGENT_DIR
+        path, why = jl.store(AGENT_DIR, FEATURES_NAME)
+        if path is None:
+            return why
+        row = feature_row(a, insight, res)
+        return jl.append(path, [row], lambda r: (r.get("goal_id"), r.get("node"), r.get("insight_sha")))
+    except Exception as exc:  # noqa: BLE001 - fail-open: the log never changes what the gate reports
+        return "%s: %s" % (type(exc).__name__, str(exc)[:200])
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     for d in DIMENSIONS:
@@ -139,6 +192,13 @@ def main(argv=None):
         print(json.dumps({"error": str(e)}))
         return 2
     print(json.dumps(res, indent=2, ensure_ascii=False))
+    if not a.dry_run:
+        # Item 516: the scores' training row. Fail-open: a failed log is one stderr line and changes no
+        # output, demotion or exit code.
+        problem = log_features(a, insight, res)
+        if problem:
+            print(f"[curator-gate] features NOT LOGGED ({problem}); the verdict above stands",
+                  file=sys.stderr)
     if res["verdict"] == "pass":
         return 0
     return 3 if res["demoted"] is not None and not res["demoted"].get("ok") else 1

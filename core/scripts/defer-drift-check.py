@@ -355,7 +355,7 @@ def _extract_prose_dates(reason):
     return out
 
 
-def _is_on_schedule_expiry(reason, deferred_until_dt, window_days=1):
+def _is_on_schedule_expiry(reason, deferred_until_dt, window_days=1, set_at_dt=None):
     """True when defer_reason prose carries a maturity date within window_days
     of deferred_until — i.e. the defer was set TO its own maturity date and
     simply expired on schedule. This is NOT drift; it is a satisfied
@@ -375,6 +375,10 @@ def _is_on_schedule_expiry(reason, deferred_until_dt, window_days=1):
     if deferred_until_dt is None:
         return (False, None)
     prose_dates = _extract_prose_dates(reason)
+    if set_at_dt is not None:
+        # A maturity date lies after the day the defer was written; a date on or before it is
+        # evidence the author cited (a probe date, a data range), never a schedule ().
+        prose_dates = [d for d in prose_dates if d > set_at_dt.date()]
     if not prose_dates:
         return (False, None)
     du_date = deferred_until_dt.date()
@@ -491,7 +495,7 @@ def _classify_drift(goal, now, min_hours_past=0.0, on_schedule_window_days=1):
     # Investigate); the normal deferred_readiness path surfaces it for
     # selection or clearing.
     on_schedule, prose_date = _is_on_schedule_expiry(
-        reason, du, on_schedule_window_days)
+        reason, du, on_schedule_window_days, _parse_iso(goal.get("defer_reason_set_at")))
     entry = {
         "goal_id": goal.get("id"),
         "source": goal.get("_source"),

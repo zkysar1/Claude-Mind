@@ -66,7 +66,7 @@ def test_stamp_merges_into_the_checkpoint_and_respects_if_goal(tmp_path, stamp):
     cmd_text, phase = _calls()[stamp]
 
     def run(goal):
-        cmd = cmd_text.replace("phase-close.sh", "bash %s" % WRAPPER)
+        cmd = cmd_text.replace("phase-close.sh", "bash %s" % WRAPPER.as_posix())
         cmd = cmd.replace("{goal.id}", goal)
         return subprocess.run([BASH, "-c", cmd], cwd=REPO, env=env,
                               capture_output=True, text=True, timeout=60)
@@ -97,3 +97,32 @@ def test_stamp_merges_into_the_checkpoint_and_respects_if_goal(tmp_path, stamp):
     res = json.loads(r.stdout)
     assert r.returncode == 0 and not ckpt.exists()
     assert res["checkpoint"] == "not-written" and "MISSING iteration-checkpoint" in str(res["notes"]), res
+
+
+def test_phase4_line_runs_whole_and_carries_the_close_digest(tmp_path):
+    """The Phase 4 line as written (item 492's --close-digest included) runs end to
+    end: Phase 4.7 reads the iteration-close digest path from its output."""
+    line = next(l for l in DIGEST.read_text(encoding="utf-8").splitlines()
+                if "--checkpoint execute" in l)
+    cmd = line.split("Bash: ", 1)[1].strip()
+    assert cmd.endswith(" --close-digest"), cmd
+    ckpt = tmp_path / "iteration-checkpoint.json"
+    agent = tmp_path / "agent-t"
+    (agent / "session").mkdir(parents=True)
+    for d in ("world", "meta"):
+        (tmp_path / d).mkdir()
+    (agent / "local-paths.conf").write_text(
+        "WORLD_PATH=%s\nMETA_PATH=%s\n" % (tmp_path / "world", tmp_path / "meta"), encoding="utf-8")
+    ckpt.write_text(json.dumps({"goal_id": "g-001-01", "phase_completed": "selected"}), encoding="utf-8")
+    env = {"MIND_CHECKPOINT_PATH": str(ckpt), "PATH": "/usr/bin:/bin",
+           "MIND_AGENT": "t", "MIND_AGENT": "t", "STORAGE_BACKEND": "local",
+           "MIND_AGENT_DIR": str(agent), "MIND_WORLD": str(tmp_path / "world"),
+           "MIND_META": str(tmp_path / "meta"), "HOME": str(tmp_path),
+           "PYTEST_CURRENT_TEST": os.environ.get("PYTEST_CURRENT_TEST", "x")}
+    cmd = cmd.replace("phase-close.sh", "bash %s" % WRAPPER.as_posix()).replace("{goal.id}", "g-001-01")
+    r = subprocess.run([BASH, "-c", cmd], cwd=REPO, env=env, capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stdout + r.stderr
+    res = json.loads(r.stdout)
+    assert res["checkpoint"] == "ok" and res["marker"] == "ok", res
+    # A fresh tracker holds no Read of the digest, so the loader prints its path.
+    assert res["close_digest"].endswith("iteration-close-digest.md"), res

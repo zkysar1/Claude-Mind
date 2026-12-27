@@ -10,6 +10,9 @@ Two facts make the case, and both are read, never configured:
   standing  the goal is recurring at the pace of a run (MAX_PACE_HOURS) and its aspiration carries both birth
             tags. A daily goal under the same tags (a home that follows a field gets a daily brief) is NOT the
             standing goal: it is owed once a day, so its alarms stay as they are.
+            The rule reads the tags and the pace, not the id. Any other recurring goal under both birth tags that comes
+            round within MAX_PACE_HOURS is read as standing too: its starvation and streak-break alarms file no goal,
+            it can be called back early, and its close can be asked for a finding. No such goal is known today.
 A fleet agent has no body, so in_home() is False there and every caller keeps its old path.
 """
 from __future__ import annotations

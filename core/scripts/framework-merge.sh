@@ -147,7 +147,7 @@ put_back() {
 # without a name still has them. So main names one before it lets a git older than 2.38 merge, and that name is there for as
 # long as something may be missing from the files.
 bring_back() {
-  local mine mode was then now p ref n=0
+  local mine mode was then now p ref n=0 back=0
   mine="$(git rev-parse -q --verify refs/worktree/framework-merge)" || return 0
   git diff-tree -r -z "$mine^1" "$mine" > "$t/mine" || return 1
   while read -r -d '' _ mode was then _ && IFS= read -r -d '' p; do
@@ -158,13 +158,16 @@ bring_back() {
       [ "$now" = "$then" ] || n=$((n + 1))
     elif [ "$mode" = 000000 ]; then
       rm -f -- "$p" || return 1
+      back=$((back + 1))
     else
       if [ -e "$p" ]; then cp -p -- "$p" "$p.framework-merge"; else mkdir -p -- "$(dirname -- "$p")"; fi \
         && git cat-file --filters "$mine:$p" > "$p.framework-merge" \
-        && if [ "$mode" = 100755 ]; then chmod a+x -- "$p.framework-merge"; else chmod a-x -- "$p.framework-merge"; fi \
+        && if [ "$mode" = 100755 ]; then chmod -- a+x "$p.framework-merge"; else chmod -- a-x "$p.framework-merge"; fi \
         && mv -f -- "$p.framework-merge" "$p" || { rm -f -- "$p.framework-merge"; return 1; }
+      back=$((back + 1))
     fi
   done < "$t/mine"
+  [ "$back" = 0 ] || say "the uncommitted changes of $back file(s) are back, as they were when the update began. git status names them"
   if [ "$n" != 0 ]; then
     ref="refs/framework-merge/cut-off-$(date -u +%Y%m%dT%H%M%S)-$$"
     git update-ref "$ref" "$mine" || return 1

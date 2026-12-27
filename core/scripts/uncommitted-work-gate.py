@@ -175,7 +175,14 @@ def _worker_own(args) -> int:
             # start, which bounds the same window the claim would have.
             since = dsg._parse_iso((rec or {}).get("started"))
         if since is None:
-            return _not_checked(goal, "no claim time could be read for it")
+            # One reason per door, so the next fail-open is read from this line ().
+            if args.since:
+                why = "no claim time: --since is not a readable time"
+            elif rec is None:
+                why = "no claim time: no goal record was returned for it (not found, or the read failed)"
+            else:
+                why = "no claim time: its goal record carries no readable claimed_at or started"
+            return _not_checked(goal, why)
         since = since.replace(tzinfo=timezone.utc)
         sids = dsg.unit_sessions(rec, drained=args.drain) | {s.strip() for s in (args.sid or []) if s.strip()}
         self_agent = os.environ.get("MIND_AGENT", "").strip()

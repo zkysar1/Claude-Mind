@@ -116,9 +116,10 @@ flags are never read.
 
 2. **Key Insights composition (Step 8c)** — 1–3 sentences of qualitative
    insight for the target tree node's "Key Insights" section. Find the node
-   via `category-resolve.sh --label "<goal.category>"` (answer `node`: its `file`;
-   otherwise `conventions/category-registry.md`, "The node a step works on"). This
-   is the core LLM-irreducible step.
+   from state-update's `NODE (Step 8c` line (`node <key> <file>`: its `file`;
+   `no-node`/`no-category`: `conventions/category-registry.md`, "The node a step
+   works on"; `not resolved`, or no line: `category-resolve.sh --label
+   "<goal.category>"`). This is the core LLM-irreducible step.
 
 3. **Curator gate (Step c.5)** — score the insight 0–1 on three dimensions:
    - **Coverage**: does it add info not already in the node? (vague/reinforcing → 0.2; concrete new info → 0.8+)
@@ -159,29 +160,14 @@ flags are never read.
    `/fresh-eyes-code` with the file list from the JSON. After review completes,
    stamp the dispatch timestamp then clear the signal, in one call:
    `sentinel-dispatch-close.sh --slot fresh_eyes_dispatch_pending` (stamps
-   `fresh_eyes_last_dispatch` first, then clears). The stamp is
-   load-bearing (g-115-1553): `stale-sentinel-canary.py` keys on
-   `fresh_eyes_last_dispatch` ADVANCING to tell "consumer kept up" from
-   "consumer bypassed" — without it the canary false-fires because this
-   sentinel is re-armed on every substantive deep close. Stamp on ANY clear,
-   dispatch or justified-no-dispatch.
-   Dispatch is LLM-only because Skill invocations cannot run from bash.
-   Gate owner: guard-343 (threshold spec); caller-wiring: g-248-17 (rb-428
-   pattern — same drift class as experience-archival). The bash enforces the
-   threshold; the Skill dispatch stays LLM-only — keep this seam.
+   `fresh_eyes_last_dispatch` first, then clears). Stamp on ANY clear,
+   dispatch or justified-no-dispatch. Why the stamp is load-bearing and the
+   dispatch stays LLM-only:
+   `core/config/rationale/iteration-close-digest-notes.md` § Item 7.
 
 8. **Outcome-observation hook (deep outcomes only — bash-only, no LLM action)** —
-   `iteration-close.sh do_state_update` invokes
-   `$WORLD_DIR/scripts/outcome-metrics-collect.sh` at the end of every deep close,
-   gated on the convention file `$WORLD_DIR/conventions/outcome-observation.md`
-   existing (fail-open on fresh agents). Parallel to Step 8.12 (cold-path inside
-   aspirations-state-update SKILL.md) — the hot-path block ensures
-   outcome-metrics.yaml advances regardless of whether the state-update phase
-   was invoked via the SKILL.md sub-skill or directly via iteration-close.sh
-   (which is the common path: /aspirations loop, recurring-close.sh, hand-rolled
-   Phase 4 short-circuits, etc.). No LLM residue — listed here only so digest
-   readers see the full hook set. Per g-115-747 (Apply) / g-115-742
-   (Investigate); 20+ days stale incident traced to hot-path bypass.
+   no residue. What it runs:
+   `core/config/rationale/iteration-close-digest-notes.md` § Item 8.
 
 ### Slow-filesystem backgrounding (deep outcomes) - do NOT wait, do NOT `timeout`
 
@@ -202,14 +188,11 @@ state-update call. When it does:
 
 2. **NEVER wrap the state-update call in `timeout`.** A `timeout` firing
    mid-commit kills the git op half-done - `goals_completed` unbumped, files
-   uncommitted - which then has to be reconciled the next iteration. (Observed
-   2026-06-07: `timeout 25 bash iteration-close.sh --phase state-update` killed
-   the commit mid-way; re-run without `timeout` fixed it.)
+   uncommitted - which then has to be reconciled the next iteration.
 
-Validated 3x on 2026-06-07: launch state-update,
-proceed inline through learning-gate + productivity-check, let the commit land
-async - zero orphaning, zero stop-hook re-entry. Same applies to
-`recurring-close.sh` deep closes (same commit path).
+Same applies to `recurring-close.sh` deep closes (same commit path). The
+2026-06-07 incident and validation:
+`core/config/rationale/iteration-close-digest-notes.md` § Slow filesystem.
 
 The same holds for `--phase verify` when it prints `[domain-suite-gate] ... Expect up to
 25 min ... It is not hung`: launch it with `run_in_background` and NO `timeout`, and
@@ -242,29 +225,14 @@ claim wrote. Measured 2026-12-09 (g-385-03): `timeout 540` killed the close mid-
    sensory_buffer; full-cycle fire → `/review-hypotheses --learn` + `/reflect --full-cycle`.
    Curation counts are advisory (guard-707). UNREADABLE/UNKNOWN/FAILED: check by hand.
 
-5. **Experience archival (deep outcomes only — Phase 4.25)** — primary
-   enforcement has moved to `experience-archive-goal.sh` called from
-   Phase 4.25 of `aspirations-execute/SKILL.md` (see
-   `phase-bash-enforcement-digest.md` § PHASE 4.25 for the full LLM
-   residue: reasoning-trace content, verbatim anchors, one-line
-   summary). This bullet remains as the retroactive safety net:
-   if Phase 4.25 was skipped entirely, `experience-staleness-check.sh`
-   (default 12h threshold) fires at productivity-check time, and you
-   compose the record here instead. The cross-agent fresh-eyes review
-   gate (`cross-agent-recent-changes.sh`) depends on this signal to
-   attribute recent changes to the reviewee agent — without it the gate
-   silently returns empty and reviews close routine on no evidence.
-   Drift pattern documented in rb-428; primary fix shipped via
-   g-248-16 (staleness canary); wrapper follow-up extends the pattern
-   to proactive enforcement.
-
-   **Compliance gate (rb-428 follow-up)**: when staleness is detected,
-   `experience-staleness-check.sh` writes the `force_experience_archival` WM
-   sentinel. Precheck Phase 0-pre2 reads the sentinel and blocks goal
-   selection in the next iteration until the missed record is composed
-   retroactively. Drift is self-correcting within one iteration — compose
-   the record in-place (here) to avoid the retro-compose tax, not because
-   the canary is optional.
+5. **Experience archival (deep outcomes only — Phase 4.25)** — the retroactive
+   safety net: if Phase 4.25 was skipped entirely, `experience-staleness-check.sh`
+   (default 12h threshold) fires at productivity-check time, and you compose the
+   record here instead (`experience-archive-goal.sh`; residue:
+   `phase-bash-enforcement-digest.md` § PHASE 4.25). The check writes the
+   `force_experience_archival` WM sentinel, and Precheck Phase 0-pre2 blocks goal
+   selection until the missed record is composed. History:
+   `core/config/rationale/iteration-close-digest-notes.md` § Item 5.
 
 ---
 
@@ -276,6 +244,5 @@ productivity stop gate (`productivity-stop-gate.sh`). If the gate triggers,
 shutdown on next loop entry. Parameters: `core/config/aspirations.yaml` →
 `productivity_gate`.
 
-**Then `LOOP_CONTINUE`** — save `loop_state` to WM and re-invoke
-`Skill('aspirations') with args='loop'`. Text-only output at this point kills
-the session.
+**Then `LOOP_CONTINUE`** — re-invoke `Skill('aspirations') with args='loop'`
+(no `loop_state` write). Text-only output at this point kills the session.
