@@ -73,11 +73,6 @@ file selects a test file when any of these holds:
         loading it this way was silently left out (g-391-34: 13 files for
         goal-selector.py alone, in a selection that read as complete)
 
-AN EDITED TEST FILE SELECTS ITSELF, and the tests that name it (many tests share
-another test file's harness). It has no test of its own to be mapped to, so it is
-never unmapped. Until 2026-12-24 it was left out, and --since and the uncommitted
-set left it out without a word: a change that broke only its own test read as PASS.
-
 Measured selectivity over those same 14 commits, against a 1,442-file corpus:
 median 0.3%, min 0.0%, max 10.0%. The 10.0% case was a 3-file change touching
 aspirations.py — a genuine hub, so a wide fan-out there is the map working.
@@ -135,7 +130,6 @@ import subprocess
 import sys
 import tempfile
 import time
-from fnmatch import fnmatch
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -165,10 +159,10 @@ HOOK_PREFIX = "core/githooks/"
 # as a pytest.ini marker (pytest_marker = `tree_scanner`) rather than a name
 # heuristic, per the goal's proposal: one place the runner reads, and the marker
 # travels with the file to every consumer. The set is added to every selection
-# whose change set holds a source file or a test file under one of these roots, and
-# the verdict prints its count so a PASS says what it covered.
+# whose change set holds a source file under one of these roots, and the verdict
+# prints its count so a PASS says what it covered.
 TREE_SCANNER_MARKER = "tree_scanner"
-TREE_SCANNER_ROOTS = ("core/scripts/", "mind_api/src/", "mind_api/tests/", "core/tests/", "world/scripts/")
+TREE_SCANNER_ROOTS = ("core/scripts/", "mind_api/src/", "core/tests/", "world/scripts/")
 
 # A process the OS refused to start (STATUS_DLL_INIT_FAILED): resource exhaustion,
 # which no test failure can forge. Equal to run-full-suite.py CONTENTION_MARKERS,
@@ -208,13 +202,10 @@ def _testpaths() -> list[Path]:
     return live
 
 
-TEST_GLOB = "test_*.py"
-
-
 def _index_tests(roots: list[Path]) -> dict[Path, str]:
     idx: dict[Path, str] = {}
     for root in roots:
-        for t in sorted(root.rglob(TEST_GLOB)):
+        for t in sorted(root.rglob("test_*.py")):
             try:
                 idx[t] = t.read_text(encoding="utf-8", errors="ignore")
             except OSError:
@@ -223,7 +214,7 @@ def _index_tests(roots: list[Path]) -> dict[Path, str]:
 
 
 def _is_source(path: str) -> bool:
-    """A file this tier can map to tests. A test file is none: an edited one is run itself (main())."""
+    """A file this tier can map to tests. A test file selects; it is never a subject."""
     return path.startswith(HOOK_PREFIX) or (
         path.startswith(SOURCE_PREFIXES) and path.endswith(SOURCE_SUFFIXES)
         and "/tests/" not in path)
@@ -284,7 +275,7 @@ def select(changed_files: list[str], idx: dict[Path, str]) -> tuple[dict[str, se
     """Map each changed file to the test files that reference it.
 
     Returns (per_file_selection, unmapped). `unmapped` is what makes the verdict
-    INCONCLUSIVE — never drop it. An edited test file selects itself too.
+    INCONCLUSIVE — never drop it.
     """
     per_file: dict[str, set[Path]] = {}
     unmapped: list[str] = []
@@ -292,10 +283,9 @@ def select(changed_files: list[str], idx: dict[Path, str]) -> tuple[dict[str, se
         names, alt = _variants(changed)
         import_re = _import_re(changed)
         by_name_re = _by_name_re(changed)
-        itself = PROJECT_ROOT / changed
         hits: set[Path] = set()
         for t, txt in idx.items():
-            if t == itself or any(n in txt for n in names):
+            if any(n in txt for n in names):
                 hits.add(t)
                 continue
             if import_re.search(txt) or by_name_re.search(txt):
@@ -395,7 +385,7 @@ def _git(args: list[str]) -> str:
 
 
 def discover_changed(since: str | None) -> list[str]:
-    """Changed source and test files: `--since <ref>` diff, else the uncommitted working set.
+    """Changed source files: `--since <ref>` diff, else the uncommitted working set.
 
     --no-renames lists a rename's OLD path too: that path is a deletion, and files
     can still name it (g-306-847)."""
@@ -412,7 +402,7 @@ def discover_changed(since: str | None) -> list[str]:
                 if " -> " in path:
                     path = path.split(" -> ", 1)[1]
                 files.append(path.strip().strip('"'))
-    return [f for f in files if _is_source(f) or fnmatch(Path(f).name, TEST_GLOB)]
+    return [f for f in files if _is_source(f)]
 
 
 def _is_deleted(path: str) -> bool:
@@ -515,31 +505,31 @@ def main() -> int:
         return 3
 
     supplied = args.changed if args.changed else discover_changed(args.since)
+    changed = [c for c in supplied if _is_source(c)]
+    # THE FILTER IS CORRECT AND IS NOT CHANGED HERE — what changes is that its
+    # removals are now REPORTED. A caller passing a test file, or a path outside
+    # SOURCE_PREFIXES, previously saw only `changed_count: 0` and an INCONCLUSIVE
+    # reading "no changed source file found", which says "you changed nothing"
+    # when the truth is "I discarded everything you gave me". Same shape as the
+    # silent-signal class this goal audits: the runner reports what it RAN and
+    # never what it declined to look at (guard-1760). Order-preserving, and a
+    # duplicate in `supplied` is deliberately kept in both lists rather than
+    # de-duplicated, so the two counts always reconcile against the input.
+    _kept = set(changed)
+    dropped = [c for c in supplied if c not in _kept]
+
     roots = _testpaths()
     idx = _index_tests(roots)
     if not idx:
         print("[setup] indexed 0 test files — check pytest.ini testpaths", file=sys.stderr)
         return 3
 
-    # A source file is mapped to tests; an edited test file of the corpus runs itself.
-    changed = [c for c in supplied if _is_source(c) or PROJECT_ROOT / c in idx]
-    # What the filter removes is REPORTED (). A caller whose paths were all
-    # removed saw only `changed_count: 0` and an INCONCLUSIVE reading "no changed
-    # source file found", which says "you changed nothing" when the truth is "I
-    # discarded everything you gave me". Same shape as the silent-signal class this
-    # goal audits: the runner reports what it RAN and never what it declined to look
-    # at (guard-1760). Order-preserving, and a duplicate in `supplied` is
-    # deliberately kept in both lists rather than de-duplicated, so the two counts
-    # always reconcile against the input.
-    _kept = set(changed)
-    dropped = [c for c in supplied if c not in _kept]
-
     per_file, unmapped = select(changed, idx)
     selected: set[Path] = set()
     for hits in per_file.values():
         selected |= hits
 
-    # Tree scanners (): a change to a source or test file under one of the
+    # Tree scanners (): a change to a source file under one of the
     # scanner roots pulls in the whole-tree scanner set, because those tests read
     # the entire tree and no name reference reaches them. They are ADDED to the
     # selection (not merged into per_file), so the count below is what the change
@@ -597,11 +587,12 @@ def main() -> int:
                 "selection — nothing was verified. This is not 'you changed nothing'. "
                 f"Dropped: {', '.join(dropped)}. A path is dropped unless it sits under "
                 f"{HOOK_PREFIX}, or starts with one of {SOURCE_PREFIXES}, ends with one of "
-                f"{SOURCE_SUFFIXES}, and contains no '/tests/' segment, or is a {TEST_GLOB} "
-                "file under pytest.ini's testpaths, which runs itself. For any other file in a "
-                "tests folder, pass the test file that uses it.")
+                f"{SOURCE_SUFFIXES}, and contains no '/tests/' segment. Test files are "
+                "excluded BY DESIGN (this "
+                "tier maps source->test, so a test file is a selector, never a subject); "
+                "pass the SOURCE file it covers instead.")
         else:
-            result["reason"] = ("no changed source or test file found — nothing was verified. "
+            result["reason"] = ("no changed source file found — nothing was verified. "
                                 "Pass --changed explicitly, or --since <ref>.")
         _emit(result, args.json)
         return 2

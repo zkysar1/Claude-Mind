@@ -65,8 +65,6 @@ SLOT = "encoding_capture"
 
 BODIES = 3          # concurrent Bodies
 PER_BODY = 4        # appends each
-# A name no roster can hold: wm.py needs one, BODY_WM_PATH decides the file (guard-1699).
-OFFROSTER_AGENT = "wm-iso-offroster"
 
 
 def test_the_slot_under_test_is_uncapped_so_eviction_cannot_confound_the_result():
@@ -104,7 +102,7 @@ def _spawn(body_wm: Path | None, body: int, n: int) -> subprocess.Popen:
     """One `wm.py append` subprocess. body_wm=None -> no BODY_WM_PATH set."""
     env = os.environ.copy()
     env.pop("BODY_WM_PATH", None)
-    env["MIND_AGENT"] = OFFROSTER_AGENT
+    env["MIND_AGENT"] = "alpha"  # wm.py needs a name; BODY_WM_PATH below decides the file
     if body_wm is not None:
         env["BODY_WM_PATH"] = str(body_wm)
     return subprocess.Popen(

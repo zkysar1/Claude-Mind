@@ -1,6 +1,6 @@
 """Skill-analytics read endpoints — parity with core/scripts/skill-analytics.py.
 
-Daemonises all 6 skill-analytics subcommands. ALL are pure reads
+Daemonises all 5 skill-analytics subcommands (Batch 6). ALL are pure reads
 (zero writes, no history/changelog/lock):
 
   GET /v1/skill-analytics/reuse-report      (cmd_reuse_report)   meta
@@ -8,7 +8,6 @@ Daemonises all 6 skill-analytics subcommands. ALL are pure reads
   GET /v1/skill-analytics/coverage          (cmd_coverage)       agent (HEADER REQ)
   GET /v1/skill-analytics/recommendations   (cmd_recommendations) meta+world+config
   GET /v1/skill-analytics/trend?window=N     (cmd_trend)          meta
-  GET /v1/skill-analytics/usage-report       (cmd_usage_report)   agents
 
 SCOPE: mixed. reuse-report/recommendations/trend read META (skill-quality.yaml,
 skill-gaps.yaml); co-invocation/recommendations read WORLD (skill-relations.yaml);
@@ -52,20 +51,16 @@ def _read_jsonl(path: Path) -> List[Dict[str, Any]]:
     get_backend().ensure_local(path)  # own-cloud read-path fix: materialize S3-only file before local read; no-op on LocalBackend and out-of-root paths
     if not path.exists():
         return []
-    with open(path, "r", encoding="utf-8") as f:
-        return _parse_jsonl(f)
-
-
-def _parse_jsonl(lines) -> List[Dict[str, Any]]:
     records = []
-    for line in lines:
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            records.append(json.loads(line))
-        except json.JSONDecodeError:
-            continue
+    with open(path, "r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                records.append(json.loads(line))
+            except json.JSONDecodeError:
+                continue
     return records
 
 
@@ -83,10 +78,6 @@ def _world_relations_path(ctx) -> Path:
 
 def _base_relations_path(ctx) -> Path:
     return ctx.paths.project_root / "core" / "config" / "skill-relations.yaml"
-
-
-def _gap_config_path(ctx) -> Path:
-    return ctx.paths.project_root / "core" / "config" / "skill-gaps.yaml"
 
 
 def _load_all_relations(ctx) -> List[Dict[str, Any]]:
@@ -244,19 +235,16 @@ def recommendations(ctx) -> "Response":  # type: ignore[name-defined]
     improve: List[Dict[str, Any]] = []
     substitute: List[Dict[str, Any]] = []
 
-    # What settles a gap is declared with the statuses; read it, never copy it (guard-426).
-    settled = {status for status, rule in _read_yaml(_gap_config_path(ctx))["gap_statuses"].items()
-               if rule["suppresses_forge"]}
     gap_list = gaps.get("gaps", [])
     if not isinstance(gap_list, list):
         gap_list = []
     for gap in gap_list:
-        if not isinstance(gap, dict) or gap.get("status") in settled:
+        if not isinstance(gap, dict):
             continue
         times = gap.get("times_encountered", 0)
         if times >= 3:
             forge.append({
-                "skill": gap.get("procedure_name", "unknown"),
+                "skill": gap.get("name", gap.get("skill", "unknown")),
                 "reason": "Capability gap encountered {} times".format(times),
                 "evidence": gap.get("description", gap.get("evidence", "")),
             })
@@ -405,18 +393,9 @@ def usage_report(ctx) -> "Response":  # type: ignore[name-defined]
     cutoff = (datetime.date.today() - datetime.timedelta(days=window_days)).isoformat()
     agents_root = ctx.paths.agents_root
 
-    from _fresh_read import read_text_authoritative
-
     all_invocations: List[Dict[str, Any]] = []
     for inv_path in sorted(agents_root.glob("*/skill-invocations.jsonl")):
-        # As in the CLI twin (): store bytes, not the local mirror. A PEER's
-        # ledger mirror can be short of the store, and ensure_local leaves it short
-        # (). COUNTING reader, so ONE copy, never the membership union.
-        try:
-            text = read_text_authoritative(inv_path, label="skill-analytics")
-        except FileNotFoundError:
-            continue
-        for rec in _parse_jsonl(text.splitlines()):
+        for rec in _read_jsonl(inv_path):
             if isinstance(rec, dict) and rec.get("ts", "")[:10] >= cutoff:
                 all_invocations.append(rec)
 

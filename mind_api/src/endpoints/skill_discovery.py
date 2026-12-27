@@ -162,32 +162,29 @@ def _collect_journal_skill_dates(ctx, skill_names):
     name_pattern = re.compile(
         r'(?<![\w-])(' + '|'.join(re.escape(n) for n in skill_names) + r')(?![\w-])'
     )
-    from _fresh_read import read_text_for_membership
-
     for journal_path in ctx.paths.agents_root.glob("*/journal.jsonl"):
-        # As in the CLI twin (): a peer's journal mirror and store can each
-        # hold lines the other lacks, so this MEMBERSHIP reader takes both copies, and
-        # drops the lines they share: `sources["journal"]` is reported as a raw count.
-        text = read_text_for_membership(journal_path, label="skill-discovery")
-        for line in dict.fromkeys(text.splitlines()):
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                rec = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(rec, dict):
-                continue
-            blob = json.dumps(rec, ensure_ascii=False)
-            matches = set(name_pattern.findall(blob))
-            if not matches:
-                continue
-            dt = _parse_iso(rec.get("timestamp") or rec.get("date"))
-            if not dt:
-                continue
-            for m in matches:
-                out[m].append(dt)
+        from storage_backend import get_backend
+        get_backend().ensure_local(journal_path)  # own-cloud read-path fix: materialize per-agent journal before local read
+        with open(journal_path, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(rec, dict):
+                    continue
+                blob = json.dumps(rec, ensure_ascii=False)
+                matches = set(name_pattern.findall(blob))
+                if not matches:
+                    continue
+                dt = _parse_iso(rec.get("timestamp") or rec.get("date"))
+                if not dt:
+                    continue
+                for m in matches:
+                    out[m].append(dt)
     return out
 
 
@@ -206,29 +203,26 @@ def _collect_ledger_skill_dates(ctx, skill_names):
     if not skill_names:
         return out
     wanted = set(skill_names)
-    from _fresh_read import read_text_authoritative
-
     for ledger_path in ctx.paths.agents_root.glob("*/skill-invocations.jsonl"):
-        # As in the CLI twin (): store bytes, not the local mirror, which can be
-        # short of the store for a PEER's ledger and stays short through ensure_local.
-        # `sources["ledger"]` reports a raw count, so ONE copy, never the membership union.
-        text = read_text_authoritative(ledger_path, label="skill-discovery")
-        for line in text.splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                rec = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(rec, dict):
-                continue
-            name = rec.get("skill")
-            if name not in wanted:
-                continue
-            dt = _parse_iso(rec.get("ts") or rec.get("timestamp"))
-            if dt:
-                out[name].append(dt)
+        from storage_backend import get_backend
+        get_backend().ensure_local(ledger_path)  # own-cloud read-path fix: materialize per-agent ledger before local read
+        with open(ledger_path, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(rec, dict):
+                    continue
+                name = rec.get("skill")
+                if name not in wanted:
+                    continue
+                dt = _parse_iso(rec.get("ts") or rec.get("timestamp"))
+                if dt:
+                    out[name].append(dt)
     return out
 
 

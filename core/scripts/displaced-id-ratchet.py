@@ -8,23 +8,9 @@ every box every day with no owner, and the audit itself needs 2 to 8 minutes und
 the deferrable lane's 100 s cap (g-378-15634), so about a third of its starts were killed.
 
 SHAPE (decided: msg-20261124-051517-alpha-1570, baseline ratchet).
-  * The ratchet metric is the WINDOW citations of UNRELATED events (next bullet) plus DANGLING
-    events that are not in KNOWN_LOST. It may fall and may not grow.
-  * A citation of the current occupant of a displaced id does NOT raise the total (g-306-814,
-    decided 2026-12-24). The merge keeps the earlier-created record at the id, so only a citation
-    dated between the moved record's creation and the move can mean the moved record. The audit
-    lists those per event as `window_where` (closing at a recorded move time, else STALE_WINDOW_H
-    later), less each record's own `id` and `displaced_from`. Citations dated outside the window
-    and prose or code citations, which carry no date, are reported and never gated. A stale
-    citation written after the window reads by date like a correct one, so the total does not
-    catch it, and an event whose moved record carries no creation stamp gates nothing. Measured
-    2026-12-24: no event's move time was recorded, 1 of 36 UNRELATED events had no creation
-    stamp, and of the 9 citations that raised the floor from 1131 to 1137, 6 named the occupant,
-    3 were meta mentions, none stale.
-  * The row that sets or lowers the floor carries the cells it counted (`inventory`, per old id and
-    file), and a reading above the floor prints the cells added and removed since. They ride inside
-    the history row because the merge takes any other new key whole from one side
-    (core/config/conventions/audit-baselines.md, "Merge across boxes"); the cap keeps that row.
+  * The ratchet metric is UNRELATED-class stale citations plus DANGLING events that are not in
+    KNOWN_LOST. It may fall and may not grow: a new citation of a displaced id, or a new
+    unexplained dangling id, is the regression, and a standing reading is not.
   * KNOWN_LOST are winners lost before the earliest retained guardrail history snapshot
     (2026-10-06), explained on g-378-15187: guard-1674 (loser guard-1782) and guard-1861 (losers
     guard-2435 and guard-2436). They are named here so the lane stops re-firing on them.
@@ -42,19 +28,20 @@ SHAPE (decided: msg-20261124-051517-alpha-1570, baseline ratchet).
   * The metric counts only citations on files EVERY box holds (g-318-245, measured 2026-12-16). The
     baseline is MIN-merged across boxes while the audit reads the checkout and mirrors of the box
     that runs it, so a count that includes what only some boxes hold put the floor at the lowest box
-    and read REGRESSED on the others with nothing regressed. A box keeps only as many board date
-    segments as its retention allows, so their citations are reported as `box_local_citations` and
-    left out of the floor.
-  * Every change of metric takes a fresh key, because a MIN merge cannot raise a floor
-    (guard-6633@ayoai-mind): `displaced_id_stale_citations` holds 1129,
-    `displaced_id_portable_citations` 349 and `displaced_id_full_reading_citations` the count of
-    every UNRELATED citation, as gated before g-306-814.
+    and read REGRESSED on the others with nothing regressed. Two kinds of file differ per box: a
+    board date segment (a box keeps as many as its retention allows) and a `_tmp_*` directory a test
+    left under the checkout. On one store state four boxes read 1134 to 1162, and every box count
+    less those two kinds was 1133. They are reported as `box_local_citations` and left out of the
+    floor. The floor has its OWN key: the earlier one (`displaced_id_stale_citations`) holds 1129,
+    below the corrected count, and a MIN merge cannot raise a floor, so reusing it would read
+    REGRESSED on every box (guard-6633@ayoai-mind).
   * A box that reads less than the corpus may not set or lower the floor (g-378-19778). On
     2026-12-23 one partial box recorded 349 against a floor of 1131 (15 new dangling ids), the
     merge kept the minimum, and every full box read REGRESSED from then on. A reading below the
     floor, or a first reading, is HELD (printed and recorded, floor unchanged) when it carries a
-    new dangling id or is more than 10 percent and more than FLOOR_SLACK below the floor. A rise
-    still reads REGRESSED. A repair that large needs a fresh key, not a lower floor.
+    new dangling id or is more than 10 percent below the floor. A rise still reads REGRESSED. A
+    repair that large needs a fresh key, not a lower floor. The floor moved to a new key again:
+    `displaced_id_portable_citations` holds the 349.
 
 Exit 0 always (advisory) unless VERIFY_LEARNING_DRIFT_HARD_GATE=1 and regressed; 2 on error.
 """
@@ -67,7 +54,6 @@ import re
 import subprocess
 import sys
 import time
-from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
@@ -82,15 +68,11 @@ from _ratchet_delta import box_name, describe, reading_is_news, since_last_readi
 from _board_paths import segment_parent  # type: ignore
 
 BASELINES_PATH = META_DIR / "audit-baselines.yaml"
-KEY = "displaced_id_window_citations"
-HISTORY_CAP = 50
+KEY = "displaced_id_full_reading_citations"
 # A reading this far under the floor comes from a box that reads less of the corpus, not from
 # repairs: boxes that hold the whole corpus agree (1133 on each of four, ), and the
 # partial box of 2026-12-23 read 349 against 1131.
 FLOOR_MIN_SHARE = 0.9
-# ... and it must also be this many citations under: the window count is small (35 on the
-# 2026-12-24 reading, ), so the share alone would hold an ordinary repair of four.
-FLOOR_SLACK = 10
 KNOWN_LOST = frozenset({"guard-1674", "guard-1861"})
 MAX_AGE_H = 12.0
 LOCK_STALE_S = 1800
@@ -143,26 +125,28 @@ def start_refresh(cache=CACHE, lock=LOCK):
 _CELL_COUNT = re.compile(r"\((\d+)\)$")
 
 
-def window_cells(events):
-    """({"old id|records:file": n}, box_local) over the window citations of UNRELATED events.
+def box_local_citations(events):
+    """Citations on UNRELATED events that sit in files only SOME boxes hold ().
 
-    The audit names each in `window_where` as `label:rel(n)`. A board date segment is held by
-    some boxes only (the board reader names them with `segment_parent`), so it is counted apart.
+    The audit names each citation site as a `where` cell, `label:rel(n)`. A cell is box-local when
+    it is a board date segment (the board reader names them with `segment_parent`) or lies under a
+    `_tmp_*` directory. Every other cell, such as a record store, the live board file or a tracked
+    file, is held by every box and counts.
     """
-    kept, local = Counter(), 0
+    local = 0
     for e in events:
         if e.get("cls") != "UNRELATED":
             continue
-        for cell in e.get("window_where") or []:
+        for cell in e.get("where") or []:
             m = _CELL_COUNT.search(cell)
             if not m:
                 continue
-            site, n = cell[:m.start()], int(m.group(1))
-            if segment_parent(site.partition(":")[2].split("/")[-1]):
-                local += n
-            else:
-                kept["%s|%s" % (e.get("old"), site)] += n
-    return dict(kept), local
+            label, _, rel = cell[:m.start()].partition(":")
+            parts = rel.split("/")
+            if (label == "records" and segment_parent(parts[-1])) \
+                    or any(p.startswith("_tmp_") for p in parts):
+                local += int(m.group(1))
+    return local
 
 
 def measure(reading):
@@ -171,49 +155,23 @@ def measure(reading):
     dangling = sorted({str(e.get("old")) for e in events if e.get("cls") == "DANGLING"})
     new_dangling = [d for d in dangling if d not in KNOWN_LOST]
     unrelated_all = int((reading.get("citations_by_cls") or {}).get("UNRELATED", 0))
-    inventory, local = window_cells(events)
-    window = sum(inventory.values())
-    if window + local > unrelated_all:
-        raise ValueError("window citations %d exceed the UNRELATED total %d" % (window + local, unrelated_all))
-    return {"total": window + len(new_dangling),
-            "breakdown": {"window_citations": window, "box_local_citations": local,
+    local = box_local_citations(events)
+    if local > unrelated_all:
+        raise ValueError("box-local citations %d exceed the UNRELATED total %d" % (local, unrelated_all))
+    unrelated = unrelated_all - local
+    return {"total": unrelated + len(new_dangling),
+            "breakdown": {"unrelated_citations": unrelated, "box_local_citations": local,
                           "new_dangling": len(new_dangling),
                           "known_lost_dangling": len(dangling) - len(new_dangling)},
             "new_dangling_ids": new_dangling,
-            "outside_window": unrelated_all - window - local,
-            "inventory": inventory,
             "control_hits": reading.get("control_hits")}
-
-
-def floor_row(history, floor):
-    """The newest row carrying the cells of a floor of `floor`, or None."""
-    rows = [r for r in history if isinstance(r, dict) and r.get("inventory") is not None
-            and r.get("drift_total") == floor]
-    return max(rows, key=lambda r: str(r.get("recorded_at") or ""), default=None)
-
-
-def capped(history, floor):
-    """The last HISTORY_CAP rows, always with the floor's row: a merged history is ordered by
-    content, not by time, so a positional cut could drop it."""
-    out = history[-HISTORY_CAP:]
-    keep = floor_row(history, floor)
-    if keep is not None and keep not in out:
-        out = [keep] + out[1:]
-    return out
-
-
-def cell_changes(before, after):
-    """(added, removed) lists between two inventories, one entry per changed cell."""
-    moved = [(k, after.get(k, 0) - before.get(k, 0)) for k in sorted(set(before) | set(after))]
-    return (["%s (+%d)" % (k, d) for k, d in moved if d > 0],
-            ["%s (%d)" % (k, d) for k, d in moved if d < 0])
 
 
 def held_reason(prior, cur, new_dangling):
     """Why this reading may not set or lower the floor, or None when it may ()."""
     if new_dangling:
         return "%d new dangling ids, which a box that reads less of the corpus also shows" % new_dangling
-    if prior is not None and cur < prior * FLOOR_MIN_SHARE and prior - cur > FLOOR_SLACK:
+    if prior is not None and cur < prior * FLOOR_MIN_SHARE:
         return "%.0f percent below the floor" % (100.0 * (prior - cur) / prior)
     return None
 
@@ -249,17 +207,10 @@ def main():
         reading = json.loads(CACHE.read_text(encoding="utf-8"))
         if not reading.get("control_hits"):
             raise ValueError("positive control read 0: the audit's regex is broken, reading is meaningless")
-        # A reading from an audit without window cells would measure 0 and seed a floor of 0.
-        dated = all("window_where" in e for e in reading.get("events") or [] if e.get("cls") == "UNRELATED")
-        cur = measure(reading) if dated else None
+        cur = measure(reading)
     except Exception as e:
         print("[displaced-id-ratchet] ERROR: cached reading unusable: %s: %s" % (type(e).__name__, e))
         return 2
-    if cur is None:
-        started = started or start_refresh()
-        print("[displaced-id-ratchet] SKIPPED: the cached reading has no window cells (an older audit "
-              "wrote it); detached refresh %s" % ("started" if started else "already running"))
-        return 0
     now_iso = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
     cap = {}
     host = box_name()
@@ -271,7 +222,6 @@ def main():
         prior_baseline = entry.get("baseline")
         v, nb = verdict_for(prior_baseline, cur["total"], cur["breakdown"]["new_dangling"])
         hist = entry.get("history") or []
-        cap["floor_row"] = floor_row(hist, prior_baseline)
         # The row names the box (hostname) and the age of the cached audit reading it rests on
         # (reading_age_h). Both sit INSIDE the row, which the merge content-unions, so rollout
         # order is free and a box's first run after the change is news. Without a hostname a
@@ -280,8 +230,6 @@ def main():
         row = {"recorded_at": now_iso, "drift_total": cur["total"], "verdict": v,
                "hostname": host, "breakdown": dict(cur["breakdown"]),
                "reading_age_h": round(age_h, 2)}
-        if v in ("seeded", "ratcheted"):
-            row["inventory"] = dict(cur["inventory"])   # the floor's cells ()
         # This box's previous reading, read BEFORE the new row is appended.
         captured_since = since_last_reading(hist, cur["total"], host, now_iso)
         if (not reading_is_news(hist, host, cur["total"], v, now_iso,
@@ -293,7 +241,7 @@ def main():
             return b
         hist.append(row)
         b[KEY] = {"baseline": nb, "last_recorded": now_iso, "last_verdict": v,
-                  "history": capped(hist, nb)}
+                  "history": hist[-50:]}
         cap.update(verdict=v, baseline=nb, since=captured_since)
         return b
 
@@ -308,7 +256,6 @@ def main():
         if not isinstance(entry, dict):
             entry = {}
         cap.update(verdict="dry-run", baseline=entry.get("baseline"),
-                   floor_row=floor_row(entry.get("history") or [], entry.get("baseline")),
                    since=since_last_reading(entry.get("history"), cur["total"], box_name(), now_iso))
     else:
         try:
@@ -318,22 +265,16 @@ def main():
         except Exception as e:
             print("[displaced-id-ratchet] ERROR: baseline not persisted: %s" % e)
             return 2
-    msg = "drift %d (window citations %d + new dangling %d) against baseline %s; reading %.1f h old%s" % (
-        cur["total"], cur["breakdown"]["window_citations"], cur["breakdown"]["new_dangling"],
+    msg = "drift %d (unrelated citations %d + new dangling %d) against baseline %s; reading %.1f h old%s" % (
+        cur["total"], cur["breakdown"]["unrelated_citations"], cur["breakdown"]["new_dangling"],
         cap["baseline"], age_h, ", refresh started" if started else "")
-    msg += "; %d citations outside the window not gated" % cur["outside_window"]
     if cur["breakdown"]["box_local_citations"]:
         msg += "; %d box-local citations not counted" % cur["breakdown"]["box_local_citations"]
     if cap["verdict"] == "held":
         msg += "; floor left unchanged: " + held_reason(cap["baseline"], cur["total"],
                                                         cur["breakdown"]["new_dangling"])
-    # A reading above the floor names what moved since the row that set it ().
-    above = cap["baseline"] is not None and cur["total"] > cap["baseline"]
-    floor = cap.get("floor_row") if above else None
-    added, removed = cell_changes(floor["inventory"], cur["inventory"]) if floor else (None, None)
     if a.json:
         print(json.dumps({"verdict": cap["verdict"], "baseline": cap["baseline"], "current": cur,
-                          "added": added, "removed": removed,
                           "reading_age_h": round(age_h, 2), "refresh_started": started,
                           "since_last_reading": cap.get("since")}, indent=1))
     else:
@@ -343,12 +284,6 @@ def main():
             print("  since last reading: %s" % describe(cap["since"]))
         if cur["new_dangling_ids"]:
             print("  new dangling ids: " + ", ".join(cur["new_dangling_ids"]))
-        if above and not floor:
-            print("  cells since the floor: unknown (no history row carries the floor's cells)")
-        for word, cells in (("added", added), ("removed", removed)):
-            if cells:
-                more = " and %d more (--json lists all)" % (len(cells) - 20) if len(cells) > 20 else ""
-                print("  %s since the floor: %s%s" % (word, ", ".join(cells[:20]), more))
     if os.environ.get("VERIFY_LEARNING_DRIFT_HARD_GATE") == "1":
         return 1 if cap["verdict"] == "regressed" else 0
     return 0

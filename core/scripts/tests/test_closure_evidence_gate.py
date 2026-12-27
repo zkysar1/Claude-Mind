@@ -1264,7 +1264,7 @@ def test_iteration_close_runs_the_gate_before_the_status_write_for_every_role():
     assert "BODY_ROLE" not in block, "the worker and the reducer must both pass through it"
     assert "if [[ $_ceg_rc -eq 3 ]]; then" in src, "refuse on the dedicated code only (guard-5430)"
     assert "--override-closure-evidence)" in src
-    assert '--override-closure-evidence "$OVERRIDE_CLOSURE_EVIDENCE"\n' in src, "the printed retry repeats it"
+    assert '--override-closure-evidence \\"$OVERRIDE_CLOSURE_EVIDENCE\\"' in src
     # stdout goes to the log; stderr must reach the closer, because the 
     # advisory rides it.
     call = src[gate:src.index("|| _ceg_rc=$?", gate)]

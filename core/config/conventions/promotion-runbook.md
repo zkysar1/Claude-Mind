@@ -193,8 +193,8 @@ guard-5583@ayoai-mind) reports a registry entry the tree lacks as a WARN since 0
 WARN for the skill it names.
 
 **The scoped selection cannot see a repo-census test, so run the rest of the population before the cut (v2.12.114, 2026-11-07).**
-`run-scoped-suite.sh --since <tag>` selects a test only when the test names a changed file or was itself changed, and
-it drops `.md` files from the changed set.
+`run-scoped-suite.sh --since <tag>` selects a test only when the test names a changed file, and it drops `.md` and
+test files from the changed set (a gap of two SKILL.md files, two tests and one script printed `changed_count 1`).
 A census test, whose subject is the live tree (a glob, AST or `ls-files` audit over `core/scripts`, `mind_api/src`
 or a convention table), names none, so a NEW file in a scanned directory reddens it and no scoped leg runs it
 (guard-7862@ayoai-mind). The v2.12.114 candidate carried two, both red in the plain dev shape: `stale-jobs-scan.py` (new) globs
@@ -207,7 +207,8 @@ not yet run, in the deployment shape at the tested ref, as parallel detached leg
 enumeration of the census subset (307 files, 13 minutes), which selects both tests above. Then A/B every red at the
 previous tag as above (v2.12.114: candidate-solo and tag-solo read the same ids, core 31, mind_api 112, gates 5, and
 three pytest-invisible files red at both). Two traps: a `deployment-shaped-run.py` call whose named files are all
-`.sh` handed pytest no file argument, so pytest ran the whole testpath set (fixed in g-115-17046); and `pkill -f <name>` matches the shell command line that carries the name (kill by PID).
+`.sh` hands pytest no file argument, so pytest runs the whole testpath set (name one pytest file present at both refs
+beside them); and `pkill -f <name>` matches the shell command line that carries the name (kill by PID).
 
 **On a loaded Windows box a whole-population shaped run is a ten-hour job, and four harness traps read as test
 results (v2.12.115, 2026-11-10/11).** Measured on one 4-core box pinned at 100% by a peer session: core legs of
@@ -217,8 +218,8 @@ of ten legs lost their whole junit to the 600 s default (a real plant inside `te
 180 bash launches inside one test of `test_self_assess_and_decide.py`): pytest killed by its faulthandler
 writes no junit, so the leg reads rc 2, no verdict, not reds. (2) Three runner defects, shared by both arms of
 an A/B, so the differential holds while the absolute red counts carry harness reds: the husk conf holds
-backslash paths and the husk has no `temp/` (g-115-14786); an interrupted collection read as vacuous PASSes
-from the invisible runner and a module-level skip as a vacuous RED (g-115-12476; both fixed in g-115-17046); `stop_daemons()` read `/proc` and
+backslash paths and the husk has no `temp/` (g-115-14786); an interrupted collection reads as vacuous PASSes
+from the invisible runner and a module-level skip as a vacuous RED (g-115-12476); `stop_daemons()` read `/proc` and
 stopped nothing on Windows, and never saw a daemon a test pointed at a RUNTIME_DIR of its own (fixed in g-115-14797: it
 reads the process table through psutil, takes a daemon's launcher and children down with it and sweeps `mind_api.src`
 processes by CWD under the leg worktree; confirmed 2026-11-26 on a native Windows 10 box with stand-in daemons, not a
@@ -453,15 +454,6 @@ auto-generated body (the confidentiality block): keep that block and replace the
 `gh pr edit` exits 1 on this box's gh with a GraphQL "Projects (classic) is being deprecated" error and
 leaves the body unchanged (v2.12.111, 2026-11-03). Do not run `gh auth setup-git` or
 `git remote set-url` for this: both are persistent changes to a shared box.
-
-**Qualify the candidate before that merge.** The merge publishes within a minute, every hosted home
-takes it at its next start, and the tests alone do not show whether a home keeps its memory then.
-`docs/release-qualification/README.md` (in the source repository only, the export has no `docs/`)
-installs the PR's branch offline in made-up homes, updates them, cuts the update off, takes it back
-and updates again, on each way that a customer can hold the framework. One run takes about 12 minutes
-on four cores, on a Linux box with root and 10 GB of free disk. Its step 4 asks for four, so start as
-soon as the PR is open. Decide by its step 5: a FAIL without a reason stops the merge, and UNVERIFIED
-is a question, not a pass.
 
 Merge the PR yourself once mergeable (guard-680@ayoai-mind grant); sync the dest clone.
 
@@ -913,8 +905,7 @@ bash core/scripts/promotion-git-state.sh postflight \
 ```
 
 Read-only by default; `--apply` performs the branch deletion and nothing else.
-Exit `0` clean · `2` action needed · `3` unreadable. A tag that is missing on the target is
-`2`; without `--tag` the version in the merged tree names the tag that must be there.
+Exit `0` clean · `2` action needed · `3` unreadable.
 
 **(a) What the script does or checks for you.** Merge-landed verdict, the
 push-triggered main run, branch deletion local + remote, a stale-worktree scan,

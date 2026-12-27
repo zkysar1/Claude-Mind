@@ -39,7 +39,7 @@ import pathlib
 import re
 import sys
 from collections import Counter
-from datetime import datetime, timedelta
+from datetime import datetime
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
@@ -162,17 +162,6 @@ def _created(rec: dict):
 # existing per-class citation totals and the where-sum invariant are unchanged.
 SPLIT_BUCKETS = ("pre", "post", "ambiguous", "undated")
 
-# ---- : the citations that could name the MOVED record --------------
-#
-# The merge keeps the earlier-created record at the id and moves the later one,
-# so a citation written before the moved record existed names the occupant, and
-# so does one written after the move. Only between the two can a citation mean
-# the moved record by its old id. The move is dated only for a record that
-# carries a real displaced_at (_hinge); otherwise the window closes
-# STALE_WINDOW_H after the moved record was created. That length is a choice,
-# not a measurement of how long a box holds an unmerged store.
-STALE_WINDOW_H = 24
-
 
 def _stamp_key(stamp: str):
     """Order ISO-8601 UTC stamps without a datetime dependency.
@@ -293,35 +282,6 @@ def _is_calendar_time(key: str) -> bool:
     except ValueError:
         return False
     return True
-
-
-def _in_window(stamp, lower, moment):
-    """Whether a citation dated `stamp` could name the moved record ().
-
-    All three are _stamp_key values, or None: see the STALE_WINDOW_H note.
-    """
-    if stamp is None or lower is None or stamp < lower or not _is_calendar_time(lower):
-        return False
-    if moment is None:
-        start = datetime.strptime(lower[:19], "%Y-%m-%d %H:%M:%S")
-        moment = (start + timedelta(hours=STALE_WINDOW_H)).strftime("%Y-%m-%d %H:%M:%S")
-    return stamp < moment
-
-
-def _self_refs(rec, stamp):
-    """(holder stamp, value) of each `id` and `displaced_from` field of a line's
-    record and of its nested goals: a record naming ITSELF, or the id it lost,
-    is not a citation a reader can follow into the wrong record (g-306-814).
-    Holders are dated as _dated_parts dates their text."""
-    if rec is None:
-        return
-    goals = rec.get("goals") if isinstance(rec.get("goals"), list) else []
-    holders = [(stamp, rec)] + [(_stamp_key(_created(g)) or stamp, g)
-                                for g in goals if isinstance(g, dict)]
-    for held_at, holder in holders:
-        for field in ("id", "displaced_from"):
-            if isinstance(holder.get(field), str):
-                yield held_at, holder[field]
 
 
 def _hinge(r, occ_meta):
@@ -721,7 +681,6 @@ def main() -> int:
     # land in `undated` straight from the where list. Classification is
     # PER-EVENT: a shared old id cited by several displacement events is
     # split against each event's own lower bound, not one averaged hinge.
-    windows = []                   # per event: record file -> in-window citations
     for r in real:
         r["split"] = {b: 0 for b in SPLIT_BUCKETS}
     for r in real:
@@ -729,10 +688,6 @@ def main() -> int:
         r["split"]["hinge"] = {"lower": lo, "source": src}
         if moment is not None:
             r["split"]["hinge"]["moment"] = moment
-        windows.append((r, lo, moment, Counter()))
-    by_old_window = {}
-    for r, lo, moment, counts in windows:
-        by_old_window.setdefault(r["old"], []).append((lo, moment, counts))
     lines = []                     # (stamp, text_stamp, old_counts)
     line_total = Counter()         # (rel, old_id) -> citations seen line-by-line
     for rel, p in rec_files:
@@ -752,28 +707,14 @@ def main() -> int:
             # own created_at even when the event carries no moment D (the old
             # `stamped` gate only mattered for post detection; pre/ambiguous
             # dating by goal stamp must not depend on it).
-            parts = _dated_parts(rec, stamp, oc, big)
-            lines.extend((stamp, ts, part) for ts, part in parts)
-            # : the same parts, kept only inside each event's window,
-            # less the fields in which a record names itself.
-            for ts, part in parts:
-                for tok, n in part.items():
-                    for lo, moment, counts in by_old_window.get(tok, ()):
-                        if _in_window(ts or stamp, lo, moment):
-                            counts[rel] += n
-            for held_at, tok in _self_refs(rec, stamp):
-                for lo, moment, counts in by_old_window.get(tok, ()):
-                    if _in_window(held_at, lo, moment):
-                        counts[rel] -= 1
+            lines.extend((stamp, ts, part) for ts, part
+                         in _dated_parts(rec, stamp, oc, big))
     for stamp, text_stamp, oc in lines:
         for tok, n in oc.items():
             for r in by_old.get(tok, ()):
                 h = r["split"]["hinge"]
                 r["split"][_classify(stamp, h["lower"], h.get("moment"),
                                      text_stamp)] += n
-    for r, _lo, _moment, counts in windows:
-        r["window_where"] = sorted("records:{}({})".format(rel, n)
-                                   for rel, n in counts.items() if n > 0)
     # Undatable surfaces: every citation on a non-record surface file.
     for r in real:
         for w in r["where"]:

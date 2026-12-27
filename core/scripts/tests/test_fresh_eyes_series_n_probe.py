@@ -31,9 +31,6 @@ WHAT IS PINNED, AND WHAT KILLS IT (mutation matrix in the design notes of g-115-
   * --prior: line 1 is the bare N, then the prior point from  -> a second store read, or a
     the SAME read (one backend call); an unreadable read prints  prior line on a failed read
     nothing; a block it cannot place says UNLOCATED (item 395)
-  * --prior --rules: after the prior point, the Decision Rules   -> a rules read that changes N,
-    headers from the store, or `rules: not read (<why>)`, never   the prior block or the rc, or
-    an empty list; --rules alone exits 2 (item 494)                an empty list read as complete
 
 The seam: `FRESH_EYES_SERIES_N_SCRIPT` / `FRESH_EYES_SKILL_MD` point the suite at a mutated
 copy. Unset (production), both resolve to the repo's own files.
@@ -56,7 +53,7 @@ REPO = Path(__file__).resolve().parents[3]
 SCRIPT = Path(os.environ.get("FRESH_EYES_SERIES_N_SCRIPT") or REPO / "core" / "scripts" / "fresh-eyes-series-n.sh")
 SKILL = Path(os.environ.get("FRESH_EYES_SKILL_MD") or REPO / ".claude" / "skills" / "fresh-eyes-review" / "SKILL.md")
 SHARD_DIR = "knowledge/tree/system/directive-lane-compliance"
-CALL_LINE = "Bash: bash core/scripts/fresh-eyes-series-n.sh --prior --rules"
+CALL_LINE = "Bash: bash core/scripts/fresh-eyes-series-n.sh --prior"
 
 # --- the harness's own substitution, as guard-5508 measured it ----------------------------
 _POSITIONAL = re.compile(r"\$(\d+)(?!\w)")
@@ -432,137 +429,3 @@ def test_a_block_that_cannot_be_placed_says_unlocated_never_empty(tmp_path):
     r, _ = _run_stubbed(tmp_path, TABLE_ROWS, "--prior", bash_env=refusing.as_posix())
     assert r.returncode == 0, r.stderr
     assert r.stdout == "184\nprior: UNLOCATED (N=184)\n"
-
-
-# ─── --prior --rules: the Decision Rules' headers after the prior point (LLM-reduction item 494) ─
-
-DLC = "world/knowledge/tree/system/directive-lane-compliance"
-RULES_HEAD = "rules: store copy; a range: bash core/scripts/backend-cat.sh cat <file> | sed -n 'a,bp'"
-PARENT = "# Directive lane compliance\n## Decision Rules\nthe rules sit in the children\n## Measurement recipe\n"
-RULES_A = "## Rules 1-6\n1. **One** body\nplain line\n2. **Two** body\n3. not bold, not a rule start\n"
-RULES_B = "## Rules 7-12\n7. **Seven** body\n"
-# A child that is not a rules file: never read.
-NOTES = "## Notes, not rules\n1. **not a rule**\n"
-
-# The injected runner: a stub backend-cat.sh serving a tree from STUB_ROOT and logging each call.
-_TREE_STUB = """#!/usr/bin/env bash
-printf '%s\\n' "$*" >> "$STUB_LOG"
-p="$STUB_ROOT/${2#world/}"
-case "$*" in *"${STUB_FAIL_ON:-@none@}"*) echo "stub: store unreachable for $2" >&2; exit 1 ;; esac
-case "$1" in
-    cat) [ -f "$p" ] || { echo "backend-cat: not found in local store: $p" >&2; exit 1; }; cat "$p" ;;
-    list) ls -1 "$p" 2>/dev/null | grep . || { echo "backend-cat: empty or absent in local store: $p" >&2; exit 1; } ;;
-esac
-"""
-
-_RULE_FILES = {"directive-lane-compliance.md": PARENT, "directive-lane-compliance/a-rules-1.md": RULES_A,
-               "directive-lane-compliance/b-rules-2.md": RULES_B, "directive-lane-compliance/notes.md": NOTES}
-
-
-def _run_tree(tmp_path: Path, shard: str | None, *args: str, files: dict | None = None, fail_on: str | None = None):
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir(exist_ok=True)
-    (bin_dir / "fresh-eyes-series-n.sh").write_bytes(SCRIPT.read_bytes())
-    (bin_dir / "backend-cat.sh").write_text(_TREE_STUB, encoding="utf-8")
-    system = tmp_path / "store" / "knowledge" / "tree" / "system"
-    (system / "directive-lane-compliance").mkdir(parents=True, exist_ok=True)
-    if shard is not None:
-        (system / "directive-lane-compliance" / "directive-lane-series-alpha.md").write_text(shard, encoding="utf-8")
-    for rel, body in (_RULE_FILES if files is None else files).items():
-        (system / rel).write_text(body, encoding="utf-8")
-    env = {k: v for k, v in os.environ.items() if k != "STUB_FAIL_ON"}
-    env.update({"MIND_AGENT": "alpha", "STUB_LOG": (tmp_path / "calls.log").as_posix(),
-                "STUB_ROOT": (tmp_path / "store").as_posix()})
-    if fail_on:
-        env["STUB_FAIL_ON"] = fail_on
-    r = subprocess.run([BASH, (bin_dir / "fresh-eyes-series-n.sh").as_posix(), *args],
-                       cwd=str(tmp_path), capture_output=True, text=True, env=env)
-    log = tmp_path / "calls.log"
-    return r, (log.read_text(encoding="utf-8").splitlines() if log.exists() else [])
-
-
-def test_rules_print_after_the_prior_point_from_the_store(tmp_path):
-    prior, _ = _run_tree(tmp_path, VALUE_ROWS, "--prior")
-    (tmp_path / "calls.log").unlink()
-    r, calls = _run_tree(tmp_path, VALUE_ROWS, "--prior", "--rules")
-    assert prior.returncode == r.returncode == 0, r.stderr
-    assert r.stdout.startswith(prior.stdout)
-    assert r.stdout[len(prior.stdout):].split("\n") == [
-        RULES_HEAD,
-        f"{DLC}.md:2:## Decision Rules",
-        f"{DLC}.md:4:## Measurement recipe",
-        f"{DLC}/a-rules-1.md:1:## Rules 1-6",
-        f"{DLC}/a-rules-1.md:2:1. **One** body",
-        f"{DLC}/a-rules-1.md:4:2. **Two** body",
-        f"{DLC}/b-rules-2.md:1:## Rules 7-12",
-        f"{DLC}/b-rules-2.md:2:7. **Seven** body",
-        "",
-    ]
-    # The shard is read once and first; the rules come after, and notes.md is never read.
-    assert calls == [f"cat {DLC}/directive-lane-series-alpha.md", f"list {DLC}", f"cat {DLC}.md",
-                     f"cat {DLC}/a-rules-1.md", f"cat {DLC}/b-rules-2.md"]
-
-
-@pytest.mark.parametrize("shard", [VALUE_ROWS, TABLE_ROWS, HEADINGS_ONLY])
-def test_rules_change_neither_line_one_nor_the_prior_block_nor_the_rc(tmp_path, shard):
-    bare, _ = _run_tree(tmp_path, shard)
-    prior, _ = _run_tree(tmp_path, shard, "--prior")
-    rules, _ = _run_tree(tmp_path, shard, "--prior", "--rules")
-    assert bare.returncode == prior.returncode == rules.returncode == 0
-    assert rules.stdout.split("\n")[0] == bare.stdout.strip()
-    assert rules.stdout.split("\n" + RULES_HEAD + "\n")[0] + "\n" == prior.stdout
-
-
-@pytest.mark.parametrize("files, fail_on, reason", [
-    pytest.param({"directive-lane-compliance.md": PARENT, "directive-lane-compliance/notes.md": NOTES}, None,
-                 f"no *rules-*.md file in {DLC}", id="no-rules-file"),
-    pytest.param(None, f"list {DLC}", f"list of {DLC} failed: stub: store unreachable for {DLC}", id="list-fails"),
-    pytest.param(None, "b-rules-2", f"read of {DLC}/b-rules-2.md failed: stub: store unreachable for {DLC}/b-rules-2.md",
-                 id="a-rules-read-fails"),
-    pytest.param({k: v for k, v in _RULE_FILES.items() if k != "directive-lane-compliance.md"}, None,
-                 f"read of {DLC}.md failed: backend-cat: not found in local store:", id="parent-missing"),
-    pytest.param({"directive-lane-compliance.md": "no headers\n", "directive-lane-compliance/a-rules-1.md": "prose\n"},
-                 None, "no header or rule start in 2 files", id="nothing-matched"),
-])
-def test_a_rules_read_short_of_complete_says_not_read_never_an_empty_list(tmp_path, files, fail_on, reason):
-    prior, _ = _run_tree(tmp_path, VALUE_ROWS, "--prior", files=files)
-    r, _ = _run_tree(tmp_path, VALUE_ROWS, "--prior", "--rules", files=files, fail_on=fail_on)
-    assert r.returncode == prior.returncode == 0, r.stderr
-    assert r.stdout.startswith(prior.stdout)
-    tail = r.stdout[len(prior.stdout):]
-    assert tail.startswith("rules: not read (" + reason) and tail.endswith(")\n") and tail.count("\n") == 1, tail
-    assert RULES_HEAD not in r.stdout
-
-
-def test_rules_without_prior_is_refused_before_any_read(tmp_path):
-    r, calls = _run_tree(tmp_path, VALUE_ROWS, "--rules")
-    assert r.returncode == 2 and "--rules needs --prior" in r.stderr
-    assert r.stdout == "" and calls == []
-
-
-def test_rules_print_nothing_on_the_early_exits(tmp_path):
-    """A failed shard read (rc 1), a readable shard with no index and `series: none` keep their old output."""
-    r, calls = _run_tree(tmp_path, VALUE_ROWS, "--prior", "--rules", fail_on="directive-lane-series-alpha")
-    assert (r.returncode, r.stdout) == (1, "") and "UNALLOCATABLE" in r.stderr and len(calls) == 1
-    r, _ = _run_tree(tmp_path, "# Series\nno points yet\n", "--prior", "--rules")
-    assert (r.returncode, r.stdout) == (0, "")
-    empty = tmp_path / "none"
-    empty.mkdir()
-    r, _ = _run_tree(empty, None, "--prior", "--rules", files={})
-    assert (r.returncode, r.stdout) == (0, "series: none (this world keeps no directive-lane series)\n")
-
-
-def test_rules_through_the_real_backend(tmp_path):
-    """The real backend-cat.sh on the local backend: the same block, the series shards in the folder not read as rules."""
-    system = tmp_path / "world" / "knowledge" / "tree" / "system"
-    (system / "directive-lane-compliance").mkdir(parents=True)
-    for rel, body in _RULE_FILES.items():
-        (system / rel).write_text(body, encoding="utf-8")
-    r = _run(tmp_path, VALUE_ROWS, args=("--prior", "--rules"))
-    assert r.returncode == 0, r.stderr
-    out = r.stdout.split("\n")
-    assert out[0] == "202" and RULES_HEAD in out
-    assert out[out.index(RULES_HEAD) + 1:] == [
-        f"{DLC}.md:2:## Decision Rules", f"{DLC}.md:4:## Measurement recipe", f"{DLC}/a-rules-1.md:1:## Rules 1-6",
-        f"{DLC}/a-rules-1.md:2:1. **One** body", f"{DLC}/a-rules-1.md:4:2. **Two** body",
-        f"{DLC}/b-rules-2.md:1:## Rules 7-12", f"{DLC}/b-rules-2.md:2:7. **Seven** body", ""]

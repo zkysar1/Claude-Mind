@@ -1108,51 +1108,6 @@ def test_the_box_is_asked_only_when_a_job_is_pinned(world, spawns, monkeypatch):
     assert spawns == [("widget-sync", "test")]
 
 
-@pytest.mark.parametrize("over,platform,force,want", [
-    ({"platforms": ["linux"]}, "linux", False, (True, "due")),
-    ({"platforms": ["LINUX"]}, "linux", False, (True, "due")),                    # case is not identity
-    ({"platforms": ["linux"]}, "win32", False, (False, "other-platform")),        # the  stand-down
-    ({"platforms": ["linux"]}, "win32", True, (False, "other-platform")),         # --force skips the interval, never this gate
-    ({"platforms": ["linux"]}, "darwin", False, (False, "other-platform")),
-    ({"platforms": ["linux", "darwin"]}, "darwin", False, (True, "due")),
-    ({"platforms": ["linux"], "boxes": ["box-a"]}, "win32", False, (False, "other-platform")),   # the platform gate answers before the box gate
-    ({"platforms": ["linux"], "enabled": False}, "win32", False, (False, "disabled")),           # the cheapest gate answers first
-])
-def test_decide_platform_gate(world, over, platform, force, want):
-    assert TICK.decide(parsed(world, **over), {}, "alpha", NOW, force, "box-a", platform) == want
-
-
-def test_platforms_are_read_lower_cased_and_a_missing_one_is_none(world):
-    assert parsed(world, platforms=[" Linux ", "WIN32"]).platforms == ("linux", "win32")
-    assert parsed(world).platforms is None
-
-
-def test_a_wrong_platforms_value_is_named(world):
-    put_script(world)
-    jobs, problems = TICK.parse_jobs({"jobs": [job(platforms=["plan9"])]}, world / "scripts")
-    assert jobs == [] and len(problems) == 1 and "platforms must be" in problems[0]
-
-
-def test_a_job_pinned_to_a_platform_spawns_only_on_it(world, spawns, monkeypatch):
-    put_script(world)
-    put_registry(world, [job(platforms=["linux"])])
-    monkeypatch.setattr(sys, "platform", "win32")
-    assert TICK.do_tick(tick_args()) == 0
-    assert spawns == [] and state_of("widget-sync") == {}                         # a stand-down stamps nothing
-    monkeypatch.setattr(sys, "platform", "linux")
-    assert TICK.do_tick(tick_args()) == 0
-    assert spawns == [("widget-sync", "test")]
-
-
-def test_status_names_the_platforms_a_job_is_pinned_to(world, capsys):
-    put_script(world)
-    put_registry(world, [job(platforms=["linux"])])
-    assert TICK.do_status(True) == 0
-    assert json.loads(capsys.readouterr().out)["jobs"][0]["platforms"] == ["linux"]
-    assert TICK.do_status(False) == 0
-    assert "widget-sync: on every 15 min on linux;" in capsys.readouterr().out
-
-
 def test_a_dry_run_names_the_box_decision(world, spawns, monkeypatch, capsys):
     put_script(world)
     put_registry(world, [job(boxes=["box-a"])])

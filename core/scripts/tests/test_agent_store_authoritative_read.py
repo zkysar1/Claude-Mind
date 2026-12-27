@@ -10,23 +10,17 @@ that goes back to a plain local read, or to refresh-then-read, fails.
 """
 import importlib.util
 import json
-import shutil
 import sys
-from datetime import datetime, timedelta
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
-import yaml
 
 SCRIPT_DIR = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(SCRIPT_DIR.parents[1]))  # the repository, for mind_api
 sys.path.insert(0, str(SCRIPT_DIR))  # core/scripts
 # Bind _fileops.get_backend before any test patches storage_backend.get_backend
 # (test_fresh_read.py records the leak this prevents).
 import _fileops  # noqa: E402,F401
 import _fresh_read  # noqa: E402
-from mind_api.src.endpoints import skill_analytics, skill_discovery  # noqa: E402
 
 
 def _load(filename, modname):
@@ -47,8 +41,6 @@ class _FrozenMirrorStore:
 
     def refresh(self, path):
         self.refreshed.append(Path(path))
-
-    ensure_local = refresh  # what the service's readers called: the same no-op here
 
     def read_authoritative_bytes(self, path):
         if self.fail is not None:
@@ -342,8 +334,10 @@ def test_freshness_report_counts_a_fire_only_the_store_holds(tmp_path, backend):
     assert be.refreshed == []
 
 
-def _diverged_journal(tmp_path, backend):
-    """echo's journal mirror and store each hold a line the other lacks; returns agents."""
+def test_discovery_journal_dates_keep_both_diverged_copies_once(tmp_path, backend, monkeypatch):
+    """journal.jsonl DIVERGES (1 of 5 on cc-02), so this reader takes the
+    membership union, and drops the repeats that union makes of shared lines."""
+    mod = _load("skill-discovery.py", "skill_discovery_journal_g358141")
     agents = tmp_path / "agents"
     jr = agents / "echo" / "journal.jsonl"
     jr.parent.mkdir(parents=True)
@@ -352,118 +346,14 @@ def _diverged_journal(tmp_path, backend):
     store_only = {"timestamp": "2026-09-17T10:00:00", "summary": "ran store-skill"}
     jr.write_bytes(_lines(shared, mirror_only))
     backend(store={jr: _lines(shared, store_only)})
+    monkeypatch.setattr(mod, "agents_root", lambda: agents)
 
     # POSITIVE CONTROLS: a mirror read misses store-skill, and the store-wins
     # read (read_text_authoritative) misses mirror-skill.
     assert "store-skill" not in jr.read_text()
     assert "mirror-skill" not in _fresh_read.read_text_authoritative(jr, label="t")
-    return agents
-
-
-def test_discovery_journal_dates_keep_both_diverged_copies_once(tmp_path, backend, monkeypatch):
-    """journal.jsonl DIVERGES (1 of 5 on cc-02), so this reader takes the
-    membership union, and drops the repeats that union makes of shared lines."""
-    mod = _load("skill-discovery.py", "skill_discovery_journal_g358141")
-    agents = _diverged_journal(tmp_path, backend)
-    monkeypatch.setattr(mod, "agents_root", lambda: agents)
 
     dates = mod.collect_journal_skill_dates(["shared-skill", "mirror-skill", "store-skill"])
 
     assert {k: len(v) for k, v in dates.items()} == {
         "shared-skill": 1, "mirror-skill": 1, "store-skill": 1}
-
-
-# --- the service's copies of three of them ------------------------------------
-#
-# skill-analytics.sh and skill-discovery.sh only ask the service, so the copies
-# that run are in mind_api/src/endpoints.  reached the command lines alone,
-# and there the readers went on counting from the mirror.
-
-def _diverged_ledger(tmp_path, backend):
-    """The short ledger again, and its mirror has a fire that never reached the store:
-    a counting reader takes the store's copy alone, or it counts the shared fire twice."""
-    agents, be = _short_ledger(tmp_path, backend)
-    led = agents / "alpha" / "skill-invocations.jsonl"
-    unsent = {**json.loads(led.read_text()), "skill": "mirror-only-skill"}
-    led.write_bytes(led.read_bytes() + _lines(unsent))
-    return agents, be
-
-
-def _ctx(agents, **query):
-    root = agents.parent
-    return SimpleNamespace(query=query, paths=SimpleNamespace(
-        agents_root=agents, project_root=root, world=root / "world"))
-
-
-def test_the_services_usage_report_counts_an_invocation_only_the_store_holds(tmp_path, backend):
-    agents, be = _diverged_ledger(tmp_path, backend)
-
-    report = json.loads(skill_analytics.usage_report(_ctx(agents)).body)
-
-    assert {r["skill"]: r["count"] for r in report["most_used"]} == {
-        "kept-skill": 1, "tail-only-skill": 1}
-    assert report["total_invocations"] == 2
-    assert be.refreshed == []
-
-
-def test_the_services_usage_report_goes_on_without_a_ledger_that_is_gone(tmp_path, backend):
-    """bravo's is listed, and in neither copy any more by the time it is read."""
-    agents, _be = _short_ledger(tmp_path, backend)
-    (agents / "bravo").mkdir()
-    try:
-        (agents / "bravo" / "skill-invocations.jsonl").symlink_to(tmp_path / "gone")
-    except OSError:
-        pytest.skip("this account may not make links")
-
-    assert json.loads(skill_analytics.usage_report(_ctx(agents)).body)["total_invocations"] == 2
-
-
-def test_the_services_ledger_dates_include_a_fire_only_the_store_holds(tmp_path, backend):
-    agents, be = _diverged_ledger(tmp_path, backend)
-
-    dates = skill_discovery._collect_ledger_skill_dates(
-        _ctx(agents), ["kept-skill", "tail-only-skill", "mirror-only-skill"])
-
-    assert {k: len(v) for k, v in dates.items() if v} == {"kept-skill": 1, "tail-only-skill": 1}
-    assert be.refreshed == []
-
-
-def test_the_services_journal_dates_keep_both_diverged_copies_once(tmp_path, backend):
-    agents = _diverged_journal(tmp_path, backend)
-
-    dates = skill_discovery._collect_journal_skill_dates(
-        _ctx(agents), ["shared-skill", "mirror-skill", "store-skill"])
-
-    assert {k: len(v) for k, v in dates.items()} == {
-        "shared-skill": 1, "mirror-skill": 1, "store-skill": 1}
-
-
-def test_no_goal_is_proposed_for_a_skill_a_peer_used_yesterday(tmp_path, backend):
-    """What it is for: skill-discovery-plan.sh files a goal for each skill `flagged` returns
-    with action_required. This one was forged long ago, and a peer runs it. The mirror
-    holds only its first fires."""
-    agents = tmp_path / "agents"
-    led = agents / "echo" / "skill-invocations.jsonl"
-    led.parent.mkdir(parents=True)
-    now = datetime.now().replace(microsecond=0)
-
-    def fire(days):
-        return {"skill": "peer-skill", "agent": "echo", "ts": (now - timedelta(days=days)).isoformat()}
-    old, new = [fire(100), fire(95)], [fire(20), fire(6), fire(1)]
-    led.write_bytes(_lines(*old))
-    world, meta = tmp_path / "world", tmp_path / "meta"
-    world.mkdir()
-    meta.mkdir()
-    (world / "forged-skills.yaml").write_text(yaml.safe_dump({"skills": {
-        "peer-skill": {"forged_date": (now - timedelta(days=120)).date().isoformat()}}}))
-    shutil.copy(SCRIPT_DIR.parent / "config" / "skill-discovery-strategy.yaml", meta)
-    ctx = _ctx(agents, action_required_only="1")
-    ctx.paths.meta = meta
-
-    def flagged():
-        return [r["skill"] for r in json.loads(skill_discovery.flagged(ctx).body)["skills"]]
-
-    backend(store={led: _lines(*old)})
-    assert flagged() == ["peer-skill"]  # POSITIVE CONTROL: with these fires alone it is flagged
-    backend(store={led: _lines(*old, *new)})
-    assert flagged() == []

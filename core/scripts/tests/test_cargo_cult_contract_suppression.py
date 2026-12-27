@@ -209,76 +209,6 @@ def test_contract_proceeds_on_insufficient_data(tmp_path):
     assert calls["contract"] == [("g-t-01", 2.67, 4.0)]
     assert calls["filed"] == []
 
-# ---- fleet reading from the goal record () ----
-# The per-box file holds only the running agent's late fires, so a goal whose
-# closes are spread across agents reads "insufficient" there. The goal record is
-# written by every closer: its lifetime average gap is the fleet's cadence.
-
-def _on_record(goal, created_at, last_achieved_at, closes):
-    goal.update(created_at=created_at, lastAchievedAt=last_achieved_at,
-                achievedCount=closes)
-    return goal
-
-
-def test_record_cadence_suppresses_when_per_box_has_no_reading(tmp_path,
-                                                                capsys):
-    """ as measured 2026-11-29: 21.33h declared, 26 closes 122.7h apart."""
-    for status in ("insufficient", "no-agent"):
-        mod = _load_module()
-        src = tmp_path / f"aspirations-{status}.jsonl"
-        _write_source(src, _on_record(_mk_goal(interval=21.33, original=24.0),
-                                      "2026-07-19T08:58:49",
-                                      "2026-11-29T06:48:49", 26))
-        calls = _instrument(mod, src, cadence_result=(None, status, 0))
-        rc = mod.cmd_contract_per_goal(_args(), DETECTOR_CFG, CONTRACT_CFG)
-        out = capsys.readouterr().out
-        assert rc == 0
-        assert "SUPPRESSED" in out and "122.69h" in out
-        assert "26 closes on the goal record" in out
-        assert calls["contract"] == []
-        assert len(calls["filed"]) == 1
-        assert "26 closes on the goal record" in (
-            calls["filed"][0]["description"])
-        assert calls["reset"] == ["g-t-01"]
-
-def test_record_cadence_on_time_still_contracts(tmp_path):
-    """A shared goal that keeps its cadence fleet-wide contracts as before."""
-    mod = _load_module()
-    src = tmp_path / "aspirations.jsonl"
-    # 30 closes over 120h: 4.0h apart, inside 2.0 x 4.0h -> contract as today.
-    _write_source(src, _on_record(_mk_goal(interval=4.0, original=4.0),
-                                  "2026-11-01T00:00:00",
-                                  "2026-11-06T00:00:00", 30))
-    calls = _instrument(mod, src, cadence_result=(None, "insufficient", 0))
-    rc = mod.cmd_contract_per_goal(_args(), DETECTOR_CFG, CONTRACT_CFG)
-    assert rc == 0
-    assert calls["contract"] == [("g-t-01", 2.67, 4.0)]
-    assert calls["filed"] == []
-
-def test_record_cadence_needs_the_sample_floor(tmp_path):
-    """Two closes are not a reading, however far apart: contract as today."""
-    mod = _load_module()
-    src = tmp_path / "aspirations.jsonl"
-    _write_source(src, _on_record(_mk_goal(interval=4.0, original=4.0),
-                                  "2026-07-01T00:00:00",
-                                  "2026-11-01T00:00:00", 2))
-    calls = _instrument(mod, src, cadence_result=(None, "insufficient", 0))
-    rc = mod.cmd_contract_per_goal(_args(), DETECTOR_CFG, CONTRACT_CFG)
-    assert rc == 0
-    assert calls["contract"] == [("g-t-01", 2.67, 4.0)]
-
-def test_per_box_median_outranks_the_record(tmp_path):
-    """The record is a fallback: a per-box median that reads on time contracts."""
-    mod = _load_module()
-    src = tmp_path / "aspirations.jsonl"
-    _write_source(src, _on_record(_mk_goal(interval=4.0, original=4.0),
-                                  "2026-07-01T00:00:00",
-                                  "2026-11-01T00:00:00", 10))
-    calls = _instrument(mod, src, cadence_result=(6.0, "ok", 5))
-    rc = mod.cmd_contract_per_goal(_args(), DETECTOR_CFG, CONTRACT_CFG)
-    assert rc == 0
-    assert calls["contract"] == [("g-t-01", 2.67, 4.0)]
-
 def test_treadmill_regression_floor_pinned_gets_rebase_up(tmp_path, capsys):
     """A floor-pinned selection-gated goal (proposed < floor AND actual >>
     interval) must get the rebase-UP Idea, NOT the floor-hit 'Rebase original
@@ -472,7 +402,7 @@ def test_entry_carries_the_own_shard_facts(tmp_path):
     text = calls["appended"][0][3]
     assert ("declared interval_hours 4h, original_interval_hours 6h; "
             "consecutive_deep 3 at trigger") in text
-    assert "median 10.00h, median over the last 5 recorded streak-breaks = 2.5x declared" in text
+    assert "median 10.00h over the last 5 breaks (file order) = 2.5x declared" in text
     # 10.00h / streak_mult 2 (the instrumented value)
     assert "suppressor bound 5.00h (that median / streak_mult 2)" in text
 

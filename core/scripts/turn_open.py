@@ -37,8 +37,8 @@ Public API:
     goal_has_open_turn(goal_id, world_dir, now=None) -> bool
     wait_for_turn(goal_id, read_posts, ...) -> (verdict, turn, reads, failed)
 
-Run as a script (turn-wait.sh <goal_id> [--pr <Repo>#<n>]) it is a holder's watch: it ends
-when an open TURN names the goal (g-370-12608), or that one PR of it (g-370-12670).
+Run as a script (turn-wait.sh <goal_id>) it is a holder's watch: it ends when an
+open TURN names the goal (g-370-12608).
 """
 from __future__ import annotations
 
@@ -48,7 +48,7 @@ import re
 import subprocess
 import sys
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 
 # Goal-id shape the turn tags use: g-<asp>-<n> with an optional single letter
@@ -173,10 +173,8 @@ def _turn_started(turn, index, gid, starts, turn_ids):
     return False
 
 
-def parse_open_turns(posts, now=None, only=None):
-    """[(goal_id, post), ...] for every OPEN, unstarted merge TURN in `posts` that `only` (a
-    test on the TURN post) accepts, all of them when `only` is None. A TURN it rejects still
-    takes its TURN STARTED reply.
+def parse_open_turns(posts, now=None):
+    """[(goal_id, post), ...] for every OPEN, unstarted merge TURN in `posts`.
 
     A TURN is open when: its text starts with `TURN:`, it carries the
     `turn-open` tag, it names a goal via a goal-shaped `target:` tag, its
@@ -195,7 +193,7 @@ def parse_open_turns(posts, now=None, only=None):
         if not isinstance(p, dict):
             continue
         text = str(p.get("text") or "").lstrip()
-        if not text.startswith("TURN:") or (only is not None and not only(p)):
+        if not text.startswith("TURN:"):
             continue
         tags = _tags_of(p)
         if "turn-open" not in tags:
@@ -253,25 +251,6 @@ def goal_has_open_turn(goal_id, world_dir, now=None):
         return False
 
 
-# The PR a TURN is for, from its first words: `TURN: <Repo> PR <n> -> <branch> (<goal>)`. One goal
-# may carry several PRs, each with a TURN of its own ().
-_TURN_PR_RE = re.compile(r"\s*TURN:\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s+PR\s+(\d+)\b")
-
-
-def _names_pr(pr):
-    """A test for TURN posts of one PR, given as `<Repo>#<n>` (or `<n>`, any repo)."""
-    m = re.fullmatch(r"(?:([A-Za-z0-9][A-Za-z0-9._-]*)#)?(\d+)", pr)
-    if not m:
-        raise ValueError("--pr takes <Repo>#<n> or <n>, not %r" % pr)
-    repo, number = (m.group(1) or "").lower(), m.group(2)
-
-    def wanted(post):
-        hit = _TURN_PR_RE.match(str(post.get("text") or ""))
-        return bool(hit) and hit.group(2) == number and (not repo or hit.group(1).lower() == repo)
-
-    return wanted
-
-
 # A HOLDER'S WATCH (). The sequencer's wake of a TURN's goal leaves a CLAIMED goal
 # alone, and claim-top's hint reaches only a Body that claims, so a session that keeps its goal
 # claimed while its PR waits hears of the TURN only by watching the board itself. Run as a
@@ -282,18 +261,12 @@ def _names_pr(pr):
 # open). 26 h = the 24 h start-by plus margin; the daemon parses a <int><s|m|h|d> duration.
 _WAIT_SINCE = "26h"
 
-# A TURN with no `expires:` tag has this long to start (rules b and c; the sequencer's own
-# TURN_START_MINUTES).
-TURN_START_MINUTES = 30
 
-
-def _open_turn_of(goal_id, turns, read_posts, now, wanted=None):
-    """The open, unstarted TURN post for `goal_id` among `turns` that `wanted` accepts, or None.
-    A `TURN STARTED` reply need not carry the tag the first read filters on (g-370-12268), so the
-    replies are read from the TURN's own time. If that read fails the TURN stays open: its
-    start-by is still ahead."""
-    wanted = wanted or (lambda p: True)
-    first = next((p for g, p in parse_open_turns(turns, now, wanted) if g == goal_id), None)
+def _open_turn_of(goal_id, turns, read_posts, now):
+    """The open, unstarted TURN post for `goal_id` among `turns`, or None. A `TURN STARTED` reply
+    need not carry the tag the first read filters on (g-370-12268), so the replies are read from
+    the TURN's own time. If that read fails the TURN stays open: its start-by is still ahead."""
+    first = next((p for g, p in parse_open_turns(turns, now) if g == goal_id), None)
     if first is None:
         return None
     later = read_posts(str(first.get("timestamp") or "")[:19] or _WAIT_SINCE, None)
@@ -301,53 +274,27 @@ def _open_turn_of(goal_id, turns, read_posts, now, wanted=None):
         return first
     ids = {p.get("id") for p in turns}
     rows = turns + [p for p in later if p.get("id") not in ids]
-    # A TURN RESULT ends a TURN too (); parse_open_turns reads only TURN STARTED. The
-    # ended TURN stays in the rows, so its TURN STARTED reply cannot close a later one ().
+    # A TURN RESULT ends a TURN too (); parse_open_turns reads only TURN STARTED.
     ended = {p.get("reply_to") for p in rows
              if str(p.get("text") or "").lstrip().startswith("TURN RESULT")}
-    return next((p for g, p in parse_open_turns(rows, now, lambda p: p.get("id") not in ended and wanted(p))
+    return next((p for g, p in parse_open_turns([p for p in rows if p.get("id") not in ended], now)
                  if g == goal_id), None)
 
 
-# A HOLDER THAT HANDS ITS TURN ON (). A READY may name another session to take the
-# turn. When that session is busy or cut off, no other session acts, and the job ends the TURN
-# at its start-by (PR 1052, 2026-12-24). With `takeover_min` the holder's watch stays quiet until
-# the TURN is that close to its start-by with no TURN STARTED, so the holder can still start it.
-def _takeover_due(turn, now, takeover_min):
-    """True once `turn` is within `takeover_min` minutes of its start-by: the `expires:` tag, else
-    TURN_START_MINUTES after it opened."""
-    expires = next((t[len("expires:"):] for t in _tags_of(turn) if t.startswith("expires:")), "")
-    try:
-        start_by = datetime.fromisoformat(expires)
-    except ValueError:
-        opened = _when(turn)
-        if opened is None:
-            return True
-        start_by = opened + timedelta(minutes=TURN_START_MINUTES)
-    return now >= start_by - timedelta(minutes=takeover_min)
-
-
 def wait_for_turn(goal_id, read_posts, now_fn=None, sleep=None, every_s=60, timeout_s=21600,
-                  max_failures=10, takeover_min=None, pr=None):
-    """Poll until an open, unstarted TURN names `goal_id`. With `pr` (`<Repo>#<n>`) only that PR's
-    TURN counts: a goal may carry several PRs, and another one's TURN is not the holder's (g-370-12670).
-
-    With `takeover_min` (g-370-12636: a holder that handed its turn to another session) the open
-    TURN ends the watch only once it is that close to its start-by. A started TURN never ends it,
-    so a later TURN of the same goal (a second PR) is still watched (g-370-12636).
+                  max_failures=10):
+    """Poll until an open, unstarted TURN names `goal_id`.
 
     read_posts(since, tag) returns the coordination posts (a list), or None when the read failed.
     Returns (verdict, turn_post_or_None, reads, failed_reads). verdict is 'open', 'timeout', or
     'unreadable' (`max_failures` polls failed in a row, so the watch sees nothing)."""
     now_fn = now_fn or (lambda: datetime.now(timezone.utc).replace(tzinfo=None))
     sleep = sleep or time.sleep
-    wanted = _names_pr(pr) if pr else None
     start = now_fn()
     reads = failed = in_a_row = 0
     while True:
         turns = read_posts(_WAIT_SINCE, "turn-open")
         reads += 1
-        turn = None
         if turns is None:
             failed += 1
             in_a_row += 1
@@ -355,13 +302,10 @@ def wait_for_turn(goal_id, read_posts, now_fn=None, sleep=None, every_s=60, time
                 return "unreadable", None, reads, failed
         else:
             in_a_row = 0
-            turn = _open_turn_of(goal_id, turns, read_posts, now_fn(), wanted)
-            if turn is not None and (takeover_min is None
-                                     or _takeover_due(turn, now_fn(), takeover_min)):
+            turn = _open_turn_of(goal_id, turns, read_posts, now_fn())
+            if turn is not None:
                 return "open", turn, reads, failed
-        # A takeover watch does not time out while a TURN waits unstarted: its start-by bounds it
-        # (a long-lead start-by is about 24 h, past the 6 h default) ().
-        if (now_fn() - start).total_seconds() >= timeout_s and turn is None:
+        if (now_fn() - start).total_seconds() >= timeout_s:
             return "timeout", None, reads, failed
         sleep(every_s)
 
@@ -389,32 +333,15 @@ def main(argv=None):
     ap.add_argument("--every", type=int, default=60, help="seconds between board reads (default 60)")
     ap.add_argument("--timeout-min", type=int, default=360,
                     help="give up after this many minutes (default 360)")
-    ap.add_argument("--takeover", type=int, metavar="MIN",
-                    help="your READY names another session to take the turn: end only when the TURN "
-                         "is still unstarted MIN minutes before its start-by (start it yourself)")
-    ap.add_argument("--pr", metavar="REPO#N",
-                    help="watch only the TURN of this PR (a goal may carry several PRs)")
     a = ap.parse_args(argv)
-    if a.pr is not None:
-        try:
-            _names_pr(a.pr)
-        except ValueError as exc:
-            ap.error(str(exc))
-    if a.takeover is not None and a.takeover < 1:
-        ap.error("--takeover takes minutes, 1 or more")
     if not _resolve_gids(a.goal_id):
         ap.error("not a goal id: %r" % a.goal_id)
-    print("turn-wait: watching the coordination board for an open TURN of %s%s (every %ss, up to %s min)"
-          % (a.goal_id, " for PR %s" % a.pr if a.pr else "", a.every, a.timeout_min), flush=True)
+    print("turn-wait: watching the coordination board for an open TURN of %s (every %ss, up to %s min)"
+          % (a.goal_id, a.every, a.timeout_min), flush=True)
     verdict, turn, reads, failed = wait_for_turn(a.goal_id, _read_coordination,
-                                                 every_s=max(a.every, 5), timeout_s=a.timeout_min * 60,
-                                                 takeover_min=a.takeover, pr=a.pr)
+                                                 every_s=max(a.every, 5), timeout_s=a.timeout_min * 60)
     if verdict == "open":
         expires = next((t[len("expires:"):] for t in _tags_of(turn) if t.startswith("expires:")), "")
-        if a.takeover is not None:
-            print("NOBODY STARTED the TURN of %s and it has %d min or less left. Read the board once "
-                  "more; with no TURN STARTED there, the turn is yours again: tell the session you "
-                  "named to leave it." % (a.goal_id, a.takeover))
         print("TURN OPEN for %s: %s opened %s, start by %s. Post the TURN STARTED reply to that post "
               "FIRST, then merge in your turn. If this TURN has a dedicated lane hold, post the "
               "hold status BEFORE merging (g-370-12614 F3)." % (
@@ -424,10 +351,6 @@ def main(argv=None):
         print("turn-wait: the board read failed %d times in a row, so this watch sees nothing. "
               "Check the board by hand, or release the goal." % failed)
         return 4
-    if a.takeover is not None:
-        print("turn-wait: no TURN of %s needed you in %s min (%d reads, %d failed). Run this again only "
-              "if a TURN of it is still to come." % (a.goal_id, a.timeout_min, reads, failed))
-        return 3
     print("turn-wait: no open TURN for %s in %s min (%d reads, %d failed). Run this again to keep "
           "watching, or release the goal so the sequencer's wake can reach a worker."
           % (a.goal_id, a.timeout_min, reads, failed))

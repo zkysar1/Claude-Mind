@@ -24,7 +24,7 @@ from pathlib import Path
 
 import pytest
 
-from _frontier_world import requires_world_path
+from _frontier_world import requires_configured_world
 from _paths import WORLD_DIR
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
@@ -32,7 +32,7 @@ ENV_SH = Path(WORLD_DIR) / "scripts" / "_env.sh"
 ENV_PY = PROJECT_ROOT / "core" / "scripts" / "env.py"
 STORAGE_BACKEND = PROJECT_ROOT / "core" / "scripts" / "storage_backend.py"
 
-_WORLD_ENV_SH = requires_world_path("scripts/_env.sh", "_env.sh is a file of the world, not of this repo")
+_WORLD_ENV_SH = requires_configured_world("_env.sh is a file of the world, not of this repo")
 
 
 @_WORLD_ENV_SH

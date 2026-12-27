@@ -24,8 +24,6 @@ import time
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-import pytest
-
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _bash_helpers import BASH  # noqa: E402
 from _daemon_fixture import DaemonFixture  # noqa: E402
@@ -35,13 +33,6 @@ REPO = Path(__file__).resolve().parents[3]
 SKILL = REPO / "core" / "config" / "spark-handlers" / "sq-018.md"
 UPSTREAM_ID = "asp-115"
 LOCAL_ID = "asp-001"
-
-
-@pytest.fixture(autouse=True)
-def _own_runtime_dir(tmp_path, monkeypatch):
-    # The daemon's access log follows RUNTIME_DIR: a run that exports one for every test would
-    # share the log, and these tests count its rows ().
-    monkeypatch.setenv("RUNTIME_DIR", str(tmp_path / "rt"))
 
 
 def _asp(asp_id: str, title: str) -> dict:

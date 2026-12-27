@@ -14,11 +14,6 @@ Item 448 added a third, phase-0-medium-lanes.md: the prose of Phase 0's
 Recurring Goal Safety Net and Monitor Stale Check, whose commands stay in the
 skill as fallbacks for a medium battery that did not run.
 
-Item 502 added a fourth, always-run-battery-fallback.md: Phase 0-pre.0e's
-reading of the always-run battery's blind, finding and wrapper_failed output,
-read only when the model ran that battery itself. The call, its --apply
-warning and the "all 5 lanes clean" line stay in the skill.
-
 The skill keeps a one-line "Read <path>" pointer where each body was. The
 failure this guards is silent: drop a file or reword a pointer and the loop
 reaches a fire or a slate row with no body to follow. So each pointer must
@@ -55,14 +50,6 @@ BODIES = {
         "aspirations-recover-recurring",
         "processor-run.sh check-complete",
     ],
-    # LLM-reduction item 502: Phase 0-pre.0e's reading of the always-run
-    # battery's output, read only when the model ran that call itself.
-    "always-run-battery-fallback.md": [
-        "NO FINDINGS REACHED",
-        "the finding line IS the dispatch",
-        "0.5g.7 is the exception",
-        "wrapper_failed",
-    ],
 }
 
 
@@ -85,13 +72,3 @@ def test_guard_33_stays_in_the_skill() -> None:
     # The invariant must be readable where the fire is dispatched, not only in
     # the on-demand file the loop may never open.
     assert "NEVER call curriculum-promote.sh directly" in SKILL.read_text(encoding="utf-8")
-
-
-def test_always_run_clean_line_stays_in_the_skill() -> None:
-    # Item 502 kept this line inline: it may be read for iteration-open's own
-    # always-run stage too, and dropping it would make Phase 0.5g.7 re-run its
-    # slate on clean entries.
-    skill = SKILL.read_text(encoding="utf-8")
-    phase = skill[skill.index("## Phase 0-pre.0e:"):skill.index("## Phase 0-pre:")]
-    assert "precheck-always-run-battery.sh --apply" in phase
-    assert "treat 0.5g.7's drain as satisfied-empty this iteration" in phase

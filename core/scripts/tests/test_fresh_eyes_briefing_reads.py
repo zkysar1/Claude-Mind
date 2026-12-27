@@ -7,10 +7,6 @@ with its stderr while the other reads still run, never as an empty value; the
 2.6 pipe's two exit codes; a large block kept whole in a scratch file (or
 inline with a NOTE when there is no scratch folder); the real runner killing a
 grandchild on timeout; the wrapper pattern; and that the skill makes one call.
-With --from 2.2 (Phase 2.2-2.3b's six reads first): eleven blocks in order, the
-2.3b pipe's two exit codes, an unset MIND_AGENT shown as two not-run blocks,
-a `not read` line naming the fallback on every failed block, and a shared
-budget that cuts later reads' timeouts and never runs a read past it.
 No daemon: every read goes through an injected runner.
 """
 
@@ -213,164 +209,11 @@ def test_wrapper_follows_the_repo_pattern():
 
 def test_skill_makes_one_reads_call_and_keeps_step_2_7():
     skill = SKILL.read_text(encoding="utf-8")
-    p2 = skill[skill.index("# 2.2 Aspiration portfolio"):skill.index("## Phase 3")]
+    p2 = skill[skill.index("# 2.4 Evolution engine"):skill.index("## Phase 3")]
     assert p2.count("Bash: bash core/scripts/fresh-eyes-briefing-reads.sh") == 1
-    assert "Bash: bash core/scripts/fresh-eyes-briefing-reads.sh --from 2.2" in p2
-    early = p2[:p2.index("# 2.4 Evolution engine")]
-    for old in ("Bash: program-portfolio.sh", "Bash: team-state-read.sh --field",
-                "Bash: bash core/scripts/directive-mix-check.sh", "Bash: pq-signal-classify.sh",
-                "Bash: board-read.sh"):
-        assert old not in early
-    for block in ("# block: program-portfolio.sh --json; program-portfolio.sh --source agent --json",
-                  "# block: team-state-read.sh --field strategic_focus --json",
-                  "# block: bash core/scripts/directive-mix-check.sh",
-                  '# block: pq-signal-classify.sh --agent "$MIND_AGENT"',
-                  "# block: board-read.sh --channel findings --since 30d --unread-only --json"):
-        assert early.count(block) == 1, block
     for old in ("tail -n 5 <META_DIR>", "Bash: bash core/scripts/curriculum-evaluate.sh",
                 "Bash: wm-read.sh portfolio_health_signal", "Bash: partner-beliefs.sh",
                 "Bash: team-state-read.sh --json"):
         assert old not in p2
     assert "Bash: fresh-eyes-cadence-check.sh --verbose" in p2[p2.index("# 2.7 "):]
     assert "`fresh-eyes-briefing-reads.sh`" in skill[skill.index("## Chaining"):]
-
-
-# --- --from 2.2: Phase 2.2-2.3b's fixed reads first --------------------------
-
-EARLY_CALLS = [
-    ("program-portfolio.sh", ("--json",)),
-    ("program-portfolio.sh", ("--source", "agent", "--json")),
-    ("team-state-read.sh", ("--field", "strategic_focus", "--json")),
-    ("directive-mix-check.sh", ()),
-    ("pq-signal-classify.sh", ("--agent", "alpha")),
-    ("board-read.sh", ("--channel", "findings", "--since", "30d", "--unread-only", "--json")),
-    ("board-signal-classify.py", ("--agent", "alpha", "--with-text")),
-]
-LATE_CALLS = [
-    ("curriculum-evaluate.sh", ()),
-    ("wm-read.sh", ("portfolio_health_signal",)),
-    ("team-state-read.sh", ("--json",)),
-    ("partner-snapshot.sh", ("--detail",)),
-    ("partner-beliefs.sh", ()),
-]
-
-
-class KeyedRunner(Runner):
-    """Results keyed by (script, args), so the two team-state reads differ."""
-
-    def __call__(self, script, *args, input=None, timeout=febr.READ_TIMEOUT):
-        self.calls.append((script, args, input, timeout))
-        return self.results.get((script, args), (0, f"out of {script}\n", ""))
-
-
-def test_from_2_2_makes_eleven_reads_in_order(tmp_path, capsys, monkeypatch):
-    monkeypatch.setenv("MIND_AGENT", "alpha")
-    r = KeyedRunner({("board-read.sh", EARLY_CALLS[5][1]): (0, '{"id": "f1"}\n', "")})
-    rc = febr.main(["--from", "2.2"], runner=r, meta=_meta(tmp_path, "x\n"), scratch=_no_scratch)
-    assert rc == 0
-    assert [(c[0], c[1]) for c in r.calls] == EARLY_CALLS + LATE_CALLS
-    assert r.calls[6][2] == '{"id": "f1"}\n'   # the 2.3b pipe: the board read is the input
-    out = capsys.readouterr().out
-    assert out.splitlines()[0] == "fresh-eyes-briefing-reads: 11 reads, 0 failed"
-    heads = [ln for ln in out.splitlines() if ln.startswith("=== ")]
-    assert heads[:6] == [
-        "=== 2.2 program-portfolio.sh --json (rc 0) ===",
-        "=== 2.2 program-portfolio.sh --source agent --json (rc 0) ===",
-        "=== 2.2b team-state-read.sh --field strategic_focus --json (rc 0) ===",
-        "=== 2.2b bash core/scripts/directive-mix-check.sh (rc 0) ===",
-        '=== 2.3 pq-signal-classify.sh --agent "$MIND_AGENT" (rc 0) ===',
-        "=== 2.3b board-read.sh --channel findings --since 30d --unread-only --json"
-        ' | py -3 core/scripts/board-signal-classify.py --agent "$MIND_AGENT" --with-text'
-        " (board-read.sh rc 0, board-signal-classify.py rc 0) ===",
-    ]
-    assert heads[6] == "=== 2.4 bash core/scripts/curriculum-evaluate.sh (rc 0) ==="
-    assert len(heads) == 11 and "not read" not in out
-
-
-def test_from_2_2_each_queue_has_its_own_rc_and_a_not_read_line(tmp_path, capsys, monkeypatch):
-    monkeypatch.setenv("MIND_AGENT", "alpha")
-    r = KeyedRunner({("program-portfolio.sh", ("--source", "agent", "--json")):
-                     (2, "", "program-portfolio: boom (portfolio UNMEASURED)\n")})
-    rc = febr.main(["--from", "2.2"], runner=r, meta=_meta(tmp_path, "x\n"), scratch=_no_scratch)
-    assert rc == 1
-    assert len(r.calls) == 12   # every read still ran
-    out = capsys.readouterr().out
-    assert out.splitlines()[0] == ("fresh-eyes-briefing-reads: 11 reads, 1 failed: "
-                                   "2.2 program-portfolio.sh --source agent (rc 2)")
-    assert "=== 2.2 program-portfolio.sh --json (rc 0) ===\nout of program-portfolio.sh" in out
-    assert ("=== 2.2 program-portfolio.sh --source agent --json (rc 2 FAILED) ===\n"
-            "2.2 program-portfolio.sh --source agent: not read (rc 2); fallback: "
-            "`program-portfolio.sh --source agent --json`\n--- stderr ---\n"
-            "program-portfolio: boom (portfolio UNMEASURED)") in out
-
-
-def test_without_the_flag_a_failed_block_has_no_not_read_line(tmp_path, capsys):
-    r = Runner({"wm-read.sh": (1, "", "x\n")})
-    assert febr.main([], runner=r, meta=_meta(tmp_path, "x\n"), scratch=_no_scratch) == 1
-    assert "not read" not in capsys.readouterr().out
-
-
-def test_from_2_2_the_board_pipe_shows_both_rcs_and_fails_on_either(tmp_path, capsys, monkeypatch):
-    monkeypatch.setenv("MIND_AGENT", "alpha")
-    r = KeyedRunner({("board-read.sh", EARLY_CALLS[5][1]): (1, "", "board unreadable\n"),
-                     ("board-signal-classify.py", EARLY_CALLS[6][1]):
-                     (0, '{"input_bytes": 0, "total": 0}\n', "")})
-    assert febr.main(["--from", "2.2"], runner=r, meta=_meta(tmp_path, "x\n"),
-                     scratch=_no_scratch) == 1
-    assert r.calls[6][2] == ""   # still fed to the classifier, as the pipe did
-    out = capsys.readouterr().out
-    assert "(board-read.sh rc 1, board-signal-classify.py rc 0 FAILED) ===" in out
-    assert "2.3b board-signal-classify.py: not read (board-read.sh rc 1, board-signal-classify.py rc 0)" in out
-    assert '{"input_bytes": 0, "total": 0}\n--- stderr ---\n[board-read.sh stderr]\nboard unreadable' in out
-
-
-def test_from_2_2_with_no_agent_never_runs_an_empty_name(tmp_path, capsys, monkeypatch):
-    monkeypatch.delenv("MIND_AGENT", raising=False)
-    r = KeyedRunner()
-    assert febr.main(["--from", "2.2"], runner=r, meta=_meta(tmp_path, "x\n"),
-                     scratch=_no_scratch) == 1
-    called = [c[0] for c in r.calls]
-    assert "pq-signal-classify.sh" not in called and "board-read.sh" not in called
-    assert "board-signal-classify.py" not in called
-    assert called[:4] == ["program-portfolio.sh", "program-portfolio.sh",
-                          "team-state-read.sh", "directive-mix-check.sh"]
-    assert len(called) == 4 + 5   # the other reads still run
-    out = capsys.readouterr().out
-    assert "fresh-eyes-briefing-reads: 11 reads, 2 failed" in out.splitlines()[0]
-    assert ('=== 2.3 pq-signal-classify.sh --agent "$MIND_AGENT" (not run: MIND_AGENT unset'
-            " (the read would pass an empty --agent) FAILED) ===") in out
-    assert "2.3b board-signal-classify.py: not read (not run: MIND_AGENT unset" in out
-
-
-def test_from_2_2_reads_share_one_budget(tmp_path, capsys, monkeypatch):
-    monkeypatch.setenv("MIND_AGENT", "alpha")
-    now = [0.0]
-
-    class SlowRunner(KeyedRunner):
-        def __call__(self, script, *args, input=None, timeout=febr.READ_TIMEOUT):
-            super().__call__(script, *args, input=input, timeout=timeout)
-            now[0] += timeout   # every read runs to its timeout
-            return f"timeout after {timeout}s", "", ""
-
-    r = SlowRunner()
-    rc = febr.main(["--from", "2.2"], runner=r, meta=_meta(tmp_path, "x\n"),
-                   scratch=_no_scratch, clock=lambda: now[0])
-    assert rc == 1
-    timeouts = [c[3] for c in r.calls]
-    assert timeouts == [115, 115, 115, 115, 110]   # 570 s in all, never more
-    out = capsys.readouterr().out
-    assert out.splitlines()[0].startswith("fresh-eyes-briefing-reads: 11 reads, 10 failed")
-    assert "(rc not run: the call's 570s budget is spent FAILED) ===" in out
-    assert "2.6b partner-beliefs.sh: not read (rc not run: the call's 570s budget is spent)" in out
-
-
-def test_only_from_2_2_is_accepted(capsys):
-    for argv in (["--from", "2.4"], ["--from"], ["--from", "2.2", "x"]):
-        assert febr.main(argv, runner=Runner()) == 2
-        assert "usage: fresh-eyes-briefing-reads.sh [--from 2.2]" in capsys.readouterr().err
-
-
-def test_the_real_runner_runs_a_py_script_with_python(tmp_path):
-    py = tmp_path / "echo.py"
-    py.write_text("import sys\nsys.stdout.write(sys.stdin.read())\nsys.exit(3)\n", encoding="utf-8")
-    assert febr.run(str(py), input="piped\n") == (3, "piped\n", "")

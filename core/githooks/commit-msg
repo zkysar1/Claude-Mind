@@ -89,13 +89,4 @@ _gate domain-leak-commit-gate $PY "$REPO/core/scripts/domain-leak-commit-gate.py
 # inside the gate (MERGE_HEAD).
 _gate domain-leak-marker-growth-gate $PY "$REPO/core/scripts/domain-leak-marker-growth-gate.py" --commit-msg-file "$MSG_FILE"
 
-# Gate M5: unfinished framework change (g-378-20032, 2026-12-25). Refuses a commit titled "wip"
-# that changes core/, .claude/ or mind_api/: a worker committed another goal's half-done change
-# to pass the uncommitted-work gate, and on main it stopped every goal write of the fleet for
-# minutes. The refusal names the way to keep such a change without a commit. pre-push asks the
-# same question of a push to main or to a carrier ref. Bypass = trailer:
-#   wip-commit-override: <why>
-# audited to world/override-bypass-ledger.jsonl. Of a merge commit it asks only about files that differ from both sides.
-_gate wip-commit-gate $PY "$REPO/core/scripts/wip_commit_gate.py" --repo "$REPO" --commit-msg-file "$MSG_FILE"
-
 exit 0

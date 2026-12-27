@@ -363,7 +363,7 @@ def _endpoint():
 
 
 class _FakePaths:
-    # Path, not str: agent_paths absolutizes its paths to Path objects and
+    # Path, not str: agent_paths._absolutize returns Path objects and
     # store_registry builds store paths with the `/` operator, so a str here
     # fails with `unsupported operand type(s) for /` the moment the LEGACY path
     # is exercised — and only then, since the spool branch returns before any

@@ -46,13 +46,6 @@ def test_an_old_pointer_is_dropped_unread(tmp_path):
     assert not f.exists()
 
 
-def test_a_handoff_without_a_first_goal_saves_nothing_and_drops_an_older_one(tmp_path):
-    run(tmp_path, "save", "--goal", "g-100-01")
-    rc, out = run(tmp_path, "save", "--goal", "null")
-    assert rc == 0 and "no first goal" in out
-    assert run(tmp_path, "take") == (0, "")
-
-
 def test_bad_goal_id_and_unknown_command_exit_3(tmp_path):
     assert run(tmp_path, "save", "--goal", "nonsense")[0] == 3
     assert run(tmp_path, "bogus")[0] == 3

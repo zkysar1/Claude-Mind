@@ -41,10 +41,10 @@ aging: `core/config/conventions/goal-schemas.md` § Cross-Agent Handoff Fields.
 **Step 0: Load Conventions** — `Bash: load-conventions.sh` with each name from the `conventions:` front matter. Read only the paths returned (files not yet in context). If output is empty, all conventions already loaded — proceed to next step.
 
 **Step 0.5: Record this spark firing (g-115-1203)** so Phase -0.5c.2 skips a 2nd
-fire (fail-open), and open the replay: `Bash: bash core/scripts/spark-open.sh <goal_id> --boost --manifest [--questions]`
-(`--questions`: full spark only) runs spark-fire-record.sh (spark-fire-dedup.py record),
-a boost peek, the reads used below, the replay's open. `goal_id`: the sentinel's,
-else the loop goal's. Manual run: skip.
+fire (fail-open), and open the replay: `Bash: bash core/scripts/spark-open.sh <goal_id>`
+runs spark-fire-record.sh (spark-fire-dedup.py record), then the replay's open
+below. `goal_id`: the sentinel's goal_id arg, else the current loop goal. None
+(a manual run): skip.
 
 ## Phase 6.5: Immediate Learning (reasoning bank + guardrails + pattern outcomes)
 
@@ -63,7 +63,14 @@ exactly when a worker's backlog would be silently dropped.
 
 ### Worker Spark Replay (g-306-176) — runs FIRST, and runs unconditionally
 
-Why it runs on every spark: core/config/spark-worker-replay-digest.md § Why the replay exists.
+A WORKER Body skips every reducer-only phase, so this phase never executes on
+the worker path and six learning lanes are structurally unreachable there
+(rb-creation, guardrail-extraction, gotcha-detection, forge-skill,
+pattern-outcome, experience-file-loading). Workers therefore APPEND their
+observations to the `spark_capture` WM slot during their Phase 3.5, and
+`body-merge.merge_wm` carries the slot into the reducer's WM at
+generalize-down. This block is where that captured learning finally reaches the
+handlers below.
 
 ```
 Step 0.5 ran this; with no goal_id, run it here:
@@ -187,7 +194,7 @@ doubt between framework and domain, pick domain.
     #
     # SKIP entirely IF outcome_class == routine (no deliberation
     # worth judging). Otherwise:
-    r = Step 0.5's manifest: JSON, else Bash: goal-retrieval-manifest.sh --goal-id {goal.id}
+    Bash: goal-retrieval-manifest.sh --goal-id {goal.id}   → r
     IF r.state != "ok" OR r.sig_ids is empty: SKIP this block   # absent / unreadable / other-goal / no patterns
     retrieved_sigs = r.sig_ids
     # On a diagnostic goal with no tied retrieval, retrieve BEFORE diagnosing (rb-10745, g-115-8751).
@@ -212,11 +219,15 @@ Run after EVERY goal completion. This is the recursive self-improvement mechanis
 
 ### Program-Alignment Response (boost_generative_sparks consumer)
 
-Consumes the flag aspirations-select's Program-alignment probe sets after three
-misaligned verdicts in a row. Skip only if Step 0.5 printed `boost: not set`. Else
-`Bash: boost-sparks-consume.sh` reads and, if set, clears it (compare-and-set: fires
-once). `BOOST: consumed`: read core/config/spark-handlers/program-alignment-boost.md
-and follow it. Exit 1: log its stderr line and go on; the flag stays for the next spark.
+Consumes the flag that aspirations-select's Program-alignment probe sets after three
+misaligned verdicts in a row; without it that signal is dead. One call reads the flag
+and, when set, clears it (compare-and-set, so it fires once):
+
+```
+Bash: boost-sparks-consume.sh
+IF it prints "BOOST: consumed": read core/config/spark-handlers/program-alignment-boost.md and follow it
+IF it exits 1: log its stderr line and go on; the flag stays for the next spark
+```
 
 ### Goal-Level Spark
 
@@ -278,11 +289,18 @@ IF outcome_class == "routine_spark":
 ```
 
 ### Adaptive Spark Questions
+Read active spark questions via script instead of using hardcoded spark questions.
+1. `bash core/scripts/spark-questions-read.sh --active --brief` → active questions (id, category, text)
+2. Ask each active question about the just-completed goal
+3. After the last one, the one `spark-record.sh` call below writes the counters (yield_rate recomputed) and the goal's `spark_answers`
 
-Every `evolution_rules.review_interval_sessions` sessions, run `spark-review-plan.sh` and follow core/config/spark-question-review.md.
+Every `evolution_rules.review_interval_sessions` sessions, run `spark-review-plan.sh`:
+- Retire each id in its `retire` list
+- Fill `open_slots` from `candidates`, highest category need first
+- Log the change via `echo '{"date":"<today>","event":"spark","details":"spark-question review: retired {id} (yield_rate {rate}); promoted {candidate-id}"}' | bash core/scripts/evolution-log-append.sh`
 
 ```
-result = Step 0.5's questions: list (re-read if spark-review-plan ran), else Bash: spark-questions-read.sh --active --brief
+Bash: spark-questions-read.sh --active --brief
 # ALL active spark questions evaluated for deep outcomes.
 # No question count gating — full treatment regardless of outcome tier.
 Log: "▸ Spark: evaluating ALL {len(result)} questions (outcome: {outcome_class})"
@@ -294,8 +312,8 @@ For each question in result:
 # ONE spark-questions-increment.sh write (yield_rate recomputed), then this goal's
 # spark_answers on the experience record Phase 4.25 wrote, kept only if stamped in
 # this iteration; the script finds the floor (why: rationale). Fail-open.
-Bash: spark-record.sh --goal {goal.id} --asked active --fired <ids that sparked> [--log '<what changed, no apostrophe>']
-Log its line (`not-kept (...)` says why; `asked=unresolved`: re-run, ids typed).
+Bash: spark-record.sh --goal {goal.id} --asked <every id asked> --fired <ids that sparked> [--log '<what changed, no apostrophe>']
+Log its line; `answers=not-kept (...)` says why the answers were not kept.
 If any spark fired, pass --log: it writes the spark evolution-log row (`log=failed (...)`: not written).
 ```
 

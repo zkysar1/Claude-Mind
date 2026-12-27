@@ -21,10 +21,8 @@ def _load(tmp_path, monkeypatch):
 
 
 def _reading(unrelated, dangling_olds=(), control=7):
-    """An audit reading whose `unrelated` citations all lie in the one event's window."""
     ev = [{"cls": "DANGLING", "old": o} for o in dangling_olds]
-    ev.append({"cls": "UNRELATED", "old": "guard-9",
-               "window_where": ["records:guardrails.jsonl(%d)" % unrelated] if unrelated else []})
+    ev.append({"cls": "UNRELATED", "old": "guard-9"})
     return {"control_hits": control, "events": ev,
             "citations_by_cls": {"UNRELATED": unrelated, "DANGLING": len(dangling_olds)}}
 
@@ -122,7 +120,7 @@ def test_a_row_names_the_box_and_the_age_of_the_reading_it_rests_on(tmp_path, mo
     row = entry["history"][-1]
     assert row["hostname"] == "box-a"
     assert row["reading_age_h"] == pytest.approx(3.0, abs=0.05)
-    assert row["drift_total"] == 1133 and row["breakdown"]["window_citations"] == 1133
+    assert row["drift_total"] == 1133 and row["breakdown"]["unrelated_citations"] == 1133
     # both new fields sit inside the row: nothing was added beside `baseline`
     assert set(entry) == {"baseline", "last_recorded", "last_verdict", "history"}
 
@@ -155,27 +153,28 @@ def test_the_text_output_says_how_this_box_moved(tmp_path, monkeypatch, capsys):
     assert "unchanged since" in capsys.readouterr().out
 
 
-_SHARED = [("records:reasoning-bank.jsonl", 9), ("records:guardrails.jsonl", 2),
-           ("records:coordination.jsonl", 1), ("records:pipeline.jsonl", 3)]
-_LOCAL = [("records:coordination-2026-11-15.jsonl", 8), ("records:findings-2026-12-01.jsonl", 3)]
+_SHARED = [("tree:a/node.md", 5), ("records:guardrails.jsonl", 2), ("records:coordination.jsonl", 1),
+           ("scripts:tests/test_x.py", 3), ("experience:zeta:exp.md", 4)]
+_LOCAL = [("records:coordination-2026-11-15.jsonl", 8), ("records:findings-2026-12-01.jsonl", 3),
+          ("scripts:tests/_tmp_gate_test/tmpab12/repo/core/scripts/_paths.sh", 1)]
 
 
 def _cited_in(cells):
-    """An audit reading whose one UNRELATED event is cited in its window at `cells`."""
+    """An audit reading whose one UNRELATED event is cited at `cells`, as (label:rel, n) pairs."""
     n = sum(c for _, c in cells)
-    sites = ["%s(%d)" % cell for cell in cells]
     return {"control_hits": 7, "citations_by_cls": {"UNRELATED": n},
             "events": [{"cls": "UNRELATED", "old": "guard-9", "citations": n,
-                        "where": sites, "window_where": sites}]}
+                        "where": ["%s(%d)" % cell for cell in cells]}]}
 
 
 def test_citations_in_files_only_some_boxes_hold_are_left_out_of_the_floor(tmp_path, monkeypatch):
     m = _load(tmp_path, monkeypatch)
     cur = m.measure(_cited_in(_SHARED + _LOCAL))
-    # record stores and the live board file count; a board date segment does not
+    # a record store, the live board file, a tracked file and an experience file count; a board date
+    # segment and a leftover _tmp_ directory do not
     assert cur["total"] == 15
-    assert cur["breakdown"]["window_citations"] == 15
-    assert cur["breakdown"]["box_local_citations"] == 11
+    assert cur["breakdown"]["unrelated_citations"] == 15
+    assert cur["breakdown"]["box_local_citations"] == 12
 
 
 def _audit_reading(base, monkeypatch, capsys, retained):
@@ -195,7 +194,7 @@ def _audit_reading(base, monkeypatch, capsys, retained):
                       "created": "2026-01-02T00:00:00"}) + "\n", encoding="utf-8")
     (world / "knowledge" / "node.md").write_text("guard-321 is the control; g-a is cited here\n",
                                                  encoding="utf-8")
-    post = json.dumps({"timestamp": "2026-01-02T05:00:00", "content": "see g-a"}) + "\n"   # in window
+    post = json.dumps({"timestamp": "2026-12-01T00:00:00", "content": "see g-a"}) + "\n"
     (world / "board" / "coordination.jsonl").write_text(post, encoding="utf-8")
     if retained:
         (world / "board" / "coordination-2026-11-15.jsonl").write_text(post, encoding="utf-8")
@@ -218,7 +217,7 @@ def test_two_boxes_that_differ_only_in_what_they_retain_read_the_same_floor(tmp_
     # ... and the floor does not
     a, b = m.measure(pruned), m.measure(kept)
     assert a["total"] == b["total"]
-    assert (a["breakdown"]["box_local_citations"], b["breakdown"]["box_local_citations"]) == (0, 2)
+    assert (a["breakdown"]["box_local_citations"], b["breakdown"]["box_local_citations"]) == (0, 3)
 
 
 def test_a_reading_whose_box_local_part_exceeds_its_total_is_unusable(tmp_path, monkeypatch, capsys):
@@ -270,8 +269,6 @@ def test_a_planted_partial_reading_leaves_the_floor_unchanged(tmp_path, monkeypa
     (1131, 349, 0, ("held", 1131)),       # far below the floor with no dangling id at all
     (1131, 1017, 0, ("held", 1131)),      # just past the 10 percent line
     (1131, 1018, 0, ("ratcheted", 1018)),  # just inside it
-    (35, 31, 0, ("ratcheted", 31)),       # a repair of four on a small floor ()
-    (35, 24, 0, ("held", 35)),            # more than ten under and past the share
     (1131, 1130, 1, ("held", 1131)),      # a new dangling id alone holds any lower reading
     (1131, 1140, 1, ("regressed", 1131)),  # a rise is a rise on any box
     (None, 349, 15, ("held", None)),      # and a partial first reading seeds nothing
@@ -289,96 +286,4 @@ def test_the_text_line_says_how_many_box_local_citations_were_left_out(tmp_path,
     m.CACHE.write_text(json.dumps(_cited_in(_SHARED + _LOCAL)))
     monkeypatch.setattr(sys, "argv", ["x", "--dry-run"])
     assert m.main() == 0
-    assert "11 box-local citations not counted" in capsys.readouterr().out
-
-
-# ---- : the window, the floor's cells ------------------------------------------------
-
-def _collision(base, monkeypatch, capsys, posts):
-    """What the audit reads from one collision: the occupant g-a (created 00:00) and the moved g-b
-    (created 00:05, displaced_from g-a) in guardrails.jsonl, an undated tree node citing g-a, and
-    a board post per (timestamp, text) in `posts`."""
-    spec = importlib.util.spec_from_file_location("dia_for_collision_%d" % id(base),
-                                                  _SCRIPT.with_name("displaced-id-audit.py"))
-    audit = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(audit)
-    world, meta, repo, agents = (base / n for n in ("world", "meta", "repo", "agents"))
-    for d in (world / "knowledge", world / "board", meta, repo, agents):
-        d.mkdir(parents=True)
-    (world / "guardrails.jsonl").write_text(
-        json.dumps({"id": "g-a", "rule": "the old apple rule", "created": "2026-01-01T00:00:00"}) + "\n"
-        + json.dumps({"id": "g-b", "rule": "moved zebra migration note", "displaced_from": "g-a",
-                      "created": "2026-01-01T00:05:00"}) + "\n", encoding="utf-8")
-    (world / "knowledge" / "node.md").write_text("g-a is cited here\n", encoding="utf-8")
-    (world / "board" / "coordination.jsonl").write_text(
-        "".join(json.dumps({"timestamp": t, "content": c}) + "\n" for t, c in posts), encoding="utf-8")
-    monkeypatch.setattr(audit, "_roots", lambda: (world, meta, repo, agents))
-    monkeypatch.setattr(sys, "argv", ["displaced-id-audit.py", "--json"])
-    audit.main()
-    return json.loads(capsys.readouterr().out)
-
-
-def test_a_correct_citation_of_the_occupant_does_not_raise_the_total_and_a_stale_one_does(
-        tmp_path, monkeypatch, capsys):
-    m = _load(tmp_path, monkeypatch)
-    stale = ("2026-01-01T02:00:00", "the zebra migration note is g-a")   # the moved record held g-a
-    correct = ("2026-03-01T00:00:00", "the apple rule g-a still holds")  # written long after the move
-    one = _collision(tmp_path / "one", monkeypatch, capsys, [stale])
-    floor = m.measure(one)["total"]
-    assert floor == 1   # the stale post: neither record's own id or tombstone, nor the undated node
-    two = _collision(tmp_path / "two", monkeypatch, capsys, [stale, correct])
-    # positive control: the audit sees the correct citation ...
-    assert two["citations_by_cls"]["UNRELATED"] - one["citations_by_cls"]["UNRELATED"] == 1
-    # ... and the total does not move
-    assert m.measure(two)["total"] == floor
-    again = ("2026-01-01T03:00:00", "g-a again")
-    three = _collision(tmp_path / "three", monkeypatch, capsys, [stale, correct, again])
-    assert m.measure(three)["total"] == floor + 1
-
-
-def test_the_floor_row_carries_its_cells_and_a_rise_names_them(tmp_path, monkeypatch, capsys):
-    m = _load(tmp_path, monkeypatch)
-    _prime(m, monkeypatch, 0)
-    m.CACHE.write_text(json.dumps(_cited_in([("records:guardrails.jsonl", 2), ("records:pipeline.jsonl", 1)])))
-    monkeypatch.setattr(sys, "argv", ["x"])
-    assert m.main() == 0
-    capsys.readouterr()
-    seeded = yaml.safe_load(m.BASELINES_PATH.read_text(encoding="utf-8"))[m.KEY]["history"][-1]
-    assert seeded["inventory"] == {"guard-9|records:guardrails.jsonl": 2, "guard-9|records:pipeline.jsonl": 1}
-    m.CACHE.write_text(json.dumps(_cited_in([("records:guardrails.jsonl", 3), ("records:coordination.jsonl", 2)])))
-    assert m.main() == 0
-    out = capsys.readouterr().out
-    assert "REGRESSED: drift 5" in out, out
-    assert ("added since the floor: guard-9|records:coordination.jsonl (+2), "
-            "guard-9|records:guardrails.jsonl (+1)") in out, out
-    assert "removed since the floor: guard-9|records:pipeline.jsonl (-1)" in out, out
-    rows = yaml.safe_load(m.BASELINES_PATH.read_text(encoding="utf-8"))[m.KEY]["history"]
-    assert "inventory" not in rows[-1]   # only a row that sets or lowers the floor carries cells
-
-
-def test_the_row_holding_the_floors_cells_outlives_the_history_cap(tmp_path, monkeypatch, capsys):
-    m = _load(tmp_path, monkeypatch)
-    _prime(m, monkeypatch, 100)
-    monkeypatch.setattr(sys, "argv", ["x"])
-    assert m.main() == 0   # seeds the floor
-    for total in range(101, 106 + m.HISTORY_CAP):
-        m.CACHE.write_text(json.dumps(_reading(total)))
-        assert m.main() == 0
-    capsys.readouterr()
-    history = yaml.safe_load(m.BASELINES_PATH.read_text(encoding="utf-8"))[m.KEY]["history"]
-    assert len(history) == m.HISTORY_CAP
-    assert m.floor_row(history, 100)["inventory"] == {"guard-9|records:guardrails.jsonl": 100}
-
-
-def test_a_reading_without_window_cells_is_skipped_not_counted_as_zero(tmp_path, monkeypatch, capsys):
-    m = _load(tmp_path, monkeypatch)
-    _prime(m, monkeypatch, 0)
-    old = _cited_in([("records:guardrails.jsonl", 3)])
-    del old["events"][0]["window_where"]          # what an audit before  wrote
-    m.CACHE.write_text(json.dumps(old))
-    started = []
-    monkeypatch.setattr(m, "start_refresh", lambda *a, **k: started.append(1) or True)
-    monkeypatch.setattr(sys, "argv", ["x"])
-    assert m.main() == 0
-    assert "SKIPPED" in capsys.readouterr().out and started == [1]
-    assert not m.BASELINES_PATH.exists()
+    assert "12 box-local citations not counted" in capsys.readouterr().out

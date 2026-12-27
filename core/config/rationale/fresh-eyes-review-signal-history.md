@@ -119,27 +119,6 @@ Moved word for word from Phase 2.4 on 2026-12-22 (LLM-reduction item 449), when 
     drift its head states.
 ```
 
-## fresh-eyes-program 2.6b — the channel and tag correction
-
-Moved word for word from `.claude/skills/fresh-eyes-program/SKILL.md` Phase 2.6b on 2026-12-25 (LLM-reduction item 503), when the step's two reads and tag filter moved into `fresh-eyes-program-prepass.sh --drift-posts`; the tag list now lives in that script's `DRIFT_TAGS`.
-
-```text
-# CHANNEL + TAGS CORRECTED 2026-07-30 (g-001-268). The prior form read
-# `--channel findings` filtering tags {program_drift, program-drift,
-# self_evolution, self-drift} and returned ZERO across 108 unread findings while
-# a portfolio divergence was plainly measurable. Cause was a triple mismatch, not
-# an absence of drift:
-#   (a) the live writer is self-drift-gate.py, which posts `--channel coordination
-#       --tags self-drift-gate` (verified in that script, not inferred) — so the
-#       reader had both the wrong CHANNEL and the wrong TAG;
-#   (b) the findings board's actual drift vocabulary in use is `program-alignment`
-#       (30 posts) — none of the four filtered tags appear at all;
-#   (c) Phase 2.6's pending-questions path (above) was retired by guard-380 on
-#       2026-04-22, so it can only ever return 0.
-# Read BOTH channels and match the tags that are actually written. Adding a tag
-# to this filter without confirming a WRITER emits it recreates the same zero.
-```
-
 ## Phase 5.6 case — g-115-4405, the board id that existed
 
 ```text

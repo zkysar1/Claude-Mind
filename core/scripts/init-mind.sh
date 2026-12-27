@@ -34,15 +34,9 @@ _told_by_env="${MIND_WORLD:-}${MIND_META:-}"  # by the caller; _paths.sh sets bo
 source "$(cd "$(dirname "$0")" && pwd)/_paths.sh"
 
 # A new agent with other folders than the agents before it can take their memory out of their sight. A mind that
-# runs (/boot, a worker) is not stopped for that: validate-paths.sh says it at each session start. But where a store
-# would be created, each of them is stopped in front of a memory that is there and that nobody finds any more: the
-# project's folder was moved, and the settings still name the old place.
-if [ -z "$_told_by_env" ]; then
-    _new_agent=""
-    [ "$(bash "$CORE_ROOT/scripts/session-state-get.sh" || true)" != "UNINITIALIZED" ] || _new_agent="$AGENT_NAME_ARG"
-    if [ -n "$_new_agent" ] || [ ! -f "${WORLD_DIR:-}/knowledge/tree/_tree.yaml" ] || [ ! -f "${META_DIR:-}/strategy-archive.yaml" ]; then
-        bash "$CORE_ROOT/scripts/validate-paths.sh" --setup "$_new_agent" || exit 1
-    fi
+# runs (/boot, a worker) is not stopped for that: validate-paths.sh says it at each session start.
+if [ -z "$_told_by_env" ] && [ "$(bash "$CORE_ROOT/scripts/session-state-get.sh" || true)" = "UNINITIALIZED" ]; then
+    bash "$CORE_ROOT/scripts/validate-paths.sh" --setup "$AGENT_NAME_ARG" || exit 1
 fi
 
 echo "=== Full initialization (world + agent + meta) ==="

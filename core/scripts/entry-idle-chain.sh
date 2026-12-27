@@ -4,7 +4,7 @@
 # quiescence-gate.py verify-wake, in that order, stopping at the first directive.
 # Detail: core/scripts/entry-idle-chain.py.
 #
-#   MIND_AGENT=<agent> bash core/scripts/entry-idle-chain.sh [--digests] [--hold-verify-wake]
+#   MIND_AGENT=<agent> bash core/scripts/entry-idle-chain.sh [--hold-verify-wake]
 set -euo pipefail
 source "$(cd "$(dirname "$0")" && pwd)/_paths.sh"
 cd "$PROJECT_ROOT"

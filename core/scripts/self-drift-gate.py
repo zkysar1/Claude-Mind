@@ -272,7 +272,7 @@ def _detect_aspiration_source(aspiration_id: str, agent: str) -> Optional[str]:
     if paths_file.is_file():
         for raw in paths_file.read_text(encoding="utf-8").splitlines():
             if raw.startswith("WORLD_PATH="):
-                world_dir = raw.split("=", 1)[1].strip().strip('"').strip("'")
+                world_dir = raw.split("=", 1)[1].strip()
                 break
     if world_dir and _queue_contains(Path(world_dir) / "aspirations.jsonl"):
         return "world"

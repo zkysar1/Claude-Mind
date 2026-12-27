@@ -251,9 +251,8 @@ IF rc != 0: Output: "[runner-claim] WARN: stop-time lease renewal failed (rc=<rc
 # (core/config/conventions/booked-run.md). No booking = no-op. FAIL-OPEN.
 Bash: MIND_AGENT=<agent> bash core/scripts/booked-run.sh tick --apply --final --json
 # D3.8: Give back this session's board commitments (the world's body-standing-release
-# slot, core/config/conventions/domain-hooks.md) and, in a home, its goal claims. FAIL-OPEN.
+# slot, conventions/domain-hooks.md) and, in a home, its goal claims. FAIL-OPEN.
 Bash: MIND_AGENT=<agent> py -3 core/scripts/body-claims-release.py --agent <agent> --sid "$MIND_SID" --standing-only --run-end || true
-IF residue or error: Output what it lists (error = unverified, never "nothing held"). No retry.
 # D4: Consolidation
 # A host-served run that compacted during this stop defers it (g-374-17021): this
 # call then writes the handoff itself. Load no consolidate, tree or curriculum
@@ -266,9 +265,10 @@ ELIF verdict == "FAST":
     Bash: MIND_AGENT=<agent> bash core/scripts/load-consolidation-housekeeping.sh → IF path returned: Read it
     # Follow housekeeping steps with stop_mode = true
 ELSE: invoke /aspirations-consolidate with: stop_mode = true
-# D4.1 (g-373-141): the D7.0 check, before D6.62's commit and D6.7's flush. It writes
-# the handoff from your words, unless D4 wrote it. On rc 1: do what it prints.
-Bash: MIND_AGENT=<agent> bash core/scripts/stop-handoff-check.sh --step D4.1 --next "<what this session learned and settled, and what the next one does first>"
+# D4.1 (g-373-141): the D7.0 check, run early. A handoff first written at D7.0's refusal
+# misses D6.62's commit and D6.7's flush. On rc 1: write the printed Step 9, re-run this
+# line, continue. D7.0 stays the gate. WHY: the .py docstring.
+Bash: MIND_AGENT=<agent> bash core/scripts/stop-handoff-check.sh --step D4.1
 # D4.5-D6.8: the teardown in one call: session identity, loop_state, the
 # runner-session files, the summary, the carrier close, telemetry, the commit,
 # the push, then the store flush and the gated lock release. Fail-open step by
@@ -276,7 +276,9 @@ Bash: MIND_AGENT=<agent> bash core/scripts/stop-handoff-check.sh --step D4.1 --n
 # script's comments and the rationale files they name.
 Bash: MIND_AGENT=<agent> bash core/scripts/graceful-stop-teardown.sh --agent <agent>
 # D7: Apply post-stop mode AND emit the final user-facing message in ONE Bash
-# call. Its stdout IS the stop-complete message; no text Output follows it.
+# call. The Bash stdout IS the stop-complete message — there is no separate text
+# Output block after this. That makes the Bash invocation the unambiguous last
+# action of the skill, satisfying return-protocol.md.
 #
 # CRITICAL — uses {target_mode} CACHED AT GS-0, not a re-read. The file may have
 # been deleted mid-stop by a parallel session's recovery-gate manifest-clear (or
@@ -298,10 +300,10 @@ Bash: MIND_AGENT=<agent> bash core/scripts/graceful-stop-teardown.sh --agent <ag
 # farewell message silently disappears (mirrors recovery-gate.sh's probes).
 #
 # D7.0 (g-373-128): stop-handoff-check.sh leads the chain, BEFORE the mode flip.
-# It refuses (rc 1, prints the command that passes) unless THIS stop wrote
+# It refuses (rc 1, prints digest Step 9 verbatim) unless THIS stop wrote
 # handoff.yaml; only its pass line claims a handoff, never the text below.
-# On a refusal: run that command, then D7 unchanged; D7.05 and D7.1
-# follow the run that passes.
+# On a refusal: write the handoff and re-run D7 unchanged; D7.05 and D7.1
+# follow the re-run that passes.
 # Escape hatch (logged): --proceed-without-handoff "<why>". WHY: the .py docstring.
 #
 # SIGN-OFF (g-373-140): the checkpoint clear rides the flip's &&, so D7 alone

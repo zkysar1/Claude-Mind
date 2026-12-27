@@ -37,10 +37,9 @@ Valid from ANY state. User-invocable AND agent-callable. Writes the single lates
    aspirations-compact index — read the actual file before stating what it says.
    Recommended probe at report-generation time, for each referenced file:
    ```bash
-   py core/scripts/positive-state-gate.py --claim "<narrative sentence>" --evidence "$(grep -HF -e '<words it rests on>' <file>)"
+   py core/scripts/positive-state-gate.py --claim "<narrative sentence>" --evidence "<concatenated Read outputs from this turn>"
    ```
-   Exit 1 = re-read the file and re-state the claim from fresh evidence. The evidence has to name
-   the file: `grep -H` and `ls -l` print its path, the file's own text (a Read) does not.
+   Exit 1 = re-read the file and re-state the claim from fresh evidence.
 ```
 
 ## Phase 2: Gather Delta Data

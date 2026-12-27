@@ -55,12 +55,12 @@ Default (no args): equivalent to `--sharp-wave --reverse`
 ## Step 1: Select Replay Candidates
 
 ```
-# Saves the pool (Step 3.6 sweeps the FULL pool), draws (rules and reasons:
-# replay-batch.py's docstring), then the experience reads below. The draw refuses
-# empty or non-JSON input (rc=1): a failed read cannot pass for a calm week. A
-# block FAILED or absent: by hand, pipeline-read.sh --replay-candidates > F,
-# then replay-batch.sh --pool F with the same flags.
-Bash: replay-open.sh --pool-out <scratch>/replay-pool.json [--category <cat>] [--n <max_replay_items>]
+# The draw is a script (replay-batch.py; its docstring holds the rules and the
+# measured reasons behind each). Save the pool: Step 3.6 sweeps the FULL pool,
+# not only the batch. The script refuses empty or non-JSON input (rc=1) rather
+# than reporting an empty batch, so a failed read cannot pass for a calm week.
+Bash: pipeline-read.sh --replay-candidates > <scratch>/replay-pool.json
+Bash: replay-batch.sh --pool <scratch>/replay-pool.json [--category <cat>] [--n <max_replay_items>]
 Bash: wm-read.sh encoding_queue --json  (if --selective mode: replay those instead)
 
 The output's `picks` are the batch, each with the rule that chose it:
@@ -82,7 +82,7 @@ per-record read-back before the stamp stays the guard.
 Batch rates are violation-enriched (rule 1 runs about 40pp above the corpus
 corrected-rate), so re-measure any rate against the corpus (guard-2129).
 
-   # Experience candidates (replay-open's last blocks; one FAILED: run here)
+   # Add experience-backed candidates: top 10 by retrieval_count, id and summary
    Bash: experience-read.sh --type goal_execution --most-retrieved 10 --summary
    Bash: experience-read.sh --type hypothesis_formation --most-retrieved 10 --summary
    Judge which to replay beside the pipeline picks (full-fidelity traces
@@ -626,26 +626,93 @@ double-stamp.
 both the whole-object write and the per-id read-back below, compares the stored
 VALUES, and emits `stamped`/`verified` counts as JSON (`--dry-run` previews).
 It does NOT read `encoded_via_chronic`, so apply the skip above to the ids you pass it.
-Report "stamped N, verified M" from its JSON, and name every `records` entry with
-`"ok": false` under Spaced Repetition Stats in the Step 6 report. A non-zero exit
-WITH that JSON is the result, not a reason to stamp by hand: a second stamp
-double-increments `replay_count`.
+The pseudocode below is its SPEC. The wrapper shipped 2026-08-25, but this step never
+named it, so occurrence 135 (bravo, 2026-09-16) hand-rolled
+the loop again, and the wrapper's own author wrote that copy.
 
 ```
-# The script is missing, failed to start, or printed no stamped/verified counts: the hand loop, whose spec
-# and the reasons behind it are in core/config/rationale/replay-stamp-spec.md. Per id not already at
-# last_replayed=today: merge replay_count+1, last_replayed=today, next_review_date=today+7 into
-# replay_metadata and write the whole object:
-Bash: pipeline-update-field.sh {candidate.id} replay_metadata '<rm JSON>'
-# then read it back BY ID and compare the three values (guard-1755: never --replay-candidates,
-# which excludes what this step just stamped):
-Bash: pipeline-read.sh --id {candidate.id}
-# Report "stamped N, verified M"; name every unverified id under Spaced Repetition Stats.
+# Compute today + today+7. `date -d "+7 days"` is unavailable on this Windows
+# Git Bash (guard-759 sibling) — compute both via py -3 datetime instead, e.g.:
+#   dates=$(py -3 -c "import datetime as d; t=d.date(2026,6,21); print(t.isoformat(), (t+d.timedelta(days=7)).isoformat())")
+# (pass the run date in; argless date construction is fine in a one-shot script.)
+today        = <YYYY-MM-DD>
+next_review  = <today + 7 days>
+FOR EACH candidate replayed in Step 2 (skip archived / encoded_via_chronic):
+    # WHOLE-OBJECT write — dotted field names are rejected by pipeline-update-field
+    # (same constraint as Step 3.6). Read current replay_metadata, merge the three
+    # fields, write the whole object back. replay_count is a string on some
+    # records — coerce to int before incrementing.
+    rm = dict(candidate.replay_metadata or {})
+    rm["replay_count"]     = int(rm.get("replay_count", 0)) + 1
+    rm["last_replayed"]    = today
+    rm["next_review_date"] = next_review
+    Bash: pipeline-update-field.sh {candidate.id} replay_metadata '<rm JSON>'
+    Log: "REPLAY STAMP: {candidate.id} rc={rm.replay_count} next_review={next_review}"
+
+# READ-BACK (MANDATORY). guard-409 already requires it — a SKILL.md step writing
+# persistent state that downstream code reads must delegate to a wrapper WITH
+# readback verification — and this step was out of compliance with it until
+# 2026-08-05. An rc=0 from the writer is not that verification (guard-1404 /
+# guard-1870), and a non-null re-read is not either: compare the VALUE (rb-1502).
+FOR EACH candidate stamped above:
+    Bash: pipeline-read.sh --id {candidate.id}   → live_rm = record.replay_metadata
+    verified = (live_rm.last_replayed    == today
+            AND live_rm.next_review_date == next_review
+            AND int(live_rm.replay_count) == rm["replay_count"])
+    IF NOT verified:
+        Log: "REPLAY STAMP FAILED: {candidate.id} live={live_rm}"
+        Retry the write ONCE, then re-verify.
+        IF still unverified: name the id in the Step 6 report under Spaced
+        Repetition Stats. Do NOT continue silently — an unstamped candidate
+        re-enters the next batch and consumes a slot.
+Report BOTH numbers: "stamped N, verified M". Only M is a measurement — and only
+when the instrument producing it is INDEPENDENT of the write. Before using any
+filtered or derived surface as a read-back, ask whether a field this step just
+wrote appears in that surface's OWN selection criteria. If it does, that surface
+cannot verify the write at ANY value. Here it does: `--replay-candidates` excludes
+on `next_review_date > today` (mind_api/src/world/pipeline.py) and on
+`replay_count >= 5` (same place), and this step sets `next_review_date = today+7`, which
+is ALWAYS > today. So a batched `--replay-candidates` read-back is GUARANTEED to
+report M=0 on a fully successful stamp — absence CAUSED BY success, an inverted
+signal rather than a lossy one, which no amount of inspecting the reader's field
+list reveals. Do NOT substitute it for the per-id loop above to save N calls: that
+is the natural optimization and it is precisely what breaks. The per-id
+`pipeline-read.sh --id` above is the correct instrument because record identity
+does not depend on any field this step writes. (guard-1755; measured 2026-08-07,
+echo, g-001-05: "stamped 10, verified 0" with all ten writes landed, where
+the repair invited by M=0 is a re-stamp that double-increments `replay_count` on
+ten healthy records and pushes them toward the `>= 5` archive cap early.)
 ```
 
 Both filters now exclude the candidate for 7 days: Step 1's `last_replayed`
 LLM-side skip AND the endpoint's `next_review_date` source-level skip
 (defense-in-depth, mirroring the dual Step-1 / Step-3.6 chronic-skip pattern).
+
+**Why the read-back is mandatory: a dropped stamp is self-concealing.** Measured
+2026-08-05 (alpha, g-001-05): of the 10 candidates replayed on 2026-08-02,
+**8 carried `last_replayed=2026-08-02` and 2 still read `2026-07-16`** — two stamps
+silently did not land. Both unstamped records were back in the very next batch,
+consuming 2 of that cycle's 10 slots (20% of the replay budget) re-reviewing
+hypotheses that should have been locked until 2026-08-09. Nothing surfaced the
+failure at the time, because a stamp write that does not land produces **no error
+and no missing artifact** — its only symptom is the record reappearing in a later
+batch, which is exactly what correct spaced-repetition rotation also looks like.
+That is what distinguishes this from an ordinary unchecked write: the failure mode
+and normal operation have the same signature, so the read-back is the only thing
+that can tell them apart.
+
+Note the diagnosis nearly went the other way, and the check that saved it is worth
+copying. The first pass found **0 of 10** stamped and read as "Step 4.5 is broken" —
+but 8 of the 10 were simply ABSENT from `--replay-candidates`, and absence has two
+opposite meanings: chronic-encoded/archived, **or** stamped successfully so that
+`next_review_date` sits in the future and the endpoint correctly excludes them.
+Dereferencing those 8 by id showed all 8 stamped. A zero whose two explanations
+imply opposite actions must be disambiguated before it is believed (guard-1419).
+
+This is Layer-A only (rb-189 — skill docs are not workflow enforcement). It makes
+the obligation explicit and checkable at the point of use; it does not enforce it.
+A future hardening would move the loop into a wrapper script that exits non-zero on
+any unverified stamp, which is what guard-409 actually prescribes.
 
 ## Step 5: Domain Transfer Check (--domain-transfer mode)
 

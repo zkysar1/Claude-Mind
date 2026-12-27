@@ -278,19 +278,12 @@ def compute(ctx) -> "Response":  # type: ignore[name-defined]
             older_avg = sum(e.get("learning_value", 0) for e in older) / len(older)
             delta = recent_avg - older_avg
             imp = delta / window
-            # The spread is pooled over both groups: with fewer than two full
-            # windows `older` is short, and a group of one or two readings shows
-            # hardly any spread of its own. (SS_r + SS_o) / (n_r + n_o) *
-            # (1/n_r + 1/n_o) comes down to these two crossed divisors; with two
-            # full windows they are both `window`.
-            se = math.sqrt(_population_variance(recent) / len(older)
-                           + _population_variance(older) / len(recent))
-            if abs(delta) < 1e-9:
-                significance = 0.0  # equal averages; the rest is float rounding
-            elif se > 0:
+            se = math.sqrt(_population_variance(recent) / window
+                           + _population_variance(older) / window)
+            if se > 0:
                 significance = abs(delta) / se
             else:
-                significance = float("inf")
+                significance = float("inf") if delta else 0.0
         else:
             # See the CLI mirror: absent a baseline the old code reported
             # "improving" on no evidence. "stable" + null significance is the

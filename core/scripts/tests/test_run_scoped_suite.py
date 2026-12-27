@@ -150,17 +150,16 @@ def test_select_reports_unmapped_when_nothing_references_the_file(mod):
     assert unmapped == ["core/scripts/never-referenced.py"]
 
 
-def test_discover_changed_filters_to_source_and_test_files(mod, monkeypatch):
+def test_discover_changed_filters_to_source_files(mod, monkeypatch):
     monkeypatch.setattr(mod, "_git", lambda args: (
         " M core/scripts/foo.py\n"
-        "?? core/scripts/tests/test_foo.py\n"      # an edited test runs itself
-        " M core/scripts/tests/_kit.py\n"          # a helper beside the tests, excluded
+        "?? core/scripts/tests/test_foo.py\n"      # a test, excluded
         " M core/config/aspirations.yaml\n"        # not a source suffix
         " M docs/readme.md\n"                      # not a source prefix
         " M mind_api/src/bar.py\n"
     ))
     got = mod.discover_changed(None)
-    assert got == ["core/scripts/foo.py", "core/scripts/tests/test_foo.py", "mind_api/src/bar.py"]
+    assert got == ["core/scripts/foo.py", "mind_api/src/bar.py"]
 
 
 def test_discover_changed_keeps_a_git_hook(mod, monkeypatch):
@@ -307,27 +306,26 @@ def test_pass_path_runs_pytest_for_real_and_returns_zero():
 
 
 # ──  F3: the filter's removals are REPORTED, not silent ──────────────
-# What was wrong is that a caller saw only `changed_count: 0` and an INCONCLUSIVE
-# reading "no changed source file found", which asserts the caller changed nothing
-# when the truth is the runner discarded everything it was handed. Same
-# silent-signal class the parent goal audits (guard-1760: a runner reports what it
-# RAN, never what it declined to look at). An edited test file is not among the
-# removals any more: it runs itself (the last section of this file).
+# The filter itself is unchanged and must stay unchanged — a test file is a
+# SELECTOR in this tier, never a subject, so excluding it is correct. What was
+# wrong is that a caller saw only `changed_count: 0` and an INCONCLUSIVE reading
+# "no changed source file found", which asserts the caller changed nothing when
+# the truth is the runner discarded everything it was handed. Same silent-signal
+# class the parent goal audits (guard-1760: a runner reports what it RAN, never
+# what it declined to look at).
 
-A_HELPER = "core/scripts/tests/conftest.py"   # beside the tests, and no test itself
-
-
-def test_a_supplied_helper_is_reported_as_dropped_not_as_nothing_changed():
+def test_a_supplied_test_file_is_reported_as_dropped_not_as_nothing_changed():
     import json
-    r = _run_cli("--changed", A_HELPER, "--list-only", "--json")
+    r = _run_cli("--changed", "core/scripts/tests/test_release.py",
+                 "--list-only", "--json")
     assert r.returncode == 2, r.stdout + r.stderr
     payload = json.loads(r.stdout)
     assert payload["changed_count"] == 0
     assert payload["dropped_count"] == 1
-    assert payload["dropped_inputs"] == [A_HELPER]
+    assert payload["dropped_inputs"] == ["core/scripts/tests/test_release.py"]
     # The reason must say what happened, not merely that nothing was found.
     assert "DROPPED" in payload["reason"]
-    assert A_HELPER in payload["reason"]
+    assert "core/scripts/tests/test_release.py" in payload["reason"]
     assert "/tests/" in payload["reason"], (
         "the reason must NAME the filter that removed the path, or the caller "
         "cannot tell a dropped input from an absent one")
@@ -393,7 +391,7 @@ def test_kept_and_dropped_reconcile_against_the_supplied_list():
     import json
     import uuid
     kept = f"core/scripts/zz-{uuid.uuid4().hex}.py"
-    supplied = [kept, A_HELPER, "CLAUDE.md"]
+    supplied = [kept, "core/scripts/tests/test_release.py", "CLAUDE.md"]
     r = _run_cli("--changed", *supplied, "--list-only", "--json")
     payload = json.loads(r.stdout)
     assert payload["changed_count"] + payload["dropped_count"] == len(supplied)
@@ -410,10 +408,11 @@ def test_human_readable_output_separates_dropped_from_unmapped():
     """
     import uuid
     kept = f"core/scripts/zz-{uuid.uuid4().hex}.py"
-    r = _run_cli("--changed", kept, A_HELPER, "--list-only")
+    r = _run_cli("--changed", kept, "core/scripts/tests/test_release.py",
+                 "--list-only")
     out = r.stdout
     assert "DROPPED before selection" in out
-    assert A_HELPER in out.split("DROPPED before selection")[1]
+    assert "core/scripts/tests/test_release.py" in out.split("DROPPED before selection")[1]
 
 
 def test_unmapped_can_never_contain_a_dropped_path(mod):
@@ -447,17 +446,18 @@ def test_repeated_changed_flags_accumulate_every_path():
     Asserting on the parser alone would not do: a flag the parser accepts is not
     a flag the script wires (guard-3893). The probe paths are generated names no
     test references, so the proof that each one REACHED selection is that
-    select() reports it in unmapped_files. The helper keeps the kept/dropped
-    reconciliation honest across repeats.
+    select() reports it in unmapped_files. The test-file input keeps the
+    kept/dropped reconciliation honest across repeats.
     """
     import json
     import uuid
     a = f"core/scripts/zz-{uuid.uuid4().hex}.py"
     b = f"core/scripts/zz-{uuid.uuid4().hex}.py"
+    t = "core/scripts/tests/test_release.py"
 
-    repeated = _run_cli("--changed", a, "--changed", b, "--changed", A_HELPER,
+    repeated = _run_cli("--changed", a, "--changed", b, "--changed", t,
                         "--list-only", "--json")
-    single = _run_cli("--changed", a, b, A_HELPER, "--list-only", "--json")
+    single = _run_cli("--changed", a, b, t, "--list-only", "--json")
     for r in (repeated, single):
         # The probes are core/scripts paths (a scanner root), so under 
         # the tree-scanner set makes the selection non-empty and the verdict is
@@ -468,7 +468,7 @@ def test_repeated_changed_flags_accumulate_every_path():
     got, want = json.loads(repeated.stdout), json.loads(single.stdout)
 
     assert got["changed_files"] == [a, b], got["changed_files"]
-    assert got["dropped_inputs"] == [A_HELPER]
+    assert got["dropped_inputs"] == [t]
     assert got["changed_count"] + got["dropped_count"] == 3
     assert got["unmapped_files"] == [a, b]
     # the repeated form must be indistinguishable from the one-flag form
@@ -945,76 +945,3 @@ def test_a_path_git_never_had_is_not_a_deletion(tmp_path):
     root = _repo_with_runner(tmp_path, {})
     rc, out = _cli_in(root, "--changed", "core/scripts/zz_never.sh")
     assert (rc, out["deleted_files"], out["unmapped_files"]) == (2, [], ["core/scripts/zz_never.sh"]), out
-
-
-# ── An edited test file runs itself ───────────────────────────────────────────
-#
-# Until 2026-12-24 it was left out, and with --since or the uncommitted set not
-# even named: a change that broke only its own test read as PASS.
-
-_KIT = "def helper():\n    return 1\n\n\ndef test_helper():\n    assert helper() == 1\n"
-_USER = "from test_kit import helper\n\n\ndef test_user():\n    assert helper() == 1\n"
-
-
-def _edited(root: Path, rel: str, text: str) -> None:
-    path = root / "core/scripts/tests" / rel
-    path.write_text(text, encoding="utf-8")
-
-
-@pytest.mark.parametrize("how", ["--since", "uncommitted"])
-def test_a_change_that_breaks_only_its_own_test_fails(tmp_path, how):
-    """The source is covered by a green test, and the edited test names nothing that changed."""
-    root = _repo_with_runner(tmp_path, {
-        "core/scripts/zz_mod.py": "X = 1\n",
-        "core/scripts/tests/test_zz_mod.py": "def test_mod():\n    assert True\n",
-        "core/scripts/tests/test_kit.py": _KIT})
-    (root / "core/scripts/zz_mod.py").write_text("X = 2\n", encoding="utf-8")
-    _edited(root, "test_kit.py", _KIT.replace("== 1", "== 2"))
-    if how == "--since":
-        _commit_all(root)
-    rc, out = _cli_in(root, *(["--since", "HEAD~1"] if how == "--since" else []))
-    assert (rc, out["verdict"]) == (1, "FAIL"), out
-    assert out["selected"] == ["core/scripts/tests/test_kit.py", "core/scripts/tests/test_zz_mod.py"]
-    assert out["unmapped_files"] == out["dropped_inputs"] == []
-
-
-def test_a_change_of_tests_alone_runs_them(tmp_path):
-    root = _repo_with_runner(tmp_path, {"core/scripts/tests/test_kit.py": _KIT})
-    _edited(root, "test_kit.py", _KIT + "    assert helper() < 2\n")
-    _edited(root, "test_new.py", "def test_new():\n    assert True\n")
-    _commit_all(root)
-    rc, out = _cli_in(root, "--since", "HEAD~1")
-    assert (rc, out["verdict"]) == (0, "PASS"), out
-    assert out["selected"] == out["changed_files"] == ["core/scripts/tests/test_kit.py", "core/scripts/tests/test_new.py"]
-
-
-def test_a_test_that_uses_an_edited_test_s_helper_runs_too(tmp_path):
-    root = _repo_with_runner(tmp_path, {"core/scripts/tests/test_kit.py": _KIT, "core/scripts/tests/test_user.py": _USER})
-    _edited(root, "test_kit.py", _KIT.replace("return 1", "return 2").replace("== 1", "== 2"))
-    _commit_all(root)
-    rc, out = _cli_in(root, "--since", "HEAD~1")
-    assert (rc, out["verdict"]) == (1, "FAIL"), out
-    assert out["selected"] == ["core/scripts/tests/test_kit.py", "core/scripts/tests/test_user.py"]
-
-
-def test_a_deleted_test_file_is_named_as_dropped(tmp_path):
-    """There is nothing left of it to run."""
-    root = _repo_with_runner(tmp_path, {"core/scripts/tests/test_kit.py": _KIT})
-    _git_in(root, "rm", "-q", "core/scripts/tests/test_kit.py")
-    _commit_all(root)
-    rc, out = _cli_in(root, "--since", "HEAD~1")
-    assert (rc, out["verdict"], out["selected"]) == (2, "INCONCLUSIVE", []), out
-    assert out["dropped_inputs"] == ["core/scripts/tests/test_kit.py"] and "DROPPED" in out["reason"]
-
-
-@pytest.mark.parametrize("folder", ["core/scripts/tests", "core/tests/gates", "mind_api/tests"])
-def test_an_edited_test_file_brings_the_tree_scanners(mod, monkeypatch, capsys, folder):
-    """They read every test tree, for example for a clock read at import."""
-    import json
-    edited = next(iter(sorted((PROJECT_ROOT / folder).glob("test_*.py")))).relative_to(PROJECT_ROOT).as_posix()
-    monkeypatch.setattr(sys, "argv", ["run-scoped-suite", "--changed", edited, "--list-only", "--json"])
-    assert mod.main() == 0
-    out = json.loads(capsys.readouterr().out)
-    assert out["changed_files"] == [edited] and out["dropped_inputs"] == out["unmapped_files"] == []
-    assert out["tree_scanner_count"] == len(out["tree_scanners"]) > 0
-    assert {edited, *out["tree_scanners"]} <= set(out["selected"])

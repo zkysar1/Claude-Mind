@@ -230,13 +230,13 @@ FOR EACH tree-worthy domain fact this unit established (usually 0):
 # record and NOTHING ELSE. Name the output classes this unit produced (`worker_execute.py carriers`
 # lists them; do NOT guess a name).
 # Rationale (WHY, measured): core/config/rationale/worker-carrier-and-closure-evidence.md
-Bash: py -3 core/scripts/worker_execute.py carry-check --goal <goal-id> <class> [<class>...]
-# Runs check-outputs, check-side-commits, worker_execute.py check-capture-carrier; reads the tree lock.
-# Exit = their first non-zero rc:
-# rc 1 from the first two = an output or commit is STRANDED. Do NOT mark the goal completed:
+Bash: py -3 core/scripts/worker_execute.py carry-check <class> [<class>...]
+# Runs check-outputs, then worker_execute.py check-capture-carrier, then the tree-lock read.
+# Exit = check-outputs' rc if non-zero, else the capture check's:
+# rc 1 from check-outputs = at least one output is STRANDED. Do NOT mark the goal completed:
 #        record the stranding in the goal's outcome_note (the class and the tracking goal
 #        it printed) and leave the goal in-progress. rc 2 = an unknown class: add a row first.
-# Capture rc 1 undelivered, any 3 unchecked: act on what it prints, never hold the goal (g-115-9852).
+# Capture rc 1 undelivered / 3 unchecked: act on what it prints, never hold the goal (g-115-9852).
 # Rationale (WHY a store content read, not an mtime): core/config/rationale/capture-carrier-delivery-check.md
 
 # Phase 3.8 — CARRIER PUSH (g-306-264). Run it whenever this unit touched core/**, .claude/** or

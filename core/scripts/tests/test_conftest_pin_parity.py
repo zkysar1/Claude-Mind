@@ -73,16 +73,6 @@ EXCEPTIONS = {
     ("MIND_META", RUNNER):
         "pinned to a per-run meta dir seeded with copies of the live config instead of "
         "removed (g-115-11649)",
-    ("RUNTIME_DIR", "core/scripts/tests/conftest.py"):
-        "kept as the launcher set it: a launcher exports one to keep a run's daemons off the "
-        "box's live runtime dir (deployment-shaped-run.py does); only mind_api/tests drops it, "
-        "because its daemons are addressed by RT_DIR while lifecycle.runtime_dir prefers "
-        "RUNTIME_DIR (g-115-17046)",
-    ("RUNTIME_DIR", "core/tests/gates/conftest.py"):
-        "kept as the launcher set it, as in core/scripts/tests (g-115-17046)",
-    ("RUNTIME_DIR", RUNNER):
-        "kept as the launcher set it: these files have no pytest ancestor, so nothing else "
-        "keeps one of them off the shared runtime dir, as for RT_NO_AUTOSPAWN (g-115-17046)",
 }
 
 

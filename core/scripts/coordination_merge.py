@@ -5540,11 +5540,6 @@ _HANDLERS: Dict[str, Callable[[bytes, bytes], bytes]] = {
     # classifies a world file as MACHINE-LOCAL in `owncloud_sync`, which would
     # keep each box's corrections to itself and make this registration moot.
     "utilization-corrections.jsonl": merge_append_only_jsonl,
-    # Its training-data sibling (item 514): agents/<name>/retrieval-utility-features.jsonl,
-    # one row per explicit utilization-feedback verdict, written only by that script through
-    # _judgment_log.append (_fileops.locked_append_jsonl_many). No writer rewrites, prunes or
-    # rotates it, so the line-union applies (decision: governed-store-write-classes.md).
-    "retrieval-utility-features.jsonl": merge_append_only_jsonl,
     # the fleet deletion record, world/deletions.jsonl (tree-conservation plan
     # Phase 3, 2026-10-22): one row per world file deleted on purpose. A delete
     # does not stick without it: the sweep reads "S3 absent" as new local content
@@ -5583,11 +5578,6 @@ _HANDLERS: Dict[str, Callable[[bytes, bytes], bytes]] = {
     # the same row builder (context-reads-skill-gate.sh). Append-only for the
     # same reason: the only writer is a bare O_APPEND and nothing prunes it.
     "skill-reloads.jsonl": merge_append_only_jsonl,
-    # agents/<name>/program-alignment-features.jsonl (item 517): training data, one row
-    # per program-alignment-record.py verdict, written only by that script through
-    # _judgment_log.append (_fileops.locked_append_jsonl_many). No writer rewrites, prunes
-    # or rotates it, so the line-union applies (decision: governed-store-write-classes.md).
-    "program-alignment-features.jsonl": merge_append_only_jsonl,
     # agents/<a>/session/desync-warnings.jsonl (, 2026-08-09, alpha
     # worker Body, uname -r 6.8.0-136-generic). Certified
     # append-only by reading ALL THREE writers, not by the name (rb-245):
@@ -5608,11 +5598,6 @@ _HANDLERS: Dict[str, Callable[[bytes, bytes], bytes]] = {
     "general.jsonl": merge_append_only_jsonl,
     "findings.jsonl": merge_append_only_jsonl,
     "decisions.jsonl": merge_append_only_jsonl,
-    # Not a board channel: agents/<name>/board-triage-features.jsonl (item 515), training
-    # data, one row per board_triage.py disposition that landed, written only by that script
-    # through _judgment_log.append (_fileops.locked_append_jsonl_many). No writer rewrites,
-    # prunes or rotates it, so the line-union applies (decision: governed-store-write-classes.md).
-    "board-triage-features.jsonl": merge_append_only_jsonl,
     # non-default board channels (): same board_write.py append path +
     # same append-only contract as the canonical 4, but absent from
     # DEFAULT_CHANNELS so they were left unregistered and wedged on both-diverged.
@@ -5880,11 +5865,6 @@ _HANDLERS: Dict[str, Callable[[bytes, bytes], bytes]] = {
     #     verify-phase observations.
     "alert-sweep-seen.jsonl": merge_append_only_jsonl,
     "missing-verification-criteria.jsonl": merge_append_only_jsonl,
-    # agents/<name>/curator-gate-features.jsonl (item 516): training data, one row per
-    # insight curator-gate.py scored, written only by that script through
-    # _judgment_log.append (_fileops.locked_append_jsonl_many). No writer rewrites, prunes
-    # or rotates it, so the line-union applies (decision: governed-store-write-classes.md).
-    "curator-gate-features.jsonl": merge_append_only_jsonl,
     # Candidate-grooming verdict ledger (): one {ts, agent, goal_id,
     # verdict, evidence} row per candidate-tier transition or keep, written by ONE
     # function, gates/candidate_transition.append_ledger, through
@@ -5908,11 +5888,6 @@ _HANDLERS: Dict[str, Callable[[bytes, bytes], bytes]] = {
     # the status change stands with its audit row LOST (8 rows of one grooming
     # pass never landed that way).
     "candidate-grooming-ledger.jsonl": merge_append_only_jsonl,
-    # Its companion training log (item 513): agents/<name>/candidate-grooming-features.jsonl,
-    # one row per verdict groom_kit.py readback confirmed, written only by that readback
-    # through _fileops.locked_append_jsonl_many. No writer rewrites, prunes or rotates it,
-    # so the same line-union applies (decision: governed-store-write-classes.md).
-    "candidate-grooming-features.jsonl": merge_append_only_jsonl,
     # NOT REGISTERED — MACHINE-LOCAL, so a both-diverged 412 is IMPOSSIBLE and a
     # handler would be dead code (). The originating measurement counted
     # "routed to merge=ayoai-ledger + absent from this registry" as the unhandled

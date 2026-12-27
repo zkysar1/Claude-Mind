@@ -108,16 +108,10 @@ class _Log:
         return self.calls[mark:]
 
 
-def _offers_every_segment(be):
-    """`be` when the head it replaces cannot be read (_replaced_head gives None): the plan then names every segment."""
-    be._replaced_head = lambda kw: None
-    return be
-
-
 def _cold_world(s3, tmp_path, age_days=None):
     """A store the writer has migrated (a head over every segment) and a SECOND backend holding the same fence with an
-    empty head cache, as after a daemon restart, that cannot read the head it replaces either: the write it makes next
-    PUTs every segment name, so each one already stored answers 412. `age_days` ages every stored segment (the fake only)."""
+    empty head cache, as after a daemon restart: the write it makes next PUTs every segment name, so each one already
+    stored answers 412. `age_days` ages every stored segment (the fake only)."""
     log = _Log(_Tap(s3))
     be, p, key = _prepare(log, tmp_path)
     be.write_bytes(p, _legacy(_mutated()))
@@ -126,7 +120,7 @@ def _cold_world(s3, tmp_path, age_days=None):
         for k in list(s3.objects):
             if _is_segment(k):
                 _age(s3, k, age_days)
-    cold = _offers_every_segment(_backend(tmp_path, log))
+    cold = _backend(tmp_path, log)
     cold._etags[key] = be._etags[key]
     return types.SimpleNamespace(log=log, tap=log._real, be=cold, first=be, p=p, key=key, s3=s3, tmp=tmp_path)
 
@@ -276,7 +270,7 @@ def test_a_second_cold_write_finds_the_segments_fresh_and_puts_none_again(s3, tm
     w = _cold_world(s3, tmp_path, age_days=20)
     w.be.write_bytes(w.p, _another_mutation(_mutated, 9, 3))
     assert len(_unconditional_segment_puts(w.log.calls)) == len(comp.plan_write(None, _legacy(_mutated())).segments) - 1
-    again = _offers_every_segment(_backend(w.tmp, w.log))  # another restart
+    again = _backend(w.tmp, w.log)  # another restart
     again._etags[w.key] = w.be._etags[w.key]
     recs = _mutated()  # the first write's change kept, one more added: no name is reverted to an old object
     recs[9]["goals"][3]["status"] = "completed"

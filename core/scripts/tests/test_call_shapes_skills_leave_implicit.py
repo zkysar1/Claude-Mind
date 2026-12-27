@@ -231,7 +231,6 @@ def _skill_lines(pattern_text):
     paths += [("reflect-on-outcome", path) for path in
               sorted((PROJECT_ROOT / "core" / "config" / "reflect-modes").glob("outcome-*.md"))]
     paths += [("create-aspiration", PROJECT_ROOT / "core" / "config" / "create-aspiration-from-self-phases.md")]
-    paths += [("aspirations-spark", PROJECT_ROOT / "core" / "config" / "spark-question-review.md")]  # item 486
     for skill, path in paths:
         text = re.sub(r"\\\n\s*", " ", path.read_text(encoding="utf-8"))
         lines = text.splitlines()
@@ -280,8 +279,7 @@ def test_each_moved_text_file_is_read_by_the_skill_it_is_counted_for():
     # the skill still tells its reader to load the file.
     for skill, loads in (("aspirations-spark", "core/config/spark-handlers/"),
                          ("reflect-on-outcome", "core/config/reflect-modes/outcome-"),
-                         ("create-aspiration", "core/config/create-aspiration-from-self-phases.md"),
-                         ("aspirations-spark", "core/config/spark-question-review.md")):
+                         ("create-aspiration", "core/config/create-aspiration-from-self-phases.md")):
         assert loads in (SKILLS / skill / "SKILL.md").read_text(encoding="utf-8"), (skill, loads)
 
 

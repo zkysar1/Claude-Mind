@@ -1804,9 +1804,9 @@ change up after it restarts.
 
 | Field | Written by | Read by |
 |-------|-----------|---------|
-| `pull_signal` | `core/scripts/pull-signal-set.sh` — the ONE producer, called from three lanes (below) | `goal-selector.py` `apply_pull_boost` (post-scoring pass); CLEARED by the daemon's `complete-by` in the write that stamps the consumer goal's cycle (g-115-10669), and again by `recurring-close.sh` at the end of its close if still set |
+| `pull_signal` | `core/scripts/pull-signal-set.sh` — the ONE producer, called from two lanes (below) | `goal-selector.py` `apply_pull_boost` (post-scoring pass); CLEARED by the daemon's `complete-by` in the write that stamps the consumer goal's cycle (g-115-10669), and again by `recurring-close.sh` at the end of its close if still set |
 
-Every lane calls the same self-gating script, so a double-fire costs one
+Both lanes call the same self-gating script, so a double-fire costs one
 `SKIP-live` and nothing else. The decision is the pure function
 `pull_signal_producer.decide()` (branch-tested without a daemon, world or git
 tree — same shape and same reason as `reducer_self_fence.py::decide`):
@@ -1814,11 +1814,10 @@ tree — same shape and same reason as `reducer_self_fence.py::decide`):
 | Lane | Call site | Fires when |
 |---|---|---|
 | WORKER | `iteration-push.sh`, inside the `--push-worker-ref` SUCCESS branch | the carrier push just landed AND `origin/main..HEAD` carries non-merge framework files. Wired at the push rather than in worker-loop's Phase 3.8 prose so it fires on the real event instead of on an LLM remembering a step (guard-403@ayoai-mind), and costs no hot-path bytes |
-| REDUCER | `worker-ref-consume.sh --check`, run by the consumer goal or by hand (no close runs it, g-378-18109) | an outstanding TIP carries framework content. `--check` ONLY — a bare `--json` read stays side-effect-free, or diagnosing this instrument would perturb the ranking being diagnosed |
-| SWEEP | `completed-not-committed-sweep.py` tier 3 (g-391-55), run by a recurring goal | a finished goal's commit sits only on `refs/workers/**` past the age ceiling, or a drain ran after it without landing it. Covers a body that pushed while running old code, or died before its own producer ran |
+| REDUCER | `worker-ref-consume.sh --check` | an outstanding TIP carries framework content. Belt-and-braces: covers a body that pushed while running old code, or died before its own producer ran. `--check` ONLY — a bare `--json` read stays side-effect-free, or diagnosing this instrument would perturb the ranking being diagnosed |
 
 The consumer goal id lives in `aspirations.yaml` `pull_boost.carrier_consumer_goal`
-(currently `g-306-284`), not hardcoded in any lane.
+(currently `g-306-284`), not hardcoded in either lane.
 
 **Held tips (CARRY).** The REDUCER lane keys its inputs on the outstanding TIP set, so a tip a
 reducer is deliberately holding (a placement hold whose owner waits on an external gate)

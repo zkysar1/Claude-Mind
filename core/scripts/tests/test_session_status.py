@@ -241,119 +241,6 @@ def test_no_agent_or_uninitialized_is_na_and_reads_nothing(capsys, state):
     assert out.splitlines()[-1] == "Persona settings: n/a"
 
 
-# ───────────────────────────── --surface ─────────────────────────────
-
-GROUPS = {"priority_review": [], "fresh_eyes": [{"id": "fe-1", "status": "pending"}],
-          "others": [{"id": "q1", "status": "pending"}], "user_goals": [], "user_goal_count": 0}
-GROUPS_OUT = json.dumps(GROUPS, indent=2) + "\n"
-
-
-def _surface_runner(surface=(0, GROUPS_OUT, ""), calls=None, **readers):
-    """The four readers plus pq-surface.sh; records every call and the surface timeout."""
-    base = _runner(calls=calls, **readers)
-
-    def run(script, *args, timeout=None):
-        if script == ss.SURFACE_READER:
-            if calls is not None:
-                calls.append((script, *args, timeout))
-            if isinstance(surface, Exception):
-                raise surface
-            return surface
-        return base(script, *args)
-    return run
-
-
-def _surface(capsys, *argv, clock=None, **kw):
-    extra = {"clock": clock} if clock else {}
-    rc = ss.main(["--surface", *argv], runner=_surface_runner(**kw), profile_path=_no_profile, **extra)
-    out, err = capsys.readouterr()
-    return rc, out.strip(), err
-
-
-def test_surface_prints_pq_surface_output_verbatim(capsys):
-    calls = []
-    rc, out, err = _surface(capsys, calls=calls)
-    assert (rc, err) == (0, "")
-    assert out == "State: IDLE | Mode: assistant | Persona: ON | Loop: INACTIVE\nsurface:\n" + GROUPS_OUT.strip()
-    surface_calls = [c for c in calls if c[0] == ss.SURFACE_READER]
-    assert len(surface_calls) == 1 and surface_calls[0][1] == "--user-goals"
-    assert 0 < surface_calls[0][2] <= ss.SURFACE_BUDGET
-
-
-def test_surface_json_carries_the_parsed_groups(capsys):
-    rc, out, _ = _surface(capsys, "--json")
-    data = json.loads(out)
-    assert rc == 0 and data.pop("surface") == GROUPS and "surface_why" not in data
-    assert data == {"state": "IDLE", "mode": "assistant", "persona": "ON", "loop": "INACTIVE"}
-
-
-def test_surface_follows_the_persona_line(capsys, tmp_path):
-    path = tmp_path / "profile.yaml"
-    path.write_text(PROFILE, encoding="utf-8")
-    rc = ss.main(["--persona", "--surface"], runner=_surface_runner(), profile_path=lambda: path)
-    lines = capsys.readouterr().out.splitlines()
-    assert rc == 0 and lines[1] == SETTINGS_LINE and lines[2] == "surface:"
-
-
-@pytest.mark.parametrize("readers,why", [
-    ({"state": (0, "UNINITIALIZED\n", "")}, "state UNINITIALIZED"),
-    ({"state": (0, "NO_AGENT\n", "")}, "state NO_AGENT"),
-    ({"persona": (0, "false\n", "")}, "persona OFF")])
-def test_surface_is_na_where_respond_does_not_surface(capsys, readers, why):
-    calls = []
-    rc, out, err = _surface(capsys, calls=calls, **readers)
-    assert (rc, err) == (0, "")
-    assert out.splitlines()[-1] == f"surface: n/a ({why})"
-    assert all(c[0] != ss.SURFACE_READER for c in calls)
-    rc, out, _ = _surface(capsys, "--json", **readers)
-    assert json.loads(out)["surface"] == "n/a"
-
-
-@pytest.mark.parametrize("surface,why", [
-    ((2, json.dumps({"error": "pending-questions-read exit 2: PyYAML missing"}), ""), "PyYAML missing"),
-    ((3, json.dumps({**GROUPS, "user_goals": None, "user_goals_error": "REFUSING: store"}), ""),
-     "REFUSING: store"),
-    ((124, "", "timed out after 112s"), "exited 124: timed out after 112s"),
-    ((127, "", "no bash"), "exited 127: no bash"),
-    ((0, "not json", ""), "output is not JSON"),
-    ((0, json.dumps({"priority_review": [], "fresh_eyes": [], "others": []}), ""), "output lacks"),
-    ((0, json.dumps({**GROUPS, "user_goals": None}), ""), "output lacks"),
-    (RuntimeError("boom"), "not run (RuntimeError: boom)")])
-def test_a_failed_surface_read_is_not_read_never_empty_and_keeps_the_exit_code(capsys, surface, why):
-    rc, out, err = _surface(capsys, surface=surface)
-    assert (rc, err) == (0, "")
-    last = out.splitlines()[-1]
-    assert last.startswith("surface: not read (") and why in last
-    assert len(out.splitlines()) == 2  # the status line and the not-read line: no groups
-    rc, out, err = _surface(capsys, "--json", surface=surface)
-    data = json.loads(out)
-    assert (rc, err) == (0, "") and data["surface"] == "not read" and why in data["surface_why"]
-
-
-def test_a_failed_session_read_keeps_exit_1_and_is_not_surfaced(capsys):
-    calls = []
-    rc, out, err = _surface(capsys, calls=calls, persona=(1, "", "boom"))
-    assert rc == 1 and "session-persona-get.sh exited 1: boom" in err
-    assert out.splitlines()[-1] == "surface: not read (state or persona unknown)"
-    assert all(c[0] != ss.SURFACE_READER for c in calls)
-    rc, _, _ = _surface(capsys, persona=(1, "", "boom"), surface=(2, "{}", ""))
-    assert rc == 1
-
-
-def test_surface_timeout_is_what_is_left_of_the_budget(capsys):
-    ticks = iter([1000.0, 1007.5])
-    calls = []
-    rc, _, _ = _surface(capsys, calls=calls, clock=lambda: next(ticks))
-    assert rc == 0
-    assert [c[2] for c in calls if c[0] == ss.SURFACE_READER] == [ss.SURFACE_BUDGET - 7.5]
-    ticks = iter([1000.0, 1000.0 + ss.SURFACE_BUDGET - ss.SURFACE_MIN + 1])
-    calls = []
-    rc, out, err = _surface(capsys, calls=calls, clock=lambda: next(ticks))
-    assert (rc, err) == (0, "")
-    assert out.splitlines()[-1] == f"surface: not read (9s left of the {ss.SURFACE_BUDGET}s budget)"
-    assert all(c[0] != ss.SURFACE_READER for c in calls)
-
-
 # ───────────────────────────── wrapper and skill ─────────────────────────────
 
 def test_wrapper_follows_the_repo_pattern():
@@ -389,16 +276,6 @@ def test_respond_takes_persona_settings_from_step_1():
     steps3 = text[text.index("## Step 3a"):text.index("## Step 3c")]
     assert "profile.yaml" not in steps3
     assert steps3.count("Use Step 1's persona settings (tone, verbosity)") == 2
-
-
-def test_respond_takes_step_4b_groups_from_step_1():
-    """Step 1 reads the groups; Step 4b runs pq-surface.sh itself only when they were not read."""
-    text = (REPO / ".claude" / "skills" / "respond" / "SKILL.md").read_text(encoding="utf-8")
-    step1 = text[text.index("## Step 1: Persona Gate"):text.index("## Step 2")]
-    assert "session-status.sh --persona --surface" in step1 and "`surface:`" in step1
-    block = text[text.index("### Priority Review Surfacing"):text.index("### Fresh-Eyes Review Surfacing")]
-    assert "Step 1's `surface:` block" in block
-    assert "`surface: not read` or none: Bash: `bash core/scripts/pq-surface.sh --user-goals`" in block
 
 
 # ───────────────────── the real readers, in a tmp project root ─────────────────────

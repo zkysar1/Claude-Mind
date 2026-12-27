@@ -193,24 +193,15 @@ _RULE_ID = re.compile(r"\b(?:guard|rb)-\d{2,6}\b")
 # are 358 of the tracked files of 2 product repos (228 lua, 130 luau). kt, gradle
 # and cs, the other extensions the goal named, were NOT added: 0 tracked files in
 # the 69 product repos read, and 0, 1 and 0 path citations in the same snapshot.
-#
-# A segment may begin or end with underscores, and a file name may carry inner
-# dots (, measured 2026-12-24): __tests__/api-keys.test.ts and
-# core/scripts/_paths.sh matched nothing, so a claim citing only such a file read
-# as missing-citation. One snapshot of 1,160,849 paragraphs: 140,727 tokens old,
-# 146,690 new. All 5,964 added ones have an edge-underscore segment or a dotted
-# name, 471 grew to the whole path, and 4 old ones went away, each a fragment of a
-# slash-joined file list (x.sh/y.py) that the new pattern turns into another one.
+# STILL UNMATCHED: a dotted stem such as name.spec.lua or name.test.ts, because
+# the file-name part of ALT1 below takes no inner dot (95 of those 358 files).
 _FILE_EXT = (r"md|sh|py|pyi|java|mjs|js|ts|tsx|sql|yaml|yml|toml|json|jsonl|"
              r"txt|conf|ini|service|timer|lua|luau")
-# One segment: letters and digits joined by single - or _, with any leading or
-# trailing underscores.
-_SEGMENT = r"_*[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)*_*"
 _NODE_KEY = re.compile(
     r"\b(?:"
     # ALT1: file-path run + known extension (letter required somewhere)
-    r"(?=_*[A-Za-z0-9]+[^/]*[A-Za-z])(?:" + _SEGMENT + r"/)+"
-    + _SEGMENT + r"(?:\." + _SEGMENT + r")*\.(?:" + _FILE_EXT + r")"
+    r"(?=[A-Za-z0-9]+[^/]*[A-Za-z])(?:[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)*/)+"
+    r"[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)*\.(?:" + _FILE_EXT + r")"
     r"|"
     # ALT2: lowercase kebab-slug run with >=1 kebab segment (letter + kebab)
     r"(?=[a-z0-9/-]*[A-Za-z])(?=[a-z0-9/-]*-)"

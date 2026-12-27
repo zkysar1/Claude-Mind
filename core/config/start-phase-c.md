@@ -496,9 +496,8 @@ C9.9. RUNNER CLAIM — the agent-state RUNNING flip (Fix 2 critical section).
       Bash: `MIND_AGENT=<agent-name> bash core/scripts/runner-claim.sh acquire --agent <agent-name>; RC=$?; echo "ACQUIRE_RC=$RC"; bash core/scripts/runner-claim-acquire-verdict.sh "$RC" --reducer-only`
       (Cross-machine claim taken just before the local state-set below, using the
       runner-token from the triple-write above. Under STORAGE_BACKEND=own-cloud the
-      daemon does the real DDB IDLE->RUNNING CAS; on any other backend a git ref
-      holds the claim, and it no-ops (exit 0) only without a git remote.
-      Act on the verdict word: **`refuse`** (a peer holds a live
+      daemon does the real DDB IDLE->RUNNING CAS; on any other backend it no-ops
+      (exit 0). Act on the verdict word: **`refuse`** (a peer holds a live DDB
       claim; a first boot never joins as a worker, hence `--reducer-only`) — HALT,
       do NOT proceed to RUNNING; state stays IDLE. **`halt`** (rc=2: the acquire
       never reached the backend) — do what its stderr line says; never write

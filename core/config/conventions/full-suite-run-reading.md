@@ -248,15 +248,14 @@ env-reading change owes both.
 
 ### The tree-scanner set (g-306-811)
 
-The fast tier runs the test files a change edits and the tests that name a
-changed file, so a test that reads the WHOLE test or script tree at collection is
-never selected and a fast-tier PASS is silent about it. `run-scoped-suite.py` now carries a
+The fast tier selects tests by name reference to the changed files, so a test
+that reads the WHOLE test or script tree at collection is never selected and a
+fast-tier PASS is silent about it. `run-scoped-suite.py` now carries a
 maintained `tree_scanner` marker (registered in `pytest.ini`); every test that
 reads the whole tree declares it with `@pytest.mark.tree_scanner` (or
 `pytestmark = [pytest.mark.tree_scanner]`), and the runner ADDS the whole set
-to any selection whose change set holds a source or test file under a scanner
-root (`core/scripts/`, `mind_api/src/`, `mind_api/tests/`, `core/tests/`,
-`world/scripts/`). The
+to any selection whose change set holds a source file under a scanner root
+(`core/scripts/`, `mind_api/src/`, `core/tests/`, `world/scripts/`). The
 verdict prints the count as its own line (`TREE-SCANNER SET: +N ...`) so a PASS
 says what it covered. The two whole-tree readers that seeded the set are
 `test_no_import_time_clock_read.py` (the import-clock ratchet) and

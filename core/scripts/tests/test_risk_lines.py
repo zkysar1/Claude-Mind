@@ -490,54 +490,6 @@ def test_the_seed_measures(cli, world, capsys):
     assert all('"%s"' % p in sweep for p in cli.SWEEP_ORIGINS), "the sweep files its findings under these origins"
 
 
-def test_a_commit_already_on_its_branch_no_longer_waits(cli, world, tmp_path, capsys):
-    """: two commits that had reached main kept the reading up because their carrier goal stayed open."""
-    from gates import uncommitted_work as gate
-
-    def git(*args, cwd):
-        return subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True).stdout.strip()
-
-    origin, repo = tmp_path / "origin.git", tmp_path / "repos" / "svc"
-    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
-    subprocess.run(["git", "clone", "-q", str(origin), str(repo)], check=True, capture_output=True)
-    for key, value in (("user.email", "t@example.com"), ("user.name", "t"), ("commit.gpgsign", "false")):
-        git("config", key, value, cwd=repo)
-
-    def commit(name):
-        (repo / name).write_text(name, encoding="utf-8")
-        git("add", name, cwd=repo)
-        git("commit", "-q", "-m", name, cwd=repo)
-        return git("rev-parse", "HEAD", cwd=repo)
-
-    commit("base")
-    git("push", "-q", "origin", "main", cwd=repo)
-    tips = {}
-    for name in ("merged", "squashed", "open"):
-        git("checkout", "-q", "-b", name, "main", cwd=repo)
-        tips[name] = commit(name)
-        git("push", "-q", "origin", name, cwd=repo)
-    git("checkout", "-q", "main", cwd=repo)
-    git("merge", "-q", "--no-ff", "-m", "merge", "merged", cwd=repo)
-    git("merge", "-q", "--squash", "squashed", cwd=repo)
-    git("commit", "-q", "-m", "squashed (#2)", cwd=repo)
-    git("push", "-q", "origin", "main", cwd=repo)
-
-    (world / "delivery-repos.yaml").write_text('roots:\n  - "%s/*"\n' % repo.parent.as_posix(), encoding="utf-8")
-    goals(world, {"id": "g-7-2", "status": "pending"})
-    rows = [("/nowhere/gone", "0" * 40, 4), (str(repo), "1" * 40, 6), (str(repo), tips["open"], 5),
-            (str(repo), tips["merged"], 30), ("C:\\work\\svc", tips["squashed"], 20)]  # recorded on another box
-    for path, sha, _ in rows:
-        gate._log_override(world, "tester", "g-7-9", "x", [], own_commits={
-            "kind": "carried-by", "carrier": "g-7-2", "why": None, "commits": ["%s:%s" % (path, sha)]})
-    ledger = world / "uncommitted-work-overrides.jsonl"
-    written = [json.loads(ln) for ln in ledger.read_text(encoding="utf-8").splitlines()]
-    ledger.write_text("".join(json.dumps(dict(r, ts=(NOW - timedelta(days=age)).isoformat())) + "\n"
-                              for r, (_, _, age) in zip(written, rows)), encoding="utf-8")
-    code = cli.cmd_measure(cli.World(str(world), NOW), type("A", (), {"name": "oldest-unlanded-days"})())
-    assert (code, capsys.readouterr().out.strip()) == (0, "6"), \
-        "merged and squashed commits have landed; an open branch, a sha no checkout holds and an unknown repo still count"
-
-
 def test_the_owner_question_measure_counts_only_what_waits_on_the_owner(cli, world, capsys, monkeypatch):
     def measure():
         code = cli.cmd_measure(cli.World(str(world), NOW), type("A", (), {"name": "oldest-owner-question-days"})())

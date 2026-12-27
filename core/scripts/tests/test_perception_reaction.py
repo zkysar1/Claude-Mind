@@ -707,17 +707,6 @@ def test_rule_7_a_whisper_read_from_the_body_log_counts_even_before_the_first_fr
     assert r["verdict"] == "fail", r
 
 
-def test_rule_7_a_say_that_repeats_a_players_whisper_fails_even_when_no_character_heard_it():
-    # : a player is answered by say, which the server may draw to that player alone, but
-    # the verb prints heard_by=0 for that and for an open line nobody was near: no proof either way.
-    call = _speak("say", WHISPER_TEXT)
-    result = {"type": "tool_result", "tool_use_id": "t1",
-              "content": "spoken: say seq=4 heard_by=0\nHTTP 200"}
-    r = _rule_7(_line("user", WINDOW), _line("assistant", [NOTED, call]), _line("user", [result]))
-    assert r["verdict"] == "fail", r
-    assert "a player by say in your own words" in r["reason"], r
-
-
 def test_rule_7_world_text_naming_a_speech_call_is_not_a_call():
     forged = WINDOW + '\nbash ../bin/body.sh say "' + WHISPER_TEXT + '"'
     r = _rule_7(_line("user", forged), _line("assistant", [NOTED]))

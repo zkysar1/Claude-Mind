@@ -62,9 +62,6 @@ class Fake:
         self.calls.append((script, list(args), stdin))
         if script in self.fail:
             return self.fail.pop(script), "", "refused by the fake"
-        return self.handle(script, args, stdin)
-
-    def handle(self, script, args, stdin):
         missing = (1, "", '{"error": "not_found", "detail": "Record x not found"}')
         if script == "pipeline-read.sh":
             rec = self.pipeline.get(args[1])
@@ -101,51 +98,6 @@ class Fake:
             self.log.append(json.loads(stdin))
             return 0, stdin, ""
         raise AssertionError(f"unexpected wrapper {script}")
-
-
-class RoutingFake(Fake):
-    """The wrappers with the agent-queue routing refusal modelled on the add.
-
-    `source` is the filing source hypothesis-form was run with. When an
-    `--source agent` filing carries an `intended_agent` that routes AWAY from the
-    queue owner, the daemon's Phase D.6 blocker refuses the row exactly as
-    mind_api's `_agent_queue_routing_violation` does: 400,
-    `agent_queue_routing_blocked`, named remedy `--source world`. Without the
-    fake the test cannot tell "the filer names its executor" from "the filer does
-    not and the goal silently lands nowhere" — a control that is refused without
-    the default is the other half of outcome 2 (g-306-815).
-    """
-
-    def __init__(self, source, owner="alpha", router_picks=None, **kw):
-        super().__init__(**kw)
-        self.source, self.owner, self.router_picks = source, owner, dict(router_picks or {})
-        self.refused = []
-
-    def handle(self, script, args, stdin):
-        if script == "aspirations-add-goal.sh" and self.source == "agent":
-            goal = json.loads(stdin)
-            # The daemon's Phase D mutator: an unset intended_agent on an
-            # agent-queue filing can be stamped by the capability router — for a
-            # cross-routing category that stamp names ANOTHER agent, and the
-            # Phase D.6 blocker then refuses the row ().
-            intended = goal.get("intended_agent")
-            if intended is None and goal.get("category") in self.router_picks:
-                intended = self.router_picks[goal["category"]]
-            if intended not in (None, "either", self.owner) and _routes_away(intended, self.owner):
-                self.refused.append(goal)
-                return 1, "", json.dumps({
-                    "error": "agent_queue_routing_blocked",
-                    "gate": "agent-queue-routing-gate",
-                    "gate_output": {"would_block": True, "source": "agent",
-                                    "queue_owner": self.owner, "intended_agent": intended,
-                                    "message": f"REMEDY: file with --source world instead."},
-                })
-        return super().handle(script, args, stdin)
-
-
-def _routes_away(intended, owner):
-    """The Phase D.6 predicate's shape: a valid foreign agent routes away."""
-    return intended is not None and intended != owner and intended != "either"
 
 
 @pytest.fixture
@@ -424,82 +376,3 @@ def test_no_advice_at_the_shape_cap_or_with_a_named_check(env, capsys, over):
     assert rc == 0 and "advice" not in out
     if "decisive_check" in over:  # the check rides on the pipeline record
         assert fake.pipeline[HID]["decisive_check"] == over["decisive_check"]
-
-
-# The cross-routing filing lane (): an agent-queue filing must name its
-# executor, or the daemon's capability router can stamp a foreign agent and the
-# agent-queue routing blocker refuses the row — the pipeline record lands and the
-# resolve goal does not (exit 3 partial). The default is the filer's own name.
-AGENT_BASE = ["--asp", "asp-042", "--source", "agent", "--from-goal", "g-042-07",
-              "--origin", "idea:sq-009-cache-refactor-needs-health-interval"]
-
-
-def run_agent(env, fake, form, extra=(), capsys=None):
-    rc = hf.main(AGENT_BASE + list(extra), stdin=json.dumps(form), runner=fake, today=TODAY,
-                 windows=WINDOWS, agent_dir=env["agent_dir"], meta_dir=env["meta_dir"])
-    out = json.loads(capsys.readouterr().out) if capsys else None
-    return rc, out
-
-
-def test_agent_source_filing_names_the_filer_as_intended_agent(env, capsys, monkeypatch):
-    """An agent-queue filing sets intended_agent to the filer's own MIND_AGENT."""
-    monkeypatch.setenv("MIND_AGENT", "bravo")
-    fake = RoutingFake(source="agent", owner="bravo")
-    rc, out = run_agent(env, fake, formation(), capsys=capsys)
-    assert rc == 0 and out["result"] == "ok"
-    goal = fake.goals[0]
-    assert goal["intended_agent"] == "bravo", goal.get("intended_agent")
-
-
-def test_agent_source_without_agent_env_falls_back_to_either(env, capsys, monkeypatch):
-    """With no MIND_AGENT the default is 'either', which routes away from nobody."""
-    monkeypatch.delenv("MIND_AGENT", raising=False)
-    fake = RoutingFake(source="agent", owner="alpha")
-    rc, out = run_agent(env, fake, formation(), capsys=capsys)
-    assert rc == 0 and out["result"] == "ok"
-    assert fake.goals[0]["intended_agent"] == "either"
-
-
-def test_world_source_filing_leaves_intended_agent_unset(env, capsys, monkeypatch):
-    """The world queue is writable from every box; the filer must not pin a router there."""
-    monkeypatch.setenv("MIND_AGENT", "bravo")
-    fake = Fake()
-    rc, out = run(env, fake, formation(), capsys=capsys)
-    assert rc == 0 and out["result"] == "ok"
-    assert "intended_agent" not in fake.goals[0]
-
-
-def test_agent_filing_lands_despite_a_foreign_router_pick(env, capsys, monkeypatch):
-    """The control: without the default the router's foreign stamp is refused; with it,
-    the filing names the filer and the goal lands (outcome 2 of g-306-815)."""
-    monkeypatch.setenv("MIND_AGENT", "bravo")
-    picks = {"infrastructure": "alpha"}  # the router would route this category away
-    fake = RoutingFake(source="agent", owner="bravo", router_picks=picks)
-    rc, out = run_agent(env, fake, formation(), capsys=capsys)
-    assert rc == 0 and out["result"] == "ok"
-    assert fake.refused == [] and fake.goals[0]["intended_agent"] == "bravo"
-
-
-def test_agent_filing_without_the_default_is_refused_by_the_routing_gate(env, capsys,
-                                                                        monkeypatch):
-    """Control half: strip the default from the built goal and the same filing is
-    refused agent_queue_routing_blocked — the row the defect left stranded."""
-    monkeypatch.setenv("MIND_AGENT", "bravo")
-    picks = {"infrastructure": "alpha"}
-    fake = RoutingFake(source="agent", owner="bravo", router_picks=picks)
-    orig_build = hf.build
-
-    def stripped(formation, args, today, windows, agent_dir, pipeline):
-        plan, errors = orig_build(formation, args, today, windows, agent_dir, pipeline)
-        if plan:
-            plan["goal"].pop("intended_agent", None)
-        return plan, errors
-
-    monkeypatch.setattr(hf, "build", stripped)
-    rc, out = run_agent(env, fake, formation(), capsys=capsys)
-    assert rc == 3 and out["result"] == "partial"
-    # The routing gate refused the row the defect left stranded, and the run
-    # reports the goal-add as the failed step (the pipeline record still landed).
-    assert len(fake.refused) == 1
-    assert "intended_agent" not in fake.refused[0]
-    assert any(s["step"] == "goal-add" and s["status"] == "failed" for s in out["steps"])

@@ -22,7 +22,6 @@ those owns its own suite).
 import ast          # : the self-audit pin at the end of this file
 import json
 import os
-import shlex
 import subprocess
 import sys
 from datetime import datetime, timedelta
@@ -1956,9 +1955,8 @@ def test_a_finding_without_a_fingerprint_always_prints_in_full_and_cannot_be_dis
     assert "▸ %s: candidate_count=9" % _K_HANDOFF in out
     assert "ledger: 0 of 1 finding(s) carry a fingerprint" in out, \
         "a dead fingerprint path must be visible, not read as 'no dispositions'"
-    rc, said, err = _dispose(capsys, _K_HANDOFF + "=nope")
-    assert rc == 0 and err == "" and "nothing to record for %s: " % _K_HANDOFF in said
-    assert "disposed" not in said and fl.load(ledger)[0]["dispositions"] == {}
+    rc, _, err = _dispose(capsys, _K_HANDOFF + "=nope")
+    assert rc == 2 and "did not print it with a fingerprint" in err
     assert "▸ UNCHANGED" not in _entry(table, capsys, bare)
 
 
@@ -1974,32 +1972,16 @@ def test_an_entry_whose_open_findings_take_no_record_does_not_offer_the_command(
     assert "None of the open ones takes a record" in ask
 
 
-def test_the_offer_names_exactly_the_findings_that_take_no_record(table, ledger, capsys):
+def test_the_offer_names_exactly_the_findings_the_command_refuses(table, ledger, capsys):
     ask = _ask(_entry(table, capsys, [(*_HANDOFF, _FP_A), (*_BOARD, None)]))
     assert "--dispose '<stage>/<name>=<reason>'" in ask
-    assert "take no record (no fingerprint), so a no-op on one needs no command: %s. " % _K_BOARD in ask
-    _dispose(capsys, _K_BOARD + "=nope", _K_HANDOFF + "=owned")
-    assert list(fl.load(ledger)[0]["dispositions"]) == [_K_HANDOFF], "the named one took none, the other did"
+    assert "It refuses (no fingerprint): %s. " % _K_BOARD in ask
+    assert _dispose(capsys, _K_BOARD + "=nope")[0] == 2, "named as refused, so it is"
+    assert _dispose(capsys, _K_HANDOFF + "=owned")[0] == 0, "not named, so it is taken"
 
     # The one that took a record is no longer open; the only open one takes none.
     ask = _ask(_entry(table, capsys, [(*_HANDOFF, _FP_A), (*_BOARD, None)]))
     assert "--dispose" not in ask and "None of the open ones takes a record" in ask
-
-
-def test_an_entry_check_is_never_offered_as_one_that_a_no_op_settles(table, ledger, capsys):
-    """Its row asks for a step (a run's first aspire, an owed close). It takes no record, and "a no-op on one needs no
-    command" told a Mind that it may go on."""
-    due = {"orchestrator-entry-battery.sh": (0, json.dumps({"findings": [
-        {"name": "body_manners", "detail": ["ACTIONABLE -> dispatch body manners"]}]}), None)}
-    for others, offer in [([(*_HANDOFF, _FP_A), (*_BOARD, None)], True), ([(*_BOARD, None)], False)]:
-        out = _entry(table, capsys, others, extra=due)
-        assert "▸ entry-checks/body_manners: ACTIONABLE" in out
-        assert "so a no-op on one needs no command: %s. This entry" % _K_BOARD in _ask(out)
-        assert ("--dispose" in _ask(out)) == offer
-    ask = _ask(_run_entry(table, capsys, due))
-    assert "no-op). This entry ran" in ask, "nothing but the step is open"
-    rc, said, err = _dispose(capsys, "entry-checks/body_manners=read")
-    assert (rc, err) == (0, "") and "does not settle an entry check. Do what its row asks." in said and "go on" not in said
 
 
 def test_the_offer_reads_as_before_where_every_finding_takes_a_record(table, ledger, capsys):
@@ -2085,109 +2067,9 @@ def test_dispose_refuses_what_the_last_entry_did_not_print_and_says_what_it_did(
         table, ledger, capsys):
     _entry(table, capsys, [(*_HANDOFF, _FP_A)])
     rc, _, err = _dispose(capsys, "always-run-battery/typed-from-memory=because")
-    assert rc == 2 and "printed no finding of that name" in err and "These do: %s." % _K_HANDOFF in err
+    assert rc == 2 and "did not print it" in err and _K_HANDOFF in err
     doc, problem = fl.load(ledger)
     assert problem is None and doc["dispositions"] == {}
-
-
-def _printed_command(err):
-    """The specs of the command a refusal prints, as the shell hands them over."""
-    words = shlex.split(err.split("The command: ", 1)[1])
-    assert " ".join(words[:3]) == "bash core/scripts/iteration-open.sh --dispose", words
-    return words[3:]
-
-
-@pytest.mark.parametrize("typed, reason", [
-    ("handoff-aging-check=it's owned; $5 & `x`", "it's owned; $5 & `x`"),
-    ("medium-battery/handoff-aging-check=owned", "owned"),
-    ("▸ %s: candidate_count=9" % _K_HANDOFF, None),        # that is the row's own detail, not a reason
-    ("%s (9 candidates)=owned" % _K_HANDOFF, "owned"),
-    (_K_HANDOFF, None),
-    (_K_HANDOFF + "=  ", None),
-], ids=["without the stage", "under another stage", "a row pasted whole", "a note behind the name", "no reason", "an empty reason"])
-def test_the_command_that_a_refusal_prints_is_taken(table, ledger, capsys, typed, reason):
-    """A Mind met this refusal three times or more in one run; it named no command that works ()."""
-    _entry(table, capsys, [(*_HANDOFF, _FP_A), (*_BOARD, _FP_B)])
-    rc, out, err = _dispose(capsys, typed)
-    assert rc == 2 and out == "" and err.count("\n") == 1, "refused, in one line"
-    assert ("it needs your reason" in err) == (reason is None) == ("no finding of that name" not in err)
-    [spec] = _printed_command(err)
-    assert spec == "%s=%s" % (_K_HANDOFF, reason or "<why nothing is to be done>")
-    assert _dispose(capsys, spec.replace("<why nothing is to be done>", "read, owned"))[0] == 0
-    row = fl.load(ledger)[0]["dispositions"][_K_HANDOFF]
-    assert row["fp"] == _FP_A and row["reason"] == (reason or "read, owned")
-
-
-@pytest.mark.parametrize("typed", ["always-run-battery/handoff-aging", "handoff-aging-checks",
-                                   "%s and %s" % (_K_HANDOFF, _K_BOARD), "<stage>/<name>", ""])
-def test_a_refusal_puts_no_name_in_the_command_that_the_reader_did_not_type(table, ledger, capsys, typed):
-    """Copied as printed, it would record a no-op for a finding nobody read."""
-    _entry(table, capsys, [(*_HANDOFF, _FP_A), (*_BOARD, _FP_B)])
-    rc, _, err = _dispose(capsys, typed + "=because")
-    assert rc == 2 and _printed_command(err) == ["<one of these>=because"]
-    assert "These do: %s, %s." % (_K_BOARD, _K_HANDOFF) in err
-
-
-def test_a_row_that_is_no_open_finding_needs_no_command_either(table, ledger, capsys):
-    """Blind, held and holding rows are printed in the same shape, so a Mind that works through the
-    list may type one for each. Nothing is recorded, and the call that also records one says both."""
-    responses = _holding_battery(("handoff-aging-check", "candidate_count=7", _WHY),
-                                 ("board-ask-age-check", "own_aging_count=2", None))
-    rc, body, err = responses["precheck-always-run-battery.sh"]
-    responses["precheck-always-run-battery.sh"] = (rc, json.dumps(dict(
-        json.loads(body), blind=[{"name": "lane-b", "reason": "rc=2"}],
-        held=[{"name": "lane-h", "reason": "a decision", "standing": True}])), err)
-    out = _run_entry(table, capsys, responses)
-    rows = [_K_HANDOFF, "always-run-battery/lane-b", "always-run-battery/lane-h"]
-    assert "▸ BLIND %s" % rows[1] in out and "▸ %s: a decision" % rows[2] in out
-    rc, said, err = _dispose(capsys, *[r + "=read" for r in rows], _K_BOARD + "=owned")
-    assert rc == 0 and err == "", (rc, err)
-    assert [r for r in rows if "nothing to record for %s: " % r in said] == rows
-    assert "disposed %s " % _K_BOARD in said and list(fl.load(ledger)[0]["dispositions"]) == [_K_BOARD]
-
-
-def test_a_wrong_name_where_nothing_takes_a_record_is_told_to_go_on(table, ledger, capsys):
-    _entry(table, capsys, [(*_HANDOFF, None)])
-    rc, _, err = _dispose(capsys, "always-run-battery/typed-from-memory=because")
-    assert rc == 2 and "needs no command: go on." in err and "The command:" not in err
-
-
-@pytest.mark.parametrize("between", [[], ["--dispose"]], ids=["one option", "one option each"])
-def test_one_call_takes_several_specs(table, ledger, capsys, monkeypatch, between):
-    """Both as a Mind typed them (); behind one option they were "unrecognized arguments"."""
-    _entry(table, capsys, [(*_HANDOFF, _FP_A), (*_BOARD, _FP_B)])
-    monkeypatch.setattr(sys, "argv", ["iteration-open.py", "--dispose", _K_HANDOFF + "=owned", *between, _K_BOARD + "=read"])
-    assert io_mod.main() == 0
-    assert {k: r["reason"] for k, r in fl.load(ledger)[0]["dispositions"].items()} == {_K_HANDOFF: "owned", _K_BOARD: "read"}
-
-
-def test_a_reason_typed_without_quotes_is_taken_whole(table, ledger, capsys):
-    """The shell hands it over word by word. Its first word alone was recorded as the reason, and each of the others was
-    refused as a name with the whole list behind it."""
-    _entry(table, capsys, [(*_HANDOFF, _FP_A), (*_BOARD, _FP_B)])
-    rc, out, err = _dispose(capsys, _K_HANDOFF + "=not", "mine,", "the", "owner", "has", "it", _K_BOARD.split("/")[1])
-    assert rc == 2 and out.count("disposed") == 1 and err.count("refused") == 1
-    assert "--dispose '%s=<why" % _K_BOARD in err, "a row's own short name is no part of the reason before it"
-    assert {k: r["reason"] for k, r in fl.load(ledger)[0]["dispositions"].items()} == {_K_HANDOFF: "not mine, the owner has it"}
-
-
-@pytest.mark.parametrize("wrong", ["typed-from-memory=because", "medium-battery/typed-from-memory"])
-def test_a_spec_behind_a_refused_one_is_still_taken(table, ledger, capsys, wrong):
-    """And a wrong name behind a good one is refused, never read as a part of the reason before it."""
-    _entry(table, capsys, [(*_HANDOFF, _FP_A), (*_BOARD, _FP_B)])
-    rc, _, err = _dispose(capsys, _K_HANDOFF + "=owned", wrong, _K_BOARD + "=read")
-    assert rc == 2 and err.count("refused") == 1 and "refused %s: " % wrong.partition("=")[0] in err
-    assert {k: r["reason"] for k, r in fl.load(ledger)[0]["dispositions"].items()} == {_K_HANDOFF: "owned", _K_BOARD: "read"}
-
-
-def test_a_ledger_that_does_not_name_the_rows_without_a_record_yet(table, ledger, capsys):
-    """The one an older version wrote: such a row is a wrong name until the next entry, and the rest is as ever."""
-    _entry(table, capsys, [(*_HANDOFF, _FP_A), (*_BOARD, None)])
-    doc = fl.load(ledger)[0]
-    del doc["last_run"]["no_record"]
-    fl.save(ledger, doc)
-    rc, out, err = _dispose(capsys, _K_BOARD + "=read", _K_HANDOFF + "=owned")
-    assert rc == 2 and "printed no finding of that name" in err and "disposed %s " % _K_HANDOFF in out
 
 
 def test_dispose_needs_a_reason_and_an_equals_sign(table, ledger, capsys):
@@ -2536,10 +2418,9 @@ def test_a_holding_finding_stays_out_of_the_ledger_and_the_ledger_line_counts_wh
                                  ("board-ask-age-check", "own_aging_count=2", None))
     out = _run_entry(table, capsys, responses)
     assert "ledger: 1 of 1 finding(s) carry a fingerprint; 0 unchanged" in out
-    assert "nothing to record" in _dispose(capsys, _K_HANDOFF + "=owned")[1], \
+    assert _dispose(capsys, _K_HANDOFF + "=owned")[0] == 2, \
         "a holding row has nothing to disposition and is not in the ledger"
     assert _dispose(capsys, _K_BOARD + "=owned by g-374-720")[0] == 0
-    assert list(fl.load(ledger)[0]["dispositions"]) == [_K_BOARD]
 
 
 def test_holding_findings_do_not_make_the_precheck_skill_due(monkeypatch):

@@ -82,9 +82,6 @@ goes on writing to the old place and makes `.mind-data/` anew.
 > the path file at runtime, and backslashes get interpreted as escape sequences.
 > If you copy a path from Explorer's address bar (`C:\Users\...`), convert
 > the `\` to `/` before pasting — or just paste it; `/start` will normalize.
-> If you change that file yourself, keep the quotes around each path. Without
-> them a path with a space, such as `.../OneDrive - Company/my-mind-world`, is
-> read as nothing, and no command finds the memory.
 
 > **`/start` will NOT pick a path for you.** Even in "auto mode", path
 > selection is a non-skippable user-confirmation gate (`BOOTSTRAP PATHS
@@ -99,8 +96,6 @@ Both directories will be created on first `/start` if they don't exist yet.
 
 Pick where you want to keep the framework itself. This is a different folder
 from the world/meta directories — it holds the code, not the agent's memory.
-Its full path may not have a space in it (`C:/Users/Jo Doe/...` won't do): the
-hooks don't run from there, and the check at the end of this step says so.
 
 ```bash
 git clone <this-repo> my-mind-project
@@ -212,9 +207,6 @@ bash core/scripts/framework-pull.sh --record-installed v2.12.150
 - **The update was cut off** (a closed laptop, a full disk): run the second line
   again. It puts the half-replaced files back and starts over. Never delete
   files or reset the checkout to get out of it.
-- **`git --version` says less than 2.38**: stop the agents before a large update.
-  When the disk is full, such a git can lose a line that an agent writes
-  meanwhile.
 - **Your release is older than this command** (`git show` says the path does not
   exist): update by hand this once, and take the command from the new release,
   with that release's tag in place of `HEAD`. The older `/update-framework` runs a
@@ -227,13 +219,12 @@ bash core/scripts/framework-pull.sh --record-installed v2.12.150
   anything else, run `bash core/scripts/mind-api-start.sh --restart` in the new
   place. Up to v2.12.143, commands there reach the old folder's daemon until you
   do, and what a copy learns lands in the original. Where
-  `agents/<name>/local-paths.conf` or `.mind-data/.env.local` names a world or
-  meta inside the old folder, write the new place's path there first: until then,
-  what an agent reads as `world/...` and what it notes about its own edits still go
-  to the old place. Then `bash core/scripts/permissions-add.sh`, with
+  `agents/<name>/local-paths.conf` names a world or meta inside the old folder,
+  `.mind-data/` included, write the new place's path there first: until then, what
+  an agent reads as `world/...` and what it notes about its own edits still go to
+  the old place. Then `bash core/scripts/permissions-add.sh`, with
   `MIND_AGENT=<name>` before it: the rules in `.claude/settings.local.json` name
-  the old folder, too. Delete the old ones there: with them a copy's agents may
-  edit the original's files without asking.
+  the old folder, too.
 - **You cloned the framework before 19 December 2026**: its history starts anew
   since then, so the update stops and changes nothing. First close every window,
   editor and agent that is open in the folder. Clone again in the same place,

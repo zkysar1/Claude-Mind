@@ -62,8 +62,6 @@
 #                            runs; the steps that assume the closer ran the unit
 #                            (checkpoint, uncommitted-work, the NEXT line, the
 #                            refusal remedy) take their drain branch.
-#   --record-failure         verify only, opt-in: once the status write lands, run
-#                            goal-failure-counter.sh record (loop Phase 5.3).
 #
 # Returns exit 0 on success, non-zero on error. set -e means any sub-step failure
 # aborts the phase — the checkpoint file retains phase_completed, and the
@@ -202,10 +200,6 @@ NOTE_STAGED=0
 # --key-finding is the one line that close of record carries. See do_verify.
 DRAIN=""
 KEY_FINDING=""
-# Loop Phase 5.3: verify-only. --record-failure has do_verify run the circuit-breaker
-# record once its status write has landed (_record_goal_failure); _CB_RAN says it ran.
-RECORD_FAILURE=""
-_CB_RAN=0
 
 # : Recovery instructions on non-zero exit. The trap below reads
 # _CURRENT_PHASE (set by each do_* function at entry) and prints
@@ -699,12 +693,6 @@ _print_recovery_instructions() {
     echo "[iteration-close] RECOVERY (rc=$rc, phase=$_CURRENT_PHASE, goal=${GOAL_ID:-?}):" >&2
     case "$_CURRENT_PHASE" in
         verify)
-            # Loop Phase 5.3: --record-failure records only after the status write lands, so
-            # a refused close counts nothing here. A fixed re-run records once; a goal that is
-            # released instead is still counted by hand, as before the flag.
-            if [[ "${RECORD_FAILURE:-}" == "true" && "${_CB_RAN:-0}" == "0" ]]; then
-                echo "[iteration-close] circuit-breaker: NOT RECORDED (verify exited rc=$rc before the counter ran). If you release this goal instead of re-running the close, run by hand: bash core/scripts/goal-failure-counter.sh record --goal-id ${GOAL_ID:-<id>} --verify-outcome <the status> --outcome ${OUTCOME:-<deep|routine>}" >&2
-            fi
             # : refused by _refuse_completed_elsewhere. Nothing was written,
             # so there is nothing to retry or revert, and the probe below would offer
             # "Revert (mark pending)" for a goal that is another session's completed one.
@@ -799,34 +787,15 @@ _print_recovery_instructions() {
             #      so make them pick. `<deep|routine>` mirrors the existing
             #      `${SOURCE:-<world|agent>}` placeholder idiom below.
             local cmd="bash core/scripts/iteration-close.sh --phase verify --goal ${GOAL_ID:-<id>} --status ${GOAL_STATUS:-completed} --source ${SOURCE:-<world|agent>} --outcome ${OUTCOME:-<deep|routine>}"
-            # Every text the call was given, behind its flag. Each stands in single quotes, one inside
-            # it as '\'', so a shell that is given this line gives the text back word for word: between
-            # double quotes it ran the note's backticks and dropped its $5. A note read from a file is
-            # named by that file; one this script staged (NOTE_STAGED) comes from --narrative-file.
-            local _q="'\\''" _n
-            local -a _given=(--summary-file "${SUMMARY_FILE:-}")
-            [[ -n "${SUMMARY_FILE:-}" ]] || _given=(--summary "$SUMMARY")
-            _given+=(
-                --override-uncommitted "$OVERRIDE_UNCOMMITTED"
-                --override-missing-artifact "$OVERRIDE_MISSING_ARTIFACT"
-                --override-domain-suite "$OVERRIDE_DOMAIN_SUITE"
-                --override-closure-evidence "$OVERRIDE_CLOSURE_EVIDENCE"
-                --override-routine-nonrecurring "${OVERRIDE_ROUTINE_NONRECURRING:-}"
-                --override-residual "${OVERRIDE_RESIDUAL:-}"
-                --override-stale-source "${OVERRIDE_STALE_SOURCE:-}"
-                --override-close-review "${OVERRIDE_CLOSE_REVIEW:-}"
-                --override-note-marker "${OVERRIDE_NOTE_MARKER:-}"
-                --narrative-file "${NARRATIVE_FILE:-}"
-                "--drain --key-finding" "${KEY_FINDING:-}"
-            )
-            [[ "${NOTE_STAGED:-0}" -eq 0 ]] && _given+=(--outcome-note-file "$OUTCOME_NOTE_FILE")
-            for ((_n = 0; _n < ${#_given[@]}; _n += 2)); do
-                if [[ -n "${_given[_n + 1]}" ]]; then
-                    cmd+=" ${_given[_n]} '${_given[_n + 1]//\'/"$_q"}'"
-                fi
-            done
-            [[ -n "${DRAIN:-}" && -z "${KEY_FINDING:-}" ]] && cmd+=" --drain --key-finding \"<one line>\""
-            [[ -n "${RECORD_FAILURE:-}" ]] && cmd+=" --record-failure"
+            [[ -n "$SUMMARY" ]] && cmd+=" --summary \"$SUMMARY\""
+            [[ -n "$OVERRIDE_UNCOMMITTED" ]] && cmd+=" --override-uncommitted \"$OVERRIDE_UNCOMMITTED\""
+            [[ -n "$OVERRIDE_MISSING_ARTIFACT" ]] && cmd+=" --override-missing-artifact \"$OVERRIDE_MISSING_ARTIFACT\""
+            [[ -n "$OVERRIDE_DOMAIN_SUITE" ]] && cmd+=" --override-domain-suite \"$OVERRIDE_DOMAIN_SUITE\""
+            [[ -n "$OVERRIDE_CLOSURE_EVIDENCE" ]] && cmd+=" --override-closure-evidence \"$OVERRIDE_CLOSURE_EVIDENCE\""
+            [[ -n "${OVERRIDE_ROUTINE_NONRECURRING:-}" ]] && cmd+=" --override-routine-nonrecurring \"$OVERRIDE_ROUTINE_NONRECURRING\""
+            [[ -n "$OUTCOME_NOTE_FILE" && "${NOTE_STAGED:-0}" -eq 0 ]] && cmd+=" --outcome-note-file \"$OUTCOME_NOTE_FILE\""
+            [[ -n "${NARRATIVE_FILE:-}" ]] && cmd+=" --narrative-file \"$NARRATIVE_FILE\""
+            [[ -n "${DRAIN:-}${KEY_FINDING:-}" ]] && cmd+=" --drain --key-finding \"${KEY_FINDING:-<one line>}\""
             if [[ "$_vlive" == "candidate" && "$GOAL_STATUS" == "completed" ]]; then
                 # : a candidate cannot be completed until it is pending,
                 # so a bare retry is refused again. Here the pending write is a
@@ -1028,8 +997,6 @@ while [[ $# -gt 0 ]]; do
         # what the close of record carries (see do_verify's DRAIN branches).
         --drain) DRAIN="true"; shift ;;
         --key-finding) KEY_FINDING="$2"; shift $(( $# >= 2 ? 2 : 1 )) ;;
-        # Loop Phase 5.3: opt-in, so a close that does not pass it records nothing new.
-        --record-failure) RECORD_FAILURE="true"; shift ;;
         # The phases and flags as this file's own header states them, read here so the
         # help cannot drift from it. Nothing has run yet.
         -h|--help)
@@ -2033,44 +2000,6 @@ print("yes" if ok else "no")
     return 0
 }
 
-# Loop Phase 5.3 (--record-failure): the circuit-breaker record the loop made by hand after
-# every verify, run with the declared status and outcome. do_verify calls it only after its
-# status write has landed. goal-failure-counter.py is fail-open ({"error": ..., "trip": false},
-# exit 0), and so is this: it never changes verify's rc, prints "recorded" only for a result
-# with no error key, and otherwise prints NOT RECORDED, the reason and the hand call.
-_record_goal_failure() {
-    [[ "${RECORD_FAILURE:-}" == "true" ]] || return 0
-    _CB_RAN=1
-    local _cb_out="" _rc=0 _why="" _verdict=""
-    _cb_out="$(timeout 30 bash "$SCRIPT_DIR/goal-failure-counter.sh" record --goal-id "$GOAL_ID" \
-        --verify-outcome "$GOAL_STATUS" --outcome "$OUTCOME")" || _rc=$?
-    _cb_out="$(printf '%s\n' "$_cb_out" | awk 'NF { l = $0 } END { print l }')"
-    if (( _rc == 124 )); then
-        _why="counter timed out after 30s; check goal-failure-counter.sh read before running it again"
-    elif (( _rc != 0 )); then
-        _why="counter exited rc=$_rc"
-    else
-        _verdict="$(printf '%s' "$_cb_out" | python3 -c '
-import json, sys
-try:
-    d = json.loads(sys.stdin.read())
-except ValueError:
-    d = None
-if isinstance(d, dict) and "error" in d:
-    print("counter error: " + " ".join(str(d["error"]).split())[:200])
-elif isinstance(d, dict) and "trip" in d:
-    print("ok")
-' 2>/dev/null || true)"
-        if [[ "$_verdict" == "ok" ]]; then
-            echo "[iteration-close] circuit-breaker: recorded $_cb_out"
-            return 0
-        fi
-        _why="${_verdict:-counter printed no result: ${_cb_out:0:200}}"
-    fi
-    echo "[iteration-close] circuit-breaker: NOT RECORDED ($_why). Run by hand: bash core/scripts/goal-failure-counter.sh record --goal-id $GOAL_ID --verify-outcome $GOAL_STATUS --outcome $OUTCOME"
-    return 0
-}
-
 # Run one goal store write without letting its success echo, the whole goal record
 # as indent=2 JSON, into the close's output (). A close makes one to seven
 # such writes; measured 2026-11-28 on worker Bodies the echoes were 90-98% of every
@@ -2198,7 +2127,6 @@ do_verify() {
     # guards a COMPLETION, and the status write below would end the goal.
     if [[ "$GOAL_STATUS" == "released" ]]; then
         _verify_released || exit $?
-        _record_goal_failure || true
         return 0
     fi
 
@@ -2357,31 +2285,12 @@ do_verify() {
         [[ -n "${MIND_SID:-}" ]] && _wclg_args+=(--sid "$MIND_SID")
         [[ -n "${AGENT:-}" ]] && _wclg_args+=(--agent "$AGENT")
         local _wclg_out=""
-        # : a LANDED verdict carries the post-landing tip of origin/main in its
-        # JSON (`landed_tip`). That tip is the sha the close must REGISTER (see the
-        # deliverable-sha derivation below): after the gate cherry-picks, main carries the
-        # cherry-picked sha and the checkout's HEAD stays unmerged under a different sha, so
-        # registering HEAD would strand the delivery gate's dependents behind a commit that
-        # is not on main at all (measured: registered 7fa3e525bf3a, landed f8a31494cfb2).
-        # A NOOP verdict carries no landed_tip and keeps the old unit-sha behaviour.
-        local _wclg_landed_tip=""
         _wclg_out="$(python3 "$(_winpath "$SCRIPT_DIR/worker-code-landing-gate.py")" "${_wclg_args[@]}")" || _wclg_rc=$?
-        if [[ $_wclg_rc -eq 0 ]]; then
-            _wclg_landed_tip="$(printf '%s\n' "$_wclg_out" \
-                | sed -n 's/.*"landed_tip": *"\([^"]*\)".*/\1/p' | tail -n 1)" || _wclg_landed_tip=""
-            # A landed_tip that is not a git object name (a gate fault, a malformed
-            # verdict) must not become the registered sha: drop it and let the old
-            # unit-sha path answer. Same fail-open contract as the gate itself.
-            [[ "$_wclg_landed_tip" =~ ^[0-9a-fA-F]{7,64}$ ]] || _wclg_landed_tip=""
-        fi
         printf '%s\n' "$_wclg_out" >>"$CORE_ROOT/logs/iteration-close-stderr.log"
         if [[ $_wclg_rc -eq 0 && "$_wclg_out" == *'"tests_skipped": true'* ]]; then
             echo "[iteration-close] WARN worker-code-landing-gate landed $GOAL_ID's commits with NO test re-run on the target base (no --test-cmd is wired); the unit's own tests were not re-checked there (g-378-18670)." >&2
         fi
-        # rc 1 is a refusal only when the gate printed a verdict: a crash before main() runs (a missing
-        # sibling module, a syntax error) exits 1 too, with no verdict on stdout, and that is a gate
-        # fault, not a refusal ().
-        if [[ $_wclg_rc -eq 1 && "$_wclg_out" == *'"verdict"'* ]]; then
+        if [[ $_wclg_rc -eq 1 ]]; then
             # The gate's verdict refusal. Append the reason to the goal so the
             # next reader sees WHY the close was refused and the worker ref stays
             # as the landing path (worker-ref-consume.sh). Then refuse.
@@ -2612,18 +2521,7 @@ do_verify() {
     # box's merge HEAD (). Empty on every doubt: no sha fails OPEN, the way it
     # did before the gate existed. Same BODY_ROLE condition as the stamp it feeds.
     local _close_commit_sha=""
-    # : prefer the code-landing gate's post-landing tip. A gate LANDED verdict
-    # cherry-picks this unit's commits onto origin/main INSIDE this close, so main carries
-    # the cherry-picked sha while the checkout's HEAD stays unmerged under a different sha.
-    # The delivery gate reads the REGISTERED sha and holds this goal's dependents until it
-    # reads DELIVERED — registering the pre-landing HEAD would strand dependents behind a
-    # commit that is not on main at all (measured: registered 7fa3e525bf3a, landed
-    # f8a31494cfb2). The gate block above captured that tip into _wclg_landed_tip on a
-    # rc=0 landing; a NOOP (nothing to land) leaves it empty and the old unit-sha path
-    # below still answers, so this change never weakens a non-landing close.
-    if [[ -n "${BODY_ROLE:-}" && "$GOAL_STATUS" == "completed" && -n "${_wclg_landed_tip:-}" ]]; then
-        _close_commit_sha="$_wclg_landed_tip"
-    elif [[ -n "${BODY_ROLE:-}" && "$GOAL_STATUS" == "completed" ]]; then
+    if [[ -n "${BODY_ROLE:-}" && "$GOAL_STATUS" == "completed" ]]; then
         _close_commit_sha="$(python3 "$(_winpath "$SCRIPT_DIR/_delivery_gate.py")" unit-sha \
             --goal "$GOAL_ID" --repo "$PROJECT_ROOT" 2>/dev/null || true)"
     fi
@@ -2863,10 +2761,6 @@ do_verify() {
         # whole-file rewrite). Removed rather than made conditional — the
         # cascade is idempotent and covers every fresh completion.
     fi
-
-    # Loop Phase 5.3 (--record-failure): the status write above has landed, so record it now and
-    # never before; a refusal never gets here. Non-fatal: the status write is the close.
-    _record_goal_failure || true
 
     # : audit-only. The write above landed (a failed one aborts under set -e), so a goal routed
     # away from this agent that this session never claimed leaves one ledger row. Never refuses, never fails.
@@ -4163,45 +4057,6 @@ else:
     # empty via `print("\t")`. If recurring arrives empty while asp_id is
     # populated, the data is malformed — treat it as a lookup failure rather
     # than silently poisoning goal-selector.py's recurring_saturation scoring.
-
-    # Step 8c's node (iteration-close-digest.md § STATE-UPDATE step 2), deep closes
-    # only: ask the category registry for this goal's category here, before the
-    # commit tail, so the model copies the node from this line instead of making
-    # the lookup call. Read-only and fail-open: a failed goal lookup, a resolver
-    # exit other than 0, a timeout or a reply that is not one JSON object prints
-    # "not resolved" (never a node, never no-node) and the digest sends the model
-    # to its own call. The exit code is never touched. Local python, no daemon.
-    if [[ "$OUTCOME" == "deep" ]]; then
-        if [[ -z "$asp_id" ]]; then
-            echo "[iteration-close] NODE (Step 8c): not resolved (goal lookup failed); run category-resolve.sh --label \"<goal.category>\""
-        else
-            local _su_node_out="" _su_node_rc=0
-            _su_node_out="$(timeout 30 bash "$SCRIPT_DIR/category-resolve.sh" --label "$category" 2>/dev/null)" || _su_node_rc=$?
-            NODE_OUT="$_su_node_out" NODE_RC="$_su_node_rc" NODE_CAT="$category" python3 -c '
-import json, os, sys
-cat, rc, raw = os.environ["NODE_CAT"], os.environ["NODE_RC"], os.environ["NODE_OUT"].strip()
-head = "[iteration-close] NODE (Step 8c"
-line = None
-try:
-    found = json.loads(raw) if rc == "0" else None
-except ValueError:
-    found = None
-if isinstance(found, dict):
-    answer, reason = found.get("answer"), found.get("reason") or ""
-    if found.get("registry") not in (None, "present"):
-        reason = (reason + "; " if reason else "") + "registry %s" % found.get("registry")
-    if answer == "node" and found.get("tree_node"):
-        line = "%s, category \"%s\"): node %s %s (node_type %s)" % (
-            head, cat, found["tree_node"], found.get("file") or "(no file in the tree index)", found.get("node_type"))
-    elif answer in ("no-node", "no-category"):
-        line = "%s, category \"%s\"): %s \u2014 %s" % (head, cat, answer, reason or "no reason given")
-if line is None:
-    why = "timed out after 30s" if rc == "124" else "rc %s" % rc if rc != "0" else "no answer in the reply"
-    line = "%s): not resolved (%s); run category-resolve.sh --label \"%s\"" % (head, why, cat)
-sys.stdout.buffer.write((line + "\n").encode("utf-8", "replace"))
-' || echo "[iteration-close] NODE (Step 8c): not resolved (reply unreadable); run category-resolve.sh --label \"$category\""
-        fi
-    fi
 
     # CORRECTNESS-CRITICAL: goal-selector.py reads these WM slots to score the next
     # iteration. Silent wm-append failure means the completion is invisible to the
@@ -6218,13 +6073,51 @@ do_productivity_check() {
         --min-interval-hours "${ORPHAN_CARRIER_REPAIR_INTERVAL_H:-6}" \
         2>>"$CORE_ROOT/logs/iteration-close-stderr.log" || true
 
-    # No worker-ref-consume.sh --check here (). An hourly call ran at this point
-    # under `timeout 45`; a whole report took 100 to 458 s with 35 carrier refs, so it was
-    # cut off again and again, and a kill inside a merge driver leaves that driver's
-    # .merge_file_* copies in the checkout. Three others raise unlanded worker commits:
-    # iteration-push.sh --push-worker-ref and completed-not-committed-sweep.py tier 3 set
-    # the pull signal on the drain goal (), and agent-watchdog.py files a goal for
-    # a live carrier past its depth limit.
+    # Worker-ref consumption lane () — the wired executable caller for
+    # worker-ref-consume.sh, which had ZERO call sites from its landing
+    # (, 2026-08-06) until 2026-08-13: workers pushed carrier refs and
+    # nothing ever SHOWED them to the reducer, so completed framework work
+    # stranded invisibly while main re-implemented it from scratch — measured
+    # re-do with quality regression ( N6), backlog regrowth ~35
+    # real-work commits/day (N3). This phase is reducer-only by the worker
+    # phase split, so the report runs exactly where consumption decisions live.
+    # Throttled on a marker mtime (iteration-push FETCH_HEAD idiom) because the
+    # report fetches refs/workers/* from origin, and timeout-bounded like the
+    # GROUND producer below for the same reason. --check prints the per-ref
+    # report plus a LOUD banner when an outstanding TIP breaches depth/age
+    # thresholds. Advisory and fail-open; it deliberately files NO goals — the
+    # ACTING lane is the recurring consume/disposition world goal (
+    # shape b), so this hook is the between-runs visibility half.
+    WR_MARKER="$PROJECT_ROOT/.git/worker-ref-report.last"
+    WR_INTERVAL_MIN="${WORKER_REF_REPORT_INTERVAL_MIN:-60}"
+    WR_DUE=1
+    if [[ "$WR_INTERVAL_MIN" -gt 0 && -f "$WR_MARKER" ]] 2>/dev/null; then
+        WR_CT="$(date -r "$WR_MARKER" +%s 2>/dev/null || echo "")"
+        case "$WR_CT" in
+            ''|*[!0-9]*) ;;   # unreadable mtime -> run anyway
+            *) WR_AGE_MIN=$(( ($(date +%s) - WR_CT) / 60 ))
+               [[ "$WR_AGE_MIN" -ge 0 && "$WR_AGE_MIN" -lt "$WR_INTERVAL_MIN" ]] && WR_DUE=0;;
+        esac
+    fi
+    if [[ "$WR_DUE" -eq 1 ]]; then
+        # Touch-first is deliberate thrash protection (a hanging check must not
+        # retry every iteration) — but it means a FAILED check has already
+        # advanced its own cadence, so the failure needs a DURABLE record: the
+        # WARN below goes to stderr, which is invisible whenever this script
+        # runs backgrounded (guard-772). F-001 of : emit a gate-log
+        # row (worker-ref-report-check, fail_open) so a dark visibility path
+        # is detectable in meta/gate-firings.jsonl rather than merely
+        # un-narrated. Clean passes log nothing (own-cloud append cost — same
+        # posture as the pre-commit suite's BLOCK-only telemetry).
+        touch "$WR_MARKER" 2>/dev/null || true
+        timeout 45 bash "$SCRIPT_DIR/worker-ref-consume.sh" --check \
+            2>>"$CORE_ROOT/logs/iteration-close-stderr.log" \
+            || { echo "[iteration-close] WARN: worker-ref-consume --check did not complete (non-fatal; stranded-ref visibility not refreshed this iteration)" >&2
+                 bash "$SCRIPT_DIR/gate-log.sh" worker-ref-report-check fail_open \
+                   --caller "iteration-close:worker-ref-report" \
+                   --gate-error "worker-ref-consume --check rc!=0 or 45s timeout; cadence marker already advanced, next attempt in ${WR_INTERVAL_MIN}min" \
+                   >/dev/null 2>&1 || true; }
+    fi
 
     # GROUND producer () — Pattern B domain-overlay seam, same shape as
     # the pipeline-reconcile-gate and outcome-metrics hooks above: CORE stays
@@ -6236,9 +6129,9 @@ do_productivity_check() {
     # been doing?" answers from disk instead of inventing. Placed here because
     # a close is the moment the agent actually HAS something true to report.
     #
-    # Fire-and-forget / fail-open, and `timeout`-bounded because this hook
-    # touches the network — a hung remote must not become the loop's iteration
-    # time. The
+    # Fire-and-forget / fail-open, and `timeout`-bounded because this and the
+    # worker-ref lane above are the two hooks in this phase that touch the
+    # network — a hung remote must not become the loop's iteration time. The
     # script itself exits 0 on every benign no-op (no live server, no key,
     # nothing to report), so the WARN below fires only for a real delivery
     # failure.

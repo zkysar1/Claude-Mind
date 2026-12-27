@@ -21,9 +21,7 @@ fixed parts of the recurring close that follows the readback:
             six fixture controls that must fire before any count is believed. The last line is RESULT
             ok= missing= duplicate= mismatch= expected= rows= bytes=; ids outside the bite are named on the
             window line (ten at most; the report file holds them all). A ledger read of zero bytes is rc 1 and
-            prints no RESULT, and a verdicts file that names no ids is refused. It then logs each verdict it read
-            back OK with the slice fields it was judged on (FEATURES_NAME, training data for a later model);
-            a failed log is one stderr line and changes no output and no exit code.
+            prints no RESULT, and a verdicts file that names no ids is refused.
   close-file the closure summary file: the label line, one OUTCOME stub per verification outcome of the goal
             record and the readback RESULT line copied from readback-report.json (exit 2: fill the stubs, run it
             again); the second run checks every stub is filled and the RESULT line unchanged, then runs
@@ -36,8 +34,7 @@ fixed parts of the recurring close that follows the readback:
 
 This script only reads and sends. Every write to the candidate tier goes through groom-verdict.sh, the one
 writer the engine bounds (I4); the delegates are never handed it (rb-13275). archive writes only through
-experience-archive-goal.sh and sentinel-clear-guarded.sh, and removes only the trace it archived. readback's
-one write is the append-only features log, through _fileops.locked_append_jsonl_many.
+experience-archive-goal.sh and sentinel-clear-guarded.sh, and removes only the trace it archived.
 
 MEASURED FACTS THE CODE RESTS ON (rb-7673: a companion script's header is a store retrieval never reaches,
 so the facts live here; each from the g-353-202 record or a read taken 2026-11-24 on 5,194 ledger rows):
@@ -79,7 +76,6 @@ import argparse
 import datetime
 import hashlib
 import json
-import os
 import re
 import subprocess
 import sys
@@ -110,10 +106,6 @@ RC_OK, RC_ERROR, RC_REMAINING, RC_REFUSED, RC_UNKNOWN = 0, 1, 2, 3, 4
 ENGINE_APPLIED, ENGINE_STALE, ENGINE_CAP, ENGINE_INVALID, ENGINE_PARTIAL, ENGINE_DEFERRED = 0, 4, 5, 6, 7, 8
 HOLD_OUTCOMES = ("UNKNOWN", "PARTIAL")  # a non-keep whose ledger row may still be coming: never resent blind
 OUTSIDE_NAMED = 10  # outside ids named on the readback window line; readback-report.json holds them all
-# agents/<agent>/: one row per verdict readback confirmed, with the slice fields it was judged on (item 513).
-# Nothing reads it yet: it is the labelled set a later small model would learn verdicts from.
-FEATURES_NAME = "candidate-grooming-features.jsonl"
-AGENT_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 
 HEX_RUN = re.compile(r"[0-9a-fA-F]{41,}")
 KEY_SHAPES = (re.compile(r"AKIA[0-9A-Z]{16}"), re.compile(r"\bsk-[A-Za-z0-9_-]{20,}"),
@@ -586,14 +578,6 @@ class Backend:
         """{rc, stdout, stderr} of core/scripts/<name> (rc None on a timeout): the close's wrappers."""
         raise NotImplementedError
 
-    def features_store(self, agent):
-        """The features log readback appends to, or None to log nothing (the default: a test backend never writes)."""
-        return None
-
-    def append_features(self, path, rows):
-        from _fileops import locked_append_jsonl_many  # one lock, one write for the whole readback
-        locked_append_jsonl_many(path, rows)
-
 
 class RealBackend(Backend):
     def root(self):
@@ -603,15 +587,6 @@ class RealBackend(Backend):
     def paths(self):
         from _paths import META_DIR, WORLD_DIR
         return str(WORLD_DIR), str(META_DIR)
-
-    def features_store(self, agent):
-        if "PYTEST_CURRENT_TEST" in os.environ and "GATE_LOG_ALLOW_PYTEST" not in os.environ:
-            return None  # guard-1041: an incidental test never writes a live agent dir
-        name = agent_part(agent)
-        if not AGENT_NAME.match(name):
-            raise KitError(RC_ERROR, "the manifest names no agent (%r)" % agent)
-        from _paths import agent_dir
-        return agent_dir(name) / FEATURES_NAME
 
     def _run(self, argv, timeout, encoding=None):
         return subprocess.run(argv, capture_output=True, text=True, encoding=encoding, timeout=timeout, cwd=self.root())
@@ -777,76 +752,6 @@ def plan_apply(verdicts, landed_ids, history, resend_unknown, dry_run):
             continue
         todo.append(v)
     return todo, held, skipped
-
-
-# --- the features log ---------------------------------------------------------------------------------
-
-def feature_fields(entry):
-    """The slice entry a verdict was judged on, less the previous notes' text (in the ledger, joined by goal_id
-    and ts), plus their count and the last one's verdict. A field holding a key-shaped token or a 41-character
-    hex run is withheld by name."""
-    feats = {k: v for k, v in entry.items() if k != "previous_ledger_notes"}
-    notes = entry.get("previous_ledger_notes") or []
-    feats["previous_notes"] = len(notes)
-    feats["last_noted_verdict"] = notes[-1].get("verdict") if notes else None
-    withheld = []
-    for k, v in feats.items():
-        text = v if isinstance(v, str) else json.dumps(v)
-        if HEX_RUN.search(text) or any(p.search(text) for p in KEY_SHAPES):
-            withheld.append(k)
-    for k in withheld:
-        feats[k] = None
-    if withheld:
-        feats["withheld"] = sorted(withheld)
-    return feats
-
-
-def slice_entries(manifest):
-    """({goal_id: slice entry}, [unreadable slice files]) from the slice files prep wrote."""
-    entries, bad = {}, []
-    for s in manifest.get("slices") or []:
-        try:
-            for e in json.loads(Path(s["file"]).read_text(encoding="utf-8"))["entries"]:
-                entries[e["id"]] = e
-        except (OSError, ValueError, KeyError, TypeError) as exc:
-            bad.append("%s (%s)" % (s.get("file") if isinstance(s, dict) else s, type(exc).__name__))
-    return entries, bad
-
-
-def log_features(backend, manifest, expected, states, pooled):
-    """Append one row per verdict readback read back OK and the verdicts file names. Never raises: the reason
-    nothing (or not everything) was logged, or None."""
-    try:
-        path = backend.features_store(manifest.get("agent"))
-        ok = [s["id"] for s in states if s["state"] == "OK" and expected.get(s["id"])]
-        if path is None or not ok:
-            return None
-        rows = {r.get("goal_id"): (store, r) for store, r in pooled}
-        entries, bad = slice_entries(manifest)
-        bite = set(manifest.get("bite_ids") or [])
-        logged, malformed, _ = read_jsonl(path)
-        if malformed:
-            return "%s holds %d malformed line(s): its rows cannot be checked for doubles" % (path, malformed)
-        done = {(r.get("goal_id"), r.get("ledger_ts")) for r in logged}
-        new, unread = [], [g for g in ok if g in bite and g not in entries]
-        for gid in ok:
-            store, row = rows[gid]
-            if gid not in entries or (gid, row.get("ts")) in done:
-                continue
-            v, cites = expected[gid], expected[gid].get("cites")
-            new.append({"ts": now_stamp(), "agent": agent_part(manifest.get("agent")), "goal_id": gid,
-                        "ledger_ts": row.get("ts"), "ledger_store": store, "kit_version": KIT_VERSION,
-                        "verdict": row.get("verdict"), "necessity": v.get("necessity") or None,
-                        "cites_count": len(_cite_ids(cites)) if isinstance(cites, str) else 0,
-                        "features": feature_fields(entries[gid])})
-        if new:
-            backend.append_features(path, new)
-        if unread:
-            return "%d of %d confirmed verdicts have no slice entry: %s" % (
-                len(unread), len(ok), "; ".join(bad) or "not in the slice files")
-        return None
-    except Exception as exc:  # noqa: BLE001 - fail-open: the log never changes what readback reports
-        return "%s: %s" % (type(exc).__name__, str(exc)[:200])
 
 
 # --- commands -----------------------------------------------------------------------------------------
@@ -1152,10 +1057,6 @@ def cmd_readback(args, backend=None):
     print(result_line(result))
     write_json(Path(manifest["paths"]["out"]) / "readback-report.json", {"at": now_stamp(), "since": since, "states": states, "result": result,
                                                                           "outside": outside, "empty_keeps": empty_keeps, "stores": stores})
-    problem = log_features(backend, manifest, expected, states, pooled)
-    if problem:
-        print("groom-kit: features NOT LOGGED (%s); the readback above stands: report it, never re-run apply" % problem,
-              file=sys.stderr)
     return RC_OK if ok == len(states) and not empty_keeps else RC_REFUSED
 
 

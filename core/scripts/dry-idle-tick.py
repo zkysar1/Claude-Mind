@@ -94,9 +94,8 @@ def main():
 
     try:
         from _paths import AGENT_DIR
-        from _fileops import acquire_lock, release_lock, loop_state_cas_retry
-        from wm import write_yaml
-        from _yaml_load import safe_load
+        from _fileops import acquire_lock, release_lock, loop_state_cas_retry, durable_write_text
+        import yaml
     except Exception as e:
         return _fail_open(f"import failed: {e}")
 
@@ -141,10 +140,12 @@ def main():
         return _fail_open(f"lock acquire failed: {e}")
     try:
         def _read():
-            return safe_load(wm_path.read_text(encoding="utf-8")) or {}
+            return yaml.safe_load(wm_path.read_text(encoding="utf-8")) or {}
 
         def _write(wm):
-            write_yaml(wm_path, wm)
+            tmp = wm_path.with_suffix(wm_path.suffix + ".tmp")
+            durable_write_text(tmp, yaml.safe_dump(wm, sort_keys=False))  # os.fsync before rename via _fileops.durable_write_text ()
+            tmp.replace(wm_path)
 
         loop_state_cas_retry(_read, _mutate, _write)
     except Exception as e:

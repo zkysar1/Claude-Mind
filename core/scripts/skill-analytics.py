@@ -43,7 +43,6 @@ SKILL_GAPS_PATH = META_DIR / "skill-gaps.yaml"
 # World-level shared state
 WORLD_RELATIONS_PATH = WORLD_DIR / "skill-relations.yaml"
 BASE_RELATIONS_PATH = CONFIG_DIR / "skill-relations.yaml"
-GAP_CONFIG_PATH = CONFIG_DIR / "skill-gaps.yaml"
 EXPERIENCE_PATH = AGENT_DIR / "experience.jsonl" if AGENT_DIR else None
 
 
@@ -258,20 +257,17 @@ def cmd_recommendations(args):
     improve = []
     substitute = []
 
-    # --- Forge: open gaps that keep coming back ---
-    # What settles a gap is declared with the statuses; read it, never copy it (guard-426).
-    settled = {status for status, rule in read_yaml(GAP_CONFIG_PATH)["gap_statuses"].items()
-               if rule["suppresses_forge"]}
+    # --- Forge: gaps ready to forge ---
     gap_list = gaps.get("gaps", [])
     if not isinstance(gap_list, list):
         gap_list = []
     for gap in gap_list:
-        if not isinstance(gap, dict) or gap.get("status") in settled:
+        if not isinstance(gap, dict):
             continue
         times = gap.get("times_encountered", 0)
         if times >= 3:
             forge.append({
-                "skill": gap.get("procedure_name", "unknown"),
+                "skill": gap.get("name", gap.get("skill", "unknown")),
                 "reason": "Capability gap encountered {} times".format(times),
                 "evidence": gap.get("description", gap.get("evidence", "")),
             })

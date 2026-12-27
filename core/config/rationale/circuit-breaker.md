@@ -23,8 +23,7 @@ Phase 4.1 Block B (on productive completion), closing the lifecycle.
 ## Who writes the pair
 
 `core/scripts/goal-failure-counter.py` (`goal-failure-counter.sh record` at
-Phase 5.3, run by `iteration-close.sh --phase verify --record-failure` once the
-status write lands; `reset` at Phase 5.5) applies the branches above, and the Block B
+Phase 5.3, `reset` at Phase 5.5) applies the branches above, and the Block B
 reset, to `loop_state.signals` under the WM lock and prints `trip`. Before it,
 the model did this arithmetic in its context and the learning gate overlaid the
 pair at LOOP_CONTINUE; the Block B reset had no writer at all once Phase 4.1

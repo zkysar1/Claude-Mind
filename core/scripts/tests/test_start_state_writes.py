@@ -226,7 +226,6 @@ def test_a_bare_start_does_not_finish_in_another_mode(tmp_path, mode):
     r = _run(stub, fake_root, order_file, ["--agent", "fakeagent", "--mode", mode, "--open", "--tidy"])
     assert r.returncode == 7, r.stderr
     assert "asked for 'autonomous'" in r.stderr
-    assert "run this script with --mode autonomous" in r.stderr
     assert _order(order_file) == []
     r = _run(stub, fake_root, order_file, ["--agent", "fakeagent", "--mode", "autonomous"])
     assert r.returncode == 0, r.stderr
@@ -239,13 +238,6 @@ def test_a_mode_a_person_typed_is_kept(tmp_path, mode):
     r = _run(stub, fake_root, order_file, ["--agent", "fakeagent", "--mode", mode])
     assert r.returncode == 0, r.stderr
     assert _order(order_file) == ASSISTANT_EXPECTED_ORDER
-
-
-def test_a_start_for_another_agent_decides_nothing_here(tmp_path):
-    stub, fake_root, order_file = _make_stubs(tmp_path)
-    _served_transcript(fake_root, "otheragent")
-    r = _run(stub, fake_root, order_file, ["--agent", "fakeagent", "--mode", "reader"])
-    assert r.returncode == 0, r.stderr
 
 
 @pytest.mark.parametrize("transcript", ["other session", "garbage", "not text", "no start", "unreadable", "no helper"])

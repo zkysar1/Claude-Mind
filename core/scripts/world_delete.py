@@ -561,7 +561,7 @@ def make_row(it, *, stamp, reason, goal, successor, by, sid, allow_cited):
 
 
 def apply_plan(items, *, store, archive, append_rows, stamp, reason, goal, successors,
-               by, sid, allow_cited, log=print, agents=False):
+               by, sid, allow_cited, log=print):
     """Archive all, record all, then delete all. Raises ArchiveError / RecordError
     before anything is deleted; returns the receipt.
 
@@ -569,13 +569,7 @@ def apply_plan(items, *, store, archive, append_rows, stamp, reason, goal, succe
     plan() read them is not in the archive, so that file is KEPT, a restore row lifts its
     delete row (its bytes are new content, not the deleted file), and it counts as a
     failure. A push landing between that read and the delete is the window that
-    remains.
-
-    `agents` (g-399-14): the receipt and the lift hint name the command that brings
-    the file back. The world's restore is world-delete.sh --restore world/<path>; an
-    agent file's is agent-delete.sh --restore <agent>/<path> (the agents root's own
-    record). Naming the world's command for an agent file answers "world/deletions.jsonl
-    holds no delete for ...", which is the fault this flag repairs."""
+    remains."""
     todo = [it for it in items if it["action"] == "delete"]
     for it in todo:
         it["archive"] = archive.put_verified(it["path"], it["data"])
@@ -615,22 +609,6 @@ def apply_plan(items, *, store, archive, append_rows, stamp, reason, goal, succe
             failures.append(it["path"])
         log(f"{'DELETED' if it['gone'] else 'KEPT' if moved else 'NOT GONE'} {it['path']} (row {row['id']})"
             + (": its bytes changed after the archive read them" if moved else ""))
-    if agents:
-        restore_cmd = ("bash core/scripts/agent-delete.sh --restore <agent>/<path> --from-archive "
-                       "--reason \"<why>\" (a dry run; add --apply). It writes the restore row first, "
-                       "then the archived bytes, md5-checked. Never copy the bytes back by hand: the "
-                       "sync withholds a copy whose md5 equals a delete row's.")
-        lift_cmd = ("bash core/scripts/agent-delete.sh --restore <agent>/<path> --reason '<why>' --apply")
-        what = "agent files deleted through world_delete.py --agents"
-        record = f"agents/{RECORD}"
-    else:
-        restore_cmd = ("bash core/scripts/world-delete.sh --restore world/<path> --from-archive "
-                       "--reason \"<why>\" (a dry run; add --apply). It writes the restore row first, "
-                       "then the archived bytes, md5-checked. Never copy the bytes back by hand: the "
-                       "sync withholds a copy whose md5 equals a delete row's.")
-        lift_cmd = "bash core/scripts/world-delete.sh --restore world/<path> --reason '<why>' --apply"
-        what = "world files deleted through world_delete.py"
-        record = f"world/{RECORD}"
     if kept:
         lifts = []
         for it, row in kept:
@@ -649,16 +627,20 @@ def apply_plan(items, *, store, archive, append_rows, stamp, reason, goal, succe
             log(f"LIFT FAILED: {type(e).__name__}: {e}")
             unheld = lifts
         for lift in unheld:
-            log(f"NOT LIFTED {lift['path']}: its delete row stands over a kept file; lift it: {lift_cmd}")
+            log(f"NOT LIFTED {lift['path']}: its delete row stands over a kept file; lift it: bash "
+                f"core/scripts/world-delete.sh --restore world/{lift['path']} --reason '<why>' --apply")
         if lifts and not unheld:
             log(f"LIFTED {len(lifts)} kept file(s) with restore rows, read back from the store")
     receipt = {
-        "what": what, "when": _now(), "by": by, "sid": sid,
-        "reason": reason, "goal": goal, "record": record,
+        "what": "world files deleted through world_delete.py", "when": _now(), "by": by, "sid": sid,
+        "reason": reason, "goal": goal, "record": f"world/{RECORD}",
         "files": [{k: it.get(k) for k in ("path", "md5", "bytes", "store_version", "archive", "gone",
                                           "kept", "delete_error") if k in it}
                   for it in todo],
-        "restore": restore_cmd,
+        "restore": ("bash core/scripts/world-delete.sh --restore world/<path> --from-archive "
+                    "--reason \"<why>\" (a dry run; add --apply). It writes the restore row first, "
+                    "then the archived bytes, md5-checked. Never copy the bytes back by hand: the "
+                    "sync withholds a copy whose md5 equals a delete row's."),
     }
     if todo:
         receipt["receipt"] = archive.put_receipt(receipt)
@@ -1240,7 +1222,7 @@ def run_agents(args) -> int:
         succ = successors.get(rel)
         if why is None and succ is not None:
             if succ in rels:
-                why = f"its successor {succ} is in this same batch"
+                why = f"its successor {rel} is in this same batch"
             elif store.head(succ) is None:
                 why = f"its successor {succ} is not in the store"
         if why:
@@ -1284,7 +1266,6 @@ def run_agents(args) -> int:
         receipt = apply_plan(items, store=store, archive=archive, stamp=stamp, reason=args.reason,
                              goal=args.goal, successors=successors, by=by,
                              sid=os.environ.get("MIND_SID"), allow_cited=args.allow_cited,
-                             agents=True,
                              append_rows=lambda rows: locked_append_jsonl_many(agents_root / RECORD,
                                                                                rows))
     except ArchiveError as e:

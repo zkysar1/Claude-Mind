@@ -450,7 +450,6 @@ def test_park_and_graceful_stop_run_the_board_leg_as_written(rel, monkeypatch):
     argv = [{"$MIND_SID": SID, "$MIND_AGENT": AGENT, "<agent>": AGENT}.get(a, a)
             for a in argv]
     seen = _stub_release_all(monkeypatch)
-    monkeypatch.setattr("body_manners.body_present", lambda root=None: False)   # --run-end changes nothing here
     assert bcr.main(argv) == 0, f"{rel}: the call as written is refused: {argv}"
     assert seen == {"agent": AGENT, "sid": SID, "dry_run": False, "standing_only": True}
 
@@ -493,15 +492,9 @@ RUN_END = ["--agent", AGENT, "--sid", SID, "--standing-only", "--run-end"]
 
 
 @pytest.mark.parametrize("home,standing_only", [(True, False), (False, True)])
-def test_run_end_is_the_full_release_only_in_a_home(monkeypatch, tmp_path, home, standing_only):
-    """A real workspace, so the run end is seen to ask about the workspace and not about the scripts folder."""
+def test_run_end_is_the_full_release_only_in_a_home(monkeypatch, home, standing_only):
     seen = _stub_release_all(monkeypatch)
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    if home:
-        (tmp_path / "bin").mkdir()
-        (tmp_path / "bin" / "body.sh").write_text("#!/bin/sh\n", encoding="utf-8")
-    monkeypatch.setattr("body_manners.project_root", lambda: workspace)
+    monkeypatch.setattr("body_manners.body_present", lambda root=None: home)
     assert bcr.main(RUN_END) == 0
     assert seen == {"agent": AGENT, "sid": SID, "dry_run": False, "standing_only": standing_only}
 

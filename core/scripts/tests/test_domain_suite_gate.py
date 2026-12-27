@@ -648,7 +648,7 @@ def test_iteration_close_calls_the_gate_before_the_status_write():
     assert verify_start < gate_call < status_write, "the gate must run inside do_verify, before the status write"
     assert "--override-domain-suite)" in src, "iteration-close.sh must accept --override-domain-suite"
     # The recovery hint carries the override so a refused close can be retried verbatim.
-    assert '--override-domain-suite "$OVERRIDE_DOMAIN_SUITE"' in src
+    assert '--override-domain-suite \\"$OVERRIDE_DOMAIN_SUITE\\"' in src
 
 
 def test_the_gates_budget_stays_under_the_bound_its_caller_puts_on_the_close():

@@ -132,7 +132,7 @@ try:
     import yaml
     from _yaml_load import safe_load as _safe_load
     from _paths import AGENT_DIR, CORE_ROOT
-    from _fileops import acquire_lock, release_lock, loop_state_cas_retry
+    from _fileops import acquire_lock, release_lock, loop_state_cas_retry, durable_write_text
 except Exception as _import_error:
     # argparse accepts a unique prefix, so any prefix of the flag names it.
     if any(len(a) > 2 and "--evolution-fired".startswith(a) for a in sys.argv[1:]):
@@ -441,8 +441,9 @@ def _run_field_op(wm_path, op, payload=None, report=None):
             return _safe_load(wm_path.read_text(encoding="utf-8")) or {}
 
         def _write(wm):
-            from wm import write_yaml
-            write_yaml(wm_path, wm)
+            tmp = wm_path.with_suffix(wm_path.suffix + ".tmp")
+            durable_write_text(tmp, yaml.safe_dump(wm, sort_keys=False))  # os.fsync before rename via _fileops.durable_write_text ()
+            tmp.replace(wm_path)
 
         try:
             result = loop_state_cas_retry(_read, _field_op_mutate_factory(op, payload), _write)
@@ -655,7 +656,7 @@ def main():
         sys.exit(0)
 
     try:
-        from wm import wm_path as _resolve_wm_path, write_yaml  # Phase 1A per-Body WM routing ()
+        from wm import wm_path as _resolve_wm_path  # Phase 1A per-Body WM routing ()
         wm_path = _resolve_wm_path()
     except Exception as e:
         if args.evolution_fired:
@@ -924,7 +925,9 @@ def main():
             return True
 
         def _write(wm):
-            write_yaml(wm_path, wm)
+            tmp = wm_path.with_suffix(wm_path.suffix + ".tmp")
+            durable_write_text(tmp, yaml.safe_dump(wm, sort_keys=False))  # os.fsync before rename via _fileops.durable_write_text ()
+            tmp.replace(wm_path)
 
         try:
             cas = loop_state_cas_retry(_read, _mutate, _write)

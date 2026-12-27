@@ -84,7 +84,7 @@ from _paths import (  # noqa: E402
 # : the goal-id grammar has ONE source (goal_id_patterns.py). This
 # module hand-typed it in TWO places (the anchored scan here and the inline
 # fullmatch in landed_commits); both now import GOAL_ID_ANCHORED_WIDE.
-from goal_id_patterns import GOAL_ID_ANCHORED_WIDE, GOAL_ID_IN_TEXT_WIDE  # noqa: E402
+from goal_id_patterns import GOAL_ID_ANCHORED_WIDE  # noqa: E402
 
 # --------------------------- phase contract ---------------------------
 
@@ -1675,122 +1675,6 @@ def _origin_primary_check() -> "tuple[int, str]":
         return git_primary_remote.check(PROJECT_ROOT)
     except Exception as exc:  # reported in the verdict detail, never read as a pass
         return 3, f"primary check failed ({type(exc).__name__})"
-
-
-# GIT_REF-carried classes whose carrier is exactly "whatever is in HEAD": their
-# carrier table row says so (local-git-commit: "the ref carries HEAD, so anything
-# not committed before the push is not carried"), so a commit that never entered
-# HEAD is invisible to every later check -- the measured /
-# incident: 81bff6d4f4 sat on a local branch on the authoring box for ~11 h on no
-# remote ref while releases read carried. product-repo-commit is NOT here: its
-# carrier is a different repo's origin and this check cannot see it.
-_HEAD_CARRIER_CLASSES = ("framework-file-edit", "local-git-commit")
-
-
-def side_commit_stranding(sid=None, agent=None, repo=None, since=None, goal=None):
-    """Local commits made since `since` that only this clone holds: side branches
-    and detached worktree HEADs alike.
-
-    Returns (stranded, head_sha): `stranded` is a list of
-    "<ref> <sha12> <subject>" strings, one for each local branch or worktree HEAD
-    with a commit that would be lost with this clone. Not among them, because the
-    caller's advice is to merge, pick or push what is listed:
-      - a commit that a remote-tracking ref holds (a pushed branch that waits for
-        its review), or whose change HEAD holds under another id (picked, not merged)
-      - with `goal`, a branch whose commits name other goals and not this one:
-        another session's work in a worktree of the same clone
-      - a tip older than `since`, an ISO 8601 timestamp: not this unit's work
-    A git failure is reported as (None, why) so the caller can say "could not
-    check" instead of "all clear".
-    """
-    repo = repo or PROJECT_ROOT
-    sid = sid or os.environ.get("MIND_SID")
-
-    def _git(*args):
-        return subprocess.run(["git", "-C", str(repo), *args],
-                              capture_output=True, text=True, encoding="utf-8",
-                              errors="replace", timeout=30)
-
-    try:
-        head = _git("rev-parse", "HEAD")
-        if head.returncode != 0:
-            return None, f"git rev-parse HEAD failed: {head.stderr.strip()[:160]}"
-        head_sha = head.stdout.strip()
-        # Claim-time filter: only commits made since the claim can be this unit's.
-        # Without a claim time every local ref is looked at, and carry_check says so
-        # instead of holding the goal for work that may be older or another's.
-        since_ts = None
-        if since:
-            try:
-                since_dt = datetime.fromisoformat(str(since).replace("Z", "+00:00"))
-                if since_dt.tzinfo is None:
-                    since_dt = since_dt.replace(tzinfo=timezone.utc)
-                since_ts = int(since_dt.timestamp())
-            except ValueError:
-                pass
-        # Local branch refs and worktree HEADs, one pass each. Linked worktrees are
-        # the "separate worktree" case: a commit made on a linked worktree's detached
-        # HEAD is reachable from that worktree but not from THIS checkout's HEAD, so
-        # it can be stranded. The main checkout's own HEAD is enumerated too; when it
-        # is a branch checkout its entry coincides with for-each-ref and `seen` skips
-        # the duplicate, and when it is detached its new commits ARE head_sha
-        # (reachable from HEAD by definition), so the skip is correct there too -- a
-        # detached main HEAD is not a stranding surface.
-        refs: "list[tuple[str, str]]" = []
-        br = _git("for-each-ref", "--format=%(refname) %(objectname)", "refs/heads")
-        if br.returncode == 0:
-            for line in br.stdout.splitlines():
-                parts = line.strip().split(" ", 1)
-                if len(parts) == 2 and parts[1]:
-                    refs.append((parts[0], parts[1]))
-        wt = _git("worktree", "list", "--porcelain")
-        if wt.returncode == 0:
-            cur = ""
-            for line in wt.stdout.splitlines():
-                if line.startswith("worktree "):
-                    cur = line[len("worktree "):].strip()
-                elif line.startswith("HEAD ") and cur:
-                    refs.append((f"worktree:{cur}", line[len("HEAD "):].strip()))
-        if not refs:
-            return [], head_sha
-        stranded: "list[str]" = []
-        seen = {head_sha}
-        for ref, sha in refs:
-            if sha in seen:               # a worktree on a branch names the branch's commit again
-                continue
-            seen.add(sha)
-            # Commit date filter: a commit older than the claim is not this unit's.
-            if since_ts is not None:
-                # Not `show --format=%cI`: a newer git writes UTC as Z, which Python 3.10 cannot
-                # read, and with log.showSignature set `show` prints the signature's check first.
-                dt = _git("rev-list", "--timestamp", "--max-count=1", sha)
-                if dt.returncode != 0:
-                    continue  # unreachable/absent sha on this ref: skip
-                if int(dt.stdout.split()[0]) < since_ts:
-                    continue
-            only_here = _git("rev-list", sha, "--not", head_sha, "--remotes")
-            commits = set(only_here.stdout.split())
-            if only_here.returncode != 0 or not commits:
-                continue
-            try:
-                cherry = _git("cherry", head_sha, sha).stdout.split()
-            except subprocess.TimeoutExpired:
-                cherry = []               # not compared: they count as only here
-            in_head = {c for mark, c in zip(cherry[::2], cherry[1::2]) if mark == "-"}
-            not_in_head = {c for mark, c in zip(cherry[::2], cherry[1::2]) if mark == "+"}
-            if in_head and not commits & not_in_head:
-                continue                  # every change is picked; a merge among them adds none
-            if goal:
-                text = _git("log", "--no-walk", "--format=%B", *sorted(commits - in_head)[:200]).stdout
-                if GOAL_ID_IN_TEXT_WIDE.search(text) and not re.search(
-                        rf"(?<![\w-]){re.escape(goal)}(?![\w-])", text):
-                    continue
-            subj = _git("show", "-s", "--format=%s", sha)
-            subject = subj.stdout.strip() if subj.returncode == 0 else ""
-            stranded.append(f"{ref} {sha[:12]} {subject}")
-        return stranded, head_sha
-    except (OSError, subprocess.SubprocessError) as exc:
-        return None, f"{type(exc).__name__}: {exc}"
 
 
 def stranded_outputs(produced) -> "list[str]":
@@ -3633,12 +3517,11 @@ def _tree_lock_check(run=None) -> dict:
         return {"rc": None, "error": f"{type(exc).__name__}: {exc}"}
 
 
-def carry_check(classes, wm_path=None, main=None, lock=None, goal=None) -> int:
+def carry_check(classes, wm_path=None, main=None, lock=None) -> int:
     """worker-loop Phase 3.7 + the 3.8 lock read in one call: prints each verb's own
     output, then one JSON line, and returns check-outputs' rc when it is non-zero
-    (1 STRANDED: hold the goal; 2 unknown class), else the side-commit check's
-    (1 stranded commits: hold the goal; 3 unchecked: act on it), else
-    check-capture-carrier's (1 undelivered / 3 unchecked: act on it, never hold)."""
+    (1 STRANDED: hold the goal; 2 unknown class), else check-capture-carrier's
+    (1 undelivered / 3 unchecked: act on it, never hold the goal)."""
     import contextlib
     import io
     main = main or _main
@@ -3653,62 +3536,10 @@ def carry_check(classes, wm_path=None, main=None, lock=None, goal=None) -> int:
         text = buf.getvalue()
         print(text, end="")
         out[name] = {"rc": rc, "detail": text.strip().splitlines()}
-    # Side-commit stranding (): only when a git-carried HEAD class is named.
-    # The claim-time window comes from the goal's claimed_at (--goal). Without it an old
-    # branch and another session's worktree look like this unit's work, and the advice
-    # below would have a worker merge them: name them, never hold the goal for them.
-    git_classes = [c for c in set(classes)
-                   if OUTPUT_CLASS_CARRIERS.get(c)
-                   and OUTPUT_CLASS_CARRIERS[c].kind == GIT_REF
-                   and c in _HEAD_CARRIER_CLASSES]
-    if git_classes:
-        since = None
-        if goal:
-            since = _goal_claimed_at(goal)
-        stranded, head = side_commit_stranding(since=since, goal=goal)
-        if stranded is None:
-            out["side-commits"] = {"rc": 3, "detail": [f"could not check: {head}"]}
-        elif stranded and not since:
-            out["side-commits"] = {"rc": 3, "detail": [
-                "the goal's claim time is not known (--goal <id>): these may be older, or another "
-                "session's; bring over only what this unit made"] + stranded}
-            stranded = []
-        elif stranded:
-            out["side-commits"] = {"rc": 1, "detail": stranded}
-        else:
-            out["side-commits"] = {"rc": 0, "detail": []}
-        if stranded:
-            for s in stranded:
-                print(f"SIDE-COMMIT STRANDED: {s} -- not in HEAD and on no remote, so no carrier ref "
-                      f"({', '.join(git_classes)}) carries it. Commit it onto HEAD "
-                      f"(git merge / cherry-pick / re-commit) or push it, then "
-                      f"re-check. DO NOT report this work unit complete.", file=sys.stderr)
     out["lock"] = lock()
     out["commit"] = "defer" if out["lock"].get("rc") == 1 else "allowed"
     print(json.dumps(out))
-    side_rc = out.get("side-commits", {}).get("rc", 0) if git_classes else 0
-    return out["outputs"]["rc"] or side_rc or out["capture"]["rc"]
-
-
-def _goal_claimed_at(goal_id):
-    """The goal's claimed_at as an ISO string, or None when the store gives no answer or
-    no date (carry_check then names what it finds and holds nothing). Of several records
-    with this id (both queues can hold it, a rehome leaves a pointer) the claimed one
-    counts, and of two claimed ones this session's."""
-    from _runtime_bash import bash_cmd  # guard-580: never a bare "bash" argv
-    try:
-        proc = subprocess.run(bash_cmd(str(_ASPIRATIONS_QUERY), "--goal-field", "id",
-                                       goal_id, "--full"),
-                              capture_output=True, text=True, timeout=300)
-        records = json.loads(proc.stdout) if proc.returncode == 0 else None
-    except (OSError, subprocess.TimeoutExpired, ValueError):
-        return None
-    from _dt import parse_naive_iso
-    claimed = [r for r in (records if isinstance(records, list) else [])
-               if isinstance(r, dict) and parse_naive_iso(r.get("claimed_at"))]
-    sid = os.environ.get("MIND_SID")
-    pick = [r for r in claimed if sid and r.get("claimed_by_sid") == sid] or claimed
-    return str(pick[0]["claimed_at"]) if len(pick) == 1 else None
+    return out["outputs"]["rc"] or out["capture"]["rc"]
 
 
 def _main(argv=None) -> int:
@@ -3771,37 +3602,13 @@ def _main(argv=None) -> int:
     # the caller's own calls: the commit sits between this and the push.
     p_cc = sub.add_parser("carry-check",
                           help="Phase 3.7 + 3.8 lock gate: check-outputs <classes>, "
-                               "check-capture-carrier, side-commit stranding, tree-lock "
-                               "check. Exit = check-outputs' rc if non-zero, else the "
-                               "side-commit check's, else check-capture-carrier's; the "
-                               "JSON's commit says defer only when a PEER holds the "
-                               "tree lock")
+                               "check-capture-carrier, tree-lock check. Exit = "
+                               "check-outputs' rc if non-zero, else "
+                               "check-capture-carrier's; the JSON's commit says "
+                               "defer only when a PEER holds the tree lock")
     p_cc.add_argument("classes", nargs="+",
                       help=f"one or more of: {', '.join(CANONICAL_OUTPUT_CLASSES)}")
     p_cc.add_argument("--wm-path", default=None, help="as check-capture-carrier --wm-path")
-    p_cc.add_argument("--goal", default=None,
-                      help="the goal this unit claims (g-306-879): its claimed_at is "
-                           "the claim-time window for the side-commit check. Without it "
-                           "the check names what it finds (rc 3) and holds nothing")
-    # The side-commit stranding check as its own verb (): the carrier table
-    # and git_ref_delivery both answer questions about a ref that is EXPECTED to exist;
-    # neither asks whether the unit's commits ever entered HEAD at all. A commit made
-    # on a side branch or a separate worktree HEAD is in no carrier, so the table says
-    # carried, the push says success, and the work never arrives (measured: 81bff6d4f4,
-    # ~11 h on no remote ref while releases read done). Exit 1 stranded / 0 clean /
-    # 3 could not check.
-    p_sc = sub.add_parser("check-side-commits",
-                          help="local commits made since this unit's claim that neither "
-                               "HEAD nor a remote holds (side branches and detached "
-                               "worktree HEADs alike): exit 1 stranded, 0 clean, 3 could "
-                               "not check (g-306-879)")
-    p_sc.add_argument("--goal", default=None,
-                      help="goal id whose claimed_at windows the check (else every "
-                           "local ref is examined)")
-    p_sc.add_argument("--since", default=None,
-                      help="ISO 8601 claim-time override (commits older are ignored)")
-    p_sc.add_argument("--repo", default=None,
-                      help="repo to examine (default: this framework checkout)")
     p_skill = sub.add_parser("skill-eligible",
                              help="exit 0 (+'eligible') if a WORKER Body may claim a "
                                   "goal carrying <skill>, exit 1 (+'reducer-only') if "
@@ -4131,35 +3938,7 @@ def _main(argv=None) -> int:
             return 3
         return 0
     if args.cmd == "carry-check":
-        return carry_check(args.classes, args.wm_path, goal=args.goal)
-    if args.cmd == "check-side-commits":
-        since = args.since
-        if not since and args.goal:
-            if not _GOAL_ID_RE.match(args.goal):
-                print(f"usage error: --goal takes a goal id like g-115-5582, not {args.goal!r}",
-                      file=sys.stderr)
-                return 2
-            since = _goal_claimed_at(args.goal)
-            if not since:
-                print(f"COULD NOT CHECK: the claim time of {args.goal} is not known (or pass --since)")
-                return 3
-        stranded, head = side_commit_stranding(repo=args.repo, since=since, goal=args.goal)
-        if stranded is None:
-            print(f"COULD NOT CHECK: {head}")
-            print("NOT an all-clear: the check could not run, so nothing is known "
-                  "about whether this unit's commits are in HEAD. Name it in this "
-                  "unit's closure narrative (guard-1760).", file=sys.stderr)
-            return 3
-        if stranded:
-            for s in stranded:
-                print(f"SIDE-COMMIT STRANDED: {s}")
-            print(f"{len(stranded)} local ref(s) hold commits made since this unit's claim "
-                  f"that are NOT in HEAD and on no remote. No carrier ref carries them. Commit "
-                  f"them onto HEAD (git merge / cherry-pick / re-commit) or push them, then "
-                  f"re-check. DO NOT report this work unit complete.", file=sys.stderr)
-            return 1
-        print(f"CLEAN: HEAD ({head[:12]}) or a remote holds this unit's commits.")
-        return 0
+        return carry_check(args.classes, args.wm_path)
     if args.cmd == "skill-eligible":
         verdict = skill_eligibility(" ".join(args.skill))
         print(_verdict_word(verdict))

@@ -39,10 +39,9 @@ SELECTOR = Path(__file__).resolve().parents[1] / "goal-selector.py"
 
 @pytest.fixture(autouse=True)
 def _own_tiers(monkeypatch, tmp_path_factory):
-    """Give the module _load() imports a world and a meta of its own, and put the shared `_paths` and `wm` back after.
+    """Give the module _load() imports a world and a meta of its own, and put the shared `_paths` back after.
 
-    goal-selector builds paths from WORLD_DIR at import, and a bare checkout resolves none. `wm` binds the same
-    paths when goal-selector is the first to import it, and would keep this throwaway world for every later file.
+    goal-selector builds paths from WORLD_DIR at import, and a bare checkout resolves none.
     """
     root = tmp_path_factory.mktemp("window")
     (root / "meta").mkdir()
@@ -51,13 +50,12 @@ def _own_tiers(monkeypatch, tmp_path_factory):
     monkeypatch.setenv("MIND_META", str(root / "meta"))
     if not os.environ.get("MIND_AGENT"):  # wm refuses to import with no agent directory
         monkeypatch.setenv("MIND_AGENT", "alpha")
-    held = {name: sys.modules.get(name) for name in ("_paths", "wm")}
+    held = sys.modules.get("_paths")
     yield
-    for name, module in held.items():
-        if module is None:
-            sys.modules.pop(name, None)
-        else:
-            sys.modules[name] = module
+    if held is None:
+        sys.modules.pop("_paths", None)
+    else:
+        sys.modules["_paths"] = held
 
 
 def _load():

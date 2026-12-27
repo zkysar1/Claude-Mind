@@ -41,7 +41,6 @@ class Store:
     def __init__(self, status, missing, goals=None, fail=None):
         self.status, self.missing, self.goals, self.fail = status, missing, goals or {}, fail
         self.filed = []
-        self.updated = []
 
     def __call__(self, script, *args, stdin=None):
         if self.fail and self.fail in (script,) + args:
@@ -55,37 +54,6 @@ class Store:
             assert args[:2] == ("--source", self.source)
             self.filed.append((args[2], json.loads(stdin)))
             return {"id": "g-9-%d" % len(self.filed)}
-        if script == "aspirations-update-goal.sh":
-            self.updated.append(args)
-            return {"id": args[0], "status": args[2]}
-        raise AssertionError(script)
-
-
-class CleanupStore:
-    """A store holding open goals; a skipped goal leaves the open set (idempotence).
-    The query endpoint filters by title substring, as the real one does — a goal of
-    another origin never matches the cleanup's query."""
-
-    def __init__(self, open_goals):
-        self.open_goals = list(open_goals)  # [{"goal_id": ..., "title": ...}, ...]
-        self.skipped = []
-        self.updates = []
-        self.fail = None
-
-    def __call__(self, script, *args, stdin=None):
-        if self.fail and self.fail in (script,) + args:
-            raise m.CallFailed("boom")
-        if script == "aspirations-query.sh":
-            assert args[:4] == ("--title-contains", "to .env.local",
-                                "--goal-status", m.OPEN_STATUSES)
-            return [g for g in self.open_goals if args[1] in g["title"]]
-        if script == "aspirations-update-goal.sh":
-            gid, field, value = args[:3]
-            assert (field, value) == ("status", "skipped")
-            self.updates.append(args)
-            self.skipped.append(gid)
-            self.open_goals = [g for g in self.open_goals if g["goal_id"] != gid]
-            return {"id": gid, "status": "skipped"}
         raise AssertionError(script)
 
 
@@ -203,105 +171,3 @@ def test_apply_takes_every_id_the_endpoint_takes(monkeypatch, asp):
     seen = []
     monkeypatch.setattr(m, "check", lambda root, apply, asp: (seen.append(asp), ("ENV: ok", []))[1])
     assert m.main(["--apply", "--asp", asp]) == 0 and seen == [asp]
-
-
-# --- a member's home ( skip;  cleanup) ----------------------------------------------------
-
-def give_body(tmp_path):
-    """A member's home: the workspace root sits beside the vessel's body verb
-    (<home>/../bin/body.sh is a file). The verb lives in tmp_path/bin, never in
-    tmp_path.parent/bin — that dir is shared by every test in the session."""
-    home = tmp_path / "home"
-    home.mkdir()
-    (tmp_path / "bin").mkdir()
-    (tmp_path / "bin" / "body.sh").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
-    return home
-
-
-def env_goals(prefix="g-1"):
-    """The eight open goals the detector filed before v2.12.148."""
-    return [{"goal_id": "%s-%d" % (prefix, i + 1), "title": "Add KEY%d to .env.local" % (i + 1)}
-            for i in range(8)]
-
-
-def test_a_members_home_files_nothing_and_skips(tmp_path):
-    home = give_body(tmp_path)
-    line, rows = m.check(root(home), Store([], ["A"]))
-    assert line == "ENV: skipped (a member's home)" and rows == []
-
-
-def test_a_members_home_read_only_makes_no_store_call(tmp_path):
-    home = give_body(tmp_path)
-    calls = []
-
-    def spy(script, *args, stdin=None):
-        calls.append(script)
-        return []
-
-    line, rows = m.check(root(home), spy)
-    assert line == "ENV: skipped (a member's home)" and rows == [] and calls == []
-
-
-def test_a_members_home_skips_the_eight_old_goals_once(tmp_path):
-    """One boot sets every open env-missing goal to skipped; the second boot changes nothing."""
-    home = give_body(tmp_path)
-    store = CleanupStore(env_goals())
-    line, rows = m.check(root(home), store, apply=True, asp="asp-7")
-    assert line == "ENV: skipped (a member's home)" and rows == []
-    assert store.skipped == ["g-1-%d" % i for i in range(1, 9)]
-    line, rows = m.check(root(home), store, apply=True, asp="asp-7")  # second boot
-    assert line == "ENV: skipped (a member's home)" and store.open_goals == [] and len(store.updates) == 8
-
-
-def test_a_members_home_cleanup_uses_the_aspirations_queue(tmp_path, monkeypatch):
-    home = give_body(tmp_path)
-    monkeypatch.setattr(m, "_source_for", lambda asp: "agent")
-    store = CleanupStore(env_goals()[:1])
-    m.check(root(home), store, apply=True, asp="asp-7")
-    assert store.updates[0][:5] == ("g-1-1", "status", "skipped", "--source", "agent")
-    assert store.updates[0][5:7] == ("--outcome-note",
-                                     "superseded by g-374-17978: a member's home gets no setup goals for a developer")
-
-
-def test_a_members_home_cleanup_skips_a_goal_in_its_own_queue(tmp_path, monkeypatch):
-    """Both queues can hold the same id, and the aspiration the start picked can lie in the other one."""
-    home = give_body(tmp_path)
-    monkeypatch.setattr(m, "_source_for", lambda asp: "world")
-    store = CleanupStore([dict(env_goals()[0], source="agent")])
-    m.check(root(home), store, apply=True, asp="asp-7")
-    assert store.updates[0][3:5] == ("--source", "agent")
-
-
-def test_a_members_home_survives_a_failed_cleanup(tmp_path):
-    home = give_body(tmp_path)
-    store = CleanupStore(env_goals()[:1])
-    store.fail = "aspirations-query.sh"
-    line, rows = m.check(root(home), store, apply=True, asp="asp-7")  # never aborts
-    assert line == "ENV: skipped (a member's home)" and rows == [] and store.skipped == []
-
-
-def test_a_non_members_home_still_files(tmp_path):
-    """No body verb beside the workspace: the old behaviour runs unchanged."""
-    store = Store([{"key": "A"}, {"key": "B"}], ["A", "B"],
-                  goals={("--description-contains", "B"): [{"goal_id": "g-1-2"}]})
-    line, rows = m.check(root(tmp_path, local=False), store, apply=True, asp="asp-7")
-    assert line.startswith("ENV: No .env.local found")
-    assert [r["state"] for r in rows] == ["filed", "covered"]
-    assert store.filed and store.updated == []
-
-
-def test_a_members_home_cleans_no_goal_of_another_origin(tmp_path):
-    """The cleanup's query filters by title; a goal that is not an env-missing
-    one is untouched even in a member's home."""
-    home = give_body(tmp_path)
-    store = CleanupStore([{"goal_id": "g-9-1", "title": "Rewrite the boot skill"},
-                          {"goal_id": "g-9-2", "title": "Add KEY to .env.local"}])
-    line, rows = m.check(root(home), store, apply=True, asp="asp-7")
-    assert line == "ENV: skipped (a member's home)" and store.skipped == ["g-9-2"]
-
-
-def test_the_skip_note_names_the_superseding_goal():
-    """The reason carried on the skipped goal names  and why it is skipped."""
-    source = CMD_PY.read_text(encoding="utf-8")
-    assert "superseded by g-374-17978" in source
-    assert "a member's home gets no setup goals for a developer" in source

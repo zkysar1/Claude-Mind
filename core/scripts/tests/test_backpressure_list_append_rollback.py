@@ -300,16 +300,20 @@ def test_a_dict_key_added_from_absent_is_still_skipped_not_removed(tmp_path, mon
     assert h.meta_set_calls() == []
 
 
-def test_only_a_list_element_without_a_prior_value_is_an_append(tmp_path):
-    """And a malformed action is none either: the applier asks this about every action."""
-    is_append = InProcessMeta(tmp_path).applier._appended_element
-    element = is_append({"field": "xs[4]", "rollback_to": None, "failed_value": "v"})
-    assert (element.group("list"), element.group("index")) == ("xs", "4")
-    for action in ({"field": 5, "rollback_to": None, "failed_value": 1},
-                   {"field": "xs[4]", "rollback_to": None, "failed_value": None},
-                   {"field": "xs[4].k", "rollback_to": None, "failed_value": "v"},
-                   {"field": "xs[4]", "rollback_to": 7, "failed_value": "v"}):
-        assert is_append(action) is None, action
+def test_the_applier_does_not_choke_on_a_malformed_action(tmp_path, monkeypatch):
+    """The undo ordering sorts the whole action list, so a bad entry must not raise."""
+    h = InProcessMeta(tmp_path)
+    assert h.applier._append_undo_rank("not-a-dict") == (1, 0)
+    assert h.applier._append_undo_rank({"field": 5, "rollback_to": None,
+                                        "failed_value": 1}) == (1, 0)
+    assert h.applier._append_undo_rank({"field": "xs[4]", "rollback_to": None,
+                                        "failed_value": "v"}) == (0, -4)
+    assert h.applier._append_undo_rank({"field": "xs[4]", "rollback_to": None,
+                                        "failed_value": None}) == (1, 0)
+    assert h.applier._append_undo_rank({"field": "xs[4].k", "rollback_to": None,
+                                        "failed_value": "v"}) == (1, 0)
+    assert h.applier._append_undo_rank({"field": "xs[4]", "rollback_to": 7,
+                                        "failed_value": "v"}) == (1, 0)
 
 
 # ── OUTCOME 6: the daemon strategy-apply with a non-dict heuristic ───────────

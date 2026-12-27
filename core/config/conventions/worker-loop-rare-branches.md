@@ -160,8 +160,6 @@ At entry: the output you branched on. Do not re-run `iteration-push.sh` here, ex
         # root, per path: git show <pre>:<path> > <path>. Then delete that list file, and post + sq-013 below.
     IF shape=dirty-defer (uncommitted changes in THIS checkout; headline "g-115-6934"):
         # Only this Body can clear its own checkout: the reducer cannot reach it (g-115-16338).
-        # The preamble printed "phase -0.3 way out:"? It names the paths this branch is about and ends on the command
-        # below with them filled in: decide as it says. Once the pull merged, stop here: no post, no sq-013 (g-378-19924).
         A blocked-on path the unit you hold changed: commit it with that unit.
         Every other blocked-on path is an earlier unit's leftover. Split it by class:
         # agents/* and .mind-data/* are SHARED STORES. worker-own-merge.sh clear-leftovers

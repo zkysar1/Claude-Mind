@@ -33,21 +33,21 @@ Strategic scan asks "what does the world need?" This is the intrinsic motivation
 
 ## Step 0: Load Conventions
 
-Read each path in Step 0.5's `== conventions` section. NOT RUN, or no such section:
 `Bash: load-conventions.sh` with each name from the `conventions:` front matter.
+Read only the paths returned (files not yet in context). If output is empty, proceed.
 
 ## Step 0.5: World-Scoped Phases Come From The Fleet Snapshot (g-115-10714)
 
 S2a, S2b, S3 (axes 1/1b/2, S3c), S4a and S4b read WORLD stores; every agent's pass reproduced one
-answer. ONE call replaces those analyzers (and runs Step 0's and S1's reads):
+answer (16 ledger rows on 2026-10-25, 14 on 10-26). ONE call replaces those analyzers:
 
 ```
-Bash: bash core/scripts/strategic-scan-open.sh   # timeout 480000; no world section: run strategic-scan-world.sh ensure --record
-IF == world (rc 0) or (rc 4):   # REUSED/COMPUTED (ledger recorded, S3c on WRITE) or HELD (body: nothing read/written)
+Bash: bash core/scripts/strategic-scan-world.sh ensure --record     # do not pipe it
+IF rc == 0 or 4:   # REUSED/COMPUTED (ledger recorded, S3c on WRITE) or HELD (body: nothing read/written)
     S2a, S2b, S3, S4a, S4b are DONE: do NOT re-run their bodies. Add its `signals`. COMPUTED
     ("LEDGER OWNER: yes") runs the S2a attach/stop-condition (Phase S2; strategic-scan-owned-signals.md).
-    rc 4: do by hand what its stderr names.
-ELSE:         # world NOT RUN: rc 2 = a control failed or an input was unreadable (nothing published); rc 3 = setup
+    rc 4: do by hand what stderr names.
+ELSE:         # rc 2 = a control failed or an input was unreadable (nothing published); rc 3 = setup
     Read core/config/strategic-scan-world-fallback.md and run those phase bodies by hand; say in
     the ledger row that the snapshot was unavailable. rc 0 or 4 never reads it.
 ```
@@ -76,13 +76,14 @@ that data and looks for signals that demand new work.
 # newest_local/newest_fleet/lag_days, and name result.mine_lt_2 and result.dropped (fleet < 2,
 # too few for a trend). result.degraded: name the result.read_errors stores beside any trend;
 # their counts are missing, not zero. Evidence: the script's docstring. File nothing.
-# When the script keeps no sensor it prints the zero-guard WARN (g-115-3246: the fleet HAS
-# recurring sensors, so 0 means the file read lacks `achievedCount`, not that the fleet is
-# quiet) -- copy that line. --coverage adds S3b's coverage read as result.s3b_coverage.
+# Selection is a script (strategic-scan-sensors.py): it refreshes and reads the FULL compact,
+# keeps recurring goals with achievedCount >= 2, ranks them by lastAchievedAt with a SHELVE
+# stamp (lastAchievedAt == last_shelved_at, g-115-7126) ranked last, and caps at 10. When it
+# keeps none it prints the zero-guard WARN (g-115-3246: the fleet HAS recurring sensors, so 0
+# means the file read lacks `achievedCount`, not that the fleet is quiet) -- copy that line.
 # rc 2 = no compact, or no experience store, could be read: say so, do not report "no
 # recurring-sensor signals".
-# result = Step 0.5's == sensors (rc 0) JSON; NOT RUN (rc 2) is rc 2; other NOT RUN, or none:
-Bash: bash core/scripts/strategic-scan-sensors.sh --json --fleet --entries 3 --coverage
+Bash: bash core/scripts/strategic-scan-sensors.sh --json --fleet --entries 3
 recurring_goals = [rg in result.selected where rg.dropped is null]
 IF result.warn: Output: result.warn
 
@@ -137,7 +138,9 @@ FOR EACH rg in recurring_goals:
 
 ## Phase S2: Knowledge Frontier Scan
 
-> S2a and S2b come from Step 0.5 (by hand: its ELSE). The attach step below is not in the snapshot.
+> S2a and S2b come from Step 0.5. Their by-hand bodies are in
+> `core/config/strategic-scan-world-fallback.md`, read only on its rc 2 or 3. The attach
+> step below is not in the snapshot.
 
 ```
 # ⛔ Already owned (newest pending owner g-115-5198): file no goal; report the raw /
@@ -156,7 +159,6 @@ FOR EACH rg in recurring_goals:
 
 ```
 # S3b: Self priority coverage
-# S1's result.s3b_coverage is this read. Only on its error, or no such key, run:
 Bash: work-alignment.sh coverage   # rc 2: read self.md, match by hand
 # self_priorities: self.md's numbered bold items and ## headers. covered_by, a word
 # match in ONE text, is a hint, not a verdict.
@@ -173,7 +175,8 @@ IF uncovered:
 
 ## Phase S4: Curiosity and Novelty Seeking (Intrinsic Motivation)
 
-> S4a and S4b come from Step 0.5 (by hand: its ELSE).
+> S4a and S4b come from Step 0.5. Their by-hand bodies are in
+> `core/config/strategic-scan-world-fallback.md`, read only on its rc 2 or 3.
 
 ## Phase S4.5: Silent-Gap / Orphaned-Asset Audit (g-318-11)
 
@@ -221,10 +224,20 @@ Route signals to the appropriate action based on severity. This is where
 observation becomes work.
 
 ```
-# Cadence stamp: write it whether or not any signal fired. **SKIPPING THE PHASE BODIES?
-# WRITE THE STAMP ANYWAY**: not writing it re-arms the cadence every iteration. Single
-# writer of this slot (guard-155), through verified-wm-set.sh (g-115-1416).
-# History: core/config/rationale/strategic-scan-world-snapshot.md § S5 stamp.
+# Single-writer cadence stamp: reaching S5 means the scan ran end-to-end
+# (signals were collected in S1-S4) regardless of whether any fired.
+# Read by orchestrator Phase 1.5 AND strategic-scan-cadence-check.py (precheck
+# 0.5e). ⚠ NOT WRITING IT RE-ARMS THE CADENCE EVERY ITERATION — it does NOT
+# disable it (`:139` exit 0 = FIRE when unset; a stale stamp fires too, `:6`).
+# This line asserted the opposite until 2026-08-27, measured after the scan
+# fired 3x running on deferrals that never reached S5 (guard-3503: reason was
+# false, conclusion survives). **SKIPPING THE PHASE BODIES? WRITE THE STAMP
+# ANYWAY** — the one irreducible action here. Trace: world/readings/strategic-scan-readings.md.
+# Routed through verified-wm-set.sh (write -> read-back -> assert -> retry-once)
+# so a silent drop FAILS LOUD instead of re-firing the scan every iteration
+# undetected (g-115-1416; the bare write form dropped a stamp 2026-06-13). This
+# stays the single writer of the slot (guard-155); the verified wrapper only
+# hardens the write mechanism, it does not add a second writer.
 echo "\"$(date +%Y-%m-%dT%H:%M:%S)\"" | Bash: verified-wm-set.sh last_strategic_scan
 
 # Sort by severity, cap at strategic_scan.max_signals_per_scan, split, store the

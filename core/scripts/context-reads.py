@@ -506,8 +506,8 @@ def cmd_retrieval_pulse(args):
 
 
 def cmd_provenance_check(args):
-    """Answer 'was this retrieved this session?' for each query — exit 0 only when all were."""
-    _run(_engine.run_provenance_checks, _SCOPE, args.query,
+    """Answer 'was this retrieved this session?' — exit 0 yes, 1 no."""
+    _run(_engine.run_provenance_check, _SCOPE, args.query,
          session_id=args.session_id,
          quiet=bool(getattr(args, "quiet", False)))
 
@@ -576,10 +576,10 @@ def build_parser():
     pu_p.add_argument("--quiet", action="store_true", help="Exit code only, no advisory text")
 
     pc_p = sub.add_parser("provenance-check",
-                          help="Was each URL/path/node retrieved this session? exit 0 all, 1 not")
+                          help="Was this URL/path/node retrieved this session? exit 0 yes, 1 no")
     pc_p.add_argument("--session-id", default=None, help="Current session ID (from hook JSON)")
     pc_p.add_argument("--quiet", action="store_true", help="Exit code only, no output")
-    pc_p.add_argument("query", nargs="+", help="URL, file path, or tree-node key (one verdict line each)")
+    pc_p.add_argument("query", help="URL, file path, or tree-node key")
 
     return parser
 

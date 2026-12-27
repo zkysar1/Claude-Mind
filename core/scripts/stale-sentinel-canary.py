@@ -77,6 +77,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
 try:
+    import yaml
     import body_manners
     from _yaml_load import safe_load as _safe_load
     from _paths import AGENT_DIR, CORE_ROOT, WORLD_DIR
@@ -396,7 +397,7 @@ def run(threshold: int, dry_run: bool) -> dict:
         report["skipped"] = "no_agent_bound"
         return report
 
-    from wm import wm_path as _resolve_wm_path, write_yaml  # Phase 1A per-Body WM routing ()
+    from wm import wm_path as _resolve_wm_path  # Phase 1A per-Body WM routing ()
     wm_path = _resolve_wm_path()
     if not wm_path.exists():
         report["skipped"] = "no_working_memory_file"
@@ -472,7 +473,13 @@ def run(threshold: int, dry_run: bool) -> dict:
 
         if not dry_run:
             slots[CANARY_SLOT] = counters
-            write_yaml(wm_path, data)
+            # Atomic write via tempfile rename (matches wm.py write_wm).
+            tmp = wm_path.with_suffix(".yaml.tmp")
+            tmp.write_text(
+                yaml.dump(data, default_flow_style=False, allow_unicode=True, sort_keys=False),
+                encoding="utf-8",
+            )
+            tmp.replace(wm_path)
     finally:
         try:
             release_lock(lock_path)

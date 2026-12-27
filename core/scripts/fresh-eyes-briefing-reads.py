@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""The five fixed reads of /fresh-eyes-review Phase 2.4-2.6b, in one call
-(eleven, from Phase 2.2, with --from 2.2).
+"""The five fixed reads of /fresh-eyes-review Phase 2.4-2.6b, in one call.
 
 Phase 2.4-2.6b had the model make five reads, one per turn, in a fixed order
 with no branch between them, resolving <META_DIR> by hand for the second. This
@@ -12,22 +11,6 @@ in the same order, and prints each one's output verbatim:
   2.5   wm-read.sh portfolio_health_signal
   2.6   team-state-read.sh --json | bash core/scripts/partner-snapshot.sh --detail
   2.6b  partner-beliefs.sh
-
---from 2.2 first makes the fixed reads of Phase 2.2-2.3b, the same way:
-
-  2.2   program-portfolio.sh --json, then --source agent --json (one block each)
-  2.2b  team-state-read.sh --field strategic_focus --json
-  2.2b  bash core/scripts/directive-mix-check.sh
-  2.3   pq-signal-classify.sh --agent $MIND_AGENT
-  2.3b  board-read.sh --channel findings --since 30d --unread-only --json
-          | board-signal-classify.py --agent $MIND_AGENT --with-text
-
-With MIND_AGENT unset the two --agent reads are not run (a FAILED block),
-never run with an empty name. In this mode every FAILED block also prints
-"<step> <read>: not read (<rc>); fallback: `<command>`", the command the skill
-step names, and all the reads share CALL_BUDGET seconds (each still at most
-READ_TIMEOUT), so eleven slow reads cannot outlast the Bash tool's 600 s cap:
-a read the budget cannot cover is "not run", a FAILED block like any other.
 
 Every reading of the output stays with the model: the dev_stage_signal
 disposition, each belief read to full length and classified, the 2.6c write.
@@ -54,7 +37,7 @@ Each read has its own READ_TIMEOUT (just under the tool's 120 s default that
 each read had as its own call); on timeout the read's whole process group is
 killed, so a grandchild holding the pipe cannot hang the call.
 
-Usage: fresh-eyes-briefing-reads.py [--from 2.2]
+Usage: fresh-eyes-briefing-reads.py
 Exit 0 when every read succeeded, 1 when any failed (all still ran), 2 on usage.
 """
 import datetime as dt
@@ -62,7 +45,6 @@ import os
 import signal
 import subprocess
 import sys
-import time
 from collections import deque
 from pathlib import Path
 
@@ -73,11 +55,6 @@ READ_TIMEOUT = 115
 LOG_LINES = 5
 INLINE_MAX = 8000
 TOTAL_INLINE_MAX = 24000
-CALL_BUDGET = 570
-AGENT_ARG = '--agent "$MIND_AGENT"'
-BOARD_CMD = ("board-read.sh --channel findings --since 30d --unread-only --json"
-             f" | py -3 core/scripts/board-signal-classify.py {AGENT_ARG} --with-text")
-NO_AGENT = "not run: MIND_AGENT unset (the read would pass an empty --agent)"
 
 
 def run(script, *args, input=None, timeout=READ_TIMEOUT):
@@ -85,10 +62,9 @@ def run(script, *args, input=None, timeout=READ_TIMEOUT):
     when the read did not finish ("timeout after Ns", "not run: <why>")."""
     from _runtime_bash import bash_cmd
     kw = {"start_new_session": True} if os.name != "nt" else {}
-    path = SCRIPT_DIR / script
     try:
         p = subprocess.Popen(
-            [sys.executable, str(path), *args] if path.suffix == ".py" else bash_cmd(path, *args),
+            bash_cmd(SCRIPT_DIR / script, *args),
             stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             errors="replace", **kw)
@@ -139,55 +115,15 @@ def log_tail(meta, why, n=LOG_LINES):
     return 0, head + b"".join(last).decode("utf-8", "replace"), ""
 
 
-def budgeted(runner, clock=time.monotonic, budget=CALL_BUDGET):
-    """runner, with every read's timeout cut to what is left of budget."""
-    end = clock() + budget
-
-    def call(script, *args, input=None):
-        left = int(end - clock())
-        if left < 1:
-            return f"not run: the call's {budget}s budget is spent", "", ""
-        return runner(script, *args, input=input, timeout=min(READ_TIMEOUT, left))
-    return call
-
-
-def reads(runner=run, meta=None, early=False):
-    """The five reads in order (eleven with early). Each is {step, name, cmd, rc,
-    ok, out, err}; rc is the text the header shows ("rc 0", "rc timeout after
-    115s", ...)."""
+def reads(runner=run, meta=None):
+    """The five reads in order. Each is {step, name, cmd, rc, ok, out, err};
+    rc is the text the header shows ("rc 0", "rc timeout after 115s", ...)."""
     blocks = []
 
     def add(step, name, cmd, rc, out, err, ok=None):
         blocks.append({"step": step, "name": name, "cmd": cmd, "out": out, "err": err,
                        "rc": rc if ok is not None else f"rc {rc}",
                        "ok": rc == 0 if ok is None else ok})
-
-    def pipe(step, name, cmd, first, second):
-        a_rc, a_out, a_err = runner(*first)
-        b_rc, b_out, b_err = runner(*second, input=a_out)
-        err = (f"[{first[0]} stderr]\n{a_err}" if a_err else "") + b_err
-        add(step, name, cmd, f"{first[0]} rc {a_rc}, {second[0]} rc {b_rc}", b_out, err,
-            ok=a_rc == 0 and b_rc == 0)
-
-    if early:
-        agent = os.environ.get("MIND_AGENT", "")
-        add("2.2", "program-portfolio.sh", "program-portfolio.sh --json",
-            *runner("program-portfolio.sh", "--json"))
-        add("2.2", "program-portfolio.sh --source agent", "program-portfolio.sh --source agent --json",
-            *runner("program-portfolio.sh", "--source", "agent", "--json"))
-        add("2.2b", "team-state-read.sh", "team-state-read.sh --field strategic_focus --json",
-            *runner("team-state-read.sh", "--field", "strategic_focus", "--json"))
-        add("2.2b", "directive-mix-check.sh", "bash core/scripts/directive-mix-check.sh",
-            *runner("directive-mix-check.sh"))
-        pq = f"pq-signal-classify.sh {AGENT_ARG}"
-        if agent:
-            add("2.3", "pq-signal-classify.sh", pq, *runner("pq-signal-classify.sh", "--agent", agent))
-            pipe("2.3b", "board-signal-classify.py", BOARD_CMD,
-                 ("board-read.sh", "--channel", "findings", "--since", "30d", "--unread-only", "--json"),
-                 ("board-signal-classify.py", "--agent", agent, "--with-text"))
-        else:
-            add("2.3", "pq-signal-classify.sh", pq, NO_AGENT, "", "", ok=False)
-            add("2.3b", "board-signal-classify.py", BOARD_CMD, NO_AGENT, "", "", ok=False)
 
     add("2.4", "curriculum-evaluate.sh", "bash core/scripts/curriculum-evaluate.sh",
         *runner("curriculum-evaluate.sh"))
@@ -196,8 +132,12 @@ def reads(runner=run, meta=None, early=False):
         *log_tail(m, why))
     add("2.5", "wm-read.sh", "wm-read.sh portfolio_health_signal",
         *runner("wm-read.sh", "portfolio_health_signal"))
-    pipe("2.6", "partner-snapshot.sh", "team-state-read.sh --json | bash core/scripts/partner-snapshot.sh --detail",
-         ("team-state-read.sh", "--json"), ("partner-snapshot.sh", "--detail"))
+    t_rc, t_out, t_err = runner("team-state-read.sh", "--json")
+    s_rc, s_out, s_err = runner("partner-snapshot.sh", "--detail", input=t_out)
+    err = (f"[team-state-read.sh stderr]\n{t_err}" if t_err else "") + s_err
+    add("2.6", "partner-snapshot.sh", "team-state-read.sh --json | bash core/scripts/partner-snapshot.sh --detail",
+        f"team-state-read.sh rc {t_rc}, partner-snapshot.sh rc {s_rc}", s_out, err,
+        ok=t_rc == 0 and s_rc == 0)
     add("2.6b", "partner-beliefs.sh", "partner-beliefs.sh", *runner("partner-beliefs.sh"))
     return blocks
 
@@ -223,15 +163,13 @@ def _scratch():
         return None, f"{type(exc).__name__}: {exc}"
 
 
-def render(blocks, scratch=_scratch, notread=False):
+def render(blocks, scratch=_scratch):
     failed = [f"{b['step']} {b['name']} ({b['rc']})" for b in blocks if not b["ok"]]
     lines = [f"fresh-eyes-briefing-reads: {len(blocks)} reads, {len(failed)} failed"
              + (": " + "; ".join(failed) if failed else "")]
     folder, why, shown = None, "", 0
     for i, b in enumerate(blocks, 1):
         head = f"=== {b['step']} {b['cmd']} ({b['rc']}{'' if b['ok'] else ' FAILED'}"
-        miss = ([f"{b['step']} {b['name']}: not read ({b['rc']}); fallback: `{b['cmd']}`"]
-                if notread and not b["ok"] else [])
         body = _body(b)
         size = len(body.encode("utf-8"))
         if size > INLINE_MAX or shown + size > TOTAL_INLINE_MAX:
@@ -243,31 +181,27 @@ def render(blocks, scratch=_scratch, notread=False):
                 try:
                     f.write_text(body, encoding="utf-8")
                     lines.append(f"{head}; {size} bytes, written whole to {f}: Read it) ===")
-                    lines += miss
                     continue
                 except OSError as exc:
                     note = f"{type(exc).__name__}: {exc}"
             lines.append(head + ") ===")
-            lines += miss
             lines.append(f"NOTE: {size} bytes printed inline (no scratch file: {note});"
                          f" if the output was cut, run `{b['cmd']}` on its own")
         else:
             lines.append(head + ") ===")
-            lines += miss
         shown += size
         lines.append(body.rstrip("\n"))
     return "\n".join(lines) + "\n"
 
 
-def main(argv=None, runner=run, meta=None, scratch=_scratch, clock=time.monotonic):
+def main(argv=None, runner=run, meta=None, scratch=_scratch):
     argv = sys.argv[1:] if argv is None else argv
-    early = argv == ["--from", "2.2"]
-    if argv and not early:
-        print(f"usage: fresh-eyes-briefing-reads.sh [--from 2.2] (got {' '.join(argv)})",
+    if argv:
+        print(f"usage: fresh-eyes-briefing-reads.sh (no arguments; got {' '.join(argv)})",
               file=sys.stderr)
         return 2
-    blocks = reads(budgeted(runner, clock) if early else runner, meta, early)
-    sys.stdout.write(render(blocks, scratch, notread=early))
+    blocks = reads(runner, meta)
+    sys.stdout.write(render(blocks, scratch))
     return 0 if all(b["ok"] for b in blocks) else 1
 
 

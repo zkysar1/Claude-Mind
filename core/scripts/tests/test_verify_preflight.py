@@ -38,21 +38,15 @@ change are pinned here:
   anchoring another goal is left alone and a missing one keeps nothing, each said on a "not written" line and never
   counted as made; a failed write is rc 4 and its own WRITE FAILED line.
 
-- A refused file-state claim prints evidence that passes for a file that is there, and the gate refuses what it
-  refused before; --summary takes the closure note's text itself, as the close scripts do (g-391-398).
-
 The harness runs the real gates and records the writes instead of making them,
 so no test touches a live checkpoint, diary or working memory.
 """
 from __future__ import annotations
 
 import argparse
-import functools
 import importlib.util
 import json
 import os
-import re
-import shlex
 import socket
 import subprocess
 import sys
@@ -64,7 +58,6 @@ import pytest
 CORE_SCRIPTS = Path(__file__).resolve().parent.parent
 PROJECT_ROOT = CORE_SCRIPTS.parent.parent
 sys.path.insert(0, str(CORE_SCRIPTS))
-from _bash_helpers import BASH  # noqa: E402
 
 _spec = importlib.util.spec_from_file_location("verify_preflight", CORE_SCRIPTS / "verify-preflight.py")
 vp = importlib.util.module_from_spec(_spec)
@@ -127,7 +120,7 @@ class Harness:
             return self._real([sys.executable, str(CORE_SCRIPTS / "verify-check-eval.py"),
                                "--checks", json.dumps(self.checks), "--all"])
         if name == "closure-evidence-gate.py":
-            return self._real(list(argv) + ["--goal-json", str(self.goal_json)], stdin)
+            return self._real(list(argv) + ["--goal-json", str(self.goal_json)])
         if name == "aspirations-query.sh":
             return 0, json.dumps([self.record]), ""
         if name in ("positive-state-gate.py", "q4-provenance-sample.sh"):
@@ -221,82 +214,6 @@ def test_an_unread_file_claim_refuses_and_the_same_claim_with_its_read_passes(tm
     assert (r["results"]["positive-state"]["state"], r["rc"]) == ("PASS", 0)
     r = run(Harness(tmp_path))
     assert r["results"]["positive-state"]["state"] == "SKIPPED"
-
-
-def _as_the_shell_reads(remedy, folder):
-    """What the shell, standing in folder, makes of each --evidence form a refusal prints, its blank filled with a word
-    the files have."""
-    forms = re.findall(r'--evidence ("\$\(.*?\)")', remedy)
-    assert [f[:5] for f in forms] == ['"$(ls', '"$(gr'], remedy
-    return [subprocess.run([BASH, "-c", "printf %s " + f.replace("<words you read in it>", "plan")], text=True,
-                           capture_output=True, cwd=str(folder)).stdout for f in forms]
-
-
-@pytest.mark.parametrize("folder, claim, artifact", [
-    ("", "core/scripts/tests/test_verify_preflight.py contains the plan", False),
-    ("", "{a} contains the plan", False),                # the gate's token has lost the leading slash
-    ("", "a.md contains the plan", True),                # a bare name: the --artifact of that name
-    ("it's mine", "a.md contains the plan", True),       # a path the shell would split
-    ("", "{a} holds what {b} contains", False),
-], ids=["a path in the Mind", "a whole path", "a bare name", "a quote and a blank in the path", "two files"])
-def test_the_evidence_that_a_refused_claim_prints_is_taken(tmp_path, folder, claim, artifact):
-    """A Mind passed the file's own text three times, once more to the gate itself, as the fix told it to. That text
-    does not name the file, so nothing it had read could pass (g-391-398)."""
-    d = tmp_path / folder
-    d.mkdir(exist_ok=True)
-    a, b = (Path(art(d, name, "the plan\n")).as_posix() for name in ("a.md", "b.md"))
-    kw = {"artifacts": [b, a] if artifact else [], "claim": claim.format(a=a, b=b)}
-    ps = run(Harness(tmp_path), **kw, evidence="the plan\n")["results"]["positive-state"]
-    assert ps["state"] == "FAIL" and "a file's own text does not" in ps["remedy"], ps
-    for evidence in _as_the_shell_reads(ps["remedy"], tmp_path):
-        assert run(Harness(tmp_path), **kw, evidence=evidence)["results"]["positive-state"]["state"] == "PASS", evidence
-
-
-@pytest.mark.parametrize("line", ["- [x] The lamp at the gate is lit", "**Lamps:** 5 [of 9]", r"C:\new, $5 a.b"])
-@pytest.mark.parametrize("where", ["the refusal", "aspirations-verify", "agent-completion-report"])
-def test_the_printed_grep_takes_a_line_as_the_file_has_it(tmp_path, where, line):
-    """grep took a list item's dash for an option and a label's stars for a pattern, so the evidence was empty and the
-    claim was refused again (the reader of PR 714). The two skills are where a Mind learns the call."""
-    f = Path(art(tmp_path, "a.md", f"# the plan\n{line}\n")).as_posix()
-    claim = f"{f} contains the plan"
-    text = (run(Harness(tmp_path), claim=claim, evidence="x")["results"]["positive-state"]["remedy"]
-            if where == "the refusal" else
-            (CORE_SCRIPTS.parents[1] / ".claude" / "skills" / where / "SKILL.md").read_text(encoding="utf-8"))
-    [form] = re.findall(r'--evidence ("\$\(grep .*?\)")', text)
-    typed = re.sub(r"'<words[^>]*>'", lambda m: shlex.quote(line), form).replace("<file>", shlex.quote(f))
-    evidence = subprocess.run([BASH, "-c", "printf %s " + typed], capture_output=True, text=True).stdout
-    assert evidence.endswith(line), (typed, evidence)
-    assert run(Harness(tmp_path), claim=claim, evidence=evidence)["results"]["positive-state"]["state"] == "PASS"
-
-
-def test_the_printed_evidence_passes_no_file_that_is_not_there(tmp_path):
-    """The gate's rule is as before: the claim needs output that names the file, and ls and grep give none here."""
-    gone = (tmp_path / "gone.md").as_posix()
-    claim = gone + " contains the plan"
-    remedy = run(Harness(tmp_path), claim=claim, evidence="the plan\n")["results"]["positive-state"]["remedy"]
-    typed, blanks = re.subn(r"<path of [^>]*gone\.md>", gone, remedy)
-    assert blanks == 2, "no such file is known, so its place stays open"
-    for evidence in _as_the_shell_reads(typed, tmp_path):
-        assert run(Harness(tmp_path), claim=claim, evidence=evidence)["rc"] == 3, evidence
-    two = [art(tmp_path, "a.md", "x"), art(tmp_path / "world", "a.md", "x")]
-    for claim in ("agent-state is RUNNING", "a.md contains the plan"):      # no path in it, two artifacts of that name
-        remedy = run(Harness(tmp_path), two, claim=claim, evidence="x")["results"]["positive-state"]["remedy"]
-        assert remedy.count(f"<path of {claim.split()[0]}>") == 2, remedy
-
-
-def test_the_gate_itself_says_what_evidence_passes(tmp_path):
-    """The last of that Mind's four refusals came from the gate, called by hand: its reason said to probe again."""
-    f = art(tmp_path, "a.md", "the plan\n")
-
-    def gate(evidence):
-        p = subprocess.run([sys.executable, str(CORE_SCRIPTS / "positive-state-gate.py"), "--evidence", evidence,
-                            "--claim", "a.md contains the plan"], capture_output=True, text=True)
-        return p.returncode, json.loads(p.stdout)["reason"]
-
-    rc, reason = gate("the plan\n")
-    assert rc == 1 and '"$(ls -l <file>)" does, the file\'s own text does not' in reason, reason
-    listed = subprocess.run([BASH, "-c", 'ls -l "$1"', "-", f], capture_output=True, text=True).stdout
-    assert gate(listed)[0] == 0, listed
 
 
 def test_a_q4_refusal_refuses_and_its_pass_does_not(tmp_path, monkeypatch):
@@ -1382,77 +1299,6 @@ def test_the_lookups_are_the_real_readers_by_name():
     """The seams the test above replaces exist under these names, so a rename fails here and not on a live close."""
     assert callable(vp._script("goal-resolve").resolve)
     assert callable(vp._script("board-citation-check").load_board_ids)
-
-
-# ─── --summary: the closure note itself, as the two close scripts take it () ───
-
-# As a Mind typed it. argparse read --summary as a shortened --summary-file, so the text was opened as a file.
-TYPED = ("OUTCOME 1: MET — the archive sweep returned 0 and the stage census read 0 in all seven stages. Source: the "
-         "sweep's own output, then a read-back of the census in the same session, both quoted in this unit's journal "
-         "entry, with the count before the sweep (0) and after it (0) beside each other. It carries on from g-999-99.")
-
-
-@pytest.mark.parametrize("status", ["completed", "skipped"])
-def test_every_check_that_reads_the_note_reads_the_text_under_summary(tmp_path, monkeypatch, status):
-    monkeypatch.setattr(vp, "_gate", lambda: _Records(""))      # its description names , as the text does
-    h, cited, promised = Harness(tmp_path, note=""), _reader(), _promises()
-    r = run(h, summary=TYPED, status=status, cited_evaluate=cited, promise_evaluate=promised)
-    res = r["results"]
-    ce = res["closure-evidence"]
-    assert (r["rc"], ce["state"]) == (0, "PASS" if status == "completed" else "SKIPPED"), vp.render(r)
-    assert "the close's --summary text" in ce["summary"], ce["summary"]
-    [(argv, stdin)] = [(a, s) for n, a, s in h.calls if n == "closure-evidence-gate.py"]
-    assert "--summary-stdin" in argv and "--summary-file" not in argv and stdin == TYPED
-    assert promised.seen == [["the note"]]
-    if status == "completed":
-        assert [n for n, _ in cited.seen] == [TYPED] and res["fidelity"]["state"] == "PASS", res["fidelity"]
-
-
-def test_the_records_own_note_stands_before_the_text_as_it_does_before_the_file(tmp_path):
-    cited = _reader()
-    r = run(Harness(tmp_path, note=GOOD_NOTE), summary=BAD_NOTE, cited_evaluate=cited)
-    assert "the record's outcome_note" in r["results"]["closure-evidence"]["summary"] and cited.seen[0][0] == GOOD_NOTE
-
-
-@pytest.mark.parametrize("status, note", [("completed", BAD_NOTE), ("skipped", "g-1-1 is still open.")])
-def test_a_refused_text_is_corrected_under_the_same_flag(tmp_path, status, note):
-    ce = run(Harness(tmp_path, note=""), summary=note, status=status)["results"]["closure-evidence"]
-    assert ce["state"] == "FAIL" and "in your --summary text" in ce["remedy"], ce["remedy"]
-    assert "--summary-file" not in ce["remedy"].split("\n")[0] and "outcome note" not in ce["remedy"].split("\n")[0]
-
-
-def test_an_empty_text_is_no_note(tmp_path):
-    r = run(Harness(tmp_path, note=""), summary="  ")
-    ce = r["results"]["closure-evidence"]
-    assert ce["state"] == "FAIL" and ce["summary"].startswith("refused. Note checked: nothing")
-    assert ce["remedy"].startswith("no note was checked") and r["results"]["promise-ids"]["state"] == "SKIPPED"
-
-
-def test_a_pass_on_the_text_prints_the_close_that_takes_the_text(tmp_path, monkeypatch):
-    last = vp.render(run(Harness(tmp_path, note=""), summary=TYPED)).splitlines()[-1]
-    assert last.endswith("--outcome <deep|routine> --summary \"<the text you passed here>\""), last
-    monkeypatch.setattr(vp, "check_closure_evidence", lambda *_a, **_k: vp.verdict(
-        "closure-evidence", vp.SKIPPED, "did not apply: recurring goal"))
-    last = vp.render(run(Harness(tmp_path, note=""), summary=TYPED)).splitlines()[-1]
-    assert "recurring-close.sh g-1-1" in last and '--summary "<the OUTCOME rows>"' in last, last
-
-
-def test_the_cli_takes_the_note_as_a_text_or_as_a_file_and_never_as_both(tmp_path, monkeypatch, capsys):
-    h = Harness(tmp_path, note="")
-    monkeypatch.setattr(vp, "run_script", h)
-    monkeypatch.setattr(vp, "preflight", functools.partial(vp.preflight, run=h))
-    assert len(TYPED.encode()) > 255, "longer than a file name may be"
-    assert vp.main(["--goal", "g-1-1", "--no-write", "--summary", TYPED]) == 0, capsys.readouterr().out
-    out = capsys.readouterr().out
-    assert "closure-evidence  PASS" in out and "File name too long" not in out
-    monkeypatch.setattr(vp, "preflight", _reach)
-    for both in (["--summary", TYPED, "--summary-file", "n.md"], ["--summary", TYPED, "--record-q3", "unit"],
-                 ["--summary", "", "--record-q3", "unit"]):
-        assert vp.main(["--goal", "g-1-1", *both]) == 2, both
-    assert "--summary" in capsys.readouterr().err
-    monkeypatch.setenv("BODY_ROLE", "worker")       # a worker's table stands in the file its close reads
-    assert vp.main(["--goal", "g-1-1", "--summary", TYPED]) == 2
-    assert capsys.readouterr().err.strip() == vp.WORKER_NEEDS_FILE
 
 
 # ─── record mode: the Q2 and Q3 writes, made by the script (item 409) ───────

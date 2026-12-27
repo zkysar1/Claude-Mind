@@ -331,6 +331,7 @@ IF outcome_class == "routine":
      IF outcome_class == "deep" AND NOT encoding_deferred_by_coordination:
          # ── IMMEDIATE TREE WRITE (full inline encoding) ──
          c.5. CURATOR QUALITY GATE (AutoContext-inspired):
+        Bash: config-get.sh memory-pipeline curator_gate
         Evaluate the compressed insight (from step c) against the target node:
         CURATOR Q1 (Coverage, 0-1): "What specific info does this add that isn't
           already in the target node?" Vague/reinforcing → 0.2, concrete new info → 0.8+

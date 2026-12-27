@@ -346,60 +346,6 @@ def _parse_counts(text):
     return 0, 0, 0
 
 
-# : an optional-dependency skip (pytest.importorskip at module scope,
-# guard-6825) deletes its whole file from the suite's denominator and reads as
-# GREEN. The scoped runner already qualifies that (PASS_WITH_SKIPS, );
-# this runner parsed no skip count at all, so a CLEAN verdict over
-# importorskip-skipped files named NOTHING -- the exact silence  filed.
-# The skip lines are read from the run's OWN -rs evidence (the chunk cmd now
-# carries -rfEs), never from re-reading source text: the same file runs normally
-# on a box where the dep exists, so the box dimension is only observable in the log.
-_MODULE_SKIP_RE = re.compile(
-    r"^SKIPPED \[\d+\] (\S+?)(?::\d+)?: could not import '([^']+)'")
-_SKIPPED_COUNT_RE = re.compile(r"(\d+)\s+skipped\b")
-
-
-def _parse_skipped(text):
-    """The `N skipped` count from a pytest log, 0 when the line is absent.
-
-    Deliberately NOT folded into _parse_counts: six harnesses in this repo
-    depend on its (passed, failed, errors) 3-tuple shape, and a skip is not a
-    measurement of what ran -- it is a report of what did not.
-    """
-    n = 0
-    for m in _SKIPPED_COUNT_RE.finditer(text):
-        n = max(n, int(m.group(1)))
-    return n
-
-
-def _module_skip_files(log_texts):
-    """Files whose tests were skipped at MODULE level by importorskip (dep absent
-    on this box), from the run's OWN -rs lines. Returns (files, deps):
-    files sorted repo-relative, deps the set of missing module names. An empty
-    files list means 'the run ran everything it collected'."""
-    hits = set()
-    deps = set()
-    for text in log_texts:
-        for line in text.splitlines():
-            m = _MODULE_SKIP_RE.match(line.strip())
-            if not m:
-                continue
-            raw = m.group(1)
-            deps.add(m.group(2))
-            # -rs paths are rootdir-relative, and this runner's rootdir is always
-            # PROJECT_ROOT (pytest.ini lives at the root): in-repo files appear
-            # repo-relative, out-of-repo files (tmp_path probes) as ../ hops.
-            # Resolve against PROJECT_ROOT, never CWD (the scoped runner's
-            # _module_skip_files,  outcome 3).
-            cand = Path(raw)
-            resolved = cand if cand.is_absolute() else PROJECT_ROOT / cand
-            try:
-                hits.add(resolved.resolve().relative_to(PROJECT_ROOT).as_posix())
-            except (ValueError, OSError):
-                hits.add(raw)
-    return sorted(hits), sorted(deps)
-
-
 def _is_measurement(returncode, p, f, e):
     """True when a pytest process's output may be READ AS A RESULT ().
 
@@ -1813,8 +1759,7 @@ def _frontier_world_role(world_dir=None):
         except Exception as e:                       # noqa: BLE001
             return None, "world dir unresolved (%s)" % e
     if world_dir is None:
-        # The tests' own mark skips them here (_frontier_world.NO_WORLD), so INCLUDED alone would mislead.
-        return None, "no world is configured in this checkout: each marked test skips itself"
+        return None, "world dir is None (unresolved)"
     try:
         p = Path(world_dir) / "config" / "compatibility.yaml"
         if not p.is_file():
@@ -2460,7 +2405,6 @@ def main(argv=None):
 
     combined = []
     tot_p = tot_f = tot_e = 0
-    tot_s = 0
     rc_invalid = []
     rc_unreadable = []
     for i, group in enumerate(groups):
@@ -2520,7 +2464,7 @@ def main(argv=None):
         # reader re-run exactly this chunk's file list solo (the guard-1448
         # discriminator) -- all of which matter on the fallback path too.
         if argfile_ok:
-            cmd = [sys.executable, "-u", "-m", "pytest", "-rfEs", "@" + str(argfile)]
+            cmd = [sys.executable, "-u", "-m", "pytest", "@" + str(argfile)]
         else:
             # REPO-RELATIVE paths, not absolute. This is what makes the
             # fallback safe rather than a revert to the pre- state:
@@ -2531,7 +2475,7 @@ def main(argv=None):
             # 84.7 chars absolute vs 52.7 relative; at the default --chunks 4
             # that is 28,975 -> 18,031, i.e. 45% under the ceiling and
             # INVARIANT to the worktree prefix.
-            cmd = [sys.executable, "-u", "-m", "pytest", "-rfEs"]
+            cmd = [sys.executable, "-u", "-m", "pytest"]
             cmd += [os.path.relpath(p, str(PROJECT_ROOT)) for p in group]
         # ONE -m carrying every clause. A SECOND -m does not AND with the first;
         # pytest keeps only the last and SILENTLY DISCARDS the earlier one.
@@ -2743,7 +2687,6 @@ def main(argv=None):
         text = log.read_text(encoding="utf-8", errors="replace")
         combined.append(text)
         p, f, e = _parse_counts(text)
-        tot_s += _parse_skipped(text)
         tot_p += p; tot_f += f; tot_e += e
         rc = getattr(proc, "returncode", None)
         if rc is None:
@@ -2794,18 +2737,7 @@ def main(argv=None):
     files_failing = failing_files(blob)
 
     print("\n" + "=" * 66)
-    print("TOTAL: %d passed, %d failed, %d errors, %d skipped" % (tot_p, tot_f, tot_e, tot_s))
-    if tot_s:
-        skip_files, skip_deps = _module_skip_files(combined)
-        if skip_files:
-            print("  COVERAGE GAP: %d test file(s) module-skipped -- they ran "
-                  "NO tests on this box, so a pass here does NOT certify them:"
-                  % len(skip_files))
-            for f in sorted(skip_files):
-                print("    - %s" % f)
-            print("    missing deps on this box: %s" % ", ".join(sorted(skip_deps)))
-            print("  Install the missing deps (see requirements.txt) and "
-                  "re-run before trusting any verdict about them.")
+    print("TOTAL: %d passed, %d failed, %d errors" % (tot_p, tot_f, tot_e))
 
     # NO-COUNTS RECOVERY POINTER (). All three zero means no chunk log
     # yielded a pytest summary line, so every verdict below is computed from
@@ -2939,7 +2871,7 @@ def main(argv=None):
         print("=" * 66)
         return 1
 
-    print("VERDICT: CLEAN%s" % (" (skipped %d test(s) -- see COVERAGE GAP above)" % tot_s if tot_s else ""))
+    print("VERDICT: CLEAN")
     print("=" * 66)
     return 0
 

@@ -327,11 +327,10 @@ def _read_iteration_checkpoint():
     if not ITERATION_CKPT_PATH.exists():
         return None
     try:
-        doc = json.loads(ITERATION_CKPT_PATH.read_text(encoding="utf-8"))
+        return json.loads(ITERATION_CKPT_PATH.read_text(encoding="utf-8"))
     except Exception as e:
         log(f"iteration-checkpoint read failed: {e}")
         return None
-    return doc if isinstance(doc, dict) else None
 
 
 # Statuses that make an anchored goal impossible to "resume". SSOT is
@@ -425,7 +424,7 @@ def _goal_live_status(goal_id, source):
     def _status_of(goal):
         if goal is None:
             return None
-        return str(goal.get("status") or "").strip().lower()
+        return (goal.get("status") or "").strip().lower()
 
     world_path = (WORLD_DIR / "aspirations.jsonl") if WORLD_DIR else None
     agent_path = AGENT_DIR / "aspirations.jsonl"
@@ -434,7 +433,7 @@ def _goal_live_status(goal_id, source):
     world_status = _status_of(world_goal)
     agent_status = _status_of(agent_goal)
 
-    source = str(source or "world").strip().lower()
+    source = (source or "world").strip().lower()
     primary = world_status if source == "world" else agent_status
     primary_goal = world_goal if source == "world" else agent_goal
     if primary is None:
@@ -449,8 +448,7 @@ def _goal_live_status(goal_id, source):
     # this defect's first incident (defer on a fleet box, ). The second
     # incident's release-then-skip half was terminal and already caught.
     if primary_goal:
-        # str(): beside a blocker reference the store takes a map or a list here too ().
-        result["defer_reason"] = str(primary_goal.get("defer_reason") or "").strip() or None
+        result["defer_reason"] = (primary_goal.get("defer_reason") or "").strip() or None
         result["last_modified"] = primary_goal.get("last_modified")
         result["claimed_by_sid"] = primary_goal.get("claimed_by_sid")
         result["claimed_at"] = primary_goal.get("claimed_at")
@@ -988,34 +986,6 @@ def _resident_action(checkpoint):
     return lines
 
 
-def _action(resident, checkpoint):
-    """The way back into the loop, for the harness that reads the banner and with or without a checkpoint to restore."""
-    if resident:
-        return _resident_action(checkpoint)
-    if checkpoint:
-        return [
-            "IDENTITY: Phase -0.5d will re-read self.md and program.md — identity context lost during compaction.",
-            "",
-            "ACTION: The stop hook will fire next. Re-enter /aspirations loop.",
-            "Phase -0.5c will detect compact-checkpoint.yaml, run compact-restore-slots.sh to",
-            "restore all WM slots, and process encoding queue in this fresh context.",
-        ]
-    return [
-        "ACTION: Re-enter /aspirations loop. Phase -0.5c will skip",
-        "(no checkpoint). Phase 0 precheck + Phase 2 select still run.",
-    ]
-
-
-def _stop_under_way():
-    """What the text says instead of any way back into a loop while this session's stop is asked for or unfinished."""
-    try:
-        import stop_in_progress
-        return stop_in_progress.restore_text_for(AGENT_DIR / "session", os.environ.get("MIND_SID", ""))
-    except Exception as exc:  # the loop's text goes out as before
-        log(f"stop state not read: {type(exc).__name__}: {exc}")
-        return None
-
-
 def _kept_lines():
     """The newest lines a Mind with a body kept, which the compaction took out of its context (); [] for every
     other Mind. Contract: core/config/conventions/body-manners.md."""
@@ -1073,22 +1043,7 @@ def main():
         print("\n".join(_worker_banner(iter_ckpt)))
         return
 
-    small_loop = os.environ.get("LOOP_PROFILE") == "game-character"
-    stop = _stop_under_way()
-    if stop:
-        # : the texts below open a round in the middle of the stop, and their first call, the
-        # wake-up, is refused there. The kept lines still come first in every new context.
-        log("a stop is under way: the text names the stop, not the loop")
-        print("\n".join([
-            "=== CONTEXT RESTORED (post-compaction, stop under way) ===",
-            stop,
-            "",
-            *(_small_loop_kept_lines() if small_loop else _kept_lines()),
-            "===========================================",
-        ]))
-        return
-
-    if small_loop:
+    if os.environ.get("LOOP_PROFILE") == "game-character":
         # : this Mind runs Skill(character-loop), never the fleet loop. zakcode
         # hands this banner to the model at every compaction (rb-11496), so the fleet
         # banner here would pull it off its loop each time. No deadman re-arm: the stop
@@ -1112,56 +1067,45 @@ def main():
     if resident:
         log("resident restore: the ACTION names the loop's entry scripts, not the loop skill")
 
-    saved = CHECKPOINT_PATH.exists()
-    if saved:
-        # What the long text cannot read costs the long text, never the goal, the kept lines and the way back
-        # in: a queue stored in words ended this script before its first line ().
-        try:
-            print("\n".join(_checkpoint_banner(iter_ckpt, resident)))
-            return
-        except Exception as exc:  # noqa: BLE001
-            head = f"compact-checkpoint.yaml is there, but its long text failed ({type(exc).__name__}: {exc})."
-            log(f"checkpoint not shown -- degraded restore ({type(exc).__name__}: {exc})")
-    else:
+    if not CHECKPOINT_PATH.exists():
         log("no compact-checkpoint.yaml -- degraded restore")
-        head = ("compact-checkpoint.yaml missing — only iteration anchor available." if iter_ckpt is not None
-                else "compact-checkpoint.yaml missing, and no goal is recorded as in flight.")
-    kept = _kept_lines()
-    if iter_ckpt is not None or resident or saved:
-        # Emit a minimal restore, with the iteration anchor when there is one, so the
-        # model still knows which goal to resume.
-        minimal = [
-            "=== CONTEXT RESTORED (post-compaction, degraded) ===",
-            head,
-            "",
-        ]
-        # Above the anchor, not below it (2026-09-13). The anchor is the
-        # first ACTIONABLE line in this banner, so an imperative printed
-        # after it is read after the model has already reached for the goal
-        # — the same ordering defect the full path carried, found here only
-        # because the pin covers both emit paths (guard-4392).
-        minimal.append("MANDATORY FIRST CALL: emit ScheduleWakeup(prompt=\"<<autonomous-loop-dynamic>>\",")
-        minimal.append("  delaySeconds=600, noop=false, reason=\"deadman resurrection net\") BEFORE any other tool call — a compaction resume reaches no")
-        minimal.append("  terminal pair, so the deadman net must be restored first (rb-4345/g-115-5834).")
-        minimal.append("")
+        kept = _kept_lines()
         if iter_ckpt is not None:
+            # Emit a minimal restore with just the iteration anchor so the
+            # model still knows which goal to resume.
+            minimal = [
+                "=== CONTEXT RESTORED (post-compaction, degraded) ===",
+                "compact-checkpoint.yaml missing — only iteration anchor available.",
+                "",
+            ]
+            # Above the anchor, not below it (2026-09-13). The anchor is the
+            # first ACTIONABLE line in this banner, so an imperative printed
+            # after it is read after the model has already reached for the goal
+            # — the same ordering defect the full path carried, found here only
+            # because the pin covers both emit paths (guard-4392).
+            minimal.append("MANDATORY FIRST CALL: emit ScheduleWakeup(prompt=\"<<autonomous-loop-dynamic>>\",")
+            minimal.append("  delaySeconds=600, noop=false, reason=\"deadman resurrection net\") BEFORE any other tool call — a compaction resume reaches no")
+            minimal.append("  terminal pair, so the deadman net must be restored first (rb-4345/g-115-5834).")
+            minimal.append("")
             minimal.extend(_format_iteration_ckpt_block(iter_ckpt))
-        minimal.extend(kept)
-        minimal.extend(_action(resident, saved))
-        minimal.append("===========================================")
-        print("\n".join(minimal))
-    elif kept:
-        print("\n".join(kept))
+            minimal.extend(kept)
+            if resident:
+                minimal.extend(_resident_action(checkpoint=False))
+            else:
+                minimal.append("ACTION: Re-enter /aspirations loop. Phase -0.5c will skip")
+                minimal.append("(no checkpoint). Phase 0 precheck + Phase 2 select still run.")
+            minimal.append("===========================================")
+            print("\n".join(minimal))
+        elif kept:
+            print("\n".join(kept))
+        return
 
-
-def _checkpoint_banner(iter_ckpt, resident):
-    """The long text: everything compact-checkpoint.yaml, the diary and the snapshot have to say."""
     checkpoint = yaml.safe_load(CHECKPOINT_PATH.read_text(encoding="utf-8")) or {}
 
     encoding_queue = checkpoint.get("encoding_queue") or []
     prior_items = checkpoint.get("prior_encoding_items") or []
     all_encoding = encoding_queue + prior_items
-    active = checkpoint.get("active_context")
+    active = checkpoint.get("active_context") or {}
     micro = checkpoint.get("micro_hypotheses") or []
     debt = checkpoint.get("knowledge_debt") or []
     blockers = checkpoint.get("known_blockers") or []
@@ -1210,7 +1154,7 @@ def _checkpoint_banner(iter_ckpt, resident):
 
     # --- Active context (NO truncation — full summary) ---
     if active:
-        summary = active.get("summary", "") if isinstance(active, dict) else active
+        summary = active.get("summary", "")
         if summary:
             lines.append(f"LAST CONTEXT: {summary}")
             lines.append("")
@@ -1262,8 +1206,7 @@ def _checkpoint_banner(iter_ckpt, resident):
                 obs = str(item.get("observation", ""))[:150]
                 target = item.get("target_article", "?")
                 score = item.get("encoding_score", 0)
-                score = f"{score:.1f}" if isinstance(score, (int, float)) else score
-                lines.append(f"  {i+1}. [{score}] {obs} -> {target}")
+                lines.append(f"  {i+1}. [{score:.1f}] {obs} -> {target}")
             else:
                 lines.append(f"  {i+1}. {str(item)[:150]}")
         if len(all_encoding) > 10:
@@ -1281,22 +1224,18 @@ def _checkpoint_banner(iter_ckpt, resident):
         lines.append("")
 
     # --- Blockers (ALL unresolved, not just first 3) ---
-    # One in words, or one that is no list, is a blocker too: the store takes both ().
-    unresolved = [b for b in (blockers if isinstance(blockers, list) else [blockers])
-                  if b and not (isinstance(b, dict) and b.get("resolution"))]
-    if unresolved:
-        lines.append(f"BLOCKERS: {len(unresolved)} unresolved")
-        for b in unresolved:
-            if not isinstance(b, dict):
-                lines.append(f"  {str(b)[:120]}")
-                continue
-            bid = b.get("blocker_id", "?")
-            reason = str(b.get("reason", ""))[:120]
-            affected = b.get("affected_skills") or b.get("affected_categories") or []
-            lines.append(f"  {bid}: {reason}")
-            if affected:
-                lines.append(f"    affects: {', '.join(str(a) for a in affected[:5])}")
-        lines.append("")
+    if blockers:
+        unresolved = [b for b in blockers if isinstance(b, dict) and not b.get("resolution")]
+        if unresolved:
+            lines.append(f"BLOCKERS: {len(unresolved)} unresolved")
+            for b in unresolved:
+                bid = b.get("blocker_id", "?")
+                reason = str(b.get("reason", ""))[:120]
+                affected = b.get("affected_skills") or b.get("affected_categories") or []
+                lines.append(f"  {bid}: {reason}")
+                if affected:
+                    lines.append(f"    affects: {', '.join(str(a) for a in affected[:5])}")
+            lines.append("")
 
     # --- Additional slots from full snapshot ---
     if all_slots:
@@ -1489,10 +1428,16 @@ def _checkpoint_banner(iter_ckpt, resident):
         lines.append("  Phase -0.5e will resume or expire this — do NOT re-run B1-B7.")
         lines.append("")
 
-    lines.extend(_action(resident, checkpoint=True))
+    if resident:
+        lines.extend(_resident_action(checkpoint=True))
+    else:
+        lines.append("IDENTITY: Phase -0.5d will re-read self.md and program.md — identity context lost during compaction.")
+        lines.append("")
+        lines.append("ACTION: The stop hook will fire next. Re-enter /aspirations loop.")
+        lines.append("Phase -0.5c will detect compact-checkpoint.yaml, run compact-restore-slots.sh to")
+        lines.append("restore all WM slots, and process encoding queue in this fresh context.")
     lines.append("")
-    lines.append("MANDATORY: Phase 2 requires `goal-selector.sh` — do NOT assume goal availability from memory."
-                 " The one exception: iteration-open.sh's NEXT ACTION says RESUME.")
+    lines.append("MANDATORY: Phase 2 requires `goal-selector.sh` — do NOT assume goal availability from memory.")
     lines.append("===========================================")
 
     # --- stderr summary ---
@@ -1511,7 +1456,8 @@ def _checkpoint_banner(iter_ckpt, resident):
         parts.append("retrieval-manifest")
     summary = ", ".join(parts) if parts else "minimal state"
     log(f"restored checkpoint #{compact_count}: {summary}")
-    return lines
+
+    print("\n".join(lines))
 
 
 if __name__ == "__main__":

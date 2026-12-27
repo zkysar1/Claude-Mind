@@ -350,55 +350,7 @@ def _read_optional_stdin(timeout_s=None):
 def cmd_init(args) -> int:
     """Write the initial checkpoint. Reads JSON payload from stdin OR from
     the --json flag. Required keys per SCHEMA must be present. Existing
-    checkpoint is overwritten (selecting a new goal supersedes any prior anchor).
-
-    --phase-end <name> (opt-in, with --goal-id) then writes that phase's end
-    diary marker for the anchored goal and prints one `phase-end <name>:` line.
-    The marker never changes the exit code; see _write_phase_end."""
-    rc = _init_anchor(args)
-    name = getattr(args, "phase_end", None)
-    if name is not None:
-        print(_write_phase_end(name, getattr(args, "goal_id", None), rc))
-    return rc
-
-
-def _load_diary():
-    """execution-diary.py as a module, so its marker writer runs in this process
-    (the way iteration-open.py writes the phase-0 start)."""
-    import importlib.util
-    spec = importlib.util.spec_from_file_location(
-        "execution_diary_writer", Path(__file__).resolve().parent / "execution-diary.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
-def _write_phase_end(name, goal_id, anchor_rc, diary=None) -> str:
-    """Write one phase_end marker after a written anchor; return the line to print.
-
-    Aspirations-select Phase 2.95 passes `--phase-end phase-2-select`, so the
-    loop digest need not type the marker as a separate call (LLM-reduction
-    item 519). The claim chokepoint's own init passes no flag. A refused anchor
-    writes no marker, so a re-run never doubles the end. Never raises: a failed
-    write, including the diary's import-time SystemExit, comes back as
-    `NOT WRITTEN (<why>)`, and the caller writes the marker by hand."""
-    label = f"phase-end {name}"
-    if anchor_rc != 0:
-        return f"{label}: not written (anchor refused)"
-    if not goal_id:
-        return f"{label}: not written (needs --goal-id)"
-    if len(name.split()) != 1:
-        return f"{label}: not written (the name must be one token)"
-    try:
-        entry = (diary or _load_diary()).write_phase_marker(
-            "phase_end", name, goal_id=goal_id)
-    except (Exception, SystemExit) as exc:
-        return f"{label}: NOT WRITTEN ({type(exc).__name__}: {str(exc)[:160]})"
-    return f"{label}: observer" if entry is None else f"{label}: written"
-
-
-def _init_anchor(args) -> int:
-    """cmd_init's checkpoint write, unchanged; returns its exit code."""
+    checkpoint is overwritten (selecting a new goal supersedes any prior anchor)."""
     if getattr(args, "goal_id", None):
         # Self-sufficient form: infer the whole payload from the goal id, then
         # let an explicit --json override any inferred field (explicit beats
@@ -845,10 +797,6 @@ def main():
                              "Only with --goal-id.")
     p_init.add_argument("--skill", default=None,
                         help="skill to record (omitted when empty). Only with --goal-id.")
-    p_init.add_argument("--phase-end", dest="phase_end", default=None, metavar="NAME",
-                        help="After a written anchor, also write this phase's end diary "
-                             "marker for the goal and print one phase-end line. Never "
-                             "changes the exit code. Only with --goal-id.")
     p_init.set_defaults(func=cmd_init)
 
     p_update = sub.add_parser("update", help="Merge-update fields on existing checkpoint")

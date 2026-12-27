@@ -365,38 +365,11 @@ def apply(key, verdict, today=None, cfg=None, force=False, reason=""):
     if verdict not in _VALID_VERDICTS:
         raise ValueError("invalid verdict: %r (expected one of %s)"
                          % (verdict, ", ".join(_VALID_VERDICTS)))
+    from tree import read_tree, write_tree, apply_defaults
     cfg = cfg or _load_config()
     today = today or date.today()
-    # Before the lock, because it opens the file of every leaf: seconds on a live tree.
-    cluster = compute_cluster(key, cfg=cfg) if verdict == "refresh" else ()
-    return _under_the_lock(lambda nodes: _apply_verdict(
-        nodes, key, verdict, today, cfg, force, reason, cluster))
-
-
-class _WritesNothing(Exception):
-    """Ends tree.write_tree before it writes; args[0] is the answer."""
-
-
-def _under_the_lock(decide):
-    """Return the answer of `decide(nodes)`, run on the index as it is on disk now, under its
-    lock (tree.write_tree). A refusal and a mere routing answer write nothing."""
-    from tree import write_tree
-
-    def _change(tree):
-        answer = decide(tree["nodes"])
-        if not answer["ok"] or "routed_to" in answer:
-            raise _WritesNothing(answer)
-        return answer
-
-    try:
-        return write_tree(_change)
-    except _WritesNothing as stop:
-        return stop.args[0]
-
-
-def _apply_verdict(nodes, key, verdict, today, cfg, force, reason, cluster):
-    """What apply() does to the nodes."""
-    from tree import apply_defaults
+    tree = read_tree()
+    nodes = tree.get("nodes", {})
     if key not in nodes:
         return {"ok": False, "key": key, "verdict": verdict,
                 "error": "node_not_found"}
@@ -412,15 +385,23 @@ def _apply_verdict(nodes, key, verdict, today, cfg, force, reason, cluster):
         node["last_relevant_at"] = today.isoformat()
         if reason:
             node["last_relevant_reason"] = reason
+        write_tree(tree)
         return {"ok": True, "key": key, "verdict": verdict,
                 "last_relevant_at": node["last_relevant_at"]}
 
     if verdict == "refresh":
+        leaves, fm_map = _leaves_and_frontmatter(tree)
+        cluster = _compute_cluster_pure(
+            key, leaves, fm_map,
+            tag_jaccard_floor=cfg["tag_jaccard_floor"],
+            max_cluster_size=cfg["max_cluster_size"],
+        )
         refreshed = []
         for m in cluster:
             if m in nodes and _is_leaf(nodes[m]) and nodes[m].get("node_type") != "archived":
                 nodes[m]["last_relevant_at"] = today.isoformat()
                 refreshed.append(m)
+        write_tree(tree)
         return {"ok": True, "key": key, "verdict": verdict,
                 "cluster_refreshed": sorted(refreshed), "count": len(refreshed)}
 
@@ -461,6 +442,7 @@ def _apply_verdict(nodes, key, verdict, today, cfg, force, reason, cluster):
     node["archived_from_parent"] = parent_key  # for --restore re-attach
     if reason:
         node["archived_reason"] = reason
+    write_tree(tree)  # snapshots .history + git-tracks bytes (reversible)
     return {"ok": True, "key": key, "verdict": verdict,
             "archived_at": node["archived_at"], "detached_from": detached_from,
             "parent_emptied_flag": parent_emptied}
@@ -468,11 +450,9 @@ def _apply_verdict(nodes, key, verdict, today, cfg, force, reason, cluster):
 
 def restore(key, today=None):
     """Undo an archive: re-attach to parent, clear archived markers."""
-    return _under_the_lock(lambda nodes: _restore_node(nodes, key, today or date.today()))
-
-
-def _restore_node(nodes, key, today):
-    """What restore() does to the nodes."""
+    from tree import read_tree, write_tree
+    tree = read_tree()
+    nodes = tree.get("nodes", {})
     if key not in nodes:
         return {"ok": False, "key": key, "error": "node_not_found"}
     node = nodes[key]
@@ -491,7 +471,8 @@ def _restore_node(nodes, key, today):
     node.pop("archived_at", None)
     node.pop("archived_from_parent", None)
     node.pop("archived_reason", None)
-    node["last_relevant_at"] = today.isoformat()
+    node["last_relevant_at"] = (today or date.today()).isoformat()
+    write_tree(tree)
     return {"ok": True, "key": key, "reattached_to": reattached_to,
             "node_type": node.get("node_type")}
 

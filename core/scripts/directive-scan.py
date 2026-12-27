@@ -4,7 +4,6 @@
     bash core/scripts/directive-scan.sh ack
     bash core/scripts/directive-scan.sh honor
     bash core/scripts/directive-scan.sh ack --honor
-    bash core/scripts/directive-scan.sh ack --honor --triage
 
 WHY A SCRIPT (research item 16, run 26 and run 88). Before this, three skill sites typed
 the same loop: aspirations-select's all_blocked branch, its Phase 2.07, and aspirations-all-blocked's
@@ -51,16 +50,6 @@ subcommand does: a failed ACK read prints its stderr line and the honor half sti
 HONOR read prints the honor error object on the HONOR line; an exception in one half prints its
 traceback on stderr and the other half still runs. Exit: the worst of the two halves (2 if either
 read or a board write failed).
-
-ack --honor --triage. Phase 2.07's next fixed call was `board-triage.sh scan --begin-iteration --json`;
-this runs it third, through the same _run helper (research item 484), so it still follows the
-ack. It runs only when both halves exited 0: --begin-iteration refills the DO_NOW budget, and a
-non-zero exit is what invites a re-run, so a re-run never finds a scan already done. Its stderr goes
-to stderr; its stdout, when it exits 0 and is a JSON list, follows "TRIAGE: " verbatim. Otherwise
-(skipped after a failed half, a scan exit != 0, a timeout, output that is not a JSON list, an
-exception) the last line is "triage: not run (<reason>)", never an empty list, and the skill runs
-the old call once. The scan never changes the exit code, which stays the two halves'. Without
---triage nothing changes.
 """
 import importlib.util
 import json
@@ -81,9 +70,7 @@ CHANNEL = "coordination"
 ACK_WINDOW = "24h"     # the dedup read's window ()
 HONOR_WINDOW = "96h"   # must exceed the longest expires: in use ()
 TERMINAL = ("completed", "skipped", "expired")   # the moot test's set, as Phase 2.07 stated it
-USAGE = "usage: directive-scan.sh ack [--honor [--triage]] | honor"
-TRIAGE_ARGS = ("scan", "--begin-iteration", "--json")   # Phase 2.07's board-triage call, as the skill had it
-TRIAGE_TIMEOUT = 120
+USAGE = "usage: directive-scan.sh ack [--honor] | honor"
 
 
 def _load(alias, filename):
@@ -251,53 +238,20 @@ def _guarded(half, *args, **kw):
         sys.stdout.flush()
 
 
-def triage_step(code):
-    """--triage: the board-triage scan after an exit-0 ack --honor; "TRIAGE: <its stdout>" or one
-    "triage: not run (<reason>)" line. Returns nothing: the scan never sets the exit code."""
-    reason = None
-    try:
-        if code != 0:
-            reason = "directive exit %d: the scan runs only after an exit-0 call" % code
-        else:
-            proc = ack_module()._run([str(SCRIPT_DIR / "board-triage.sh")] + list(TRIAGE_ARGS),
-                                     timeout=TRIAGE_TIMEOUT)
-            if proc.stderr:
-                sys.stderr.write(proc.stderr)
-            if proc.returncode != 0:
-                reason = "scan exit %d" % proc.returncode
-            else:
-                try:
-                    posts = json.loads(proc.stdout)
-                except ValueError:
-                    posts = None
-                if not isinstance(posts, list) or not all(isinstance(p, dict) for p in posts):
-                    reason = "scan output is not a JSON list of posts"
-    except subprocess.TimeoutExpired:
-        reason = "scan timed out after %ds" % TRIAGE_TIMEOUT
-    except Exception as exc:
-        traceback.print_exc()
-        reason = "%s: %s" % (type(exc).__name__, exc)
-    print("triage: not run (%s)" % reason if reason else "TRIAGE: " + proc.stdout.strip())
-    sys.stdout.flush()
-
-
 def main(argv=None):
     args = list(sys.argv[1:] if argv is None else argv)
     if not args or args[0] in ("-h", "--help"):
         print(USAGE)
         return 0
     agent = os.environ.get("MIND_AGENT", "").strip()
-    if args not in (["ack"], ["honor"], ["ack", "--honor"], ["ack", "--honor", "--triage"]) or not agent:
+    if args not in (["ack"], ["honor"], ["ack", "--honor"]) or not agent:
         print(USAGE + ("" if agent else "  (MIND_AGENT is unset: no agent bound)"), file=sys.stderr)
         return 1
     if args == ["ack"]:
         return ack_half(agent)
     if args == ["honor"]:
         return honor_half(agent)
-    code = max(_guarded(honor_half, agent, prefix="HONOR: "), _guarded(ack_half, agent))
-    if args[2:] == ["--triage"]:
-        triage_step(code)
-    return code
+    return max(_guarded(honor_half, agent, prefix="HONOR: "), _guarded(ack_half, agent))
 
 
 if __name__ == "__main__":

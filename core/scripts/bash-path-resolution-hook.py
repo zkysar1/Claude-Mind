@@ -112,31 +112,6 @@ def _named_by_an_agent(project_root, folder):
     return False
 
 
-def _root_in_use(project_root, paths, label, sub):
-    """The world or meta that the scripts use: once .mind-data/ is there it decides, and not the agent's conf (_paths.sh)."""
-    mind_data = os.path.join(project_root, ".mind-data")
-    if not os.path.isdir(mind_data):
-        return paths.get(label) or ""
-    return read_paths_conf(os.path.join(mind_data, ".env.local")).get(label) or os.path.join(mind_data, sub)
-
-
-def _is_a_memory(folder):
-    """Has a setup made one of it? The same question as _vp_memory in validate-paths.sh. Asked under both spellings of
-    the folder: Git Bash writes /c/mind for what Windows calls C:/mind."""
-    return any(os.path.isfile(os.path.join(name, file)) for name in (folder, norm_path(folder))
-               for file in ("knowledge/tree/_tree.yaml", "strategy-archive.yaml"))
-
-
-def _put_away(project_root, sub):
-    """The last step for a folder that nobody uses. A disk of its own (a container's /workspace) has no lasting place beside it."""
-    root = os.path.realpath(project_root)
-    if os.stat(root).st_dev != os.stat(os.path.dirname(root)).st_dev:
-        return ("Ask the user for a place that lasts, and move it there: this project is a disk of its own, and what lies "
-                "beside it can be gone with the container.")
-    return (f"In the project's folder, run (a full path outside the project is refused below, this relative one is not):\n"
-            f"  mv {sub} \"../{os.path.basename(root)}-{sub}-set-aside\"")
-
-
 def _resolve_agent_dir(project_root, agent):
     if AGENTS_PARENT_DIR:
         return os.path.join(project_root, AGENTS_PARENT_DIR, agent)
@@ -224,9 +199,6 @@ _MULTI_ARG_TAIL_RE = {
     for verb in MULTI_ARG_VERBS
 }
 _PATH_TOKEN_RE = re.compile(r'^' + PATH_CHARS + r'+$')
-# What stands in quotes belongs to one word, also with a space in it, and so does what follows it without one: cut there,
-# `mkdir "/a/My Drive/world/x"` was refused for /a/My, and `mkdir "$W"/x` would be for /x.
-_WORD_RE = re.compile(r'(?:"[^"]*"|\'[^\']*\'|[^\s"\'])+')
 
 # Heredoc opener: `<<DELIM`, `<<-DELIM`, `<<'DELIM'`, `<<"DELIM"`. Group 1 is
 # the delimiter with quotes stripped by the alternation.
@@ -736,11 +708,11 @@ def extract_targets(cmd, _depth=0):
             if _in_span(m.start(), spans) or _in_span(m.start(), remote):
                 continue
             tail = m.group(1)
-            for tok in _WORD_RE.findall(tail):
-                tok = re.sub(r'"([^"]*)"|\'([^\']*)\'', lambda q: q.group(1) or q.group(2) or "", tok)
+            for tok in tail.split():
+                tok = tok.strip('"\'')
                 if not tok or tok.startswith('-'):
                     continue
-                if not _PATH_TOKEN_RE.match(re.sub(r"""[ '"]""", "_", tok)):
+                if not _PATH_TOKEN_RE.match(tok):
                     continue
                 targets.append((verb, tok))
     targets.extend(_copy_targets(cmd, spans, remote))
@@ -898,7 +870,7 @@ def _judge(data, env):
     # command is usually unrelated; the message names the migration. It
     # deliberately repeats on every matching call until the stray is gone.
     # Skips: a box whose conf legitimately points WORLD/META at the repo-root
-    # dir (compared against the root in use), and conf-absent sessions
+    # dir (compared against the configured root), and conf-absent sessions
     # (cannot know the configured root — stay silent, fail-open).
     #
     # COLLECTED, not returned here: returning answers the call, and until
@@ -912,21 +884,21 @@ def _judge(data, env):
         try:
             for _label, _sub in (("WORLD_PATH", "world"), ("META_PATH", "meta")):
                 _stray = os.path.join(project_root, _sub)
-                _root = _root_in_use(project_root, paths, _label, _sub)
-                if os.path.isdir(_stray) and not is_under(norm_path(_root), norm_path(_stray)):
+                _configured = norm_path(paths.get(_label) or "")
+                if os.path.isdir(_stray) and norm_path(_stray) != _configured:
                     # : the lexical compare above reads a SYMLINK
                     # that resolves to the configured root as a stray (the
                     # vessel recipe links world -> knowledge, so the advisory
                     # fired on every write-shaped call and helped drive a
                     # StuckTracker STOP, ). isdir follows the link,
                     # norm_path does not: when the realpaths agree, the "stray"
-                    # IS the configured root — stay silent, and also when that
-                    # root is in it (world/main). normcase makes the
+                    # IS the configured root — stay silent. normcase makes the
                     # comparison right on case-insensitive filesystems; it is a
                     # no-op on POSIX.
                     try:
-                        _real = os.path.normcase(os.path.realpath(_stray))
-                        if _root and (os.path.normcase(os.path.realpath(_root)) + os.sep).startswith(_real + os.sep):
+                        if os.path.normcase(os.path.realpath(_stray)) == os.path.normcase(
+                            os.path.realpath(paths.get(_label) or "")
+                        ):
                             continue
                     except OSError:
                         pass
@@ -934,36 +906,20 @@ def _judge(data, env):
                     # use or not. validate-paths.sh says at each session start what to do.
                     if _named_by_an_agent(project_root, _stray):
                         continue
-                    # A conf with full paths in a project that was moved, a drive that is not there. Files are
-                    # copied only into a memory, and none of another memory's.
-                    if _is_a_memory(_stray) or not (_root and _is_a_memory(_root)):
-                        advisories.append(
-                            f"[stray-root-advisory] No agent reads '{_sub}/' in the project's folder, and it "
-                            f"can be the agents' memory. The {_label} is:\n"
-                            f"  {_root or '(unset)'}\n"
-                            f"So it looks when the project's folder was moved or got another name, or when a "
-                            f"drive is not there now. Leave it where it is, and run "
-                            f"`bash core/scripts/validate-paths.sh`: it says what to do."
-                        )
-                        continue
                     advisories.append(
                         f"[stray-root-advisory] A literal '{_sub}/' directory "
                         f"exists at the repo root:\n  {_stray}\n"
                         f"It is NOT the {_label} — the configured root is:\n"
-                        f"  {_root or '(unset)'}\n"
-                        f"If it is a folder of the project's own, with nothing of a Mind in it, leave it alone. "
-                        f"Else anything in it is invisible to the authoritative "
+                        f"  {paths.get(_label) or '(unset)'}\n"
+                        f"Anything in it is invisible to the authoritative "
                         f"store, the fleet, and git (2026-08-28: the asp-370 "
                         f"SDLC charter sat there ~7h, blocking the aspiration "
                         f"fleet-wide while local reads kept succeeding).\n"
-                        f"Fix NOW: copy the files that the configured root lacks into "
-                        f"it (own-cloud: fenced storage_backend.mirror_put, or "
+                        f"Fix NOW: migrate contents to the configured root "
+                        f"(own-cloud: fenced storage_backend.mirror_put, or "
                         f"the relevant store script), verify with "
-                        f"read_authoritative_bytes, and tell the user which of "
-                        f"the others differ. Then put the stray directory away "
-                        f"and keep it, for it can be all that an agent has "
-                        f"learned. {_put_away(project_root, _sub)}\n"
-                        f"This advisory repeats as long as it is here."
+                        f"read_authoritative_bytes, then remove the stray "
+                        f"directory. This advisory repeats until it is gone."
                     )
         except Exception:
             pass

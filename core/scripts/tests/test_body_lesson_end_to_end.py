@@ -229,7 +229,7 @@ def vessel(tmp_path, request):
             "id": "asp-101", "title": "Know this place", "description": "Learn what is here.", "status": "active", "priority": "HIGH",
             "goals": [{"id": "g-101-01", "title": "Find out what the well holds", "description": "Go there and look.",
                        "status": "pending", "priority": "HIGH", "participants": ["agent"], "category": "exploration",
-                       "origin_signal": "idea:what-the-well-holds", "verification": {"outcomes": ["What the well holds is known"], "checks": []}}]}))
+                       "origin_signal": "user_directive", "verification": {"outcomes": ["What the well holds is known"], "checks": []}}]}))
         yield place
 
 
@@ -359,21 +359,17 @@ def test_an_aspire_recorded_for_the_upkeep_goal_in_hand_waits_there_and_its_outc
     assert changed <= {"body_aspire", "last_modified"}, changed  # the loop closes it, with a note of its own
 
 
-@pytest.mark.parametrize("ended, asked", [
-    ({"outcome": "unmet", "reason": "end state not met: open"}, "KEEP (a surprise)"),
-    ({"verdict": "evidence", "reason": "state changed"}, "Keep the line about the newest with:")], ids=["a-surprise", "the-clock"])
-def test_an_act_is_still_offered_after_a_line_that_cites_none_and_after_hundreds_of_entries(vessel, ended, asked):
+def test_an_act_is_still_offered_after_a_line_that_cites_none_and_after_hundreds_of_entries(vessel):
     vessel.start()
     assert vessel.typed(after("Send it like this:", vessel.act()), FIRST).returncode == 0
-    own = vessel.ends("Look down the well", **ended)
+    own = vessel.ends("Look down the well", outcome="unmet", reason="end state not met: open")
     vessel.passers_by(230)
     vessel.passes(1)
     note = vessel.sh('bash core/scripts/character-record.sh --learn --not-an-act "Say who you mean when two stand near"')
     assert note.returncode == 0, note
     vessel.passes(11)
-    told = vessel.act()
-    assert asked in told and told.count(" --learn --body-entry ") == 1, told
-    assert f"\n    bash core/scripts/character-record.sh --learn --body-entry {own} " in told, told
+    assert after("Keep the line about the newest with:", vessel.act()).startswith(
+        f"bash core/scripts/character-record.sh --learn --body-entry {own} ")
     pages = [vessel.ok("bash core/scripts/body-log-read.sh") for _ in range(5)]
     assert [f'"seq": {own.rpartition(":")[2]},' in page for page in pages] == [True, False, False, False, False]
 

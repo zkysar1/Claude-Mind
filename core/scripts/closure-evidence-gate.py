@@ -49,8 +49,7 @@ THE RE-READ HOLD (g-378-19326). A MET row that the independent re-read
 (gates/closure_reread.py) flags refuses a completed close of a one-off goal with
 declared outcomes until the note settles
 it: the row shows the clause, reads NOT MET, or is answered by a REREAD line that
-quotes the note and that the reader, asked once more, finds the clause in
-(g-378-19768). With nothing cached from the pre-flight, the close reads the note
+quotes the note. With nothing cached from the pre-flight, the close reads the note
 itself. --override does not lift a hold: its REREAD answer is the checkable form
 of "the reader is wrong" (guard-5593). A reader that fails holds nothing.
 
@@ -72,7 +71,6 @@ import re
 import socket
 import subprocess
 import sys
-import time
 from datetime import datetime
 from pathlib import Path
 
@@ -283,21 +281,19 @@ def _advise(text: str) -> None:
         print(text, file=sys.stderr)
 
 
-def reread_advisory(goal_id: str, goal: dict, note: str, call: bool, *, started: float,
-                    note_source: str = "", stored: bool = False, source: str = "world",
+def reread_advisory(goal_id: str, goal: dict, note: str, call: bool, *, note_source: str = "",
+                    stored: bool = False, source: str = "world",
                     worker: bool = False) -> tuple[dict, str, list]:
     """(JSON fields, stderr text, held rows) for the  re-read and its hold
     (g-378-19326). Never raises, and imports its module here: a fault in it costs the re-read,
     never the verdict, where an import failure at the top of this file would exit 1 and skip the
     whole gate. call=False (every run but --reread-call) reads only a cached answer, so the close
     waits on no model, unless the hold applies to it. A held row is a flagged row the note does
-    not settle (closure_reread.settle); a fault before that point holds nothing. started is when
-    this run began (time.monotonic()): its model calls all end DEADLINE_S later."""
+    not settle (closure_reread.settle); a fault before that point holds nothing."""
     try:
         from gates import closure_reread
-        deadline = started + closure_reread.DEADLINE_S
         findings, checked, skipped, error, meta = closure_reread.reread(goal, note, WORLD_DIR,
-                                                                        deadline, call=call)
+                                                                        call=call)
         fields: dict = {}
         if findings:
             fields["reread_rows"] = findings[:8]
@@ -315,7 +311,7 @@ def reread_advisory(goal_id: str, goal: dict, note: str, call: bool, *, started:
         answered: list = []
         if meta.get("hold"):
             fields["reread_hold_on"] = True
-            held, answered = closure_reread.settle(goal, note, findings, meta["cfg"], deadline)
+            held, answered = closure_reread.settle(goal, note, findings)
             if answered:
                 fields["reread_answered"] = answered
         if held:
@@ -401,7 +397,6 @@ def main(argv=None) -> int:
                     help="a refusal also leaves one line on the goal (do_verify passes it; a "
                          "preflight does not, so checking a draft note writes nothing) (g-378-18534)")
     args = ap.parse_args(argv)
-    started = time.monotonic()
     # Drain stdin FIRST: do_verify pipes the summary in, and an early return
     # below must not leave the writer on a closed pipe. Bytes decoded as UTF-8:
     # under a cp1252 locale sys.stdin.read() raised on a curly quote (byte 0x9d),
@@ -477,8 +472,7 @@ def main(argv=None) -> int:
     if not args.pre_pass and args.status == "completed":
         rr_fields, reread_text, held = reread_advisory(args.goal, goal, note, args.reread_call,
                                                        note_source=note_source, stored=stored,
-                                                       source=args.source, worker=worker,
-                                                       started=started)
+                                                       source=args.source, worker=worker)
         fields.update(rr_fields)
     if result["decision"] != "block" and not held:
         _emit(result["decision"], args.goal, **fields)

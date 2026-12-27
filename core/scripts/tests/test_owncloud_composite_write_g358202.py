@@ -11,9 +11,8 @@ Coverage:
   2. steady state: one mutation PUTs one segment and the head, under the fence the write read
   3. the head PUT is the commit point: a head that loses the race leaves the winner's head and an
      orphan segment; a failed segment PUT never reaches the head; AccessDenied is loud
-  4. an existing segment is not an error and is not rewritten; a cache miss reads the head it replaces, once, and
-     sends what changed (g-378-15917); when that read is refused or useless it attempts every name but stores each
-     once; a head that moves after the read loses nobody's change
+  4. an existing segment is not an error and is not rewritten; a cache miss attempts every name
+     but stores each once
   5. the plain whole-object PUT is unchanged: flag off, flag naming another env, a store off the
      allowlist, a store under the size floor, a store the layout refuses (warned once); a goal list
      appended out of string order is NOT refused (U10): it goes out as a composite with a tail in the head
@@ -28,11 +27,9 @@ File basename starts with ``test_`` so domain-leak-check.sh skips it.
 from __future__ import annotations
 
 import hashlib
-import io
 import json
 import logging
 import sys
-import threading
 from pathlib import Path
 
 import pytest
@@ -220,64 +217,7 @@ def test_a_segment_that_already_exists_is_not_an_error_and_is_not_rewritten(s3, 
     assert be.read_authoritative_bytes(p) == new
 
 
-def _cold(s3, root, etag, key):
-    """A backend that holds the fence but no head: after a restart, or when another process refreshed the mirror."""
-    be = _backend(root, s3)
-    be._etags[key] = etag
-    return be
-
-
-def _on_conditional_get(monkeypatch, s3, fn):
-    """Run `fn(kw, real)` for a GET under IfMatch (only _replaced_head makes one); returns the calls seen."""
-    real, seen = s3.get_object, []
-
-    def get_object(**kw):
-        if "IfMatch" not in kw:
-            return real(**kw)
-        seen.append(kw)
-        return fn(kw, real)
-
-    monkeypatch.setattr(s3, "get_object", get_object, raising=False)
-    return seen
-
-
-def test_a_cache_miss_reads_the_head_once_and_sends_only_what_changed(s3, tmp_path, monkeypatch, gz):
-    be, p, key = _prepare(s3, tmp_path)
-    be.write_bytes(p, _legacy(_mutated()))
-    cold = _cold(s3, tmp_path, be._etags[key], key)
-    third = _another_mutation(_mutated, 9, 3)
-    seen = _on_conditional_get(monkeypatch, s3, lambda kw, real: real(**kw))
-    mark, log_mark = len(s3.puts), len(s3.log)
-    cold.write_bytes(p, third)
-    puts = s3.puts[mark:]
-    assert [kw["IfMatch"] for kw in seen] == [be._etags[key]] and seen[0]["Key"] == key
-    assert len(puts) == 2 and "/asp-9/" in puts[0]["Key"] and puts[1]["Key"] == key
-    assert puts[1]["IfMatch"] == be._etags[key]  # the commit is still fenced on the version the write began from
-    assert not [k for k in s3.since("head", log_mark) if _is_segment_key(k)]  # nothing was refused, so nothing is looked at
-    assert cold.read_authoritative_bytes(p) == third
-    cold.write_bytes(p, _another_mutation(_mutated, 4, 2))
-    assert len(seen) == 1  # the head it wrote is held from here on
-
-
-def _refused(code):
-    def fn(kw, real):
-        raise ClientError({"Error": {"Code": code, "Message": code}}, "GetObject")
-    return fn
-
-
-def _lost(kw, real):
-    raise OSError("the connection went away")
-
-
-def _body(data):
-    return lambda kw, real: {**real(**kw), "Body": io.BytesIO(data)}
-
-
-@pytest.mark.parametrize("answer", [_refused("AccessDenied"), _refused("PreconditionFailed"), _refused("NoSuchKey"),
-                                    _refused("SlowDown"), _lost, _body(b""), _body(b"{}"),
-                                    _body(comp._HEAD_PREFIX + b" cut o")],
-                         ids=["denied", "moved", "gone", "busy", "no-connection", "empty", "not-a-head", "cut-off"])
-def test_a_head_that_cannot_be_read_first_leaves_the_write_as_it_was(s3, tmp_path, monkeypatch, answer):
+def test_a_cache_miss_attempts_every_segment_but_stores_each_name_once(s3, tmp_path):
     be, p, key = _prepare(s3, tmp_path)
     be.write_bytes(p, _legacy(_mutated()))
     prefix = comp.segment_s3_key(key, "")
@@ -286,103 +226,13 @@ def test_a_head_that_cannot_be_read_first_leaves_the_write_as_it_was(s3, tmp_pat
         return len(s3.list_objects_v2(Bucket=BUCKET, Prefix=prefix).get("Contents", []))
 
     before = stored_segments()
-    cold = _cold(s3, tmp_path, be._etags[key], key)
+    restarted = _backend(tmp_path, s3)  # an empty head cache, as after a daemon restart
+    restarted._etags[key] = be._etags[key]
     third = _another_mutation(_mutated, 9, 3)
     mark = len(s3.puts)
-    with monkeypatch.context() as m:
-        assert _on_conditional_get(m, s3, answer) == []
-        cold.write_bytes(p, third)
-    assert len(s3.puts[mark:]) == len(comp.plan_write(None, third).segments) + 1  # every name attempted, then the head
+    restarted.write_bytes(p, third)
+    assert len(s3.puts[mark:]) == len(comp.plan_write(None, third).segments) + 1
     assert stored_segments() == before + 1  # only the one changed segment was actually stored
-    assert cold.read_authoritative_bytes(p) == third
-
-
-def test_a_gzipped_whole_object_is_not_downloaded_to_look_for_a_head(s3, tmp_path, monkeypatch, caplog):
-    monkeypatch.setenv("OWNCLOUD_GZIP_STORES", ENV_ID)
-    be, p, key = _setup(tmp_path, s3)
-    old = _legacy(_records())
-    etag = s3.put_object(Bucket=BUCKET, Key=key, **codec.put_kwargs(old))["ETag"]
-
-    class Untouched:
-        closed = False
-
-        def read(self):
-            raise AssertionError("the whole object was downloaded")
-
-        def close(self):
-            self.closed = True
-
-    stream = Untouched()
-    _on_conditional_get(monkeypatch, s3, lambda kw, real: {**real(**kw), "Body": stream})
-    assert be._replaced_head({"Bucket": BUCKET, "Key": key, "IfMatch": etag}) is None and stream.closed
-    assert be._replaced_head({"Bucket": BUCKET, "Key": key, "IfNoneMatch": "*"}) is None  # a create replaces nothing
-    assert not caplog.records  # and neither is reported as a failed read
-
-
-def _status(raw):
-    return {g["id"]: g["status"] for r in map(json.loads, raw.splitlines()) for g in r["goals"]}
-
-
-def test_a_head_that_moves_between_the_read_and_the_write_loses_nobodys_change(s3, tmp_path, monkeypatch):
-    be, p, key = _prepare(s3, tmp_path / "peer")
-    be.write_bytes(p, _legacy(_records()))
-    cold = _cold(s3, tmp_path / "mine", be._etags[key], key)
-    mine = tmp_path / "mine" / "world" / "aspirations.jsonl"
-    mine.parent.mkdir(parents=True)
-    mine.write_bytes(p.read_bytes())
-
-    def then_a_peer_commits(kw, real):
-        out = real(**kw)
-        be.write_bytes(p, _another_mutation(_records, 3, 5))
-        return out
-
-    seen = _on_conditional_get(monkeypatch, s3, then_a_peer_commits)
-    cold.write_bytes(mine, _another_mutation(_records, 9, 3))
-    assert len(seen) == 1
-    both = _status(cold.read_authoritative_bytes(mine))
-    recs = _records()
-    assert both[recs[3]["goals"][5]["id"]] == both[recs[9]["goals"][3]["id"]] == "completed"
-    assert s3.puts[-1]["IfMatch"] != seen[0]["IfMatch"]  # the write planned on the old head was refused and merged
-
-
-def test_two_cold_writers_at_once_both_keep_their_change(s3, tmp_path, monkeypatch):
-    first, p, key = _prepare(s3, tmp_path / "seed")
-    first.write_bytes(p, _legacy(_records()))
-    one_at_a_time = threading.RLock()  # the double's compare-and-put is two steps; a store's is one
-    real_put, met = s3.put_object, threading.Barrier(2, timeout=30)
-
-    def put_object(**kw):
-        with one_at_a_time:
-            return real_put(**kw)
-
-    monkeypatch.setattr(s3, "put_object", put_object)
-
-    def both_have_read(kw, real):
-        out = real(**kw)
-        met.wait()
-        return out
-
-    seen, errors = _on_conditional_get(monkeypatch, s3, both_have_read), []
-
-    def writer(box, asp, goal):
-        try:
-            be = _cold(s3, tmp_path / box, first._etags[key], key)
-            mine = tmp_path / box / "world" / "aspirations.jsonl"
-            mine.parent.mkdir(parents=True)
-            mine.write_bytes(p.read_bytes())
-            be.write_bytes(mine, _another_mutation(_records, asp, goal))
-        except BaseException as exc:  # noqa: BLE001 - re-raised below, on the test's own thread
-            errors.append(exc)
-
-    threads = [threading.Thread(target=writer, args=a) for a in (("a", 3, 5), ("b", 9, 3))]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join(60)
-    assert not errors and len(seen) == 2  # both planned on the same head
-    both, recs = _status(first.read_authoritative_bytes(p)), _records()
-    assert both[recs[3]["goals"][5]["id"]] == both[recs[9]["goals"][3]["id"]] == "completed"
-    assert len(both) == len(recs) * 240
 
 
 # --- 5. the plain whole-object PUT is unchanged ------------------------------------------------------------

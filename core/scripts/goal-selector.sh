@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# Rank the goals the agent could take next. goal-selector.py does the scoring; this wrapper makes
-# `select` the default command, adds --field <name> to print one field of the top goal, and turns an
-# empty output into a failure. Exit codes of its own: 7 empty output, 8 no candidates, 9 no such field.
 set -euo pipefail
 source "$(cd "$(dirname "$0")" && pwd)/_paths.sh"
 cd "$PROJECT_ROOT"

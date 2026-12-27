@@ -451,8 +451,8 @@ def runner_acquire(ctx) -> "Response":  # type: ignore[name-defined]
     never PIN ownership; only a genuinely-LIVE peer yields {"held": true} (a
     successful stale reclaim returns acquired=true, reclaimed_stale=true).
     {"held": true} is a NORMAL 200 answer (a live peer owns it), not an error.
-    A no-op only on a local backend without a git remote (_local_claim_store);
-    import/DDB errors return 500 with the reason (the /start gate decides
+    No-op under the local
+    backend; import/DDB errors return 500 with the reason (the /start gate decides
     — fail-open so a transient DDB hiccup never blocks a legitimate start)."""
     from ..server import Response
     agent = (ctx.query.get("agent") or "").strip()
@@ -489,7 +489,7 @@ def runner_acquire(ctx) -> "Response":  # type: ignore[name-defined]
         # endpoint answered {"held": true}, and runner-claim.sh told the operator
         # "another machine owns a live claim for this agent" while the claim
         # namespace was empty. Answer with the remote's own words instead; the
-        # wrapper prints them and exits 1, and /start proceeds without a claim.
+        # wrapper prints FAILED (rc=2), and /start halts on a TRUE diagnosis.
         return Response.json(
             {"backend": backend, "ok": False, "store_error": True,
              "error": f"claim store unwritable: {e}"}, status=500)
@@ -577,9 +577,9 @@ def runner_heartbeat(ctx) -> "Response":  # type: ignore[name-defined]
 
     Called from the per-iteration heartbeat tick so the DDB heartbeat advances
     with the local file mtime (design §4). Token-conditional in the backend: a
-    reclaimed runner cannot resurrect its heartbeat (mismatch raises). A no-op only
-    on a local backend without a git remote; errors return 500 (heartbeat-tick.sh
-    fails open on this — a DDB hiccup must never block an iteration)."""
+    reclaimed runner cannot resurrect its heartbeat (mismatch raises). No-op under
+    the local backend; errors return 500 (heartbeat-tick.sh fails open on this — a
+    DDB hiccup must never block an iteration)."""
     from ..server import Response
     agent = (ctx.query.get("agent") or "").strip()
     token = (ctx.query.get("token") or "").strip()
@@ -601,8 +601,8 @@ def runner_release(ctx) -> "Response":  # type: ignore[name-defined]
 
     Called at /stop AFTER the final S3 flush (design §4/§6). The backend returns
     transitioned=False (NOT an error) when the claim was already reclaimed/idle,
-    so /stop always succeeds. A no-op only on a local backend without a git remote;
-    errors return 500 (the /stop sequence warns and proceeds)."""
+    so /stop always succeeds. No-op under the local backend; errors return 500
+    (the /stop sequence warns and proceeds)."""
     from ..server import Response
     agent = (ctx.query.get("agent") or "").strip()
     token = (ctx.query.get("token") or "").strip()
@@ -628,8 +628,8 @@ def runner_claims(ctx) -> "Response":  # type: ignore[name-defined]
     show which machine owns each agent's RUNNING slot and how fresh its heartbeat
     is. Read-only, no agent/token param (unlike the acquire/heartbeat/release
     trio). Env-scoped in the backend (`list_runner_claims` filters on the
-    `<customer><env-id>/` prefix), so a fleet env never sees prod's rows. An empty
-    list on a local backend without a git remote; import/DDB errors return 500 with
+    `<customer><env-id>/` prefix), so a fleet env never sees prod's rows. No-op
+    under the local backend (empty claims list); import/DDB errors return 500 with
     the reason (a read-only health probe must degrade to a diagnostic, never a
     stack).
 

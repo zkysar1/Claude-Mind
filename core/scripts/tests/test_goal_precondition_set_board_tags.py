@@ -66,8 +66,6 @@ def board(monkeypatch):
     b = _Board()
     monkeypatch.setattr(PCS, "_board_carried", b)
     monkeypatch.setattr(PCS, "_convention_text", lambda: CONVENTIONS)
-    # step 4e reads the board folder; these tests cover step 4c only
-    monkeypatch.setattr(PCS, "channel_file_verdict", lambda e: ("noop", None))
     return b
 
 

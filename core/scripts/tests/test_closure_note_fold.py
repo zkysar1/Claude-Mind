@@ -68,7 +68,6 @@ Run:
 from __future__ import annotations
 
 import json
-import re
 import os
 import shlex
 import subprocess
@@ -471,13 +470,7 @@ def test_the_note_on_the_status_write_is_the_note_the_old_path_wrote(tmp_path, r
     op, _, old = _close(tmp_path / "old", repo, fold=False)
     assert op.returncode == 0, op.stdout + op.stderr
     direct = old["direct"].read_text(encoding="utf-8")
-    # : the folded close passes --closing-status, so its mark records the
-    # status it closes with; the old path could only record the status the goal held
-    # before the close. That one token is the intended difference.
-    status_token = re.compile(r"closeStatus=[a-z-]+")
-    same = lambda text: status_token.sub("closeStatus=X", cew._no_ts(text))
-    assert same(riding) == same(direct), "the folded note is not the note the old path wrote"
-    assert "closeStatus=completed" in riding, riding
+    assert cew._no_ts(riding) == cew._no_ts(direct), "the folded note is not the note the old path wrote"
     # : the auto-mark block now rides the END (), so the
     # signature is no longer the last line; _unmarked pins the narrative+signature.
     assert cew._unmarked(riding).startswith(NARRATIVE) and cew._unmarked(riding).rsplit("\n", 1)[-1].startswith("Auto-signed:")
@@ -702,7 +695,7 @@ _probe_goal_status() {{ printf '%s' "in-progress"; }}
 
 def test_the_retry_line_names_the_narrative_file_and_hides_the_staged_copy():
     retry, err = _retry(onf="/x/staged.txt", extra='NARRATIVE_FILE="/x/narrative.md"; NOTE_STAGED=1')
-    assert retry and "--narrative-file '/x/narrative.md'" in retry, err
+    assert retry and '--narrative-file "/x/narrative.md"' in retry, err
     assert "--outcome-note-file" not in retry, retry
 
 
@@ -711,7 +704,7 @@ def test_the_retry_line_of_a_hand_passed_note_is_unchanged_and_needs_no_new_vari
     on `NARRATIVE_FILE: unbound variable`: a new variable it reads must have a default."""
     retry, err = _retry(onf="/x/hand.txt")
     assert "unbound variable" not in err, err
-    assert retry and "--outcome-note-file '/x/hand.txt'" in retry, err
+    assert retry and '--outcome-note-file "/x/hand.txt"' in retry, err
     assert "--narrative-file" not in retry, retry
 
 
@@ -720,8 +713,8 @@ def test_the_retry_line_of_a_hand_passed_note_is_unchanged_and_needs_no_new_vari
 def test_the_flag_is_parsed_and_the_retry_line_names_it():
     src = (SCRIPTS / "iteration-close.sh").read_text(encoding="utf-8")
     assert "--narrative-file) NARRATIVE_FILE=" in src
-    assert '--narrative-file "${NARRATIVE_FILE:-}"\n' in src, "the retry line must name the narrative file"
-    assert '"${NOTE_STAGED:-0}" -eq 0 ]] && _given+=(--outcome-note-file' in src, (
+    assert 'cmd+=" --narrative-file' in src, "the retry line must name the narrative file"
+    assert '"${NOTE_STAGED:-0}" -eq 0 ]] && cmd+=" --outcome-note-file' in src, (
         "the retry line must not print the staged temp path as a user-supplied note")
 
 

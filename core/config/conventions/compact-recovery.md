@@ -176,7 +176,7 @@ The precompact hook (`precompact-checkpoint.py`) saves:
 |-------|--------|---------|
 | `all_slots` | Full `slots` dict from WM | ALL slot types including dynamic ones |
 | `slot_meta` | WM `slot_meta` dict | Slot age/activity tracking |
-| `encoding_queue` | Top-level WM key | Items pending tree encoding; a value that is no list is kept as one item |
+| `encoding_queue` | Top-level WM key | Items pending tree encoding |
 | `prior_encoding_items` | Accumulated across compactions | Multi-compaction item preservation |
 | `goals_completed_this_session` | Top-level WM key | Session progress tracking |
 | `aspiration_touched_last` | Top-level WM key | Loop continuity |
@@ -187,11 +187,6 @@ The precompact hook (`precompact-checkpoint.py`) saves:
 
 Legacy keys (`active_context`, `micro_hypotheses`, `knowledge_debt`, `known_blockers`) are
 also included for backward compatibility with older Phase -0.5c implementations.
-
-The store takes any value for all but two slots, so nothing a Mind stored may cost it the
-checkpoint: a sentence where a map belongs is saved as it is, and a lone surrogate (half an
-emoji) goes through the pure-Python dumper, because libyaml's refuses it (g-378-20010). An
-older checkpoint that can't be read gives way to the new one, which then counts from 1.
 
 ---
 
@@ -205,7 +200,7 @@ pieces serve that, all fail-open and none a gate (`core/scripts/compaction_prime
 | Piece | Where it runs | What it does |
 |-------|---------------|--------------|
 | Primer | `compaction-primer.sh arm`, from `iteration-close.sh` `do_productivity_check`, above the ITERATION COMPLETE imperative | When `session/context-budget.json` is fresh (10 minutes) and reads zone `tight`, writes `session/compaction-primer.json` (`armed_at`, `expires_at` 45 minutes on, `zone`, `pct_to_autocompact`, `headroom_tokens`), prints one line and appends one diary entry. A fresh non-tight reading, an expired flag and the next compaction remove it. A stale or unreadable budget changes nothing. |
-| Placement row | `record_compaction`, called by `precompact-checkpoint.py` after its checkpoint write, or when that write fails | Appends one row per compaction to `session/compaction-placement.jsonl`: `mid_goal` (true when the iteration checkpoint names a goal, false when none exists, null when it is unreadable), `role` (reducer, or worker when the checkpoint lives under `sessions/<sid>/`), `primer_armed`, the budget reading. Only the reducer's compaction removes the flag. |
+| Placement row | `record_compaction`, called by `precompact-checkpoint.py` after its checkpoint write | Appends one row per compaction to `session/compaction-placement.jsonl`: `mid_goal` (true when the iteration checkpoint names a goal, false when none exists, null when it is unreadable), `role` (reducer, or worker when the checkpoint lives under `sessions/<sid>/`), `primer_armed`, the budget reading. Only the reducer's compaction removes the flag. |
 | Report | `compaction-primer.sh report [--since T] [--until T] [--role reducer, worker or all]` | The share of compactions that landed mid-goal over `[since, until)`; unknown rows stay out of the denominator. This is the before/after measurement of g-353-144 outcome 2. |
 
 The flag's consumer is the `compaction_primer_bonus` criterion in `goal-selector.py` (g-353-144 unit 2). On
@@ -241,17 +236,6 @@ The postcompact restore (`postcompact-restore.py`) prints to stdout:
 - **Reasoning snapshot** (pre-compaction synthesis if available)
 - **Pending agents**, **blocked-sleep** warnings
 - **Identity reminder** + **action directive**
-
-Without a readable checkpoint a shorter text takes its place ("degraded"): what is missing or could not be
-shown, the re-arm, the in-flight goal when one is recorded, the kept lines, the action directive. A resident
-(the Zak-Code harness) gets it after every such compaction, because its harness replays no skill text; Claude
-Code gets it when a goal is in flight or the checkpoint is there and could not be shown.
-
-While a graceful stop of this session is asked for or half done, the text names the stop instead (g-378-20010):
-where it stands, its one next call (`Skill(aspirations-graceful-stop)` with `args='--resume'`) and the kept
-lines. Nothing of the loop: `iteration-open.sh` opens a round without a look at the stop, and the re-arm is
-refused once D1 has set IDLE. Both loops get it; `stop_in_progress.py` `restore_text_for` decides. After D6,
-which removes `running-session-id`, the hook prints nothing and the stop hook names the steps that are left.
 
 That list is the reducer's banner. A **worker Body** (a session that forked
 `sessions/<SID>/working-memory.yaml`) gets a shorter one instead (g-375-04):

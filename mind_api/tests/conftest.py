@@ -244,10 +244,6 @@ os.environ.pop("RT_NO_AUTOSPAWN", None)
 # test's own RT_DIR, and a suite launched with it exported wrote to the live stores (measured
 # 2026-12-21, core/scripts/tests/conftest.py).
 os.environ.pop("RT_PORT_FILE", None)
-# RUNTIME_DIR is dropped too. A launcher that exports one (deployment-shaped-run.py, a scratch dir) moves every
-# test daemon's port file there, because lifecycle.runtime_dir honors it, while the wrapper under test reads
-# RT_DIR alone, so each such test ended "daemon is unreachable". A test of the override sets it for itself.
-os.environ.pop("RUNTIME_DIR", None)
 _BOOTSTRAP_ENV = {
     key: os.environ.get(key, _UNSET)
     # BODY_WM_PATH is captured AFTER the pop loop above, so it reads _UNSET and

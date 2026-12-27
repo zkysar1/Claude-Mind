@@ -17,8 +17,6 @@ WHAT LIMITS IT, so it cannot circle on nothing:
   a round that was asked for its finding (body_manners.finding_ask) earns no return: the question must not buy a round
                    (g-374-17938).
   MAX_PER_HOUR     returns in any rolling hour; the next one is refused and the goal waits for its clock.
-A standing goal the loop cannot take is not called back: held, meant for another agent, on a stored wait that is not
-met, or blocked by an id this queue does not hold (goal-selector.py refuses each).
 Any doubt (no state yet, an unreadable queue, a failed write) means no early return: the clock still brings the goal.
 """
 from __future__ import annotations
@@ -47,7 +45,6 @@ STATE_NAME = "standing-goal-recall.json"
 # Goals a detector or an alarm filed, and upkeep of the Mind itself: open, but not work on the subject.
 MACHINE_SIGNALS = ("detector:", "unblock:", "investigate:", "residual:")
 UPKEEP_CLASSES = frozenset(("hygiene", "framework"))
-DONE = frozenset(("completed", "decomposed"))          # what the selector counts as done for a blocked_by
 
 
 def newest_note(world):
@@ -61,10 +58,8 @@ def is_subject(goal):
                 or str(goal.get("origin_signal") or "").startswith(MACHINE_SIGNALS))
 
 
-def is_open(goal, status_of, me, now, unknown="completed"):
-    """True when the loop could be offered `goal` now. `unknown` is the status taken for a blocker this queue does not
-    hold: "completed" for another subject goal, so doubt keeps the clock; None for the standing goal, so doubt holds
-    it."""
+def is_open(goal, status_of, me, now):
+    """True when the loop could be offered `goal` now. A blocker this queue does not know leaves it open."""
     if goal.get("status", "pending") == "in-progress":
         return True
     if goal.get("status", "pending") != "pending" or goal.get("defer_reason"):
@@ -72,25 +67,8 @@ def is_open(goal, status_of, me, now, unknown="completed"):
     if str(goal.get("deferred_until") or "")[:19] > now.isoformat():
         return False
     who = goal.get("participants") or ["agent"]
-    blockers = goal.get("blocked_by") or []
-    if isinstance(blockers, str):
-        blockers = [blockers]
-    return ("agent" in who or me in who) and all(status_of.get(b, unknown) in DONE for b in blockers)
-
-
-def selector_refuses(goal, me):
-    """True for the two holds is_open() does not read, as goal-selector.py reads them: a goal meant for another agent,
-    and a stored wait (verification.preconditions with a type, or fire_when) that is not met."""
-    from aspirations import routes_away_from
-    from predicate import evaluate_all
-    if routes_away_from(goal.get("intended_agent"), me):
-        return True
-    waits = [p for p in (goal.get("verification") or {}).get("preconditions") or []
-             if isinstance(p, dict) and "type" in p]
-    fire_when = goal.get("fire_when")
-    if isinstance(fire_when, dict) and "type" in fire_when:
-        waits.append(fire_when)
-    return not all(r.passed for r in evaluate_all(waits, mode="fail_fast", include_skippable=False))
+    return ("agent" in who or me in who) and all(
+        status_of.get(b, "completed") == "completed" for b in goal.get("blocked_by") or [])
 
 
 def standing_goal(aspirations, seeds=frozenset()):
@@ -136,10 +114,8 @@ def decide(aspirations, state, note, now, me, seeds=frozenset(), finished=(), as
         new["earned"] = note > state["note"]
         if asked and asked != state.get("asked") and asked <= str(standing.get("lastAchievedAt") or "")[:19]:
             new["earned"], new["asked"] = False, asked
-    status_of = {g.get("id"): g.get("status", "pending")
-                 for a in aspirations if (a.get("status") or "active") == "active"
-                 for g in a.get("goals") or [] if isinstance(g, dict)}
-    if not is_open(standing, status_of, me, now, unknown=None) or selector_refuses(standing, me):
+    status_of = {g.get("id"): g.get("status", "pending") for g in goals}
+    if not is_open(standing, status_of, me, now):
         return None, f"{standing.get('id')} is held, so the loop could not take it", new
     if standing.get("status", "pending") != "pending" or not_due_yet(standing, now=now) is None:
         return None, "it is on offer already", new

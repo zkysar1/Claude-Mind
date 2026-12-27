@@ -482,11 +482,10 @@ for this call. Where `answers_on` names the kind of box the call is on, that ans
     gate's starts renew it.
 - The zero-retrieval pulse (`retrieval-pulse`; `_retrieval_pulse_fast.py`), compared on every kind of box until its tally
   allowed more (g-378-18700, 2026-12-17), answered on `posix` since 2026-12-19 (g-378-19207: each of six `posix` seats read
-  5,877 to 12,933 `match` at version 2, 62,665 in all, and none had a `mismatch`, `unpaired` or `failed` file) and on
-  `windows` since 2026-12-24 (g-378-18700: one Windows desktop read 5,124 `match` at version 3, no `mismatch` or `failed`
-  file, 763 calls `unpaired`), and still compared on every other kind. `retrieval-pulse-hook.sh` runs after every call of
-  every tool, and almost every call is a silent tick: one more in `body-context-reads-pulse.txt` beside the session's tracker,
-  and nothing printed. The answerer speaks for that tick and leaves every other call to the child.
+  5,877 to 12,933 `match` at version 2, 62,665 in all, and none had a `mismatch`, `unpaired` or `failed` file) and still
+  compared on every other kind. `retrieval-pulse-hook.sh` runs after every call of every tool, and almost every call
+  is a silent tick: one more in `body-context-reads-pulse.txt` beside the session's tracker, and nothing printed. The answerer
+  speaks for that tick and leaves every other call to the child.
   - Whom it answers for. A payload whose first key is a plain session id, from a dispatcher with none of `PATH_ENV_NAMES` in
     its environment, for a session with exactly one flat `binding.yaml`, under an agent that has a `local-paths.conf`. The
     binding is read as the injector reads it (`_flat_binding`).

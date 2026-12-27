@@ -1786,104 +1786,6 @@ def load_fan_in_config():
 FAN_IN_CONFIG = load_fan_in_config()
 
 
-# --- CRITICAL-BLOCKER-SURFACE GRAPH CENSUS () ---
-# The critical_blocker_surface criterion used to read the STATIC
-# world/team-state.yaml critical_blockers[] snapshot, written only by
-# team-state-session-end.py at session end — a path a perpetual loop seldom
-# reaches — so the term read 0 on every live row even when high-downstream
-# roots existed.  moves the census to SELECT TIME: count the live,
-# non-terminal dependents of each scored goal from the SAME dependency edges
-# apply_fan_in_boost reads (blocked_by strings + goal_completed_after
-# precondition rows, never depends_on — guard-4554), so the term fires the
-# moment a 3+-downstream root is itself selectable. Pure given the queues and
-# the scored list; unit-tested with a live positive control.
-def critical_blocker_graph_census(world_aspirations, agent_aspirations, scored):
-    """Return {goal_id: live_dependent_count} for every scored goal that IS a
-    blocker, from the dependency graph at select time (g-306-828).
-
-    Counts NON-TERMINAL dependents only, so the census falls as dependents close
-    — decay is structural, exactly as apply_fan_in_boost's. Edges are read the
-    same way as that pass: blocked_by strings and goal_completed_after
-    precondition rows; depends_on is NEVER read (guard-4554: its values are
-    dicts and would raise on a set union). An id both queues hold keys with the
-    queue prefix (queue_key), so a cross-queue edge names the right goal. Only
-    ids that appear on a scored row are kept — the census exists to score a
-    candidate, not to lift an absent goal. Fail-open: malformed input -> {}.
-    """
-    if not isinstance(scored, list) or not scored:
-        return {}
-    scored_ids = set()
-    for s in scored:
-        if isinstance(s, dict):
-            gid = s.get("goal_id")
-            if isinstance(gid, str) and gid:
-                scored_ids.add(gid)
-    if not scored_ids:
-        return {}
-    key = queue_key(world_aspirations, agent_aspirations)
-    counts = {}
-    for source, asp in ([("world", a) for a in world_aspirations or []]
-                        + [("agent", a) for a in agent_aspirations or []]):
-        if not isinstance(asp, dict) or asp.get("status") != "active":
-            continue
-        for g in asp.get("goals", []) or []:
-            if not isinstance(g, dict):
-                continue
-            if g.get("status") in TERMINAL_GOAL_STATUSES:
-                continue
-            gid = goal_record_id(asp, g)
-            if gid is None:
-                continue
-            waits_on = []
-            for bid in _ensure_list(g.get("blocked_by")):
-                if isinstance(bid, str) and bid:
-                    waits_on.append(key(source, bid))
-            verification = g.get("verification")
-            rows = verification.get("preconditions") if isinstance(verification, dict) else None
-            for row in rows if isinstance(rows, list) else ():
-                if isinstance(row, dict) and row.get("type") == "goal_completed_after":
-                    tid = row.get("goal_id")
-                    if isinstance(tid, str) and tid:
-                        waits_on.append(key("world", tid))
-            for bid in waits_on:
-                if not bid or bid == gid:
-                    continue
-                counts[bid] = counts.get(bid, 0) + 1
-    return {bid: n for bid, n in counts.items() if bid in scored_ids}
-
-
-def apply_critical_blocker_surface(scored, world_aspirations, agent_aspirations, config):
-    """Compute critical_blocker_surface for every scored row from the live graph
-    (g-306-828). Mutates and returns ``scored`` in place; records the census in
-    raw["critical_blocker_dependents"] so a nonzero term is auditable rather than
-    a silent zero (the invisibility class g-306-828 was filed over).
-
-    A row's term is compute_critical_blocker_surface(gid, census-as-entries,
-    min_downstream, downstream_cap) — the SAME pure decision rule the snapshot
-    read used, now fed by the graph census instead of the stale list. A row with
-    no dependents scores 0.0. Config gate: disabled -> every row 0.0 (the term
-    stays a known criterion; nothing else changes). Fail-open: never raises.
-    """
-    cbs_cfg = config or {}
-    if not cbs_cfg.get("enabled"):
-        for s in scored:
-            if isinstance(s, dict):
-                s.setdefault("raw", {})["critical_blocker_surface"] = 0.0
-        return scored
-    min_ds = cbs_cfg.get("min_downstream", 3)
-    cap = cbs_cfg.get("downstream_cap", 10)
-    census = critical_blocker_graph_census(world_aspirations, agent_aspirations, scored)
-    entries = [{"goal_id": gid, "downstream_count": n} for gid, n in census.items()]
-    for s in scored:
-        if not isinstance(s, dict):
-            continue
-        gid = s.get("goal_id")
-        s.setdefault("raw", {})["critical_blocker_dependents"] = census.get(gid, 0)
-        s.setdefault("raw", {})["critical_blocker_surface"] = (
-            compute_critical_blocker_surface(gid, entries, min_ds, cap))
-    return scored
-
-
 # --- OWNED-REDETECTION FLOOR () ---
 # HOISTED to module level like _PULL_BOOST_DEFAULTS above, for the same
 # mutation-proofing reason (guard-3534): the loader swallows every overlay
@@ -6664,17 +6566,7 @@ def score_goal(cand, wm, resolved, session_completions, epsilon=0.85, noise_scal
             1 for _g in (asp.get("goals") or [])
             if _g.get("status") in ("pending", "in-progress")
             and not _g.get("recurring"))
-        # A PARKED goal (status candidate: filed, not yet admitted by grooming) is not
-        # UNACHIEVABLE remaining work. Goal-intake I7 and section 11 keep it in total_goals, so
-        # it still lowers the ratio above and still blocks every exit condition. This factor
-        # discounts remaining work that cannot close the gap (recurring, blocked), and the
-        # candidate tier postdates it: counted here, a pile squared its own dilution (an
-        # aspiration 88% done with 9 pending goals and 67 candidates read 0.026 against 1.29,
-        # measured 2026-11-29), so the pull toward finishing vanished where grooming parks the
-        # most. A parked goal leaves the remainder this share is taken of.
-        _parked = sum(1 for _g in (asp.get("goals") or []) if _g.get("status") == "candidate")
-        _committed = _remaining - _parked
-        _completability = min(1.0, _completable / _committed) if _committed > 0 else 0.0
+        _completability = min(1.0, _completable / _remaining)
     else:
         _completability = 1.0
     raw["completion_pressure"] = ((completion_ratio * _completability) ** 2) * 2.5
@@ -7044,19 +6936,32 @@ def score_goal(cand, wm, resolved, session_completions, epsilon=0.85, noise_scal
     # weights together once meta can lose the key.
     raw["co_invest_alignment"] = 0.0
 
-    # 13e. critical_blocker_surface (;  moved the census to
-    # SELECT TIME): boost candidates that ARE a high-downstream-unlock bottleneck.
-    # The census now runs in apply_critical_blocker_surface (a post-scoring pass in
-    # cmd_select, beside apply_fan_in_boost), which counts the live, non-terminal
-    # dependents of each scored goal from the dependency graph and writes the term
-    # here. score_goal keeps a 0.0 placeholder so the key is always present (the
-    # weighted-sum and breakdown reads never KeyError); the pass overwrites it for
-    # every scored row. The old static read of team-state.critical_blockers[] was
-    # inert: that list is written only by team-state-session-end.py at session end
-    # (a path a perpetual loop seldom reaches), so the term read 0 on every live
-    # row even when high-downstream roots existed (). Do not weaken the
-    # term: the graph census feeds the SAME compute_critical_blocker_surface rule.
+    # 13e. critical_blocker_surface (): boost candidates that ARE a
+    # high-downstream-unlock bottleneck recorded in team-state.critical_blockers[]
+    # (written by aspirations-consolidate Step 8.87, purged by
+    # team-state-sync-blockers when resolved). Those entries are typically
+    # "ready-unclaimed" EXECUTABLE goals that other work out-ranks; surfacing
+    # THIS candidate when its id matches lets break-one-unlock-five fire instead
+    # of the bottleneck coasting. Boost is proportional to downstream_count
+    # normalized by downstream_cap (>= cap -> 1.0). DESIGN NOTE (logged for
+    # bravo, the US-07 author): the read-only selector has no monotonic
+    # iteration counter for a literal "every 25 iterations" cadence, and
+    # critical_blockers[].updated_at tracks the consolidation WRITE, not the
+    # block's age -- so the US-07 every-N-iterations cadence is implemented as a
+    # PERSISTENT bounded boost that self-clears the moment team-state-sync-
+    # blockers purges the resolved entry. Simpler, same intent (the bottleneck
+    # surfaces until it resolves), one fewer piece of mutable state. Reads
+    # cached team-state; missing/empty/non-list/malformed -> 0.0 (fail-open,
+    # never blocks selection).
     raw["critical_blocker_surface"] = 0.0
+    cbs_cfg = CRITICAL_BLOCKER_SURFACE_CONFIG
+    if cbs_cfg.get("enabled"):
+        raw["critical_blocker_surface"] = compute_critical_blocker_surface(
+            goal.get("id"),
+            _load_team_state_cached().get("critical_blockers"),
+            cbs_cfg["min_downstream"],
+            cbs_cfg["downstream_cap"],
+        )
 
     # 13f. opportunity_boost ( restore): scoring teeth for the
     # standing pursue-opportunities user directive (ZDS meta-log 2026-06-18,
@@ -10042,25 +9947,6 @@ def _emit_select(scored, top=None):
           f"every row with its full breakdown.", file=sys.stderr)
 
 
-def _set_aside_not_due(scored):
-    """Take the rows a not-due release holds out of ``scored`` (in place) and return them.
-
-    A row carries ``not_due_release_at`` when a Body released the goal not-due and left no
-    later gate of its own, and every worker's select walk drops it while the hold lasts
-    (g-306-842). cmd_select puts these rows back behind the ranking before the verdict is
-    written, so nothing is dropped. With every row held, nothing is taken out: the ranking is
-    never emptied. progress_note is popped here because the strip that removes it from the
-    emitted rows never sees these.
-    """
-    held = [r for r in scored if r.get("not_due_release_at")]
-    if not held or len(held) == len(scored):
-        return []
-    scored[:] = [r for r in scored if not r.get("not_due_release_at")]
-    for r in held:
-        r.pop("progress_note", None)
-    return held
-
-
 def cmd_select(args):
     """Score and rank all unblocked goals from both world and agent queues.
 
@@ -10362,16 +10248,6 @@ def cmd_select(args):
     apply_pull_boost(scored, PULL_CONFIG)
     apply_fan_in_boost(scored, _banner_world_asps, FAN_IN_CONFIG, _banner_agent_asps)
 
-    # Critical-blocker-surface census (): the term used to read the static
-    # team-state.critical_blockers[] snapshot (written only at session end, so it
-    # read 0 on every live row). This pass recomputes it at SELECT TIME from the
-    # live dependency graph — the same edges apply_fan_in_boost reads — and writes
-    # raw["critical_blocker_surface"] for every scored row. Runs AFTER fan-in and
-    # BEFORE the sort so the term drives ranking; a goal with no live dependents
-    # scores 0.0, so selection is byte-identical outside the blocked set.
-    apply_critical_blocker_surface(scored, _banner_world_asps, _banner_agent_asps,
-                                   CRITICAL_BLOCKER_SURFACE_CONFIG)
-
     # FW-1 anchor repair (): the cap frozen above is stale by the time
     # the four boost passes have run — measured gap 3.32 / 3.45 / 4.08 against a
     # contracted margin of 0.5, three boxes. Re-derive it from the post-boost
@@ -10431,14 +10307,6 @@ def cmd_select(args):
     # lower aspiration id, then lower goal id. See candidate_sort_key for why
     # the overdue tiebreak exists (the  stall, 2026-08-17).
     scored.sort(key=candidate_sort_key)
-
-    # NOT-DUE HOLD (). Every worker's select walk drops a goal a Body released
-    # not-due, but the ranking kept it on top, so each walk's claim counted as an override
-    # over a goal nobody may take: 507 of 1822 claim-gate overrides in the 48 h to
-    # 2026-12-24T23:40Z had a top with a not-due release in the 12 h before. Set the held
-    # rows aside before the drain lane and the policy hoists, so none hoists or yields to
-    # one; they go back behind the ranking before the verdict is written.
-    held_not_due = _set_aside_not_due(scored)
 
     # Bounded drain lane (, decision (b)). Runs AFTER the sort
     # because it REORDERS rather than rescores, and BEFORE write_scorer_verdict
@@ -10608,8 +10476,6 @@ def cmd_select(args):
     # invisible from the strategy file alone. Other meta-strategy consumers
     # (reflection-strategy, encoding-strategy, etc.) can follow the same
     # pattern: import _record_strategy_application + call near decision point.
-    scored.extend(held_not_due)  # behind every other row, in score order ()
-
     _record_strategy_application(META_GOAL_SELECTION, {
         "skill": "goal-selector.cmd_select",
         "candidates_scored": len(scored),

@@ -1117,6 +1117,24 @@ gates:
     tuning_notes: "TELEMETRY-ONLY, not an enforcement gate -- it emits one `pass` row per DISPATCH and never blocks, so `keyword_bias` is inert here (there is no keyword matching to tune) and `balanced` is recorded rather than `generous` specifically to keep it out of gate-retirement-eval's FN-dominant keyword-widening branch. Registered under g-115-5323 so gate-retirement-eval can see the firings at all (_gate_log.log docstring: an unregistered gate_id is invisible to the evaluator). WHY THE DISPATCH SIDE AND NOT THE WRITE SIDE -- the observation unit is a dispatch, and two sentinel writes that MERGE produce only one dispatch, so instrumenting iteration-close's write point would inflate the denominator. There is a second, independent reason the write side is wrong: merged_payloads is computed only in fresh-eyes-sentinel-merge.py, which runs ONLY when an unconsumed payload already exists, so a merge-side probe would record 100% merged and never see the unmerged case the hypothesis needs as its baseline. WHY ONLY THE DISPATCH BRANCH IS LOGGED (deliberate, against guard-502's every-branch default) -- the no-dispatch case fires on every precheck iteration, so logging it would be a per-close append; the observation unit is the dispatch, and the merged/unmerged split is read off `extra.merged_payloads` (absent or 1 = unmerged, >=2 = merged), so noop rows carry no information the sample needs. RETIREMENT CRITERION AT BIRTH (guard-769) -- this gate exists to feed one starved hypothesis. Retire it once g-115-4254 has resolved on >=10 pooled non-null observations, OR once gate-stats.sh shows >=10 rows with a non-null `extra.merged_payloads` spread across >=2 agents and no open hypothesis consuming them. It is NOT load-bearing for any enforcement path, so retirement costs nothing but the sample."
     retirement_eligible: true
 
+  - id: worker-ref-report-check
+    script: core/scripts/iteration-close.sh
+    embedded: true
+    instrumented: true
+    sites:
+      - { file: "core/scripts/iteration-close.sh", phase: "worker-ref report cadence (do_productivity_check, beside WR_MARKER)" }
+    dominant_risk: FN
+    asymmetry_magnitude: high
+    keyword_bias: balanced
+    override_flag: null
+    fp_cost: low
+    fn_cost: high
+    fp_description: "No FP path: this is failure-only telemetry. A spurious row costs one spooled append and is self-describing."
+    fn_description: "A failed/timed-out worker-ref --check leaves stranded-ref visibility un-refreshed with the cadence marker ALREADY advanced (touch-first thrash protection), and the only trace was a stderr WARN that guard-772 shows is invisible on backgrounded runs — the exact dark path g-306-287 F-001 measured. Worker-authored product work can strand silently behind it (live case: g-326-187 reached a reducer only via scorer rank, not via any instrument)."
+    rb_evidence: []
+    tuning_notes: "TELEMETRY-ONLY, failure-only (decision=fail_open, emitted from the || branch of the worker-ref-consume --check invocation; clean passes log nothing — own-cloud append cost, same posture as the pre-commit suite BLOCK-only telemetry). Registered so the rows are visible to gate-retirement-eval at all (_gate_log.log docstring: an unregistered gate_id is invisible to the evaluator). Keyword fields are inert — there is no keyword matching here; `balanced` keeps it out of the FN-dominant keyword-widening branch. RETIREMENT CRITERION AT BIRTH (guard-769): retire when the touch-after-success alternative lands (making the failure self-retrying) OR when 30 days of firings show zero rows while worker Bodies are demonstrably active — either means the dark path is closed or never taken."
+    retirement_eligible: true
+
   - id: cross-box-body-liveness
     script: mind_api/src/endpoints/aspirations_write.py
     embedded: true
@@ -1419,7 +1437,7 @@ gates:
     fp_description: "A stop is held at D7 although a handoff was written this stop: the handoff's file mtime predates the reference (a clock step, or a handoff restored with its old mtime preserved), or GS-0 never stamped and stop-target-mode was deleted mid-stop (unverifiable). Cost: one handoff re-write, or a logged override."
     fn_description: "A stop flips agent-mode with no handoff.yaml written while its final message says the handoff was saved. Measured on a live vessel run (g-373-94): the fast digest's only handoff writer sits past line 200 and the mind read 200 lines; 3/3 vessel graceful endings had no handoff.yaml, so the next session boots without continuity."
     rb_evidence: ["guard-399"]
-    tuning_notes: "Instrumented from day one (g-373-128). The reference for 'this stop' is the LATER of stop-checkpoint.json stop_started_at (preserved across --resume) and stop-target-mode's mtime (the measured vessel run skipped GS-0's checkpoint write), else refuse as unverifiable. The later one wins because a checkpoint left by an earlier stop that never signed off (missed the clear, at D7.1 before g-373-140 and D7 since) keeps its old stop_started_at (g-373-141). The handoff is dated by file mtime, never its embedded timestamp, which the model hand-writes on the fast path. An empty or non-mapping handoff does not count. An unresolvable agent fails OPEN (decision=fail_open). Read overrides for their reasons: a vessel whose grace was about to expire is the designed FP; overrides with no reason worth reading mean the printed command is not landing. Refused in a judged run on a small model (g-391-398), a mind that was shown Step 9's 25 blanks left no handoff, so the check writes the file itself: from the words after --next, or, on a refusal without words, a marked one that says so (session_summary.wordless_at). Each step refuses a wordless one once, so trigger_matched=wordless with decision=pass is a stop that was asked and gave no words: count those, they are the handoffs that carry nothing."
+    tuning_notes: "Instrumented from day one (g-373-128). The reference for 'this stop' is the LATER of stop-checkpoint.json stop_started_at (preserved across --resume) and stop-target-mode's mtime (the measured vessel run skipped GS-0's checkpoint write), else refuse as unverifiable. The later one wins because a checkpoint left by an earlier stop that never signed off (missed the clear, at D7.1 before g-373-140 and D7 since) keeps its old stop_started_at (g-373-141). The handoff is dated by file mtime, never its embedded timestamp, which the model hand-writes on the fast path. An empty or non-mapping handoff does not count. An unresolvable agent fails OPEN (decision=fail_open). Read overrides for their reasons: a vessel whose grace was about to expire is the designed FP; overrides with no reason worth reading mean the printed Step 9 is not landing."
     retirement_eligible: false
 
   - id: close-review-gate
@@ -1550,24 +1568,6 @@ gates:
     fn_description: "A probe with no --safety-after, a value the probe cannot read, or a wait written by a path other than this setter is not asked. The goal then stays hidden until its safety time, or for good when it has none."
     rb_evidence: ["guard-142"]
     tuning_notes: "Built under g-378-19020, after the 2026-12-17 census read 4 of 74 stored probe waits blind before their safety time."
-    retirement_eligible: false
-
-  - id: precondition-missing-channel
-    script: core/scripts/goal-precondition-set.py
-    embedded: true
-    instrumented: true
-    sites:
-      - { file: "core/scripts/goal-precondition-set.py", phase: "main(), step 4e, before the board-tag check (4c); asked only about an introduced entry whose command reads a board channel (--channel, --board-channel)" }
-    dominant_risk: FN
-    asymmetry_magnitude: medium
-    keyword_bias: strict
-    override_flag: "--override-missing-channel"
-    fp_cost: low
-    fn_cost: medium
-    fp_description: "A wait on a channel nobody has posted to yet, or a --channel flag that belongs to a tool other than the board, is refused and costs one --override-missing-channel line. Census of the stored waits on 2026-12-25 before the gate shipped (pending, in-progress, blocked and completed goals): 24 waits used a channel flag, every one in a board reader, and every channel they named existed."
-    fn_description: "A channel name the shell builds from a variable is not read, a wait written by a path other than this setter is not asked, and a board folder or store that cannot be read allows the wait. The goal then stays hidden until its safety time, or for good when it has none."
-    rb_evidence: ["guard-142", "guard-5121"]
-    tuning_notes: "Built under g-306-858. board-read.sh answers a channel with no file with rc 0, so a wait on it reads as a quiet channel for ever (g-378-18917 had such a wait after its pull request had merged). A channel exists when it has a live, archive or date-segment file here or in the store, so an existing but quiet channel passes. Fails open (guard-142). One gate-firings row per introduced wait that reads a channel: block, override, pass or fail_open."
     retirement_eligible: false
 
   - id: defer-self-holder
@@ -1942,7 +1942,6 @@ pending_audit:
   - residual-work-gate.py             # iteration-close.sh do_verify --pre-pass
   - run-intent-verbs.py               # goal-duplication-gate intent verbs (caller: goal-duplication-gate.py)
   - scaffolded-exploration-gate.py    # gates/scaffolded_exploration.py evaluate()
-  - wip-commit-gate                   # Gate M5 of core/githooks/commit-msg, and core/githooks/pre-push (wip_commit_gate.py, g-378-20032); id logged without the .py suffix
   - category-suggest.py               # DELETED 2026-12-17 (commit 12490197dd, g-378-19078); stale .pyc still fires 43,752 rows in window. Retirement candidate — do NOT re-implement.
 
   - audit-schema-gate.py

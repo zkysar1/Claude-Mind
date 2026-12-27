@@ -184,10 +184,20 @@ Defined in `core/config/skill-gaps.yaml` under `quality_thresholds:`:
 
 ### Phase 8.76 (Quality Scoring)
 
-Step 8.76 of `aspirations-state-update/SKILL.md`, after Step 8.75, holds the call:
-`skill-quality-score.sh score`. It takes the outcomes met, the retries and the
-guardrail violations, and works out four of the five grades itself. The agent
-judges only `cost_awareness`.
+After Step 8.75 (Execution Reflection) in `aspirations-state-update/SKILL.md`:
+
+```
+8.76. Skill Quality Assessment (skip for routine outcomes):
+  Map execution signals to five dimensions:
+    safety     = good if no guardrail violations, else average (caught) or poor (uncaught)
+    completeness = good if all verification.outcomes met, else average (partial) or poor
+    executability = good if no retries, else average (1 retry) or poor (2+)
+    maintainability = good (default for base skills; assessed during forge for forged)
+    cost_awareness = assess from retrieval manifest (items loaded vs items used)
+  Bash: skill-evaluate.sh score --skill {skill} --goal {goal.id} \
+      --safety {safety} --completeness {completeness} --executability {executability} \
+      --maintainability {maintainability} --cost-awareness {cost_awareness}
+```
 
 ### Consolidation Step 8 (Skill Health Report)
 

@@ -357,32 +357,6 @@ def test_metadata_prefixes_stay_silent_without_any_rescuing_tag():
         assert ps.suspected_routing_tags([tag]) == [], tag
 
 
-def test_target_with_a_bare_word_is_an_address_that_reaches_nobody():
-    """`target:` carries the goal a post is about. With an agent's name behind it nothing routes: 58 posts
-    of 9 to 25 December 2026 addressed somebody this way only, and no warning came."""
-    assert ps.suspected_routing_tags(['target:zeta', 'g-1-1']) == [('target:zeta', 'zeta')]
-    assert ps.suspected_routing_tags(['target:omni@acme-mind']) == [
-        ('target:omni@acme-mind', 'omni')]
-    assert ps.suspected_routing_tags(['Target:Zeta']) == [('Target:Zeta', 'Zeta')]
-    # A name no roster holds is the address most likely to be wrong, so it flags too.
-    assert ps.suspected_routing_tags(['target:stranger']) == [('target:stranger', 'stranger')]
-    # Two of them on one post: each is reported, unless another tag routes to that name.
-    assert ps.suspected_routing_tags(['target:zeta', 'target:echo', 'requires_action_by:echo']) == [
-        ('target:zeta', 'zeta')]
-    assert ps.suspected_routing_tags(['target:zeta', 'zeta']) == []
-
-
-@pytest.mark.parametrize("tag", [
-    "target:g-326-174",             # a goal
-    "target:asp-374",               # an aspiration
-    "target:pr-1607", "target:Some-Repo#12",
-    "target:some-repo",             # a repository, a plane or a topic
-    "target:", "target:?", "target:goal unread",
-])
-def test_target_with_anything_but_a_bare_word_stays_metadata(tag):
-    assert ps.suspected_routing_tags([tag]) == []
-
-
 def test_for_prefix_is_the_largest_real_mis_address():
     """`for:<agent>` routes to nobody and is the single most common genuine
     mis-address in the corpus — 71 instances across five agents, MORE than every

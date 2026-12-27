@@ -771,78 +771,6 @@ def _try_new_patterns(reason: str, by_id: dict, runner_caps=None) -> dict | None
     return None
 
 
-# --- : free-form defers that state a landing fact -----------------
-# A defer whose text says a commit LANDED, or waits for a pull request, is never
-# re-tested by the handlers above. This read-only lane prints the ones whose cited
-# commit or pull request contradicts the text. It never clears: clearing stays a
-# Body decision (probe-before-defer.md rule 4).
-_LANDED_WORDS = re.compile(r"\b(landed|already in main|is in main|on main|committed as|shipped)\b", re.I)
-_AWAIT_WORDS = re.compile(r"\b(not merged|unmerged|awaits?|awaiting|waits?|waiting|until|turn|open)\b", re.I)
-_SHA_TOKEN = re.compile(r"(?<![\w./-])([0-9a-f]{7,40})(?![\w-])")
-_PR_TOKEN = re.compile(r"(?:(?P<owner>[A-Za-z0-9._-]+)/)?(?P<repo>[A-Za-z][A-Za-z0-9._]*(?:-[A-Za-z0-9._]+)+)\s+(?:PR|pull request)\s*#?(?P<n>\d+)\b", re.I)
-_PR_OWNER_CACHE: dict = {}
-LANDED_TARGET_REF = "origin/main"
-
-
-def _sha_landed(sha: str, target: str = LANDED_TARGET_REF):
-    """True: sha is an ancestor of target, or a patch-equivalent commit is on it
-    (a squash or a carry lands the same change under a new sha). False: neither.
-    None: the sha is unknown here, so nothing can be said."""
-    rc, _o, _e = _run(["git", "rev-parse", "--verify", "--quiet", sha + "^{commit}"])
-    if rc != 0:
-        return None
-    rc, _o, _e = _run(["git", "merge-base", "--is-ancestor", sha, target])
-    if rc == 0:
-        return True
-    if rc != 1:
-        return None
-    rc, out, _e = _run(["git", "cherry", target, sha, sha + "^"])
-    if rc == 0 and out.strip() and all(ln.startswith("-") for ln in out.splitlines() if ln.strip()):
-        return True
-    return False
-
-
-def _pr_owner():
-    if "o" not in _PR_OWNER_CACHE:
-        owner = os.environ.get("DEFER_RECHECK_PR_OWNER", "").strip()
-        if not owner:
-            rc, out, _e = _run(["gh", "api", "user", "--jq", ".login"])
-            owner = out.strip() if rc == 0 else ""
-        _PR_OWNER_CACHE["o"] = owner
-    return _PR_OWNER_CACHE["o"]
-
-
-def _pr_merged(repo_path: str, number: int):
-    """True or False from the code host's merged flag; None when it could not be read."""
-    rc, out, _e = _run(["gh", "api", "repos/%s/pulls/%d" % (repo_path, number), "--jq", ".merged"])
-    if rc != 0:
-        return None
-    return {"true": True, "false": False}.get(out.strip())
-
-
-def _landed_claim_mismatch(reason: str) -> list:
-    """Report-only. Each item names the cited commit or pull request and what was read.
-    kinds: sha_not_landed (text says landed, the sha is on neither path to the target),
-    pr_already_merged (text waits for or doubts a merge, the host reads merged)."""
-    found = []
-    if _LANDED_WORDS.search(reason):
-        for m in _SHA_TOKEN.finditer(reason):
-            sha = m.group(1)
-            if not (re.search(r"[a-f]", sha) and re.search(r"\d", sha)):
-                continue
-            if _sha_landed(sha) is False:
-                found.append({"kind": "sha_not_landed", "cited": sha[:12], "target": LANDED_TARGET_REF})
-    if _AWAIT_WORDS.search(reason):
-        for m in _PR_TOKEN.finditer(reason):
-            owner = m.group("owner") or _pr_owner()
-            if not owner:
-                continue
-            path = "%s/%s" % (owner, m.group("repo"))
-            if _pr_merged(path, int(m.group("n"))) is True:
-                found.append({"kind": "pr_already_merged", "cited": "%s PR %s" % (m.group("repo"), m.group("n"))})
-    return found
-
-
 def _run(argv, input_text=None):
     result = subprocess.run(argv, input=input_text, capture_output=True, text=True,
                             encoding="utf-8", errors="replace")
@@ -1122,7 +1050,6 @@ def main():
     would_clear = []
     details = []
     time_gated_early = []  # : deps-complete-but-time-gated goal ids
-    landed_mismatch = []   # : free-form defers whose cited commit or PR contradicts the text
 
     for g in all_goals:
         scanned += 1
@@ -1218,13 +1145,8 @@ def main():
                                     "reason": new_match["reason"],
                                     "pattern": new_match["pattern"]})
                 continue
-            entry = {"goal_id": g["id"], "age_hours": round(age_h, 1),
-                     "action": "skipped", "reason": "no recognized dependency pattern"}
-            mismatch = _landed_claim_mismatch(reason)
-            if mismatch:
-                entry["landed_claim_mismatch"] = mismatch
-                landed_mismatch.append(g["id"])
-            details.append(entry)
+            details.append({"goal_id": g["id"], "age_hours": round(age_h, 1),
+                            "action": "skipped", "reason": "no recognized dependency pattern"})
             continue
 
         # All cited deps must be completed before we clear — partial
@@ -1325,7 +1247,6 @@ def main():
         "cleared": cleared,
         "would_clear": would_clear,
         "time_gated_early_candidates": time_gated_early,
-        "landed_claim_mismatches": landed_mismatch,
         "details": details,
         "apply": args.apply,
         # Surface the archive index so a degraded run is never mistaken for a

@@ -22,10 +22,7 @@ The manners (core/config/conventions/body-manners.md holds the whole keep-or-ret
              code and before its first act (g-391-372). The small loop reads and words them by the same functions.
   keep       a line to keep is asked for on a clock: LEARN_FIRST_MINUTES into a run, then every LEARN_EVERY_MINUTES,
              when the execution diary shows the Mind did something since the last ask. The record verb's
-             --reaction flag pairs a line with a member's reaction (g-391-311). An event asks for itself (g-391-238): a
-             person wrote again after the Mind did something for them, or the body log shows how an aspire ended.
-  use        what followed a kept line that a lookup handed back is counted on the line itself (g-391-239). Nothing is
-             printed: the Mind does not see it.
+             --reaction flag pairs a line with a member's reaction (g-391-311).
   park       a Mind whose body is dead stops itself (the owner's pick of 2026-12-15, with the engine's pause as the
              backstop): once the body log's health entries say the body has been down PARK_AFTER_DOWN_MINUTES, no goal
              and no line to keep is offered and the Mind waits, WAIT_MAX_S at a time, until the body is back. A log that
@@ -111,22 +108,8 @@ LEARN_FIRST_MINUTES = 10
 LEARN_EVERY_MINUTES = 20
 LEARN_STATE = "character-learn.json"   # the small loop's file, so one Mind has one clock whichever loop runs
 LEARN_MAX_CHARS = 200
-# : a kept line chained with a script that was missing was refused whole, and the line was lost.
-SAVE_ALONE = "as a call of its own, with nothing chained to it"
 MANNERS_STATE = "body-manners.json"
 DIARY_TAIL_BYTES = 64 * 1024
-# The event ask (). Rationale: conventions/body-manners.md, "Event ask".
-EVENT_ASKS_MAX = 6                 # event asks in one run; the clock's ask stays the fallback
-STREAK_ASK_AT = 3                  # failures of one aspire in a row before the loop asks what to do differently
-PERSON_SETTLE_S = 60               # how long a person has to be quiet, so the ask comes after the answer and once per talk
-FRAME_HOLD_S = 600                 # how much longer a staged perception frame may hold an ask back, the clock's too
-STAGED_FRAMES = (".observation", ".observation-urgent")   # in the workspace root (character-loop.py DELIVERED_SLOTS)
-PERSON_OPENER = "[user message"    # how the runtime opens a person's words that arrive while the Mind works
-TRANSCRIPT_TAIL_BYTES = 1024 * 1024
-# The use counts (): two counters of the bank's own utilization block, beside retrieval_count (handed back).
-USE_FOLLOWED, USE_WORKED = "times_followed", "times_followed_worked"
-NEVER_USED_AFTER = 3               # handed back this often with no act after it: the push leaves such a line out first
-TRACE_TAIL_BYTES = 256 * 1024
 # Diary lines that are not the Mind doing something: the small loop's own error, recall and kept-line lines.
 DIARY_NOT_ACTIVITY = ("character-loop error: ", "character-loop: recall_push ", "character-loop recall: ",
                       "character-record: learn ", "character-record: promote ")
@@ -691,27 +674,20 @@ def _tail(path, size):
 
 
 def _did_something(agent_dir, since):
-    """When the Mind recorded or did something first from since on, by the newest end of the execution diary, or None: any line
-    counts but the small loop's own error, recall and kept lines and a perception it ignored."""
+    """True when the newest end of the execution diary holds a line from since on that shows the Mind recording or
+    doing something: any line but the small loop's own error, recall and kept lines and a perception it ignored."""
     for entry in _tail(_session_file(agent_dir, "execution-diary.jsonl"), DIARY_TAIL_BYTES):
         at, text = _when(entry.get("timestamp")), str(entry.get("content") or "")
         if at is None or at < since or text.startswith(DIARY_NOT_ACTIVITY):
             continue
         if not IGNORED_PERCEPTION_RE.search(text):
-            return at
-    return None
+            return True
+    return False
 
 
-def _frame_staged(root):
-    """True while a message from the game lies beside the workspace and the Mind has not been given it."""
-    return any((Path(root) / name).is_file() for name in STAGED_FRAMES)
-
-
-def keep_due(agent_dir, now, root=None):
+def keep_due(agent_dir, now):
     """{"since": iso} when a line to keep is due, else None. Due LEARN_FIRST_MINUTES into the run, then LEARN_EVERY_MINUTES
-    after the last ask, when the Mind did something since (the run's start counts as the last ask until one is made). It waits
-    while a message from the game lies unread, FRAME_HOLD_S at most: the Mind answers that first, and 30 of 30 asks that came
-    with one were not taken (g-391-357)."""
+    after the last ask, when the Mind did something since (the run's start counts as the last ask until one is made)."""
     run = _run_started(agent_dir)
     if run is None:
         return None
@@ -719,10 +695,7 @@ def keep_due(agent_dir, now, root=None):
     first = run + timedelta(minutes=LEARN_FIRST_MINUTES)
     due = first if last is None else max(last + timedelta(minutes=LEARN_EVERY_MINUTES), first)
     since = run if last is None else last
-    did = _did_something(agent_dir, since) if now >= due else None
-    if did is None:
-        return None
-    if now < max(due, did) + timedelta(seconds=FRAME_HOLD_S) and _frame_staged(root if root is not None else project_root()):
+    if now < due or not _did_something(agent_dir, since):
         return None
     #  item 3: an ask stamped AFTER its moment was made but never PRINTED (the stamp precedes the printing;
     # the ask's own act call ended without printing it). It stays due until a later act makes it, so the entry
@@ -743,184 +716,6 @@ def stamp_keep(agent_dir, now, offered_at=None):
         offered_at = _when(offered_at)
     return _write_json(_session_file(agent_dir, LEARN_STATE),
                        {**_learn_state(agent_dir, run), "offered_at": _iso(offered_at or now)})
-
-
-# --- the event ask: a person wrote again, or the body log shows how an aspire ended () -----------------------
-
-def _transcript(agent_dir, root):
-    """The runtime's own append-only record of this Mind's session, or None: <home>/transcripts/<session>.jsonl, in the
-    homes assistant-turn-freshness.py zakcode_session_doc names, in its order."""
-    try:
-        sid = _session_file(agent_dir, "running-session-id").read_text(encoding="utf-8").strip()
-    except (OSError, ValueError):
-        return None
-    if not LOG_ID_RE.match(sid):
-        return None
-    homes = (os.environ.get("ZAKCODE_HOME", "").strip(), os.path.expanduser("~/.zakcode"), Path(root) / ".zakcode")
-    files = [Path(home) / "transcripts" / f"{sid}.jsonl" for home in homes if home]
-    return next((path for path in files if path.is_file()), None)
-
-
-def _person_wrote(agent_dir, root, since):
-    """(when a person wrote to this Mind from since on, how many turns the Mind took after the newest). Only the opener of a
-    message is looked at: what the person said is never kept, printed or returned."""
-    path = _transcript(agent_dir, root)
-    wrote, turns = [], 0
-    for row in _tail(path, TRANSCRIPT_TAIL_BYTES) if path else []:
-        message, at = row.get("message"), _when(row.get("timestamp"))
-        if not isinstance(message, dict) or at is None or at < since:
-            continue
-        content = message.get("content")
-        blocks = content if isinstance(content, list) else [{"text": content}]
-        if message.get("role") == "assistant":
-            turns += 1
-        elif message.get("role") == "user" and any(
-                isinstance(b, dict) and str(b.get("text") or "").startswith(PERSON_OPENER) for b in blocks):
-            wrote, turns = [*wrote, at], 0
-    return wrote, turns
-
-
-def _event_asks(agent_dir, run):
-    """This run's event asks, oldest first: [trigger, when the event was, when it was asked about]."""
-    rows = _first_state(agent_dir, run).get("event_asks")
-    return [r for r in rows if isinstance(r, list) and len(r) == 3] if isinstance(rows, list) else []
-
-
-def _person_event(agent_dir, root, now, run, asks, staged):
-    """{"trigger": "person", "at": iso} when a person wrote again after the Mind did something for them, else None. The
-    second message is the first that can say how the Mind did. One ask per talk."""
-    wrote, turns = _person_wrote(agent_dir, root, run)
-    if len(wrote) < 2 or turns < 2 or any(ask[:2] == ["person", _iso(wrote[-1])] for ask in asks):
-        return None
-    quiet = wrote[-1] + timedelta(seconds=PERSON_SETTLE_S)
-    if now < quiet or (staged and now < quiet + timedelta(seconds=FRAME_HOLD_S)):
-        return None
-    return {"trigger": "person", "at": _iso(wrote[-1])}
-
-
-def _last_send(root, run):
-    """When the Mind sent the aspire its body has now, or None when the body's own record (_aspire_mark) does not say. The mark may
-    be the one the body's beat wrote about a minute later, over the Mind's: the kept file's time stays that of the Mind's call."""
-    after = _aspire_mark(root, run)[2]
-    if after is None or after < -ASPIRE_OWN_SEND_S:
-        return None
-    try:
-        return datetime.fromtimestamp((Path(root) / ASPIRE_KEPT).stat().st_mtime)
-    except OSError:  # cleared since
-        return None
-
-
-def _handed_back(agent_dir, world_dir, since, until):
-    """The kept lines this Mind's lookups handed back after since and up to until. retrieve.py names them in its trace for a
-    Mind that has a body, and only for a lookup that raised their retrieval_count."""
-    from _retrieval_trace import trace_paths
-    lines = set()
-    for path in trace_paths(world_dir)[-2:] if world_dir else []:  # today's file and the one before it
-        for row in _tail(path, TRACE_TAIL_BYTES):
-            at = _when(row.get("ts"))
-            if row.get("agent") == Path(agent_dir).name and at is not None and since < at <= until:
-                lines.update(row.get("line_ids") or [])
-    return sorted(lines)
-
-
-def _count_uses(lines, worked):
-    """Count on each line that an act of the Mind's followed it, and whether that act worked. A daemon that refuses or does not
-    answer ends the counting: the Mind never waits for a count."""
-    import _rt
-    try:
-        for line in lines:
-            store = "guardrails" if line.startswith("guard-") else "reasoning-bank"
-            for counter in (USE_FOLLOWED, USE_WORKED) if worked else (USE_FOLLOWED,):
-                _rt.store_increment(store, line, f"utilization.{counter}")
-    except (_rt.RtError, ValueError) as exc:
-        print(f"body-manners: the use counts stopped at {line} ({exc})", file=sys.stderr)
-
-
-def _run_uses(before, lines, worked, handed):
-    """This run's use record with one count added, and its one line (): of the lines handed back in the run, how many an
-    act followed (with the share) and how many by one that worked, read in time order like the per-line counts, never a cause.
-    `before` is the record so far (_first_state keeps nothing of an earlier run). None while nothing was handed back."""
-    before = before or {}
-    followed = set(before.get("followed") or []) | set(lines)
-    proven = set(before.get("worked") or []) | set(lines if worked else [])
-    handed = set(before.get("handed") or []) | set(handed) | followed
-    if not handed:
-        return None
-    return {"handed": sorted(handed), "followed": sorted(followed), "worked": sorted(proven),
-            "line": f"lines handed back this run: {len(handed)}, followed by an act: {len(followed)} "
-                    f"({round(100 * len(followed) / len(handed))}%), by one that worked: {len(proven)}"}
-
-
-def _result_event(agent_dir, root, run, peek, look, world_dir, now):
-    """The newest end of one of the Mind's own aspires since the last look that is worth an ask, else None: `surprise` (it
-    reached its target without the end the Mind named with --end), `streak` (STREAK_ASK_AT failures in a row) or
-    `first_success` (it worked, with evidence, after a failure). `look` is own_look's, so no look of it is one of the Mind's
-    recalls. act saves up to which entry it looked, so an entry is asked about once; the failures are counted under a hash of the
-    aspire's name. The first end after the Mind's last send is also what followed the lines handed back before that send, and act
-    counts it once, on each line and in the run's own record (_run_uses, up to `now`). An end with no new send behind it is the
-    body going round again with the aspire it has, which is no act of the Mind's."""
-    state, seen = _first_state(agent_dir, run), look("goal")
-    if not isinstance(seen, tuple):
-        return None
-    log_id, read = seen[0], state.get("log_read")
-    since = read[1] if isinstance(read, list) and len(read) == 2 and read[0] == log_id and type(read[1]) is int else 0
-    entries = [e for e in seen[1] if e["seq"] > since]
-    failed, event = dict(state.get("failed") or {}), None
-    sent, worked = _last_send(root, run), None
-    for entry in entries:
-        at = _when(entry.get("t"))
-        if at is None or at < run:
-            continue
-        name, outcome, trigger = " ".join(str(entry.get("title") or "").split()), entry.get("outcome"), None
-        key = hashlib.sha256(name.encode("utf-8")).hexdigest()[:12]
-        times, proven = failed.get(key, 0), outcome == "done" and entry.get("verdict") == "evidence"
-        if worked is None and sent is not None and at >= sent:
-            worked = proven
-        if outcome in ("failed", "unmet"):
-            failed[key] = times = times + 1
-            trigger = "streak" if times == STREAK_ASK_AT else "surprise" if outcome == "unmet" else None
-        elif proven:
-            trigger = "first_success" if failed.pop(key, 0) else None
-        if trigger:
-            event = {"trigger": trigger, "at": _iso(at), "aspire": name[:80], "times": times,
-                     "ref": f"{log_id}:{entry['seq']}"}
-    if entries and not peek:
-        used_to, lines = state.get("used_to"), []
-        if worked is not None:
-            lines, used_to = _handed_back(agent_dir, world_dir, _when(used_to) or run, sent), _iso(sent)
-        record = _run_uses(state.get("uses_run"), lines, worked, _handed_back(agent_dir, world_dir, run, now))
-        if _write_json(_session_file(agent_dir, MANNERS_STATE),
-                       {**state, "log_read": [log_id, entries[-1]["seq"]], "failed": failed, "used_to": used_to,
-                        **({"uses_run": record} if record else {})}):
-            _count_uses(lines, worked)
-    return event
-
-
-def event_due(agent_dir, root, now, look=None, peek=True, world_dir=None):
-    """What just happened that is worth a keep ask, else None: a person's talk first, then how an aspire ended, when `look`
-    (own_look's) is given to read that by. At most EVENT_ASKS_MAX in a run, and not beside a perception frame: 30 of 30 asks
-    that came with one were not taken (g-391-357). The log is not read while a frame is staged, so what it shows is asked about
-    later. Once the asks are used up act still reads it, for the use counts."""
-    run = _run_started(agent_dir)
-    asks = _event_asks(agent_dir, run)
-    asked_out = len(asks) >= EVENT_ASKS_MAX
-    if run is None or (asked_out and peek):
-        return None
-    staged = _frame_staged(root)
-    event = None if asked_out else _person_event(agent_dir, root, now, run, asks, staged)
-    if event or staged or look is None:
-        return event
-    event = _result_event(agent_dir, root, run, peek, look, world_dir, now)
-    return None if asked_out else event
-
-
-def stamp_event(agent_dir, now, event):
-    """Record an event ask before it is handed out: an ask that did not stamp is not made."""
-    run = _run_started(agent_dir)
-    if run is None:
-        return False
-    asks = [*_event_asks(agent_dir, run), [event["trigger"], event["at"], _iso(now)]]
-    return _write_json(_session_file(agent_dir, MANNERS_STATE), {**_first_state(agent_dir, run), "event_asks": asks})
 
 
 # --- the first aspire -------------------------------------------------------------------------------------------
@@ -1337,14 +1132,13 @@ def environment(root):
     return newest[1].strip() if newest else None
 
 
-def kept_records(world_dir, agent, measured=False, lessons=False, uses=None):
+def kept_records(world_dir, agent, measured=False, lessons=False):
     """[(created, line, world, id)] of the lines the Mind `agent` kept with --learn and is still active, newest first
     (KEPT_TAG, not inactive, encoded_by none or this agent). With `lessons`, also the rows note-lesson.sh writes, by the row's
     own mark (LESSON_SOURCE and LESSON_TYPE), never its wording; a row is listed once whichever mark it carries. With `measured`, only those whose record carries a body-log
     entry (KEPT_ENTRY_FIELD, which --learn writes after it reads the entry): the text of a line is never asked, so one
-    that merely ends like a citation is not among them (g-391-98). With `uses`, a
-    dict, fills it {id: (handed back, followed, worked)} from each record's own use counts (g-391-239). Reads the
-    whole bank (g-391-218 M9): a Mind that shares a large world does not lose its own lessons to a tail bound. Empty when there is no bank; any other read error reaches
+    that merely ends like a citation is not among them (g-391-98). Reads the whole bank (g-391-218 M9): a Mind that shares
+    a large world does not lose its own lessons to a tail bound. Empty when there is no bank; any other read error reaches
     the caller, which says so on stderr."""
     try:
         lines = (Path(world_dir) / "reasoning-bank.jsonl").read_bytes().split(b"\n")
@@ -1369,10 +1163,6 @@ def kept_records(world_dir, agent, measured=False, lessons=False, uses=None):
                 and record.get("status") not in INACTIVE_STATUSES and record.get("encoded_by") in (None, agent)
                 and (not measured or (isinstance(entry, str) and entry.strip()))):
             kept.append((str(record.get("created") or ""), line, record.get("environment"), record.get("id")))
-            if uses is not None:
-                block = record.get("utilization") if isinstance(record.get("utilization"), dict) else {}
-                uses[record.get("id")] = tuple(block.get(f) if type(block.get(f)) is int else 0
-                                               for f in ("retrieval_count", USE_FOLLOWED, USE_WORKED))
     kept.reverse()  # the file's newest first, so two lines of one time stay newest first through the sort
     kept.sort(key=lambda k: k[0], reverse=True)
     return kept
@@ -1390,21 +1180,9 @@ def _cap_line(text):
     return cut[:cut.rfind(" ")].rstrip() if " " in cut else cut
 
 
-def push_pick(kept, uses, limit=KEPT_MAX_LINES):
-    """The lines the push hands the Mind, newest first, out of `kept` (newest first) by their use counts `uses`
-    {id: (handed back, followed, worked)} (g-391-239): the newest one always, since the lesson kept last has had no chance yet;
-    then lines an act that worked has followed; then the rest; and last the lines handed back NEVER_USED_AFTER times or more
-    that no act followed. Only the push is narrowed: nothing leaves the bank."""
-    def rank(row):
-        handed, followed, worked = uses.get(row[3], (0, 0, 0))
-        return 0 if worked else 2 if not followed and handed >= NEVER_USED_AFTER else 1
-    picked = kept[:1] + sorted(kept[1:], key=rank)[:limit - 1]  # sorted is stable: newest first within a rank
-    return [row for row in kept if row in picked]
-
-
 def kept_block(kept, here):
-    """The lines that hand the Mind the first KEPT_MAX_LINES of `kept`, each with its date and the world it came from (`here`
-    is the one it is in now); [] when none is kept."""
+    """The lines that hand the Mind its newest KEPT_MAX_LINES kept lines, each with its date and the world it came from
+    (`here` is the one it is in now); [] when none is kept."""
     rows = []
     for created, line, world, _ in kept[:KEPT_MAX_LINES]:
         where = ""
@@ -1416,16 +1194,13 @@ def kept_block(kept, here):
 
 def kept_for(agent_dir, world_dir, root=None):
     """kept_block for the one loop: what start-handoff.sh prints at each start and postcompact-restore.py after each
-    compaction (g-391-372), so that a kept line does not wait on /prime, a step the Mind can skip. push_pick chooses the
-    lines by their use counts (g-391-239). [] without a body, and when the bank cannot be read, which is said on stderr: it
-    stops neither."""
+    compaction (g-391-372), so that a kept line does not wait on /prime, a step the Mind can skip. [] without a body, and
+    when the bank cannot be read, which is said on stderr: it stops neither."""
     root = Path(root) if root is not None else project_root()
     if not body_present(root) or not world_dir:
         return []
     try:
-        uses = {}
-        kept = kept_records(world_dir, Path(agent_dir).name, lessons=True, uses=uses)
-        return kept_block(push_pick(kept, uses), environment(root))
+        return kept_block(kept_records(world_dir, Path(agent_dir).name, lessons=True), environment(root))
     except Exception as exc:  # noqa: BLE001 - a start and a compaction banner go on without it
         print(f"body-manners: the kept lines could not be read ({type(exc).__name__}: {exc})", file=sys.stderr)
         return []
@@ -1694,126 +1469,64 @@ def line_room(entry=None):
     return f"at most {LEARN_MAX_CHARS - len(f' [{entry}]')} characters"
 
 
-# The one writer that works for a body that speaks for a whole environment, as a call of its own (keep_text, event_text): that
-# body keeps no body log, so nothing there can be cited. Its two texts stand in quoted here-documents: inside plain double
-# quotes the shell runs a backtick or $( ) of the lesson and turns $250 into 50 ().
-NOTE_LESSON_CALL = [
-    "bash bin/note-lesson.sh <topic-slug> \"$(cat <<'NOTE_END'",
-    "<the lesson, in one sentence>",
-    "NOTE_END",
-    ")\" \"$(cat <<'NOTE_END'",
-    "<when it applies>",
-    "NOTE_END",
-    ")\"",
-]
-
-
-def _newest(acts):
-    """What cites the newest of the entries in `acts` (acts_since_kept): "<logId>:<seq>"."""
-    log_id, entries = acts
-    return f"{log_id}:{entries[0].get('seq')}"
-
-
-def _cite_newest(acts, other):
-    """The newest of the Mind's own goal entries since its last line that cites one (acts_since_kept), the whole command that
-    keeps a line about the newest, and the uncited form for a line about `other` (g-391-376: run 4 was offered --not-an-act
-    beside an unfilled <logId>:<seq>, and the Mind took the way out for its own walk)."""
-    log_id, entries = acts
-    return [*(f"    {log_id}:{e.get('seq')}  {e.get('outcome')}  "
-              + re.sub(r"[^A-Za-z0-9_.:+/ ,'()-]", "?", str(e.get("title") or ""))[:UNIT_NAME_CHARS]
-              for e in entries[:RECORD_NAMES]),
-            "  Keep the line about the newest with:",
-            f"    bash core/scripts/character-record.sh --learn --body-entry {_newest(acts)} \"<line>\"",
-            f"  A line about {other}: bash core/scripts/character-record.sh --learn --not-an-act \"<line>\""]
-
-
 def keep_text(keep, character=True, acts=None):
     #  outcome 3: the ask accepts the framework writers (the vessel's bootstrap gives every Mind
     # bin/note-lesson.sh and bin/note-guardrail.sh, which file through core/scripts/reasoning-bank-add.sh and
     # guardrails-add.sh) and asks for the body-log entry the line came from — the one small-loop idea worth
     # folding in. character-record.sh --learn stays: it keeps the line in the Mind's own bank with the citation
     # checked, so a Mind that prefers it is not made to switch.
-    # : a body that speaks for a whole environment gets the one writer that works there (NOTE_LESSON_CALL). Given the
+    # : a body that speaks for a whole environment keeps no body log, so nothing there can be cited. Given the
     # long form, two such Minds went to the log or to the small loop's writer first, both failed, and neither kept a line.
-    # : a character is told the three things a line says: 17 of 68 kept lines named both an act and a result.
+    # That body gets the one writer that works there, as a call of its own. Its two texts stand in quoted here-documents:
+    # inside plain double quotes the shell runs a backtick or $( ) of the lesson and turns $250 into 50.
     if not character:
         return "\n".join([
             f"KEEP: since {keep['since']} you did something. If it taught you one thing worth keeping, save ONE lesson now, in",
             "  your own words, with this command as a call of its own, every line of it at the left edge:",
-            *NOTE_LESSON_CALL,
+            "bash bin/note-lesson.sh <topic-slug> \"$(cat <<'NOTE_END'",
+            "<the lesson, in one sentence>",
+            "NOTE_END",
+            ")\" \"$(cat <<'NOTE_END'",
+            "<when it applies>",
+            "NOTE_END",
+            ")\"",
             "  If nothing was worth keeping, keep nothing and go on.",
         ])
     if acts is not None and not acts[1]:
         # : nothing of its own to cite, so only the uncited form is offered
         return "\n".join([
             f"KEEP: since {keep['since']} you did something. If it taught you one thing worth keeping, keep ONE line in your",
-            f"  own words (at most {LEARN_MAX_CHARS} characters) that says three things: what the situation was, what you did, and",
-            "  what came of it. Your body logs no goal of your own since your last line that cites one, so there is nothing to cite:",
+            f"  own words (at most {LEARN_MAX_CHARS} characters). Your body logs no goal of your own since your last line that",
+            "  cites one, so there is nothing to cite:",
             "    bash core/scripts/character-record.sh --learn --not-an-act \"<line>\"",
-            f"  Run the save {SAVE_ALONE}.",
             "  If nothing was worth keeping, keep nothing and go on.",
         ])
     if acts is None:
         room = line_room()
-        cite = [f"  it, never a heard or leave entry. List them: bash {BODY_VERB} log --kind goal. Use any of:",
+        cite = [f"  that measured it, never a heard or leave entry. List them: bash {BODY_VERB} log --kind goal. Use any of:",
                 "    bash core/scripts/character-record.sh --learn --body-entry <logId>:<seq> \"<line>\"   (checked citation)",
                 "    bash core/scripts/character-record.sh --learn --not-an-act \"<line>\"                  (nothing to cite)"]
     else:
-        room = line_room(_newest(acts))
-        cite = ["  it, never a heard or leave entry. Your own since your last line that cites one, newest first:",
-                *_cite_newest(acts, "something else")]
+        # : the Mind's own entries are read already, so the ask prints the whole cited command (run 4: offered
+        # --not-an-act beside an unfilled <logId>:<seq>, the Mind took the way out for its own walk)
+        log_id, entries = acts
+        room = line_room(f"{log_id}:{entries[0].get('seq')}")
+        cite = ["  that measured it, never a heard or leave entry. Your own since your last line that cites one, newest first:"]
+        cite += [f"    {log_id}:{e.get('seq')}  {e.get('outcome')}  "
+                 + re.sub(r"[^A-Za-z0-9_.:+/ ,'()-]", "?", str(e.get("title") or ""))[:UNIT_NAME_CHARS]
+                 for e in entries[:RECORD_NAMES]]
+        cite += ["  Keep the line about the newest with:",
+                 f"    bash core/scripts/character-record.sh --learn --body-entry {log_id}:{entries[0].get('seq')} \"<line>\"",
+                 "  A line about something else: bash core/scripts/character-record.sh --learn --not-an-act \"<line>\""]
     return "\n".join([
         f"KEEP: since {keep['since']} you did something. If it taught you one thing worth keeping, keep ONE line in your",
-        f"  own words ({room}) that says three things: what the situation was, what you did, and",
-        "  what your body log showed. A line about an act cites the body-log goal entry of your own that measured",
+        f"  own words ({room}). A line about an act cites the body-log goal entry of your own",
         *cite,
-        "    bin/note-lesson.sh / bin/note-guardrail.sh  (through reasoning-bank-add.sh and guardrails-add.sh: name the entry)",
-        f"  Run the save {SAVE_ALONE}.",
-        "  A member's reaction goes beside the entry as --reaction <envelope-id>: the id on its perception frame, never the",
-        "  words. If nothing was worth keeping, keep nothing and go on.",
+        "    bin/note-lesson.sh / bin/note-guardrail.sh  (the vessel's own writers: they file through",
+        "      core/scripts/reasoning-bank-add.sh and guardrails-add.sh; name the body-log entry in the line)",
+        "  A member's reaction to the act goes beside the entry as --reaction <envelope-id> (the id on its perception",
+        "  frame: cite the id, never the words). If nothing was worth keeping, keep nothing and go on.",
     ])
-
-
-def event_text(event, character=True, acts=None):
-    """The keep ask after an event. It names no person and carries no word of theirs. `character` and `acts` are keep_text's: a
-    result is cited by the entry that shows it, a talk by the Mind's own newest act."""
-    if event["trigger"] != "person":
-        aspire = f'your aspire "{event["aspire"]}"' if event["aspire"] else "your aspire"
-        head, say = {
-            "surprise": (f"KEEP (a surprise): {aspire} reached its target without the end you named.",
-                         "what you expected, what happened, and what you will do next time"),
-            "streak": (f"KEEP ({STREAK_ASK_AT} in a row): {aspire} failed {STREAK_ASK_AT} times in a row. What would you do differently?",
-                       "the situation, what you did, and what you will try instead"),
-            "first_success": (f"KEEP (it worked): {aspire} worked, after failures: {event['times']}. What worked?",
-                              "the situation, what you did this time, and what your body log showed"),
-        }[event["trigger"]]
-        return "\n".join([
-            head,
-            f"  If it taught you something, keep ONE line in your own words ({line_room(event['ref'])}): {say}.",
-            f"    bash core/scripts/character-record.sh --learn --body-entry {event['ref']} \"<line>\"",
-            f"  Run the save {SAVE_ALONE}.",
-            "  If it taught you nothing, keep nothing and go on.",
-        ])
-    head = f"KEEP (a person): someone wrote to you again at {event['at']}, after you did something for them. If they told you it was"
-    if not character:
-        ask = ["  right or wrong, save ONE lesson now, in your own words: what they wanted, what you did, and what to do next time.",
-               "  Never their words, their name, or a whisper. Use this command as a call of its own, every line of it at the left edge:",
-               *NOTE_LESSON_CALL]
-    else:
-        nothing = acts is not None and not acts[1]  # nothing of its own to cite
-        room = f"at most {LEARN_MAX_CHARS} characters" if nothing else line_room(_newest(acts) if acts else None)
-        ask = [f"  right or wrong, keep ONE line in your own words ({room}): what they wanted, what you did,",
-               "  and what to do next time. Never their words, their name, or a whisper."]
-        if acts is None:  # the log could not be read
-            ask += ["    bash core/scripts/character-record.sh --learn --body-entry <logId>:<seq> \"<line>\"   (your act is in the body log)",
-                    "    bash core/scripts/character-record.sh --learn --not-an-act \"<line>\"                  (a read or a reply)"]
-        elif acts[1]:
-            ask += ["  A line about an act cites the goal entry that measured it. Your own since your last line that cites one, newest first:",
-                    *_cite_newest(acts, "a read or a reply")]
-        else:
-            ask += ["    bash core/scripts/character-record.sh --learn --not-an-act \"<line>\""]
-        ask.append(f"  Run the save {SAVE_ALONE}.")
-    return "\n".join([head, *ask, "  If they only asked for something new, keep nothing and go on."])
 
 
 def park_text(park):
@@ -1826,32 +1539,23 @@ def park_text(park):
 
 # --- hygiene ---------------------------------------------------------------------------------------------------
 
-def findings_folder(root):
-    """The findings folder of the home that this workspace serves; None where there is none to name. Raises OSError or ValueError."""
-    import env
-    instance = Path(root).resolve().parent                      # <store>/MindSidecars/<instance>/mind-workspace
-    if instance.parent.name != "MindSidecars":
-        return None
-    local = env.parse_local()
-    account = local.get(VESSEL_KEY + "ACCT") or ""
-    world = local.get(VESSEL_KEY + "REAL_ENV_ID") or ("" if "+" in instance.name else instance.name)
-    if not account or not world:
-        return None
-    return instance.parent.parent / "Accounts" / account / world / "world" / "findings"
-
-
 def _newest_finding(root):
     """When the newest file of the home's findings folder was written, or a write of the Mind's was queued for it, as a
     naive datetime on _now()'s clock. datetime.min for a folder without one, None when the folder was not read.
     The vessel's tool finds the folder the same way (body.sh ENV_DIR), and its `read` opens these files from here too. The
     unit list cannot say it: a better text under an old file name keeps its key."""
-    instance = Path(root).resolve().parent
+    import env
+    instance = Path(root).resolve().parent                      # <store>/MindSidecars/<instance>/mind-workspace
+    if instance.parent.name != "MindSidecars":
+        return None
     try:
-        folder = findings_folder(root)
-        if folder is None:
+        local = env.parse_local()
+        account = local.get(VESSEL_KEY + "ACCT") or ""
+        world = local.get(VESSEL_KEY + "REAL_ENV_ID") or ("" if "+" in instance.name else instance.name)
+        if not account or not world:
             return None
         found = [f.stat(follow_symlinks=False).st_mtime
-                 for f in os.scandir(folder)
+                 for f in os.scandir(instance.parent.parent / "Accounts" / account / world / "world" / "findings")
                  if f.is_file(follow_symlinks=False) and not f.name.lower().startswith((".", "readme"))]
         for queue in (instance / "pending-writes", instance / "pending-writes" / "applied"):
             if queue.is_dir():
@@ -1947,7 +1651,7 @@ def status(agent_dir, root=None, world_dir=None, now=None, peek=True, run=None, 
     root = Path(root) if root is not None else project_root()
     now = now or _now()
     st = {"body": False, "seeds": [], "seeds_with_history": [], "world_seeds": [], "park": None, "park_over": False,
-          "first_due": False, "hold": None, "late": [], "keep": None, "event": None, "event_asks": [], "uses_run": None, "due": []}
+          "first_due": False, "hold": None, "late": [], "keep": None, "due": []}
     if not body_present(root):
         return st
     st["body"] = True
@@ -1981,16 +1685,10 @@ def status(agent_dir, root=None, world_dir=None, now=None, peek=True, run=None, 
         not st["hold"] or bool(st["hold"]["goal"]) and first["taken"] is False and not st["hold"].get("copy"))
     if state == "up":  # the log can be read
         st["late"] = late_proofs([("agent", agent_asps), ("world", world_asps)], root, now, look)
-    st["keep"] = None if st["park"] else keep_due(agent_dir, now, root)
-    # The log says how an aspire ended only while the body is up, and it is not read for that before the run's first aspire is
-    # out: that aspire has two minutes, and each entry of a full log takes a call.
-    st["event"] = None if st["park"] else event_due(
-        agent_dir, root, now, look if state == "up" and not first["due"] else None, peek, world_dir)
-    st["event_asks"] = _event_asks(agent_dir, _run_started(agent_dir))
-    st["uses_run"] = (_first_state(agent_dir, _run_started(agent_dir)).get("uses_run") or {}).get("line")
+    st["keep"] = None if st["park"] else keep_due(agent_dir, now)
     st["due"] = [name for name, on in (("seeds", st["seeds"]), ("park", st["park"]), ("park_over", st["park_over"]),
                                        ("first", st["first_due"]), ("hold", st["hold"] and not st["park"]),
-                                       ("record", st["late"]), ("keep", st["keep"] or st["event"])) if on]
+                                       ("record", st["late"]), ("keep", st["keep"])) if on]
     return st
 
 
@@ -2095,15 +1793,8 @@ def act(agent_dir, root=None, world_dir=None, now=None, run=None, out=print, bod
         out(hold_text(hold, Path(agent_dir).name, now, began, None, rests(root), resend) if hold["goal"] else
             unrecorded_text(hold, recordable_goals(agent_dir, world_dir, root), resend))
         said = True
-    character = bool(_own_key(root))
-    if st["event"] and stamp_event(agent_dir, now, st["event"]):
-        out(event_text(st["event"], character, acts_since_kept(agent_dir, world_dir, root, look)
-                       if character and st["event"]["trigger"] == "person" else None))
-        # One ask at a time: the keep clock starts again from an ask that was printed, so its own does not follow at once. An
-        # event ask that was stamped and never printed leaves the clock as it was.
-        stamp_keep(agent_dir, now)
-        said = True
-    elif st["keep"] and stamp_keep(agent_dir, now, offered_at=st["keep"]["since"]):
+    if st["keep"] and stamp_keep(agent_dir, now, offered_at=st["keep"]["since"]):
+        character = bool(_own_key(root))
         out(keep_text(st["keep"], character,
                       acts_since_kept(agent_dir, world_dir, root, look) if character else None))
         # : the ask has been PRINTED, so advance the clock to the print moment: the next
@@ -2141,7 +1832,7 @@ def main(argv=None):
     sub.add_parser("owes", help="one line naming what the body is owed, nothing when nothing is (an idle sleep's end)")
     sub.add_parser("rest", help="wait in this call until the time is up or a wake ends it").add_argument(
         "seconds", type=int, nargs="?", default=WAIT_MAX_S)
-    sub.add_parser("kept", help="print the lines this Mind kept that the push picks (each start: start-handoff.sh)")
+    sub.add_parser("kept", help="print the newest lines this Mind kept (each start: start-handoff.sh)")
     sub.add_parser("finding-ask", help="what a close of this goal is asked first, nothing when nothing (recurring-close.sh)"
                    ).add_argument("goal")
     sub.add_parser("first", help="print the ask for the run's first aspire when one is due (each start: start-handoff.sh)")

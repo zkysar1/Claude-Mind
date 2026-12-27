@@ -22,7 +22,7 @@ Runs all checks that must happen BEFORE goal selection each iteration.
 Ensures completion runners fire, aspiration health is maintained,
 guardrails are checked, blockers are resolved, and recurring goals are tracked.
 
-**Step 0: Load Conventions** — Done by Phase 0-pre.0's call: Read the paths above its `[residue] conventions` line; `failed`/none: `Bash: load-conventions.sh` with each name from the `conventions:` front matter.
+**Step 0: Load Conventions** — `Bash: load-conventions.sh` with each name from the `conventions:` front matter.
 
 **Step 0-open: RUN THE ENTRY BATTERY FIRST (g-115-6468)** — one call that IS the
 executor for Step 0a's meter start, the entry checks, and every tier-table lane,
@@ -173,6 +173,9 @@ Every row is DISPATCHED by `iteration-open.sh`; Invocation is its FALLBACK for a
 
 ▸ Body: `bash core/scripts/load-precheck-digest.sh 2 --section 'Phase 0.5k'`. g-115-11721.
 
+Fail-open: any meter error returns `run`. The meter is velocity optimization,
+not safety gating — never block the loop on a meter bug.
+
 ## Inputs (from orchestrator)
 
 - Aspirations compact data (`load-aspirations-compact.sh`, when a phase needs it)
@@ -191,7 +194,7 @@ unchanged. It prints each lane's lines as they were, then
 exits 0, and a failed or hung lane (80 s cap) never stops the next.
 
 ```
-Bash: bash core/scripts/precheck-residue-battery.sh --block early --conventions   # timeout 600000
+Bash: bash core/scripts/precheck-residue-battery.sh --block early   # timeout 600000
 ```
 
 Act on each lane's lines as its section below says. Only when the battery
@@ -281,8 +284,17 @@ Bash: bash core/scripts/precheck-always-run-battery.sh --apply
 IF "all 5 lanes clean" → SKIP the per-lane bodies of 0.5b.1b / 0.5b.1c /
     0.5b.2 / 0.5b.2b; treat 0.5g.7's drain as satisfied-empty this iteration.
 
-ANY OTHER OUTPUT (blind lanes, a "▸ FINDING:" line, wrapper_failed or error=...)
-    → read core/config/precheck-modes/always-run-battery-fallback.md and follow it.
+IF "NO FINDINGS REACHED — N of 5 lanes blind" → NOT clean. Do not read it as
+    clean (guard-4093). Run the named blind lanes' per-phase bodies below.
+
+FOR EACH "▸ FINDING: <lane> (phase <phase>) <detail>" → go to that NAMED phase
+    section and do its work. The battery already RAN the lane with --apply, so
+    do NOT re-run the four notification lanes; the finding line IS the dispatch.
+    0.5g.7 is the exception — it re-runs its slate, because `slate=N` is a count
+    and its obligation is a per-item disposition of the rows.
+
+IF wrapper_failed or error=... → fall back to the per-lane invocations in the
+    phase sections below. The battery must never block the loop.
 ```
 
 ## Phase 0-pre: Tree-Debt Critical Gate (g-115-81, source-dispatch g-115-721)
@@ -355,11 +367,11 @@ if active_count < 2:
 
 ## Phase 0.5.0-pre2: Self-Drift Gate (Tranche C.5 — rb-390)
 
-One call runs this phase, the next and 0.5a's guardrail pass, in order, with the
-same output and fail-open contract as the early block at Phase 0-pre.0:
+One call runs this phase and the next, in order, with the same output and
+fail-open contract as the early block at Phase 0-pre.0:
 
 ```
-Bash: bash core/scripts/precheck-residue-battery.sh --block late   # timeout 600000
+Bash: bash core/scripts/precheck-residue-battery.sh --block late   # timeout 300000
 ```
 
 Self-drift files one Unblock goal per work_class that stays below a critical
@@ -384,15 +396,13 @@ then `source core/scripts/_paths.sh && test -f "$WORLD_DIR/conventions/signal-re
 
 ## Phase 0.5a: Pre-Selection Guardrail Check
 
-Run only when the late block printed `guardrails: not run` or no
-`[residue] guardrail` line:
-
 ```
 Bash: bash core/scripts/precheck-guardrail-pass.sh
 # runs guardrail-check.sh --context any --phase pre-selection --type both, then infra-health.sh
-# streak-alert --no-sync-blockers. The matched rules are counted, not run: action_hint is a
-# regex-picked prose token, sometimes a script the rule forbids. Alerts: escalation is Phase
-# 0.5b's. WHY: core/config/rationale/guardrail-hint-loop.md
+# streak-alert --no-sync-blockers, inside the phase-0.5a-guardrails diary pair, and writes the
+# counts it took itself into the note. The matched rules are counted, not run: action_hint is a
+# regex-picked prose token, sometimes a script the rule forbids. Alerts: escalation is Phase 0.5b's.
+# Rationale (WHY one bounded action): core/config/rationale/guardrail-hint-loop.md
 ```
 
 ## Phase 0.5b: Blocker Resolution Check

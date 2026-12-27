@@ -31,36 +31,16 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import socket
 import subprocess
 import sys
 from pathlib import Path
 
-import pytest
-
-from _frontier_world import NO_WORLD, world_self_role
+from _frontier_world import requires_configured_world
 
 SCRIPT = Path(__file__).resolve().parent.parent / "completed-not-committed-sweep.py"
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(SCRIPT.parent))
-import _rt  # noqa: E402  (the sweep's own daemon client: its port resolution is the one tested)
 
-
-def _daemon_answers() -> bool:
-    port = _rt._port()
-    if not port.isdigit():
-        return False
-    try:
-        with socket.create_connection(("127.0.0.1", int(port)), timeout=2):
-            return True
-    except OSError:
-        return False
-
-
-_REAL_SWEEP = pytest.mark.skipif(
-    world_self_role() == NO_WORLD or not _daemon_answers(),
-    reason="it runs the real sweep, which reads this box's queues through the daemon: "
-           "no world is configured here, or no daemon answers")
+_REAL_SWEEP = requires_configured_world("it runs the real sweep, which reads this box's queues through the daemon")
 
 
 def _import():

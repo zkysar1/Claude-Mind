@@ -27,13 +27,47 @@ routine_streaks                     (dict[goal_id → int])  — per-goal anti-d
 `consecutive_goal_failures`, `last_failed_goal_id`,
 `consecutive_blocked_sleeps`.
 
-### Who writes `loop_state`
+### Bash-owned fields (DO NOT include in LOOP_CONTINUE serialization)
 
-Bash gates are the single writers of these fields, on both paths (Phase 4.1
-Blocks A-D included). The LLM applies none of them by hand and puts none in a
-LOOP_CONTINUE write; its one exception is the all-blocked overlay below. The
-writer table, and why signal mutation is bash-owned on both paths:
-`core/config/rationale/aspirations-loop-digest-phase-notes.md` § Iteration state and its writers.
+These fields are written by bash gates DURING the iteration, NOT by the LLM at
+LOOP_CONTINUE. The LLM serializing them clobbers bash mutations and re-introduces
+the silent-corruption class Magic Wand #1 was designed to eliminate. Phase -0.5
+of the next iteration restores loop_state from WM, picking up bash values.
+
+Each streak/counter field has ONE writer PER PATH (a goal is either recurring
+or not — the two writers never race on the same close). g-115-1785 closed the
+last split-brain (a recurring-only writer + a non-recurring LLM-side instruction
+that could never land because loop_state persistence is bash-owned).
+
+| Field | Single writer (recurring / non-recurring) | Trigger |
+|---|---|---|
+| `signals.goals_since_last_tree_update` | `tree-encoding-drift-gate.py` (both paths) | iteration-close.sh state-update |
+| `routine_streaks[goal.id]` | `recurring-loop-state-mutate.py` / `loop-state-bump-counters.py --recurring false` | recurring-close.sh (Block A) / iteration-close.sh state-update |
+| `signals.routine_streak_global` | `recurring-loop-state-mutate.py` / `loop-state-bump-counters.py --recurring false` | recurring-close.sh (Block B/C) / iteration-close.sh state-update (Block B + ceiling-reset) |
+| `signals.routine_count_total` | `recurring-loop-state-mutate.py` / `loop-state-bump-counters.py --recurring false` | recurring-close.sh (Block B) / iteration-close.sh state-update |
+| `signals.productive_streak` | `recurring-loop-state-mutate.py` / `loop-state-bump-counters.py --recurring false` | recurring-close.sh (Block B) / iteration-close.sh state-update |
+| `signals.consecutive_blocked_sleeps` | `recurring-loop-state-mutate.py` (deep reset) / `loop-state-bump-counters.py --recurring false` (deep reset) + LLM (Phase B7 backoff increment in all-blocked) | mixed |
+| `goals_completed_this_session` | `recurring-loop-state-mutate.py` / `loop-state-bump-counters.py --recurring false` | recurring-close.sh + iteration-close.sh state-update |
+| `productive_goals_this_session` | `recurring-loop-state-mutate.py` / `loop-state-bump-counters.py --recurring false` | recurring-close.sh + iteration-close.sh state-update |
+| `touched` (aspirations_touched_this_session) | `loop-state-bump-counters.py --goal-id` | iteration-close.sh state-update — every close (g-115-1561) |
+| `alignment_check_at` increment (goals_since_last_alignment_check) | `loop-state-bump-counters.py --goal-id` | iteration-close.sh state-update — every close (g-115-1561) |
+| `alignment_check_at` reset to 0 | `loop-state-bump-counters.py --reset-alignment` | aspirations-select Self-Alignment Check fires (g-115-1561) |
+| `evolutions` + `last_evolution_at` (evolutions_this_session, last_evolution_goal_count) | `loop-state-bump-counters.py --evolution-fired` | aspirations-evolve, every invocation (g-115-1561) |
+| `signals.consecutive_goal_failures` + `last_failed_goal_id` | `goal-failure-counter.sh` (both paths) | Phase 5.3 record; 5.5 reset |
+
+Signal mutation is FULLY bash-owned on BOTH paths (g-115-1785) — the LLM does
+NOT apply Phase 4.1 Block A/B/C/D manually for either:
+- **Recurring**: `recurring-close.sh` invokes `recurring-loop-state-mutate.sh`
+  BEFORE the four iteration-close phases and uses the post-flip outcome (so the
+  Block A/C routine→deep flip reaches verify/spark).
+- **Non-recurring**: `iteration-close.sh` state-update passes `--recurring false`
+  to `loop-state-bump-counters.py`, which applies Block A/B (streak counters) +
+  Block C ceiling-RESET + Block D (`_this_session` counters) atomically under the
+  same RMW as the goals_completed bump. The Block A/C outcome FLIP is omitted on
+  this path (non-recurring goals are classified `deep` by default, so there is no
+  routine→deep flip to make, and a state-update-time flip could not reach the
+  already-run verify/spark anyway — see
+  `core/config/rationale/signal-mutation.md` "Non-recurring path").
 
 ### LLM-owned fields (the only loop_state writes the LLM still makes)
 
@@ -43,9 +77,18 @@ One narrow, slot-specific read-merge-write remains — NOT a full-slot mirror:
   aspirations-all-blocked (B2.5 idle_fallback / B7 backoff). Reached only on the
   all-blocked path.
 
-Read loop_state fresh from WM, overlay ONLY those keys, and write back. NEVER
-write loop_state from a stale snapshot held since the start of the iteration,
-and NEVER overlay a bash-owned field.
+g-115-1561 moved `evolutions` / `last_evolution_at` / `alignment_check_at` /
+`touched` OUT of this set into bash ownership (table above); the LLM no longer
+overlays them.
+
+### Read-merge-write discipline for the remaining LLM-owned fields
+
+Where an LLM-owned field above IS overlaid (learning-gate circuit-breaker pair;
+all-blocked idle/backoff), the LLM MUST read loop_state fresh from WM, overlay
+ONLY those specific keys onto the loaded dict, and write back. NEVER write
+loop_state from a stale snapshot held since the start of the iteration — bash
+gates have run since. NEVER overlay a bash-owned field (the table above) — that
+re-introduces the clobber class g-115-1561 fixed.
 
 ## Phase Ordering (skip rules inline)
 
@@ -72,8 +115,7 @@ and NEVER overlay a bash-owned field.
               rc 1 with scan_due=false → no scan. Else the check failed: name it; no scan.
               The Skill alone writes last_strategic_scan (guard-155).
                # Rationale: core/config/rationale/aspirations-loop-digest-phase-notes.md § Phase 1.5
-  Phase 2-2.9 IF NEXT ACTION said RESUME {goal.id}: it is selected and claimed; go to Phase 4's protocol load.
-              Bash: execution-diary.sh phase-start phase-2-select
+  Phase 2-2.9 Bash: execution-diary.sh phase-start phase-2-select
               Skill(aspirations-select) → goal | selection_reason | source
               IF selection_reason starts with "all_blocked":
                   Bash: execution-diary.sh phase-end phase-2-select
@@ -104,7 +146,7 @@ and NEVER overlay a bash-owned field.
                                    # (guard-967 Tier-A) IS the terminal; harness re-invokes
                                    # on completion/wake. No ScheduleWakeup, no Skill.
                   LOOP_CONTINUE   # new work exists (or tick fail-open) — normal re-entry
-              # 2.95 wrote this end; not "written": execution-diary.sh phase-end
+              Bash: execution-diary.sh phase-end phase-2-select --goal {goal.id}
   Phase 3.    IF compound: /decompose goal.id; if status==decomposed → LOOP_CONTINUE
   Phase 4.    Claim-conflict gate (live partner snapshot — see coordination.md
               "in_flight Field"):
@@ -146,21 +188,21 @@ and NEVER overlay a bash-owned field.
               Parse the JSON:
               any `error` field OR claimed_by != self → journal abort +
               LOOP_CONTINUE (no phase-end — phase-start not yet written).
-              Bash: goal-claim-start.sh post --goal-id {goal.id} --title "{goal.title}" --agent <self> --execute-protocol [--need-record]
+              Bash: goal-claim-start.sh post --goal-id {goal.id} --title "{goal.title}" --agent <self> [--need-record]
                # writes phase-start phase-4-execute AFTER the claim (g-115-1371 / rb-1533: the
                # marker must post-date claimed_at; pinned by test_stranded_claim_sweep.py), then
-               # the team-state in_flight row. --need-record only when the claim reply lacks
-               # `verification`/`description`: post returns both (g-115-4323).
+               # the team-state in_flight row (kept though redundant, g-115-3199). --need-record
+               # only when the claim reply lacks `verification`/`description`: it returns both from
+               # the per-goal query instead of the ~127 KB queue read (g-115-4323).
               # `started` and `status in-progress` are NOT written here — the claim
               # above owns both (`--start`, g-374-495: one store rewrite, not two;
               # `started` is a daemon setdefault, g-115-2175/g-115-2187-t, and an LLM
               # `started today` write would clobber the precise claim-time stamp).
-              Read post's execute_protocol path, if any; follow inline (no key, or
-              "failed": Bash: load-execute-protocol.sh → Read).
+              Bash: load-execute-protocol.sh → Read; follow inline.
               IF infrastructure_failure: aspirations-release.sh --source {source};
               team-state-clear-in-flight.sh --agent <self>;
               Bash: phase-close.sh --phase phase-4-execute --goal {goal.id}; LOOP_CONTINUE.
-              Bash: phase-close.sh --phase phase-4-execute --goal {goal.id} --checkpoint execute --close-digest
+              Bash: phase-close.sh --phase phase-4-execute --goal {goal.id} --checkpoint execute
   Phase 4.1.  SIGNAL MUTATION (anti-drift) — FULLY BASH-OWNED on BOTH paths
               (g-115-1785). The LLM does NOT apply this manually anymore; the
               Block A/B/C/D pseudocode below is REFERENCE for what the two bash
@@ -196,14 +238,14 @@ and NEVER overlay a bash-owned field.
                  AND (routine_count_total / goals_completed) > 0.80: outcome_class=deep
               # Block D — count productive only AFTER all reclassification:
               IF outcome_class == deep: productive_goals_this_session += 1
-  Phase 4.55. Reasoning snapshot write (pre-verify flush).
-  Phase 4.7.  Read Phase 4's close_digest path, if any. "failed", or no close_digest
-              key in context: Bash: load-iteration-close-digest.sh → IF path
-              returned: Read it.
+  Phase 4.55. Reasoning snapshot write (pre-verify flush). Renamed from 4.5
+              to disambiguate from aspirations-execute Phase 4.5 (Knowledge
+              Reconciliation) — g-240-41.
+  Phase 4.7.  Bash: load-iteration-close-digest.sh → IF path returned: Read it.
               (context-reads dedup; fires once per session then no-ops.)
   Phase 5.    Bash: iteration-close.sh --phase verify --goal {goal.id}
               --status {completed|blocked|skipped|released} --source {world|agent}
-              --outcome {deep|routine} --record-failure [--summary "..."]
+              --outcome {deep|routine} [--summary "..."]
               # --outcome is REQUIRED (g-248-72): without it outcome_class
               # never lands on the goal record.
               # Up to 25 min when the domain-suite gate fires (g-375-02): if
@@ -226,11 +268,12 @@ and NEVER overlay a bash-owned field.
               # a second complete-by only re-stamps completed_at.
                # NET, not owner: stranded-claim-sweep.py releases anything missed, minutes-to-hours
                # late and with no board pairing. Do not read it as license to skip the release here.
-              # WHY: core/config/rationale/circuit-breaker.md. Verify printed
-              # `circuit-breaker: recorded {JSON}`. NOT RECORDED: re-run the fixed
-              # close, or if you release it (or the counter failed), run by hand:
+              # Rationale (WHY this increment pairs with Block B reset):
+              #   core/config/rationale/circuit-breaker.md
               Bash: goal-failure-counter.sh record --goal-id {goal.id}
-                    --verify-outcome {the status} --outcome {deep|routine}
+                    --verify-outcome {verify_outcome} --outcome {deep|routine}
+              # Same goal fails: count += 1; new goal: 1; deep completion of
+              # another goal: 0. Locked WM write; prints JSON with trip.
   Phase 5.5.  Circuit breaker — IF that JSON's trip is true (count ≥ 3):
               defer current goal + board escalation (circuit_breaker_notify
               user notify), then Bash: goal-failure-counter.sh reset
@@ -259,11 +302,19 @@ and NEVER overlay a bash-owned field.
               # outcomes no-op; commit failures are fail-open and logged).
   Phase 8-stop Bash: loop-tail.sh   # timeout 480000: STOP, TREE/EVOLVE/CTX (8.8), STATE (10)
                STOP: requested (rc 10, nothing else ran): rm checkpoint;
-               LOOP_CONTINUE (Phase -1.4 handles stop).
-  Phase 8.0.5 / 8.0.6 / 8.1 BASH-OWNED — iteration-close.sh state-update: tree-encoding
-              drift counter + force_tree_encoding sentinel (g-248-75), touched-set add,
-              sessions_active bump (g-001-217). Rationale (WHY):
-              core/config/rationale/aspirations-loop-digest-phase-notes.md § Phase 8.0.5/8.0.6/8.1
+               goals_completed_this_session += 1; LOOP_CONTINUE (Phase -1.4 handles stop).
+  Phase 8.0.5 / 8.0.6 BASH-ENFORCED (g-248-75) — iteration-close.sh state-update
+              fires tree-encoding-drift-gate.sh, which is the SINGLE WRITER
+              for goals_since_last_tree_update. The gate increments the
+              counter by 1 and, on threshold cross (config knob
+              tree_encoding_drift_threshold, default 3), sets
+              force_tree_encoding="true" sentinel + resets counter to 0.
+              LLM no longer responsible. DO NOT include
+              goals_since_last_tree_update in the loop_state JSON written
+              at LOOP_CONTINUE — bash owns it; LLM serialization would
+              clobber bash writes within the same iteration. The next
+              iteration's Phase -0.5 restore picks up the bash value.
+  Phase 8.1   BASH-OWNED (iteration-close, g-001-217): touched-set add, sessions_active bump.
   Phase 8.7   Every `tree_debt_check.interval_goals` AND debt>threshold: /tree maintain
               (--backlog when debt > threshold*3).
               # g-115-5421: "debt" = the ACTIONABLE total from

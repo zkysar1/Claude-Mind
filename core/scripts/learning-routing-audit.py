@@ -76,7 +76,7 @@ def _canonical_world_dirs():
         for line in text.splitlines():
             line = line.strip()
             if line.startswith("WORLD_PATH="):
-                value = line.split("=", 1)[1].strip().strip('"').strip("'")
+                value = line.split("=", 1)[1].strip()
                 if value:
                     try:
                         cands.add(Path(value).resolve())

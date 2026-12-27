@@ -147,60 +147,6 @@ def test_walk_examines_pid_1_because_a_container_can_run_pytest_as_its_entrypoin
     assert "RC=0" in r.stdout and "ancestor pid 1" in r.stdout, r.stdout + r.stderr
 
 
-@pytest.mark.parametrize("argv", [
-    ["bash", "core/scripts/tests/test_guardrails_update_field_argv.sh"],
-    ["bash", "/clone/core/scripts/tests/test_iteration_commit.sh"],
-    ["bash", "./core/scripts/tests/test_x.sh"],
-    ["bash", "/clone/tests/test_y.sh"],
-    ["bash", "/clone/core/scripts/tests/test_z.py"],
-    ["bash", "tests/test_runner.py"],
-    ["/usr/bin/bash", "-x", "core/scripts/tests/test_x.sh", "--quick"],
-    ["python3", "core/scripts/tests/test_z.py"],
-    ["bash", "/srv/a folder/core/scripts/tests/test_x.sh"],
-], ids=[
-    "guardrails-argv-sh", "iteration-commit-sh", "relative-dot-slash",
-    "bare-tests-dir", "py-under-tests", "test-py-below-tests",
-    "option-before-the-script", "python-runs-it", "folder-with-a-space",
-])
-def test_walk_names_a_shell_test_ancestor_below_a_tests_folder(tmp_path, argv):
-    """: a test run by hand with bash leaves a store service behind.
-
-    The two named shell tests (core/scripts/tests/test_guardrails_update_field_argv.sh
-    and test_iteration_commit.sh) are invoked as `bash <path>`, which names no pytest and
-    carries no PYTEST_CURRENT_TEST, so under_pytest returned "not a test" and the wrapper
-    booted a real daemon into the shared runtime dir that outlived the run. A shell test
-    that needs a service sets its own runtime folder and stops it in a trap; the detector
-    must see the test_*-below-a-tests-folder ancestor so the shared dir is never claimed.
-    """
-    r = _walk(tmp_path, 300, _chain(argv, comm="bash"))
-    assert "RC=0" in r.stdout and "ancestor pid 200" in r.stdout, r.stdout + r.stderr
-
-
-@pytest.mark.parametrize("argv", [
-    ["bash", "core/scripts/tests/helper.sh"],       # in a tests folder but not test_*
-    ["bash", "core/scripts/test_helpers.py"],       # test_* but not below a tests folder
-    ["bash", "core/scripts/test_helper_lib.py"],    # test_* but not below tests/
-    ["bash", "tests/helper_lib.py"],                # tests/ folder but not test_*
-    ["bash", "-c", "echo 'bash tests/test_x.sh'"],  # ONE item mentioning it, spaces included
-    ["bash", "-lc", "bash core/scripts/tests/test_x.sh"],  # a line that ENDS in one: its child is asked
-    ["bash", "core/scripts/aspirations-update-goal.sh", "g-1", "progress_note",
-     "done; see core/scripts/tests/test_x.py"],            # a note that ends in one
-    ["bash", "core/scripts/a-tool.sh", "--files", "core/scripts/tests/test_x.py"],  # given to a tool
-    ["git", "add", "core/scripts/tests/test_x.py"],        # no shell and no python
-], ids=["helper-sh", "test-helpers-not-tests", "helper-lib", "helper-in-tests", "shell-line-mention",
-        "shell-line-that-ends-in-one", "note-that-ends-in-one", "path-given-to-a-tool", "other-program"])
-def test_walk_still_ignores_a_test_named_file_that_is_not_the_test_caller(tmp_path, argv):
-    """The negative control: a test_* name or a tests/ path alone is not enough.
-
-    Only a file NAMED test_* BELOW a tests folder counts, and only as the script that a
-    shell or a python runs. A helper.sh inside tests/, a test_helpers.py outside tests/,
-    a note that ends in such a path or the path given to another tool must stay "not a
-    test", or the detector would refuse an ordinary agent's spawn.
-    """
-    r = _walk(tmp_path, 300, _chain(argv, comm="bash"))
-    assert "RC=1" in r.stdout, r.stdout + r.stderr
-
-
 def test_a_comm_with_spaces_and_parens_does_not_derail_the_walk(tmp_path):
     procs = _chain(["python3", "-m", "pytest"])
     procs[300] = ("a) b (c", 200, ["bash", "-c", "wrapper"])

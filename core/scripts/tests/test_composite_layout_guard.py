@@ -11,22 +11,14 @@ parking way; what a write costs; and the control, an unedited checkout still wri
 """
 from __future__ import annotations
 
-import http.client
 import json
 import os
 import pickle
-import re
 import shutil
-import socket
 import subprocess
 import sys
-import tempfile
-import threading
 import time
-import urllib.parse
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path, PurePosixPath
-from types import SimpleNamespace
+from pathlib import Path
 
 import pytest
 pytest.importorskip("botocore.exceptions")  # optional: only the own-cloud storage backend uses it
@@ -37,7 +29,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import _composite_layout_guard as guard  # noqa: E402
 import _owncloud_composite as comp  # noqa: E402
-import _rt  # noqa: E402
 
 COMPOSITE = "core/scripts/_owncloud_composite.py"
 # The shape of the edit of that night: a value leaves the head for a segment of its own, and a marker made at process
@@ -79,13 +70,10 @@ def join(head, segments):
     return _join_v1(head.replace(_MARK.encode(), b""), segments)
 '''
 DRIVER = '''
-import os, pickle, sys
+import pickle, sys
 from pathlib import Path
 root, tmp, act = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
 sys.path[:0] = [str(root / "core" / "scripts" / "tests"), str(root / "core" / "scripts")]
-if os.environ.get("FLEET_CHECKOUT"):  # a copy in a temp folder sends no board line, so a board test calls this one real
-    import _composite_layout_guard
-    _composite_layout_guard._fleet_checkout = lambda: True
 import test_owncloud_composite_read_g358202 as doubles
 import _owncloud_composite as comp
 assert Path(comp.__file__).is_relative_to(root)
@@ -400,7 +388,7 @@ def test_a_release_warns_only_when_store_code_is_changed(box, tmp_path):
     assert said.returncode == 0 and said.stdout == ""
     assert "bash core/scripts/park-change.sh g-1-1 " + COMPOSITE in said.stderr
     wrapper = (SCRIPTS / "aspirations-release.sh").read_text(encoding="utf-8")
-    assert wrapper.count("_release_kept_claim || _wip park >/dev/null\n") == 2
+    assert wrapper.count("_release_kept_claim || _wip restore") == 2
     assert wrapper.count("_store_code_warn\n") == 2
 
 
@@ -491,20 +479,6 @@ def test_a_deleted_file_comes_back_and_a_new_staged_one_is_left_alone(box, tmp_p
     assert "_new_layout" not in _parked(tmp_path)[0].read_text(encoding="utf-8")
     alone = _park(box, tmp_path, "core/scripts/_new_layout.py")
     assert alone.returncode == 1 and new.exists() and len(_parked(tmp_path)) == 1
-
-
-@pytest.mark.parametrize("mark, what", [("MERGE_HEAD", "merge"), ("CHERRY_PICK_HEAD", "cherry-pick"), ("REVERT_HEAD", "revert"),
-                                        ("rebase-merge", "rebase"), ("rebase-apply", "rebase")])
-def test_nothing_is_put_back_while_a_merge_is_not_finished(box, tmp_path, mark, what):
-    """HEAD has nothing of what the merge brings: put back, the file would leave the merge, and its push would undo it on main."""
-    _edit(box, "# brought by the merge\n")
-    brought = (box / COMPOSITE).read_bytes()
-    (box / ".git" / mark).mkdir() if what == "rebase" else _git(box, "update-ref", mark, "HEAD")
-    done = _park(box, tmp_path, COMPOSITE)
-    assert done.returncode == 1 and "a " + what + " is not finished" in done.stderr, done.stderr
-    assert (box / COMPOSITE).read_bytes() == brought and not _parked(tmp_path)
-    (box / ".git" / mark).rmdir() if what == "rebase" else _git(box, "update-ref", "-d", mark)
-    assert _park(box, tmp_path, COMPOSITE).returncode == 0 and len(_parked(tmp_path)) == 1
 
 
 @pytest.mark.parametrize("setting", [("diff.noprefix", "true"), ("color.ui", "always"), ("diff.external", "true"),
@@ -673,285 +647,3 @@ def test_a_staged_version_that_changes_while_it_is_saved_is_left_as_it_is(box, m
     with pytest.raises(SystemExit, match="changed while they were being saved"):
         park_change.main(["g-1-1", COMPOSITE])
     assert (box / COMPOSITE).read_text(encoding="utf-8").endswith("# one\n# two\n")
-
-
-# : an alarm also goes on the coordination board, one line for each cause.
-@pytest.fixture
-def board(tmp_path):
-    """A stand-in for the store service's board endpoints. A POST is kept, and put on its board while `writes`; a GET
-    reads the board back, `hide` seconds late for each line. It answers a POST when it may."""
-    got, agents, lines, free = [], [], [], threading.Event()
-    answer = {"status": 200, "writes": True, "hide": 0}
-    free.set()
-
-    class Endpoint(BaseHTTPRequestHandler):
-        def do_POST(self):
-            body = self.rfile.read(int(self.headers["Content-Length"])).decode("utf-8")
-            url = urllib.parse.urlsplit(self.path)
-            query = dict(urllib.parse.parse_qsl(url.query))
-            status = answer["status"]
-            if answer["writes"]:
-                lines.append({"channel": query["channel"], "text": body, "tags": query["tags"].split(","),
-                              "seen": time.monotonic() + answer["hide"]})
-            agents.append(self.headers.get("X-Mind-Agent"))
-            got.append((url.path, query, body))
-            free.wait(90)
-            self._answer(status, b'{"ok": true, "id": "msg-1"}')
-
-        def do_GET(self):
-            ask = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(self.path).query))
-            found = [m for m in lines if m["channel"] == ask.get("channel") and ask.get("tag") in m["tags"]
-                     and m["seen"] <= time.monotonic()]
-            if ask.get("json"):
-                reply = "".join(json.dumps(m) + "\n" for m in found)
-            else:  # the service's readable reply repeats the filters it was asked with
-                reply = "-- %d messages matched; filters: tag=%s" % (len(found), ask.get("tag"))
-            self._answer(200, reply.encode("utf-8"))
-
-        def _answer(self, status, body):
-            self.send_response(status)
-            self.end_headers()
-            self.wfile.write(body)
-
-        def log_message(self, *args):
-            pass
-
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Endpoint)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    port = tmp_path / "rt" / "daemon.port"  # where the service of this runtime folder writes it
-    port.parent.mkdir()
-    port.write_text(str(server.server_address[1]), encoding="utf-8")
-    env = {"RT_PORT_FILE": "", "RT_DIR": "", "RT_CURL_TIMEOUT": "100", "FLEET_CHECKOUT": "1", "MIND_API_TOKEN": "",
-           "MIND_AGENT": "", "OWNCLOUD_CACHE_TTL": "1"}
-    try:
-        yield SimpleNamespace(got=got, agents=agents, lines=lines, free=free, answer=answer, env=env)
-    finally:
-        free.set()
-        server.shutdown()
-        server.server_close()
-
-
-def _wait(ready, seconds=40):
-    end = time.monotonic() + seconds
-    while not ready() and time.monotonic() < end:
-        time.sleep(0.1)
-    return ready()
-
-
-def _post_log(tmp):
-    path = tmp / "rt" / "store-code-alarm-post.log"
-    return path.read_text(encoding="utf-8") if path.exists() else "no post log"
-
-
-def _sent(tmp):
-    claims = tmp / "rt" / "store-code-alarm-posted"
-    return claims.is_dir() and any(p.stat().st_size for p in claims.iterdir())
-
-
-def test_an_alarm_is_one_board_line_and_the_same_cause_gives_no_second(box, tmp_path, board):
-    for name, conf in (("agent-a", ""), ("agent-b", "WORLD_PATH=/nowhere\n")):  # an empty conf sorts first
-        (box / "agents" / name).mkdir(parents=True)
-        (box / "agents" / name / "local-paths.conf").write_text(conf, encoding="utf-8")
-    _edit(box, MARKER_EDIT)
-    _write(box, tmp_path, **board.env)
-    assert _wait(lambda: _sent(tmp_path)), _post_log(tmp_path)
-    path, query, line = board.got[0]
-    assert (path, query["channel"], query["author"]) == ("/v1/board/post", "coordination", "owncloud-sync")
-    assert "box-a" in line and "park-change.sh <goal-id> " + COMPOSITE in line and "\n" not in line
-    assert re.search(r"raised \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ:", line), line
-    assert board.agents == ["agent-b"]  # the service reads that agent's folders for the call
-    _write(box, tmp_path, **board.env)  # a second process on this box raises the same alarm
-    assert _wait(lambda: "already on the board" in _post_log(tmp_path)), _post_log(tmp_path)
-    shutil.rmtree(tmp_path / "rt" / "store-code-alarm-posted")  # the box forgets what it sent; the board does not
-    _write(box, tmp_path, **board.env)
-    assert _wait(lambda: _sent(tmp_path)), _post_log(tmp_path)
-    assert len(board.got) == 1
-    shutil.rmtree(tmp_path / "rt" / "store-code-alarm-posted")
-    _write(box, tmp_path, **dict(board.env, MACHINE_ID="box-b"))  # another box with that cause says so too
-    assert _wait(lambda: len(board.got) == 2), _post_log(tmp_path)
-    assert "box-b" in board.got[1][2]
-    _edit(box, "# a different edit is a different cause\n")
-    _write(box, tmp_path, **board.env)
-    assert _wait(lambda: len(board.got) == 3), _post_log(tmp_path)
-
-
-def test_a_board_that_does_not_take_the_line_changes_nothing_about_the_write(committed, box, tmp_path, board):
-    board.free.clear()  # the board takes the call and then says nothing for a long time
-    board.answer.update(status=500, writes=False)  # and then fails without writing
-    _edit(box, MARKER_EDIT)
-    began = time.monotonic()
-    wrote, said = _write(box, tmp_path, **board.env)
-    assert time.monotonic() - began < 45  # the write did not wait for the board
-    _assert_whole_and_readable(tmp_path, committed, wrote, said)
-    assert _wait(lambda: board.got), _post_log(tmp_path)  # and the line was sent all the same
-    board.answer.update(status=200, writes=True)  # the board is well again
-    board.free.set()
-    assert _wait(lambda: _sent(tmp_path)), _post_log(tmp_path)  # the same sender got it there
-    assert len(board.lines) == 1
-
-
-def test_a_sender_that_cannot_reach_the_board_gives_its_claim_back(tmp_path, monkeypatch):
-    calls, others = [], []
-
-    def down(method, path, **more):
-        calls.append(method)
-        claim = next((tmp_path / "rt" / "store-code-alarm-posted").iterdir())
-        others.append(guard._claim(claim.name))  # another alarm of this cause, while this one is being sent
-        old = time.time() - guard.CLAIM_S - 5
-        os.utime(claim, (old, old))  # a try that took long
-        raise [_rt.RtError("down"), http.client.IncompleteRead(b"{")][len(calls) - 1]  # a reply that was cut
-
-    monkeypatch.setenv("RUNTIME_DIR", str(tmp_path / "rt"))
-    monkeypatch.setenv("RT_CURL_TIMEOUT", "1")
-    monkeypatch.setattr(guard, "changed_store_code", lambda: [])
-    monkeypatch.setattr(guard, "POST_WAITS_S", (0, 0))
-    monkeypatch.setattr(_rt, "rt_call", down)
-    assert guard.post_alarm("a.jsonl", "a.jsonl: it joins other bytes") is False
-    assert calls == ["GET", "GET"]  # nothing is sent while the board cannot be read
-    assert others == [None, None]  # the claim stays with the sender that is still trying
-    assert not list((tmp_path / "rt" / "store-code-alarm-posted").iterdir())  # so the next alarm tries again
-
-
-def test_a_line_sent_late_says_when_the_alarm_was_raised(tmp_path, monkeypatch):
-    sent = []
-
-    def board_call(method, path, **more):
-        if method == "POST":
-            sent.append(more["body"])
-        return ""
-
-    monkeypatch.setenv("RUNTIME_DIR", str(tmp_path / "rt"))
-    monkeypatch.setattr(guard, "changed_store_code", lambda: [])
-    monkeypatch.setattr(guard, "POST_WAITS_S", (2,))  # the board is reached only later
-    monkeypatch.setattr(_rt, "rt_call", board_call)
-    began = time.time()
-    assert guard.post_alarm("a.jsonl", "a.jsonl: it joins other bytes") is True
-    raised = re.search(r"raised (\S+Z):", sent[0]).group(1)
-    assert raised <= time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(began + 1)), sent[0]
-
-
-def test_the_sender_outlasts_an_outage_and_keeps_its_claim():
-    assert sum(guard.POST_WAITS_S) >= 45 * 60
-    assert max(guard.POST_WAITS_S) + 2 * 120 < guard.CLAIM_S  # one wait and two calls that take their whole time
-
-
-def test_only_a_checkout_that_stays_sends_a_board_line(tmp_path, monkeypatch):
-    sent, where = [], []
-    monkeypatch.setattr(guard.subprocess, "Popen", lambda cmd, **more: sent.append((cmd, more)))
-    monkeypatch.setenv("RUNTIME_DIR", str(tmp_path / "rt"))
-    monkeypatch.setattr(guard, "_standing", {})
-    monkeypatch.setattr(guard, "_throwaway", lambda root, temp: where.append((root, temp)) or False)  # tmp is throwaway
-    stays, linked = tmp_path / "mind", tmp_path / "linked"
-    (stays / ".git").mkdir(parents=True)
-    linked.mkdir()
-    (linked / ".git").write_text("gitdir: elsewhere\n", encoding="utf-8")
-    monkeypatch.setattr(guard, "ROOT", stays)
-    guard.alarm("x", "text")  # under pytest: nothing, even from a checkout that stays
-    assert not sent
-    monkeypatch.delenv("PYTEST_CURRENT_TEST")
-    guard.alarm("x", "text")
-    assert [cmd[2:] for cmd, _ in sent] == [["post", "x", "text"]]
-    assert sent[0][1]["env"]["RT_PORT_FILE"] == str(tmp_path / "rt" / "daemon.port")  # this service's, not the shared one
-    assert where[-1] == (stays.resolve(), Path(tempfile.gettempdir()).resolve())
-    monkeypatch.setattr(guard, "ROOT", linked)  # a linked worktree
-    assert not guard._fleet_checkout()
-    monkeypatch.setattr(guard, "ROOT", stays)
-    monkeypatch.setattr(guard, "_throwaway", lambda root, temp: True)  # a copy that will not stay
-    assert not guard._fleet_checkout()
-    monkeypatch.setattr(guard, "_throwaway", lambda root, temp: False)
-
-    def no_process(*args, **more):
-        raise OSError("no more processes")
-
-    monkeypatch.setattr(guard.subprocess, "Popen", no_process)
-    guard.alarm("y", "kept")  # the alarm stands, and the write it is raised from goes on
-    assert "kept" in (tmp_path / "rt" / "store-code-alarm.txt").read_text(encoding="utf-8")
-
-
-@pytest.mark.parametrize("root, throwaway", [
-    ("/opt/mind", False),
-    ("/home/u/GitHub/Mind", False),
-    ("/scratch/mind", True),  # under the temp folder
-    ("/opt/mind/agents/a/temp/wt", True),  # an agent's temp folder
-    ("/var/tmp/mind", True),
-    ("/home/u/Tmp/mind", True),
-])
-def test_a_copy_that_will_not_stay_is_told_by_its_folder(root, throwaway):
-    assert guard._throwaway(PurePosixPath(root), PurePosixPath("/scratch")) is throwaway
-
-
-@pytest.mark.parametrize("answer", ["none", 500, 429])
-def test_a_line_that_may_have_arrived_is_not_sent_again(box, tmp_path, board, answer):
-    env = dict(board.env)
-    if answer == "none":
-        board.free.clear()  # it takes the line and does not answer in time
-        env["RT_CURL_TIMEOUT"] = "1"
-    else:
-        board.answer["status"] = answer  # an error that follows the write
-    _edit(box, MARKER_EDIT)
-    _write(box, tmp_path, **env)
-    assert _wait(lambda: _sent(tmp_path)), _post_log(tmp_path)  # the next try finds the line on the board
-    assert len(board.got) == 1
-
-
-def test_a_line_the_service_does_not_show_yet_is_not_sent_again(box, tmp_path, board):
-    board.answer.update(status=500, hide=7)  # the write landed, and the service reads a copy that is older
-    _edit(box, MARKER_EDIT)
-    _write(box, tmp_path, **dict(board.env, OWNCLOUD_CACHE_TTL="8"))
-    assert _wait(lambda: _sent(tmp_path)), _post_log(tmp_path)
-    assert len(board.got) == 1
-
-
-@pytest.mark.parametrize("port_file", ["gone", "stale"])
-def test_a_service_that_does_not_listen_yet_gets_the_line_when_it_does(box, tmp_path, board, port_file):
-    port = tmp_path / "rt" / "daemon.port"
-    number = port.read_text(encoding="utf-8")
-    if port_file == "gone":
-        port.unlink()  # a service that is being started again
-    else:  # or the port file of the service that ran before
-        with socket.socket() as free:
-            free.bind(("127.0.0.1", 0))
-            port.write_text(str(free.getsockname()[1]), encoding="utf-8")
-    _edit(box, MARKER_EDIT)
-    _write(box, tmp_path, **board.env)
-    assert _wait(lambda: "not known to be on the board" in _post_log(tmp_path)), _post_log(tmp_path)
-    port.write_text(number, encoding="utf-8")
-    assert _wait(lambda: board.got), _post_log(tmp_path)
-    assert board.got[0][0] == "/v1/board/post"
-
-
-def test_without_a_changed_file_the_sentence_is_the_cause_whatever_its_numbers(monkeypatch):
-    monkeypatch.setattr(guard, "changed_store_code", lambda: [])
-    said = "%s is written as one whole file, which every reader takes: timed out after %s seconds in /tmp/layout-proof-%s/c"
-    one, changed = guard._cause("a.jsonl", said % ("a.jsonl", "3.91", "ab12"))
-    assert changed == [] and guard._cause("b.jsonl", said % ("b.jsonl", "0.5", "zz9"))[0] == one  # one line, not one a write
-    assert guard._cause("a.jsonl", "a.jsonl is written as one whole file, which every reader takes: it joins other bytes")[0] != one
-    line = guard._board_line("a.jsonl: it joins other bytes", [], "2026-01-01T00:00:00Z")
-    assert "git log" in line and "park-change.sh" not in line and line.startswith("STORE CODE ALARM on ")
-
-
-@pytest.mark.parametrize("name", [COMPOSITE, "core/scripts/coordination_merge.py"])
-def test_one_changed_store_file_is_one_cause_for_a_start_and_for_a_write(tmp_path, monkeypatch, name):
-    changed = tmp_path / name
-    changed.parent.mkdir(parents=True)
-    changed.write_text("one\n", encoding="utf-8")
-    monkeypatch.setattr(guard, "ROOT", tmp_path)
-    monkeypatch.setattr(guard, "changed_store_code", lambda: [name])
-    start = guard._cause("start", "this store service started with uncommitted changes")[0]
-    assert guard._cause("world/a.jsonl", "world/a.jsonl is written as one whole file")[0] == start
-    assert "park-change.sh <goal-id> " + name in guard._board_line("world/a.jsonl is written whole", [name],
-                                                                   "2026-01-01T00:00:00Z")
-    changed.write_text("two\n", encoding="utf-8")
-    assert guard._cause("start", "this store service started with uncommitted changes")[0] != start
-
-
-def test_a_claim_nobody_finished_is_tried_again_and_a_sent_line_never(tmp_path, monkeypatch):
-    monkeypatch.setenv("RUNTIME_DIR", str(tmp_path / "rt"))
-    claim = guard._claim("k")
-    assert claim and guard._claim("k") is None  # being sent
-    old = time.time() - guard.CLAIM_S - 5
-    os.utime(claim, (old, old))
-    assert guard._claim("k") == claim  # its sender ended without a word
-    claim.write_text("2026-01-01T00:00:00Z", encoding="utf-8")
-    os.utime(claim, (old, old))
-    assert guard._claim("k") is None

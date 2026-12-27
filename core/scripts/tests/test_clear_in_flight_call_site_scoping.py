@@ -451,13 +451,7 @@ def test_every_release_success_path_clears_in_flight():
     the script defines and requires ALL of them before EVERY success exit, so a
     third cleanup wired into one arm and not the other fails here rather than
     passing because it happened not to be the adjacent one.
-
-    Since g-378-20069 two named steps may stand between the cleanup and the exit,
-    and nothing else: the parking of a worker's edits, which can outlast a caller's
-    time limit and so must not have the cleanup waiting behind it, and the warning
-    that looks at what the parking left. Neither can end the script.
     """
-    after_the_cleanup = {"_release_kept_claim || _wip park >/dev/null", "_store_code_warn"}
     lines = _release_lines()
     src = "\n".join(lines)
     defined = set(re.findall(r"^(_clear_[a-z_]+)\(\)\s*\{", src, re.M))
@@ -478,8 +472,6 @@ def test_every_release_success_path_clears_in_flight():
         for stmt in reversed(preceding):
             if stmt in defined:
                 run.add(stmt)
-                continue
-            if stmt in after_the_cleanup and not run:
                 continue
             break
         missing = defined - run

@@ -381,10 +381,9 @@ def flush_into_index(tree_path, interval=DRAIN_INTERVAL_SECONDS, now=None,
     retrievals can both see the interval elapsed and the loser must not drain
     again behind the winner. `take_for_flush` runs INSIDE the modifier, so it holds
     the same tree lock `write_tree` holds when it takes; `commit_flush` runs after
-    the write has landed. In the sliver between the lock release and the commit,
-    which `write_tree` has too, the other door could take the same residue and
-    double-count it: advisory counters double-count rather than lose, the same
-    trade `commit_flush` makes.
+    the write has landed. In the sliver between the lock release and the commit a
+    `write_tree` could take the same residue and double-count it: advisory
+    counters double-count rather than lose, the same trade `commit_flush` makes.
     A write that raises leaves the batch in `.flushing`, readable through
     `pending_deltas` and re-drained by the next call.
     """

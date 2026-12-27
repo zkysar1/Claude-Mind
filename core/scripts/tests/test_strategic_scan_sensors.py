@@ -7,7 +7,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-import pytest
 from _bash_helpers import BASH
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -326,100 +325,3 @@ def test_skill_s1_keeps_the_owned_line_and_its_history_loads_on_demand():
     for kept in ("OPEN OWNERS (re-verify before acting): **g-115-3215**",
                  "RE-MEASURE, do not inherit", "Do NOT file a goal\n# about the gate itself."):
         assert kept in hist, kept
-
-
-# --- --coverage: S3b's coverage read rides S1's call (LLM-reduction item 490) -------
-
-COVERAGE = {"self_priorities": ["Ship the thing", "Learn"], "covered_by": {"Learn": "world:asp-1"},
-            "uncovered_priorities": ["Ship the thing"], "uncovered_count": 1,
-            "active_aspiration_count": 1, "active_titles": {"world:asp-1": "Learn more"}}
-
-
-def coverage_run(reply, calls=None, stores=None):
-    """reply: (rc, stdout, stderr) for work-alignment.sh coverage, or an exception to raise.
-    stores: experience-read replies, as fake_run takes them (for --fleet)."""
-    fleet = fake_run(stores or {})
-
-    def run(cmd, env):
-        if "work-alignment.sh" not in " ".join(cmd):
-            return fleet(cmd, env)
-        assert cmd[-1] == "coverage"
-        if calls is not None:
-            calls.append(env.get("MIND_AGENT"))
-        if isinstance(reply, Exception):
-            raise reply
-        return reply
-    return run
-
-
-def scan_json(tmp_path, capsys, run, *extra):
-    path = tmp_path / "compact.json"
-    path.write_text(json.dumps(compact([goal("s")])))
-    rc = sss.main(["--compact", str(path), "--json", *extra], run=run, roster=["alpha"])
-    out = capsys.readouterr()
-    return rc, (json.loads(out.out) if out.out else None), out
-
-
-def test_coverage_carries_the_read_whole_and_leaves_every_other_key(tmp_path, capsys):
-    calls = []
-    rc, plain, _ = scan_json(tmp_path, capsys, coverage_run((0, "", ""), calls))
-    assert rc == 0 and calls == [] and "s3b_coverage" not in plain  # no flag: no read, no key
-    rc, payload, _ = scan_json(tmp_path, capsys, coverage_run((0, json.dumps(COVERAGE), ""), calls),
-                               "--coverage", "--agent", "alpha")
-    assert rc == 0 and calls == ["alpha"]
-    assert payload.pop("s3b_coverage") == COVERAGE and payload.pop("s3b_coverage_rc") == 0
-    assert payload == plain
-
-
-@pytest.mark.parametrize("reply,why", [
-    ((2, json.dumps({"error": "self.md unreadable at x: gone"}), ""), "rc=2: self.md unreadable at x: gone"),
-    ((1, "", "Traceback\nKeyError: boom"), "rc=1: KeyError: boom"),
-    ((0, "not json", ""), "output is not the coverage object"),
-    ((0, json.dumps({"error": "half"}), ""), "output is not the coverage object"),
-    ((0, "[]", ""), "output is not the coverage object"),
-    (subprocess.TimeoutExpired("work-alignment.sh", 120), "could not run: TimeoutExpired"),
-    (OSError("no bash"), "could not run: OSError: no bash"),
-])
-def test_an_unread_coverage_is_an_error_never_an_empty_list_and_the_exit_code_holds(
-        tmp_path, capsys, reply, why):
-    rc, plain, _ = scan_json(tmp_path, capsys, coverage_run((0, "", "")))
-    rc, payload, _ = scan_json(tmp_path, capsys, coverage_run(reply), "--coverage")
-    assert rc == 0
-    cov = payload.pop("s3b_coverage")
-    assert set(cov) == {"error"} and cov["error"].startswith("coverage: not read (" + why), cov
-    assert payload.pop("s3b_coverage_rc") == (reply[0] if isinstance(reply, tuple) else None)
-    assert payload == plain
-
-
-def test_coverage_rides_the_fleet_call_and_is_not_read_on_its_exit_2_paths(tmp_path, capsys):
-    calls = []
-    stores = {"alpha": {"s": [rec("s", 1, 1, "alpha"), rec("s", 2, 2, "alpha")]}}
-    run = coverage_run((0, json.dumps(COVERAGE), ""), calls, stores)
-    rc, payload, _ = scan_json(tmp_path, capsys, run, "--fleet", "--agent", "alpha", "--coverage")
-    assert rc == 0 and payload["selected"][0]["fleet"] == 2 and payload["s3b_coverage"] == COVERAGE
-    rc, payload, out = scan_json(tmp_path, capsys, coverage_run((0, json.dumps(COVERAGE), ""), calls,
-                                                                {"alpha": "down"}),
-                                 "--fleet", "--agent", "alpha", "--coverage")
-    assert rc == 2 and payload is None and "read no experience store" in out.err
-    rc = sss.main(["--compact", str(tmp_path / "nope.json"), "--json", "--coverage"],
-                  run=coverage_run((0, json.dumps(COVERAGE), ""), calls))
-    out = capsys.readouterr()
-    assert rc == 2 and out.out == "" and "compact not found" in out.err
-    assert calls == ["alpha"]
-
-
-def test_coverage_needs_json(tmp_path):
-    path = tmp_path / "compact.json"
-    path.write_text(json.dumps(compact([goal("s")])))
-    out = subprocess.run([sys.executable, str(SCRIPT), "--compact", str(path), "--coverage"],
-                         capture_output=True, text=True, timeout=60)
-    assert out.returncode == 2 and out.stdout == "" and "--coverage needs --json" in out.stderr
-
-
-def test_skill_s3b_reads_s1s_coverage_and_keeps_its_own_call_as_the_fallback():
-    skill = SKILL.read_text(encoding="utf-8")
-    s1 = skill.split("## Phase S1")[1].split("## Phase S2")[0]
-    assert "Bash: bash core/scripts/strategic-scan-sensors.sh --json --fleet --entries 3 --coverage" in s1
-    s3b = skill[skill.index("# S3b: Self priority coverage"):skill.index("## Phase S4")]
-    assert "result.s3b_coverage" in s3b and "its error, or no such key" in s3b
-    assert "\nBash: work-alignment.sh coverage   # rc 2: read self.md, match by hand" in s3b

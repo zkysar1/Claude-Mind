@@ -100,13 +100,10 @@ done
 # which also keeps it self-cleaning and out of live agents/.
 echo "main() lane-2 file-list wiring (g-306-102):"
 TW="$(cd "$SCRIPT_DIR/../../.." && pwd)/agents/${MIND_AGENT:-alpha}/temp/.wiretest-$$"
-mkdir -p "$TW/temp/drained" "$TW/world/knowledge/tree"
+mkdir -p "$TW/temp/drained"
 : > "$TW/temp/drained/wire-old.md"
 touch -d '40 days ago' "$TW/temp/drained/wire-old.md"
-# A world of its own with one readable node: over an empty world the cited set is UNKNOWN and lane 2
-# rightly deletes nothing, which would read here as broken wiring ().
-echo "# fixture node: cites nothing" > "$TW/world/knowledge/tree/fixture.md"
-w_out="$(MIND_WORLD="$TW/world" MIND_AGENT_DIR="$TW" bash "$HELPER" --dry-run 2>/dev/null)"
+w_out="$(MIND_AGENT_DIR="$TW" bash "$HELPER" --dry-run 2>/dev/null)"
 if printf '%s' "$w_out" | grep -q '"drained_gc_files":\["wire-old.md"\]'; then
   echo "  [PASS] main() propagates the lane-2 basename into drained_gc_files"
 else

@@ -209,10 +209,6 @@ Code's loader ignores both (its only rules key is `paths`, verified above):
 | `description: "<imperative>"` | Zak-Code lean index (and any Cursor-style loader) | ≤ 140 chars, one sentence, the rule's imperative — not its title. Every rule carries one; `core/scripts/tests/test_rules_frontmatter_index.py` pins length and presence. |
 | `alwaysApply: true` | Zak-Code (ADR-0105) | the FULL body rides in the prompt ahead of the index (8 KB per-file cap — the test pins that a pinned body fits) and is folded first under the full render. Budget ≈ 25 KB across pins by the test's formula — a ceiling, not a guarantee that the index fits (see "The always-on core" below). **Pinned now: `perception-reaction`, `return-protocol`, `verify-before-assuming`** — the always-on core decided 2026-09-28 (g-374-171) and applied by g-374-160 the same day. The pins it replaced (2fa1504d78; 971fbcaead): `return-protocol`, `verify-before-assuming`, `read-before-edit`, `no-scratchpad`, `plan-completion-verdict`. **A resident also carries one pin from OUTSIDE the framework** (since 2026-09-30): its boot recipe re-plants a companion-safety rule, `alwaysApply: true`, in the Zak-Code USER rules root (`~/.config/zakcode/rules`, which the resident cannot rewrite). It counts against the same budget. |
 
-**A line that wants an act names the command (g-391-228).** The line of `user-interaction` named the respond skill, and in
-a run whose seed carried it the Mind answered four messages from a person with no lookup before any of them. It now names
-the lookup itself, the tool that runs it and the order. Claude Code reads the body, which still routes to respond.
-
 A rule that had no front matter gained a block; a rule that already had `paths:` gained
 the keys inside its block. The HTML-comment `domain-leak-exempt` marker on rules without
 front matter still sits below the block (the scanner greps the whole file). Byte cost:

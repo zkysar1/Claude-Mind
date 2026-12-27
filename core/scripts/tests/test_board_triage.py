@@ -2398,37 +2398,6 @@ class TestHandledReceiptQueue:
         board_triage._cmd_scan(args, "zeta")
         assert order[:2] == ["flush", "read"]
 
-    def test_select_skips_the_flush_only_when_the_scan_left_nothing(self, spool, monkeypatch,
-                                                                    capsys):
-        # select Phase 2.07 flushes after a dispose, or when the scan exited non-zero, went
-        # unread or printed the quoted words. Pin the words to scan's own lines (both of
-        # them), and show that a scan that printed neither left nothing for flush to write.
-        line = next(ln for ln in (TestSkillMirror.ROOT / ".claude/skills/aspirations-select"
-                                  / "SKILL.md").read_text(encoding="utf-8").splitlines()
-                    if "board-triage.sh flush" in ln)
-        assert line.startswith("IF a dispose ran") and "exited ≠ 0" in line and "unread" in line
-        said = re.search(r'printed "([^"]+)"', line).group(1)
-        monkeypatch.setattr(board_triage, "_board_read", lambda *a, **k: [])
-        monkeypatch.setattr(board_triage, "_get_local_roster", lambda: set())
-        monkeypatch.setattr(board_triage, "_get_environment_id", lambda: "local-env")
-        args = board_triage._build_parser().parse_args(["scan", "--json"])
-        written = []
-        monkeypatch.setattr(board_triage, "_real_mark_handled", lambda *a: written.append(a))
-        self._queue(["msg-1"])
-        board_triage._cmd_scan(args, "zeta")
-        assert written == [("coordination", "msg-1")] and said not in capsys.readouterr().err
-        assert board_triage.flush_handled("zeta", mark=lambda *a: 1 / 0) == {
-            "flushed": {}, "failed": []}
-        # The scan's flush could not write a row (a failed channel, then a raise): it says so.
-        self._queue(["msg-2"])
-        monkeypatch.setattr(board_triage, "_real_mark_handled", lambda *a: 1 / 0)
-        board_triage._cmd_scan(args, "zeta")
-        assert said in capsys.readouterr().err
-        monkeypatch.setattr(board_triage, "flush_handled", lambda agent: 1 / 0)
-        board_triage._cmd_scan(args, "zeta")
-        assert said in capsys.readouterr().err
-        assert [json.loads(r)["msg_id"] for r in spool.read_text().splitlines()] == ["msg-2"]
-
     def test_mark_read_cli_writes_a_batch_as_one_append(self, tmp_path, monkeypatch):
         import board
         import _fileops

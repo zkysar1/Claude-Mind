@@ -13,12 +13,9 @@
 # The drivers named here are registered by install-git-hooks.sh. Keep this file domain-free.
 
 # Line-append-safe ledgers (zero deleted lines in their history): both sides' lines are kept.
-agents/*/curator-gate-features.jsonl merge=union
 agents/*/skill-invocations.jsonl merge=union
 agents/*/skill-reloads.jsonl merge=union
 agents/*/health/*.jsonl merge=union
-agents/*/retrieval-utility-features.jsonl merge=union
-agents/*/board-triage-features.jsonl merge=union
 
 # Read-modify-write ledgers: the record-aware driver. Union would resurrect pruned and edited records.
 agents/*/experience.jsonl merge=ayoai-ledger
@@ -49,6 +46,3 @@ agents/*/journal/**/*.md merge=ayoai-journal-md
 
 # The append-only check ledger of /verify-learning: concurrent appends keep both sides verbatim.
 core/config/verify-learning-checks.jsonl merge=ayoai-append-ledger
-
-# Line-append-safe too (item 517): the program-alignment verdict feature log.
-agents/*/program-alignment-features.jsonl merge=union

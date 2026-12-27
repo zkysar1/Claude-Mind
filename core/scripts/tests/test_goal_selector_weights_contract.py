@@ -163,32 +163,23 @@ def test_co_invest_alignment_stays_zero_on_the_input_that_once_fired_it(monkeypa
     it must read 0.0 even when the candidate's co_parent_id matches a partner's
     team-state in_flight.co_parent_id, the input that scored 1.0 before.
 
-    Positive control (guard-4166): the same fixture also makes this goal a
-    critical blocker with 4 live dependents, and critical_blocker_surface must
-    read it through the g-306-828 graph census. So the scorer saw the graph, and
-    the co_invest 0.0 is the retirement, not a fixture that never reached the
-    scorer. (g-306-828 moved the cbs census OUT of score_goal into the
-    post-scoring pass, so the control now exercises apply_critical_blocker_surface
-    over a fixture graph instead of the old team-state snapshot read.)"""
+    Positive control (guard-4166): the same patched team state also carries a
+    critical_blockers row for this goal, and critical_blocker_surface must read
+    it. So score_goal saw the partner's in_flight row, and the 0.0 is the
+    retirement, not a fixture that never reached the scorer."""
+    team = {
+        "agent_status": {"partner-x": {"in_flight": {"co_parent_id": "g-900-01"}}},
+        "critical_blockers": [{"goal_id": "g-t-ci", "downstream_count": 4}],
+    }
+    monkeypatch.setattr(gs, "_load_team_state_cached", lambda: team)
     monkeypatch.setattr(gs, "CRITICAL_BLOCKER_SURFACE_CONFIG",
                         {"enabled": True, "min_downstream": 1, "downstream_cap": 4})
     gs._ACTIVE_DIRECTIVES = []
     goal = {"id": "g-t-ci", "title": "t", "status": "pending",
             "participants": ["agent"], "priority": "MEDIUM", "co_parent_id": "g-900-01"}
-    scored = [{"goal_id": "g-t-ci", "source": "world", "score": 0.0,
-               "raw": {}, "breakdown": {}}]
-    world = [{"id": "asp-t", "status": "active", "goals": [
-        goal,
-        {"id": "g-d1", "title": "d1", "status": "pending", "blocked_by": ["g-t-ci"]},
-        {"id": "g-d2", "title": "d2", "status": "pending", "blocked_by": ["g-t-ci"]},
-        {"id": "g-d3", "title": "d3", "status": "pending", "blocked_by": ["g-t-ci"]},
-        {"id": "g-d4", "title": "d4", "status": "pending", "blocked_by": ["g-t-ci"]},
-    ]}]
-    gs.apply_critical_blocker_surface(scored, world, [],
-                                      {"enabled": True, "min_downstream": 1, "downstream_cap": 4})
-    assert scored[0]["raw"]["critical_blocker_surface"] == 1.0
     raw = gs.score_goal({"goal": goal, "aspiration": {"id": "asp-t"}, "source": "world"},
                         {}, [], [])["raw"]
+    assert raw["critical_blocker_surface"] == 1.0
     assert "co_invest_alignment" in gs.KNOWN_CRITERIA
     assert raw["co_invest_alignment"] == 0.0
 

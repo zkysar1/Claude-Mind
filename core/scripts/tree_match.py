@@ -343,7 +343,7 @@ def _yaml_loader():
     warm, and under own-cloud the index goes cold on every box each time any
     agent's counting retrieval rewrites it). Resolved per call, not at import,
     so a box whose PyYAML lacks libyaml — or a test that removes it — falls
-    back transparently. yaml_cache.py (daemon) reads through _yaml_load.
+    back transparently. yaml_cache.py (daemon) inlines the same expression.
     """
     return getattr(yaml, "CSafeLoader", None) or yaml.SafeLoader
 

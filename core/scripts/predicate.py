@@ -732,15 +732,6 @@ def _resolve_run_command(command: str) -> str:
         tail = command[len("bash world/"):]
         script_rel, _, rest = tail.partition(" ")
         script_abs = str(Path(WORLD_DIR) / script_rel)
-        # : on an own-cloud box the local world tree is a read-through
-        # cache, so a gate can run THIS box's stale copy while the store holds the
-        # reducer's edit (measured 2026-12-21T22:29Z, : the gate passed
-        # on the old wake.sh, claim-top offered the goal a day early). Refresh the
-        # governed copy from the store before executing it — best-effort: a refresh
-        # failure reports on stderr and the run proceeds on the local copy, and the
-        # local backend's refresh is a no-op (rb-3591 raw-reader class, _fresh_read).
-        from _fresh_read import refresh_for_read  # noqa: PLC0415
-        refresh_for_read(Path(script_abs), label="predicate-wake")
         run_command = "bash " + shlex.quote(script_abs) + ((" " + rest) if rest else "")
     if run_command.startswith("bash "):
         try:

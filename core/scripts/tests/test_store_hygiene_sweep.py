@@ -111,63 +111,6 @@ class TestCopyListStep:
         assert (rc, out.strip()) == (0, "GOES ON TO THE APPLY")
 
 
-class TestCadenceReading:
-    """SWEEP_CADENCE reports the recurring goal's own record, read through the goal query.
-
-    Runs the wrapper's own Step 0 text against a stub query.
-    """
-
-    @staticmethod
-    def _run(tmp_path, rows, query_rc=0):
-        src = WRAPPER.read_text(encoding="utf-8")
-        step = src[src.index("# ── Step 0: cadence"):src.index("# ── Step 1: late dry run")]
-        root = tmp_path.as_posix()
-        (tmp_path / "answer.json").write_text(json.dumps(rows), encoding="utf-8")
-        (tmp_path / "aspirations-query.sh").write_text(
-            f"#!/usr/bin/env bash\nprintf '%s ' \"$@\" > '{root}/args.txt'\ncat '{root}/answer.json'\n"
-            f"exit {query_rc}\n", encoding="utf-8", newline="\n")
-        script = "\n".join([
-            "set -euo pipefail",
-            f". '{(SCRIPTS_DIR / '_python_launcher.sh').as_posix()}'",
-            'PYLAUNCH="$(rt_python_launcher)" || PYLAUNCH=python3',
-            f"SCRIPT_DIR='{root}'; SCRATCH='{root}'; LOG='{root}/sweep.log'; : > \"$LOG\"",
-            'log() { echo "$*" >> "$LOG"; }',
-            step, "printf '%s\\n' \"$CADENCE_OUT\""])
-        (tmp_path / "step.sh").write_text(script, encoding="utf-8", newline="\n")
-        r = subprocess.run([BASH, (tmp_path / "step.sh").as_posix()], capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=60)
-        assert r.returncode == 0, r.stdout + r.stderr
-        return r.stdout.strip()
-
-    @staticmethod
-    def _record(**kw):
-        row = dict(id="g-115-1651", source="world", achievedCount=108, interval_hours=16,
-                   lastAchievedAt="2026-01-01T00:00:00", started="2025-09-04T00:00:00")
-        row.update(kw)
-        return row
-
-    def test_the_line_carries_the_records_last_achievement(self, tmp_path):
-        """Goals sit inside aspiration rows: a top-level id scan never found this one ()."""
-        other = self._record(source="agent", lastAchievedAt="2000-01-01T00:00:00")
-        out = self._run(tmp_path, [other, self._record(claimed_at="2026-01-01T08:00:00")])
-        assert out == ("cadence: achievedCount=108 lastAchievedAt=2026-01-01T00:00:00 interval_hours=16 "
-                       "gap=8.00h (0.50x declaration, to this claim)")
-        assert (tmp_path / "args.txt").read_text().split() == ["--goal-field", "id", "g-115-1651", "--full"]
-
-    @pytest.mark.parametrize("claimed", [None, "2025-12-31T00:00:00"], ids=["unclaimed", "stale-claim"])
-    def test_without_a_claim_since_then_the_gap_ends_now(self, tmp_path, claimed):
-        """'started' is the first start ever (: 2026-09-04), so a gap ending there is negative."""
-        out = self._run(tmp_path, [self._record(claimed_at=claimed)])
-        assert out.endswith("x declaration, to now)") and " gap=-" not in out, out
-
-    @pytest.mark.parametrize("rows, rc, said", [
-        ([], 0, "cadence: the goal query returned no world goal g-115-1651"),
-        ([], 1, "cadence: the goal query for g-115-1651 failed (rc 1)"),
-    ], ids=["no-such-goal", "query-failed"])
-    def test_a_failed_read_and_an_empty_one_read_differently(self, tmp_path, rows, rc, said):
-        assert self._run(tmp_path, rows, query_rc=rc) == said
-
-
 @pytest.fixture(scope="module")
 def own_tree(tmp_path_factory):
     """A private copy of the framework: a real apply also bounds the agents/ beside its core/."""
@@ -182,7 +125,7 @@ class TestTheVerdictCoversEveryStore:
     """The whole wrapper on a throwaway tree: a store left unbounded is never a PASS."""
 
     @staticmethod
-    def _sweep(root, tmp_path, *wrapper_args, broken_store=False, own_scratch=True, **more_env):
+    def _sweep(root, tmp_path, broken_store=False, own_scratch=True, **more_env):
         world, meta, agent = tmp_path / "world", tmp_path / "meta", root / "agents" / "alpha"
         for folder in (world, meta, agent):
             folder.mkdir(parents=True, exist_ok=True)
@@ -196,7 +139,7 @@ class TestTheVerdictCoversEveryStore:
         env = {k: v for k, v in os.environ.items()
                if not k.startswith(("MIND_", "AGENT_", "WORLD_", "META_", "BODY_"))}
         env.update(STORAGE_BACKEND="local", MIND_AGENT="alpha", **more_env)
-        r = subprocess.run([BASH, (root / "core" / "scripts" / WRAPPER.name).as_posix(), *wrapper_args,
+        r = subprocess.run([BASH, (root / "core" / "scripts" / WRAPPER.name).as_posix(),
                             *(["--scratch", (tmp_path / "s").as_posix()] if own_scratch else [])],
                            cwd=root, env=env, capture_output=True, text=True,
                            encoding="utf-8", errors="replace", timeout=120)
@@ -209,28 +152,6 @@ class TestTheVerdictCoversEveryStore:
         assert (rc, block["SWEEP_VERDICT"]) == (0, "PASS"), seen
         assert "rotated=2 " in block["SWEEP_ACTIONS"] and block["SWEEP_ACTIONS"].endswith(" error=0")
         assert block["SWEEP_VERIFY"] == "PASS (missing=0 refused=0)"
-
-    def test_a_dry_run_counts_the_would_actions_and_the_refused_stores(self, own_tree, tmp_path):
-        """--no-apply counts what an apply would do; refused= counts stores, not the list's heading."""
-        tree = tmp_path / "tree"
-        shutil.copytree(own_tree, tree)
-        registry = tree / "core" / "config" / "store-hygiene.yaml"
-        # A capped store with no .history snapshot and no accepted drop is refused.
-        # Two stores, so a count of the lines naming the list (one heading) would read wrong.
-        refused = ("commons-lane-ledger.jsonl", "productivity-snapshots.jsonl")
-        registry.write_text(registry.read_text(encoding="utf-8") + "".join(
-            f"  - path: world/{name}\n    enabled: true\n    mode: cap\n    by: lines\n    max_lines: 10\n"
-            for name in refused), encoding="utf-8", newline="\n")
-        (tmp_path / "world").mkdir()
-        for name in refused:
-            (tmp_path / "world" / name).write_text(
-                "".join(json.dumps({"id": i}) + "\n" for i in range(50)), encoding="utf-8", newline="\n")
-        rc, block, seen = self._sweep(tree, tmp_path, "--no-apply")
-        assert (rc, block["SWEEP_VERDICT"]) == (0, "DRY-RUN"), seen
-        assert block["SWEEP_ACTIONS"].startswith("would-rotate=2 would-cap=0 would-compact=0 "), seen
-        assert block["SWEEP_VERIFY"] == "PASS (missing=0 refused=2)", seen
-        listed = (tmp_path / "s" / "verify.out.txt").read_text(encoding="utf-8")
-        assert all(f"world/{name}" in listed for name in refused), listed
 
     def test_a_store_the_sweep_raised_on_fails_it(self, own_tree, tmp_path):
         rc, block, seen = self._sweep(own_tree, tmp_path, broken_store=True)

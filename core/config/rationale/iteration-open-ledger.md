@@ -247,26 +247,6 @@ unread entry's fingerprint. The row therefore records the `entry` timestamp of t
 from, and `--dispose` prints it. A refused spec makes the whole call exit non-zero even when
 another spec in the same call was recorded.
 
-**A row that takes no record is not refused** (g-391-398). The entry prints rows that `--dispose`
-cannot record: a finding without a fingerprint, and the blind, held and holding ones. In the judged run
-of 2026-12-24 a Mind on GPT-6 Luna worked through every list with this command, and 8 of its 13 calls
-were refused, 6 of them for a name: the sentinel `force_tree_maintain` three times, the precheck flags
-twice. A no-op on such a row needs no command, as the entry's last line says, so the call now says that
-too and exits 0: `nothing to record for <name>`. Nothing is recorded, and the row prints in full at the
-next entry. The ledger keeps the names of those rows (`last_run.no_record`) to tell them from a wrong
-name. The rows of `entry-checks` are never offered as ones that a no-op settles: each names a step that is
-due (a run's first aspire, an owed close), so the entry's last line leaves them out, and a call on one says
-to do what its row asks.
-
-**What is refused gets the command that is taken.** A name the last entry did not print and a spec
-without a reason stay refused with 2. The refusal lists the names that take a record and prints the
-whole command, with the reader's own reason in it where there is one. A name stands in that command
-only when the typed one means it for certain (the lane without its stage or under another one, a row
-pasted whole, whose own detail is not taken for a reason). For a similar spelling the place stays open:
-copied as printed, the command would collapse a finding nobody read. Several specs may stand behind one
-`--dispose`, as that Mind typed them. A reason typed without quotes arrives word by word, so the words
-that name no row go back to the reason before them.
-
 The wrapper `iteration-open.sh` sniffs `--dispose` and skips its report persistence: it saves
 any stdout as the entry's report and runs completeness checks on it, so a dispose call would
 overwrite the saved report of the entry it refers to.

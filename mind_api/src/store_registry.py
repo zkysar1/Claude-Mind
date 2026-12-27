@@ -574,11 +574,6 @@ UTILIZATION_CORRECTION_COUNTERS = {
     c + UTILIZATION_CORRECTION_SUFFIX for c in UTILIZATION_COUNTERS
 }
 
-# . What followed a line that a Mind with a body was handed back
-# (core/scripts/body_manners.py writes them). Optional like the corrections: a
-# record without one reads as 0, and no score uses them.
-UTILIZATION_USE_COUNTERS = {"times_followed", "times_followed_worked"}
-
 # Experience-ref regex — lifted from experience.py (^exp-[a-z0-9._-]+$).
 # Do NOT `from experience import` — daemon-import-unsafe.
 EXPERIENCE_REF_RE = re.compile(r"^exp-[a-z0-9._-]+$")
@@ -1114,7 +1109,7 @@ STORE_REGISTRY: Dict[str, StoreSpec] = {
         # it is the payload the per-field amended_fields tier exists to order.
         immutable_fields=frozenset({"created", "title"}),
         increment_prefix="utilization.",
-        increment_counters=UTILIZATION_COUNTERS | UTILIZATION_CORRECTION_COUNTERS | UTILIZATION_USE_COUNTERS,
+        increment_counters=UTILIZATION_COUNTERS | UTILIZATION_CORRECTION_COUNTERS,
         amend_stamp_field="amended_fields",
         # . NAME CHOSEN BY KEY CENSUS ON SEMANTICS, not on which
         # existing name is best populated (rb-6166). Measured 2026-08-01 across
@@ -1159,7 +1154,7 @@ STORE_REGISTRY: Dict[str, StoreSpec] = {
         #  u3b: the rule, and only on a retired record on a local backend (see StoreSpec).
         erasable_fields=frozenset({"rule"}),
         increment_prefix="utilization.",
-        increment_counters=UTILIZATION_COUNTERS | UTILIZATION_CORRECTION_COUNTERS | UTILIZATION_USE_COUNTERS,
+        increment_counters=UTILIZATION_COUNTERS | UTILIZATION_CORRECTION_COUNTERS,
         amend_stamp_field="amended_fields",
         #  — see the census rationale on the reasoning-bank spec above.
         # This is the one store with a strict unknown-field gate, so the name is

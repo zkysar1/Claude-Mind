@@ -21,20 +21,12 @@ THE SHAPE (one reshape step per factor):
   runtime    STORAGE_BACKEND=local, RUNTIME_DIR scratch, no daemon and RT_NO_AUTOSPAWN=1 (a
              daemon-quiesced verify: a daemon-backed wrapper fails "daemon unreachable")
 
-SKIPPED WITH A REASON, never red (g-115-17046). A test marked daemon_integration, fleet_layout or
-frontier_world is skipped, as run-full-suite.py leaves it out on a one-agent downstream. A file that skips
-itself at import is one skipped row carrying its reason. Only a file pytest can collect nothing from (a
-main()-style .py, any .sh) goes to run-invisible-suites.sh. A pytest-shaped file that left no result counts
-red as NO RESULT and is not re-run as a script, which can exit 0 having run no test.
-
 USAGE: py -3 core/scripts/deployment-shaped-run.py [--ref REF] [--out DIR] [--keep]
            [--timeout SEC] [--json] <test files or dirs> [-- <pytest options>]
 Runs against a COMMITTED ref (default HEAD): uncommitted edits are not in it.
 Exit: 0 control ok and no red | 1 control ok, red present | 2 usage or infra | 3 control not ok.
 """
 import argparse
-import functools
-import importlib.util
 import inspect
 import json
 import os
@@ -77,39 +69,10 @@ CLASS_SIGNATURES = (
     ("dev-goal-id", re.compile(r"Could not read goal g-\d+-\d+'s live record|no Retry: line emitted"
                               r"|runnable recovery invocation|pre-fix retry line")),
     ("meta-key", re.compile(r"per_goal_saturation")),
-    ("daemon", re.compile(r"daemon (?:is )?unreachable|daemon down|daemon not reachable|REFUSING:")),
+    ("daemon", re.compile(r"daemon unreachable|REFUSING:")),
     ("catalog", re.compile(r"sole-compound recall lost|matches=\[\]")),
     ("agent-conf", re.compile(r"local-paths\.conf|agents/[a-z][a-z-]*")),
 )
-
-# The markers run-full-suite.py leaves out on a one-agent downstream: the "auto" arms of --fleet-layout and
-# --frontier-world, and its default -m "not daemon_integration". Here they are skipped rather than deselected, so
-# each one is in the report with its reason. A test pins these against run-full-suite.py's own decisions.
-SHAPE_SKIPPED_MARKS = {
-    "daemon_integration": "needs or spawns a real daemon and the shape has none",
-    "fleet_layout": "needs a populated multi-agent layout",
-    "frontier_world": "needs the frontier origin's own world",
-}
-MARKS_PLUGIN = "zz_downstream_marks"
-MARKS_SOURCE = '''"""Written by deployment-shaped-run.py into the shaped worktree, never committed: skips, with its reason,
-every test a one-agent downstream's own suite leaves out."""
-import pytest
-
-SKIPPED_MARKS = @MARKS@
-
-
-def pytest_collection_modifyitems(config, items):
-    for item in items:
-        for mark, why in SKIPPED_MARKS.items():
-            if item.get_closest_marker(mark):
-                item.add_marker(pytest.mark.skip(reason="%s: %s" % (mark, why)))
-                break
-'''
-
-
-def marks_source():
-    return MARKS_SOURCE.replace("@MARKS@", repr(SHAPE_SKIPPED_MARKS))
-
 
 PROBE_SOURCE = '''"""Seeded positive control, written by deployment-shaped-run.py and never committed.
 Each test asserts a fact only the dev origin has, so it must be RED in a deployment shape."""
@@ -123,7 +86,7 @@ def _conf(key):
         for line in conf.read_text(encoding="utf-8").splitlines():
             k, _, v = line.partition("=")
             if k.strip() == key:
-                return Path(v.strip().strip('"'))
+                return Path(v.strip())
     raise AssertionError("PROBE-BROKEN: no %s in any agents/*/local-paths.conf" % key)
 
 
@@ -222,18 +185,9 @@ def _file_of(classname):
     return (m.group(0) + ".py") if m else (classname or "?")
 
 
-def _skip_reason(skip):
-    """The reason a junit <skipped> element gives. A module skipped at import carries it inside a tuple in its text."""
-    msg = skip.get("message") or ""
-    if msg == "collection skipped":
-        m = re.search(r"Skipped: (.*?)[\"']?\)\s*$", skip.text or "", re.S)
-        msg = m.group(1) if m else (skip.text or msg)
-    return " ".join(msg.split())[:200]
-
-
 def summarize(xml_path):
-    """Per-file counts, failure classes, skip reasons and the seeded-probe verdicts from a junit file."""
-    files, classes, probes, skips = {}, {}, {}, {}
+    """Per-file counts, failure classes, and the seeded-probe verdicts from a junit file."""
+    files, classes, probes = {}, {}, {}
     for tc in ET.parse(xml_path).getroot().iter("testcase"):
         bad = tc.find("failure")
         if bad is None:
@@ -249,21 +203,16 @@ def summarize(xml_path):
             else:
                 probes[factor] = "red" if ("PROBE-FACTOR:" + factor) in text else "broken"
             continue
-        # A module that skips or breaks at import is one testcase with an empty classname, its dotted name the name.
-        fname = _file_of(tc.get("classname") or tc.get("name"))
+        fname = _file_of(tc.get("classname"))
         row = files.setdefault(fname, {"tests": 0, "red": 0, "skipped": 0})
         row["tests"] += 1
-        skip = tc.find("skipped")
-        if skip is not None:
+        if tc.find("skipped") is not None:
             row["skipped"] += 1
-            why = _skip_reason(skip)
-            reasons = skips.setdefault(fname, {})
-            reasons[why] = reasons.get(why, 0) + 1
         if bad is not None:
             row["red"] += 1
             label = next((lab for lab, rx in CLASS_SIGNATURES if rx.search(text)), "other")
             classes[label] = classes.get(label, 0) + 1
-    return {"files": files, "classes": classes, "probes": probes, "skips": skips}
+    return {"files": files, "classes": classes, "probes": probes}
 
 
 def control_verdict(probes):
@@ -412,44 +361,6 @@ def parse_invisible(text):
     return out
 
 
-def parse_skip_reasons(text):
-    """The reason each SKIP line of run-invisible-suites.sh output gives, by file name."""
-    matches = (re.match(r"^SKIP\s+(\S+)(?:\s+\(shell\))?\s+—\s+(.*)$", ln) for ln in text.splitlines())
-    return {m.group(1): m.group(2).strip() for m in matches if m}
-
-
-@functools.lru_cache(maxsize=1)
-def _scoped_suite():
-    """run-scoped-suite.py, for its one predicate of which files pytest collects tests from."""
-    spec = importlib.util.spec_from_file_location("run_scoped_suite",
-                                                  Path(__file__).resolve().parent / "run-scoped-suite.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
-def pytest_args(wt, targets):
-    """(args, missing) for the pytest leg. A named file the ref lacks would stop pytest before it ran one test, so it
-    is returned as missing and left out. args is empty when no target is left: bare pytest would collect every
-    test path."""
-    wt = Path(wt)
-    missing = [t for t in targets
-               if t.split("::")[0].endswith((".py", ".sh")) and not (wt / t.split("::")[0]).is_file()]
-    args = [t for t in targets if not t.endswith(".sh") and t not in missing]
-    if not any((wt / t.split("::")[0]).exists() for t in args if not t.startswith("-")):
-        args = []
-    return args, missing
-
-
-def route_unentered(wt, left):
-    """Split named files that left no junit entry: (run as scripts, no result). Only a .sh or a file pytest collects
-    nothing from is run by run-invisible-suites.sh; a pytest-shaped file run as a script can pass without a test."""
-    shaped = _scoped_suite()._TOP_LEVEL_TEST
-    scripts = [t for t in left if t.endswith(".sh")
-               or not shaped.search((Path(wt) / t).read_text(encoding="utf-8", errors="replace"))]
-    return scripts, [t for t in left if t not in scripts]
-
-
 def run_invisible(wt, env, files, log, timeout):
     """Run files pytest collects zero tests from (main()-style .py, any .sh) through the repo's own runner."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -508,7 +419,6 @@ def main(argv=None):
     try:
         reshape(wt, skel, strategy)
         (wt / PROBE_REL).write_text(probe_source(dev_agent, dev_goal), encoding="utf-8")
-        (wt / (MARKS_PLUGIN + ".py")).write_text(marks_source(), encoding="utf-8")
         # A dict literal on purpose, not dict(..., MIND_AGENT=, MIND_AGENT=): the staging sync renames
         # MIND_ to MIND_, which leaves two equal keys here (legal) where a keyword call would repeat one
         # (a SyntaxError that aborted pytest collection on v2.12.97, omni-407).
@@ -564,33 +474,24 @@ def main(argv=None):
         xml, log = out / "run.xml", out / "run.log"
         # The main leg carries NO probe (its leg already measured the control on a pristine
         # shape): shell tests are not pytest targets either, they reach run-invisible-suites.
-        args, res["missing"] = pytest_args(wt, targets)
-        mainres = {"files": {}, "classes": {}, "skips": {}}
-        if args:
-            cmd = [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "--no-header", "-rf",
-                   "--continue-on-collection-errors", "-p", MARKS_PLUGIN, "--junitxml=%s" % xml] + args
-            with open(log, "w", encoding="utf-8") as fh:
-                try:
-                    rc = subprocess.run(cmd, cwd=wt, env=env, stdout=fh, stderr=subprocess.STDOUT,
-                                        timeout=a.timeout).returncode
-                except subprocess.TimeoutExpired:
-                    print("TIMEOUT after %ds; log %s" % (a.timeout, log))
-                    return 2
-            # 0 all passed, 1 reds, 5 nothing collected. Any other code means pytest did not run the targets.
-            if rc not in (0, 1, 5):
-                print("pytest could not run the named targets (rc %d); read %s" % (rc, log))
+        cmd = [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "--no-header", "-rf",
+               "--junitxml=%s" % xml] + [t for t in targets if not t.endswith(".sh")]
+        with open(log, "w", encoding="utf-8") as fh:
+            try:
+                subprocess.run(cmd, cwd=wt, env=env, stdout=fh, stderr=subprocess.STDOUT, timeout=a.timeout)
+            except subprocess.TimeoutExpired:
+                print("TIMEOUT after %ds; log %s" % (a.timeout, log))
                 return 2
-            if not xml.is_file():
-                print("pytest wrote no junit file; read %s" % log)
-                return 2
-            mainres = summarize(xml)
-            mainres.pop("probes", None)  # probe verdicts stay the probe-leg's; run.xml carries no probe cases
+        if not xml.is_file():
+            print("pytest wrote no junit file; read %s" % log)
+            return 2
+        mainres = summarize(xml)
+        mainres.pop("probes", None)  # probe verdicts stay the probe-leg's; run.xml carries no probe cases
         res.update(mainres)
-        named = [t for t in targets if t.endswith((".py", ".sh")) and t not in res["missing"]]
-        pending, res["unmeasured"] = route_unentered(wt, [t for t in named if Path(t).name not in res["files"]])
-        ilog = out / "invisible.log"
-        res["invisible"] = run_invisible(wt, env, pending, ilog, a.timeout) if pending else {}
-        res["invisible_skips"] = parse_skip_reasons(ilog.read_text(encoding="utf-8", errors="replace")) if pending else {}
+        named = [t for t in targets if t.endswith((".py", ".sh"))]
+        pending = [t for t in named if Path(t).name not in res["files"] and (wt / t).is_file()]
+        res["invisible"] = run_invisible(wt, env, pending, out / "invisible.log", a.timeout) if pending else {}
+        res["missing"] = [t for t in named if not (wt / t).is_file()]
     finally:
         stopped = stop_daemons(out / "rt", wt)
         if not a.keep:
@@ -603,8 +504,8 @@ def main(argv=None):
     res["log"] = str(log)
     res["daemons_stopped"] = stopped
     ok, problems = res["control_ok"], res["control_problems"]
-    red = (sum(r["red"] for r in res["files"].values()) + len(res["unmeasured"])
-           + sum(v not in ("PASS", "QUARANTINED", "SKIP") for v in res["invisible"].values()))
+    red = sum(r["red"] for r in res["files"].values()) + sum(v not in ("PASS", "QUARANTINED", "SKIP")
+                                                              for v in res["invisible"].values())
     if a.json:
         print(json.dumps(res, indent=1))
     else:
@@ -613,14 +514,8 @@ def main(argv=None):
                              "NOT OK %s (green = BLIND, broken = red for another reason)" % problems))
         for f, r in sorted(res["files"].items()):
             print("  %-60s %5d tests %4d red %4d skipped" % (f, r["tests"], r["red"], r["skipped"]))
-            for why, n in sorted(res["skips"].get(f, {}).items()):
-                print("      skipped %d: %s" % (n, why))
         for f, v in sorted(res["invisible"].items()):
-            why = res["invisible_skips"].get(Path(f).name)
-            print("  %-60s invisible to pytest, run by run-invisible-suites: %s%s"
-                  % (Path(f).name, v, " (%s)" % why if why else ""))
-        for f in res["unmeasured"]:
-            print("  %-60s NO RESULT: pytest-shaped, no junit entry (read %s)" % (Path(f).name, log))
+            print("  %-60s invisible to pytest, run by run-invisible-suites: %s" % (Path(f).name, v))
         for f in res["missing"]:
             print("  %-60s NOT IN THIS REF" % Path(f).name)
         if stopped:

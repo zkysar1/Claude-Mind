@@ -1122,7 +1122,6 @@ def test_extract_refuses_a_member_that_would_land_outside_the_destination(tmp_pa
         vf._extract(tf, str(dest))
     assert (dest / "core" / "ok.txt").read_bytes() == b"x"
     monkeypatch.delattr(tarfile, "data_filter", raising=False)                           # a python without the filters
-    monkeypatch.setattr(tarfile.TarFile, "extraction_filter", staticmethod(lambda member, path: member), raising=False)  # 3.14 filters by itself
     for evil in ("../escaped.txt", "/abs-escape.txt", ".."):
         with tarfile.open(fileobj=_tar_with(evil), mode="r") as tf:
             with pytest.raises(ValueError):

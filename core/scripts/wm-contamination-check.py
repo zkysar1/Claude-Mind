@@ -485,11 +485,11 @@ def _quarantine_locked(wm_path: Path, project_root: Path) -> tuple[bool, str]:
         try:
             os.replace(str(wm_path), str(q_path))
 
-            from _yaml_dump import dump_text
+            import yaml
             fresh = _fresh_wm(project_root)
             tmp = wm_dir / f".working-memory-fresh-{ts}.tmp"
             with open(tmp, "w", encoding="utf-8") as f:
-                f.write(dump_text(fresh))
+                yaml.dump(fresh, f, default_flow_style=False, allow_unicode=True, sort_keys=False)
             os.replace(str(tmp), str(wm_path))
         finally:
             release_lock(_lock)

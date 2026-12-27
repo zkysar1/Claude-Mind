@@ -27,7 +27,7 @@ aspirations-archive.jsonl — exactly the "phantom" signature. The disposition
 survives in the census; the VERDICT TEXT survives only in `world/.history`.
 
 The framework already knew this failure mode and fixed it in exactly ONE place:
-`retrieve.py::_goal_id_is_terminal` consults `census_evicted_ids` because "a
+`retrieve.py::_is_goal_terminal` consults `census_evicted_ids` because "a
 long-stale in_flight naming an evicted goal would otherwise read as not found".
 That awareness was never generalised to the lookup path — `aspirations.py`
 imports `all_evicted_ids` only at its MINT sites (so max+1 never re-mints an

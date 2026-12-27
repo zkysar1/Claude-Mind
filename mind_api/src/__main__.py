@@ -36,13 +36,6 @@ _SPAWN_LOCK_STALE_SECONDS = 30
 # One tiny file read per interval on an otherwise-blocked thread — far below
 # any operator-perceptible orphan-pileup window.
 _SUPERSEDE_CHECK_SECONDS = 10
-# How long a start waits for its own pid and port files to be on disk.
-_PUBLISH_WAIT_SECONDS = 30.0
-
-# How long a start waits for a home that another machine's daemon holds (lifecycle.foreign_host_hold): longer than the
-# hold lasts once that daemon is gone. A hosted home's unit gives up for good after five failed starts in 300 s, and
-# with a wait of this length it never counts as many.
-_HOLD_WAIT_SECONDS = lifecycle.HOST_HOLD_SECONDS + 10.0
 
 # guard-7940: cadence (seconds) at which a serving daemon repeats the sweep-owner start
 # check (_live_sweep_owner_refusal) and yields to a live owner of its mirror. The start
@@ -1092,20 +1085,6 @@ def _unreferenced_outcome(project_root: Path):
     return 2
 
 
-def _held_by_another_machine(project_root: Path):
-    """The machine whose daemon still holds this home after the wait for it, else None. A signal may end the wait by its
-    default action: this start has written nothing in the home yet."""
-    holder = lifecycle.foreign_host_hold(project_root)
-    if holder is not None:
-        print(f"[runtime] the daemon of another machine ({holder}) holds this home; waiting until "
-              f"{lifecycle.HOST_HOLD_SECONDS} s after its last sign of life", file=sys.stderr, flush=True)
-    deadline = time.monotonic() + _HOLD_WAIT_SECONDS
-    while holder is not None and time.monotonic() < deadline:
-        time.sleep(0.5)
-        holder = lifecycle.foreign_host_hold(project_root)
-    return holder
-
-
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m mind_api.src",
@@ -1186,13 +1165,6 @@ def main(argv=None) -> int:
         f" MACHINE_ID={os.environ.get('MACHINE_ID') or '<unset>'}",
         file=sys.stderr,
     )
-    holder = _held_by_another_machine(project_root)
-    if holder is not None:
-        lifecycle.log_event(project_root, "start-refused", __version__, reason="foreign-host-hold", host=holder)
-        print(f"[runtime] the daemon of another machine ({holder}) is alive and holds this home; refusing to serve "
-              "beside it", file=sys.stderr)
-        return 2
-
     # : persist the same three values OUTSIDE spawn.log, so the log
     # cap (cap_log_file: 10 MiB / last 2000 lines) cannot drop the declaration
     # fleet-config-parity's collector reads. The print above stays — spawn.log is
@@ -1384,16 +1356,9 @@ def main(argv=None) -> int:
             # that is gone (stale_pair_reason) stays through the clear above when its
             # number is some other program's here, and with is_daemon_alive this loop
             # ended before ours was written: the gate below then refused the start.
-            # A server thread that lives can still be at it: on a shared drive that is slow just now, two seconds
-            # were not enough, and such a start failed at every try. A signal is answered when the files are there,
-            # by the ordinary end below, which clears them: cut off in the middle, they would hold the home against
-            # every other machine for two minutes. And nothing is published beside another machine's daemon that has
-            # come up since _held_by_another_machine looked.
-            deadline = time.monotonic() + _PUBLISH_WAIT_SECONDS
+            deadline = time.monotonic() + 2.0
             while time.monotonic() < deadline:
                 if lifecycle.owns_published_pair(project_root) or not server_thread.is_alive():
-                    break
-                if lifecycle.foreign_host_hold(project_root) is not None:
                     break
                 time.sleep(0.01)
 
@@ -1433,14 +1398,8 @@ def main(argv=None) -> int:
                 if server_thread_error:
                     print(f"[runtime] failed to bind: {server_thread_error[0]!r}",
                           file=sys.stderr)
-                elif foreign_hold is not None:
-                    print(f"[runtime] the daemon of another machine ({foreign_hold}) holds this home; refusing to "
-                          f"serve beside it. A start goes through {lifecycle.HOST_HOLD_SECONDS} s after its last "
-                          "sign of life", file=sys.stderr)
                 else:
-                    print("[runtime] failed to bind (server thread exited)" if not server_thread.is_alive()
-                          else f"[runtime] no daemon.pid of its own within {_PUBLISH_WAIT_SECONDS}s of the bind",
-                          file=sys.stderr)
+                    print("[runtime] failed to bind (server thread exited)", file=sys.stderr)
                 return 1
     except RuntimeError as e:
         print(f"[runtime] {e}", file=sys.stderr)

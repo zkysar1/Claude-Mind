@@ -105,18 +105,3 @@ batch deliberately, so progress stays monotonic and the residue stays countable.
 
 Rationale (WHY not a clear, both measurements in full, the second-box reading):
 `core/config/rationale/worker-spark-replay-bounded-drain.md`
-
-## Why the replay exists
-
-Moved word for word from the skill's Worker Spark Replay block on 2026-12-24
-(LLM-reduction item 486). "This phase" is the skill's Phase 6.5 and "this block"
-is its Worker Spark Replay block; "the handlers below" are the Phase 6.5 handlers.
-
-A WORKER Body skips every reducer-only phase, so this phase never executes on
-the worker path and six learning lanes are structurally unreachable there
-(rb-creation, guardrail-extraction, gotcha-detection, forge-skill,
-pattern-outcome, experience-file-loading). Workers therefore APPEND their
-observations to the `spark_capture` WM slot during their Phase 3.5, and
-`body-merge.merge_wm` carries the slot into the reducer's WM at
-generalize-down. This block is where that captured learning finally reaches the
-handlers below.

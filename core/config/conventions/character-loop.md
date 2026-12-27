@@ -11,9 +11,10 @@ birth-skills nodes). Why each piece looks the way it does: `core/config/rational
 > **Being retired under plan v5 (2026-12-19).** Tree node `one-body-body-loop-tree-plan`
 > (sections 9 and 12) merges this loop into the fleet's one loop: g-391-336 gives the one loop
 > this loop's manners for game Minds, g-391-337 judges the two on one test world, g-391-338
-> switches game-character Minds to the one loop (section 1, "The switch"), and g-391-339 deletes
-> this loop after the switch has held a release. Until then this page describes what a Mind runs
-> while its profile has the line. Pointer added for g-398-13.
+> switches game-character Minds to the one loop, and g-391-339 deletes this loop after the
+> switch has held a release. Retiring `loop_profile` takes two releases, because
+> `write_birth_profile` re-adds the line on a later boot (plan section 9). Until g-391-338
+> lands, this page still describes what game-character Minds run. Pointer added for g-398-13.
 >
 > **No yardstick for anything (the owner, 2026-12-24).** The Mind to mirror,
 > to test against and to price a cheaper design by is the one on the one loop (`body-manners.md`).
@@ -25,7 +26,7 @@ birth-skills nodes). Why each piece looks the way it does: `core/config/rational
 |---|---|
 | Default | absent file, absent line, or any other value: the fleet loop. No Mind changes until it is written. |
 | Reader | `bash core/scripts/loop-profile-get.sh [<agent-dir>]` prints `game-character` or `fleet`. Pure bash; the one reader. |
-| Writer | the vessel's birth recipe, for per-character Minds only: at the Mind's birth, after `init-agent.sh` (which seeds only a missing or empty profile.yaml: a line written before it would keep the rest of the template out), and on every later boot, then this line alone. The framework never writes it. |
+| Writer | the vessel, for per-character Minds only: at the Mind's birth, after `init-agent.sh` (which seeds only a missing or empty profile.yaml: a line written before it would keep the rest of the template out), and on a later boot while the profile names no loop, then this line alone. The framework never writes it. |
 
 The line is a plain scalar: quotes and a trailing comment are allowed, indentation is not.
 
@@ -35,14 +36,6 @@ character" walked in from the one loop and never finished boot). Where the reade
 waits or writes anything, and the PreToolUse[Skill] hook (`subagent-loop-skill-gate.py`)
 refuses the skill `character-loop`; both name `Skill(aspirations)` with args `loop`.
 `character-record.sh` and `character-recall.sh` are not refused: the one loop uses them.
-
-**The switch (g-391-338).** At each boot the recipe reads the Mind's installed
-`core/scripts/orchestrator-entry-battery.py`. With the row `"body_manners"` in it the one loop fits a
-body (`body-manners.md`), so on a server whose body log runs in `channels` the recipe writes no line
-and takes out one that says `game-character`. Without the row, in any other mode of the body log, or
-under the recipe's own hold (its way back), it writes the line as before. Any other value stays.
-**So that row's text is a contract with the recipe**: renamed or respelled, those Minds go back to
-this loop with no error anywhere. `test_body_manners.py` pins it, and it stays until g-391-339.
 
 ## 2. The entry
 
@@ -503,7 +496,7 @@ and 2 a usage error, so each of these is told from a malfunction):
 | 3 | `not-sent` | nothing was sent, so the goal is not written: no agent is bound, the queues could not be read, the id is in no queue or in both, a `sent` names no phrase, a plain `done` names a one-shot goal no longer pending or in progress (one a lapse expired: complete-by would mark it completed), a record of an upkeep goal has no aspire to go on, or the write script could not start |
 | 4 | `diary-missing` | the goal write landed and its diary line did not (`recorded` still names the outcome) |
 | 5 | `unknown` | a write was sent and did not report success, by a non-zero exit or by not ending within 75 s: the goal may or may not be written; a write that landed before it is named |
-| 6 | `no-proof` | a `done` the body log does not back, and nothing was sent: the cited entry is not the body's done for the aspire sent or cannot be read, or no entry is cited while that aspire's wait is open. `detail` says which, and names the record that finds the proof when the cited entry proves the aspire the body keeps and no goal records that one (`_proves_kept`). On the one loop that record leaves the goal open where the aspire's words fit another open goal's title better, or several alike, and names them; it never prints the command of a goal the Mind did not name (`_of_another_goal`) |
+| 6 | `no-proof` | a `done` the body log does not back, and nothing was sent: the cited entry is not the body's done for the aspire sent or cannot be read, or no entry is cited while that aspire's wait is open. `detail` says which, and names the record that finds the proof when the cited entry proves the aspire the body keeps and no goal records that one (`_proves_kept`). On the one loop that record names the open goal whose title has the most words of the aspire, or leaves the goal open and names those that fit alike (`_of_another_goal`) |
 
 Exit 5 never claims "not written". The wrapper that sends the write reports a request that got no
 reply as a failure (`rt_call`: "WRITE OUTCOME UNKNOWN"), and the daemon can answer an error for a
@@ -745,7 +738,7 @@ fleet loop has the same gap with a queue of time-gated goals: g-115-9350 owns bo
 
 | Key | Read by | Written by |
 |---|---|---|
-| `loop_profile` | loop-profile-get.sh (/start, stop-hook.sh, postcompact-restore.sh) | the vessel, at birth and on every later boot (section 1, "The switch") |
+| `loop_profile` | loop-profile-get.sh (/start, stop-hook.sh, postcompact-restore.sh) | the vessel, at birth or, while absent, on a later boot |
 | `body_skill` | character-next.sh --first | the vessel (or the seed), at birth |
 | `urgent_kinds` | character-next.sh --first (display only) | the seed, at birth |
 | `recall_ceiling_per_hour` | the vessel's body verb (counts and refuses), character-next.sh (the first context and the `goal` line) | the owner; `core/config/profile.yaml` seeds a new Mind with 150 |

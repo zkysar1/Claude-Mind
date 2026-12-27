@@ -96,11 +96,6 @@ def _make_world(tmp: Path, goal: dict) -> Path:
     (world / "aspirations.jsonl").write_text(
         json.dumps(aspiration, ensure_ascii=False) + "\n", encoding="utf-8")
     (world / "aspirations-archive.jsonl").write_text("", encoding="utf-8")
-    # The claim gate refuses a cross-lane claim only for an agent on the roster: the test pins its
-    # own, so a checkout whose roster lacks bravo does not admit the claim ().
-    (world / "team-state.yaml").write_text(
-        "agent_status:\n" + "".join(f"  {a}:\n    last_active: '2026-01-01T00:00:00'\n" for a in ("alpha", "bravo")),
-        encoding="utf-8")
 
     agent_dir = tmp / "alpha"
     agent_dir.mkdir()

@@ -279,34 +279,31 @@ the rest. The displaced-id lane writes `hostname` in its rows from this change o
 carry none, match no box and leave through the 50-row cap. Tests:
 `core/scripts/tests/test_ratchet_news_suppression.py`.
 
-The displaced-id lane counts, under the key `displaced_id_window_citations`, the citations that could
-still mean a moved record by its old id: those dated between that record's creation and the move
-(g-306-814; the rule is in `displaced-id-ratchet.py`). A citation of the id's current occupant written
-later, and prose or code citations, are printed as outside the window and do not raise the floor. The
-row that sets or lowers the floor carries the cells it counted, and a reading above the floor prints
-the cells added and removed since (see "Localising a regression"). A board date segment exists only on
-some boxes (a box keeps as many as its retention allows), so its citations are left out and printed as
-`box-local citations not counted`: a MIN-merged floor that included them put the floor at the lowest
-box and read REGRESSED on every other box with nothing regressed (guard-6519@ayoai-mind). Each change
-of what is counted takes a fresh key, because a MIN merge cannot raise an earlier floor, and a box on
-the old code keeps reading and recording its own key, so the land-fleet-wide-first rule
-(guard-6633@ayoai-mind) has nothing to order. The earlier keys stay in the file as history and current
-code no longer writes them.
+The displaced-id lane counts only citations in files every box holds, under its own key,
+`displaced_id_full_reading_citations`. Its audit reads the checkout and mirrors of the box that runs it,
+and two kinds of file exist on some boxes only: a board date segment (a box keeps as many as its
+retention allows) and a `_tmp_*` directory a test left behind. The floor is MIN-merged, so a count
+that included them put the floor at the lowest box and read REGRESSED on every other box with
+nothing regressed (guard-6519@ayoai-mind). The lane prints them as `box-local citations not
+counted` and records them in the row as `box_local_citations`. This changes the count, so it has a
+fresh key: a MIN merge cannot raise the earlier floor (`displaced_id_stale_citations`, which sits
+below the corrected count), and a box on the old code keeps reading and recording that key while a
+box on the new code uses this one, so the land-fleet-wide-first rule (guard-6633@ayoai-mind) has
+nothing to order. The earlier key stays in the file as history and current code no longer writes it.
 
 A box that reads less than the corpus may not set or lower that floor (g-378-19778). On 2026-12-23
 one partial box recorded 349 against a floor of 1131, with 15 new dangling ids, and the MIN merge
 kept it, so every full box read `regressed`. A first reading, or one below the floor, takes the
-verdict `held` when it carries a new dangling id or is more than 10 percent, and more than 10
-citations, under the floor: it is printed and recorded, the floor does not move, and the battery lane
-fires on it. A rise still reads `regressed`. A repair large enough to be held needs a fresh key, not
-a lower floor. `displaced_id_portable_citations` holds the 349.
+verdict `held` when it carries a new dangling id or is more than 10 percent under the floor: it is
+printed and recorded, the floor does not move, and the battery lane fires on it. A rise still reads
+`regressed`. A repair large enough to be held needs a fresh key, not a lower floor. The floor moved
+to the key above for the same reason as before; `displaced_id_portable_citations` holds the 349 and
+current code no longer writes it.
 
 ## Localising a regression
 
 A ratchet records a count, so a regression arrives as "+N" with nothing naming the sites.
-Do not persist the members beside `baseline` (see above). Where the counted corpus is not tracked in
-git, the row that sets the floor may carry them inside itself, as the displaced-id lane does with its
-`inventory` (a field inside a history row rides the content union). When the counted corpus is tracked in git,
+Do not persist the members (see above). When the counted corpus is tracked in git,
 rebuild the old corpus from its revision, run the CURRENT audit over both, and diff the
 audit's own records. For the unchecked-write ratchet,
 `bash core/scripts/unchecked-write-audit.sh --new-since baseline` names the sites that

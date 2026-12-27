@@ -29,17 +29,6 @@ With verdict "force", `node` is {"key", "file"} or null; null comes with
 works on"). The node is never guessed from similar text. `count` is how many
 items cleared the bar. Prints one JSON object; always exits 0. An unreadable
 slot is reported as "error" with nothing written.
-
-  gap --goal ID                      reflect-on-outcome execution signal 4
-        Reads only sensory_buffer and prints one line, never JSON:
-        "gap: found (...)"    a verification_gap row (type or key) names
-                              ID in source_goal / goal_id / goal
-        "gap: judge (...)"    none names ID, but rows that name no goal (or
-                              mention verification_gap only in their text)
-                              do; they are quoted for the model to judge
-        "gap: none (...)"     no such row in a buffer that was read
-        "gap: unknown (why)"  the buffer could not be read or parsed; never
-                              "none". Writes nothing; exits 0.
 """
 
 import argparse
@@ -55,8 +44,6 @@ if str(SCRIPT_DIR) not in sys.path:
 
 ENCODE_FLOOR = 0.40
 TOP_FIELDS = ("observation", "encoding_score", "category", "source_goal", "target_article")
-GAP_GOAL_KEYS = ("source_goal", "goal_id", "goal")
-GAP_TEXT_KEYS = ("observation", "verification_gap", "summary", "content", "detail")
 
 
 def _bash(script, *args):
@@ -74,13 +61,10 @@ class Unreadable(Exception):
     pass
 
 
-def read_list(run, slot, keep_all=False):
-    """keep_all (gap): keep rows that are not objects, and an empty print is Unreadable, not []."""
+def read_list(run, slot):
     rc, so, se = run(_bash("core/scripts/wm-read.sh", slot, "--json"))
     if rc != 0:
         raise Unreadable("%s: %s" % (slot, (se or so).strip()[-200:] or "rc %d" % rc))
-    if keep_all and not so.strip():
-        raise Unreadable("%s: wm-read.sh printed nothing" % slot)
     try:
         val = json.loads(so.strip() or "null")
     except ValueError as exc:
@@ -89,7 +73,7 @@ def read_list(run, slot, keep_all=False):
         return []
     if not isinstance(val, list):
         raise Unreadable("%s holds a %s, not a list" % (slot, type(val).__name__))
-    return list(val) if keep_all else [x for x in val if isinstance(x, dict)]
+    return [x for x in val if isinstance(x, dict)]
 
 
 def score(item):
@@ -185,46 +169,6 @@ def drift(dry_run=False, run=default_run, today=None):
     return {"verdict": "debt_logged", "count": 0}
 
 
-def _gap_text(row):
-    if isinstance(row, dict):
-        for k in GAP_TEXT_KEYS:
-            if isinstance(row.get(k), str) and row[k].strip():
-                return row[k].strip()
-        return json.dumps(row, ensure_ascii=False, sort_keys=True)
-    return str(row)
-
-
-def gap(goal, run=default_run):
-    """Signal 4's buffer test: does sensory_buffer hold a verification_gap entry for this goal? One line."""
-    try:
-        buf = read_list(run, "sensory_buffer", keep_all=True)
-    except Unreadable as exc:
-        return "gap: unknown (%s)" % exc
-    mine, loose = [], []
-    for row in buf:
-        if not isinstance(row, dict):
-            if "verification_gap" in str(row):
-                loose.append(row)
-            continue
-        tagged = row.get("type") == "verification_gap" or "verification_gap" in row
-        if not tagged and "verification_gap" not in json.dumps(row, ensure_ascii=False):
-            continue
-        named = [str(row[k]).strip() for k in GAP_GOAL_KEYS if row.get(k) not in (None, "")]
-        if goal in named and tagged:
-            mine.append(row)
-        elif goal in named or not named:    # untagged (text mention) for this goal, or names no goal
-            loose.append(row)
-    if mine:
-        return "gap: found (%d verification_gap row(s) for %s; first: %s)" % (
-            len(mine), goal, _gap_text(mine[0])[:200])
-    if loose:
-        quoted = " | ".join(_gap_text(r)[:200] for r in loose[:5])
-        more = "; %d more" % (len(loose) - 5) if len(loose) > 5 else ""
-        return ("gap: judge (no tagged row names %s; %d row(s) name no goal or mention verification_gap"
-                " only in text -- decide whether one is this goal's: %s%s)" % (goal, len(loose), quoted, more))
-    return "gap: none (no verification_gap row for %s in %d buffer row(s))" % (goal, len(buf))
-
-
 def main(argv=None, run=default_run):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -233,12 +177,7 @@ def main(argv=None, run=default_run):
     g.add_argument("--category", default="")
     d = sub.add_parser("drift")
     d.add_argument("--dry-run", action="store_true")
-    p = sub.add_parser("gap")
-    p.add_argument("--goal", required=True)
     args = ap.parse_args(argv)
-    if args.cmd == "gap":
-        print(gap(args.goal, run))
-        return 0
     out = gate(args.goal, args.category, run) if args.cmd == "gate" else drift(args.dry_run, run)
     print(json.dumps(out, ensure_ascii=False))
     return 0

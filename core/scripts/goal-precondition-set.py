@@ -47,13 +47,6 @@ WHAT IT DOES, in order; each step refuses rather than guesses:
      instead, a seat-turn wait (dev-sequencer-waits-gate.sh). The one override is
      --force-defer "<who lands the PR and why>", passed on to the daemon. An unchanged
      entry is never refused: it introduces nothing.
-  4e. Asked before 4c: refuses an entry whose command reads a board channel (--channel,
-     --board-channel) that has no file, live, archived or dated, here or in the store.
-     board-read.sh answers such a channel with rc 0, so the wait finds nothing for ever
-     (g-306-858; g-378-18917 had such a wait). An existing but quiet channel passes.
-     Override: --override-missing-channel "<why the channel is about to be created>". A board
-     folder or store that cannot be read allows the entry, and an unchanged entry is never
-     refused. One gate-firings row per wait it is asked about.
   4c. Refuses an entry whose command reads the board by a tag (--tag, --board-tag or
      --holder-tag) that nothing defines: not a goal id or pr-<n>, not named in any
      convention, and carried by no post on the channels the wait reads in the last 90
@@ -82,7 +75,6 @@ WHAT IT DOES, in order; each step refuses rather than guesses:
 Usage:
   bash core/scripts/goal-precondition-set.sh [--source world|agent] <goal-id> \\
       (--entry-file <path> | --entry-stdin) [--dry-run] [--override-undefined-tag "<why>"]
-      [--override-missing-channel "<why>"]
   bash core/scripts/goal-precondition-set.sh [--source world|agent] <goal-id> \\
       --retire-id <id> [--retire-id <id> ...] [--dry-run]
 
@@ -115,7 +107,6 @@ from gates import stored_waits as _wait_hygiene  # noqa: E402  (: the stamp, the
 from gates import net_backoff as _net_backoff  # noqa: E402  (: the time-net backoff ladder)
 from _dt import parse_naive_iso  # noqa: E402
 from _deferred_until import has_future_deferred_until  # noqa: E402
-from _board_paths import channel_paths, live_name, segment_name  # noqa: E402  (the board's file names, one definition)
 
 
 def _load_by_path(name: str, filename: str):
@@ -515,7 +506,7 @@ def board_tag_verdict(entry: dict) -> "tuple[str, str | None]":
     try:
         conventions = _convention_text()
         open_tags = [t for t in tags if not tag_defined(t, conventions)]
-        channels = read_channels(entry) or ["coordination"]
+        channels = list(dict.fromkeys(_CHANNEL_FLAG.findall(str(entry.get("command") or "")))) or ["coordination"]
         unknown = [t for t in open_tags if not _board_carried(t, channels)]
     except Exception as exc:
         return "fail_open", f"{type(exc).__name__}: {exc}"
@@ -529,67 +520,6 @@ def board_tag_verdict(entry: dict) -> "tuple[str, str | None]":
             "a wait that reads the review at the pull request's current head (world/conventions/"
             "independent-pr-read.md, requester side). If the tag is real, define it in a convention first, "
             "or pass --override-undefined-tag \"<why>\".")
-
-
-# --- step 4e: a board channel with no file () --------------------------------------
-# board-read.sh answers a channel that has no file with rc 0 and "... is empty or does not
-# exist.", so a wait on a mistyped name reads nothing for ever and its goal stays hidden until a
-# safety time, or for good (). Asked before 4c, which would report the tags of a
-# channel that does not exist as carried by no post.
-
-
-def read_channels(entry: dict) -> "list[str]":
-    """The board channels the entry's command reads (--channel, --board-channel), in order, once each."""
-    return list(dict.fromkeys(_CHANNEL_FLAG.findall(str(entry.get("command") or ""))))
-
-
-def _board_dir() -> Path:
-    """The world's board folder. Raises OSError when it cannot be resolved or listed."""
-    import _paths
-    world = getattr(_paths, "WORLD_DIR", None) or getattr(_paths, "WORLD_PATH", None)
-    if not world:
-        raise OSError("the world folder is unresolved")
-    board = Path(world) / "board"
-    next(board.iterdir(), None)
-    return board
-
-
-def _channel_has_file(board: Path, channel: str) -> bool:
-    """True when the channel has a file (live, archive or date segment) here or in the store. A
-    channel with none here is pulled first, as the board reader pulls its own; a pull that fails
-    raises OSError, so a store that cannot be read never reads as a missing channel."""
-    if channel_paths(board, channel):
-        return True
-    from storage_backend import ensure_local_before_append
-    today = datetime.now().date()
-    for name in (live_name(channel), segment_name(channel, today),
-                 segment_name(channel, today - timedelta(days=1))):
-        err = ensure_local_before_append(board / name, op="precondition_channel_probe")
-        if err:
-            raise OSError(f"the store could not be read for {name}: {err}")
-    return bool(channel_paths(board, channel))
-
-
-def channel_file_verdict(entry: dict) -> "tuple[str, str | None]":
-    """The gate's decision on this wait, with its detail. ("noop", None): the command reads no board
-    channel, so the gate is not asked. ("pass", None): every channel it reads has a file. ("block",
-    why): one has none. ("fail_open", error): the board folder or the store could not be read, so
-    the wait is allowed (guard-142)."""
-    channels = read_channels(entry)
-    if not channels:
-        return "noop", None
-    try:
-        board = _board_dir()
-        missing = [c for c in channels if not _channel_has_file(board, c)]
-    except Exception as exc:
-        return "fail_open", f"{type(exc).__name__}: {exc}"
-    if not missing:
-        return "pass", None
-    return "block", (f"the wait reads board channel(s) {', '.join(repr(c) for c in missing)}, which have "
-            "no file in the board folder or the store: board-read.sh answers such a channel with rc 0, so "
-            "the wait finds nothing and the goal stays hidden until a safety time, or for good "
-            "(g-306-858). Correct the name (bash core/scripts/board-channels.sh lists the channels), or, "
-            "for a channel about to be created, pass --override-missing-channel \"<why>\".")
 
 
 def _evaluate(entry: dict) -> dict:
@@ -663,9 +593,6 @@ def main(argv=None) -> int:
     ap.add_argument("--override-blind-window", metavar="WHY",
                     help="override the opening-probe blind-span refusal (g-378-19020): one line saying "
                          "why the wait may stay shut until its safety time")
-    ap.add_argument("--override-missing-channel", metavar="WHY",
-                    help="override the missing-channel refusal (g-306-858): one line saying why the "
-                         "channel is about to be created")
     a = ap.parse_args(argv)
     if a.override_blind_window is not None and (not a.override_blind_window.strip()
                                                 or "\n" in a.override_blind_window):
@@ -678,10 +605,6 @@ def main(argv=None) -> int:
     if a.override_net_backoff is not None and (not a.override_net_backoff.strip()
                                                or "\n" in a.override_net_backoff):
         _die(RC_USAGE, "--override-net-backoff needs one line saying why this clock is the real gate")
-    if a.override_missing_channel is not None and (not a.override_missing_channel.strip()
-                                                   or "\n" in a.override_missing_channel):
-        _die(RC_USAGE, "--override-missing-channel needs one line saying why the channel is about to "
-                       "be created")
     if a.retire_id:
         return _retire(a)
 
@@ -819,25 +742,6 @@ def main(argv=None) -> int:
                                      "net backoff. NOTHING WAS WRITTEN.",
                      required_hours=verdict["required_hours"],
                      minimum_net=verdict["minimum_net"])
-    if action != "unchanged":  # before 4c, which would report a missing channel's tags as uncarried
-        decision, detail = channel_file_verdict(entry)
-        if decision == "block" and a.override_missing_channel is not None:
-            decision = "override"
-        if decision != "noop":  # one row per introduced wait that reads a board channel
-            try:
-                import _gate_log
-                _gate_log.log("precondition-missing-channel", decision, caller="goal-precondition-set",
-                              payload=entry, trigger_matched=",".join(read_channels(entry)),
-                              override_reason=a.override_missing_channel if decision == "override" else None,
-                              gate_error=detail if decision == "fail_open" else None,
-                              extra={"goal_id": a.goal_id})
-            except Exception:
-                pass
-        if decision == "fail_open":
-            print(f"NOTE: the board-channel check could not run ({detail}); allowing.", file=sys.stderr)
-        if decision == "block":
-            print(detail, file=sys.stderr)
-            _die(RC_USAGE, f"{a.goal_id}: the wait reads a board channel that has no file. NOTHING WAS WRITTEN.")
     if action != "unchanged":
         decision, detail = board_tag_verdict(entry)
         if decision == "block" and a.override_undefined_tag is not None:

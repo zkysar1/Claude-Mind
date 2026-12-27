@@ -325,12 +325,33 @@ After ALL gates and checks above are complete, this skill is the LAST phase of t
 iteration. It MUST end with LOOP_CONTINUE to re-enter the aspirations loop.
 
 ```
-# LOOP_CONTINUE: re-invoke the loop. This is the mechanical heartbeat — without
-# this tool call, the session dies.
-# LOOP_CONTINUE makes no loop_state write: bash gates own every field (g-283,
-# g-115-1561; the circuit-breaker pair is goal-failure-counter.sh's). A write
-# from this skill could only revert one. Why and history (g-115-1072):
-# core/config/rationale/learning-gate-loop-reentry.md
+# LOOP_CONTINUE: read-merge-write loop_state, then re-invoke the loop.
+# This is the mechanical heartbeat — without this tool call, the session dies.
+#
+# READ-MERGE-WRITE, never a bare overwrite (g-115-1072). The bash gates
+# (loop-state-bump-counters.py Phase 8; recurring-loop-state-mutate.py) are the
+# SINGLE WRITERS for the counters + most signals — they wrote authoritative
+# values to the WM FILE this iteration, invisible to the orchestrator's in-memory
+# copy (synced at Phase -0.5). A bare `echo '<loop_state as JSON>' | wm-set.sh
+# loop_state` from stale variables REVERTS them (goals_completed 47→46, dropped
+# counted_goals). Slot-specific, so siblings like pending_phase_6_spark survive —
+# the exact reversion signature. g-283 retired the per-iteration mirror but left
+# THIS overwrite; this completes it. Same pattern as aspirations-all-blocked Step
+# B3 and recurring-close.sh's documented contract.
+Bash: wm-read.sh loop_state --json
+merged = current_loop_state                  # fresh — carries bash-gate counters + signals
+# g-115-1561: evolutions / last_evolution_at / alignment_check_at / touched are
+# now BASH-OWNED (loop-state-bump-counters.py: --goal-id increments alignment +
+# touched every close; --reset-alignment at aspirations-select; --evolution-fired
+# at aspirations-evolve). They are NO LONGER overlaid here — overlaying the
+# in-context copies would CLOBBER the bash writes (e.g. select fires
+# --reset-alignment → disk=0 → iteration-close --goal-id → disk=1; a stale
+# in-context overlay of 0 reverts it). The four were orphaned BECAUSE this
+# LLM overlay was unreliable (zeta g-115-1557: touched=[] universally despite
+# 68-76 goals); bash ownership is the fix. The circuit-breaker pair is bash-owned
+# too (goal-failure-counter.sh, loop Phase 5.3/5.5): do not overlay it. Never
+# replace merged.signals wholesale; write back the fresh read unchanged.
+echo '<merged as JSON>' | Bash: wm-set.sh loop_state
 Skill('aspirations') with args='loop'
 ```
 

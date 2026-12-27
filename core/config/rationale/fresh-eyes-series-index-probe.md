@@ -353,26 +353,6 @@ Moved word for word from `.claude/skills/fresh-eyes-review/SKILL.md` Phase 2.0(a
   #     a wrong verdict.
 ```
 
-## Why `--rules` reads the store copy, and why it cannot move N (item 494)
-
-Phase 2.0(b) used to be a second, constant call right after the probe: grep the headers and rule
-starts (`^(##|[0-9]+\. \*)`) of `directive-lane-compliance.md` and its folder's `*rules-*.md`
-through `$WORLD_PATH`. `--prior --rules` prints that list under the prior point instead, so a fire
-makes one call where it made two (LLM-reduction item 494).
-
-It reads the STORE copy through `backend-cat.sh` (one `list` of the folder, then one `cat` per file),
-not `$WORLD_PATH`: this script never reads the mirror, and
-`test_the_probe_reads_the_store_never_the_mirror` pins that at source level. The block's header line
-names the matching range read (`backend-cat.sh cat <file> | sed -n`), so the line numbers the model
-uses and the copy it reads them from are the same one. On the local backend the two copies are one
-file and the list is byte-for-byte today's grep with `world/` in place of the expanded path.
-
-The step runs only after line 1 and the prior block are printed and ends on the exit code those set,
-so it cannot change N, the prior point or the rc; on the early exits (rc 1, `series: none`, a shard
-with no index) it prints nothing. Anything short of a full read prints `rules: not read (<why>)`,
-never an empty list, and Phase 2.0(b) keeps the by-hand mirror grep for that case and for a missing
-`rules:` line. `--rules` without `--prior` exits 2, as an unknown argument does.
-
 ## Cross-references
 
 - guard-1922, guard-3487 — shard divergence and vacuous ordering classifiers

@@ -1273,67 +1273,6 @@ class TestOneShotInterimSupersede:
 # ─── : a released goal's later close ────────────────────────
 
 
-    NARRATIVE = "OUTCOME 1: MET - 3 of 3 passed. Source: a run"
-
-    def _close_like_a_worker(self, tmp_path, existing_note):
-        """The two note writes of a worker close (iteration-close.sh do_verify):
-        the narrative, staged while the record still reads in-progress, then,
-        after the status write has landed it, the one-line --summary with
-        --no-supersede. Returns the landed note and the second call's writes."""
-        script = _stage(tmp_path)
-        stage = tmp_path / "staged.txt"
-        proc, writes = _run(tmp_path, script,
-                            ["--goal", GID, "--source", "world",
-                             "--summary", self.NARRATIVE,
-                             "--stage-file", stage.as_posix(),
-                             "--closing-status", "completed"],
-                            existing_note=existing_note, recurring=False,
-                            achieved=0, status="in-progress")
-        assert proc.returncode == 0, proc.stderr
-        assert writes == [] and stage.exists(), f"not staged: {proc.stdout!r} {proc.stderr!r}"
-        landed = stage.read_text(encoding="utf-8")
-        proc, later = _run(tmp_path, script,
-                           ["--goal", GID, "--source", "world",
-                            "--summary", "one line of the close", "--no-supersede"],
-                           existing_note=landed, recurring=False, achieved=0,
-                           status="completed")
-        assert proc.returncode == 0, proc.stderr
-        return landed, later
-
-    def test_a_worker_close_keeps_its_narrative_first(self, tmp_path):
-        """: the narrative was stamped in-progress, so the close's own
-        one-line write read it as an interim note and put SUPERSEDES above it."""
-        landed, later = self._close_like_a_worker(tmp_path, existing_note="")
-        assert landed.startswith(self.NARRATIVE), landed
-        assert "closeStatus=completed" in landed, landed
-        assert later == [], f"the one-line write superseded the close's own narrative: {later!r}"
-
-    def test_a_worker_close_supersedes_an_earlier_interim_note_once(self, tmp_path):
-        """A note left at an earlier non-terminal close is superseded by the
-        narrative, header first and the old text kept below, and the one-line
-        write after it does not supersede a second time (the old mark sits above
-        the new one, so the new one must be the one read)."""
-        landed, later = self._close_like_a_worker(
-            tmp_path, existing_note=_os_marked(self.INTERIM, "pending"))
-        assert landed.startswith("[closure-evidence] SUPERSEDES the interim note"), landed
-        assert "now closing completed" in landed, landed
-        assert landed.index(self.NARRATIVE) < landed.index(self.INTERIM), landed
-        assert later == [], f"superseded twice: {later!r}"
-
-    def test_an_unstaged_write_keeps_the_record_status(self, tmp_path):
-        """A direct write lands before the status write, which can still be
-        refused: stamped completed, the retry would decline on it. So only a
-        staged note, which lands with the status, takes --closing-status."""
-        proc, writes = _run(tmp_path, _stage(tmp_path),
-                            ["--goal", GID, "--source", "world",
-                             "--summary", self.NARRATIVE,
-                             "--closing-status", "completed"],
-                            existing_note="", recurring=False, achieved=0,
-                            status="in-progress")
-        assert proc.returncode == 0, proc.stderr
-        assert "closeStatus=in-progress" in _value(writes), _value(writes)
-
-
 def _marker(body):
     """The marker iteration-close's released path gives a summary (its sha1)."""
     return "released-" + hashlib.sha1(body.encode("utf-8")).hexdigest()[:12]

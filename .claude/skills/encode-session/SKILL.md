@@ -336,36 +336,59 @@ ELSE: SKIP silently.
 ```
 IF the conversation contained substantial work (debugging, multi-file design,
 non-trivial diagnosis) that future readers would benefit from re-reading:
-  One call makes a unique id, writes agents/<agent>/experience/<id>.md (front matter
-  type, category, goal_id; the summary as its first heading), adds the row (type
-  chat_session, tags chat-derived) via experience-add.sh and reads it back by id.
-  Drop --goal when the work served no goal; --nodes: nodes touched in 1.1, or
-  holding that research; each --anchor names a body section holding a verbatim
-  excerpt (one per excerpt, or none); EXP closes at line start:
-  Bash: bash core/scripts/experience-record.sh --type chat_session --slug "<topic words>" \
-          --category "<topic-category>" --summary "<one line>" --goal "<g-id>" \
-          --nodes "<k1,k2>" --anchor evidence-1 --tag chat-derived --body-file - <<'EXP'
-  ## Conversation summary
-  <what the session did>
-  ## Decisions made and rationale
-  <each decision and why>
-  ## evidence-1
-  <verbatim excerpt that drove a decision>
-  EXP
-  exit 0: Print: ENCODED experience:<stdout "id">
-  exit 3: Print: NOT ENCODED experience:<id> (<detail>); md_kept true means
-    unverified, the .md stays: confirm later with experience-read.sh --id <id>.
-  exit 4 (no_claim, g-115-10122): the .md stays and Phase Final.5 pushes it; the
-    claim holder registers it at its next integrate. Never retry the add; file NO
-    relay goal, run NO add on the holder's box (rb-101613). Name the holder with
-    `bash core/scripts/runner-claim.sh status`; none live: report the row WAITING.
-    Print: RELAYED experience:<id> (registered by <holder> after the push)
-  exit 2: fix the argument it names and call again. Any other exit (the call
-    could not run): by hand: Write that .md with the id
-    exp-encode-session-<slug>-<UTC yyyy-mm-dd-HHMMSS>, pipe {id, type, category,
-    content_path, summary, tree_nodes_related, tags} to experience-add.sh, confirm
-    with `grep -c "<id>" agents/<agent>/experience.jsonl` → 1, then print ENCODED;
-    {"error":"no_claim"} → exit 4 above.
+  experience_id = "exp-encode-session-<YYYY-MM-DD>-<slug>"
+  Write agents/<agent>/experience/<experience_id>.md with front matter carrying
+  `type: chat_session`, `category: <topic-category>` and, when the work served a
+  goal, `goal_id: <g-id>`, the one-line summary as its first heading, and then:
+    - Conversation summary
+    - Decisions made and rationale
+    - Verbatim evidence excerpts that drove decisions
+  (On a box without the claim the row is built from that front matter and
+  heading alone: NO_CLAIM BRANCH below.)
+
+  Bash: echo '<experience-json>' | bash core/scripts/experience-add.sh
+    id: "<experience_id>"        # REQUIRED — same slug as the .md above
+    type: "chat_session"
+    category: "<topic-category>" # REQUIRED — omitting it fails validation
+    content_path: "agents/<agent>/experience/<experience_id>.md"  # REQUIRED
+    summary: <one-line>
+    tree_nodes_related: <nodes touched in 1.1, or holding that research>
+    tags: ["chat-derived", ...]
+    # ALL FIVE of id/type/category/content_path/summary are REQUIRED, and a
+    # validation failure is EASY TO MISS (g-115-2847): the error object
+    # parses as JSON, so reading `.id` off it yields None and "ENCODED
+    # experience: None" prints while NOTHING was written. ALWAYS confirm
+    # before reporting:
+    #   Bash: grep -c "<experience_id>" agents/<agent>/experience.jsonl → 1
+    # verbatim_anchors elements must be {"key","content"} OBJECTS, never bare
+    # strings. The JSON `type` must be a schema value — "chat_session" for
+    # chat-mode (vs goal_execution = single-goal trace, user_interaction =
+    # Q&A); full type list + schema in the experience convention (loaded via
+    # front matter). The .md front matter type is free-form; the JSON is not.
+  Print: ENCODED experience:<experience_id>  (only after the grep confirms 1)
+
+  NO_CLAIM BRANCH (g-115-10122): the add returned {"error":"no_claim"}, grep → 0.
+  experience.jsonl is an AGENT-DIR store: on an own-cloud world only the box
+  holding the agent's live runner claim may write it. The refusal is
+  STRUCTURAL ("NO retry or refresh can EVER succeed from here"): NEVER retry
+  the add, never refresh-and-retry, and do no more than keep the .md: Phase
+  Final.5 commits and pushes it, and the claim holder registers it itself. The
+  holder's iteration-push runs experience-reconcile.py --post-merge after every
+  integrate and adds a row for each experience .md git added since its
+  watermark (core/config/conventions/experience.md, "Registering a Relayed
+  Record", g-115-11292). So file NO relay goal and run NO add on the holder's
+  box: a later add for the same id is refused 409 duplicate_id, and a relay goal
+  sits pending after its row exists (rb-101613: g-115-15158, filed 2026-11-17;
+  g-378-19052, filed 2026-12-17 and still pending on 2026-12-21 while its row
+  read reconciled_by experience-reconcile.py). The row carries only what the
+  .md's front matter and first heading give it, so get those right before the
+  push. Name the holder with `bash core/scripts/runner-claim.sh status`; when it
+  names no live holder, report the row as WAITING, because a holder that starts
+  later seeds its watermark at its own HEAD and never examines this file
+  (experience.md: a manual experience-reconcile.py --apply sweep registers it).
+  Confirm later with `bash core/scripts/experience-read.sh --id <experience_id>`
+  (empty until the holder has integrated the push).
+  Print: RELAYED experience:<experience_id> (registered by <holder> after the push)
 
   World-store lanes (tree, reasoning bank, guardrails, patterns, world goals,
   board) are NOT fenced: continue the pass. One refused agent-dir write never
@@ -541,7 +564,7 @@ probes for wedges on its own path, so a mirror would double-commit every iterati
 - **Calls**: `tree-update.sh`, `tree-find-node.sh`, `reasoning-bank-add.sh`,
   `reasoning-bank-increment.sh`, `reasoning-bank-update-field.sh`,
   `guardrails-add.sh`, `guardrails-increment.sh`, `experience-add.sh`,
-  `experience-record.sh`, `aspirations-add-goal.sh`, `aspirations-update-goal.sh`,
+  `aspirations-add-goal.sh`, `aspirations-update-goal.sh`,
   `pattern-signatures-read.sh`, `spark-questions-increment.sh`,
   `meta-set.sh`, `meta-log-append.sh`, `wm-append.sh`,
   `curriculum-contract-check.sh`, `git status / diff / log`,

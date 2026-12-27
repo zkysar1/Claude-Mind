@@ -30,7 +30,6 @@ import subprocess
 import sys
 import threading
 import time
-import types
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -389,18 +388,6 @@ def test_the_home_that_git_bash_names_is_read_as_windows_says_it():
     for named, native in (("/c/Users/Zoë/my mind", "c:/Users/Zoë/my mind"), ("/D/mind", "D:/mind"), ("C:/Users/me", None),
                           ("C:\\Users\\me", None), ("/home/me/mind", None), ("//server/share/mind", None), ("/c", None), ("", None)):
         assert lifecycle._from_git_bash(named) == (named if native is None else native)
-
-
-def test_on_windows_a_home_is_looked_up_under_the_name_that_windows_knows(monkeypatch, tmp_path):
-    """The case itself runs on Windows only (test_lifecycle_ownership.py). Here only the name that is looked up counts."""
-    home = tmp_path / "mind"
-    (home / "mind_api" / "state").mkdir(parents=True)
-    (home / "mind_api" / "state" / "daemon.port").write_text("8700")
-    copy, asked = _copy(home, "trial"), []
-    monkeypatch.setattr(lifecycle, "_from_git_bash", lambda named: asked.append(named) or str(copy))
-    assert not lifecycle.home_copied("/c/trial", home) and asked == []
-    monkeypatch.setattr(lifecycle, "os", types.SimpleNamespace(**{**vars(os), "name": "nt"}))
-    assert lifecycle.home_copied("/c/trial", home) and asked == ["/c/trial"]
 
 
 def test_a_home_is_no_copy_of_itself_wherever_its_port_file_lies(monkeypatch, tmp_path):

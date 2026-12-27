@@ -41,15 +41,7 @@ session_summary:
 ```
 
 Boot Step 0.5 reads `first_action` and passes it to the aspirations loop.
-First iteration skips Phase 2 scoring. `goal_id: null` names no first goal: select normally.
-
-**Written by a script** (`session_summary.written_by`): a stop whose Step 9 wrote no
-handoff gets one from `stop-handoff-check.sh --next "<your words>"` (graceful-stop
-D4.1), with the words as `next_focus` and null for what the script doesn't know. While
-`session_summary.wordless_at` names a stop step, the session was asked there and gave no
-words, and `next_focus` says so. `key_outcomes` quotes the `next_focus` of an earlier
-session's handoff that no `/boot` had taken when this one replaced it.
-The handoff of `stop-bounded` carries `written_by` too.
+First iteration skips Phase 2 scoring.
 
 **Decision classification** (`kind` field):
 - `strategy`: Approach/priority/sequencing decisions. No external truth value. Expires after 3 sessions.
@@ -63,8 +55,7 @@ The handoff of `stop-bounded` carries `written_by` too.
 **Consolidation triage metadata** (written by Step 9, read by boot for status reporting):
 ```yaml
 consolidation_meta:
-  triage_tier: "lean"               # "lean" or "full" — which path was taken. stop-bounded (a host-ended
-                                    # stop): "deferred" = items stay queued for the next run's stop; "skipped" = none
+  triage_tier: "lean"               # "lean" or "full" — which path was taken
   consecutive_lean_sessions: 2      # informational copy for boot status output
 ```
 

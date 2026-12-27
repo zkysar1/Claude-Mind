@@ -13,9 +13,6 @@ and emit the deadman pair (ScheduleWakeup sentinel, then Skill last), re-arming 
 on a wakeup or an autocompact resume. These tests pin those rules in the skill, pin each
 removed fact in the file that now holds it, and pin that the narrative stays out.
 
-Item 536 moved the loop digest's loop_state writer table and its Phase 8.0.5/8.0.6/8.1
-notes to the digest's phase notes; the last two tests pin what the digest keeps.
-
 Static reads of the repo only: no subprocess, no daemon, no agent state.
 """
 
@@ -23,7 +20,6 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent.parent.parent
 SKILL = REPO / ".claude" / "skills" / "aspirations" / "SKILL.md"
-PHASE_NOTES = REPO / "core" / "config" / "rationale" / "aspirations-loop-digest-phase-notes.md"
 ARM = ('ScheduleWakeup(prompt="<<autonomous-loop-dynamic>>", delaySeconds=600, '
        'noop=false, reason="deadman resurrection net")')
 
@@ -48,7 +44,7 @@ def test_the_counter_rule_stays_inline():
                   "productive_goals_this_session"):
         assert f"`{field}`" in obligations, field
     assert "recurring-close.sh" in obligations
-    assert "Step 3 still runs separately around the wrapper" in obligations
+    assert "Step 3 (working memory maintenance) still runs separately around the wrapper" in obligations
 
 
 def test_the_close_imperative_rule_stays_inline():
@@ -78,11 +74,9 @@ def test_the_deadman_pair_and_the_re_arm_rule_stay_inline():
 
 def test_each_removed_fact_still_has_its_home():
     digest = _flat(REPO / "core" / "config" / "aspirations-loop-digest.md")
-    # Item 536 moved the writer table and the both-paths paragraph to the digest's phase notes.
-    phase_notes = _flat(PHASE_NOTES)
-    assert "Signal mutation is FULLY bash-owned on BOTH paths" in phase_notes
-    assert "invokes `recurring-loop-state-mutate.sh` BEFORE the four iteration-close phases" in phase_notes
-    assert "| `signals.routine_count_total` | `recurring-loop-state-mutate.py`" in phase_notes
+    assert "Signal mutation is FULLY bash-owned on BOTH paths" in digest
+    assert "invokes `recurring-loop-state-mutate.sh` BEFORE the four iteration-close phases" in digest
+    assert "| `signals.routine_count_total` | `recurring-loop-state-mutate.py`" in digest
     assert "RECURRING SHORTCUT NOTE (g-115-977)" in digest and "but NOT Phase 6" in digest
     header = (REPO / "core" / "scripts" / "recurring-close.sh").read_text(encoding="utf-8").split("set -uo pipefail")[0]
     for step in ("lastAchievedAt", "consecutive_routine", "cargo-cult-detector.py"):
@@ -108,49 +102,3 @@ def test_the_narrative_stays_out():
     assert "### Session-End Consolidation Pass" in text and "## Reference Docs" in text
     boot = (REPO / ".claude" / "skills" / "boot" / "SKILL.md").read_text(encoding="utf-8")
     assert "Auto-Session Continuation Protocol" not in boot  # no pointer to the removed section
-
-
-def test_the_loop_state_move_leaves_pointers_and_the_overlay_rule():
-    """Item 536: what the digest keeps after its loop_state tables moved to the phase notes."""
-    digest = _flat(REPO / "core" / "config" / "aspirations-loop-digest.md")
-    notes = PHASE_NOTES.read_text(encoding="utf-8")
-    for heading in ("## Iteration state and its writers", "## Phase 8.0.5/8.0.6/8.1"):
-        assert heading in notes, heading
-    assert ("`core/config/rationale/aspirations-loop-digest-phase-notes.md` § Iteration state and its writers"
-            in digest)
-    assert "core/config/rationale/aspirations-loop-digest-phase-notes.md § Phase 8.0.5/8.0.6/8.1" in digest
-    # The one loop_state write the model still makes, and its discipline, stay in the digest.
-    assert "### LLM-owned fields (the only loop_state writes the LLM still makes)" in digest
-    assert "`idle_fallback_created` + `signals.consecutive_blocked_sleeps`" in digest
-    assert "overlay ONLY those keys, and write back" in digest
-    assert "NEVER overlay a bash-owned field" in digest
-    # The phase names the orchestrator lists as digest phases are still there.
-    assert "Phase 8.0.5 / 8.0.6 / 8.1 BASH-OWNED" in digest
-    # The retired increment and the 13-row table are gone from the digest.
-    assert "goals_completed_this_session += 1" not in digest
-    assert "| Field | Single writer (recurring / non-recurring) | Trigger |" not in digest
-
-
-def test_the_signal_inventory_stays_in_the_digest():
-    """signal-lifecycle-gate.py reads its signal list from the digest's Iteration State Variables.
-
-    An empty parse would pass that gate vacuously, so the list must not follow the tables out."""
-    import importlib.util
-    import sys
-    scripts = REPO / "core" / "scripts"
-    sys.path.insert(0, str(scripts))
-    try:
-        spec = importlib.util.spec_from_file_location("signal_lifecycle_gate", scripts / "signal-lifecycle-gate.py")
-        gate = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(gate)
-    finally:
-        sys.path.remove(str(scripts))
-    iter_vars, subkeys = gate.discover_signals_from_digest(gate.DIGEST)
-    assert gate.DIGEST == REPO / "core" / "config" / "aspirations-loop-digest.md"
-    assert iter_vars == ["goals_completed_this_session", "productive_goals_this_session",
-                         "evolutions_this_session", "last_evolution_goal_count",
-                         "goals_since_last_alignment_check", "aspirations_touched_this_session",
-                         "session_signals", "routine_streaks"]
-    assert subkeys == ["routine_streak_global", "productive_streak", "routine_count_total",
-                       "goals_since_last_tree_update", "consecutive_goal_failures",
-                       "last_failed_goal_id", "consecutive_blocked_sleeps"]

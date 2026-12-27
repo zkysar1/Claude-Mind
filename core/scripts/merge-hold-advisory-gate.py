@@ -31,7 +31,7 @@ _PREFILTER = ("merge", "push")
 
 
 def _refuse(P, targets, world, root, deadline):
-    """The deny text for the first merge the turn checker refuses, or None.
+    """The deny text for the first merge whose turn has not come, or None.
 
     Draws from the shared deadline (g-378-19130): the turn check gets min(TURN_BUDGET_S,
     remaining) per merge, so the hook always ends by itself. Uses turn_outcome to tell

@@ -280,7 +280,7 @@ def test_a_reject_written_during_the_release_returns_the_goal(monkeypatch, capsy
     claimed = store.goal["claimed_at"]
     steps, _ = _worker_release(monkeypatch, capsys, tmp_path, store, extra=extra,
                                before_release=lambda: _reject_just_now(tmp_path))
-    assert steps == ["predicate", "release", "deferred_until"]
+    assert steps == ["release", "predicate", "deferred_until"]
     assert _wait(store)["since"] == claimed, "the claim's own time, though the release cleared it"
     assert _offered(store), "the rejected goal reaches a seat"
 
@@ -291,7 +291,7 @@ def test_a_reject_before_the_release_opens_the_wait_the_sweep_reads(monkeypatch,
     store = _Store(_goal())
     _reject_just_now(tmp_path)
     steps, _ = _worker_release(monkeypatch, capsys, tmp_path, store)
-    assert steps == ["predicate", "release", "defer_reason"]
+    assert steps == ["release", "defer_reason", "predicate"]
     assert predicate.evaluate(_wait(store)).passed
 
 

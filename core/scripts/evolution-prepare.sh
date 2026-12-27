@@ -6,12 +6,11 @@
 # PreToolUse[Write|Edit|MultiEdit] hook — Phase a of D1 (3-phase write path).
 #
 # Thin wrapper for evolution-prepare.py. Captures before-state when any
-# Edit/Write touches one of the 5 evolution-tracked file kinds:
+# Edit/Write touches one of the 4 evolution-tracked file kinds:
 #   - <agent>/self.md        (file_kind=agent_self)
 #   - world/program.md       (file_kind=program)
 #   - .claude/skills/**/SKILL.md  (file_kind=skill_edit)
 #   - .claude/rules/*.md     (file_kind=rule_edit)
-#   - core/scripts, core/config, mind_api/src  (file_kind=script_edit)
 #
 # Untracked paths are silent no-ops.
 #

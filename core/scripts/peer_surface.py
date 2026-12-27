@@ -143,14 +143,6 @@ _ADDRESS_VERBS = frozenset({
     "addressed-to", "deliver-to",
 })
 
-# The one prefix judged by the shape of its value (2026-12-25). `target:` names the GOAL a post is about, so it
-# is metadata and no address verb. A value that is a single bare word is no goal, no pull request and no
-# aspiration (each of those carries a digit): it is a name, and `target:<agent>` matches nothing
-# (coordination.md). Measured on 30,348 posts (9 to 25 December): 3,389 `target:` values, 3,320 of them goal
-# ids, 41 pull requests, 24 empty, 3 "?", 1 "goal unread" and 97 single words, every one an agent's name. 58
-# posts addressed somebody this way only, a question to a peer among them, and none was warned.
-_TARGET_NAME_RE = re.compile(r"^target:[a-z]+$", re.IGNORECASE)
-
 # The hyphenated attempt. Measured: 3 of the 6 stranded 2026-08-11 relays used
 # `relay-to-omni`, which parses to agent `relay-to-omni` and contains no colon,
 # so the colon rule alone cannot see it.
@@ -200,9 +192,7 @@ def suspected_routing_tags(tags):
     survive the parse and address nobody because they were never addressing
     anyone. So a colon tag is an addressing attempt only when its prefix is in
     `_ADDRESS_VERBS` (see the measurement there: 3,710 firings -> 135, precision
-    2.8% -> 100%, recall unchanged at 104/104). `target:` is the one exception:
-    with a goal id behind it it is metadata, with one bare word behind it it is
-    an address (`_TARGET_NAME_RE`). No roster is asked there either.
+    2.8% -> 100%, recall unchanged at 104/104).
 
     WHAT THE NOISE WAS HIDING, which is the reason this mattered: `for:<agent>`
     routes to nobody and appears 71 times across five agents — the single largest
@@ -230,9 +220,8 @@ def suspected_routing_tags(tags):
             suspects.append((tag, near.group("name")))
             continue
         if ":" in agent:
-            if (agent.split(":", 1)[0].strip().lower() not in _ADDRESS_VERBS
-                    and not _TARGET_NAME_RE.match(agent)):
-                # Structured metadata (severity:, affects:, target:<goal>, from:, ...).
+            if agent.split(":", 1)[0].strip().lower() not in _ADDRESS_VERBS:
+                # Structured metadata (severity:, affects:, target:, from:, ...).
                 # Not an addressing attempt — stay silent, and do NOT add it to
                 # `routed` either: its value is not an agent.
                 continue

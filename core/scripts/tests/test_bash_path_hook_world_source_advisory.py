@@ -28,10 +28,6 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 SCRIPTS = PROJECT_ROOT / "core" / "scripts"
-sys.path.insert(0, str(SCRIPTS / "tests"))
-sys.path.insert(0, str(SCRIPTS))
-from _frontier_world import requires_world_path  # noqa: E402
-
 BASH_HOOK = SCRIPTS / "bash-path-resolution-hook.py"
 AGENT = os.environ.get("MIND_AGENT") or "zeta"
 
@@ -105,7 +101,6 @@ class TestWorldSourceAdvisory(unittest.TestCase):
     def test_rm_with_flags_still_advised(self):
         self._assert_advisory(f"rm -f {_world_root()}/knowledge/tree/x.md")
 
-    @requires_world_path("knowledge/tree", "with no tree the hook refuses a new top-level world entry")
     def test_mv_into_the_world_tree_is_advised_on_the_source(self):
         # SOURCE under the world, DESTINATION under the world too — both are
         # existing subtrees, so no deny lane fires and the advisory keys on the

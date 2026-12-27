@@ -34,15 +34,6 @@ line says they were not scored. With --json the script prints the inputs and
 reasons.
 
 Exit 0 on both verdicts; read the PREPASS line, not the exit code.
-
---drift-posts runs only the board leg, for Phase 2.6b: the same two reads,
-kept to posts carrying one of DRIFT_TAGS (the tag list's one home). Per
-channel it prints `== <channel>: kept K of M unread posts (60d) ==` and each
-kept post as one JSON line, then a `board_signals:` line. A read that fails,
-times out or prints a line that is not a JSON object prints
-`drift-posts: not read (<channel>: <why>)` and makes the total
-`board_signals: unknown (...)`, never a number; only reads that all succeeded
-may print `no drift posts`, with the count scanned. Exit 0 either way.
 """
 
 from __future__ import annotations
@@ -63,12 +54,8 @@ from _runtime_bash import bash_cmd  # noqa: E402  (guard-580: never a bare "bash
 STALE_DAYS = 60
 SIGNAL_WINDOW_DAYS = 60
 FULL_REVIEW_MAX_DAYS = 30
-# Phase 2.6b's tags; the skill reads them from here. Only self-drift-gate and
-# program-alignment have confirmed writers: add a tag once a writer emits it
-# (core/config/rationale/fresh-eyes-review-signal-history.md § fresh-eyes-program 2.6b).
 DRIFT_TAGS = {"self-drift-gate", "program-alignment", "program_drift",
               "program-drift", "self_evolution", "self-drift"}
-DRIFT_CHANNELS = ("coordination", "findings")
 TAG = "fresh-eyes-program"
 FULL_POST_PREFIX = "Fresh-eyes PROGRAM review completed"
 PREPASS_POST_PREFIX = "Fresh-eyes PROGRAM pre-pass"
@@ -143,96 +130,30 @@ def decide(inp: dict) -> dict:
     return out
 
 
-def _parse(text: str) -> tuple:
-    """board-read --json output -> (rows, items that are not JSON objects)."""
+def _rows(text: str) -> list:
+    """board-read --json output: a JSON array, or one JSON object per line."""
     text = (text or "").strip()
     if not text:
-        return [], 0
+        return []
     try:
         val = json.loads(text)
-        items = val if isinstance(val, list) else [val]
-        rows = [r for r in items if isinstance(r, dict)]
-        return rows, len(items) - len(rows)
+        return [r for r in (val if isinstance(val, list) else [val]) if isinstance(r, dict)]
     except json.JSONDecodeError:
         pass
-    rows, bad = [], 0
+    rows = []
     for line in text.splitlines():
-        if not line.strip():
-            continue
         try:
             row = json.loads(line)
         except json.JSONDecodeError:
-            bad += 1
             continue
         if isinstance(row, dict):
             rows.append(row)
-        else:
-            bad += 1
-    return rows, bad
-
-
-def _rows(text: str) -> list:
-    """board-read --json output: a JSON array, or one JSON object per line."""
-    return _parse(text)[0]
+    return rows
 
 
 def _run(cmd) -> str | None:
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
     return r.stdout if r.returncode == 0 else None
-
-
-def _drift_read(channel: str, run=None) -> str | None:
-    """One Phase 2.6b board read, as gather() and --drift-posts both make it."""
-    return (run or _run)(bash_cmd(SCRIPTS / "board-read.sh", "--channel", channel,
-                                  "--since", "{}d".format(SIGNAL_WINDOW_DAYS),
-                                  "--unread-only", "--json"))
-
-
-def _is_drift(row: dict) -> bool:
-    return bool(DRIFT_TAGS & set(row.get("tags") or []))
-
-
-# board-read.sh's whole answer for a channel without a post (exit 0, not JSON);
-# board-window.py, feedback-scores.py, idle-signals.py and prime-board-lines.py
-# read the same sentence.
-ABSENT_MARK = "is empty or does not exist."
-
-
-def drift_posts(run=None) -> list:
-    """--drift-posts output lines. A channel not read makes the total unknown."""
-    lines, kept_total, scanned, unread = [], 0, 0, []
-    for channel in DRIFT_CHANNELS:
-        why = None
-        try:
-            out = _drift_read(channel, run)
-        except subprocess.TimeoutExpired as e:
-            out, why = None, "timed out after {}s".format(e.timeout)
-        except Exception as e:  # noqa: BLE001 -- any failure is a channel not read
-            out, why = None, "{}: {}".format(type(e).__name__, e)
-        if out is None:
-            why = why or "board-read.sh exited non-zero"
-        else:
-            # A channel without a post answers with this one sentence, not with JSON.
-            rows, bad = ([], 0) if out.strip().endswith(ABSENT_MARK) else _parse(out)
-            if bad:
-                why = "{} line(s) not a JSON object".format(bad)
-        if why:
-            unread.append(channel)
-            lines.append("drift-posts: not read ({}: {})".format(channel, why))
-            continue
-        kept = [r for r in rows if _is_drift(r)]
-        kept_total += len(kept)
-        scanned += len(rows)
-        lines.append("== {}: kept {} of {} unread posts ({}d) ==".format(
-            channel, len(kept), len(rows), SIGNAL_WINDOW_DAYS))
-        lines.extend(json.dumps(r, default=str) for r in kept)
-    if unread:
-        lines.append("board_signals: unknown ({} not read)".format(" and ".join(unread)))
-    elif kept_total:
-        lines.append("board_signals: {} (of {} unread posts scanned)".format(kept_total, scanned))
-    else:
-        lines.append("board_signals: 0 -- no drift posts in {} unread posts scanned".format(scanned))
-    return lines
 
 
 def last_full_review(posts: list) -> str | None:
@@ -263,11 +184,13 @@ def gather() -> dict:
         inp["strategic_focus"] = None
     try:
         count = 0
-        for channel in DRIFT_CHANNELS:
-            out = _drift_read(channel)
+        for channel in ("coordination", "findings"):
+            out = _run(bash_cmd(SCRIPTS / "board-read.sh", "--channel", channel,
+                                "--since", "{}d".format(SIGNAL_WINDOW_DAYS),
+                                "--unread-only", "--json"))
             if out is None:
                 raise RuntimeError(channel)
-            count += sum(1 for r in _rows(out) if _is_drift(r))
+            count += sum(1 for r in _rows(out) if DRIFT_TAGS & set(r.get("tags") or []))
         inp["board_signals"] = count
     except Exception:
         inp["board_signals"] = None
@@ -332,29 +255,17 @@ def selftest() -> int:
     assert last_full_review(posts) == "2026-12-04T01:00:00"
     assert last_full_review(posts[:1]) is None
     assert _rows('[{"a": 1}]') == [{"a": 1}] and _rows('{"a": 1}\n{"b": 2}\n') == [{"a": 1}, {"b": 2}]
-    feed = {"coordination": '{"tags": ["self-drift-gate"], "id": "m1"}\n{"tags": ["x"]}\n',
-            "findings": ""}
-    run = lambda cmd: feed[cmd[cmd.index("--channel") + 1]]  # noqa: E731
-    assert drift_posts(run)[-1] == "board_signals: 1 (of 2 unread posts scanned)"
-    feed["findings"] = "not json"
-    assert drift_posts(run)[-1] == "board_signals: unknown (findings not read)"
-    print("fresh-eyes-program-prepass selftest: OK ({} cases)".format(len(cases) + 6))
+    print("fresh-eyes-program-prepass selftest: OK ({} cases)".format(len(cases) + 4))
     return 0
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    mode = ap.add_mutually_exclusive_group()
-    mode.add_argument("--json", action="store_true", help="print inputs and verdict as JSON")
-    mode.add_argument("--drift-posts", action="store_true",
-                      help="Phase 2.6b: print only the board posts carrying a drift tag")
+    ap.add_argument("--json", action="store_true", help="print inputs and verdict as JSON")
     ap.add_argument("--selftest", action="store_true")
     args = ap.parse_args()
     if args.selftest:
         return selftest()
-    if args.drift_posts:
-        print("\n".join(drift_posts()))
-        return 0
     inp = gather()
     out = decide(inp)
     if args.json:

@@ -87,9 +87,8 @@ sys.path.insert(0, str(SCRIPT_DIR))
 
 try:
     import yaml
-    from _yaml_load import safe_load
     from _paths import AGENT_DIR, CORE_ROOT
-    from _fileops import acquire_lock, release_lock, loop_state_cas_retry
+    from _fileops import acquire_lock, release_lock, loop_state_cas_retry, durable_write_text
 except Exception:
     # Cannot resolve framework — fail-open with no-op echo.
     # We don't know the outcome arg yet; this branch should be unreachable
@@ -177,7 +176,7 @@ def main():
         print(final_outcome)
         sys.exit(0)
 
-    from wm import wm_path as _resolve_wm_path, write_yaml  # Phase 1A per-Body WM routing ()
+    from wm import wm_path as _resolve_wm_path  # Phase 1A per-Body WM routing ()
     wm_path = _resolve_wm_path()
     if not wm_path.exists():
         print(final_outcome)
@@ -215,7 +214,7 @@ def main():
         result = {}
 
         def _read():
-            return safe_load(wm_path.read_text(encoding="utf-8")) or {}
+            return yaml.safe_load(wm_path.read_text(encoding="utf-8")) or {}
 
         def _mutate(wm):
             # Returns True to commit; False for an idempotent no-op (no write).
@@ -369,7 +368,9 @@ def main():
             return True
 
         def _write(wm):
-            write_yaml(wm_path, wm)
+            tmp = wm_path.with_suffix(wm_path.suffix + ".tmp")
+            durable_write_text(tmp, yaml.safe_dump(wm, sort_keys=False))  # os.fsync before rename via _fileops.durable_write_text ()
+            tmp.replace(wm_path)
 
         try:
             cas = loop_state_cas_retry(_read, _mutate, _write)

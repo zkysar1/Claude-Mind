@@ -135,30 +135,8 @@ def test_block_reason_names_the_continuation_and_never_lets_the_turn_end():
     assert "block 1 of 3" in reason
     assert "the rest of D4" in reason and "D7.1" in reason
     assert "Skill(aspirations-graceful-stop)" in reason and "--resume" in reason
-    assert "No handoff with your words has been written during this stop" in reason
+    assert "No handoff has been written during this stop" in reason
     assert "ends normally" not in reason
-
-
-@pytest.mark.parametrize("handoff", sorted(sip._HANDOFF_OWED))
-@pytest.mark.parametrize("runner_sid", ["S", ""])
-def test_an_owed_handoff_is_one_command_not_step_9s_blanks(handoff, runner_sid):
-    import stop_handoff_check as shc
-    for text in (sip.block_reason(_ev(runner_sid=runner_sid), handoff, 1, 3),
-                 sip.arm_refusal(_ev(runner_sid=runner_sid), handoff),
-                 sip.cancel_refusal(_ev(runner_sid=runner_sid), handoff)):
-        assert text.count(shc.next_command("D4.1")) == 1
-        assert "verbatim" not in text
-
-
-def test_a_handoff_without_words_is_owed(tmp_path):
-    """The status comes from the check itself, so its newest verdict has a text here too."""
-    import stop_handoff_check as shc
-    (tmp_path / "stop-target-mode").write_text("assistant\n", encoding="utf-8")
-    (tmp_path / "handoff.yaml").write_text(
-        f"next_focus: '{shc.NO_WORDS}'\n"
-        "session_summary: {written_by: stop-handoff-check, wordless_at: D7}\n", encoding="utf-8")
-    assert sip.handoff_status(tmp_path) == "wordless"
-    assert "wordless" in sip._HANDOFF_OWED
 
 
 def test_the_text_tracks_d6_and_the_handoff():
@@ -177,44 +155,6 @@ def test_the_arm_refusal_is_a_continuation_not_an_ending():
     assert "Do NOT end the turn" in text
     assert "graceful stop is NOT finished" in text
     assert "ends normally" not in text
-
-
-# ── the words after a compaction () ───────────────────────────────
-
-def stands(session, state="IDLE", mode="autonomous", requested=False, target="assistant", runner="S", latest="S"):
-    """A session dir on its way through a stop; the defaults are D3 to D6, as in ``_ev``."""
-    for name, value in (("agent-state", state), ("agent-mode", mode), ("stop-requested", "1" if requested else ""),
-                        ("stop-target-mode", target), ("running-session-id", runner), ("latest-session-id", latest)):
-        if value:
-            (session / name).write_text(value + "\n", encoding="utf-8")
-    return session
-
-
-@pytest.mark.parametrize("over,said", [
-    ({"state": "RUNNING", "requested": True}, "is asked for and not finished"),  # /stop typed, up to D1
-    ({"requested": True}, "is asked for and not finished"),                      # D1 to D3
-    ({}, "NOT finished. agent-state is IDLE only because D1 set it"),            # D3 to D6
-    ({"runner": ""}, "D6 has run"),                                              # D6 to D7
-    ({"requested": True, "runner": ""}, "is asked for and not finished"),        # /stop typed again after D6
-])
-def test_after_a_compaction_a_stop_under_way_names_its_own_next_call(tmp_path, over, said):
-    text = sip.restore_text_for(stands(tmp_path, **over), "S")
-    assert said in text
-    assert ("Open no round and start no new work." in text) == over.get("requested", False)
-    assert "Your next call is Skill(aspirations-graceful-stop) with args='--resume'" in text
-
-
-@pytest.mark.parametrize("over,sid,why", [
-    ({"state": "RUNNING", "target": ""}, "S", "no stop"),
-    ({"state": "RUNNING"}, "S", "a mode file that an earlier stop left behind"),
-    ({"mode": "assistant", "requested": True}, "S", "the host's stop of a Mind that runs no loop"),
-    ({"mode": "assistant"}, "S", "D7 has set the mode"),
-    ({"state": "RUNNING", "requested": True}, "OTHER", "another session's stop, asked for"),
-    ({}, "OTHER", "another session's stop, half done"),
-    ({"state": "RUNNING", "requested": True, "runner": "", "latest": ""}, "", "nobody's session"),
-])
-def test_without_a_stop_of_this_session_the_loops_own_words_stay(tmp_path, over, sid, why):
-    assert sip.restore_text_for(stands(tmp_path, **over), sid) is None, why
 
 
 # ── fail-open: a fault never holds a turn ────────────────────────────────────

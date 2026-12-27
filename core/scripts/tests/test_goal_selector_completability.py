@@ -10,14 +10,12 @@ The fix folds `completability` (the share of the remaining gap that is genuine
 achievable terminal progress = pending/in-progress AND non-recurring) into the
 ratio BEFORE squaring, so completion_pressure becomes (achievable_ratio)².
 
-Five invariants:
+Four invariants:
   1. BYTE-IDENTICAL for a genuine all-pending tail (completability == 1.0) — the
      backward-compat anchor; the fix must not touch healthy consolidation.
   2. Recurring-dominated remaining is heavily discounted (the asp-115 class).
   3. Blocked-dominated remaining is heavily discounted (the asp-315 class).
   4. in-progress counts as achievable; remaining == 0 does not divide-by-zero.
-  5. A parked (candidate) goal stays in the ratio but is not UNACHIEVABLE remaining work: it
-     leaves completability's remainder (goal-intake design I7 and section 11 keep it in total).
 
 Harness mirrors test_goal_selector_deadline_urgency.py: capture/restore
 MIND_AGENT around the module import, pre-empty _ACTIVE_DIRECTIVES (no board
@@ -135,58 +133,6 @@ def test_fully_done_aspiration_no_div_by_zero():
     cand = {"goal": {"status": "pending"}, "aspiration": asp, "source": "world"}
     cp = gs.score_goal(cand, {}, [], [])["raw"]["completion_pressure"]
     assert cp == _legacy_cp(10, 10)  # ratio 1.0, completability 1.0 -> 2.5
-
-
-# ── Invariant 5: a parked (candidate) goal is not UNACHIEVABLE remaining work ──
-# A candidate is filed but not yet admitted by grooming. Goal-intake design I7 and section 11
-# keep it in total_goals, so it still lowers the RATIO and still counts as remaining for every
-# exit condition. Completability discounts remaining work that cannot close the gap (recurring,
-# blocked); the candidate tier postdates it, and counting a pile there squared the dilution:
-# asp-306 at 88% read completion_pressure 0.026 on 2026-11-29 (9 pending of 78 remaining, 67 of
-# them candidates), against 1.29 once its pending goals are the committed remainder.
-
-def test_candidate_pile_does_not_collapse_completability():
-    """90 done + 5 pending + 20 candidates: the five pending goals are the whole committed
-    remainder, so completability is 1.0 and cp is the bare ratio formula over a total that
-    still counts the candidates (90/115). Counting the candidates as unachievable remainder
-    read completability 5/25 = 0.2 and cp 0.06."""
-    goals = ([_g("pending") for _ in range(5)] + [_g("candidate") for _ in range(20)] +
-             [_g("completed") for _ in range(90)])
-    assert _cp(goals) == _legacy_cp(90, 115)
-    assert _legacy_cp(90, 115) > 1.5   # the pull the pile used to remove
-
-
-def test_candidates_still_lower_the_ratio():
-    """I7 / section 11: a candidate stays in total_goals, so a pile still lowers the ratio.
-    The fix changes what completability calls unachievable, not what the aspiration has left."""
-    with_pile = ([_g("pending") for _ in range(5)] + [_g("candidate") for _ in range(20)] +
-                 [_g("completed") for _ in range(90)])
-    without = [_g("pending") for _ in range(5)] + [_g("completed") for _ in range(90)]
-    assert _cp(without) == _legacy_cp(90, 95)
-    assert _cp(with_pile) < _cp(without)
-
-
-def test_blocked_share_still_discounts_beside_candidates():
-    """90 done + 5 pending + 5 blocked + 20 candidates: completability = 5/10 (the candidates
-    leave the remainder, the blocked goals stay in it), ratio 90/120."""
-    goals = ([_g("pending") for _ in range(5)] + [_g("blocked") for _ in range(5)] +
-             [_g("candidate") for _ in range(20)] + [_g("completed") for _ in range(90)])
-    assert _cp(goals) == round(((90 / 120 * 0.5) ** 2) * 2.5, 2)   # 0.35
-
-
-def test_recurring_share_still_discounts_beside_candidates():
-    """The asp-115 shape with a candidate pile on top: 2 pending + 8 recurring + 20 candidates
-    + 90 done. completability = 2/10, ratio 90/120."""
-    goals = ([_g("pending") for _ in range(2)] + [_g("pending", recurring=True) for _ in range(8)] +
-             [_g("candidate") for _ in range(20)] + [_g("completed") for _ in range(90)])
-    assert _cp(goals) == round(((90 / 120 * 0.2) ** 2) * 2.5, 2)   # 0.06
-
-
-def test_only_candidates_remaining_pulls_nothing_and_does_not_divide_by_zero():
-    """Nothing but parked goals left: no committed remainder, so nothing to pull toward and cp
-    0.0 (the old reading too), with no ZeroDivisionError on the empty committed remainder."""
-    goals = [_g("candidate") for _ in range(20)] + [_g("completed") for _ in range(90)]
-    assert _cp(goals) == 0.0
 
 
 if __name__ == "__main__":

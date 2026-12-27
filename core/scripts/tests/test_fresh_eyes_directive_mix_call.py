@@ -19,8 +19,7 @@ def _block_22b():
 
 def test_22b_calls_the_mix_script():
     block = _block_22b()
-    # The read runs as a block of fresh-eyes-briefing-reads.sh --from 2.2 (2.2's call).
-    assert "# block: bash core/scripts/directive-mix-check.sh" in block
+    assert "Bash: bash core/scripts/directive-mix-check.sh" in block
     assert "count one-off closes by `completed_at`, NOT" in block
 
 

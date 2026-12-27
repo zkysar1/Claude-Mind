@@ -33,11 +33,9 @@ hold, the disease being cured.
 
 A MERGE OUT OF ITS TURN IS DENIED (g-370-12180). Where the world orders its merges (it has a turn
 checker, TURN_CHECKER_RELPATH), a merge is put to that checker first, and one it refuses does not run:
-the refusal is the checker's own text. The checker may refuse for a reason of its own (a merge the world
-keeps for one of its tools, g-374-18005), so the heading over the refusal names no reason. Text alone cannot
-stop a merge, because advice reaches the model after the command has run: on 2026-12-08 this hook answered
-CLEAR to a merge made out of turn, inside a freeze. The landing wrappers already refuse on the same checker.
-Only a check that ran and refused denies.
+the refusal is the checker's own text. Text alone cannot stop a merge, because advice reaches the model
+after the command has run: on 2026-12-08 this hook answered CLEAR to a merge made out of turn, inside a
+freeze. The landing wrappers already refuse on the same checker. Only a check that ran and refused denies.
 One that is absent, broken, slow or undecided lets the merge run, so it cannot freeze the fleet.
 Replayed over the 109 merges of the four days before, it denied the 5 made out of turn and no other.
 
@@ -697,7 +695,7 @@ def check_target(world_dir, project_root, name, budget_s):
 
 # ------------------------------------------------------------------ advisory text (concatenation only)
 
-TURN_HEAD = "BLOCKED (merge-hold-advisory-gate, g-370-12180): this merge was not run. The world's merge checker refused it, and says why:\n"
+TURN_HEAD = "BLOCKED (merge-hold-advisory-gate, g-370-12180): this merge was not run, because its turn has not come.\n"
 HEAD = "deploy-hold advisory (merge-hold-advisory-gate, g-115-7811)"
 NOT_BLOCKED = " The command was NOT blocked."
 TURN_NOT_CHECKED_HEAD = "TURN NOT CHECKED (merge-hold-advisory-gate, g-378-19130): the turn check did not complete. This is NOT a clearance."

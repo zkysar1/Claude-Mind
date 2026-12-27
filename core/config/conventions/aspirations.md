@@ -424,9 +424,8 @@ goal and the claim endpoint refuses its take-over, on ONE predicate:
 row, no carrier, a stale or closed carrier) lets the claim expire exactly as above. The
 expiry is aimed at dead sessions; a live Body on a 6-17 h goal is not a straggler.
 
-**An assistant session that is still at work keeps its goals too.** No carrier keeps them for it:
-it has none, or an observer's (written when it starts while the agent runs), or the closed one of
-its worker life. Its claims are renewed instead: the hook after each tool call starts
+**An assistant session that is still at work keeps its goals too.** It is no Body and writes no
+carrier, so its claims are renewed instead: the hook after each tool call starts
 `seat-claim-renew.py` at most every 30 minutes, which sends the claim endpoint `renew=1` for each
 goal the session holds whose claim is over 60 min old. That form moves `claimed_at` and nothing
 else, and answers 409 `not_holder` to any session but the holder. A session that stops calling

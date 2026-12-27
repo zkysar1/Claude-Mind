@@ -29,11 +29,6 @@ false`, because a citation that dangles is itself a finding (guard-6632). When t
 table cannot be read at all the flag is null, never false: an unreadable table must
 not make every citation look dangling.
 
-TEST SANDBOXES (g-370-12609). A test that runs a script which records can reach the
-real grant-use.sh in spite of its own PATH stub: a BASH_ENV file that prepends
-core/scripts does that to every child bash. So record() refuses a call that names no
-world when it runs from a temp directory and the ledger is not itself a temp one.
-
 Row shape is NOT the shape of world/audit-user-to-agent.jsonl, which records the
 PROMOTE lane's routing change per goal and no executed action.
 
@@ -51,7 +46,6 @@ import json
 import os
 import re
 import sys
-import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -96,20 +90,6 @@ def _resolve_world(world_dir):
 def ledger_path(world_dir=None):
     world = _resolve_world(world_dir)
     return world / LEDGER_NAME if world else None
-
-
-def _temp_roots():
-    return (tempfile.gettempdir(), "/tmp", "/var/tmp")
-
-
-def _in_temp(path):
-    """True when `path` is, or sits inside, a system temp directory."""
-    real = os.path.normcase(os.path.realpath(str(path)))
-    for root in _temp_roots():
-        root = os.path.normcase(os.path.realpath(root))
-        if real == root or real.startswith(root + os.sep):
-            return True
-    return False
 
 
 # A cell ends at the first pipe that is neither escaped nor inside a code span.
@@ -159,8 +139,7 @@ def grant_heads(world_dir=None):
 def record(grant_id, action, target, *, goal_id=None, writer="manual", note=None,
            agent=None, session_id=None, world_dir=None):
     """Append one receipt row and return it. Raises ValueError on a malformed
-    request or a test-sandbox write (see the module docstring) and OSError (or the
-    backend's error) when the append fails."""
+    request and OSError (or the backend's error) when the append fails."""
     if not GRANT_ID_RE.fullmatch(str(grant_id or "")):
         raise ValueError(f"grant id must look like grant-014, got {grant_id!r}")
     if not str(action or "").strip() or not str(target or "").strip():
@@ -170,10 +149,6 @@ def record(grant_id, action, target, *, goal_id=None, writer="manual", note=None
     path = ledger_path(world_dir)
     if path is None:
         raise OSError("no world directory resolved (set WORLD_PATH or pass world_dir)")
-    if world_dir is None and _in_temp(os.getcwd()) and not _in_temp(path):
-        raise ValueError(f"will not write {path} from a temp directory, which is where a "
-                         "test sandbox runs; a test passes --world-dir, a real use runs "
-                         "from the repo")
     heads = grant_heads(world_dir)
     row = {
         "ts": _dt.datetime.now().strftime(_TS_FMT),

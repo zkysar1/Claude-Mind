@@ -34,6 +34,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
 try:
+    import yaml
     from _yaml_load import safe_load as _safe_load
     from _paths import AGENT_DIR, CORE_ROOT
     from _fileops import acquire_lock, release_lock
@@ -73,7 +74,7 @@ def main():
     tree_updated = "--tree-updated" in sys.argv[1:]
 
     from wm import wm_path as _resolve_wm_path  # Phase 1A per-Body WM routing ()
-    from wm import update_modified as _update_modified, write_yaml  # guard-449/guard-540 ()
+    from wm import update_modified as _update_modified  # guard-449/guard-540 ()
     wm_path = _resolve_wm_path()
     if not wm_path.exists():
         sys.exit(0)
@@ -198,7 +199,9 @@ def main():
             _update_modified(wm, "force_tree_maintain")
 
         try:
-            write_yaml(wm_path, wm)
+            tmp = wm_path.with_suffix(wm_path.suffix + ".tmp")
+            tmp.write_text(yaml.safe_dump(wm, sort_keys=False), encoding="utf-8")
+            tmp.replace(wm_path)
         except Exception as e:
             print(
                 f"[tree-encoding-drift-gate] WARN: failed to write WM ({e})",

@@ -3,7 +3,6 @@
 the phase-end diary marker.
 
     phase-close.sh --phase phase-4-execute|phase-6-spark --goal <id> [--checkpoint execute|spark]
-                   [--close-digest]
 
 With --checkpoint it runs `loop-state-save.sh update --set phase_completed=<c>
 --set last_updated=<now> --if-goal <id>` (the checkpoint's single writer); it always
@@ -21,13 +20,6 @@ goal, g-357-84; a session that does not keep the diary) stays exit 0 here and re
 
 A --checkpoint that does not match the phase is refused (exit 2): phase_completed
 is what the graceful-stop handler resumes from.
-
---close-digest (phase-4-execute only; exit 2 with phase-6-spark) also runs loop digest
-Phase 4.7's loader, `load-iteration-close-digest.sh`, after both halves, and adds
-`close_digest`: the path it printed (the digest is not in this session's context),
-"" when it exited 0 printing nothing (already in context), or "failed: rc N: <stderr
-tail>". A failed loader is never read as "in context", is not an error and never
-changes the exit code: the digest's Phase 4.7 then runs the loader by hand.
 """
 from __future__ import annotations
 
@@ -81,26 +73,11 @@ def close(phase: str, goal_id: str, checkpoint: str | None, run=None, now=None) 
     return out
 
 
-def close_digest(run=None, notes=None) -> str:
-    """Loop digest Phase 4.7's loader: the digest path, "" or "failed: rc N: ..."."""
-    try:
-        proc = (run or _run)("load-iteration-close-digest.sh")
-        rc, said, err = proc.returncode, (proc.stdout or "").strip(), (proc.stderr or "").strip()
-    except Exception as exc:  # noqa: BLE001 - named "failed", never raised
-        rc, said, err = None, "", f"{type(exc).__name__}: {str(exc)[:300]}"
-    if rc != 0:
-        return f"failed: rc {rc}: {err[-300:]}"
-    if err and notes is not None:
-        notes.append(f"load-iteration-close-digest.sh: {err}")
-    return said
-
-
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--phase", required=True, choices=sorted(STAMP))
     ap.add_argument("--goal", required=True)
     ap.add_argument("--checkpoint", choices=sorted(set(STAMP.values())))
-    ap.add_argument("--close-digest", action="store_true")
     try:
         args = ap.parse_args(argv)
     except SystemExit as exc:
@@ -109,13 +86,7 @@ def main(argv=None) -> int:
         print(f"ERROR: --checkpoint {args.checkpoint} does not match --phase {args.phase}"
               f" (expected {STAMP[args.phase]})", file=sys.stderr)
         return 2
-    if args.close_digest and args.phase != "phase-4-execute":
-        print(f"ERROR: --close-digest is loop digest Phase 4.7's loader; it goes with"
-              f" --phase phase-4-execute, not {args.phase}", file=sys.stderr)
-        return 2
     res = close(args.phase, args.goal, args.checkpoint)
-    if args.close_digest:
-        res["close_digest"] = close_digest(notes=res.setdefault("notes", []))
     print(json.dumps(res, indent=2))
     return 3 if res["errors"] else 0
 

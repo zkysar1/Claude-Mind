@@ -25,9 +25,6 @@
 #   --all-noise ended state-update=fail(1) and needed a hand re-run of
 #   iteration-close.sh. Pass it on THIS call (guard-1235). ()
 #
-#   --record-failure forwards to --phase verify ONLY: the loop's Phase 5.3
-#   circuit-breaker record, run by do_verify after its status write lands.
-#
 # Behavior:
 #   1. Validate args (MIND_AGENT set, goal-id present, outcome ∈ {routine,deep}).
 #   2. Verify the goal IS recurring (refuse otherwise).
@@ -109,7 +106,6 @@ ARTIFACTS_COUNT=""
 ENCODING_SCORE=""
 FINDINGS_COUNT=""
 NO_RETRIEVAL_APPLICABLE=""
-RECORD_FAILURE=""
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -157,7 +153,6 @@ while [[ $# -gt 0 ]]; do
         # add-the-other-two "fix" look right.
         --override-uncommitted) OVERRIDE_UNCOMMITTED="$2"; shift $(( $# >= 2 ? 2 : 1 )) ;;
         --override-domain-suite) OVERRIDE_DOMAIN_SUITE="$2"; shift $(( $# >= 2 ? 2 : 1 )) ;;
-        --record-failure) RECORD_FAILURE="true"; shift ;;
         # Phase 4.26 override () — forwarded to --phase state-update ONLY,
         # the one phase whose gate (phase-4-26-gate.sh) consumes it. Unlike the
         # value flags above this arm REFUSES a missing, empty or dash-led reason:
@@ -1184,7 +1179,6 @@ fi
 VERIFY_EXTRA=()
 [[ -n "$OVERRIDE_UNCOMMITTED" ]] && VERIFY_EXTRA+=(--override-uncommitted "$OVERRIDE_UNCOMMITTED")
 [[ -n "$OVERRIDE_DOMAIN_SUITE" ]] && VERIFY_EXTRA+=(--override-domain-suite "$OVERRIDE_DOMAIN_SUITE")
-[[ "${RECORD_FAILURE:-}" == "true" ]] && VERIFY_EXTRA+=(--record-failure)
 
 # Build state-update-specific arg array — only this phase consumes the four
 # § STATE-UPDATE quality flags (). Each is appended only when the

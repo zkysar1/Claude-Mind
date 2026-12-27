@@ -41,11 +41,12 @@ IF execution outcome materially differs from expected outcomes:
 IF execution involved a procedure or condition encountered in a DIFFERENT goal category:
     signals.append("recurring_pattern")
 
-# 4. VERIFICATION_GAP: Phase 5 escalation flagged a missing negative check, or
-#    code changed untested ("subtly wrong" outcomes signals 1-3 miss).
+# 4. VERIFICATION_GAP: Phase 5 escalation flagged a missing negative check,
+#    or goal involved code changes with no test execution.
+#    Catches "subtly wrong" outcomes invisible to signals 1-3.
 IF goal completed AND goal.verification.checks is empty:
-    Bash: encoding-force-pick.sh gap --goal {goal.id}   # unknown: read wm-read.sh sensory_buffer --json
-    IF it shows this goal.id's verification_gap entry:
+    Bash: wm-read.sh sensory_buffer --json
+    IF sensory_buffer contains verification_gap entry for this goal.id:
         signals.append("verification_gap")
     ELIF goal execution involved code edits (Edit/Write to source files) but no test command was run:
         signals.append("verification_gap")
@@ -64,7 +65,7 @@ Bash: bash core/scripts/depth-calibration.sh --goal {goal.id} --outcome-class {o
 # Estimate off the goal, time from the diary; cal.notes: what is missing.
 # Mismatch: meta/depth-calibration.jsonl (cal.logged).
 # Exit 3, or another agent's goal (no --goal: your queue may hold that id): printf '%s' '{goal_id,category,estimated_depth,estimated_seconds,outcome_class,actual_seconds}' (fields in hand) | bash core/scripts/depth-calibration.sh → cal
-Output: "▸ Depth calibration: {cal.verdict} for {goal.id} ({cal.estimated} → {cal.actual})"
+Bash: echo "▸ Depth calibration: {cal.verdict} for {goal.id} ({cal.estimated} → {cal.actual})"
 ```
 
 ## Step 1: Pattern Signature Check

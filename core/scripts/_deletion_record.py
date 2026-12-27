@@ -276,15 +276,8 @@ def withhold_push(be, full, io_path, local_md5: str, stats: dict, *, log=_stderr
 
     New content wins because withholding it would keep a genuine write off every
     other box with no error anywhere; a resurrected copy is loud (the WARN) and is
-    deleted again by re-running world-delete.
-
-    Both records are consulted (g-399-14): a file under the world root is judged by
-    the world record's agents-root-relative path, one under the agents root by the
-    agents record. A path outside both roots is governed by neither. World first so
-    a mis-keyed row in one record cannot withhold a file the other does not name."""
+    deleted again by re-running world-delete."""
     row = _deleted_on_purpose(be, full, stats, log)
-    if row is None:
-        row = _deleted_agent_path(be, full, stats, log)
     if row is None:
         return False
     if local_md5 == row.get("md5"):
@@ -320,36 +313,21 @@ def clear_copies(be, stats: dict, manifest: dict, *, dry_run: bool, record_error
 
     A row whose file this box does not hold costs one stat and no HEAD, so the pass is
     free once every box has dropped its copies. While CLEARS_COPIES is off it only
-    counts what it would drop.
-
-    BOTH records are visited (g-399-14): world-root rows clear a world-root copy,
-    agents-root rows an agents-root copy. A record whose root is not on this backend
-    is empty, so the pass is a no-op on a box that has no agents root, exactly as it
-    is a no-op for a world record on a box that has no world root."""
-    for root, found, err, manifest_prefix in (
-            (_world_root(be), *rows(be), "world/"),
-            (_agents_root(be), *agent_rows(be), "agents/")):
-        if err is not None:
-            stats["deletion_record_unreadable"] = stats.get("deletion_record_unreadable", 0) + 1
-            log(f"[pull-sweep] WARN: deletion record unreadable ({err}); no copies cleared")
-            continue
-        if root is None:
-            continue
-        _clear_copies_root(be, stats, manifest, found, root, manifest_prefix,
-                           dry_run=dry_run, record_error=record_error, log=log)
-
-
-def _clear_copies_root(be, stats, manifest, found, root, manifest_prefix, *,
-                       dry_run, record_error, log=_stderr) -> None:
-    """One record's half of clear_copies: rows keyed root-relatively, copies under
-    `root`, manifest keys under `manifest_prefix`. The body is unchanged from the
-    original clear_copies (g-399-14 only moved it out so both records share it)."""
+    counts what it would drop."""
+    found, err = rows(be)
+    if err is not None:
+        stats["deletion_record_unreadable"] = stats.get("deletion_record_unreadable", 0) + 1
+        log(f"[pull-sweep] WARN: deletion record unreadable ({err}); no copies cleared")
+        return
+    root = _world_root(be)
+    if root is None:
+        return
     for rel, row in found.items():
         if row.get("op") != "delete":
             continue
         parts = rel.split("/")
-        # the writer normalizes every path it records; a row that is not a clean
-        # root-relative path never steers an unlink.
+        # world-delete normalizes every path it records; a row that is not a clean
+        # world-relative path never steers an unlink.
         # : the colon test is posture-aware. On Windows, a colon re-roots
         # a join (a drive letter), so refuse any colon. On POSIX, a colon is a legal
         # file-name character, so only the drive-letter SHAPE (colon in the first
@@ -387,5 +365,5 @@ def _clear_copies_root(be, stats, manifest, found, root, manifest_prefix, *,
         except OSError as e:
             record_error(stats, full, e, phase="deletion-unlink")
             continue
-        manifest.pop(f"{manifest_prefix}{rel}", None)
+        manifest.pop(f"world/{rel}", None)
         note(stats, "deletion_copy_cleared", full)

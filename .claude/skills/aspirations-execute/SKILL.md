@@ -124,14 +124,15 @@ same-skill goals, does NOT notify the user.
 
 ### Phase 4-pre: Open the Goal (advisory, fail-open)
 
-One call runs the steps that open every goal, in order (reasons and citations: the
-script's docstring): `target-state-probe.sh`, the pre-execution convention,
-`iteration-push.sh --no-push` (usually silent), `unblock-intake-probe.sh`,
-`forged-skill-surface.py` (the WHOLE registry, no goal argument: sig-48) and, with
-`--inbound`, Phase 3.97's sweep.
+One call runs the steps that open every goal, in order: `target-state-probe.sh` (are
+the identifiers to implement already in the named files? rb-382), the pre-execution
+convention, `iteration-push.sh --no-push` (integrate origin before reading code,
+g-115-3262; usually silent), `unblock-intake-probe.sh` (an aged Unblock's cited bug
+already fixed? g-115-1017) and `forged-skill-surface.py` (the WHOLE forged registry,
+no goal argument, unconditional: sig-48). The script's docstring carries the reasons.
 
 ```
-Bash: ${ENV_PREFIX} bash core/scripts/execute-open.sh --goal {goal.id} --source {source} [--inbound --category "{goal.category}" --blocked-by "{goal.blocked_by joined by ,}" if no ENV_PREFIX]
+Bash: ${ENV_PREFIX} bash core/scripts/execute-open.sh --goal {goal.id} --source {source}
 # Then act on what it printed (its last line is a JSON summary):
 #   TARGET-STATE already_present → Journal: "target-state-probe: " + summary. May go
 #     verify-only; never auto-skip: Phase 5 verification still decides.
@@ -185,8 +186,7 @@ Sweep what arrived between selection and execution: partner board posts and team
 (retrieve-before-deciding.md decision point 6). Email-class signals are the access-email skill's.
 
 ```
-# Fail-open; `errors` lists what failed. 4-pre's ▸ INBOUND holds its JSON. With
-# none (cross-agent, or no output) or one ending "by hand", run:
+# One fail-open command (never blocks execution; a probe that errors is listed under `errors`).
 Bash: bash core/scripts/inbound-signal-sweep.sh --goal {goal.id} --category "{goal.category}" --blocked-by "{goal.blocked_by joined by ,}"
 IF count > 0: use `signals` and `retrieved` to decide:
     - a partner claimed a prerequisite or this goal: defer with reason, exit to Phase 7
@@ -201,10 +201,30 @@ IF count > 0: use `signals` and `retrieved` to decide:
 
 # Origin integrate, the unblock-intake probe and the forged-skill menu ran in Phase 4-pre.
 
-# Encode-Stable-Facts Gate (G17): before the Nth discovery probe (SSH, AWS CLI, describe-*,
-# list-*, find) for one external resource:
-#   Bash: bash core/scripts/encode-stable-facts-gate.sh --resource-id "<resource identifier>" --probe-count <N>
-#   IF exit 1, or any doubt: Read core/config/execute-branches/encode-stable-facts.md and follow it.
+# ── Encode-Stable-Facts Gate (G17) ─────────────────────────────────
+# Before resource-access steps (SSH, AWS CLI, describe-*, list-*, find),
+# enforce the three-probe threshold from .claude/rules/encode-stable-facts.md.
+# When the goal's primary_action or description references a discoverable
+# external resource (shared filesystem path, service endpoint, account
+# ID, remote storage location), check whether a locator already exists BEFORE
+# issuing discovery probes. The gate is called inline each time the
+# agent is about to issue the Nth discovery command for a single resource.
+#
+# Contract: --resource-id <canonical id> --probe-count <int> [--override "<text>"]
+# Exit 0 = pass (below threshold, locator found, or override). Exit 1 = block.
+# When blocked: STOP probing, encode the discovered value as a locator in
+# world/conventions/ before continuing. See core/config/conventions/resource-locators.md.
+#
+# Invocation (before each discovery probe for a given resource):
+#   Bash: bash core/scripts/encode-stable-facts-gate.sh \
+#            --resource-id "<resource identifier>" \
+#            --probe-count <N>
+#   IF exit 1: encode the value discovered so far as a locator, then
+#              read the locator instead of probing further.
+#
+# Fail-open: gate errors (missing world dir, script crash) exit 0 —
+# never blocks execution. The gate is advisory-loud, not hard-block.
+# ── End Encode-Stable-Facts Gate ───────────────────────────────────
 
 # ── Intelligent Retrieval Protocol ──────────────────────────────────
 # Full pseudocode lives in the execute-protocol digest. Load on-demand:
@@ -468,7 +488,7 @@ captures the control flow.
 ```
 goal_succeeded = (result achieved verification.outcomes AND no errors/timeouts)
 guardrail_found_issues = false
-Bash: post-exec-consult.sh --goal <id> --outcome <succeeded|failed> --anticipation --post-execution [--remote-call] [--no-wait]
+Bash: post-exec-consult.sh --goal <id> --outcome <succeeded|failed> --anticipation [--remote-call] [--no-wait]
 # Works out involved_infrastructure (infra-health.yaml skill_mapping or
 # category_mapping) and involved_testing, runs guardrail-check.sh --context
 # <infrastructure|testing> --limit 25 --phase post-execution --type both for each,
@@ -499,16 +519,21 @@ IF the consult's anticipation.state == "open", or "unread" and anticipated-failu
 ## Phase 4.2: Post-Execution Domain Steps
 
 ```
-# Phase 4.1's post_execution answers this (path: Read it; null: in context). Only if that
-# key is missing or reads exists null, this call. Gate on exists, never on the path (dedup).
-Bash: source core/scripts/_paths.sh && test -f "$WORLD_DIR/conventions/post-execution.md" && echo "exists" && bash core/scripts/load-conventions.sh post-execution
+# Load domain convention into context if not yet loaded (dedup).
+Bash: paths=$(bash core/scripts/load-conventions.sh post-execution 2>/dev/null)
+IF paths is non-empty:
+    Read the file at the returned path
+
+# Follow domain post-execution steps if convention exists.
+# CRITICAL: Gate on file existence, NOT on load status. The convention is procedural —
+# it must run every goal, not just the first time it's loaded into context.
+Bash: source core/scripts/_paths.sh && test -f "$WORLD_DIR/conventions/post-execution.md" && echo "exists"
 IF exists:
-    Read the path it printed, if any
     Follow each Step in the convention, evaluating conditions against current goal context
     Collect results (external_changes, behavioral_observations)
     Pass collected results to Phase 4.5 for knowledge reconciliation
 ELSE:
-    # No domain convention (fresh agent).
+    # No domain post-execution convention exists (fresh agent). Nothing to do.
     external_changes = null
     behavioral_observations = null
 ```

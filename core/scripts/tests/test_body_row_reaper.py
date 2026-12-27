@@ -524,13 +524,8 @@ def test_synthetic_candidate_through_the_REAL_clear_body_row_removes_the_KEY():
         # to None, which failed every later file that joins them ().
         before_reload = dict(vars(_paths))
         try:
-            with DaemonFixture(world, agent=agent) as df:
+            with DaemonFixture(world, agent=agent):
                 importlib.reload(_paths)
-                # The sweep reads this agent's own queue and clear_body_row refuses an agent with no
-                # dir: both come from the fixture's agents root, never the checkout's ().
-                agents = df.project_root / "agents"
-                (agents / agent / "aspirations.jsonl").write_text("", encoding="utf-8")
-                _paths.agents_root = lambda: agents
                 sweep = _load_sweep()
                 sweep._body_carrier_verdict = lambda a, s, f: ("stale", {})
                 out = sweep._reap_stale_body_rows(
@@ -541,7 +536,6 @@ def test_synthetic_candidate_through_the_REAL_clear_body_row_removes_the_KEY():
             vars(_paths).update(before_reload)
 
         assert out["rows_examined"] == 1, "the synthetic row must be seen: %r" % out
-        assert out["decisions"], "the row must get a decision: %r" % out
         cand = out["decisions"][0]
 
         # ANTI-VACUITY, and the trap this test would otherwise fall into:

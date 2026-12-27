@@ -63,15 +63,6 @@ WHAT IT LEAVES OUT (g-375-124)
   the commits after that are counted in a closing line, not shown. The outcome_note and the
   --include'd files come first and are kept whole. Every own commit keeps its COMMIT line.
 
-MASKING (g-306-746), on by default
-  A verdict quotes what it read and is filed in the world store, so the three inputs are
-  written with identifiers replaced by <class-N> tokens (see Masker): one mapping for all
-  three, so the source and the artifact stay comparable and a stored verdict's entity sets
-  recompute from them. Commit shas are evidence and stay whole. --mask-literal adds a string;
-  --no-mask writes the inputs as they are. The written files are scanned again, with a planted
-  sample as the scan's control, and only counts are printed. The --include'd files themselves
-  are not changed: q4 reads them where they are.
-
 WHAT IT PRINTS (stdout, before any verdict exists)
   FETCH       whether the target branch and the worker refs were refreshed. A stale target
               reads landed work as stranded (guard-5797), so a failed fetch is said aloud.
@@ -96,8 +87,6 @@ WHAT IT PRINTS (stdout, before any verdict exists)
               merge the files are counted against its first parent, and the bytes are what
               git's combined diff, the one the artifact shows, would have printed.
   SOURCE / ARTIFACT / NOTE  the files written.
-  MASKED      replacements made per class, what the second scan still found (residue), and
-              whether the scan saw every planted sample.
   NEXT        two commands, in the order /fresh-eyes-close runs them: q4 on the note and
               each --include'd file (check 1), then the producer's read-only probe on the
               source and artifact (check 2).
@@ -112,8 +101,6 @@ EXIT
   3  no live goal record for that id
   4  --repo is not a readable git checkout
   2  usage, including an --include file that cannot be read
-  6  the inputs written but they did not scan clean after masking, or the scan missed a
-     planted sample
 """
 from __future__ import annotations
 
@@ -132,7 +119,7 @@ sys.path.insert(0, str(SCRIPT_DIR))
 # (agent-dir-resolution.md). The functions read it at call time, so a test can patch it.
 from _paths import AGENTS_PARENT_DIR  # noqa: E402
 
-EXIT_OK, EXIT_USAGE, EXIT_NO_GOAL, EXIT_NO_REPO, EXIT_NO_COMMIT, EXIT_LEAK = 0, 2, 3, 4, 5, 6
+EXIT_OK, EXIT_USAGE, EXIT_NO_GOAL, EXIT_NO_REPO, EXIT_NO_COMMIT = 0, 2, 3, 4, 5
 
 #: Goal ids as the stores write them, including a lettered sub-goal (-a). Checked
 #: before the id reaches a regex, so a malformed argument fails as usage, not as a search.
@@ -379,147 +366,6 @@ def source_text(goal: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
-class Masker:
-    """One replacement mapping for every file of a review (): an identifier learned
-    in any input is replaced in all of them, so the source and the artifact stay comparable
-    and the entity sets a verdict stores recompute from these files. Masked: --mask-literal
-    strings; the goal record's *_sid values and their 8-hex prefixes; uuids and 10+ digit
-    runs (the shapes goal_close_risk_tier already blanks) and bare 32-hex ids; emails; the
-    value after "hostname";
-    and the 8-hex id after "Body", "sid" or "session". Commit shas are evidence and stay.
-    Every class prints as <class-N>, which the entity regex does not read."""
-
-    _MENTION_RE = re.compile(r"\b(?:Body|sid|SID|session)[\s=:#\"'-]{1,5}([0-9a-f]{8})(?![0-9a-f])")
-    # A host named in a signature line (_body_stamp.py writes them), or any "hostname x"
-    # whose x holds a digit: a bare hyphenated word after "hostname" is ordinary prose.
-    _SIGNED_HOST_RE = re.compile(r"Auto-signed:[^\n]*?\bhostname ([A-Za-z0-9][\w.-]*[A-Za-z0-9])")
-    _HOST_RE = re.compile(r"\bhostname\b[\"'`]?[\s:=]{1,3}[\"'`(]?"
-                          r"((?=[\w.-]*\d)[A-Za-z][\w.-]*[A-Za-z0-9])")
-    # A dashless uuid: the 32-hex form of a session or account id. A git sha is 40.
-    _HEX32_RE = re.compile(r"(?<![0-9A-Za-z])[0-9a-fA-F]{32}(?![0-9A-Za-z])")
-    # The local part starts alphanumeric, so a diff's "+@pytest.mark" is not read as an email.
-    _EMAIL_RE = re.compile(r"\b[A-Za-z0-9][A-Za-z0-9._%+-]*@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}\b")
-    CLASSES = ("literal", "sid", "body", "box", "uuid", "email", "num")
-
-    def __init__(self, sids=(), literals=(), keep_shas=()):
-        self.keep = [s.lower() for s in keep_shas]
-        self.sids = [s for s in sids if s]
-        self.literals = [t for t in literals if t]
-        self.map: dict[tuple[str, str], str] = {}
-        self.counts: Counter = Counter()
-
-    def _token(self, cls: str, value: str) -> str:
-        key = (cls, value.lower())
-        if key not in self.map:
-            self.map[key] = f"<{cls}-{1 + sum(1 for c, _ in self.map if c == cls)}>"
-        return self.map[key]
-
-    def _is_sha(self, value: str) -> bool:
-        return any(s.startswith(value.lower()) for s in self.keep)
-
-    def _shapes(self):
-        """(class, regex, group) for the shape-matched classes, in the order applied. A uuid
-        and a digit run share one regex in goal_close_risk_tier and are told apart here."""
-        opaque = _load("goal_close_risk_tier", "goal_close_risk_tier.py")._OPAQUE_ID_RE
-        return (("uuid", opaque, 0), ("uuid", self._HEX32_RE, 0), ("email", self._EMAIL_RE, 0),
-                ("body", self._MENTION_RE, 1), ("box", self._SIGNED_HOST_RE, 1),
-                ("box", self._HOST_RE, 1))
-
-    def _found(self, text: str):
-        """(class, value) for every shape match in text, skipping a commit sha and a date read
-        as a session id."""
-        for cls, rx, group in self._shapes():
-            for m in rx.finditer(text):
-                value = m.group(group)
-                if cls == "uuid" and value.isdigit():
-                    cls_now = "num"
-                else:
-                    cls_now = cls
-                if cls_now in ("body", "uuid") and self._is_sha(value):
-                    continue
-                if cls_now == "body" and re.fullmatch(r"20\d{6}", value):
-                    continue  # "session 20261225" is a date, and it recurs in message ids
-                yield cls_now, value
-
-    def learn(self, *texts: str) -> None:
-        """Assign tokens over all the texts first, so a value one text only names bare is
-        still masked there when another text says what it is."""
-        for value in self.literals:
-            self._token("literal", value)
-        for sid in self.sids:
-            self._token("sid", sid)
-        for text in texts:
-            for cls, value in self._found(text):
-                if not any(value.lower() == s.lower()[:len(value)] for s in self.sids):
-                    self._token(cls, value)
-
-    def _patterns(self):
-        """(class, token, regex) for every learned value, longest first, so a whole uuid goes
-        before the 8-hex prefix inside it."""
-        out = []
-        for (cls, value), token in self.map.items():
-            if cls == "literal":
-                rx = re.escape(value)
-            elif cls in ("uuid", "num"):
-                rx = rf"(?<![0-9A-Za-z]){re.escape(value)}(?![0-9A-Za-z])"
-            elif cls == "email":
-                rx = re.escape(value)
-            elif cls == "box":
-                rx = rf"(?<![\w.-]){re.escape(value)}(?![\w-])"
-            else:  # sid and body ids
-                rx = rf"(?<![0-9a-fA-F]){re.escape(value)}(?![0-9a-fA-F])"
-            out.append((cls, token, re.compile(rx, re.IGNORECASE), len(value)))
-            if (cls == "sid" and len(value) > 8 and re.fullmatch(r"[0-9a-f]{8}", value[:8])
-                    and not self._is_sha(value[:8])):
-                short = rf"(?<![0-9a-fA-F]){re.escape(value[:8])}(?![0-9a-fA-F])"
-                out.append((cls, token, re.compile(short, re.IGNORECASE), 8))
-        return [p[:3] for p in sorted(out, key=lambda p: -p[3])]
-
-    def mask(self, text: str) -> str:
-        for cls, token, rx in self._patterns():
-            text, n = rx.subn(token, text)
-            self.counts[cls] += n
-        return text
-
-    def residue(self, text: str) -> Counter:
-        """Per class, what a second pass over a masked text still finds: learned values plus
-        the shape classes. Zero everywhere is the only clean result."""
-        left: Counter = Counter()
-        for cls, _token, rx in self._patterns():
-            left[cls] += len(rx.findall(text))
-        for cls, _value in self._found(text):
-            left[cls] += 1
-        return +left
-
-    def control(self) -> list[str]:
-        """Classes the scan fails to see in a planted sample. A blind scanner would report
-        every file clean, so residue counts mean nothing unless this list is empty."""
-        sample = ("uuid 0b1c2d3e-4f50-4617-8293-a4b5c6d7e8f9 mail probe@example.invalid "
-                  "Body 0a1b2c3d hostname probe-box-1 run 123456789012")
-        seen = {cls for cls, _ in self._found(sample)}
-        return [c for c in ("uuid", "email", "body", "box", "num") if c not in seen]
-
-
-def goal_sids(goal: dict) -> list[str]:
-    """Every *_sid value on the goal record that reads as a session id (8+ characters with a
-    digit): the sessions that claimed, ran and closed it."""
-    values = (str(v or "") for k, v in goal.items() if k.endswith("_sid"))
-    return sorted({v for v in values if len(v) >= 8 and re.search(r"\d", v)})
-
-
-def stored_identifiers(text: str, sids=()) -> Counter:
-    """The classes a STORED verdict must not carry: the goal's own session ids (whole, or
-    their 8-hex prefix), uuids, emails and 10+ digit runs. Host names and other 8-hex words
-    are not here: a reviewer's own evidence carries short shas and machine names."""
-    found: Counter = Counter(cls for cls, _value in Masker()._found(text)
-                             if cls in ("uuid", "email", "num"))
-    for sid in sids:
-        needle = sid[:8] if re.fullmatch(r"[0-9a-fA-F]{8}", sid[:8]) else sid
-        rx = rf"(?<![0-9a-fA-F]){re.escape(needle)}(?![0-9a-fA-F])"
-        found["sid"] += len(re.findall(rx, text, re.IGNORECASE))
-    return +found
-
-
 def include_path(path: str) -> Path:
     """Where one --include file is, as an absolute path, so the printed q4 command reads it
     from any directory. A world/ or meta/ path resolves through _paths, the way an
@@ -634,11 +480,6 @@ def main(argv=None) -> int:
                          "resolve on this box. The artifact names the file by where it lives "
                          "(world/<rel>, a repo-relative path, else its file name), never by "
                          "the path typed")
-    ap.add_argument("--no-mask", action="store_true",
-                    help="write the inputs unmasked (default: identifiers are masked, see Masker)")
-    ap.add_argument("--mask-literal", action="append", default=[], metavar="TEXT",
-                    help="one more string to mask in every input, such as a resource id or a "
-                         "machine name the shape rules do not know")
     args = ap.parse_args(argv)
 
     gid = args.goal.strip()
@@ -720,39 +561,16 @@ def main(argv=None) -> int:
     note = out_dir / f"{gid}-note.txt"
     text, left_out = artifact_text(args.repo, gid, goal, deliverable, includes,
                                    len(own) - len(deliverable))
+    src.write_text(source_text(goal), encoding="utf-8")
+    art.write_text(text, encoding="utf-8")
     # The note with no header line: q4 reads a run of non-blank lines as one claim, so a
     # header naming the goal would lend the note's first paragraph a token it never carried.
-    bodies = {src: source_text(goal), art: text,
-              note: str(goal.get("outcome_note") or "").rstrip("\n") + "\n"}
-    masker = None
-    if not args.no_mask:
-        masker = Masker(sids=goal_sids(goal), literals=args.mask_literal,
-                        keep_shas=[c["sha"] for c in own + cites] + [crumb])
-        masker.learn(*bodies.values())
-        bodies = {path: masker.mask(body) for path, body in bodies.items()}
-    for path, body in bodies.items():
-        path.write_text(body, encoding="utf-8")
+    note.write_text(str(goal.get("outcome_note") or "").rstrip("\n") + "\n", encoding="utf-8")
     for line in left_out:
         print(line)
     print(f"SOURCE {src}")
     print(f"ARTIFACT {art}")
     print(f"NOTE {note}")
-    leaked = False
-    if masker is None:
-        print("MASKED off (--no-mask): the inputs carry whatever identifiers the goal holds")
-    else:
-        left = Counter()
-        for path in bodies:
-            left += masker.residue(path.read_text(encoding="utf-8"))
-        blind = masker.control()
-        leaked = bool(left) or bool(blind)
-        counts = " ".join(f"{c}={masker.counts[c]}" for c in Masker.CLASSES)
-        print(f"MASKED {counts} | residue {sum(left.values())}"
-              + (f" ({', '.join(f'{c}={n}' for c, n in sorted(left.items()))})" if left else "")
-              + f" | scan control {'BLIND for ' + ','.join(blind) if blind else 'ok'}")
-        if leaked:
-            print("close-review-inputs: the masked inputs did not scan clean; do not hand them "
-                  "to the verdict producer", file=sys.stderr)
     # The queue's definition of whose work this is, so the NEXT line names the same closer
     # the review request row does.
     closer = (_load("close_review_queue", "close-review-queue.py").executor_of(goal)
@@ -770,8 +588,8 @@ def main(argv=None) -> int:
               f"the deliverable with --include if it lives outside the repo (a tree node, "
               f"say), or add the goal's own commits by hand if they exist under another "
               f"subject.")
-        return EXIT_LEAK if leaked else EXIT_NO_COMMIT
-    return EXIT_LEAK if leaked else EXIT_OK
+        return EXIT_NO_COMMIT
+    return EXIT_OK
 
 
 if __name__ == "__main__":

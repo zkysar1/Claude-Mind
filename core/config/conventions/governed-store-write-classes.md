@@ -1314,18 +1314,6 @@ commutativity (guard-907@ayoai-mind), the torn-side ordering and the BOM read, a
 registration. A fast clock can win for at most the skew; a stamp more than five minutes
 ahead reads as invalid, and an invalid reading reads as `normal` (I1, fail open).
 
-### Decision: `agents/<name>/program-alignment-features.jsonl` — class (a), line-union handler (item 517, 2026-12-25)
-
-Recorded at creation, per step 4 of the rule that the `commons-lane-ledger.jsonl` decision cites, so the store never existed unclassified. It is training data for a later small model that would judge Program alignment; nothing reads it yet.
-
-**Schema.** One row per `program-alignment-record.py` verdict that is not `--dry-run`, written after the board post and the streak writes: `{ts, agent, goal_id, aligned, note, program_sha, program_chars, sidecar, sidecar_ts, top_score, top_5}`. `aligned` and `note` are the model's label. `program_sha` (the first 16 hex characters of the sha256 of `world/program.md`, under the 41-character rule) and `program_chars` name the Program the verdict was judged against, and are null when that file is unreadable. `sidecar` is the state of the scorer's verdict sidecar (`agents/<name>/session/scorer-verdict.json`): `matched` when its top pick is this goal, else `other_goal`, `absent` or `unreadable`; `top_score` and `top_5` are copied only when it is `matched`. Goal title and category are not copied: they join by `goal_id`. `note` is checked whole and then capped at 1,000 characters, and a note holding a key-shaped token or a 41-character hex run is set to null and named in `withheld`. `(goal_id, sidecar_ts or ts)` is the key a rerun checks so it never writes a row twice.
-
-**Writers enumerated.** One, `program-alignment-record.py` `log_features`, one `_judgment_log.append` (`_fileops.locked_append_jsonl_many`) call per verdict, in `main` after the JSON is printed. Its reads are in-process, never through the injected runner. It is fail-open: a failed write is one stderr line and changes neither the script's output, its writes nor its exit code (always 0). Nothing rotates, prunes or rewrites a row and no store-hygiene entry names it, so a line-union cannot resurrect a removed row. `core/scripts/tests/test_program_alignment_features.py` pins the handler, that premise, and that the writer's bytes are `_dump_jsonl`'s.
-
-**Snapshot blacklist.** Exact entry under the agent kind (`_fileops._SNAPSHOT_BLACKLIST`, `history.md`), added with the writer, as for `commons-lane-ledger.jsonl`: the file IS its own history, and each locked append would otherwise snapshot the whole file, up to `DEFAULT_SNAPSHOT_CAP` copies. A row is about 0.5 KB plus the note, 0.56 KB for an 80-character note (measured on a fixture with a five-goal `top_5`). About 280 verdicts a month (inference: 830 selections over `check_interval_goals: 3`) is about 0.2 MB a month across the fleet.
-
-**NOT fixed.** Dormant on a box until its daemon restarts, like `commons-lane-ledger.jsonl`. Nothing caps the object. No later outcome scores a verdict yet.
-
 ### Decision: `world/readings/burn-meter.jsonl` — class (b), fence NOT handler (owner directive 2026-10-28, alpha assistant session, `uname -r` 3.4.10-87d57229.x86_64)
 
 Recorded per guard-1816@ayoai-mind step 4, at creation. Append-only JSONL, one row per UTC day: the
@@ -1352,18 +1340,6 @@ FULL live queue (40.7 MB, about 1.8 s, measured 2026-10-28), once a day, on the 
 publishes the day's first measurement. A day on which no box publishes one (pressure off, or
 no loop box ticking) has no row: the report shows the gap and calls the newest row stale
 past 36 h.
-
-### Decision: `agents/<name>/curator-gate-features.jsonl` — class (a), line-union handler (item 516, 2026-12-25)
-
-Recorded at creation, per step 4 of the rule that the `commons-lane-ledger.jsonl` decision cites, so the store never existed unclassified. It is training data for a later small model that would score insights for the curator gate; nothing reads it yet.
-
-**Schema.** One row per `curator-gate.py` run that scored an insight and was not `--dry-run` (exit 0, 1 or 3; a bad argument, exit 2, logs nothing): `{ts, agent, goal_id, goal_title, category, node, insight_chars, insight_sha, insight, coverage, specificity, actionability, weight_set, score, threshold, verdict, demoted_ok}`. The three scores are the model's labels; `weight_set`, `score`, `threshold` and `verdict` are the gate's arithmetic on them, and `demoted_ok` says whether a reject's demotion to the overflow queue landed (null on a pass). `insight` is checked whole and then capped at 2,000 characters, `goal_title` at 300, and a field holding a key-shaped token or a 41-character hex run is set to null and named in `withheld`. `insight_sha` is the first 16 hex characters of the insight's sha256, under that rule. `(goal_id, node, insight_sha)` is the key a rerun checks so it never writes a row twice. The node's text is not copied: a later reader joins it by key and `ts`.
-
-**Writers enumerated.** One, `curator-gate.py` `log_features`, one `_judgment_log.append` (`_fileops.locked_append_jsonl_many`) call per scored run, in `main` after the JSON is printed (`gate()`, which the tests call with an injected appender, never logs). It is fail-open: a failed write is one stderr line and changes neither the script's output, its demotion nor its exit code. Nothing rotates, prunes or rewrites a row and no store-hygiene entry names it, so a line-union cannot resurrect a removed row. `core/scripts/tests/test_curator_gate_features.py` pins the handler, that premise, and that the writer's bytes are `_dump_jsonl`'s.
-
-**Snapshot blacklist.** Exact entry under the agent kind (`_fileops._SNAPSHOT_BLACKLIST`, `history.md`), added with the writer, as for `commons-lane-ledger.jsonl`: the file IS its own history, and each locked append would otherwise snapshot the whole file, up to `DEFAULT_SNAPSHOT_CAP` copies. A row is about 0.45 KB plus the insight: 1.05 KB for a 600-character insight and 2.45 KB at the 2,000-character cap (measured on a fixture). At most 768 scored insights a month (inference: the non-routine closes) is at most about 1.9 MB a month across the fleet.
-
-**NOT fixed.** Dormant on a box until its daemon restarts, like `commons-lane-ledger.jsonl`. Nothing caps the object.
 
 ### Decision: the six `world/readings/*.md` dated-entry ledgers — class (a), base-less tail-append union (g-115-13304, 2026-11-02, alpha, `uname -r` 6.8.0-142-generic)
 
@@ -1425,18 +1401,6 @@ decision). In-place finalisation of an entry (zeta) still freezes the file: the 
 it rather than guess which version is newer, and the reconcile skill's class (b) procedure
 applies.
 
-### Decision: `agents/<name>/retrieval-utility-features.jsonl` — class (a), line-union handler (item 514, 2026-12-25)
-
-Recorded at creation, per step 4 of the rule that the `commons-lane-ledger.jsonl` decision cites, so the store never existed unclassified. It is training data for a later small model that would judge retrieval relevance (or a better `--infer`); nothing reads it yet.
-
-**Schema.** One row per explicit `utilization-feedback.py` verdict (`--helpful` or `--all-helpful`, method `manual` or `all_helpful`) whose counters and manifest write-back landed: `{ts, agent, goal_id, manifest_ts, schema_version, categories, method, superseded, inference_stats, unmatched_helpful, items}`. `items` is every retrieved item in retrieval order (tree nodes, then supplementary), each `{id, type, position, summary, distinctive_tokens, helpful}`; `helpful` is the model's label, and an item it did not name is `false`. `superseded` names the non-positive method an explicit verdict corrected, with that pass's `inference_stats`. `(goal_id, manifest_ts)` is the key a rerun checks so it never writes a row twice. Text is capped (`summary` 240 characters, 10 tokens, 10 categories of 200 characters), and a field holding a key-shaped token or a 41-character hex run is set to null and named in `withheld`.
-
-**Writers enumerated.** One, `utilization-feedback.py` `log_features`, one `_judgment_log.append` (`_fileops.locked_append_jsonl_many`) call per verdict, after the manifest write-back. It is fail-open: a failed write is one stderr line and changes neither the script's output, its writes nor its exit code. Nothing rotates, prunes or rewrites a row and no store-hygiene entry names it, so a line-union cannot resurrect a removed row. `core/scripts/tests/test_utilization_feedback_features.py` pins the handler, that premise, and that the writer's bytes are `_dump_jsonl`'s.
-
-**Snapshot blacklist.** Exact entry under the agent kind (`_fileops._SNAPSHOT_BLACKLIST`, `history.md`), added with the writer, as for `commons-lane-ledger.jsonl`: `save_history` would otherwise snapshot the whole file on every append, up to `DEFAULT_SNAPSHOT_CAP` (500) copies of a file growing to tens of MB. Restore value is nil: the store is append-only, so the file is its own history. Rows are large: about 520 B an item, so 15.6 KB at 30 items and 42 KB at 81, the g-115-3134 mean manifest (measured on a fixture). At most 768 explicit verdicts a month (inference) is about 12-32 MB a month across the fleet. A reviewer may prefer lower caps or one shared judgment log.
-
-**NOT fixed.** Dormant on a box until its daemon restarts, like `commons-lane-ledger.jsonl`. Nothing caps the object.
-
 ### Decision: `world/commons-lane-ledger.jsonl` — class (a), line-union handler (g-306-652, 2026-11-12, alpha, `uname -r` 6.8.0-142-generic)
 
 Recorded per guard-1816@ayoai-mind step 4. The store is new with the commons contribution lane
@@ -1487,20 +1451,6 @@ recorded in `history.md` (guard-2415@ayoai-mind): an append-only file IS its own
 union keeps no order, so no reader may rely on position (`ledger_state` sorts by `ts`). Equal
 rows from two boxes both persist; every count is by key, not by row.
 
-### Decision: `agents/<name>/board-triage-features.jsonl` — class (a), line-union handler (item 515, 2026-12-25)
-
-Recorded at creation, per step 4 of the rule that the `commons-lane-ledger.jsonl` decision cites, so the store never existed unclassified. It is training data for a later small model that would propose board-post dispositions; nothing reads it yet.
-
-**Schema.** One row per `board_triage.py dispose` disposition that landed (FYI, DO_NOW, GOAL or NOTED_NOT_FILING): `{ts, agent, msg_id, channel, post, disposition, touches, covers, goal_id, priority, reason}`. `post` is what `scan` showed of the post, recomputed at the verdict: `{type, author, is_peer, tags, reply_to, work_ask, cc_only, deadline, age_hours, text_chars, text_sha, text}`. `disposition` and its flags are the label: `touches` for DO_NOW, `covers` or the new goal's `goal_id` (and `priority`) for GOAL, `reason` for NOTED_NOT_FILING. `(msg_id, agent)` is the key a rerun checks so it never writes a row twice. A refused, over-budget or failed disposition exits before the writer and is never logged.
-
-**Text.** `text` is capped at 2,000 characters, `reason` at 300 and tags at 20 of 120 characters; each is checked whole before the cut, and a field holding a key-shaped token or a 41-character hex run is set to null and named in `withheld`. A peer deployment's post (`is_peer`) always has `text` null and named in `withheld`: its words belong to another world. `text_sha` (the first 16 hex characters of the text's sha256, under the 41-character rule) and `text_chars` stay for every post. A reviewer may prefer to withhold the text of every post.
-
-**Writers enumerated.** One, `board_triage.py` `log_features`, one `_judgment_log.append` (`_fileops.locked_append_jsonl_many`) call per disposition, after the JSON is printed. It is fail-open: a failed write is one stderr line and changes neither the script's output, its writes nor its exit code. Nothing rotates, prunes or rewrites a row and no store-hygiene entry names it, so a line-union cannot resurrect a removed row. `core/scripts/tests/test_board_triage_features.py` pins the handler, that premise, and that the writer's bytes are `_dump_jsonl`'s.
-
-**Snapshot blacklist.** Exact entry under the agent kind (`_fileops._SNAPSHOT_BLACKLIST`, `history.md`), added with the writer, as for `commons-lane-ledger.jsonl`: the file IS its own history, and each locked append would otherwise snapshot the whole file, up to `DEFAULT_SNAPSHOT_CAP` copies. A row is about 0.55 KB plus the post's text: 1.1 KB for a 600-character post and 2.5 KB at the 2,000-character cap (measured on a fixture post). At most 8,300 dispositions a month (inference: 830 selections times the scan cap of 10) is at most about 21 MB a month across the fleet, about 9 MB at the 1.1 KB row.
-
-**NOT fixed.** Dormant on a box until its daemon restarts, like `commons-lane-ledger.jsonl`. Nothing caps the object. On an own-cloud box each disposition is one more whole-object PUT of this file, where g-374-1318 moved the HANDLED receipts to one flush a pass.
-
 ### Decision: `world/readings/place-size-ledger.jsonl` — class (b), fence NOT handler (g-388-03, 2026-12-03, alpha worker Body, `uname -r` 6.8.0-142-generic, own-cloud)
 
 Recorded per guard-1816@ayoai-mind step 4, at creation. Append-only JSONL: one run of the size reading writes one row per environment lane (four rows), and the readout reads them back. `merge_handler_for("world/readings/place-size-ledger.jsonl")` returns `None` (called 2026-12-03, with `world/readings/burn-meter.jsonl` → `None` and `world/commons-lane-ledger.jsonl` → `merge_append_only_jsonl` beside it as the controls), so the store is class (b), and this entry keeps it there.
@@ -1516,18 +1466,6 @@ Recorded per guard-1816@ayoai-mind step 4, at creation. Append-only JSONL: one r
 **Snapshot blacklist (guard-2415@ayoai-mind).** No entry in `_SNAPSHOT_BLACKLIST`. Each append snapshots the whole file, which is the O(N²) the blacklist exists to avoid, but at one call a day the file's `.history` is bounded by `DEFAULT_SNAPSHOT_CAP` (500 snapshots, oldest dropped in the write path) and the weekly date-tiered prune, and the precedent at this cadence is `burn-meter.jsonl`, a daily append-only store with no entry (`_fileops.py` names neither it nor `readings/`, read 2026-12-03). The entry becomes right when the cadence rises above daily or the object passes the 20 MB point above: then history.md "To add an entry", steps 1 to 5.
 
 **NOT fixed.** Nothing caps the object (above). Two boxes appending at the same moment on an own-cloud backend is not measured here. The readout reads the local file, so on a box whose mirror lags the store it compares against an older previous row; `backend-cat.sh head` shows whether the mirror agrees. A different measurement writes its own store: the readout reads a row that lacks `lane`, `status`, `read_at` or `version`, or a MEASURED row without `signals`, as an unreadable ledger (exit 3) and never skips it.
-
-### Decision: `agents/<name>/candidate-grooming-features.jsonl` — class (a), line-union handler (item 513, 2026-12-25)
-
-Recorded at creation, per step 4 of the rule that the `commons-lane-ledger.jsonl` decision cites, so the store never existed unclassified. It is training data for a later small model that would propose grooming verdicts; nothing reads it yet.
-
-**Schema.** One row per verdict that `groom_kit.py readback` read back OK and the verdicts file names: `{ts, agent, goal_id, ledger_ts, ledger_store, kit_version, verdict, necessity, cites_count, features}`. `verdict` is the ledger row's, the label that landed, never a proposal. `(goal_id, ledger_ts)` joins the row to its ledger row, which keeps the note, and is the key a resumed readback checks so it never writes a row twice. `features` is the prep slice entry the verdict was judged on, less `previous_ledger_notes` (their text stays in the ledger): their count as `previous_notes`, the last one's verdict as `last_noted_verdict`, and any field holding a key-shaped token or a 41-character hex run set to null and named in `withheld`.
-
-**Writers enumerated.** One, `groom_kit.log_features`, one `_fileops.locked_append_jsonl_many` call per readback. It is fail-open: a failed write is one stderr line and changes neither readback's output nor its exit code. Nothing rotates, prunes or rewrites a row and no store-hygiene entry names it, so a line-union cannot resurrect a removed row. `core/scripts/tests/test_groom_kit_features.py` pins the handler, that premise, and that the writer's bytes are `_dump_jsonl`'s.
-
-**Snapshot blacklist.** Added to the agent `_SNAPSHOT_BLACKLIST` in `_fileops.py` as an exact name, recorded in `history.md`, as for `commons-lane-ledger.jsonl`: the store is strictly append-only, so the file IS its own history, and each locked append would otherwise snapshot the whole file, up to `DEFAULT_SNAPSHOT_CAP` copies. A row is about 1.1 KB (measured on a fixture entry), so about 400 rows a month (inference) is about 0.45 MB a month across the fleet.
-
-**NOT fixed.** Dormant on a box until its daemon restarts, like `commons-lane-ledger.jsonl`. Nothing caps the object.
 
 ## Cross-references
 

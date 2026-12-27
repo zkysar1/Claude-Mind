@@ -68,11 +68,11 @@ not sufficient):
                  re-served and starves every row behind it (WHY: core/config/rationale/completed-not-closed-drain.md
                  § Why a hold is recorded):
                  Bash: bash core/scripts/completed-not-closed-slate.sh --hold <goal-id> --reason "<one line>"
-                 The row is held for `hold_ttl_hours` (24h), then while its
-                 outcome_note is unchanged (g-115-7000): it returns only when the
-                 note is rewritten, so unfinished work needs its own gate. On the
-                 THIRD hold of one goal, file an Investigate, not another hold;
-                 the ledger touches no goal record.
+                 The row is held back for `hold_ttl_hours` (24h) and then
+                 RESURFACES carrying its hold_count and last reason (a lease with
+                 a release path, guard-3419 — never a permanent exclusion). On
+                 the THIRD hold of one goal, file an Investigate rather than
+                 hold again; the ledger touches no goal record.
     4. Re-read the record after the write (`--show <goal-id> --note-chars 0`)
        and confirm the status you intended landed on its first line (the echo
        is not proof; own-cloud writes can be lost silently).

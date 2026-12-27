@@ -40,13 +40,6 @@ pass_count=0
 # MIND_AGENT is not set in the parent env — the live test requires a
 # real running agent with session/agent-state == RUNNING.
 SELF_AGENT="${MIND_AGENT:-}"
-SKIP_WHY="no MIND_AGENT in parent env — bound-agent test requires a bound session"
-# Scenarios 3-5 read a started agent's session/ dir. The helper answers rc=2 for an agent that was
-# never started, as in a fresh deployment ().
-if [[ -n "$SELF_AGENT" && ! -d "$(source "$SCRIPT_DIR/../_paths.sh" >/dev/null 2>&1; agent_dir "$SELF_AGENT")/session" ]]; then
-    SKIP_WHY="agent $SELF_AGENT has no session/ dir — it was never started in this checkout"
-    SELF_AGENT=""
-fi
 
 # ─── Scenario 1: MIND_AGENT unset → rc=2 ──────────────────────────────
 out=$(unset MIND_AGENT; bash "$HELPER" 2>/dev/null); rc=$?
@@ -144,7 +137,7 @@ if expect_running:
         echo "FAIL: scenario 3 JSON validation failed (role=$role, expected state_running=$expect_running). stdout=$out"
     fi
 else
-    echo "SKIP: scenario 3 ($SKIP_WHY)"
+    echo "SKIP: scenario 3 (no MIND_AGENT in parent env — bound-agent test requires a bound session)"
 fi
 
 # ─── Scenario 4: JSON output structure (general) ───────────────────────
@@ -175,7 +168,7 @@ assert isinstance(d.get('diary_age_min'), int), 'diary_age_min must be int'
         echo "FAIL: scenario 4 JSON structure incomplete. stdout=$out"
     fi
 else
-    echo "SKIP: scenario 4 ($SKIP_WHY)"
+    echo "SKIP: scenario 4 (no MIND_AGENT)"
 fi
 
 # ─── Scenario 5: stderr has 7 per-condition labels ─────────────────────
@@ -199,7 +192,7 @@ if [[ -n "$SELF_AGENT" ]]; then
         echo "FAIL: scenario 5 missing verdict line. stderr=$err"
     fi
 else
-    echo "SKIP: scenario 5 ($SKIP_WHY)"
+    echo "SKIP: scenario 5 (no MIND_AGENT)"
 fi
 
 echo

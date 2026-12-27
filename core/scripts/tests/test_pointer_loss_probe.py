@@ -24,13 +24,6 @@ sys.path.insert(0, str(SCRIPTS))
 import pointer_loss  # noqa: E402
 
 
-@pytest.fixture(autouse=True)
-def _own_log(monkeypatch):
-    # The probe reads RUNTIME_DIR's daemon.log before its root's: a run that exports one for every
-    # test would hand these tests another test's log ().
-    monkeypatch.delenv("RUNTIME_DIR", raising=False)
-
-
 def _ts(offset_s: int = 0) -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(time.time() - offset_s))
 

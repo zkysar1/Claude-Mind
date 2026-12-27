@@ -32,8 +32,6 @@ import copy
 import importlib.util
 import inspect
 import json
-import os
-import subprocess
 import sys
 import textwrap
 from pathlib import Path
@@ -275,60 +273,3 @@ def test_helper_writes_ring_into_data_in_place(agent_dir, tmp_path):
     assert len(ring) == 2, f"helper did not record both hashes: {ring}"
     # The helper must NOT have touched the slot's own list.
     assert data["slots"][slot] == [], "helper clobbered the drained slot"
-
-
-def test_drain_records_ring_in_a_process_with_no_agent_env(agent_dir, tmp_path):
-    """The daemon has no agent name in its environment.
-
-    The first version loaded body-merge.py to hash the removed entries; that
-    import raises without an agent name, a broad except swallowed it, and the
-    ring was never written (g-115-15978, measured 2026-12-25 on the live
-    daemon). Run the
-    endpoint in a child process with no agent name, as the daemon does.
-    """
-    slot = "encoding_capture"
-    removed = [_entry("g-env-1", "first"), _entry("g-env-2", "second", flagged=True)]
-    data = _read_wm(agent_dir)
-    data["slots"][slot] = copy.deepcopy(removed)
-    (agent_dir / "session" / "working-memory.yaml").write_text(
-        yaml.dump(data, sort_keys=False), encoding="utf-8")
-    child = textwrap.dedent("""
-        import json, sys
-        from pathlib import Path
-        root, agent_dir, world, slot = (Path(sys.argv[1]), Path(sys.argv[2]),
-                                        Path(sys.argv[3]), sys.argv[4])
-        sys.path.insert(0, str(root))
-        from mind_api.src.endpoints import wm_write as WM
-
-        class Paths:
-            project_root = root
-
-            def __init__(self):
-                self.agent, self.world = agent_dir, world
-
-            def wm_path(self, unit_key=None):
-                return agent_dir / "session" / "working-memory.yaml"
-
-        class Ctx:
-            def __init__(self):
-                self.agent_dir, self.world, self.paths = agent_dir, world, Paths()
-                self.query = {"slot": slot}
-                self.body = json.dumps(["g-env-1", "g-env-2"]).encode()
-                self.headers = {"x-mind-agent": "alpha"}
-
-        resp = WM.drain_goals(Ctx())
-        assert resp.status == 200, resp.body
-    """)
-    env = {k: v for k, v in os.environ.items()
-           if k not in ("MIND_AGENT", "MIND_SID", "MIND_AGENT_DIR")}
-    env["STORAGE_BACKEND"] = "local"
-    proc = subprocess.run(
-        [sys.executable, "-c", child, str(REPO_ROOT), str(agent_dir),
-         str(tmp_path / "world"), slot],
-        env=env, capture_output=True, text=True, timeout=120)
-    assert proc.returncode == 0, proc.stderr[-2000:]
-    after = _read_wm(agent_dir)
-    ring = after["slots"].get(CONSUMED_SLOT, {}).get(slot, [])
-    assert sorted(ring) == sorted(bmg._content_hash(e) for e in removed), (
-        "a drain in a process with no agent name did not record what it removed")
-    assert after["slots"][slot] == []

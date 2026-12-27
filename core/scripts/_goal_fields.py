@@ -799,15 +799,9 @@ def command_succeeds_allowlist_error(verification, goal_id=None,
     )
 
 
-# Goal fields that hold plain text and nothing else. A null clears any of them but
-# the title; a goal without a title is not a goal record. The note fields are the
-# narrative ones readers join (): a count of 3,194 live goals on
-# 2026-12-24 found no other type in them.
-GOAL_TEXT_FIELDS = frozenset({
-    'title', 'description',
-    'coordination_note', 'evidence_note', 'notes', 'outcome_note', 'outcome_notes',
-    'progress_note', 'verification_notes',
-})
+# Goal fields that hold plain text and nothing else. A null description clears the
+# field; a goal without a title is not a goal record.
+GOAL_TEXT_FIELDS = frozenset({'title', 'description'})
 
 
 def non_text_error(field, value):

@@ -65,8 +65,7 @@ SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 CORE_SCRIPTS = SCRIPT_DIR.parent
 GATE_PY = CORE_SCRIPTS / "capability-gate.py"
 
-# Only the tests that match against the catalog carry this mark; the others read the gate alone and run everywhere.
-_LIVE_REGISTRY = requires_frontier_world(
+pytestmark = requires_frontier_world(
     "its expectations are counted on the frontier origin's 241-entry capability catalog")
 
 # The two measured FPs. Neither names a capability: no imperative verb aimed at a
@@ -136,7 +135,6 @@ def _run_gate(failure_reason: str,
 
 # --- the two measured false positives ---------------------------------------
 
-@_LIVE_REGISTRY
 def test_task_name_part_does_not_falsely_block():
     _, d = _run_gate(_TASK_FP)
     assert not d.get("would_block"), (
@@ -145,7 +143,6 @@ def test_task_name_part_does_not_falsely_block():
     )
 
 
-@_LIVE_REGISTRY
 def test_runtime_name_part_does_not_falsely_block():
     _, d = _run_gate(_RUNTIME_FP)
     assert not d.get("would_block"), (
@@ -154,7 +151,6 @@ def test_runtime_name_part_does_not_falsely_block():
     )
 
 
-@_LIVE_REGISTRY
 def test_land_name_part_does_not_falsely_block():
     """`land` is a common English verb that happens to open a forged skill's
     name. Left qualified, the gate refuses the defer AND auto-files an Unblock
@@ -168,7 +164,6 @@ def test_land_name_part_does_not_falsely_block():
 
 # --- guard-958 recall controls (sole-surviving-keyword, not happy paths) -----
 
-@_LIVE_REGISTRY
 def test_sole_identifier_name_part_still_matches():
     """The  recall case: 'efs' is the ONLY keyword and must still fire.
     This is what a frequency-based predicate would have broken."""
@@ -180,14 +175,12 @@ def test_sole_identifier_name_part_still_matches():
     assert "efs" in kws, f"'efs' no longer carries the match: {sorted(kws)}"
 
 
-@_LIVE_REGISTRY
 def test_sole_compound_still_matches():
     _, d = _run_gate(_SOLE_COMPOUND)
     assert d.get("would_block"), (
         f"sole-compound recall lost; keywords={d.get('keywords_extracted')}")
 
 
-@_LIVE_REGISTRY
 def test_sole_imperative_verb_still_matches():
     """_IMPERATIVE_VERBS qualifies via an EARLIER branch and must be untouched —
     dropping these re-opened the g-115-1883 recall regressions."""
@@ -196,7 +189,6 @@ def test_sole_imperative_verb_still_matches():
         f"sole-imperative recall lost; keywords={d.get('keywords_extracted')}")
 
 
-@_LIVE_REGISTRY
 def test_demoted_token_still_matches_with_its_discriminator():
     """The design property that makes demotion recall-safe: a demoted token still
     counts inside a >=2-token overlap, so a GENUINE reference still fires."""
@@ -211,7 +203,6 @@ def test_demoted_token_still_matches_with_its_discriminator():
         f"stopworded rather than demoted): {sorted(kws)}")
 
 
-@_LIVE_REGISTRY
 def test_land_still_matches_a_genuine_stranded_pr_reference():
     """guard-958 recall control for the `land` demotion, and the positive
     control the mutation proof must show NOT flipping: demoting a token may only
@@ -274,7 +265,6 @@ def test_demoted_set_excludes_imperative_verbs_and_identifiers():
             f"domain identifier {ident!r} must never be demoted")
 
 
-@_LIVE_REGISTRY
 def test_demotion_is_load_bearing():
     """Mutation sensitivity, in-process: emptying _GENERIC_NAME_PARTS must make
     BOTH measured FPs match again, while the recall cases stay invariant."""
@@ -391,7 +381,6 @@ def _production_world():
     return world
 
 
-@_LIVE_REGISTRY
 @pytest.mark.parametrize("token", sorted(_SURVEY_20260831))
 def test_survey_token_does_not_falsely_block(token):
     """Each demoted token, in ordinary English prose naming no capability."""
@@ -403,7 +392,6 @@ def test_survey_token_does_not_falsely_block(token):
     )
 
 
-@_LIVE_REGISTRY
 @pytest.mark.parametrize("token", sorted(_SURVEY_20260831))
 def test_survey_token_recall_control(token):
     """guard-958: a GENUINE reference must still match, with the demoted token
@@ -435,7 +423,6 @@ def test_survey_token_recall_control(token):
     )
 
 
-@_LIVE_REGISTRY
 def test_survey_demotion_is_load_bearing():
     """Mutation sensitivity for the  slice (guard-4166): emptying
     _GENERIC_NAME_PARTS must reproduce EVERY one of the eight FPs, while every

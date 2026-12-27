@@ -22,12 +22,6 @@ floor 0.5x) doing the conservative work alone, without lying about negative
 signal that pushes toward retirement.
 
 Idempotent: if utilization_pending is already false, exits with no changes.
-
-After an explicit verdict (--helpful or --all-helpful) lands, one row goes to
-agents/<agent>/retrieval-utility-features.jsonl: the manifest's query and every
-retrieved item, in order, with its label (item 514, training data for a later
-relevance model; nothing reads it yet). A failed log is one stderr line and
-changes no output, write or exit code.
 """
 
 import argparse
@@ -1022,75 +1016,6 @@ def infer_feedback(session, confidence="conservative"):
 
 
 # ---------------------------------------------------------------------------
-# Features log (item 514): training data for a later retrieval-relevance model
-# ---------------------------------------------------------------------------
-
-# agents/<agent>/: one row per explicit verdict (manual or all_helpful) whose counters and manifest write-back
-# landed, with every retrieved item and its label. Nothing reads it yet.
-FEATURES_NAME = "retrieval-utility-features.jsonl"
-FEATURES_METHODS = ("manual", "all_helpful")  # the model's own verdict; infer, all_noise, all_unknown are not
-# Caps per item (the manifest keeps 300 chars and 40 tokens): measured on a fixture of real rule text, a row is
-# about 520 B an item, 15.6 KB at 30 items and 42 KB at 81 (the  mean manifest); 300/40 made 70.6 KB.
-# Structural tokens come first (retrieve._distinctive_tokens), so the first ten are the identifiers.
-SUMMARY_CHARS, TOKENS_MAX, CATEGORY_CHARS, CATEGORIES_MAX = 240, 10, 200, 10
-
-
-def feature_row(session, method, superseded, helpful_ids):
-    """The row for one verdict: the manifest's query and items in retrieval order (tree nodes, then supplementary),
-    each with its label. Text is checked whole and then capped (SUMMARY_CHARS, TOKENS_MAX, CATEGORY_CHARS): a
-    field holding a key-shaped token or a long hex run is withheld by name, and a cut can leave half of one."""
-    import _judgment_log as jl
-    tree_detail = {d.get("key"): d for d in session.get("tree_nodes_detail") or [] if isinstance(d, dict)}
-    supp_detail = {(d.get("id"), d.get("type")): d for d in session.get("supplementary_detail") or []
-                   if isinstance(d, dict)}
-    pairs = [(k, "tree_node", tree_detail.get(k) or {}) for k in session.get("tree_nodes_loaded") or []]
-    pairs += [(s.get("id"), s.get("type"), supp_detail.get((s.get("id"), s.get("type"))) or {})
-              for s in session.get("supplementary_items") or []]
-    items = []
-    for pos, (iid, itype, d) in enumerate(pairs):
-        tokens = d.get("distinctive_tokens")
-        item = jl.withhold({
-            "id": iid, "type": itype, "position": pos, "summary": d.get("summary"),
-            "distinctive_tokens": tokens[:TOKENS_MAX] if isinstance(tokens, list) else None,
-            "helpful": method == "all_helpful" or iid in helpful_ids,
-        }, ("summary", "distinctive_tokens"))
-        item["summary"] = jl.clip(item["summary"], SUMMARY_CHARS)
-        items.append(item)
-    cats = session.get("categories")
-    cats = cats[:CATEGORIES_MAX] if isinstance(cats, list) else cats
-    ids = {i["id"] for i in items}
-    row = jl.withhold({
-        "ts": now_str(), "agent": AGENT_DIR.name if AGENT_DIR else None, "goal_id": session.get("goal_id"),
-        "manifest_ts": session.get("timestamp"), "schema_version": session.get("schema_version"),
-        "categories": cats, "method": method, "superseded": superseded,
-        "inference_stats": session.get("inference_stats") if superseded else None,
-        "unmatched_helpful": len(helpful_ids - ids) if method == "manual" else 0, "items": items,
-    }, ("categories",))
-    cats = row["categories"]
-    row["categories"] = [jl.clip(c, CATEGORY_CHARS) for c in cats] if isinstance(cats, list) \
-        else jl.clip(cats, CATEGORY_CHARS)
-    return row
-
-
-def log_features(session, method, superseded, helpful_ids):
-    """Append the verdict's row after the write-back landed. Never raises: why nothing was logged, or None."""
-    if method not in FEATURES_METHODS:
-        return None
-    try:
-        import _judgment_log as jl
-        import body_manners
-        if body_manners.body_present():
-            return None  # a member's home: the rows never leave it, and the 30-day erase doesn't reach them
-        path, why = jl.store(AGENT_DIR, FEATURES_NAME)
-        if path is None:
-            return why
-        row = feature_row(session, method, superseded, helpful_ids)
-        return jl.append(path, [row], lambda r: (r.get("goal_id"), r.get("manifest_ts")))
-    except Exception as exc:  # noqa: BLE001 - fail-open: the log never changes what this script reports
-        return "%s: %s" % (type(exc).__name__, str(exc)[:200])
-
-
-# ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 
@@ -1493,14 +1418,6 @@ def main():
           f"supp(h={supp_h} ih={supp_ih} n={supp_n} iu={supp_iu} "
           f"flagged={auto_flagged}) unknown={len(unknown_ids)}",
           file=sys.stderr)
-
-    # Item 514: the verdict's training row, written only now that its counters and the manifest write-back
-    # landed. Fail-open: a failed log is one stderr line and changes no output, write or exit code.
-    problem = log_features(session, utilization_method, prior_method if superseding_infer else None,
-                           helpful_ids if utilization_method == "manual" else set())
-    if problem:
-        print(f"[utilization-feedback] features NOT LOGGED ({problem}); the feedback above stands",
-              file=sys.stderr)
 
 
 if __name__ == "__main__":

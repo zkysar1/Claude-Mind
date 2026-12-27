@@ -52,20 +52,6 @@ def test_every_rule_has_a_short_imperative_description(path: Path) -> None:
     )
 
 
-def test_the_line_for_a_person_names_the_lookup_command_before_the_answer() -> None:
-    """: a person's words reach a running Mind as a plain message, and on the short index this one line is all it
-    sees about them. It named the respond skill, and in a run whose seed carried that line the Mind answered four messages
-    with no lookup before any of them. So it names the command, the tool that runs it (told to "run" a script, a served
-    Mind called Read on it) and the order. The body still routes a Claude Code session to respond."""
-    meta, body = _front_matter((REPO / ".claude" / "rules" / "user-interaction.md").read_text(encoding="utf-8"))
-    line = meta["description"]
-    lookup = 'Use Bash: bash core/scripts/retrieve.sh --category "<topic>" --depth shallow'
-    assert lookup in line and line.index(lookup) < line.index("then answer")
-    assert (REPO / "core" / "scripts" / "retrieve.sh").is_file()
-    assert "/start" in line and "/stop" in line  # what the line forbade before it still forbids
-    assert "Read and follow `.claude/skills/respond/SKILL.md`" in body
-
-
 @pytest.mark.parametrize("path", RULES, ids=[p.stem for p in RULES])
 def test_a_pinned_rule_body_fits_the_per_file_cap(path: Path) -> None:
     meta, body = _front_matter(path.read_text(encoding="utf-8"))

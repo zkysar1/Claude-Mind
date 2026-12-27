@@ -676,21 +676,11 @@ this section is the mechanism behind the rule and the checker that reads for it
   `chatType`, so every frame row reads as a say until the producer's change lands
   (pull request 1076, open at 04:11Z). That describes those refs at that moment, not
   any later producer: re-read before leaning on it.
-- **The answer depends on who whispered.** The vessel's speech verbs (`bash
-  ../bin/body.sh`): `say "<text>"` is public, `whisper <to> "<text>"` reaches one
-  CHARACTER (a whisper naming a player is refused, `SpeechAudience.whisper` looks only
-  among the active characters), `shout "<text>"` is public and the observer live view
-  hears it. The text is ONE argument. A character's whisper is answered by `whisper`;
-  `say` and `shout` carry nothing from it. A player's whisper is answered by `say`, in
-  your own words, never quoting the line: the server draws that say to the whispering
-  player alone (`SpeechIngressVerticle.privateAnswerOf` / `whispererOf`) only while the
-  newest PLAYER line in what you heard is that whisper and it is at most 10 minutes old.
-  A later open line from any player ends it (a character's line does not), and so does
-  time; after that, say nothing that came from the whisper. A body-log `heard` entry's
-  `type` tells a player from a character; a frame row does not, so read the log.
-  Read at Mind-Environment-Server `origin/dev` `2ba07ca40e16` on 2026-12-24.
-  `body.sh say` prints only `spoken: ... heard_by=N`, not whether the line stayed
-  private.
+- **The answer is in kind.** The vessel's speech verbs (`bash ../bin/body.sh`):
+  `say "<text>"` is public, `whisper <to> "<text>"` reaches one addressee,
+  `shout "<text>"` is public and the observer live view hears it. Answer a whisper
+  with `whisper` to its sender; `say` and `shout` may not carry its words, quoted or
+  paraphrased. The text is ONE argument.
 - **On the raw read the rule is the only protection.** The frame's raw slices print
   every row's text in full (Zak-Code `src/zakcode/session/observation_inbox.py`,
   `render_observation`) and `core/scripts/body-log-read.py` passes the verb's answer
@@ -711,10 +701,7 @@ this section is the mechanism behind the rule and the checker that reads for it
   not matched (it sits inside any public line). Whispers are read from a delivered
   frame's JSON and from tool results (a body-log read). Position is the
   discriminator, as in § 9.3: a say BEFORE the whisper was heard is ordinary work,
-  and a whisper to anyone is the answer, not a leak. A say that repeats a PLAYER's
-  whisper fails too: the server may have drawn it to that player alone, but nothing in
-  the transcript shows it (`heard_by=0` reads the same for a private line and for an
-  open one no character was near), and the rule is own words. A hit fails the verdict with
+  and a whisper to anyone is the answer, not a leak. A hit fails the verdict with
   "a say or shout repeats a whispered line (rule 7)" and lists offsets and the verb,
   never the words: a report that printed them would spread the line it exists to
   keep.

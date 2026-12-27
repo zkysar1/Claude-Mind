@@ -271,9 +271,7 @@ def test_displaced_id_lane_tells_the_story(tmp_path, monkeypatch, capsys):
 
     def run(count):
         mod.CACHE.write_text(json.dumps({
-            "control_hits": 7,
-            "events": [{"cls": "UNRELATED", "old": "guard-9",
-                        "window_where": ["records:guardrails.jsonl(%d)" % count]}],
+            "control_hits": 7, "events": [{"cls": "UNRELATED", "old": "guard-9"}],
             "citations_by_cls": {"UNRELATED": count}}))
         assert mod.main() == 0
         return capsys.readouterr().out

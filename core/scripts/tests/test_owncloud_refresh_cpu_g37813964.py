@@ -663,7 +663,7 @@ def test_the_mirror_is_read_once_on_a_waited_composite_refresh(cloud, tmp_path, 
     real = Path.read_bytes
 
     def counting(self):
-        if self.as_posix().endswith("world/aspirations.jsonl"):  # str() is backslashed on Windows
+        if str(self).endswith("world/aspirations.jsonl"):
             reads.append(1)
         return real(self)
 

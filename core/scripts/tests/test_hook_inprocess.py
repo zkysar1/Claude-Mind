@@ -341,12 +341,11 @@ def test_every_block_that_runs_an_answered_launcher_says_the_same_of_it():
         assert (SCRIPTS / command.rsplit("/", 1)[1]).is_file() and isinstance(version, int)
 
 
-def test_the_pulse_launcher_is_answered_on_posix_and_windows_and_compared_where_hooks_run_in_turn():
-    """A kind of box goes on the list once its tally of the calls allows it (core/config/conventions/hook-dispatcher.md): posix did on
-    2026-12-19 (g-378-19207), windows on 2026-12-24 (g-378-18700)."""
+def test_the_pulse_launcher_is_answered_on_posix_and_compared_on_every_other_kind_of_box():
+    """A kind of box goes on the list once its tally of the calls allows it (core/config/conventions/hook-dispatcher.md): posix did on 2026-12-19 ()."""
     command = hi.ANSWERERS["retrieval-pulse"][0]
     hooks = [hook for blocks in REGISTRY["hooks"].values() for block in blocks for hook in block["hooks"] if hook["command"] == command]
-    assert [(hook.get("in_process"), hook.get("answers_on")) for hook in hooks] == [("retrieval-pulse", ["posix", "windows"])]
+    assert [(hook.get("in_process"), hook.get("answers_on")) for hook in hooks] == [("retrieval-pulse", ["posix"])]
     assert command.endswith("/retrieval-pulse-hook.sh")
 
 # --------------------------------------------------------------------------- bash-agent-inject beside its real launcher

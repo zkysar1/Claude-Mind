@@ -35,18 +35,12 @@ loader to drift. This module adds only what that report cannot show:
     `reflection-ownership-split.py --stdin` reads. The stores are read in-process, so the
     multi-megabyte `--stage archived` stdout that once truncated a hand pipe never exists
     (core/config/rationale/full-cycle-reflection-census.md).
-  * `--brief`: one compact row per selected record (id, stage, category, title, claim cut
-    to CLAIM_CHARS with its full length, confidence, resolves_by), sorted by stage then
-    category, then `by_category`. The sq-009 handler's and respond 7.5b's duplicate check
-    reads these rows instead of two whole `pipeline-read.sh --stage` dumps (LLM-reduction
-    item 520). A truncated view of a large stage looked complete; these rows are the whole
-    selection, and a cut claim says so.
 
 CONTROLS. Any FAIL exits 4 with `INVALID RUN` on stderr and NOTHING on stdout; an
 inventory printed past a failed control reads exactly like a valid one.
   stores_present     both store files were read (a lost archive drops the denominator).
-  corpus_nonempty    a zero-record corpus is a failed read, never "0%"; (--reflection, --brief)
-                     it is an answer where `--counts` holds nothing at any stage either.
+  corpus_nonempty    a zero-record corpus is a failed read, never "0%"; (--reflection) it is
+                     an answer where `--counts` holds nothing at any stage either.
   dedup_accounting   rows keyed - ids == overlap + within-file duplicates.
   conservation       sum(by_stage) == sum(by_outcome) == ids.
   accuracy_reconcile union verdicted/confirmed/corrected == `pipeline-read.sh --accuracy`
@@ -54,8 +48,8 @@ inventory printed past a failed control reads exactly like a valid one.
   stage_reconcile    union by_stage == `pipeline-read.sh --counts`.
   unreflected_reconcile (--reflection) union reflectable-unreflected ==
                      `_reflectable.count_reflectable(pipeline-read.sh --unreflected)`.
-  selection_nonempty the stage filter matched something, or (--reflection, --brief) `--counts`
-                     holds nothing at those stages either: nothing resolved, or nothing in flight.
+  selection_nonempty the stage filter matched something, or (--reflection) `--counts` holds
+                     nothing at those stages either: a world with nothing resolved yet.
   expect_id          every `--expect-id` is in the selection (a known id found, so an
                      empty grep is believable).
   matcher_self_test  (grep) the matcher finds a selected record's own id.
@@ -101,8 +95,6 @@ DEFAULT_MAX_HITS = 40
 # The stages the daemon's `--unreflected` branch admits (mind_api/src/world/pipeline.py).
 REFLECTION_STAGES = ("resolved", "archived")
 REFLECTION_IDS_SHOWN = 10
-# --brief: enough of a claim to judge overlap; the full record is one `pipeline-read.sh --id` away.
-CLAIM_CHARS = 240
 
 
 class Unavailable(Exception):
@@ -212,15 +204,15 @@ def unreflected_reflectable(rec):
             and _reflectable.is_reflectable(rec))
 
 
-def whole_union_controls(hc, records, diag, independent, reflection=False, brief=False):
+def whole_union_controls(hc, records, diag, independent, reflection=False):
     """Controls that describe the WHOLE union, whatever the stage selection."""
     out = []
     missing = diag.get("missing") or []
     out.append(_control("stores_present", not missing,
                         "both store files read" if not missing else "missing: " + ", ".join(missing)))
-    # No record at all is an answer to "what is left to reflect on" and "what is in flight",
-    # never to a rate, and only where the stored counts hold none at any stage either.
-    none_formed = (reflection or brief) and independent is not None and not any(independent["counts"].values())
+    # No record at all is an answer to "what is left to reflect on", never to a rate, and
+    # only where the stored counts hold none at any stage either.
+    none_formed = reflection and independent is not None and not any(independent["counts"].values())
     out.append(_control("corpus_nonempty", bool(records) or none_formed,
                         f"{len(records)} ids" if records else
                         "0 ids, and --counts holds none at any stage" if none_formed else
@@ -285,30 +277,6 @@ def reflection_census(chosen):
         }
     ids = sorted(rid for rid, rec in chosen.items() if unreflected_reflectable(rec))
     return {"by_stage": by_stage, "total": len(ids), "ids": ids}
-
-
-def _one_line(value):
-    return " ".join(value.split()) if isinstance(value, str) else value
-
-
-def brief_rows(chosen):
-    """One compact row per selected record, sorted by stage, then category, then id."""
-    rows = []
-    for rec in chosen.values():
-        claim = _one_line(rec.get("claim"))
-        row = {"id": rec.get("id"), "stage": _label(rec.get("stage")),
-               "category": _label(rec.get("category")), "title": _one_line(rec.get("title")),
-               "claim": claim}
-        if isinstance(claim, str):
-            row["claim_chars"] = len(claim)
-            if len(claim) > CLAIM_CHARS:
-                row["claim"] = claim[:CLAIM_CHARS] + "..."
-        row["confidence"] = rec.get("confidence")
-        row["resolves_by"] = rec.get("resolves_by")
-        rows.append(row)
-    order = {s: i for i, s in enumerate(VALID_STAGES)}
-    rows.sort(key=lambda r: (order.get(r["stage"], len(order)), r["stage"], r["category"], str(r["id"])))
-    return rows
 
 
 # --------------------------------------------------------------------------
@@ -409,13 +377,6 @@ def render(report):
         more = len(refl["ids"]) - REFLECTION_IDS_SHOWN
         lines.append(f"reflectable-unreflected total: {refl['total']}" + (f" -- {shown}" if shown else "")
                      + (f", +{more} more" if more > 0 else ""))
-    elif "rows" in report:
-        lines.extend(json.dumps(row, ensure_ascii=False) for row in report["rows"])
-        lines.append("by_category: " + " | ".join(f"{k} {n}" for k, n in report["by_category"].items()))
-        cut = sum(1 for row in report["rows"] if (row.get("claim_chars") or 0) > CLAIM_CHARS)
-        if cut:
-            lines.append(f"{cut} claim(s) cut at {CLAIM_CHARS} characters: read one whole with "
-                         "pipeline-read.sh --id <id>")
     elif "hits" not in report:
         by_stage, by_outcome, cross = report["by_stage"], report["by_outcome"], report["stage_x_outcome"]
         lines.append("by_stage: " + " | ".join(f"{s} {by_stage[s]}" for s in by_stage))
@@ -469,10 +430,6 @@ def build_parser():
     ap.add_argument("--reflection", action="store_true",
                     help="reflection census per stage, reconciled against pipeline-read.sh "
                          "--unreflected; with --out, write the reflectable-unreflected records")
-    ap.add_argument("--brief", action="store_true",
-                    help="one compact row per selected record (id, stage, category, title, claim "
-                         f"cut to {CLAIM_CHARS} characters with its length, confidence, resolves_by), "
-                         "then by_category; an empty selection only where --counts agrees")
     ap.add_argument("--out", metavar="FILE",
                     help="write the selected records (grep: the hits; --reflection: the "
                          "reflectable-unreflected ones) as a JSON array; refuses to overwrite an existing path")
@@ -503,18 +460,18 @@ def run(args):
         raise Unavailable("--grep needs a non-empty literal")
     if args.max_hits < 0:
         raise Unavailable("--max-hits must be >= 0")
-    if sum((bool(args.reflection), bool(literals), bool(args.brief))) > 1:
-        raise Unavailable("--reflection, --grep and --brief are separate modes; run them as separate calls")
+    if args.reflection and literals:
+        raise Unavailable("--reflection and --grep are separate modes; run them as two calls")
 
     hc = capitalization()
     records, diag = hc.load_corpus(args.world_dir)
     independent = None if args.no_reconcile else independent_counts(args.reconcile_json, args.reflection)
-    controls = whole_union_controls(hc, records, diag, independent, args.reflection, args.brief)
+    controls = whole_union_controls(hc, records, diag, independent, args.reflection)
 
     chosen = select(records, stages)
-    # `--reflection` asks what is left to do and `--brief` what is in flight, so "none" is an
-    # answer, but only where the daemon's own counts hold nothing at these stages either.
-    none_yet = ((args.reflection or args.brief) and independent is not None
+    # `--reflection` asks what is left to do, so "nothing resolved yet" is an answer, but
+    # only where the daemon's own counts hold nothing at these stages either.
+    none_yet = (args.reflection and independent is not None
                 and not any(independent["counts"][s] for s in stages or VALID_STAGES))
     controls.append(_control("selection_nonempty", bool(chosen) or none_yet,
                              f"{len(chosen)} of {len(records)} ids selected"
@@ -544,11 +501,6 @@ def run(args):
         refl = reflection_census(chosen)
         report["reflection"] = refl
         to_write = [chosen[rid] for rid in refl["ids"]]
-    elif args.brief:
-        rows = brief_rows(chosen)
-        by_category = collections.Counter(r["category"] for r in rows)
-        report.update({"rows": rows, "by_category": {k: by_category[k] for k in _by_count(by_category)}})
-        to_write = [chosen[r["id"]] for r in rows]
     elif literals:
         hits = [hit_row(chosen[rid], literals) for rid in sorted(chosen) if matched_literals(chosen[rid], literals)]
         report.update({"literals": literals, "hits": hits, "hits_shown": min(len(hits), args.max_hits)})

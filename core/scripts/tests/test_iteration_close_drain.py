@@ -140,7 +140,7 @@ def test_a_drained_close_is_counted_as_refused_only_when_the_write_did_not_land(
 
 @pytest.mark.parametrize("drain,key_finding,suffix", [
     ("true", "", '--drain --key-finding "<one line>"'),
-    ("", FINDING, r"--drain --key-finding 'the drain'\''s finding'"),
+    ("", FINDING, f'--drain --key-finding "{FINDING}"'),
 ], ids=["drain-without-finding", "finding-without-drain"])
 def test_a_malformed_drained_call_gets_the_corrected_retry(drain, key_finding, suffix):
     # rc 2 is the entry check: nothing ran, so the remedy is the same call made whole.

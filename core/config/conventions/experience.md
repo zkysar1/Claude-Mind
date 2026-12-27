@@ -91,7 +91,7 @@ holder registers the file when that commit arrives. The front matter must carry 
 the lane builds the row from them, examines an arrival once, and defers for good a file whose category it
 cannot recover (gate 3). Without a `category` line the lane takes the category of the goal a `goal_id:`
 line names, when it finds that goal in a queue; add that line too when the record served a goal.
-`experience-record.sh`, the writer `/respond` 6.1f and 7.5c, `/research-topic` and `/encode-session` 1.5 call, writes `type`,
+`experience-record.sh`, the writer `/respond` 6.1f and 7.5c and `/research-topic` call, writes `type`,
 `category` and any `goal_id` into the front matter for this reason, exits 4 on `no_claim` with the
 `.md` kept, and `core/scripts/tests/test_experience_reconcile_respond_template.py` runs 7.5c's call through the lane.
 `/respond` archives only an interaction that created an artifact: one that only strengthened existing

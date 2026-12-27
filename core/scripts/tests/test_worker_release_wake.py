@@ -120,28 +120,10 @@ def world(monkeypatch):
         for p in predicates:
             if p.get("selector_skip") and not include_skippable:
                 continue  # what the real evaluator does for the selector
-            if p.get("type") == "after_time":
-                # after_time evaluates against the test clock, not the probe
-                from datetime import timezone
-                anchor_str = p.get("anchor", "")
-                delay = p.get("delay_seconds", 0)
-                try:
-                    anchor = datetime.fromisoformat(anchor_str)
-                    if anchor.tzinfo is None:
-                        anchor = anchor.replace(tzinfo=timezone.utc)
-                    now_dt = clock.now.replace(tzinfo=timezone.utc)
-                    passed = now_dt >= anchor + __import__("datetime").timedelta(seconds=delay)
-                except (ValueError, TypeError):
-                    passed = False
-                out.append(predicate.PredicateResult(passed=passed, type="after_time",
-                                                     predicate_id=p.get("id")))
-                if not passed and mode == "fail_fast":
-                    break
-            else:
-                out.append(predicate.PredicateResult(passed=probe.open, type=p.get("type", "command_succeeds"),
-                                                     predicate_id=p.get("id")))
-                if not probe.open and mode == "fail_fast":
-                    break
+            out.append(predicate.PredicateResult(passed=probe.open, type=p.get("type", "command_succeeds"),
+                                                 predicate_id=p.get("id")))
+            if not probe.open and mode == "fail_fast":
+                break
         return out
 
     monkeypatch.setattr(predicate, "evaluate_all", fake_eval)
@@ -184,7 +166,7 @@ PRED = json.dumps(wait())
 
 def test_a_failing_probe_is_stored_alone_and_wakes_on_the_first_walk_after_it_passes(world, tmp_path, capsys):
     steps, out = release(world, tmp_path, capsys)
-    assert steps == ["predicate", "release", "deferred_until"] and out["holds_now"] is True
+    assert steps == ["release", "predicate", "deferred_until"] and out["holds_now"] is True
     assert not world.goal.get("defer_reason")
     assert not offered(world), "a failing probe must keep the goal out of every walk"
     world.clock.tick(600)
@@ -195,7 +177,7 @@ def test_a_failing_probe_is_stored_alone_and_wakes_on_the_first_walk_after_it_pa
 
 def test_the_pair_stays_out_of_the_walk_after_the_probe_passes_until_its_defer_is_cleared(world, tmp_path, capsys):
     steps, _ = release(world, tmp_path, capsys, "--window", "long")
-    assert steps == ["predicate", "release", "defer_reason"]
+    assert steps == ["release", "defer_reason", "predicate"]
     assert world.goal["defer_reason"] == "precondition_unmet: " + GATE
     world.clock.tick(600)
     world.probe.open = True
@@ -209,20 +191,20 @@ def test_the_pair_stays_out_of_the_walk_after_the_probe_passes_until_its_defer_i
 def test_a_probe_that_already_passes_keeps_the_pair_so_the_goal_is_not_re_offered(world, tmp_path, capsys):
     world.probe.open = True
     steps, out = release(world, tmp_path, capsys)
-    assert steps == ["predicate", "release", "defer_reason"] and out["holds_now"] is False
+    assert steps == ["release", "defer_reason", "predicate"] and out["holds_now"] is False
     assert not offered(world), "a released goal must not come straight back (g-115-5177)"
 
 
 def test_the_predicate_alone_would_re_offer_a_goal_whose_probe_already_passes(world, tmp_path, capsys):
     world.probe.open = True
     steps, _ = release(world, tmp_path, capsys, "--window", "short")
-    assert steps == ["predicate", "release", "deferred_until"]
+    assert steps == ["release", "predicate", "deferred_until"]
     assert offered(world), "control: this is the bounce the holds_now check exists to prevent"
 
 
 def test_a_selector_skip_probe_keeps_the_pair(world, tmp_path, capsys):
     steps, out = release(world, tmp_path, capsys, entry=wait(selector_skip=True))
-    assert steps == ["predicate", "release", "defer_reason"] and out["holds_now"] is False
+    assert steps == ["release", "defer_reason", "predicate"] and out["holds_now"] is False
     assert not offered(world), "the selector drops a selector_skip wait, so only the defer holds the goal"
 
 
@@ -248,7 +230,7 @@ def test_deferred_until_read_at_plan_time_leaves_the_not_due_hold_in_force(world
 
 
 def test_the_deferred_until_step_is_what_ends_the_hold(world):
-    steps = wrel.plan(plan_args(), PRED, holds=True)[:2]  # predicate and release, no deferred_until
+    steps = wrel.plan(plan_args(), PRED, holds=True)[:2]  # release and predicate, no deferred_until
     done, rest = wrel.execute(steps, run=world.store)
     assert not rest
     world.clock.tick(600)
@@ -256,73 +238,3 @@ def test_the_deferred_until_step_is_what_ends_the_hold(world):
     assert not offered(world), "the 12 h not-due hold stays in force until deferred_until is written"
     world.goal["deferred_until"] = world.clock.iso()
     assert offered(world)
-
-
-# ---- : a not-due release that names a net and carries no predicate ----
-# The old code stored only defer_reason "precondition_unmet: <gate> (not machine-checkable)".
-# No sweep pattern matches that text, no structured precondition exists, so the goal stayed
-# hidden past its net until the 120 h fail-open. The fix stores an after_time precondition
-# anchored at the net date: the selector withholds while it fails and offers on the first
-# walk after it passes.
-
-
-def net_plan_args(gate):
-    return SimpleNamespace(goal=GID, source="world", reason="gate shut", kind="not-due", gate=gate, window=None,
-                           predicate_file=None, capability=None, intended_agent=None)
-
-
-def test_a_passed_net_ends_the_wait_and_offers_the_goal(world, monkeypatch):
-    """A not-due release with gate 'net <date>' and no predicate: the after_time precondition
-    is stored, and once the net date has passed the goal is offered on the first walk (OUTCOME 1).
-
-    The net must be a FUTURE date at plan time (the guard that refuses past dates), but by the
-    time the selector reads the stored predicate, the clock has advanced past the anchor and the
-    predicate passes. We plan with a net 25 h out (guarantees a different calendar day), execute,
-    then tick the clock past it."""
-    future_net = (world.clock.now + timedelta(hours=25)).strftime("%Y-%m-%d")
-    gate = f"net {future_net}, then re-check"
-    monkeypatch.setattr(wrel, "_goal_has_open_turn", lambda *a, **k: False)
-    monkeypatch.setattr(wrel, "_wait_check_refusal", lambda *a, **k: None)
-    monkeypatch.setattr(wrel, "_hold_expiry", lambda *a, **k: None)
-    steps = wrel.plan(net_plan_args(gate), predicate_text=None, now=world.clock.iso())
-    sl = [s[0] for s in steps]
-    assert sl == ["predicate", "release"], f"got {sl}"
-    entry = json.loads(steps[0][3])
-    assert entry["type"] == "after_time"
-    assert entry["delay_seconds"] == 0
-    assert entry["anchor"] == future_net
-    # Execute against the store
-    done, rest = wrel.execute(steps, run=world.store)
-    assert not rest
-    assert not world.goal.get("defer_reason"), "no defer_reason in the net shape"
-    assert len(world.goal["verification"]["preconditions"]) == 1
-    # Future net → predicate fails → goal NOT offered yet
-    assert not offered(world), "a future net must hold the goal before it passes"
-    # Advance past the net (25h + 1min ensures we are on the next calendar day)
-    world.clock.tick(25 * 3600 + 60)
-    assert offered(world), "a passed net must offer the goal on the first walk"
-
-
-def test_a_future_net_holds_the_goal(world, monkeypatch):
-    """A not-due release with gate 'net <future date>' and no predicate: the after_time precondition
-    is stored, the goal is held while the net is in the future, and offered when it passes (OUTCOME 2)."""
-    future_net = (world.clock.now + timedelta(hours=24)).strftime("%Y-%m-%d")
-    gate = f"net {future_net}, then re-check"
-    monkeypatch.setattr(wrel, "_goal_has_open_turn", lambda *a, **k: False)
-    monkeypatch.setattr(wrel, "_wait_check_refusal", lambda *a, **k: None)
-    monkeypatch.setattr(wrel, "_hold_expiry", lambda *a, **k: None)
-    steps = wrel.plan(net_plan_args(gate), predicate_text=None, now=world.clock.iso())
-    sl = [s[0] for s in steps]
-    assert sl == ["predicate", "release"], f"got {sl}"
-    entry = json.loads(steps[0][3])
-    assert entry["type"] == "after_time"
-    assert entry["anchor"] == future_net  # date only (YYYY-MM-DD)
-    # Execute against the store
-    done, rest = wrel.execute(steps, run=world.store)
-    assert not rest
-    assert not world.goal.get("defer_reason"), "no defer_reason in the net shape"
-    # Future net → predicate fails → goal NOT offered
-    assert not offered(world), "a future net must hold the goal"
-    # Advance past the net
-    world.clock.tick(86400 + 60)  # 24h + 1min
-    assert offered(world), "after the net passes, the goal must be offered"

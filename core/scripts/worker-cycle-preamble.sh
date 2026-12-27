@@ -158,28 +158,6 @@ case "$STREAK_N" in ''|*[!0-9]*) STREAK_N=0 ;; esac
 if [ "$STREAK_N" -ge 2 ]; then
     BLOCKED=$(grep -F -- "git blocked on: " "$OUT" 2>/dev/null | tail -n 1 | sed 's/.*git blocked on: //' | cut -c1-300)
     echo "phase -0.3 integrate streak: $STREAK_N failed in a row since ${STREAK_SINCE:-?}, shape=${STREAK_SHAPE:-unknown}${BLOCKED:+, blocked on: $BLOCKED}"
-    # The pull settles a blocked shared store (agents/, .mind-data/) itself where it can, but ONE changed path outside
-    # them vetoes that whole heal, and the list above does not say which one it is. 2026-12-24: a Body read five names, four of them
-    # ledgers, reported twice that a person had to clear them, and stayed 676 commits behind over a stray two-byte file
-    # (). So that path is named, with its time and the command. The command sets the change aside, and nothing
-    # here can tell a leftover from a commit put off on purpose (worker-loop Phase 3.8) or from another session's edit:
-    # the look comes first. The list is joined with spaces, so a piece git does not call changed means a name was split,
-    # and then nothing is printed.
-    if [ "$STREAK_SHAPE" = dirty-defer ]; then
-        MINE=""; WHEN=""
-        while IFS= read -r P; do
-            [ -n "$P" ] || continue
-            [ -n "$(git status --porcelain --untracked-files=all -- "$P" 2>/dev/null)" ] || { MINE=""; break; }
-            case "$P" in agents/*|.mind-data/*) continue ;; esac
-            MINE="$MINE $(printf '%q' "$P")"
-            WHEN="$WHEN $(date -u -r "$P" +%Y-%m-%dT%H:%MZ 2>/dev/null || echo deleted)"
-        done < <(grep -F -- "git blocked on: " "$OUT" 2>/dev/null | tail -n 1 | sed 's/.*git blocked on: //' | tr ' ' '\n')
-        if [ -n "$MINE" ]; then
-            echo "phase -0.3 way out: yours to settle:$MINE (last changed:$WHEN). Leave the other blocked paths to the pull. Look first: git status --short --$MINE; git diff HEAD --$MINE (?? is a new file: open it)"
-            echo "  Your own work, for this goal or a commit you put off: commit it. Another session's: leave it. A leftover of an earlier goal: run the next line with only the leftover paths in it. It keeps a copy, then pulls; if the pull is put off again, go on with the section"
-            echo "  bash core/scripts/worker-own-merge.sh clear-leftovers$MINE && bash core/scripts/iteration-push.sh --no-push"
-        fi
-    fi
 fi
 # An OPEN merge (MERGE_HEAD present) stops every commit and every pull here until it closes, and nothing
 # above names it: the pull only logs it and own-merge start refuses it. So each cycle names it, with the

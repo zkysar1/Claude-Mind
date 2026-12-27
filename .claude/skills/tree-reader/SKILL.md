@@ -50,7 +50,7 @@ Run this before every sub-command to set TREE_DIR.
 ```
 1. Read: {MIND_AGENT}/local-paths.conf
    (if MIND_AGENT not set: Glob for */local-paths.conf → use first match)
-2. Extract the value after "WORLD_PATH=" on the matching line, without its quotes
+2. Extract the value after "WORLD_PATH=" on the matching line
 3. TREE_DIR = {WORLD_PATH}/knowledge/tree
 ```
 

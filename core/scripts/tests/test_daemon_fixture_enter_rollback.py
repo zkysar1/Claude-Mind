@@ -1,4 +1,4 @@
-"""DaemonFixture leaves nothing of itself to later tests, also when its daemon fails to start.
+"""DaemonFixture rolls back the env it pinned when its daemon fails to start.
 
 __exit__ never runs when __enter__ raises, so the fixture must undo its own
 pins before it re-raises. Measured 2026-12-16: a daemon start that raised (a
@@ -8,7 +8,6 @@ every later test in the process.
 from __future__ import annotations
 
 import os
-import sys
 
 import pytest
 
@@ -66,20 +65,3 @@ def test_an_inherited_port_file_does_not_route_out_of_the_fixture(tmp_path, monk
     with DaemonFixture(world) as df:
         assert _rt._port() == str(df.port)
     assert os.environ["RT_PORT_FILE"] == str(foreign)     # and it is put back
-
-
-def test_nothing_loaded_from_the_projects_own_files_is_left(tmp_path, monkeypatch):
-    """A project that holds a copy of core/ handed that copy, deleted by then, to every later test of the process."""
-    world = tmp_path / "world"
-    world.mkdir()
-    before = list(sys.path)
-    monkeypatch.setattr(sys, "path", list(before))
-    with DaemonFixture(world) as df:
-        scripts = df.project_root / "core" / "scripts"
-        scripts.mkdir(parents=True)
-        (scripts / "only_in_this_project.py").write_text("HERE = __file__\n", encoding="utf-8")
-        sys.path.insert(0, str(scripts))     # as the daemon's endpoints do before they import from there
-        import only_in_this_project
-        assert only_in_this_project.HERE == str(scripts / "only_in_this_project.py")
-    assert sys.path == before
-    assert "only_in_this_project" not in sys.modules

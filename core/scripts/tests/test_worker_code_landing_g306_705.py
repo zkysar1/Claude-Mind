@@ -243,17 +243,6 @@ def test_gate_other_rc_fails_open_with_warn(tmp_path):
     assert "WARN worker-code-landing-gate rc=3" in p.stderr, p.stderr
 
 
-def test_gate_rc1_without_a_verdict_fails_open_with_warn(tmp_path):
-    """rc 1 with no verdict on stdout is a crash before main() (import or syntax error), not a refusal ()."""
-    p = _run_gate_harness(tmp_path, gate_rc=1,
-                          gate_output="ModuleNotFoundError: No module named '_runtime_bash'")
-
-    assert "HARNESS_RC=0" in p.stdout, p.stdout + p.stderr
-    assert "GATE_REFUSED=worker-code-landing-gate" not in p.stdout, p.stdout
-    assert "WARN worker-code-landing-gate rc=1" in p.stderr, p.stderr
-    assert not (tmp_path / "gate-calls-append.log").exists(), "a crash must not append a refusal to the goal"
-
-
 def test_gate_real_script_syntax():
     """The real worker-code-landing-gate.py has valid Python syntax."""
     # Just import and check it parses

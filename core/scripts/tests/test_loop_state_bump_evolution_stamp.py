@@ -14,7 +14,6 @@ also skips the evolution-log append (the _paths.py test seam).
 
 from __future__ import annotations
 
-import copy
 import importlib.util
 import os
 import re
@@ -104,14 +103,13 @@ def test_one_locked_write_carries_counter_and_stamp(tmp_path, monkeypatch):
     _, path = _seed(tmp_path, _base_wm())
     h = _import_helper()
     writes = []
-    import wm as wm_mod  # the op imports it when it writes
-    real = wm_mod.write_yaml
+    real = h.durable_write_text
 
-    def _record(p, data):
-        writes.append(copy.deepcopy(data))
-        return real(p, data)
+    def _record(p, text, *a, **kw):
+        writes.append(yaml.safe_load(text))
+        return real(p, text, *a, **kw)
 
-    monkeypatch.setattr(wm_mod, "write_yaml", _record)
+    monkeypatch.setattr(h, "durable_write_text", _record)
     report = {}
     assert h._run_field_op(path, "evolution-fired", {"stamp": "2026-03-04T05:06:07"}, report) == 0
     assert len(writes) == 1
@@ -163,8 +161,7 @@ def test_write_failure_prints_not_stamped(tmp_path, monkeypatch, capsys):
     def _boom(*a, **kw):
         raise OSError("disk full")
 
-    import wm as wm_mod
-    monkeypatch.setattr(wm_mod, "write_yaml", _boom)
+    monkeypatch.setattr(h, "durable_write_text", _boom)
     report = {}
     h._run_field_op(path, "evolution-fired", {"stamp": "2026-03-04T05:06:07"}, report)
     h._report_evolution_stamp("2026-03-04T05:06:07", report)

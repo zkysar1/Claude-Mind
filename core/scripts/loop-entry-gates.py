@@ -23,38 +23,15 @@ attribution stamp), so the verdict still comes back before Phase -0.5 writes
 loop-active and the heartbeat: batching the state read with those writes is the
 `heartbeat_without_running` desync (2026-05-13). Run this call alone.
 
---wm: on a `continue` verdict, also run the read-only
-wm-entry-check.sh (Phase -1's working-memory test) and add its object as "wm".
-It runs after the four gates, so the verdict and the exit code never depend on
-it. Its own timeout is WM_TIMEOUT (30 s), not the gates' 120 s: Phase -1 keeps
-the plain wm-entry-check.sh call as the fallback, so a slow read costs one
-extra call rather than holding the loop's first call up to 120 s more; 30 s
-still covers a daemon autospawn (5 s) plus a slow read. A run that fails,
-times out, or prints no object with needs_init gives "wm": {"error": ...} with
-NO needs_init key, and the line "wm-entry: not read (<why>)". The check's own
-failed read (needs_init false plus its error) passes through whole, as today.
-
---conventions: on a `continue` verdict, also do the orchestrator's Step 0 check
-(load-conventions.sh with the `conventions:` names of aspirations/SKILL.md) in
-process, through context_reads.run_check with peek=True, so it writes nothing:
-plain `check` deletes an agent-wide tracker that names another session, and this
-leaves that to the next Read's record. It prints, before the verdict line,
-"conventions: Read <path>" per path not in context, or "conventions: all in
-context", or "conventions: not checked (<why>)" when the front matter lists no
-names or the check raised; then Step 0 runs load-conventions.sh by hand. It
-never changes the verdict or the exit code.
-
 Rationale for each gate: core/config/rationale/aspirations-orchestrator-phase-notes.md
 (§ Phase -1.5, -1.45, -1.4) and core/config/rationale/directive-hold-pin.md.
 
 Prints any diagnostic text, then one JSON verdict line. Exit 0 continue, 10
-not_running, 11 not_runner, 12 graceful_stop, 13 pinned; 2 on any argument but
---wm and --conventions (each at most once, in either order).
+not_running, 11 not_runner, 12 graceful_stop, 13 pinned.
 """
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -63,58 +40,12 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
 CODES = {"continue": 0, "not_running": 10, "not_runner": 11, "graceful_stop": 12, "pinned": 13}
-WM_TIMEOUT = 30  # seconds for the --wm read (docstring)
-SKILL_MD = SCRIPT_DIR.parents[1] / ".claude" / "skills" / "aspirations" / "SKILL.md"
-FLAGS = ("--wm", "--conventions")
 
 
-def _run(script: str, *args: str, timeout: int = 120) -> subprocess.CompletedProcess:
+def _run(script: str, *args: str) -> subprocess.CompletedProcess:
     from _runtime_bash import bash_cmd  # guard-580/581: never a bare "bash"
     return subprocess.run(bash_cmd(SCRIPT_DIR / script, *args), capture_output=True,
-                          text=True, encoding="utf-8", errors="replace", timeout=timeout)
-
-
-def _wm(run) -> tuple[dict, str | None]:
-    """(wm-entry-check's object, None) or ({"error": why}, why): never a needs_init it did not print."""
-    try:
-        p = run("wm-entry-check.sh", timeout=WM_TIMEOUT)
-    except subprocess.TimeoutExpired:
-        why = f"timed out after {WM_TIMEOUT}s"
-    except Exception as exc:  # noqa: BLE001 - the verdict never depends on this read
-        why = f"could not run: {str(exc)[:120]}"
-    else:
-        try:
-            obj = json.loads(p.stdout or "")
-        except ValueError:
-            obj = None
-        if p.returncode != 0:
-            why = f"exited {p.returncode}"
-        elif not isinstance(obj, dict) or not isinstance(obj.get("needs_init"), bool):
-            why = f"no object with needs_init in its output ({len(p.stdout or '')} bytes)"
-        else:
-            return obj, None
-    return {"error": why}, why
-
-
-def conventions_lines(skill_md=None, scope=None, session_id=None) -> list[str]:
-    """Step 0's convention check, read-only: "Read <path>" lines, "all in context" or "not checked"."""
-    try:
-        from _skill_md import parse_front_matter
-        names = parse_front_matter(skill_md or SKILL_MD).get("conventions")
-        if not (isinstance(names, list) and names and all(isinstance(n, str) and n for n in names)):
-            return ["conventions: not checked (no conventions: in front matter)"]
-        import context_reads as engine
-        if scope is None:
-            from _paths import PROJECT_ROOT, WORLD_DIR, AGENT_DIR, AGENT_NAME
-            scope = engine.Scope(project_root=PROJECT_ROOT, world_dir=WORLD_DIR,
-                                 agent_dir=AGENT_DIR, agent_name=AGENT_NAME)
-        rc, out, err = engine.run_check(scope, names, session_id=session_id, peek=True)
-    except Exception as exc:  # noqa: BLE001 - Step 0 falls back to load-conventions.sh
-        return [f"conventions: not checked ({type(exc).__name__}: {str(exc)[:120]})"]
-    if rc != 0:
-        return [f"conventions: not checked (rc {rc}: {(err or '').strip()[-200:]})"]
-    paths = [ln.strip() for ln in (out or "").splitlines() if ln.strip()]
-    return [f"conventions: Read {p}" for p in paths] or ["conventions: all in context"]
+                          text=True, encoding="utf-8", errors="replace", timeout=120)
 
 
 def _notice(agent_dir) -> str | None:
@@ -126,7 +57,7 @@ def _notice(agent_dir) -> str | None:
     return text[:1000] or None
 
 
-def gates(run=None, agent_dir=None, wm=False) -> tuple[dict, list[str]]:
+def gates(run=None, agent_dir=None) -> tuple[dict, list[str]]:
     """(verdict record, text lines to print before it)."""
     run = run or _run
     say: list[str] = []
@@ -170,22 +101,15 @@ def gates(run=None, agent_dir=None, wm=False) -> tuple[dict, list[str]]:
     rec = {"verdict": "continue", "state": state}
     if rid_err and rid_rc == 0:
         rec["runner_note"] = rid_err[:300]
-    if wm:
-        rec["wm"], why = _wm(run)
-        if why:
-            say.append(f"wm-entry: not read ({why})")
     return rec, say
 
 
 def main(argv=None) -> int:
-    argv = list(argv or [])
-    if any(a not in FLAGS for a in argv) or len(set(argv)) != len(argv):
-        print("loop-entry-gates: takes no arguments but --wm and --conventions", file=sys.stderr)
+    if argv:
+        print("loop-entry-gates: takes no arguments", file=sys.stderr)
         return 2
     from _paths import AGENT_DIR
-    rec, say = gates(agent_dir=AGENT_DIR, wm="--wm" in argv)
-    if "--conventions" in argv and rec["verdict"] == "continue":
-        say = say + conventions_lines(session_id=os.environ.get("MIND_SID") or None)
+    rec, say = gates(agent_dir=AGENT_DIR)
     for line in say:
         print(line)
     print(json.dumps(rec))

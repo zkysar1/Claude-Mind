@@ -1424,10 +1424,9 @@ def write_archive_receipt(adir: Path, header: dict, results: list[dict], status:
 
 def nearest_existing(path) -> Path:
     """`path` (a str or a Path), or its closest ancestor that exists: a directory made on first
-    use is judged by the one it will be made in. A link counts as existing even when its target does
-    not, so an archive home on a drive that is gone reads as missing, not as the folder above it."""
+    use is judged by the one it will be made in."""
     path = Path(path)
-    while not os.path.lexists(path) and path != path.parent:
+    while not path.exists() and path != path.parent:
         path = path.parent
     return path
 
@@ -1626,9 +1625,7 @@ def gc_graveyard(base: Path, now: float, days: float, apply: bool,
 def gc_archives(base: Path, now: float, days: float, apply: bool,
                 deadline: float | None = None, clock=time.monotonic) -> dict:
     """Delete archives (base/<agent>/scratch-archive-<stamp>) older than days: the box-local archives of
-    cited entries are kept a month, not for ever. Dry run unless apply. base itself may be a link: a machine
-    short of space keeps it on its second drive (g-353-13823). Nothing below it is followed."""
-    base = Path(os.path.realpath(base))
+    cited entries are kept a month, not for ever. Dry run unless apply."""
     out = {"runs": 0, "files": 0, "disk_bytes": 0, "errors": 0, "applied": apply,
            "in_progress_kept": 0, "deferred": 0}
     if not _real_dir(base):

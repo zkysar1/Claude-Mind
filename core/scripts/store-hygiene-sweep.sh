@@ -18,10 +18,9 @@
 #   SWEEP_VERDICT: <PASS|FAIL|DRY-RUN>
 #   SWEEP_SCRATCH: <dir>
 #   SWEEP_ACTIONS: rotated=<N> capped=<N> compacted=<N> disabled=<N> within-bound=<N> error=<N>
-#                  (--no-apply: would-rotate, would-cap, would-compact in place of the first three)
 #   SWEEP_VERIFY:  <PASS|FAIL> (missing=<failing stores> refused=<N>)
 #   SWEEP_CANON:   <PASS|FAIL> (head-agrees=<N> byte-identical=<N> differs=<N>)
-#   SWEEP_CADENCE: <lastAchievedAt, and the gap since it against interval_hours>
+#   SWEEP_CADENCE: <text>
 #   SWEEP_ZERO_GOAL: <text>
 # A run that stops early prints SWEEP_VERDICT: FAIL, SWEEP_SCRATCH and SWEEP_ERROR.
 #
@@ -85,37 +84,38 @@ fail_early() {
 trap '[ -n "$VERDICT" ] || fail_early "stopped before the verdict; last log line: $(tail -n 1 "$LOG")"' EXIT
 
 # ── Step 0: cadence reading ─────────────────────────────────────────────────
-# Reads 's own record and reports its lastAchievedAt and the gap since
-# then against interval_hours. Through the daemon's goal query: goals sit inside
-# aspiration rows, and this box's copy of the queue can trail the store. The gap
-# ends at this run's claim when the record carries one newer than lastAchievedAt,
-# and at now otherwise ('started' can be a first start months back).
+# Reads 's own record from the world aspirations store and computes
+# the gap since lastAchievedAt against its interval_hours declaration. No
+# daemon, no external flag: a direct store read (guard-955 posture: this box's
+# STORAGE_BACKEND is exported above, and the read is pure).
 log "cadence_start $(date +%Y-%m-%dT%H:%M:%S)"
-CADENCE_RC=0
-bash "$SCRIPT_DIR/aspirations-query.sh" --goal-field id g-115-1651 --full > "$SCRATCH/cadence-goal.json" 2>> "$LOG" || CADENCE_RC=$?
 CADENCE_OUT="$($PYLAUNCH -c "
-import json
-from datetime import datetime, timezone
-if $CADENCE_RC:
-    print('cadence: the goal query for g-115-1651 failed (rc $CADENCE_RC)')
-    raise SystemExit
-rows = [r for r in json.load(open('$SCRATCH/cadence-goal.json', encoding='utf-8')) if r.get('source') == 'world']
-if not rows:
-    print('cadence: the goal query returned no world goal g-115-1651')
-    raise SystemExit
-rec = rows[0]
-ac, last = rec.get('achievedCount'), rec.get('lastAchievedAt')
-interval, claimed = rec.get('interval_hours'), rec.get('claimed_at')
-head = f'cadence: achievedCount={ac} lastAchievedAt={last} interval_hours={interval}'
-if not (last and interval):
-    print(head)
-    raise SystemExit
-last_at = datetime.fromisoformat(last)
-end, what = datetime.now(timezone.utc).replace(tzinfo=None), 'now'
-if claimed and datetime.fromisoformat(claimed) >= last_at:
-    end, what = datetime.fromisoformat(claimed), 'this claim'
-gap = (end - last_at).total_seconds() / 3600.0
-print(f'{head} gap={gap:.2f}h ({gap/float(interval):.2f}x declaration, to {what})')
+import json, glob, sys
+from datetime import datetime
+found = None
+for f in glob.glob('$WORLD_DIR/aspirations.jsonl'):
+    for ln in open(f, encoding='utf-8'):
+        try:
+            d = json.loads(ln)
+        except Exception:
+            continue
+        if d.get('id') == 'g-115-1651':
+            found = d
+            break
+    if found:
+        break
+if not found:
+    print('cadence: g-115-1651 record not found in store')
+    sys.exit(0)
+claimed = found.get('claimed_at') or found.get('started')
+last = found.get('lastAchievedAt') or found.get('last_achieved_at')
+interval = found.get('interval_hours')
+ac = found.get('achievedCount')
+if claimed and last and interval:
+    gap = (datetime.fromisoformat(claimed) - datetime.fromisoformat(last)).total_seconds() / 3600.0
+    print(f'cadence: achievedCount={ac} interval_hours={interval} gap={gap:.2f}h ({gap/float(interval):.2f}x declaration)')
+else:
+    print(f'cadence: achievedCount={ac} interval_hours={interval} (claimed={claimed} last={last})')
 " 2>&1 || echo "cadence: read failed")"
 log "cadence_end $(date +%Y-%m-%dT%H:%M:%S)"
 
@@ -304,9 +304,8 @@ acts = {}
 for r in doc['reports']:
     a = r.get('action', 'unknown')
     acts[a] = acts.get(a, 0) + 1
-bounded = ('rotated', 'capped', 'compacted') if $DO_APPLY else ('would-rotate', 'would-cap', 'would-compact')
 parts = []
-for k in bounded + ('disabled', 'within-bound', 'error'):
+for k in ('rotated', 'capped', 'compacted', 'disabled', 'within-bound', 'error'):
     parts.append(f'{k}={acts.get(k, 0)}')
 print(' '.join(parts))
 " 2>/dev/null || echo "rotated=? capped=? compacted=? disabled=? within-bound=? error=?")

@@ -57,8 +57,6 @@ from pathlib import Path
 
 import pytest
 
-from _framework_files import framework_files  # noqa: E402
-
 # Reads every script and every Python file of the framework, so no name reference
 # leads the scoped runner here.
 pytestmark = pytest.mark.tree_scanner
@@ -257,7 +255,7 @@ class NoBarePy3(unittest.TestCase):
 class NoInterpreterByNameInPython(unittest.TestCase):
     def setUp(self):
         self.files = {p.relative_to(REPO).as_posix(): p
-                      for p in framework_files(REPO, ("core", "mind_api/src"), ".py")
+                      for base in ("core", "mind_api/src") for p in (REPO / base).rglob("*.py")
                       if "tests" not in p.relative_to(REPO).parts}
 
     def test_a_python_child_is_started_with_sys_executable(self):

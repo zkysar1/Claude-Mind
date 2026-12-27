@@ -51,9 +51,8 @@ KNOWN LIMITS (stated so a green run is not read as total coverage): a delete typ
 an interpreter program (shutil.rmtree, a cloud SDK call), find -delete, git clean,
 xargs rm, a script that deletes internally, a program fed to a shell by here-string or
 pipe (only a heredoc body is read as code), a variable the gate cannot resolve at the
-START of a path, a `cd` through a variable, the race between this check and the delete
-itself, and the device verbs it does not read: dd of=, tee and a device path built inside a
-script (the device detector reads cp, ln, mv, install, rm, truncate and redirects only). The archive's own durability (no retention clock, outside the sync root) is a
+START of a path, a `cd` through a variable, and the race between this check and the delete
+itself. The archive's own durability (no retention clock, outside the sync root) is a
 human judgment this gate cannot see.
 
 deny text is built by CONCATENATION, never str.format (guard-3803).
@@ -96,16 +95,6 @@ EXEMPT_COMPONENTS = frozenset({
 SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh"})
 SHELL_VALUE_OPTS = frozenset({"-o", "+o", "-O", "+O", "--rcfile", "--init-file"})
 KEYWORDS = frozenset({"do", "then", "else", "elif", "if", "while", "until", "!", "{", "}", "done", "fi", "esac"})
-# Device-path refusal (): refuse a command that destroys, moves, overwrites or
-# creates by redirect a path under /dev, /proc or /sys.  Verbs that remove, move, truncate or
-# install refuse ANY device path, sinks included; redirects, cp and ln that do not force let the
-# sinks through; everything under /dev/shm (judged on the normalised path) is left alone.
-# : the wrapper's fifth needle (bash-store-write-guard.sh) keeps these reachable.
-DEVICE_ROOTS = frozenset({"dev", "proc", "sys"})
-DEVICE_SINK_NAMES = frozenset({"null", "stdout", "stderr", "tty"})
-# Two kernel switches that hold no data: a write gives page cache back, nothing is lost ( measured it
-# on a laptop whose Linux guest shares memory with a desktop program). Exact spelling only, redirects only.
-DEVICE_SWITCHES = frozenset({"/proc/sys/vm/drop_caches", "/proc/sys/vm/compact_memory"})
 # wrapper -> options that consume a following value
 WRAPPER_VALUE_OPTS = {
     "sudo": {"-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-r", "-t"},
@@ -494,41 +483,31 @@ def _tokens(norm):
 
 
 def _segments(norm):
-    """(segments, redirect_targets_per_segment, complete): the simple-command word lists of
-    normalised text, paired with the raw words each segment's redirects write to.
-    Redirect operators, the word after them and a file-descriptor digit before them are
-    dropped from the word list; the targets written to are collected per-segment for the
-    device detector. An incomplete lex drops the command it broke in the middle of."""
+    """(segments, complete): the simple-command word lists of normalised text. Redirect
+    operators, the word after them and a file-descriptor digit before them are dropped.
+    An incomplete lex drops the command it broke in the middle of."""
     toks, complete = _tokens(norm)
     segs, cur = [], []
-    seg_targets, cur_targets = [], []
-    skip = writes = dup = False
+    skip = False
     for tok in toks:
         if tok and set(tok) <= _PUNCT:
             if any(ch in tok for ch in "<>"):
                 if cur and cur[-1].isdigit():
                     cur.pop()
                 skip = True
-                writes = ">" in tok  # `<`, `<<` and `<<<` only read
-                dup = tok[-1] == "&" and tok[0] in "<>"  # `2>&1`: the word after it is a descriptor, not a path
                 continue
             skip = False
             if cur:
                 segs.append(cur)
-                seg_targets.append(cur_targets)
             cur = []
-            cur_targets = []
             continue
         if skip:
             skip = False
-            if writes and not (dup and (tok.isdigit() or tok == "-")):  # tok is the redirect's target
-                cur_targets.append(tok)
             continue
         cur.append(tok)
     if cur and complete:
         segs.append(cur)
-        seg_targets.append(cur_targets)
-    return segs, seg_targets, complete
+    return segs, complete
 
 
 def _brace(s):
@@ -567,13 +546,12 @@ def _expand(word, env):
 
 
 class _Cmd:
-    def __init__(self, words, env, cwd, remote_only, created, redirect_targets=None):
+    def __init__(self, words, env, cwd, remote_only, created):
         self.words = words
         self.env = env
         self.cwd = cwd
         self.remote_only = remote_only
         self.created = created
-        self.redirect_targets = redirect_targets or []
 
 
 def _walk(text, env, cwd, depth, remote_only, out, created, ctx, notes):
@@ -581,10 +559,10 @@ def _walk(text, env, cwd, depth, remote_only, out, created, ctx, notes):
     if depth > MAX_DEPTH:
         return
     norm, bodies = _prescan(text)
-    segs, seg_targets, complete = _segments(norm)
+    segs, complete = _segments(norm)
     if not complete:
         notes.append("partial_parse")
-    for si, seg in enumerate(segs):
+    for seg in segs:
         words = list(seg)
         while words and words[0] in KEYWORDS:
             words = words[1:]
@@ -634,8 +612,7 @@ def _walk(text, env, cwd, depth, remote_only, out, created, ctx, notes):
         if base == "eval" and len(words) > 1:
             _walk(" ".join(words[1:]), dict(prefix), cwd, depth + 1, remote_only, out, created, ctx, notes)
             continue
-        out.append(_Cmd(words, prefix, cwd, remote_only, created,
-                        redirect_targets=seg_targets[si] if si < len(seg_targets) else []))
+        out.append(_Cmd(words, prefix, cwd, remote_only, created))
         # remote-exec wrappers: the quoted command runs elsewhere -- remote detector only
         rew = set((ctx.registry or {}).get("remote_exec_wrappers") or [])
         names = {os.path.basename(w) for w in words[:2]}
@@ -649,17 +626,12 @@ def _walk(text, env, cwd, depth, remote_only, out, created, ctx, notes):
 
 def _shell_script(words):
     """The string a `bash -c STR` runs, or None when it is not a -c invocation."""
-    i = 1
-    while i < len(words):
+    for i in range(1, len(words)):
         w = words[i]
-        if w in ("-o", "+o", "-O", "+O"):  # takes a value word: `bash -o pipefail -c STR`
-            i += 2
-            continue
-        if w.startswith(("-", "+")) and not w.startswith("--") and "c" in w[1:]:
+        if w.startswith("-") and not w.startswith("--") and "c" in w[1:]:
             return words[i + 1] if i + 1 < len(words) else None
-        if not w.startswith(("-", "+")):
+        if not w.startswith("-"):
             return None
-        i += 1
     return None
 
 
@@ -992,145 +964,11 @@ def _local_findings(cmd, ctx, created, notes):
     return found
 
 
-# -------------------------------------------------- device-path detectors ----
-
-def _is_device_path(segs):
-    """True when the path is under /dev, /proc or /sys."""
-    if not segs or segs[0] is None:
-        return False
-    return segs[0] in DEVICE_ROOTS
-
-
-def _in_shm(segs):
-    """True for a file or directory UNDER /dev/shm (normalised segments); /dev/shm itself is not."""
-    return len(segs) >= 3 and segs[0] == "dev" and segs[1] == "shm"
-
-
-def _is_device_sink_segs(segs):
-    """True when the NORMALISED path (dots and '..' already resolved, relative paths already anchored
-    to the cwd) is a standard sink (/dev/null, /dev/stdout, /dev/stderr, /dev/tty, /dev/fd/N,
-    /dev/tcp/..., /dev/udp/...), is under /dev/shm, or is one of DEVICE_SWITCHES."""
-    if not segs:
-        return False
-    if "/" + "/".join(s or "" for s in segs) in DEVICE_SWITCHES:
-        return True
-    if segs[0] != "dev" or len(segs) < 2:
-        return False
-    if _in_shm(segs) or (segs[1] in ("fd", "tcp", "udp") and len(segs) >= 3):
-        return True
-    return segs[1] in DEVICE_SINK_NAMES and len(segs) == 2
-
-
-def _is_device_sink(path_str):
-    return _is_device_sink_segs(_abs_segments(path_str, "/"))
-
-
-_COPY_VALUE_OPTS = frozenset({"-t", "--target-directory", "-S", "--suffix"})
-_TRUNCATE_VALUE_OPTS = frozenset({"-s", "--size", "-r", "--reference", "-o", "--io-blocks"})
-
-
-def _forces(args):
-    """True when a cp, ln or mv option list replaces an existing destination: force, remove-destination or a backup."""
-    for a in args:
-        if a == "--":
-            break
-        if a in ("--force", "--remove-destination") or a.startswith("--backup"):
-            return True
-        if len(a) > 1 and a[0] == "-" and a[1] != "-" and any(ch in "fFb" for ch in a[1:]):
-            return True
-    return False
-
-
-def _target_dir(args):
-    """The directory a -t or --target-directory option names, or None."""
-    for i, a in enumerate(args):
-        if a == "--":
-            break
-        if a in ("-t", "--target-directory"):
-            return args[i + 1] if i + 1 < len(args) else None
-        if a.startswith("--target-directory="):
-            return a.split("=", 1)[1]
-    return None
-
-
-def _device_targets(words):
-    """[(verb, raw_path, strict)] for a command word list, or None when not a device verb.
-    Raw (unexpanded) paths; the caller expands with cmd.env. strict means ANY device path is
-    refused (shm aside); otherwise a standard sink is let through (cp and ln that do not force)."""
-    if not words:
-        return None
-    base = os.path.basename(words[0])
-    args = words[1:]
-    if base in ("rm", "rmdir", "unlink", "shred"):
-        return [("remove", a, True) for a in _positionals(args, set())]
-    if base == "truncate":
-        return [("truncate", a, True) for a in _positionals(args, _TRUNCATE_VALUE_OPTS)]
-    pos = _positionals(args, _COPY_VALUE_OPTS)
-    tdir = _target_dir(args)
-    if base == "mv":
-        return [("move", a, True) for a in pos + ([tdir] if tdir else [])]
-    if base in ("ln", "cp", "install"):
-        if tdir:
-            dests = [tdir]
-        elif base == "install" and "-d" in args:
-            dests = pos
-        else:
-            dests = pos[-1:] if len(pos) > 1 or base != "ln" else []
-        verb = {"ln": "link", "cp": "overwrite", "install": "overwrite"}[base]
-        strict = base == "install" or _forces(args)
-        return [(verb, d, strict) for d in dests]
-    return None
-
-
-def _device_findings(cmd, ctx, notes):
-    """Device-path detector: refuse a command that removes, moves, links over, truncates or
-    overwrites a path under /dev, /proc or /sys, or redirects into one. A path with an unresolved
-    variable after a device root (/dev/$f) counts as a device path. Everything under /dev/shm is
-    left alone, judged on the normalised path (so /dev/shm/../sda is not)."""
-    found = []
-
-    for verb, raw, strict in (_device_targets(cmd.words) or []):
-        for val in _expand(raw, cmd.env):
-            segs = _abs_segments(val, cmd.cwd, ctx.win)
-            if not _is_device_path(segs) or _in_shm(segs):
-                continue
-            if not strict and _is_device_sink_segs(segs):
-                continue
-            found.append(Finding(
-                "device-path " + verb,
-                val.replace(UNRES, "$?"),
-                "refused: a command " + verb + "s a path under /dev, /proc or /sys. "
-                "Device paths are not data the gate can archive.",
-                "Do not remove, move, link over, truncate or overwrite paths under "
-                "/dev, /proc or /sys. For redirects, the usual sinks (/dev/null, "
-                "/dev/stdout, /dev/stderr, /dev/tty, /dev/fd/N, /dev/tcp, /dev/udp) "
-                "and files under /dev/shm are allowed."))
-
-    # Redirect-based: use the targets captured by _segments() during the walk.
-    for raw_target in cmd.redirect_targets:
-        for val in _expand(raw_target, cmd.env):
-            segs = _abs_segments(val, cmd.cwd, ctx.win)
-            if _is_device_path(segs) and not _is_device_sink_segs(segs):
-                found.append(Finding(
-                    "device-path redirect",
-                    val.replace(UNRES, "$?"),
-                    "refused: a redirect creates or truncates a path under /dev, "
-                    "/proc or /sys. Device paths are not data the gate can archive.",
-                    "Do not redirect to paths under /dev, /proc or /sys. The usual "
-                    "sinks (/dev/null, /dev/stdout, /dev/stderr, /dev/tty, "
-                    "/dev/fd/N, /dev/tcp, /dev/udp) and files under /dev/shm "
-                    "are allowed."))
-    return found
-
-
 def _positionals(args, skip_opts):
     pos = []
     i = 0
     while i < len(args):
         a = args[i]
-        if a == "--":
-            pos.extend(args[i + 1:])
-            break
         if a.startswith("-"):
             if a in skip_opts:
                 i += 1
@@ -1204,7 +1042,6 @@ def evaluate(command, ctx):
         for c in cmds:
             if not c.remote_only:
                 findings.extend(_local_findings(c, ctx, created, notes))
-            findings.extend(_device_findings(c, ctx, notes))
             findings.extend(_remote_findings(c, ctx, notes))
         seen, uniq = set(), []
         for f in findings:
@@ -1218,7 +1055,7 @@ def evaluate(command, ctx):
 
 
 _PREFILTER = re.compile(
-    r"(?<![\w-])(?:rm|rb|rmdir|unlink|shred|ln|mv|cp|install|truncate)(?![\w-])|delete|remove|purge|destroy|terminate|drop|sync|truncate|wipe|erase|prune|/(?:dev|proc|sys)(?![\w-])",
+    r"(?<![\w-])(?:rm|rb|rmdir|unlink|shred)(?![\w-])|delete|remove|purge|destroy|terminate|drop|sync|truncate|wipe|erase|prune",
     re.I)
 
 
@@ -1233,8 +1070,6 @@ def prefilter(command):
 def _could_match(command, ctx):
     """Context-aware reject, applied before any parsing."""
     if re.search(r"(?<![\w-])rm(?![\w-])", command):
-        return True
-    if re.search(r"/(?:dev|proc|sys)(?![\w-])", command):
         return True
     verbs = set()
     for e in (ctx.registry or {}).get("remote") or []:

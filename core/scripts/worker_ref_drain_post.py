@@ -7,8 +7,8 @@ of them, and prints one verdict with every reason listed:
   record audit   merge_record_audit.py <pre>: did the merges lose or regress a record in a ledger?
   scoped suite   run-scoped-suite.sh --since <pre>: the tests that reference a module the merges changed, and
                  for a deleted one, the files that still name it
-  touched tests  the test files the merges added or modified, run explicitly: the scoped runner runs them
-                 too, but is silent about one whose tests all carry the daemon_integration mark
+  touched tests  the test files the merges added or modified, run explicitly: the scoped runner maps from
+                 changed SOURCE files, so a test file nothing else changed is selected by nothing
   domain leak    domain-leak-check.sh: no domain terms in the framework files
   served head    does the daemon serve code that is current for HEAD? Asked only when its code surface
                  changed since <pre>, and last, so a recycle the earlier checks armed can land first

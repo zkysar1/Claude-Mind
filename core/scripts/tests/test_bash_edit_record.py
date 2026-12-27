@@ -68,7 +68,6 @@ _FRAMEWORK_ENV_PREFIXES = (
 sys.path.insert(0, str(SCRIPT_DIR))
 sys.path.insert(0, str(CORE_SCRIPTS))
 from _bash_helpers import BASH as GIT_BASH  # noqa: E402
-from _frontier_world import world_self_role  # noqa: E402
 
 
 def _hermetic_env(**overrides) -> dict:
@@ -857,8 +856,6 @@ def test_every_gitignore_rule_that_names_one_file_under_a_scan_root_is_left_out_
 def test_no_file_is_left_out_that_gitignore_does_not_name():
     skip = _skip_module()
     unbacked = sorted(set(skip.SKIP_FILES) - _gitignore_file_rules(skip))
-    if unbacked and world_self_role() not in (None, "frontier"):
-        pytest.skip(f"a deployment owns its .gitignore, and this one has no rule for {unbacked}")
     assert not unbacked, f"left out of the log but not a .gitignore rule: {unbacked}"
 
 

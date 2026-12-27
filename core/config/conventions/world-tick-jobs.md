@@ -23,7 +23,6 @@ jobs:
     timeout_s: 600             # the run is killed after this long, 10 to 3600 (default 600)
     agents: [agent-a]          # optional: run only on a loop bound to a listed agent
     boxes: [box-a]             # optional: run only on a listed box (cold_snapshot.box_name, case and punctuation ignored)
-    platforms: [linux]         # optional: run only on a listed platform (sys.platform: linux, win32, darwin)
     enabled: true              # optional, default true
 ```
 
@@ -34,7 +33,6 @@ jobs:
 | A wrong type, a range miss, an unknown key, a duplicate name | That entry is skipped and named; its neighbours still run. The first of two same-named entries wins. |
 | The script | Must resolve, symlinks followed, to a regular file INSIDE `world/scripts/` (`core/scripts/` for the framework's registry). A registry is a file agents edit, so it cannot name an arbitrary file. |
 | `boxes` | Pins a job to the boxes it names, matched to `cold_snapshot.box_name()` (MACHINE_ID, else the hostname) with case and punctuation ignored, so `box-a`, `BOX_A` and `boxa` are one box. A box that cannot be named stands the job down. `--force` does not lift this gate. |
-| `platforms` | Runs a job only on the listed platforms (`sys.platform` values: `linux`, `win32`, `darwin`; case and punctuation ignored). A job that needs a platform's own module (fcntl.flock, a POSIX-only tool) names that platform and every other box stands it down visibly (`other-platform`, stamps nothing) instead of failing at import on every pass (g-370-12117). `--force` does not lift this gate. |
 | An entry with no `script` | Adjusts the framework job of that name (below). With no such job behind it, it is an entry whose script is missing. |
 
 A problem is warned about once on stderr, and it appears in the `problems` field of every tick's summary line until it is fixed.
@@ -42,7 +40,7 @@ A problem is warned about once on stderr, and it appears in the `problems` field
 ## What one tick does
 
 Per job, cheapest gate first: `disabled` -> `not-applicable-unbound` / `other-agent` (the `agents` filter, case-insensitive)
--> `other-platform` (the `platforms` filter) -> `not-applicable-unknown-box` / `other-box` (the `boxes` filter) -> `already-running` (a claim younger than `timeout_s` + 300 s) -> `not-due` (the interval; `--force` skips only this one) -> due.
+-> `not-applicable-unknown-box` / `other-box` (the `boxes` filter) -> `already-running` (a claim younger than `timeout_s` + 300 s) -> `not-due` (the interval; `--force` skips only this one) -> due.
 
 A due job is CLAIMED first (`last_start` and `running_since` stamped), then its run is spawned detached. A stamp that did
 not save spawns nothing. A run that never reports leaves `running_since`, which stops blocking once the timeout

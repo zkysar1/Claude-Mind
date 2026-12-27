@@ -284,8 +284,8 @@ else
     echo "Mode B skeleton dirs (empty) under world-parent can be safely removed once \`find -type f\` confirms emptiness."
     echo "Mode D residue (drive-letter / U+F03A names at PROJECT_ROOT): FIRST follow rb-939 three-probe diagnosis"
     echo "  (cruft mtime + git log fix-commit time + daemon start time) AND guard-554 (curl /v1/admin/health,"
-    echo "  confirm git_head_sha matches \`git rev-parse HEAD\`, else \`bash core/scripts/mind-api-start.sh --restart\`; never kill the number"
-    echo "  in daemon.pid by hand: in a sealed home it is the agent's own program) BEFORE removing the cruft directory."
+    echo "  confirm git_head_sha matches \`git rev-parse HEAD\`, kill+respawn via \`Stop-Process -Id \$(cat mind_api/state/daemon.pid) -Force\`"
+    echo "  on Windows or \`kill \$(cat mind_api/state/daemon.pid)\` on POSIX) BEFORE removing the cruft directory."
 fi
 
 # ─── Auto-clean (Mode D only, opt-in, daemon-health-gated) ──────────────

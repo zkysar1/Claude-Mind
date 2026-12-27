@@ -1090,22 +1090,18 @@ garbage. Pinned (and mutation-proved) by
 
 **Append-cheap by contract** (guard-875@ayoai-mind): recording is one `open(..., "a")` + write, never a
 read of the whole file — this runs on every read and every fetch. Only `provenance-check` pays
-a full read, once per explicit query, off the hook path.
+a full read, once, on an explicit query, off the hook path.
 
 **Query API.**
 
 ```bash
 bash core/scripts/provenance-check.sh <url-or-path-or-node-key>     # exit 0 = retrieved
 bash core/scripts/provenance-check.sh --session-id <sid> --quiet <q>  # exit code only
-bash core/scripts/provenance-check.sh --session-id <sid> <q> <q> ...  # one verdict line per query
 ```
 
 Exit 0 prints `RETRIEVED\t<kind>\t<when>\t<value>` per hit; exit 1 means no record; exit 2 is a
-usage error. With several queries each gets one line, in order, naming it (`RETRIEVED this
-session: <q>` with its hits indented under it, `NOT RETRIEVED this session: <q>`, or `unknown
-(<reason>): <q>` when it could not be checked), and exit 0 means every one was retrieved
-(item 505; the wrapper used to keep only the last positional). File paths are answered from
-the read lanes, so one call covers a Read and a WebFetch alike.
+usage error. File paths are answered from the read lanes, so one call covers a Read and a
+WebFetch alike.
 
 **READ THE NEGATIVE CORRECTLY.** Exit 1 means *"no tool-fetch record in this session's
 manifest"* — never *"this URL was fabricated"*. The manifest is fed by hooks bound to the

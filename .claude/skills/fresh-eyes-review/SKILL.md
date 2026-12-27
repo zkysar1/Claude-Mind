@@ -93,15 +93,15 @@ re-reading.
   #     authoritative read means no N this pass, never a mirror fallback. Why each branch
   #     is load-bearing:
   #     core/config/rationale/fresh-eyes-series-index-probe.md.
-  Bash: bash core/scripts/fresh-eyes-series-n.sh --prior --rules
+  Bash: bash core/scripts/fresh-eyes-series-n.sh --prior
   #     ⚠ POSITIVE-CONTROL WHATEVER THIS PROBE RETURNS (guard-2421) against a shard
   #     whose N you have confirmed FROM THE ROWS — and NOT against the shard-index table.
   #     It prints the prior point under N. A row or heading that only names a child
   #     node is a pointer: read that node (backend-cat.sh cat) before you re-derive.
   #     `series: none` = this world keeps no series: skip the rest of 2.0 and the row.
   # (b) The parent's Decision Rules + measurement recipe (load-bearing — see 2.2b
-  #     SOURCE below): sed the ranges (a)'s "rules:" lines name; do NOT Read
-  #     whole. No list, or "rules: not read":
+  #     SOURCE below). Rules sit in two child files: grep headers and rule starts,
+  #     sed the ranges you need; do NOT Read whole.
   Bash: source core/scripts/_paths.sh && grep -nE '^(##|[0-9]+\. \*)' "$WORLD_PATH"/knowledge/tree/system/directive-lane-compliance{.md,/*rules-*.md}
   # (c) OPTIONAL index only: tree-read.sh --node directive-lane-compliance. Useful
   #     for child_count / confidence. Never a substitute for (a).
@@ -123,11 +123,8 @@ Read agents/<agent>/self.md
   → capture body content (after YAML front matter) and last_updated
 
 # 2.2 Aspiration portfolio — active work snapshot
-Bash: bash core/scripts/fresh-eyes-briefing-reads.sh --from 2.2   # Bash timeout 600000
-  # 2.2-2.6b, a block each. FAILED = UNMEASURED, never empty: run its `not read`
-  # fallback alone. A block in a file: Read it whole.
-# block: program-portfolio.sh --json; program-portfolio.sh --source agent --json
-  # world queue, then this agent's; rc 2 = that queue UNMEASURED
+Bash: program-portfolio.sh --json; program-portfolio.sh --source agent --json
+  # world queue, then this agent's; rc 2 = that queue's portfolio UNMEASURED
 Per active aspiration take id, title, priority, ratio and top_goals as printed.
 Completion comes from `progress`, never a count of `goals[]`, which holds only
 non-terminal goals here (guard-3410).
@@ -136,7 +133,7 @@ non-terminal goals here (guard-3410).
 # A standing user directive in team-state OUTRANKS the agent's own gate (e.g.
 # self.md's PM-First Gate).
 # Enforced by guard-1428. WHY: core/config/rationale/fresh-eyes-review-signal-history.md § 2.2b
-# block: team-state-read.sh --field strategic_focus --json
+Bash: team-state-read.sh --field strategic_focus --json
   → IF non-null: capture primary, rationale, set_by, set_at, acknowledged_by
   → call this strategic_focus
   → for every aspiration id named in primary, note its live completion ratio
@@ -145,8 +142,9 @@ non-terminal goals here (guard-3410).
   → Phase 3 MUST weigh the mix against this directive BEFORE any internal
     gate, and MUST state the comparison explicitly — including when the mix
     complies. "The internal gate passed" is NOT a verdict on its own.
-  → MEASURING the mix — one read-only block (the precheck runs it every iteration):
-    # block: bash core/scripts/directive-mix-check.sh   (default 168h; --window-hours N)
+  → MEASURING the mix — one read-only call (the precheck's always-run lane runs
+    the same script every iteration):
+    Bash: bash core/scripts/directive-mix-check.sh   # default 168h window; --window-hours N
     It reads the FULL store of both queues through aspirations-query.sh, never the
     compact (which holds no completed goal at all, g-115-3622). It is the one place
     to count one-off closes by `completed_at`, NOT `completed_date` (guard-3690), and
@@ -166,7 +164,7 @@ non-terminal goals here (guard-3410).
 
 # 2.3 Self-evolution signals in pending-questions
 # WHY: core/config/rationale/fresh-eyes-review-signal-history.md § 2.3
-# block: pq-signal-classify.sh --agent "$MIND_AGENT"
+Bash: pq-signal-classify.sh --agent "$MIND_AGENT"
   → It reads pending-questions-read.sh and board-read.sh --channel decisions --since
     30d (the `self.md` Decision Authority surface: decisions already executed), drops
     records outside the window and questions whose `status` is closed (g-115-2486),
@@ -186,9 +184,11 @@ non-terminal goals here (guard-3410).
 # --unread-only (g-115-2486): count only UNACTIONED signals; a signal marked read
 # via `board.py mark-read` drops out of the count.
 # WHY: core/config/rationale/fresh-eyes-review-signal-history.md § 2.3b
-  → **READ THE BASELINE FIRST — do not hand-apply (a-pre) and (a0) (guard-399).**
-# block: board-read.sh --channel findings --since 30d --unread-only --json \
+  → **RUN THE BASELINE FIRST — do not hand-apply (a-pre) and (a0) (guard-399).**
+```
+Bash: board-read.sh --channel findings --since 30d --unread-only --json \
         | py -3 core/scripts/board-signal-classify.py --agent "$MIND_AGENT" --with-text
+```
     It applies (a-pre)'s regex verbatim and (a0)'s tag arithmetic through
     `peer_surface.routing_tag_targets_agent`, and returns `receipts_dropped`,
     `excluded_other_agents_signal`, `untagged`, `directed` and
@@ -204,7 +204,7 @@ non-terminal goals here (guard-3410).
     (core/config/rationale/fresh-eyes-board-signal-attribution.md) § "Moved
     from Phase 2.3b (2026-12-22)" and § "The `--since 30d` window".
     `input_bytes` (what the read returned) sits beside `total`. **`input_bytes: 0`
-    IS NOT A QUIET BOARD:** a failed read leaves 0 there (its rc is on the header),
+    IS NOT A QUIET BOARD:** a failed read leaves 0 there (its error prints above),
     and so does a window with no unread finding, so report zero signals from it
     only when the read printed no error. A non-zero `input_bytes` with `total: 0`
     means the read's output was not JSONL.
@@ -268,7 +268,9 @@ non-terminal goals here (guard-3410).
 # The dev STAGE is NOT in evolution-log.jsonl (schema: {date, event, details}),
 # and a correct read is still ambiguous, so classify it (guard-4759). WHY:
 # core/config/rationale/fresh-eyes-review-signal-history.md § 2.4
-# (2.4-2.6b: blocks of the 2.2 call)
+Bash: bash core/scripts/fresh-eyes-briefing-reads.sh   # Bash timeout 600000
+  # 2.4-2.6b in order, one block each, verbatim. A FAILED block is that input
+  # UNMEASURED, never empty; go on. A block in a file: Read the file whole.
 # block: curriculum-evaluate.sh
   → capture current_stage (+ stage_name / all_passed / terminal_stage / next_stage).
     Branch on SHAPE per the cadence-battery contract: terminal_stage:true with

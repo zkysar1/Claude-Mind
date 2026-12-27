@@ -99,15 +99,11 @@ echo "  Created directory structure"
 # Self placeholder (populated by /start conversation)
 touch "$AGENT/self.md"
 echo "  Created self.md placeholder"
-# Program-alignment verdict features: append-only, written only by program-alignment-record.py (item 517).
-touch "$AGENT/program-alignment-features.jsonl"
 
 extract_initial_state "$CONFIG/profile.yaml"             "$AGENT/profile.yaml"
 extract_initial_state "$CONFIG/developmental-stage.yaml"  "$AGENT/developmental-stage.yaml"
 extract_initial_state "$CONFIG/curriculum.yaml"           "$AGENT/curriculum.yaml"
 touch "$AGENT/curriculum-promotions.jsonl"
-# Retrieval verdict features: append-only, written only by utilization-feedback.py (training data, item 514).
-touch "$AGENT/retrieval-utility-features.jsonl"
 
 # --- 3. Local aspiration queue ---
 # Detect first vs subsequent agent to determine bootstrap aspirations
@@ -175,8 +171,6 @@ rm -f "$AGENT/.queue-unfinished"
 fi
 
 touch "$AGENT/aspirations-archive.jsonl"
-# Board disposition features: append-only, written only by board_triage.py dispose (training data, item 515).
-touch "$AGENT/board-triage-features.jsonl"
 if seed_needed "$AGENT/aspirations-meta.json"; then
 cat > "$AGENT/aspirations-meta.json" << 'EOF'
 {"last_updated": null, "last_evolution": null, "session_count": 0, "readiness_gates": {}}
@@ -186,8 +180,6 @@ fi
 # --- 4. Raw experience archive (per-agent, MemCollab principle) ---
 touch "$AGENT/experience.jsonl"
 touch "$AGENT/experience-archive.jsonl"
-# Insight-score features: append-only, written only by curator-gate.py (training data, item 516).
-touch "$AGENT/curator-gate-features.jsonl"
 if seed_needed "$AGENT/experience-meta.json"; then
 cat > "$AGENT/experience-meta.json" << 'EOF'
 {"last_updated":null,"total_live":0,"total_archived":0,"by_type":{},"by_category":{}}
@@ -207,9 +199,6 @@ echo "  Created experience archive"
 # --- 5. Activity log ---
 touch "$AGENT/journal.jsonl"
 echo "  Created journal"
-
-# Grooming verdict features: append-only, written only by groom_kit.py readback (training data).
-touch "$AGENT/candidate-grooming-features.jsonl"
 
 # --- 6. Domain-specific tools ---
 # Note: forged-skills.yaml and skill-relations.yaml are world-level (shared across agents).

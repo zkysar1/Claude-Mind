@@ -233,7 +233,7 @@ def test_the_guides_way_out_of_an_old_clone_keeps_its_owners_work(env_local, ori
     put(repo, {".env.local": env_local} if env_local else {})
     put(repo, {"world/w.txt": "what it knows\n"})  # the default place
     # started outside the folder: Windows renames no folder that a process was started in
-    r = subprocess.run([BASH, "-ec", "cd my-mind-project\n" + block.replace("<this-repo>", f'"{origin.as_posix()}"')], cwd=str(tmp_path),
+    r = subprocess.run([BASH, "-ec", "cd my-mind-project\n" + block.replace("<this-repo>", origin.as_posix())], cwd=str(tmp_path),
                        capture_output=True, text=True, env={**ENV, **WHO}, timeout=120)
     assert r.returncode == 0, (r.stdout, r.stderr)
     now = held(repo)
@@ -539,23 +539,6 @@ def test_a_list_without_room_is_never_taken_for_the_whole_one(state, room, clone
 
 
 @needs_proc
-def test_a_link_is_never_taken_for_a_file_that_git_cut_short(clone, tmp_path):
-    """It leads to nothing, or to a page that is still empty. git writes no link in the place of a release's file: an owner did."""
-    cut_at(clone, tmp_path, 7)
-    assert merge(clone, "v1.1.0").returncode == -9
-    (clone / "agents/a/empty.txt").touch()
-    for rel, to in ((MANY[0], "../../agents/a/no-page.txt"), (MANY[1], "../../agents/a/empty.txt")):
-        (clone / rel).unlink()
-        (clone / rel).symlink_to(to)
-    r = merge(clone, "v1.1.0")
-    assert r.returncode == 0 and held(clone) == {**want(1), "agents/a/empty.txt": ""}, (r.stdout, r.stderr)
-    ref = g(clone, "for-each-ref", "--format=%(refname)", "refs/framework-merge/")
-    links = [line.split() for line in g(clone, "ls-tree", "-r", ref).splitlines() if line.startswith("120000 ")]
-    assert [(path, g(clone, "cat-file", "blob", blob)) for _, _, blob, path in links] == [
-        (MANY[0], "../../agents/a/no-page.txt"), (MANY[1], "../../agents/a/empty.txt")]
-
-
-@needs_proc
 def test_an_index_that_a_power_cut_emptied_is_not_a_whole_tree(clone, tmp_path):
     cut_at(clone, tmp_path, 2)  # before the release's new file: only git could tell what is different
     assert merge(clone, "v1.1.0").returncode == -9
@@ -585,16 +568,10 @@ def test_an_update_begins_only_once_its_note_is_written(clone):
     nothing_left_over(clone)
 
 
-def test_an_update_begins_only_with_room_for_gits_index_twice(clone, tmp_path):
-    """git writes it last, beside the old one, forward and back: without that room two releases stayed mixed. Twice, because
-    the agents go on writing. Here there is room for one and a half."""
+def test_an_update_begins_only_with_room_for_gits_index(clone, tmp_path):
+    """git writes it last, beside the old one, forward and back: without that room two releases stayed mixed."""
     was, head = unsaved(clone), g(clone, "rev-parse", "HEAD")
-    room = (clone / ".git/index").stat().st_size * 3 // 2
-    full = """n=$({real} "$@" | wc -c)
-[ "$n" -le {room} ] || {{ {real} "$@" | head -c {room}; echo "no room" >&2; exit 1; }}
-exec {real} "$@"
-"""
-    r = merge(clone, "v1.1.0", env=shimmed(tmp_path / "bin", full, "cat", room=room))
+    r = merge(clone, "v1.1.0", env=shimmed(tmp_path / "bin", '{real} "$1"; echo "no room" >&2; exit 1\n', "cat"))
     assert r.returncode == 2 and "no room for another copy of git's index; nothing changed" in r.stderr, (r.stdout, r.stderr)
     assert state(clone) == was and g(clone, "rev-parse", "HEAD") == head
     nothing_left_over(clone)
@@ -682,8 +659,6 @@ INSTEAD_OF_THE_MERGE = OLD_GIT + 'case " $* " in *" merge --ff "*) %s ;; esac\n'
 # What a git before 2.38 does when a merge fails: it makes every file as the last commit has it, then brings back what was not committed.
 # Here it finds no room for the second half.
 NO_WAY_BACK = INSTEAD_OF_THE_MERGE % "{real} read-tree --reset -u HEAD; exit 128"
-# The chmod of macOS looks for its options before the mode only, and takes a later "--" for a file.
-CHMOD_OF_MACOS = 'case "$0 $2" in *"/chmod --") echo "chmod: --: No such file or directory" >&2; exit 1 ;; esac\n'
 CUTS = {"cut off before that": "", "cut off after that": "{real} read-tree --reset -u HEAD; ", "cut off when all is done": '{real} "$@"; '}
 PAGES = ["agents/a/journal.txt", "agents/a/a page, très long.txt"] + ['agents/a/"so\\so" she said.txt'] * (os.name != "nt")
 
@@ -713,7 +688,7 @@ def test_uncommitted_work_is_brought_back_after_a_merge_without_room(then, clone
     git = INSTEAD_OF_THE_MERGE % (CUTS[then] + "kill -9 $PPID; exit 137") if then in CUTS else NO_WAY_BACK
     half = 'case " $* " in *" cat-file --filters "*) echo "day o"; exit 128 ;; esac\n'
     for n, fault in enumerate([git + half, half] if then == "still no room" else [git]):
-        r = merge(clone, "v1.1.0", env=shimmed(tmp_path / f"bin{n}", fault + CHMOD_OF_MACOS + 'exec {real} "$@"\n', "git", "chmod"))
+        r = merge(clone, "v1.1.0", env=shimmed(tmp_path / f"bin{n}", fault + 'exec {real} "$@"\n', "git"))
         assert r.returncode == {"room again": 2, "still no room": 1}.get(then, -9), (r.stdout, r.stderr)
         if then == "room again":
             assert state(clone) == was
@@ -737,39 +712,6 @@ def test_work_that_was_written_over_since_is_kept_in_a_commit(clone, tmp_path):
     now = held(clone)
     assert r.returncode == 0 and now[PAGES[0]] == "day one\nday three\n" and now[PAGES[1]] == "day one\nday two\n", (r.stdout, r.stderr)
     assert g(clone, "show", f"{ref}:{PAGES[0]}") == "day one\nday two"
-
-
-def without_room(clone, tmp_path, then=""):
-    """An update by an old git that found no room to bring the uncommitted work back into its files, and `then` did something more."""
-    git = NO_WAY_BACK.replace("exit 128", then + "exit 128") + 'exec {real} "$@"\n'
-    return merge(clone, "v1.1.0", env=shimmed(tmp_path / "bin", git, "git"))
-
-
-def test_a_page_comes_back_although_git_took_its_folder_away(clone, tmp_path):
-    commit(clone, {"agents/b/page.txt": "day one\n"}, "another agent")
-    put(clone, {"agents/b/page.txt": "day one\nday two\n"})
-    was = state(clone)
-    r = without_room(clone, tmp_path, "rm -r agents/b; ")
-    assert r.returncode == 2 and "uncommitted changes of 1 file(s) are back" in r.stdout and state(clone) == was, (r.stdout, r.stderr)
-    nothing_left_over(clone)
-
-
-def test_a_page_comes_back_with_the_line_ends_of_this_checkout(clone, tmp_path):
-    g(clone, "config", "core.autocrlf", "true")
-    (clone / PAGES[0]).write_bytes(b"day one\r\nday two\r\n")
-    r = without_room(clone, tmp_path)
-    assert r.returncode == 2 and (clone / PAGES[0]).read_bytes() == b"day one\r\nday two\r\n", (r.stdout, r.stderr)
-    nothing_left_over(clone)
-
-
-@pytest.mark.skipif(os.name == "nt", reason="making a link is a right of its own there")
-def test_a_page_that_had_become_a_link_is_kept_and_never_written_as_text(clone, tmp_path):
-    (clone / PAGES[0]).unlink()
-    (clone / PAGES[0]).symlink_to("where the journal is now.txt")
-    r = without_room(clone, tmp_path)
-    ref = re.search(r"1 file\(s\) .* or are links: .* is kept in (refs/framework-merge/\S+)", r.stdout).group(1)
-    assert r.returncode == 2 and (clone / PAGES[0]).read_text() == "day one\n", (r.stdout, r.stderr)
-    assert g(clone, "ls-tree", ref, PAGES[0]).startswith("120000 ") and g(clone, "show", f"{ref}:{PAGES[0]}") == "where the journal is now.txt"
 
 
 def test_the_work_comes_back_also_when_somebody_deleted_the_note(clone, tmp_path):
@@ -816,17 +758,14 @@ def test_what_an_old_git_cannot_note_is_refused_in_its_own_words(clone, tmp_path
 
 @pytest.mark.parametrize("old_git", [False, True], ids=["", "a git before 2.38"])
 def test_the_work_stays_in_its_files_while_git_merges(old_git, clone, tmp_path):
-    """With merge.autoStash in the customer's own settings git would take it out for the whole merge. And the name that an old
-    git's way gives it is gone again: the next update would take that state for work that has to come back."""
+    """With merge.autoStash in the customer's own settings git would take it out for the whole merge."""
     was = unsaved(clone)
     g(clone, "config", "merge.autoStash", "true")
-    g(clone, "config", "filter.look.smudge", "cat agents/a/journal.txt >> .git/seen; cat")  # git runs it for each file it writes
+    g(clone, "config", "filter.look.smudge", "cat agents/a/journal.txt > .git/seen; cat")  # git runs it for each file it writes
     (clone / ".git/info/attributes").write_text("* filter=look\n")
     env = shimmed(tmp_path / "bin", OLD_GIT + 'exec {real} "$@"\n', "git") if old_git else None
     assert merge(clone, "v1.1.0", env=env).returncode == 0 and state(clone)[0].items() >= {p: was[0][p] for p in PAGES}.items()
-    looks = (clone / ".git/seen").read_text(encoding="utf-8")
-    assert looks and looks.replace("day one\nday two\n", "") == "", looks
-    nothing_left_over(clone)
+    assert (clone / ".git/seen").read_text(encoding="utf-8") == "day one\nday two\n"
 
 
 @pytest.mark.parametrize("room", ["at once", "later"])
@@ -898,8 +837,7 @@ exec {{real}} "$@"
 @needs_new_git
 def test_a_merge_that_git_cannot_work_out_changes_nothing(clone, tmp_path):
     was, head = unsaved(clone), g(clone, "rev-parse", "HEAD")
-    for n, answer in enumerate(["echo 'no room' >&2; exit 128", "echo 'no tree id'; exit 0", "exit 1", "{real} rev-parse 'HEAD^{tree}'; exit 1",
-                                "{real} rev-parse 'HEAD^{tree}'; echo core/lib/m1.txt; echo 'no room' >&2; exit 128"]):
+    for n, answer in enumerate(["echo 'no room' >&2; exit 128", "echo 'no tree id'; exit 0", "exit 1", "{real} rev-parse 'HEAD^{{tree}}'; exit 1"]):
         git = 'case " $* " in *" merge-tree --write-tree --name-only "*) ' + answer + ' ;; esac\nexec {real} "$@"\n'
         r = merge(clone, "v1.1.0", env=shimmed(tmp_path / f"bin{n}", git, "git"))
         assert r.returncode == 2 and "could not work out the merge; nothing changed" in r.stderr, (n, r.stdout, r.stderr)
@@ -972,7 +910,7 @@ def test_what_it_cannot_do_it_says_and_changes_nothing(clone, tmp_path):
     assert held(clone) == before
     outside = tmp_path / "plain"
     outside.mkdir()
-    r = merge(outside, "v1.1.0", env={"GIT_CEILING_DIRECTORIES": str(tmp_path)})  # the folder for temporary files can lie in a checkout
+    r = merge(outside, "v1.1.0")
     assert r.returncode == 2 and "not a git checkout" in r.stderr
 
 

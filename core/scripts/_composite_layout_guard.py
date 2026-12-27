@@ -19,9 +19,7 @@ loaded, the committed code it was read back with, and the shapes the head had. A
 pays one JSON parse of the head. A failed proof is kept for RETRY_S, so a refused box does not pay it on every write.
 
 A refusal is written to the daemon's log and to a marker file (`marker_path`), which aspirations-claim.sh and
-aspirations-release.sh print: the worker on that box is the one who can put the file back. A box where nobody claims
-prints nothing, so each cause also gets one line on the coordination board, sent by a process of its own: a board that
-cannot be written changes nothing about the write of the list (g-374-17994)."""
+aspirations-release.sh print: the worker on that box is the one who can put the file back."""
 from __future__ import annotations
 
 import contextlib
@@ -30,7 +28,6 @@ import json
 import logging
 import os
 import re
-import socket
 import subprocess
 import sys
 import tempfile
@@ -54,9 +51,6 @@ BUDGET_S = 8         # the time one whole answer may take: the writer holds the 
 _HEAD_KEYS = frozenset(("composite", "span", "joined_md5", "joined_bytes", "aspirations", "segments", "tails"))
 _ENTRY_KEYS = frozenset(("md5", "bytes", "goals"))
 _GOAL_RANGE = re.compile(r"(?:[0-9]+|x)\Z")
-AUTHOR = "owncloud-sync"            # the board's name for what a service says (_board_paths.AUTOMATION_AUTHORS)
-POST_WAITS_S = (0, 5, 15, 45, 150) + (300,) * 9  # tries over some 50 minutes: a service may be starting, or the board down
-CLAIM_S = 600                       # how long an empty claim is left to its sender
 
 
 def _source_id() -> str:
@@ -217,129 +211,6 @@ def alarm(what: str, text: str) -> None:
     _LOG.error("STORE CODE ALARM: %s", text)
     _standing[what] = "STORE CODE ALARM, %s: %s\n" % (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), text)
     _write(marker_path(), "".join(_standing.values()))
-    _announce(what, text)
-
-
-def _throwaway(root: Path, temp: Path) -> bool:
-    """A copy that will not stay: under the temp folder, or under a folder named temp or tmp."""
-    return root == temp or temp in root.parents or bool({"temp", "tmp"} & {part.lower() for part in root.parts})
-
-
-def _fleet_checkout() -> bool:
-    """Is this a checkout that serves the fleet? A test run, a throwaway copy and a linked worktree (its .git is a file)
-    send no board line."""
-    if os.environ.get("PYTEST_CURRENT_TEST"):
-        return False
-    root = ROOT.resolve()
-    return (root / ".git").is_dir() and not _throwaway(root, Path(tempfile.gettempdir()).resolve())
-
-
-def _announce(what: str, text: str) -> None:
-    """Start the process that sends the alarm's board line, and do not wait for it: this runs inside a write of the list."""
-    try:
-        if not _fleet_checkout():
-            return
-        log = _state_dir() / "store-code-alarm-post.log"
-        log.parent.mkdir(parents=True, exist_ok=True)
-        env = dict(os.environ)
-        if env.get("RUNTIME_DIR"):  # through the service of that folder, never through the one of the shared folder
-            env["RT_PORT_FILE"] = str(Path(env["RUNTIME_DIR"]) / "daemon.port")
-        apart = ({"creationflags": subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP}
-                 if sys.platform == "win32" else {"start_new_session": True})
-        with open(log, "ab") as out:
-            subprocess.Popen([sys.executable, str(HERE / "_composite_layout_guard.py"), "post", what, text],
-                             cwd=str(ROOT), env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=out, **apart)
-    except Exception as exc:  # noqa: BLE001 - no board line is worth a failed write
-        _LOG.warning("store code alarm: no board line was started: %s", exc)
-
-
-def _cause(what: str, text: str) -> tuple:
-    """(a key for why the alarm stands, the store code files that differ from their commit). Changed store code is the
-    cause, whether a start or a write found it; without any the sentence is, its numbers and temp names left out."""
-    try:
-        changed = changed_store_code()
-    except (OSError, subprocess.SubprocessError):
-        changed = []
-    if changed:  # changed store code is the cause
-        seen = ["%s=%s" % (name, hashlib.sha256((ROOT / name).read_bytes()).hexdigest() if (ROOT / name).is_file()
-                           else "gone") for name in sorted(changed)]
-    else:
-        seen = [LOADED, re.sub(r"\S*layout-proof-\S*|\d+", "#", text.replace(what, ""))]
-    return hashlib.sha256("\n".join(seen).encode("utf-8")).hexdigest()[:16], changed
-
-
-def _claim(key: str) -> Optional[Path]:
-    """The right to send the line of one cause, as the file that records it: it stops two senders at once, and a claim
-    with a time in it says the line was sent. A later return of that cause shows in the log and the marker."""
-    path = _state_dir() / "store-code-alarm-posted" / key
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with contextlib.suppress(OSError):
-        if not path.stat().st_size and time.time() - path.stat().st_mtime > CLAIM_S:
-            path.unlink()  # its sender ended before it could say how it went
-    try:
-        open(path, "x").close()
-    except FileExistsError:
-        return None
-    return path
-
-
-def _box() -> str:
-    return os.environ.get("MACHINE_ID") or socket.gethostname()
-
-
-def _board_line(text: str, changed: list, raised: str) -> str:
-    """One line: the box, when the alarm was raised, what it says, and how to put it back."""
-    line = "STORE CODE ALARM on %s, raised %s: %s" % (_box(), raised, text)
-    if "park-change.sh" not in line:
-        line = line.rstrip(". ") + ". "
-        if changed:
-            line += "Changed and not committed there: %s. %s" % (", ".join(changed), park_hint(changed))
-        else:
-            line += ("No store code there differs from its commit, so look for committed code, a setting or a service "
-                     "that was not started again: git log -3 --oneline -- " + " ".join("core/scripts/" + n for n in CODE))
-    return " ".join(line.split())
-
-
-def post_alarm(what: str, text: str) -> bool:
-    """Put one line on the coordination board for the cause of this alarm. False when it is not known to be there.
-
-    The board is the record of what was sent, read before every try: an answer that got lost, or an error that came
-    after the line had landed, never sends a second one."""
-    raised = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())  # this process starts as the alarm is raised
-    key, changed = _cause(what, text)
-    claim = _claim(key)
-    if claim is None:
-        print("store code alarm %s: already on the board, or being sent" % key, file=sys.stderr)
-        return True
-    import _paths  # the agents whose folders a service can read
-    import _rt  # here: only this process talks to the store service
-    os.environ.setdefault("RT_CURL_TIMEOUT", "120")  # nobody waits on this process
-    # The header picks the folders the service reads; the service also records that agent as the actor and does not wake
-    # it. The author is AUTHOR.
-    agent = os.environ.get("MIND_AGENT") or next(
-        (conf.parent.name for conf in _paths.enumerate_agent_confs()
-         if _paths.read_agent_conf(conf.parent.name).get("WORLD_PATH")), AUTHOR)
-    tag = "store-code-alarm-" + hashlib.sha256(("%s\n%s" % (_box(), key)).encode("utf-8")).hexdigest()[:16]
-    ask = {"headers": {"X-Mind-Agent": agent}}
-    line = _board_line(text, changed, raised)  # a line that goes out late must say how old it is
-    copy_s = 1.25 * float(os.environ.get("OWNCLOUD_CACHE_TTL") or 120)  # a read may answer from a copy that old
-    late = 0.0  # the least wait after a post that failed: the line may be there while the service's copy lacks it
-    for wait in POST_WAITS_S:
-        time.sleep(max(wait, late))
-        claim.touch()  # still being sent
-        try:
-            if tag not in _rt.rt_call("GET", "/v1/board/read", **ask,
-                                      query={"channel": "coordination", "tag": tag, "since": "7d", "json": "1"}):
-                late = copy_s
-                _rt.rt_call("POST", "/v1/board/post", body=line, **ask, query={
-                    "channel": "coordination", "type": "finding", "author": AUTHOR, "tags": "store-code-alarm," + tag})
-        except Exception as exc:  # noqa: BLE001 - whatever happened, a later try reads whether the line is there
-            print("store code alarm %s: not known to be on the board: %s" % (key, exc), file=sys.stderr)
-            continue
-        claim.write_text(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), encoding="utf-8")
-        return True
-    claim.unlink(missing_ok=True)  # a later alarm of this cause tries again: a service that is started again raises it
-    return False
 
 
 def lift(what: str) -> bool:
@@ -428,9 +299,7 @@ def park_hint(files, goal: str = "<goal-id>") -> str:
 
 def main(argv) -> int:
     """`release GOAL` (aspirations-release.sh): one warning when the checkout holds changed store code, and the alarm that stands
-    on this box, if any; else nothing. `post NAME TEXT` (alarm): that alarm's board line."""
-    if len(argv) == 3 and argv[0] == "post":
-        return 0 if post_alarm(argv[1], argv[2]) else 1
+    on this box, if any; else nothing."""
     if len(argv) == 2 and argv[0] == "release":
         if os.environ.get("STORAGE_BACKEND", "local").strip().lower() != "own-cloud":
             return 0  # a store on this box alone: no fleet loads this code, and the change may be its owner's
@@ -446,7 +315,7 @@ def main(argv) -> int:
             print("[aspirations-release] WARN: %s changed and not committed here. A store service that starts on this box "
                   "loads it for the whole fleet. %s" % (", ".join(changed), park_hint(changed, argv[1])), file=sys.stderr)
         return 0
-    print("usage: _composite_layout_guard.py release <goal-id> | post <name> <text>", file=sys.stderr)
+    print("usage: _composite_layout_guard.py release <goal-id>", file=sys.stderr)
     return 2
 
 

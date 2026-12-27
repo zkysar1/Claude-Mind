@@ -155,24 +155,3 @@ def test_skill_lane_7_calls_the_script_and_keeps_the_directive_lane_rider():
     for kept in ("counted_goals_this_session", "rb-12619", "rb-3517",
                  "directive-lane-share.py", "guard-1944", "guard-2692"):
         assert kept in lane, kept
-
-
-def test_directive_lane_riders_load_on_demand():
-    # LLM-reduction item 488: riders (a)-(c) and the 2026-07-28 alpha / "Sibling precedent"
-    # paragraphs moved verbatim to core/config/felt-sense-directive-lane.md; Phase 7 keeps a
-    # one-paragraph pointer that names all three riders, and the direction-of-error line.
-    lane = SKILL.read_text(encoding="utf-8").split("## Phase 7")[1].split("## Phase 8")[0]
-    flat = " ".join(lane.split())
-    assert "Before reporting that number, Read `core/config/felt-sense-directive-lane.md`" in flat
-    for kept in ("guard-1944", "guard-2692", "`lane_source`", "`--series`", "`ordering_ok` boolean",
-                 "treat that direction as the tell, not as evidence of rigor."):
-        assert kept in flat, kept
-    ref_path = ROOT / "core" / "config" / "felt-sense-directive-lane.md"
-    ref = ref_path.read_text(encoding="utf-8")
-    first = ref.splitlines()[0]
-    assert first.startswith("<!-- felt-sense directive-lane riders:") and first.endswith("-->")
-    for moved in ("Two non-negotiable riders.", "LEGACY_LANE", "6.4pp swing", "**19.1% (38/199)**",
-                  "`ordering_ok` is a NARROW predicate", "(my 48h: infra 41 vs 30)",
-                  "Measured 2026-07-28 (alpha): a Lane 7 finding", "Sibling precedent:", "(g-335-315)."):
-        assert moved in ref, f"felt-sense-directive-lane.md lost {moved!r}"
-        assert moved not in lane, f"{moved!r} is back in Phase 7"

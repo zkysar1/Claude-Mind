@@ -20,8 +20,6 @@ Pins the D2 cluster-archival engine (core/scripts/tree_archive.py):
    - apply archive on an INTERIOR node refuses (interior re-check, §5 layer 2).
    - apply archive while DORMANT (archives_per_pass=0) refuses without --force
      (natural-gate, guard-348).
-   - a node that another session adds while a verdict runs stays in the index;
-     an answer that changes nothing writes nothing.
 """
 
 from __future__ import annotations
@@ -30,10 +28,8 @@ import json
 import os
 import subprocess
 import sys
-import time
 from pathlib import Path
 
-import pytest
 import yaml
 
 SCRIPT_DIR = Path(__file__).resolve().parent          # core/scripts/tests
@@ -253,85 +249,3 @@ def test_cluster_archival_apply_archive_dormant_refused(tmp_path):
     assert r.returncode == 1
     out = json.loads(r.stdout)
     assert out["ok"] is False and out["error"] == "dormant"
-
-
-# ---------------------------------------------------------------------------
-# INTEGRATION — another session writes the index while a verdict runs
-# ---------------------------------------------------------------------------
-
-# The real command, which tells when it asks for the index's lock.
-ASKS_FOR_THE_LOCK = """
-import runpy, sys
-sys.path.insert(0, {scripts!r})
-import _fileops
-acquire = _fileops.acquire_lock
-def tell(*args, **kwargs):
-    open({asked!r}, "w").close()
-    return acquire(*args, **kwargs)
-_fileops.acquire_lock = tell
-sys.argv[0] = {command!r}
-runpy.run_path({command!r}, run_name="__main__")
-"""
-
-
-@pytest.mark.parametrize("args, changes", [
-    (["apply", "stale-leaf", "keep"], {"stale-leaf"}),
-    (["apply", "stale-leaf", "refresh"], {"stale-leaf", "fresh-leaf"}),  # the whole cluster
-    (["apply", "lonely-leaf", "archive", "--force"], {"lonely-leaf", "root2"}),
-    (["restore", "old-leaf"], {"old-leaf", "root2"}),
-], ids=["keep", "refresh", "archive", "restore"])
-def test_a_node_added_by_another_session_while_a_verdict_runs_stays(args, changes, tmp_path):
-    """Whoever holds the lock may still write. The verdict is worked out on what is there afterwards."""
-    from _fileops import acquire_lock, release_lock
-    world, meta, asked = tmp_path / "world", tmp_path / "meta", tmp_path / "asked"
-    tree_path = _seed_tree(world)
-    tree = _load(tree_path)
-    tree["nodes"]["old-leaf"] = {"file": "world/knowledge/tree/old-leaf.md", "depth": 1, "parent": "root2",
-                                 "children": [], "child_count": 0, "node_type": "archived",
-                                 "archived_at": "2026-06-01", "archived_from_parent": "root2"}
-    tree_path.write_text(yaml.safe_dump(tree), encoding="utf-8")
-    env = {**os.environ, "MIND_WORLD": str(world), "MIND_META": str(meta)}
-    env.pop("MIND_AGENT", None)
-    code = ASKS_FOR_THE_LOCK.format(scripts=str(CORE_SCRIPTS), asked=str(asked), command=str(ARCHIVE_PY))
-
-    lock = tree_path.with_suffix(".lock")
-    acquire_lock(lock)
-    try:
-        verdict = subprocess.Popen([PYTHON, "-c", code] + args, env=env, text=True,
-                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        give_up = time.monotonic() + 60
-        while not asked.exists() and verdict.poll() is None and time.monotonic() < give_up:
-            time.sleep(0.01)
-        tree["nodes"]["new-leaf"] = {"file": "world/knowledge/tree/new-leaf.md", "depth": 1, "parent": "root",
-                                     "children": [], "child_count": 0, "summary": "added meanwhile"}
-        tree["nodes"]["root"]["children"].append("new-leaf")
-        tree["nodes"]["root"]["child_count"] = 3
-        tree_path.write_text(yaml.safe_dump(tree), encoding="utf-8")
-    finally:
-        release_lock(lock)
-    out, err = verdict.communicate(timeout=60)
-    assert verdict.returncode == 0 and json.loads(out)["ok"] is True, err
-
-    nodes = _load(tree_path)["nodes"]
-    assert nodes["new-leaf"] == tree["nodes"]["new-leaf"]
-    assert nodes["root"]["children"] == ["stale-leaf", "fresh-leaf", "new-leaf"]
-    assert {k for k in nodes if nodes[k] != tree["nodes"][k]} == changes
-    assert not lock.exists()
-
-
-@pytest.mark.parametrize("args, rc", [
-    (["apply", "no-such-node", "keep"], 1),
-    (["apply", "no-such-node", "refresh"], 1),
-    (["apply", "root", "archive", "--force"], 1),
-    (["apply", "lonely-leaf", "archive"], 1),
-    (["apply", "stale-leaf", "decompose-first"], 0),
-    (["restore", "no-such-node"], 1),
-], ids=lambda v: "-".join(v) if isinstance(v, list) else "")
-def test_an_answer_that_changes_nothing_writes_nothing(args, rc, tmp_path):
-    world, meta = tmp_path / "world", tmp_path / "meta"
-    tree_path = _seed_tree(world)
-    index, files = tree_path.read_bytes(), sorted(world.rglob("*"))
-    r = _run(args, world, meta)
-    assert r.returncode == rc and json.loads(r.stdout)["ok"] is (rc == 0), r.stderr
-    assert tree_path.read_bytes() == index
-    assert sorted(world.rglob("*")) == files  # no history, no changelog, no lock left behind

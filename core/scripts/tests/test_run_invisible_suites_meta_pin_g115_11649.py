@@ -202,19 +202,3 @@ def test_an_empty_cygpath_answer_refuses_to_run_unpinned(tmp_path):
     assert not out.exists(), "the probe must not have run"
     assert list(runner_tmp.iterdir()) == []
     assert (live / "history-save-telemetry.jsonl").read_text() == LIVE_ROW
-
-
-@pytest.mark.parametrize("probe_rc,rc,line", [
-    (77, 0, "SKIP test_skip_probe.py — SKIP: needs a record this checkout lacks"),
-    (1, 1, "FAIL(rc=1) test_skip_probe.py"),
-])
-def test_a_python_file_states_its_own_skip_with_exit_77(probe_rc, rc, line, tmp_path):
-    # The python half reads exit 77 as the file's own skip, as the shell half does ().
-    live, _, runner_tmp, out = _setup(tmp_path)
-    probe = tmp_path / "test_skip_probe.py"
-    probe.write_text("import sys\nprint('SKIP: needs a record this checkout lacks')\nsys.exit(%d)\n" % probe_rc,
-                     encoding="utf-8")
-    proc = _run(["--files", probe.as_posix()], live, runner_tmp, out)
-    assert proc.returncode == rc, (proc.returncode, proc.stdout[-600:], proc.stderr[-400:])
-    assert line in proc.stdout, proc.stdout[-600:]
-    assert ("1 file(s) SKIPPED" in proc.stdout) == (probe_rc == 77), proc.stdout[-600:]

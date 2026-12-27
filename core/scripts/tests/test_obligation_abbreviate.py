@@ -30,15 +30,6 @@ def test_tight_zone_prints_claim_then_banner():
     assert "journal-merge.sh" in r["minimum_inline"]
 
 
-def test_minimum_inline_never_asks_for_the_retired_loop_state_write():
-    # Review of PR 768: the abbreviated state and learn paths must not tell the model to
-    # wm-set loop_state, the stale overwrite LLM-reduction item 537 retired.
-    for obl in ("state-update", "learn"):
-        r = decide(obl, "tight")
-        assert r["allowed"] and "wm-set loop_state" not in r["minimum_inline"]
-        assert "Leave loop_state alone" in r["minimum_inline"]
-
-
 def test_tight_claim_refused_when_zone_is_not_tight():
     r = decide("learn", "tight", zone="normal")
     assert not r["allowed"] and "observed zone=normal" in r["reason"]

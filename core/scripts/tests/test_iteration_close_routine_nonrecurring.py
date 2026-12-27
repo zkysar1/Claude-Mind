@@ -141,7 +141,7 @@ def test_a_one_off_routine_close_is_refused_and_the_retry_is_the_corrected_call(
     assert "OUTCOME_NOW=deep" in p.stdout, p.stdout
     retry = _line(p.stderr, "Retry:")
     assert (f"--phase verify --goal {G} --status completed --source world --outcome deep "
-            "--summary 'closed the unit'") in retry, retry
+            '--summary "closed the unit"') in retry, retry
     # The refused flag is never printed back as a command (rb-9753).
     assert "--outcome routine" not in p.stderr, p.stderr
     # One read, through the single-goal query with the whole record.
@@ -246,7 +246,7 @@ _probe_goal_status() {{ printf '%s' "in-progress"; }}
 def test_a_later_refusals_retry_keeps_the_override():
     """Without it, the retry of a one-off close kept routine by the override would be refused here."""
     retry = _line(_recovery_only(WHY), "Retry:")
-    assert f"--override-routine-nonrecurring '{WHY}'" in retry, retry
+    assert f'--override-routine-nonrecurring "{WHY}"' in retry, retry
 
 
 def test_a_later_refusals_retry_without_an_override_names_none():

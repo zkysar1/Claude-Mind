@@ -414,8 +414,8 @@ def _goals_field_problem(value) -> "str | None":
             return (f"goals[{i}] ({gid}) has invalid status {g.get('status')!r}. "
                     f"Valid: {sorted(_VALID_GOAL_STATUSES)}")
     return None
-# Catches a flag name that leaks into the agent_name positional/query slot
-# (, 2026-05-14).
+# Mirrors aspirations.py::_AGENT_NAME_RE. Catches flag-name leak into the
+# agent_name positional/query slot (, 2026-05-14).
 _AGENT_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]*$")
 
 # Mirror of aspirations.py::_UNBLOCK_ACTIVE_STATUSES. Drives the

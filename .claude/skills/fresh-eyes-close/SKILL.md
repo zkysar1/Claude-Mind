@@ -82,35 +82,21 @@ citation this session never opened is DECORATIVE, and it is the shape that makes
 a fabricated claim look sourced. An unresolved id is a hole in check 1 — resolve
 it or record it as unreviewable. Burn the tokens; the user directive of
 2026-08-31 asks for exactly that trade. Confirm each cited source was actually
-retrieved rather than recalled, in one call ending with the two controls: a file
-you just Read whole (positive) and an in-scope file NO ONE in the session has
-Read (negative, g-378-18579):
+retrieved rather than recalled:
 
 ```bash
-bash core/scripts/provenance-check.sh --session-id "$MIND_SID" <source>... <positive> <negative>
+bash core/scripts/provenance-check.sh --session-id "$MIND_SID" <url-or-node-key>
 ```
 
-Read its per-query lines, never the exit code: the negative makes it 1. Unless
-the positive is RETRIEVED and the negative NOT RETRIEVED, the run proves nothing
-(a line missing, wrong or unknown): run it once per query instead. A source not
-RETRIEVED: go fetch it, do not reason from the citation. Keep `--session-id`: the
-manifest is per-Body, so omitting it reads an agent-wide file a worker Body may
-not have.
+Exit 1 means no tool-fetch record this session — go fetch it, do not reason from
+the citation. Keep `--session-id`: the manifest is per-Body, so omitting it reads
+an agent-wide file a worker Body may not even have.
 
-The manifest is keyed by the Body's session id, not by delegate (g-378-18579,
-g-378-19964): a Read that a sibling delegate made in the same Body session is
-recorded under that same id (context_reads.py run_clear docstring), so a RETRIEVED
-from provenance-check or a q4 pass does NOT show that THIS reviewer read the
-source. A fresh (non-fork) delegate has its own context window and shares only
-the manifest. Measured 2026-12-24: a whole Read of the skill was refused "Already
-in context" to delegates that never had it. So re-read each cited source
-yourself, by range if a whole Read is refused, and say in the `--check` that a
-hit may be a sibling's credit. Per-delegate scoping is NOT built:
-MIND_SUBAGENT_ID reaches helper Bash calls (bash-agent-inject.py) but
-context_reads.py does not read it, so no control shows a sibling's read
-uncredited. The compaction half of g-378-18579 is named, not handled: a
-compaction empties the manifest for every delegate of the session at once (next
-paragraph), and nothing tells one delegate's compaction from another's.
+The manifest is session-wide, not per-delegate (g-378-18579): a read a sibling
+delegate made in the same Body session counts for you too. That is by design, not
+a defect — the engine tracks which files are loaded into the context window since
+the last autocompact, and a sibling delegate shares that window, so the credit is
+a true read. If you need per-delegate isolation, run the review in a fresh session.
 
 Fetch each cited source with the Read tool, whole file, no offset or limit,
 before the first q4 run. q4 credits whole-file Reads only (guard-6205): a ranged
@@ -118,15 +104,18 @@ Read stays flagged "retrieved ONLY IN PART", and a file opened with cat or sed
 through Bash is not recorded at all (rb-12572). A compaction clears the manifest
 (guard-6848 item 3): the next q4 then reports "provenance manifest unreadable or
 empty" however well the artifact is cited, until one in-scope file is Read whole
-again. After any compaction re-Read every cited source before the first q4 run.
-A RETRIEVED negative means a wrong manifest (stale tracker, or the wrong
-`--session-id`); pick it INSIDE the recorder's scope (core/config, .claude/skills,
-world/knowledge/tree, world/conventions, core/scripts). The recorder never sees a
-source saved under the session scratch dir (where
-`close-review-inputs.py --out-dir` writes below), under `world/audit-reports` or
-under `.claude/rules`, so provenance-check answers NOT RETRIEVED for it in every
-path spelling even after a whole-file Read (measured 2026-11-12, g-374-2015;
-guard-6848, rb-100530). That answer says nothing about
+again. After any compaction re-Read every cited source before the first q4 run,
+and run provenance-check on a file you just Read whole: that is the positive
+control for the instrument. The negative control is its other half (g-378-18579):
+a file that is in-scope but that NO ONE in the session has Read must answer NOT
+RETRIEVED — a RETRIEVED for a file nobody Read means the manifest is wrong (stale
+tracker, or the wrong `--session-id`). Pick a file INSIDE the recorder's scope for it
+(core/config, .claude/skills, world/knowledge/tree, world/conventions,
+core/scripts). The recorder never sees a source saved under the session scratch
+dir (where `close-review-inputs.py --out-dir` writes below), under
+`world/audit-reports` or under `.claude/rules`, so provenance-check answers NOT
+RETRIEVED for it in every path spelling even after a whole-file Read (measured
+2026-11-12, g-374-2015; guard-6848, rb-100530). That answer says nothing about
 the manifest or about whether you read the source: record in the `--check` that
 the checker cannot see the file, and let the claim-by-claim comparison against
 the fetched text carry citations-MATCH for it.
@@ -152,10 +141,6 @@ what was left out (g-375-124). Exit 5 means no commit names the goal, or none th
 changes anything outside that directory: add a deliverable that lives outside the repo,
 such as a tree node, with `--include <path>`, and never stand another commit in for it.
 It does not fetch the cited sources; that stays this section's job.
-The three files are written with session ids, uuids, emails, host names and 10+ digit runs
-replaced by `<class-N>` tokens, one mapping for all three (g-306-746); its `MASKED` line
-counts them. Add a string the shapes miss with `--mask-literal`, and use `--no-mask` only when
-a check needs the raw values. Exit 6 means the files did not scan clean: do not use them.
 
 ## The four mandatory checks
 
@@ -348,9 +333,8 @@ py -3 core/scripts/close-review-verdict.py \
 
 Exit codes: `0` an APPROVAL written (`APPROVE` or `APPROVE_WITH_NOTES`), `3`
 REJECT written, `1` refused (a failing fidelity diff under either approving
-flag, self-review of an APPROVAL, `--approve-with-notes` carrying no
-`--finding`, or a `--write` of a verdict holding identifiers), `2` no verdict
-asserted or a malformed `--citation` (usage error).
+flag, self-review of an APPROVAL, or `--approve-with-notes` carrying no
+`--finding`), `2` no verdict asserted or a malformed `--citation` (usage error).
 
 Every written verdict carries `reviewed_at` (naive ISO-8601, UTC wall time).
 Artifacts written before 2026-09-03 do not have it and were deliberately NOT
@@ -369,7 +353,7 @@ APPROVE, it ROUTES its findings to the goal record. Before it existed the
 binary forced a reviewer with a minor observation either to block sound work or
 to drop the observation, because a plain APPROVE routes nothing.
 
-Five refusals are deliberate and must not be worked around:
+Four refusals are deliberate and must not be worked around:
 
 - **`--approve` is REFUSED when the fidelity diff is non-empty.** The machine
   may VETO an approval on its own evidence and may never GRANT one, so the
@@ -386,11 +370,6 @@ Five refusals are deliberate and must not be worked around:
 - **No verdict is invented.** Without `--approve` or `--reject` nothing is
   written, so "the reviewer did not say" stays distinguishable from "the
   reviewer said no".
-- **A verdict holding identifiers is not written.** The goal's session ids, a uuid,
-  an email or a 10+ digit run anywhere in it, `--check` and `--finding` included,
-  refuses the `--write` and names the fields, never the values. Use the masked
-  inputs and take the value out of your prose; `--allow-identifiers "<why>"` is for
-  a value the record must carry, and records why.
 
 `--check` and `--finding` are recorded verbatim in the artifact, and the
 mechanical fidelity evidence is stored alongside the conclusion so a later

@@ -106,16 +106,7 @@ BEFORE=""
 
 echo "== part 1: guardrails-update-field.sh — refusal, non-mutation, acceptance =="
 
-AXIS2_SKIP=""
-# A deployment's own world may hold no guardrail yet; only the frontier's and an unreadable role owe one.
-world_role(){ py -3 -c 'import sys; sys.path[:0]=sys.argv[1:]; from _frontier_world import world_self_role; print(world_self_role() or "")' \
-  "$PROJECT_ROOT/core/scripts/tests" "$PROJECT_ROOT/core/scripts" 2>/dev/null; }
-
-if { [ -z "$SUBJECT" ] || [ -z "$BEFORE" ] || [ "$BEFORE" = "<<unreadable>>" ] || [ "$BEFORE" = "<<absent>>" ]; } \
-   && [ -n "$(world_role)" ] && [ "$(world_role)" != "frontier" ]; then
-  AXIS2_SKIP="no readable guardrail in this deployment's world, so the live refusal checks have no subject (g-115-17046)"
-  echo "  SKIP  $AXIS2_SKIP"
-elif [ -z "$SUBJECT" ] || [ -z "$BEFORE" ] || [ "$BEFORE" = "<<unreadable>>" ] || [ "$BEFORE" = "<<absent>>" ]; then
+if [ -z "$SUBJECT" ] || [ -z "$BEFORE" ] || [ "$BEFORE" = "<<unreadable>>" ] || [ "$BEFORE" = "<<absent>>" ]; then
   # FAIL, do not SKIP. A permanently-skipping test is indistinguishable from a
   # passing one, and this suite guards a silent-corruption path — precisely the
   # class where a false all-clear is most expensive. (The  side argued
@@ -211,5 +202,4 @@ done
 echo
 echo "argv-strictness tests: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ] || exit 1
-if [ -n "$AXIS2_SKIP" ]; then echo "SKIP: $AXIS2_SKIP; the other $PASS assertions passed"; exit 77; fi
 exit 0

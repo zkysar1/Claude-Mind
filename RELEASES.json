@@ -1,16 +1,5 @@
 [
   {
-    "version": "2.12.151",
-    "previous_version": "2.12.150",
-    "date": "2026-12-27",
-    "breaking": false,
-    "cross_world": false,
-    "summary": "Release v2.12.150 plus about two days of work. About fifty changes put reads and checks that always ran one after the other into one call, or load a page only when its step runs; no numbered rule is dropped. Counted from three homes, thinking costs about 2 to 3 percent less; not measured in a before-and-after pair. Twenty-two of them can now and then cost one to three more steps, and in rare cases a task is filed that nobody needed. A Mind with a body is asked at most six more times in a run what it learned. After a summary the loop goes on with the goal it has claimed; a summary inside a stop says that the Mind is stopping; no stop ends without a hand-off. The working memory has one writer. The claim of the runner asks the remote who holds it, which repairs the known fault of v2.12.150. A page says what a Mind does when the person who made it changes its story, its rules or its work list. Known faults: null-device-guard.sh, which nothing calls yet, does not come back when its last option has no value; the check of waiting goals ends with an error on a machine without gh when a goal waits for a pull request that it names. Before an update: stop the agents and commit. Tests: the whole suite on this source, set up like a new home: CONTROL 4/4 seeded probes red in each of 12 parts, 72,179 tests, 15 red in 4 files. 11 of them are red on v2.12.150 too. One is the known fault of null-device-guard.sh. Three are the memory census of the store service, which goes red on both versions when the disk is busy and green on both when its folder is in memory, 4 of 4 each way. The suite ran on the commit before the last four, which add one page, three short edits of words and two test files and change no script; their own tests and every test that reads pages or skills ran again on the last one.",
-    "upgrade_recipe": null,
-    "rollback_recipe": null,
-    "min_source": null
-  },
-  {
     "version": "2.12.150",
     "previous_version": "2.12.149",
     "date": "2026-12-25",

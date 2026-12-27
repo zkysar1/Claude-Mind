@@ -185,7 +185,9 @@ import wm_temp_hygiene as h
 h.LOG_PATH = Path(sys.argv[3])
 ready = Path(sys.argv[4])
 target = Path(sys.argv[5])
-def hang(data, **kw):
+def hang(data, stream, **kw):
+    stream.write("partial: ")
+    stream.flush()
     ready.write_text(str(os.getpid()))
     time.sleep(600)
 yaml.dump = hang
@@ -194,7 +196,7 @@ yaml.dump = hang
 
 
 def _hung_writer(writer, tmp_path):
-    """A child that has made its temp and hangs in the dump, the longest part of a write. Returns
+    """A child that has made its temp, written part of a document and stopped. Returns
     (process, directory of the target, log path)."""
     wm_dir = tmp_path / "wm"
     wm_dir.mkdir(exist_ok=True)
@@ -236,7 +238,7 @@ def test_a_killed_writer_leaves_its_temp_and_the_log_names_the_dead_process(writ
     _stop(proc, how)  # SIGTERM / SIGKILL on POSIX, TerminateProcess on Windows
     assert proc.returncode != 0
     (orphan,) = temps(wm_dir)
-    assert orphan.read_bytes() == b"", "the temp and its create row must exist before the dump starts"
+    assert orphan.read_text(encoding="utf-8") == "partial: ", "the half-written dump is what the kill left"
     assert not (wm_dir / "working-memory.yaml").exists(), "a killed write publishes nothing"
     got = rows(log_path)
     (create,) = [r for r in got if r["ev"] == "create" and r["tmp"] == orphan.name]

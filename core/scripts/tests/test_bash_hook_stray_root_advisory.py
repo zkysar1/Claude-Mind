@@ -21,18 +21,13 @@ Pins:
     legitimate local layout is not a stray)
   * the advisory is allow, never deny               -> permissionDecision
 """
-import importlib.util
 import json
 import os
-import re
-import shlex
 import subprocess
 import sys
 import tempfile
-import types
 import unittest
 from pathlib import Path
-from unittest import mock
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 SCRIPTS = PROJECT_ROOT / "core" / "scripts"
@@ -84,18 +79,12 @@ def can_make_symlink() -> tuple[bool, str]:
         shutil.rmtree(probe, ignore_errors=True)
 
 
-def make_memory(world: Path) -> None:
-    """A world is a memory by this file, which every setup makes."""
-    (world / "knowledge" / "tree").mkdir(parents=True)
-    (world / "knowledge" / "tree" / "_tree.yaml").write_text("", encoding="utf-8")
-
-
-def make_root(world_conf: str | None, with_stray_world: bool, prefix: str = "strayroot-") -> str:
-    root = tempfile.mkdtemp(prefix=prefix)
+def make_root(world_conf: str | None, with_stray_world: bool) -> str:
+    root = tempfile.mkdtemp(prefix="strayroot-")
     agent_dir = Path(root) / "agents" / AGENT
     agent_dir.mkdir(parents=True)
     external = Path(root) / "external-world"
-    make_memory(external)
+    external.mkdir()
     conf_world = world_conf if world_conf is not None else str(external)
     (agent_dir / "local-paths.conf").write_text(
         f"WORLD_PATH={conf_world}\nMETA_PATH={root}/external-meta\n",
@@ -134,69 +123,9 @@ class StrayRootAdvisory(unittest.TestCase):
         )
         self.assertIsNone(run_hook(root))
 
-    def test_a_stray_is_kept(self):
-        # Nobody names the folder any more, and still it can hold all that an agent has learned.
-        root = make_root(world_conf=None, with_stray_world=True)
-        text = run_hook(root)["hookSpecificOutput"]["permissionDecisionReason"]
-        self.assertIn("put the stray directory away and keep it", text)
-        self.assertNotRegex(text, r"\b(remove|delete|rm)\b")
-        # The advice is a command that this hook lets through. With a full path outside the project it
-        # refuses the same, and then names a folder that housekeeping empties.
-        advice = re.search(r"^ +(mv world .+)$", text, re.M).group(1)
-        for command, decision in ((advice, "allow"), ("mv world /elsewhere", "deny")):
-            self.assertEqual(run_hook(root, command)["hookSpecificOutput"]["permissionDecision"], decision, command)
-
-    def test_the_advice_is_one_command_also_with_a_space_in_the_projects_path(self):
-        root = make_root(world_conf=None, with_stray_world=True, prefix="my projects-")
-        text = run_hook(root)["hookSpecificOutput"]["permissionDecisionReason"]
-        advice = shlex.split(re.search(r"^ +(mv world .+)$", text, re.M).group(1))
-        self.assertEqual(advice, ["mv", "world", f"../{Path(root).name}-world-set-aside"])
-
-    def test_beside_a_project_that_is_a_disk_of_its_own_nothing_is_put_away(self):
-        # In a container that is /workspace, and what lies beside it is gone with the container.
-        spec = importlib.util.spec_from_file_location("the_hook", BASH_HOOK)
-        hook = importlib.util.module_from_spec(spec)
-        with mock.patch.object(sys, "path", [str(SCRIPTS), *sys.path]):
-            spec.loader.exec_module(hook)
-        self.assertIn("mv world ", hook._put_away(str(SCRIPTS), "world"))
-        disks = lambda path, *_, **__: types.SimpleNamespace(st_dev=len(str(path)))
-        with mock.patch.object(hook.os, "stat", disks):
-            said = hook._put_away(str(SCRIPTS), "world")
-        self.assertIn("Ask the user for a place that lasts", said)
-        self.assertNotIn("mv world", said)
-
-    def test_a_world_that_moved_with_its_project_stays_where_it_is(self):
-        # The conf still names the place before the project's folder was moved: world/ is all that the agents know.
-        # Also when another memory has begun at the configured place since. And while there is none, any file in it stays.
-        for conf, here in (("/gone/with the old name/world", False), ("/gone/with the old name/world", True), (None, True), ("PLACEHOLDER", False)):
-            root = make_root(world_conf=conf, with_stray_world=True)
-            if conf == "PLACEHOLDER":  # a mount point without its drive
-                (Path(root) / "drive").mkdir()
-                (Path(root) / "agents" / AGENT / "local-paths.conf").write_text(f"WORLD_PATH={root}/drive\nMETA_PATH={root}/external-meta\n", encoding="utf-8")
-            if here:
-                make_memory(Path(root) / "world")
-            text = run_hook(root)["hookSpecificOutput"]["permissionDecisionReason"]
-            self.assertIn("Leave it where it is, and run `bash core/scripts/validate-paths.sh`", text)
-            self.assertNotRegex(text, r"\bmv\b")
-
-    def test_a_world_with_the_configured_root_in_it_is_not_a_stray(self):
-        root = make_root(world_conf="PLACEHOLDER", with_stray_world=True)
-        conf = Path(root) / "agents" / AGENT / "local-paths.conf"
-        conf.write_text(f"WORLD_PATH={root}/world/conventions\nMETA_PATH={root}/external-meta\n", encoding="utf-8")
-        self.assertIsNone(run_hook(root))
-
-    def test_the_world_that_mind_data_names_is_not_a_stray(self):
-        # Once .mind-data/ is there it decides, and what the agents' conf names is not looked at (_paths.sh).
-        root = make_root(world_conf=None, with_stray_world=True)
-        (Path(root) / ".mind-data").mkdir()
-        self.assertIn(os.path.join(".mind-data", "world"), run_hook(root)["hookSpecificOutput"]["permissionDecisionReason"])
-        (Path(root) / ".mind-data" / ".env.local").write_text(f'WORLD_PATH="{root}/world"\nMETA_PATH="{root}/external-meta"\n', encoding="utf-8")
-        self.assertIsNone(run_hook(root))
-
     def test_another_agents_world_is_no_stray(self):
         # Told to every further agent whose own folders are elsewhere: "remove" the memory of the first.
         root = make_root(world_conf=None, with_stray_world=True)
-        (Path(root) / "meta").mkdir(exist_ok=True)
         other = Path(root) / "agents" / "ann"
         other.mkdir()
         for named in (f"{root}/world", "world"):

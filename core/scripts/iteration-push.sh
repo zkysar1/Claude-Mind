@@ -560,16 +560,6 @@ _ip_heal_own_carrier() {  # $1 = git's words from the refused push; 0 = merged i
 # the body below is byte-identical to where it previously lived, and every variable it
 # reads ($REPO, $DRY_RUN, $IP_TMO, $WORKER_REF_AGENT/$WORKER_REF_SID) is set by line 210,
 # well above both this point and the gate.
-# A pre-push refusal explains itself above git's own last line ("failed to push some refs"), and that last
-# line is all the push failures below log. Shown whole, so nobody reads it as a network fault ().
-_ip_log_hook_refusal() {
-  local _line
-  while IFS= read -r _line; do
-    [ -n "$_line" ] && log "  $_line"
-  done < <(printf '%s\n' "$1" | awk '/^\[(wip-commit-gate|pre-push)\]/{p=1} /^error: failed to push/{p=0} p')
-  return 0
-}
-
 # --- Worker carrier push () ----------------------------------------
 # The carrier push is INDEPENDENT of shared-tree integration. refs/workers/<agent>/<sid>
 # has exactly ONE writer by construction and touches no shared branch, so whether
@@ -674,7 +664,6 @@ _ip_push_worker_ref() {
   [ -n "$_ip_wref_why" ] || \
     _ip_wref_why="$(printf '%s\n' "$_ip_wref_err" | sed -E 's#://[^/@[:space:]]+@#://#g' | awk 'NF' | head -1)"
   log "  rc=$_ip_wref_prc; git said: ${_ip_wref_why:-(nothing)}"
-  _ip_log_hook_refusal "$_ip_wref_err"
   case "$_ip_wref_err" in
     *"(fetch first)"*|*"(non-fast-forward)"*)
       # Never force over it (the no-force note above). Read the numstat before the merge: a paired '1 1' on a
@@ -908,19 +897,6 @@ _ip_seat_publish() {  # $1 = assistant | worker
     return 1
   fi
   if [ "$_seat" = assistant ]; then
-    if [ -n "$WORKER_REF_AGENT" ] && [ "$_all" -ge "$BULK_ALARM" ]; then
-      # Before holding, take out what another seat already published: --remotes=origin cannot see
-      # refs/workers/*, so a box whose main holds a worker Body's carrier commits counted every one
-      # of them as unpublished and held each turn (guard-3423's false count, seat side). Asked only
-      # at the limit, so a turn under it costs no network call; a failed read leaves the count as is.
-      local _c
-      while read -r _c _; do
-        git -C "$REPO" cat-file -e "${_c}^{commit}" 2>/dev/null && _skip+=("$_c")
-      done < <($IP_TMO git -C "$REPO" ls-remote origin 'refs/workers/*' 2>/dev/null)
-      _c="$(git -C "$REPO" rev-list --count --no-merges HEAD "${_skip[@]}" 2>/dev/null)" && _new="$_c"
-      _c="$(git -C "$REPO" rev-list --count HEAD "${_skip[@]}" 2>/dev/null)" && _all="$_c"
-      [ "$_new" -gt 0 ] || return 0
-    fi
     # With no agent (an unbound session, ) nothing can be pushed, so a bulk hold that says
     # "review, then push" has nothing to hold; the UNBOUND line below says it, once the probe agrees.
     if [ -n "$WORKER_REF_AGENT" ] && [ "$_all" -ge "$BULK_ALARM" ]; then
@@ -1119,7 +1095,6 @@ if [ -f "$SCRIPT_DIR/tree-lock.sh" ]; then
       soft_exit 0
     fi
     log "publish-only push FAILED (rc=${_TL_PUSH_RC}) — NOT recovering, because recovery merges; retry next iteration: $(printf '%s' "$_TL_PUSH_OUT" | tail -n 1)"
-    _ip_log_hook_refusal "$_TL_PUSH_OUT"
     soft_exit 1
   fi
 fi
@@ -1863,8 +1838,7 @@ _ip_log_conflict_paths() {
 }
 
 # _ip_merge_upstream: integrate $UPSTREAM into HEAD. Sets MERGE_OUT, MERGE_RC,
-# IP_MERGE_CONFLICT and IP_CONFLICT_PATHS (, from ), and
-# IP_HEAD_MOVED when HEAD moved under the merge ().
+# IP_MERGE_CONFLICT and IP_CONFLICT_PATHS (, from ).
 #
 # WHY NOT `git merge`. git checks the working tree for local changes only when
 # the merge STARTS. A write that lands while a merge driver runs (the daemon's
@@ -1881,7 +1855,6 @@ _ip_log_conflict_paths() {
 # A conflict leaves NO MERGE_HEAD; callers test _ip_merge_conflicted.
 IP_MERGE_CONFLICT=0
 IP_CONFLICT_PATHS=""
-IP_HEAD_MOVED=""
 _ip_merge_conflicted() { [ "${IP_MERGE_CONFLICT:-0}" = 1 ] || [ -f "$GITDIR/MERGE_HEAD" ]; }
 # _ip_row_loss_guard:  outcome 2. Counts append-only agent-ledger rows that are
 # in local ($_head), absent from the merged result ($_tree), and not deleted by the side being
@@ -1908,11 +1881,10 @@ $_out
     *) return 1;;
   esac
 }
-_ip_merge_once() {
-  local _head _out _rc _tree _commit _staged _usage _up_id _chk _ctree _err _errf _said _now
+_ip_merge_upstream() {
+  local _head _out _rc _tree _commit _staged _usage _up_id _chk _ctree _err _errf _said
   IP_MERGE_CONFLICT=0
   IP_CONFLICT_PATHS=""
-  IP_HEAD_MOVED=""
   _head="$(git -C "$REPO" rev-parse --verify -q HEAD)"
   _ip_untrack_keep "$_head"   # : which untrack candidates are on the disk as this merge starts
   # : resolve the UPSTREAM NAME ONCE, into an id, and use that id
@@ -1997,15 +1969,6 @@ _ip_merge_once() {
             # forward any more, so this refuses and the caller defers.
             MERGE_OUT="$(GIT_TERMINAL_PROMPT=0 git -C "$REPO" merge --ff-only "$_commit" 2>&1)"
             MERGE_RC=$?
-            # : a refusal because HEAD moved is not a dirty tree. The
-            # caller must not run the churn self-heal on it: git names no path, so
-            # every dirty path would count as blocking and a partner's file that
-            # blocks nothing would be restored to HEAD.
-            if [ "$MERGE_RC" -ne 0 ]; then
-              _now="$(git -C "$REPO" rev-parse --verify -q HEAD)"
-              git -C "$REPO" merge-base --is-ancestor "$_now" "$_commit" 2>/dev/null
-              [ "$?" -eq 1 ] && IP_HEAD_MOVED="HEAD moved from ${_head:0:12} to ${_now:0:12} while the merge was computed, so the fast-forward to merge commit ${_commit:0:12} (parents ${_head:0:12} and ${_up_id:0:12}) was refused"
-            fi
           fi
         fi
       fi
@@ -2022,30 +1985,7 @@ _ip_merge_once() {
   return 0
 }
 
-#  outcome 1: a commit landing between the merge computation and the
-# landing no longer leaves the checkout behind. `_ip_merge_once` computes the
-# merge off the working tree and lands it with `merge --ff-only`; when another
-# session commits in that window the fast-forward refuses and  named
-# the shape (IP_HEAD_MOVED). This wrapper retries THAT refusal a bounded number
-# of times, recomputing from the NEW HEAD each attempt (the merge is cheap and
-# idempotent — merge-tree is pure, commit-tree creates a dangling object until
-# the fast-forward lands it, and _ip_untrack_keep/_ip_setaside are
-# content-addressed and re-runnable). A persistent racer exhausts the budget and
-# the last refusal stands: MERGE_RC non-zero with IP_HEAD_MOVED set, so the
-# callers still defer on the head-moved shape (outcome 2), not dirty-defer.
-_IP_MERGE_HEAD_MOVED_RETRIES="${ITERATION_PUSH_HEAD_MOVED_RETRIES:-3}"
-_ip_merge_upstream() {
-  local _attempt=1
-  _ip_merge_once
-  while [ "$MERGE_RC" -ne 0 ] && [ -n "$IP_HEAD_MOVED" ] && [ "$_attempt" -lt "$_IP_MERGE_HEAD_MOVED_RETRIES" ]; do
-    log "head-moved: attempt ${_attempt}/${_IP_MERGE_HEAD_MOVED_RETRIES} refused (${IP_HEAD_MOVED}); recomputing from the new HEAD (g-378-19991)"
-    _attempt=$((_attempt + 1))
-    _ip_merge_once
-  done
-  return 0
-}
-
-_ip_defer_streak_tick() {  # $1 = shape (dirty-defer | conflict-abort | durable-crossagent-defer | head-moved), $2 = blocking paths
+_ip_defer_streak_tick() {  # $1 = shape (dirty-defer | conflict-abort), $2 = blocking paths (defer lanes)
   local f n=0 since="" first="" _rest=""
   # A tick-driven integrate () leaves the streak alone. Its escalation
   # directive prints ONCE per streak, and worker-loop Phase -0.3 is the reader that
@@ -2113,8 +2053,7 @@ _ip_defer_streak_tick() {  # $1 = shape (dirty-defer | conflict-abort | durable-
   # REQUIRED (g-" tail, which is anchored enough not to collide with prose.
   # Its own marker file too, so a streak that changes shape still escalates the
   # new shape instead of being suppressed by the old one's marker.
-  # head-moved is left out: retrying does clear it, and there is no path to name ().
-  if [ "${1:-}" != "conflict-abort" ] && [ "${1:-}" != "head-moved" ] && [ "$n" -ge "$IP_CONFLICT_ESCALATE" ]; then
+  if [ "${1:-}" != "conflict-abort" ] && [ "$n" -ge "$IP_CONFLICT_ESCALATE" ]; then
     local dmk="${f}-escalated-defer" dprev=""
     [ -f "$dmk" ] && dprev="$(head -n 1 "$dmk" 2>/dev/null || echo "")"
     if [ "$dprev" != "$since" ]; then
@@ -2138,8 +2077,6 @@ _ip_defer_streak_tick() {  # $1 = shape (dirty-defer | conflict-abort | durable-
     _hint="read the defer reason above — YOUR OWN COMMIT REFUSED BY A COMMIT-MSG GATE, which leaves the index staged and defers every push thereafter (g-115-9807; check the staged-set line below and agents/<agent>/session/commit-refused.json), a partner's staged entries (guard-741), index.lock contention, or dirty shared files — and clear it"
     if [ "${1:-}" = "conflict-abort" ]; then
       _hint="this is a TRUE cross-machine content conflict, NOT a dirty tree — a worker Body resolves it with 'bash core/scripts/worker-own-merge.sh start' (g-115-7446; never a bare hand-merge); any other box: resolve it by hand (git merge ${UPSTREAM}) and commit the resolution; retrying alone will never clear it"
-    elif [ "${1:-}" = "head-moved" ]; then
-      _hint="HEAD moved under the merge, so something else commits in this checkout while the merge is computed — this is not a dirty tree, so clear nothing: see what commits (git reflog), let it finish, and the next integrate lands"
     elif [ "${1:-}" = "durable-crossagent-defer" ]; then
       #  (wedge shape B). The dirty-defer hint above prescribes "clear
       # it", which for THIS shape is the one FORBIDDEN action —  defers
@@ -2180,8 +2117,7 @@ _ip_defer_streak_tick() {  # $1 = shape (dirty-defer | conflict-abort | durable-
 #     (owncloud re-syncs the sibling's authoritative state next cycle; origin
 #     is authoritative). Each clear logs whether the copy was identical to HEAD
 #     or the upstream tip; one that was not is first copied under
-#     <git-dir>/iteration-push-cleared/, and no copy means no clear. A retry that
-#     does not land puts every cleared path back as it was ().
+#     <git-dir>/iteration-push-cleared/, and no copy means no clear.
 #   - agents/<self>/* churn: COMMIT it via an index-clean + explicit-pathspec
 #     + pathspec-limited commit (). Own agent-dir ledgers
 #     (changelog.jsonl re-appends on EVERY write) re-dirty between
@@ -2488,11 +2424,6 @@ _ip_prepare_clear() {   # $1 = tracked|untracked, $2 = repo-relative path
     [ "$(_ip_local_oid "$_dest")" = "$_oid" ] || { rm -f -- "$_dest" 2>/dev/null; return 1; }
     echo "self-heal: DISCARDING $_what: $_rel — copy kept at $_dest"
   fi
-}
-
-# A path's state as one word: the blob id of its raw bytes, or "absent".
-_ip_path_state() {
-  if [ -e "$1" ] || [ -L "$1" ]; then _ip_local_oid "$1"; else echo absent; fi
 }
 
 # The single merge retry both exits of the self-heal share: the end of the heal
@@ -3101,7 +3032,6 @@ _selfheal_cross_agent_churn_remerge() {
     return 1
   fi
 
-  local _rs_dir="" _rs_rel=() _rs_was=() _rs_left=()   # , see the retry below
   if [ $(( ${#cross_dirty[@]} + ${#cross_untracked[@]} )) -gt 0 ]; then
     log "self-heal: clearing ${#cross_dirty[@]} tracked + ${#cross_untracked[@]} untracked cross-agent file(s), retrying merge once (g-115-1843)"
     # NAME EVERY DISCARDED PATH (). The count line above was the ONLY
@@ -3139,60 +3069,14 @@ _selfheal_cross_agent_churn_remerge() {
         _lines+=("$_line")
       done
     fi
-    # : the one retry below may not land, and then a clear proven
-    # "identical to $UPSTREAM" would leave HEAD's OLDER bytes on disk until a later
-    # merge brought the newer ones. Copy every path about to be cleared for the
-    # length of that retry (the DISCARDING copies above are kept; these are not).
-    _rs_dir="$(mktemp -d "$GITDIR/iteration-push-restore.XXXXXX" 2>/dev/null)" \
-      || { log "self-heal: cannot make a restore directory — defer, nothing cleared"; return 1; }
-    local _h
-    for _cleared_rel in "${cross_dirty[@]+"${cross_dirty[@]}"}" "${cross_untracked[@]+"${cross_untracked[@]}"}"; do
-      if [ -e "$REPO/$_cleared_rel" ] || [ -L "$REPO/$_cleared_rel" ]; then
-        { mkdir -p -- "$(dirname -- "$_rs_dir/$_cleared_rel")" \
-            && cp -pP -- "$REPO/$_cleared_rel" "$_rs_dir/$_cleared_rel"; } 2>/dev/null \
-          && _h="$(_ip_path_state "$REPO/$_cleared_rel")" && [ -n "$_h" ] \
-          && [ "$(_ip_path_state "$_rs_dir/$_cleared_rel")" = "$_h" ] \
-          || { rm -rf -- "$_rs_dir"; log "self-heal: could not keep a copy of $_cleared_rel — defer, nothing cleared"; return 1; }
-        _rs_was+=(present)
-      else
-        _rs_was+=(absent)
-      fi
-      _rs_rel+=("$_cleared_rel")
-    done
     for _line in "${_lines[@]}"; do log "$_line"; done
     [ "${#cross_dirty[@]}" -gt 0 ]     && { git -C "$REPO" checkout -- "${cross_dirty[@]}" 2>/dev/null || true; }
     [ "${#cross_untracked[@]}" -gt 0 ] && { git -C "$REPO" clean -fdq -- "${cross_untracked[@]}" 2>/dev/null || true; }
-    for _cleared_rel in "${_rs_rel[@]}"; do _rs_left+=("$(_ip_path_state "$REPO/$_cleared_rel")"); done
   fi
 
   # Retry the merge ONCE (the same retry the staged-only early exit above takes).
-  local _rc=0 _i _rel _stay=0
-  _ip_selfheal_retry_merge || _rc=$?
-  # : a retry that did not land puts nothing back by itself, so do it
-  # here. A path whose state changed since the clear (the store sync, another
-  # session) holds newer bytes than the copy and stays as it is.
-  if [ -n "$_rs_dir" ]; then
-    if [ "$_rc" -ne 0 ]; then
-      for _i in "${!_rs_rel[@]}"; do
-        _rel="${_rs_rel[$_i]}"
-        if [ "$(_ip_path_state "$REPO/$_rel")" != "${_rs_left[$_i]}" ]; then
-          log "self-heal: merge retry did not land, but $_rel changed again after it was cleared — left as it is now (g-378-20015)"
-          continue
-        fi
-        if [ "${_rs_was[$_i]}" = absent ]; then
-          rm -f -- "$REPO/$_rel"
-        elif [ -d "$REPO/$_rel" ] || ! { mkdir -p -- "$(dirname -- "$REPO/$_rel")" \
-               && mv -f -- "$_rs_dir/$_rel" "$REPO/$_rel"; } 2>/dev/null; then
-          log "self-heal: merge retry did not land and $_rel could not be put back — its pre-run copy stays at $_rs_dir/$_rel (g-378-20015)"
-          _stay=1
-          continue
-        fi
-        log "self-heal: merge retry did not land — put $_rel back as it was before the clear (g-378-20015)"
-      done
-    fi
-    [ "$_stay" = 1 ] || rm -rf -- "$_rs_dir"
-  fi
-  return "$_rc"
+  _ip_selfheal_retry_merge
+  return $?
 }
 
 # --- Conflict self-heal () ------------------------------------------
@@ -3410,13 +3294,9 @@ if [ "$BEHIND" -gt 0 ]; then
       # narrow cross-agent-churn self-heal (): if the entire blocking
       # set is unstaged agents/<other>/* churn, clear it and retry the merge
       # once. Any other shape (staged entries, self/core/world dirty) DEFERS —
-      # exactly the pre-1843 behaviour (log + soft_exit 1). A refusal because
-      # HEAD moved is neither, and there is nothing to heal ().
-      _selfheal_rc=1
-      if [ -z "$IP_HEAD_MOVED" ]; then
-        _selfheal_rc=0
-        _selfheal_cross_agent_churn_remerge || _selfheal_rc=$?
-      fi
+      # exactly the pre-1843 behaviour (log + soft_exit 1).
+      _selfheal_rc=0
+      _selfheal_cross_agent_churn_remerge || _selfheal_rc=$?
       if [ "$_selfheal_rc" -eq 0 ]; then
         log "integrated ${BEHIND} origin commit(s) into $BRANCH (after churn self-heal, g-115-1843/g-115-2249)"
       elif [ "$_selfheal_rc" -eq 2 ]; then
@@ -3427,11 +3307,6 @@ if [ "$BEHIND" -gt 0 ]; then
         log "MERGE CONFLICT with $UPSTREAM (surfaced by the churn self-heal retry) — aborted cleanly, will retry next iteration."
         log "If this repeats every iteration it is a TRUE cross-machine content conflict (the merge itself conflicted — NOT the dirty-tree defer shape): a worker Body runs 'bash core/scripts/worker-own-merge.sh start' (g-115-7446); any other box resolves manually (git merge $UPSTREAM) or investigates which store conflicted."
         _ip_defer_streak_tick "conflict-abort"
-        _ip_defer_exit
-      elif [ -n "$IP_HEAD_MOVED" ]; then
-        # The first merge, or the self-heal's single retry, lost the race to a commit.
-        log "merge REFUSED (head-moved): ${IP_HEAD_MOVED}. This is not a dirty-tree block, so clear nothing; the next integrate merges from the new HEAD (g-378-19943)."
-        _ip_defer_streak_tick "head-moved"
         _ip_defer_exit
       else
         # `tail -n 1` lands on git's trailing "Updating <a>..<b>" line, which says
@@ -3618,7 +3493,6 @@ fi
 # fetch, or the loop pushed first; the loop's own integrate, or the next tick, takes it from here.
 if [ "${_IP_TICK_PUSH:-0}" = 1 ]; then
   log "ff-only tick: push FAILED (rc=${PUSH_RC}) — nothing was merged; the loop's own integrate, or the next tick, takes it from here: $(printf '%s' "$PUSH_OUT" | tail -n 1)"
-  _ip_log_hook_refusal "$PUSH_OUT"
   soft_exit 1
 fi
 
@@ -3670,18 +3544,13 @@ if [ "$NO_FETCH" -eq 0 ] && printf '%s' "$PUSH_OUT" | grep -qiE 'non-fast-forwar
       # refusals apply: a staged index, or a durable file that differs from HEAD and
       # upstream with no merge driver, still defers untouched. The heal's own single
       # merge retry is the only retry; nothing here loops or forces.
-      _selfheal_rc=1
-      if [ -z "$IP_HEAD_MOVED" ]; then
-        _selfheal_rc=0
-        _selfheal_cross_agent_churn_remerge || _selfheal_rc=$?
-      fi
+      _selfheal_rc=0
+      _selfheal_cross_agent_churn_remerge || _selfheal_rc=$?
       if [ "$_selfheal_rc" -eq 0 ]; then
         log "recovery merge integrated ${RBEHIND} origin commit(s) after the churn self-heal (g-115-10143)"
       else
         if [ "$_selfheal_rc" -eq 2 ]; then
           log "recovery merge CONFLICT with $UPSTREAM (surfaced by the churn self-heal retry) — aborted cleanly, will retry next iteration"
-        elif [ -n "$IP_HEAD_MOVED" ]; then
-          log "recovery merge REFUSED (head-moved): ${IP_HEAD_MOVED}. Not a dirty-tree block; will retry next iteration (g-378-19943)."
         else
           # The heal's merge retry rewrote MERGE_OUT/MERGE_RC, or left them as the
           # original refusal when it declined first: either way they hold the latest.
@@ -3705,11 +3574,9 @@ if [ "$NO_FETCH" -eq 0 ] && printf '%s' "$PUSH_OUT" | grep -qiE 'non-fast-forwar
     soft_exit 0
   fi
   log "push-race recovery FAILED (rc=${RPUSH_RC}) — fail-soft, will retry next iteration: $(printf '%s' "$RPUSH_OUT" | tail -n 1)"
-  _ip_log_hook_refusal "$RPUSH_OUT"
   soft_exit 1
 fi
 
 # Auth / network / non-race shapes. Fail-soft; retry next iteration. NEVER force.
 log "push FAILED (rc=${PUSH_RC}) — fail-soft, will retry next iteration: $(printf '%s' "$PUSH_OUT" | tail -n 1)"
-_ip_log_hook_refusal "$PUSH_OUT"
 soft_exit 1

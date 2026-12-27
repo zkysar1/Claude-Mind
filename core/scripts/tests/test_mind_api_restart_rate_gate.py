@@ -67,8 +67,8 @@ def _extract_gate_block() -> str:
     return src[start:end]
 
 
-def _run(stamp_contents, *, minimum="60", force="0"):
-    """Run the REAL extracted gate logic."""
+def _decide(stamp_contents, *, minimum="60", force="0"):
+    """Run the REAL extracted gate logic and report REFUSE vs ALLOW."""
     block = _extract_gate_block()
     # Neutralise the two side-effecting calls: _log is not defined in this
     # harness, and the stamp write belongs to the recycle path, not the decision.
@@ -89,12 +89,7 @@ echo "ALLOW"
         p = subprocess.run([BASH, "-c", script, BASH, td],
                            capture_output=True, text=True, timeout=60)
         assert p.returncode in (0, 3), p.stderr
-        return p
-
-
-def _decide(stamp_contents, **kwargs):
-    """REFUSE or ALLOW."""
-    return "REFUSE" if "REFUSED --restart" in _run(stamp_contents, **kwargs).stdout else "ALLOW"
+        return "REFUSE" if "REFUSED --restart" in p.stdout else "ALLOW"
 
 
 # ═══ the decision table ═══
@@ -102,13 +97,6 @@ def _decide(stamp_contents, **kwargs):
 
 def test_fresh_stamp_refuses():
     assert _decide(int(time.time())) == "REFUSE"
-
-
-def test_a_refusal_is_said_to_whoever_typed_the_command():
-    """The log alone has it otherwise, and the user believes that the service reads the new paths now."""
-    p = _run(int(time.time()) - 20)
-    assert p.returncode == 3 and re.search(r"NOT restarted: the last restart was 2\ds ago.* again in [34]\ds\.", p.stderr), p.stderr
-    assert "NOT restarted" not in _run(int(time.time()) - 120).stderr
 
 
 def test_stamp_older_than_interval_allows():
